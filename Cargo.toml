@@ -30,6 +30,10 @@ undocumented_unsafe_blocks = "deny"
 unwrap_used = "warn"
 # shared-lints end
 
+[workspace.dependencies]
+# Rune is pinned to a rev and bumped deliberately; procwatch comes from the same rev.
+procwatch = { git = "https://github.com/anomalyco/rune", rev = "ac452a9c2b75c462c5eb1659024178f1fbbd416a" }
+
 [profile.release]
 lto = true
 codegen-units = 1

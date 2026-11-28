@@ -166,7 +166,7 @@ Include upstream license files and commit/date stamps in `crates/core/data/healt
 
 ### Protocol and caller policy
 
-Put health wire types in `crates/client/src/protocol/health.rs` (since protocol v23):
+Put health wire types in `crates/proto/src/daemon/health.rs` (since protocol v23):
 
 - `Command::Health { vault: Option<String>, online: bool }` -> `Reply::Health { report: HealthReport }`.
 - `Command::HealthIgnore { vault: Option<String>, query: Vec<String>, kind: FindingKind, ignored: bool }` -> `Reply::Health { report: HealthReport }`.
@@ -195,7 +195,7 @@ All views follow `docs/app.md`: instant state transitions (`Tx::instant`), no ho
 
 ### Where health shows up
 
-1. **Sidebar count (`crates/app/src/vault/mod.rs`).** Place the active risk count inside the existing fixed-height `vault-head` row (`Personal` on the left, risk indicator + item count on the right). Because `vault-head` is always rendered, health arriving 150 ms after unlock causes **zero vertical shift** in the item list. Clicking it toggles the Security view. When risk count is 0, nothing nags in `vault-head`.
+1. **Sidebar count (`crates/app/src/vault.rs`).** Place the active risk count inside the existing fixed-height `vault-head` row (`Personal` on the left, risk indicator + item count on the right). Because `vault-head` is always rendered, health arriving 150 ms after unlock causes **zero vertical shift** in the item list. Clicking it toggles the Security view. When risk count is 0, nothing nags in `vault-head`.
 2. **Sidebar item rows.** Show a single 6 pt trailing dot on rows with an active **risk** (`k.c.danger.fg` for Breached, Compromised site, or Reused; `k.c.warning.fg` for Weak). Never badge rows in the main list for **upgrade opportunities** (`Missing2fa`, `PasskeyAvailable`), so a vault with 150 passkey-capable sites stays calm.
 3. **`⌘K` palette and shortcut (`crates/app/src/palette.rs`, `crates/app/src/keys.rs`).** Add `Security` (`⇧⌘H`, avoiding macOS's reserved `⌘H` Hide) to `⌘K`'s window actions and `SHORTCUTS`.
 4. **Security view (`crates/app/src/health.rs`, `crates/app/src/health/view.rs`).** Swaps into the detail pane's slot while the sidebar stays put, matching `Settings`:
@@ -253,7 +253,7 @@ deadbolt health unignore Linear weak
 - **Health findings and HIBP cache never sync.** Weak, Reused, Missing 2FA, and Passkeys are deterministic functions of the vault and bundled tables; each device computes them locally. `"cli/hibp-cache"` and `"cli/site-breaches"` stay in device-local sealed state (`device/local-<m>.sealed`) so enabling `breach_checks` on one device never writes network-derived rows to the signed vault log or reveals `breach_checks` activity to another device.
 - **Ignored warnings (`Change::Ignore`).** Ignoring a voicemail PIN on a desktop should not leave the laptop nagging about the same item. Keep dismissals on `Item` **apart from `fields`**, just like `Source`, via `Change::Ignore { kind: String, at: Option<Hash> }` (`None` clears the ignore):
   - Dismissals never appear in `ItemGet`, edit forms, exports, or `deadbolt send`.
-  - For password findings (`weak`, `reused`, `breached`, `site-breach`), `at` is the `Entry::hash()` of the winning write to `password` (`ItemState` in `crates/core/src/data.rs`). Every vault member already holds that `Entry` hash, so storing it leaks zero password-equality information while automatically expiring the ignore the instant any new `password` write wins. For item-level findings (`missing-2fa`, `passkey`), `at` is `Hash([0; 32])` and clears automatically once an `otp` or `passkey` exists.
+  - For password findings (`weak`, `reused`, `breached`, `site-breach`), `at` is the frame hash of the winning write to `password` (`ItemState` in `crates/core/src/v2/state.rs`, exposed as `Item::password_entry` in `crates/core/src/vault/view.rs`). Every vault member already holds that frame, so storing its hash leaks zero password-equality information while automatically expiring the ignore the instant any new `password` write wins. For item-level findings (`missing-2fa`, `passkey`), `at` is `Hash([0; 32])` and clears automatically once an `otp` or `passkey` exists.
 
 ## Code organization, testing, and PR plan
 
@@ -263,7 +263,7 @@ Follow Deadbolt's capability layout (no `mod.rs`, files well under 800 non-test 
 
 - `crates/core/src/health.rs` + `crates/core/src/health/{strength,reuse,directory}.rs` + `crates/core/src/health_tests.rs`: pure scoring, schema scoping, keyed-hash reuse, directory matching, breach-date comparison.
 - `crates/core/data/health/`: `2fa.json`, `passkeys.json`, `breaches.json`, `change-urls.json`, `shared.json`, `README.md`, `LICENSE.md`, refreshed by `scripts/sync-health-data.ts`.
-- `crates/client/src/protocol/health.rs`: `HealthReport`, `ItemHealth`, `Finding`, `FindingKind`, `RiskLevel`, re-exported from `protocol.rs`.
+- `crates/proto/src/daemon/health.rs`: `HealthReport`, `ItemHealth`, `Finding`, `FindingKind`, `RiskLevel`, re-exported from `crates/proto/src/daemon.rs`.
 - `crates/cli/src/daemon/health.rs` + `crates/cli/src/daemon/health/hibp.rs`: `Session` incremental memo, `spawn_blocking` cold scan, `"cli/hibp-cache"` and `"cli/site-breaches"` persistence, `reqwest` HIBP range client with `Add-Padding: true` and debug-only loopback override `DEADBOLT_HIBP_URL`.
 - `crates/cli/src/health.rs`: `deadbolt health` subcommands and text/JSON formatting.
 - `crates/app/src/health.rs` + `crates/app/src/health/view.rs`: Security view state, key handling, overview rendering, and inline item-page callout.
@@ -284,7 +284,7 @@ Follow Deadbolt's capability layout (no `mod.rs`, files well under 800 non-test 
 
 ## Decisions
 
-1. **Syncing "Ignore warning" across devices:** Synced via `Change::Ignore` on `Item` (wire tag `10` in `entry.rs`, apart from `fields` like `Source`, bound to `Item::password_entry` for password findings and `Hash([0; 32])` for item-wide findings).
+1. **Syncing "Ignore warning" across devices:** Synced via `Change::Ignore` on `Item` (the `@ignore/<kind>` register over `v2::DataOp`, apart from `fields` like `Source`; `crates/core/src/ops.rs` and `crates/core/src/vault/view.rs`), bound to `Item::password_entry` for password findings and `Hash([0; 32])` for item-wide findings.
 2. **Near-duplicate ("similar") passwords in Reuse:** Exact password reuse only (`blake3::keyed_hash`), collapsing same-account logins across `shared-credentials.json` and excluding `wifi` and `ssh`.
 3. **Sidebar warning number and row dots:** Count and dot only **risks** (`Breached`, `SiteBreach`, `Reused`, `Weak`) in the everyday vault sidebar; keep `MissingTwoFactor` and `PasskeyAvailable` as upgrade tabs inside `Security` (`⇧⌘H`, `⌘K`) and item-page callouts.
-4. **Password change dates and site-level breach alerts:** Stamp `password_changed` (`YYYY-MM-DD`, `Change::PasswordChanged`, wire tag `11`) automatically on password writes and `.1pux` / `op` / Bitwarden imports, checking both opt-in HIBP Pwned Passwords ranges and bundled HIBP `/breaches` site dates.
+4. **Password change dates and site-level breach alerts:** Stamp `password_changed` (`YYYY-MM-DD`, `Change::PasswordChanged`, the `@password-changed` register over `v2::DataOp`) automatically on password writes and `.1pux` / `op` / Bitwarden imports, checking both opt-in HIBP Pwned Passwords ranges and bundled HIBP `/breaches` site dates.

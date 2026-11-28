@@ -46,8 +46,8 @@ unless given `--allow-raise`; `--warn-only` always exits 0.
 
 See `docs/simulation.md` before changing sync or pairing. Simulation controls:
 `DEADBOLT_SIM_SEED`, `DEADBOLT_SIM_SEEDS`, `DEADBOLT_SIM_TRACE`,
-`DEADBOLT_SIM_TIMING`. Membership tests use `DEADBOLT_MEMBERSHIP_CASES` and
-`DEADBOLT_MEMBERSHIP_DEPTH`; other property tests use `PROPTEST_CASES`.
+`DEADBOLT_SIM_TIMING`. Membership tests use `DEADBOLT_MEMBERSHIP_CASES`;
+other property tests use `PROPTEST_CASES`.
 CLI integration tests use `DEADBOLT_NET=local` and `DEADBOLT_KDF=fast`, which
 only debug builds read (so they don't run under `--release`).
 
@@ -61,8 +61,11 @@ filter: `cargo test -p deadbolt-app --test app panel::`.
 ## Rune
 
 `crates/app` pins Rune to an exact rev on its `dev` branch. At the start of each
-work round, unless mid-release, bump every Rune `rev` in `crates/app/Cargo.toml` to the
-head of Rune `dev` and run `cargo update -p rune -p rune-kit -p rune-theme-opencode`. Read the
+work round, unless mid-release, bump every Rune `rev` (the `rune`, `rune-kit` and
+`rune-theme-opencode` entries in `crates/app/Cargo.toml`, the `procwatch` entry in
+the root `Cargo.toml`'s `[workspace.dependencies]`, and every `rev` in its
+`[patch.crates-io]`) to the head of Rune `dev` and run
+`cargo update -p rune -p rune-kit -p rune-theme-opencode -p procwatch`. Read the
 `CHANGELOG.md` "## dev" entries since the old pin first, and adapt to anything
 marked breaking. Run the app tests and compare `crates/app/scripts/snap.sh` stills
 before and after. If a bump breaks on Rune's side, report it to Rune rather than

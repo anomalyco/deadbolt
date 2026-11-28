@@ -6,8 +6,12 @@ let raf = 0
 
 function loop(now: number) {
   raf = 0
-  for (const tick of [...ticks]) tick(now)
-  if (ticks.size) raf = requestAnimationFrame(loop)
+  try {
+    for (const tick of [...ticks]) tick(now)
+  } finally {
+    // A tick that throws must not stop every story on the page.
+    if (!raf && ticks.size) raf = requestAnimationFrame(loop)
+  }
 }
 
 export function onFrame(tick: Tick) {

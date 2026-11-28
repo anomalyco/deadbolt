@@ -132,13 +132,14 @@ function GroupView({ group, name }: { group: Node[]; name: string | null | undef
 function EntryView({ entry }: { entry: Entry }) {
   const [revealed, setRevealed] = useState(false)
   const value = text(entry)
-  const inline = isValue(entry) || (value !== undefined && !entry.sensitive && entry.data.length <= 64 * 1024)
+  // Sensitive text may render inline too: it stays masked until reveal, so the button has something to show.
+  const inline = isValue(entry) || (value !== undefined && entry.data.length <= 64 * 1024)
   return <div className="entry" data-sensitive={entry.sensitive || undefined}>
     <div className="row">
       <span className="name">{entry.name}</span>
       {!isValue(entry) && <span className="dim">{size(entry.data.length)}</span>}
       <span className="actions">
-        {entry.sensitive && value !== undefined && <button type="button" onClick={() => setRevealed(!revealed)}>{revealed ? "hide" : "reveal"}</button>}
+        {entry.sensitive && value !== undefined && inline && <button type="button" onClick={() => setRevealed(!revealed)}>{revealed ? "hide" : "reveal"}</button>}
         {value !== undefined && <CopyButton label="copy" value={value} />}
         {!isValue(entry) && <DownloadButton entry={entry} />}
       </span>

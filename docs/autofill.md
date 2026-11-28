@@ -167,13 +167,15 @@ Every automatic submit goes through the content script's checks
 - a form whose fields and button it owns, posting in the tab (no `target`,
   `formtarget` or `<base target>` other than `_self`) to this origin;
 - a form its page's script submits, as React's `<form onSubmit>` is: no
-  `method` on the form or its button and no action of its own (none, empty,
-  `#`, or React's `javascript:` placeholder), so to the browser it's a GET
-  of the page. It's never a search (a search landmark, or a search box among
-  its fields). For a few seconds from the check, a native submit of it that
-  the page's script didn't take (`preventDefault`) is stopped, so the fields
-  never land in the URL. A form that says GET itself, or names a route to
-  GET, is never submitted;
+  `method` on the form or its button (or `method="dialog"` /
+  `formmethod="dialog"`, which only closes the form's dialog natively) and
+  no action of its own (none, empty, `#`, or React's `javascript:`
+  placeholder), so to the browser it's a GET of the page. It's never a search
+  (a search landmark, or a search box among its fields). For a few seconds
+  from the check, a native submit of it that the page's script didn't take
+  (`preventDefault`) is stopped, so the fields never land in the URL (a
+  `dialog` form's is let through, to close its dialog). A form that says GET
+  itself, or names a route to GET, is never submitted;
 - a form-less step, as Google's sign-in is: no `<form>` at all, a
   `<button type="button">` Next whose click the page's own script handles.
   Every field sits in one `dialog` or `main` region (else the body), no form
@@ -2274,12 +2276,14 @@ The host exits when the port closes.
   answered with `bad_request` and `"id": null`, and the connection stays open.
   Replies stay under the browser's 1 MB limit. A list too large to fit becomes
   a `failed` error.
-- **Rate limits:** per connection, `check` and `generate-check` share a
-  burst of 20 then one a second, `fill` and `generate` share a burst of 60
-  then four a second, and `passkey-create` and `passkey-get` together a burst
-  of 10 then one a second, with at most four running at once, and
-  `unlock-prompt` a burst of 3 then one every two seconds. Past that a
-  request gets `rate_limited`; nothing else is limited.
+- **Rate limits:** per connection, `check`, `generate-check` and
+  `save-recipe` share a burst of 20 then one a second, `fill`, `generate`,
+  `save`, `fill-form` and `save-form` share a burst of 60 then four a
+  second, `passkey-create` and `passkey-get` together a burst of 10 then one
+  a second, with at most four running at once, `passkey-list` a burst of 20
+  then one every 250 ms, `learn` and `learn-read` a burst of 100 then one
+  every 100 ms, and `unlock-prompt` a burst of 3 then one every two seconds.
+  Past that a request gets `rate_limited`; nothing else is limited.
 - **Requests** carry an `id`, a string of up to 200 characters or a number. The
   reply echoes it. A message without a usable id, or one that isn't JSON, gets
   `bad_request` with `"id": null`.

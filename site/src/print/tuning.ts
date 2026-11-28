@@ -90,7 +90,7 @@ export const header = defineControls("deadbolt-header", schema, {
     heartbeat: {
       beat: 0.8, pulse: 1, pulseRate: 0.9, pulseWidth: 0.05, breathe: 0, flicker: 0.3, boil: 0.9, spin: 0.1,
     },
-    // The original static canvas in mock.html: no motion, no turbulence, white-noise dither, a denser burst.
+    // The original site's static canvas: no motion, no turbulence, white-noise dither, a denser burst.
     "original mock": {
       freeze: true, turbulence: 0, dither: "noise", strength: 1.15, centre: { x: 0, y: 0.11 },
       sparks: 0.05, sparkReach: 1, rimInk: 0.9, cell: 1.6,
