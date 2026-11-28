@@ -363,15 +363,20 @@ describe("a form", () => {
     }
   })
 
-  test("a <form method=dialog> with no action is script-handled and submits, unless it names an action", () => {
+  test("a <form method=dialog> with no action submits without holding native close, while action or formmethod='' refuses", () => {
     page(`<form method="dialog"><input name="email" autocomplete="username"><input type="password" name="password" autocomplete="current-password"><button type="submit">Sign in</button></form>`)
     fill("input[name=email]", "alex@acme.test")
     fill("input[name=password]", "correct horse")
     const p = plan(true)
     expect(typeof p).toBe("object")
-    if (typeof p === "object") expect(p.scripted).toBe(true)
+    if (typeof p === "object") expect(p.scripted).toBeUndefined()
 
     page(`<form method="dialog" action="/somewhere"><input name="email" autocomplete="username"><input type="password" name="password" autocomplete="current-password"><button type="submit">Sign in</button></form>`)
+    fill("input[name=email]", "alex@acme.test")
+    fill("input[name=password]", "correct horse")
+    expect(plan(true)).toBe("destination")
+
+    page(`<form method="dialog"><input name="email" autocomplete="username"><input type="password" name="password" autocomplete="current-password"><button type="submit" formmethod="">Sign in</button></form>`)
     fill("input[name=email]", "alex@acme.test")
     fill("input[name=password]", "correct horse")
     expect(plan(true)).toBe("destination")

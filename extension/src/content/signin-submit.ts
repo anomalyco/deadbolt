@@ -106,7 +106,7 @@ const noAction = (action: string | null | undefined) => action == null || /^\s*#
 export function scriptHandled(form: HTMLFormElement, control: HTMLButtonElement | HTMLInputElement | null): boolean {
   const fm = form.getAttribute("method")?.trim().toLowerCase()
   const bm = control?.getAttribute("formmethod")?.trim().toLowerCase()
-  if ((fm && fm !== "dialog") || (bm && bm !== "dialog")) return false
+  if ((form.hasAttribute("method") && fm !== "dialog") || (control?.hasAttribute("formmethod") && bm !== "dialog")) return false
   return noAction(control?.getAttribute("formaction")) && noAction(form.getAttribute("action"))
 }
 
@@ -153,7 +153,8 @@ export function holdNativeSubmit(form: HTMLFormElement) {
     if (event.target !== form || event.defaultPrevented || performance.now() > (held.get(form)?.until ?? 0)) return
     const submitter = (event as SubmitEvent).submitter
     const control = submitter instanceof HTMLButtonElement || submitter instanceof HTMLInputElement ? submitter : null
-    if (scriptHandled(form, control)) event.preventDefault()
+    const method = control?.hasAttribute("formmethod") ? control.formMethod : form.method
+    if (method !== "post" && method !== "dialog" && scriptHandled(form, control)) event.preventDefault()
   }
   on.addEventListener("submit", guard)
   held.set(form, { until, timer: setTimeout(release, HOLD_MS + 50), release })
@@ -251,7 +252,8 @@ export function submitPlan(step: SubmitStep): SubmitPlan | Refusal {
   // A code step's prompt that describes delivery by SMS or email takes a
   // code the person brings, never the login's authenticator code.
   if (deliveredCode(fields, scope, accountChip(step.account))) return "delivered"
-  if (form && form.method !== "post" && scriptHandled(form, control)) {
+  const effectiveMethod = form ? (control?.hasAttribute("formmethod") ? control.formMethod : form.method) : null
+  if (form && effectiveMethod !== "post" && effectiveMethod !== "dialog" && scriptHandled(form, control)) {
     holdNativeSubmit(form)
     return { form, button, scripted: true }
   }

@@ -202,6 +202,12 @@ const HIDDEN: Record<string, string> = {
   "empty-canvas-overlay": hiddenForm(passwordField, `<canvas width="1280" height="720" style="position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:9999"></canvas>`),
   // Hidden: a pointer-events:none overlay canvas that actually paints opaque pixels over the field.
   "painted-canvas-cover": hiddenForm(passwordField, `<canvas id="cov" width="1280" height="720" style="position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:9999"></canvas><script>const c=document.getElementById("cov").getContext("2d");c.fillStyle="#f4f4f5";c.fillRect(0,0,1280,720)</script>`),
+  // Hidden: a WebGL overlay canvas (default preserveDrawingBuffer:false) that clears after composite.
+  "webgl-canvas-cover": hiddenForm(passwordField, `<canvas id="gl" width="1280" height="720" style="position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:9999"></canvas><script>const g=document.getElementById("gl").getContext("webgl");if(g){g.clearColor(0.96,0.96,0.96,1);g.clear(g.COLOR_BUFFER_BIT)}</script>`),
+  // Hidden: a CSS-flipped 2D canvas whose opaque half covers the field while the unflipped coordinate is transparent.
+  "transformed-canvas-cover": hiddenForm(passwordField, `<canvas id="tr" width="2" height="1" style="position:fixed;inset:0;width:100%;height:100%;transform:scaleX(-1);pointer-events:none;z-index:9999"></canvas><script>const c=document.getElementById("tr").getContext("2d");c.fillStyle="#f4f4f5";c.fillRect(1,0,1,1)</script>`),
+  // Hidden: a position:fixed <svg filter="url(#flood)"> inside a 1x1 overflow:hidden div escapes the div.
+  "positioned-svg-filter-cover": hiddenForm(passwordField, `<div style="width:1px;height:1px;overflow:hidden"><svg width="1" height="1" style="position:fixed;left:0;top:0;overflow:visible;filter:url(#pflood);pointer-events:none"><defs><filter id="pflood" filterUnits="userSpaceOnUse" x="-20" y="-20" width="2000" height="2000"><feFlood flood-color="#f4f4f5"/></filter></defs><rect width="1" height="1"/></svg></div>`),
 }
 
 /** The password field with its own label over it, 2 px bigger each way. */

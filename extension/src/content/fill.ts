@@ -373,30 +373,34 @@ function alpha(color: string): number {
 
 const GRAPHIC = new Set(["IMG", "VIDEO", "IFRAME", "EMBED", "OBJECT", "INPUT", "TEXTAREA", "SELECT", "BUTTON", "METER", "PROGRESS"])
 const CLIPS = /^(hidden|clip|scroll|auto)$/
-let pixelCanvas: HTMLCanvasElement | null = null
-let pixelCtx: CanvasRenderingContext2D | null | undefined
+
+/** Whether any border or padding on `style` is non-zero (shifting a canvas's bitmap inside its border box). */
+function hasBoxInset(style: CSSStyleDeclaration): boolean {
+  return (["top", "right", "bottom", "left"] as const).some(
+    (s) => (parseFloat(style.getPropertyValue(`padding-${s}`)) || 0) > 0 || (parseFloat(style.getPropertyValue(`border-${s}-width`)) || 0) > 0,
+  )
+}
 
 /**
  * Whether a `<canvas>` draws a non-transparent pixel at viewport point `(x, y)`.
- * Samples into a 1x1 scratch canvas via `drawImage` so we never create a 2D
- * context on a WebGL canvas. Fails closed (`true`) if tainted or unreadable.
+ * Uses `HTMLCanvasElement.prototype.getContext.call(canvas, "2d")`: per HTML
+ * spec §4.12.5.1, this returns `null` (no side effects) on WebGL/WebGPU/bitmap
+ * canvases and throws `InvalidStateError` on transferred `OffscreenCanvas`es,
+ * failing closed (`true`) for all of them. Also fails closed on CSS transforms,
+ * filters, non-fill `object-fit`, padding/borders, or tainted canvases.
  */
-function canvasPaintsAt(canvas: HTMLCanvasElement, x: number, y: number): boolean {
-  const r = canvas.getBoundingClientRect()
+function canvasPaintsAt(canvas: HTMLCanvasElement, own: CSSStyleDeclaration, r: DOMRect, x: number, y: number): boolean {
   if (canvas.width <= 0 || canvas.height <= 0 || r.width <= 0 || r.height <= 0) return false
-  if (pixelCtx === undefined) {
-    pixelCanvas = document.createElement("canvas")
-    pixelCanvas.width = 1
-    pixelCanvas.height = 1
-    pixelCtx = pixelCanvas.getContext("2d", { willReadFrequently: true })
+  if ((own.objectFit || "fill") !== "fill" || (own.filter || "none") !== "none" || hasBoxInset(own)) return true
+  for (let n: Element | null | undefined = canvas; n; n = renderedParent(n)) {
+    if (transformed(n === canvas ? own : getComputedStyle(n))) return true
   }
-  if (!pixelCtx) return true
   const sx = Math.max(0, Math.min(canvas.width - 1, Math.floor(((x - r.left) / r.width) * canvas.width)))
   const sy = Math.max(0, Math.min(canvas.height - 1, Math.floor(((y - r.top) / r.height) * canvas.height)))
   try {
-    pixelCtx.clearRect(0, 0, 1, 1)
-    pixelCtx.drawImage(canvas, sx, sy, 1, 1, 0, 0, 1, 1)
-    return pixelCtx.getImageData(0, 0, 1, 1).data[3] >= 25
+    const ctx2d = HTMLCanvasElement.prototype.getContext.call(canvas, "2d") as CanvasRenderingContext2D | null
+    if (!ctx2d) return true
+    return ctx2d.getImageData(sx, sy, 1, 1).data[3] >= 25
   } catch {
     return true
   }
@@ -404,13 +408,15 @@ function canvasPaintsAt(canvas: HTMLCanvasElement, x: number, y: number): boolea
 
 /**
  * Whether an enclosing overflow clip strictly prevents `e` from painting at
- * `(x, y)`. Checks `<svg>` ancestors of SVG descendants (which cannot escape
- * via CSS positioning) and non-positioned HTML ancestors up to any
- * `position: absolute` / `fixed` escape. Skips `<html>`/`<body>` (viewport).
+ * `(x, y)`. Inner SVG descendants (not `<svg>` itself, which honours CSS
+ * `position`) cannot escape their enclosing `<svg>` viewport; HTML elements
+ * and outermost `<svg>`s stop at `position: absolute` / `fixed` escapes.
+ * Skips `<html>`/`<body>`, non-clipping `inline`/`contents` boxes, and
+ * `overflow: clip` with a positive `overflow-clip-margin`.
  */
 function clippedAwayFrom(e: Element, x: number, y: number): boolean {
-  const isSvg = e instanceof SVGElement
-  if (!isSvg) {
+  const isInnerSvg = e instanceof SVGElement && !(e instanceof SVGSVGElement)
+  if (!isInnerSvg) {
     const pos = getComputedStyle(e).position
     if (pos === "absolute" || pos === "fixed") return false
   }
@@ -418,9 +424,15 @@ function clippedAwayFrom(e: Element, x: number, y: number): boolean {
   for (let a = renderedParent(e); a; a = renderedParent(a)) {
     if (a === document.documentElement || a === document.body) continue
     const cs = getComputedStyle(a)
-    if ((isSvg && a instanceof SVGSVGElement) || !escaped) {
-      const r = a.getBoundingClientRect()
-      if ((CLIPS.test(cs.overflowX) && (x < r.left || x > r.right)) || (CLIPS.test(cs.overflowY) && (y < r.top || y > r.bottom))) return true
+    if (cs.display !== "contents" && cs.display !== "inline" && ((isInnerSvg && a instanceof SVGSVGElement) || !escaped)) {
+      const margin = parseFloat(cs.getPropertyValue("overflow-clip-margin")) || 0
+      const clipAxis = (ov: string) => CLIPS.test(ov) && (ov !== "clip" || margin <= 0)
+      const cx = clipAxis(cs.overflowX)
+      const cy = clipAxis(cs.overflowY)
+      if (cx || cy) {
+        const r = a.getBoundingClientRect()
+        if ((cx && (x < r.left || x > r.right)) || (cy && (y < r.top || y > r.bottom))) return true
+      }
     }
     if (cs.position === "absolute" || cs.position === "fixed") escaped = true
   }
@@ -521,7 +533,8 @@ function paints(h: Element, x: number, y: number): boolean {
   const own = getComputedStyle(h)
   if (faded(h, own)) return false
   if (h instanceof HTMLCanvasElement) {
-    return opaqueStyle(own, { el: h, r: h.getBoundingClientRect(), x, y }) || pseudoPaints(h) || canvasPaintsAt(h, x, y)
+    const r = h.getBoundingClientRect()
+    return opaqueStyle(own, { el: h, r, x, y }) || pseudoPaints(h) || canvasPaintsAt(h, own, r, x, y)
   }
   if (GRAPHIC.has(h.tagName) || h instanceof SVGElement) return true
   return opaqueStyle(own, { el: h, r: h.getBoundingClientRect(), x, y }) || textAt(h, x, y, own) || pseudoPaints(h)
