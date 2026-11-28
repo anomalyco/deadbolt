@@ -184,7 +184,10 @@ impl Daemon {
             .unwrap_or_else(|e| e.into_inner()) = None;
         let key = match unsealed? {
             Ok(key) => key,
-            Err(biometric::UnlockError::Cancelled) => {
+            Err(error)
+                if matches!(error, biometric::UnlockError::Cancelled)
+                    || error.to_string() == biometric::prompt_timed_out().to_string() =>
+            {
                 return Err(anyhow!("Touch ID was cancelled"));
             }
             Err(error) => return Err(anyhow!("Touch ID failed: {error}")),

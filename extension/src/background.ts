@@ -34,7 +34,8 @@ const forms = new Forms(host)
 const siteIcons = new SiteIcons(host)
 const universal = new UniversalSignIn(host, autofill, (tabId) => saver.pending(tabId) !== undefined, providers)
 autofill.signedOut = (target) => universal.signedOutNow(target)
-providers.submitIdentifier = (target, username, form) => autofill.submitIdentifier(target, username, form)
+providers.submitIdentifier = (target, username, form, signal) => autofill.submitIdentifier(target, username, form, signal)
+providers.onStart = (tabId) => { void autofill.stopAutomatic(tabId) }
 saver.formFrames = (tabId) => forms.reported(tabId)
 saver.formFilledFrom = (tabId) => forms.filledFrom(tabId)
 saver.signedIn = (tabId, site) => {
@@ -210,6 +211,7 @@ chrome.webNavigation.onCommitted.addListener((d) => {
   // A page back from the back/forward cache has no DOMContentLoaded: it's told here.
   void learner.loaded(d)
   if (d.frameId === 0) {
+    recipes.forgetTab(d.tabId)
     void universal.closeTab(d.tabId)
     saver.navigated(d.tabId, d.url, d.transitionType)
     signInWith.navigated(d.tabId, d.url)

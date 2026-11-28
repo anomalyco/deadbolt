@@ -424,9 +424,11 @@ function clippedAwayFrom(e: Element, x: number, y: number): boolean {
   for (let a = renderedParent(e); a; a = renderedParent(a)) {
     if (a === document.documentElement || a === document.body) continue
     const cs = getComputedStyle(a)
-    if (cs.display !== "contents" && cs.display !== "inline" && ((isInnerSvg && a instanceof SVGSVGElement) || !escaped)) {
-      const margin = parseFloat(cs.getPropertyValue("overflow-clip-margin")) || 0
-      const clipAxis = (ov: string) => CLIPS.test(ov) && (ov !== "clip" || margin <= 0)
+    const isSvgClip = isInnerSvg && a instanceof SVGSVGElement
+    if (isSvgClip || (!escaped && cs.display !== "contents" && cs.display !== "inline")) {
+      const clipMargin = cs.getPropertyValue("overflow-clip-margin").trim()
+      const clipZero = !clipMargin || clipMargin === "0px" || clipMargin === "0"
+      const clipAxis = (ov: string) => CLIPS.test(ov) && (ov !== "clip" || clipZero)
       const cx = clipAxis(cs.overflowX)
       const cy = clipAxis(cs.overflowY)
       if (cx || cy) {
@@ -764,6 +766,9 @@ function paintedOver(el: Element, root: Document | ShadowRoot, x: number, y: num
     undo.push(() => (before === null ? e.removeAttribute("style") : e.setAttribute("style", before)))
   }
   const skip = (h: Element) => h === ours || (!!ours && ours.contains(h)) || isOwnHost(h)
+  const ownHostCovers = (h: Element) =>
+    pseudoPaints(h) ||
+    (h !== ours && (!ours || !ours.contains(h)) && opaqueStyle(getComputedStyle(h), { el: h, r: h.getBoundingClientRect(), x, y }))
   const stuck = (s: CSSStyleDeclaration) => s.pointerEvents === "none" || s.getPropertyValue("interactivity") === "inert"
   try {
     // The probe's rules (PROBE_CSS, adopted) in a cascade layer declared
@@ -792,7 +797,11 @@ function paintedOver(el: Element, root: Document | ShadowRoot, x: number, y: num
     const over: Element[] = []
     for (const r of roots) {
       for (const e of Array.from(r.querySelectorAll("*"))) {
-        if (skip(e) || (e !== el && el.contains(e))) continue
+        if (skip(e)) {
+          if (ownHostCovers(e)) return true
+          continue
+        }
+        if (e !== el && el.contains(e)) continue
         const style = getComputedStyle(e)
         const isStuck = stuck(style)
         if (!isStuck && !overflows(style) && !thorough) continue
@@ -818,7 +827,11 @@ function paintedOver(el: Element, root: Document | ShadowRoot, x: number, y: num
     const above = (list: Element[], stop: Element | null, scope: Document | ShadowRoot): boolean => {
       for (const h of list) {
         if (h === stop) return false
-        if ((!stop && h.getRootNode() !== scope) || skip(h) || el.contains(h)) continue
+        if (skip(h)) {
+          if (ownHostCovers(h)) return true
+          continue
+        }
+        if ((!stop && h.getRootNode() !== scope) || el.contains(h)) continue
         if (holds(h, el)) {
           if (pseudoPaints(h)) return true
           if (behind(el, h)) {

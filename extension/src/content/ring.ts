@@ -7,6 +7,7 @@
 // click, Escape, the target scrolling away, or after a few seconds.
 
 import { reducedMotion, timing } from "../ui/motion"
+import { important } from "./inline/dom"
 import { markOwnHost } from "./shadow"
 
 const STAYS_MS = 10_000
@@ -36,7 +37,7 @@ export function showRing(target: Element, label: string) {
   if (r0.bottom < 0 || r0.top > innerHeight || r0.right < 0 || r0.left > innerWidth) target.scrollIntoView({ block: "center", behavior: reducedMotion() ? "auto" : "smooth" })
 
   host = document.createElement("div")
-  host.style.cssText = "all:initial;position:fixed;inset:0;pointer-events:none;z-index:2147483647;display:block;"
+  host.style.cssText = important({ all: "initial", position: "fixed", inset: "0", "pointer-events": "none", "z-index": "2147483647", display: "block" })
   markOwnHost(host)
   const root = host.attachShadow({ mode: "closed" })
   const ring = document.createElement("div")

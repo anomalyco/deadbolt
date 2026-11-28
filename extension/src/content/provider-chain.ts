@@ -29,8 +29,9 @@ import { BUSY, CAPTCHA, controlText, deliveredCode, findAccountTile, findProvide
 import { clippedBox, fillable, fillFields, fits, hiddenByStyle } from "./fill"
 import { newId } from "./id"
 import { send, type PageState } from "./inline"
+import { important } from "./inline/dom"
 import { deepActiveElement, deepQueryAll, markOwnHost, openRoots } from "./shadow"
-import { SUBMIT_LABEL } from "./signin-submit"
+import { holdNativeSubmit, scriptHandled, searchLike, SUBMIT_LABEL } from "./signin-submit"
 
 export interface ChainHooks {
   /** The top page, with "Offer to sign in" on. */
@@ -251,11 +252,16 @@ function submitterOf(scope: Scope): HTMLElement | null | "ambiguous" {
   return within(scope.root, el) ? el : "ambiguous"
 }
 
-/** The effective destination: this origin (action and formaction, raw and resolved), in this tab. */
+/** The effective destination: this origin (action and formaction, raw and resolved), in this tab, POST or safe script-handled. */
 function destinationOk(scope: Scope, button: HTMLElement): boolean {
   const form = scope.form
   if (!form) return true
-  const submits = (button instanceof HTMLButtonElement || button instanceof HTMLInputElement) && ["submit", "image"].includes(button.type)
+  const control = button instanceof HTMLButtonElement || button instanceof HTMLInputElement ? button : null
+  const submits = !!control && ["submit", "image"].includes(control.type)
+  const target = (submits ? attr(button, "formtarget") : null) ?? attr(form, "target") ?? document.querySelector("base[target]")?.getAttribute("target") ?? ""
+  if (target && target !== "_self") return false
+  const method = submits && control?.hasAttribute("formmethod") ? control.formMethod : form.method
+  if (method !== "post") return (method === "get" || method === "dialog") && scriptHandled(form, submits ? control : null) && !searchLike(form)
   const override = submits && button.hasAttribute("formaction")
   const raw = override ? attr(button, "formaction") : attr(form, "action")
   const resolved = override ? (button as HTMLButtonElement).formAction : formAction(form)
@@ -265,8 +271,7 @@ function destinationOk(scope: Scope, button: HTMLElement): boolean {
   } catch {
     return false
   }
-  const target = (submits ? attr(button, "formtarget") : null) ?? attr(form, "target") ?? document.querySelector("base[target]")?.getAttribute("target") ?? ""
-  return !target || target === "_self"
+  return true
 }
 
 /**
@@ -527,8 +532,14 @@ async function actForm(h: Extract<Handle, { kind: "form" }>, values: FillValues 
         const want = expected.get(f.el)
         return !!want && want.role === f.role && f.el.value === want.value && fillable(f.el)
       })
-    if (fresh) hooks.submit(scope.form, button)
-    else stopHere(true)
+    if (fresh) {
+      if (scope.form) {
+        const control = button instanceof HTMLButtonElement || button instanceof HTMLInputElement ? button : null
+        const method = control?.hasAttribute("formmethod") ? control.formMethod : scope.form.method
+        if (method !== "post" && method !== "dialog" && scriptHandled(scope.form, control)) holdNativeSubmit(scope.form)
+      }
+      hooks.submit(scope.form, button)
+    } else stopHere(true)
   }, SUBMIT_DELAY_MS)
   return true
 }
@@ -589,7 +600,7 @@ function showPill(text: string, done: boolean) {
   if (!host || !host.isConnected || fading) {
     removePill()
     host = document.createElement("div")
-    host.style.cssText = "all:initial;position:fixed;inset:0;pointer-events:none;z-index:2147483647;display:block;"
+    host.style.cssText = important({ all: "initial", position: "fixed", inset: "0", "pointer-events": "none", "z-index": "2147483647", display: "block" })
     markOwnHost(host)
     const root = host.attachShadow({ mode: "closed" })
     const style = document.createElement("style")

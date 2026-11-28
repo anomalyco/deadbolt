@@ -132,6 +132,7 @@ export interface MenuPasskeys {
 export class Autofill {
   private tokens = new Map<string, MenuToken>()
   private lists = new Map<string, { at: number; reply: ListReply }>()
+  private listGen = new Map<string, number>()
   private pages = new Map<number, Map<number, PageReport>>()
   /** Each tab's sign-in, step by step (see bg/flow.ts). */
   private flows = new AuthFlows()
@@ -187,7 +188,7 @@ export class Autofill {
     if (!t || t.notice) return { ok: false, message: "This menu has expired." }
     // The menu waits on the user, at Touch ID or in Deadbolt's window: its token lasts from now.
     t.createdAt = Date.now()
-    const pending = { tabId: t.tabId, frameId: (t.owner ?? t).frameId, token }
+    const pending = { tabId: t.tabId, token }
     if (this.host.status.state !== "ready") return this.unlocker.prompt(pending)
     await this.resumeUnlock({ ...pending, at: Date.now() })
     return { ok: true, app: false }
@@ -203,6 +204,7 @@ export class Autofill {
   private async resumeUnlock(p: PendingUnlock): Promise<void> {
     const t = this.tokens.get(p.token)
     if (!t || t.picked || t.tabId !== p.tabId || Date.now() - t.createdAt > TOKEN_TTL_MS) return
+    t.createdAt = Date.now()
     const reply = await this.list(t.origin, true).catch(() => null)
     await chrome.runtime.sendMessage({ type: "db:menu-refresh", token: p.token } satisfies MenuRefresh).catch(() => {})
     if (t.generate || this.menuRows(t, reply) > 0) await sendToFrame(t.owner ?? t, { type: "db:menu-resumed", token: p.token })
@@ -219,14 +221,16 @@ export class Autofill {
 
   /** Drops an origin's cached logins: one of them changed here (bg/recipes.ts). */
   forgetList(origin: string) {
+    this.listGen.set(origin, (this.listGen.get(origin) ?? 0) + 1)
     this.lists.delete(origin)
   }
 
   async list(origin: string, fresh = false): Promise<ListReply> {
     const cached = this.lists.get(origin)
     if (!fresh && cached && Date.now() - cached.at < LIST_TTL_MS) return cached.reply
+    const gen = this.listGen.get(origin) ?? 0
     const reply = await this.host.send({ type: "list", origin })
-    this.lists.set(origin, { at: Date.now(), reply })
+    if ((this.listGen.get(origin) ?? 0) === gen) this.lists.set(origin, { at: Date.now(), reply })
     return reply
   }
 
@@ -869,13 +873,13 @@ export class Autofill {
    * or continue button, no words of something else). Only the username,
    * never a value from the vault. True if the content script submitted.
    */
-  async submitIdentifier(target: FrameTarget, username: string, form: number): Promise<boolean> {
-    if (target.frameId !== 0 || !username.trim() || username.length > 500 || !(await signInEnabled())) return false
+  async submitIdentifier(target: FrameTarget, username: string, form: number, signal?: AbortSignal): Promise<boolean> {
+    const alive = () => !signal?.aborted && this.host.status.state === "ready"
+    if (!alive() || target.frameId !== 0 || !username.trim() || username.length > 500 || !(await signInEnabled())) return false
     const approved = cleanApproved(await sendToFrame(target, { type: "db:approve", form, measure: false }))
-    if (!approved?.roles.length || approved.roles.some((r) => !IDENTIFIER_ROLES.includes(r))) return false
+    if (!alive() || !approved?.roles.length || approved.roles.some((r) => !IDENTIFIER_ROLES.includes(r))) return false
     const ack = await sendToFrame<FillAck>(target, { type: "db:fill", values: { username }, form, approval: approved.approval, automatic: true })
-    if (!sanitizeRoles(ack?.filled).length || !(await signInEnabled())) return false
-    this.flows.noteSubmit(target.tabId, target.documentId)
+    if (!alive() || !sanitizeRoles(ack?.filled).length || !(await signInEnabled())) return false
     return (await sendToFrame(target, { type: "db:signin-submit", form, first: true })) === true
   }
 

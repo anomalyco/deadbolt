@@ -24,8 +24,6 @@ import { COLLAPSE_GRACE_MS, FILLED_STAYS_MS, renderOffer, REPLAY_MS, ROW, type O
 import { createPillController } from "./menu/pill"
 import { cardLine, CHEVRON, matches, notice, pillName, providerMark, type Row } from "./menu/rows"
 
-export { cardLine }
-
 // Set once the background accepts a token from the parent window.
 let token = ""
 let parentOrigin = ""
@@ -449,6 +447,7 @@ function showStatus(status: Status, unlock = false) {
   if (status.state === "locked" && unlock) {
     accounts = [{ unlock: { touchId: status.touchId === true } }]
     active = 0
+    bare = false
     listbox("Deadbolt")
     rowsEl.classList.remove("bare")
     rowsEl.replaceChildren(...accounts.map(row))
@@ -541,6 +540,7 @@ async function pick(i: number) {
  * lists the site's logins in place (db:menu-refresh).
  */
 async function unlock(i: number, touchId: boolean) {
+  relax()
   const sub = rowsEl.querySelectorAll<HTMLElement>("button.row")[i]?.querySelector<HTMLElement>(".sub")
   if (sub) sub.textContent = touchId ? "Waiting for Touch ID…" : "Opening Deadbolt…"
   const reply = await send<UnlockReply>({ type: "db:menu-unlock", token })
@@ -643,6 +643,7 @@ function show(reply: MenuLoadReply) {
   if (reply.kind === "offer") return showOffer(reply)
   if (reply.kind === "notice") return showNotice(reply)
   if (mode !== "accounts") return
+  surface.querySelector(".signin-dismiss")?.remove()
   if (reply.kind === "status") return showStatus(reply.status, reply.unlock === true)
   if (reply.kind === "forms") return showForms(reply)
   universal = reply.kind === "accounts" && reply.universal === true

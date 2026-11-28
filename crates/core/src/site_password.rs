@@ -49,6 +49,7 @@ static QUIRKS: LazyLock<HashMap<String, String>> = LazyLock::new(|| {
 
 /// The quirk for `host`, or for the nearest parent of it on its site.
 fn quirk(host: &str) -> Option<&'static str> {
+    let host = host.strip_suffix('.').unwrap_or(host);
     let site = registrable_domain(host);
     let mut name = host;
     loop {
@@ -427,5 +428,13 @@ mod tests {
         assert!(pending.keep("https://other.example", &last, t0).is_err());
         // Candidates expire sooner than pending passwords.
         assert!(pending.keep(origin, &last, t0 + CANDIDATE_TTL).is_err());
+    }
+
+    #[test]
+    fn trailing_dot_host_matches_quirk() {
+        let Some((host, _)) = QUIRKS.iter().next() else {
+            return;
+        };
+        assert_eq!(quirk(&format!("{host}.")), quirk(host));
     }
 }

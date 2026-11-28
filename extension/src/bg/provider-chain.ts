@@ -4,7 +4,8 @@ import { authState, exactSignInOrigin, SIGNIN_SETTING, signInEnabled, signInOn, 
 import { IDENTIFIER_ROLES, type FillValues, type PickReply, type ProviderReport } from "../messages"
 import type { Account, Passkey } from "../protocol"
 import { isProviderPage, isSignInPage, pageAccountOf, provider, providerOrigins, returnsTo, savedAtProvider, secure, type Provider } from "../signin"
-import { flowFor, namedBy, wantFor } from "./autofill"
+import { namedBy, wantFor } from "./autofill"
+import { flowFor, userNavigation } from "./flow"
 import type { VaultBackend } from "./backend"
 import { sendToFrame, targetFor, topTarget, type FrameTarget } from "./frames"
 import type { Passkeys } from "./passkeys"
@@ -16,7 +17,7 @@ export const PROVIDER_CHAIN_ACTIONS = 8
 /** A same-site auth hop (sso.example.com) is taken only this soon after the site's provider button was clicked, and at most this many. */
 const HOP_MS = 20_000
 const MAX_HOPS = 2
-const UNRELATED = new Set(["typed", "auto_bookmark", "generated", "keyword", "keyword_generated", "reload", "start_page", "auto_toplevel"])
+
 const NEEDS = { consent: "Review access", phone: "Approve on your phone", sms: "Enter your code", "security-key": "Use your security key", captcha: "Complete the verification", unknown: "", choose: "Choose your account" }
 
 interface Chain {
@@ -79,7 +80,9 @@ export class ProviderChain {
    * with the automatic session's checks (Autofill.submitIdentifier). Unset,
    * an email-first site's chain stops there.
    */
-  submitIdentifier?: (target: FrameTarget, username: string, form: number) => Promise<boolean>
+  submitIdentifier?: (target: FrameTarget, username: string, form: number, signal?: AbortSignal) => Promise<boolean>
+  /** Cancels any ordinary AuthFlow in this tab when a provider chain starts. */
+  onStart?: (tabId: number) => void
   private chains = new Set<Chain>()
   private generations = new Map<number, number>()
   constructor(private host: VaultBackend, private passkeys: Passkeys, private linked: SignInWith) {
@@ -152,6 +155,7 @@ export class ProviderChain {
    */
   async start(target: FrameTarget, account: Account, unlinked = false): Promise<PickReply> {
     this.stop(target.tabId)
+    this.onStart?.(target.tabId)
     const generation = this.generations.get(target.tabId)
     const p = account.signIn ? provider(account.signIn.provider) : undefined
     const username = account.signIn?.account
@@ -238,7 +242,7 @@ export class ProviderChain {
         if (!name || !this.live(s) || !this.consume(s)) return this.end(s)
         s.used.add(key)
         s.identifierSent = true
-        if (!await this.submitIdentifier(target, name, report.form)) return this.end(s)
+        if (!await this.submitIdentifier(target, name, report.form, s.stop.signal)) return this.end(s)
         return
       }
       if (!report.action) return this.end(s)
@@ -365,7 +369,7 @@ export class ProviderChain {
     if (!s || d.frameId !== 0) return
     let origin: string
     try { origin = new URL(d.url).origin } catch { return this.end(s) }
-    if (UNRELATED.has(d.transitionType ?? "") || d.transitionQualifiers?.includes("forward_back")) return this.end(s)
+    if (userNavigation(d)) return this.end(s)
     // The site's own auth host on the way to the provider, or back through
     // it: passed, never acted on. A new one only as the popup's first
     // document or through a redirect, never a link the page offered.

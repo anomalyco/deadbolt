@@ -130,7 +130,6 @@ impl SiteRecipe {
         }
         if canonical_origin(&self.origin).as_deref() != Some(self.origin.as_str())
             || Site::from_origin(&self.origin).as_ref() != Ok(expected_site)
-            || !expected_site.owns_url(&self.origin)
         {
             return Err(RecipeError::Origin);
         }

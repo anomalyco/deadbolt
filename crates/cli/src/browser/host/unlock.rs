@@ -3,17 +3,14 @@
 //! own window comes forward, and the passphrase is typed there, never in
 //! the browser. The extension's menu follows the `unlocked` push.
 
-use std::os::unix::process::CommandExt;
-use std::process::Stdio;
-
 use super::protocol::{Body, Code, Refusal};
 use crate::client;
 use crate::paths::Paths;
 use crate::protocol::{Command, ErrorCode};
 
-/// Brings Deadbolt's window forward. Tests put a fake in its place, so no
-/// test opens an app.
-pub(super) type OpenApp = fn(&Paths) -> std::io::Result<()>;
+/// Test seam for bringing Deadbolt's window forward; `None` calls
+/// [`crate::app::open`] directly.
+pub(super) type OpenApp = Option<fn(&Paths) -> std::io::Result<()>>;
 
 /// What `unlock-prompt` does: Touch ID when it's ready, else the app (a
 /// Touch ID that failed for any reason but the user cancelling it falls
@@ -45,26 +42,15 @@ pub(super) async fn prompt(paths: &Paths, open_app: OpenApp) -> Result<Body, Ref
             Err(_) => {}
         }
     }
-    open_app(paths).map_err(|error| Refusal {
+    let opened = match open_app {
+        Some(fake) => fake(paths).map_err(|error| error.to_string()),
+        None => crate::app::open(paths)
+            .await
+            .map_err(|error| error.to_string()),
+    };
+    opened.map_err(|error| Refusal {
         code: Code::Failed,
         message: format!("couldn't open Deadbolt: {error}"),
     })?;
     Ok(Body::UnlockPrompt { app: true })
-}
-
-/// `deadbolt app` from this binary, detached: it finds the installed app
-/// (Deadbolt.app through Launch Services on macOS) and brings a running
-/// one forward. Its paths are this host's, from the same environment.
-pub(super) fn open_app(_paths: &Paths) -> std::io::Result<()> {
-    let exe = crate::app::this_binary().map_err(std::io::Error::other)?;
-    let mut child = std::process::Command::new(exe)
-        .arg("app")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .process_group(0)
-        .spawn()?;
-    // Reaped when it exits, which it does once the app is up.
-    std::thread::spawn(move || child.wait());
-    Ok(())
 }

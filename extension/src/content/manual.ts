@@ -5,6 +5,7 @@
 
 import { ignored, masked, ownerOf, type Field } from "./detect"
 import { onScreen } from "./formfill"
+import { formOf } from "./graph"
 import type { FieldRole } from "../messages"
 
 /** A box a login is typed into: text, email or phone, or a password (one the page masks with CSS included). */
@@ -12,7 +13,7 @@ const typable = (el: HTMLInputElement) => masked(el) || el.type === "text" || el
 
 const roleOf = (el: HTMLInputElement): FieldRole => (masked(el) ? "password" : el.type === "email" ? "email" : el.type === "tel" ? "phone" : "username")
 
-const formOf = (el: HTMLInputElement): HTMLFormElement | null => el.form ?? el.closest("form")
+
 
 /**
  * The inputs of `el`'s form, in order: its form's own elements (those

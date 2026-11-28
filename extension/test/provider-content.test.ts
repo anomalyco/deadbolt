@@ -87,7 +87,7 @@ beforeEach(() => {
   submits.length = 0
 })
 
-const LOGIN = `<main data-box="0 100 600 400"><form action="/v3/signin/challenge" data-box="0 100 600 400">
+const LOGIN = `<main data-box="0 100 600 400"><form method="post" action="/v3/signin/challenge" data-box="0 100 600 400">
   <label for="e">Email</label><input id="e" type="email" autocomplete="username" data-box="10 120 300 32">
   <label for="p">Password</label><input id="p" type="password" autocomplete="current-password" data-box="10 170 300 32">
   <button type="submit" data-box="10 220 100 32">Next</button></form></main>`
@@ -382,8 +382,15 @@ describe("provider chain, page side", () => {
   const TOTP = (chip: string, extra = "") => `<h1>2-Step Verification</h1>
 <p><span data-profile-identifier="" data-box="10 60 200 20">${chip}</span></p>
 <p>Get a verification code from the Google Authenticator app.</p>${extra}
-<form action="/v3/signin/challenge/totp" data-box="0 100 600 300"><input type="tel" name="totpPin" autocomplete="one-time-code" inputmode="numeric" maxlength="6" aria-label="Enter code" data-box="10 120 300 32"><button data-box="10 170 100 32">Next</button></form>`
+<form method="post" action="/v3/signin/challenge/totp" data-box="0 100 600 300"><input type="tel" name="totpPin" autocomplete="one-time-code" inputmode="numeric" maxlength="6" aria-label="Enter code" data-box="10 120 300 32"><button data-box="10 170 100 32">Next</button></form>`
   const TOTP_URL = "https://accounts.google.com/v3/signin/challenge/totp"
+
+  test("a GET form with an action refuses rather than leaking credentials in the URL", async () => {
+    const s = fresh()
+    page(LOGIN.replace('method="post" ', ""))
+    await status(s)
+    expect(await probe(s)).toEqual({ kind: "stop", reason: "unknown" })
+  })
 
   test("a Google code step's account chip for the linked account is not a delivery address", async () => {
     const s = fresh()
