@@ -53,14 +53,17 @@ struct RawBreach {
 /// when the registrable domain is a real site and has no entry of its own.
 fn with_registrable_rollup<T: Clone>(exact: HashMap<String, T>) -> HashMap<String, T> {
     let mut map = exact;
-    let rollups: Vec<(String, T)> = map
+    let mut rollups: Vec<(String, String, T)> = map
         .iter()
         .filter_map(|(host, value)| {
             let root = registrable_domain(host);
-            (root != *host && valid_domain(&root)).then(|| (root, value.clone()))
+            (root != *host && valid_domain(&root)).then(|| (host.clone(), root, value.clone()))
         })
         .collect();
-    for (root, value) in rollups {
+    // By host, so two subdomains of one root roll up to the same value however
+    // the map iterated.
+    rollups.sort_by(|a, b| a.0.cmp(&b.0));
+    for (_, root, value) in rollups {
         map.entry(root).or_insert(value);
     }
     map
@@ -129,19 +132,27 @@ static CHANGE_URLS: LazyLock<HashMap<String, String>> = LazyLock::new(|| {
     with_registrable_rollup(raw)
 });
 
-/// Maps every domain in a shared-credential group (or `from` -> `to` migration)
-/// to one canonical domain for reuse deduplication.
+/// Maps every registrable site in a shared-credential group (or `from` -> `to`
+/// migration, both directions) to one canonical site for reuse deduplication.
+/// The canonical is the group's smallest registrable site, so every device
+/// folds a group onto the same account, and never onto a raw subdomain.
 static SHARED_GROUPS: LazyLock<HashMap<String, String>> = LazyLock::new(|| {
     let mut map = HashMap::new();
     for group in shared::groups() {
-        let (members, canonical) = match group {
-            Group::Shared(sites) => (sites, sites.first()),
-            Group::Moved { from, to } => (from, to.first()),
+        let members: Vec<&String> = match group {
+            Group::Shared(sites) => sites.iter().collect(),
+            Group::Moved { from, to } => from.iter().chain(to).collect(),
         };
-        if let Some(canonical) = canonical {
-            for member in members {
-                map.insert(member.clone(), canonical.clone());
-            }
+        let Some(canonical) = members
+            .iter()
+            .map(|member| registrable_domain(member))
+            .filter(|site| valid_domain(site))
+            .min()
+        else {
+            continue;
+        };
+        for member in members {
+            map.insert(registrable_domain(member), canonical.clone());
         }
     }
     map
@@ -217,6 +228,8 @@ pub fn canonical_account_site(url: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::*;
 
     #[test]
@@ -229,5 +242,44 @@ mod tests {
             change_password_url("https://github.com./login"),
             change_password_url("https://github.com/login"),
         );
+    }
+
+    #[test]
+    fn rollups_pick_the_smallest_subdomain() {
+        let exact: HashMap<String, u8> = [("b.example.com", 2), ("a.example.com", 1)]
+            .into_iter()
+            .map(|(host, value)| (host.to_string(), value))
+            .collect();
+        // Sorted by host, so the same value wins however the map iterated.
+        assert_eq!(with_registrable_rollup(exact).get("example.com"), Some(&1));
+    }
+
+    #[test]
+    fn a_moved_group_folds_onto_one_canonical_site() {
+        // {"from":["twitter.com"],"to":["x.com"],"fromDomainsAreObsoleted":true}
+        let moved = canonical_account_site("https://twitter.com/login").unwrap();
+        assert_eq!(
+            canonical_account_site("https://x.com/login"),
+            Some(moved.clone())
+        );
+        assert_eq!(registrable_domain(&moved), moved);
+    }
+
+    #[test]
+    fn every_shared_group_folds_onto_one_canonical_site() {
+        for group in shared::groups() {
+            let sites: Vec<&String> = match group {
+                Group::Shared(sites) => sites.iter().collect(),
+                Group::Moved { from, to } => from.iter().chain(to).collect(),
+            };
+            let canonicals: BTreeSet<String> = sites
+                .iter()
+                .filter_map(|site| canonical_account_site(&format!("https://{site}/login")))
+                .collect();
+            let mut canonicals = canonicals.into_iter();
+            let canonical = canonicals.next().expect("a site with a canonical");
+            assert!(canonicals.next().is_none(), "{group:?} folds onto many");
+            assert_eq!(registrable_domain(&canonical), canonical, "{group:?}");
+        }
     }
 }

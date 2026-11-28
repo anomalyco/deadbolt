@@ -670,7 +670,12 @@ async fn touch_id_cannot_unlock_or_extend_a_session_with_pending_kits() {
     let error = daemon.unlock_biometric(None).await.unwrap_err();
     assert_eq!(crate::client::code(&error), Some(ErrorCode::Locked));
     let error = daemon
-        .run_biometric_leader(None, "test", biometric::CancelHandle::new())
+        .run_biometric_leader(
+            None,
+            "test",
+            biometric::CancelHandle::new(),
+            *daemon.interrupts.borrow(),
+        )
         .await
         .unwrap_err();
     assert_eq!(crate::client::code(&error), Some(ErrorCode::Locked));

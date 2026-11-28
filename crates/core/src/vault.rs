@@ -141,8 +141,11 @@ impl Vault {
 
     /// Adds frames without refreshing. Returns the ids that were new.
     fn insert(&mut self, frames: impl IntoIterator<Item = Frame>) -> Result<Vec<FrameId>, Error> {
-        let mut new = Vec::new();
-        for frame in frames {
+        let frames: Vec<Frame> = frames.into_iter().collect();
+        // Refuse the whole slice before touching a log: a frame from another
+        // vault, or one past `MAX_FRAMES`, must leave this vault as it was.
+        let mut incoming = BTreeSet::new();
+        for frame in &frames {
             let h = frame.header();
             if h.vault != self.id {
                 return Err(Error::WrongVault {
@@ -151,15 +154,23 @@ impl Vault {
                 });
             }
             let id = frame.id();
+            if !self.members.contains_key(&id) && !self.data.contains_key(&id) {
+                incoming.insert(id);
+            }
+        }
+        if self.members.len() + self.data.len() + incoming.len() > MAX_FRAMES {
+            return Err(Error::TooManyFrames);
+        }
+        let mut new = Vec::new();
+        for frame in frames {
+            let h = frame.header();
+            let id = frame.id();
             let log = match h.kind.log_kind() {
                 LogKind::Member => &mut self.members,
                 LogKind::Data => &mut self.data,
             };
             if log.contains_key(&id) {
                 continue;
-            }
-            if self.members.len() + self.data.len() >= MAX_FRAMES {
-                return Err(Error::TooManyFrames);
             }
             let twin = match h.kind.log_kind() {
                 LogKind::Member => &self.members,
@@ -181,14 +192,15 @@ impl Vault {
         Ok(new)
     }
 
-    /// Takes frames back out (a failed transaction), restores the keys held
-    /// before it, and refreshes.
-    fn remove_frames(&mut self, ids: &[FrameId], keyring: EpochKeyring) {
+    /// Takes frames back out (a failed transaction), drops the fraud proofs
+    /// and keys they brought, and refreshes.
+    fn remove_frames(&mut self, ids: &[FrameId], keyring: EpochKeyring, proofs_len: usize) {
         for id in ids {
             self.members.remove(id);
             self.data.remove(id);
             self.opened.remove(id);
         }
+        self.proofs.truncate(proofs_len);
         self.keyring = keyring;
         self.refresh(None);
     }
@@ -291,7 +303,7 @@ impl Vault {
         self.me
     }
 
-    /// The vault's name: its latest `VaultMeta`, or its id while none
+    /// The vault's name: its latest `VaultMeta`, or `"vault"` while none
     /// has been read.
     pub fn name(&self) -> &str {
         match self.state.vault_name() {
@@ -525,25 +537,38 @@ impl Vault {
     ) -> Result<T, E> {
         self.staged.clear();
         let keyring = self.keyring.clone();
-        let result = change(&mut VaultWrite::new(self));
+        let (result, proofs_len, judged) = {
+            let mut write = VaultWrite::new(self);
+            let proofs_len = write.proofs_len;
+            let result = change(&mut write);
+            (
+                result,
+                proofs_len,
+                std::mem::take(&mut write.pending_judged),
+            )
+        };
         let staged = std::mem::take(&mut self.staged);
         let value = match result {
             Ok(value) => value,
             Err(error) => {
-                if !staged.is_empty() {
-                    self.remove_frames(&staged, keyring);
+                if !staged.is_empty() || self.proofs.len() > proofs_len {
+                    self.remove_frames(&staged, keyring, proofs_len);
                 }
                 return Err(error);
             }
         };
         if staged.is_empty() {
+            self.judged.extend(judged);
             return Ok(value);
         }
         let frames: Vec<&Frame> = staged.iter().filter_map(|id| self.frame(id)).collect();
         match commit(self, &frames) {
-            Ok(()) => Ok(value),
+            Ok(()) => {
+                self.judged.extend(judged);
+                Ok(value)
+            }
             Err(error) => {
-                self.remove_frames(&staged, keyring);
+                self.remove_frames(&staged, keyring, proofs_len);
                 Err(error)
             }
         }

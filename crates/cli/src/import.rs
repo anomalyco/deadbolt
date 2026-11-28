@@ -626,8 +626,9 @@ impl Builder {
 
     /// An identity's postal address in its parts: the street's lines (each
     /// value may hold several) as `address-line1` to `address-line3`, the
-    /// fourth line on joined to the third, the country as its ISO code, or
-    /// kept as an extra field with a warning.
+    /// fourth line on joined to the third, the country as its ISO code; a
+    /// part that doesn't fit its field is kept as an extra field, with a
+    /// warning.
     fn postal_address(
         &mut self,
         street: impl IntoIterator<Item = Option<String>>,
@@ -641,15 +642,17 @@ impl Builder {
             .filter(|l| !l.is_empty())
             .collect();
         for (i, name) in ["address-line1", "address-line2"].iter().enumerate() {
-            self.known(name, lines.get(i).cloned());
+            self.known_or_extra(name, lines.get(i).cloned(), BAD_VALUE, summary);
         }
-        self.known(
+        self.known_or_extra(
             "address-line3",
             join(lines.iter().skip(2).cloned().map(Some), ", "),
+            BAD_VALUE,
+            summary,
         );
-        self.known("city", city);
-        self.known("region", region);
-        self.known("postal-code", postcode);
+        self.known_or_extra("city", city, BAD_VALUE, summary);
+        self.known_or_extra("region", region, BAD_VALUE, summary);
+        self.known_or_extra("postal-code", postcode, BAD_VALUE, summary);
         let country = country.map(|c| deadbolt_core::item::country(&c).map_or(c, str::to_string));
         self.known_or_extra("country", country, BAD_COUNTRY, summary);
     }

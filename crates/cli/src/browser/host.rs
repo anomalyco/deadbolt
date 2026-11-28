@@ -20,7 +20,6 @@ mod unlock;
 mod watch;
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
@@ -43,7 +42,7 @@ use protocol::{
     Head, MAX_PASSWORD, MAX_TITLE, MAX_URL, MAX_USERNAME, Request, field_rules, form_fields,
     form_kinds, generated_id, invalid, refuse, site, write_frames,
 };
-use watch::{RECONNECT, hello, watch};
+use watch::{Announce, RECONNECT, hello, watch};
 
 /// Checks are a password oracle and fills hand out secrets, so a runaway
 /// or hostile caller gets them slowly: a burst, then one per interval.
@@ -155,8 +154,9 @@ struct Serial {
     paths: Paths,
     /// Whether the watcher says `started` when it next finds a daemon: set
     /// when a watched daemon goes away or hello couldn't reach one, cleared
-    /// when hello did.
-    announce: Arc<AtomicBool>,
+    /// when hello did. Its lock is held across a hello, so the watcher never
+    /// reads a half-answered hello.
+    announce: Arc<Announce>,
     checks: Bucket,
     fills: Bucket,
     passkey_lists: Bucket,
@@ -185,7 +185,7 @@ impl Host {
         Self {
             serial: Serial {
                 paths,
-                announce: Arc::new(AtomicBool::new(false)),
+                announce: Arc::new(Announce::new(false)),
                 checks: Bucket::new(CHECKS, now),
                 fills: Bucket::new(FILLS, now),
                 passkey_lists: Bucket::new(passkeys::LISTS, now),
@@ -332,11 +332,13 @@ impl Serial {
     async fn handle(&mut self, request: Request) -> Result<Body, Refusal> {
         match request {
             Request::Hello => {
-                // Cleared first: the daemon this hello may start must not be
-                // announced if the watcher reconnects before hello returns.
-                self.announce.store(false, Ordering::SeqCst);
+                // Held across the call: the daemon this hello may start is
+                // announced only once hello knows whether one answered, and
+                // the watcher can't read the answer mid-flight.
+                let mut announce = self.announce.lock().await;
+                *announce = false;
                 let (body, reached) = hello(&self.paths).await;
-                self.announce.store(!reached, Ordering::SeqCst);
+                *announce = !reached;
                 Ok(body)
             }
             Request::List { origin } => {
@@ -453,6 +455,9 @@ impl Serial {
                 login,
             } => {
                 site(&origin)?;
+                if !self.fills.take(Instant::now()) {
+                    return Err(Refusal::slow_down());
+                }
                 let login = login.as_deref().map(parse_ref).transpose()?;
                 let title = entry.title.trim();
                 if let Some(link) = entry.sign_in {

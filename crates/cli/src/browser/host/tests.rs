@@ -4,6 +4,7 @@ use crate::protocol::{
     Change, ErrorCode, FormCard, FormIdentity, Message, SignIn, SiteStatus, SiteValues,
 };
 use deadbolt_proto::browser::{Account, Change as HostChange};
+use std::sync::atomic::Ordering;
 use tokio::io::AsyncWriteExt;
 
 fn json(envelope: &Envelope) -> Value {
@@ -214,7 +215,7 @@ fn test_paths(dir: &std::path::Path) -> Paths {
 
 async fn pushes(paths: Paths, announce: bool, run: Duration) -> (Vec<Value>, bool) {
     let (frames, mut outbox) = mpsc::channel(1024);
-    let announce = Arc::new(AtomicBool::new(announce));
+    let announce = Arc::new(Announce::new(announce));
     let watcher = tokio::spawn(watch(
         paths,
         frames,
@@ -228,7 +229,7 @@ async fn pushes(paths: Paths, announce: bool, run: Duration) -> (Vec<Value>, boo
         let body: Value = serde_json::from_slice(&frame[4..]).unwrap();
         pushed.push(body["change"].clone());
     }
-    (pushed, announce.load(Ordering::SeqCst))
+    (pushed, *announce.lock().await)
 }
 
 /// A daemon that won't be watched (another protocol) or hangs up
