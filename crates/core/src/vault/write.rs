@@ -59,6 +59,11 @@ impl Author {
 /// A vault inside [`Vault::transact`]: reads see every write made so far.
 pub struct VaultWrite<'a> {
     vault: &'a mut Vault,
+    /// Fraud proofs held before the transaction, so a rollback can drop the
+    /// ones its frames brought.
+    pub(super) proofs_len: usize,
+    /// Checkpoints judged this transaction, recorded only if it commits.
+    pub(super) pending_judged: Vec<FrameId>,
 }
 
 impl Deref for VaultWrite<'_> {
@@ -139,7 +144,11 @@ impl Vault {
 
 impl<'a> VaultWrite<'a> {
     pub(super) fn new(vault: &'a mut Vault) -> Self {
-        Self { vault }
+        Self {
+            proofs_len: vault.proofs.len(),
+            vault,
+            pending_judged: Vec::new(),
+        }
     }
 
     /// Adds frames to the transaction. Pass `kem` when they may wrap a key

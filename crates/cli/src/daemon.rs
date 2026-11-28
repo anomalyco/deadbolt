@@ -16,7 +16,6 @@ mod macos_autofill;
 // DELETABLE(v1-migrate): remove once existing v1 users have migrated to v2.
 #[cfg(feature = "v1-migrate")]
 pub(crate) mod migrate_v1;
-// DELETABLE(v1-migrate): with the `use` below.
 mod pairing;
 mod passkeys;
 mod recovery;
@@ -45,9 +44,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use deadbolt_core::DeviceId;
-use deadbolt_engine::{autofill, generate, items};
+use deadbolt_engine::{autofill, fail, generate, items};
 use deadbolt_net::{Membership, Node, NodeConfig, PeerId};
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::JoinHandle;
@@ -264,8 +263,6 @@ fn wrong_passphrase(error: &anyhow::Error) -> bool {
         )
     })
 }
-
-use deadbolt_engine::fail;
 
 impl Daemon {
     /// Locks on each sleep or screen-lock event unless `lock_on_sleep` is off.
@@ -493,16 +490,21 @@ impl Daemon {
         timeout_secs: Option<u64>,
         reason: &str,
     ) -> Result<bool> {
-        let unlocked = {
+        let (unlocked, epoch) = {
             let transition = self.transition.lock().await;
             self.close_quarantined(&transition).await;
-            self.session
+            // A lock or stop during the prompt bumps the epoch; the leader must
+            // not start a session for a request the user ended meanwhile.
+            let epoch = *self.interrupts.borrow();
+            let unlocked = self
+                .session
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .as_ref()
                 .map(|s| upgrade::require_collected(s))
                 .transpose()?
-                .is_some()
+                .is_some();
+            (unlocked, epoch)
         };
         if unlocked && self.with(|_| self.tighten_timeout(timeout_secs))? {
             return Ok(false);
@@ -611,7 +613,7 @@ impl Daemon {
         };
 
         let res = self
-            .run_biometric_leader(timeout_secs, reason, cancel.clone())
+            .run_biometric_leader(timeout_secs, reason, cancel.clone(), epoch)
             .await;
         cleanup.clear_flight();
         if let Some(tx) = cleanup.done_tx.take() {
@@ -629,8 +631,14 @@ impl Daemon {
         timeout_secs: Option<u64>,
         reason: &str,
         cancel: Arc<biometric::CancelHandle>,
+        epoch: u64,
     ) -> Result<bool> {
         let now = session::now();
+        // A lock or stop may have landed between the flight's own epoch
+        // capture and this leader starting: never show a prompt for it.
+        if *self.interrupts.borrow() != epoch {
+            bail!("{}", biometric::UnlockError::Cancelled);
+        }
         let token = {
             let _transition = self.transition.lock().await;
             self.close_quarantined(&_transition).await;
@@ -709,6 +717,10 @@ impl Daemon {
         // Run the interactive Touch ID unseal WITHOUT holding `self.transition`
         // or keeping the sealed store open, so a concurrent passphrase Unlock or
         // Lock can cancel the prompt immediately and never hits `Error::InUse`.
+        // A lock or stop since the flight began ends it before the prompt.
+        if *self.interrupts.borrow() != epoch {
+            bail!("{}", biometric::UnlockError::Cancelled);
+        }
         let prompt_reason = reason.to_string();
         let unsealed = {
             #[cfg(test)]
@@ -798,6 +810,11 @@ impl Daemon {
         };
 
         let _transition = self.transition.lock().await;
+        // A lock or stop since the flight began: the prompt was for a session
+        // the user ended, so never start one.
+        if *self.interrupts.borrow() != epoch {
+            return Err(anyhow!("{}", biometric::UnlockError::Cancelled));
+        }
         self.close_quarantined(&_transition).await;
         if self
             .session
@@ -805,11 +822,19 @@ impl Daemon {
             .unwrap_or_else(|e| e.into_inner())
             .is_some()
         {
-            self.with(|s| {
+            // Unlocked meanwhile: the key must still open this store's
+            // biometric slot before the prompt counts as a passkey UV.
+            let valid = self.with(|s| {
                 upgrade::require_collected(s)?;
-                self.set_timeout(timeout_secs)
+                let valid = s.store.check_biometric(&key)?;
+                if valid {
+                    self.set_timeout(timeout_secs)?;
+                } else {
+                    self.tighten_timeout(timeout_secs)?;
+                }
+                Ok(valid)
             })?;
-            return Ok(true);
+            return Ok(valid);
         }
         if cancel.is_cancelled() {
             bail!("{}", biometric::UnlockError::Cancelled);
@@ -972,10 +997,10 @@ impl Daemon {
     }
 
     async fn lock(&self) {
-        self.cancel_biometric_prompt();
-        self.interrupt_op();
         let transition = self.transition.lock().await;
+        self.interrupt_op();
         self.close_session(&transition).await;
+        self.cancel_biometric_prompt();
     }
 
     /// Only an explicit unlock retires quarantine; all normal reads/retries

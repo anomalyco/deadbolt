@@ -148,7 +148,10 @@ impl Vault {
                     .is_none_or(|(seq, _)| h.seq > *seq)
             })
             .fold((0, 0), |(n, bytes), f| {
-                (n + 1, bytes + f.encode().len() as u64)
+                (
+                    n + 1,
+                    bytes + (v2::HEADER_LEN + f.body().len() + v2::SIGNATURE_LEN) as u64,
+                )
             })
     }
 
@@ -471,10 +474,15 @@ impl VaultWrite<'_> {
         }
         let candidates: Vec<(v2::DataFrame, v2::CheckpointPayload)> = self
             .checkpoints()
-            .filter(|(f, _)| f.author != me && !self.judged.contains(&f.id))
+            .filter(|(f, _)| {
+                f.author != me
+                    && !self.judged.contains(&f.id)
+                    && !self.pending_judged.contains(&f.id)
+            })
             .map(|(f, p)| (f.clone(), p.clone()))
             .collect();
         let mut disputes = Vec::new();
+        let mut judged = Vec::new();
         for (f, payload) in candidates {
             let Some(key) = self.keyring.get(&f.epoch) else {
                 continue;
@@ -495,7 +503,7 @@ impl VaultWrite<'_> {
                             .map_err(frame_err)?,
                     });
                 }
-                self.judged.insert(f.id);
+                judged.push(f.id);
                 continue;
             }
             let ctx = FoldContext {
@@ -518,12 +526,15 @@ impl VaultWrite<'_> {
                 }
                 Ok(CheckpointVerdict::Agreed | CheckpointVerdict::Invalidated) | Err(_) => {}
             }
-            self.judged.insert(f.id);
+            judged.push(f.id);
         }
         let made = disputes.len();
         if made > 0 {
             self.seal(author, disputes)?;
         }
+        // Only once the disputes are staged: a failed seal leaves them to be
+        // judged again, and the transaction records these only if it commits.
+        self.pending_judged.extend(judged);
         Ok(made)
     }
 }

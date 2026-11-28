@@ -1,7 +1,7 @@
 //! Passkey ceremonies for clients: verifying the user, then the engine's
 //! authenticator ([`deadbolt_engine::passkeys`]).
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Result, anyhow};
 #[cfg(test)]
@@ -14,6 +14,43 @@ use super::{Conversation, Daemon, biometric};
 use crate::config::Config;
 use crate::protocol::{Command, Reply, Verify};
 use crate::webauthn;
+
+/// Owns `passkey_prompt` for one ceremony: however the task ends, aborted
+/// included, the slot is cleared and the prompt cancelled, so Touch ID never
+/// stays wedged on a caller that went away.
+struct PasskeyPromptGuard<'a> {
+    slot: &'a Mutex<Option<Arc<biometric::CancelHandle>>>,
+    cancel: Arc<biometric::CancelHandle>,
+}
+
+impl<'a> PasskeyPromptGuard<'a> {
+    /// Takes the slot, or `None` when another ceremony already holds it.
+    fn claim(
+        slot: &'a Mutex<Option<Arc<biometric::CancelHandle>>>,
+        cancel: Arc<biometric::CancelHandle>,
+    ) -> Option<Self> {
+        let mut prompt = slot.lock().unwrap_or_else(|e| e.into_inner());
+        if prompt.is_some() {
+            return None;
+        }
+        *prompt = Some(cancel.clone());
+        drop(prompt);
+        Some(Self { slot, cancel })
+    }
+}
+
+impl Drop for PasskeyPromptGuard<'_> {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+        let mut prompt = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+        if prompt
+            .as_ref()
+            .is_some_and(|existing| Arc::ptr_eq(existing, &self.cancel))
+        {
+            *prompt = None;
+        }
+    }
+}
 
 impl Daemon {
     pub(super) async fn passkey(
@@ -137,16 +174,8 @@ impl Daemon {
             return Err(anyhow!("Touch ID is not set up"));
         };
         let cancel = biometric::CancelHandle::new();
-        {
-            let mut prompt = self
-                .passkey_prompt
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            if prompt.is_some() {
-                return Err(anyhow!("a passkey is already waiting for Touch ID"));
-            }
-            *prompt = Some(cancel.clone());
-        }
+        let prompt = PasskeyPromptGuard::claim(&self.passkey_prompt, cancel.clone())
+            .ok_or_else(|| anyhow!("a passkey is already waiting for Touch ID"))?;
         let unseal = {
             let cancel = cancel.clone();
             let reason = reason.to_string();
@@ -173,15 +202,10 @@ impl Daemon {
         let unsealed = tokio::select! {
             unsealed = unseal => unsealed,
             () = conv.closed() => {
-                cancel.cancel();
-                *self.passkey_prompt.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 return Err(anyhow!("the request was cancelled"));
             }
         };
-        *self
-            .passkey_prompt
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = None;
+        drop(prompt);
         let key = match unsealed? {
             Ok(key) => key,
             Err(error)

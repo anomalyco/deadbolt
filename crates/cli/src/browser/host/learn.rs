@@ -15,7 +15,8 @@ const LEARN_LOG_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// The most of a log one `learn-read` answers: escaped, well under `MAX_REPLY`.
 pub(super) const LEARN_READ: u64 = 256 * 1024;
 
-/// it: it names the log file, so nothing else gets near the path.
+/// Whether `session` is a lowercase UUID: it names the log file, so nothing
+/// else gets near the path.
 pub(super) fn learn_session(session: &str) -> bool {
     session.len() == 36
         && session.bytes().enumerate().all(|(i, b)| match i {

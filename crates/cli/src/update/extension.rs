@@ -9,7 +9,7 @@ use url::Url;
 use super::protocol::{Decision, Running, Target, decide};
 use super::replace::{refuse_foreign_root, stage_beside};
 use super::service::{Manifest, SERVICE, Service};
-use super::state::{UpdateState, check_sequence};
+use super::state::{UpdateState, record_sequence, verify_sequence};
 use crate::config::ExtensionDir;
 
 /// The release service target of the `extension` artifact.
@@ -150,7 +150,7 @@ pub(super) async fn extension(
         bail!("the service answered 304 to a manifest request without an ETag");
     };
     let (url, text) = (manifest.url, manifest.text);
-    check_sequence(state, "extension", channel, &text, allow_rollback)?;
+    let sequence = verify_sequence(state, "extension", channel, &text, allow_rollback)?;
     let mut available = false;
     let mut failed = None;
     for entry in dirs {
@@ -166,6 +166,12 @@ pub(super) async fn extension(
             }
             Err(error) => return Err(error),
         }
+    }
+    // Only an install raises the floor, never a check or a release that was
+    // already in place. A partial multi-directory install still records the
+    // sequence it did install.
+    if available && !check {
+        record_sequence(state, "extension", channel, sequence)?;
     }
     match failed {
         Some(error) => Err(error.context("updating the browser extensions")),

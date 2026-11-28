@@ -60,8 +60,8 @@ pub enum Change {
     /// Sets or clears the item's name.
     Name(Option<String>),
     /// Marks the item deleted, keeping its fields. `at` is when, in seconds
-    /// since the Unix epoch on the deleting device's clock, for showing and
-    /// ordering deleted items; `None` in deletes written before it was kept.
+    /// since the Unix epoch on the deleting device's clock; only the v1
+    /// migration carries it, since a v2 delete is stamped by its own frame.
     /// A later [`Change::Restore`] or edit brings the item back.
     Delete { at: Option<u64> },
     /// Sets or clears where the item is mirrored from.

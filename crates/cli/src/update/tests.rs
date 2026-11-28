@@ -806,7 +806,7 @@ fn unreadable_sequence_state_is_not_a_fresh_install() {
         std::fs::write(&path, invalid).unwrap();
         for allow in [false, true] {
             let error =
-                check_sequence(&state, "cli", "stable", &manifest(100, false), allow).unwrap_err();
+                verify_sequence(&state, "cli", "stable", &manifest(100, false), allow).unwrap_err();
             let message = format!("{error:#}");
             assert!(message.contains(path.to_str().unwrap()), "{message}");
             assert!(message.contains("trusted backup"), "{message}");
@@ -820,7 +820,7 @@ fn unreadable_sequence_state_is_not_a_fresh_install() {
     std::fs::remove_file(&path).unwrap();
     std::fs::create_dir(&path).unwrap();
     let zero = manifest(100, false).replace("\"sequence\":7", "\"sequence\":0");
-    let error = check_sequence(&state, "cli", "stable", &zero, false).unwrap_err();
+    let error = verify_sequence(&state, "cli", "stable", &zero, false).unwrap_err();
     assert!(format!("{error:#}").contains("trusted backup"));
     assert!(path.is_dir());
 }
@@ -833,12 +833,13 @@ fn empty_sequence_state_initializes_like_missing_state() {
         let path = dir.path().join("release-sequences.json");
         std::fs::write(&path, "").unwrap();
         let zero = manifest(100, false).replace("\"sequence\":7", "\"sequence\":0");
-        check_sequence(&state, "cli", "stable", &zero, allow).unwrap();
-        check_sequence(&state, "cli", "stable", &manifest(100, false), allow).unwrap();
+        verify_sequence(&state, "cli", "stable", &zero, allow).unwrap();
+        verify_sequence(&state, "cli", "stable", &manifest(100, false), allow).unwrap();
+        record_sequence(&state, "cli", "stable", 7).unwrap();
         let seen: BTreeMap<String, u64> =
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(seen, BTreeMap::from([("cli/stable".into(), 7)]));
-        assert!(check_sequence(&state, "cli", "stable", &zero, false).is_err());
+        assert!(verify_sequence(&state, "cli", "stable", &zero, false).is_err());
     }
 }
 
@@ -847,7 +848,8 @@ fn sequence_state_stays_locked_until_the_update_finishes() {
     let dir = tempfile::tempdir().unwrap();
     let state = UpdateState::open(dir.path()).unwrap();
     assert!(UpdateState::open(dir.path()).is_err());
-    check_sequence(&state, "cli", "stable", &manifest(100, false), false).unwrap();
+    verify_sequence(&state, "cli", "stable", &manifest(100, false), false).unwrap();
+    record_sequence(&state, "cli", "stable", 7).unwrap();
     // Atomic replacement of the state file must not release the lock.
     assert!(UpdateState::open(dir.path()).is_err());
     // A concurrent process launch can inherit this open file description
@@ -860,7 +862,7 @@ fn sequence_state_stays_locked_until_the_update_finishes() {
     drop(inherited);
     assert!(UpdateState::open(dir.path()).is_err());
     let older = manifest(100, false).replace("\"sequence\":7", "\"sequence\":6");
-    assert!(check_sequence(&state, "cli", "stable", &older, false).is_err());
+    assert!(verify_sequence(&state, "cli", "stable", &older, false).is_err());
 }
 
 #[test]
@@ -868,7 +870,8 @@ fn rejected_manifests_leave_sequence_state_unchanged() {
     let dir = tempfile::tempdir().unwrap();
     let state = UpdateState::open(dir.path()).unwrap();
     let good = manifest(100, false);
-    check_sequence(&state, "cli", "stable", &good, false).unwrap();
+    verify_sequence(&state, "cli", "stable", &good, false).unwrap();
+    record_sequence(&state, "cli", "stable", 7).unwrap();
     let path = dir.path().join("release-sequences.json");
     let original = std::fs::read(&path).unwrap();
     let high = good.replace("\"sequence\":7", "\"sequence\":999");
@@ -880,7 +883,7 @@ fn rejected_manifests_leave_sequence_state_unchanged() {
         "not json".to_string(),
     ] {
         for allow in [false, true] {
-            assert!(check_sequence(&state, "cli", "stable", &invalid, allow).is_err());
+            assert!(verify_sequence(&state, "cli", "stable", &invalid, allow).is_err());
             assert_eq!(std::fs::read(&path).unwrap(), original);
         }
     }
@@ -895,7 +898,9 @@ fn refuses_older_manifests_unless_asked() {
         text["artifact"] = artifact.into();
         text["channel"] = channel.into();
         text["sequence"] = sequence.into();
-        check_sequence(&state, artifact, channel, &text.to_string(), allow)
+        let text = text.to_string();
+        verify_sequence(&state, artifact, channel, &text, allow)?;
+        record_sequence(&state, artifact, channel, sequence)
     };
     check("cli", "dev", 0, false).unwrap();
     check("cli", "dev", 5, false).unwrap();
@@ -918,6 +923,24 @@ fn refuses_older_manifests_unless_asked() {
             ("extension/dev".into(), 1),
         ])
     );
+}
+
+#[test]
+fn a_check_never_raises_the_replay_floor() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = UpdateState::open(dir.path()).unwrap();
+    let path = dir.path().join("release-sequences.json");
+    verify_sequence(&state, "cli", "stable", &manifest(100, false), false).unwrap();
+    assert!(!path.exists());
+    record_sequence(&state, "cli", "stable", 7).unwrap();
+    let floor = std::fs::read(&path).unwrap();
+    // A newer manifest that is only checked, or whose confirmation is
+    // declined, must leave the floor for the next install.
+    let newer = manifest(100, false).replace("\"sequence\":7", "\"sequence\":9");
+    verify_sequence(&state, "cli", "stable", &newer, false).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), floor);
+    record_sequence(&state, "cli", "stable", 9).unwrap();
+    assert_ne!(std::fs::read(&path).unwrap(), floor);
 }
 
 #[test]

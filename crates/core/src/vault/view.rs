@@ -112,9 +112,8 @@ pub(crate) fn item(id: ItemId, state: &ItemState) -> Item {
     };
     let password = password_field(state);
     for (name, reg) in &state.fields {
-        if let Some(tag) = name.strip_prefix(TAG) {
+        if name.starts_with(TAG) {
             // Add wins: any standing add keeps the tag; the latest add spells it.
-            let _ = tag;
             if let Some(spelling) = reg.writes().iter().rev().find_map(|w| w.value.as_ref()) {
                 out.tags.insert(spelling.value.clone());
             }

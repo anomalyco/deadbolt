@@ -1,7 +1,6 @@
 //! Daemon status handshake and change-stream watcher for the native messaging host.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use tokio::sync::mpsc;
@@ -16,6 +15,22 @@ use crate::protocol::Change as DaemonChange;
 
 /// How often to look for a daemon to watch while none runs.
 pub(super) const RECONNECT: Duration = Duration::from_secs(2);
+
+/// Whether the watcher must say `started` when it next finds a daemon.
+/// The lock is held across a `hello` that may start one, so the watcher
+/// reads its answer only once hello knows it.
+pub(super) struct Announce(tokio::sync::Mutex<bool>);
+
+impl Announce {
+    pub(super) fn new(announced: bool) -> Self {
+        Self(tokio::sync::Mutex::new(announced))
+    }
+
+    /// Locks the state: a caller may hold it across a `hello`.
+    pub(super) async fn lock(&self) -> tokio::sync::MutexGuard<'_, bool> {
+        self.0.lock().await
+    }
+}
 
 /// Starts the daemon if none runs, never unlocking it.
 /// Also whether a daemon answered.
@@ -54,7 +69,7 @@ pub(super) async fn hello(paths: &Paths) -> (Body, bool) {
 pub(super) async fn watch(
     paths: Paths,
     frames: mpsc::Sender<Zeroizing<Vec<u8>>>,
-    announce: Arc<AtomicBool>,
+    announce: Arc<Announce>,
     reconnect: Duration,
 ) {
     let push = |change: Change| {
@@ -89,7 +104,13 @@ pub(super) async fn watch(
                 match stream.next().await {
                     Ok(Some(DaemonChange::Watching)) => {
                         watching = true;
-                        if announce.swap(false, Ordering::SeqCst) && !push(Change::Started).await {
+                        // Taken under the lock: a hello in flight keeps the
+                        // watcher from announcing a daemon it never started.
+                        let announced = {
+                            let mut armed = announce.lock().await;
+                            std::mem::take(&mut *armed)
+                        };
+                        if announced && !push(Change::Started).await {
                             return;
                         }
                     }
@@ -105,7 +126,7 @@ pub(super) async fn watch(
                 }
             }
             if watching {
-                announce.store(true, Ordering::SeqCst);
+                *announce.lock().await = true;
                 if !stopped && !push(Change::Stopped).await {
                     return;
                 }
