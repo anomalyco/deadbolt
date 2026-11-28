@@ -350,6 +350,38 @@ describe("a form", () => {
     expect(plan()).toBe("kind")
   })
 
+  test("credential-method submit labels (Continue with Email, Sign In With Email) submit, while OAuth/SSO labels refuse", () => {
+    for (const label of ["Continue with Email", "Sign In With Email", "Log in with email", "Continue with password", "Sign in with username"]) {
+      page(`<form method="post" action="/session"><input name="email" autocomplete="username"><button type="submit">${label}</button></form>`)
+      fill("input[name=email]", "alex@acme.test")
+      expect(typeof plan(true)).toBe("object")
+    }
+    for (const label of ["Continue with Google", "Continue with Apple", "Continue with GitHub", "Sign in with SSO", "Sign in with passkey"]) {
+      page(`<form method="post" action="/session"><input name="email" autocomplete="username"><button type="submit">${label}</button></form>`)
+      fill("input[name=email]", "alex@acme.test")
+      expect(plan(true)).toBe("button")
+    }
+  })
+
+  test("a <form method=dialog> with no action submits without holding native close, while action or formmethod='' refuses", () => {
+    page(`<form method="dialog"><input name="email" autocomplete="username"><input type="password" name="password" autocomplete="current-password"><button type="submit">Sign in</button></form>`)
+    fill("input[name=email]", "alex@acme.test")
+    fill("input[name=password]", "correct horse")
+    const p = plan(true)
+    expect(typeof p).toBe("object")
+    if (typeof p === "object") expect(p.scripted).toBeUndefined()
+
+    page(`<form method="dialog" action="/somewhere"><input name="email" autocomplete="username"><input type="password" name="password" autocomplete="current-password"><button type="submit">Sign in</button></form>`)
+    fill("input[name=email]", "alex@acme.test")
+    fill("input[name=password]", "correct horse")
+    expect(plan(true)).toBe("destination")
+
+    page(`<form method="dialog"><input name="email" autocomplete="username"><input type="password" name="password" autocomplete="current-password"><button type="submit" formmethod="">Sign in</button></form>`)
+    fill("input[name=email]", "alex@acme.test")
+    fill("input[name=password]", "correct horse")
+    expect(plan(true)).toBe("destination")
+  })
+
   test("Deadbolt's own pill over a narrow field doesn't block submit, while another overlay still does", () => {
     page(form(`method="post" action="/session"`))
     fill("input[name=username]", "alex")

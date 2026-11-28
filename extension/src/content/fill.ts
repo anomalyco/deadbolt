@@ -371,7 +371,73 @@ function alpha(color: string): number {
   return 1
 }
 
-const GRAPHIC = new Set(["IMG", "VIDEO", "CANVAS", "IFRAME", "EMBED", "OBJECT", "INPUT", "TEXTAREA", "SELECT", "BUTTON", "METER", "PROGRESS"])
+const GRAPHIC = new Set(["IMG", "VIDEO", "IFRAME", "EMBED", "OBJECT", "INPUT", "TEXTAREA", "SELECT", "BUTTON", "METER", "PROGRESS"])
+const CLIPS = /^(hidden|clip|scroll|auto)$/
+
+/** Whether any border or padding on `style` is non-zero (shifting a canvas's bitmap inside its border box). */
+function hasBoxInset(style: CSSStyleDeclaration): boolean {
+  return (["top", "right", "bottom", "left"] as const).some(
+    (s) => (parseFloat(style.getPropertyValue(`padding-${s}`)) || 0) > 0 || (parseFloat(style.getPropertyValue(`border-${s}-width`)) || 0) > 0,
+  )
+}
+
+/**
+ * Whether a `<canvas>` draws a non-transparent pixel at viewport point `(x, y)`.
+ * Uses `HTMLCanvasElement.prototype.getContext.call(canvas, "2d")`: per HTML
+ * spec §4.12.5.1, this returns `null` (no side effects) on WebGL/WebGPU/bitmap
+ * canvases and throws `InvalidStateError` on transferred `OffscreenCanvas`es,
+ * failing closed (`true`) for all of them. Also fails closed on CSS transforms,
+ * filters, non-fill `object-fit`, padding/borders, or tainted canvases.
+ */
+function canvasPaintsAt(canvas: HTMLCanvasElement, own: CSSStyleDeclaration, r: DOMRect, x: number, y: number): boolean {
+  if (canvas.width <= 0 || canvas.height <= 0 || r.width <= 0 || r.height <= 0) return false
+  if ((own.objectFit || "fill") !== "fill" || (own.filter || "none") !== "none" || hasBoxInset(own)) return true
+  for (let n: Element | null | undefined = canvas; n; n = renderedParent(n)) {
+    if (transformed(n === canvas ? own : getComputedStyle(n))) return true
+  }
+  const sx = Math.max(0, Math.min(canvas.width - 1, Math.floor(((x - r.left) / r.width) * canvas.width)))
+  const sy = Math.max(0, Math.min(canvas.height - 1, Math.floor(((y - r.top) / r.height) * canvas.height)))
+  try {
+    const ctx2d = HTMLCanvasElement.prototype.getContext.call(canvas, "2d") as CanvasRenderingContext2D | null
+    if (!ctx2d) return true
+    return ctx2d.getImageData(sx, sy, 1, 1).data[3] >= 25
+  } catch {
+    return true
+  }
+}
+
+/**
+ * Whether an enclosing overflow clip strictly prevents `e` from painting at
+ * `(x, y)`. Inner SVG descendants (not `<svg>` itself, which honours CSS
+ * `position`) cannot escape their enclosing `<svg>` viewport; HTML elements
+ * and outermost `<svg>`s stop at `position: absolute` / `fixed` escapes.
+ * Skips `<html>`/`<body>`, non-clipping `inline`/`contents` boxes, and
+ * `overflow: clip` with a positive `overflow-clip-margin`.
+ */
+function clippedAwayFrom(e: Element, x: number, y: number): boolean {
+  const isInnerSvg = e instanceof SVGElement && !(e instanceof SVGSVGElement)
+  if (!isInnerSvg) {
+    const pos = getComputedStyle(e).position
+    if (pos === "absolute" || pos === "fixed") return false
+  }
+  let escaped = false
+  for (let a = renderedParent(e); a; a = renderedParent(a)) {
+    if (a === document.documentElement || a === document.body) continue
+    const cs = getComputedStyle(a)
+    if (cs.display !== "contents" && cs.display !== "inline" && ((isInnerSvg && a instanceof SVGSVGElement) || !escaped)) {
+      const margin = parseFloat(cs.getPropertyValue("overflow-clip-margin")) || 0
+      const clipAxis = (ov: string) => CLIPS.test(ov) && (ov !== "clip" || margin <= 0)
+      const cx = clipAxis(cs.overflowX)
+      const cy = clipAxis(cs.overflowY)
+      if (cx || cy) {
+        const r = a.getBoundingClientRect()
+        if ((cx && (x < r.left || x > r.right)) || (cy && (y < r.top || y > r.bottom))) return true
+      }
+    }
+    if (cs.position === "absolute" || cs.position === "fixed") escaped = true
+  }
+  return false
+}
 
 const within = (r: Box, x: number, y: number, by = 0) => x >= r.left - by && x <= r.right + by && y >= r.top - by && y <= r.bottom + by
 
@@ -466,6 +532,10 @@ function faded(h: Element, own: CSSStyleDeclaration): boolean {
 function paints(h: Element, x: number, y: number): boolean {
   const own = getComputedStyle(h)
   if (faded(h, own)) return false
+  if (h instanceof HTMLCanvasElement) {
+    const r = h.getBoundingClientRect()
+    return opaqueStyle(own, { el: h, r, x, y }) || pseudoPaints(h) || canvasPaintsAt(h, own, r, x, y)
+  }
   if (GRAPHIC.has(h.tagName) || h instanceof SVGElement) return true
   return opaqueStyle(own, { el: h, r: h.getBoundingClientRect(), x, y }) || textAt(h, x, y, own) || pseudoPaints(h)
 }
@@ -514,7 +584,7 @@ function shadows(list: string): Array<{ alpha: number; lengths: number[]; inset:
  * not (nearly) transparent counts; where shadows of text or content fall
  * is taken as anywhere within their reach.
  */
-function overflowPaintAt(style: CSSStyleDeclaration, r: DOMRect, x: number, y: number, ancestor: boolean): boolean {
+function overflowPaintAt(e: Element, style: CSSStyleDeclaration, r: DOMRect, x: number, y: number, ancestor: boolean): boolean {
   const outline = style.getPropertyValue("outline-style")
   if (outline && !/none|hidden/.test(outline) && alpha(style.getPropertyValue("outline-color")) >= 0.1) {
     const w = parseFloat(style.getPropertyValue("outline-width")) || 0
@@ -522,8 +592,10 @@ function overflowPaintAt(style: CSSStyleDeclaration, r: DOMRect, x: number, y: n
     if (w > 0 && within(r, x, y, o + w) && !within(r, x, y, o)) return true
   }
   if (ancestor) return false
-  // An SVG filter can draw anything anywhere (feFlood, feOffset): fails closed.
-  if (/url\(/.test(style.getPropertyValue("filter")) && r.width > 0 && r.height > 0) return true
+  // An SVG filter can draw anything anywhere (feFlood, feOffset): fails closed
+  // unless an enclosing overflow clip (e.g. a small Figma SVG icon elsewhere)
+  // keeps it off (x, y).
+  if (/url\(/.test(style.getPropertyValue("filter")) && r.width > 0 && r.height > 0 && !clippedAwayFrom(e, x, y)) return true
   const reflect = reflection(style.getPropertyValue("-webkit-box-reflect"), r)
   if (reflect && within(reflect, x, y)) return true
   if (within(r, x, y)) return false
@@ -731,7 +803,7 @@ function paintedOver(el: Element, root: Document | ShadowRoot, x: number, y: num
         }
         // The field's own outline counts as one over it; its shadows are outside it.
         const ancestor = holds(e, el)
-        if (overflowPaintAt(style, rect, x, y, ancestor) && !faded(e, style)) return true
+        if (overflowPaintAt(e, style, rect, x, y, ancestor) && !faded(e, style)) return true
         if (thorough && ["::before", "::after"].some((p) => {
           const s = getComputedStyle(e, p)
           return stuck(s) && pseudoDraws(s)
