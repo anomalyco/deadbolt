@@ -349,6 +349,27 @@ describe("a form", () => {
     fill("input[name=confirm]", "x")
     expect(plan()).toBe("kind")
   })
+
+  test("Deadbolt's own pill over a narrow field doesn't block submit, while another overlay still does", () => {
+    page(form(`method="post" action="/session"`))
+    fill("input[name=username]", "alex")
+    fill("input[name=password]", "correct horse")
+    const pill = document.createElement("div")
+    const other = document.createElement("div")
+    const prevPoint = document.elementFromPoint
+    const prevPoints = document.elementsFromPoint
+    document.elementFromPoint = () => pill
+    document.elementsFromPoint = () => (measured ? [pill, measured] : [pill])
+    try {
+      const scan = scanPage()
+      expect(submitPlan({ kind: scan.kind, fields: scan.fields, submit: scan.submit, first: true })).toBe("values")
+      expect(submitPlan({ kind: scan.kind, fields: scan.fields, submit: scan.submit, first: true, ours: other })).toBe("values")
+      expect(typeof submitPlan({ kind: scan.kind, fields: scan.fields, submit: scan.submit, first: true, ours: pill })).toBe("object")
+    } finally {
+      document.elementFromPoint = prevPoint
+      document.elementsFromPoint = prevPoints
+    }
+  })
 })
 
 describe("accountChip", () => {

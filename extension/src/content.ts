@@ -15,7 +15,7 @@ import { readSubmitted } from "./content/formfill"
 import { manualFields, withManual } from "./content/manual"
 import { ownValue, rendered, trackUserInput } from "./content/fill"
 import { generatedId } from "./content/generate"
-import { closeMenu, initMenu, markSubmitted, menuHost, noteSubmitGesture, refreshMenu, send, stepped } from "./content/inline"
+import { closeMenu, initMenu, markSubmitted, menuHost, noteSubmitGesture, ownPill, refreshMenu, send, stepped } from "./content/inline"
 import { initLearn, learnScanned } from "./content/learn"
 import { formFailed, noteSubmitShell, pageFacts } from "./content/outcome"
 import { initPasskeyChannel } from "./content/passkeys"
@@ -563,7 +563,7 @@ async function sessionSubmit(message: Extract<ToContent, { type: "db:signin-subm
   const plan = (): SubmitPlan | null => {
     refresh()
     if (!isTop || !offerSignIn || document.hidden || formId !== message.form || sessionSubmitted === formId) return null
-    const p = submitPlan({ kind, fields, submit: submitControl, first: message.first === true, account: message.account })
+    const p = submitPlan({ kind, fields, submit: submitControl, first: message.first === true, account: message.account, ours: ownPill() })
     return typeof p === "string" ? null : p
   }
   const before = plan()
