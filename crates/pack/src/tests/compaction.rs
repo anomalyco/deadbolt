@@ -1,7 +1,9 @@
 use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex};
 
 use super::{EPOCH_KEY, frame, logical, pack_input};
-use crate::{Error, MemBlocks, Result, VaultDir, VaultReader};
+use crate::blocks::{MemLock, MemReader};
+use crate::{Blocks, Error, MemBlocks, Result, VaultDir, VaultReader};
 
 fn members() -> Vec<Vec<u8>> {
     vec![b"member-0".to_vec(), b"member-1".to_vec()]
@@ -37,7 +39,7 @@ fn base(compacted: bool) -> (MemBlocks, BTreeSet<Vec<u8>>) {
 
 /// Opens and compacts: all but the last two frames into the pack, those two
 /// carried into the new WAL.
-fn compact_all(blocks: &MemBlocks) -> Result<()> {
+fn compact_all<B: Blocks + Clone>(blocks: &B) -> Result<()> {
     let (mut dir, loaded) = VaultDir::open(blocks.clone())?;
     let all: Vec<Vec<u8>> = logical(loaded.pack.as_ref(), &loaded.wal)
         .into_iter()
@@ -172,6 +174,90 @@ fn the_named_compaction_crash_states_open_correctly() {
         ["gen-2.pack", "members.log", "wal-1.log", "wal-2.log"]
     );
     check_open(&after, &expected, "gen-1 deleted, wal-1 kept");
+}
+
+/// A [`Blocks`] that fails one named `create_new` once, as a full disk
+/// would, then works again.
+#[derive(Clone)]
+struct FullDiskOnce {
+    blocks: MemBlocks,
+    fail: Arc<Mutex<Option<String>>>,
+}
+
+impl FullDiskOnce {
+    fn new(blocks: MemBlocks, fail: &str) -> Self {
+        Self {
+            blocks,
+            fail: Arc::new(Mutex::new(Some(fail.to_owned()))),
+        }
+    }
+}
+
+impl Blocks for FullDiskOnce {
+    type Reader = MemReader;
+    type Lock = MemLock;
+
+    fn create_new(&self, name: &str, bytes: &[u8]) -> Result<()> {
+        let mut fail = self.fail.lock().unwrap();
+        if fail.as_deref() == Some(name) {
+            fail.take();
+            return Err(Error::Io {
+                name: name.to_owned(),
+                source: std::io::Error::other("no space left on device"),
+            });
+        }
+        drop(fail);
+        self.blocks.create_new(name, bytes)
+    }
+
+    fn append_sync(&self, name: &str, bytes: &[u8]) -> Result<u64> {
+        self.blocks.append_sync(name, bytes)
+    }
+
+    fn open_read(&self, name: &str) -> Result<MemReader> {
+        self.blocks.open_read(name)
+    }
+
+    fn list_prefix(&self, prefix: &str) -> Result<Vec<String>> {
+        self.blocks.list_prefix(prefix)
+    }
+
+    fn delete(&self, name: &str) -> Result<bool> {
+        self.blocks.delete(name)
+    }
+
+    fn truncate_tail(&self, name: &str, len: u64) -> Result<()> {
+        self.blocks.truncate_tail(name, len)
+    }
+
+    fn try_lock_writer(&self) -> Result<MemLock> {
+        self.blocks.try_lock_writer()
+    }
+}
+
+/// A WAL write that fails after the pack landed must not wedge the writer:
+/// retrying writes the next generation instead of finding the pack there.
+#[test]
+fn a_failed_wal_write_does_not_wedge_the_next_compaction() {
+    let (base, expected) = base(true);
+    let blocks = FullDiskOnce::new(base.reboot(), "wal-2.log");
+    let (mut dir, loaded) = VaultDir::open(blocks.clone()).unwrap();
+    let all: Vec<Vec<u8>> = logical(loaded.pack.as_ref(), &loaded.wal)
+        .into_iter()
+        .collect();
+    let split = all.len().saturating_sub(2);
+    assert!(matches!(
+        dir.compact(pack_input(&all[..split]), &EPOCH_KEY, &all[split..]),
+        Err(Error::Io { .. })
+    ));
+    assert_eq!(dir.next_generation(), 3, "past the pack that landed");
+    // The same writer retries: `gen-2.pack` must not make it fail.
+    dir.compact(pack_input(&all[..split]), &EPOCH_KEY, &all[split..])
+        .unwrap();
+    drop(dir);
+    let after = blocks.blocks.reboot();
+    assert_eq!(after.names(), ["gen-3.pack", "members.log", "wal-3.log"]);
+    check_open(&after, &expected, "after a failed WAL and a retry");
 }
 
 #[test]

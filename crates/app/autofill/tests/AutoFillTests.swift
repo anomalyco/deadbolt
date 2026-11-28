@@ -216,6 +216,17 @@ private func testUnitAndWire() async throws {
     try check(domainErr.extensionErrorCodeForInteractiveRequest == .credentialIdentityNotFound)
     try check(DaemonCallError.cancelled.extensionErrorCodeForInteractiveRequest == .userCanceled)
 
+    // A local `CallHandle` cancel is not the daemon's biometric cancel: the
+    // passphrase path or a dismissed sheet must not reseed the status.
+    try check(DaemonCallError.cancelled.isLocalCancelled)
+    try check(!DaemonCallError.cancelled.isBiometricCancelled)
+    let biometricCancel = DaemonCallError.daemonError(
+        code: .cancelled,
+        message: "Touch ID prompt was cancelled."
+    )
+    try check(biometricCancel.isBiometricCancelled)
+    try check(!biometricCancel.isLocalCancelled)
+
     // IdentitySyncer hash deduplication & 0600 file permissions.
     let hashFile = tmp.appendingPathComponent("identities.hash")
     let hashStore = FileIdentityHashStore(fileURL: hashFile)

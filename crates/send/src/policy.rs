@@ -17,18 +17,6 @@ pub enum State {
     Revoked,
 }
 
-impl State {
-    /// `open`, `picked-up`, `expired` or `revoked`.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Open => "open",
-            Self::PickedUp => "picked-up",
-            Self::Expired => "expired",
-            Self::Revoked => "revoked",
-        }
-    }
-}
-
 /// Why an open was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {

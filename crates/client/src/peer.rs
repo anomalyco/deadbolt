@@ -40,13 +40,13 @@ impl Peer {
         Ok(Self::from_token(token))
     }
 
-    /// An audit token's fields: euid at 1, pid at 5, pid version at 7.
+    /// An audit token's fields, read through [`deadbolt_os`]'s accessors.
     pub fn from_token(token: [u32; 8]) -> Peer {
         Peer {
-            pid: token[5],
-            uid: token[1],
+            pid: deadbolt_os::net::audit_token_pid(&token),
+            uid: deadbolt_os::net::audit_token_euid(&token),
             token: Some(token),
-            pid_version: Some(u64::from(token[7])),
+            pid_version: Some(u64::from(deadbolt_os::net::audit_token_pidver(&token))),
         }
     }
 

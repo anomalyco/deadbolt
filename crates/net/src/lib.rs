@@ -52,8 +52,30 @@ pub use sync::{INBOUND_SYNC_TIMEOUT, SyncConnection, SyncHandler, SyncOutcome};
 
 /// ALPN of the sync protocol. Membership-gated.
 pub const SYNC_ALPN: &[u8] = b"deadbolt/sync/1";
+
+/// The one pairing version literal, which every pairing label takes.
+macro_rules! pair_version {
+    () => {
+        "3"
+    };
+}
+
+/// The pairing protocol version, the one literal every pairing label takes:
+/// the ALPN and transcript ([`PAIR_LABEL`]), the keying-material exporter
+/// ([`PAIR_EXPORTER_LABEL`]) and the rendezvous salt ([`PAIR_SALT`]).
+pub const PAIR_VERSION: &str = pair_version!();
+
+/// `deadbolt/pair/<PAIR_VERSION>`: the pairing ALPN and the transcript's
+/// domain separation.
+pub const PAIR_LABEL: &str = concat!("deadbolt/pair/", pair_version!());
 /// ALPN of the pairing protocol. Only accepted while a pairing code is outstanding.
-pub const PAIR_ALPN: &[u8] = b"deadbolt/pair/3";
+pub const PAIR_ALPN: &[u8] = PAIR_LABEL.as_bytes();
+/// The label of the QUIC keying material the pairing transcript exports.
+pub(crate) const PAIR_EXPORTER_LABEL: &[u8] =
+    concat!("EXPORTER-deadbolt-pair-v", pair_version!()).as_bytes();
+/// The Argon2 salt prefix of a code's rendezvous key, before its bucket.
+pub(crate) const PAIR_SALT: &[u8] =
+    concat!("deadbolt/pair/", pair_version!(), " rendezvous").as_bytes();
 
 /// A device's Ed25519 public key, which is also its iroh endpoint id.
 pub type PeerId = [u8; 32];

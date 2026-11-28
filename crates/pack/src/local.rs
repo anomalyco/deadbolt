@@ -33,6 +33,7 @@
 //! comparison and the self-rollback check cover that case.
 
 use std::cmp::Ordering;
+#[cfg(test)]
 use std::sync::{Mutex, PoisonError};
 
 use zeroize::Zeroizing;
@@ -114,11 +115,13 @@ impl RollbackAnchor for NoopAnchor {
 }
 
 /// An in-memory anchor that can fail its next store, for crash tests.
+#[cfg(test)]
 #[derive(Debug, Default)]
 pub struct MemAnchor {
     state: Mutex<(Option<RollbackToken>, bool)>,
 }
 
+#[cfg(test)]
 impl MemAnchor {
     pub fn new() -> Self {
         Self::default()
@@ -139,6 +142,7 @@ impl MemAnchor {
     }
 }
 
+#[cfg(test)]
 impl RollbackAnchor for MemAnchor {
     fn load(&self) -> Result<Option<RollbackToken>> {
         Ok(self.token())

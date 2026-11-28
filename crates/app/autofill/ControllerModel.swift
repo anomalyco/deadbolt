@@ -284,9 +284,19 @@ public final class AutoFillControllerModel {
                 await self.resumeAfterUnlock()
             } catch let err as DaemonCallError {
                 self.touchIdInFlight = false
-                if !err.isBiometricCancelled {
+                if !err.isBiometricCancelled, !err.isLocalCancelled {
                     self.unlockError = err.userFacingUnlockMessage
                 }
+                if err.isLocalCancelled {
+                    // A local cancel (the sheet going away) already shut the
+                    // prompt down; only redraw, never re-poll the status.
+                    self.refreshLockedScreen()
+                    return
+                }
+                // The status read drives the next step. Once this task is
+                // cancelled, a fill has finished, or a passphrase unlock is
+                // running, something else owns that step and must not race it.
+                guard !Task.isCancelled, !self.finished, !self.unlocking else { return }
                 await self.refreshStatusAfterFailedBiometric()
             } catch {
                 self.touchIdInFlight = false
@@ -431,7 +441,13 @@ public final class AutoFillControllerModel {
         } catch let err as DaemonCallError {
             touchIdInFlight = false
             if err.isBiometricCancelled {
+                guard !Task.isCancelled, !finished, !unlocking else { return }
                 await refreshStatusAfterFailedBiometric()
+                return
+            }
+            if err.isLocalCancelled {
+                // `submitPassphrase`, `cancelByUser` or the sheet going
+                // away cancelled this call; each drives the next step.
                 return
             }
             switch err {
@@ -609,7 +625,7 @@ public final class AutoFillControllerModel {
                 )
             } catch let err as DaemonCallError {
                 self.filling = false
-                if err.isBiometricCancelled {
+                if err.isBiometricCancelled || err.isLocalCancelled {
                     self.notify()
                     return
                 }

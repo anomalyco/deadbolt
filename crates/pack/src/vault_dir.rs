@@ -197,11 +197,14 @@ impl<B: Blocks> VaultDir<B> {
         self.blocks.create_new(&names::gen_pack(m), bytes)?;
         // 2. The new WAL with the carried tail, synced in one write: torn, it
         //    is cut back on open, and the old WAL still holds those frames.
-        let mut tail = Vec::new();
-        for frame in carried {
-            tail.extend(log::encode(frame)?);
+        if let Err(err) = self.write_wal(m, carried) {
+            // `gen-m.pack` landed but its WAL did not. W3 opens the pair to the
+            // same frames (the old WALs still hold the tail), but a retry at
+            // this generation would find the pack already there. Move past it
+            // so the retry writes `gen-(m+1)` and deletes it with the rest.
+            self.next_gen = m + 1;
+            return Err(err);
         }
-        self.blocks.create_new(&names::wal_log(m), &tail)?;
         self.generation = Some(m);
         self.next_gen = m + 1;
         // 3. Everything older, including packs a crash left unverifiable.
@@ -218,6 +221,15 @@ impl<B: Blocks> VaultDir<B> {
             self.blocks.delete(&names::wal_log(n))?;
         }
         Ok(())
+    }
+
+    /// Step 2 of W5: the new WAL, holding `carried`, synced in one write.
+    fn write_wal(&self, m: u64, carried: &[Vec<u8>]) -> Result<()> {
+        let mut tail = Vec::new();
+        for frame in carried {
+            tail.extend(log::encode(frame)?);
+        }
+        self.blocks.create_new(&names::wal_log(m), &tail)
     }
 
     /// Every carried frame is a record of some WAL on disk.

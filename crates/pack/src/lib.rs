@@ -46,6 +46,8 @@ pub use blocks::FsBlocks;
 pub use blocks::{BlockReader, Blocks, MemBlocks};
 pub use crypto::KEY_LEN;
 pub use error::{Error, Result};
-pub use local::{DeviceRoot, LocalState, MemAnchor, NoopAnchor, RollbackAnchor, RollbackToken};
+#[cfg(test)]
+pub use local::MemAnchor;
+pub use local::{DeviceRoot, LocalState, NoopAnchor, RollbackAnchor, RollbackToken};
 pub use pack::{PackHeader, PackId, PackInput, PackItem, PackKeys, PackReader, PackSummary};
 pub use vault_dir::{Loaded, VaultDir, VaultReader};

@@ -617,6 +617,40 @@ fn an_idle_stretch_before_a_copy_or_selection_keeps_its_full_window() {
     assert!(full.is_some());
 }
 
+/// A code request is tagged with the request sequence it was made under. A
+/// list refresh bumps that sequence, so the reply is dropped and the next
+/// tick must ask again instead of waiting on a request that can't land.
+#[test]
+fn a_code_request_superseded_by_a_refresh_is_asked_for_again() {
+    use crate::daemon::{Daemon, Job};
+
+    let mut rt = vault();
+    let (daemon, jobs, _) = Daemon::scripted();
+    rt.state.daemon = daemon;
+    rt.update(|s, tx| {
+        let otp = s.otp.as_mut().unwrap();
+        assert!(otp.code.is_some(), "the vault scene's login has a code");
+        otp.until = -1.0;
+        s.tick_code(s.clock, tx);
+    });
+    let asked = |jobs: &std::sync::mpsc::Receiver<Job>| -> Vec<u64> {
+        jobs.try_iter()
+            .filter_map(|job| match job {
+                Job::Code { seq, .. } => Some(seq),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(asked(&jobs), [rt.state.seq()], "one ask");
+
+    // A list lands with the same selection: it bumps `seq`, so the daemon's
+    // reply is tagged for an older request and dropped.
+    rt.update(|s, _| s.seq += 1);
+
+    rt.update(|s, tx| s.tick_code(s.clock, tx));
+    assert_eq!(asked(&jobs), [rt.state.seq()], "asked again, not wedged");
+}
+
 #[test]
 fn a_pre_refresh_item_reply_never_repopulates_the_cleared_cache() {
     let mut rt = vault();

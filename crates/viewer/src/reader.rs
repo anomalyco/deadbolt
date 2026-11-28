@@ -159,9 +159,13 @@ impl<R: BlockReader> PackViewer<R> {
     pub fn lookup_item(&self, item_id: &str) -> Result<Option<ViewerHit>> {
         let id = parse_item_id(item_id)?;
         for item in self.refs(&item_key(&id)) {
-            let head = self.read_head(&item)?;
-            if *head.id.as_bytes() == id {
-                return Ok(ViewerHit::from_head(&head));
+            // A deleted Head (or one that is no autofill item) is no hit:
+            // another entry filed under the same key may still be.
+            let Some(hit) = self.head(&item)? else {
+                continue;
+            };
+            if hit.item_id == crate::item::hex_id(&id) {
+                return Ok(Some(hit));
             }
         }
         Ok(None)
@@ -171,7 +175,11 @@ impl<R: BlockReader> PackViewer<R> {
     pub fn fill_secret(&self, item_id: &str) -> Result<ViewerSecret> {
         let id = parse_item_id(item_id)?;
         for item in self.refs(&item_key(&id)) {
-            let hit = self.head(&item)?.ok_or(ViewerError::NotFound)?;
+            // A Head that isn't shown (a deleted item) is no fill: another
+            // entry filed under the same key may still be.
+            let Some(hit) = self.head(&item)? else {
+                continue;
+            };
             if hit.item_id != crate::item::hex_id(&id) {
                 continue;
             }

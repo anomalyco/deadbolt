@@ -34,8 +34,10 @@ pub struct Otp {
     pub turns: u64,
     /// The countdown bar's rect, emptying linearly over the rest of the period.
     pub bar: rune::Tween<[f32; 4]>,
-    /// A request for the next code is out.
-    pub(super) fetching: bool,
+    /// The request sequence a code was asked for under: the reply is only
+    /// taken for the current `seq`, so a newer request (or a `seq` bumped by
+    /// a list refresh) can ask again instead of waiting forever.
+    pub(super) fetching_seq: Option<u64>,
     /// Copy the next code that lands: none was current when asked.
     pub(super) copy_next: bool,
     /// A wake is set for when the next is due.
@@ -54,7 +56,7 @@ impl Otp {
             valid_until: 0,
             turns: 0,
             bar: rune::Tween::linear([0.0; 4], [0.0, 0.0, 0.0, h], Duration::ZERO),
-            fetching: false,
+            fetching_seq: None,
             copy_next: false,
             woken: false,
         }
@@ -94,7 +96,7 @@ impl App {
     pub(crate) fn on_code(&mut self, result: Result<Code, Failure>, tx: &mut Tx) {
         let now = self.clock;
         let Some(otp) = &mut self.otp else { return };
-        otp.fetching = false;
+        otp.fetching_seq = None;
         let code = match result {
             Ok(code) => code,
             Err(failure) if failure.locked() => return self.on_locked(tx),
@@ -125,7 +127,7 @@ impl App {
             return;
         }
         let Some(otp) = &mut self.otp else { return };
-        if otp.fetching || otp.code.is_none() {
+        if otp.fetching_seq == Some(self.seq) || otp.code.is_none() {
             return;
         }
         let due = otp.until + CODE_SLACK;
@@ -135,7 +137,7 @@ impl App {
             }
             return;
         }
-        otp.fetching = true;
+        otp.fetching_seq = Some(self.seq);
         self.daemon.send(Job::Code {
             id: otp.item.clone(),
             seq: self.seq,
@@ -155,8 +157,8 @@ impl App {
             return None;
         }
         otp.copy_next = true;
-        if !otp.fetching {
-            otp.fetching = true;
+        if otp.fetching_seq != Some(self.seq) {
+            otp.fetching_seq = Some(self.seq);
             self.daemon.send(Job::Code {
                 id: otp.item.clone(),
                 seq: self.seq,
