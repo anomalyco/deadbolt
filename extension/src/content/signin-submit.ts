@@ -23,10 +23,11 @@ import { deepQueryAll, openRoots } from "./shadow"
 
 declare const DEADBOLT_E2E: boolean | undefined
 
+const WITH_CRED = "(?:\\s+with\\s+(?:e-?mail|username|password))?"
 /** A step's submit button: signing in, going on, or confirming a code. */
-export const SUBMIT_LABEL = /^(sign\s?in|log\s?in|login|continue|next|verify|confirm(?: code)?|submit)$/i
+export const SUBMIT_LABEL = new RegExp(`^(?:(?:sign\\s?in|log\\s?in|login|continue)${WITH_CRED}|next|verify|confirm(?: code)?|submit)$`, "i")
 /** A first automatic step's button: signing in or going on, never confirming something. */
-const FIRST_LABEL = /^(sign\s?in|log\s?in|login|continue|next)$/i
+const FIRST_LABEL = new RegExp(`^(?:(?:sign\\s?in|log\\s?in|login|continue)${WITH_CRED}|next)$`, "i")
 /** Words of re-authentication or of an action to confirm, which a sign-in's first step doesn't carry. */
 const NOT_SIGN_IN = /\b(confirm (?:your )?(?:access|identity|password)|re-?enter|re-?authenticat\w*|sudo|delete|deleting|remove|close (?:your )?account|deactivate|withdraw\w*|transfer|payment|disable|turn off|unlink)\b/i
 const REGION = "dialog, [role=dialog], main, [role=main]"
@@ -103,7 +104,9 @@ const noAction = (action: string | null | undefined) => action == null || /^\s*#
  * on a form that names a route still goes there). React's <form onSubmit>.
  */
 export function scriptHandled(form: HTMLFormElement, control: HTMLButtonElement | HTMLInputElement | null): boolean {
-  if (form.hasAttribute("method") || control?.hasAttribute("formmethod")) return false
+  const fm = form.getAttribute("method")?.trim().toLowerCase()
+  const bm = control?.getAttribute("formmethod")?.trim().toLowerCase()
+  if ((fm && fm !== "dialog") || (bm && bm !== "dialog")) return false
   return noAction(control?.getAttribute("formaction")) && noAction(form.getAttribute("action"))
 }
 
@@ -170,8 +173,8 @@ function formScope(form: HTMLFormElement, fields: Field[], button: HTMLElement):
   // The browsing context it goes to: the submitter's, the form's, else the document's <base target>.
   const target = button.getAttribute("formtarget") ?? form.getAttribute("target") ?? document.querySelector("base[target]")?.getAttribute("target") ?? ""
   if (target && target !== "_self") return "destination"
-  // A sign-in posts; a GET form puts what it sends in the URL, unless its page's script submits it.
-  if (method !== "post") return method === "get" && scriptHandled(form, control) && !searchLike(form) ? null : "destination"
+  // A sign-in posts; a GET or dialog form is allowed only when its page's script handles submit.
+  if (method !== "post") return (method === "get" || method === "dialog") && scriptHandled(form, control) && !searchLike(form) ? null : "destination"
   const destination = button.getAttribute("formaction") ?? form.getAttribute("action") ?? location.href
   try {
     if (new URL(destination, document.baseURI).origin !== location.origin) return "destination"

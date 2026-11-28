@@ -196,6 +196,12 @@ const HIDDEN: Record<string, string> = {
   "reflect-cover": hiddenForm(coverField("inset:auto;left:-2px;right:-2px;top:calc(100% + 6px);height:calc(100% + 4px);background:#f4f4f5;-webkit-box-reflect:above 8px")),
   // A 1 px box whose SVG filter floods a region over the field.
   "svg-url-filter-cover": hiddenForm(coverField("inset:auto;left:0;top:0;width:1px;height:1px;filter:url(#flood)"), `<svg width="0" height="0" style="position:absolute"><filter id="flood" filterUnits="userSpaceOnUse" x="-20" y="-20" width="600" height="100"><feFlood flood-color="#f4f4f5"/></filter></svg>`),
+  // Not hidden: an off-field SVG icon with a Figma-style <g filter="url(#...)"> clipped by its <svg>.
+  "clipped-svg-icon-filter": hiddenForm(passwordField, `<svg width="24" height="24" style="position:fixed;bottom:8px;right:8px"><defs><filter id="icon-shadow"><feDropShadow dx="0" dy="1" stdDeviation="1"/></filter></defs><g filter="url(#icon-shadow)"><rect width="20" height="20" fill="#888"/></g></svg>`),
+  // Not hidden: a transparent pointer-events:none overlay canvas (Discord's confetti layer).
+  "empty-canvas-overlay": hiddenForm(passwordField, `<canvas width="1280" height="720" style="position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:9999"></canvas>`),
+  // Hidden: a pointer-events:none overlay canvas that actually paints opaque pixels over the field.
+  "painted-canvas-cover": hiddenForm(passwordField, `<canvas id="cov" width="1280" height="720" style="position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:9999"></canvas><script>const c=document.getElementById("cov").getContext("2d");c.fillStyle="#f4f4f5";c.fillRect(0,0,1280,720)</script>`),
 }
 
 /** The password field with its own label over it, 2 px bigger each way. */
@@ -875,10 +881,11 @@ const server = Bun.serve({
         // ?to=<host>: the next step on another host of acme.test (accounts, or a user-content sibling).
         const to = url.searchParams.get("to")
         const next = to ? `http://${to}.acme.test:${url.port}/flow/nav/password` : url.searchParams.has("accounts") ? `http://accounts.acme.test:${url.port}/flow/nav/password` : `/flow/nav/password${url.searchParams.has("sms") ? "?sms" : ""}`
+        const narrow = url.searchParams.has("narrow") ? ' style="width:250px;box-sizing:border-box"' : ""
         return html(
           "Sign in to Acme",
           `<h1>Sign in to Acme</h1><form method="post" action="${next}" novalidate>
-            <label for="email">Email</label><input id="email" name="email" type="email" autocomplete="username">
+            <label for="email">Email</label><input id="email" name="email" type="email" autocomplete="username"${narrow}>
             <button type="submit" id="go">Continue</button></form>`,
         )
       }
@@ -2269,7 +2276,7 @@ async function securityPage() {
       await menu.locator("button.row").first().click()
       await Bun.sleep(1500)
       const password = await page.inputValue("#password")
-      if (name === "visible" || name === "ring-room" || name === "escaped-row" || name === "outline" || name === "dark-reader" || name === "shadow-owl" || name === "edge-glow") check(password === "correct horse", `a visible password field fills (${name})`)
+      if (name === "visible" || name === "ring-room" || name === "escaped-row" || name === "outline" || name === "dark-reader" || name === "shadow-owl" || name === "edge-glow" || name === "clipped-svg-icon-filter" || name === "empty-canvas-overlay") check(password === "correct horse", `a visible password field fills (${name})`)
       else check(password === "", `a password field hidden by ${name} stays empty (${JSON.stringify(password)})`)
     }
 
@@ -3590,6 +3597,15 @@ async function pickSignsIn() {
     check(isCode([1, 2, 3, 4, 5, 6].map((i) => posted[2]?.body[`d${i}`] ?? "").join("")), "and the code submitted is the login's current one")
     check((await probe(page)).blurs === 0, "nothing of Deadbolt's took the page's focus")
     await Bun.sleep(1500)
+    await forgetSignIns(run)
+
+    // A narrow input (like GitHub's 274px login box) where Deadbolt's own folded pill covers the midpoint still submits.
+    before = flowPosts.length
+    await open("/flow/nav?narrow")
+    await pick()
+    await page.waitForURL("**/flow/done", { timeout: 20_000 })
+    check(JSON.stringify(since(before)) === JSON.stringify(["/flow/nav/password", "/flow/nav/next", "/flow/done"]), "a narrow input covered by Deadbolt's own pill still auto-submits all steps")
+    await Bun.sleep(1000)
     await forgetSignIns(run)
 
     // A code the site sent by text message: neither filled nor submitted.
