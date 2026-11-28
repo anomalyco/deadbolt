@@ -269,6 +269,26 @@ describe("Host", () => {
     expect(host.status.state).toBe("ready")
   })
 
+  test("a connectNative that throws on its first try doesn't wedge the next connect", async () => {
+    let tries = 0
+    host = new Host((name) => {
+      expect(name).toBe("anomaly.deadbolt.browser")
+      if (++tries === 1) throw new Error("No such native application anomaly.deadbolt.browser")
+      const port = new FakePort()
+      ports.push(port)
+      return port as unknown as chrome.runtime.Port
+    })
+    await host.connect()
+    expect(host.status.state).toBe("disconnected")
+    // After installing Deadbolt, opening the popup connects at once: the failed promise is never left as `ready`.
+    const again = host.reconnectNow()
+    expect(ports).toHaveLength(1)
+    expect(ports[0].sent).toEqual([{ type: "hello", id: 1 }])
+    ports[0].push(hello(1))
+    await again
+    expect(host.status).toEqual({ state: "ready", version: "0.4.0" })
+  })
+
   test("the host exiting rejects pending requests and reports why", async () => {
     const ready = host.connect()
     ports[0].push(hello(1))

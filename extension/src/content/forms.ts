@@ -367,7 +367,6 @@ function splitCardBoxes(found: Candidate[]) {
     }
     if (group.length < 2) continue
     for (const c of group) c.role = "cc-number"
-    ;(first as Candidate & { split?: number }).split = group.length
     for (const c of group) (c as Candidate & { split?: number }).split = group.length
     i += group.length - 1
   }

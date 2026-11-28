@@ -16,7 +16,6 @@ interface Offer extends FrameTarget {
   providers: string[]
   menuDocumentId?: string
   picked?: boolean
-  picking?: boolean
   cancelled?: boolean
 }
 interface Memory { signedIn?: number; quietUntil?: number }
@@ -238,38 +237,44 @@ export class UniversalSignIn {
     if (!o || o.picked || !await this.enabled() || this.host.status.state !== "ready") return { ok: false, message: "" }
     // Consume before awaiting a probe; keep dismissal authority while the
     // frame says "Continuing sign-in", so Escape there still cancels.
-    o.picked = o.picking = true
-    try {
-      const own = await this.accounts(o.origin, true)
-      const fresh = [...own, ...(await this.providerAccounts(o.providers, own, o.origin, true))]
-      const account = fresh.find((a) => a.ref === ref && o.accounts.some((saved) => saved.ref === ref))
-      // One of the person's provider accounts, not a login saved for the site (see providerAccounts).
-      const unlinked = !!account && !own.some((a) => a.ref === ref)
-      const facts = account && await this.probe(o, true)
-      const memory = await this.memory(o.origin)
-      if (o.cancelled || !account || !facts?.action || authState(facts, Date.now() - (memory.signedIn ?? 0) < SIGNED_IN_MS) !== "signed-out")
-        return { ok: false, message: "The page changed. Nothing was filled." }
-      // Only a pick of a provider-linked sign-in, with the account and the
-      // provider's sign-in hosts known, starts a chain. Every other pick, a
-      // plain login on a provider's own host included, is the ordinary
-      // automatic sign-in; a provider Deadbolt has no hosts for (Okta, a
-      // custom one) gets the site's button pointed at, as before.
-      const chain = provider && !!account.signIn?.account && providerOf(account.signIn.provider).hosts.length > 0
-      let reply: PickReply
-      if (chain) {
-        await this.autofill.stopAutomatic(o.tabId)
-        if (o.cancelled) return { ok: true }
-        const starting = this.providers.start(o, account, unlinked)
-        await this.closeTab(o.tabId)
-        reply = await starting
-      } else if (unlinked) return { ok: false, message: "The page changed. Nothing was filled." }
-      else reply = await this.autofill.startAutomatic(o, account, facts.action, provider)
+    o.picked = true
+    const own = await this.accounts(o.origin, true)
+    const fresh = [...own, ...(await this.providerAccounts(o.providers, own, o.origin, true))]
+    const account = fresh.find((a) => a.ref === ref && o.accounts.some((saved) => saved.ref === ref))
+    // One of the person's provider accounts, not a login saved for the site (see providerAccounts).
+    const unlinked = !!account && !own.some((a) => a.ref === ref)
+    const facts = account && await this.probe(o, true)
+    const memory = await this.memory(o.origin)
+    if (o.cancelled || !account || !facts?.action || authState(facts, Date.now() - (memory.signedIn ?? 0) < SIGNED_IN_MS) !== "signed-out")
+      return { ok: false, message: "The page changed. Nothing was filled." }
+    // Only a pick of a provider-linked sign-in, with the account and the
+    // provider's sign-in hosts known, starts a chain. Every other pick, a
+    // plain login on a provider's own host included, is the ordinary
+    // automatic sign-in; a provider Deadbolt has no hosts for (Okta, a
+    // custom one) gets the site's button pointed at, as before.
+    const chain = provider && !!account.signIn?.account && providerOf(account.signIn.provider).hosts.length > 0
+    let reply: PickReply
+    if (chain) {
+      await this.autofill.stopAutomatic(o.tabId)
+      if (o.cancelled) return { ok: true }
+      // Start the chain at once, but take the offer down first: a surface still
+      // in the top right while it probes would sit over the provider's own
+      // buttons. It stays listed until the start settles, so an Escape in
+      // "Continuing sign-in" still finds it and cancels the chain (see
+      // dismiss, closed).
+      await sendToFrame(o, { type: "db:close-menu", token })
       if (o.cancelled) {
-        this.providers.stop(o.tabId)
-        await this.autofill.stopAutomatic(o.tabId)
+        this.offers.delete(token)
+        return { ok: true }
       }
-      return reply
-    } finally { o.picking = false }
+      try { reply = await this.providers.start(o, account, unlinked) } finally { this.offers.delete(token) }
+    } else if (unlinked) return { ok: false, message: "The page changed. Nothing was filled." }
+    else reply = await this.autofill.startAutomatic(o, account, facts.action, provider)
+    if (o.cancelled) {
+      this.providers.stop(o.tabId)
+      await this.autofill.stopAutomatic(o.tabId)
+    }
+    return reply
   }
   async provider(token: string, ref: string, sender: chrome.runtime.MessageSender): Promise<SignInReply> {
     const name = this.offers.get(token)?.accounts.find((a) => a.ref === ref)?.signIn?.provider

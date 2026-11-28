@@ -621,7 +621,12 @@ export class Autofill {
     // A frame's step pill opens in the top page, where the frame says the field it wrote last shows.
     const box = cleanBox(ack?.box)
     const shown = pill && owner && wrote.length && box ? await boxesInTop(target, [box], LOGIN_FRAME_PLACE) : null
-    if (pill && owner && shown) await sendToFrame(owner, { type: "db:open-at", token: pill, rows: 0, box: shown[0], mode: "pill" })
+    const opened = !!(pill && owner && shown && (await sendToFrame<boolean>(owner, { type: "db:open-at", token: pill, rows: 0, box: shown[0], mode: "pill" })))
+    // A pill nothing opened must not linger, or pillIn would hold or fold it:
+    // the fill wrote nothing, or a frame's box (its last field) isn't found in
+    // the top page, or the top page wouldn't open it. The top page opens its
+    // own pill, so it needs no box.
+    if (pill && (!wrote.length || (owner && !opened))) this.tokens.delete(pill)
     return wrote
   }
 

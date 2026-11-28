@@ -140,7 +140,6 @@ async function confirmScale(at: number): Promise<boolean> {
 /** Whether the keyboard may pick: see Entry. */
 const entry = new Entry()
 const COVERED = "This menu is covered. Nothing was filled."
-/** How long the save offer stays in the page before it leaves the offer to the toolbar. */
 /** The pointer moving onto the corner offer's top account this long lists the others: passing over it doesn't. */
 const EXPAND_AFTER_MS = 150
 const FAILED_STAYS_MS = 1800
@@ -443,6 +442,8 @@ function narrow(text: string) {
 }
 
 function showStatus(status: Status, unlock = false) {
+  universalExpanded = false
+  surface.classList.remove("expanded")
   // Locked, with a host that unlocks from here: one row that does it, a pick like any other.
   if (status.state === "locked" && unlock) {
     accounts = [{ unlock: { touchId: status.touchId === true } }]
@@ -460,6 +461,10 @@ function showStatus(status: Status, unlock = false) {
   highlightEl.hidden = true
   if (status.state === "locked") {
     rowsEl.replaceChildren(notice(icon("lock"), "Deadbolt is locked", "Unlock it in the app, then come back"))
+    say("")
+  } else if (status.state === "ready") {
+    // Deadbolt is fine and the list still didn't load: the load itself failed, so say that, not that it's gone.
+    rowsEl.replaceChildren(notice(icon("plug"), "Couldn't load logins", "Try again."))
     say("")
   } else {
     rowsEl.replaceChildren(notice(icon("plug"), "Deadbolt isn't available", "Open the toolbar button to see why"))
@@ -485,7 +490,7 @@ async function pick(i: number) {
   }
   busy = true
   if (!(await confirmScale(pressedAt))) {
-    busy = false
+    idle()
     relax()
     return say(COVERED)
   }
@@ -506,7 +511,7 @@ async function pick(i: number) {
   announce(signing ? "Signing in…" : "Filling…")
   const ref = "identity" in a ? a.identity.ref : "card" in a ? a.card.ref : passkey ? a.passkey.ref : "account" in a ? a.account.ref : ""
   const reply = await send<PickReply>("generate" in a ? { type: "db:menu-generate", token } : { type: "db:menu-pick", token, ref })
-  busy = false
+  idle()
   if (reply?.ok) {
     // A passkey's sign-in closes the surface from the background once it's through.
     if (passkey) return
@@ -544,7 +549,7 @@ async function unlock(i: number, touchId: boolean) {
   const sub = rowsEl.querySelectorAll<HTMLElement>("button.row")[i]?.querySelector<HTMLElement>(".sub")
   if (sub) sub.textContent = touchId ? "Waiting for Touch ID…" : "Opening Deadbolt…"
   const reply = await send<UnlockReply>({ type: "db:menu-unlock", token })
-  busy = false
+  idle()
   relax()
   if (!reply?.ok) {
     if (sub) sub.textContent = touchId ? "Then pick a login here" : "Opens Deadbolt to type your passphrase"
@@ -560,13 +565,14 @@ async function unlock(i: number, touchId: boolean) {
  * row says what to look for, and the menu stays.
  */
 async function signInWith(i: number, account: Account) {
+  // The list may have been rebuilt by an answer that overtook this one: keep the row's line now.
+  const sub = rowsEl.querySelectorAll<HTMLElement>("button.row")[i]?.querySelector<HTMLElement>(".sub")
   const reply = await send<SignInReply>({ type: "db:menu-signin", token, ref: account.ref })
-  busy = false
+  idle()
   relax()
   if (!reply?.ok) return say(reply?.message || "Couldn't do that. Try again.")
   if (reply.found) return
   const name = providerOf(reply.provider).name
-  const sub = rowsEl.querySelectorAll<HTMLElement>("button.row")[i]?.querySelector<HTMLElement>(".sub")
   if (sub) sub.textContent = `Look for “Continue with ${name}”`
   say(`Deadbolt couldn't find the page's ${name} button.`)
 }
@@ -640,6 +646,9 @@ document.addEventListener("keydown", (e) => {
 })
 
 function show(reply: MenuLoadReply) {
+  // A fresh list starts collapsed: the last one's expansion isn't this one's.
+  universalExpanded = false
+  surface.classList.remove("expanded")
   if (reply.kind === "offer") return showOffer(reply)
   if (reply.kind === "notice") return showNotice(reply)
   if (mode !== "accounts") return
@@ -793,6 +802,8 @@ function showUniversal() {
 let fills: Record<string, string[]> = {}
 
 function showForms(reply: Extract<MenuLoadReply, { kind: "forms" }>) {
+  universalExpanded = false
+  surface.classList.remove("expanded")
   fills = reply.fills ?? {}
   accounts = reply.form === "card" ? reply.cards.map((card) => ({ card })) : reply.identities.map((identity) => ({ identity }))
   continueAs = false
@@ -891,9 +902,35 @@ addEventListener("resize", (e) => (resizedAt = e.timeStamp))
 
 // ---- The token ---------------------------------------------------------------------
 
+/**
+ * Each load is numbered: only the newest may show, and never over a pick or a
+ * press in flight (a late answer would rebuild the list under it). A load
+ * asked for while busy (an unlock's Touch ID, a pick) is held, not dropped:
+ * it runs the moment the list is free again (see idle).
+ */
+let loadSeq = 0
+let loadPending = false
+
+/** Not busy any more: run the load a busy list held back, if any (see load). */
+function idle() {
+  busy = false
+  if (!loadPending) return
+  loadPending = false
+  void load()
+}
+
 async function load() {
-  const reply = token && mode === "accounts" ? await send<MenuLoadReply>({ type: "db:menu-load", token, parent: parentOrigin }) : null
-  if (reply) show(reply)
+  const seq = ++loadSeq
+  if (busy || !token || mode !== "accounts") {
+    // Unlocking lists the site's logins the moment it settles (db:menu-refresh).
+    if (busy && token && mode === "accounts") loadPending = true
+    return
+  }
+  const reply = await send<MenuLoadReply>({ type: "db:menu-load", token, parent: parentOrigin })
+  if (!reply) return
+  // A pick began while the answer was in flight: it shows when the pick is done.
+  if (busy) return void (loadPending = true)
+  if (seq === loadSeq) show(reply)
 }
 
 /**

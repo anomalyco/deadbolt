@@ -49,7 +49,7 @@ export class Host implements VaultBackend {
   connect(): Promise<void> {
     if (this.ready) return this.ready
     clearTimeout(this.retry)
-    this.ready = new Promise<void>((resolve) => {
+    const ready = new Promise<void>((resolve) => {
       let port: chrome.runtime.Port
       try {
         port = this.connectNative(NATIVE_HOST)
@@ -66,7 +66,11 @@ export class Host implements VaultBackend {
       })
       void this.hello().finally(resolve)
     })
-    return this.ready
+    // A connectNative that threw has already disconnected: its retry timer
+    // and reconnectNow must find `ready` clear, not a promise that resolved
+    // with no port (see disconnected).
+    if (this.port) this.ready = ready
+    return ready
   }
 
   /** Asks the host how Deadbolt is doing. Hello also starts the daemon. */

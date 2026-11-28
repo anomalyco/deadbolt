@@ -7,6 +7,7 @@
 // less sure, which offers less.
 
 import type { PageFacts, SurfaceKind } from "../messages"
+import { SIGN_OUT } from "./auth-state"
 import { LOGIN_URL, controlText, isVisible, signingIn, type Field } from "./detect"
 import { deepQueryAll, openRoots } from "./shadow"
 
@@ -20,7 +21,6 @@ const FAILURE =
   /\b(incorrect|invalid|wrong|not recogni[sz]ed|(doesn't|does not|didn't|did not) match|too many|unable to (sign|log) ?in|(couldn't|could not|can't|cannot) (sign|log) ?in)\b|incorrecte|invalide|erron[ée]|trop de tentatives|falsch|ungültig|zu viele|incorrect[ao]|inválid[ao]|erróne[ao]|demasiados intentos/
 /** Words that mean a failed sign-in only by the login form ("Your trial expired" elsewhere doesn't). */
 const FAILURE_NEAR_FORM = /\b(try again|locked|failed|not found|expired)\b|réessayer|bloqué|fehlgeschlagen|erneut versuchen|gesperrt|inténtalo de nuevo|bloquead[ao]/
-const SIGN_OUT = /^(sign ?out|log ?out|logout|signout|sign off|log off|se déconnecter|déconnexion|abmelden|ausloggen|cerrar sesión)\b/
 const CHALLENGE_TITLE = /just a moment|attention required|verify you are human|are you a robot/i
 const CHALLENGE_FRAME = /recaptcha\/(api2|enterprise)\/(anchor|bframe)|hcaptcha\.com|challenges\.cloudflare\.com|arkoselabs|funcaptcha/i
 const CHALLENGE_BOX = "#challenge-form, #challenge-running, #challenge-stage, .cf-turnstile, .g-recaptcha, .h-captcha, #FunCaptcha"

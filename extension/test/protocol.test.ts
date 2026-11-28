@@ -71,11 +71,13 @@ describe("parseHostMessage", () => {
   })
 
   test("fill, check, save", () => {
-    expect(parseHostMessage({ id: "3", type: "fill", username: "octocat", password: "hunter2" })).toEqual({
+    expect(parseHostMessage({ id: 3, type: "fill", username: "octocat", password: "hunter2" })).toEqual({
       kind: "reply",
-      id: "3",
+      id: 3,
       reply: { type: "fill", username: "octocat", password: "hunter2", totp: undefined },
     })
+    // Ids are the request counter's numbers (see Host.send), never strings.
+    expect(parseHostMessage({ id: "3", type: "fill", username: "octocat", password: "hunter2" })).toBeNull()
     const check = parseHostMessage({ id: 4, type: "check", status: "update", matches: [REF, "nope"] })
     expect(check).toEqual({ kind: "reply", id: 4, reply: { type: "check", status: "update", matches: [REF] } })
     expect(parseHostMessage({ id: 5, type: "save", ref: REF, created: true })).toEqual({ kind: "reply", id: 5, reply: { type: "save", ref: REF, created: true } })

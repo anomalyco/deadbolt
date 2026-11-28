@@ -123,7 +123,8 @@ function refresh() {
   if (manual.length) kind = null
   if (!sameFields(fields, next)) formId++
   fields = next
-  submitControl = kind ? submit : undefined
+  // A reset form's box submits nothing Deadbolt fills: no button of ours.
+  submitControl = kind && kind !== "reset" ? submit : undefined
   // A field a login form claims (its email box) is the login's.
   const forms = scanForms(graph).filter((f) => !fields.some((l) => l.el === f.el))
   const same = forms.length === formFields.length && forms.every((f, i) => f.el === formFields[i].el && f.role === formFields[i].role && f.section === formFields[i].section && f.form === formFields[i].form && f.parent === formFields[i].parent)
@@ -228,7 +229,7 @@ function scan() {
  * failed, and a page that kept its form settles a retry.
  */
 function settleAfterSubmit() {
-  if (!isTop) return
+  if (!isTop || !kind || kind === "reset") return
   window.clearTimeout(afterSubmitTimer)
   const url = location.href
   afterSubmitTimer = window.setTimeout(() => {
