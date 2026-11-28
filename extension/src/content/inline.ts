@@ -21,11 +21,12 @@
 // dialog, full screen) is answered by raising the surface back on top, a few
 // times; a page that keeps at it gets the surface closed.
 //
-// The same frame is Deadbolt's one surface in the page, in three modes it
+// The same frame is Deadbolt's one surface in the page, in four modes it
 // morphs between: the account list under a field, a pill on the field while
-// it fills, and, after a confirmed sign-in, the save offer in the top right
-// corner (see bg/save.ts): a small pill that opens on approach and shrinks to
-// a dot when it's not wanted. This script owns the frame's place and size: the frame
+// it fills, the corner sign-in offer (see bg/universal.ts), and, after a
+// confirmed sign-in, the save offer in the top right corner (see bg/save.ts):
+// a small pill that opens on approach and shrinks to a dot when it's not
+// wanted. This script owns the frame's place and size: the frame
 // says what size its mode needs (db:menu-resize) and the host springs there,
 // so no transparent area is left over the page to swallow its clicks.
 
@@ -55,7 +56,7 @@ import {
 } from "./inline/framed"
 import { createPlacementGuard } from "./inline/guard"
 
-export { markSubmitted, MAX_RAISES, MENU_ROW, noteSubmitGesture, send }
+export { markSubmitted, noteSubmitGesture, send }
 
 export interface PageState {
   targets(): Field[]
@@ -1017,7 +1018,8 @@ export function initMenu(page: PageState) {
           if (mode === "accounts") {
             dismissedFor = anchor
             closeMenu(true)
-          } else leave()
+          } else if (mode === "signin") closeMenu(true)
+          else leave()
         }
         return void respond(true)
       case "db:resize-menu":

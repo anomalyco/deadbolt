@@ -27,8 +27,21 @@ const SUBMIT_TEXT = /^\s*(sign ?in|log ?in|login|log ?on|sign ?on|continue|next|
 const PROCEED_TEXT = /^\s*(continue|next|proceed)\b/i
 const AUTH_HREF = /oauth|auth|login|signin|sign_in|sso|saml|connect/i
 const PROVIDER_ATTR = /\b(google|apple|microsoft|github|facebook|twitter|linkedin|gitlab|slack|discord|amazon|okta)\b/i
-/** Embedded provider widgets: Google Identity Services and Sign in with Apple. */
-const PROVIDER_WIDGETS = ".g_id_signin, #g_id_onload, iframe[src*='accounts.google.com/gsi'], #appleid-signin, iframe[src*='appleid.apple.com']"
+/**
+ * The provider's own clickable widget: what Deadbolt points at, so it must be
+ * a button, never a script holder or a container around it (see
+ * findProviderButton).
+ */
+const WIDGETS: Record<string, string> = {
+  google: '.g_id_signin, #g_id_signin, iframe[src*="accounts.google.com/gsi/button"], div[id^="gsi_"][role=button]',
+  apple: "#appleid-signin, [data-type=sign-in][data-color]",
+}
+/**
+ * Every provider widget, clickable or not: Google One Tap's holder and the
+ * whole GIS and Apple ID iframes. A page showing one shows the provider
+ * (see `provider`); only WIDGETS' buttons are pointed at.
+ */
+const PROVIDER_WIDGETS = [...Object.values(WIDGETS), "#g_id_onload", 'iframe[src*="accounts.google.com/gsi"]', "iframe[src*='appleid.apple.com']"].join(", ")
 
 const CLICKABLE = "a[href], button, [role=button], input[type=submit], input[type=button], input[type=image]"
 /** A control with more text than this is a card or a paragraph (a product tile, a listing), never a button or a provider's. */
@@ -487,7 +500,11 @@ function decideKind(fields: ScannedField[], otpBoxes: number, text: string, cont
   if (ident > 0 && pw + npw === 0) score.reset += 1
   if (pw + npw > 0) score.reset -= 6
 
-  if (otp > 0 && pw === 0) score.mfa += 6
+  // A split code's one-digit boxes alone say little (a PIN pad, a transfer's
+  // four boxes): they earn the bonus only with words or a path that say a
+  // code step, unless fields carry a login role of their own.
+  const codeWords = SENT.some((p) => hasPhrase(text, p)) || BACKUP.some((p) => hasPhrase(text, p)) || AUTHENTICATOR.some((p) => hasPhrase(text, p))
+  if (otp > 0 && pw === 0 && (fields.some((f) => f.role) || score.mfa > 0 || codeWords || LOGIN_URL.test(url))) score.mfa += 6
   if (otp > 0 && pw > 0) score.mfa += 1
 
   // No password, no sign-in autocomplete, and two or more boxes no login
@@ -694,11 +711,6 @@ export function signInWithText(text: string, p: { words: string[] }): boolean {
 }
 
 const BUTTONS = 'button, a[href], [role=button], [role=link], input[type=submit], input[type=button]'
-/** Provider widgets with no text of their own to read: Google Identity Services, Sign in with Apple. */
-const WIDGETS: Record<string, string> = {
-  google: '.g_id_signin, #g_id_signin, iframe[src*="accounts.google.com/gsi/button"], div[id^="gsi_"][role=button]',
-  apple: "#appleid-signin, [data-type=sign-in][data-color]",
-}
 
 /**
  * The site's own button for signing in with the provider, if one shows: a

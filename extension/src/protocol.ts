@@ -86,7 +86,7 @@ export const REPLY_TYPE: { [K in keyof ReplyFor]: ReplyFor[K]["type"] } = {
 }
 
 export type HostMessage =
-  | { kind: "reply"; id: number | string | null; reply: Reply }
+  | { kind: "reply"; id: number | null; reply: Reply }
   /** `touchIdReady`: on `locked`, Touch ID can unlock it now. */
   | { kind: "changed"; change: Change; touchIdReady?: true }
 
@@ -215,7 +215,7 @@ export function parseHostMessage(raw: unknown): HostMessage | null {
   if (raw.type === "changed") {
     return isChange(raw.change) ? { kind: "changed", change: raw.change, ...(raw.touchIdReady === true ? { touchIdReady: true as const } : {}) } : null
   }
-  const id = typeof raw.id === "number" || typeof raw.id === "string" ? raw.id : raw.id === null ? null : undefined
+  const id = typeof raw.id === "number" ? raw.id : raw.id === null ? null : undefined
   if (id === undefined) return null
   const reply = parseReply(raw)
   return reply ? { kind: "reply", id, reply } : null
