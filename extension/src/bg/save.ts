@@ -44,7 +44,7 @@ import { resizeMessage } from "./autofill"
 import { formsTargetFor, type FormsReport } from "./forms"
 import { menuFrameOf, newToken, sendToFrame, targetFor, topTarget, type FrameTarget } from "./frames"
 import { HostError, type VaultBackend } from "./backend"
-import { saveTitle, saveUrl, senderOrigin, siteOf } from "./site"
+import { saveTitle, saveUrl, senderOrigin, siteOf, siteOfUrl } from "./site"
 
 /** How long a submitted password is kept while the sign-in finishes. */
 export const CAPTURE_TTL_MS = 3 * 60_000
@@ -234,13 +234,7 @@ function newSecret(c: Capture): PasswordValue | undefined {
   return c.newPassword ? { password: c.newPassword } : undefined
 }
 
-function siteOfUrl(url: string | undefined): string | null {
-  try {
-    return url ? siteOf(new URL(url).hostname) : null
-  } catch {
-    return null
-  }
-}
+
 
 // ---- Cards and identities typed into a form -----------------------------------------
 

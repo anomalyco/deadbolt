@@ -152,7 +152,7 @@ export class Recipes {
     for (const a of taught) if (await this.host.send({ type: "save-recipe", origin: target.origin, ref: a.ref }).then(() => true, () => false)) cleared++
     this.forgetList(target.origin)
     const recipes = await this.recipesOf(target.origin, true)
-    await sendToFrame(target, { type: "db:recipes-set", recipes: recipes ?? [] })
+    if (recipes) await sendToFrame(target, { type: "db:recipes-set", recipes })
     return cleared > 0
   }
 

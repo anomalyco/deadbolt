@@ -15,7 +15,8 @@
 import { IDENTIFIER_ROLES, type FieldRole, type SurfaceKind } from "../messages"
 import type { Account } from "../protocol"
 import { newToken, type FrameTarget } from "./frames"
-import { siteOf } from "./site"
+import { siteOf, siteOfUrl } from "./site"
+export { siteOfUrl }
 
 /** A flow lasts this long from the pick that started it. */
 export const SESSION_TTL_MS = 3 * 60_000
@@ -213,13 +214,7 @@ export function stepLabel(filled: FieldRole[]): string {
   return "Filled"
 }
 
-export function siteOfUrl(url: string | undefined): string | null {
-  try {
-    return url ? siteOf(new URL(url).hostname) : null
-  } catch {
-    return null
-  }
-}
+
 
 /**
  * Each tab's flow, kept in session storage, with a timer that ends it when
@@ -241,7 +236,10 @@ export class AuthFlows {
     const key = KEY + tabId
     const stored = (await chrome.storage.session.get(key))[key] as AuthFlow | undefined
     const flow = transition(stored, { type: "tick", now: Date.now() })
-    if (stored && !flow) await chrome.storage.session.remove(key)
+    if (stored && !flow) {
+      this.cancels.set(tabId, (this.cancels.get(tabId) ?? 0) + 1)
+      await chrome.storage.session.remove(key)
+    }
     return flow
   }
 
@@ -251,7 +249,7 @@ export class AuthFlows {
     this.timers.delete(tabId)
     if (!flow) return chrome.storage.session.remove(key)
     await chrome.storage.session.set({ [key]: flow })
-    this.timers.set(tabId, setTimeout(() => void this.set(tabId, undefined), Math.max(0, flow.until - Date.now())))
+    this.timers.set(tabId, setTimeout(() => void this.cancel(tabId), Math.max(0, flow.until - Date.now())))
   }
 
   /** Changes whenever the tab's flow ends, or every flow does: both only ever count up. */
@@ -353,9 +351,13 @@ export class FlowLearner {
     // Another site's sign-in starts over, in every frame.
     for (const [id, other] of frames) if (other.site !== site) frames.delete(id)
     let t = frames.get(target.frameId)
-    if (!t) frames.set(target.frameId, (t = { site, otp: false }))
     const id = roles.some((r) => IDENTIFIER_ROLES.includes(r))
-    if (roles.includes("password")) t.passwordDoc ??= target.documentId
+    const pw = roles.includes("password")
+    if (t && ((id && pw && t.identifierDoc && t.identifierDoc !== target.documentId) || (id && !pw && t.passwordDoc && t.passwordDoc !== target.documentId))) {
+      t = undefined
+    }
+    if (!t) frames.set(target.frameId, (t = { site, otp: false }))
+    if (pw) t.passwordDoc ??= target.documentId
     else if (id) t.identifierDoc ??= target.documentId
     if (roles.includes("otp") && t.passwordDoc) t.otp = true
   }

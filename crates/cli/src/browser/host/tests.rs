@@ -930,7 +930,7 @@ async fn unlock_prompt_asks_touch_id_else_opens_the_app() {
         let paths = test_paths(dir.path());
         fake_daemon(&paths, script, false);
         let mut host = Host::new(paths);
-        host.serial.open_app = open_no_app;
+        host.serial.open_app = Some(open_no_app);
         let (frames, _outbox) = mpsc::channel(16);
         let before = APP_OPENED.load(Ordering::SeqCst);
         let body =

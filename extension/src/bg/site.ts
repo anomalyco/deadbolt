@@ -64,6 +64,17 @@ export function sameSite(frame: URL, top: URL): boolean {
  * size and cover the frame to steer the user's pick (docs/autofill.md,
  * Frames).
  */
+/** The registrable site of a URL string, or null for non-http(s) / invalid URLs. */
+export function siteOfUrl(url: string | undefined): string | null {
+  if (!url) return null
+  try {
+    const parsed = new URL(url)
+    return parsed.protocol === "http:" || parsed.protocol === "https:" ? siteOf(parsed.hostname) : null
+  } catch {
+    return null
+  }
+}
+
 export function sameSiteChain(chain: URL[]): boolean {
   if (chain.length < 2) return false
   const site = siteOf(chain[0].hostname)

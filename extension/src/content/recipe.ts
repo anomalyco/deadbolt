@@ -156,7 +156,10 @@ const SUBMITS = 'button:not([type]), button[type="submit"], input[type="submit"]
  */
 export function recipeSubmit(cluster: FormCluster): HTMLElement | undefined {
   if (!cluster.root) return undefined
-  const buttons = Array.from(cluster.root.querySelectorAll<HTMLElement>(SUBMITS)).filter((b) => isVisible(b) && !concealed(b))
+  const buttons = Array.from(cluster.root.querySelectorAll<HTMLElement>(SUBMITS)).filter((b) => {
+    const owner = b instanceof HTMLButtonElement || b instanceof HTMLInputElement ? b.form : b.closest("form")
+    return owner === cluster.form && isVisible(b) && !concealed(b)
+  })
   return buttons.length === 1 ? buttons[0] : undefined
 }
 
@@ -220,5 +223,6 @@ export class RecipeAsks {
   /** The URL changed in place. */
   navigated() {
     this.asked = ""
+    this.retryAt = 0
   }
 }

@@ -302,14 +302,17 @@ chrome.runtime.onMessage.addListener((message: ToContent, _sender, respond) => {
     if (!isTop) return void respond(null)
     try {
       refresh()
-      respond(pageFacts(kind, fields, typeof message.username === "string" ? message.username : undefined, provider, message.shell === true))
+      const effectiveKind = kind ?? (manual.length ? "login" : null)
+      respond(pageFacts(effectiveKind, fields, typeof message.username === "string" ? message.username : undefined, provider, message.shell === true))
     } catch {
       respond(null)
     }
     return
   }
   if (message?.type !== "db:report") return
+  if (!recipes.length) recipeAsks.navigated()
   refresh()
+  askRecipes()
   report(true).then(() => respond(true), () => respond(false))
   return true
 })
@@ -404,9 +407,10 @@ async function submitted() {
   const roles = [...new Set(fields.map((f) => f.role))]
   // A generated password stays with the daemon: name it instead.
   const generated = generatedId(newPassword)
+  const effectiveKind = kind ?? (manual.length ? "login" : null)
   const attempt = ++submission
-  send({ type: "db:capture", username, password, newPassword: generated ? undefined : newPassword, generated, title: document.title, kind, roles, submission: attempt })
-  watchForFailure(kind, roles, attempt)
+  send({ type: "db:capture", username, password, newPassword: generated ? undefined : newPassword, generated, title: document.title, kind: effectiveKind, roles, submission: attempt })
+  watchForFailure(effectiveKind, roles, attempt)
 }
 
 /**
@@ -423,7 +427,8 @@ function watchForFailure(submittedKind: SurfaceKind | null, roles: Field["role"]
   failureTimer = window.setTimeout(() => {
     if (location.origin + location.pathname !== page || attempt !== submission) return
     refresh()
-    if (kind === submittedKind && fields.some((f) => secret.includes(f.role) && isVisible(f.el))) send({ type: "db:failed", submission: attempt })
+    const effectiveKind = kind ?? (manual.length ? "login" : null)
+    if (effectiveKind === submittedKind && fields.some((f) => secret.includes(f.role) && isVisible(f.el))) send({ type: "db:failed", submission: attempt })
   }, FAILED_AFTER_MS)
 }
 
@@ -552,6 +557,7 @@ function stepSubmitted() {
 
 /** The step (formId) an automatic session last submitted here: each is submitted once. */
 let sessionSubmitted = -1
+let sessionSubmitting = -1
 
 /**
  * An automatic session's submit of the step it just filled (see
@@ -560,6 +566,7 @@ let sessionSubmitted = -1
  * script-generated submits still can't advance a session.
  */
 async function sessionSubmit(message: Extract<ToContent, { type: "db:signin-submit" }>): Promise<boolean> {
+  if (sessionSubmitting === message.form) return false
   const plan = (): SubmitPlan | null => {
     refresh()
     if (!isTop || !offerSignIn || document.hidden || formId !== message.form || sessionSubmitted === formId) return null
@@ -574,14 +581,19 @@ async function sessionSubmit(message: Extract<ToContent, { type: "db:signin-subm
     stepSubmitted()
     return true
   }
-  // Esc during the settle, or the step changing, stops it (see settledPlan).
-  const after = await settledPlan(before, plan)
-  if (!after) return false
-  sessionSubmitted = formId
-  captured()
-  stepSubmitted()
-  if (!after.form || submittedForm !== after.form) after.button.click()
-  return true
+  sessionSubmitting = message.form
+  try {
+    // Esc during the settle, or the step changing, stops it (see settledPlan).
+    const after = await settledPlan(before, plan)
+    if (!after) return false
+    sessionSubmitted = formId
+    captured()
+    stepSubmitted()
+    if (!after.form || submittedForm !== after.form) after.button.click()
+    return true
+  } finally {
+    if (sessionSubmitting === message.form) sessionSubmitting = -1
+  }
 }
 
 /** The user's own click on a submit control or Enter in a field. */

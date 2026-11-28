@@ -205,7 +205,9 @@ const submitsForm = (root: Element, el: Element) => root instanceof HTMLFormElem
  * its form), a level or two up, while that holds no other boxes.
  */
 function formButtons(root: Element, buttons: Element[], graph: FormGraph): Element[] {
-  const own = buttons.filter((el) => (within(root, el) || submitsForm(root, el)) && graph.visible(el))
+  const ownSet = new Set<Element>(Array.from(root.querySelectorAll(BUTTON)))
+  for (const el of buttons) if (within(root, el) || submitsForm(root, el)) ownSet.add(el)
+  const own = Array.from(ownSet).filter((el) => graph.visible(el))
   if (own.length) return own
   let node = root.parentElement
   for (let depth = 0; node && depth < BESIDE_DEPTH && node !== document.body; depth++, node = node.parentElement) {

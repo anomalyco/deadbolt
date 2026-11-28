@@ -191,7 +191,7 @@ impl Host {
                 passkey_lists: Bucket::new(passkeys::LISTS, now),
                 learns: Bucket::new(LEARNS, now),
                 unlocks: Bucket::new(UNLOCKS, now),
-                open_app: unlock::open_app,
+                open_app: None,
             },
             ceremonies: Ceremonies::new(now),
         }

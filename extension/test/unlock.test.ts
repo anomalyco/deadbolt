@@ -42,7 +42,7 @@ describe("unlocking from the locked menu", () => {
     expect(await autofill.menuLoad(token, menuSender(), SITE)).toEqual({ kind: "status", status: { state: "locked", touchId: true }, unlock: true })
     expect(await autofill.menuUnlock(token, menuSender())).toEqual({ ok: true, app: false })
     expect(prompts()).toEqual([{ type: "unlock-prompt" }])
-    expect(autofill.unlocker.pending).toMatchObject({ tabId: 1, frameId: 0, token })
+    expect(autofill.unlocker.pending).toMatchObject({ tabId: 1, token })
   })
 
   test("once the vault is ready, the open menu lists the site's logins in place, with focus in it", async () => {

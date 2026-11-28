@@ -208,6 +208,8 @@ const HIDDEN: Record<string, string> = {
   "transformed-canvas-cover": hiddenForm(passwordField, `<canvas id="tr" width="2" height="1" style="position:fixed;inset:0;width:100%;height:100%;transform:scaleX(-1);pointer-events:none;z-index:9999"></canvas><script>const c=document.getElementById("tr").getContext("2d");c.fillStyle="#f4f4f5";c.fillRect(1,0,1,1)</script>`),
   // Hidden: a position:fixed <svg filter="url(#flood)"> inside a 1x1 overflow:hidden div escapes the div.
   "positioned-svg-filter-cover": hiddenForm(passwordField, `<div style="width:1px;height:1px;overflow:hidden"><svg width="1" height="1" style="position:fixed;left:0;top:0;overflow:visible;filter:url(#pflood);pointer-events:none"><defs><filter id="pflood" filterUnits="userSpaceOnUse" x="-20" y="-20" width="2000" height="2000"><feFlood flood-color="#f4f4f5"/></filter></defs><rect width="1" height="1"/></svg></div>`),
+  // Hidden: page CSS styling Deadbolt's own [popover]::before to paint an opaque cover over the field.
+  "own-host-pseudo-cover": hiddenForm(passwordField, `<style>[popover]::before { content: ""; position: fixed; inset: 0; background: #f4f4f5; pointer-events: none; }</style>`),
 }
 
 /** The password field with its own label over it, 2 px bigger each way. */

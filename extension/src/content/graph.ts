@@ -46,8 +46,13 @@ export function optedOut(el: Element | null | undefined): boolean {
   )
 }
 
+/** A control's enclosing form, walking across shadow roots when needed. */
+export function formOf(el: Element): HTMLFormElement | null {
+  return (el as FormControl).form ?? (composedClosest(el, "form") as HTMLFormElement | null)
+}
+
 /** The site asked password managers to leave this field alone, on it, its form or the page. */
-export const ignored = (el: FormControl) => optedOut(el) || optedOut(el.form ?? el.closest("form")) || optedOut(document.body)
+export const ignored = (el: FormControl) => optedOut(el) || optedOut(formOf(el)) || optedOut(document.body)
 
 const shown = (rect: DOMRect, style: () => CSSStyleDeclaration) => {
   if (rect.width < 2 || rect.height < 2) return false
@@ -347,8 +352,7 @@ export function scanGraph(roots: Array<Document | ShadowRoot> = openRoots()): Fo
     if (top(parent)) return false
     return faded(parent) || clippedAbove(parent, escapeOf(style(el)))
   }
-  // A box in a web component inside a <form> is the form's, though the DOM doesn't associate it.
-  const formOf = (el: FormControl) => el.form ?? (composedClosest(el, "form") as HTMLFormElement | null)
+
   const skipped = (el: FormControl) => {
     if (optedOut(el)) return true
     const form = formOf(el)
@@ -360,7 +364,8 @@ export function scanGraph(roots: Array<Document | ShadowRoot> = openRoots()): Fo
 
   const controls: FormControl[] = []
   if (!optedOut(document.body))
-    for (const el of deepQueryAll<FormControl>("input, select, textarea", roots).slice(0, MAX_CONTROLS)) {
+    for (const el of deepQueryAll<FormControl>("input, select, textarea", roots).slice(0, 2000)) {
+      if (controls.length >= MAX_CONTROLS) break
       if (el instanceof HTMLInputElement && NOT_TEXT.has((el.getAttribute("type") || "text").toLowerCase())) continue
       if (!visible(el) || skipped(el) || concealed(el, style) || hiddenByAncestor(el)) continue
       controls.push(el)

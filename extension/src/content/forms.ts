@@ -12,7 +12,7 @@
 import { FORM_ROLES, formKindOf, type FormRole } from "../messages"
 import { paymentProvider } from "../payments"
 import type { FormKind } from "../protocol"
-import { graphOf, type FormControl, type FormGraph, type ScanSource } from "./graph"
+import { formOf, graphOf, type FormControl, type FormGraph, type ScanSource } from "./graph"
 import { openRoots } from "./shadow"
 
 export interface FormField {
@@ -329,7 +329,7 @@ function inPaymentFrame(): boolean {
   }
 }
 
-const formOf = (el: Element): HTMLFormElement | null => (el as FormControl).form ?? el.closest("form")
+
 
 /** A gift card's, coupon's or balance check's words, in a cluster or the heading over it. */
 const NOT_A_CARD = w(/\b(gift ?cards?|giftcard|voucher|coupon|loyalty|rewards? card|check (your )?balance|card balance)\b/)
