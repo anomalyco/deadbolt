@@ -3,8 +3,8 @@ import react from "@vitejs/plugin-react"
 import { defineConfig } from "vite"
 import { changelog } from "./scripts/changelog"
 
-// Five pages: the landing page, the architecture walkthrough, the changelog (with its feeds, built from the repo's
-// changelog/ folder), the original static mock, and the Deadbolt Send receive page (/r).
+// Four pages: the landing page, the architecture walkthrough, the changelog (with its feeds, built from the repo's
+// changelog/ folder), and the Deadbolt Send receive page (/r).
 export default defineConfig({
   plugins: [react(), changelog(resolve(import.meta.dirname, "../changelog"))],
   // Tailscale Serve proxies https://<machine>.<tailnet>.ts.net:5197 here (tailnet only).
@@ -17,7 +17,6 @@ export default defineConfig({
         index: resolve(import.meta.dirname, "index.html"),
         architecture: resolve(import.meta.dirname, "architecture/index.html"),
         changelog: resolve(import.meta.dirname, "changelog.html"),
-        mock: resolve(import.meta.dirname, "mock.html"),
         r: resolve(import.meta.dirname, "r.html"),
       },
     },

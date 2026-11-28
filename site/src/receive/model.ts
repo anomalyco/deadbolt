@@ -89,4 +89,24 @@ export const messages: Record<string, { title: string; body: string; retry?: boo
   revoked: { title: "The sender cancelled this link", body: "Ask them to send it again if you still need it." },
   unknown: { title: "The sender doesn't recognize this link", body: "It may have ended a while ago. Ask them to send it again." },
   corrupt: { title: "This couldn't be decrypted", body: "The link may be damaged. Ask the sender for it again." },
+  "too-large": {
+    title: "This is too large to open here",
+    body: "The bundle is bigger than this page can handle. Ask the sender to send it as separate files.",
+    retry: false,
+  },
+  protocol: {
+    title: "This link couldn't be read",
+    body: "The sender's Deadbolt and this page disagree on the format. Ask them to update Deadbolt, then try again.",
+    retry: true,
+  },
+  bind: {
+    title: "This browser couldn't connect",
+    body: "The page couldn't open the connection the link needs. A network or an extension may be blocking it; try again.",
+    retry: true,
+  },
+  rng: {
+    title: "This browser couldn't make the keys",
+    body: "It failed to generate the secure randomness the download needs. Try an updated browser, or another one.",
+    retry: true,
+  },
 }

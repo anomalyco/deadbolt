@@ -30,8 +30,8 @@ deadbolt-client = { path = "../client" }
 deadbolt-core = { path = "../core" }
 deadbolt-enclave = { path = "../enclave" }
 deadbolt-proto = { path = "../proto" }
-# Rune is pinned to a rev and bumped deliberately; procwatch comes from the same rev.
-procwatch = { git = "https://github.com/anomalyco/rune", rev = "ac452a9c2b75c462c5eb1659024178f1fbbd416a" }
+procwatch = { workspace = true }
+# Rune is pinned to a rev and bumped deliberately (see the workspace's procwatch pin).
 # `tooling` stays on so release scripts (`snap.sh`, `bundle.sh`, `verify-macos-release.sh`) can run `--snap` / `--list-scenes`.
 rune = { git = "https://github.com/anomalyco/rune", rev = "ac452a9c2b75c462c5eb1659024178f1fbbd416a", features = ["native-file-dialog", "metal-backend", "tooling"] }
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "ac452a9c2b75c462c5eb1659024178f1fbbd416a" }

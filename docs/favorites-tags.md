@@ -39,15 +39,15 @@ Both `favorite: bool` and `tags: BTreeSet<String>` belong on `deadbolt_core::Ite
 - Deadbolt vaults model one user's devices (`DeviceId`, no `UserId`). Pairing a laptop or phone (`deadbolt join`) brings stars and tags to every other device through normal sync.
 - Keeping them in signed entries binds every star and tag write to an active member's Ed25519 signature, applies membership removal cutoffs (`Remove.last_seen_seq`) automatically during `Vault::rebuild_items`, and records changes in `Vault::history`.
 
-### New `Change` variants and `Create` tag `0x03`, not item `fields`
+### New `Change` variants and register-backed metadata, not item `fields`
 
-`favorite` and `tags` must stay separate from `Item.fields` (`BTreeMap<String, Field>`), for the same reasons `name` and `source` do (`crates/core/src/entry.rs`):
+`favorite` and `tags` must stay separate from `Item.fields` (`BTreeMap<String, Field>`), for the same reasons `name` and `source` do (`crates/core/src/ops.rs`):
 
 1. **No field-name collisions.** An item can already hold an imported extra field named `favorite` or `tags`.
 2. **No secret/field surface leaks.** Clients iterate `item.fields` to draw copyable field rows, resolve `deadbolt://vault/item/field` references, and build `deadbolt send --item` bundles. Stars and tags are item metadata, not copyable values.
 3. **Granular convergence.** Storing tags as one comma-joined text field would turn the whole tag set into a single register where concurrent additions overwrite each other.
 
-In `crates/core/src/entry.rs`, extend `DataOp::Create` and `Change`:
+In `crates/core/src/ops.rs`, extend `DataOp::Create` and `Change`:
 
 ```rust
 pub enum DataOp {
@@ -66,7 +66,7 @@ pub enum Change {
     Set { field: String, value: Field },
     Remove { field: String },
     Name(Option<String>),
-    Delete,
+    Delete { at: Option<u64> },
     Source(Option<Source>),
     /// Stars (`true`) or unstars (`false`) the item.
     Favorite(bool),
@@ -77,44 +77,20 @@ pub enum Change {
 }
 ```
 
-`DataOp::Create` carries initial `favorite` and `tags` directly so an item created by `deadbolt new` or an import commits atomically in one op without needing a follow-up edit.
-
-To keep existing vaults and test fixtures byte-identical, `Create` uses a new wire tag `0x03` **only** when `favorite || !tags.is_empty()`:
-
-```text
-data_op = 0x00 type:str opt_str n:u32 (name:str field)*n                        Create (plain)
-        | 0x01 item[16] change                                                   Edit
-        | 0x02 type:str opt_str n:u32 (name:str field)*n source_id:str ver:str   Create (mirror)
-        | 0x03 type:str opt_str n:u32 (name:str field)*n opt_source fav:u8
-               m:u32 tag:str*m                                                   Create (with fav/tags)
-
-change  = 0x00 name:str field      Set
-        | 0x01 name:str            Remove
-        | 0x02 opt_str             Name
-        | 0x03                     Delete
-        | 0x04 opt_source          Source
-        | 0x07 fav:u8              Favorite (0x00 false | 0x01 true; 0x05..=0x06 reserved for delete/restore)
-        | 0x08 tag:str             TagAdd
-        | 0x09 tag:str             TagRemove
-```
-
-Canonical decoding (`Entry::decode`) enforces one valid encoding per entry:
-- `fav` accepts only `0` or `1` (`DecodeError::InvalidTag` otherwise).
-- In `Create` (`0x03`), `tags` must be strictly ascending (`last >= tag` returns `DecodeError::NotCanonical`), and `!favorite && tags.is_empty()` returns `DecodeError::NotCanonical` because that op belongs on `0x00` or `0x02`.
-- Stored v2 data frames carry `favorite` and `tags` as reserved item registers, preserving deterministic folding across arrival orders.
+`DataOp::Create` carries initial `favorite` and `tags` directly so an item created by `deadbolt new` or an import commits atomically in one op without needing a follow-up edit. There is no wire tag of its own: the v2 fold writes them as reserved item registers, `@favorite` (present means starred) and `@tag/<folded tag>`, through `v2::DataOp::SetField`/`ClearField` (`crates/core/src/vault/view.rs`). A create with neither writes no such register, so an item with no star or tag folds as before, and folding any arrival order yields the same `Item`.
 
 ### CRDT rules: causal register for `favorite`, add-wins OR-Set for `tags`
 
-`crates/core/src/data.rs` already tracks per-register causal frontiers (`Vec<Write<T>>`) using each `Node`'s vector clock (`Write::superseded_by`). Both new fields reuse `Write<T>` directly:
+`crates/core/src/v2/state.rs` already tracks per-register causal frontiers: `Register<T>` holds the `Vec<Write<T>>` antichain of writes no other write followed, ordered by each write's dot in its frame's vector clock. Both new fields live in `ItemState.fields` under their reserved names:
 
-- **`favorite: Vec<Write<bool>>` (causal LWW register, default `false`).**
-  - `Change::Favorite(b)` drops every `Write<bool>` in `self.favorite` that it causally saw and pushes `b`.
-  - Current value: `winner(&self.favorite).is_some_and(|w| w.value)`, where `winner` breaks ties among truly concurrent writes by highest `(entry_hash, op_index)`.
-- **`tags: BTreeMap<String, Vec<Write<Option<String>>>>` (per-tag add-wins Observed-Remove Set).**
-  - Keys in `self.tags` are case-folded tag paths (`fold_tag(tag)`).
-  - `Change::TagAdd(tag)` writes `Some(tag)` to `self.tags[fold_tag(&tag)]`, superseding prior writes on that key in its causal past.
-  - `Change::TagRemove(tag)` writes `None` to `self.tags[fold_tag(&tag)]`, superseding only the adds and removes in its causal past.
-  - Current presence for a bucket: **add wins** (`frontier.iter().any(|w| w.value.is_some())`), matching how `ItemState.alive` resolves concurrent edits against `Change::Delete`. When present, the display spelling comes from the highest `(entry_hash, op_index)` `Some(spelling)` in the frontier, so `Item.tags` (`BTreeSet<String>`) is deterministic in every arrival order.
+- **`@favorite` (causal register; no standing write with a value means `false`).**
+  - `Change::Favorite(true)` writes a `"flag"`/`"1"` field value there, superseding the writes it causally saw; `Change::Favorite(false)` clears it (`ClearField`).
+  - Current value: the winning write's field value (`vault::view`'s `FAVORITE` arm), so a concurrent star and unstar resolve to the highest `(author, seq, frame_id, index)` in the frontier.
+- **`@tag/<folded tag>` (per-tag add-wins Observed-Remove Set).**
+  - The register name uses the case-folded tag path (`tag::fold_tag`); its field value's `kind` is `"tag"` and its `value` is the display spelling.
+  - `Change::TagAdd(tag)` writes the spelling to that register, superseding prior writes on it in its causal past.
+  - `Change::TagRemove(tag)` clears it, superseding only the adds and removes in its causal past.
+  - Current presence: **add wins** (any standing write with a value), matching how `ItemState` resolves a concurrent edit against a delete. When present, the display spelling comes from the last write still standing in the frontier, so `Item.tags` (`BTreeSet<String>`) is deterministic in every arrival order.
 
 ```mermaid
 sequenceDiagram
@@ -139,7 +115,7 @@ How concurrent cases resolve:
 | Device A removes `aws` after syncing A and B | `aws` removed; prior writes `Superseded` | Causal `superseded_by` clears the frontier |
 | Device A unstars (`Favorite(false)`); Device B edits `password` or tags | Unstarred **and** new password/tags kept | `favorite`, `fields`, and `tags` are independent frontiers; edit forms emit only changed registers |
 | Device A stars (`true`); Device B concurrently unstars (`false`) | Higher `(entry_hash, op_index)` wins; loser is `Conflicted` | Deterministic register tie-break |
-| Device A deletes item; Device B stars or tags it | Item stays alive (`!deleted`) with B's change | Matches `data.rs`'s existing `alive` rule for all non-`Delete` edits |
+| Device A deletes item; Device B stars or tags it | Item stays alive (`!deleted`) with B's change | Matches `crates/core/src/v2/state.rs`'s existing `deleted` rule for all non-`Delete` edits |
 
 ### Tag rules and nested hierarchy (`crates/core/src/tag.rs`)
 
@@ -153,11 +129,11 @@ How concurrent cases resolve:
 
 ### Property and simulation cases
 
-1. **Core property tests (`crates/core/src/tag_tests.rs`, `PROPTEST_CASES`)**:
+1. **Core property tests (`crates/core/src/vault_tests.rs`, `PROPTEST_CASES`)**:
    - Multi-device random DAGs mixing `Create` (with and without `favorite`/`tags`), `Favorite`, `TagAdd`, `TagRemove`, `Set`, `Remove`, `Name`, `Delete`, and device `Remove` cutoffs, replayed across random topological sorts (`assert_order_independent`) to check that both `Vault::items` and `Vault::history` match in every order.
-   - Canonical encode/decode round-trips and rejection of non-canonical `Create` (`0x03` with `favorite = false` and empty `tags`, unsorted or duplicate tags, invalid `fav` byte).
+   - Register fold round-trips: `Create` with and without a star or tags yields the same `Item` in every arrival order, and unsorted or duplicate tags still fold to one set.
    - Hierarchy matching (`work` vs. `work/aws` vs. `network`) and case-folded deduplication (`Work/AWS` + `work/aws`).
-2. **Four-device deterministic simulator (`crates/cli/src/daemon/sim/mod.rs`)**:
+2. **Four-device deterministic simulator (`crates/cli/src/daemon/sim.rs`)**:
    - Add `Action::Favorite(usize, bool)`, `Action::Tag(usize, u64)`, and `Action::Untag(usize, u64)` driving `daemon::items::set`.
    - `Action::Tag` formats nested tags containing `SECRET_MARKER` (`format!("work/{SECRET_MARKER}{value:016x}")`).
    - `World::check()` and `World::converge()` then verify across crashes, locks, partitions, half-open stream cuts, injected write failures, and mid-sync device removals:
@@ -199,7 +175,7 @@ Each raw tag or folder name passes through `deadbolt_core::tag::normalize_tag`. 
 
 ---
 
-## 4. CLI and control protocol (Protocol 20)
+## 4. CLI and control protocol (Protocol 22)
 
 ### CLI commands (`crates/cli/src/items.rs`)
 
@@ -226,11 +202,11 @@ deadbolt tags                       # prints `<tag>\t<count>` for every tag and 
 - `deadbolt ls` keeps its existing `short\tlabel[\tdetail]` columns so shell pipelines that cut by tab do not break, and sorts **favorites first** (`(!favorite, label.to_lowercase(), id)`).
 - Ambiguous item lookups (`Listing::find` in `get`, `show`, `set`, `code`, `rm`) accept `#tag` and `is:favorite` tokens in `QUERY`, so `deadbolt get "#work" github` disambiguates two GitHub logins without needing a hex id prefix.
 
-### Control protocol (`PROTOCOL_VERSION = 22`)
+### Control protocol (`DAEMON_PROTOCOL_VERSION = 22`)
 
-Bump `PROTOCOL_VERSION` from `21` to `22` in `crates/client/src/protocol.rs`. `status` and `stop` stay version-independent, so `ensure_running` stops an older `v21` daemon cleanly and starts `v22`.
+Bump `DAEMON_PROTOCOL_VERSION` from `21` to `22` in `crates/proto/src/lib.rs`. `status` and `stop` stay version-independent, so `ensure_running` stops an older `v21` daemon cleanly and starts `v22`.
 
-- **`ItemInfo`** (in `protocol/items.rs`):
+- **`ItemInfo`** (in `crates/proto/src/daemon/items.rs`):
   - `pub favorite: bool`
   - `pub tags: Vec<String>` (sorted; populated in both `ItemList` and `ItemGet` so clients filter and sort without extra round trips).
 - **`Command::ItemNew`**: add `#[serde(default)] pub favorite: bool` and `#[serde(default)] pub tags: Vec<String>`.
@@ -298,20 +274,20 @@ New code goes into focused capability modules with **no `mod.rs`**, keeping touc
 | Crate / path | Current lines (non-test / total) | Plan |
 |---|---|---|
 | `crates/core/src/tag.rs` *(new)* | 0 -> ~180 | Tag normalization, `valid_tag`, `/` hierarchy matching, `Query` (`#tag`, `#"…"`, `is:favorite`), `tag_counts` |
-| `crates/core/src/tag_tests.rs` *(new)* | 0 -> ~260 | Unit, CRDT convergence, canonical wire, and `proptest` order-independence suites (`core/src/tests.rs` is already 1,699 lines and is not grown) |
+| `crates/core/src/vault_tests.rs` | existing suites | Favorite/tag CRDT, register-fold order-independence, and hierarchy cases, appended to the existing suites |
 | `crates/core/src/item.rs` | 1,203 / 1,203 | Only add `InvalidTag` / `TooManyTags` variants and 6-line calls to `crate::tag` in `check_create` / `check_change` |
-| `crates/core/src/entry.rs` | 600 / 769 | Add `Create` tag `0x03` and `Change::{Favorite, TagAdd, TagRemove}` (`0x07..=0x09`); move inline `mod tests` to `entry_tests.rs` so `entry.rs` stays ~650 lines |
-| `crates/core/src/data.rs` | 337 / 337 | Add `favorite` and `tags` frontiers on `ItemState` and `check_tags` (~410 lines) |
+| `crates/core/src/ops.rs` | item ops and changes | Add `favorite` and `tags` to `DataOp::Create` and `Change::{Favorite, TagAdd, TagRemove}` |
+| `crates/core/src/v2/state.rs` | folded registers | Read `@favorite` and `@tag/<folded tag>` from `ItemState.fields`, with the per-item tag cap in `crates/core/src/vault/view.rs` |
 | `crates/core/src/autofill.rs`, `forms.rs` | 144, 250 | 3-line `favorite` rank key in each |
-| `crates/client/src/protocol/reports.rs`, `protocol/tests.rs` | 0 -> ~670 | Extract import/mirror report structs and protocol tests out of `protocol.rs`; add `favorite`, `tags`, `TagCount` |
+| `crates/proto/src/daemon/reports.rs`, `daemon/tests.rs` | protocol structs and tests | Add `favorite`, `tags` and `TagCount` to the item and tag replies |
 | `crates/cli/src/import/tags.rs` *(new)* | 0 -> ~40 | Rename `import/mod.rs` -> `import.rs` (no `mod.rs`), then add shared tag/folder cleanup for `onepassword.rs`, `bitwarden.rs`, `csv.rs`, and `op.rs` |
-| `crates/cli/src/daemon/items.rs` | 592 / 1,317 | Split inline `mod tests` to `daemon/items_tests.rs`; add tag/favorite list, filter, and set logic (~765 lines) |
-| `crates/app/src/vault/mod.rs` | 427 / 427 | Add quiet star glyph on favorite rows (~441 lines; kept in `vault/mod.rs` to avoid rename conflict with `recently-deleted`) |
+| `crates/cli/src/daemon/commands.rs` | command dispatch | Handle `favorite`, tags, `ItemList` filters and `TagList`; tests in `crates/cli/src/daemon/tests.rs` |
+| `crates/app/src/vault.rs` | sidebar rows | Add quiet star glyph on favorite rows |
 | `crates/app/src/model/favorite.rs` *(new)* | 0 -> ~90 | `App::toggle_favorite`, optimistic list resort, `App::filter_by_tag` (keeps `model.rs` at 650 lines and `edit.rs` at 909 lines untouched by star logic) |
 | `crates/app/src/edit/tags.rs` *(new)* | 0 -> ~220 | Tag chip editor, input, and existing-tag autocomplete `Popover` (keeps `edit/view.rs` at ~755 lines and `edit.rs` from growing) |
 | `crates/app/src/palette/tags.rs` *(new)* | 0 -> ~140 | `Filter by tag…` view inside `⌘K` (`palette.rs` + `palette/tags.rs`, no `mod.rs`) |
 | `crates/app/tests/app/tags.rs` *(new)* | 0 -> ~220 | Module of the single `tests/app/main.rs` binary covering `⌘D`, `#tag` filtering, chip clicks, palette tag picker, and form tag editing |
-| `extension/src/vault/tags.ts` *(new)* | 0 -> ~150 | Tag chips, `#tag` search helper, and tag input for standalone vault views (keeps `vault/logins.ts` at ~640 lines) |
+| `extension/src/popup.ts` | popup list | Inline menu and primary Fill button follow `Rank`'s favorite tie-break; the extension draws no tag chips |
 
 ---
 
@@ -319,13 +295,13 @@ New code goes into focused capability modules with **no `mod.rs`**, keeping touc
 
 ### Delivery steps (against `dev`)
 
-1. **PR 1: Core model, wire encoding, CRDT merge, and query parser (`crates/core`).**
-   - Land `tag.rs`, `tag_tests.rs`, `entry.rs` (`Create` `0x03`, `Change` `0x05..=0x07`), `data.rs` (`favorite` register + `tags` add-wins OR-Set + `history`), `item.rs` errors, and `autofill.rs` / `forms.rs` favorite ranking.
+1. **PR 1: Core model, register mapping, CRDT merge, and query parser (`crates/core`).**
+   - Land `tag.rs`, `vault_tests.rs`, `ops.rs` (`DataOp::Create` favorite/tags, `Change::{Favorite, TagAdd, TagRemove}`), `vault/view.rs` (`@favorite` and `@tag/<folded>` registers and their translate), `item.rs` errors, and `autofill.rs` / `forms.rs` favorite ranking.
    - Gate: `cargo test -p deadbolt-core` (including `PROPTEST_CASES=500`). Zero wire change for entries without stars or tags.
 
-2. **PR 2: Protocol 20 split, daemon, CLI, and simulator (`crates/client`, `crates/cli`).**
-   - Commit 1 (pure move): extract `crates/client/src/protocol/items.rs` + `protocol_tests.rs` and `crates/cli/src/daemon/items_tests.rs`.
-   - Commit 2: bump `PROTOCOL_VERSION = 20`; wire `ItemNew`, `ItemSet`, `ItemList`, `TagList`, `passkeys::list` favorite sort, CLI flags (`new`, `set`, `ls` / `items`, `show`, `tags`), and `daemon::sim` `Favorite` / `Tag` / `Untag` actions with `SECRET_MARKER`.
+2. **PR 2: Protocol 22 split, daemon, CLI, and simulator (`crates/proto`, `crates/cli`).**
+   - Commit 1 (pure move): extract the item command and reply types into `crates/proto/src/daemon/items.rs`.
+   - Commit 2: bump `DAEMON_PROTOCOL_VERSION = 22`; wire `ItemNew`, `ItemSet`, `ItemList`, `TagList`, `passkeys::list` favorite sort, CLI flags (`new`, `set`, `ls` / `items`, `show`, `tags`), and `daemon::sim` `Favorite` / `Tag` / `Untag` actions with `SECRET_MARKER`.
    - Gate: `cargo test -p deadbolt-client -p deadbolt-cli` and `DEADBOLT_SIM_SEEDS=1000 cargo test -p deadbolt-cli --bin deadbolt daemon::sim::exploration`.
 
 3. **PR 3: 1Password (`.1pux`, CSV) and Bitwarden imports (`crates/cli`).**
