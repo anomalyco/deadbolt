@@ -83,6 +83,8 @@ export interface SubmitStep {
   first: boolean
   /** The session's username, for its account chip. */
   account?: string
+  /** Deadbolt's own settled pill host (see ownPill), ignored as a field cover. */
+  ours?: Element | null
 }
 export interface SubmitPlan {
   form: HTMLFormElement | null
@@ -232,7 +234,9 @@ export function submitPlan(step: SubmitStep): SubmitPlan | Refusal {
   if (fields.some((f) => f.role === "captcha") || deepQueryAll(CAPTCHA, openRoots()).some(isVisible)) return "captcha"
   // The fields passed the full check, paint included, as each was written;
   // this one is about submitting, so it leaves the costly paint check out.
-  if (!fields.every((f) => !!f.el.value && fillable(f.el, null, false))) return "values"
+  // Deadbolt's own settled pill may sit on the right half of a narrow field
+  // (covering its midpoint), so ignore `ours` just like applyFill does.
+  if (!fields.every((f) => !!f.el.value && fillable(f.el, step.ours ?? null, false))) return "values"
   // An automatic session's first step must be a sign-in's own: a username
   // box, a sign-in or continue button, and no words of re-authentication or
   // of something else to confirm (Confirm access, delete, withdraw, turn off
