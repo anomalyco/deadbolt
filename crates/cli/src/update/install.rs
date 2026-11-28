@@ -23,7 +23,7 @@ use super::protocol::{
 use super::replace::{refuse_foreign_root, update_app, update_cli};
 use super::report::build_report;
 use super::service::{Manifest, Service};
-use super::state::{UpdateState, read_floors, record_sequence, verify_sequence};
+use super::state::{UpdateState, check_sequence, read_floors};
 use crate::paths::Paths;
 use crate::protocol::UpdateInfo;
 
@@ -361,7 +361,7 @@ pub async fn run(paths: &Paths, args: UpdateArgs) -> Result<ExitCode> {
     if let Decision::Reject(reason) = decision {
         bail!("{url} is not a usable {artifact} manifest ({reason})");
     }
-    let sequence = verify_sequence(&state, artifact, channel, &text, args.allow_rollback)?;
+    check_sequence(&state, artifact, channel, &text, args.allow_rollback)?;
     let manifest_version = validated(artifact, channel, &text)
         .map(|m| m.release_version().to_string())
         .unwrap_or_default();
@@ -431,7 +431,6 @@ pub async fn run(paths: &Paths, args: UpdateArgs) -> Result<ExitCode> {
                         confirm_upgrade(&upgrade.shown, args.yes, quiet)?;
                     }
                     update_package(paths, manager, &upgrade, &exe, version, quiet).await?;
-                    record_sequence(&state, artifact, channel, sequence)?;
                 }
                 None if !quiet => match (manager, command) {
                     (Manager::Package, _) | (_, None) => {
@@ -481,7 +480,6 @@ pub async fn run(paths: &Paths, args: UpdateArgs) -> Result<ExitCode> {
                     }
                     _ => bail!("unexpected install for {what}"),
                 }
-                record_sequence(&state, artifact, channel, sequence)?;
             }
         }
     }

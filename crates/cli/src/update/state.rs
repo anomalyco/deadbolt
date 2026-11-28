@@ -55,46 +55,31 @@ impl Drop for UpdateState {
     }
 }
 
-/// Whether `text`'s manifest `sequence` is at or above the floor seen for
-/// `artifact` and `channel`, returning that sequence. Writes nothing, so
-/// `--check`, a declined confirmation and a manifest that never installs
-/// leave the replay floor where it was.
-pub(super) fn verify_sequence(
+/// The highest manifest `sequence` seen for each artifact and channel, kept
+/// in the state directory, so a replayed older manifest can't take an
+/// install back. A real rollback is a new write with a higher sequence
+/// (docs/protocol.md, "Operations"), so it passes.
+pub(super) fn check_sequence(
     state: &UpdateState,
     artifact: &str,
     channel: &str,
     text: &str,
     allow_rollback: bool,
-) -> Result<u64> {
+) -> Result<()> {
     let sequence = validated(artifact, channel, text)
         .map_err(|reason| anyhow::anyhow!("not a usable {artifact} manifest ({reason})"))?
         .sequence;
+    let path = state.dir.join("release-sequences.json");
+    let mut seen = read_floors(&state.dir)?;
     let key = format!("{artifact}/{channel}");
-    let highest = read_floors(&state.dir)?.get(&key).copied().unwrap_or(0);
+    let highest = seen.get(&key).copied().unwrap_or(0);
     if sequence < highest && !allow_rollback {
         bail!(
             "the service sent an older {artifact} manifest for {channel} (sequence {sequence}, \
              but {highest} was seen); pass --allow-rollback to accept it"
         );
     }
-    Ok(sequence)
-}
-
-/// Records `sequence` as the highest manifest sequence seen for `artifact`
-/// and `channel`, kept in the state directory, so a replayed older manifest
-/// can't take an install back. A real rollback is a new write with a higher
-/// sequence (docs/protocol.md, "Operations"), so it passes. Called just
-/// before an install, never for a check.
-pub(super) fn record_sequence(
-    state: &UpdateState,
-    artifact: &str,
-    channel: &str,
-    sequence: u64,
-) -> Result<()> {
-    let key = format!("{artifact}/{channel}");
-    let mut seen = read_floors(&state.dir)?;
-    if sequence > seen.get(&key).copied().unwrap_or(0) {
-        let path = state.dir.join("release-sequences.json");
+    if sequence > highest {
         seen.insert(key, sequence);
         crate::browser::write_atomic(&path, &serde_json::to_string(&seen)?)?;
     }

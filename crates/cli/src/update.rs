@@ -69,7 +69,7 @@ use self::replace::{
 #[cfg(test)]
 use self::service::{SERVICE, SERVICE_OVERRIDE, file_url, loopback_or};
 #[cfg(test)]
-use self::state::{UpdateState, record_sequence, verify_sequence};
+use self::state::{UpdateState, check_sequence};
 
 /// What `Deadbolt.app` must satisfy (identifier, team, Developer ID,
 /// notarized), the release's `verify-macos` check.
