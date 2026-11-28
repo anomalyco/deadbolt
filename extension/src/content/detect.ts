@@ -503,7 +503,8 @@ function decideKind(fields: ScannedField[], otpBoxes: number, text: string, cont
   // A split code's one-digit boxes alone say little (a PIN pad, a transfer's
   // four boxes): they earn the bonus only with words or a path that say a
   // code step, unless fields carry a login role of their own.
-  if (otp > 0 && pw === 0 && (fields.some((f) => f.role) || score.mfa > 0 || LOGIN_URL.test(url))) score.mfa += 6
+  const codeWords = SENT.some((p) => hasPhrase(text, p)) || BACKUP.some((p) => hasPhrase(text, p)) || AUTHENTICATOR.some((p) => hasPhrase(text, p))
+  if (otp > 0 && pw === 0 && (fields.some((f) => f.role) || score.mfa > 0 || codeWords || LOGIN_URL.test(url))) score.mfa += 6
   if (otp > 0 && pw > 0) score.mfa += 1
 
   // No password, no sign-in autocomplete, and two or more boxes no login
