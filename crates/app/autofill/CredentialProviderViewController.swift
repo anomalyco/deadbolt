@@ -138,15 +138,6 @@ public final class CredentialProviderViewController: ASCredentialProviderViewCon
         preferredContentSize = rootView.preferredSheetSize
     }
 
-    override public func prepareCredentialList(
-        for serviceIdentifiers: [ASCredentialServiceIdentifier],
-        requestParameters: ASPasskeyCredentialRequestParameters
-    ) {
-        // Passkey rows arrive in PR 4 (`ProvidesPasskeys = true`). Until then,
-        // offer matching password logins for the requested service identifiers.
-        prepareCredentialList(for: serviceIdentifiers)
-    }
-
     // MARK: - System Settings Enablement (`prepareInterfaceForExtensionConfiguration`)
 
     override public func prepareInterfaceForExtensionConfiguration() {

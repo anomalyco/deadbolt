@@ -6,6 +6,7 @@ use std::{fmt, str::FromStr, sync::OnceLock};
 use argon2::{Algorithm, Argon2, Block, Params, Version};
 use zeroize::{Zeroize, Zeroizing};
 
+use crate::PAIR_SALT;
 use crate::error::{Error, Result};
 
 /// Words in a code.
@@ -13,9 +14,8 @@ pub const CODE_WORDS: usize = 5;
 const LIST: &str = include_str!("words.txt");
 const LIST_LEN: usize = 2048;
 
-/// Domain separation followed by the six-hour UTC bucket as a big-endian u64.
+/// The six-hour UTC bucket is appended to `PAIR_SALT` as a big-endian u64.
 /// Tables cannot be reused across buckets; the bucket itself is not a secret.
-const LOOKUP_SALT: &[u8] = b"deadbolt/pair/3 rendezvous";
 pub(crate) const LOOKUP_BUCKET_SECONDS: u64 = 6 * 60 * 60;
 
 pub(crate) fn lookup_bucket(unix_seconds: u64) -> u64 {
@@ -69,7 +69,7 @@ impl PairingCode {
     pub fn lookup_secret(&self, bucket: u64) -> Result<Zeroizing<[u8; 32]>> {
         let params = Params::new(LOOKUP_M_COST_KIB, LOOKUP_T_COST, 1, Some(32))
             .map_err(|e| Error::InvalidCode(format!("argon2 parameters: {e}")))?;
-        let mut salt = LOOKUP_SALT.to_vec();
+        let mut salt = PAIR_SALT.to_vec();
         salt.extend_from_slice(&bucket.to_be_bytes());
         // Allocated here (rather than by argon2) so the working memory, which
         // holds code-derived state, is wiped when dropped, as the store's KDF does.

@@ -131,15 +131,22 @@ extension DaemonCallError: Error {
         }
     }
 
-    public var isBiometricCancelled: Bool {
-        switch self {
-        case .cancelled:
+    /// The extension cancelled the call itself, through its `CallHandle`:
+    /// the sheet went away, or a passphrase replaced the Touch ID prompt.
+    /// That is not the user dismissing the system's biometric prompt.
+    public var isLocalCancelled: Bool {
+        if case .cancelled = self {
             return true
-        case let .daemonError(code, message):
-            return code == .cancelled || message.localizedCaseInsensitiveContains("cancelled")
-        default:
+        }
+        return false
+    }
+
+    /// The daemon reported that the user dismissed its biometric prompt.
+    public var isBiometricCancelled: Bool {
+        guard case let .daemonError(code, message) = self else {
             return false
         }
+        return code == .cancelled || message.localizedCaseInsensitiveContains("cancelled")
     }
 
     public var userFacingUnlockMessage: String {

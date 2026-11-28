@@ -44,7 +44,7 @@ use tracing::{debug, warn};
 use zeroize::Zeroizing;
 
 use crate::{
-    Blob, Node, PAIR_ALPN, PairingCode, PeerAddr, PeerId,
+    Blob, Node, PAIR_ALPN, PAIR_EXPORTER_LABEL, PAIR_LABEL, PairingCode, PeerAddr, PeerId,
     error::{Error, HandlerError, Result, close, from_conn},
     frame::{self, tag},
     rendezvous::{Client, Lookup, Record, current_bucket},
@@ -67,8 +67,6 @@ const FIND_INTERVAL: Duration = Duration::from_millis(500);
 const RECORD_MAX_AGE: Duration = Duration::from_secs(10 * 60);
 const REPUBLISH_INTERVAL: Duration = Duration::from_secs(2);
 const FINAL_PUBLISH_TIMEOUT: Duration = Duration::from_secs(10);
-const EXPORTER_LABEL: &[u8] = b"EXPORTER-deadbolt-pair-v3";
-const TRANSCRIPT_LABEL: &[u8] = b"deadbolt/pair/3";
 const DIALER_LABEL: &[u8] = b"dialer-confirm";
 const LISTENER_LABEL: &[u8] = b"listener-confirm";
 /// A frame carrying the rendezvous key and a SPAKE2 message.
@@ -643,6 +641,14 @@ impl Node {
                         Err(Error::Rejected(reason)) if reason == "not pairing" => {
                             return Err(Error::PairingNotFound);
                         }
+                        // The new device has every proof slot taken (a
+                        // dialer ahead of this one, or one still timing
+                        // out): keep trying until the deadline.
+                        Err(Error::Rejected(reason))
+                            if reason == "busy" && Instant::now() < deadline =>
+                        {
+                            debug!("the new device is busy; retrying");
+                        }
                         other => return other,
                     }
                 }
@@ -720,14 +726,14 @@ async fn fail_pairing(conn: &Connection, err: Error) -> Error {
 /// is unique to this QUIC connection, binding the confirmations to it.
 fn transcript(conn: &Connection, listener: &PeerId, dialer: &PeerId) -> Result<Vec<u8>> {
     let mut ekm = Zeroizing::new([0u8; 32]);
-    conn.export_keying_material(ekm.as_mut(), EXPORTER_LABEL, b"")
+    conn.export_keying_material(ekm.as_mut(), PAIR_EXPORTER_LABEL, b"")
         .map_err(|_| Error::Protocol("keying material export failed".into()))?;
     Ok(transcript_bytes(listener, dialer, &ekm))
 }
 
 fn transcript_bytes(listener: &PeerId, dialer: &PeerId, ekm: &[u8; 32]) -> Vec<u8> {
-    let mut t = Vec::with_capacity(TRANSCRIPT_LABEL.len() + 96);
-    t.extend_from_slice(TRANSCRIPT_LABEL);
+    let mut t = Vec::with_capacity(PAIR_LABEL.len() + 96);
+    t.extend_from_slice(PAIR_LABEL.as_bytes());
     t.extend_from_slice(listener);
     t.extend_from_slice(dialer);
     t.extend_from_slice(ekm);
@@ -834,6 +840,17 @@ mod tests {
 
     fn code() -> PairingCode {
         "violin-garden-tiger-lamp-zoo".parse().unwrap()
+    }
+
+    /// The wire labels every version shares, spelled out: bumping
+    /// [`crate::PAIR_VERSION`] changes all of them together, deliberately.
+    #[test]
+    fn the_pairing_labels_are_the_version_three_wire_labels() {
+        assert_eq!(crate::PAIR_VERSION, "3");
+        assert_eq!(PAIR_LABEL, "deadbolt/pair/3");
+        assert_eq!(PAIR_ALPN, b"deadbolt/pair/3");
+        assert_eq!(PAIR_EXPORTER_LABEL, b"EXPORTER-deadbolt-pair-v3");
+        assert_eq!(crate::PAIR_SALT, b"deadbolt/pair/3 rendezvous");
     }
 
     fn stream(code: &PairingCode, exporter: [u8; 32], listener: bool) -> PairingStream {
@@ -1131,5 +1148,46 @@ mod tests {
         let open = conns.iter().filter(|c| c.close_reason().is_none()).count();
         assert_eq!(open, 2 * MAX_PROVING);
         waiting.abort();
+    }
+
+    /// A dialer refused because the new device's proof slots are full keeps
+    /// looking until its deadline, and pairs once a slot frees.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_busy_listener_is_retried_until_a_proof_slot_frees() {
+        let dir = tempfile::tempdir().unwrap();
+        let new = spawn(dir.path()).await;
+        let existing = spawn(dir.path()).await;
+        let dialer = spawn(dir.path()).await;
+        let code = code();
+        let options = PairingOptions {
+            find_timeout: Duration::from_secs(15),
+            ..PairingOptions::default()
+        };
+        let listener = new.start_pairing(&code, options).await.unwrap();
+        let waiting = tokio::spawn(async move { listener.complete(&Joins).await });
+        let addr = new.addr().to_endpoint_addr().unwrap();
+
+        // Hold every proof slot and queue slot with dialers that never run
+        // the PAKE.
+        let mut conns = Vec::new();
+        for _ in 0..=2 * MAX_PROVING {
+            let conn = dialer.inner.endpoint.connect(addr.clone(), PAIR_ALPN);
+            let conn = tokio::time::timeout(Duration::from_secs(10), conn).await;
+            conns.push(conn.unwrap().unwrap());
+        }
+
+        let existing_id = existing.id();
+        let pairing = tokio::spawn(async move { existing.pair(&code, options, &Invites).await });
+        tokio::time::sleep(Duration::from_millis(750)).await;
+        assert!(
+            !pairing.is_finished(),
+            "a busy refusal is retried, not returned"
+        );
+        for conn in &conns {
+            conn.close(close::PAIRING_UNAVAILABLE, b"bye");
+        }
+        let invited = within(pairing).await.unwrap();
+        assert_eq!(invited.unwrap().peer, new.id());
+        assert_eq!(within(waiting).await.unwrap().unwrap().peer, existing_id);
     }
 }

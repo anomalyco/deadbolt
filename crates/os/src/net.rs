@@ -2,8 +2,9 @@
 //! for only in one process tree.
 //!
 //! `deadbolt broker` listens on `127.0.0.1` for one `deadbolt run`. On each
-//! `accept()` it knows the connection's two ports; [`owner_in_subtree`]
-//! walks the run's process and its live descendants (a handful of pids, not
+//! `accept()` it knows the connection's two ports;
+//! [`owner_in_subtree_confirmed`] walks the run's process and its live
+//! descendants (a handful of pids, not
 //! the whole system) and answers which of them holds the socket whose local
 //! end is `127.0.0.1:<client_port>` and remote end `127.0.0.1:<server_port>`.
 //! None of them: the caller is some other process, the same user's or not,
@@ -45,7 +46,8 @@ use std::io;
 use std::os::fd::{AsRawFd, BorrowedFd};
 
 /// The peer's audit token (`getsockopt(SOL_LOCAL, LOCAL_PEERTOKEN)`) on a
-/// connected Unix socket: euid at 1, pid at 5, pid version at 7.
+/// connected Unix socket. Read its fields with [`audit_token_euid`],
+/// [`audit_token_pid`] and [`audit_token_pidver`].
 #[cfg(target_os = "macos")]
 pub fn local_peer_token(fd: BorrowedFd<'_>) -> io::Result<[u32; 8]> {
     let mut token = [0u32; 8];
@@ -68,6 +70,22 @@ pub fn local_peer_token(fd: BorrowedFd<'_>) -> io::Result<[u32; 8]> {
         return Err(io::Error::other("unexpected LOCAL_PEERTOKEN length"));
     }
     Ok(token)
+}
+
+/// The audit token's effective uid (`token[1]`).
+pub fn audit_token_euid(token: &[u32; 8]) -> u32 {
+    token[1]
+}
+
+/// The audit token's pid (`token[5]`).
+pub fn audit_token_pid(token: &[u32; 8]) -> u32 {
+    token[5]
+}
+
+/// The audit token's pid version (`token[7]`): a pid reused after its process
+/// exits has a new one.
+pub fn audit_token_pidver(token: &[u32; 8]) -> u32 {
+    token[7]
 }
 
 /// The peer's effective uid (`getsockopt(SOL_LOCAL, LOCAL_PEERCRED)`) on a
@@ -152,7 +170,8 @@ pub struct LoopbackConnection {
 pub const MAX_SUBTREE: usize = 4096;
 
 /// `root` and its live descendants, `root` first, breadth first, at most
-/// [`MAX_SUBTREE`].
+/// [`MAX_SUBTREE`]. Tests walk a tree to check the owner lookup.
+#[cfg(test)]
 pub fn subtree(root: u32) -> Vec<u32> {
     let mut order = Vec::new();
     walk(root, |pid| {
@@ -163,7 +182,9 @@ pub fn subtree(root: u32) -> Vec<u32> {
 }
 
 /// The process in `root`'s tree (itself included) that holds the client
-/// end of `connection`, if any.
+/// end of `connection`, if any. Tests use it; the broker wants the confirmed
+/// walk below.
+#[cfg(test)]
 pub fn owner_in_subtree(root: u32, connection: LoopbackConnection) -> Option<u32> {
     let socket = Socket::find(connection)?;
     // Most connections come from the root or its first children: check
@@ -187,6 +208,7 @@ pub fn owner_in_subtree_confirmed(
 }
 
 /// Whether `pid` holds the client end of `connection`.
+#[cfg(test)]
 pub fn holds(pid: u32, connection: LoopbackConnection) -> bool {
     Socket::find(connection).is_some_and(|socket| socket.held_by(pid))
 }
@@ -410,8 +432,10 @@ mod linux {
 
     use super::{LOOPBACK, LoopbackConnection, MAPPED_LOOPBACK};
 
-    /// Set once netlink has missed a socket the tables then found: a
-    /// kernel without `INET_DIAG` answers every lookup with `ENOENT`.
+    /// Set only when the kernel rejects `SOCK_DIAG`/`INET_DIAG` as
+    /// `Unsupported` (no diag handler for the family or protocol). A missing
+    /// socket (`ENOENT`), a timeout or any other transient failure never
+    /// latches it, so netlink is asked again on the next lookup.
     static NO_NETLINK: AtomicBool = AtomicBool::new(false);
 
     /// The connection's socket, by inode.
@@ -424,16 +448,21 @@ mod linux {
             let of = |inode: u64| Self {
                 link: format!("socket:[{inode}]"),
             };
-            if !NO_NETLINK.load(Ordering::Relaxed)
-                && let Ok(Some(inode)) = by_netlink(connection)
-            {
-                return Some(of(inode));
+            if !NO_NETLINK.load(Ordering::Relaxed) {
+                match by_netlink(connection) {
+                    Ok(Lookup::Found(inode)) => return Some(of(inode)),
+                    // Only a kernel that cannot answer `SOCK_DIAG`/`INET_DIAG`
+                    // latches. A missing socket (`ENOENT`), a full fd table or a
+                    // recv timeout may not repeat, so the next call asks netlink
+                    // again instead of scanning the tables forever.
+                    Ok(Lookup::Unsupported) => NO_NETLINK.store(true, Ordering::Relaxed),
+                    Ok(Lookup::Absent) | Err(_) => {}
+                }
             }
             let inode = ["/proc/net/tcp", "/proc/net/tcp6"]
                 .into_iter()
                 .filter_map(|table| fs::read_to_string(table).ok())
                 .find_map(|text| inode_in(&text, connection))?;
-            NO_NETLINK.store(true, Ordering::Relaxed);
             Some(of(inode))
         }
 
@@ -478,16 +507,43 @@ mod linux {
         Some(u32::from_ne_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
     }
 
+    /// A `NETLINK_SOCK_DIAG` lookup's answer.
+    #[derive(Debug)]
+    enum Lookup {
+        /// The socket's inode.
+        Found(u64),
+        /// No such socket, or a failure that may not repeat.
+        Absent,
+        /// This kernel has no `SOCK_DIAG`/`INET_DIAG` to answer with.
+        Unsupported,
+    }
+
+    /// Whether `errno` says the kernel lacks `SOCK_DIAG` or `INET_DIAG`:
+    /// `EINVAL`/`ENOPROTOOPT` is a `NLMSG_ERROR` for a family or protocol it
+    /// has no diag handler for.
+    fn unsupported(errno: rustix::io::Errno) -> bool {
+        matches!(
+            errno,
+            rustix::io::Errno::PROTONOSUPPORT
+                | rustix::io::Errno::AFNOSUPPORT
+                | rustix::io::Errno::INVAL
+                | rustix::io::Errno::NOPROTOOPT
+        )
+    }
+
     /// The client socket's inode by one exact `NETLINK_SOCK_DIAG` lookup,
-    /// as IPv4 then as a dual-stack socket's v4-mapped address. `Ok(None)`
-    /// is `ENOENT`: no such socket, or no `INET_DIAG` in this kernel.
-    fn by_netlink(connection: LoopbackConnection) -> rustix::io::Result<Option<u64>> {
-        let fd = rustix::net::socket_with(
+    /// as IPv4 then as a dual-stack socket's v4-mapped address.
+    fn by_netlink(connection: LoopbackConnection) -> rustix::io::Result<Lookup> {
+        let fd = match rustix::net::socket_with(
             AddressFamily::NETLINK,
             SocketType::DGRAM,
             SocketFlags::CLOEXEC,
             Some(netlink::SOCK_DIAG),
-        )?;
+        ) {
+            Ok(fd) => fd,
+            Err(errno) if unsupported(errno) => return Ok(Lookup::Unsupported),
+            Err(errno) => return Err(errno),
+        };
         set_socket_timeout(&fd, Timeout::Recv, Some(Duration::from_millis(500)))?;
         for (family, address) in [(AF_INET, &LOOPBACK[..]), (AF_INET6, &MAPPED_LOOPBACK[..])] {
             let mut request = [0u8; REQUEST];
@@ -519,20 +575,29 @@ mod linux {
                     if port_at(reply, REPLY_SPORT) == Some(connection.client_port)
                         && port_at(reply, REPLY_DPORT) == Some(connection.server_port) =>
                 {
-                    return Ok(u32_at(reply, REPLY_INODE)
-                        .filter(|i| *i != 0)
-                        .map(u64::from));
+                    return Ok(match u32_at(reply, REPLY_INODE).filter(|i| *i != 0) {
+                        Some(inode) => Lookup::Found(u64::from(inode)),
+                        None => Lookup::Absent,
+                    });
                 }
                 Some(NLMSG_ERROR) => {
                     let errno = u32_at(reply, 16).map_or(0, |e| (e as i32).wrapping_neg());
+                    // `ENOENT`: this family has no such socket (or no
+                    // `INET_DIAG`, which is not provable here; both fall back
+                    // to the tables without latching).
                     if errno != ENOENT {
-                        return Err(rustix::io::Errno::from_raw_os_error(errno));
+                        let errno = rustix::io::Errno::from_raw_os_error(errno);
+                        return if unsupported(errno) {
+                            Ok(Lookup::Unsupported)
+                        } else {
+                            Err(errno)
+                        };
                     }
                 }
                 _ => return Err(rustix::io::Errno::PROTO),
             }
         }
-        Ok(None)
+        Ok(Lookup::Absent)
     }
 
     /// A `/proc/net/tcp{,6}` address, `0100007F:1F90`: the address as the
@@ -654,7 +719,7 @@ mod linux {
             let start = std::time::Instant::now();
             let found = by_netlink(connection);
             eprintln!("netlink lookup: {:?}", start.elapsed());
-            let Ok(Some(found)) = found else {
+            let Ok(Lookup::Found(found)) = found else {
                 // A kernel without INET_DIAG, or a sandbox: the tables answer.
                 // One with it (built in or loaded by this request) must find it.
                 assert!(
@@ -669,7 +734,7 @@ mod linux {
                 client_port: peer.port(),
                 server_port: server_port.wrapping_add(1),
             };
-            assert_eq!(by_netlink(none).unwrap(), None);
+            assert!(matches!(by_netlink(none).unwrap(), Lookup::Absent));
         }
     }
 }
@@ -833,8 +898,9 @@ mod tests {
         let (ours, theirs) = UnixStream::pair().unwrap();
         let token = local_peer_token(ours.as_fd()).unwrap();
         let uid = local_peer_uid(ours.as_fd()).unwrap();
-        assert_eq!(token[5], std::process::id());
-        assert_eq!(token[1], uid);
+        assert_eq!(audit_token_pid(&token), std::process::id());
+        assert_eq!(audit_token_euid(&token), uid);
+        assert_eq!(audit_token_pidver(&token), token[7]);
         // LOCAL_PEERCRED stays readable after the peer closes its end.
         drop(theirs);
         assert_eq!(local_peer_uid(ours.as_fd()).unwrap(), uid);
