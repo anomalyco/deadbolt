@@ -150,9 +150,7 @@ static SHARED_GROUPS: LazyLock<HashMap<String, String>> = LazyLock::new(|| {
 /// Walks from `url`'s host (without `www.` or a trailing dot) up to its registrable domain.
 fn lookup_host<'a, T>(url: &str, table: &'a HashMap<String, T>) -> Option<&'a T> {
     let raw_host = url_host(url)?;
-    let host = raw_host
-        .strip_suffix('.')
-        .unwrap_or(&raw_host);
+    let host = raw_host.strip_suffix('.').unwrap_or(&raw_host);
     let host = host.strip_prefix("www.").unwrap_or(host);
     let site = registrable_domain(host);
     if !valid_domain(&site) {
@@ -185,9 +183,7 @@ pub fn breach_for_url(
     refreshed: Option<&BTreeMap<String, SiteBreach>>,
 ) -> Option<SiteBreach> {
     let raw_host = url_host(url)?;
-    let host = raw_host
-        .strip_suffix('.')
-        .unwrap_or(&raw_host);
+    let host = raw_host.strip_suffix('.').unwrap_or(&raw_host);
     let host = host.strip_prefix("www.").unwrap_or(host);
     let site = registrable_domain(host);
     if !valid_domain(&site) {
