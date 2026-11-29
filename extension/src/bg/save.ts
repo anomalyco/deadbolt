@@ -534,12 +534,23 @@ export class Saver {
   ) {
     const tabId = sender.tab?.id
     if (tabId === undefined) return
+    // A worker that just woke for this capture has no record of the tab's page:
+    // take this one, so the same site's next move (an app's pushState) isn't
+    // taken for leaving it, and doesn't end the sign-in. Only the top page's
+    // own origin is the tab's page: a frame's says nothing of the page around
+    // it, and an unvalidated one could plant another site there for the page's
+    // own sign-in, so a frame's is taken below, once targetFor has checked it.
+    const initial = (sender.frameId ?? 0) === 0 ? senderOrigin(sender) : null
+    if (initial && !this.sites.has(tabId)) this.sites.set(tabId, siteOf(initial.hostname))
     const ticket = this.ticket(tabId)
     const target = await targetFor(sender)
     const page = senderOrigin(sender)
     if (!target || !page || !this.fresh(tabId, ticket)) return
     const site = siteOfUrl(target.origin)
     if (!site) return
+    // A frame Deadbolt may fill is on the same site as the page around it
+    // (targetFor's sameSite) there: the tab is on that site.
+    if (!this.sites.has(tabId)) this.sites.set(tabId, site)
     // Never for this site: what was typed isn't even kept.
     if ((await neverSites()).includes(site) || !this.fresh(tabId, ticket)) return
     const username = typeof raw.username === "string" && raw.username.length <= MAX_USERNAME ? raw.username.trim() || undefined : undefined
@@ -782,6 +793,12 @@ export class Saver {
   async formCapture(sender: chrome.runtime.MessageSender, raw: FormReport) {
     const tabId = sender.tab?.id
     if (tabId === undefined || !sender.documentId || !this.host.capabilities.includes("save-form")) return
+    // As capture: a worker woken for this form takes the tab's page as its own
+    // when it has none, so a same-site move doesn't end the submit. Only a top
+    // page's own origin is the tab's page; a frame's waits for its page to be
+    // resolved below, so an unvalidated one can't plant another site.
+    const initial = (sender.frameId ?? 0) === 0 ? senderOrigin(sender) : null
+    if (initial && !this.sites.has(tabId)) this.sites.set(tabId, siteOf(initial.hostname))
     const ticket = this.ticket(tabId)
     // What Deadbolt filled in the tab, as the user submitted (a navigation may come before the rest).
     const filledFrom = this.formFilledFrom?.(tabId) ?? {}
@@ -792,6 +809,9 @@ export class Saver {
     const document = sender.frameId === 0 ? sender.documentId : top?.documentId
     const site = url ? siteOf(url.hostname) : null
     if ((!cardFrom && !identityFrom) || !document || !url || !site || !this.fresh(tabId, ticket)) return
+    // The frame may give what it did (formsTargetFor) and the top page is the
+    // one around it (topTarget): the tab is on that page's site.
+    if (!this.sites.has(tabId)) this.sites.set(tabId, site)
     if ((await neverSites()).includes(site) || !this.fresh(tabId, ticket)) return
     let card = cardFrom ? cleanCard(raw.card) : undefined
     let identity = identityFrom ? cleanIdentity(raw.identity) : undefined
@@ -1091,8 +1111,13 @@ export class Saver {
     }
   }
 
-  private dropTabSurfaces(tabId: number) {
-    for (const [token, s] of this.surfaces) if (s.target.tabId === tabId) this.surfaces.delete(token)
+  /** Forgets the tab's surfaces; `close` tells the page's, whose page is gone, to put its menu away. */
+  private dropTabSurfaces(tabId: number, close = false) {
+    for (const [token, s] of this.surfaces) {
+      if (s.target.tabId !== tabId) continue
+      this.surfaces.delete(token)
+      if (close && !s.answering) void sendToFrame(s.target, { type: "db:close-menu", token })
+    }
   }
 
   /**
@@ -1215,8 +1240,9 @@ export class Saver {
    * and any check still on its way, on the same site too.
    */
   navigated(tabId: number, url: string, transition?: string) {
-    // The page the surface was in is gone, and the surface with it.
-    this.dropTabSurfaces(tabId)
+    // The page the surface was in is gone, and the surface with it: an app's
+    // own move (history.pushState) leaves the surface's document behind too.
+    this.dropTabSurfaces(tabId, true)
     const site = siteOfUrl(url)
     const byHand = !!transition && BY_HAND.has(transition)
     if (this.sites.get(tabId) !== site || byHand) this.moveOn(tabId)

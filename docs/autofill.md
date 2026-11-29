@@ -415,21 +415,21 @@ daemon again.
 
 - **Inline menu.** Focusing a username, email, password or code field in the
   top page after a click or keypress opens a menu of that site's logins,
-  title and username, 6 px below the field, where the field's own text and
-  the browser's own autofill list (which opens below a login field, and
-  which no page can cover) stay clear of it. It goes 6 px above instead
-  when it can't fit below, and then over the field's label too, and never
-  over another field of the form when a side without one fits (a password
-  box's list over its username box), nor for a field in a frame, whose
-  other fields the top page can't see. A list that grows keeps its edge by
-  the field. It's a nested shell: an outer 12 px shell whose 26 px band
-  says Deadbolt at its left and the site at its right ("On shop.com", or
-  "Into Stripe on shop.com" from a provider's frame), round a lifted tray
-  (inset 3 px, so 9 px, concentric) that holds the rows and their 6 px
-  highlight. The shell is as wide as the field and left-aligned with it, at
-  least 240 px (room for the avatar, title and username) and at most the
-  viewport less 4 px each side. ↓/↑ choose, ⏎ fills, esc or ⇥ closes it with
-  focus back in the field, and ↓ reopens it.
+  title and username, 6 px below the field: the side the browser's own
+  autofill list opens on too, in browser UI above anything a page can draw
+  (see Passkeys, where a held call keeps that list away from the menu's
+  field). It goes 6 px above instead when it can't fit below, and then over
+  the field's label too, and never over another field of the form when a
+  side without one fits (a password box's list over its username box), nor
+  for a field in a frame, whose other fields the top page can't see. A list
+  that grows keeps its edge by the field. It's a nested shell: an outer 12 px
+  shell whose 26 px band says Deadbolt at its left and the site at its right
+  ("On shop.com", or "Into Stripe on shop.com" from a provider's frame),
+  round a lifted tray (inset 3 px, so 9 px, concentric) that holds the rows
+  and their 6 px highlight. The shell is as wide as the field and
+  left-aligned with it, at least 240 px (room for the avatar, title and
+  username) and at most the viewport less 4 px each side. ↓/↑ choose, ⏎
+  fills, esc or ⇥ closes it with focus back in the field, and ↓ reopens it.
   ⌘⇧L (Ctrl+Shift+L elsewhere, the `fill` command) or "Fill with Deadbolt"
   in a field's context menu opens it on that field even where the scan
   found no login form: the field as the username (or the password, when
@@ -1706,12 +1706,20 @@ page ── passkey-hook (MAIN world) ══ one acked MessagePort ══ conten
   through Use another device when it does).
 - **Back to the browser:** Deadbolt hands the call to the browser's own
   WebAuthn, unchanged, when the site wants another algorithm or a
-  `cross-platform` authenticator, asks `silent`, has no passkey Deadbolt
-  holds (for an autofill request: no passkey and no login), needs `required`
-  verification neither Touch ID nor the vault's passphrase can give, Deadbolt
-  isn't ready (locked, not running, or a host without `passkeys`, which
-  still holds an autofill request for its logins), or the user chooses Use
-  another device.
+  `cross-platform` authenticator, asks `silent`, asks for client extension
+  outputs Deadbolt doesn't make (`prf`, `appid`, `largeBlob`, `uvm`,
+  credProtect's enforcement: any of `publicKey.extensions` but `credProps`,
+  which it answers, one left `undefined`, or credProtect's own `false`), has
+  no passkey Deadbolt holds (for an autofill request: no passkey and no
+  login), needs `required` verification neither Touch ID nor the vault's
+  passphrase can give, Deadbolt isn't ready (locked, not running, or a host
+  without `passkeys`, which still holds an autofill request for its logins),
+  the page is one Deadbolt has no relying party id for (an IP address such as
+  `http://127.0.0.1:3000`, a dev host its site list gives no site to) with
+  the call's `rpId` left out or naming its own host, a provider sign-in
+  chain's page asks to register a passkey after signing in, or the user
+  chooses Use another device. Another site's `rpId` is still the page's
+  `SecurityError`, as the browser refuses it.
 - **Ending:** the page's `AbortSignal`, the timeout (clamped to 1 to 10
   minutes, 5 by default), closing the tab, and a navigation of the frame, or
   of the top page for every frame in the tab, end the request: the signal

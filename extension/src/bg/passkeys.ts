@@ -16,7 +16,7 @@ import { isB64url, isRef, type Passkey, type PasskeysReply, type UserVerificatio
 import { frameChain, fromExtensionPage, newToken, sameSiteTop, type FrameTarget } from "./frames"
 import { HostError, type VaultBackend } from "./backend"
 import { openPopupFor } from "./save"
-import { fillableOrigin, senderOrigin, siteOf } from "./site"
+import { fillableOrigin, namesHost, noRpId, senderOrigin, siteOf } from "./site"
 
 /** ES256, the only algorithm the daemon signs with. */
 const ES256 = -7
@@ -43,26 +43,27 @@ const FALLBACK: HookReply = { fallback: true }
 /** Thrown once a call has ended (aborted, navigated, closed) to stop its work. */
 const GONE = new Error("the call ended")
 
-interface GetOptions {
-  kind: "get"
+interface CommonOptions {
   challenge: string
   rpId?: string
-  allow: string[]
   userVerification: UserVerification
-  mediation?: string
   timeout: number
+  /** The page asked for client extension outputs Deadbolt doesn't make. */
+  hasUnsupportedExtensions: boolean
 }
 
-interface CreateOptions {
+interface GetOptions extends CommonOptions {
+  kind: "get"
+  allow: string[]
+  mediation?: string
+}
+
+interface CreateOptions extends CommonOptions {
   kind: "create"
-  challenge: string
-  rpId?: string
   user: { id: string; name: string }
   algorithms: number[]
   exclude: string[]
-  userVerification: UserVerification
   attachment?: string
-  timeout: number
 }
 
 /** A page's call, from the moment it arrives until it's answered. */
@@ -118,7 +119,9 @@ const DOMAIN = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)(\.[a-z0-9]([a
 export function rpIdFor(page: URL, rpId?: string): string | null {
   if (!fillableOrigin(page)) return null
   const host = page.hostname.toLowerCase().replace(/\.$/, "")
-  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.startsWith("[")) return null
+  // No rpId of its own: an IP, or a single label that isn't localhost (the
+  // daemon names no site for one either, crates/cli/src/site.rs).
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.startsWith("[") || (host !== "localhost" && !host.includes("."))) return null
   const site = siteOf(host)
   if (!site || !DOMAIN.test(site)) return null
   if (rpId === undefined) return host
@@ -143,7 +146,9 @@ export function parseOptions(kind: "get" | "create", raw: unknown): GetOptions |
   const o = raw as Record<string, any>
   if (!isB64url(o.challenge, MAX_CHALLENGE)) return null
   if (o.rpId !== undefined && typeof o.rpId !== "string") return null
-  const common = { challenge: o.challenge, rpId: optional(o.rpId), userVerification: verification(o.userVerification), timeout: timeout(o.timeout) }
+  // Only the hook's own `true` counts (passkey-options.ts): a payload that
+  // doesn't say is a call that asked for nothing it can't read.
+  const common = { challenge: o.challenge, rpId: optional(o.rpId), userVerification: verification(o.userVerification), timeout: timeout(o.timeout), hasUnsupportedExtensions: o.hasUnsupportedExtensions === true }
   if (kind === "get") {
     const allow = ids(o.allow)
     return allow && { kind, ...common, allow, mediation: optional(o.mediation) }
@@ -270,18 +275,33 @@ export class Passkeys {
   private async start(p: Pending, kind: "get" | "create", raw: unknown): Promise<HookReply> {
     const options = parseOptions(kind, raw)
     if (!options) return FALLBACK
+    // A call asking for client extension outputs Deadbolt doesn't make (`prf`,
+    // `appid`, `largeBlob`, ...) would get empty results it can't use: the
+    // browser's own authenticator answers those.
+    if (options.hasUnsupportedExtensions) return FALLBACK
     const conditional = options.kind === "get" && options.mediation === "conditional"
     p.automaticOptional = conditional
     const automatic = !conditional && this.automaticSession?.(p)
     if (automatic) this.bindAutomatic(p, automatic)
     const same = await this.sameOrigin(p)
     this.live(p)
-    if (p.automaticSignal && options.kind === "create") return fail("NotAllowedError")
+    // A provider's own "create a passkey?" step after signing in isn't the
+    // chain's call: it's the browser's, unbound so its end doesn't end the chain.
+    if (p.automaticSignal && options.kind === "create") {
+      p.automaticCleanup?.()
+      p.automaticSignal = p.automaticCleanup = undefined
+      return FALLBACK
+    }
     // Off one origin all the way up, only a login frame's autofill sign-in is Deadbolt's (see conditional).
     if (!same && !(conditional && (await sameSiteTop(p)))) return FALLBACK
     this.live(p)
     p.framed = !same
-    if (!rpIdFor(new URL(p.origin), options.rpId)) return fail("SecurityError", "This relying party ID isn't this site's.")
+    // Another site's rpId is a SecurityError, as the browser refuses it. A page
+    // Deadbolt has no rpId for at all (an IP address, a host with no site),
+    // its rpId left out or its own host, is the browser's to handle.
+    const page = new URL(p.origin)
+    if (!rpIdFor(page, options.rpId))
+      return noRpId(page.hostname) && namesHost(page.hostname, options.rpId) ? FALLBACK : fail("SecurityError", "This relying party ID isn't this site's.")
     if (options.kind === "create") {
       // The daemon makes ES256 passkeys only, and is a platform authenticator.
       if ((options.algorithms.length && !options.algorithms.includes(ES256)) || options.attachment === "cross-platform") return FALLBACK

@@ -339,7 +339,6 @@ function position() {
  */
 function openMenu(el: FormControl | null, t: string, rows: number, as: SurfaceMode = "accounts", at?: Box) {
   closeMenu()
-  flushRetiring()
   anchor = el
   anchorOwner = el instanceof HTMLInputElement ? ownerOf(el) : null
   anchorBox = at ? { box: at, x: scrollX, y: scrollY, frame: frameAround(at) } : null
@@ -391,6 +390,13 @@ function openMenu(el: FormControl | null, t: string, rows: number, as: SurfaceMo
   // blank, and an early entry played on an empty or guessed box.
   const f = frame
   f.style.opacity = "0"
+  // The frame's own document loaded. A second load means its document was
+  // swapped under the surface (a page navigating the frame, say): the
+  // surface that showed is gone, and so is it.
+  let loads = 0
+  f.addEventListener("load", () => {
+    if (frame === f && ++loads > 1) closeMenu()
+  })
   revealTimer = setTimeout(() => reveal?.(), REVEAL_LATEST_MS)
   reveal = () => {
     reveal = null
@@ -638,14 +644,25 @@ function hold(on: boolean): boolean {
 export const menuHost = (): HTMLElement | null => host
 
 
-/** A dismissed menu kept hidden briefly so an in-flight key event in its OOPIF finishes acking before detach. */
-let retiring: { el: HTMLElement; timer: ReturnType<typeof setTimeout> } | null = null
+/**
+ * Dismissed menu hosts, kept hidden briefly so an in-flight key event in their
+ * OOPIF finishes acking before detach (Linux). Each has its own 80 ms timer:
+ * dismissing a menu and opening another within that time leaves the first
+ * host where it is, still acking, instead of taking it away under the key.
+ */
+const retiring = new Set<HTMLElement>()
+const RETIRE_MS = 80
+
+function retire(el: HTMLElement) {
+  retiring.add(el)
+  setTimeout(() => {
+    if (retiring.delete(el)) el.remove()
+  }, RETIRE_MS)
+}
 
 function flushRetiring() {
-  if (!retiring) return
-  clearTimeout(retiring.timer)
-  retiring.el.remove()
-  retiring = null
+  for (const el of retiring) el.remove()
+  retiring.clear()
 }
 
 export function closeMenu(refocus = false, dismissed = false) {
@@ -677,7 +694,6 @@ export function closeMenu(refocus = false, dismissed = false) {
   saveTimers = []
   menuOrigin = ""
   if (el && (refocus || focused)) {
-    flushRetiring()
     raising = true
     try {
       if (el.matches(":popover-open")) el.hidePopover()
@@ -689,13 +705,7 @@ export function closeMenu(refocus = false, dismissed = false) {
     el.style.cssText = important({ all: "initial", display: "none", "pointer-events": "none" })
     if (refocus) field?.focus({ preventScroll: true })
     else el.blur()
-    retiring = {
-      el,
-      timer: setTimeout(() => {
-        if (retiring?.el === el) retiring = null
-        el.remove()
-      }, 80),
-    }
+    retire(el)
   } else {
     el?.remove()
     if (refocus) field?.focus({ preventScroll: true })

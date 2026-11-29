@@ -35,6 +35,10 @@ export class Host implements VaultBackend {
   status: Status = { state: "connecting" }
   /** What the host said it can do in its last hello. */
   capabilities: string[] = []
+  /** Bumped by every hello sent and every status change: an answer older than the newest word says nothing when it lands. */
+  private seq = 0
+  /** The `seq` of the newest status: a hello that went out before it is the older word, and says nothing. */
+  private statusAt = 0
 
   constructor(private connectNative: (name: string) => chrome.runtime.Port = (name) => chrome.runtime.connectNative(name)) {}
 
@@ -49,8 +53,14 @@ export class Host implements VaultBackend {
     return () => this.hellos.delete(listener)
   }
 
-  private setStatus(status: Status, change?: Change) {
+  private setStatus(status: Status, change?: Change, at = ++this.seq) {
+    this.statusAt = at
     this.status = status
+    this.notify(status, change)
+  }
+
+  /** Tells listeners the status, which hasn't changed (the vault's items did): no word on a hello already out. */
+  private notify(status: Status, change?: Change) {
     for (const listener of this.listeners) listener(status, change)
   }
 
@@ -84,19 +94,29 @@ export class Host implements VaultBackend {
 
   /** Asks the host how Deadbolt is doing. Hello also starts the daemon. */
   async hello(change?: Change): Promise<void> {
+    // Each hello takes a place when it goes out, and another once it is
+    // written: two hellos overlapping (a `started` and an `unlocked`) are
+    // answered in whatever order, and only the newer hello's word counts.
+    let at = ++this.seq
     try {
-      const reply = await this.send({ type: "hello" })
+      const reply = await this.send({ type: "hello" }, { onId: () => { at = ++this.seq } })
       this.attempt = 0
       this.capabilities = reply.capabilities
       for (const listener of this.hellos) listener(reply)
+      // A newer hello or `changed` push arrived while this one was out, and it
+      // is the newer word: a slow answer must never undo it (a `locked` after
+      // an edit, or after the vault unlocked, say).
+      if (at < this.statusAt) return
       if (reply.protocol !== PROTOCOL) {
         const detail = `This extension speaks protocol ${PROTOCOL}, but Deadbolt speaks ${reply.protocol}. Update both.`
-        this.setStatus({ state: "unavailable", detail }, change)
-      } else if (reply.status === "ready") this.setStatus({ state: "ready", version: reply.version }, change)
-      else this.setStatus({ state: reply.status, detail: reply.detail, ...(reply.touchIdReady ? { touchId: true } : {}) }, change)
+        this.setStatus({ state: "unavailable", detail }, change, at)
+      } else if (reply.status === "ready") this.setStatus({ state: "ready", version: reply.version }, change, at)
+      else this.setStatus({ state: reply.status, detail: reply.detail, ...(reply.touchIdReady ? { touchId: true } : {}) }, change, at)
     } catch (err) {
       if (err instanceof HostError && err.code === "disconnected") return
-      this.setStatus({ state: "unavailable", detail: (err as Error).message }, change)
+      // So must a failure that a newer hello, or the port's own going away, has already answered.
+      if (at < this.statusAt) return
+      this.setStatus({ state: "unavailable", detail: (err as Error).message }, change, at)
     }
   }
 
@@ -188,7 +208,7 @@ export class Host implements VaultBackend {
         void this.hello(change)
         break
       case "items":
-        this.setStatus(this.status, change)
+        this.notify(this.status, change)
         break
     }
   }

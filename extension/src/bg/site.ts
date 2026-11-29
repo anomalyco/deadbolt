@@ -39,6 +39,25 @@ export function fillableOrigin(url: URL): boolean {
 const IPV4 = /^\d{1,3}(\.\d{1,3}){3}$/
 
 /**
+ * Whether `rpId`, as a page gave it, names `host` or a parent domain of it:
+ * the relying party id a page on that host may ask for, whatever the site
+ * list makes of the host itself.
+ */
+export function namesHost(host: string, rpId?: string): boolean {
+  if (rpId === undefined) return true
+  const h = host.toLowerCase().replace(/\.$/, "")
+  const rp = rpId.toLowerCase().replace(/\.$/, "")
+  // An IP literal is no parent domain of anything: "0.0.1" doesn't name 127.0.0.1.
+  return !!rp && (rp === h || (!IPV4.test(h) && !h.startsWith("[") && h.endsWith(`.${rp}`)))
+}
+
+/** A host Deadbolt can name no relying party id of its own for: an IP address, a single label that isn't localhost, or a host with no site (a public suffix, a name the list doesn't know). */
+export function noRpId(host: string): boolean {
+  const h = host.toLowerCase().replace(/\.$/, "")
+  return IPV4.test(h) || h.startsWith("[") || (h !== "localhost" && !h.includes(".")) || !siteOf(h)
+}
+
+/**
  * The registrable domain of a host under the full Public Suffix List, private
  * section included, as the daemon computes it. An IP address, localhost and a
  * single label are their own site; a public suffix itself has none.

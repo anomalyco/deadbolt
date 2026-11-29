@@ -255,6 +255,9 @@ impl Ceremonies {
 }
 
 impl Drop for Ceremonies {
+    /// The connection is gone (Deadbolt stopping, the browser closing it), so
+    /// nothing left of it may reach the daemon or hold a Touch ID prompt: every
+    /// ceremony still running is aborted here, at once, not when it answers.
     fn drop(&mut self) {
         for task in self.running.values() {
             task.abort();
@@ -336,5 +339,21 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[tokio::test]
+    async fn a_connection_that_goes_away_aborts_its_ceremonies() {
+        let mut ceremonies = Ceremonies::new(Instant::now());
+        // A ceremony waiting on the user at Touch ID, as one does.
+        let task = tokio::spawn(std::future::pending::<()>());
+        ceremonies
+            .running
+            .insert("7".to_string(), task.abort_handle());
+        assert!(!task.is_finished());
+        drop(ceremonies);
+        let done = tokio::time::timeout(Duration::from_secs(5), task)
+            .await
+            .expect("the ceremony is aborted, not left to answer");
+        assert!(done.unwrap_err().is_cancelled());
     }
 }

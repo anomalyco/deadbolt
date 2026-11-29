@@ -171,6 +171,10 @@ export function installChrome(): FakeChrome {
         return message.type === "db:fill" ? fake.fillAck(message) : fake.answer(message, options.documentId)
       },
       get: async (tabId: number) => ({ id: tabId, ...fake.tabs[tabId] }),
+      query: async ({ active }: { active?: boolean } = {}) =>
+        Object.entries(fake.tabs)
+          .filter(([, tab]) => !active || tab.active)
+          .map(([id, tab]) => ({ id: Number(id), ...tab })),
       create: async ({ url }: { url: string }) => void fake.opened.push(url),
     },
     storage: {

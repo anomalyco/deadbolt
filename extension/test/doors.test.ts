@@ -323,3 +323,70 @@ describe("the menu after unlocking from it", () => {
     }
   })
 })
+
+/** The menu's own frame: every one this script makes, as it makes it. */
+const frames: HTMLIFrameElement[] = []
+const made = document.createElement.bind(document)
+document.createElement = ((tag: string, options?: ElementCreationOptions) => {
+  const el = made(tag, options)
+  if (tag === "iframe") frames.push(el as HTMLIFrameElement)
+  return el
+}) as typeof document.createElement
+const menuFrame = () => frames.at(-1)!
+const loaded = (frame: HTMLIFrameElement) => frame.dispatchEvent(new Event("load"))
+
+/** A menu opened on a frame's field, from the background. */
+async function openAt(token = "tok-1") {
+  expect(await toContent({ type: "db:open-at", token, rows: 2, box: { left: 20, top: 400, right: 260, bottom: 432 } })).toBe(true)
+  return menuHost()!
+}
+
+describe("the menu's frame", () => {
+  test("its first document loads once; a second load means the frame's document was swapped, and the surface goes", async () => {
+    await openAt()
+    loaded(menuFrame())
+    expect(menuHost()).not.toBeNull()
+    loaded(menuFrame())
+    expect(menuHost()).toBeNull()
+  })
+
+  test("another menu's frame loading says nothing of this one", async () => {
+    await openAt()
+    const first = menuFrame()
+    await openAt("tok-2")
+    const second = menuFrame()
+    loaded(second)
+    loaded(second)
+    expect(menuHost()).toBeNull()
+    // The one before it is gone already: a load of it changes nothing (and closes nothing else).
+    await openAt("tok-3")
+    loaded(first)
+    expect(menuHost()).not.toBeNull()
+  })
+})
+
+describe("a dismissed menu's host", () => {
+  test("stays just long enough for an in-flight key event in its OOPIF to ack, and a new menu doesn't take it away", async () => {
+    const first = await openAt()
+    // Esc: the surface goes and focus goes back into the field.
+    closeMenu(true)
+    expect(menuHost()).toBeNull()
+    expect(first.isConnected).toBe(true)
+    // Another menu opened within that time leaves the first host where it is.
+    const second = await openAt("tok-2")
+    expect(first.isConnected).toBe(true)
+    closeMenu(true)
+    expect(second.isConnected).toBe(true)
+    // Each goes on its own timer.
+    await Bun.sleep(120)
+    expect(first.isConnected).toBe(false)
+    expect(second.isConnected).toBe(false)
+  })
+
+  test("a page going away takes every one of them at once", async () => {
+    const first = await openAt()
+    closeMenu(true)
+    window.dispatchEvent(new Event("pagehide"))
+    expect(first.isConnected).toBe(false)
+  })
+})

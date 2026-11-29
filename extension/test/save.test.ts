@@ -72,6 +72,40 @@ describe("offers", () => {
     expect(fake.badges[1]).toBe("1")
   })
 
+  test("a capture that woke the worker still counts when the app moves on within its site", async () => {
+    // The worker was asleep until this capture: it has no record of the tab's page.
+    const held = hold("check")
+    await saver.capture(pageSender(), { username: "new@example.com", password: "a new password" })
+    fake.frames["1:0"] = HOME
+    const settling = saver.settled(pageSender(HOME))
+    await waitFor(() => held.length > 0)
+    // The app moves on with history.pushState while the check is out: another
+    // page of the same site, so the sign-in still counts.
+    saver.navigated(1, "https://www.example.com/next")
+    held.shift()!()
+    await settling
+    expect(saver.pending(1)).toMatchObject({ site: "example.com", username: "new@example.com" })
+  })
+
+  test("a rejected cross-site frame's capture doesn't seed the tab's site for the page's own sign-in", async () => {
+    // The worker woke for a frame on another site, whose capture gets nothing:
+    // that frame's site isn't the tab's page.
+    const evil = pageSender({ frameId: 4, url: "https://evilpay.example.net/card", origin: "https://evilpay.example.net", documentId: "evil-doc" })
+    await saver.capture(evil, { username: "planted@evilpay.example.net", password: "planted" })
+    expect(host.requests).toEqual([])
+    // The top page's own sign-in, then, still counts when the app moves on
+    // within its site.
+    const held = hold("check")
+    await saver.capture(pageSender(), { username: "new@example.com", password: "a new password" })
+    fake.frames["1:0"] = HOME
+    const settling = saver.settled(pageSender(HOME))
+    await waitFor(() => held.length > 0)
+    saver.navigated(1, "https://www.example.com/next")
+    held.shift()!()
+    await settling
+    expect(saver.pending(1)).toMatchObject({ site: "example.com", username: "new@example.com" })
+  })
+
   test("a changed password is offered as an update; an unchanged one isn't offered", async () => {
     await signIn("admin", "changed")
     expect(saver.pending(1)?.update).toBe(true)
@@ -984,6 +1018,18 @@ describe("the save offer in the page", () => {
     expect(saver.ownsSurface(token)).toBe(false)
     expect(saver.pending(1)).toBeDefined()
   })
+
+  test("an app's own move closes the surface the page left behind", async () => {
+    await signIn("new@example.com", "a new password")
+    const token = surfaceToken()
+    await saver.surfaceLoad(token, menuSender(), SITE)
+    // history.pushState loads no document, but the page the surface sat in is
+    // gone: its menu must not hang over the new one.
+    saver.navigated(1, "https://www.example.com/next")
+    await waitFor(() => closes(token).length === 1)
+    expect(saver.ownsSurface(token)).toBe(false)
+    expect(saver.pending(1)).toBeDefined()
+  })
 })
 
 describe("cards and identities typed into a form", () => {
@@ -1046,6 +1092,23 @@ describe("cards and identities typed into a form", () => {
     await saver.formOutcome(stripe, 1, true)
     expect(saver.pending(1)?.what).toBe("card")
     expect(requests("fill-form")).toEqual([])
+  })
+
+  test("a provider's frame's card survives the checkout's own move while the vault is asked", async () => {
+    fake.frames["1:0"] = { ...CHECKOUT, parentFrameId: -1 }
+    fake.frames["1:3"] = { url: "https://js.stripe.com/v3/elements-inner-card", documentId: "stripe-doc", parentFrameId: 0 }
+    const stripe = pageSender({ frameId: 3, url: "https://js.stripe.com/v3/elements-inner-card", origin: "https://js.stripe.com", documentId: "stripe-doc" })
+    await saver.formCapture(stripe, { card: TYPED, submission: 1 })
+    // The submit went through, and the page moves on with history.pushState (the
+    // same site, another URL) while the vault is still being asked.
+    const held = hold("forms")
+    const outcome = saver.formOutcome(stripe, 1, true)
+    await waitFor(() => held.length > 0)
+    fake.frames["1:0"] = { url: "https://www.example.com/checkout/thanks", documentId: CHECKOUT.documentId, parentFrameId: -1 }
+    saver.navigated(1, "https://www.example.com/checkout/thanks")
+    held.shift()!()
+    await outcome
+    expect(saver.pending(1)).toMatchObject({ site: "example.com", username: "Visa •••• 5556", what: "card" })
   })
 
   test("a changed expiry is an update of that card; an unchanged card, or one Deadbolt filled, offers nothing", async () => {

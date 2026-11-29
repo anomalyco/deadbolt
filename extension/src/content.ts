@@ -21,6 +21,7 @@ import { formFailed, noteSubmitShell, pageFacts } from "./content/outcome"
 import { initPasskeyChannel } from "./content/passkeys"
 import { chainActive, initProviderChain } from "./content/provider-chain"
 import { deepActiveElement, eventTarget, openRoots } from "./content/shadow"
+import { settleDue, settleStep, type Settle } from "./content/settled"
 import { noteStop, settledPlan, submitPlan, type SubmitPlan } from "./content/signin-submit"
 import { IDENTIFIER_ROLES, type SurfaceKind, type ToContent } from "./messages"
 import { paymentProvider } from "./payments"
@@ -59,8 +60,8 @@ let lastSignature = ""
 let reported = false
 let lastUrl = location.href
 let quietTimer: number | undefined
-/** The URL (and step) the background was last told settled for, so it's told once. */
-let settledFor = ""
+/** The URL (and step) the background was last told settled for, and the login form then, so it's told once a sign-in. */
+let settledFor: Settle | null = null
 let afterSubmitTimer: number | undefined
 let lastSubmitAt = 0
 /** This document's submits so far: a failure names the one it's about. */
@@ -209,16 +210,23 @@ function scan() {
   // what the page shows (db:probe) and decides whether to offer a save.
   if (!isTop) return
   window.clearTimeout(quietTimer)
-  if (kind === "mfa" && settledFor !== `mfa ${location.href}`) {
-    settledFor = `mfa ${location.href}`
-    send({ type: "db:settled" })
-  } else if (!kind && settledFor !== location.href) {
+  // Once a sign-in, and a sign-in is its login form as much as its URL: an
+  // app that signs out and opens its Sign in modal over `/` settles again
+  // for the form it shows now (see content/settled.ts).
+  if (kind === "mfa") {
+    const step = settleStep(true, location.href)
+    if (settleDue(settledFor, step, formId)) {
+      settledFor = { step, form: formId }
+      send({ type: "db:settled" })
+    }
+  } else if (!kind) {
     const url = location.href
     quietTimer = window.setTimeout(() => {
-      if (!kind && location.href === url) {
-        settledFor = url
-        send({ type: "db:settled" })
-      }
+      if (kind || location.href !== url) return
+      const step = settleStep(false, url)
+      if (!settleDue(settledFor, step, formId)) return
+      settledFor = { step, form: formId }
+      send({ type: "db:settled" })
     }, QUIET_AFTER_MS)
   }
 }
@@ -410,6 +418,9 @@ async function submitted() {
   const generated = generatedId(newPassword)
   const effectiveKind = kind ?? (manual.length ? "login" : null)
   const attempt = ++submission
+  // This submit's sign-in is its own: whatever the page settles as next is
+  // news, even on a URL a sign-in here settled for already.
+  settledFor = null
   send({ type: "db:capture", username, password, newPassword: generated ? undefined : newPassword, generated, title: document.title, kind: effectiveKind, roles, submission: attempt })
   watchForFailure(effectiveKind, roles, attempt)
 }
