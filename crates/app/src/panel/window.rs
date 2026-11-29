@@ -108,6 +108,12 @@ impl Windows {
         self.panel.update(move |s, _| s.shortcut_fallback = on);
     }
 
+    /// Gives the panel the main window's clipboard clear time, so a copy
+    /// from either window clears at the same moment.
+    pub fn clear_after(&self, secs: f64) {
+        self.panel.update(move |s, _| s.clear_after = secs);
+    }
+
     /// Shows `shortcut` beside the menus' "Open Quick Panel".
     pub fn set_menu(&self, shortcut: Option<&Shortcut>) {
         match self.panel.set_menu(menu(shortcut)) {

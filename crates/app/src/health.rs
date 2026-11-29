@@ -4,6 +4,8 @@
 
 pub mod view;
 
+use std::collections::HashMap;
+
 use deadbolt_client::Paths;
 use deadbolt_proto::daemon::{
     Command, Finding, FindingKind, HealthReport, ItemHealth, Reply, RiskLevel,
@@ -92,6 +94,9 @@ pub struct Health {
     pub tab: Tab,
     pub row: usize,
     pub report: Option<HealthReport>,
+    /// Each report item's position by id, so drawing a callout or a row dot
+    /// doesn't scan every item for it.
+    index: HashMap<String, usize>,
     /// An online HIBP check is running.
     pub checking: bool,
     /// Enabling or disabling `breach_checks` in Settings is in flight.
@@ -131,8 +136,21 @@ impl Health {
         self.item(id)?.risk
     }
 
+    /// The report's entry for `id`, by its index rather than a scan.
     pub fn item(&self, id: &str) -> Option<&ItemHealth> {
-        self.report.as_ref()?.items.iter().find(|i| i.id == id)
+        let report = self.report.as_ref()?;
+        report.items.get(*self.index.get(id)?)
+    }
+
+    /// Replaces the report and its id index together.
+    pub(crate) fn set_report(&mut self, report: HealthReport) {
+        self.index = report
+            .items
+            .iter()
+            .enumerate()
+            .map(|(at, item)| (item.id.clone(), at))
+            .collect();
+        self.report = Some(report);
     }
 
     pub fn password_changed_for(&self, id: &str) -> Option<&str> {
@@ -152,6 +170,18 @@ impl Health {
             out.push(Tab::Ignored);
         }
         out
+    }
+
+    /// Whether the current tab has a row, without building them.
+    pub fn has_rows(&self) -> bool {
+        let Some(report) = &self.report else {
+            return false;
+        };
+        report.items.iter().any(|item| match self.tab {
+            Tab::Ignored => !item.ignored.is_empty(),
+            Tab::Risks => item.findings.iter().any(|f| f.kind().is_risk()),
+            tab => item.findings.iter().any(|f| tab.matches(f)),
+        })
     }
 
     pub fn rows(&self) -> Vec<RowEntry<'_>> {
@@ -298,7 +328,7 @@ impl App {
         match result {
             Ok(report) => {
                 let had_ignored = report.counts.ignored > 0;
-                self.health.report = Some(report);
+                self.health.set_report(report);
                 self.health.error = None;
                 if self.health.tab == Tab::Ignored && !had_ignored {
                     self.health.tab = Tab::Risks;

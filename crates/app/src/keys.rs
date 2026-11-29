@@ -35,10 +35,12 @@ pub const SHORTCUTS: &[(&[&str], &str)] = &[
 ];
 
 /// Where the keys are, past the search.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Nav {
-    /// ⇥ moved into the item: the shown field the keys act on.
-    pub field: Option<usize>,
+    /// ⇥ moved into the item: the name of the shown field the keys act on.
+    /// A name, not an index: a sync or an edit that adds or removes a field
+    /// can't make ⏎ copy whatever field took its place.
+    pub field: Option<String>,
     /// ⌘K's actions are open, on this row.
     pub palette: Option<usize>,
     /// ⌘K's `Filter by tag…` sub-view is open, on `tag_row`.
@@ -99,9 +101,10 @@ impl App {
             .collect()
     }
 
-    /// The field ⇥ moved into, if it's still there.
+    /// The field ⇥ moved into, if it's still there by name.
     pub fn focused_field(&self) -> Option<&FieldInfo> {
-        self.shown_fields().get(self.nav.field?).copied()
+        let name = self.nav.field.as_deref()?;
+        self.shown_fields().into_iter().find(|f| f.name == name)
     }
 
     /// Whether letters type into the search rather than acting.
@@ -200,9 +203,11 @@ impl App {
             return self.field_key(ev, tx);
         }
         if ev.key == Key::Tab && !ev.mods.cmd && !ev.mods.alt && !ev.mods.ctrl {
-            if !ev.mods.shift && !self.shown_fields().is_empty() {
+            if !ev.mods.shift
+                && let Some(first) = self.shown_fields().first()
+            {
                 tx.instant();
-                self.nav.field = Some(0);
+                self.nav.field = Some(first.name.clone());
                 self.search.focused = false;
             }
             return Some(true);
@@ -220,16 +225,41 @@ impl App {
     /// shows or hides a secret, ↵ copies it, and ⇥ or Esc go back to the search.
     /// `None` for keys it leaves to the vault (⌘L, ⌘F, ⌘N, ⌘E, ⌘⌫, ⇧⌘I, ⇧⌘B, typing).
     fn field_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> Option<bool> {
-        let count = self.shown_fields().len();
-        let Some(at) = self.nav.field.filter(|at| *at < count) else {
+        let names: Vec<String> = self
+            .shown_fields()
+            .into_iter()
+            .map(|f| f.name.clone())
+            .collect();
+        let Some(at) = self
+            .nav
+            .field
+            .as_deref()
+            .and_then(|name| names.iter().position(|n| n == name))
+        else {
+            // The field the keys were on is gone: a sync or an edit changed
+            // the page. Forget it, and swallow only the keys that field
+            // would have taken (⇥, Esc, ⏎, Space, ↑↓), so ⏎ can't fall
+            // through to the list and copy some other secret. Everything
+            // else (⌘L, ⌘F, ⌘N, ⌘E, typing) reaches the vault.
             self.nav.field = None;
-            return None;
+            if matches!(ev.key, Key::Tab | Key::Escape)
+                && !ev.mods.cmd
+                && !ev.mods.alt
+                && !ev.mods.ctrl
+            {
+                self.leave_fields();
+                return Some(true);
+            }
+            let acts = step(ev, true).is_some()
+                || (plain(ev) && matches!(ev.key, Key::Enter))
+                || (plain(ev) && matches!(&ev.key, Key::Text(t) if t == " "));
+            return acts.then_some(true);
         };
         if let Some(by) = step(ev, true) {
-            let next = (at as isize + by).clamp(0, count as isize - 1) as usize;
+            let next = (at as isize + by).clamp(0, names.len() as isize - 1) as usize;
             tx.instant();
-            self.nav.field = Some(next);
-            tx.scroll_into_view(format!("field-{}", self.shown_fields()[next].name));
+            self.nav.field = Some(names[next].clone());
+            tx.scroll_into_view(format!("field-{}", names[next]));
             return Some(true);
         }
         let field = self.shown_fields()[at].clone();

@@ -1,6 +1,6 @@
 //! Unlocking (passphrase and Touch ID), locking, and reconnecting.
 
-use deadbolt_proto::daemon::Status;
+use deadbolt_proto::daemon::{ErrorCode, Status};
 use rune::Tx;
 
 use crate::daemon::{Failure, Job};
@@ -43,13 +43,11 @@ impl App {
                 }
             }
             Err((failure, status)) => {
+                // The fresh status says whether the biometric slot was reset;
+                // a cancelled prompt says so by code. Neither needs the
+                // daemon's English read back to it.
                 if let Some(st) = status {
                     self.status = Some(*st);
-                } else if failure.message.contains("Touch ID was reset")
-                    && let Some(st) = &mut self.status
-                {
-                    st.touch_id_ready = false;
-                    st.touch_id_reset = true;
                 }
                 self.unlock_error = biometric_unlock_message(&failure, self.touch_id_reset());
                 self.passphrase.focused = true;
@@ -202,24 +200,26 @@ impl App {
 }
 
 pub(super) fn unlock_message(failure: &Failure) -> String {
-    // "Too many wrong passphrases. Try again in 30 s.", as the daemon says.
-    if failure.code == Some(deadbolt_proto::daemon::ErrorCode::RateLimited) {
-        return failure.message.clone();
-    }
-    if failure.message.contains("passphrase") || failure.message.contains("decrypt") {
-        "That passphrase didn't unlock this device.".into()
-    } else {
-        failure.message.clone()
+    match failure.code {
+        Some(ErrorCode::WrongPassphrase) => "That passphrase didn't unlock this device.".into(),
+        // "Too many wrong passphrases. Try again in 30 s.", as the daemon says:
+        // it knows the wait better than this could.
+        Some(ErrorCode::RateLimited) => failure.message.clone(),
+        Some(ErrorCode::NotInitialized) => "This device isn't set up yet.".into(),
+        Some(ErrorCode::Locked) => "Deadbolt is locked. Enter your passphrase.".into(),
+        Some(ErrorCode::Cancelled) => "Unlock cancelled.".into(),
+        _ => failure.message.clone(),
     }
 }
 
 pub(super) fn biometric_unlock_message(failure: &Failure, reset: bool) -> Option<String> {
-    if reset
-        || failure.message.contains("Touch ID was reset")
-        || failure.message.contains("cancelled")
-    {
-        None
-    } else {
-        Some("Touch ID couldn't unlock this device. Enter your passphrase.".into())
+    // A cancelled prompt and a biometric slot the status says was reset need
+    // no error line: the lock screen shows what to do next.
+    if reset || failure.code == Some(ErrorCode::Cancelled) {
+        return None;
     }
+    if failure.code == Some(ErrorCode::Locked) {
+        return Some("Deadbolt is locked. Enter your passphrase.".into());
+    }
+    Some("Touch ID couldn't unlock this device. Enter your passphrase.".into())
 }

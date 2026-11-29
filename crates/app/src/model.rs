@@ -51,6 +51,13 @@ pub struct App {
     pub daemon: Daemon,
     /// How long a copied secret stays on the clipboard.
     pub clear_after: f64,
+    /// Where `clear_after` is kept, beside `app-shortcut` in the daemon's
+    /// config directory; None in scenes, tests and headless runs.
+    pub clear_after_file: Option<std::path::PathBuf>,
+    /// The daemon locked while a new vault's 24 words were showing: they
+    /// were wiped before they were saved, and the lock screen says so rather
+    /// than leaving the person to wonder where they went.
+    pub recovery_lost: bool,
     pub screen: Screen,
     pub status: Option<Status>,
     pub passphrase: TextEdit,
@@ -129,6 +136,8 @@ impl App {
             shortcut_fallback: true,
             daemon,
             clear_after: CLEAR_AFTER,
+            clear_after_file: None,
+            recovery_lost: false,
             screen: Screen::Connecting,
             status: None,
             passphrase: TextEdit::new("").secure(),
@@ -423,10 +432,13 @@ impl App {
     /// The daemon stopped, which locked the store. The watch thread finds the
     /// next daemon; unlocking starts one.
     fn on_daemon_gone(&mut self, tx: &mut Tx) {
-        // Recovery words showing go with it too.
-        if self.screen == Screen::Vault
-            || matches!(self.onboarding.step, crate::onboarding::Step::Recovery(_))
-        {
+        // Recovery words showing (or held for the save step) go with it too.
+        let holding_words = matches!(
+            self.onboarding.step,
+            crate::onboarding::Step::Recovery(_)
+                | crate::onboarding::Step::Done { kit: Some(_), .. }
+        );
+        if self.screen == Screen::Vault || holding_words {
             self.on_locked(tx);
         }
     }
@@ -450,9 +462,14 @@ impl App {
         let was = self.screen.clone();
         self.status = Some(status);
         if was == Screen::Onboarding && self.onboarding.busy() {
-            // Recovery words never outlive a lock.
+            // Recovery words never outlive a lock, nor does the moment that
+            // shows the kit after creating a vault.
             if !self.status.as_ref().is_some_and(|s| s.unlocked)
-                && matches!(self.onboarding.step, crate::onboarding::Step::Recovery(_))
+                && matches!(
+                    self.onboarding.step,
+                    crate::onboarding::Step::Recovery(_)
+                        | crate::onboarding::Step::Done { kit: Some(_), .. }
+                )
             {
                 self.on_locked(tx);
                 return;
@@ -500,6 +517,7 @@ impl App {
     }
 
     pub(crate) fn enter_vault(&mut self, _tx: &mut Tx) {
+        self.recovery_lost = false;
         self.forget_onboarding();
         self.show(Screen::Vault);
         self.search.focused = true;
@@ -514,13 +532,32 @@ impl App {
     }
 
     fn fail(&mut self, message: String, tx: &mut Tx) {
+        self.note_recovery_loss();
+        // Nothing on this screen is waiting for a daemon thread that died.
+        self.unlocking = false;
+        self.touch_id_unlocking = false;
+        self.touch_id_busy = false;
         self.forget_vault(tx);
         self.forget_onboarding();
         self.show(Screen::Failed(message));
     }
 
+    /// A lock (or a worker that died) is about to wipe the 24 words on
+    /// screen. If they were showing, remember it: the next screen says they
+    /// weren't saved, rather than dropping to Welcome without a word.
+    fn note_recovery_loss(&mut self) {
+        if matches!(
+            self.onboarding.step,
+            crate::onboarding::Step::Recovery(_)
+                | crate::onboarding::Step::Done { kit: Some(_), .. }
+        ) {
+            self.recovery_lost = true;
+        }
+    }
+
     /// The store is locked: drop everything read from it.
     pub(crate) fn on_locked(&mut self, tx: &mut Tx) {
+        self.note_recovery_loss();
         self.forget_vault(tx);
         // A recovery kit still showing goes with the rest.
         self.forget_onboarding();

@@ -164,6 +164,9 @@ fn welcome(s: &App, k: &Kit) -> Paged {
     if let Some(n) = &o.notice {
         panel = panel.child(banner(k, n).mt(24.0));
     }
+    if let Some(n) = crate::view::recovery_lost(s, k) {
+        panel = panel.child(n.mt(24.0));
+    }
     panel = panel.child(
         col()
             .key("choices")

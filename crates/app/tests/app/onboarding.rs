@@ -95,10 +95,11 @@ fn every_state_renders_in_both_appearances() {
             "recovery",
             &[
                 "Save your recovery kit",
-                "only way to recover your vault",
+                "bring your vault back",
                 "personal",
                 "b3f9c21a",
                 "Copy recovery words",
+                "I have saved these 24 words somewhere safe",
                 "I’ve saved these words",
                 "abandon",
                 "aerobic",
@@ -278,17 +279,33 @@ fn a_created_vault_holds_its_recovery_words_until_they_are_saved() {
         save[0] >= panel[0] && save[0] + save[2] <= panel[0] + panel[2] + 0.5,
         "the actions stay inside the panel: {save:?} in {panel:?}"
     );
-    // Copying puts all 24 words on the clipboard and confirms briefly.
+    // A stray click on the save button can't end the one chance to write the
+    // words down: nothing happens until the box is ticked.
+    click(&mut rt, "save-recovery");
+    assert!(
+        matches!(rt.state.onboarding.step, Step::Recovery(_)),
+        "the words stay until they're said to be saved"
+    );
+    assert!(shows(&rt, "abandon"));
+
+    // Copying puts all 24 words on the clipboard, and the label counts the
+    // clipboard's clear down for as long as they're on it.
     click(&mut rt, "copy-recovery");
     assert_eq!(board(&clip).as_deref(), Some(WORDS));
-    assert!(shows(&rt, "Copied"));
+    assert!(shows(&rt, "Copied · clears in 5:00"));
     assert_eq!(
         find(&rt, "save-recovery").expect("the save button").rect,
         save,
-        "Copied doesn't move the button beside it"
+        "the countdown doesn't move the button beside it"
+    );
+    settle(&mut rt, 2.0);
+    assert!(
+        shows(&rt, "clears in 4:5"),
+        "the countdown keeps running past the old 1.6 s check"
     );
 
-    // Saving opens the vault and drops the step, words and all.
+    // Ticking the box, then saving, opens the vault and drops the step.
+    click(&mut rt, "save-confirm");
     click(&mut rt, "save-recovery");
     assert_eq!(rt.state.screen, Screen::Vault);
     assert_eq!(rt.state.onboarding.step, Step::Welcome);
@@ -499,9 +516,10 @@ fn the_moment_throws_the_bolt_lights_the_strike_and_lets_it_cool() {
         );
     }
 
-    // The vault waits for its words: saving them opens it.
+    // The vault waits for its words: ticking the box and saving opens it.
     assert_eq!(rt.state.screen, Screen::Onboarding);
     assert!(matches!(rt.state.onboarding.step, Step::Recovery(_)));
+    click(&mut rt, "save-confirm");
     click(&mut rt, "save-recovery");
     assert_eq!(rt.state.screen, Screen::Vault);
 }
@@ -560,11 +578,14 @@ fn a_lock_wipes_the_recovery_kit_on_screen() {
         rt.frame(FRAME);
         assert!(matches!(rt.state.onboarding.step, Step::Recovery(_)));
         rt.update(move |s, tx| s.apply(done, tx));
-        rt.frame(FRAME);
+        settle(&mut rt, 0.4);
         assert_eq!(rt.state.onboarding.step, Step::Welcome);
         assert!(rt.state.onboarding.copied_kit.is_none());
         assert_eq!(rt.state.screen, Screen::Locked);
         assert!(!shows(&rt, "Save your recovery kit"));
+        // Not a silent drop: the lock screen says the words went unsaved.
+        assert!(rt.state.recovery_lost);
+        assert!(shows(&rt, "Your recovery words weren’t saved"));
     }
 }
 

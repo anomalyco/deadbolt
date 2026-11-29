@@ -71,6 +71,7 @@ impl App {
             id: super::short(&moved.vault.id).to_owned(),
             vault: moved.vault.name,
             kit: RecoveryKit::new(moved.recovery_kit.expose()),
+            confirmed: false,
             then: Vec::new(),
             moved: Some((i + 1, of)),
         });
@@ -83,6 +84,7 @@ impl App {
         };
         first.then = kits.collect();
         self.unlocking = false;
+        self.recovery_lost = false;
         self.forget_onboarding();
         if let Some(status) = status {
             self.status = Some(status);

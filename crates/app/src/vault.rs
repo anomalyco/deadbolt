@@ -149,12 +149,33 @@ fn search(s: &App, k: &Kit) -> El {
     if s.search.text.is_empty() && !s.search.focused {
         input = input.trailing(Keybind::new(&["⌘", "F"]).build(k));
     }
-    el().key("search-box")
+    let mut box_el = el()
+        .key("search-box")
         .w_full()
         .radius(8.0)
         .continuous_corners()
         .fill(if k.dark { k.c.layer_01 } else { k.c.layer_02 })
-        .child(input.build(k).key("search").label("Search items"))
+        .child(input.build(k).key("search").label("Search items"));
+    if s.pane.blocks_search() {
+        // Settings, Recently Deleted, Security and the install page own the
+        // keys. A press on the search asks for it: the pane makes way, so a
+        // Space meant for typing can never flip a setting behind it.
+        box_el = box_el.child(
+            el().key("search-guard")
+                .role("button")
+                .label("Search items")
+                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .radius(8.0)
+                .hit()
+                .on_press_tx(|s: &mut App, tx| {
+                    tx.instant();
+                    s.set_pane(VaultPane::Item);
+                    s.search.focused = true;
+                    tx.focus("search", false);
+                }),
+        );
+    }
+    box_el
 }
 
 /// The visible items (positions in `s.items`) as virtual rows, or why there

@@ -8,14 +8,9 @@ use super::App;
 use crate::daemon::{Failure, Job};
 
 /// Sorts items favorites-first, then case-insensitively by label, then id.
+/// Each label is folded once per item, not once per comparison.
 pub fn sort_items(items: &mut [ItemInfo]) {
-    items.sort_by(|a, b| {
-        (!a.favorite, a.label.to_lowercase(), &a.id).cmp(&(
-            !b.favorite,
-            b.label.to_lowercase(),
-            &b.id,
-        ))
-    });
+    items.sort_by_cached_key(|item| (!item.favorite, item.label.to_lowercase(), item.id.clone()));
 }
 
 /// Formats `tag` as a search token (`#work/aws` or `#"Tax 2026"`).

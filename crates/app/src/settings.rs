@@ -7,7 +7,7 @@
 use rune::{Color, El, Key, KeyEvent, Transition, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Switch};
 
-use crate::model::App;
+use crate::model::{App, CLEAR_AFTER};
 use crate::view::theme::{FACT, PAGE_W, TITLE};
 use crate::view::{LIST_EDGE, device_name, scroll_col, tnum};
 
@@ -93,7 +93,10 @@ impl App {
             Key::Right if rows.get(at) == Some(&Row::Clear) => self.step_clear_after(1),
             Key::Enter if plain => self.act(rows.get(at).copied(), tx),
             _ if letter(" ") => self.act(rows.get(at).copied(), tx),
-            Key::Tab => return false,
+            // Tab never leaves for the sidebar's search behind Settings: a
+            // focused field there would make Space look like typing while it
+            // toggles the row. The rows take ↑↓, and the controls take Space.
+            Key::Tab => {}
             _ => {}
         }
         true
@@ -118,7 +121,9 @@ impl App {
         }
     }
 
-    /// The next or last clear-after time, round from the ends.
+    /// The next or last clear-after time, round from the ends. Kept beside
+    /// the quick panel's shortcut, and given to the panel's window so both
+    /// copy for the same time.
     pub fn step_clear_after(&mut self, by: isize) {
         let n = CLEAR_STEPS.len() as isize;
         let at = CLEAR_STEPS
@@ -126,6 +131,40 @@ impl App {
             .position(|s| *s >= self.clear_after)
             .unwrap_or(CLEAR_STEPS.len() - 1) as isize;
         self.clear_after = CLEAR_STEPS[(at + by).rem_euclid(n) as usize];
+        if let Some(file) = &self.clear_after_file {
+            save_clear_after(file, self.clear_after);
+        }
+        if let Some(windows) = &self.windows {
+            windows.clear_after(self.clear_after);
+        }
+    }
+}
+
+/// Reads the saved clear-after time, or the default without a usable file.
+pub fn load_clear_after(file: &std::path::Path) -> f64 {
+    let Ok(saved) = std::fs::read_to_string(file) else {
+        return CLEAR_AFTER;
+    };
+    match saved.trim().parse::<f64>() {
+        Ok(secs) if secs.is_finite() && (1.0..=3600.0).contains(&secs) => secs,
+        _ => CLEAR_AFTER,
+    }
+}
+
+/// Saves it beside `app-shortcut`: written aside and renamed over, so a crash
+/// never leaves half a number.
+fn save_clear_after(file: &std::path::Path, secs: f64) {
+    let fresh = file.with_file_name(format!(".clear-after-{}", std::process::id()));
+    let result = file
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(&fresh, format!("{secs}\n")))
+        .and_then(|()| std::fs::rename(&fresh, file))
+        .inspect_err(|_| {
+            std::fs::remove_file(&fresh).ok();
+        });
+    if let Err(e) = result {
+        eprintln!("Couldn't save the clipboard clear time: {e}");
     }
 }
 
@@ -406,4 +445,26 @@ pub(crate) fn button(label: &str) -> Button {
     Button::new(label)
         .variant(ButtonVariant::Neutral)
         .control_size(ControlSize::Regular)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_clear_after_time_round_trips_and_ignores_junk() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let file = dir.path().join("clear-after");
+        assert_eq!(
+            load_clear_after(&file),
+            CLEAR_AFTER,
+            "the default without a file"
+        );
+        save_clear_after(&file, 60.0);
+        assert_eq!(load_clear_after(&file), 60.0);
+        for junk in ["", "soon", "-5", "0", "3601", "NaN"] {
+            std::fs::write(&file, junk).expect("write the junk");
+            assert_eq!(load_clear_after(&file), CLEAR_AFTER, "{junk:?}");
+        }
+    }
 }

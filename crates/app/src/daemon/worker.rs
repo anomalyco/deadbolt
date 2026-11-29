@@ -109,30 +109,41 @@ pub(super) fn work(paths: Paths, launch: Launch, requests: Receiver<Job>, main: 
     };
     let mut queue = VecDeque::new();
     loop {
-        if queue.is_empty() {
-            match requests.recv() {
-                Ok(job) => queue.push_back(job),
-                Err(_) => return,
+        // A panicking job must never leave the window waiting forever on a
+        // reply (a frozen "Touch ID…", a stale page). Catch it, tell the
+        // inbox the daemon went away, drop what was queued, and take the
+        // next request: unlocking starts a fresh connection.
+        let next = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if queue.is_empty() {
+                match requests.recv() {
+                    Ok(job) => queue.push_back(job),
+                    Err(_) => return false,
+                }
             }
-        }
-        queue.extend(requests.try_iter());
-        let mut jobs = next_jobs(&mut queue);
-        if jobs.len() > 1 {
-            if !all(
-                &runtime,
-                jobs,
-                |job| run(&paths, &launch, job),
-                |done| main.send(done),
-            ) {
-                return;
+            queue.extend(requests.try_iter());
+            let mut jobs = next_jobs(&mut queue);
+            if jobs.len() > 1 {
+                return all(
+                    &runtime,
+                    jobs,
+                    |job| run(&paths, &launch, job),
+                    |done| main.send(done),
+                );
             }
-            continue;
-        }
-        let Some(job) = jobs.pop() else {
-            continue;
-        };
-        if !main.send(runtime.block_on(run(&paths, &launch, job))) {
-            return;
+            let Some(job) = jobs.pop() else {
+                return true;
+            };
+            main.send(runtime.block_on(run(&paths, &launch, job)))
+        }));
+        match next {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(_) => {
+                queue.clear();
+                if !main.send(Done::Status(None)) {
+                    return;
+                }
+            }
         }
     }
 }

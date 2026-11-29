@@ -436,6 +436,19 @@ fn create_a_vault_in_the_app() {
             "word {n} shows"
         );
     }
+    // Tick that the words are saved, then save them.
+    let confirm = rt
+        .elements()
+        .into_iter()
+        .rfind(|e| e.key.as_deref() == Some("save-confirm"))
+        .expect("the confirm checkbox");
+    let (x, y) = (
+        confirm.rect[0] + confirm.rect[2] / 2.0,
+        confirm.rect[1] + confirm.rect[3] / 2.0,
+    );
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1.0 / 60.0);
     let save = rt
         .elements()
         .into_iter()

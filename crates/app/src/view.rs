@@ -120,6 +120,23 @@ fn centred(key: &str, k: &Kit, glyph: &'static Icon, title: &str, body: El) -> E
     )
 }
 
+/// A lock, or a worker that died, took a new vault's 24 words before they
+/// were saved. Say so wherever the person lands, rather than leaving the
+/// words gone without a word.
+pub(crate) fn recovery_lost(s: &App, k: &Kit) -> Option<El> {
+    s.recovery_lost.then(|| {
+        banner(
+            k,
+            &Notice::new(
+                Severity::Caution,
+                "Your recovery words weren’t saved",
+                "Deadbolt locked before you saved them, and it can’t show them again. If you \
+                 wrote them down, keep them safe; if not, this vault has no recovery kit.",
+            ),
+        )
+    })
+}
+
 fn muted(k: &Kit, key: &str, s: impl Into<String>) -> El {
     text(s.into())
         .key(key)
@@ -173,6 +190,7 @@ fn unlock(s: &App, k: &Kit) -> El {
         .w_full()
         .gap(12.0)
         .child(muted(k, "about", about))
+        .children(recovery_lost(s, k))
         .child(passphrase_field(s, k))
         .children(unlock_error(s, k));
     let label = if s.unlocking {

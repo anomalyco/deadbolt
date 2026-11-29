@@ -733,7 +733,7 @@ pub(super) fn vault_with_health(s: &mut App) {
         },
     ];
 
-    s.health.report = Some(HealthReport {
+    s.health.set_report(HealthReport {
         vault: Some("v1".into()),
         counts: HealthCounts {
             risk_items: 4,

@@ -100,6 +100,11 @@ pub fn run(argv: Vec<String>) {
     let chosen = shortcut_file
         .as_deref()
         .map_or_else(|| Some(shortcut::default()), shortcut::load);
+    // Beside the shortcut: how long a copied secret stays on the clipboard.
+    let clear_file = live.then(|| Paths::get().config.with_file_name("clear-after"));
+    let clear_after = clear_file
+        .as_deref()
+        .map_or(model::CLEAR_AFTER, settings::load_clear_after);
     rune::run_windows_with_args(rune::RunOptions { accessory }, argv, move |_| {
         // Process-wide, so it covers the panel too; `RUNE_GPU_BACKEND=wgpu` overrides it.
         let mut main = rune::App::new(spec())
@@ -130,6 +135,8 @@ pub fn run(argv: Vec<String>) {
                     if let Some(file) = shortcut_file {
                         app.hotkey = shortcut::Hotkey::live(quick_handle, file, chosen);
                     }
+                    app.clear_after = clear_after;
+                    app.clear_after_file = clear_file;
                     app
                 } else {
                     App::new(Daemon::offline())
@@ -160,6 +167,9 @@ pub fn run(argv: Vec<String>) {
                 } else {
                     App::panel(Daemon::offline())
                 };
+                // The panel has its own App, so it reads the saved time itself:
+                // pushing it from the main window lands before this one exists.
+                app.clear_after = clear_after;
                 if wired {
                     app.windows = Some(panel_windows);
                     if let Some(panel) = &mut app.panel {
