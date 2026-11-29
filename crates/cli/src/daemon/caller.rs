@@ -18,6 +18,7 @@ use std::sync::OnceLock;
 use deadbolt_client::peer::{APP_ID, AUTOFILL_ID, CodeSignature, DAEMON_ID, Peer, Process};
 use tracing::warn;
 
+#[cfg(target_os = "macos")]
 use crate::lock;
 use crate::protocol::{Ancestor, CallerClass, CallerInfo, Check, Signature};
 
