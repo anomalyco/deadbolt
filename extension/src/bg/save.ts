@@ -886,7 +886,7 @@ export class Saver {
     this.dropFormCapture(tabId)
     const ticket = this.ticket(tabId)
     if (c.until <= this.now() || (await neverSites()).includes(c.site) || !this.fresh(tabId, ticket)) return
-    const decided = await this.decideForm(c, tabId).catch((): Decision => ({ asked: true }))
+    const decided = await this.decideForm(c).catch((): Decision => ({ asked: true }))
     const turn = decided.asked ? await this.openTurn(c.site).catch(() => false) : false
     if (!decided.pending || !(await this.still(tabId, ticket, c.site))) return
     if (await this.heldBack(c.site, heldKey(decided.pending.offer))) return
@@ -900,11 +900,11 @@ export class Saver {
    * by the values of the fields typed, for a few identities that have them.
    * A card comes first; its offer leaves the identity's for the next submit.
    */
-  private async decideForm(c: FormCapture, tabId: number): Promise<Decision> {
+  private async decideForm(c: FormCapture): Promise<Decision> {
     const listed = await this.host.send({ type: "forms", origin: c.origin, kinds: ["identity", "card"] })
     const trust = (from?: string): Trust => ({ typed: c.typed, filled: c.filled, from })
     const card = c.card ? cardPlan(c.card, listed.cards, trust(c.filledFrom.card)) : null
-    if (card) return { asked: true, pending: this.formPending(tabId, c, "card", card) }
+    if (card) return { asked: true, pending: this.formPending(c, "card", card) }
     const identity = c.identity
     if (!identity || !worthKeeping(identity)) return { asked: true }
     // Compared by the fields that count only: the page's own values never pick, or change, an identity.
@@ -914,17 +914,17 @@ export class Saver {
       candidates.map(async (i) => ({ ref: i.ref, title: i.title, values: (await this.host.send({ type: "fill-form", origin: c.origin, ref: i.ref, fields: i.fields.filter(counts) })).values as IdentityValues })),
     )
     const plan = identityPlan(identity, known, trust(c.filledFrom.identity))
-    return { asked: true, pending: plan ? this.formPending(tabId, c, "identity", plan) : undefined }
+    return { asked: true, pending: plan ? this.formPending(c, "identity", plan) : undefined }
   }
 
   /**
    * An offer's Pending for a plan, and for an update, its new item's
    * (`fallback`: Save as new).
    */
-  private formPending(tabId: number, c: FormCapture, kind: FormKind, plan: FormPlan): Pending {
+  private formPending(c: FormCapture, kind: FormKind, plan: FormPlan): Pending {
     const body = { type: "save-form" as const, origin: c.origin, kind, ...(plan.ref ? { ref: plan.ref } : {}), fields: plan.fields }
     const abort = new AbortController()
-    const fallback = plan.ref && plan.asNew ? this.formPending(tabId, c, kind, plan.asNew) : undefined
+    const fallback = plan.ref && plan.asNew ? this.formPending(c, kind, plan.asNew) : undefined
     return {
       offer: {
         site: c.site,
@@ -937,7 +937,7 @@ export class Saver {
       },
       abort,
       fallback,
-      save: () => this.host.send(body),
+      save: () => this.host.send(body, { signal: abort.signal }),
     }
   }
 

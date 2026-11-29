@@ -221,13 +221,17 @@ private func staticCodeHasGroup(_ code: SecStaticCode, team: String, group: Stri
     else {
         return false
     }
+    // Offline and captive networks must never stall Touch ID on a revocation
+    // lookup: the anchor check is local, so no code check here may use the network.
     if dynamic {
         let dynCode = unsafeBitCast(code, to: SecCode.self)
-        guard SecCodeCheckValidity(dynCode, [], req) == errSecSuccess else {
+        guard SecCodeCheckValidity(dynCode, .noNetworkAccess, req) == errSecSuccess else {
             return false
         }
     } else {
-        let checkFlags = SecCSFlags(rawValue: kSecCSDoNotValidateExecutable | kSecCSDoNotValidateResources)
+        let checkFlags = SecCSFlags(
+            rawValue: kSecCSDoNotValidateExecutable | kSecCSDoNotValidateResources
+        ).union(.noNetworkAccess)
         guard SecStaticCodeCheckValidity(code, checkFlags, req) == errSecSuccess else {
             return false
         }

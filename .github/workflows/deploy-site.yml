@@ -24,6 +24,7 @@ on:
     branches: [dev]
     paths:
       - "site/**"
+      - "changelog/**"
       - "crates/send/**"
       - "crates/send-web/**"
       - ".github/workflows/deploy-site.yml"

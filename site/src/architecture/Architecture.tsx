@@ -22,20 +22,22 @@ const chapters: Chapter[] = [
     body: <>
       <p>deadbolt is a password manager where your devices are the whole system. each one holds a full copy of the vault, and they sync with each other directly. there's no account and no deadbolt server, so there's nothing of ours to breach and nothing to keep running.</p>
       <p>networking is <a className="link" href="https://www.iroh.computer">iroh</a>: a device's public key is its address, and iroh connects two devices directly when it can. when it can't, one of n0's public relays forwards the stream. that stream is end-to-end encrypted, so the relay only ever sees ciphertext.</p>
+      <p>devices that are never online together can meet through a blind remote store you already own instead: s3, r2 or webdav. it holds the same signed frames under opaque object names, and never a key, so a store that leaks or is hostile still hands out only ciphertext.</p>
     </>,
     scene: <MeshStory />,
     why: <p>no server means no account to reset. instead each vault has a 24-word recovery kit: lose every device and the kit brings the vault back on a new one.</p>,
     code: [["docs/design.md", "the v2 design"], ["crates/net/src/node.rs", "NodeConfig: relays, address lookup, port mapping"]],
   },
   {
-    id: "device", title: "one device, four crates",
+    id: "device", title: "one device, layered crates",
     body: <>
       <p>on each machine there are two processes. the <code>deadbolt</code> command you type is a thin client. the work happens in a background daemon that the cli starts on first use. the daemon is the only process that ever writes the vault's files, it keeps the vault unlocked in memory, and while unlocked it runs the iroh node.</p>
-      <p>the code splits along the same lines: <code>deadbolt-core</code> is the pure model (entries, membership, items, merging) with no io at all; <code>deadbolt-pack</code> is the files on disk: signed <code>DBF2</code> frames in append-only logs and checkpoint packs, never renamed or overwritten; <code>deadbolt-net</code> is iroh, sync and pairing; <code>deadbolt-cli</code> is the binary, holding both the client and the daemon.</p>
+      <p>the code splits along the same lines. <code>deadbolt-core</code> is the pure model (entries, membership, typed items, merging) with no io at all. <code>deadbolt-pack</code> is the files on disk: signed <code>DBF2</code> frames in append-only logs and checkpoint packs, never renamed or overwritten. <code>deadbolt-engine</code> is the sans-io vault engine above them: items, autofill, forms, passkeys, secrets, ssh keys and activity, with storage and time handed in by its host. <code>deadbolt-net</code> is iroh, sync, pairing and the membership gate. <code>deadbolt-proto</code> holds the wire schemas, and <code>deadbolt-cli</code> is the binary, holding both the client and the daemon.</p>
+      <p>the rest sit around that core. <code>deadbolt-ui</code> (in <code>crates/app</code>) is the Rune desktop app and a separate binary, so <code>deadbolt</code> itself stays headless. the chromium mv3 extension talks native messaging to <code>deadbolt browser-host</code>. on macOS, autofill is a swift appex linked to <code>deadbolt-ffi</code>, filling through the daemon and unlocking through the touch id helper in <code>crates/enclave</code>, pinned by hash; the same vault is readable offline on a phone through the read-only <code>deadbolt-viewer</code>.</p>
     </>,
     scene: <DaemonStory />,
     why: <p>the cli was built agent-first: every command works from flags, env and stdin, and it never waits on a human without a terminal. an ai agent can drive it the same way you do.</p>,
-    code: [["crates/cli/src/main.rs", "the commands"], ["crates/cli/src/client.rs", "starts, replaces and talks to the daemon"], ["crates/proto/src/daemon.rs", "the socket protocol: one json line per request"], ["crates/cli/src/daemon.rs", "the daemon: lock, unlock, the membership gate"], ["crates/client/src/paths.rs", "where the socket, store and logs live"]],
+    code: [["crates/cli/src/main.rs", "the commands"], ["crates/cli/src/client.rs", "starts, replaces and talks to the daemon"], ["crates/proto/src/daemon.rs", "the socket protocol: one json line per request"], ["crates/cli/src/daemon/lifecycle.rs", "the daemon: lock, unlock, the membership gate"], ["crates/client/src/paths.rs", "where the socket, store and logs live"]],
   },
   {
     id: "keys", title: "keys",
@@ -63,9 +65,10 @@ const chapters: Chapter[] = [
     body: <>
       <p>sync is one simple exchange: "here's what i have, send me what i'm missing". each side sends its heads (the latest entry it holds from every log), works out from the other's heads what to send, and sends it. the protocol in <code>deadbolt-net</code> treats all of this as opaque bytes; the daemon decides what heads and entries mean.</p>
       <p>membership always goes first. when the daemon unlocks, it first syncs membership with every member it can reach, and only sends membership entries until that round is done. that shrinks the window in which a device that was offline for a while still trusts a device someone removed.</p>
+      <p>a vault can also sync through a blind remote store: the same frames go up under canonical object names and come down in the same heads-and-missing exchange. pull verifies what it reads, so a store that rolls back, withholds objects or serves a stale copy of its own index is refused instead of believed. send links ride the same store.</p>
     </>,
     scene: <SyncStory />,
-    code: [["crates/net/src/sync.rs", "the deadbolt/sync/1 protocol"], ["crates/cli/src/daemon/sync.rs", "what the daemon puts in heads and how it orders entries"]],
+    code: [["crates/net/src/sync.rs", "the deadbolt/sync/1 protocol"], ["crates/cli/src/daemon/sync.rs", "what the daemon puts in heads and how it orders entries"], ["crates/remote/src/planner/push.rs", "push and pull, planned from the remote index"], ["crates/remote/src/planner/verify.rs", "rollback, withholding and self-rollback checks"]],
   },
   {
     id: "merge", title: "concurrent edits",
@@ -98,10 +101,18 @@ const chapters: Chapter[] = [
 ]
 
 const crates: [string, string, string][] = [
-  ["deadbolt-core", "the model: device ids, signed entries, membership, typed items, merging, heads. no io, no async.", "crates/core"],
-  ["deadbolt-pack", "the files on disk: signed DBF2 frames in append-only logs and checkpoint packs, created, appended and deleted but never renamed or overwritten.", "crates/pack"],
+  ["deadbolt-core", "the pure model: device ids, signed DBF2 frames, membership and epochs, typed items, merging, heads. no io, no async.", "crates/core"],
+  ["deadbolt-pack", "v2 storage: append-only framed logs, immutable checkpoint packs and sealed local state with its crash rules.", "crates/pack"],
+  ["deadbolt-engine", "the sans-io vault engine: items, autofill, forms, passkeys, secrets, ssh keys and activity, over host-supplied storage and time.", "crates/engine"],
   ["deadbolt-net", "iroh endpoint, the membership gate, deadbolt/sync/1 and deadbolt/pair/1, qr rendering.", "crates/net"],
-  ["deadbolt-cli", "the deadbolt binary: commands, the background daemon, the socket protocol, bitwarden import.", "crates/cli"],
+  ["deadbolt-remote", "blind remote sync: s3/r2 sigv4 and webdav, canonical object names, and the planner that refuses rollback and withholding.", "crates/remote"],
+  ["deadbolt-send", "send links: sealing and delivery over iroh or the vault's remote store, with a wasm receiver for the site.", "crates/send"],
+  ["deadbolt-cli", "the deadbolt binary: commands, the background daemon, broker, mcp, simulator and updater.", "crates/cli"],
+  ["deadbolt-app", "the Rune desktop app, built as its own deadbolt-ui binary so the cli stays headless.", "crates/app"],
+  ["deadbolt-enclave", "the macOS touch id helper: one signed binary, pinned by sha-256 wherever it's checked.", "crates/enclave"],
+  ["deadbolt-ffi", "swift bindings for the autofill appex: daemon client, socket and the daemon's code check.", "crates/ffi"],
+  ["deadbolt-viewer", "zero-kdf, read-only checkpoint reader for the mobile autofill extension.", "crates/viewer"],
+  ["extension", "the chromium mv3 extension, talking to deadbolt browser-host over native messaging.", "extension"],
 ]
 
 const Audition = lazy(() => import("../sound/Audition.tsx").then(m => ({ default: m.Audition })))
@@ -138,25 +149,25 @@ export function Architecture() {
         </table>
 
         <h3>build and test</h3>
-        <pre>{`$ cargo build -j 2
-$ cargo test -j 2            `}<span className="output">{"# core, pack, net and multi-device cli tests"}</span>{`
+        <pre>{`$ bun run check              `}<span className="output">{"# extension typecheck, tests and build, fmt, clippy, tests, deny, machete"}</span>{`
+$ cargo build -j 2
+$ cargo test -j 2            `}<span className="output">{"# core, pack, engine, net and multi-device cli tests"}</span>{`
 $ cargo build --release -j 2 `}<span className="output">{"# target/release/deadbolt"}</span></pre>
-        <p className="dim">the cli tests run real daemons for several devices on localhost, with <code>DEADBOLT_NET=local</code> and a fast kdf.</p>
+        <p className="dim">the cli tests run real daemons for several devices on localhost, with <code>DEADBOLT_NET=local</code> and a fast kdf. pushes to <code>dev</code> publish a signed dev build, and <code>production</code> fast-forwards to a signed stable release.</p>
 
         <h3>rough edges</h3>
         <ul className="plain">
-          <li>the readme still says "no code yet", and there's no install section, ci or release workflow.</li>
-          <li>a desktop keeps every version of every item locally; checkpoints and remote gc only compact a remote store's old frames.</li>
-          <li>importing the same bitwarden export twice imports everything twice.</li>
-          <li><code>deadbolt debug daemon stop</code> followed straight away by another command could fail with "the daemon is already running". fixed locally in <Src path="crates/cli/src/client.rs" />, not yet in main.</li>
+          <li>deadbolt is alpha: a v1 store is moved to v2 by its next unlock, and <code>deadbolt migrate</code> does that unlock by name.</li>
+          <li>a device keeps every version of every item locally; a remote store collects behind checkpoints, but that doesn't shrink local history.</li>
+          <li>the extension is chromium mv3 only: there's no safari or firefox build.</li>
+          <li>the mobile autofill path is read-only: it reads a checkpoint pack and seals offline saves to an outbox, never writing the vault.</li>
         </ul>
 
-        <h3>good first things</h3>
+        <h3>working on it</h3>
         <ol className="plain">
-          <li>fix the readme and add install instructions.</li>
-          <li>add ci: fmt, clippy and the test suite.</li>
-          <li>dedicated tests for the membership gate, as the design asks.</li>
-          <li>the convenience commands the design defers: picker, history, totp codes, clipboard, json output.</li>
+          <li>start with <Src path="docs/design.md" /> for the model, <Src path="docs/simulation.md" /> before changing sync or pairing, and <Src path="docs/releasing.md" /> for releases.</li>
+          <li><code>bun run check</code> is the gate a pr has to pass; <code>bash scripts/file-size.sh</code> keeps files and folders from growing unchecked.</li>
+          <li>each crate has one integration-test binary: add tests as modules of it, not as new files in <code>tests/</code>.</li>
         </ol>
       </section>
 

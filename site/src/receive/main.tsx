@@ -159,7 +159,7 @@ function CopyButton({ label, value }: { label: string; value: string }) {
     const timer = setTimeout(() => setCopied(false), 1500)
     return () => clearTimeout(timer)
   }, [copied])
-  return <button type="button" onClick={() => navigator.clipboard.writeText(value).then(() => setCopied(true))}>{copied ? "copied" : label}</button>
+  return <button type="button" onClick={() => navigator.clipboard.writeText(value).then(() => setCopied(true)).catch(() => {})}>{copied ? "copied" : label}</button>
 }
 
 function DownloadButton({ entry }: { entry: Entry }) {
