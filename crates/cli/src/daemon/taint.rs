@@ -38,8 +38,9 @@ use crate::protocol::{Command, ErrorCode, Reply, Secret};
 /// What a process inside a run hears.
 pub const DENIED: &str = "process is running inside deadbolt run and cannot access daemon secrets";
 
-/// The most ancestors walked before giving up.
-const MAX_HOPS: usize = 64;
+/// The most ancestors walked before giving up: the same depth the peer
+/// ancestry walk stops at ([`deadbolt_client::peer`]).
+const MAX_HOPS: usize = 1024;
 /// The most runs registered at once.
 const MAX_RUNS: usize = 4096;
 
@@ -126,12 +127,16 @@ impl TaintTable {
         Ok(self.entries.swap_remove(index))
     }
 
-    /// Drops the runs whose process is gone (exited, or its pid reused).
+    /// Drops a run only when its process's facts are readable and name
+    /// another process (its pid was reused). An unreadable read is
+    /// transient (a zombie leader with live threads, a hidepid mount), and
+    /// dropping the run then would let its descendants through: keep it,
+    /// and keep failing closed.
     pub fn prune(&mut self, facts: &impl ProcessFacts) {
         self.entries.retain(|entry| {
             facts
                 .facts(entry.root_pid)
-                .is_some_and(|f| f.start == entry.root_start)
+                .is_none_or(|f| f.start == entry.root_start)
         });
     }
 
@@ -184,6 +189,14 @@ impl TaintTable {
             ) => Taint::Unknown,
         }
     }
+}
+
+/// What a caller that can't be verified ([`Taint::Unknown`], or one the
+/// kernel can't name) may still ask: the daemon's status alone. It says
+/// whether a daemon is there and unlocked, and carries none of the vault's
+/// items, devices or peers; every other command could carry a secret.
+fn unverified_may(command: &Command) -> bool {
+    matches!(command, Command::Status)
 }
 
 /// The caller's start time, from the kernel's word for it (`peer`), or
@@ -296,7 +309,9 @@ impl Daemon {
                 )
             }
             (None, _) => None,
-            (Some(_), Command::Status) => {
+            // A run's process, and a caller that can't be shown to be
+            // outside one, get the same stripped status; nothing else.
+            (Some(_), command) if unverified_may(command) => {
                 drop(taints);
                 Some(Ok(Reply::Status(Box::new(self.status_for_run()))))
             }
@@ -529,23 +544,64 @@ mod tests {
             table.check_ancestry(&cycle, 100, (10, 0)),
             Taint::Unknown
         ));
-        let rows: Vec<(u32, u32, u64)> = (2..200).map(|pid| (pid, pid - 1, 1)).collect();
+        // Deeper than the walk goes (1024 hops): unknown, never clean.
+        let rows: Vec<(u32, u32, u64)> = (2..1100).map(|pid| (pid, pid - 1, 1)).collect();
         let deep = Table::new(&rows);
         assert!(matches!(
-            table.check_ancestry(&deep, 199, (1, 0)),
+            table.check_ancestry(&deep, 1099, (1, 0)),
             Taint::Unknown
         ));
     }
 
+    /// A run is pruned only when its pid is readable and names another
+    /// process; an unreadable root may be a transient read, and dropping
+    /// the run then would let its descendants through.
     #[test]
-    fn dead_runs_are_pruned_and_live_ones_kept() {
+    fn a_run_is_pruned_only_when_its_pid_names_another_process() {
         let facts = tree();
         let mut table = TaintTable::default();
         table.register(20, (20, 0), None).unwrap();
         table.register(777, (777, 0), None).unwrap();
         table.prune(&facts);
-        assert_eq!(table.entries.len(), 1);
-        assert!(tainted(&table, &facts, 30));
+        assert_eq!(table.entries.len(), 2, "777 is unreadable, not gone");
+        let reused = Table::new(&[(1, 0, 1), (20, 10, 500)]);
+        table.prune(&reused);
+        assert_eq!(table.entries.len(), 1, "the reused pid is not the run");
+        assert!(!tainted(&table, &facts, 30));
+    }
+
+    /// The walk goes as deep as the peer ancestry walk (1024 hops), so a
+    /// long-lived shell tree can't put its run out of reach.
+    #[test]
+    fn a_deep_chain_is_walked_to_its_run() {
+        let mut rows = vec![(1, 0, 1)];
+        rows.extend((2..600).map(|pid| (pid, pid - 1, 1)));
+        let facts = Table::new(&rows);
+        let mut table = TaintTable::default();
+        table.register(300, (1, 0), None).unwrap();
+        assert!(tainted(&table, &facts, 599));
+    }
+
+    /// A caller nobody can place gets the daemon's status and nothing
+    /// that could carry a secret.
+    #[test]
+    fn an_unverified_caller_may_only_ask_for_status() {
+        assert!(unverified_may(&Command::Status));
+        for command in [
+            Command::VaultList,
+            Command::ItemList {
+                vault: None,
+                query: Vec::new(),
+                kind: None,
+                deleted: false,
+                tags: Vec::new(),
+                favorites: false,
+            },
+            Command::RunTaint,
+            Command::Lock,
+        ] {
+            assert!(!unverified_may(&command), "{command:?}");
+        }
     }
 
     #[test]

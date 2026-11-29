@@ -182,12 +182,12 @@ pub fn app_group() -> Option<String> {
 /// Which daemon [`check`] accepted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Accepted {
-    /// The daemon at `expected` itself, or any daemon off macOS, where
-    /// nothing tells.
+    /// The daemon at `expected` itself.
     Expected,
     /// Another daemon this build's team signed: a Homebrew or npm
-    /// `deadbolt`'s, or Deadbolt.app's. It checks its own `deadbolt-enclave`
-    /// against its own pin.
+    /// `deadbolt`'s, or Deadbolt.app's (macOS; elsewhere only `expected`
+    /// itself is accepted). It checks its own `deadbolt-enclave` against its
+    /// own pin.
     Elsewhere,
 }
 
@@ -198,9 +198,8 @@ pub enum Accepted {
 /// On macOS the peer's code is looked up by its audit token and must be
 /// Deadbolt's daemon by signature (`daemon_is`): any daemon its team signed,
 /// for a Developer ID build, else `expected` itself, not a copy elsewhere.
-/// On Linux nothing tells two processes of one user apart, so this checks
-/// only that the peer runs as this user; the socket's 0700 directory is what
-/// keeps others out.
+/// On Linux the peer must be `expected` itself, by `/proc/<pid>/exe`: no
+/// signature says a copy elsewhere isn't Deadbolt's.
 pub fn check(socket: &impl AsFd, expected: &Path) -> Result<Accepted, String> {
     let peer = Peer::of(socket).map_err(|e| format!("reading the daemon's credentials: {e}"))?;
     if peer.uid != rustix::process::getuid().as_raw() {
@@ -230,10 +229,56 @@ pub fn check(socket: &impl AsFd, expected: &Path) -> Result<Accepted, String> {
             Accepted::Elsewhere
         })
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        // Nothing here tells two processes of one user apart by signature,
+        // so when `/proc/<pid>/exe` is readable the daemon must be this very
+        // file (a binary replaced while running keeps its path with a
+        // " (deleted)" suffix). A hardened daemon calls `PR_SET_DUMPABLE = 0`,
+        // which makes Linux return `EACCES` on `/proc/<pid>/exe` for same-UID
+        // non-root peers; in that case verify the process is still live via
+        // `/proc/<pid>/stat` and rely on the same-UID + 0700 socket directory
+        // checks.
+        let expected = expected
+            .canonicalize()
+            .map_err(|e| format!("locating {}: {e}", expected.display()))?;
+        match std::fs::read_link(format!("/proc/{}/exe", peer.pid)) {
+            Ok(running) => {
+                let running = without_deleted(&running);
+                if running != expected {
+                    return Err(format!(
+                        "the daemon (pid {}) runs {}, not {}: stop that daemon and start Deadbolt from {} again",
+                        peer.pid,
+                        running.display(),
+                        expected.display(),
+                        expected.display()
+                    ));
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                if linux::stat(peer.pid).is_none() {
+                    return Err(format!("the daemon (pid {}) exited", peer.pid));
+                }
+            }
+            Err(_) => return Err(format!("the daemon (pid {}) exited", peer.pid)),
+        }
+        Ok(Accepted::Expected)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = expected;
         Ok(Accepted::Expected)
+    }
+}
+
+/// `path` without the " (deleted)" `/proc/<pid>/exe` adds when the running
+/// binary was replaced or removed under it.
+#[cfg(target_os = "linux")]
+fn without_deleted(path: &Path) -> std::path::PathBuf {
+    let text = path.to_string_lossy();
+    match text.strip_suffix(" (deleted)") {
+        Some(trimmed) => std::path::PathBuf::from(trimmed),
+        None => path.to_path_buf(),
     }
 }
 
@@ -670,6 +715,28 @@ mod tests {
         ));
         fs::remove_file(root.join("thread-self/children")).unwrap();
         assert!(!run().1, "no children interface is not a system boundary");
+    }
+
+    /// On Linux, a daemon at another path is refused: the check is the
+    /// binary's own path, and `/proc`'s "(deleted)" suffix doesn't hide it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_daemon_must_be_that_very_binary() {
+        use std::os::unix::net::UnixStream;
+        use std::path::PathBuf;
+        let (ours, _theirs) = UnixStream::pair().unwrap();
+        let me = std::env::current_exe().unwrap().canonicalize().unwrap();
+        assert_eq!(super::check(&ours, &me).unwrap(), super::Accepted::Expected);
+        let other = std::fs::canonicalize("/bin/sh").unwrap();
+        let refused = super::check(&ours, &other).unwrap_err();
+        assert!(
+            refused.contains(&format!("runs {}, not {}", me.display(), other.display())),
+            "{refused}"
+        );
+        // A binary replaced under the running daemon keeps its path.
+        let deleted = PathBuf::from(format!("{} (deleted)", me.display()));
+        assert_eq!(super::without_deleted(&deleted), me);
+        assert_eq!(super::without_deleted(&me), me);
     }
 
     #[test]

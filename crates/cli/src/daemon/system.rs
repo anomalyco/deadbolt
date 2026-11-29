@@ -22,8 +22,8 @@ pub enum SystemEvent {
         expect(dead_code, reason = "only the macOS observer reports it")
     )]
     Sleep,
-    /// The computer slept, seen on wake.
-    Slept,
+    /// The computer slept, seen on wake: for how long.
+    Slept(Duration),
     #[cfg_attr(
         not(any(target_os = "macos", test)),
         expect(dead_code, reason = "only the macOS observer reports it")
@@ -61,8 +61,12 @@ async fn clock(events: mpsc::Sender<SystemEvent>) {
         let wall = now.0.saturating_sub(last.0);
         let monotonic = now.1.saturating_duration_since(last.1);
         last = now;
-        if slept(wall, monotonic) && events.send(SystemEvent::Slept).await.is_err() {
-            return;
+        if slept(wall, monotonic) {
+            // The wall time the monotonic clock didn't see is the sleep.
+            let slept = wall.saturating_sub(monotonic);
+            if events.send(SystemEvent::Slept(slept)).await.is_err() {
+                return;
+            }
         }
     }
 }
@@ -161,6 +165,16 @@ function run(argv) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The event carries the sleep alone, not the tick that noticed it:
+    /// the idle clock is moved by the wall time the monotonic clock missed.
+    #[test]
+    fn a_sleep_event_carries_only_the_time_asleep() {
+        let s = Duration::from_secs;
+        let (wall, monotonic) = (s(601), s(2));
+        assert!(slept(wall, monotonic));
+        assert_eq!(wall.saturating_sub(monotonic), s(599));
+    }
 
     #[test]
     fn only_a_clear_jump_of_the_wall_clock_counts_as_sleep() {

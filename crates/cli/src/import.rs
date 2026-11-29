@@ -295,6 +295,11 @@ const PASSWORD_HISTORY: Reason = ("item's password history", "items' password hi
 const PASSKEYS: Reason = ("item's passkeys", "items' passkeys");
 const LINKED_FIELD: Reason = ("linked field", "linked fields");
 const COLUMN: Reason = ("unrecognized column", "unrecognized columns");
+const TRASHED: Reason = ("trashed item", "trashed items");
+const NEVER_URI: Reason = (
+    "URL Bitwarden never fills or matches by regex",
+    "URLs Bitwarden never fills or matches by regex",
+);
 
 impl Summary {
     fn new(source: ImportSource) -> Self {
@@ -438,10 +443,22 @@ fn unique(base: &str, taken: &BTreeSet<String>) -> String {
         .expect("some suffix is free")
 }
 
-/// An item label: control characters become spaces, at most 128 characters.
+/// A Unicode character that reorders how text reads without showing itself:
+/// every bidi override, isolate and directional mark.
+fn bidi_control(c: char) -> bool {
+    matches!(
+        c,
+        '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}' | '\u{061C}'
+    )
+}
+
+/// An item label: bidi controls are dropped (a name would otherwise read
+/// backwards, or hide part of itself), control characters become spaces, at
+/// most 128 characters.
 fn item_name(name: Option<String>) -> Option<String> {
     let name: String = name?
         .chars()
+        .filter(|c| !bidi_control(*c))
         .map(|c| if c.is_control() { ' ' } else { c })
         .take(128)
         .collect();
@@ -787,6 +804,19 @@ pub(crate) mod tests {
         for (m, y) in [("13", "2031"), ("+1", "2031"), ("1", "203"), ("x", "27")] {
             assert_eq!(month(m, y), None, "{m}/{y}");
         }
+    }
+
+    /// Bidi overrides, isolates and marks never reach a label: a name
+    /// can't be made to read backwards or hide part of itself.
+    #[test]
+    fn item_names_drop_bidi_controls() {
+        let name = item_name(Some(
+            "pay\u{202E}pal\u{2066}.example\u{2069}\u{200E}\u{200F}\u{061C}".into(),
+        ));
+        assert_eq!(name.as_deref(), Some("paypal.example"));
+        // A newline is still a space; the two kinds of control differ.
+        assert_eq!(item_name(Some("a\nb".into())).as_deref(), Some("a b"));
+        assert_eq!(item_name(Some("\u{202E}".into())), None);
     }
 
     #[test]

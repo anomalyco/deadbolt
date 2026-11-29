@@ -241,12 +241,24 @@ fn map_passkey_error(error: shared_passkeys::Error) -> anyhow::Error {
 
 /// A Touch ID prompt the user cancelled, or left unanswered until it timed
 /// out (see [`biometric::prompt_timed_out`]): either way, `cancelled`.
+/// The daemon's own errors are matched by type; the exact messages are for
+/// the passkey code and the connection select, which build plain errors.
 pub(super) fn is_biometric_cancelled(error: &anyhow::Error) -> bool {
+    if error.chain().any(|cause| {
+        matches!(
+            cause.downcast_ref::<biometric::UnlockError>(),
+            Some(biometric::UnlockError::Cancelled | biometric::UnlockError::TimedOut)
+        )
+    }) {
+        return true;
+    }
+    // The passkey code and the connection select build plain errors from
+    // these exact strings; nothing else is read for meaning.
     let error = error.to_string();
-    error == biometric::UnlockError::Cancelled.to_string()
-        || error == biometric::prompt_timed_out().to_string()
-        || error == "Touch ID was cancelled"
+    error == "Touch ID was cancelled"
         || error == "the request was cancelled"
+        || error == biometric::UnlockError::Cancelled.to_string()
+        || error == biometric::prompt_timed_out().to_string()
 }
 
 impl Daemon {

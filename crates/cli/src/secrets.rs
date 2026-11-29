@@ -237,6 +237,30 @@ pub(crate) fn url_encoded(value: &str) -> String {
     out
 }
 
+/// `text` with each `%XX` escape's hex in lower case: servers and clients
+/// write either case, and a secret masked in one must be masked in the other.
+fn lower_escapes(text: &str) -> Vec<u8> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && bytes[i + 1].is_ascii_hexdigit()
+            && bytes[i + 2].is_ascii_hexdigit()
+        {
+            out.push(b'%');
+            out.push(bytes[i + 1].to_ascii_lowercase());
+            out.push(bytes[i + 2].to_ascii_lowercase());
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
 impl Masker {
     pub fn new<'a>(values: impl IntoIterator<Item = &'a str>) -> Self {
         let mut patterns: Vec<Zeroizing<Vec<u8>>> = Vec::new();
@@ -244,13 +268,19 @@ impl Masker {
             if value.len() < MIN_MASKED {
                 continue;
             }
+            let url = url_encoded(value);
             let forms = [
-                value.to_string(),
-                url_encoded(value),
-                data_encoding::BASE64_NOPAD.encode(value.as_bytes()),
+                Zeroizing::new(value.as_bytes().to_vec()),
+                Zeroizing::new(url.as_bytes().to_vec()),
+                // %2F and %2f are the same escape: mask either case.
+                Zeroizing::new(lower_escapes(&url)),
+                Zeroizing::new(
+                    data_encoding::BASE64_NOPAD
+                        .encode(value.as_bytes())
+                        .into_bytes(),
+                ),
             ];
             for form in forms {
-                let form = Zeroizing::new(form.into_bytes());
                 if !patterns.contains(&form) {
                     patterns.push(form);
                 }
@@ -884,6 +914,15 @@ mod tests {
         );
         assert_eq!(masked(&["hunter2"], &["aHVudGVyMg=="]), format!("{c}=="));
         assert_eq!(masked(&["42"], &["42 is 42"]), "42 is 42");
+        // A lower-case percent escape hides the value as the upper does.
+        let value = "p@ss/word";
+        assert_eq!(masked(&[value], &["v=p%40ss%2Fword"]), format!("v={c}"));
+        assert_eq!(masked(&[value], &["v=p%40ss%2fword"]), format!("v={c}"));
+        // Split across reads, either case still never shows part of it.
+        assert_eq!(
+            masked(&[value], &["v=p%40ss%", "2fword tail"]),
+            format!("v={c} tail")
+        );
         // Output that can't be a value's start flows straight through.
         let mut masker = Masker::new(["hunter2"]);
         assert_eq!(masker.push(b"ready> "), b"ready> ");

@@ -287,7 +287,10 @@ async fn system_events_lock_unless_lock_on_sleep_is_off() {
     assert!(!unlocked());
     assert_eq!(next(&mut lines).await, Some(Change::Locked));
 
-    for event in [SystemEvent::ScreenLocked, SystemEvent::Slept] {
+    for event in [
+        SystemEvent::ScreenLocked,
+        SystemEvent::Slept(Duration::from_secs(60)),
+    ] {
         daemon.unlock(passphrase(), None).await.unwrap();
         deliver(&[event]).await;
         assert!(!unlocked(), "{event:?} locks");
@@ -298,7 +301,7 @@ async fn system_events_lock_unless_lock_on_sleep_is_off() {
     deliver(&[
         SystemEvent::Sleep,
         SystemEvent::ScreenLocked,
-        SystemEvent::Slept,
+        SystemEvent::Slept(Duration::from_secs(60)),
     ])
     .await;
     assert!(unlocked(), "turned off, nothing locks");
@@ -307,6 +310,29 @@ async fn system_events_lock_unless_lock_on_sleep_is_off() {
     std::fs::write(&daemon.paths.config, "lock_on_sleep = \"sometimes\"\n").unwrap();
     deliver(&[SystemEvent::Sleep]).await;
     assert!(!unlocked());
+}
+
+/// With `lock_on_sleep` off, time asleep still counts: a sleep that
+/// carries the idle deadline past it locks at once, not at the next tick of
+/// the periodic idle check.
+#[tokio::test]
+async fn a_sleep_past_the_idle_deadline_locks_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = daemon(dir.path());
+    std::fs::write(&daemon.paths.config, "lock_on_sleep = false\n").unwrap();
+    daemon.setup(passphrase(), "device".into()).await.unwrap();
+    daemon.unlock(passphrase(), Some(3600)).await.unwrap();
+
+    let (tx, rx) = mpsc::channel(1);
+    tx.try_send(SystemEvent::Slept(Duration::from_secs(7200)))
+        .unwrap();
+    drop(tx);
+    daemon.clone().follow_system(rx).await;
+
+    assert!(
+        daemon.session.lock().unwrap().is_none(),
+        "the sleep carried the deadline past, so the vault is locked"
+    );
 }
 
 /// One request over a socket pair, and its reply.

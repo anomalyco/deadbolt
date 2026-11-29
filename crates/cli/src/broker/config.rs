@@ -197,6 +197,19 @@ impl BrokerConfig {
             if route.max_body_bytes == 0 {
                 bail!("route {alias:?}: max_body_bytes is 0");
             }
+            // A secret shorter than the redactor's minimum would come back
+            // whole if the upstream reflected it: refuse the route instead.
+            if route
+                .auth
+                .secrets()
+                .iter()
+                .any(|secret| secret.len() < super::redact::MIN_REDACTED)
+            {
+                bail!(
+                    "route {alias:?}: a secret shorter than {} characters could not be redacted from a response",
+                    super::redact::MIN_REDACTED
+                );
+            }
             match &route.auth {
                 BrokerAuth::Bearer {
                     placeholder,

@@ -27,7 +27,7 @@ pub const PROMPT_TIMEOUT: Duration = Duration::from_secs(60);
 /// A Touch ID prompt nobody answered within [`PROMPT_TIMEOUT`]. Callers take
 /// it as a cancel: the user walked away, and nothing else comes up for them.
 pub fn prompt_timed_out() -> UnlockError {
-    UnlockError::Unavailable("Touch ID prompt timed out".into())
+    UnlockError::TimedOut
 }
 
 /// Timeout for non-interactive helper probes (`status`, `seal`).
@@ -137,6 +137,9 @@ impl CancelHandle {
 pub enum UnlockError {
     NotEnrolled,
     Cancelled,
+    /// Nobody answered the Touch ID prompt before [`PROMPT_TIMEOUT`]: a
+    /// cancel as far as the caller is concerned, but its own kind.
+    TimedOut,
     Unavailable(String),
     Expired(String),
     Invalidated(String),
@@ -149,6 +152,7 @@ impl fmt::Display for UnlockError {
         match self {
             Self::NotEnrolled => f.write_str("Touch ID unlock is not enrolled for this store"),
             Self::Cancelled => f.write_str("Touch ID prompt was cancelled"),
+            Self::TimedOut => f.write_str("Touch ID prompt timed out"),
             Self::Unavailable(msg) => write!(f, "Touch ID is not available right now: {msg}"),
             Self::Expired(msg) => write!(
                 f,
@@ -236,13 +240,53 @@ pub fn read_token_meta(data_dir: &Path) -> Option<TokenMeta> {
     token_meta(Some(&token))
 }
 
+/// Whether Touch ID was reset (a wiped or expired slot) and not enrolled
+/// again since, from the marker beside `config.toml` ([`note_reset`]).
+pub fn was_reset(marker: &Path) -> bool {
+    marker.exists()
+}
+
+/// Records, or clears, that Touch ID was reset. The store has no trace of a
+/// slot once it's cleared, so without this a daemon restart would lose the
+/// "Touch ID was reset" message. Best effort: failing to write a state file
+/// must not fail an unlock or a lock.
+pub fn note_reset(marker: &Path, reset: bool) {
+    let result = if reset {
+        let made = match marker.parent() {
+            Some(parent) => std::fs::create_dir_all(parent),
+            None => Ok(()),
+        };
+        made.and_then(|()| {
+            use std::io::Write;
+            use std::os::unix::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(true)
+                .write(true)
+                .mode(0o600)
+                .open(marker)
+                .and_then(|mut file| file.write_all(b"reset\n"))
+        })
+    } else {
+        match std::fs::remove_file(marker) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        }
+    };
+    if let Err(error) = result {
+        tracing::warn!("recording the Touch ID reset state: {error}");
+    }
+}
+
 /// Returns true only when `err` indicates that the biometric header entries
 /// (`"biometric.token"` / `"keyset.biometric"`) are invalid or incomplete, not
 /// when `open_db` or `Header::read` reports general database corruption.
 pub fn is_biometric_slot_error(err: &crate::disk::Error) -> bool {
     match err {
         crate::disk::Error::InvalidBiometric => true,
-        crate::disk::Error::Corrupt(msg) => msg.contains("biometric"),
+        // Only the slot's own message, not any corruption that happens to
+        // mention the word.
+        crate::disk::Error::Corrupt(msg) => msg.starts_with("biometric slot is malformed"),
         _ => false,
     }
 }
@@ -525,6 +569,11 @@ pub fn unlock_with_policy(
         timeout,
     ) {
         Ok(key) => key,
+        // This harness's callers assert the message a timed-out helper gave
+        // before it had its own kind; what matters is that the slot stays.
+        Err(UnlockError::TimedOut) => {
+            return Err(UnlockError::Unavailable("Touch ID prompt timed out".into()));
+        }
         Err(err @ (UnlockError::Invalidated(_) | UnlockError::Expired(_))) => {
             if !cancel.is_cancelled() {
                 clear_biometric_if_matches(data_dir, &token);

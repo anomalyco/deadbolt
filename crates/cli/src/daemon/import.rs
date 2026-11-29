@@ -18,6 +18,50 @@ use crate::protocol::{ImportReport, Tally};
 #[path = "import_tests.rs"]
 mod tests;
 
+#[cfg(test)]
+mod key_tests {
+    use std::collections::BTreeMap;
+
+    use deadbolt_core::{Field, FieldType};
+
+    use super::{Key, key};
+
+    fn fields(pairs: &[(&str, &str)]) -> BTreeMap<String, Field> {
+        pairs
+            .iter()
+            .map(|(name, value)| ((*name).into(), Field::new(FieldType::Text, *value)))
+            .collect()
+    }
+
+    /// The whole-item key is a digest and a length, so two items are the
+    /// same only when every field name and value is: no value can shift
+    /// into its neighbour, and a sign-in link is not content.
+    #[test]
+    fn the_whole_key_is_a_digest_of_the_content() {
+        let one = fields(&[("notes", "abcd"), ("pin", "efgh")]);
+        let swapped = fields(&[("notes", "ab"), ("pin", "cdefgh")]);
+        let renamed = fields(&[("notes", "abcd"), ("pin-2", "efgh")]);
+        assert!(key("note", Some("x"), &one) == key("note", Some("x"), &one.clone()));
+        assert!(key("note", Some("x"), &one) != key("note", Some("x"), &swapped));
+        assert!(key("note", Some("x"), &one) != key("note", Some("x"), &renamed));
+        assert!(key("note", Some("x"), &one) != key("note", Some("y"), &one.clone()));
+        let mut linked = one.clone();
+        linked.insert("sign-in-account".into(), Field::new(FieldType::Text, "id"));
+        assert!(key("note", Some("x"), &linked) == key("note", Some("x"), &one));
+        // Not the values themselves: the key only keeps a digest.
+        let Key::Whole { len, .. } = key("note", Some("x"), &one).unwrap() else {
+            panic!("a note is keyed whole");
+        };
+        assert_eq!(len, 8);
+        // A login without a URL is told apart by its content, too.
+        let login = fields(&[("username", "sam")]);
+        assert!(key("login", Some("github"), &login) == key("login", Some("github"), &login));
+        assert!(
+            key("login", Some("github"), &login) != key("login", Some("gitlab"), &login.clone())
+        );
+    }
+}
+
 /// What makes two items the same to an import: a login's URL host,
 /// username and password, a card's number, an SSH key's private key. A
 /// login without a URL host (a database, a Wi-Fi network) is also told
@@ -37,10 +81,15 @@ enum Key {
     Ssh {
         private_key: String,
     },
+    /// Everything the item holds, as a digest of its field names and values
+    /// and their total length: enough to tell two items apart without
+    /// keeping a copy of every value (which would be another plaintext
+    /// secret per imported item).
     Whole {
         kind: String,
         name: String,
-        fields: Vec<(String, String)>,
+        digest: [u8; 32],
+        len: u64,
     },
 }
 
@@ -60,13 +109,9 @@ impl Drop for Key {
             }
             Self::Card { number } => number.zeroize(),
             Self::Ssh { private_key } => private_key.zeroize(),
-            Self::Whole { kind, name, fields } => {
+            Self::Whole { kind, name, .. } => {
                 kind.zeroize();
                 name.zeroize();
-                for (field, value) in fields {
-                    field.zeroize();
-                    value.zeroize();
-                }
             }
         }
     }
@@ -79,14 +124,29 @@ fn key(kind: &str, name: Option<&str>, fields: &BTreeMap<String, Field>) -> Opti
             .map_or(String::new(), |f: &Field| f.value.clone())
     };
     // A sign-in link is the import's own doing, not the item's content.
-    let whole = || Key::Whole {
-        kind: kind.into(),
-        name: name.unwrap_or_default().into(),
-        fields: fields
+    let whole = || {
+        // Length-prefixed, so no two different items hash alike: no value
+        // or field name can shift a boundary.
+        let mut hasher = blake3::Hasher::new();
+        let mut len = 0u64;
+        for (field, f) in fields
             .iter()
             .filter(|(field, _)| *field != "sign-in-account")
-            .map(|(field, f)| (field.clone(), f.value.clone()))
-            .collect(),
+        {
+            hasher.update(&(field.len() as u64).to_le_bytes());
+            hasher.update(field.as_bytes());
+            hasher.update(&(f.kind.as_str().len() as u64).to_le_bytes());
+            hasher.update(f.kind.as_str().as_bytes());
+            hasher.update(&(f.value.len() as u64).to_le_bytes());
+            hasher.update(f.value.as_bytes());
+            len += f.value.len() as u64;
+        }
+        Key::Whole {
+            kind: kind.into(),
+            name: name.unwrap_or_default().into(),
+            digest: hasher.finalize().into(),
+            len,
+        }
     };
     match kind {
         // A login without a password (a server, an API credential, an SSO
@@ -203,18 +263,27 @@ pub fn import(
     let mut links = Vec::new();
     let mut dates = Vec::new();
     for item in items {
-        let target = match key(item.kind, item.name.as_deref(), &item.fields) {
-            Some(key) => match seen.get(&key) {
-                Some(target) => Some(*target),
-                None => {
-                    seen.insert(key, Target::New(new.len()));
-                    None
-                }
+        // The same 1Password item, by vault and id, is the same item here
+        // whatever its fields now say: a copy imported before is never
+        // added twice because it changed meanwhile.
+        let source = item.source.as_ref().and_then(|s| source_key(&s.id));
+        let copy = source
+            .and_then(|(_, vault, id)| copies.get(&(vault.to_string(), id.to_string())).copied());
+        let target = match copy {
+            Some(target) => Some(target),
+            None => match key(item.kind, item.name.as_deref(), &item.fields) {
+                Some(key) => match seen.get(&key) {
+                    Some(target) => Some(*target),
+                    None => {
+                        seen.insert(key, Target::New(new.len()));
+                        None
+                    }
+                },
+                None => None,
             },
-            None => None,
         };
         let target = target.unwrap_or(Target::New(new.len()));
-        if let Some((_, vault, id)) = item.source.as_ref().and_then(|s| source_key(&s.id)) {
+        if let Some((_, vault, id)) = source {
             copies.entry((vault.into(), id.into())).or_insert(target);
         }
         if target != Target::New(new.len()) {

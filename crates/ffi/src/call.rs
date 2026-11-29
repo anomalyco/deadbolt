@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use deadbolt_client::{append, peer};
-use deadbolt_proto::daemon::{MAX_AUTOFILL_LINE, Message, PROTOCOL_VERSION, Request};
+use deadbolt_proto::daemon::{Command, MAX_AUTOFILL_LINE, Message, PROTOCOL_VERSION, Request};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
 use zeroize::Zeroizing;
@@ -144,8 +144,10 @@ pub enum CallOutcome {
 ///
 /// With `daemon`, the path of the daemon binary this extension ships
 /// with, the socket's peer must be that binary's code
-/// ([`peer::check`]) before anything is sent. Without it, nothing that
-/// carries the passphrase is.
+/// ([`peer::check`]) before anything is sent. Without it, only a command
+/// that neither carries nor returns a secret of the client's is sent
+/// ([`needs_checked_daemon`]): an unlock, a fill or a picker's listing is
+/// refused.
 #[uniffi::export]
 pub fn autofill_call(
     socket_path: String,
@@ -183,6 +185,12 @@ fn send(
     if len == 0 || len > SUN_PATH_MAX {
         return Err(unavailable("AutoFill socket path exceeds sun_path limit"));
     }
+    if daemon.is_none() && needs_checked_daemon(&command) {
+        return Err(DaemonCallError::PeerRejected {
+            reason: "refusing to send a secret without verifying Deadbolt's daemon signature"
+                .into(),
+        });
+    }
     let deadline = Instant::now()
         .checked_add(timeout)
         .ok_or(DaemonCallError::TimedOut)?;
@@ -198,18 +206,9 @@ fn send(
         .map_err(|_| unavailable("could not create Unix socket"))?;
     let call = Attached::new(handle, &stream)?;
 
-    match daemon {
-        Some(daemon) => {
-            peer::check(&stream, daemon)
-                .map_err(|reason| call.or_cancelled(DaemonCallError::PeerRejected { reason }))?;
-        }
-        None if command.carries_client_secret() => {
-            return Err(DaemonCallError::PeerRejected {
-                reason: "refusing to send a secret without verifying Deadbolt's daemon signature"
-                    .into(),
-            });
-        }
-        None => {}
+    if let Some(daemon) = daemon {
+        peer::check(&stream, daemon)
+            .map_err(|reason| call.or_cancelled(DaemonCallError::PeerRejected { reason }))?;
     }
     let request = Request {
         v: PROTOCOL_VERSION,
@@ -226,6 +225,26 @@ fn send(
     write_all(&stream, &line, deadline, &call)?;
     let reply = read_line(&stream, MAX_AUTOFILL_LINE, deadline, &call)?;
     decode(&reply)
+}
+
+/// Whether `command` carries or returns something of the client's — a
+/// passphrase, a login's password, a picker's logins — or unlocks the vault,
+/// so it goes only to a daemon whose code was checked
+/// ([the policy](Command::carries_client_secret) covers most; an unlock, a
+/// fill and a picker's listing are refused without the client sending any
+/// secret).
+fn needs_checked_daemon(command: &Command) -> bool {
+    command.carries_client_secret()
+        || matches!(
+            command,
+            Command::Unlock { .. }
+                | Command::UnlockBiometric { .. }
+                | Command::AutofillIdentities
+                | Command::AutofillList { .. }
+                | Command::AutofillFill { .. }
+                | Command::AutofillPasskeyGet { .. }
+                | Command::AutofillPasskeyCreate { .. }
+        )
 }
 
 fn unavailable(reason: &str) -> DaemonCallError {
@@ -404,6 +423,12 @@ mod tests {
         AutofillCommand::AutofillStatus
     }
 
+    /// The test binary itself: the one daemon path these tests can name,
+    /// since the listener on the socket is this very process.
+    fn ourselves() -> std::path::PathBuf {
+        std::env::current_exe().unwrap()
+    }
+
     #[test]
     fn a_reply_comes_back_typed() {
         let (_dir, path, server) = daemon(Some(
@@ -483,8 +508,16 @@ mod tests {
         );
         assert!(reply.len() > 4 * 4096 && reply.len() < MAX_AUTOFILL_LINE);
         let (_dir, path, _server) = daemon(Some(reply));
+        // Identities need a checked daemon now; this one is ourselves.
         let command = AutofillCommand::AutofillIdentities;
-        let reply = send(&path, command, Duration::from_secs(5), None, None).unwrap();
+        let reply = send(
+            &path,
+            command,
+            Duration::from_secs(5),
+            None,
+            Some(&ourselves()),
+        )
+        .unwrap();
         let AutofillReply::AutofillIdentities(identities) = reply else {
             panic!("{reply:?}");
         };
@@ -595,6 +628,72 @@ mod tests {
                 "{error:?}"
             );
         }
+    }
+
+    /// A fill and a picker's listing return the client's secrets, so
+    /// neither goes to a daemon whose code wasn't checked.
+    #[test]
+    fn a_fill_or_a_listing_needs_a_checked_daemon() {
+        let (_dir, path, _server) = daemon(None);
+        let list = AutofillCommand::AutofillList {
+            services: Vec::new(),
+            rp_id: None,
+            allowed_credentials: Vec::new(),
+            for_otp: false,
+        };
+        let error = send(&path, list, Duration::from_secs(1), None, None).unwrap_err();
+        assert!(
+            matches!(error, DaemonCallError::PeerRejected { .. }),
+            "{error:?}"
+        );
+        let (_dir, path, _server) = daemon(None);
+        let fill = AutofillCommand::AutofillFill {
+            service: None,
+            login: crate::autofill::LoginRef {
+                vault: "00".into(),
+                item: "00".into(),
+            },
+            want: Vec::new(),
+            interactive: false,
+        };
+        let error = send(&path, fill, Duration::from_secs(1), None, None).unwrap_err();
+        assert!(
+            matches!(error, DaemonCallError::PeerRejected { .. }),
+            "{error:?}"
+        );
+        // So is the identity list, and so is an unlock.
+        let (_dir, path, _server) = daemon(None);
+        let error = send(
+            &path,
+            AutofillCommand::AutofillIdentities,
+            Duration::from_secs(1),
+            None,
+            None,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(error, DaemonCallError::PeerRejected { .. }),
+            "{error:?}"
+        );
+        let (_dir, path, _server) = daemon(None);
+        let error = send(
+            &path,
+            AutofillCommand::UnlockBiometric,
+            Duration::from_secs(1),
+            None,
+            None,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(error, DaemonCallError::PeerRejected { .. }),
+            "{error:?}"
+        );
+        // A status is not: it carries neither, and needs no daemon path.
+        let (_dir, path, _server) = daemon(Some(
+            "{\"type\":\"ok\",\"reply\":{\"reply\":\"autofill-status\",\"initialized\":true,\"unlocked\":false,\"touch_id_ready\":true,\"touch_id_reset\":false,\"can_verify\":false}}\n",
+        ));
+        let reply = send(&path, status(), Duration::from_secs(5), None, None);
+        assert!(reply.is_ok(), "{reply:?}");
     }
 
     /// Whatever number Swift passes, the deadline neither panics nor waits

@@ -13,8 +13,9 @@
 
 use zeroize::Zeroizing;
 
-/// Values shorter than this aren't redacted: they'd match by chance.
-const MIN_REDACTED: usize = 8;
+/// Values shorter than this aren't redacted: they'd match by chance, so a
+/// route whose secret is shorter is refused ([super::config]).
+pub(super) const MIN_REDACTED: usize = 8;
 
 /// `text` with each `%XX` escape's hex in lower case.
 fn lower_escapes(text: &str) -> Vec<u8> {
