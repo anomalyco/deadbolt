@@ -322,7 +322,7 @@ impl PairingStream {
         send: &mut (impl AsyncWrite + Unpin),
         recv: &mut (impl AsyncRead + Unpin),
     ) -> Result<ProvenPairing> {
-        let first = frame::expect(recv, tag::PAKE, MAX_PAKE_FRAME).await?;
+        let first = frame::expect_or_refuse(recv, tag::PAKE, MAX_PAKE_FRAME).await?;
         if first.len() < 32 {
             return Err(Error::Protocol("short pake frame".into()));
         }
@@ -333,7 +333,7 @@ impl PairingStream {
         let (spake, reply) = self.start();
         frame::write(send, tag::PAKE, &reply).await?;
         let key = session_key(spake, message, &self.transcript)?;
-        let confirm = frame::expect(recv, tag::CONFIRM, 64).await?;
+        let confirm = frame::expect_or_refuse(recv, tag::CONFIRM, 64).await?;
         if !verify(&key, DIALER_LABEL, &confirm) {
             return Err(Error::PairingCodeMismatch);
         }
@@ -353,19 +353,27 @@ impl PairingStream {
         let mut first = self.lookup.to_vec();
         first.extend_from_slice(&message);
         frame::write(send, tag::PAKE, &first).await?;
-        let reply = frame::expect(recv, tag::PAKE, MAX_PAKE_FRAME).await?;
+        let reply = frame::expect_or_refuse(recv, tag::PAKE, MAX_PAKE_FRAME).await?;
         let key = session_key(spake, &reply, &self.transcript)?;
         frame::write(send, tag::CONFIRM, &mac(&key, DIALER_LABEL)).await?;
-        let confirm = frame::expect(recv, tag::CONFIRM, 64).await?;
+        let confirm = frame::expect_or_refuse(recv, tag::CONFIRM, 64).await?;
         if !verify(&key, LISTENER_LABEL, &confirm) {
             return Err(Error::PairingCodeMismatch);
         }
         let ctx = self.context();
-        let offer = inviter.offer(&ctx).await.map_err(Error::Handler)?;
+        // A handler's refusal goes back as RESULT, in place of the step it
+        // won't take: the joiner reads why, and only then closes (see refuse).
+        let offer = match inviter.offer(&ctx).await {
+            Ok(offer) => offer,
+            Err(error) => return Err(frame::refuse(send, error).await),
+        };
         frame::write(send, tag::OFFER, &offer).await?;
-        let mut join = frame::expect(recv, tag::JOIN, max).await?;
+        let mut join = frame::expect_or_refuse(recv, tag::JOIN, max).await?;
         let join = std::mem::take(&mut *join);
-        let welcome = inviter.welcome(&ctx, join).await.map_err(Error::Handler)?;
+        let welcome = match inviter.welcome(&ctx, join).await {
+            Ok(welcome) => welcome,
+            Err(error) => return Err(frame::refuse(send, error).await),
+        };
         frame::write_entries(send, welcome).await?;
         if let Err(error) = send.shutdown().await {
             debug!(%error, "pairing send closed; peer result determines success");
@@ -392,9 +400,13 @@ impl ProvenPairing {
     ) -> Result<PairingOutcome> {
         let ctx = self.stream.context();
         frame::write(send, tag::CONFIRM, &mac(&self.key, LISTENER_LABEL)).await?;
-        let mut offer = frame::expect(recv, tag::OFFER, max).await?;
+        let mut offer = frame::expect_or_refuse(recv, tag::OFFER, max).await?;
         let offer = std::mem::take(&mut *offer);
-        let join = joiner.join(&ctx, offer).await.map_err(Error::Handler)?;
+        let join = match joiner.join(&ctx, offer).await {
+            Ok(join) => join,
+            // In place of JOIN, so the inviter reads why (see refuse).
+            Err(error) => return Err(frame::refuse(send, error).await),
+        };
         frame::write(send, tag::JOIN, &join).await?;
         let mut replay = Ok(J::Welcome::default());
         while let Some(frame) = frame::read_entry(recv, max).await? {
@@ -484,11 +496,7 @@ impl PairingListener {
         match result {
             Ok(outcome) => {
                 // Let the dialer read RESULT; it closes the connection once it has.
-                #[expect(
-                    clippy::let_underscore_must_use,
-                    reason = "best-effort linger ends on either peer close or its deadline"
-                )]
-                let _ = n0_future::time::timeout(LINGER_TIMEOUT, conn.closed()).await;
+                linger(&conn).await;
                 debug!(peer = %crate::fmt_id(&remote), "paired");
                 Ok(outcome)
             }
@@ -717,9 +725,28 @@ async fn fail_pairing(conn: &Connection, err: Error) -> Error {
         Error::PairingCodeMismatch => conn.close(close::PAIRING_PROOF_FAILED, b"wrong code"),
         Error::PairingCodeUsed => conn.close(close::PAIRING_USED, b"code already used"),
         Error::Remote(m) => conn.close(close::ABORTED, truncate(m)),
+        // This side's refusal went out as RESULT (see frame::refuse): let the
+        // peer read it and close first, rather than closing over it.
+        Error::Handler(_) => {
+            linger(conn).await;
+            return fail(conn, err).await;
+        }
         _ => return fail(conn, err).await,
     }
     err
+}
+
+/// Waits for the peer to close after it read a refusal: a closed connection
+/// retransmits nothing, so closing first can abandon the `RESULT` that says why,
+/// and a peer that already dropped this connection answers a later packet with a
+/// stateless reset, which loses it entirely. Ends on the peer's own close or at
+/// [`LINGER_TIMEOUT`].
+async fn linger(conn: &Connection) {
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort settling ends on either peer close or its deadline"
+    )]
+    let _ = n0_future::time::timeout(LINGER_TIMEOUT, conn.closed()).await;
 }
 
 /// `"deadbolt/pair/3" || listener id || dialer id || TLS exporter(32)`. The exporter value

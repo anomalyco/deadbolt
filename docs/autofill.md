@@ -2333,6 +2333,20 @@ The host exits when the port closes.
   "status": "ready", "capabilities": ["list", "fill", "check", "save", "generate", "passkeys", "learn", "learn-files", "forms", "save-form", "unlock-prompt", "open-app", "site-recipe"] }
 ```
 
+`extensionVersion`, when present, is the version of the unpacked extension
+`deadbolt update` keeps current, read from the manifest of a directory
+registered with `deadbolt browser install --extension-dir`. An unpacked copy
+running another version reloads itself to load what Deadbolt put there, once
+nothing the person is in the middle of waits on them: a fill menu or a pick's
+fill, an identity or card menu, a save offer or the login kept for one, a
+passkey ceremony, a sign-in session, a provider chain, the corner offer or a
+recording. A Chrome Web Store install never reads a directory here: it
+ignores this and reloads when Chrome says a new build is available
+(`onUpdateAvailable`). The host also rereads that manifest while it watches
+a daemon and announces a new version as `started`, so one a package
+manager replaced without restarting the daemon reaches open browsers the same
+way.
+
 `status` is one of:
 
 - `ready`: unlocked.

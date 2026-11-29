@@ -811,6 +811,25 @@ describe("passphrase user verification (no Touch ID)", () => {
   })
 })
 
+describe("what a reload waits for", () => {
+  test("a prompt or a ceremony is busy; an autofill call waiting in a page never is", async () => {
+    expect(passkeys.busy()).toBe(false)
+    // An autofill sign-in waits in the page for a pick: a page left open would put every reload off.
+    const target = { tabId: 1, frameId: 0, documentId: "top-doc", origin: "https://www.example.com" }
+    const conditional = call("get", pageSender(), 1, get({ mediation: "conditional" }))
+    for (let i = 0; i < 20 && !passkeys.menuPasskeys(target, "username").length; i++) await tick()
+    expect(passkeys.busy()).toBe(false)
+    // A prompt waits on the user.
+    void call("create", pageSender(), 2, create())
+    await prompted()
+    expect(passkeys.busy()).toBe(true)
+    await passkeys.choose(1, passkeys.prompt(1)!.id, { action: "cancel" })
+    expect(passkeys.busy()).toBe(false)
+    expect(passkeys.cancelFrom(pageSender(), 1)).toBe(true)
+    expect(await conditional).toEqual({ error: { name: "AbortError", message: expect.any(String) } })
+  })
+})
+
 describe("the popup's passphrase prompt", () => {
   const prompt: PasskeyPrompt = { id: "p1", rpId: "example.com", kind: "create", username: "alex", registered: false, verify: false, passphrase: true }
 

@@ -284,6 +284,15 @@ pub enum Body {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         touch_id_ready: bool,
+        /// The version of the unpacked extension `deadbolt update` keeps
+        /// current, from the manifest of a directory registered with
+        /// `deadbolt browser install --extension-dir`. Left out when none is
+        /// registered or its manifest can't be read. An unpacked copy that
+        /// isn't this version reloads itself to load what Deadbolt put there;
+        /// a Chrome Web Store install ignores it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        extension_version: Option<String>,
     },
     List {
         /// The site the origin belongs to, as the logins are saved for.

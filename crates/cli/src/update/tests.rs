@@ -671,12 +671,86 @@ fn reads_extension_versions_and_guards_the_directory() {
     )
     .unwrap();
     assert_eq!(extension_version(&ext).as_deref(), Some("0.0.0-dev-11"));
+    // Chrome's own version, never the name it only shows: what the extension
+    // compares its manifest's version with.
+    assert_eq!(manifest_version(&ext).as_deref(), Some("0.0.0.11"));
     // Even a Deadbolt extension isn't replaced unless update put it there.
     assert!(!extension_dir_ok(&ext));
     std::fs::write(ext.join(EXTENSION_MARKER), "manifest.json\n").unwrap();
     assert!(extension_dir_ok(&ext));
     std::fs::write(ext.join("notes.txt"), "mine").unwrap();
     assert!(!extension_dir_ok(&ext));
+    // The registered directories are where the host reads it for hello: the
+    // first with a manifest, and none while the only one can't be read.
+    let config = dir.path().join("config.toml");
+    assert_eq!(registered_extension_version(&config), None);
+    std::fs::write(
+        &config,
+        format!(
+            "[[extensions]]\ndir = {:?}\n[[extensions]]\ndir = {:?}\n",
+            dir.path().join("empty").display().to_string(),
+            ext.display().to_string()
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        registered_extension_version(&config).as_deref(),
+        Some("0.0.0.11")
+    );
+    std::fs::write(ext.join("manifest.json"), "{").unwrap();
+    assert_eq!(registered_extension_version(&config), None);
+}
+
+/// Only a plain directory and a plain `manifest.json` are read: a relative
+/// path, one that climbs, or a link is someone else's, and a manifest past
+/// the limit isn't one `deadbolt update` wrote.
+#[test]
+fn reads_only_a_plain_manifest_in_a_registered_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let ext = dir.path().join("extension-standalone");
+    std::fs::create_dir(&ext).unwrap();
+    let at = ext.join("manifest.json");
+    std::fs::write(&at, r#"{"name":"Deadbolt","version":"0.0.0.253"}"#).unwrap();
+    assert_eq!(manifest_version(&ext).as_deref(), Some("0.0.0.253"));
+
+    // A registered directory is absolute, with no climb in it.
+    assert_eq!(manifest_version(Path::new("extension-standalone")), None);
+    assert_eq!(
+        manifest_version(&ext.join("..").join("extension-standalone")),
+        None
+    );
+
+    // A `manifest.json` that is a link to another file is that file's.
+    let elsewhere = dir.path().join("elsewhere.json");
+    std::fs::write(&elsewhere, r#"{"name":"Deadbolt","version":"9.9.9"}"#).unwrap();
+    std::fs::remove_file(&at).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &at).unwrap();
+    assert_eq!(manifest_version(&ext), None);
+
+    // Nor is the directory itself a link.
+    std::fs::remove_file(&at).unwrap();
+    std::fs::write(&at, r#"{"name":"Deadbolt","version":"0.0.0.253"}"#).unwrap();
+    let aliased = dir.path().join("aliased");
+    std::os::unix::fs::symlink(&ext, &aliased).unwrap();
+    assert_eq!(manifest_version(&aliased), None);
+
+    // A manifest past the limit is no manifest: far more than any is.
+    let mut big = br#"{"name":"Deadbolt","version":""#.to_vec();
+    big.extend(std::iter::repeat_n(
+        b'0',
+        usize::try_from(MANIFEST_LIMIT).unwrap(),
+    ));
+    big.extend(br#""}"#);
+    std::fs::write(&at, big).unwrap();
+    assert_eq!(manifest_version(&ext), None);
+    // And a FIFO by that name is opened without waiting on it, then refused.
+    std::fs::remove_file(&at).unwrap();
+    let status = std::process::Command::new("mkfifo")
+        .arg(&at)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert_eq!(manifest_version(&ext), None);
 }
 
 fn zip_of(entries: &[(&str, Option<&str>, &[u8])]) -> Vec<u8> {

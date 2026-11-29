@@ -42,7 +42,7 @@ use protocol::{
     Head, MAX_PASSWORD, MAX_TITLE, MAX_URL, MAX_USERNAME, Request, field_rules, form_fields,
     form_kinds, generated_id, invalid, refuse, site, write_frames,
 };
-use watch::{Announce, RECONNECT, hello, watch};
+use watch::{Announce, EXTENSION_POLL, RECONNECT, hello, watch};
 
 /// Checks are a password oracle and fills hand out secrets, so a runaway
 /// or hostile caller gets them slowly: a burst, then one per interval.
@@ -69,6 +69,7 @@ pub async fn run(paths: Paths, origin: &str) -> Result<()> {
         frames.clone(),
         host.serial.announce.clone(),
         RECONNECT,
+        EXTENSION_POLL,
     ));
     // The browser hanging up closes stdout as well as stdin: stop on either.
     let served = tokio::select! {

@@ -58,6 +58,11 @@ export class SignInWith {
     this.timers.set(tabId, setTimeout(() => this.end(tabId), Math.max(0, linked.until - this.now())))
   }
 
+  /** Whether a tab still follows a sign-in: a reload waits for it (bg/reload.ts). */
+  busy(): boolean {
+    return this.timers.size > 0
+  }
+
   end(tabId: number) {
     clearTimeout(this.timers.get(tabId))
     this.timers.delete(tabId)

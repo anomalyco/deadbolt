@@ -17,6 +17,17 @@
 //! The caller is responsible for the rest of the membership rules, notably syncing
 //! membership with reachable peers on startup before serving data, and ordering
 //! membership entries before the data that depends on them.
+//!
+//! # Refusals
+//!
+//! A handler that refuses a session or a pairing step (an unknown code, a device
+//! that was removed, a bad offer) says why in a `RESULT` frame, in place of the frame
+//! the peer is waiting for, and the sender waits for the peer to close before closing
+//! itself. A close sent first can abandon the frame (a closed connection retransmits
+//! nothing), and a peer that already dropped the connection answers a later packet
+//! with a stateless reset, which loses the reason entirely. The reader gets
+//! [`Error::Remote`] with the handler's message; a connection the gate itself turned
+//! away is [`Error::MembershipRejected`].
 
 #[cfg(feature = "application")]
 pub mod application;

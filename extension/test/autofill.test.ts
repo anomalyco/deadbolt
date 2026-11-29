@@ -4,7 +4,7 @@ import { AUTOMATIC_STEP_MS, FLOWS_KEY, nextStep, sessionStep, signsIn, stepLabel
 import { HostError } from "../src/bg/backend"
 import { SIGNIN_SETTING } from "../src/auth-state"
 import { SignInWith } from "../src/bg/signinwith"
-import { ACCOUNTS, fakeHost, installChrome, menuSender, pageSender, POPUP_URL, SITE, type FakeChrome, type FakeHost } from "./chrome"
+import { ACCOUNTS, fakeHost, installChrome, menuSender, pageSender, POPUP_URL, settle, SITE, type FakeChrome, type FakeHost } from "./chrome"
 
 let fake: FakeChrome
 let host: FakeHost
@@ -376,6 +376,28 @@ async function menu(form = 1): Promise<string> {
 }
 
 describe("menu tokens", () => {
+  test("whether a menu is open, for a reload to wait on", async () => {
+    expect(autofill.menuOpen()).toBe(false)
+    expect(autofill.busy()).toBe(false)
+    const token = await menu()
+    expect(autofill.menuOpen()).toBe(true)
+    expect(autofill.busy()).toBe(true)
+    await autofill.menuLoad(token, menuSender(), SITE)
+    // The page the menu hangs from says it closed.
+    await autofill.menuClose(token, false, pageSender())
+    expect(autofill.menuOpen()).toBe(false)
+    expect(autofill.busy()).toBe(false)
+    // A picked token's pill says how a fill went: nothing waits on the user.
+    const picked = await menu(2)
+    await autofill.menuLoad(picked, menuSender(), SITE)
+    expect(await autofill.menuPick(picked, ACCOUNTS[0].ref, menuSender())).toEqual({ ok: true })
+    expect(autofill.menuOpen()).toBe(false)
+    // A pick may leave a sign-in session going (see busy): it ends with the tab's flow.
+    autofill.forgetTab(1)
+    for (let i = 0; i < 20 && autofill.busy(); i++) await settle(1)
+    expect(autofill.busy()).toBe(false)
+  })
+
   test("the menu frame handed the token by the asking page can use it", async () => {
     const token = await menu()
     expect((await autofill.menuLoad(token, menuSender(), SITE))?.kind).toBe("accounts")

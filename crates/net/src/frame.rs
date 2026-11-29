@@ -59,13 +59,57 @@ pub(crate) async fn expect<R: AsyncRead + Unpin>(r: &mut R, want: u8, max: usize
     Ok(body)
 }
 
+/// Reads the frame `want`, or the peer's `RESULT` in its place: either side may
+/// refuse a step of the exchange, and the reason then arrives on the stream
+/// rather than in a close that can race the reader (see [`refuse`]).
+pub(crate) async fn expect_or_refuse<R: AsyncRead + Unpin>(
+    r: &mut R,
+    want: u8,
+    max: usize,
+) -> Result<Blob> {
+    let (got, body) = read(r, max).await?;
+    match got {
+        tag if tag == want => Ok(body),
+        tag::RESULT => Err(refusal(&body)),
+        tag => Err(Error::Protocol(format!(
+            "expected frame {want:#04x}, got {tag:#04x}"
+        ))),
+    }
+}
+
+/// Tells the peer, in `RESULT`, why this side won't go on, then finishes the
+/// frame: a closed connection retransmits nothing, so a caller must let the
+/// peer read this before closing, or the reason can be lost with the stream.
+pub(crate) async fn refuse<W: AsyncWrite + Unpin>(w: &mut W, error: crate::HandlerError) -> Error {
+    if let Err(write) = write_result(w, &Err(error.to_string())).await {
+        tracing::debug!(%write, "refusal not sent");
+    }
+    if let Err(write) = w.shutdown().await {
+        tracing::debug!(%write, "refusal not finished");
+    }
+    Error::Handler(error)
+}
+
+/// The reason a peer refused with: its `RESULT` body, which is never empty.
+fn refusal(body: &[u8]) -> Error {
+    if body.is_empty() {
+        return Error::Protocol("a refusal with no reason".into());
+    }
+    Error::Remote(String::from_utf8_lossy(body).into_owned())
+}
+
 pub(crate) async fn write_entries<W: AsyncWrite + Unpin>(
     w: &mut W,
     entries: impl Iterator<Item = Result<Blob, crate::HandlerError>>,
 ) -> Result<usize> {
     let mut count = 0;
     for entry in entries {
-        let entry = entry.map_err(Error::Handler)?;
+        let entry = match entry {
+            Ok(entry) => entry,
+            // A refusal in place of the entries that were coming, which the
+            // peer reads on the stream (see `refuse`): a close could abandon it.
+            Err(err) => return Err(refuse(w, err).await),
+        };
         write(w, tag::ENTRY, &entry).await?;
         count += 1;
     }
@@ -117,6 +161,8 @@ pub(crate) async fn read_entry<R: AsyncRead + Unpin>(
     match read(r, max).await? {
         (tag::ENTRY, body) => Ok(Some(body)),
         (tag::DONE, _) => Ok(None),
+        // A refusal in place of the entries that were coming (see `refuse`).
+        (tag::RESULT, body) => Err(refusal(&body)),
         (tag, _) => Err(Error::Protocol(format!(
             "expected entry or done, got {tag:#04x}"
         ))),
@@ -175,6 +221,74 @@ mod tests {
             read(&mut b, 64).await,
             Err(Error::FrameTooLarge { len: 100, max: 64 })
         ));
+    }
+
+    /// A refusal may stand in for the frame a peer is waiting for, at any step:
+    /// its reason arrives on the stream, so a connection closed right after can
+    /// only cut off a frame that may be retransmitted while it lasts.
+    #[tokio::test]
+    async fn a_refusal_stands_in_for_the_frame_expected() {
+        let (mut a, mut b) = tokio::io::duplex(1024);
+        let refused = refuse(&mut a, "that device was removed and can't rejoin".into()).await;
+        assert!(matches!(refused, Error::Handler(_)), "{refused:?}");
+        // The frame the peer was waiting for: a refusal instead.
+        let error = expect_or_refuse(&mut b, tag::OFFER, 1024)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&error, Error::Remote(m) if m.contains("can't rejoin")),
+            "{error:?}"
+        );
+
+        // Entries that were coming: the same.
+        let (mut a, mut b) = tokio::io::duplex(1024);
+        let _ = refuse(&mut a, "no welcome for you".into()).await;
+        let error = read_entry(&mut b, 1024).await.unwrap_err();
+        assert!(
+            matches!(&error, Error::Remote(m) if m == "no welcome for you"),
+            "{error:?}"
+        );
+
+        // A frame that isn't the one expected is still a protocol violation.
+        let (mut a, mut b) = tokio::io::duplex(1024);
+        write(&mut a, tag::JOIN, b"join").await.unwrap();
+        assert!(matches!(
+            expect_or_refuse(&mut b, tag::OFFER, 1024).await,
+            Err(Error::Protocol(_))
+        ));
+
+        // And an empty RESULT says nothing, so it never passes for a refusal.
+        let (mut a, mut b) = tokio::io::duplex(1024);
+        write(&mut a, tag::RESULT, b"").await.unwrap();
+        assert!(matches!(
+            expect_or_refuse(&mut b, tag::OFFER, 1024).await,
+            Err(Error::Protocol(_))
+        ));
+    }
+
+    /// A handler that fails while its entries are written refuses in their
+    /// place: what went already stands, and the peer reads why the rest never
+    /// came rather than waiting on a stream that closed silently.
+    #[tokio::test]
+    async fn a_refusal_stands_in_for_entries_not_yet_written() {
+        let (mut a, mut b) = tokio::io::duplex(1024);
+        let entries: Vec<Result<Blob, crate::HandlerError>> = vec![
+            Ok(b"one".to_vec().into()),
+            Err("gone missing".into()),
+            Ok(b"three".to_vec().into()),
+        ];
+        let written = write_entries(&mut a, entries.into_iter());
+        let read = async {
+            let first = read_entry(&mut b, 1024).await.unwrap();
+            (first, read_entry(&mut b, 1024).await)
+        };
+        let (written, (first, next)) = tokio::join!(written, read);
+        assert!(matches!(written, Err(Error::Handler(_))), "{written:?}");
+        assert_eq!(first.as_deref().map(Vec::as_slice), Some(&b"one"[..]));
+        assert!(
+            matches!(&next, Err(Error::Remote(m)) if m == "gone missing"),
+            "{next:?}"
+        );
     }
 
     /// Many tiny entries come in batches of at most `BATCH_ENTRIES`, in order.

@@ -607,6 +607,17 @@ export class Passkeys {
     for (const p of [...this.pending.values()]) if (p.tabId === tabId) this.finish(p, fail("NotAllowedError"))
   }
 
+  /**
+   * Whether a ceremony waits on the user or the daemon: its prompt is open,
+   * or it's at the daemon. A call waiting in a page for an autofill sign-in
+   * isn't one, or a page left open would put every reload off. A reload
+   * waits for the rest (bg/reload.ts).
+   */
+  busy(): boolean {
+    for (const p of this.pending.values()) if (p.prompt || p.hostId !== undefined || p.attempting) return true
+    return false
+  }
+
   /** The passkey prompt waiting in this tab, for the popup. */
   prompt(tabId: number): PasskeyPrompt | undefined {
     for (const p of this.pending.values()) if (p.tabId === tabId && p.prompt) return p.prompt

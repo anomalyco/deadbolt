@@ -478,6 +478,11 @@ export class Learner {
     return this.tabs.has(tabId)
   }
 
+  /** Whether a recording runs in any tab: a reload waits for it (bg/reload.ts). */
+  busy(): boolean {
+    return this.tabs.size > 0
+  }
+
   private session(a: Active): LearnSession {
     return { id: a.id, salt: a.salt, startedAt: a.startedAt, until: a.until, words: [...a.words] }
   }

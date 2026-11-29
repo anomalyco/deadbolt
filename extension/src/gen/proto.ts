@@ -356,6 +356,15 @@ export type Body =
       capabilities: string[]
       /** Locked, and Touch ID can unlock it now (`unlock-prompt` asks for it). */
       touchIdReady?: boolean
+      /**
+       * The version of the unpacked extension `deadbolt update` keeps
+       * current, from the manifest of a directory registered with
+       * `deadbolt browser install --extension-dir`. Left out when none is
+       * registered or its manifest can't be read. An unpacked copy that
+       * isn't this version reloads itself to load what Deadbolt put there;
+       * a Chrome Web Store install ignores it.
+       */
+      extensionVersion?: string
     }
   | {
       type: "list"

@@ -99,6 +99,8 @@ export class ProviderChain {
 
   private chain(tab: number) { return [...this.chains].find((s) => s.home.tabId === tab || s.popup === tab) }
   active(tab: number) { return !!this.chain(tab) }
+  /** Whether a provider sign-in chain is going in any tab: a reload waits for it (bg/reload.ts). */
+  busy(): boolean { return this.chains.size > 0 }
   private ownsProvider(s: Chain, target: FrameTarget) {
     return target.frameId === 0 && target.tabId === s.tab && target.documentId === s.documentId && s.phase === "provider" && isProviderPage(s.provider, target.origin)
   }

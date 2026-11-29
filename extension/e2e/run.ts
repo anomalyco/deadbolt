@@ -4850,8 +4850,90 @@ async function passkeys() {
     const csp = await outcome(page, "csp", "sandboxed-page registration settles")
     check(!!csp && !csp.ok && csp.value === "NotAllowedError: Deadbolt offers no passkeys to sandboxed frames.", `so is a page sandboxed by its CSP (${csp?.value})`)
     check((await badge(run, `${site}/passkey/sandboxed`)) === "", "with no prompt")
-    const after = store.cli("show", rpID)
-    check(after.ok && !after.out.includes("other@acme.test") && !after.out.includes("rsa@acme.test"), "only the passkey saved through Deadbolt is in the vault")
+    // Passphrase user verification: a site that requires it, where Touch ID
+    // can't verify the user (CI's Linux, and any Mac without an enrollment),
+    // gets the vault's passphrase in the popup, and a real UV bit from the
+    // daemon. A wrong passphrase is retryable: the page's own call never fails
+    // for a typo.
+    await page.goto(`${site}/passkey`)
+    await formFound(page)
+    const uv = await generateRegistrationOptions({
+      rpName: "Acme",
+      rpID,
+      userName: "uv@acme.test",
+      attestationType: "none",
+      authenticatorSelection: { residentKey: "required", userVerification: "required" },
+      supportedAlgorithmIDs: [-7],
+    })
+    /** Waits for the prompt to say the passphrase it was given is wrong. */
+    const refused = (p: Page) =>
+      until("the wrong passphrase is refused in the prompt", async () => {
+        const text = await p.locator(".passkey-prompt .error").textContent().catch(() => "")
+        return text?.includes("wrong") ? text : null
+      })
+    await startCall(page, "uv-create", "create", uv)
+    const askSave = await prompt("passphrase-create")
+    let uvCredential: WebAuthnCredential | null = null
+    if (askSave) {
+      check((await askSave.locator(".passkey-prompt h2").textContent()) === "Save a passkey for localhost?", "a required-verification sign-up asks to save a passkey in the popup")
+      const box = askSave.locator("input#passkey-passphrase")
+      check((await box.count()) === 1, "with the vault's passphrase, as no Touch ID can verify here")
+      await box.fill("not the passphrase")
+      await askSave.locator(".passkey-prompt button", { hasText: "Save" }).click()
+      const said = await refused(askSave)
+      check(said === "That passphrase is wrong. Try again.", `a wrong passphrase says so (${said})`)
+      check((await box.inputValue()) === "", "and empties the box for another try")
+      check((await page.evaluate(() => (window as any).result("uv-create"))) === null, "the page's call is still waiting: a typo never fails the ceremony")
+      check((await badge(run)) === "1", "and the prompt stays on the toolbar button")
+      // Enter submits the prompt's default action.
+      await box.fill(store.env.DEADBOLT_PASSPHRASE)
+      await box.press("Enter")
+      const made = await outcome(page, "uv-create", "the required-verification registration settles")
+      if (check(!!made?.ok, `the right passphrase completes the registration (${made && !made.ok ? made.value : "ok"})`)) {
+        const v = await verifyRegistrationResponse({ response: made!.value, expectedChallenge: uv.challenge, expectedOrigin: site, expectedRPID: rpID, requireUserVerification: true }).catch((e) => {
+          check(false, `the required-verification registration verifies: ${e.message}`)
+          return null
+        })
+        if (check(!!v?.verified, "@simplewebauthn/server verifies it, UV required")) {
+          check(v!.registrationInfo!.userVerified, "with the user verified: the vault's passphrase was the verification")
+          uvCredential = v!.registrationInfo!.credential
+        }
+      }
+      await askSave.close().catch(() => {})
+    } else await diagnose(run, page, "passphrase registration")
+
+    if (uvCredential) {
+      const auth = await generateAuthenticationOptions({ rpID, userVerification: "required", allowCredentials: [{ id: uvCredential.id }] })
+      await startCall(page, "uv-get", "get", auth)
+      const askSignIn = await prompt("passphrase-sign-in")
+      if (askSignIn) {
+        check((await askSignIn.locator(".passkey-prompt h2").textContent()) === "Sign in to localhost with a passkey?", "a required-verification sign-in asks in the popup")
+        const box = askSignIn.locator("input#passkey-passphrase")
+        check((await box.count()) === 1, "for the vault's passphrase")
+        await box.fill("not the passphrase")
+        await askSignIn.locator(".passkey-prompt button", { hasText: "Sign in" }).first().click()
+        check((await refused(askSignIn)) !== null, "a wrong one is refused there too")
+        check((await page.evaluate(() => (window as any).result("uv-get"))) === null, "while the page's call waits")
+        await box.fill(store.env.DEADBOLT_PASSPHRASE)
+        await askSignIn.locator(".passkey-prompt button", { hasText: "Sign in" }).first().click()
+        const r = await outcome(page, "uv-get", "the required-verification sign-in settles")
+        if (check(!!r?.ok, `the right passphrase signs in (${r && !r.ok ? r.value : "ok"})`)) {
+          const v = await verifyAuthenticationResponse({ response: r!.value, expectedChallenge: auth.challenge, expectedOrigin: site, expectedRPID: rpID, credential: uvCredential, requireUserVerification: true }).catch((e) => {
+            check(false, `the required-verification assertion verifies: ${e.message}`)
+            return null
+          })
+          if (v) check(v.verified && v.authenticationInfo.userVerified, "@simplewebauthn/server verifies the assertion, UV required")
+          ownOrigin(r!.value, "required-verification sign-in")
+        }
+        await askSignIn.close().catch(() => {})
+      } else await diagnose(run, page, "passphrase sign-in")
+    }
+
+    // Two passkeys are Deadbolt's now (the first, and the passphrase-verified one);
+    // the browser's own fallbacks never land in the vault.
+    const after = store.cli("ls")
+    const saved = ["alex@acme.test", "uv@acme.test"].every((name) => after.out.includes(name))
+    check(after.ok && saved && !after.out.includes("other@acme.test") && !after.out.includes("rsa@acme.test"), `only the passkeys saved through Deadbolt are in the vault (${after.out.trim().split("\n").length})`)
   } catch (err) {
     check(false, `passkeys threw: ${(err as Error).message.split("\n")[0]}`)
     await diagnose(run, page, "passkeys")

@@ -53,6 +53,22 @@ describe("locking", () => {
   })
 })
 
+describe("what a reload waits for", () => {
+  test("an open menu and a pick's fill in flight are busy; a picked pill is not", async () => {
+    expect(forms.busy()).toBe(false)
+    const token = await menu()
+    expect(forms.busy()).toBe(true)
+    await forms.menuLoad(token, menuSender(), SITE)
+    const release = host.holdFills()
+    const picking = forms.menuPick(token, HOME_REF, menuSender())
+    expect(forms.busy()).toBe(true)
+    release()
+    expect(await picking).toEqual({ ok: true })
+    // The pill says how the fill went: nothing waits on the user.
+    expect(forms.busy()).toBe(false)
+  })
+})
+
 test("a picked menu still resizes and dismisses until its owner closes it", async () => {
   const token = await menu()
   await forms.menuLoad(token, menuSender(), SITE)

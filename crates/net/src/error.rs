@@ -19,6 +19,11 @@ pub enum Error {
     Connect(String),
     #[error("connection closed: {0}")]
     Closed(String),
+    /// The peer's connection was reset: a `QUIC` stateless reset, which arrives
+    /// when the peer has no state left for it. It carries no reason at all, so a
+    /// dial that ends this way was never told why (the daemon's sync asks again).
+    #[error("connection reset by peer")]
+    Reset,
     #[error("i/o error: {0}")]
     Io(#[from] std::io::Error),
     #[error("protocol violation: {0}")]
@@ -89,13 +94,19 @@ pub(crate) async fn settle(conn: &Connection, err: Error) -> Error {
     from_conn(conn, err)
 }
 
-/// Turns an I/O-level failure into a more specific error if the connection was closed
-/// with a known reason.
-pub(crate) fn from_conn(conn: &Connection, fallback: Error) -> Error {
-    match conn.close_reason() {
-        Some(ConnectionError::ApplicationClosed(ac)) => {
+/// The error a close says, when it says anything: a peer's application code
+/// (`NOT_MEMBER`, `ABORTED`, a protocol refusal), the local side's own
+/// close, or a stateless reset that carries no reason at all. `None` for a
+/// transport close, whose fallback the caller knows better.
+///
+/// Used where a dial ends with the peer's close rather than a failed
+/// handshake (`Node::connect`): a member that turned this device away said
+/// why, and that's the reason to report, not a bare dial failure.
+pub(crate) fn from_close(err: &ConnectionError) -> Option<Error> {
+    match err {
+        ConnectionError::ApplicationClosed(ac) => {
             let reason = String::from_utf8_lossy(&ac.reason).into_owned();
-            match ac.error_code {
+            Some(match ac.error_code {
                 c if c == close::NOT_MEMBER => Error::MembershipRejected(reason),
                 c if c == close::PAIRING_UNAVAILABLE || c == close::BUSY => Error::Rejected(reason),
                 c if c == close::PAIRING_PROOF_FAILED => Error::PairingCodeMismatch,
@@ -103,10 +114,21 @@ pub(crate) fn from_conn(conn: &Connection, fallback: Error) -> Error {
                 c if c == close::ABORTED => Error::Remote(reason),
                 c if c == close::PROTOCOL => Error::Protocol(format!("peer: {reason}")),
                 _ => Error::Closed(format!("closed by peer: {reason}")),
-            }
+            })
         }
-        Some(ConnectionError::LocallyClosed) => Error::Closed("closed locally".into()),
-        Some(other) => Error::Closed(other.to_string()),
+        ConnectionError::LocallyClosed => Some(Error::Closed("closed locally".into())),
+        // No application code came with it, and none ever will: the peer had
+        // already dropped the connection (see `Error::Reset`).
+        ConnectionError::Reset => Some(Error::Reset),
+        _ => None,
+    }
+}
+
+/// Turns an I/O-level failure into a more specific error if the connection was closed
+/// with a known reason.
+pub(crate) fn from_conn(conn: &Connection, fallback: Error) -> Error {
+    match conn.close_reason() {
+        Some(err) => from_close(&err).unwrap_or_else(|| Error::Closed(err.to_string())),
         None => fallback,
     }
 }

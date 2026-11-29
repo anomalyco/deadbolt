@@ -130,6 +130,15 @@ describe("AuthFlows, each tab's flow in session storage", () => {
     expect(fake.session).toEqual({})
   })
 
+  test("a flow going is busy, so a reload waits for it, and its end clears that", async () => {
+    const flows = new AuthFlows()
+    expect(flows.busy()).toBe(false)
+    await flows.set(1, live())
+    expect(flows.busy()).toBe(true)
+    await flows.cancel(1)
+    expect(flows.busy()).toBe(false)
+  })
+
   test("its timer ends it when its time is up", async () => {
     const flows = new AuthFlows()
     await flows.set(1, { ...live(), until: Date.now() + 5 })

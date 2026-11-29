@@ -41,6 +41,16 @@ async function until(test: () => boolean) {
   expect(test()).toBe(true)
 }
 
+describe("what a reload waits for", () => {
+  test("a chain going is busy, and its end clears that", async () => {
+    expect(chain.busy()).toBe(false)
+    await chain.start(home, linked)
+    expect(chain.busy()).toBe(true)
+    chain.stop(1)
+    expect(chain.busy()).toBe(false)
+  })
+})
+
 describe("provider chain authority", () => {
   test("setting off and a non-exact saved site do nothing", async () => {
     fake.local[SIGNIN_SETTING] = false

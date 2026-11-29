@@ -237,6 +237,8 @@ export function parseReply(raw: Record<string, unknown>): Reply | null {
         detail: str(raw.detail, 1000),
         capabilities: strings(raw.capabilities),
         ...(raw.touchIdReady === true ? { touchIdReady: true } : {}),
+        // The unpacked extension `deadbolt update` keeps current, when one is registered.
+        ...(str(raw.extensionVersion, 64) ? { extensionVersion: raw.extensionVersion as string } : {}),
       }
     }
     case "list": {

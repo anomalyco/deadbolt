@@ -4,7 +4,7 @@
 // and turns `changed` pushes into a status that the popup and menus follow.
 
 import type { Status } from "../messages"
-import { NATIVE_HOST, parseHostMessage, PROTOCOL, REPLY_TYPE, type Change, type ErrorReply, type Reply, type ReplyFor, type RequestBody, type UnlockPromptReply } from "../protocol"
+import { NATIVE_HOST, parseHostMessage, PROTOCOL, REPLY_TYPE, type Change, type ErrorReply, type HelloReply, type Reply, type ReplyFor, type RequestBody, type UnlockPromptReply } from "../protocol"
 import { cancelled, HostError, type Listener, type SendOptions, type VaultBackend } from "./backend"
 
 const TIMEOUT_MS = 30_000
@@ -30,6 +30,7 @@ export class Host implements VaultBackend {
   private attempt = 0
   private retry: ReturnType<typeof setTimeout> | undefined
   private listeners = new Set<Listener>()
+  private hellos = new Set<(hello: HelloReply) => void>()
   private ready: Promise<void> | null = null
   status: Status = { state: "connecting" }
   /** What the host said it can do in its last hello. */
@@ -40,6 +41,12 @@ export class Host implements VaultBackend {
   onChange(listener: Listener): () => void {
     this.listeners.add(listener)
     return () => this.listeners.delete(listener)
+  }
+
+  /** Hears every hello the host answers, whether or not the status changed (bg/reload.ts reads its `extensionVersion`). */
+  onHello(listener: (hello: HelloReply) => void): () => void {
+    this.hellos.add(listener)
+    return () => this.hellos.delete(listener)
   }
 
   private setStatus(status: Status, change?: Change) {
@@ -81,6 +88,7 @@ export class Host implements VaultBackend {
       const reply = await this.send({ type: "hello" })
       this.attempt = 0
       this.capabilities = reply.capabilities
+      for (const listener of this.hellos) listener(reply)
       if (reply.protocol !== PROTOCOL) {
         const detail = `This extension speaks protocol ${PROTOCOL}, but Deadbolt speaks ${reply.protocol}. Update both.`
         this.setStatus({ state: "unavailable", detail }, change)
