@@ -122,6 +122,19 @@ impl App {
             }
             return true;
         }
+        // The shortcut's two ways back sit under a press; T and R are the
+        // same, so neither is mouse-only.
+        if rows.get(at) == Some(&Row::Shortcut) {
+            let (try_again, reset) = self.shortcut_actions();
+            if letter("t") && try_again {
+                self.retry_shortcut();
+                return true;
+            }
+            if letter("r") && reset {
+                self.reset_shortcut();
+                return true;
+            }
+        }
         match &ev.key {
             Key::Escape => {
                 tx.instant();
@@ -349,24 +362,16 @@ fn timeout_words(secs: Option<u64>) -> String {
     }
 }
 
-/// A countdown as the daemon reported it: "7h 58m", "58m", "30s".
-pub fn countdown(secs: u64) -> String {
-    let (hours, minutes, seconds) = (secs / 3600, (secs % 3600) / 60, secs % 60);
-    match (hours, minutes, seconds) {
-        (0, 0, s) => format!("{s}s"),
-        (0, m, 0) => format!("{m}m"),
-        (0, m, s) => format!("{m}m {s}s"),
-        (h, 0, _) => format!("{h}h"),
-        (h, m, _) => format!("{h}h {m}m"),
-    }
-}
-
 pub fn page(s: &App, k: &Kit) -> El {
     let rows = rows(s);
+    // The rows change with the daemon (Touch ID, the installer): clamp the
+    // keys' row as key handling does, so a row that went can't leave the
+    // highlight on nothing.
+    let at = s.nav.row.min(rows.len().saturating_sub(1));
     let active = if s.hotkey.recorder.is_recording() {
         Some(Row::Shortcut)
     } else {
-        rows.get(s.nav.row).copied()
+        rows.get(at).copied()
     };
     let on = |r: Row| active == Some(r);
     let index = |r: Row| rows.iter().position(|row| *row == r).unwrap_or(0);
@@ -420,20 +425,16 @@ pub fn page(s: &App, k: &Kit) -> El {
             .focusable(false);
         security.push(row_el(Row::TouchId, "Unlock with Touch ID", desc, switch));
     }
-    let locks_in = s
-        .status
-        .as_ref()
-        .and_then(|status| status.locks_in_secs)
-        .map(|secs| format!("Locks in {}.", countdown(secs)));
-    let auto_copy = match locks_in {
-        Some(locks_in) => format!("Locks the vaults after this long without a command. {locks_in}"),
-        None => "Locks the vaults after this long without a command.".to_owned(),
-    };
     let timeout = s.unlock_timeout_secs();
     security.push(row_el(
         Row::AutoLock,
         "Auto-lock",
-        described(Row::AutoLock, about(k, &auto_copy)),
+        // The timeout, not a countdown: a "locks in 7h 58m" frozen at the
+        // last status would be wrong the minute after it was drawn.
+        described(
+            Row::AutoLock,
+            about(k, "Locks the vaults after this long without a command."),
+        ),
         stepper(
             k,
             "auto-lock",
@@ -469,7 +470,7 @@ pub fn page(s: &App, k: &Kit) -> El {
         "Clear copied secrets",
         described(
             Row::Clear,
-            about(k, "How long a copied password stays on the clipboard."),
+            about(k, "How long a copied secret stays on the clipboard."),
         ),
         stepper(
             k,
@@ -902,8 +903,5 @@ mod tests {
         assert_eq!(timeout_words(None), "Never");
         assert_eq!(timeout_words(Some(3600)), "1 hour");
         assert_eq!(timeout_words(Some(8 * 3600)), "8 hours");
-        assert_eq!(countdown(28_799), "7h 59m");
-        assert_eq!(countdown(30), "30s");
-        assert_eq!(countdown(60), "1m");
     }
 }

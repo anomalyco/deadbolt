@@ -233,6 +233,9 @@ impl App {
             return;
         };
         let next = (at as isize + by).rem_euclid(KINDS.len() as isize) as usize;
+        // The picker's filter holds a caret of its own: stepping the type
+        // from the form closes it first, so only one field is ever focused.
+        self.close_types();
         self.pick_kind(KINDS[next]);
     }
 
@@ -732,7 +735,9 @@ impl App {
         };
         match result {
             Ok(item) => {
-                // The list shows it at once; the refetch confirms it. The form
+                // The list shows it at once, patched here; the daemon's
+                // Change::Items refetches it a moment later, so asking for it
+                // here as well would be a second, identical list. The form
                 // stays until the item's values land, then swaps to them.
                 let id = item.id.clone();
                 form.landing = Some(id.clone());
@@ -752,7 +757,6 @@ impl App {
                     self.selected = None;
                 }
                 self.select(Some(id.clone()));
-                self.list();
                 tx.scroll_into_view(format!("item-{id}"));
             }
             Err(failure) if failure.locked() => self.on_locked(tx),

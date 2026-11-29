@@ -234,6 +234,7 @@ fn unlock(s: &App, k: &Kit) -> El {
 /// In the quick panel, Escape closes the panel rather than blurring the field.
 pub(crate) fn passphrase_field(s: &App, k: &Kit) -> El {
     TextInput::new(&s.passphrase)
+        .label("Passphrase")
         .placeholder("Passphrase")
         .large()
         .width(None)

@@ -113,12 +113,15 @@ impl App {
         types.active = KINDS.iter().position(|k| *k == form.kind).unwrap_or(0);
     }
 
-    /// Closes the type list; Rune gives focus back to the type row.
+    /// Closes the type list; Rune gives focus back to the type row. Its
+    /// filter and the row the keys were on go with it, so reopening starts
+    /// clean and no second caret is left behind.
     pub fn close_types(&mut self) {
         let types = &mut self.edit.types;
         types.open = false;
         types.filter.focused = false;
         types.filter.clear();
+        types.active = 0;
     }
 
     /// ⌘T, or the row's press: opens the list, or closes it.

@@ -81,6 +81,18 @@ impl Tab {
     }
 }
 
+/// What a health report answers. Each ask keeps its own tag, so a passive
+/// refresh or a settings change can't drop an online check's reply.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ask {
+    /// A passive refresh: new items, a change, or Security opening.
+    Refresh,
+    /// The person asked for an online Have I Been Pwned check.
+    Online,
+    /// A finding silenced or restored.
+    Ignore,
+}
+
 /// One visible row in the Security view's current tab.
 #[derive(Clone, Debug)]
 pub struct RowEntry<'a> {
@@ -109,16 +121,52 @@ pub struct Health {
     pub setting_error: Option<String>,
     /// Item id waiting for `Job::Get` values so `Fix` can open its edit form.
     pub pending_fix: Option<(String, Option<FindingKind>)>,
-    seq: u64,
+    /// Each ask's newest request. They are separate counters rather than one:
+    /// ignoring an item, or turning breach checks off, must not drop the
+    /// reply an online check is still working on.
+    refresh_seq: u64,
+    online_seq: u64,
+    ignore_seq: u64,
+    setting_seq: u64,
 }
 
 impl Health {
     pub(crate) fn forget(&mut self) {
-        let seq = self.seq + 1;
+        // Every counter moves past what was asked, so no reply on its way
+        // can land on the fresh state.
         *self = Self {
-            seq,
+            refresh_seq: self.refresh_seq + 1,
+            online_seq: self.online_seq + 1,
+            ignore_seq: self.ignore_seq + 1,
+            setting_seq: self.setting_seq + 1,
             ..Self::default()
         };
+    }
+
+    /// Tags a new request of `ask`'s kind.
+    fn next(&mut self, ask: Ask) -> u64 {
+        let seq = match ask {
+            Ask::Refresh => &mut self.refresh_seq,
+            Ask::Online => &mut self.online_seq,
+            Ask::Ignore => &mut self.ignore_seq,
+        };
+        *seq += 1;
+        *seq
+    }
+
+    /// The newest tag of `ask`'s kind: a reply with any other is stale.
+    fn newest(&self, ask: Ask) -> u64 {
+        match ask {
+            Ask::Refresh => self.refresh_seq,
+            Ask::Online => self.online_seq,
+            Ask::Ignore => self.ignore_seq,
+        }
+    }
+
+    /// Tags a new `BreachChecksSet` request.
+    pub(crate) fn next_setting(&mut self) -> u64 {
+        self.setting_seq += 1;
+        self.setting_seq
     }
 
     pub fn risk_count(&self) -> usize {
@@ -268,15 +316,13 @@ impl App {
         if self.panel.is_some() || self.screen != Screen::Vault {
             return;
         }
-        self.health.seq += 1;
+        let ask = if online { Ask::Online } else { Ask::Refresh };
+        let seq = self.health.next(ask);
         if online {
             self.health.checking = true;
             self.health.error = None;
         }
-        self.daemon.send(Job::Health {
-            seq: self.health.seq,
-            online,
-        });
+        self.daemon.send(Job::Health { seq, online });
     }
 
     pub fn check_breaches_now(&mut self) {
@@ -298,35 +344,37 @@ impl App {
         if let Some(r) = &mut self.health.report {
             r.breach_checks_enabled = next;
         }
-        self.health.seq += 1;
-        self.daemon.send(Job::BreachChecksSet {
-            enabled: next,
-            seq: self.health.seq,
-        });
+        let seq = self.health.next_setting();
+        self.daemon
+            .send(Job::BreachChecksSet { enabled: next, seq });
     }
 
     pub fn set_health_ignored(&mut self, id: &str, kind: FindingKind, ignored: bool) {
-        self.health.seq += 1;
+        let seq = self.health.next(Ask::Ignore);
         self.health.error = None;
         self.daemon.send(Job::HealthIgnore {
             id: id.to_owned(),
             kind,
             ignored,
-            seq: self.health.seq,
+            seq,
         });
     }
 
     pub(crate) fn on_health(
         &mut self,
+        ask: Ask,
         seq: u64,
         result: Result<HealthReport, Failure>,
         tx: &mut Tx,
     ) {
-        if seq != self.health.seq || !self.accepts_vault_replies() {
+        if seq != self.health.newest(ask) || !self.accepts_vault_replies() {
             return;
         }
-        self.health.checking = false;
-        self.health.setting_busy = false;
+        // Any answer to the online check ends it, a failure included, so the
+        // button can never stay on "Checking…". Nothing else clears it.
+        if ask == Ask::Online {
+            self.health.checking = false;
+        }
         match result {
             Ok(report) => {
                 let had_ignored = report.counts.ignored > 0;
@@ -352,7 +400,7 @@ impl App {
         result: Result<(), Failure>,
         tx: &mut Tx,
     ) {
-        if seq != self.health.seq || !self.accepts_vault_replies() {
+        if seq != self.health.setting_seq || !self.accepts_vault_replies() {
             return;
         }
         self.health.setting_busy = false;
@@ -595,7 +643,11 @@ pub(crate) async fn load(paths: &Paths, seq: u64, online: bool) -> Done {
         _ => None,
     })
     .await;
-    Done::Health { seq, result }
+    Done::Health {
+        ask: if online { Ask::Online } else { Ask::Refresh },
+        seq,
+        result,
+    }
 }
 
 pub(crate) async fn set_ignored(
@@ -616,7 +668,11 @@ pub(crate) async fn set_ignored(
         _ => None,
     })
     .await;
-    Done::Health { seq, result }
+    Done::Health {
+        ask: Ask::Ignore,
+        seq,
+        result,
+    }
 }
 
 pub(crate) async fn set_breach_checks(paths: &Paths, enabled: bool, seq: u64) -> Done {

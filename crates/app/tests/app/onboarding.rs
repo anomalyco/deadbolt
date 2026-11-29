@@ -107,6 +107,15 @@ fn every_state_renders_in_both_appearances() {
         ),
         ("join", &["Join from another device", "Continue"]),
         (
+            "pairing",
+            &[
+                "Joining personal",
+                "Receiving it from studio.",
+                "Getting the vault",
+                "Cancel",
+            ],
+        ),
+        (
             "code",
             &[
                 "Approve from your other device",
@@ -172,6 +181,98 @@ fn pairing_while_the_code_shows_opens_the_vault() {
     settle(&mut rt, 0.6);
     assert!(matches!(rt.state.onboarding.step, Step::Done { .. }));
     assert!(shows(&rt, "Joined personal") && shows(&rt, "Synced from studio"));
+}
+
+/// The other device pairs: its code is wiped and the step still says Code
+/// until the vault lands. The window says what's happening, with a way out,
+/// rather than going blank with no title and no Cancel.
+#[test]
+fn a_pairing_in_progress_shows_its_card_and_a_way_out() {
+    use deadbolt_proto::daemon::DeviceInfo;
+    let mut rt = runtime("code", true);
+    rt.update(|s, _| {
+        s.onboarding.worker = Worker::scripted(vec![(
+            0.1,
+            Progress::Paired {
+                vault: "personal".into(),
+                inviter: DeviceInfo {
+                    id: "5f0c9a2e".into(),
+                    name: Some("studio".into()),
+                    this: false,
+                    connected: true,
+                    last_seen: None,
+                },
+            },
+        )]);
+    });
+    // Past the pairing event at 0.1 s and the card's fade in.
+    settle(&mut rt, 0.8);
+    let o = &rt.state.onboarding;
+    assert_eq!(o.step, Step::Code, "the vault hasn't landed yet");
+    assert!(o.code.is_none(), "the code is wiped once paired");
+    assert_eq!(
+        o.pairing.as_ref().map(|p| p.vault.as_str()),
+        Some("personal")
+    );
+    assert!(shows(&rt, "Joining personal"));
+    assert!(shows(&rt, "Receiving it from studio."));
+    assert!(find(&rt, "panel").is_some(), "the card is drawn");
+    assert_eq!(
+        find(&rt, "back").and_then(|e| e.label),
+        Some("Cancel".into()),
+        "the way out is still there"
+    );
+    assert!(
+        !shows(&rt, "Approve from your other device"),
+        "the code's step is gone"
+    );
+
+    // Esc still hangs up the join while the vault is on its way; the join's
+    // own reply then says so.
+    rt.key(key(Key::Escape));
+    rt.frame(FRAME);
+    rt.update(|s, _| {
+        s.onboarding.worker =
+            Worker::scripted(vec![(0.0, Progress::Joined(Err(failure("cancelled"))))]);
+    });
+    settle(&mut rt, 0.4);
+    let notice = rt
+        .state
+        .onboarding
+        .notice
+        .as_ref()
+        .expect("the cancelled join says so");
+    assert_eq!(notice.severity, Severity::Neutral);
+    assert_eq!(notice.title, "Join cancelled");
+}
+
+/// A join that reaches the code step with nothing to show has nothing to
+/// hang up: Cancel and Esc go straight back to the join form.
+#[test]
+fn cancelling_a_code_step_with_nothing_to_show_goes_back_at_once() {
+    let mut rt = runtime("code", true);
+    rt.update(|s, _| s.onboarding.code = None);
+    settle(&mut rt, 0.2);
+    assert_eq!(rt.state.onboarding.step, Step::Code);
+    assert!(shows(&rt, "Getting ready to pair"));
+
+    click(&mut rt, "back");
+    assert_eq!(rt.state.onboarding.step, Step::Join);
+    assert!(!rt.state.onboarding.stopping());
+    assert!(!shows(&rt, "Getting ready to pair"));
+    assert!(
+        shows(&rt, "Join from another device"),
+        "the join form is back"
+    );
+
+    // Esc is the same way out.
+    let mut rt = runtime("code", true);
+    rt.update(|s, _| s.onboarding.code = None);
+    rt.frame(FRAME);
+    rt.key(key(Key::Escape));
+    rt.frame(FRAME);
+    assert_eq!(rt.state.onboarding.step, Step::Join);
+    assert!(!rt.state.onboarding.stopping());
 }
 
 #[test]
@@ -604,7 +705,7 @@ fn notices_say_how_serious_they_are() {
 
 #[test]
 fn nothing_animates_on_first_paint() {
-    for scene in ["welcome", "create", "code", "creating"] {
+    for scene in ["welcome", "create", "code", "pairing", "creating"] {
         let mut rt = runtime(scene, true);
         rt.frame(0.0);
         for e in rt.elements() {

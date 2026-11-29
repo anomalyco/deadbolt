@@ -9,7 +9,7 @@ use rune_kit::Kit;
 
 use super::view::{PANEL_W, bar, muted, page, title};
 use super::worker::Stage;
-use super::{Flow, Step};
+use super::{Flow, Pairing, Step};
 use crate::model::App;
 use crate::view::banner;
 use crate::view::{Paged, copy_button};
@@ -332,7 +332,13 @@ fn bolt(k: &Kit, dark: bool, done: bool, phase: usize) -> El {
 pub(super) fn code(s: &App, k: &Kit) -> Paged {
     let o = &s.onboarding;
     let Some(code) = &o.code else {
-        return page("code", None, col());
+        // The other device paired: the code is wiped, and the vault is on
+        // its way. Until it lands the step still says Code, so say what's
+        // happening rather than leaving the window blank.
+        return match &o.pairing {
+            Some(pairing) => pairing_in_progress(k, pairing),
+            None => no_code(k),
+        };
     };
     let copied = o.copied.is_some();
     let command = format!("deadbolt approve {}", code.as_str());
@@ -411,6 +417,66 @@ pub(super) fn code(s: &App, k: &Kit) -> Paged {
         );
     page(
         "code",
+        Some(bar(k, "Cancel", k.glyph.close, |s| s.cancel_join())),
+        panel,
+    )
+}
+
+/// The join's second half: the other device paired, its code is wiped, and
+/// the vault is on its way. Without this the window would be empty.
+fn pairing_in_progress(k: &Kit, pairing: &Pairing) -> Paged {
+    let panel = col()
+        .key("panel")
+        .w(PANEL_W)
+        .gap(14.0)
+        .items_start()
+        .child(title(k, "title", format!("Joining {}", pairing.vault)))
+        .child(muted(
+            k,
+            "from",
+            format!("Receiving it from {}.", pairing.inviter),
+        ))
+        .child(muted(
+            k,
+            "stay",
+            "Keep Deadbolt open on both devices until it finishes.",
+        ))
+        .child(
+            row()
+                .key("waiting")
+                .gap(10.0)
+                .center_y()
+                .mt(4.0)
+                .child(waiting(k))
+                .child(
+                    text("Getting the vault")
+                        .font(k.ty.text_small)
+                        .color(k.c.text_muted),
+                ),
+        );
+    page(
+        "pairing",
+        Some(bar(k, "Cancel", k.glyph.close, |s| s.cancel_join())),
+        panel,
+    )
+}
+
+/// A join at the code step with nothing to show: no code, and no pairing
+/// behind it. Rare, but a title and a way out beat a blank window.
+fn no_code(k: &Kit) -> Paged {
+    let panel = col()
+        .key("panel")
+        .w(PANEL_W)
+        .gap(14.0)
+        .items_start()
+        .child(title(k, "title", "Getting ready to pair"))
+        .child(muted(
+            k,
+            "no-code",
+            "This device has no pairing code right now. Go back and make one.",
+        ));
+    page(
+        "no-code",
         Some(bar(k, "Cancel", k.glyph.close, |s| s.cancel_join())),
         panel,
     )

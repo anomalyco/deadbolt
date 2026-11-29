@@ -8,7 +8,7 @@ use rune::{Color, El, Key, KeyEvent, Tx, col, el, row, text};
 use rune_kit::{Keybind, Kit};
 
 use crate::keys::{chord, is_letter, plain, step};
-use crate::model::{App, copy_label, has_code, is_secret};
+use crate::model::{App, VaultPane, copy_label, has_code, is_secret};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -110,10 +110,13 @@ pub fn actions(s: &App) -> Vec<Action> {
         list.push(Action::Window);
         return list;
     }
-    if item.is_some() {
+    // Favorite, Edit and Delete act on the item page only: another pane has
+    // the item's place, so offering them there would be a promise it breaks.
+    let on_item = s.pane == VaultPane::Item;
+    if item.is_some() && on_item {
         list.push(Action::Favorite);
     }
-    if item.is_some_and(|i| crate::edit::editable(&i.kind)) && s.detail.is_some() {
+    if item.is_some_and(|i| crate::edit::editable(&i.kind)) && s.detail.is_some() && on_item {
         list.push(Action::Edit);
     }
     if s.items.iter().any(|i| !i.tags.is_empty()) {
@@ -127,7 +130,7 @@ pub fn actions(s: &App) -> Vec<Action> {
         Action::Settings,
         Action::Lock,
     ]);
-    if item.is_some() {
+    if item.is_some() && on_item {
         list.push(Action::Delete);
     }
     list

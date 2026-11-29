@@ -64,6 +64,22 @@ fn the_quick_panel_names_its_controls() {
     assert!(has(&rt, "listbox", "Items"), "{:?}", labels(&rt));
 }
 
+/// The lock screen's secure field says what it's for, in the main window and
+/// the quick panel alike.
+#[test]
+fn the_lock_screen_names_its_passphrase_field() {
+    for rt in [
+        runtime(&deadbolt_app::spec(), (820.0, 540.0), "locked"),
+        runtime(&panel::spec(), panel::SIZE, "locked"),
+    ] {
+        assert!(
+            has(&rt, "textbox", "Passphrase"),
+            "no Passphrase textbox in {:?}",
+            labels(&rt)
+        );
+    }
+}
+
 #[test]
 fn touch_id_controls_name_themselves() {
     let locked = runtime(&deadbolt_app::spec(), (820.0, 540.0), "locked-touch-id");

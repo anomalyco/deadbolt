@@ -168,13 +168,17 @@ impl App {
         if !free || self.edit.delete.is_some() {
             return None;
         }
-        if chord(ev, 'k') {
-            self.open_palette();
-            return Some(true);
-        }
-        if chord(ev, 'd') {
-            self.toggle_favorite(tx);
-            return Some(true);
+        // The Security view has the item's place: the palette's item actions
+        // and ⌘D would only no-op there, so its own keys keep them.
+        if !self.security_open() {
+            if chord(ev, 'k') {
+                self.open_palette();
+                return Some(true);
+            }
+            if chord(ev, 'd') {
+                self.toggle_favorite(tx);
+                return Some(true);
+            }
         }
         if is_question(ev) && (!self.typing() || self.search.text.is_empty()) {
             self.nav.sheet = true;

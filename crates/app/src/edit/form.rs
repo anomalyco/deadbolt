@@ -67,6 +67,9 @@ pub struct Form {
     pub tags: Vec<String>,
     pub tag_input: TextEdit,
     pub tag_active: Option<usize>,
+    /// The tag input's suggestions show while it has text; Escape puts them
+    /// away without dropping what was typed or the form.
+    pub tag_suggest: bool,
     pub fields: Vec<Input>,
     /// The item as it was when the form opened, to save only what changed
     /// and to tell when another device changes it meanwhile.
@@ -328,6 +331,7 @@ impl Form {
             tags: item.map(|i| i.tags.clone()).unwrap_or_default(),
             tag_input: TextEdit::new(""),
             tag_active: None,
+            tag_suggest: true,
             fields,
             base: item.map(|i| Snapshot(i.clone())),
             conflict: None,

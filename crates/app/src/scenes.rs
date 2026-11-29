@@ -10,7 +10,7 @@ use rune::{SecretCopy, Tx};
 use crate::daemon;
 use crate::model::{App, Screen};
 use crate::onboarding::worker::{Progress, Stage, Worker};
-use crate::onboarding::{Flow, Step};
+use crate::onboarding::{Flow, Pairing, Step};
 use crate::view::{Notice, Severity};
 use crate::{import, install, shortcut};
 use fixtures::{
@@ -114,6 +114,17 @@ pub(crate) const SCENES: &[Scene] = &[
         s.onboarding.device_ready = true;
         s.onboarding.step = Step::Code;
         s.onboarding.code = Some(zeroize::Zeroizing::new(fixture_pairing_code()));
+    }),
+    // The other device paired: the code is gone and the vault is on its way.
+    ("pairing", |s| {
+        welcome(s);
+        s.onboarding.device_ready = true;
+        s.onboarding.step = Step::Code;
+        s.onboarding.code = None;
+        s.onboarding.pairing = Some(Pairing {
+            vault: "personal".into(),
+            inviter: "studio".into(),
+        });
     }),
     // The other device paired at 0.4 s; the vault arrives at 0.6 s.
     ("joining", |s| {
