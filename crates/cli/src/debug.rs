@@ -5,7 +5,8 @@
 //! path. Nothing reads a value anyone stored: no item, field, passphrase,
 //! username or URL.
 
-use std::io::{Read as _, Seek as _, SeekFrom};
+use std::fmt::Write as _;
+use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -65,44 +66,70 @@ pub(crate) async fn daemon_status(paths: &Paths, json: bool) -> Result<ExitCode>
         println!("{}", serde_json::to_string_pretty(&value)?);
         return Ok(ExitCode::SUCCESS);
     }
-    println!("running pid {} version {}", daemon.pid, daemon.version);
+    // Buffer the short status report and write it in one syscall: Rust's
+    // stdout is line-buffered, so separate println! calls can hit SIGPIPE
+    // under `set -o pipefail` when a caller pipes into `grep -qx unlocked`.
+    let mut out = String::new();
+    writeln!(out, "running pid {} version {}", daemon.pid, daemon.version)?;
     let Some(status) = status else {
         // A daemon of another build: what it says about itself doesn't fit
         // this copy's status, so name it and its paths and stop there.
-        println!("a daemon of another build (protocol {})", daemon.protocol);
-        print_paths(paths, size);
+        writeln!(
+            out,
+            "a daemon of another build (protocol {})",
+            daemon.protocol
+        )?;
+        write_paths(&mut out, paths, size)?;
+        std::io::stdout().write_all(out.as_bytes())?;
         return Ok(ExitCode::SUCCESS);
     };
-    println!("{}", lock_state(&status));
-    println!("  protocol\t{}", status.protocol);
-    println!("  store\t{}", status.home);
-    println!("  vaults\t{}{}", status.vaults.len(), vault_detail(&status));
-    println!(
+    writeln!(out, "{}", lock_state(&status))?;
+    writeln!(out, "  protocol\t{}", status.protocol)?;
+    writeln!(out, "  store\t{}", status.home)?;
+    writeln!(
+        out,
+        "  vaults\t{}{}",
+        status.vaults.len(),
+        vault_detail(&status)
+    )?;
+    writeln!(
+        out,
         "  peers\t{} of {} online",
         status.peers_online, status.peers
-    );
-    println!("  touch id\t{}", touch_id(&status));
-    println!("  caller\t{}", caller(&status));
+    )?;
+    writeln!(out, "  touch id\t{}", touch_id(&status))?;
+    writeln!(out, "  caller\t{}", caller(&status))?;
     if let Some(device) = &status.device {
-        println!("  device\t{}", device.id.get(..8).unwrap_or(&device.id));
+        writeln!(
+            out,
+            "  device\t{}",
+            device.id.get(..8).unwrap_or(&device.id)
+        )?;
     }
     if status.lock_on_sleep || status.breach_checks_enabled || status.v1_store {
-        println!(
+        writeln!(
+            out,
             "  settings\tlock on sleep {}, breach checks {}, v1 store {}",
             status.lock_on_sleep, status.breach_checks_enabled, status.v1_store
-        );
+        )?;
     }
-    print_paths(paths, size);
-    println!("  telemetry\t{}", telemetry_line(&status));
+    write_paths(&mut out, paths, size)?;
+    writeln!(out, "  telemetry\t{}", telemetry_line(&status))?;
+    std::io::stdout().write_all(out.as_bytes())?;
     Ok(ExitCode::SUCCESS)
 }
 
 /// The socket, the daemon's log and its size.
-fn print_paths(paths: &Paths, size: Option<u64>) {
-    println!("  socket\t{}", paths.socket.display());
+fn write_paths(out: &mut String, paths: &Paths, size: Option<u64>) -> std::fmt::Result {
+    writeln!(out, "  socket\t{}", paths.socket.display())?;
     match size {
-        Some(bytes) => println!("  log\t{}, {}", paths.log.display(), bytes_words(bytes)),
-        None => println!("  log\t{} (none yet)", paths.log.display()),
+        Some(bytes) => writeln!(
+            out,
+            "  log\t{}, {}",
+            paths.log.display(),
+            bytes_words(bytes)
+        ),
+        None => writeln!(out, "  log\t{} (none yet)", paths.log.display()),
     }
 }
 

@@ -266,7 +266,18 @@ impl Daemon {
                 crate::config::UNLOCK_TIMEOUT_MAX_SECS / 86_400
             ),
             Some(secs) => Some(Duration::from_secs(secs)),
-            None => Config::load(&self.paths.config)?.unlock_timeout()?,
+            None => match Config::load(&self.paths.config)
+                .and_then(|config| config.unlock_timeout())
+            {
+                Ok(timeout) => timeout,
+                Err(_) => {
+                    // A broken config.toml must never lock someone out of
+                    // their own vault; log without quoting file contents and
+                    // fall back to no auto-lock timeout.
+                    tracing::warn!("config.toml unreadable during unlock; using default timeout");
+                    None
+                }
+            },
         })
     }
 
