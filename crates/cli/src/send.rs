@@ -287,6 +287,9 @@ pub async fn send(
     if args.opens == 0 {
         bail!("--opens must be at least 1");
     }
+    // Before anything is made: a link no browser can open must not leave a
+    // send behind on the daemon.
+    let receive_page = link_base()?;
     let stdin_used = sources.iter().filter(|s| **s == Source::Stdin).count();
     if stdin_used > 1 {
         bail!("`-` (stdin) can only be sent once");
@@ -419,7 +422,7 @@ pub async fn send(
         bail!("unexpected reply");
     };
     let ticket = SendTicket::new(sender_addr(&sender)?, secret, key);
-    let link = Zeroizing::new(ticket.link_at(&link_base()));
+    let link = Zeroizing::new(ticket.link_at(&receive_page));
     if sender.relay_url.is_none() {
         eprintln!(
             "warning: no relay reachable, so this link won't open in a browser; check the network and send again"
@@ -543,11 +546,48 @@ fn no_events(event: Event) -> Result<Option<Answer>> {
 
 /// The receive page links point to: `DEADBOLT_SEND_URL` (a local or
 /// self-hosted copy of the site's `/r`), else deadbolt.pw.
-fn link_base() -> String {
-    config::env("DEADBOLT_SEND_URL")
-        .ok()
-        .filter(|u| !u.is_empty())
-        .unwrap_or_else(|| LINK_BASE.to_string())
+///
+/// A custom page must be https, or http on a loopback host for local
+/// testing, and must carry no `#` of its own: the link's fragment holds the
+/// ticket, which the receiver must get whole.
+fn link_base() -> Result<String> {
+    let Ok(base) = config::env("DEADBOLT_SEND_URL") else {
+        return Ok(LINK_BASE.to_string());
+    };
+    if base.is_empty() {
+        return Ok(LINK_BASE.to_string());
+    }
+    check_link_base(&base)?;
+    Ok(base)
+}
+
+/// Refuses a receive page a link's `#ticket` can't safely be appended to.
+fn check_link_base(base: &str) -> Result<()> {
+    let refuse = || {
+        anyhow!(
+            "DEADBOLT_SEND_URL must be an https:// URL with no '#', or http:// on a loopback host (127.0.0.1 or localhost), not {base:?}"
+        )
+    };
+    if base.contains('#') {
+        return Err(refuse());
+    }
+    let url = url::Url::parse(base).map_err(|_| refuse())?;
+    match url.scheme() {
+        "https" => {}
+        "http" if loopback(&url) => {}
+        _ => return Err(refuse()),
+    }
+    Ok(())
+}
+
+/// A host where plain http is the local copy, not the network.
+fn loopback(url: &url::Url) -> bool {
+    match url.host() {
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        Some(url::Host::Domain(host)) => host == "localhost" || host.ends_with(".localhost"),
+        None => false,
+    }
 }
 
 fn sender_addr(sender: &SenderInfo) -> Result<SenderAddr> {
@@ -869,6 +909,10 @@ fn stdin_entry(sensitive: bool) -> Result<Node> {
     Ok(Node::Entry(entry))
 }
 
+/// The deepest folder chain a bundle may hold: `Bundle::decode` refuses a
+/// group nested deeper (`send::payload::MAX_DEPTH`), so the sender does too.
+const MAX_DEPTH: usize = 32;
+
 /// Reads files and folders for one send: never more than a bundle holds
 /// ([`MAX_SEALED_LEN`]), and never a folder inside itself through a link.
 struct Walk {
@@ -917,6 +961,14 @@ impl Walk {
         let meta =
             std::fs::metadata(path).with_context(|| format!("reading {}", path.display()))?;
         if meta.is_dir() {
+            // The folders open around this one are its ancestors: one more
+            // would be a bundle the receiver can't decode.
+            if self.open.len() >= MAX_DEPTH {
+                bail!(
+                    "{} is nested too deep to send (at most {MAX_DEPTH} folders)",
+                    path.display()
+                );
+            }
             self.spend(path, GROUP_COST + name.len() as u64)?;
             self.open.push((meta.dev(), meta.ino()));
             let entries = self.children(path, sensitive);
@@ -1150,6 +1202,48 @@ mod tests {
         assert!(err.to_string().contains("must follow the --item"), "{err}");
         let err = sources(&["--item", "A", "--field", "x", "--field", "y"]).unwrap_err();
         assert!(err.to_string().contains("has two fields"), "{err}");
+    }
+
+    #[test]
+    fn a_receive_page_must_be_https_or_local_and_carry_no_fragment() {
+        for base in [
+            "https://deadbolt.pw/r",
+            "https://send.example.com/r",
+            "http://127.0.0.1:8787/r",
+            "http://localhost:8787/r",
+            "http://app.localhost:8787/r",
+        ] {
+            assert!(check_link_base(base).is_ok(), "{base:?} must be accepted");
+        }
+        for base in [
+            "http://example.com/r",
+            "ftp://send.example.com/r",
+            "https://deadbolt.pw/r#x",
+            "https://deadbolt.pw/r#",
+            "//example.com/r",
+            "not a url",
+            "",
+        ] {
+            assert!(check_link_base(base).is_err(), "{base:?} must be refused");
+        }
+    }
+
+    #[test]
+    fn a_folder_chain_a_bundle_could_not_decode_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        let mut path = root.clone();
+        // `root` and its children: `MAX_DEPTH` folders is the deepest
+        // `Bundle::decode` takes, one more is refused.
+        for i in 0..MAX_DEPTH - 1 {
+            path = path.join(format!("d{i}"));
+        }
+        std::fs::create_dir_all(&path).unwrap();
+        assert!(Walk::new(MAX_SEALED_LEN).node(&root, false).is_ok());
+        let deeper = path.join("one-more");
+        std::fs::create_dir_all(&deeper).unwrap();
+        let err = Walk::new(MAX_SEALED_LEN).node(&root, false).unwrap_err();
+        assert!(err.to_string().contains("nested too deep"), "{err}");
     }
 
     #[test]

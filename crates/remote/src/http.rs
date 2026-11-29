@@ -55,7 +55,9 @@ fn too_big(verb: &'static str, name: &str, cap: u64) -> RemoteError {
 }
 
 /// Sends a request and returns the response before its body. A 3xx is
-/// refused here, so no verb can be talked into following one.
+/// refused here, so no verb can be talked into following one. A 301's body
+/// is read for what the store says instead (S3 names the bucket's region or
+/// endpoint), so the error can tell a person how to fix the configuration.
 pub(crate) async fn start(
     request: RequestBuilder,
     verb: &'static str,
@@ -64,13 +66,63 @@ pub(crate) async fn start(
     let response = request.send().await.map_err(transport(verb, name))?;
     let status = response.status().as_u16();
     if (300..400).contains(&status) {
+        let detail = if status == 301 {
+            redirect_hint(response).await
+        } else {
+            String::new()
+        };
         return Err(RemoteError::Redirect {
             verb,
             name: name.to_owned(),
             status,
+            detail,
         });
     }
     Ok(response)
+}
+
+/// The most bytes of a 301's body read for the store's own explanation.
+const REDIRECT_BODY: u64 = 4 * 1024;
+
+/// A 301's body as an ` (…)` note naming the region or endpoint the bucket
+/// must be addressed at, or nothing: reading stops early and every failure
+/// simply means no note.
+async fn redirect_hint(mut response: Response) -> String {
+    let mut seen = Vec::new();
+    while (seen.len() as u64) < REDIRECT_BODY {
+        let Ok(Some(chunk)) = response.chunk().await else {
+            break;
+        };
+        let take = (REDIRECT_BODY as usize - seen.len()).min(chunk.len());
+        seen.extend_from_slice(&chunk[..take]);
+    }
+    let text = String::from_utf8_lossy(&seen);
+    let mut parts = Vec::new();
+    for tag in ["Region", "Endpoint"] {
+        if let Some(value) = xml_tag(&text, tag) {
+            parts.push(format!("{tag}: {value}"));
+        }
+    }
+    match parts.is_empty() {
+        true => String::new(),
+        false => format!(" ({})", parts.join(", ")),
+    }
+}
+
+/// The text of the first `<Tag>…</Tag>` in `xml`: trimmed, free of control
+/// characters, and at most 128 characters.
+fn xml_tag(xml: &str, tag: &str) -> Option<String> {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let start = xml.find(&open)? + open.len();
+    let end = xml.get(start..)?.find(&close)? + start;
+    let value: String = xml[start..end]
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(128)
+        .collect();
+    (!value.is_empty()).then_some(value)
 }
 
 /// Reads a body of at most `cap` bytes, refusing a longer one before

@@ -87,6 +87,30 @@ impl Vault {
     /// may be this device's re-sealing), while the membership still counts
     /// what it covers. Returns the checkpoint, or None (nothing installed).
     pub fn adopt_local_base(&mut self, pack: Pack) -> Option<FrameId> {
+        let checkpoint = self.matching_checkpoint(&pack)?;
+        self.set_base(checkpoint, pack);
+        Some(checkpoint)
+    }
+
+    /// Installs a stored pack as the fold's base before that fold runs, as
+    /// [`Vault::open_prepared`]'s hook does: the single fold then starts from
+    /// it. The fold that follows judges it again, so a pack this had no
+    /// dispute to see yet is dropped if a counted member disputed it.
+    /// Returns whether it was installed.
+    pub fn install_base(&mut self, pack: Pack) -> bool {
+        match self.matching_checkpoint(&pack) {
+            Some(checkpoint) => {
+                self.base = Some(pack);
+                self.base_checkpoint = Some(checkpoint);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The counted checkpoint whose payload commits to `pack`, while the
+    /// membership still counts what it covers and no member disputed it.
+    fn matching_checkpoint(&self, pack: &Pack) -> Option<FrameId> {
         let ctx = FoldContext {
             membership: &self.resolved,
             adders: &self.adders,
@@ -94,18 +118,15 @@ impl Vault {
         if v2::check_still_valid(&ctx, &pack.meta).is_err() {
             return None;
         }
-        let checkpoint = self
-            .checkpoints()
+        self.checkpoints()
             .filter(|(f, _)| !self.is_disputed(&f.id))
             .find(|(f, payload)| {
                 self.keyring.get(&f.epoch).is_some_and(|key| {
                     let k_mac = key.mac_key(&self.id, &f.epoch);
-                    v2::checkpoint::content_matches(&k_mac, payload, &pack)
+                    v2::checkpoint::content_matches(&k_mac, payload, pack)
                 })
             })
-            .map(|(f, _)| f.id)?;
-        self.set_base(checkpoint, pack);
-        Some(checkpoint)
+            .map(|(f, _)| f.id)
     }
 
     /// Drops a base whose checkpoint a member disputed or the membership no

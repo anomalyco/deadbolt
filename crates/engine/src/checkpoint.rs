@@ -6,10 +6,11 @@
 //! `Dispute`.
 
 use anyhow::{Context, Result};
-use deadbolt_core::VaultId;
-use deadbolt_core::v2::FrameId;
+use deadbolt_core::v2::{FrameId, Pack};
+use deadbolt_core::{Vault, VaultId};
 
 use crate::Engine;
+use crate::store::VaultStore;
 
 impl Engine {
     /// Checkpoints `vault` if its tail is due and this device may write.
@@ -73,23 +74,20 @@ impl Engine {
         }
         self.update(vault, |w, a| Ok(w.judge_checkpoints(a)?))
     }
+}
 
-    /// Installs the local pack the store holds for `vault`, if any, as its
-    /// fold's base: only while a counted, undisputed checkpoint commits to
-    /// it and the membership still counts what it covers.
-    pub(crate) fn load_base(&mut self, vault: VaultId) -> Result<()> {
-        let Some(sealed) = self.store().load_pack(vault)? else {
-            return Ok(());
-        };
-        let held = &self.vaults[&vault];
-        let pack = self
-            .store()
-            .open_pack(&sealed, vault, &|epoch| held.epoch_key(epoch).cloned())?;
-        if let Some(v) = self.vaults.get_mut(&vault)
-            && v.adopt_local_base(pack).is_none()
-        {
-            tracing::warn!(vault = %vault, "no counted, undisputed checkpoint holds the local pack; folding from genesis");
-        }
-        Ok(())
-    }
+/// The pack the store holds for `vault`, opened with the epoch key `held`
+/// unlocked: what [`Engine::open`] installs as the fold's base before the
+/// fold runs, so a vault with a local checkpoint folds its tail once.
+pub(crate) fn open_local_pack(
+    store: &dyn VaultStore,
+    vault: VaultId,
+    held: &Vault,
+) -> Result<Option<Pack>> {
+    let Some(sealed) = store.load_pack(vault)? else {
+        return Ok(None);
+    };
+    Ok(Some(store.open_pack(&sealed, vault, &|epoch| {
+        held.epoch_key(epoch).cloned()
+    })?))
 }

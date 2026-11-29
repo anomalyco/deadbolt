@@ -55,6 +55,10 @@ pub struct Vault {
     me: DeviceId,
     members: BTreeMap<FrameId, Frame>,
     data: BTreeMap<FrameId, Frame>,
+    /// The lowest frame id at each log's stream position, so a new frame's
+    /// twin (an equivocation) is found in one lookup instead of a scan of
+    /// the whole log.
+    slots: BTreeMap<(LogKind, DeviceId, u64), FrameId>,
     opened: BTreeMap<FrameId, DataFrame>,
     /// Header-only stand-ins for frames sealed under an epoch the membership
     /// placed but doesn't authorize, which this device can't open: they count
@@ -88,6 +92,7 @@ impl Vault {
             me,
             members: BTreeMap::new(),
             data: BTreeMap::new(),
+            slots: BTreeMap::new(),
             opened: BTreeMap::new(),
             unreadable: BTreeMap::new(),
             proofs: Vec::new(),
@@ -118,6 +123,28 @@ impl Vault {
         kem: &KemSecret,
         frames: impl IntoIterator<Item = Frame>,
     ) -> Result<Self, Error> {
+        Self::open_as_prepared(me, kem, frames, |_| {})
+    }
+
+    /// Rebuilds a vault as the device `me`, letting `prepare` install a
+    /// local checkpoint pack as the fold's base before the fold runs: it then
+    /// reads the log once, from that pack, instead of folding from genesis
+    /// and again from the pack. `prepare` sees a vault whose epoch keys are
+    /// unlocked and whose data is opened, which is what opening a pack needs.
+    pub fn open_prepared(
+        me: &DeviceKeys,
+        frames: impl IntoIterator<Item = Frame>,
+        prepare: impl FnOnce(&mut Vault),
+    ) -> Result<Self, Error> {
+        Self::open_as_prepared(me.device_id(), me.kem_key(), frames, prepare)
+    }
+
+    fn open_as_prepared(
+        me: DeviceId,
+        kem: &KemSecret,
+        frames: impl IntoIterator<Item = Frame>,
+        prepare: impl FnOnce(&mut Vault),
+    ) -> Result<Self, Error> {
         let frames: Vec<Frame> = frames.into_iter().collect();
         let genesis = frames
             .iter()
@@ -132,7 +159,7 @@ impl Vault {
             .ok_or(Error::InvalidGenesis)?;
         let mut vault = Self::empty(genesis.header().vault, me);
         vault.insert(frames)?;
-        vault.refresh(Some(kem));
+        vault.refresh_prepared(Some(kem), prepare);
         if vault.resolved.recovery_lineage.is_empty() {
             return Err(Error::InvalidGenesis);
         }
@@ -172,18 +199,20 @@ impl Vault {
             if log.contains_key(&id) {
                 continue;
             }
-            let twin = match h.kind.log_kind() {
-                LogKind::Member => &self.members,
-                LogKind::Data => &self.data,
-            }
-            .values()
-            .find(|f| f.header().author == h.author && f.header().seq == h.seq);
+            let kind = h.kind.log_kind();
+            let slot = (kind, h.author, h.seq);
+            let twin = self.slots.get(&slot).and_then(|first| match kind {
+                LogKind::Member => self.members.get(first),
+                LogKind::Data => self.data.get(first),
+            });
             if let Some(twin) = twin
                 && let Ok(proof) = FraudProof::from_frames(twin, &frame)
             {
                 self.proofs.push(proof);
             }
-            match h.kind.log_kind() {
+            let first = self.slots.entry(slot).or_insert(id);
+            *first = (*first).min(id);
+            match kind {
                 LogKind::Member => self.members.insert(id, frame),
                 LogKind::Data => self.data.insert(id, frame),
             };
@@ -196,9 +225,34 @@ impl Vault {
     /// and keys they brought, and refreshes.
     fn remove_frames(&mut self, ids: &[FrameId], keyring: EpochKeyring, proofs_len: usize) {
         for id in ids {
+            let slot = self.members.get(id).or_else(|| self.data.get(id)).map(|f| {
+                (
+                    f.header().kind.log_kind(),
+                    f.header().author,
+                    f.header().seq,
+                )
+            });
             self.members.remove(id);
             self.data.remove(id);
             self.opened.remove(id);
+            // The forgetting frame may have been its stream's lowest id: the
+            // next lowest remaining at that position takes the slot back.
+            if let Some(slot) = slot
+                && self.slots.get(&slot) == Some(id)
+            {
+                let next = match slot.0 {
+                    LogKind::Member => &self.members,
+                    LogKind::Data => &self.data,
+                }
+                .values()
+                .filter(|f| f.header().author == slot.1 && f.header().seq == slot.2)
+                .map(|f| f.id())
+                .min();
+                match next {
+                    Some(next) => self.slots.insert(slot, next),
+                    None => self.slots.remove(&slot),
+                };
+            }
         }
         self.proofs.truncate(proofs_len);
         self.keyring = keyring;
@@ -210,6 +264,13 @@ impl Vault {
     /// writes, which wrap nothing new to it) only back-links are walked; the
     /// KEM secret is never kept between calls.
     fn refresh(&mut self, kem: Option<&KemSecret>) {
+        self.refresh_prepared(kem, |_| {});
+    }
+
+    /// [`refresh`] with a hook between unlocking (when a pack's key is
+    /// known) and the one fold: opening reads a stored pack there, so the
+    /// fold starts from it.
+    fn refresh_prepared(&mut self, kem: Option<&KemSecret>, prepare: impl FnOnce(&mut Self)) {
         let frames = self.members.values().chain(self.data.values());
         self.resolved = v2::resolve(&self.id, frames, &self.proofs);
         let graph = EpochGraph::build(self.id, self.members.values(), &self.resolved);
@@ -242,6 +303,15 @@ impl Vault {
             .collect();
         self.graph = Some(graph);
         self.adders = v2::adders_from_frames(&self.resolved, self.members.values());
+        prepare(self);
+        self.fold();
+        self.note_removed();
+    }
+
+    /// Folds the data log, from the installed base when there is one, then
+    /// drops a base the fold itself found disputed (which may be the very
+    /// fold it fed) and folds from genesis instead.
+    fn fold(&mut self) {
         let ctx = FoldContext {
             membership: &self.resolved,
             adders: &self.adders,
@@ -252,8 +322,6 @@ impl Vault {
                 .unwrap_or_else(|_| v2::fold_from_scratch(&ctx, self.fold_inputs())),
             None => v2::fold_from_scratch(&ctx, self.fold_inputs()),
         };
-        // A base whose checkpoint was disputed (the dispute may be in the
-        // fold it fed) is never folded from again.
         if self.drop_untrusted_base() {
             let ctx = FoldContext {
                 membership: &self.resolved,
@@ -261,7 +329,6 @@ impl Vault {
             };
             self.state = v2::fold_from_scratch(&ctx, self.fold_inputs());
         }
-        self.note_removed();
     }
 
     /// True iff `epoch`'s `Rotate` is placed in the membership DAG but not

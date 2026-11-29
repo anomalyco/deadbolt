@@ -95,6 +95,24 @@ impl Site {
     }
 }
 
+/// The other sites a login saved at `url` is offered on by Apple's
+/// shared-credentials list (see [`shared`]): https only, never its own
+/// site, so a login saved on `twitter.com` is offered on `x.com` and not
+/// the other way round. Empty for a URL the list knows nothing about.
+pub fn shared_sites(url: &str) -> Vec<String> {
+    let Some(saved) = parse_url(url).filter(|saved| saved.scheme() == "https") else {
+        return Vec::new();
+    };
+    let Some(host) = host_of(&saved) else {
+        return Vec::new();
+    };
+    let domain = registrable_domain(&host);
+    shared::offered_on(&domain)
+        .into_iter()
+        .filter(|page| *page != domain)
+        .collect()
+}
+
 /// Whether the login saved at `saved` is offered on the site `domain` by a
 /// shared-credentials group: only for https, never another scheme.
 fn shares(domain: &str, saved: &Url) -> bool {
@@ -804,6 +822,19 @@ mod tests {
         assert!(!site("https://hbo.com").matches_url("https://hbomax.com"));
         assert!(!site("https://hbomax.com").matches_url("https://hbonow.com"));
         assert!(!site("https://hbomax.com").matches_url("https://max.com"));
+    }
+
+    #[test]
+    fn shared_sites_are_the_pages_a_saved_login_is_offered_on() {
+        // The list's from/to direction: twitter.com's logins go to x.com, not back.
+        let twitter = shared_sites("https://twitter.com/login");
+        assert!(twitter.contains(&"x.com".to_string()), "{twitter:?}");
+        assert!(!twitter.contains(&"twitter.com".to_string()));
+        assert!(!shared_sites("https://x.com").contains(&"twitter.com".to_string()));
+        // https only, and only what the list names.
+        assert!(shared_sites("http://twitter.com").is_empty());
+        assert!(shared_sites("https://example.com").is_empty());
+        assert!(shared_sites("not a url").is_empty());
     }
 
     #[test]

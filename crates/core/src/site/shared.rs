@@ -48,6 +48,9 @@ static GROUPS: LazyLock<Vec<Group>> =
 /// The page's site, to the other sites whose logins it is offered.
 static OFFERED: LazyLock<HashMap<String, BTreeSet<String>>> = LazyLock::new(|| offers(&GROUPS));
 
+/// The inverse: a saved site, to the pages that offer its logins.
+static OFFERED_ON: LazyLock<HashMap<String, BTreeSet<String>>> = LazyLock::new(|| invert(&OFFERED));
+
 /// The bundled shared-credentials list.
 pub fn groups() -> &'static [Group] {
     &GROUPS
@@ -58,6 +61,24 @@ pub fn groups() -> &'static [Group] {
 /// domains (see [`registrable_domain`]); a site never shares with itself.
 pub fn offered(page: &str, saved: &str) -> bool {
     OFFERED.get(page).is_some_and(|sites| sites.contains(saved))
+}
+
+/// The other sites whose logins a login saved on the site `saved` is
+/// offered on: exactly what [`offered`] says, read the other way round, so
+/// a store of saved logins can file each under every page it would fill on.
+pub fn offered_on(saved: &str) -> BTreeSet<String> {
+    OFFERED_ON.get(saved).cloned().unwrap_or_default()
+}
+
+/// [`OFFERED`] read backwards.
+fn invert(offered: &HashMap<String, BTreeSet<String>>) -> HashMap<String, BTreeSet<String>> {
+    let mut map: HashMap<String, BTreeSet<String>> = HashMap::new();
+    for (page, saved) in offered {
+        for saved in saved {
+            map.entry(saved.clone()).or_default().insert(page.clone());
+        }
+    }
+    map
 }
 
 /// Parses Apple's list, dropping what isn't a site of its own, and groups

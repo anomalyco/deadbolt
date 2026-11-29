@@ -564,6 +564,19 @@ impl EpochGraph {
         resolved: &ResolvedMembership,
     ) -> BTreeSet<EpochId> {
         let back = self.verified_back_links(keyring);
+        self.reachable_by_with_back(recipient, keyring, resolved, &back)
+    }
+
+    /// [`reachable_by`] over back-links already verified: a pass over many
+    /// recipients opens each back-link's X25519 secret once, not once per
+    /// recipient.
+    fn reachable_by_with_back(
+        &self,
+        recipient: &DeviceId,
+        keyring: &EpochKeyring,
+        resolved: &ResolvedMembership,
+        back: &BTreeMap<EpochId, Vec<EpochId>>,
+    ) -> BTreeSet<EpochId> {
         let kem = resolved.kem_of(recipient);
         let direct = self.epochs.values().filter(|info| {
             kem.as_ref().is_some_and(|kem| {
@@ -572,7 +585,7 @@ impl EpochGraph {
                     .is_some_and(|key| self.recipient_wrap_ok(info, recipient, kem, key))
             })
         });
-        back_closure(direct.map(|info| info.id), &back)
+        back_closure(direct.map(|info| info.id), back)
     }
 
     /// Rule E6 (Reader duty): minimal `(EpochId, Vec<DeviceId>)` plan for epochs missing a
@@ -601,7 +614,7 @@ impl EpochGraph {
 
         let mut per_recipient_reached: BTreeMap<DeviceId, BTreeSet<EpochId>> = eligible
             .iter()
-            .map(|&r| (r, self.reachable_by(&r, keyring, resolved)))
+            .map(|&r| (r, self.reachable_by_with_back(&r, keyring, resolved, &back)))
             .collect();
 
         let mut plan: BTreeMap<EpochId, Vec<DeviceId>> = BTreeMap::new();

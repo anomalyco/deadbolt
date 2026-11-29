@@ -185,6 +185,11 @@ where
         Ok(Err(error @ deadbolt_net::Error::MembershipRejected(_))) => {
             (Attempt::Complete, Err(error.to_string()))
         }
+        // The peer answered and its handler refused: re-dialing the same
+        // peer only stalls the startup barrier for a deterministic answer.
+        Ok(Err(error @ deadbolt_net::Error::Remote(_))) => {
+            (Attempt::Complete, Err(error.to_string()))
+        }
         Ok(Err(error)) => (Attempt::Interrupted, Err(error.to_string())),
         Err(_) => (Attempt::Interrupted, Err("sync timed out".into())),
     }
@@ -432,6 +437,14 @@ mod tests {
         })
         .await;
         assert_eq!(result, Attempt::Interrupted);
+        // The peer answered and its handler refused: a third kind of refusal,
+        // as final as a membership one.
+        let (result, error) = attempt(async { Ok(()) }, |_| async {
+            Err(deadbolt_net::Error::Remote("not a member".into()))
+        })
+        .await;
+        assert!(error.is_err());
+        assert_eq!(result, Attempt::Complete);
     }
 
     #[tokio::test(start_paused = true)]

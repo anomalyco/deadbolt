@@ -5,7 +5,7 @@ use deadbolt_pack::pack::HEADER_LEN;
 use deadbolt_pack::{FsBlocks, MemBlocks, PackReader};
 use zeroize::Zeroizing;
 
-use super::{NOW, VAULT, bundle_for, core_pack, head, item_id, password, write_pack};
+use super::{EXPIRES, NOW, VAULT, bundle_for, core_pack, head, item_id, password, write_pack};
 use crate::{PackViewer, ViewerError};
 
 const ITEMS: usize = 5_000;
@@ -17,7 +17,9 @@ fn a_lookup_and_fill_read_only_the_target_head_and_secret() {
     let bundle = bundle_for(&summary);
     let name = "gen-1.pack".to_owned();
 
-    let viewer = PackViewer::open(&blocks, &bundle, NOW).unwrap();
+    let viewer = PackViewer::open(&blocks, &bundle, NOW)
+        .unwrap()
+        .with_clock(|| NOW);
     assert_eq!((viewer.item_count(), viewer.generation()), (ITEMS, 1));
     let hits = viewer
         .lookup_site("https://login.site-4321.com/signin")
@@ -76,7 +78,9 @@ fn a_lookup_and_fill_on_a_5k_item_pack_on_disk_is_fast() {
     let bundle = bundle_for(&write_pack(&blocks, ITEMS, 1));
 
     let started = Instant::now();
-    let viewer = PackViewer::open_dir(dir.path(), &bundle, NOW).unwrap();
+    let viewer = PackViewer::open_dir(dir.path(), &bundle, NOW)
+        .unwrap()
+        .with_clock(|| NOW);
     let opened = started.elapsed();
 
     let mut best = Duration::MAX;
@@ -98,7 +102,9 @@ fn a_lookup_and_fill_on_a_5k_item_pack_on_disk_is_fast() {
 fn lookups_find_by_site_rp_id_and_item_id() {
     let blocks = MemBlocks::new();
     let bundle = bundle_for(&write_pack(&blocks, 50, 1));
-    let viewer = PackViewer::open(&blocks, &bundle, NOW).unwrap();
+    let viewer = PackViewer::open(&blocks, &bundle, NOW)
+        .unwrap()
+        .with_clock(|| NOW);
     // A bare domain, another subdomain, a trailing dot: the same site.
     for query in [
         "site-20.com",
@@ -129,6 +135,51 @@ fn lookups_find_by_site_rp_id_and_item_id() {
         viewer.fill_secret(&item_id(31)).unwrap().totp_code(NOW),
         Ok(None)
     );
+}
+
+#[test]
+fn a_handle_refuses_every_read_once_its_bundle_expires() {
+    let blocks = MemBlocks::new();
+    let bundle = bundle_for(&write_pack(&blocks, 10, 1));
+    let viewer = PackViewer::open(&blocks, &bundle, NOW)
+        .unwrap()
+        .with_clock(|| EXPIRES);
+    let expired = ViewerError::Expired {
+        expires_unix: EXPIRES,
+    };
+    assert_eq!(viewer.lookup_site("site-1.com").unwrap_err(), expired);
+    assert_eq!(viewer.lookup_rp("site-1.com").unwrap_err(), expired);
+    assert_eq!(viewer.lookup_item(&item_id(1)).unwrap_err(), expired);
+    assert_eq!(viewer.fill_secret(&item_id(1)).unwrap_err(), expired);
+}
+
+#[test]
+fn only_pages_deadbolt_fills_are_looked_up() {
+    let blocks = MemBlocks::new();
+    let bundle = bundle_for(&write_pack(&blocks, 10, 1));
+    let viewer = PackViewer::open(&blocks, &bundle, NOW)
+        .unwrap()
+        .with_clock(|| NOW);
+    assert_eq!(
+        viewer.lookup_site("https://site-1.com/login").unwrap(),
+        [head(1)]
+    );
+    assert_eq!(viewer.lookup_site("http://localhost:3000").unwrap(), []);
+    for query in [
+        "http://site-1.com",
+        "ftp://site-1.com",
+        "javascript:alert(1)",
+        "https://github.io",
+        "not a url",
+    ] {
+        assert!(
+            matches!(
+                viewer.lookup_site(query),
+                Err(ViewerError::InvalidInput { .. })
+            ),
+            "{query:?} must be refused"
+        );
+    }
 }
 
 #[test]
@@ -186,7 +237,9 @@ fn a_bundle_opens_only_its_own_pack_with_its_own_keys() {
     // A wrong K_ix opens the index but finds nothing under any key.
     let mut wrong_ix = one.clone();
     wrong_ix.k_ix = Zeroizing::new([7; 32]);
-    let viewer = PackViewer::open(&blocks, &wrong_ix, NOW).unwrap();
+    let viewer = PackViewer::open(&blocks, &wrong_ix, NOW)
+        .unwrap()
+        .with_clock(|| NOW);
     assert!(viewer.lookup_site("site-3.com").unwrap().is_empty());
     assert_eq!(viewer.lookup_item(&item_id(3)).unwrap(), None);
     assert_eq!(
@@ -210,7 +263,9 @@ fn a_bundle_opens_only_its_own_pack_with_its_own_keys() {
 fn an_altered_record_is_refused() {
     let blocks = MemBlocks::new();
     let bundle = bundle_for(&write_pack(&blocks, 10, 1));
-    let viewer = PackViewer::open(&blocks, &bundle, NOW).unwrap();
+    let viewer = PackViewer::open(&blocks, &bundle, NOW)
+        .unwrap()
+        .with_clock(|| NOW);
     let keys = bundle.pack_keys();
     let reader = PackReader::open(&blocks, "gen-1.pack").unwrap();
     let item = reader
@@ -221,7 +276,9 @@ fn an_altered_record_is_refused() {
 
     let copy = blocks.reboot();
     copy.flip_bit("gen-1.pack", item.secret.off as usize + 40, 3);
-    let viewer = PackViewer::open(&copy, &bundle, NOW).unwrap();
+    let viewer = PackViewer::open(&copy, &bundle, NOW)
+        .unwrap()
+        .with_clock(|| NOW);
     assert_eq!(viewer.lookup_site("site-4.com").unwrap(), [head(4)]);
     assert_eq!(
         viewer.fill_secret(&item_id(4)).unwrap_err(),

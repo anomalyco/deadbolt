@@ -484,6 +484,9 @@ impl Daemon {
         if anchor.adopt_checkpoint(&frontier).is_err() {
             return Ok(0);
         }
+        // And persist it before the first delete: a crash mid-GC must never
+        // leave an anchor that still calls the collected frames a rollback.
+        self.with(|s| save_anchor(s, &vault, anchor))?;
         for name in &names {
             store.delete(name).await?;
         }

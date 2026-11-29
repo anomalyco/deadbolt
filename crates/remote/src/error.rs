@@ -14,12 +14,14 @@ pub enum RemoteError {
         status: u16,
     },
     /// The store answered with a redirect, which is never followed: the next
-    /// host would receive the credentials.
-    #[error("{verb} {name}: refused to follow an HTTP {status} redirect")]
+    /// host would receive the credentials. `detail` quotes what the store
+    /// said it wants instead (S3's region or endpoint), in parentheses.
+    #[error("{verb} {name}: refused to follow an HTTP {status} redirect{detail}")]
     Redirect {
         verb: &'static str,
         name: String,
         status: u16,
+        detail: String,
     },
     /// The request never completed (connection, TLS, timeout or body).
     #[error("{verb} {name}: transport error: {detail}")]

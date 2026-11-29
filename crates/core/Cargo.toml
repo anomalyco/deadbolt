@@ -36,5 +36,9 @@ thiserror = "2.0"
 zeroize = "1.9"
 zxcvbn = { version = "3.1.1", default-features = false, optional = true }
 
+# Standalone wasm32 builds draw from the host's crypto, as pack and engine do.
+[target.'cfg(all(target_family = "wasm", target_os = "unknown"))'.dependencies]
+getrandom = { version = "0.4", features = ["wasm_js"] }
+
 [dev-dependencies]
 proptest = "1.9"
