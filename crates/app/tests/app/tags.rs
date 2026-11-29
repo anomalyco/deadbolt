@@ -197,6 +197,101 @@ fn palette_filter_by_tag_narrows_and_steps_back_on_escape() {
     assert_eq!(r.visible_labels(), ["Cloudflare", "Hetzner"]);
 }
 
+/// Esc in the tag input puts its suggestions away first: what was typed and
+/// the rest of the form stay. Even with no suggestion row lit, it never
+/// reaches the form's own Esc and throws the edit away.
+#[test]
+fn escape_dismisses_tag_suggestions_without_closing_the_form() {
+    let mut r = rig("vault");
+    r.command('e');
+    r.rt.update(|s, _| {
+        let form = s.edit.form.as_mut().unwrap();
+        form.name.focused = false;
+        for f in &mut form.fields {
+            f.edit.focused = false;
+        }
+        form.tag_input.focused = true;
+    });
+    r.type_text("wo");
+    assert!(r.rt.state.edit.form.as_ref().unwrap().tag_active.is_none());
+    assert!(
+        r.rt.find("tag-suggestions-content").is_some(),
+        "the suggestions show while a prefix is typed"
+    );
+
+    r.tap(Key::Escape);
+    assert!(r.rt.state.editing(), "the form stays");
+    let form = r.rt.state.edit.form.as_ref().unwrap();
+    assert_eq!(form.tag_input.text.as_str(), "wo", "what was typed stays");
+    assert!(!form.tag_suggest, "the suggestions are put away");
+    assert!(r.rt.find("tag-suggestions-content").is_none());
+
+    // Typing again offers them again; the form's own Esc still cancels it.
+    r.type_text("r");
+    assert!(
+        r.rt.find("tag-suggestions-content").is_some(),
+        "typing reopens them"
+    );
+    r.tap(Key::Escape);
+    assert!(r.rt.state.editing() && r.rt.find("tag-suggestions-content").is_none());
+    r.tap(Key::Escape);
+    assert!(
+        !r.rt.state.editing(),
+        "with none showing, Esc closes the form"
+    );
+}
+
+/// Esc puts the tag suggestions away and ↓ brings them straight back, with
+/// the first row lit and what was typed kept. A press outside closes them so
+/// they stay closed, rather than popping back up on the next frame.
+#[test]
+fn tag_suggestions_reopen_with_arrows_and_a_press_outside_dismisses_them() {
+    let mut r = rig("vault");
+    r.command('e');
+    r.rt.update(|s, _| {
+        let form = s.edit.form.as_mut().unwrap();
+        form.name.focused = false;
+        for f in &mut form.fields {
+            f.edit.focused = false;
+        }
+        form.tag_input.focused = true;
+    });
+    r.type_text("wo");
+    assert!(r.rt.find("tag-suggestions-content").is_some());
+
+    // Esc puts them away; ↓ reopens them without typing anything.
+    r.tap(Key::Escape);
+    assert!(!r.rt.state.edit.form.as_ref().unwrap().tag_suggest);
+    assert!(r.rt.find("tag-suggestions-content").is_none());
+    r.tap(Key::Down);
+    {
+        let form = r.rt.state.edit.form.as_ref().unwrap();
+        assert!(form.tag_suggest, "↓ reopens the suggestions");
+        assert_eq!(form.tag_active, Some(0), "and lights the first row");
+        assert_eq!(form.tag_input.text.as_str(), "wo");
+    }
+    assert!(r.rt.find("tag-suggestions-content").is_some());
+    assert!(
+        r.rt.find("suggest-tag-work").is_some(),
+        "the matching tag is offered"
+    );
+
+    // A press on the scrim closes them; the form and what was typed stay.
+    let ([x, y, _, h], _) =
+        r.rt.presented("tag-suggestions-scrim")
+            .expect("a scrim while they show");
+    r.rt.pointer_down(x + 6.0, y + h * 0.5);
+    r.rt.pointer_up(x + 6.0, y + h * 0.5);
+    r.rt.frame(FRAME);
+    r.rt.frame(FRAME);
+    let form = r.rt.state.edit.form.as_ref().unwrap();
+    assert!(r.rt.state.editing(), "the form stays");
+    assert!(!form.tag_suggest, "the press puts them away");
+    assert!(form.tag_active.is_none(), "no row stays lit");
+    assert_eq!(form.tag_input.text.as_str(), "wo", "what was typed stays");
+    assert!(r.rt.find("tag-suggestions-content").is_none());
+}
+
 #[test]
 fn form_edits_tags_and_favorite_and_sends_only_deltas() {
     let mut r = rig("vault");

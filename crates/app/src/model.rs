@@ -292,7 +292,7 @@ impl App {
             Done::Activity { seq, result } => self.on_activity(seq, result, tx),
             Done::Trash { seq, result } => self.on_trash(seq, result, tx),
             Done::TrashItem { seq, result } => self.on_trash_item(seq, result, tx),
-            Done::Health { seq, result } => self.on_health(seq, result, tx),
+            Done::Health { ask, seq, result } => self.on_health(ask, seq, result, tx),
             Done::BreachChecksSet {
                 seq,
                 enabled,
@@ -516,6 +516,10 @@ impl App {
                 self.enter_vault(tx);
             }
             (Screen::Vault, Screen::Locked) => self.on_locked(tx),
+            // Already locked: a status refresh must not take the keys back
+            // from "Use Touch ID" on every tick. Entering Locked focuses the
+            // passphrase once.
+            (Screen::Locked, Screen::Locked) => {}
             (_, Screen::Locked) => {
                 self.forget_onboarding();
                 self.show(Screen::Locked);

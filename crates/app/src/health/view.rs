@@ -414,7 +414,6 @@ fn foot(s: &App, k: &Kit) -> El {
                         .children(hints),
                 )
                 .child(spacer())
-                .child(hint(k, "h-actions", &["⌘", "K"], "Actions"))
                 .child(
                     row()
                         .key("h-help")

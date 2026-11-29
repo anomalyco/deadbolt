@@ -5,13 +5,156 @@
 //! on lock.
 
 use deadbolt_app::daemon::{Done, Failure, Job, Values};
-use deadbolt_app::health::Tab;
+use deadbolt_app::health::{Ask, Tab};
 use deadbolt_app::model::App;
 use deadbolt_proto::daemon::{FindingKind, HealthReport};
 use rune::{Key, Mods, Runtime};
 use zeroize::Zeroizing;
 
 use crate::edit::rig;
+
+/// The fixture's report, for a reply that carries it.
+fn fixture_report() -> HealthReport {
+    rune::tooling::initial_state(&deadbolt_app::spec(), Some("vault-risk"))
+        .health
+        .report
+        .expect("the fixture report")
+}
+
+/// Starts an online check on the fixture's vault and returns its tag.
+fn start_online(r: &mut crate::edit::Rig) -> u64 {
+    r.rt.update(|s, _| s.check_breaches_now());
+    let sent = r.sent();
+    sent.iter()
+        .find_map(|j| match j {
+            Job::Health { seq, online: true } => Some(*seq),
+            _ => None,
+        })
+        .expect("the online check is asked for")
+}
+
+/// A passive refresh, an ignore, and a breach switch all run while an online
+/// check does. None of them may drop its reply, and the check stays the one
+/// that ends "Checking…".
+#[test]
+fn a_running_online_check_is_not_dropped_by_refresh_ignore_or_setting() {
+    let mut r = rig("vault-risk");
+    r.rt.update(|s, _| s.open_security());
+    let online = start_online(&mut r);
+    assert!(r.rt.state.health.checking);
+
+    let id = r.rt.state.selected.clone().expect("a selected item");
+    r.rt.update(|s, _| {
+        s.request_health(false);
+        s.set_health_ignored(&id, FindingKind::Weak, true);
+        s.toggle_breach_checks();
+    });
+    let sent = r.sent();
+    let refresh = sent
+        .iter()
+        .find_map(|j| match j {
+            Job::Health { seq, online: false } => Some(*seq),
+            _ => None,
+        })
+        .expect("the passive refresh");
+    let ignore = sent
+        .iter()
+        .find_map(|j| match j {
+            Job::HealthIgnore { seq, .. } => Some(*seq),
+            _ => None,
+        })
+        .expect("the ignore");
+    let setting = sent
+        .iter()
+        .find_map(|j| match j {
+            Job::BreachChecksSet { seq, .. } => Some(*seq),
+            _ => None,
+        })
+        .expect("the breach switch");
+
+    // Their replies land first, in any order: the button still says it's
+    // checking, because the online check hasn't answered.
+    for (ask, seq) in [(Ask::Refresh, refresh), (Ask::Ignore, ignore)] {
+        r.reply(Done::Health {
+            ask,
+            seq,
+            result: Ok(fixture_report()),
+        });
+        assert!(r.rt.state.health.checking, "{ask:?} must not end the check");
+    }
+    r.reply(Done::BreachChecksSet {
+        seq: setting,
+        enabled: true,
+        result: Ok(()),
+    });
+    assert!(r.rt.state.health.checking);
+
+    // The online check's own report lands, and is the one shown.
+    let mut report = fixture_report();
+    report.counts.breached = 7;
+    r.reply(Done::Health {
+        ask: Ask::Online,
+        seq: online,
+        result: Ok(report),
+    });
+    assert!(!r.rt.state.health.checking);
+    assert_eq!(
+        r.rt.state.health.report.as_ref().map(|r| r.counts.breached),
+        Some(7)
+    );
+}
+
+/// An online check that fails still ends the wait, so the button is never
+/// stuck on "Checking…", and says why in the report's line.
+#[test]
+fn a_failed_online_check_ends_the_wait() {
+    let mut r = rig("vault-risk");
+    r.rt.update(|s, _| s.open_security());
+    let online = start_online(&mut r);
+    r.reply(Done::Health {
+        ask: Ask::Online,
+        seq: online,
+        result: Err(Failure::new("no network")),
+    });
+    assert!(!r.rt.state.health.checking);
+    assert_eq!(r.rt.state.health.error.as_deref(), Some("No network."));
+    assert!(r.shows("Check breaches"), "the button is pressable again");
+}
+
+/// The breach switch's failure is its own line, and leaves the check that
+/// was already running to finish by itself.
+#[test]
+fn a_failed_breach_switch_does_not_wedge_a_running_check() {
+    let mut r = rig("vault-risk");
+    r.rt.update(|s, _| s.open_security());
+    let online = start_online(&mut r);
+    r.rt.update(|s, _| s.toggle_breach_checks());
+    let setting = r
+        .sent()
+        .into_iter()
+        .find_map(|j| match j {
+            Job::BreachChecksSet { seq, .. } => Some(seq),
+            _ => None,
+        })
+        .expect("the breach switch");
+    r.reply(Done::BreachChecksSet {
+        seq: setting,
+        enabled: true,
+        result: Err(Failure::new("config.toml is read-only")),
+    });
+    assert!(!r.rt.state.health.setting_busy);
+    assert!(r.rt.state.health.setting_error.is_some());
+    assert!(
+        r.rt.state.health.checking,
+        "the switch's failure is not the check's"
+    );
+    r.reply(Done::Health {
+        ask: Ask::Online,
+        seq: online,
+        result: Ok(fixture_report()),
+    });
+    assert!(!r.rt.state.health.checking);
+}
 
 fn rect_of(rt: &Runtime<App>, key: &str) -> [f32; 4] {
     rt.elements()
@@ -40,6 +183,7 @@ fn vault_head_keeps_exact_height_when_health_arrives_and_clears_on_lock() {
         })
         .expect("health job sent");
     r.reply(Done::Health {
+        ask: Ask::Refresh,
         seq,
         result: Ok(report),
     });

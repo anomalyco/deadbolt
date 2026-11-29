@@ -169,6 +169,58 @@ fn command_r_restores_the_row_and_a_refusal_says_why() {
     assert_eq!(r.rt.state.trash.items.len(), 2, "the list stays");
 }
 
+/// A failed restore's line belongs to that attempt. Opening another item
+/// puts it away, and so does coming back to the list, so it never hangs over
+/// something it says nothing about.
+#[test]
+fn a_failed_restore_does_not_hang_over_other_deleted_items() {
+    let mut r = rig("vault");
+    open(&mut r);
+
+    // The newest item, open and refused.
+    r.tap(Key::Enter);
+    let seq = r
+        .sent()
+        .into_iter()
+        .find_map(|j| match j {
+            Job::TrashItem { seq, .. } => Some(seq),
+            _ => None,
+        })
+        .unwrap();
+    r.reply(Done::TrashItem {
+        seq,
+        result: Ok(Values::new(deleted(NEWER, "netflix.com", 2_000_000_000))),
+    });
+    assert!(r.rt.state.trash.shown.is_some());
+    r.command('r');
+    let (seq, _) = trash_asks(&r)[0].clone();
+    r.reply(Done::Trash {
+        seq,
+        result: Err(failure("no deleted item matches")),
+    });
+    assert!(r.rt.state.trash.error.is_some());
+
+    // Back to the list: it was that item's refusal, not the list's.
+    r.tap(Key::Escape);
+    assert!(r.rt.state.trash.shown.is_none());
+    assert!(r.rt.state.trash.error.is_none(), "leaving clears it");
+
+    // Refused again from the list, and put away by opening another item.
+    r.command('r');
+    let (seq, _) = trash_asks(&r)[0].clone();
+    r.reply(Done::Trash {
+        seq,
+        result: Err(failure("no deleted item matches")),
+    });
+    assert!(r.rt.state.trash.error.is_some());
+    r.tap(Key::Enter);
+    assert!(r.rt.state.trash.opening.is_some());
+    assert!(
+        r.rt.state.trash.error.is_none(),
+        "opening an item clears the last attempt's line"
+    );
+}
+
 #[test]
 fn locking_closes_recently_deleted_and_wipes_the_open_item() {
     let mut r = rig("vault");

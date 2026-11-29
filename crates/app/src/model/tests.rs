@@ -360,6 +360,33 @@ fn touch_id_auto_prompts_on_launch_and_focus_never_on_background_lock() {
     );
 }
 
+/// Entering Locked focuses the passphrase once. A status refresh while the
+/// lock screen is already up leaves the keys where the person put them (on
+/// Use Touch ID, say) instead of pulling them back every tick.
+#[test]
+fn a_status_refresh_on_the_lock_screen_keeps_the_keys_where_they_were() {
+    let mut rt = main("locked-touch-id");
+    assert!(rt.state.passphrase.focused, "entering Locked focuses it");
+
+    // The person moves to Use Touch ID, as a click or ⇥ would.
+    rt.update(|s, _| s.passphrase.focused = false);
+    let status = rt.state.status.clone().unwrap();
+    rt.update(move |s, tx| s.apply(Done::Status(Some(status)), tx));
+    assert_eq!(rt.state.screen, Screen::Locked);
+    assert!(
+        !rt.state.passphrase.focused,
+        "a refresh must not yank the keys back"
+    );
+
+    // Coming to Locked from the vault still puts them in the passphrase.
+    let mut rt = main("vault");
+    let mut locked = rt.state.status.clone().unwrap();
+    locked.unlocked = false;
+    rt.update(move |s, tx| s.apply(Done::Status(Some(locked)), tx));
+    assert_eq!(rt.state.screen, Screen::Locked);
+    assert!(rt.state.passphrase.focused);
+}
+
 #[test]
 fn quick_panel_touch_id_unlocks_and_dismisses_if_unfocused_on_cancel() {
     use crate::daemon::{Daemon, Failure, Job};

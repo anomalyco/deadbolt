@@ -266,6 +266,8 @@ pub enum Done {
         result: Result<Values, Failure>,
     },
     Health {
+        /// Which ask this answers: each has its own tag.
+        ask: crate::health::Ask,
         seq: u64,
         result: Result<HealthReport, Failure>,
     },
@@ -507,8 +509,10 @@ pub fn prune<T>(queue: &mut VecDeque<T>, job: impl Fn(&T) -> &Job) {
             _ => None,
         })
         .max();
+    // Passive refreshes coalesce with each other; an online check is never
+    // dropped, and its own tag isn't comparable with theirs.
     let keep_health = newest_at(&|j| match j {
-        Job::Health { seq, online } => Some((*seq, *online)),
+        Job::Health { seq, online: false } => Some((*seq, false)),
         _ => None,
     });
     let mut i = 0;

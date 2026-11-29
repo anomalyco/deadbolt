@@ -8,7 +8,9 @@ use std::path::Path;
 use deadbolt_app::model::{App, VaultPane};
 use deadbolt_app::panel::window::{FLAG, OPEN};
 use deadbolt_app::shortcut::{self, Hotkey};
-use rune::{Env, Mods, PhysicalInput, PhysicalKeyCode, Runtime, Shortcut, ShortcutError};
+use rune::{
+    Env, Key, KeyEvent, Mods, PhysicalInput, PhysicalKeyCode, Runtime, Shortcut, ShortcutError,
+};
 use serde_json::{Value, json};
 
 const FRAME: f64 = 1.0 / 60.0;
@@ -342,6 +344,59 @@ fn a_shortcut_taken_at_launch_can_be_tried_again() {
         rt.find("shortcut-notice").is_none(),
         "the notice has gone too"
     );
+}
+
+/// The Shortcut row's two ways back are keys, not only presses: T tries the
+/// chosen chord again, R resets to the default.
+#[test]
+fn the_shortcut_rows_ways_back_are_keys() {
+    let letter = |rt: &mut Runtime<App>, c: &str| {
+        rt.key(KeyEvent {
+            key: Key::Text(c.into()),
+            mods: Mods::default(),
+        });
+        rt.frame(FRAME);
+        rt.frame(FRAME);
+    };
+    let on_shortcut_row = |rt: &mut Runtime<App>| {
+        let row = deadbolt_app::settings::rows(&rt.state)
+            .iter()
+            .position(|r| *r == deadbolt_app::settings::Row::Shortcut)
+            .expect("the Shortcut row");
+        rt.update(move |s, _| s.nav.row = row);
+        settle(rt, 0.1);
+    };
+
+    // ⇧⌘Space was taken at launch: T tries it again once it's free.
+    let default = shortcut::default();
+    let mut rt = main_window(Hotkey::new(Some(default.clone()), vec![default.clone()]));
+    rt.update(|s, _| s.pane = VaultPane::Settings);
+    settle(&mut rt, 0.5);
+    on_shortcut_row(&mut rt);
+    assert!(rt.find("retry").is_some());
+    rt.state.hotkey.set_taken(Vec::new());
+    letter(&mut rt, "t");
+    assert!(
+        rt.state.hotkey.registered(),
+        "T registers the chosen shortcut"
+    );
+    assert!(rt.find("retry").is_none());
+
+    // Another chord is chosen: R brings ⇧⌘Space back.
+    let other = parse("ctrl+alt+k");
+    let mut rt = main_window(Hotkey::new(Some(other), Vec::new()));
+    rt.update(|s, _| s.pane = VaultPane::Settings);
+    settle(&mut rt, 0.5);
+    on_shortcut_row(&mut rt);
+    assert!(rt.find("reset").is_some());
+    letter(&mut rt, "r");
+    assert_eq!(rt.state.hotkey.shortcut, Some(shortcut::default()));
+    assert_eq!(
+        rt.state.hotkey.recorder.shortcut(),
+        Some(&shortcut::default()),
+        "the recorder shows it"
+    );
+    assert!(rt.find("reset").is_none());
 }
 
 /// Reset's error names the default the way the recorder's does, and goes

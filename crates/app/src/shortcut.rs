@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use rune::{AppHandle, El, Shortcut, ShortcutError, Transition, Tx, row, text};
 use rune_kit::{
-    Button, ButtonVariant, ControlSize, Kit, ShortcutRecorder, ShortcutRecorderState,
+    Button, ButtonVariant, ControlSize, Keybind, Kit, ShortcutRecorder, ShortcutRecorderState,
     shortcut_error_message,
 };
 
@@ -418,6 +418,21 @@ impl App {
         self.shortcut_changed();
     }
 
+    /// Settings' two ways back: "Try again" while the chosen shortcut isn't
+    /// registered, and "Reset to ⇧⌘Space" while another is chosen. Their
+    /// buttons and the keys that reach them share this, so one can't offer
+    /// what the other won't do.
+    pub fn shortcut_actions(&self) -> (bool, bool) {
+        let h = &self.hotkey;
+        if h.recorder.is_recording() {
+            return (false, false);
+        }
+        (
+            h.shortcut.is_some() && !h.registered(),
+            h.shortcut.as_ref() != Some(&default()),
+        )
+    }
+
     /// Settings' "Try again", while the chosen shortcut isn't registered.
     pub fn retry_shortcut(&mut self) {
         self.hotkey.start();
@@ -514,10 +529,13 @@ pub fn setting(s: &App, k: &Kit) -> (Vec<El>, El) {
     if let Some(error) = h.save_error.as_ref() {
         problems.push(line(error.clone(), "save-error"));
     }
-    let action = |label: String, key: &str, press: fn(&mut App)| {
-        Button::new(label)
+    // Each draws the key that does the same from the row, so a press isn't
+    // the only way to reach it.
+    let action = |label: String, key: &str, chord: &'static str, press: fn(&mut App)| {
+        let button = Button::new(label)
             .variant(ButtonVariant::GhostMuted)
             .control_size(ControlSize::Regular)
+            .shortcut(chord)
             .on_press(move |s: &mut App| {
                 s.focus_row(crate::settings::Row::Shortcut);
                 press(s);
@@ -525,32 +543,51 @@ pub fn setting(s: &App, k: &Kit) -> (Vec<El>, El) {
             .build(k)
             .key(key)
             .focusable(false)
-            .transition(Transition::opacity())
+            .transition(Transition::opacity());
+        // The label already says what the button does to assistive tech;
+        // this is the key, drawn for the eye.
+        button.child(Keybind::new(&[chord]).build(k).a11y_hidden())
     };
-    let mut control = row().key("shortcut").gap(6.0).center_y();
-    if h.shortcut.is_some() && !h.registered() && !recording {
-        control = control.child(action("Try again".into(), "retry", App::retry_shortcut));
-    }
-    if h.shortcut.as_ref() != Some(&default) && !recording {
-        let label = format!("Reset to {}", name(&default));
-        control = control.child(action(label, "reset", App::reset_shortcut));
-    }
-    let control = control.child(
-        ShortcutRecorder::new("recorder", &h.recorder, |s: &mut App| {
-            if s.hotkey.recorder.is_recording() {
-                s.focus_row(crate::settings::Row::Shortcut);
-            }
-            s.hotkey.recorder()
-        })
-        .on_change(|s: &mut App, next, tx: &mut Tx| {
+    let (try_again, reset) = s.shortcut_actions();
+    let recorder = ShortcutRecorder::new("recorder", &h.recorder, |s: &mut App| {
+        if s.hotkey.recorder.is_recording() {
             s.focus_row(crate::settings::Row::Shortcut);
-            s.change_shortcut(next)?;
-            tx.blur();
-            Ok(())
-        })
-        .error_message(move |error, chord| refusal(error, chord, &holders))
-        .width(150.0)
-        .build(k),
-    );
+        }
+        s.hotkey.recorder()
+    })
+    .on_change(|s: &mut App, next, tx: &mut Tx| {
+        s.focus_row(crate::settings::Row::Shortcut);
+        s.change_shortcut(next)?;
+        tx.blur();
+        Ok(())
+    })
+    .error_message(move |error, chord| refusal(error, chord, &holders))
+    .width(150.0)
+    .build(k);
+    // Keep the recorder at the top of the control column and stack any
+    // recovery buttons right-aligned underneath so long shortcut names
+    // (e.g. "Reset to Ctrl+Shift+Space" on Linux) never crush the row's
+    // description or push the recorder out of view.
+    let mut control = rune::col()
+        .key("shortcut")
+        .items_end()
+        .gap(6.0)
+        .child(recorder);
+    if try_again || reset {
+        let mut actions = row().key("shortcut-actions").gap(6.0).center_y();
+        if try_again {
+            actions = actions.child(action(
+                "Try again".into(),
+                "retry",
+                "T",
+                App::retry_shortcut,
+            ));
+        }
+        if reset {
+            let label = format!("Reset to {}", name(&default));
+            actions = actions.child(action(label, "reset", "R", App::reset_shortcut));
+        }
+        control = control.child(actions);
+    }
     (problems, control)
 }

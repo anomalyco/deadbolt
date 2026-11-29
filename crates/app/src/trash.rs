@@ -143,6 +143,8 @@ impl App {
         if let Some(at) = self.trash.items.iter().position(|i| i.id == id) {
             self.trash.row = at;
         }
+        // What failed before is about what failed before, not this item.
+        self.trash.error = None;
         self.trash.item_seq += 1;
         self.trash.opening = Some(id.to_owned());
         self.daemon.send(Job::TrashItem {
@@ -153,6 +155,8 @@ impl App {
 
     /// Back from the open item to the list, on its row.
     pub fn close_deleted(&mut self) {
+        // Nor does it stay over the list the person comes back to.
+        self.trash.error = None;
         self.trash.item_seq += 1;
         self.trash.opening = None;
         self.trash.set_shown(None);

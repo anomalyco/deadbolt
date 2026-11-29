@@ -438,6 +438,31 @@ fn switching_a_new_items_type_keeps_focus_and_ctrl_tab_working() {
     assert_eq!(r.rt.state.edit.form.as_ref().unwrap().kind, "card");
 }
 
+/// ⌃⇥ while the type list is open closes it: its filter and the row it was
+/// on go with it, so the type that steps in is the only field with a caret.
+#[test]
+fn control_tab_closes_the_open_type_list() {
+    let mut r = rig("vault");
+    r.command('n');
+    assert!(r.rt.state.types_open() && r.rt.state.edit.types.filter.focused);
+    r.type_text("api");
+    assert_eq!(r.rt.state.edit.types.filter.text.as_str(), "api");
+    r.press(Key::Tab, ctrl());
+    assert!(!r.rt.state.types_open(), "the list closes with the step");
+    let types = &r.rt.state.edit.types;
+    assert!(types.filter.text.is_empty(), "the filter is cleared");
+    assert!(!types.filter.focused, "its caret goes");
+    assert_eq!(types.active, 0, "the row it was on goes too");
+    let form = r.rt.state.edit.form.as_ref().unwrap();
+    assert_eq!(form.kind, "note", "login steps to note");
+    assert!(form.name.focused);
+    assert!(!r.rt.state.search.focused);
+    assert!(
+        form.fields.iter().all(|f| !f.edit.focused),
+        "one caret, in the name"
+    );
+}
+
 #[test]
 fn a_new_login_saves_and_is_selected() {
     let mut r = rig("vault");
@@ -470,7 +495,10 @@ fn a_new_login_saves_and_is_selected() {
             _ => None,
         })
         .expect("its values are fetched");
-    assert!(sent.iter().any(|j| matches!(j, Job::List { .. })));
+    assert!(
+        !sent.iter().any(|j| matches!(j, Job::List { .. })),
+        "the daemon's Change::Items refetches the list"
+    );
     assert!(r.rt.state.editing(), "the form stays until they land");
 
     let mut item = info(id, "login", "Linear 2");
@@ -504,6 +532,44 @@ fn save_new_login(r: &mut Rig, password: Option<&str>) -> u64 {
     r.type_text("Linear");
     r.command('s');
     r.take_create().0
+}
+
+/// A save patches the list it already has and asks for the item's values.
+/// The daemon streams `Change::Items` behind every write, and that refetches
+/// the list, so the form asking for one too would be a second, identical one.
+#[test]
+fn a_save_leaves_the_list_refresh_to_the_change() {
+    let mut r = rig("vault");
+    let seq = save_new_login(&mut r, Some("Vq7#mRz2!pKx9@wLt4&nBe8z"));
+    let id = "9e9e0000000000000000000000000000";
+    r.reply(Done::Saved {
+        seq,
+        result: Ok(info(id, "login", "Linear")),
+    });
+    let sent = r.sent();
+    assert!(
+        sent.iter()
+            .any(|j| matches!(j, Job::Get { id: got, .. } if got == id)),
+        "its values are fetched"
+    );
+    assert!(
+        !sent.iter().any(|j| matches!(j, Job::List { .. })),
+        "no list is asked for on top of the change's own"
+    );
+    assert!(
+        r.rt.state.items.iter().any(|i| i.id == id),
+        "the list shows it at once"
+    );
+
+    // The change the daemon sends refetches it, once.
+    let vault = r.rt.state.status.clone().unwrap().vaults[0].id.clone();
+    r.reply(Done::Changed(Change::Items { vault }));
+    let lists = r
+        .sent()
+        .into_iter()
+        .filter(|j| matches!(j, Job::List { .. }))
+        .count();
+    assert_eq!(lists, 1, "one list, from the change");
 }
 
 /// The saved item lands: listed, selected and fetched. The fetch's tag.

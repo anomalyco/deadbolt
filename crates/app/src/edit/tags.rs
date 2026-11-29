@@ -106,6 +106,7 @@ impl App {
             return;
         };
         form.tag_active = None;
+        form.tag_suggest = true;
         form.problem = None;
         form.nudge = false;
         if !form.tag_input.text.contains(',') {
@@ -148,6 +149,7 @@ impl App {
         match push_clean_tag(&mut form.tags, &chosen) {
             Ok(_) => {
                 form.tag_input.clear();
+                form.tag_suggest = true;
                 form.tag_active = None;
                 form.problem = None;
                 form.nudge = false;
@@ -168,6 +170,7 @@ impl App {
             Ok(_) => {
                 form.tag_input.clear();
                 form.tag_input.focused = true;
+                form.tag_suggest = true;
                 form.tag_active = None;
                 form.problem = None;
                 form.nudge = false;
@@ -216,6 +219,7 @@ impl App {
             if plain && matches!(ev.key, Key::Down | Key::Up) && !found.is_empty() {
                 if let Some(form) = self.edit.form.as_mut() {
                     let len = found.len();
+                    form.tag_suggest = true;
                     form.tag_active = Some(match (ev.key == Key::Down, form.tag_active) {
                         (true, None) => 0,
                         (false, None) => len - 1,
@@ -228,12 +232,16 @@ impl App {
             if plain && matches!(ev.key, Key::Enter | Key::Tab) {
                 return self.commit_tag_input();
             }
+            // Esc puts the suggestions away first, whether or not a row is
+            // lit: the form and what was typed stay. Once they're away, Esc
+            // is the form's again.
             if plain
                 && ev.key == Key::Escape
                 && !found.is_empty()
-                && let Some(form) = self.edit.form.as_mut()
-                && form.tag_active.take().is_some()
+                && let Some(form) = self.edit.form.as_mut().filter(|f| f.tag_suggest)
             {
+                form.tag_active = None;
+                form.tag_suggest = false;
                 return true;
             }
         }
@@ -245,7 +253,7 @@ pub fn field(s: &App, k: &Kit, f: &Form, layer: &mut Vec<El>) -> El {
     let problem_text = f.problem_for("tags");
     let invalid = problem_text.is_some();
     let found = suggestions(s, f);
-    let open = f.tag_input.focused && !f.saving && !found.is_empty();
+    let open = f.tag_input.focused && !f.saving && f.tag_suggest && !found.is_empty();
 
     let mut chips = row().key("tag-chips").w_full().flex_wrap().gap(6.0);
     for (i, tag) in f.tags.iter().enumerate() {
@@ -344,6 +352,7 @@ pub fn field(s: &App, k: &Kit, f: &Form, layer: &mut Vec<El>) -> El {
             .on_close(|s: &mut App| {
                 if let Some(form) = s.edit.form.as_mut() {
                     form.tag_active = None;
+                    form.tag_suggest = false;
                 }
             })
             .child(

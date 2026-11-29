@@ -645,6 +645,86 @@ fn clicking_the_shortcut_recorder_syncs_row_selection_and_clears_focus() {
     assert_eq!(rt.state.nav.row, before + 1);
 }
 
+/// The Security view has the item's place. ⌘K must not open a palette whose
+/// item actions would only no-op there, and ⌘D must not act on the item
+/// behind the pane; ⇧⌘H closes it, and the palette is back.
+#[test]
+fn security_keeps_the_item_actions_to_the_items_place() {
+    use deadbolt_app::palette::{self, Action};
+    let mut rt = scene("vault-risk");
+    rt.update(|s, _| s.open_security());
+    settle(&mut rt, 0.1);
+    assert!(rt.state.security_open());
+    let favorite = rt.state.selected_item().unwrap().favorite;
+
+    command(&mut rt, 'k');
+    assert!(rt.state.nav.palette.is_none(), "no palette over Security");
+    command(&mut rt, 'd');
+    assert_eq!(
+        rt.state.selected_item().unwrap().favorite,
+        favorite,
+        "⌘D does nothing behind the Security view"
+    );
+
+    let actions = palette::actions(&rt.state);
+    for gone in [Action::Favorite, Action::Edit, Action::Delete] {
+        assert!(
+            !actions.contains(&gone),
+            "{gone:?} isn't offered over Security: {actions:?}"
+        );
+    }
+    assert!(actions.contains(&Action::Security));
+
+    let shift_cmd = Mods {
+        cmd: true,
+        shift: true,
+        ..Mods::default()
+    };
+    press(&mut rt, Key::Command('h'), shift_cmd);
+    assert!(!rt.state.security_open(), "⇧⌘H closes it");
+    command(&mut rt, 'k');
+    assert!(
+        rt.state.nav.palette.is_some(),
+        "the palette is back in the item's place"
+    );
+}
+
+/// The rows change with the daemon (Touch ID, the installer). When one goes
+/// under the keys, the highlight moves to the last row that still shows
+/// rather than drawing on nothing.
+#[test]
+fn a_shorter_settings_page_keeps_its_highlight() {
+    let mut rt = scene("settings-touch-id");
+    assert!(rt.state.settings_open(), "the scene opens Settings");
+    let rows = deadbolt_app::settings::rows(&rt.state);
+    let last = rows.len() - 1;
+    rt.update(move |s, _| s.nav.row = last);
+    settle(&mut rt, 0.1);
+    let lit = |rt: &Runtime<App>, key: &str| {
+        rt.elements()
+            .into_iter()
+            .rfind(|e| e.key.as_deref() == Some(key))
+            .map(|e| e.fill.a)
+            .unwrap_or(0.0)
+    };
+    assert!(lit(&rt, "set-keyboard-row") > 0.0, "the last row is lit");
+
+    // Touch ID leaves the list: one row fewer, and the keys' row is past it.
+    rt.update(|s, _| {
+        if let Some(status) = &mut s.status {
+            status.touch_id_available = false;
+        }
+    });
+    settle(&mut rt, 0.2);
+    let shorter = deadbolt_app::settings::rows(&rt.state);
+    assert_eq!(shorter.len(), rows.len() - 1);
+    assert!(rt.state.nav.row >= shorter.len(), "the keys' row went");
+    assert!(
+        lit(&rt, "set-keyboard-row") > 0.0,
+        "the highlight stays on a row that shows"
+    );
+}
+
 #[test]
 fn control_tab_picks_the_new_items_type() {
     let mut rt = scene("vault");

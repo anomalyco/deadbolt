@@ -471,6 +471,12 @@ impl App {
         }
         o.cancelled = true;
         o.worker.cancel();
+        // Nothing was ever shown or shared at this step: go back now rather
+        // than leaving a dead card up until the worker's reply.
+        if o.step == Step::Code && o.code.is_none() && o.pairing.is_none() {
+            o.cancelled = false;
+            o.step = Step::Join;
+        }
     }
 
     /// Copies `deadbolt approve <code>`, the command to run on the other device.
