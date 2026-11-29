@@ -33,6 +33,12 @@ describe("rpIdFor", () => {
     expect(at("https://github.io")).toBeNull()
   })
 
+  test("never a single label that isn't localhost, or a parent of an IP literal", () => {
+    expect(at("https://intranet")).toBeNull()
+    expect(at("https://intranet", "intranet")).toBeNull()
+    expect(at("http://127.0.0.1:3000", "0.0.1")).toBeNull()
+  })
+
   test("never another site, a lookalike, an IP or an insecure page", () => {
     expect(at("https://example.com", "evil.com")).toBeNull()
     expect(at("https://example.com", "login.example.com")).toBeNull()
@@ -54,6 +60,7 @@ describe("parseOptions", () => {
       userVerification: "preferred",
       mediation: undefined,
       timeout: 60_000,
+      hasUnsupportedExtensions: false,
     })
     expect(parseOptions("get", { challenge: "" })).toBeNull()
     expect(parseOptions("get", { challenge: CHALLENGE, rpId: 3 })).toBeNull()
@@ -247,6 +254,64 @@ describe("rpId", () => {
     fake.frames["1:0"] = { url: "https://www.elsewhere.com/", documentId: "top-doc" }
     const sender = pageSender({ url: "https://www.elsewhere.com/", origin: "https://www.elsewhere.com" })
     expect(await call("get", sender, 1, get({ rpId: "elsewhere.com" }))).toEqual({ error: { name: "SecurityError", message: expect.any(String) } })
+  })
+})
+
+describe("client extensions", () => {
+  test("a call asking for outputs Deadbolt doesn't make is the browser's, before anything is asked", async () => {
+    expect(await call("get", pageSender(), 1, get({ hasUnsupportedExtensions: true }))).toEqual({ fallback: true })
+    expect(await call("create", pageSender(), 2, create({ hasUnsupportedExtensions: true }))).toEqual({ fallback: true })
+    expect(h.requests).toEqual([])
+    expect(passkeys.prompt(1)).toBeUndefined()
+  })
+})
+
+describe("origins Deadbolt has no relying party id for", () => {
+  /** A call from the top page at `url`, for `rpId` when given. */
+  const at = (url: string, rpId?: string) => {
+    fake.frames["1:0"] = { url, documentId: "top-doc" }
+    return call("get", pageSender({ url, origin: new URL(url).origin }), 1, get(rpId === undefined ? {} : { rpId }))
+  }
+
+  test("an IP literal is the browser's, its rpId left out or its own host", async () => {
+    expect(await at("http://127.0.0.1:3000/")).toEqual({ fallback: true })
+    expect(await at("http://127.0.0.1:3000/", "127.0.0.1")).toEqual({ fallback: true })
+    expect(await at("http://[::1]:3000/", "[::1]")).toEqual({ fallback: true })
+    expect(await at("https://192.168.1.10/")).toEqual({ fallback: true })
+    expect(h.requests).toEqual([])
+  })
+
+  test("a single label that isn't localhost is too, as the daemon has no site for it", async () => {
+    expect(await at("https://intranet/")).toEqual({ fallback: true })
+    expect(await at("https://intranet/", "intranet")).toEqual({ fallback: true })
+    // Another site's rpId on one is still a SecurityError.
+    expect(await at("https://intranet/", "example.com")).toEqual({ error: { name: "SecurityError", message: expect.any(String) } })
+    expect(h.requests).toEqual([])
+  })
+
+  test("an IP literal's own host's labels never name it", async () => {
+    // 0.0.1 is a suffix of 127.0.0.1 as a string, but no parent domain of it.
+    expect(await at("http://127.0.0.1:3000/", "0.0.1")).toEqual({ error: { name: "SecurityError", message: expect.any(String) } })
+    expect(h.requests).toEqual([])
+  })
+
+  test("a host with no site of its own is too", async () => {
+    expect(await at("https://github.io/")).toEqual({ fallback: true })
+    expect(await at("https://github.io/", "github.io")).toEqual({ fallback: true })
+    expect(h.requests).toEqual([])
+  })
+
+  test("a .test dev server is Deadbolt's own, not a SecurityError", async () => {
+    // Nothing the site allows: the listing runs and the browser gets the call.
+    fake.frames["1:0"] = { url: "http://app.test:3000/login", documentId: "top-doc" }
+    expect(await call("get", pageSender({ url: "http://app.test:3000/login", origin: "http://app.test:3000" }), 1, get({ rpId: "app.test", allow: ["b3RoZXI"] }))).toEqual({ fallback: true })
+    expect(kinds()).toEqual(["passkey-list"])
+  })
+
+  test("another site's rpId on one of those origins is still a SecurityError", async () => {
+    expect(await at("http://127.0.0.1:3000/", "evil.com")).toEqual({ error: { name: "SecurityError", message: expect.any(String) } })
+    expect(await at("https://github.io/", "example.com")).toEqual({ error: { name: "SecurityError", message: expect.any(String) } })
+    expect(h.requests).toEqual([])
   })
 })
 
@@ -715,6 +780,15 @@ describe("user verification", () => {
     expect(passkeys.prompt(1)).toBeUndefined()
   })
 
+  test("a registration while the chain runs is the browser's, and doesn't end the chain", async () => {
+    const ended = chained(true)
+    // The provider page asks for a passkey right after signing in ("create a passkey?"): not the chain's call.
+    expect(await call("create", pageSender(), 1, create())).toEqual({ fallback: true })
+    expect(ended).toEqual([])
+    expect(kinds()).toEqual([])
+    expect(passkeys.prompt(1)).toBeUndefined()
+  })
+
   test.each([[false, "preferred"], [true, "discouraged"], [false, "discouraged"]] as const)("canVerify %p and %s: the chain ends and the usual prompt asks", async (canVerify, userVerification) => {
     const ended = chained(canVerify)
     const reply = call("get", pageSender(), 1, get({ userVerification }))
@@ -967,6 +1041,35 @@ describe("the page channel", () => {
     expect(serializeGet({ publicKey: { challenge: new Uint8Array(16), allowCredentials: 5 } }).allow).toBeNull()
     const many = Array.from({ length: 100 }, () => ({ type: "public-key", id }))
     expect(serializeCreate({ publicKey: { challenge: new Uint8Array(16), user: { id }, excludeCredentials: many } }).exclude).toHaveLength(100)
+  })
+
+  test("the hook says whether the page asked for client extension outputs Deadbolt doesn't make", () => {
+    /** A public key with `extensions` as given (own keys read once here), and whether both serializers say so. */
+    const at = (extensions: unknown) => {
+      const publicKey = extensions === undefined ? { challenge: new Uint8Array(16) } : { challenge: new Uint8Array(16), extensions }
+      return [serializeGet({ publicKey }).hasUnsupportedExtensions, serializeCreate({ publicKey: { ...publicKey, user: { id: new Uint8Array(2) } } }).hasUnsupportedExtensions]
+    }
+    expect(at(undefined)).toEqual([false, false])
+    expect(at(null)).toEqual([false, false])
+    expect(at({})).toEqual([false, false])
+    // credProps is the one Deadbolt answers.
+    expect(at({ credProps: true })).toEqual([false, false])
+    expect(at({ prf: {} })).toEqual([true, true])
+    expect(at({ appid: "https://example.com" })).toEqual([true, true])
+    expect(at({ largeBlob: { support: "required" }, credProps: true })).toEqual([true, true])
+    expect(at({ uvm: [] })).toEqual([true, true])
+    // An own key left undefined asks for nothing.
+    expect(at({ prf: undefined })).toEqual([false, false])
+    // Chrome's parseCreationOptionsFromJSON puts credProtect's default on the
+    // object whether the page named it or not: no enforcement is no ask.
+    expect(at({ credProps: true, enforceCredentialProtectionPolicy: false })).toEqual([false, false])
+    expect(at({ credProps: true, enforceCredentialProtectionPolicy: true })).toEqual([true, true])
+    expect(at({ credentialProtectionPolicy: "userVerificationRequired", enforceCredentialProtectionPolicy: true })).toEqual([true, true])
+    // What can't be read here is the browser's, never a failure of this side.
+    expect(at(Object.defineProperty({}, "prf", { enumerable: true, get() { throw new Error("no") } }))).toEqual([true, true])
+    const throwing = Object.defineProperty({}, "extensions", { get() { throw new Error("boom") } })
+    expect(serializeGet({ publicKey: throwing }).hasUnsupportedExtensions).toBe(true)
+    expect(serializeCreate({ publicKey: Object.defineProperty({}, "extensions", { get() { throw new Error("boom") } }) }).hasUnsupportedExtensions).toBe(true)
   })
 
   test("the hook keeps the first offered port, and the page never sees it", async () => {

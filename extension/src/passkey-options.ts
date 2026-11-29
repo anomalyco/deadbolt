@@ -63,6 +63,38 @@ const algorithms = (list: unknown) => {
 const text = (v: unknown) => (typeof v === "string" ? v : undefined)
 const num = (v: unknown) => (typeof v === "number" ? v : undefined)
 
+/**
+ * Whether the page asked for client extension outputs Deadbolt doesn't make:
+ * `prf`, `appid`, `largeBlob`, `uvm`, credProtect's enforcement, or anything
+ * but `credProps` (which it answers). A credential without them is broken
+ * for the page, so it goes to the browser's own authenticator instead.
+ *
+ * Only a non-null object with an own enumerable key counts, one whose value
+ * isn't `undefined`, and a getter that throws reads as asked for: the page
+ * wanted something this can't read. credProtect's own default is no ask at
+ * all, and Chrome's `parseCreationOptionsFromJSON` puts it on the object
+ * whether the page named it or not.
+ */
+function unsupportedExtensions(publicKey: any): boolean {
+  let extensions: unknown
+  try {
+    extensions = publicKey?.extensions
+  } catch {
+    return true
+  }
+  if (typeof extensions !== "object" || extensions === null) return false
+  try {
+    for (const [key, value] of Object.entries(extensions)) {
+      if (key === "credProps" || value === undefined) continue
+      if (key === "enforceCredentialProtectionPolicy" && value === false) continue
+      return true
+    }
+  } catch {
+    return true
+  }
+  return false
+}
+
 export function serializeGet(options: any) {
   const pk = options.publicKey
   return {
@@ -72,6 +104,7 @@ export function serializeGet(options: any) {
     userVerification: text(pk.userVerification),
     mediation: text(options.mediation),
     timeout: num(pk.timeout),
+    hasUnsupportedExtensions: unsupportedExtensions(pk),
   }
 }
 
@@ -87,5 +120,6 @@ export function serializeCreate(options: any) {
     userVerification: text(select.userVerification),
     attachment: text(select.authenticatorAttachment),
     timeout: num(pk.timeout),
+    hasUnsupportedExtensions: unsupportedExtensions(pk),
   }
 }

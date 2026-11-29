@@ -315,15 +315,19 @@ function paint(reply: PopupReply | null, changed: boolean) {
   const status: Status = reply?.status ?? { state: "disconnected", message: "The extension's background worker didn't answer." }
   const body = settingsOpen ? settingsBody() : (statusBody(status) ?? (reply ? siteBody(reply) : null))
 
-  // Status pushes re-render; skip it when nothing visible changed.
-  const key = JSON.stringify([status, reply?.site, reply?.accounts, reply?.unfillable, reply?.error, reply?.offer, reply?.passkey, reply?.savingOff, settingsOpen, icons.menu, icons.vault])
+  // Status pushes re-render; skip it when nothing visible changed. The tab and
+  // the page's host count: switching tabs, or a host-only page (no site yet),
+  // is another popup's worth of rows.
+  const key = JSON.stringify([tabId, status, reply?.site, reply?.host, reply?.accounts, reply?.unfillable, reply?.error, reply?.offer, reply?.passkey, reply?.savingOff, settingsOpen, icons.menu, icons.vault])
   if (key === rendered && !changed) return
   const first = rendered === ""
   rendered = key
 
-  // Locked and not set up already have an Open Deadbolt button.
-  const hasOpen = status.state === "locked" || status.state === "not-set-up"
-  const open = hasOpen ? null : h("button", { class: "link", type: "button" }, "Open Deadbolt", icon("arrow"))
+  // "Open Deadbolt" asks the host over its native port, which a missing or
+  // unreachable helper never answers (bg/host.ts openApp): those states say
+  // how to install it instead. Locked and not set up have their own button.
+  const canOpen = status.state !== "not-installed" && status.state !== "disconnected" && status.state !== "locked" && status.state !== "not-set-up"
+  const open = canOpen ? h("button", { class: "link", type: "button" }, "Open Deadbolt", icon("arrow")) : null
   open?.addEventListener("click", () => void openApp())
   const oldBody = root.querySelector<HTMLElement>(".body")
   const oldTop = oldBody?.offsetTop ?? 0

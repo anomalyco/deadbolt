@@ -80,6 +80,9 @@ pub async fn run(paths: Paths, origin: &str) -> Result<()> {
         }
     };
     watcher.abort();
+    // Stdin EOF ends every ceremony this connection had going: Touch ID
+    // mustn't stay up for a browser that has gone.
+    drop(host);
     drop(frames);
     let written = writer.await?;
     served.and(written)

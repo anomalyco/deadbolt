@@ -48,16 +48,33 @@ window.addEventListener(
   true,
 )
 
+/** The page's `credProps` ask, read safely: a getter that throws answers nothing, never fails a made passkey. */
+function asksCredProps(options: any): boolean {
+  try {
+    return !!options.publicKey.extensions?.credProps
+  } catch {
+    return false
+  }
+}
+
 function ask(op: "get" | "create", payload: unknown, signal?: AbortSignal): Promise<any> {
   const id = ++seq
   return new Promise((resolve, reject) => {
-    waiting.set(id, { resolve, reject })
-    port!.postMessage({ id, op, payload })
-    signal?.addEventListener("abort", () => {
+    // The page's signal is heard only while the call runs: a listener left on
+    // it after the answer would pile up on a page that reuses one signal.
+    const abort = () => {
+      signal?.removeEventListener("abort", abort)
       if (!waiting.delete(id)) return
       port?.postMessage({ id, op: "cancel" })
-      reject(signal.reason ?? new DOMException("The operation was aborted.", "AbortError"))
-    })
+      reject(signal?.reason ?? new DOMException("The operation was aborted.", "AbortError"))
+    }
+    const settled = <T>(settle: (v: T) => void) => (v: T) => {
+      signal?.removeEventListener("abort", abort)
+      settle(v)
+    }
+    waiting.set(id, { resolve: settled(resolve), reject: settled(reject) })
+    port!.postMessage({ id, op, payload })
+    signal?.addEventListener("abort", abort)
   })
 }
 
@@ -168,7 +185,7 @@ if (proto && !proto[marker]) {
     return (async () => {
       const r = await ask(kind, payload, options.signal)
       if (r?.fallback) return native()
-      return credential(kind, r, kind === "create" && !!options.publicKey.extensions?.credProps)
+      return credential(kind, r, kind === "create" && asksCredProps(options))
     })()
   }
 

@@ -112,6 +112,82 @@ test("the extension and the browser get the same once-read list, whole", async (
   expect([allow.reads.count, exclude.reads.count, params.reads.count]).toEqual([1, 1, 1])
 })
 
+test("the page's abort listener goes when the call settles, and still ends it while it runs", async () => {
+  const { credentials, offer } = await hooked()
+  const port = offer()
+  const asked: any[] = []
+  port.onmessage = (e) => {
+    if (e.data.op === "ack") return
+    asked.push(e.data)
+  }
+  const listeners = new Set<() => void>()
+  const pageSignal = () => ({
+    aborted: false,
+    reason: undefined as unknown,
+    addEventListener: (_: string, listener: () => void) => void listeners.add(listener),
+    removeEventListener: (_: string, listener: () => void) => void listeners.delete(listener),
+  })
+  // Still running: the page's abort ends it, and the extension is told to cancel.
+  const signal = pageSignal()
+  const running = credentials.get({ publicKey: { challenge: CHALLENGE }, signal })
+  // The port hears it at once; the page's signal is held from the call's start.
+  expect(listeners.size).toBe(1)
+  await Bun.sleep(5)
+  expect(asked.map((m) => m.op)).toEqual(["get"])
+  signal.aborted = true
+  for (const listener of [...listeners]) listener()
+  expect(await running.catch((e: Error) => e.name)).toBe("AbortError")
+  await Bun.sleep(5)
+  expect(asked.map((m) => m.op)).toEqual(["get", "cancel"])
+  // Settled by an answer: nothing of the page's signal stays behind, for a get or a create.
+  port.onmessage = (e) => {
+    if (e.data.op !== "ack") port.postMessage({ id: e.data.id, ok: true, result: { fallback: true } })
+  }
+  expect(await credentials.get({ publicKey: { challenge: CHALLENGE }, signal: pageSignal() })).toBe("native")
+  expect(listeners.size).toBe(0)
+  expect(await credentials.create({ publicKey: { challenge: CHALLENGE, user, pubKeyCredParams: [] }, signal: pageSignal() })).toBe("native")
+  expect(listeners.size).toBe(0)
+  port.close()
+})
+
+test("a page's extensions getter that throws never fails a passkey Deadbolt made", async () => {
+  const { credentials, offer } = await hooked()
+  const port = offer()
+  port.onmessage = (e) => {
+    if (e.data.op === "ack") return
+    port.postMessage({
+      id: e.data.id,
+      ok: true,
+      result: {
+        credentialId: "AQID",
+        clientDataJSON: b64(new Uint8Array([123, 125])),
+        attestationObject: "YW8",
+        authenticatorData: "YWQ",
+        publicKey: "cGs",
+      },
+    })
+  }
+  const publicKey = Object.defineProperty({ challenge: CHALLENGE, user, pubKeyCredParams: [] }, "extensions", {
+    get() {
+      throw new Error("the page's own getter")
+    },
+  })
+  const cred = (await credentials.create({ publicKey })) as unknown as PublicKeyCredential
+  expect(cred.id).toBe("AQID")
+  // Nothing of credProps was read, so nothing claims it.
+  expect(cred.getClientExtensionResults()).toEqual({})
+  // And with credProps itself throwing, the same.
+  const credProps = Object.defineProperty({}, "credProps", {
+    enumerable: true,
+    get() {
+      throw new Error("the page's own getter")
+    },
+  })
+  const again = (await credentials.create({ publicKey: { challenge: CHALLENGE, user, pubKeyCredParams: [], extensions: credProps } })) as unknown as PublicKeyCredential
+  expect(again.getClientExtensionResults()).toEqual({})
+  port.close()
+})
+
 test("options the hook can't read are the browser's to refuse", async () => {
   const { credentials, native } = await hooked()
   const boom = new Error("page iterator threw")

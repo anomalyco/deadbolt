@@ -8,11 +8,13 @@ import { Forms } from "./bg/forms"
 import { fromExtensionPage } from "./bg/frames"
 import { Host } from "./bg/host"
 import { Learner } from "./bg/learn"
+import { TopPages } from "./bg/pages"
 import { Passkeys } from "./bg/passkeys"
 import { Recipes } from "./bg/recipes"
 import { Reloader } from "./bg/reload"
 import { Saver } from "./bg/save"
 import { SignInWith } from "./bg/signinwith"
+import { senderOrigin } from "./bg/site"
 import { ProviderChain } from "./bg/provider-chain"
 import { SiteIcons } from "./bg/site-icons"
 import { UniversalSignIn } from "./bg/universal"
@@ -35,6 +37,12 @@ const forms = new Forms(host)
 const siteIcons = new SiteIcons(host)
 const universal = new UniversalSignIn(host, autofill, (tabId) => saver.pending(tabId) !== undefined, providers)
 autofill.signedOut = (target) => universal.signedOutNow(target)
+// An app's own navigation (history.pushState) is a new page without a
+// document load: the corner offer and the capture belong to the one before it.
+const pages = new TopPages({
+  offer: (tabId) => void universal.closeTab(tabId),
+  visited: (tabId, url) => saver.navigated(tabId, url),
+})
 providers.submitIdentifier = (target, username, form, signal) => autofill.submitIdentifier(target, username, form, signal)
 providers.onStart = (tabId) => { void autofill.stopAutomatic(tabId) }
 saver.formFrames = (tabId) => forms.reported(tabId)
@@ -214,6 +222,13 @@ async function handle(message: ToBackground, sender: chrome.runtime.MessageSende
 
 chrome.runtime.onMessage.addListener((message: ToBackground, sender, respond) => {
   if (typeof message?.type !== "string" || !message.type.startsWith("db:") || message.type === ("db:status" as string)) return
+  // A worker that just woke for a page's own message has no record of the tab's
+  // top page: take this one, so the page's next history move is measured from it
+  // and a re-render of the same URL isn't a new page (see bg/pages.ts).
+  if ((sender.frameId ?? 0) === 0 && sender.tab?.id !== undefined) {
+    const url = senderOrigin(sender)?.href
+    if (url) pages.seen(sender.tab.id, url)
+  }
   handle(message, sender).then(
     (reply) => {
       respond(reply ?? null)
@@ -238,6 +253,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   saver.forgetTab(tabId)
   signInWith.forgetTab(tabId)
   learner.forgetTab(tabId)
+  pages.forget(tabId)
   // A closed tab's menu, offer or ceremony is done: the next idle boundary for a waiting reload.
   void reloader.idle()
 })
@@ -249,6 +265,7 @@ chrome.webNavigation.onCommitted.addListener((d) => {
   // A page back from the back/forward cache has no DOMContentLoaded: it's told here.
   void learner.loaded(d)
   if (d.frameId === 0) {
+    pages.committed(d.tabId, d.url)
     recipes.forgetTab(d.tabId)
     void universal.closeTab(d.tabId)
     saver.navigated(d.tabId, d.url, d.transitionType)
@@ -270,6 +287,9 @@ chrome.webNavigation.onHistoryStateUpdated.addListener((d) => {
   learner.navigated(d)
   if (providers.active(d.tabId)) { providers.navigated(d); void providers.loaded(d) }
   else void signInWith.loaded(d)
+  // The top page moved without loading a document: its corner offer and any
+  // capture waiting to be judged are the page before it's (see bg/pages.ts).
+  pages.moved(d)
 })
 
 void host.connect()
