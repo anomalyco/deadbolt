@@ -113,9 +113,25 @@ public struct FileIdentityHashStore: IdentityHashPersisting {
     }
 }
 
-public struct IdentitySyncer: Sendable {
+public final class IdentitySyncer: @unchecked Sendable {
     public let store: any IdentityStoreProviding
     public let hashStore: any IdentityHashPersisting
+
+    /// Guards `state`, and is never held across an `await`.
+    private let lock = NSLock()
+    private var state = State()
+
+    private struct State {
+        /// The last sync queued: the next one waits for it, so two can't
+        /// interleave their reads and writes (or their hashes).
+        var tail: Task<Bool, Never>?
+        /// Every sync still running or queued, by id: a dismissal ends all of
+        /// them, not only the last one queued.
+        var active: [UUID: Task<Bool, Never>] = [:]
+        /// Bumped by `cancelInFlightWork`: a sync that began before it writes
+        /// nothing.
+        var generation = 0
+    }
 
     public init(
         store: any IdentityStoreProviding = SystemIdentityStoreAdapter(),
@@ -125,14 +141,86 @@ public struct IdentitySyncer: Sendable {
         self.hashStore = hashStore
     }
 
+    private func withState<T>(_ body: (inout State) -> T) -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return body(&state)
+    }
+
+    /// Whether this sync may still write: its task is alive and no dismissal
+    /// ended it.
+    private func isCurrent(_ generation: Int) -> Bool {
+        !Task.isCancelled && withState { $0.generation == generation }
+    }
+
     /// Syncs `ASCredentialIdentityStore` from `autofill-identities` when the
     /// store is enabled and `reportedHash` differs from the last synced hash.
     /// Pass `reportedHash: nil` to force a check against the daemon.
+    ///
+    /// One sync at a time: a call that arrives while one runs waits for it,
+    /// then checks its own hash, so an older snapshot can never write its
+    /// hash over a newer one.
     @discardableResult
     public func syncIfNeeded(
         client: any AutofillDaemonClient,
         reportedHash: String? = nil,
         timeout: TimeInterval = 5.0
+    ) async -> Bool {
+        let id = UUID()
+        let task = withState { state -> Task<Bool, Never> in
+            let previous = state.tail
+            let generation = state.generation
+            let task = Task { [weak self] in
+                // Queued behind the last sync: its read and its write are
+                // both done before this one looks at the store.
+                _ = await previous?.value
+                guard let self, self.isCurrent(generation) else { return false }
+                return await self.sync(
+                    client: client,
+                    reportedHash: reportedHash,
+                    timeout: timeout,
+                    generation: generation
+                )
+            }
+            state.tail = task
+            state.active[id] = task
+            return task
+        }
+        // Forget this sync once it ends, so a long-lived extension's list of
+        // in-flight work stays bounded. The last one out leaves no tail.
+        defer {
+            withState { state in
+                state.active[id] = nil
+                if state.active.isEmpty {
+                    state.tail = nil
+                }
+            }
+        }
+        // A caller that is cancelled (the view went away) ends its own sync
+        // too, not only a dismissal.
+        return await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
+    /// Ends the sync running now and every one queued: a dismissed picker
+    /// must not write an identity hash that the next screen already replaced.
+    public func cancelInFlightWork() {
+        withState { state in
+            state.generation += 1
+            for task in state.active.values {
+                task.cancel()
+            }
+        }
+    }
+
+    private func sync(
+        client: any AutofillDaemonClient,
+        reportedHash: String?,
+        timeout: TimeInterval,
+        generation: Int
     ) async -> Bool {
         guard await store.isEnabled() else {
             hashStore.clearHash()
@@ -146,7 +234,8 @@ public struct IdentitySyncer: Sendable {
             timeout: timeout,
             handle: nil
         ),
-            case let .autofillIdentities(snapshot) = reply
+            case let .autofillIdentities(snapshot) = reply,
+            isCurrent(generation)
         else {
             return false
         }
@@ -155,6 +244,9 @@ public struct IdentitySyncer: Sendable {
         }
         do {
             try await store.replacePasswordIdentities(snapshot.passwords)
+            // The write can take a while: if a dismissal or a newer sync
+            // happened meanwhile, that snapshot owns the hash, not this one.
+            guard isCurrent(generation) else { return false }
             hashStore.writeHash(snapshot.identitiesHash)
             return true
         } catch {

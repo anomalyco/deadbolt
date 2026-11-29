@@ -740,6 +740,9 @@ public final class AutoFillControllerModel {
         activeCall = nil
         currentTask?.cancel()
         currentTask = nil
+        // An identity sync this screen started must not write its hash after
+        // the next screen's sync already replaced it.
+        identitySyncer?.cancelInFlightWork()
     }
 
     private func refreshLockedScreen() {

@@ -32,16 +32,16 @@ async fn start(dir: &Path, loaded: Loaded) -> Arc<Daemon> {
     )
     .await
     .unwrap();
-    *daemon.session.lock().unwrap() = Some(Session::new(loaded, node));
+    *daemon.session.lock().unwrap() = Some(Session::new(loaded, node, daemon.next_epoch()));
     daemon
 }
 
-async fn device(dir: &Path, seed: u8) -> Arc<Daemon> {
+pub(super) async fn device(dir: &Path, seed: u8) -> Arc<Daemon> {
     drop(crate::disk::init_with_params(dir, b"test", &[seed; 32], FAST).unwrap());
     start(dir, Loaded::open(dir, b"test").unwrap()).await
 }
 
-fn webdav(name: &str) -> RemoteInput {
+pub(super) fn webdav(name: &str) -> RemoteInput {
     RemoteInput::Webdav {
         url: url(name),
         username: None,
@@ -72,7 +72,7 @@ fn changing_s3_addressing_changes_the_anchor_target() {
     assert_ne!(before, super::target(&vault, &saved));
 }
 
-fn login(daemon: &Daemon, vault: VaultId, i: usize) {
+pub(super) fn login(daemon: &Daemon, vault: VaultId, i: usize) {
     daemon
         .with(|s| {
             let fields = [

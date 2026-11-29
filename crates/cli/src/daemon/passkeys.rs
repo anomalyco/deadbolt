@@ -566,7 +566,7 @@ pub(super) mod tests {
             )
             .await
             .unwrap();
-            *daemon.session.lock().unwrap() = Some(Session::new(loaded, node));
+            *daemon.session.lock().unwrap() = Some(Session::new(loaded, node, daemon.next_epoch()));
             Fixture {
                 daemon,
                 key: *key,

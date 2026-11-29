@@ -591,7 +591,11 @@ mod tests {
         )
         .await
         .unwrap();
-        *daemon.session.lock().unwrap() = Some(super::super::session::Session::new(loaded, node));
+        *daemon.session.lock().unwrap() = Some(super::super::session::Session::new(
+            loaded,
+            node,
+            daemon.next_epoch(),
+        ));
         daemon
     }
 

@@ -25,11 +25,33 @@ use crate::protocol::MAX_LINE;
 /// trying again.
 const ACCEPT_RETRY: Duration = Duration::from_millis(50);
 
+/// The most bytes a Unix socket path may hold: `sun_path` is 104 bytes on
+/// macOS and 108 on Linux, a trailing NUL included, so a longer path is cut
+/// short (and binds somewhere else) or fails with a bare `ENAMETOOLONG`.
+#[cfg(target_os = "linux")]
+const SOCKET_PATH_MAX: usize = 107;
+/// See [`SOCKET_PATH_MAX`]: macOS's `sun_path`, without its NUL.
+#[cfg(not(target_os = "linux"))]
+const SOCKET_PATH_MAX: usize = macos_autofill::SUN_PATH_MAX;
+
+/// Refuses a socket path Unix can't hold ([`SOCKET_PATH_MAX`]).
+fn check_socket_path(path: &Path) -> Result<()> {
+    let len = path.as_os_str().as_encoded_bytes().len();
+    if len > SOCKET_PATH_MAX {
+        bail!(
+            "the daemon socket path {} is {len} bytes; Unix sockets allow at most {SOCKET_PATH_MAX} (check TMPDIR and HOME)",
+            path.display(),
+        );
+    }
+    Ok(())
+}
+
 /// Runs the daemon until it's stopped. `old_name`: an older build's update
 /// started it as `deadbolt agent` and waits for it at the old socket
 /// ([`legacy`]).
 pub async fn serve(paths: Paths, old_name: bool) -> Result<()> {
     harden();
+    check_socket_path(&paths.socket)?;
     let runtime = paths.socket.parent().context("socket has no parent")?;
     fs::DirBuilder::new()
         .recursive(true)
@@ -219,5 +241,30 @@ pub(super) async fn drain_connections(connections: &mut JoinSet<Result<()>>) {
     if tokio::time::timeout(DRAIN_TIMEOUT, drain).await.is_err() {
         warn!("control connections did not finish during shutdown; cancelling them");
         connections.shutdown().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+
+    /// A path at the limit is accepted; one byte over is refused by name,
+    /// instead of by the kernel's bare `ENAMETOOLONG`.
+    #[test]
+    fn a_socket_path_over_the_limit_is_refused() {
+        let at = PathBuf::from("x".repeat(SOCKET_PATH_MAX));
+        assert!(check_socket_path(&at).is_ok());
+        let over = PathBuf::from("x".repeat(SOCKET_PATH_MAX + 1));
+        let error = check_socket_path(&over).unwrap_err().to_string();
+        assert!(
+            error.contains(&format!("{} bytes", SOCKET_PATH_MAX + 1)),
+            "{error}"
+        );
+        assert!(
+            error.contains(&format!("at most {SOCKET_PATH_MAX}")),
+            "{error}"
+        );
     }
 }

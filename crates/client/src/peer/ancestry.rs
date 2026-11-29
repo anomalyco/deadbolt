@@ -33,10 +33,43 @@ pub enum Hidden {
     VisibleParent(u32),
 }
 
+/// What a pid is now: its facts, a process whose facts can't be read here,
+/// or no process at all. Only the last is safe to forget.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProcessLookup {
+    Alive(Facts),
+    /// A process exists, but its facts can't be read here: a zombie, or
+    /// another user's process under `hidepid`. Transient, so fail closed.
+    Unreadable,
+    /// No process has this pid now: it was reaped.
+    Gone,
+}
+
+impl ProcessLookup {
+    /// The facts of a live, readable process.
+    pub fn alive(self) -> Option<Facts> {
+        match self {
+            Self::Alive(facts) => Some(facts),
+            Self::Unreadable | Self::Gone => None,
+        }
+    }
+}
+
 /// Reads process [`Facts`] by pid; [`OsProcesses`] on a live machine, a
 /// table in tests.
 pub trait ProcessFacts {
     fn facts(&self, pid: u32) -> Option<Facts>;
+
+    /// What `pid` is now, for a caller that must tell a reaped process from
+    /// one it can't read. A table that only holds facts can't tell the two
+    /// apart, so its missing rows read as [`ProcessLookup::Unreadable`] and
+    /// fail closed; [`OsProcesses`] knows the difference.
+    fn lookup(&self, pid: u32) -> ProcessLookup {
+        match self.facts(pid) {
+            Some(facts) => ProcessLookup::Alive(facts),
+            None => ProcessLookup::Unreadable,
+        }
+    }
 
     /// Why `parent`, whose facts didn't read, is out of sight while its
     /// child `(child, child_start)` still names it: `None` unless that's
@@ -53,32 +86,60 @@ pub struct OsProcesses;
 impl ProcessFacts for OsProcesses {
     #[cfg(target_os = "macos")]
     fn facts(&self, pid: u32) -> Option<Facts> {
-        use deadbolt_os::process::{ZOMBIE, bsd_info, kinfo_proc};
-        if let Some(info) = bsd_info(pid) {
-            return (info.status != ZOMBIE).then_some(Facts {
-                ppid: info.ppid,
-                start: info.start,
-            });
+        self.lookup(pid).alive()
+    }
+
+    /// `ESRCH` from `proc_pidinfo` (or a pid no `c_int` can hold) is a
+    /// reaped process; `EPERM` is another user's, answered by `sysctl`; and
+    /// a zombie's facts are no proof of what it can do, so it fails closed.
+    #[cfg(target_os = "macos")]
+    fn lookup(&self, pid: u32) -> ProcessLookup {
+        use deadbolt_os::process::{Absent, ZOMBIE, bsd_info_state, kinfo_proc};
+        fn live(status: u32, ppid: u32, start: Start) -> ProcessLookup {
+            if status == ZOMBIE {
+                ProcessLookup::Unreadable
+            } else {
+                ProcessLookup::Alive(Facts { ppid, start })
+            }
         }
-        // Other users' processes (launchd, login, sshd) answer only here.
-        let info = kinfo_proc(pid)?;
-        (info.stat != ZOMBIE && u32::try_from(info.pid).ok() == Some(pid)).then_some(Facts {
-            ppid: u32::try_from(info.ppid).ok()?,
-            start: info.start,
-        })
+        match bsd_info_state(pid) {
+            Ok(info) => live(info.status, info.ppid, info.start),
+            Err(Absent::Gone) => ProcessLookup::Gone,
+            // Other users' processes (launchd, login, sshd) answer only here.
+            Err(Absent::Unreadable) => match kinfo_proc(pid) {
+                Some(info) if u32::try_from(info.pid).ok() == Some(pid) => {
+                    match u32::try_from(info.ppid) {
+                        Ok(ppid) => live(info.stat, ppid, info.start),
+                        Err(_) => ProcessLookup::Unreadable,
+                    }
+                }
+                _ => ProcessLookup::Unreadable,
+            },
+        }
     }
 
     #[cfg(target_os = "linux")]
     fn facts(&self, pid: u32) -> Option<Facts> {
+        self.lookup(pid).alive()
+    }
+
+    /// `/proc` answers `ENOENT` for a reaped pid and `EACCES` under
+    /// `hidepid`; a state this can't read, or every thread a zombie, proves
+    /// nothing about what the process may still do.
+    #[cfg(target_os = "linux")]
+    fn lookup(&self, pid: u32) -> ProcessLookup {
         // `stat` finds the name's end with `rfind(')')`, so a name holding
         // spaces or parentheses can't shift the fields after it.
         // A thread-group leader that exited while its other threads run is
         // a zombie, still alive: `stat` reads it through them.
-        let stat = super::linux::stat(pid)?;
-        Some(Facts {
-            ppid: stat.ppid,
-            start: (stat.start_ticks, 0),
-        })
+        match super::linux::state(pid) {
+            super::linux::State::Alive(stat) => ProcessLookup::Alive(Facts {
+                ppid: stat.ppid,
+                start: (stat.start_ticks, 0),
+            }),
+            super::linux::State::Unreadable => ProcessLookup::Unreadable,
+            super::linux::State::Gone => ProcessLookup::Gone,
+        }
     }
 
     #[cfg(target_os = "linux")]
@@ -468,6 +529,19 @@ mod tests {
             ControlFlow::<()>::Continue(())
         });
         assert_eq!(end, ControlFlow::Continue(WalkEnd::Unreadable { pid: 25 }));
+    }
+
+    /// The OS tells a reaped pid from one it can't read: pruning a run by
+    /// the first is safe, by the second is not.
+    #[test]
+    fn a_pid_no_process_has_is_gone() {
+        assert_eq!(OsProcesses.lookup(u32::MAX), ProcessLookup::Gone);
+        // This process has its pid, and its facts.
+        let me = std::process::id();
+        assert_eq!(
+            OsProcesses.lookup(me),
+            ProcessLookup::Alive(OsProcesses.facts(me).unwrap())
+        );
     }
 
     #[test]

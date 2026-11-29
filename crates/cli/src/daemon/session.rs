@@ -242,6 +242,9 @@ impl application::State for Loaded {
 
 pub struct Session {
     state: Loaded,
+    /// This session's place in the daemon's monotonic sequence, so an event
+    /// from an older session can never act on a newer one.
+    pub epoch: u64,
     pub node: Node,
     pub(super) sync_task: Option<super::AbortOnDrop>,
     pub(super) health_task: Option<super::AbortOnDrop>,
@@ -265,9 +268,10 @@ impl std::ops::DerefMut for Session {
 }
 
 impl Session {
-    pub fn new(loaded: Loaded, node: Node) -> Self {
+    pub fn new(loaded: Loaded, node: Node, epoch: u64) -> Self {
         Self {
             state: loaded,
+            epoch,
             node,
             sync_task: None,
             health_task: None,

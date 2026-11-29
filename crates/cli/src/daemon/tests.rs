@@ -195,7 +195,7 @@ async fn ambiguous_append_closes_the_gate_and_cannot_be_reopened_by_readiness() 
     )
     .await
     .unwrap();
-    let mut session = Session::new(loaded, node.clone());
+    let mut session = Session::new(loaded, node.clone(), daemon.next_epoch());
     let background = tokio::spawn(std::future::pending::<()>());
     let aborted = background.abort_handle();
     session.sync_task = Some(AbortOnDrop(background));
@@ -292,7 +292,7 @@ async fn quarantine_unlock_authenticates_and_replays_without_a_separate_lock() {
         .await
         .unwrap();
         let frames = loaded.vault(&id).frames().count();
-        *daemon.session.lock().unwrap() = Some(Session::new(loaded, node));
+        *daemon.session.lock().unwrap() = Some(Session::new(loaded, node, daemon.next_epoch()));
         fault.store(1, Ordering::SeqCst);
         assert!(
             daemon
@@ -359,7 +359,7 @@ async fn quarantine_explicit_lock_still_closes_the_failed_handle() {
     )
     .await
     .unwrap();
-    *daemon.session.lock().unwrap() = Some(Session::new(loaded, node));
+    *daemon.session.lock().unwrap() = Some(Session::new(loaded, node, daemon.next_epoch()));
     fault.store(1, Ordering::SeqCst);
     assert!(
         daemon
@@ -396,7 +396,7 @@ async fn locking_wakes_membership_waiters_with_the_locked_error() {
     )
     .await
     .unwrap();
-    *daemon.session.lock().unwrap() = Some(Session::new(loaded, node));
+    *daemon.session.lock().unwrap() = Some(Session::new(loaded, node, daemon.next_epoch()));
     tokio::time::pause();
     let (error, ()) = tokio::join!(
         async {
@@ -498,7 +498,7 @@ async fn local_item_commands_work_immediately_after_unlock_with_offline_peers() 
     )
     .await
     .unwrap();
-    *daemon.session.lock().unwrap() = Some(Session::new(loaded, node));
+    *daemon.session.lock().unwrap() = Some(Session::new(loaded, node, daemon.next_epoch()));
     // No startup task can open readiness: any local wait/gate is a regression.
     let (socket, _client) = UnixStream::pair().unwrap();
     let (_, write) = socket.into_split();
@@ -677,6 +677,7 @@ async fn touch_id_cannot_unlock_or_extend_a_session_with_pending_kits() {
             "test",
             biometric::CancelHandle::new(),
             *daemon.interrupts.borrow(),
+            Arc::new(AtomicBool::new(false)),
         )
         .await
         .unwrap_err();
@@ -1201,5 +1202,141 @@ async fn an_unverified_unlock_only_shortens_the_idle_timeout() {
     release.store(true, Ordering::SeqCst);
     bio_task.await.unwrap().unwrap();
     assert!(daemon.status().unlocked);
+    daemon.lock().await;
+}
+
+/// An event that arrived before a lock and a fresh unlock must not lock the
+/// session open by the time it gets `transition`.
+#[tokio::test]
+async fn a_stale_system_event_does_not_lock_a_newer_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let fast = crate::disk::KdfParams {
+        m_cost_kib: 64,
+        t_cost: 1,
+        p_cost: 1,
+    };
+    drop(Loaded::setup(dir.path(), b"test", "device", fast).unwrap());
+    let daemon = Daemon::new(test_paths(dir.path()), true, fast);
+    daemon
+        .unlock(Zeroizing::new("test".into()), None)
+        .await
+        .unwrap();
+    // The sleep or screen-lock event arrives with this session open.
+    let epoch = session_epoch(&daemon);
+    // While it waits for `transition`, a lock and a fresh unlock go by.
+    daemon.lock().await;
+    daemon
+        .unlock(Zeroizing::new("test".into()), None)
+        .await
+        .unwrap();
+    daemon.lock_if_epoch(epoch).await;
+    assert!(
+        daemon.status().unlocked,
+        "a stale event must not destroy a newer session"
+    );
+    // A sleep that ended across the same lock and unlock must not move the
+    // newer session's deadline either.
+    daemon.set_timeout(Some(3_600)).unwrap();
+    let deadline = lock(&daemon.idle).deadline;
+    daemon.advance_idle(Duration::from_secs(3_600), epoch);
+    assert_eq!(
+        lock(&daemon.idle).deadline,
+        deadline,
+        "a stale sleep must not shorten a newer session"
+    );
+    // With no lock in between, the same event locks the session it saw.
+    let epoch = session_epoch(&daemon);
+    daemon.lock_if_epoch(epoch).await;
+    assert!(!daemon.status().unlocked);
+}
+
+fn session_epoch(daemon: &Daemon) -> u64 {
+    lock(&daemon.session)
+        .as_ref()
+        .map_or(0, |session| session.epoch)
+}
+
+fn waiters(daemon: &Daemon) -> usize {
+    lock(&daemon.biometric_flight)
+        .as_ref()
+        .map_or(0, |flight| flight.waiters.load(Ordering::SeqCst))
+}
+
+fn flight_cancelled(daemon: &Daemon) -> bool {
+    lock(&daemon.biometric_flight)
+        .as_ref()
+        .is_none_or(|flight| flight.cancel.is_cancelled())
+}
+
+async fn wait_until(mut ready: impl FnMut() -> bool) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while !ready() {
+        assert!(tokio::time::Instant::now() < deadline, "timed out waiting");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+/// A caller that hangs up must not end a prompt another caller is still
+/// waiting on: the leader is its own task, and only the last waiter leaving
+/// before the store opens may cancel it.
+#[tokio::test]
+async fn a_disconnected_leader_caller_does_not_cancel_a_coalesced_waiter() {
+    let dir = tempfile::tempdir().unwrap();
+    let fast = crate::disk::KdfParams {
+        m_cost_kib: 64,
+        t_cost: 1,
+        p_cost: 1,
+    };
+    let loaded = Loaded::setup(dir.path(), b"test", "device", fast).unwrap();
+    let now = session::now();
+    let token = make_valid_biometric_token(now);
+    let bio_key = crate::disk::generate_biometric_key().unwrap();
+    loaded.store.set_biometric(&bio_key, &token).unwrap();
+    drop(loaded);
+
+    let daemon = Daemon::new(test_paths(dir.path()), true, fast);
+    *daemon.touch_id_available_override.lock().unwrap() = Some(true);
+    crate::config::set_touch_id(&daemon.paths.config, true).unwrap();
+
+    let entered = Arc::new(AtomicBool::new(false));
+    let release = Arc::new(AtomicBool::new(false));
+    let (entered_hook, release_hook) = (entered.clone(), release.clone());
+    let key_copy = *bio_key;
+    *daemon.biometric_hook.lock().unwrap() = Some(Arc::new(move |cancel| {
+        entered_hook.store(true, Ordering::SeqCst);
+        while !cancel.is_cancelled() && !release_hook.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if cancel.is_cancelled() {
+            return Err(biometric::UnlockError::Cancelled);
+        }
+        Ok(Zeroizing::new(key_copy))
+    }));
+
+    // The first caller starts the prompt, and hangs up while it is up.
+    let first = daemon.clone();
+    let leader =
+        tokio::spawn(async move { first.unlock_biometric_with_reason(None, "test").await });
+    wait_until(|| entered.load(Ordering::SeqCst)).await;
+    // A second caller joins the same prompt.
+    let second = daemon.clone();
+    let waiter =
+        tokio::spawn(async move { second.unlock_biometric_with_reason(None, "test").await });
+    wait_until(|| waiters(&daemon) == 2).await;
+    leader.abort();
+    assert!(leader.await.is_err(), "the first caller was aborted");
+    // One waiter is left, so the prompt must still be up.
+    assert_eq!(waiters(&daemon), 1);
+    assert!(!flight_cancelled(&daemon), "a live waiter keeps the prompt");
+    release.store(true, Ordering::SeqCst);
+    assert!(
+        !waiter.await.unwrap().unwrap(),
+        "a joined caller never leads"
+    );
+    assert!(daemon.status().unlocked);
+    assert!(
+        lock(&daemon.biometric_flight).is_none(),
+        "the ended flight is forgotten"
+    );
     daemon.lock().await;
 }
