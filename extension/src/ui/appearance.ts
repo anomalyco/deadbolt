@@ -8,11 +8,18 @@ import { setIconSetting, type IconSettings } from "./icon-store"
 export function appearanceRows(icons: IconSettings, announce: (message: string) => void): HTMLElement[] {
   const row = (which: keyof IconSettings, title: string, sub: string, on: string, off: string) => {
     const id = `icons-${which}-hint`
-    const input = h("input", { type: "checkbox", role: "switch", "aria-describedby": id, ...(icons[which] ? { checked: "" } : {}) })
+    // The switch's name is the title alone; the hint is a description, so a
+    // screen reader doesn't read the whole paragraph as its label.
+    const input = h("input", { type: "checkbox", role: "switch", "aria-label": title, "aria-describedby": id, ...(icons[which] ? { checked: "" } : {}) })
     input.addEventListener("change", async () => {
-      icons[which] = input.checked
-      await setIconSetting(which, input.checked)
-      announce(input.checked ? on : off)
+      const next = input.checked
+      if (!(await setIconSetting(which, next))) {
+        input.checked = !next
+        announce("Couldn't change site icons.")
+        return
+      }
+      icons[which] = next
+      announce(next ? on : off)
     })
     return h("label", { class: "switch-row" }, h("span", { class: "text" }, h("span", { class: "title" }, title), h("span", { class: "sub", id }, sub)), input)
   }

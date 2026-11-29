@@ -563,6 +563,19 @@ pub enum Command {
     BreachChecksSet {
         enabled: bool,
     },
+    /// Changes the daemon's settings in `config.toml`: the idle timeout,
+    /// locking on sleep, and how long a copy stays on the clipboard. Omitted
+    /// fields are left as they are; `unlock_timeout_secs: Some(0)` never
+    /// locks, and the timeout applies to the unlocked vault at once. Replies
+    /// `done`.
+    SettingsSet {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unlock_timeout_secs: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lock_on_sleep: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clipboard_clear_secs: Option<u64>,
+    },
     /// Generates a new SSH key pair (`ed25519` or `ecdsa-p256`) inside the
     /// daemon without writing to a vault yet; needs no unlock. Replies
     /// `ssh-generated`.
@@ -720,6 +733,7 @@ impl Command {
             | Self::Health { .. }
             | Self::HealthIgnore { .. }
             | Self::BreachChecksSet { .. }
+            | Self::SettingsSet { .. }
             | Self::RunTaint => P::USE,
             // Writes the client's own secrets into the vault.
             Self::ItemNew { .. }
@@ -809,6 +823,7 @@ impl Command {
             Self::Health { .. } => "health",
             Self::HealthIgnore { .. } => "health-ignore",
             Self::BreachChecksSet { .. } => "breach-checks-set",
+            Self::SettingsSet { .. } => "settings-set",
             Self::SshGenerate { .. } => "ssh-generate",
             Self::SshInspect { .. } => "ssh-inspect",
             Self::RunTaint => "run-taint",

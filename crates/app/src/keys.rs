@@ -6,6 +6,7 @@
 use deadbolt_proto::daemon::FieldInfo;
 use rune::{Key, KeyEvent, Tx};
 
+use crate::daemon::Job;
 use crate::model::{App, Screen, VaultPane, is_secret};
 
 /// Every shortcut, as the ? sheet and Settings list them.
@@ -145,6 +146,7 @@ impl App {
                 self.close_settings();
                 self.search.focused = true;
             } else {
+                tx.blur();
                 self.open_settings();
             }
             return Some(true);
@@ -405,9 +407,22 @@ impl App {
         true
     }
 
-    /// ⌘,: Settings in the item's place, on its first row.
+    /// ⌘,: Settings in the item's place, on its first row. Only the vault
+    /// has it: not the quick panel, onboarding, a form, the delete confirm,
+    /// or the install page.
     pub fn open_settings(&mut self) {
-        if self.editing() || self.deleting() {
+        if self.screen != Screen::Vault
+            || self.panel.is_some()
+            || self.installing()
+            || self.editing()
+            || self.deleting()
+        {
+            return;
+        }
+        if self.settings_open() {
+            // Already showing: a second ⌘, refreshes what the daemon says
+            // rather than putting the keys back on the first row.
+            self.daemon.send(Job::Status);
             return;
         }
         self.cancel_delete();
@@ -415,6 +430,9 @@ impl App {
         self.set_pane(VaultPane::Settings);
         self.nav = Nav::default();
         self.search.focused = false;
+        // The page draws the daemon's settings, and another window or the
+        // CLI may have changed them since this one last heard.
+        self.daemon.send(Job::Status);
     }
 
     /// Keys that act before the search editor and before the vault's list:
@@ -513,7 +531,7 @@ pub(crate) fn is_trash_shortcut(ev: &KeyEvent) -> bool {
     ev.key == Key::Backspace && ev.mods.cmd && ev.mods.shift && !ev.mods.alt && !ev.mods.ctrl
 }
 
-fn is_question(ev: &KeyEvent) -> bool {
+pub(crate) fn is_question(ev: &KeyEvent) -> bool {
     matches!(&ev.key, Key::Text(t) if t == "?") && !ev.mods.cmd && !ev.mods.alt && !ev.mods.ctrl
 }
 

@@ -30,6 +30,7 @@ pub struct HealthArgs {
     #[arg(long)]
     pub all_vaults: bool,
     /// Print the report as JSON (never contains secret values or hashes).
+    /// `health breaches` also takes it, there or after the subcommand.
     #[arg(long)]
     pub json: bool,
 }
@@ -52,19 +53,24 @@ pub enum HealthCommand {
     Breaches {
         #[arg(value_parser = ["on", "off", "status"])]
         action: Option<String>,
+        /// Print the answer as JSON: `{"breach_checks":"on"|"off"}`.
+        #[arg(long)]
+        json: bool,
     },
 }
 
 /// The first flag that only shapes the report, when a subcommand is given:
-/// `ignore`, `unignore` and `breaches` would silently drop it.
+/// `ignore`, `unignore` and `breaches` would silently drop it. `--json`
+/// shapes `breaches`' own answer, so it stays there.
 fn report_only_flag(args: &HealthArgs) -> Option<&'static str> {
-    args.command.as_ref()?;
+    let command = args.command.as_ref()?;
+    let json = args.json && !matches!(command, HealthCommand::Breaches { .. });
     [
         ("--all", args.all),
         ("--only", !args.only.is_empty()),
         ("--online", args.online),
         ("--all-vaults", args.all_vaults),
-        ("--json", args.json),
+        ("--json", json),
     ]
     .into_iter()
     .find_map(|(flag, set)| set.then_some(flag))
@@ -130,9 +136,34 @@ pub async fn run(
             println!("restored {} warning on {item}", kind.as_str());
             Ok(ExitCode::SUCCESS)
         }
-        Some(HealthCommand::Breaches { action }) => match action.as_deref().unwrap_or("status") {
-            "status" => {
-                let enabled = Config::load(&paths.config)?.breach_checks();
+        Some(HealthCommand::Breaches { action, json }) => {
+            let json = json || args.json;
+            let mode = action.as_deref().unwrap_or("status");
+            let enabled = match mode {
+                "status" => Config::load(&paths.config)?.breach_checks(),
+                "on" | "off" => {
+                    let enabled = mode == "on";
+                    if deadbolt_client::status(paths)
+                        .await
+                        .is_some_and(|st| st.unlocked)
+                    {
+                        let cmd = Command::BreachChecksSet { enabled };
+                        let _ = crate::request(paths, cmd, passphrase_stdin).await?;
+                    } else {
+                        set_breach_checks(&paths.config, enabled)?;
+                    }
+                    enabled
+                }
+                _ => unreachable!(),
+            };
+            if json {
+                println!(
+                    "{}",
+                    serde_json::json!({ "breach_checks": if enabled { "on" } else { "off" } })
+                );
+            } else if mode != "status" {
+                println!("breach checks: {mode}");
+            } else {
                 println!(
                     "breach checks: {}",
                     if enabled {
@@ -141,24 +172,9 @@ pub async fn run(
                         "off (offline checks only)"
                     }
                 );
-                Ok(ExitCode::SUCCESS)
             }
-            mode @ ("on" | "off") => {
-                let enabled = mode == "on";
-                if deadbolt_client::status(paths)
-                    .await
-                    .is_some_and(|st| st.unlocked)
-                {
-                    let cmd = Command::BreachChecksSet { enabled };
-                    let _ = crate::request(paths, cmd, passphrase_stdin).await?;
-                } else {
-                    set_breach_checks(&paths.config, enabled)?;
-                }
-                println!("breach checks: {mode}");
-                Ok(ExitCode::SUCCESS)
-            }
-            _ => unreachable!(),
-        },
+            Ok(ExitCode::SUCCESS)
+        }
         None => {
             // Checked before the daemon is started or asked: a typo in
             // --only is a usage error, not a round trip.
@@ -353,10 +369,29 @@ mod tests {
             kind: "weak".into(),
         };
         assert_eq!(report_only_flag(&args(Some(unignore))), Some("--all"));
-        let mut only = args(Some(HealthCommand::Breaches { action: None }));
+        let mut only = args(Some(HealthCommand::Breaches {
+            action: None,
+            json: false,
+        }));
         only.all = false;
         only.only = vec!["weak".into()];
         assert_eq!(report_only_flag(&only), Some("--only"));
+
+        // `breaches` prints a value of its own, so `--json` shapes it too.
+        let mut breaches = args(Some(HealthCommand::Breaches {
+            action: None,
+            json: false,
+        }));
+        breaches.all = false;
+        breaches.json = true;
+        assert_eq!(report_only_flag(&breaches), None);
+        let mut ignore = args(Some(HealthCommand::Unignore {
+            item: "github".into(),
+            kind: "weak".into(),
+        }));
+        ignore.all = false;
+        ignore.json = true;
+        assert_eq!(report_only_flag(&ignore), Some("--json"));
     }
 
     /// Counts and risk describe what is shown, not what the daemon saw

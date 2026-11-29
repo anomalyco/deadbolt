@@ -141,6 +141,15 @@ pub enum Job {
         enabled: bool,
         seq: u64,
     },
+    /// Changes the idle timeout, locking on sleep, or the clipboard clear
+    /// time in the daemon's `config.toml`. `key` names the Settings row the
+    /// change came from, for its error.
+    SettingsSet {
+        key: &'static str,
+        unlock_timeout_secs: Option<u64>,
+        lock_on_sleep: Option<bool>,
+        clipboard_clear_secs: Option<u64>,
+    },
     /// A new SSH key pair from the daemon's generator.
     SshGenerate {
         kind: SshKeyKind,
@@ -264,6 +273,11 @@ pub enum Done {
         seq: u64,
         enabled: bool,
         result: Result<(), Failure>,
+    },
+    /// The status after a settings change, or why it failed.
+    SettingsSet {
+        key: &'static str,
+        result: Result<Status, Failure>,
     },
     /// A report went, or didn't: nothing waits on it.
     Reported,

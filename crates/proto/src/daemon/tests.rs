@@ -374,6 +374,31 @@ fn every_command_has_a_policy() {
     assert!(!Command::Status.policy().busy);
     assert!(Command::VaultList.policy().keepalive);
     assert!(!Command::VaultList.carries_client_secret());
+    // Settings changes are use, and a field left out keeps its setting:
+    // `Some(0)` is how "never" travels.
+    let settings: Command = serde_json::from_str(
+        r#"{"cmd":"settings-set","unlock_timeout_secs":0,"lock_on_sleep":false}"#,
+    )
+    .unwrap();
+    assert!(matches!(
+        settings,
+        Command::SettingsSet {
+            unlock_timeout_secs: Some(0),
+            lock_on_sleep: Some(false),
+            clipboard_clear_secs: None,
+        }
+    ));
+    assert!(settings.policy().keepalive && settings.policy().busy);
+    assert!(!settings.carries_client_secret());
+    let empty: Command = serde_json::from_str(r#"{"cmd":"settings-set"}"#).unwrap();
+    assert!(matches!(
+        empty,
+        Command::SettingsSet {
+            unlock_timeout_secs: None,
+            lock_on_sleep: None,
+            clipboard_clear_secs: None,
+        }
+    ));
 
     // Writes and page submissions carry the client's own secrets too: the
     // ones that use the vault count as use, a page look-up or a send doesn't.
@@ -478,6 +503,7 @@ fn names_match_the_wire() {
         r#"{"cmd":"status"}"#,
         r#"{"cmd":"vault-list"}"#,
         r#"{"cmd":"touch-id-set","enabled":true}"#,
+        r#"{"cmd":"settings-set","unlock_timeout_secs":null}"#,
         r#"{"cmd":"unlock","passphrase":"hunter22","timeout_secs":null}"#,
         r#"{"cmd":"autofill-status"}"#,
         r#"{"cmd":"send-list"}"#,

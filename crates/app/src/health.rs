@@ -101,7 +101,12 @@ pub struct Health {
     pub checking: bool,
     /// Enabling or disabling `breach_checks` in Settings is in flight.
     pub setting_busy: bool,
+    /// Why the Security view's report or a Fix/Ignore failed.
     pub error: Option<String>,
+    /// Why the breach switch in Settings failed: its own line, never the
+    /// report's, so a Security fetch failing doesn't read as the switch's
+    /// problem.
+    pub setting_error: Option<String>,
     /// Item id waiting for `Job::Get` values so `Fix` can open its edit form.
     pub pending_fix: Option<(String, Option<FindingKind>)>,
     seq: u64,
@@ -124,12 +129,6 @@ impl Health {
         self.report.as_ref().is_some_and(|r| {
             r.counts.breached > 0 || r.counts.site_breach > 0 || r.counts.reused > 0
         })
-    }
-
-    pub fn breach_checks_enabled(&self) -> bool {
-        self.report
-            .as_ref()
-            .is_some_and(|r| r.breach_checks_enabled)
     }
 
     pub fn risk_for(&self, id: &str) -> Option<RiskLevel> {
@@ -290,9 +289,12 @@ impl App {
         if self.health.setting_busy {
             return;
         }
-        let next = !self.health.breach_checks_enabled();
+        let next = !self.breach_checks_enabled();
         self.health.setting_busy = true;
-        self.health.error = None;
+        self.health.setting_error = None;
+        if let Some(status) = &mut self.status {
+            status.breach_checks_enabled = next;
+        }
         if let Some(r) = &mut self.health.report {
             r.breach_checks_enabled = next;
         }
@@ -356,8 +358,12 @@ impl App {
         self.health.setting_busy = false;
         match result {
             Ok(()) => {
+                self.health.setting_error = None;
                 if let Some(r) = &mut self.health.report {
                     r.breach_checks_enabled = enabled;
+                }
+                if let Some(status) = &mut self.status {
+                    status.breach_checks_enabled = enabled;
                 }
                 self.request_health(false);
             }
@@ -366,7 +372,10 @@ impl App {
                 if let Some(r) = &mut self.health.report {
                     r.breach_checks_enabled = !enabled;
                 }
-                self.health.error = Some(crate::onboarding::sentence(&failure.message));
+                if let Some(status) = &mut self.status {
+                    status.breach_checks_enabled = !enabled;
+                }
+                self.health.setting_error = Some(crate::onboarding::sentence(&failure.message));
             }
         }
     }

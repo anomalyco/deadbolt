@@ -49,11 +49,12 @@ pub struct App {
     /// Deadbolt opens and closes the panel (`panel::window::is_shortcut`).
     pub shortcut_fallback: bool,
     pub daemon: Daemon,
-    /// How long a copied secret stays on the clipboard.
+    /// How long a copied secret stays on the clipboard, mirrored from the
+    /// daemon's status (its `config.toml` is the one source of truth).
     pub clear_after: f64,
-    /// Where `clear_after` is kept, beside `app-shortcut` in the daemon's
-    /// config directory; None in scenes, tests and headless runs.
-    pub clear_after_file: Option<std::path::PathBuf>,
+    /// Why the last Auto-lock, Lock on sleep or clipboard change failed: the
+    /// row it belongs to, and the message, shown under its description.
+    pub settings_error: Option<(&'static str, String)>,
     /// The daemon locked while a new vault's 24 words were showing: they
     /// were wiped before they were saved, and the lock screen says so rather
     /// than leaving the person to wonder where they went.
@@ -136,7 +137,7 @@ impl App {
             shortcut_fallback: true,
             daemon,
             clear_after: CLEAR_AFTER,
-            clear_after_file: None,
+            settings_error: None,
             recovery_lost: false,
             screen: Screen::Connecting,
             status: None,
@@ -297,6 +298,7 @@ impl App {
                 enabled,
                 result,
             } => self.on_breach_checks_set(seq, enabled, result, tx),
+            Done::SettingsSet { key, result } => self.on_settings_set(key, result, tx),
             Done::Reported => {}
             Done::Changed(change) => self.on_change(change, tx),
             Done::WatchLost => self.on_daemon_gone(tx),
@@ -444,11 +446,35 @@ impl App {
     }
 
     pub(crate) fn on_status(&mut self, mut status: Status, tx: &mut Tx) {
+        let previous = self.status.as_ref().map(|prev| prev.touch_id_enabled);
         if self.touch_id_busy
-            && let Some(prev) = &self.status
+            && let Some(prev) = previous
         {
-            status.touch_id_enabled = prev.touch_id_enabled;
+            status.touch_id_enabled = prev;
         }
+        // A status that disagrees with what the last one said means the
+        // daemon moved the switch itself: the failure nobody is waiting on
+        // any more is answered.
+        if !self.touch_id_busy
+            && self.touch_id_error.is_some()
+            && previous.is_some_and(|prev| prev != status.touch_id_enabled)
+        {
+            self.touch_id_error = None;
+        }
+        let previous_breach = self.status.as_ref().map(|prev| prev.breach_checks_enabled);
+        if self.health.setting_busy
+            && let Some(prev) = previous_breach
+        {
+            status.breach_checks_enabled = prev;
+        }
+        if !self.health.setting_busy
+            && self.health.setting_error.is_some()
+            && previous_breach.is_some_and(|prev| prev != status.breach_checks_enabled)
+        {
+            self.health.setting_error = None;
+        }
+        // The clipboard time is the daemon's, in either window.
+        self.clear_after = status.clipboard_clear_secs as f64;
         let ready = status.initialized;
         let screen = if !status.initialized {
             Screen::Onboarding
@@ -570,6 +596,11 @@ impl App {
         self.unlocking = false;
         self.unlock_error = None;
         self.touch_id_unlocking = false;
+        // A lock drops the replies these switches waited on: a busy switch
+        // left set would never take another change.
+        self.touch_id_busy = false;
+        self.health.setting_busy = false;
+        self.settings_error = None;
         // A lock while the main window is frontmost (⌘L, Lock button, or idle
         // timeout) stays at rest until the user asks for Touch ID or leaves and
         // returns; a lock while in the background waits to auto-prompt on focus.
@@ -591,6 +622,11 @@ impl App {
     fn forget_vault(&mut self, tx: &mut Tx) {
         self.clear_clipboard(tx);
         self.forget_items();
+        // Any setting reply on its way is for a vault that's gone.
+        self.touch_id_busy = false;
+        self.touch_id_error = None;
+        self.health.setting_busy = false;
+        self.settings_error = None;
     }
 
     /// Forgets what was read from the store and the search, and drops any

@@ -242,6 +242,8 @@ export type ToBackground =
   | { type: "db:popup-learn"; tabId: number; on: boolean }
   /** The tab's finished recording: its log for Download (a RecordedReply), or Delete it, or put it away. */
   | { type: "db:popup-recorded"; tabId: number; action: "download" | "delete" | "dismiss" }
+  /** "Open Deadbolt": bring the app's window forward (bg/host.ts). Answers whether it opened. */
+  | { type: "db:open-app" }
   // passkeys (bg/passkeys.ts): the content script relays the page's hook
   /** `request`: the hook's id for the call; `options`: the page's options, checked in the background. */
   | { type: "pk:get" | "pk:create"; request: number; options: unknown; allowed: boolean }

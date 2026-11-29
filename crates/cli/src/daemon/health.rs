@@ -128,13 +128,18 @@ impl Daemon {
             }
             Command::BreachChecksSet { enabled } => {
                 // Require the store unlocked so changing security settings
-                // matches the active session.
-                self.with(|_| Ok(()))?;
-                set_breach_checks(&self.paths.config, enabled)?;
+                // matches the active session, and hold the settings transition
+                // across the read-modify-write so it can't race another one.
+                {
+                    let _transition = self.transition.lock().await;
+                    self.with(|_| Ok(()))?;
+                    set_breach_checks(&self.paths.config, enabled)?;
+                }
                 if enabled && let Err(err) = self.run_online_breach_check(false).await {
                     warn!("initial HIBP check after opt-in failed: {err:#}");
                 }
                 self.watchers.health();
+                self.watchers.settings();
                 Ok(Reply::Done)
             }
             _ => bail!("not a health command"),

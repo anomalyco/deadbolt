@@ -476,7 +476,9 @@ fn settings_touch_id_toggle_sends_command_and_reverts_on_failure() {
         rt.state.touch_id_enabled(),
         "restored from fresh Status on failure"
     );
-    assert_eq!(rt.state.touch_id_error.as_deref(), Some("Touch ID failed"));
+    // "Touch ID failed." is the failure as a sentence, not the daemon's
+    // raw line (a TOML path or an OS error).
+    assert_eq!(rt.state.touch_id_error.as_deref(), Some("Touch ID failed."));
 }
 
 #[test]

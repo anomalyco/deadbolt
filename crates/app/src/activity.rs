@@ -178,9 +178,13 @@ pub(crate) fn now() -> u64 {
 pub fn setting(s: &App, k: &Kit) -> (El, Option<El>) {
     let a = &s.activity;
     let button = crate::settings::button(if a.open { "Hide" } else { "Show" })
-        .on_press(|s: &mut App| s.toggle_activity())
+        .on_press(|s: &mut App| {
+            s.focus_row(crate::settings::Row::Activity);
+            s.toggle_activity();
+        })
         .build(k)
-        .key("activity-button");
+        .key("activity-button")
+        .focusable(false);
     if !a.open {
         return (button, None);
     }

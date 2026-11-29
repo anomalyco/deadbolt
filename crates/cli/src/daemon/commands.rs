@@ -123,6 +123,15 @@ impl Daemon {
                 self.set_touch_id(enabled).await?;
                 Ok(Reply::Done)
             }
+            Command::SettingsSet {
+                unlock_timeout_secs,
+                lock_on_sleep,
+                clipboard_clear_secs,
+            } => {
+                self.set_settings(unlock_timeout_secs, lock_on_sleep, clipboard_clear_secs)
+                    .await?;
+                Ok(Reply::Done)
+            }
             Command::Lock => {
                 self.lock().await;
                 Ok(Reply::Done)

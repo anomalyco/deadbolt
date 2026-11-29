@@ -823,6 +823,139 @@ async fn touch_id_set_off_clears_slot_and_updates_status() {
     assert!(!st.touch_id_reset);
 }
 
+/// Settings are written to `config.toml` and a new idle timeout applies to
+/// the open vault at once; a status says what the file says.
+#[tokio::test]
+async fn settings_set_writes_config_and_applies_the_timeout() {
+    let dir = tempfile::tempdir().unwrap();
+    let fast = crate::disk::KdfParams {
+        m_cost_kib: 64,
+        t_cost: 1,
+        p_cost: 1,
+    };
+    let daemon = Daemon::new(test_paths(dir.path()), true, fast);
+    daemon
+        .setup(Zeroizing::new("test".to_string()), "laptop".into())
+        .await
+        .unwrap();
+
+    daemon
+        .set_settings(Some(3600), Some(false), Some(90))
+        .await
+        .unwrap();
+    let cfg = Config::load(&daemon.paths.config).unwrap();
+    assert_eq!(
+        cfg.unlock_timeout().unwrap(),
+        Some(Duration::from_secs(3600))
+    );
+    assert!(!cfg.lock_on_sleep());
+    assert_eq!(cfg.clipboard_clear_secs(), 90);
+    let st = daemon.status();
+    assert_eq!(st.unlock_timeout_secs, Some(3600));
+    assert!(!st.lock_on_sleep);
+    assert_eq!(st.clipboard_clear_secs, 90);
+    let locks = st.locks_in_secs.unwrap();
+    assert!(locks <= 3600 && locks > 3500, "{locks}");
+
+    // Never applies at once too; changing nothing, or a time out of bounds,
+    // is refused.
+    daemon.set_settings(Some(0), None, None).await.unwrap();
+    assert_eq!(daemon.status().unlock_timeout_secs, None);
+    assert_eq!(daemon.status().locks_in_secs, None);
+    assert!(daemon.set_settings(None, None, None).await.is_err());
+    assert!(daemon.set_settings(None, None, Some(1)).await.is_err());
+    // A timeout past a year is refused, and never reaches the file.
+    assert!(
+        daemon
+            .set_settings(Some(crate::config::UNLOCK_TIMEOUT_MAX_SECS + 1), None, None)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        Config::load(&daemon.paths.config)
+            .unwrap()
+            .unlock_timeout()
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        Config::load(&daemon.paths.config)
+            .unwrap()
+            .clipboard_clear_secs(),
+        90
+    );
+}
+
+/// A locked or quarantined vault can't have its own lock weakened from
+/// Settings: the change waits for an unlock, so the idle timeout and
+/// lock-on-sleep still guard it.
+#[tokio::test]
+async fn locked_settings_changes_are_refused_without_writing_config() {
+    let dir = tempfile::tempdir().unwrap();
+    let fast = crate::disk::KdfParams {
+        m_cost_kib: 64,
+        t_cost: 1,
+        p_cost: 1,
+    };
+    Loaded::setup(dir.path(), b"test", "device", fast).unwrap();
+    let daemon = Daemon::new(test_paths(dir.path()), true, fast);
+    crate::config::set_settings(&daemon.paths.config, Some(8 * 3600), Some(true), None).unwrap();
+
+    let error = daemon
+        .set_settings(Some(0), Some(false), None)
+        .await
+        .unwrap_err();
+    assert_eq!(crate::client::code(&error), Some(ErrorCode::Locked));
+
+    let cfg = Config::load(&daemon.paths.config).unwrap();
+    assert_eq!(
+        cfg.unlock_timeout().unwrap(),
+        Some(Duration::from_secs(8 * 3600)),
+        "the file keeps the timeout the lock was taken under"
+    );
+    assert!(cfg.lock_on_sleep(), "and lock-on-sleep");
+}
+
+/// Turning Touch ID off wipes the enrolled slot before it touches
+/// config.toml: a file that can't be parsed or written can't leave a key
+/// that unlocks the vault live on disk.
+#[tokio::test]
+async fn touch_id_off_clears_the_slot_even_when_config_cannot_be_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let fast = crate::disk::KdfParams {
+        m_cost_kib: 64,
+        t_cost: 1,
+        p_cost: 1,
+    };
+    let loaded = Loaded::setup(dir.path(), b"test", "device", fast).unwrap();
+    let now = session::now();
+    let token = make_valid_biometric_token(now);
+    let bio_key = crate::disk::generate_biometric_key().unwrap();
+    loaded.store.set_biometric(&bio_key, &token).unwrap();
+    drop(loaded);
+
+    let daemon = Daemon::new(test_paths(dir.path()), true, fast);
+    // A value the file can hold but Config refuses: every update fails.
+    std::fs::write(&daemon.paths.config, "touch_id = \"yes\"\n").unwrap();
+
+    assert!(
+        daemon.set_touch_id(false).await.is_err(),
+        "the config write fails"
+    );
+    assert!(
+        crate::disk::biometric_token(dir.path()).unwrap().is_none(),
+        "the enrolled slot is gone anyway"
+    );
+    assert!(!daemon.biometric_was_enrolled.load(Ordering::SeqCst));
+    assert!(
+        daemon
+            .biometric_slot
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_none()
+    );
+}
+
 #[tokio::test]
 async fn touch_id_coalesces_overlapping_requests_and_cancels_on_passphrase_unlock() {
     let dir = tempfile::tempdir().unwrap();

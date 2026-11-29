@@ -147,9 +147,10 @@ impl Daemon {
         let v1_store = super::v1_store(&self.paths.data);
         let initialized = crate::disk::is_initialized(&self.paths.data) || v1_store;
         let touch_id_available = self.is_touch_id_available();
-        let touch_id_cfg = Config::load(&self.paths.config)
-            .map(|c| c.touch_id())
-            .unwrap_or(false);
+        // One read for every setting: the daemon's `status` is where clients
+        // learn what Settings holds, so `config.toml` has one owner.
+        let config = Config::load(&self.paths.config).unwrap_or_default();
+        let touch_id_cfg = config.touch_id();
         let touch_id_enabled = touch_id_available && touch_id_cfg;
         let now = session::now();
         let slot = *self
@@ -169,6 +170,18 @@ impl Daemon {
         let peers = session.map(|s| s.peer_set()).unwrap_or_default();
         let idle = self.idle.lock().unwrap_or_else(|e| e.into_inner());
         let unlocked = session.is_some();
+        // While unlocked, the countdown in force is the one an unlock asked
+        // for (a one-off timeout included); locked, it's what the file says
+        // the next unlock will use.
+        let unlock_timeout_secs = if unlocked {
+            idle.timeout.map(|timeout| timeout.as_secs())
+        } else {
+            config
+                .unlock_timeout()
+                .ok()
+                .flatten()
+                .map(|timeout| timeout.as_secs())
+        };
         Status {
             pid: std::process::id(),
             version: version(),
@@ -183,6 +196,10 @@ impl Daemon {
                 .deadline
                 .filter(|_| unlocked)
                 .map(|d| d.saturating_duration_since(Instant::now()).as_secs()),
+            unlock_timeout_secs,
+            lock_on_sleep: config.lock_on_sleep(),
+            breach_checks_enabled: config.breach_checks(),
+            clipboard_clear_secs: config.clipboard_clear_secs(),
             device: session.map(|s| s.device_info(&s.id, &connected)),
             vaults: session.map(|s| s.vault_infos()).unwrap_or_default(),
             peers_online: session
@@ -206,7 +223,7 @@ impl Daemon {
 
     pub(super) fn touch(&self) {
         let mut idle = self.idle.lock().unwrap_or_else(|e| e.into_inner());
-        idle.deadline = idle.timeout.map(|t| Instant::now() + t);
+        idle.deadline = idle.timeout.and_then(|t| Instant::now().checked_add(t));
     }
 
     /// Whether the idle timeout ran out with nothing in flight. A cheap
@@ -251,6 +268,10 @@ impl Daemon {
     pub(super) fn requested_timeout(&self, timeout_secs: Option<u64>) -> Result<Option<Duration>> {
         Ok(match timeout_secs {
             Some(0) => None,
+            Some(secs) if secs > crate::config::UNLOCK_TIMEOUT_MAX_SECS => bail!(
+                "an idle timeout is at most {} days, not {secs} seconds",
+                crate::config::UNLOCK_TIMEOUT_MAX_SECS / 86_400
+            ),
             Some(secs) => Some(Duration::from_secs(secs)),
             None => Config::load(&self.paths.config)?.unlock_timeout()?,
         })
@@ -267,7 +288,7 @@ impl Daemon {
     pub(super) fn apply_timeout(&self, timeout: Option<Duration>) {
         let mut idle = self.idle.lock().unwrap_or_else(|e| e.into_inner());
         idle.timeout = timeout;
-        idle.deadline = timeout.map(|t| Instant::now() + t);
+        idle.deadline = timeout.and_then(|t| Instant::now().checked_add(t));
     }
 
     /// Sets the idle timeout `timeout_secs` asks for if it's no longer than
@@ -284,7 +305,7 @@ impl Daemon {
         };
         if tighter {
             idle.timeout = timeout;
-            idle.deadline = timeout.map(|t| Instant::now() + t);
+            idle.deadline = timeout.and_then(|t| Instant::now().checked_add(t));
         }
         Ok(tighter)
     }

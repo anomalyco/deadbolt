@@ -212,6 +212,12 @@ impl Watchers {
         self.publish(|p| p.health = true);
     }
 
+    /// A setting changed. Settings are on `status`, so this is the change
+    /// that already means "read the status again": every client refetches it.
+    pub fn settings(&self) {
+        self.publish(|p| p.update = true);
+    }
+
     pub fn update(&self) {
         self.publish(|p| p.update = true);
     }
@@ -396,6 +402,14 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[test]
+    fn a_settings_change_asks_for_the_status() {
+        let watchers = Watchers::default();
+        let sub = watchers.subscribe(false);
+        watchers.settings();
+        assert_eq!(sub.watcher.pending.lock().unwrap().take(), [Change::Update]);
     }
 
     #[test]

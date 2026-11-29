@@ -10,6 +10,8 @@ import { cancelled, HostError, type Listener, type SendOptions, type VaultBacken
 const TIMEOUT_MS = 30_000
 /** `unlock-prompt` waits on the user at Touch ID, which the daemon gives 60 s (biometric::PROMPT_TIMEOUT), then on the host. */
 export const UNLOCK_TIMEOUT_MS = 90_000
+/** `open-app` starts Deadbolt when it isn't running, as `deadbolt app` does. */
+export const OPEN_APP_TIMEOUT_MS = 30_000
 const BACKOFF_MS = [1_000, 2_000, 5_000, 10_000, 30_000, 60_000]
 
 interface Pending {
@@ -150,6 +152,15 @@ export class Host implements VaultBackend {
     const reply = await this.send({ type: "unlock-prompt" }, { timeout: UNLOCK_TIMEOUT_MS })
     if (!reply.app && this.status.state !== "ready") void this.hello("unlocked")
     return reply
+  }
+
+  /** Brings Deadbolt's window forward ("Open Deadbolt"), starting it if needed. */
+  async openApp(): Promise<void> {
+    // Capabilities arrive with hello: a popup that just opened has none yet.
+    if (!this.port) await this.reconnectNow()
+    else await this.connect()
+    if (!this.capabilities.includes("open-app")) throw new HostError("failed", "This Deadbolt can't open the app.")
+    await this.send({ type: "open-app" }, { timeout: OPEN_APP_TIMEOUT_MS })
   }
 
   /** `touchId`: on `locked`, the host says Touch ID can unlock it now, as hello does. */

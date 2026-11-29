@@ -236,6 +236,7 @@ export type RequestBody =
       session: string
     }
   | { type: "unlock-prompt" }
+  | { type: "open-app" }
   | {
       type: "save-recipe"
       origin: string
@@ -440,4 +441,5 @@ export type Body =
       type: "unlock-prompt"
       app: boolean
     }
+  | { type: "open-app" }
   | { type: "save-recipe" }

@@ -171,7 +171,16 @@ fn settings_takes_keys_before_the_focused_search() {
 
     // Settings opens the install page, which also keeps keys from the vault.
     press(&mut rt, "settings-trigger");
-    press(&mut rt, "install");
+    let command = deadbolt_app::settings::rows(&rt.state)
+        .iter()
+        .position(|row| *row == deadbolt_app::settings::Row::Command)
+        .expect("Settings offers the deadbolt command");
+    for _ in 0..command {
+        rt.key(key(Key::Down));
+    }
+    settle(&mut rt, 0.2);
+    rt.key(key(Key::Enter));
+    settle(&mut rt, 0.5);
     assert!(rt.state.installing());
     let selected = rt.state.selected.clone();
     vault_keys(&mut rt);

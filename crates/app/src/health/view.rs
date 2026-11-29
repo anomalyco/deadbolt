@@ -379,31 +379,48 @@ fn foot(s: &App, k: &Kit) -> El {
     }
     hints.push(hint(k, "h-esc", &["esc"], "Back"));
 
-    row()
-        .key("security-hints")
+    col()
+        .key("security-foot")
         .w_full()
-        .h(36.0)
-        .px(20.0)
-        .gap(16.0)
-        .center_y()
+        .child(
+            text(
+                "Directory data from 2FA Directory, Passkeys Directory, Apple Password Manager Resources, and Have I Been Pwned.",
+            )
+            .key("health-attribution")
+            .font(FACT.lh(15.0))
+            .color(k.c.text_faint)
+            .wrap()
+            .w_full()
+            .px(20.0)
+            .pb(2.0),
+        )
         .child(
             row()
-                .key("h-keys")
-                .shrink()
-                .min_w(0.0)
-                .pr(16.0)
+                .key("security-hints")
+                .w_full()
+                .h(36.0)
+                .px(20.0)
                 .gap(16.0)
                 .center_y()
-                .clip_fade(0.0, 0.0, 16.0, 0.0)
-                .children(hints),
-        )
-        .child(spacer())
-        .child(hint(k, "h-actions", &["⌘", "K"], "Actions"))
-        .child(
-            row()
-                .key("h-help")
-                .label("Shortcuts")
-                .child(Keybind::new(&["?"]).build(k)),
+                .child(
+                    row()
+                        .key("h-keys")
+                        .shrink()
+                        .min_w(0.0)
+                        .pr(16.0)
+                        .gap(16.0)
+                        .center_y()
+                        .clip_fade(0.0, 0.0, 16.0, 0.0)
+                        .children(hints),
+                )
+                .child(spacer())
+                .child(hint(k, "h-actions", &["⌘", "K"], "Actions"))
+                .child(
+                    row()
+                        .key("h-help")
+                        .label("Shortcuts")
+                        .child(Keybind::new(&["?"]).build(k)),
+                ),
         )
 }
 

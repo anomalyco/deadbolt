@@ -14,6 +14,14 @@
 //! # (default false).
 //! touch_id = true
 //!
+//! # Check saved passwords against Have I Been Pwned's k-anonymity range
+//! # lookups (default false).
+//! breach_checks = true
+//!
+//! # How long a copied secret stays on the clipboard, 10 to 300 seconds
+//! # (default 30).
+//! clipboard_clear_secs = 30
+//!
 //! # Unpacked copies of the browser extension that `deadbolt update` keeps
 //! # current (`deadbolt browser install --extension-dir <dir>` adds one,
 //! # `deadbolt browser uninstall --extension-dir <dir>` removes it).
@@ -21,17 +29,25 @@
 //! dir = "/Users/me/Deadbolt Extension"
 //! ```
 //!
-//! Older configs' single `extension_dir` is read as one entry, and written
-//! back in this form the next time it changes. The `build` each entry (or
-//! `extension_build`) named for the retired standalone extension is read
-//! and dropped.
+//! The daemon writes this file atomically (a temp file renamed over it,
+//! readable only by its owner), so a crash never leaves half a setting. It's
+//! the one source of truth for the CLI, the app's windows and the daemon: no
+//! client keeps its own copy.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
+
+/// How long a copied secret stays on the clipboard by default, in seconds.
+pub const CLIPBOARD_CLEAR_DEFAULT_SECS: u64 = 30;
+/// The shortest and longest time a copy may stay on the clipboard.
+pub const CLIPBOARD_CLEAR_MIN_SECS: u64 = 10;
+pub const CLIPBOARD_CLEAR_MAX_SECS: u64 = 300;
+
+/// The longest idle timeout a file or a setting may hold: a year.
+pub const UNLOCK_TIMEOUT_MAX_SECS: u64 = 365 * 86_400;
 
 /// Runtime switches are read once when the daemon starts. Both are for
 /// tests and development only ([`test_env`]).
@@ -130,22 +146,11 @@ pub struct Config {
     pub touch_id: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub breach_checks: Option<bool>,
+    /// How long a copied secret stays on the clipboard, 10 to 300 seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clipboard_clear_secs: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extensions: Vec<ExtensionDir>,
-    /// The single directory older configs registered, moved into
-    /// `extensions` on load.
-    #[serde(default, skip_serializing)]
-    extension_dir: Option<PathBuf>,
-    #[serde(default, skip_serializing, rename = "extension_build")]
-    _extension_build: Option<IgnoredAny>,
-    /// The removed SSH agent's settings, read so older configs still load
-    /// and dropped on the next write.
-    #[serde(default, skip_serializing, rename = "ssh_agent")]
-    _ssh_agent: Option<IgnoredAny>,
-    #[serde(default, skip_serializing, rename = "ssh_approval")]
-    _ssh_approval: Option<IgnoredAny>,
-    #[serde(default, skip_serializing, rename = "ssh_allow_forwarding")]
-    _ssh_allow_forwarding: Option<IgnoredAny>,
 }
 
 /// An unpacked extension `deadbolt update` keeps current.
@@ -153,15 +158,11 @@ pub struct Config {
 #[serde(deny_unknown_fields)]
 pub struct ExtensionDir {
     pub dir: PathBuf,
-    /// The build older configs named ("native" or the retired
-    /// "standalone"), read and dropped on the next write.
-    #[serde(default, skip_serializing, rename = "build")]
-    _build: Option<IgnoredAny>,
 }
 
 impl ExtensionDir {
     pub fn new(dir: PathBuf) -> Self {
-        Self { dir, _build: None }
+        Self { dir }
     }
 }
 
@@ -182,16 +183,28 @@ impl Config {
         }
     }
 
-    /// Parses `config.toml`, moving an older config's single extension
-    /// directory into `extensions`.
+    /// Parses `config.toml` and checks what it can't hold.
     fn parse(text: &str) -> Result<Self> {
-        let mut cfg: Self = toml::from_str(text)?;
-        if let Some(dir) = cfg.extension_dir.take()
-            && !cfg.extensions.iter().any(|e| e.dir == dir)
-        {
-            cfg.extensions.insert(0, ExtensionDir::new(dir));
-        }
+        let cfg: Self = toml::from_str(text)?;
+        cfg.check()?;
         Ok(cfg)
+    }
+
+    /// Refuses a value outside its bounds, saying which setting and which
+    /// numbers it takes.
+    fn check(&self) -> Result<()> {
+        if let Some(secs) = self.clipboard_clear_secs
+            && !(CLIPBOARD_CLEAR_MIN_SECS..=CLIPBOARD_CLEAR_MAX_SECS).contains(&secs)
+        {
+            bail!(
+                "clipboard_clear_secs is {secs}; it should be {CLIPBOARD_CLEAR_MIN_SECS} to \
+                 {CLIPBOARD_CLEAR_MAX_SECS} seconds"
+            );
+        }
+        if let Some(timeout) = self.unlock_timeout()? {
+            ensure_unlock_timeout(timeout.as_secs())?;
+        }
+        Ok(())
     }
 
     /// The registered extension directory `dir` (absolute, as registered).
@@ -219,6 +232,14 @@ impl Config {
     pub fn breach_checks(&self) -> bool {
         self.breach_checks.unwrap_or(false)
     }
+
+    /// How long a copied secret stays on the clipboard, in seconds, within
+    /// the bounds a file edited by hand may step outside.
+    pub fn clipboard_clear_secs(&self) -> u64 {
+        self.clipboard_clear_secs
+            .unwrap_or(CLIPBOARD_CLEAR_DEFAULT_SECS)
+            .clamp(CLIPBOARD_CLEAR_MIN_SECS, CLIPBOARD_CLEAR_MAX_SECS)
+    }
 }
 
 /// Updates `touch_id` in `path` (`config.toml`), preserving other settings.
@@ -229,6 +250,68 @@ pub fn set_touch_id(path: &Path, enabled: bool) -> Result<()> {
 /// Updates `breach_checks` in `path` (`config.toml`), preserving other settings.
 pub fn set_breach_checks(path: &Path, enabled: bool) -> Result<()> {
     change(path, |cfg| cfg.breach_checks = Some(enabled))
+}
+
+/// Changes what Settings holds: the idle timeout (`Some(0)` never locks),
+/// locking on sleep, and how long a copy stays on the clipboard. A setting
+/// left as `None` is untouched.
+pub fn set_settings(
+    path: &Path,
+    unlock_timeout_secs: Option<u64>,
+    lock_on_sleep: Option<bool>,
+    clipboard_clear_secs: Option<u64>,
+) -> Result<()> {
+    if let Some(secs) = clipboard_clear_secs
+        && !(CLIPBOARD_CLEAR_MIN_SECS..=CLIPBOARD_CLEAR_MAX_SECS).contains(&secs)
+    {
+        bail!(
+            "a copied secret stays {CLIPBOARD_CLEAR_MIN_SECS} to {CLIPBOARD_CLEAR_MAX_SECS} \
+             seconds on the clipboard, not {secs}"
+        );
+    }
+    if let Some(secs) = unlock_timeout_secs {
+        ensure_unlock_timeout(secs)?;
+    }
+    change(path, |cfg| {
+        if let Some(secs) = unlock_timeout_secs {
+            cfg.unlock_timeout = Some(format_timeout(secs));
+        }
+        if let Some(on) = lock_on_sleep {
+            cfg.lock_on_sleep = Some(on);
+        }
+        if let Some(secs) = clipboard_clear_secs {
+            cfg.clipboard_clear_secs = Some(secs);
+        }
+    })
+}
+
+/// Refuses an idle timeout past a year, or past what this computer's clock
+/// can hold, rather than storing a value that can never be counted down.
+fn ensure_unlock_timeout(secs: u64) -> Result<()> {
+    if secs > UNLOCK_TIMEOUT_MAX_SECS {
+        bail!(
+            "unlock_timeout is {secs} seconds; it should be at most {} days",
+            UNLOCK_TIMEOUT_MAX_SECS / 86_400
+        );
+    }
+    if std::time::Instant::now()
+        .checked_add(Duration::from_secs(secs))
+        .is_none()
+    {
+        bail!("unlock_timeout is {secs} seconds, further than this computer's clock goes");
+    }
+    Ok(())
+}
+
+/// A timeout as `config.toml` writes it: `never`, `8h`, `30s`.
+pub fn format_timeout(secs: u64) -> String {
+    match secs {
+        0 => "never".to_owned(),
+        s if s % 86_400 == 0 => format!("{}d", s / 86_400),
+        s if s % 3600 == 0 => format!("{}h", s / 3600),
+        s if s % 60 == 0 => format!("{}m", s / 60),
+        s => format!("{s}s"),
+    }
 }
 
 /// Records an extension directory `deadbolt update` keeps current.
@@ -254,12 +337,46 @@ pub fn remove_extension_dir(path: &Path, dir: &Path) -> Result<bool> {
 fn change(path: &Path, edit: impl FnOnce(&mut Config)) -> Result<()> {
     let mut cfg = Config::load(path)?;
     edit(&mut cfg);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("creating {}", parent.display()))?;
-    }
+    cfg.check()?;
     let body = toml::to_string_pretty(&cfg).context("serializing config.toml")?;
-    std::fs::write(path, body).with_context(|| format!("writing {}", path.display()))
+    write_atomic(path, &body)
+}
+
+/// Writes `body` to `path` through a temp file in the same directory,
+/// renamed over it: a crash leaves either the old file or the new one, never
+/// half of either. On Unix the file is readable only by its owner.
+fn write_atomic(path: &Path, body: &str) -> Result<()> {
+    use std::io::Write;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let nth = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let fresh = parent.join(format!(".config-{}-{nth}.toml", std::process::id()));
+    let written = (|| -> Result<()> {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options
+            .open(&fresh)
+            .with_context(|| format!("writing {}", fresh.display()))?;
+        file.write_all(body.as_bytes())
+            .with_context(|| format!("writing {}", fresh.display()))?;
+        file.sync_all()
+            .with_context(|| format!("writing {}", fresh.display()))?;
+        drop(file);
+        std::fs::rename(&fresh, path).with_context(|| format!("writing {}", path.display()))
+    })();
+    if written.is_err() {
+        std::fs::remove_file(&fresh).ok();
+    }
+    written
 }
 
 /// Parses `30s`, `15m`, `8h`, `1d` (a bare number is seconds), or
@@ -283,7 +400,14 @@ pub fn parse_timeout(text: &str) -> Result<Option<Duration>> {
         "d" => 86400,
         _ => bail!("invalid duration '{text}' (try 30s, 15m, 8h, 1d or never)"),
     };
-    Ok(Some(Duration::from_secs(number.saturating_mul(scale))))
+    let secs = number.saturating_mul(scale);
+    if std::time::Instant::now()
+        .checked_add(Duration::from_secs(secs))
+        .is_none()
+    {
+        bail!("invalid duration '{text}' (further than this computer's clock goes)");
+    }
+    Ok(Some(Duration::from_secs(secs)))
 }
 
 #[cfg(test)]
@@ -305,6 +429,35 @@ mod tests {
         );
         assert!(parse_timeout("2x").is_err());
         assert!(parse_timeout("m").is_err());
+        // Past what the clock can hold, rather than a deadline that panics.
+        assert!(parse_timeout("18446744073709551615d").is_err());
+    }
+
+    /// A year is the longest idle timeout a file may hold: a larger one is
+    /// refused when the file is read and when Settings writes it.
+    #[test]
+    fn an_unlock_timeout_past_a_year_is_refused() {
+        assert_eq!(
+            Config::parse("unlock_timeout = \"365d\"\n")
+                .unwrap()
+                .unlock_timeout()
+                .unwrap(),
+            Some(Duration::from_secs(UNLOCK_TIMEOUT_MAX_SECS))
+        );
+        assert!(Config::parse("unlock_timeout = \"400d\"\n").is_err());
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        assert!(
+            set_settings(&path, Some(UNLOCK_TIMEOUT_MAX_SECS + 1), None, None).is_err(),
+            "a Settings write past a year is refused"
+        );
+        assert!(!path.exists(), "and nothing is written");
+        set_settings(&path, Some(8 * 3600), None, None).unwrap();
+        assert_eq!(
+            Config::load(&path).unwrap().unlock_timeout().unwrap(),
+            Some(Duration::from_secs(8 * 3600))
+        );
     }
 
     #[test]
@@ -316,52 +469,84 @@ mod tests {
     }
 
     #[test]
-    fn migrates_the_single_extension_dir() {
+    fn registers_and_removes_extension_dirs() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
-        std::fs::write(
-            &path,
-            "touch_id = true\nextension_dir = \"/ext\"\nextension_build = \"standalone\"\n\n\
-             [[extensions]]\ndir = \"/more\"\nbuild = \"native\"\n",
-        )
-        .unwrap();
+        std::fs::write(&path, "touch_id = true\n\n[[extensions]]\ndir = \"/ext\"\n").unwrap();
         let first = ExtensionDir::new("/ext".into());
-        let more = ExtensionDir::new("/more".into());
-        assert_eq!(
-            Config::load(&path).unwrap().extensions,
-            [first.clone(), more.clone()]
-        );
+        assert_eq!(Config::load(&path).unwrap().extensions, vec![first.clone()]);
 
         set_extension_dir(&path, Path::new("/other")).unwrap();
-        let text = std::fs::read_to_string(&path).unwrap();
-        assert!(!text.contains("extension_dir"), "{text}");
-        assert!(!text.contains("build"), "{text}");
         let cfg = Config::load(&path).unwrap();
         assert!(cfg.touch_id());
-        let native = ExtensionDir::new("/other".into());
-        assert_eq!(
-            cfg.extensions,
-            [first.clone(), more.clone(), native.clone()]
-        );
+        let other = ExtensionDir::new("/other".into());
+        assert_eq!(cfg.extensions, [first, other.clone()]);
 
         assert!(remove_extension_dir(&path, Path::new("/ext")).unwrap());
         assert!(!remove_extension_dir(&path, Path::new("/ext")).unwrap());
-        assert_eq!(Config::load(&path).unwrap().extensions, [more, native]);
+        assert_eq!(Config::load(&path).unwrap().extensions, [other]);
+    }
+
+    /// A retired setting is a typo now: the file is refused, not silently
+    /// half-read.
+    #[test]
+    fn retired_and_unknown_settings_are_refused() {
+        for text in [
+            "extension_dir = \"/ext\"\n",
+            "[[extensions]]\ndir = \"/ext\"\nbuild = \"native\"\n",
+            "ssh_agent = true\n",
+            "breach_check = true\n",
+        ] {
+            assert!(Config::parse(text).is_err(), "{text:?}");
+        }
     }
 
     #[test]
-    fn drops_the_removed_ssh_agent_settings() {
+    fn settings_round_trip_through_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("deadbolt/config.toml");
+        set_settings(&path, Some(3600), Some(false), Some(90)).unwrap();
+        let cfg = Config::load(&path).unwrap();
+        assert_eq!(
+            cfg.unlock_timeout().unwrap(),
+            Some(Duration::from_secs(3600))
+        );
+        assert!(!cfg.lock_on_sleep());
+        assert_eq!(cfg.clipboard_clear_secs(), 90);
+
+        // Omitted settings are untouched; Some(0) is never.
+        set_settings(&path, Some(0), None, None).unwrap();
+        let cfg = Config::load(&path).unwrap();
+        assert_eq!(cfg.unlock_timeout().unwrap(), None);
+        assert!(!cfg.lock_on_sleep());
+        assert_eq!(cfg.clipboard_clear_secs(), 90);
+
+        let error = format!(
+            "{:#}",
+            set_settings(&path, None, None, Some(5)).unwrap_err()
+        );
+        assert!(error.contains("10 to 300 seconds"), "{error}");
+        std::fs::write(&path, "clipboard_clear_secs = 3600\n").unwrap();
+        let error = format!("{:#}", Config::load(&path).unwrap_err());
+        assert!(error.contains("clipboard_clear_secs"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_file_is_written_atomically_and_privately() {
+        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
-        std::fs::write(
-            &path,
-            "touch_id = true\nssh_agent = true\nssh_approval = \"15m\"\nssh_allow_forwarding = false\n",
-        )
-        .unwrap();
-        assert!(Config::load(&path).unwrap().touch_id());
-        set_breach_checks(&path, true).unwrap();
-        let text = std::fs::read_to_string(&path).unwrap();
-        assert!(!text.contains("ssh"), "{text}");
+        set_touch_id(&path, true).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "{mode:o}");
+        // No temp file is left behind.
+        let left: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok().map(|e| e.file_name()))
+            .filter(|name| name != "config.toml")
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
     }
 
     #[test]

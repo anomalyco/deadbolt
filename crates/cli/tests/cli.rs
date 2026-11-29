@@ -350,7 +350,11 @@ fn init_vaults_and_locking() {
     )
     .unwrap();
     a.run(&["unlock"]);
-    assert!(a.state().contains("locks in 3"));
+    let state = a.state();
+    assert!(
+        state.contains("locks in 59m") || state.contains("locks in 1h"),
+        "{state}"
+    );
 }
 
 /// `init --json` prints the vault and its kit as one object and nothing else.
@@ -1895,6 +1899,7 @@ fn browser_host_lists_and_fills_only_for_the_page_site() {
             "forms",
             "save-form",
             "unlock-prompt",
+            "open-app",
             "site-recipe"
         ])
     );

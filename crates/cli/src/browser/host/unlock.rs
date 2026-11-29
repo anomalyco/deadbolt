@@ -42,6 +42,14 @@ pub(super) async fn prompt(paths: &Paths, open_app: OpenApp) -> Result<Body, Ref
             Err(_) => {}
         }
     }
+    open(paths, open_app).await?;
+    Ok(Body::UnlockPrompt { app: true })
+}
+
+/// Brings Deadbolt's window forward (`deadbolt app`), for "Open Deadbolt".
+/// `open-app` and `unlock-prompt` share one thing to do, so they share the
+/// wait and the seam.
+pub(super) async fn open(paths: &Paths, open_app: OpenApp) -> Result<(), Refusal> {
     let opened = match open_app {
         Some(fake) => fake(paths).map_err(|error| error.to_string()),
         None => crate::app::open(paths)
@@ -51,6 +59,5 @@ pub(super) async fn prompt(paths: &Paths, open_app: OpenApp) -> Result<Body, Ref
     opened.map_err(|error| Refusal {
         code: Code::Failed,
         message: format!("couldn't open Deadbolt: {error}"),
-    })?;
-    Ok(Body::UnlockPrompt { app: true })
+    })
 }

@@ -864,6 +864,10 @@ fn locked(touch_id_ready: bool) -> Message {
             initialized: true,
             unlocked: false,
             locks_in_secs: None,
+            unlock_timeout_secs: None,
+            lock_on_sleep: true,
+            breach_checks_enabled: false,
+            clipboard_clear_secs: 30,
             device: None,
             vaults: vec![],
             peers_online: 0,
@@ -897,6 +901,30 @@ async fn hello_says_touch_id_is_ready() {
             .unwrap()
             .contains(&"unlock-prompt".into())
     );
+}
+
+/// "Open Deadbolt" brings the window forward, and shares the unlock
+/// prompt's burst: both start or raise the app.
+#[tokio::test]
+async fn open_app_brings_the_window_forward() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = test_paths(dir.path());
+    let mut host = Host::new(paths);
+    host.serial.open_app = Some(open_no_app);
+    let (frames, _outbox) = mpsc::channel(16);
+    let before = APP_OPENED.load(Ordering::SeqCst);
+    let body = br#"{"id": 1, "type": "open-app"}"#;
+    let answer = host.answer(body, &frames).await.unwrap();
+    assert_eq!(
+        json(&answer),
+        serde_json::json!({"id": 1, "type": "open-app"})
+    );
+    assert_eq!(APP_OPENED.load(Ordering::SeqCst) - before, 1);
+    for _ in 1..UNLOCKS.0 {
+        let _ = host.answer(body, &frames).await.unwrap();
+    }
+    let answer = host.answer(body, &frames).await.unwrap();
+    assert_eq!(json(&answer)["code"], "rate_limited");
 }
 
 /// `unlock-prompt` unlocks with Touch ID when it's ready, opens the app

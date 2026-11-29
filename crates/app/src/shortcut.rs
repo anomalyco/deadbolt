@@ -89,6 +89,10 @@ pub struct Hotkey {
     /// Why a chord recorded from Settings' keys (`App::record_key`) was
     /// refused, and the chord, while it records on.
     pub refused: Option<(ShortcutError, Option<Shortcut>)>,
+    /// Why the choice couldn't be saved beside the daemon's config, shown
+    /// under the recorder: the shortcut still works this run, but the next
+    /// launch won't remember it.
+    pub save_error: Option<String>,
     /// Who holds the chords that were taken when they tried to register, when
     /// the desktop says (Spotlight, another Rune app, "macOS").
     holders: Vec<(Shortcut, String)>,
@@ -114,6 +118,7 @@ impl Hotkey {
             dismissed: false,
             reset_error: None,
             refused: None,
+            save_error: None,
             holders: Vec::new(),
             target: Target::Virtual { taken, owner: None },
             file: None,
@@ -220,6 +225,11 @@ impl Hotkey {
             self.error = None;
             self.reset_error = None;
             self.refused = None;
+            // The same chord again is a retry of a save that failed, not a
+            // no-op: a writable config now keeps the choice.
+            if self.save_error.is_some() {
+                self.save();
+            }
             return Ok(());
         }
         let registration = next.map(|next| self.register(next)).transpose()?;
@@ -228,6 +238,7 @@ impl Hotkey {
         self.error = None;
         self.reset_error = None;
         self.refused = None;
+        self.save_error = None;
         self.save();
         Ok(())
     }
@@ -253,8 +264,9 @@ impl Hotkey {
 
     /// Saves the choice; the default saves as no file, so it follows the
     /// default. Written beside the file and renamed over it, so a crash never
-    /// leaves half a line.
-    fn save(&self) {
+    /// leaves half a line. A failure is kept for Settings, under the
+    /// recorder, rather than printed where nobody at the window would see it.
+    fn save(&mut self) {
         let Some(file) = &self.file else { return };
         let result = match &self.shortcut {
             Some(s) if *s == default() => match fs::remove_file(file) {
@@ -273,9 +285,9 @@ impl Hotkey {
                     })
             }
         };
-        if let Err(e) = result {
-            eprintln!("Couldn't save the quick panel shortcut: {e}");
-        }
+        self.save_error = result
+            .err()
+            .map(|error| format!("Couldn't save the shortcut: {error}."));
     }
 }
 
@@ -363,8 +375,10 @@ impl App {
             return;
         }
         if ev.key == rune::Key::Escape {
+            self.focus_row(crate::settings::Row::Shortcut);
             self.hotkey.recorder.cancel();
             self.hotkey.refused = None;
+            tx.blur();
             return;
         }
         let next = if ev.key == rune::Key::Backspace {
@@ -497,13 +511,20 @@ pub fn setting(s: &App, k: &Kit) -> (Vec<El>, El) {
         let message = refusal(error, Some(&default), &h.holders);
         problems.push(line(message, "reset-error"));
     }
+    if let Some(error) = h.save_error.as_ref() {
+        problems.push(line(error.clone(), "save-error"));
+    }
     let action = |label: String, key: &str, press: fn(&mut App)| {
         Button::new(label)
             .variant(ButtonVariant::GhostMuted)
             .control_size(ControlSize::Regular)
-            .on_press(press)
+            .on_press(move |s: &mut App| {
+                s.focus_row(crate::settings::Row::Shortcut);
+                press(s);
+            })
             .build(k)
             .key(key)
+            .focusable(false)
             .transition(Transition::opacity())
     };
     let mut control = row().key("shortcut").gap(6.0).center_y();
@@ -515,11 +536,21 @@ pub fn setting(s: &App, k: &Kit) -> (Vec<El>, El) {
         control = control.child(action(label, "reset", App::reset_shortcut));
     }
     let control = control.child(
-        ShortcutRecorder::new("recorder", &h.recorder, |s: &mut App| s.hotkey.recorder())
-            .on_change(|s: &mut App, next, _: &mut Tx| s.change_shortcut(next))
-            .error_message(move |error, chord| refusal(error, chord, &holders))
-            .width(150.0)
-            .build(k),
+        ShortcutRecorder::new("recorder", &h.recorder, |s: &mut App| {
+            if s.hotkey.recorder.is_recording() {
+                s.focus_row(crate::settings::Row::Shortcut);
+            }
+            s.hotkey.recorder()
+        })
+        .on_change(|s: &mut App, next, tx: &mut Tx| {
+            s.focus_row(crate::settings::Row::Shortcut);
+            s.change_shortcut(next)?;
+            tx.blur();
+            Ok(())
+        })
+        .error_message(move |error, chord| refusal(error, chord, &holders))
+        .width(150.0)
+        .build(k),
     );
     (problems, control)
 }

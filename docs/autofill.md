@@ -2315,8 +2315,9 @@ The host exits when the port closes.
   second, `passkey-create` and `passkey-get` together a burst of 10 then one
   a second, with at most four running at once, `passkey-list` a burst of 20
   then one every 250 ms, `learn` and `learn-read` a burst of 100 then one
-  every 100 ms, and `unlock-prompt` a burst of 3 then one every two seconds.
-  Past that a request gets `rate_limited`; nothing else is limited.
+  every 100 ms, and `unlock-prompt` and `open-app` together a burst of 3
+  then one every two seconds. Past that a request gets `rate_limited`;
+  nothing else is limited.
 - **Requests** carry an `id`, a string of up to 200 characters or a number. The
   reply echoes it. A message without a usable id, or one that isn't JSON, gets
   `bad_request` with `"id": null`.
@@ -2329,7 +2330,7 @@ The host exits when the port closes.
 ```json
 { "id": "1", "type": "hello" }
 { "id": "1", "type": "hello", "protocol": 3, "version": "0.1.0+abc123",
-  "status": "ready", "capabilities": ["list", "fill", "check", "save", "generate", "passkeys", "learn", "learn-files", "forms", "save-form", "unlock-prompt", "site-recipe"] }
+  "status": "ready", "capabilities": ["list", "fill", "check", "save", "generate", "passkeys", "learn", "learn-files", "forms", "save-form", "unlock-prompt", "open-app", "site-recipe"] }
 ```
 
 `status` is one of:
@@ -2340,7 +2341,8 @@ The host exits when the port closes.
 - `not-set-up`: no device yet.
 - `unavailable`: the daemon couldn't be reached or started; `detail` says why.
 
-Hello starts the daemon if needed; so does `unlock-prompt`, and nothing else.
+Hello starts the daemon if needed; so do `unlock-prompt` and `open-app`,
+and nothing else.
 
 ### list: the logins for a page
 
@@ -2657,6 +2659,19 @@ Touch ID fails any other way, the host brings Deadbolt's window forward
 (`deadbolt app`) for the passphrase (`app` true), and `unlocked` follows
 once it's typed there. An unlocked vault answers `app` false at once.
 A burst of three, then one every two seconds; past that it's `rate_limited`.
+
+### open-app: open Deadbolt's window
+
+```json
+{ "id": 15, "type": "open-app" }
+{ "id": 15, "type": "open-app" }
+```
+
+Sent when the user clicks "Open Deadbolt" (the popup's own, or one of its
+state cards; capability `open-app`). The host runs `deadbolt app`, which
+brings the running window forward or starts one, and answers `open-app`
+once it's up; a host that can't open it answers `failed`, and the popup
+falls back to saying where to find it. Shares `unlock-prompt`'s burst.
 
 ### save-recipe: keep or forget a taught form
 

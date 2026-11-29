@@ -1,5 +1,5 @@
 //! ?: every shortcut, in a card over the page. Esc, ↵ or ? again close it.
-//! Settings shows the same columns under its rows.
+//! Settings shows it from its Keyboard row.
 
 use rune::{El, col, row, text};
 use rune_kit::{Keybind, Kit};
@@ -7,12 +7,25 @@ use rune_kit::{Keybind, Kit};
 use crate::keys::SHORTCUTS;
 use crate::model::App;
 
-/// Two columns of what each key does and its keycaps.
-pub fn columns(k: &Kit) -> El {
-    let half = SHORTCUTS.len().div_ceil(2);
+/// Two columns of what each key does and its keycaps. The Quick panel row
+/// shows the shortcut as it's set now, not the default.
+pub fn columns(s: &App, k: &Kit) -> El {
+    let quick = s.hotkey.shortcut.as_ref().map(rune::Shortcut::keycaps);
+    let entries: Vec<(&[&str], &str)> = SHORTCUTS
+        .iter()
+        .filter(|(_, label)| *label != "Quick panel" || quick.is_some())
+        .map(|(caps, label)| (*caps, *label))
+        .collect();
+    let half = entries.len().div_ceil(2);
     let column = |keys: &[(&[&str], &str)]| {
         keys.iter()
             .fold(col().gap(10.0).grow(1.0).w(0.0), |c, (caps, label)| {
+                let caps: Vec<&str> = match &quick {
+                    Some(chords) if *label == "Quick panel" => {
+                        chords.iter().map(String::as_str).collect()
+                    }
+                    _ => caps.to_vec(),
+                };
                 c.child(
                     row()
                         .w_full()
@@ -23,7 +36,7 @@ pub fn columns(k: &Kit) -> El {
                                 .color(k.c.text_muted)
                                 .grow(1.0),
                         )
-                        .child(Keybind::new(caps).build(k)),
+                        .child(Keybind::new(&caps).build(k)),
                 )
             })
     };
@@ -32,8 +45,8 @@ pub fn columns(k: &Kit) -> El {
         .w_full()
         .gap(40.0)
         .items_start()
-        .child(column(&SHORTCUTS[..half]))
-        .child(column(&SHORTCUTS[half..]))
+        .child(column(&entries[..half]))
+        .child(column(&entries[half..]))
 }
 
 pub fn view(s: &App, k: &Kit) -> Option<El> {
@@ -64,6 +77,6 @@ pub fn view(s: &App, k: &Kit) -> Option<El> {
                 )
                 .child(Keybind::new(&["esc"]).build(k)),
         )
-        .child(columns(k));
+        .child(columns(s, k));
     Some(k.elevate(card, &k.elevation.overlay))
 }

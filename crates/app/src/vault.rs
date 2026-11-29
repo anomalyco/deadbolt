@@ -56,14 +56,25 @@ pub fn view(s: &App, k: &Kit, inset: f32, reduced_motion: bool, layer: &mut Vec<
     }
     layer.extend(crate::palette::view(s, k).map(|card| over("palette-over", card, 72.0)));
     layer.extend(crate::sheet::view(s, k).map(|card| over("sheet-over", card, 96.0)));
-    SplitView::new(main)
+    let view = SplitView::new(main)
         .sidebar(&s.sidebar, |s: &mut App| &mut s.sidebar, sidebar(s, k))
         .toolbar(toolbar)
         .toolbar_in_panel()
         .hide_sidebar_toggle()
         .titlebar_inset(inset)
         .reduced_motion(reduced_motion)
-        .build(k)
+        .build(k);
+    if s.settings_open() {
+        view.on_key(|s: &mut App, ev, tx| {
+            if s.hotkey.recorder.is_recording() && tx.focused() == Some("recorder") {
+                false
+            } else {
+                s.on_key(ev, tx)
+            }
+        })
+    } else {
+        view
+    }
 }
 
 /// A card over the whole window, `top` from its top; appears and leaves at
@@ -439,6 +450,7 @@ fn foot(s: &App, k: &Kit) -> El {
                 s.close_settings();
                 s.search.focused = true;
             } else {
+                tx.blur();
                 s.open_settings();
             }
         })

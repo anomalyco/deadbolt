@@ -108,12 +108,6 @@ impl Windows {
         self.panel.update(move |s, _| s.shortcut_fallback = on);
     }
 
-    /// Gives the panel the main window's clipboard clear time, so a copy
-    /// from either window clears at the same moment.
-    pub fn clear_after(&self, secs: f64) {
-        self.panel.update(move |s, _| s.clear_after = secs);
-    }
-
     /// Shows `shortcut` beside the menus' "Open Quick Panel".
     pub fn set_menu(&self, shortcut: Option<&Shortcut>) {
         match self.panel.set_menu(menu(shortcut)) {
@@ -125,6 +119,12 @@ impl Windows {
     /// "Import Passwords…": the main window, in front, with its import view.
     pub fn show_import(&self) {
         self.main.update(|s, _| s.show_import());
+        self.open_main();
+    }
+
+    /// "Settings…": the main window, in front, on Settings.
+    pub fn show_settings(&self) {
+        self.main.update(|s, _| s.open_settings());
         self.open_main();
     }
 
@@ -190,7 +190,18 @@ pub fn menu(shortcut: Option<&Shortcut>) -> Vec<MenuItem<App>> {
         windows(s, Windows::delete_item)
     })
     .menu("File");
-    vec![item, dock, new, edit, delete, import]
+    // No .menu(): the app menu, after About, where a Mac puts Settings.
+    let settings = MenuItem::new(crate::settings::SETTINGS, |s: &mut App, _| {
+        windows(s, Windows::show_settings)
+    })
+    .key_equivalent(settings_shortcut());
+    vec![item, dock, settings, new, edit, delete, import]
+}
+
+/// ⌘,, "Settings…": the same chord the window takes (App::nav_key).
+#[expect(clippy::expect_used, reason = "a constant")]
+fn settings_shortcut() -> Shortcut {
+    "super+comma".parse().expect("parses")
 }
 
 /// An item menu's action, on the windows. Nothing while the quick panel is

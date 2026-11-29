@@ -448,14 +448,28 @@ fn command_comma_opens_settings_and_its_rows_take_the_keys() {
     assert!(!rt.state.hotkey.recorder.is_recording());
     assert!(rt.state.settings_open(), "Esc stopped the recording first");
 
-    // ↵ on the last row, Activity, shows the daemon's entries, and again hides them.
-    rt.update(move |s, _| s.nav.row = 99);
-    tap(&mut rt, Key::Down);
-    assert_eq!(rows.last(), Some(&deadbolt_app::settings::Row::Activity));
+    // ↵ on Activity shows the daemon's entries, and again hides them.
+    let activity = rows
+        .iter()
+        .position(|r| *r == deadbolt_app::settings::Row::Activity)
+        .unwrap();
+    rt.update(move |s, _| s.nav.row = activity);
     tap(&mut rt, Key::Enter);
     assert!(rt.state.activity.open);
     tap(&mut rt, Key::Enter);
     assert!(!rt.state.activity.open);
+
+    // The last row opens the ? sheet, and Esc leaves the sheet, not Settings.
+    let keyboard = rows
+        .iter()
+        .position(|r| *r == deadbolt_app::settings::Row::Keyboard)
+        .unwrap();
+    rt.update(move |s, _| s.nav.row = keyboard);
+    tap(&mut rt, Key::Enter);
+    assert!(rt.state.nav.sheet);
+    tap(&mut rt, Key::Escape);
+    assert!(!rt.state.nav.sheet);
+    assert!(rt.state.settings_open());
 
     // Esc leaves, back to the search; ⌘, toggles too.
     tap(&mut rt, Key::Escape);
@@ -464,6 +478,96 @@ fn command_comma_opens_settings_and_its_rows_take_the_keys() {
     command(&mut rt, ',');
     command(&mut rt, ',');
     assert!(!rt.state.settings_open());
+}
+
+/// The Keyboard row opens the ? sheet by a click, and ? opens it wherever
+/// the keys are in Settings; the row the keys were on stays the keyboard's.
+#[test]
+fn the_keyboard_row_and_question_mark_open_the_sheet() {
+    let mut rt = scene("vault");
+    command(&mut rt, ',');
+    let rows = deadbolt_app::settings::rows(&rt.state);
+    let keyboard = rows
+        .iter()
+        .position(|r| *r == deadbolt_app::settings::Row::Keyboard)
+        .unwrap();
+
+    // A click on the row itself, wherever it sits in the page.
+    rt.update(|_, tx| tx.scroll_into_view("set-keyboard-row"));
+    settle(&mut rt, 0.2);
+    let (x, y) = rt.find("set-keyboard-row").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle(&mut rt, 0.1);
+    assert!(rt.state.nav.sheet, "a click on Keyboard opens the ? sheet");
+    assert_eq!(rt.state.nav.row, keyboard, "and the keys are on its row");
+    tap(&mut rt, Key::Escape);
+    assert!(!rt.state.nav.sheet);
+    assert!(rt.state.settings_open(), "Esc left only the sheet");
+
+    // ? anywhere in Settings opens it too.
+    text(&mut rt, "?");
+    assert!(rt.state.nav.sheet, "? opens the sheet");
+    tap(&mut rt, Key::Escape);
+    assert!(!rt.state.nav.sheet);
+    assert!(rt.state.settings_open());
+}
+
+/// Auto-lock and Lock on sleep read the daemon's status, step through
+/// sensible values without wrapping, and change through the daemon.
+#[test]
+fn auto_lock_and_lock_on_sleep_follow_the_status() {
+    let mut rt = scene("vault");
+    command(&mut rt, ',');
+    let rows = deadbolt_app::settings::rows(&rt.state);
+    let auto = rows
+        .iter()
+        .position(|r| *r == deadbolt_app::settings::Row::AutoLock)
+        .unwrap();
+    rt.update(move |s, _| s.nav.row = auto);
+    let eight_hours = rt.state.unlock_timeout_secs();
+    assert_eq!(eight_hours, Some(8 * 3600));
+    tap(&mut rt, Key::Right);
+    assert_eq!(rt.state.unlock_timeout_secs(), Some(24 * 3600));
+    tap(&mut rt, Key::Left);
+    assert_eq!(rt.state.unlock_timeout_secs(), eight_hours);
+
+    // Past the last step it stays at Never, rather than wrapping round.
+    for _ in 0..4 {
+        tap(&mut rt, Key::Right);
+    }
+    assert_eq!(rt.state.unlock_timeout_secs(), None);
+    tap(&mut rt, Key::Left);
+    assert_eq!(rt.state.unlock_timeout_secs(), Some(24 * 3600));
+
+    let sleep = rows
+        .iter()
+        .position(|r| *r == deadbolt_app::settings::Row::LockOnSleep)
+        .unwrap();
+    rt.update(move |s, _| s.nav.row = sleep);
+    let before = rt.state.lock_on_sleep();
+    tap(&mut rt, Key::Enter);
+    assert_eq!(rt.state.lock_on_sleep(), !before);
+}
+
+/// The breach switch's own failure shows under it; a failed Security report
+/// never does, and never replaces the switch's description.
+#[test]
+fn a_security_report_failure_is_not_the_breach_switch_problem() {
+    let mut rt = scene("settings");
+    rt.update(|s, _| s.health.error = Some("The report failed.".into()));
+    rt.frame(FRAME);
+    assert!(rt.find("breach-error").is_none());
+    assert!(rt.find("set-breaches").is_some());
+    rt.update(|s, _| s.health.setting_error = Some("The switch failed.".into()));
+    rt.frame(FRAME);
+    assert!(rt.find("breach-error").is_some());
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| e.text.as_deref().is_some_and(|t| t.contains("SHA-1 hash"))),
+        "the description stays above the problem"
+    );
 }
 
 /// The sidebar's search is the item list's. With Settings, Recently Deleted
@@ -476,7 +580,7 @@ fn the_sidebar_search_makes_way_instead_of_taking_a_caret_behind_a_pane() {
     command(&mut rt, ',');
     assert!(rt.state.settings_open());
     assert!(!rt.state.search.focused);
-    let breaches = rt.state.health.breach_checks_enabled();
+    let breaches = rt.state.breach_checks_enabled();
     let touch_id = rt.state.touch_id_enabled();
 
     // A click on the search means search: Settings closes, the caret goes in.
@@ -490,7 +594,7 @@ fn the_sidebar_search_makes_way_instead_of_taking_a_caret_behind_a_pane() {
     // So the Space that follows types, and flips nothing.
     text(&mut rt, " ");
     assert_eq!(rt.state.search.text, " ");
-    assert_eq!(rt.state.health.breach_checks_enabled(), breaches);
+    assert_eq!(rt.state.breach_checks_enabled(), breaches);
     assert_eq!(rt.state.touch_id_enabled(), touch_id);
 
     // Keys never reach a search behind a pane it isn't showing in: Settings
@@ -504,8 +608,41 @@ fn the_sidebar_search_makes_way_instead_of_taking_a_caret_behind_a_pane() {
     text(&mut rt, "x");
     assert!(rt.state.settings_open());
     assert_eq!(rt.state.search.text, " ");
-    assert_eq!(rt.state.health.breach_checks_enabled(), breaches);
+    assert_eq!(rt.state.breach_checks_enabled(), breaches);
     assert_eq!(rt.state.touch_id_enabled(), touch_id);
+}
+
+/// Clicking the shortcut recorder moves row selection to Shortcut, keeps it
+/// there after Escape cancels recording, and clears focus on the next step so
+/// Space acts on the highlighted row instead of re-opening or toggling row 0.
+#[test]
+fn clicking_the_shortcut_recorder_syncs_row_selection_and_clears_focus() {
+    let mut rt = scene("vault");
+    command(&mut rt, ',');
+    assert!(rt.state.settings_open());
+    assert_eq!(rt.state.nav.row, 0);
+
+    let (x, y) = rt.find("recorder").expect("the shortcut recorder");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(FRAME);
+    assert!(rt.state.hotkey.recorder.is_recording());
+
+    tap(&mut rt, Key::Escape);
+    assert!(!rt.state.hotkey.recorder.is_recording());
+    assert!(
+        rt.state.settings_open(),
+        "Escape cancels recording without closing Settings"
+    );
+
+    // Next Down steps from Row::Shortcut (not row 0) and blurs "recorder".
+    let before = rt.state.nav.row;
+    assert!(
+        before > 0,
+        "nav.row synced to Row::Shortcut after recorder cancel"
+    );
+    tap(&mut rt, Key::Down);
+    assert_eq!(rt.state.nav.row, before + 1);
 }
 
 #[test]

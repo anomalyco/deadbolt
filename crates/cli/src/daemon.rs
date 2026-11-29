@@ -998,10 +998,12 @@ impl Daemon {
                 .biometric_slot
                 .lock()
                 .unwrap_or_else(|e| e.into_inner()) = Some(sealed.meta);
+            self.watchers.settings();
             Ok(())
         } else {
-            crate::config::set_touch_id(&self.paths.config, false)
-                .context("updating config.toml")?;
+            // Wipe the enrolled slot first, in memory and on disk: an
+            // unwritable or malformed `config.toml` must never leave a key
+            // that unlocks the vault live behind a switch that says off.
             self.biometric_was_enrolled.store(false, Ordering::SeqCst);
             *self
                 .biometric_slot
@@ -1023,8 +1025,48 @@ impl Daemon {
                 }
                 None => {}
             }
+            crate::config::set_touch_id(&self.paths.config, false)
+                .context("updating config.toml")?;
+            self.watchers.settings();
             Ok(())
         }
+    }
+
+    /// Changes what Settings holds, in `config.toml`, and applies a new idle
+    /// timeout to the open vault at once (a locked one reads it on its next
+    /// unlock).
+    async fn set_settings(
+        &self,
+        unlock_timeout_secs: Option<u64>,
+        lock_on_sleep: Option<bool>,
+        clipboard_clear_secs: Option<u64>,
+    ) -> Result<()> {
+        if unlock_timeout_secs.is_none()
+            && lock_on_sleep.is_none()
+            && clipboard_clear_secs.is_none()
+        {
+            bail!("no setting to change");
+        }
+        // One writer at a time, so two settings changes can't drop each other,
+        // and only an unlocked, usable vault may weaken its own lock: a locked
+        // or quarantined store can't have its idle timeout or lock-on-sleep
+        // changed behind its back.
+        let _transition = self.transition.lock().await;
+        self.with(|_| Ok(()))?;
+        let timeout = unlock_timeout_secs
+            .map(|secs| self.requested_timeout(Some(secs)))
+            .transpose()?;
+        crate::config::set_settings(
+            &self.paths.config,
+            unlock_timeout_secs,
+            lock_on_sleep,
+            clipboard_clear_secs,
+        )?;
+        if let Some(timeout) = timeout {
+            self.apply_timeout(timeout);
+        }
+        self.watchers.settings();
+        Ok(())
     }
 
     /// Installs an opened store as the session, under the caller's

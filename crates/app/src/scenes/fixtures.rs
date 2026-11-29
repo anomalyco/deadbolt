@@ -76,6 +76,7 @@ pub(super) fn settings_touch_id(s: &mut App) {
     if let Some(st) = &mut s.status {
         st.touch_id_available = true;
         st.touch_id_enabled = true;
+        st.locks_in_secs = Some(28_799);
     }
     s.hotkey = shortcut::Hotkey::new(Some(shortcut::default()), Vec::new());
     s.start_shortcut(false);
@@ -201,6 +202,10 @@ pub(super) fn status(unlocked: bool) -> Status {
         initialized: true,
         unlocked,
         locks_in_secs: None,
+        unlock_timeout_secs: Some(8 * 3600),
+        lock_on_sleep: true,
+        breach_checks_enabled: false,
+        clipboard_clear_secs: 30,
         caller: deadbolt_proto::daemon::CallerInfo::unverified("fixture"),
         device: Some(DeviceInfo {
             id: "d1".into(),
@@ -622,6 +627,9 @@ fn fixture_code() -> Code {
 
 pub(super) fn vault_with_health(s: &mut App) {
     vault(s);
+    if let Some(status) = &mut s.status {
+        status.breach_checks_enabled = true;
+    }
     let full_id =
         |short: &str| format!("{short}0000000000000000000000000000000000000000000000000000000000");
     let github = full_id("3f9a1c");
