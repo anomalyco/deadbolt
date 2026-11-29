@@ -171,7 +171,10 @@ impl SendTicket {
 /// The unpadded base64url of [`SendTicket::to_bytes`].
 impl fmt::Display for SendTicket {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&BASE64URL_NOPAD.encode(&self.to_bytes()))
+        // The link carries the share's secrets: the text encoding them is
+        // wiped when it goes.
+        let link = Zeroizing::new(BASE64URL_NOPAD.encode(&self.to_bytes()));
+        f.write_str(&link)
     }
 }
 

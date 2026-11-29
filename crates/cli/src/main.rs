@@ -614,7 +614,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             client::ensure_running(&paths).await?;
             let command = Command::Import {
                 vault,
-                export: export.text,
+                export: export.text.into(),
                 files: export.files,
                 apply: !dry_run,
             };
@@ -933,7 +933,7 @@ async fn setup(paths: &Paths, device_name: Option<String>, from_stdin: bool) -> 
     client::simple(
         paths,
         Command::Setup {
-            passphrase,
+            passphrase: passphrase.into(),
             device_name,
         },
     )
@@ -980,7 +980,7 @@ async fn unlock(
     let reply = client::simple(
         paths,
         Command::Unlock {
-            passphrase,
+            passphrase: passphrase.into(),
             timeout_secs,
         },
     )

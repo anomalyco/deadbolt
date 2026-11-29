@@ -12,6 +12,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use zeroize::Zeroize;
+
 use crate::id::{DeviceId, ItemId};
 
 use super::causal::Book;
@@ -61,6 +63,21 @@ pub struct Register<V> {
 impl<V> Default for Register<V> {
     fn default() -> Self {
         Self { writes: Vec::new() }
+    }
+}
+
+/// Wipes every standing write's value, for a register of secrets.
+impl<V: Zeroize> Zeroize for Register<V> {
+    fn zeroize(&mut self) {
+        for write in &mut self.writes {
+            write.zeroize();
+        }
+    }
+}
+
+impl<V: Zeroize> Zeroize for Write<V> {
+    fn zeroize(&mut self) {
+        self.value.zeroize();
     }
 }
 

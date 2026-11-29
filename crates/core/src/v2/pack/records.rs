@@ -24,8 +24,9 @@
 //! copies can't disagree with what they copy.
 
 use std::collections::BTreeMap;
+use std::fmt;
 
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::id::ItemId;
 use crate::item::FieldType;
@@ -59,8 +60,9 @@ pub struct PackRecords {
     pub items: Vec<ItemRecords>,
 }
 
-/// An item's Head record, decoded.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// An item's Head record, decoded. Titles, URLs and usernames are private
+/// too: wiped on drop, and Debug leaves out every value.
+#[derive(Clone, PartialEq, Eq)]
 pub struct ItemHead {
     pub id: ItemId,
     pub kind: Register<String>,
@@ -72,13 +74,81 @@ pub struct ItemHead {
     pub secret_fields: BTreeMap<String, String>,
 }
 
-/// An item's Secret record, decoded.
-#[derive(Debug, Clone, PartialEq, Eq)]
+impl fmt::Debug for ItemHead {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ItemHead")
+            .field("id", &self.id)
+            .field("kind", &self.kind)
+            .field("life", &self.life)
+            .field("fields", &self.fields.keys().collect::<Vec<_>>())
+            .field("secret_fields", &self.secret_fields)
+            .finish()
+    }
+}
+
+impl Zeroize for ItemHead {
+    fn zeroize(&mut self) {
+        zeroize_fields(&mut self.fields);
+        zeroize_values(&mut self.secret_fields);
+    }
+}
+
+impl Drop for ItemHead {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
+impl ZeroizeOnDrop for ItemHead {}
+
+/// An item's Secret record, decoded: wiped on drop, and Debug leaves out
+/// every value.
+#[derive(Clone, PartialEq, Eq)]
 pub struct ItemSecret {
     pub id: ItemId,
     pub fields: BTreeMap<String, Register<Option<FieldValue>>>,
     /// Winning values of [`FILL_COPIES`] the Head holds.
     pub fill: BTreeMap<String, String>,
+}
+
+impl fmt::Debug for ItemSecret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ItemSecret")
+            .field("id", &self.id)
+            .field("fields", &self.fields.keys().collect::<Vec<_>>())
+            .field("fill", &self.fill.keys().collect::<Vec<_>>())
+            .finish()
+    }
+}
+
+impl Zeroize for ItemSecret {
+    fn zeroize(&mut self) {
+        zeroize_fields(&mut self.fields);
+        zeroize_values(&mut self.fill);
+    }
+}
+
+impl Drop for ItemSecret {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
+impl ZeroizeOnDrop for ItemSecret {}
+
+/// Wipes every standing write's value. A field's name is a label, not a
+/// value, and a map's keys can't be rewritten in place.
+fn zeroize_fields(fields: &mut BTreeMap<String, Register<Option<FieldValue>>>) {
+    for reg in fields.values_mut() {
+        reg.zeroize();
+    }
+}
+
+/// Wipes the value beside each name.
+fn zeroize_values(values: &mut BTreeMap<String, String>) {
+    for value in values.values_mut() {
+        value.zeroize();
+    }
 }
 
 /// Whether a field register belongs in the Secret: any standing write
@@ -229,7 +299,7 @@ fn split_item(id: &ItemId, item: &ItemState) -> Result<ItemRecords, PayloadError
     })
 }
 
-fn join_item(head: ItemHead, secret: ItemSecret) -> Result<ItemState, PayloadError> {
+fn join_item(mut head: ItemHead, mut secret: ItemSecret) -> Result<ItemState, PayloadError> {
     if head.id != secret.id {
         return Err(PayloadError::Invalid(
             "head and secret name different items",
@@ -261,12 +331,14 @@ fn join_item(head: ItemHead, secret: ItemSecret) -> Result<ItemState, PayloadErr
             "a fill copy disagrees with its field",
         ));
     }
-    let mut fields = head.fields;
-    fields.extend(secret.fields);
+    // Both records wipe what they own when they drop, so their fields and
+    // registers move out by taking them.
+    let mut fields = std::mem::take(&mut head.fields);
+    fields.extend(std::mem::take(&mut secret.fields));
     Ok(ItemState {
-        kind: head.kind,
+        kind: std::mem::take(&mut head.kind),
         fields,
-        life: non_empty(head.life)?,
+        life: non_empty(std::mem::take(&mut head.life))?,
     })
 }
 

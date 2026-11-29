@@ -254,7 +254,7 @@ pub struct PairingStream {
     listener: bool,
     password: Zeroizing<String>,
     lookup: PeerId,
-    transcript: Vec<u8>,
+    transcript: Zeroizing<Vec<u8>>,
     seed: Zeroizing<[u8; 32]>,
 }
 
@@ -723,16 +723,23 @@ async fn fail_pairing(conn: &Connection, err: Error) -> Error {
 }
 
 /// `"deadbolt/pair/3" || listener id || dialer id || TLS exporter(32)`. The exporter value
-/// is unique to this QUIC connection, binding the confirmations to it.
-fn transcript(conn: &Connection, listener: &PeerId, dialer: &PeerId) -> Result<Vec<u8>> {
-    let mut ekm = Zeroizing::new([0u8; 32]);
-    conn.export_keying_material(ekm.as_mut(), PAIR_EXPORTER_LABEL, b"")
-        .map_err(|_| Error::Protocol("keying material export failed".into()))?;
+/// is unique to this QUIC connection, binding the confirmations to it. Wiped when dropped.
+fn transcript(conn: &Connection, listener: &PeerId, dialer: &PeerId) -> Result<Zeroizing<Vec<u8>>> {
+    let ekm = exporter(conn)?;
     Ok(transcript_bytes(listener, dialer, &ekm))
 }
 
-fn transcript_bytes(listener: &PeerId, dialer: &PeerId, ekm: &[u8; 32]) -> Vec<u8> {
-    let mut t = Vec::with_capacity(PAIR_LABEL.len() + 96);
+/// The connection's TLS exporter value, which no other connection shares. Wiped when
+/// dropped, like the transcript it goes into.
+fn exporter(conn: &Connection) -> Result<Zeroizing<[u8; 32]>> {
+    let mut ekm = Zeroizing::new([0u8; 32]);
+    conn.export_keying_material(ekm.as_mut(), PAIR_EXPORTER_LABEL, b"")
+        .map_err(|_| Error::Protocol("keying material export failed".into()))?;
+    Ok(ekm)
+}
+
+fn transcript_bytes(listener: &PeerId, dialer: &PeerId, ekm: &[u8; 32]) -> Zeroizing<Vec<u8>> {
+    let mut t = Zeroizing::new(Vec::with_capacity(PAIR_LABEL.len() + 96));
     t.extend_from_slice(PAIR_LABEL.as_bytes());
     t.extend_from_slice(listener);
     t.extend_from_slice(dialer);

@@ -6,6 +6,37 @@
 use deadbolt_proto::daemon as proto;
 use zeroize::Zeroizing;
 
+/// A secret Swift passes in or reads back: a `String` there (UniFFI's
+/// custom type keeps the generated signature unchanged), wiped here when it
+/// drops, whichever path it takes.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Secret(Zeroizing<String>);
+
+impl Secret {
+    pub(crate) fn new(value: String) -> Self {
+        Self(Zeroizing::new(value))
+    }
+
+    fn expose(&self) -> &str {
+        &self.0
+    }
+
+    fn into_inner(self) -> Zeroizing<String> {
+        self.0
+    }
+}
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<redacted>")
+    }
+}
+
+uniffi::custom_type!(Secret, String, {
+    try_lift: |value: String| Ok(Secret::new(value)),
+    lower: |secret: &Secret| secret.expose().to_owned(),
+});
+
 /// How macOS names the service asking for a fill
 /// (`ASCredentialServiceIdentifier`).
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -111,9 +142,9 @@ pub struct SiteValues {
     #[uniffi(default = None)]
     pub username: Option<String>,
     #[uniffi(default = None)]
-    pub password: Option<String>,
+    pub password: Option<Secret>,
     #[uniffi(default = None)]
-    pub totp: Option<String>,
+    pub totp: Option<Secret>,
 }
 
 impl std::fmt::Debug for SiteValues {
@@ -129,7 +160,7 @@ impl std::fmt::Debug for SiteValues {
 pub enum AutofillCommand {
     /// Unlocks with the passphrase. Sent only to a daemon whose code
     /// checked out.
-    Unlock { passphrase: String },
+    Unlock { passphrase: Secret },
     /// Unlocks with Touch ID; cancelling the call dismisses the sheet.
     UnlockBiometric,
     /// Lock and Touch ID status, and the identities' hash when unlocked.
@@ -160,7 +191,7 @@ pub enum AutofillCommand {
 
 impl std::fmt::Debug for AutofillCommand {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.clone().into_proto().name())
+        f.write_str(self.name())
     }
 }
 
@@ -257,10 +288,23 @@ pub enum DaemonCallError {
 }
 
 impl AutofillCommand {
+    /// Its wire name (its `cmd` tag), as `deadbolt_proto` spells it: fixed,
+    /// so it never carries what the request does.
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            Self::Unlock { .. } => "unlock",
+            Self::UnlockBiometric => "unlock-biometric",
+            Self::AutofillStatus => "autofill-status",
+            Self::AutofillIdentities => "autofill-identities",
+            Self::AutofillList { .. } => "autofill-list",
+            Self::AutofillFill { .. } => "autofill-fill",
+        }
+    }
+
     pub(crate) fn into_proto(self) -> proto::Command {
         match self {
             Self::Unlock { passphrase } => proto::Command::Unlock {
-                passphrase: Zeroizing::new(passphrase),
+                passphrase: passphrase.into_inner().into(),
                 timeout_secs: None,
             },
             Self::UnlockBiometric => proto::Command::UnlockBiometric { timeout_secs: None },
@@ -447,7 +491,7 @@ fn site_values(values: proto::SiteValues) -> SiteValues {
         password,
         totp,
     } = values;
-    let expose = |secret: proto::Secret| secret.expose().to_owned();
+    let expose = |secret: proto::Secret| Secret(Zeroizing::new(secret.expose().to_owned()));
     SiteValues {
         username,
         password: password.map(expose),
@@ -597,7 +641,7 @@ mod tests {
         assert_eq!(json["services"][0]["kind"], "domain");
 
         let unlock = AutofillCommand::Unlock {
-            passphrase: "hunter22".into(),
+            passphrase: Secret::new("hunter22".into()),
         };
         assert_eq!(format!("{unlock:?}"), "unlock");
         let unlock = unlock.into_proto();
@@ -621,7 +665,10 @@ mod tests {
         let Some(AutofillReply::AutofillFill(fill)) = reply(fill) else {
             panic!("not a fill");
         };
-        assert_eq!(fill.values.password.as_deref(), Some("hunter22"));
+        assert_eq!(
+            fill.values.password.as_ref().map(Secret::expose),
+            Some("hunter22")
+        );
         assert_eq!(fill.values.username.as_deref(), Some("alex"));
         assert!(!format!("{fill:?}").contains("hunter22"));
         assert_eq!(reply(proto::Reply::Activated), None);

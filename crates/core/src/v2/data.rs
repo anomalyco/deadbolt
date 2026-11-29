@@ -6,6 +6,8 @@
 
 use std::collections::BTreeMap;
 
+use zeroize::{Zeroize, ZeroizeOnDrop};
+
 use crate::id::{DeviceId, DeviceSecret, ItemId, VaultId};
 
 use super::checkpoint::CheckpointPayload;
@@ -23,11 +25,36 @@ pub const MAX_FIELD_VALUE_LEN: usize = 14 * 1024 * 1024;
 pub const MAX_OPS: usize = 4096;
 
 /// A typed field value. The type travels with the value in the register.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// Wiped on drop, Debug leaves out the value.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FieldValue {
     pub kind: String,
     pub value: String,
 }
+
+impl std::fmt::Debug for FieldValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FieldValue")
+            .field("kind", &self.kind)
+            .field("value", &"<redacted>")
+            .finish()
+    }
+}
+
+impl Zeroize for FieldValue {
+    fn zeroize(&mut self) {
+        self.kind.zeroize();
+        self.value.zeroize();
+    }
+}
+
+impl Drop for FieldValue {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
+impl ZeroizeOnDrop for FieldValue {}
 
 /// One data-plane operation.
 #[derive(Debug, Clone, PartialEq, Eq)]

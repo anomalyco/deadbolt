@@ -12,20 +12,31 @@ const RECEIVER_LABEL: &[u8] = b"receiver-proof";
 pub(crate) const PROOF_LEN: usize = 32;
 
 /// `"deadbolt/send/1" || sender id || receiver id || TLS exporter(32)`: unique to
-/// this connection, so a proof can't be replayed on another.
+/// this connection, so a proof can't be replayed on another. Wiped when dropped.
 pub(crate) fn transcript(
     conn: &Connection,
     sender: &[u8; 32],
     receiver: &[u8; 32],
-) -> Result<Vec<u8>> {
-    let mut ekm = Zeroizing::new([0u8; 32]);
-    conn.export_keying_material(ekm.as_mut(), EXPORTER_LABEL, b"")
-        .map_err(|_| Error::Protocol("keying material export failed".into()))?;
+) -> Result<Zeroizing<Vec<u8>>> {
+    let ekm = exporter(conn)?;
     Ok(transcript_bytes(sender, receiver, &ekm))
 }
 
-pub(crate) fn transcript_bytes(sender: &[u8; 32], receiver: &[u8; 32], ekm: &[u8; 32]) -> Vec<u8> {
-    let mut t = Vec::with_capacity(TRANSCRIPT_LABEL.len() + 96);
+/// The connection's TLS exporter value, which no other connection shares. Wiped when
+/// dropped, like the transcript it goes into.
+fn exporter(conn: &Connection) -> Result<Zeroizing<[u8; 32]>> {
+    let mut ekm = Zeroizing::new([0u8; 32]);
+    conn.export_keying_material(ekm.as_mut(), EXPORTER_LABEL, b"")
+        .map_err(|_| Error::Protocol("keying material export failed".into()))?;
+    Ok(ekm)
+}
+
+pub(crate) fn transcript_bytes(
+    sender: &[u8; 32],
+    receiver: &[u8; 32],
+    ekm: &[u8; 32],
+) -> Zeroizing<Vec<u8>> {
+    let mut t = Zeroizing::new(Vec::with_capacity(TRANSCRIPT_LABEL.len() + 96));
     t.extend_from_slice(TRANSCRIPT_LABEL);
     t.extend_from_slice(sender);
     t.extend_from_slice(receiver);

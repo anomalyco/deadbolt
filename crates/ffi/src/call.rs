@@ -173,6 +173,9 @@ fn send(
     handle: Option<&CallHandle>,
     daemon: Option<&Path>,
 ) -> Result<AutofillReply, DaemonCallError> {
+    // The passphrase becomes a buffer wiped on drop before anything below
+    // can fail, so no path out of here leaves it behind.
+    let command = command.into_proto();
     if handle.is_some_and(CallHandle::is_cancelled) {
         return Err(DaemonCallError::Cancelled);
     }
@@ -195,7 +198,6 @@ fn send(
         .map_err(|_| unavailable("could not create Unix socket"))?;
     let call = Attached::new(handle, &stream)?;
 
-    let command = command.into_proto();
     match daemon {
         Some(daemon) => {
             peer::check(&stream, daemon)
@@ -567,7 +569,7 @@ mod tests {
     #[test]
     fn the_passphrase_needs_a_checked_daemon() {
         let unlock = || AutofillCommand::Unlock {
-            passphrase: "hunter22".into(),
+            passphrase: crate::autofill::Secret::new("hunter22".into()),
         };
         let (_dir, path, _server) = daemon(None);
         let error = send(&path, unlock(), Duration::from_secs(1), None, None).unwrap_err();
