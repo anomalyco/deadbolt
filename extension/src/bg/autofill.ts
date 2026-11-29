@@ -5,7 +5,7 @@
 // Ryan Vogel), and so is the start of the sign-in session (its email-first
 // continuation), which here follows a login through every step of a sign-in.
 
-import { FIELD_ROLES, GENERATE_KINDS, IDENTIFIER_ROLES, MENU_ROLES, phoneLike, type MenuRefresh, type ToContent, type SignInReply, type UnlockReply, type Approved, type Box, type FieldRole, type FillAck, type FillValues, type MenuLoadReply, type MenuPasskey, type PickReply, type PopupReply, type QueryReply, type SurfaceKind } from "../messages"
+import { cleanRoles, FIELD_ROLES, GENERATE_KINDS, IDENTIFIER_ROLES, MENU_ROLES, phoneLike, type MenuRefresh, type ToContent, type SignInReply, type UnlockReply, type Approved, type Box, type FieldRole, type FillAck, type FillValues, type MenuLoadReply, type MenuPasskey, type PickReply, type PopupReply, type QueryReply, type SurfaceKind } from "../messages"
 import type { Account, FieldRules, ListReply, Want } from "../protocol"
 import { boxesInTop, cleanApproved, cleanBox, LOGIN_FRAME_PLACE, menuFrameOf, newToken, sameSiteTop, sendToFrame, shownInPage, stillShown, targetFor, topTarget, type FrameTarget } from "./frames"
 import { HostError, type VaultBackend } from "./backend"
@@ -301,7 +301,7 @@ export class Autofill {
     teach = false,
   ): Promise<QueryReply> {
     const target = await targetFor(sender)
-    const clean = sanitizeRoles(roles)
+    const clean = cleanRoles<FieldRole>(roles, FIELD_ROLES)
     if (!target || !Number.isSafeInteger(form) || !MENU_ROLES.includes(focused as FieldRole) || !clean.includes(focused as FieldRole)) return { rows: 0 }
     // A new-password box offers a generated password, and only on sign-up and change-password forms.
     const generating = focused === "new-password"
@@ -470,7 +470,7 @@ export class Autofill {
         const values: FillValues = { newPassword: reply.password }
         const ack = await sendToFrame<FillAck>(t, { type: "db:fill", values, form: t.form, approval: approved.approval, generated })
         if (ack?.rejected) return { ok: false, message: NO_FIT }
-        filled = sanitizeRoles(ack?.filled)
+        filled = cleanRoles<FieldRole>(ack?.filled, FIELD_ROLES)
       } finally {
         if (!filled.includes("new-password")) await this.host.send({ type: "generate-drop", origin: t.origin, generated }).catch(() => {})
         // Only once the daemon holds it may the page name it by id. If it
@@ -622,7 +622,7 @@ export class Autofill {
       this.tokens.set(pill, { ...target, ...(owner ? { owner } : {}), roles: [], focused: "password", form, createdAt: Date.now(), notice: { label: stepLabel(filled), title: account.title } })
     }
     const ack = await sendToFrame<FillAck>(target, { type: "db:fill", values, form, approval: approved.approval, ...(pill ? { notice: pill } : {}), ...(automatic ? { automatic: true } : {}) })
-    const wrote = sanitizeRoles(ack?.filled)
+    const wrote = cleanRoles<FieldRole>(ack?.filled, FIELD_ROLES)
     // A frame's step pill opens in the top page, where the frame says the field it wrote last shows.
     const box = cleanBox(ack?.box)
     const shown = pill && owner && wrote.length && box ? await boxesInTop(target, [box], LOGIN_FRAME_PLACE) : null
@@ -889,7 +889,7 @@ export class Autofill {
     const approved = cleanApproved(await sendToFrame(target, { type: "db:approve", form, measure: false }))
     if (!alive() || !approved?.roles.length || approved.roles.some((r) => !IDENTIFIER_ROLES.includes(r))) return false
     const ack = await sendToFrame<FillAck>(target, { type: "db:fill", values: { username }, form, approval: approved.approval, automatic: true })
-    if (!alive() || !sanitizeRoles(ack?.filled).length || !(await signInEnabled())) return false
+    if (!alive() || !cleanRoles<FieldRole>(ack?.filled, FIELD_ROLES).length || !(await signInEnabled())) return false
     return (await sendToFrame(target, { type: "db:signin-submit", form, first: true })) === true
   }
 
@@ -962,7 +962,7 @@ export class Autofill {
     const generation = sender.tab?.id === undefined ? 0 : this.generation(sender.tab.id)
     const target = await targetFor(sender)
     if (!target || !Number.isSafeInteger(form)) return
-    const clean = sanitizeRoles(roles)
+    const clean = cleanRoles<FieldRole>(roles, FIELD_ROLES)
     const frames = this.pages.get(target.tabId) ?? new Map<number, PageReport>()
     // No form (any more): forget the frame's, so the popup looks elsewhere.
     if (!kind) frames.delete(target.frameId)
@@ -1214,6 +1214,4 @@ export function fieldRules(raw: unknown): FieldRules {
   return Object.fromEntries(Object.entries(rules).filter(([, v]) => v !== undefined)) as FieldRules
 }
 
-function sanitizeRoles(roles: unknown): FieldRole[] {
-  return Array.isArray(roles) ? roles.filter((r): r is FieldRole => FIELD_ROLES.includes(r)) : []
-}
+

@@ -13,7 +13,7 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use crate::cap::{CapAudit, CapCheck, CapError, CapId, CapTable};
+use crate::cap::{CapAudit, CapError, CapId, CapTable, CapVerb};
 use crate::checkpoint::open_local_pack;
 use crate::clock::{Clock, utc_date};
 use crate::fail;
@@ -247,7 +247,7 @@ impl Engine {
     }
 
     /// [`CapTable::authorize`] at this engine's now.
-    pub fn authorize_cap(&mut self, id: &CapId, required: &CapCheck) -> Result<CapAudit, CapError> {
+    pub fn authorize_cap(&mut self, id: &CapId, required: &CapVerb) -> Result<CapAudit, CapError> {
         self.caps.authorize(self.clock.as_ref(), id, required)
     }
 

@@ -9,6 +9,8 @@
 // and whether it was the username of a saved login for the site, which the
 // background decides from a salted digest. See docs/autofill.md, "Recording a site".
 
+import { toHex } from "./hex"
+
 /** How long a recording lasts unless it's stopped first. */
 export const LEARN_TTL_MS = 10 * 60_000
 /** A recording with no trusted input from the user for this long ends. */
@@ -359,8 +361,7 @@ export async function frameOf(url: URL, top: boolean, depth: number, typed: Iter
 }
 
 export async function sha256(text: string): Promise<string> {
-  const bytes = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)))
-  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")
+  return toHex(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text))))
 }
 
 /** The digest a typed value and a saved username are compared by. */

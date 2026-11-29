@@ -26,8 +26,9 @@ use crate::config;
 use crate::paths::Paths;
 use crate::prompt;
 use crate::protocol::{
-    Answer, Command, Event, FieldInfo, ItemInfo, Reply, Secret, SendInfo, SendState, SenderInfo,
+    Answer, Command, Event, FieldInfo, ItemInfo, Secret, SendInfo, SendState, SenderInfo,
 };
+use crate::reply::ReplyExt;
 
 /// Exit code of `send --wait` when the link expired unopened.
 pub const EXIT_EXPIRED: u8 = 4;
@@ -418,9 +419,9 @@ pub async fn send(
         ttl_secs: ttl.as_secs(),
         label,
     };
-    let Reply::SendCreated { send, sender } = client::call(paths, command, no_events).await? else {
-        bail!("unexpected reply");
-    };
+    let (send, sender) = client::call(paths, command, no_events)
+        .await?
+        .send_created()?;
     let ticket = SendTicket::new(sender_addr(&sender)?, secret, key);
     let link = Zeroizing::new(ticket.link_at(&receive_page));
     if sender.relay_url.is_none() {
@@ -452,11 +453,9 @@ pub async fn send(
         return Ok(ExitCode::SUCCESS);
     }
     eprintln!("waiting for it to be opened...");
-    let Reply::Send { send } =
-        client::call(paths, Command::SendWait { id: send.id }, no_events).await?
-    else {
-        bail!("unexpected reply");
-    };
+    let send = client::call(paths, Command::SendWait { id: send.id }, no_events)
+        .await?
+        .send()?;
     Ok(match send.state {
         SendState::PickedUp => {
             eprintln!("picked up {}", opened_at(&send));
@@ -478,10 +477,9 @@ async fn manage(paths: &Paths, command: SendCommand) -> Result<()> {
     client::ensure_running(paths).await?;
     match command {
         SendCommand::Ls { json } => {
-            let Reply::Sends { sends } = client::call(paths, Command::SendList, no_events).await?
-            else {
-                bail!("unexpected reply");
-            };
+            let sends = client::call(paths, Command::SendList, no_events)
+                .await?
+                .sends()?;
             if json {
                 println!("{}", serde_json::to_string(&sends)?);
                 return Ok(());
@@ -502,11 +500,9 @@ async fn manage(paths: &Paths, command: SendCommand) -> Result<()> {
             }
         }
         SendCommand::Show { id, json } => {
-            let Reply::Send { send } =
-                client::call(paths, Command::SendShow { id }, no_events).await?
-            else {
-                bail!("unexpected reply");
-            };
+            let send = client::call(paths, Command::SendShow { id }, no_events)
+                .await?
+                .send()?;
             if json {
                 println!("{}", serde_json::to_string(&send)?);
                 return Ok(());
@@ -526,11 +522,9 @@ async fn manage(paths: &Paths, command: SendCommand) -> Result<()> {
             println!("size\t{} bytes sealed", send.size);
         }
         SendCommand::Revoke { id } => {
-            let Reply::Send { send } =
-                client::call(paths, Command::SendRevoke { id }, no_events).await?
-            else {
-                bail!("unexpected reply");
-            };
+            let send = client::call(paths, Command::SendRevoke { id }, no_events)
+                .await?
+                .send()?;
             match send.state {
                 SendState::Revoked => println!("revoked {}", send.id),
                 state => println!("{} was already {state}", send.id),
@@ -624,9 +618,7 @@ async fn find_item(
         tags: Vec::new(),
         favorites: false,
     };
-    let Reply::Items { items } = crate::request(paths, command, from_stdin).await? else {
-        bail!("unexpected reply");
-    };
+    let items = crate::request(paths, command, from_stdin).await?.items()?;
     let id = exact_item(&items, query)?;
     let command = Command::ItemGet {
         vault,
@@ -636,10 +628,7 @@ async fn find_item(
         files: Vec::new(),
         deleted: false,
     };
-    let Reply::Item { item } = crate::request(paths, command, from_stdin).await? else {
-        bail!("unexpected reply");
-    };
-    Ok(item)
+    crate::request(paths, command, from_stdin).await?.item()
 }
 
 /// The ID of the one item with ID or name `query`.

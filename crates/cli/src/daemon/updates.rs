@@ -13,6 +13,7 @@ use std::time::Duration;
 use tracing::{info, warn};
 
 use super::Daemon;
+use crate::lock;
 use crate::protocol::UpdateInfo;
 use crate::update::{Checked, Etags};
 
@@ -166,7 +167,7 @@ pub async fn run(daemon: Arc<Daemon>) {
 impl Daemon {
     /// Records what the check found, telling watchers when it changed.
     fn set_update(&self, found: Option<UpdateInfo>) {
-        let mut update = self.update.lock().unwrap_or_else(|e| e.into_inner());
+        let mut update = lock(&self.update);
         if *update == found {
             return;
         }

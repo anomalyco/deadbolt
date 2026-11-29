@@ -20,7 +20,8 @@ import type { PageIcon } from "../content/site-icon"
 import { ICON_FRESH_MS, iconKey, iconSettings, keepIcon, storedIcon } from "../ui/icon-store"
 import { MAX_SVG_BYTES } from "../ui/svg-safe"
 import type { VaultBackend } from "./backend"
-import { newToken, sendToFrame, topTarget } from "./frames"
+import { sendToFrame, topTarget } from "./frames"
+import { saltedKey } from "./salted-key"
 import { fillableOrigin, siteOf } from "./site"
 
 /** chrome.storage.session: salted hashes of hosts whose page had no cached SVG icon lately, so each fill doesn't ask again. */
@@ -30,20 +31,11 @@ const SALT_KEY = "siteIconsSalt"
 const CHECK_AGAIN_MS = 6 * 3600_000
 const MAX_CHECKED = 500
 
-let salting: Promise<string> | undefined
+const saltedHost = saltedKey({ area: "session", saltKey: SALT_KEY, bytes: 16 })
 
 /** A host under this browser session's salt: the session store lists no sites by name. */
-export async function hostHash(host: string): Promise<string> {
-  salting ??= (async () => {
-    const stored = (await chrome.storage.session.get(SALT_KEY))[SALT_KEY]
-    if (typeof stored === "string" && stored) return stored
-    const made = newToken()
-    await chrome.storage.session.set({ [SALT_KEY]: made })
-    return made
-  })()
-  salting.catch(() => (salting = undefined))
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${await salting}\n${iconKey(host)}`))
-  return Array.from(new Uint8Array(digest).slice(0, 16), (b) => b.toString(16).padStart(2, "0")).join("")
+export function hostHash(host: string): Promise<string> {
+  return saltedHost(iconKey(host))
 }
 
 /** What the content script sent, if it's the shape asked for. */

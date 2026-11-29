@@ -12,6 +12,7 @@ pub use deadbolt_engine::passkeys::*;
 use super::session;
 use super::{Conversation, Daemon, biometric};
 use crate::config::Config;
+use crate::lock;
 use crate::protocol::{Command, Reply, Secret, Verify};
 use crate::webauthn;
 
@@ -29,7 +30,7 @@ impl<'a> PasskeyPromptGuard<'a> {
         slot: &'a Mutex<Option<Arc<biometric::CancelHandle>>>,
         cancel: Arc<biometric::CancelHandle>,
     ) -> Option<Self> {
-        let mut prompt = slot.lock().unwrap_or_else(|e| e.into_inner());
+        let mut prompt = lock(slot);
         if prompt.is_some() {
             return None;
         }
@@ -42,7 +43,7 @@ impl<'a> PasskeyPromptGuard<'a> {
 impl Drop for PasskeyPromptGuard<'_> {
     fn drop(&mut self) {
         self.cancel.cancel();
-        let mut prompt = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+        let mut prompt = lock(self.slot);
         if prompt
             .as_ref()
             .is_some_and(|existing| Arc::ptr_eq(existing, &self.cancel))
@@ -205,11 +206,7 @@ impl Daemon {
             let cancel = cancel.clone();
             let reason = reason.to_string();
             #[cfg(test)]
-            let hook = self
-                .biometric_hook
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone();
+            let hook = lock(&self.biometric_hook).clone();
             tokio::task::spawn_blocking(move || {
                 #[cfg(test)]
                 if let Some(hook) = hook {
@@ -233,10 +230,8 @@ impl Daemon {
         drop(prompt);
         let key = match unsealed? {
             Ok(key) => key,
-            Err(error)
-                if matches!(error, biometric::UnlockError::Cancelled)
-                    || error.to_string() == biometric::prompt_timed_out().to_string() =>
-            {
+            // A cancel and a prompt nobody answered end the same way here.
+            Err(biometric::UnlockError::Cancelled | biometric::UnlockError::TimedOut) => {
                 return Err(anyhow!("Touch ID was cancelled"));
             }
             Err(error) => return Err(anyhow!("Touch ID failed: {error}")),

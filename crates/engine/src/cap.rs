@@ -75,19 +75,9 @@ pub enum CapVerb {
     Meta,
     /// Use a secret where it belongs without handing it over.
     Use(UseScope),
-    /// Read exactly these references' values.
+    /// Read these references' values; a check passes when every reference
+    /// it names is among the grant's.
     Reveal { refs: Vec<String> },
-}
-
-/// What a request needs, checked against a grant's [`CapVerb`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CapCheck {
-    Meta,
-    Use(UseScope),
-    /// Every one of these must be among the grant's references.
-    Reveal {
-        refs: Vec<String>,
-    },
 }
 
 /// The gesture that minted a capability, kept for the audit trail.
@@ -175,13 +165,13 @@ fn now_ms(clock: &dyn Clock) -> u64 {
     u64::try_from(clock.now().as_millis()).unwrap_or(u64::MAX)
 }
 
-/// Whether `verb` allows `check`. Verbs never imply one another: a
+/// Whether `granted` allows `wanted`. Verbs never imply one another: a
 /// `Reveal` doesn't list titles, and `Meta` reveals nothing.
-fn allows(verb: &CapVerb, check: &CapCheck) -> bool {
-    match (verb, check) {
-        (CapVerb::Meta, CapCheck::Meta) => true,
-        (CapVerb::Use(granted), CapCheck::Use(wanted)) => granted == wanted,
-        (CapVerb::Reveal { refs: granted }, CapCheck::Reveal { refs: wanted }) => {
+fn allows(granted: &CapVerb, wanted: &CapVerb) -> bool {
+    match (granted, wanted) {
+        (CapVerb::Meta, CapVerb::Meta) => true,
+        (CapVerb::Use(granted), CapVerb::Use(wanted)) => granted == wanted,
+        (CapVerb::Reveal { refs: granted }, CapVerb::Reveal { refs: wanted }) => {
             !wanted.is_empty() && wanted.iter().all(|r| granted.contains(r))
         }
         _ => false,
@@ -258,7 +248,7 @@ impl CapTable {
         &mut self,
         clock: &dyn Clock,
         id: &CapId,
-        required: &CapCheck,
+        required: &CapVerb,
     ) -> Result<CapAudit, CapError> {
         let now = now_ms(clock);
         let index = self.find(id).ok_or(CapError::Invalid)?;
@@ -325,8 +315,8 @@ mod tests {
         }
     }
 
-    fn reveal_check(refs: &[&str]) -> CapCheck {
-        CapCheck::Reveal {
+    fn reveal_check(refs: &[&str]) -> CapVerb {
+        CapVerb::Reveal {
             refs: refs.iter().map(|r| (*r).to_string()).collect(),
         }
     }
@@ -351,17 +341,17 @@ mod tests {
             )
             .unwrap();
         assert_eq!(caps.grants.len(), 1);
-        let audit = caps.authorize(&at(999), &id, &CapCheck::Meta).unwrap();
+        let audit = caps.authorize(&at(999), &id, &CapVerb::Meta).unwrap();
         assert_eq!((audit.uses, audit.remaining), (1, None));
         assert_eq!(audit.minted_by, GestureKind::CliForeground);
         assert!(caps.grants.iter().all(|g| !g.live(now_ms(&at(1_000)))));
         assert_eq!(
-            caps.authorize(&at(1_000), &id, &CapCheck::Meta),
+            caps.authorize(&at(1_000), &id, &CapVerb::Meta),
             Err(CapError::Expired)
         );
         // Evicted as it was found.
         assert_eq!(
-            caps.authorize(&at(0), &id, &CapCheck::Meta),
+            caps.authorize(&at(0), &id, &CapVerb::Meta),
             Err(CapError::Invalid)
         );
     }
@@ -379,14 +369,14 @@ mod tests {
                 GestureKind::CliForeground,
             )
             .unwrap();
-        assert!(caps.authorize(&at(10_500), &id, &CapCheck::Meta).is_ok());
+        assert!(caps.authorize(&at(10_500), &id, &CapVerb::Meta).is_ok());
         assert!(caps.grants.iter().all(|g| !g.live(now_ms(&at(9_999)))));
         assert_eq!(
-            caps.authorize(&at(9_999), &id, &CapCheck::Meta),
+            caps.authorize(&at(9_999), &id, &CapVerb::Meta),
             Err(CapError::Expired)
         );
         assert_eq!(
-            caps.authorize(&at(10_500), &id, &CapCheck::Meta),
+            caps.authorize(&at(10_500), &id, &CapVerb::Meta),
             Err(CapError::Invalid)
         );
     }
@@ -419,11 +409,11 @@ mod tests {
             )
             .unwrap();
         for used in 1..=3 {
-            let audit = caps.authorize(&at(used), &id, &CapCheck::Meta).unwrap();
+            let audit = caps.authorize(&at(used), &id, &CapVerb::Meta).unwrap();
             assert_eq!(audit.remaining, Some(3 - u32::try_from(used).unwrap()));
         }
         assert_eq!(
-            caps.authorize(&at(4), &id, &CapCheck::Meta),
+            caps.authorize(&at(4), &id, &CapVerb::Meta),
             Err(CapError::Invalid)
         );
     }
@@ -459,14 +449,14 @@ mod tests {
 
         let mismatch = Err(CapError::ScopeMismatch);
         assert_eq!(
-            caps.authorize(&clock, &a, &CapCheck::Use(fill("https://b.com"))),
+            caps.authorize(&clock, &a, &CapVerb::Use(fill("https://b.com"))),
             mismatch
         );
         assert!(
-            caps.authorize(&clock, &a, &CapCheck::Use(fill("https://a.com")))
+            caps.authorize(&clock, &a, &CapVerb::Use(fill("https://a.com")))
                 .is_ok()
         );
-        assert_eq!(caps.authorize(&clock, &a, &CapCheck::Meta), mismatch);
+        assert_eq!(caps.authorize(&clock, &a, &CapVerb::Meta), mismatch);
         assert_eq!(
             caps.authorize(&clock, &meta, &reveal_check(&["deadbolt://ref1"])),
             mismatch
@@ -484,7 +474,7 @@ mod tests {
             mismatch
         );
         assert_eq!(caps.authorize(&clock, &one, &reveal_check(&[])), mismatch);
-        assert_eq!(caps.authorize(&clock, &one, &CapCheck::Meta), mismatch);
+        assert_eq!(caps.authorize(&clock, &one, &CapVerb::Meta), mismatch);
         assert!(
             caps.authorize(&clock, &one, &reveal_check(&["deadbolt://ref1"]))
                 .is_ok()
@@ -493,7 +483,7 @@ mod tests {
             item_id: "k".into(),
             target: "github.com".into(),
         };
-        assert_eq!(caps.authorize(&clock, &a, &CapCheck::Use(sign)), mismatch);
+        assert_eq!(caps.authorize(&clock, &a, &CapVerb::Use(sign)), mismatch);
         // A mismatch spends no use.
         assert_eq!(caps.grants.len(), 3);
     }
@@ -505,7 +495,7 @@ mod tests {
         let gesture = GestureKind::AppApproval;
         let forged = CapId::from_bytes([9; 32]);
         assert_eq!(
-            caps.authorize(&clock, &forged, &CapCheck::Meta),
+            caps.authorize(&clock, &forged, &CapVerb::Meta),
             Err(CapError::Invalid)
         );
         let a = caps
@@ -523,7 +513,7 @@ mod tests {
         assert!(caps.revoke(&b));
         assert!(caps.revoke(&c));
         assert_eq!(
-            caps.authorize(&clock, &b, &CapCheck::Meta),
+            caps.authorize(&clock, &b, &CapVerb::Meta),
             Err(CapError::Invalid)
         );
     }
@@ -557,7 +547,7 @@ mod tests {
         engine.lock();
         assert!(engine.caps.grants.is_empty());
         assert_eq!(
-            engine.caps.authorize(&clock, &id, &CapCheck::Meta),
+            engine.caps.authorize(&clock, &id, &CapVerb::Meta),
             Err(CapError::Invalid)
         );
     }
@@ -573,7 +563,7 @@ mod tests {
             .unwrap();
         caps.prune(&at(10));
         assert_eq!(caps.grants.len(), 1);
-        assert!(caps.authorize(&at(11), &long, &CapCheck::Meta).is_ok());
+        assert!(caps.authorize(&at(11), &long, &CapVerb::Meta).is_ok());
     }
 
     #[test]

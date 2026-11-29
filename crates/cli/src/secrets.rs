@@ -21,7 +21,9 @@ use zeroize::Zeroizing;
 
 use crate::broker::launch::{self, RouteSpec};
 use crate::paths::Paths;
-use crate::protocol::{Command, Purpose, Reference, Reply, ResolvedSecret, SCHEME, Secret};
+use crate::protocol::{Command, Purpose, Reference, ResolvedSecret, SCHEME, Secret};
+use crate::reply::ReplyExt;
+use crate::streaming::StreamingMatcher;
 use crate::{client, request};
 
 /// What a masked value becomes in a command's output.
@@ -202,9 +204,7 @@ async fn resolve(
         refs: refs.clone(),
         purpose,
     };
-    let Reply::Secrets { secrets } = request(paths, command, from_stdin).await? else {
-        bail!("unexpected reply");
-    };
+    let secrets = request(paths, command, from_stdin).await?.secrets()?;
     if secrets.len() != refs.len() {
         bail!(
             "the daemon answered {} of {} references",
@@ -220,9 +220,7 @@ async fn resolve(
 /// is held back until the next read says whether it completes, so output
 /// flows unless its tail could be the start of a value.
 pub struct Masker {
-    /// Longest first.
-    patterns: Vec<Zeroizing<Vec<u8>>>,
-    held: Zeroizing<Vec<u8>>,
+    matcher: StreamingMatcher,
 }
 
 pub(crate) fn url_encoded(value: &str) -> String {
@@ -286,58 +284,26 @@ impl Masker {
                 }
             }
         }
-        patterns.sort_by_key(|p| std::cmp::Reverse(p.len()));
         Masker {
-            patterns,
-            held: Zeroizing::new(Vec::new()),
+            matcher: StreamingMatcher::new(patterns),
         }
     }
 
     /// What of `chunk` (after what was held) can be written now.
     pub fn push(&mut self, chunk: &[u8]) -> Vec<u8> {
-        self.held.extend_from_slice(chunk);
-        self.scan(false)
+        self.matcher
+            .push(chunk, |out, _| out.extend_from_slice(CONCEALED))
     }
 
     /// Whether output is held back, waiting for the next read.
     pub fn holding(&self) -> bool {
-        !self.held.is_empty()
+        self.matcher.holding()
     }
 
     /// The rest, at the end of the stream (or after a quiet spell).
     pub fn finish(&mut self) -> Vec<u8> {
-        self.scan(true)
-    }
-
-    fn scan(&mut self, end: bool) -> Vec<u8> {
-        let buf = std::mem::replace(&mut self.held, Zeroizing::new(Vec::new()));
-        let mut out = Vec::with_capacity(buf.len());
-        let mut i = 0;
-        while i < buf.len() {
-            let rest = &buf[i..];
-            // A value that may go on in the next read: wait for it, so a
-            // shorter value inside it can't leave the rest showing.
-            if !end
-                && self
-                    .patterns
-                    .iter()
-                    .any(|p| p.len() > rest.len() && p.starts_with(rest))
-            {
-                self.held.extend_from_slice(rest);
-                break;
-            }
-            match self.patterns.iter().find(|p| rest.starts_with(p)) {
-                Some(p) => {
-                    out.extend_from_slice(CONCEALED);
-                    i += p.len();
-                }
-                None => {
-                    out.push(buf[i]);
-                    i += 1;
-                }
-            }
-        }
-        out
+        self.matcher
+            .finish(|out, _| out.extend_from_slice(CONCEALED))
     }
 }
 
@@ -484,9 +450,9 @@ fn only_in_env(values: &mut HashMap<String, ResolvedSecret>, vars: &IndexMap<Str
 /// Registers this process as a run's (`run-taint`); the id ends it.
 async fn taint(paths: &Paths, from_stdin: bool) -> Result<Secret> {
     client::ensure_running(paths).await?;
-    let Reply::RunTainted { run } = request(paths, Command::RunTaint, from_stdin).await? else {
-        bail!("unexpected reply");
-    };
+    let run = request(paths, Command::RunTaint, from_stdin)
+        .await?
+        .run_tainted()?;
     Ok(run)
 }
 

@@ -7,6 +7,7 @@
 use std::sync::Arc;
 
 use crate::disk::{Budget, Dropped};
+use crate::lock;
 use anyhow::Result;
 use deadbolt_client::peer::Peer;
 use tracing::warn;
@@ -106,8 +107,8 @@ impl Daemon {
 
     /// Records `entry`: stored now if unlocked, else held until an unlock.
     pub(super) fn record(&self, entry: ActivityEntry) {
-        let session = self.session.lock().unwrap_or_else(|e| e.into_inner());
-        let mut ledger = self.activity.lock().unwrap_or_else(|e| e.into_inner());
+        let session = lock(&self.session);
+        let mut ledger = lock(&self.activity);
         let due = ledger.admit(entry);
         self.keep(session.as_ref().map(|s| &*s.store), &mut ledger, due);
     }
@@ -116,8 +117,8 @@ impl Daemon {
     /// callers past their limit whose window has ended, or all of them
     /// (`all`, as the daemon locks or stops).
     pub(super) fn settle_activity(&self, all: bool) {
-        let session = self.session.lock().unwrap_or_else(|e| e.into_inner());
-        let mut ledger = self.activity.lock().unwrap_or_else(|e| e.into_inner());
+        let session = lock(&self.session);
+        let mut ledger = lock(&self.activity);
         let due = ledger.due(session::now(), all);
         self.keep(session.as_ref().map(|s| &*s.store), &mut ledger, due);
     }

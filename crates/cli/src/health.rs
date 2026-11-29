@@ -9,8 +9,9 @@ use clap::{Args, Subcommand};
 use crate::config::{Config, set_breach_checks};
 use crate::paths::Paths;
 use crate::protocol::{
-    Command, Finding, FindingKind, HealthCounts, HealthReport, ItemHealth, Reply, RiskLevel,
+    Command, Finding, FindingKind, HealthCounts, HealthReport, ItemHealth, RiskLevel,
 };
+use crate::reply::ReplyExt;
 
 #[derive(Args)]
 pub struct HealthArgs {
@@ -114,9 +115,9 @@ pub async fn run(
                 ignored: true,
             };
             crate::client::ensure_running(paths).await?;
-            let Reply::Health { .. } = crate::request(paths, cmd, passphrase_stdin).await? else {
-                bail!("unexpected reply");
-            };
+            crate::request(paths, cmd, passphrase_stdin)
+                .await?
+                .health()?;
             println!("ignored {} warning on {item}", kind.as_str());
             Ok(ExitCode::SUCCESS)
         }
@@ -130,9 +131,9 @@ pub async fn run(
                 ignored: false,
             };
             crate::client::ensure_running(paths).await?;
-            let Reply::Health { .. } = crate::request(paths, cmd, passphrase_stdin).await? else {
-                bail!("unexpected reply");
-            };
+            crate::request(paths, cmd, passphrase_stdin)
+                .await?
+                .health()?;
             println!("restored {} warning on {item}", kind.as_str());
             Ok(ExitCode::SUCCESS)
         }
@@ -195,10 +196,9 @@ pub async fn run(
                 vault: target,
                 online: args.online,
             };
-            let Reply::Health { mut report } = crate::request(paths, cmd, passphrase_stdin).await?
-            else {
-                bail!("unexpected reply");
-            };
+            let mut report = crate::request(paths, cmd, passphrase_stdin)
+                .await?
+                .health()?;
 
             filter_report(&mut report, args.all, &filter_kinds, show_ignored);
 

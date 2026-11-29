@@ -11,7 +11,7 @@ use super::Step;
 use super::view::{PANEL_W, muted, page, title};
 use super::worker::RecoveryKit;
 use crate::model::App;
-use crate::view::{Notice, Paged, Severity, banner, tnum};
+use crate::view::{Notice, Paged, Severity, banner, copy_button, tnum};
 
 /// How long the words stay on the clipboard: long enough to paste into a
 /// password manager, and cleared sooner if the step closes.
@@ -306,20 +306,17 @@ pub(super) fn recovery(s: &App, k: &Kit, r: &Recovery) -> Paged {
                 .w_full()
                 .gap(8.0)
                 .child(
-                    Button::new(copied.as_deref().unwrap_or("Copy recovery words"))
-                        .variant(ButtonVariant::Neutral)
-                        .control_size(ControlSize::Large)
-                        .icon(if copied.is_some() {
-                            k.glyph.check_small
-                        } else {
-                            k.glyph.copy
-                        })
-                        .on_press_tx(|s: &mut App, tx| s.copy_recovery(tx))
-                        .build(k)
-                        .key("copy-recovery")
-                        // Equal halves: the countdown never shifts its neighbour.
-                        .grow(1.0)
-                        .transition(Transition::blur_replace()),
+                    copy_button(
+                        k,
+                        copied.is_some(),
+                        copied.as_deref().unwrap_or("Copy recovery words"),
+                        |s: &mut App, tx| s.copy_recovery(tx),
+                    )
+                    .build(k)
+                    .key("copy-recovery")
+                    // Equal halves: the countdown never shifts its neighbour.
+                    .grow(1.0)
+                    .transition(Transition::blur_replace()),
                 )
                 .child(
                     Button::new("I’ve saved these words")

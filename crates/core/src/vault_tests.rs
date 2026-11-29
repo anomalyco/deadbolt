@@ -115,8 +115,7 @@ fn items_round_trip_with_every_kind_of_metadata() {
     assert_eq!(item.password_changed.as_deref(), Some("2026-01-02"));
     assert_eq!(item.ignored["weak"], crate::Hash::from_bytes([7; 32]));
     assert!(!item.fields.contains_key("username"));
-    p.v.write(a, vec![DataOp::delete(id, NOW_MS / 1000)])
-        .unwrap();
+    p.v.write(a, vec![DataOp::delete(id)]).unwrap();
     assert!(p.v.items().is_empty());
     assert_eq!(p.v.deleted()[0].at, Some(NOW_MS / 1000));
     p.v.write(a, vec![DataOp::restore(id)]).unwrap();
@@ -177,11 +176,8 @@ fn paired_devices_converge_and_concurrent_edits_resolve() {
         ],
     )
     .unwrap();
-    b.v.write(
-        &b.a,
-        vec![DataOp::delete(id, 1), DataOp::tag_remove(id, "x")],
-    )
-    .unwrap();
+    b.v.write(&b.a, vec![DataOp::delete(id), DataOp::tag_remove(id, "x")])
+        .unwrap();
     sync(&a, &mut b);
     sync(&b, &mut a);
     let (ia, ib) = (a.v.item(&id).unwrap(), b.v.item(&id).unwrap());
@@ -470,7 +466,7 @@ fn a_parallel_fold_matches_a_sequential_one() {
     let deletes: Vec<DataOp> = ids
         .iter()
         .step_by(7)
-        .map(|id| DataOp::delete(*id, NOW_MS))
+        .map(|id| DataOp::delete(*id))
         .collect();
     let (pa, v) = (&a.a, &mut a.v);
     v.transact(|w| w.write(pa, deletes), |_, _| Ok::<_, Error>(()))

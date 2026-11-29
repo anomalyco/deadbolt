@@ -776,10 +776,7 @@ mod tests {
 
     #[test]
     fn a_device_set_up_meanwhile_is_a_caution_not_a_failure() {
-        let failure = Failure {
-            code: None,
-            message: worker::ALREADY_SET_UP.into(),
-        };
+        let failure = Failure::new(worker::ALREADY_SET_UP);
         let notice = failure_notice(Flow::Join, &failure);
         assert_eq!(notice.severity, Severity::Caution);
         assert_eq!(notice.title, "This device is already set up");

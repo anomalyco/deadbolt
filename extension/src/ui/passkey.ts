@@ -4,9 +4,7 @@
 // call never fails for a typo.
 
 import type { PasskeyChoice, PasskeyPrompt, PasskeyReply } from "../messages"
-import { h, icon } from "./dom"
-
-const send = <T>(message: unknown): Promise<T | null> => chrome.runtime.sendMessage(message).catch(() => null) as Promise<T | null>
+import { h, icon, send } from "./dom"
 
 export interface PasskeyCardHooks {
   /** The background took `choice`: the ceremony (Touch ID, the passphrase, or the page) takes it from here. */

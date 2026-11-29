@@ -358,6 +358,25 @@ pub(crate) fn reveal_button(k: &Kit, noun: &str, revealed: bool) -> IconButton {
         })
 }
 
+/// The wide button that copies something: `label` says what, and a copy
+/// taken (`copied`) puts a check beside it.
+pub(crate) fn copy_button(
+    k: &Kit,
+    copied: bool,
+    label: &str,
+    press: impl Fn(&mut App, &mut rune::Tx) + 'static,
+) -> Button {
+    Button::new(label)
+        .variant(ButtonVariant::Neutral)
+        .control_size(ControlSize::Large)
+        .icon(if copied {
+            k.glyph.check_small
+        } else {
+            k.glyph.copy
+        })
+        .on_press_tx(press)
+}
+
 /// Shown fields of `full`, each paired with whether it's the item's active one-time code field.
 pub(crate) fn item_fields(full: &ItemInfo) -> impl Iterator<Item = (&FieldInfo, bool)> {
     let code = code_field(&full.fields);

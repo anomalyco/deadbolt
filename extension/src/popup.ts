@@ -3,10 +3,10 @@
 // never copied: anything on the clipboard can be read by every app, and
 // clipboard managers keep it.
 
-import type { PickReply, PopupReply, Status, StatusChanged, ToBackground } from "./messages"
+import type { PickReply, PopupReply, Status, StatusChanged } from "./messages"
 import type { Account } from "./protocol"
 import { provider } from "./signin"
-import { h, icon, ICONS, monogram, svg } from "./ui/dom"
+import { h, icon, ICONS, monogram, send, svg } from "./ui/dom"
 import { offerCard } from "./ui/offer"
 import { passkeyCard } from "./ui/passkey"
 import { recordControl, savingOffLine } from "./ui/site-notes"
@@ -62,10 +62,6 @@ function settingsBody(): HTMLElement {
     h("p", { class: "hint" }, "Well-known sites' marks come from Simple Icons, bundled; they're their owners' trademarks."),
     h("div", { class: "buttons" }, done),
   )
-}
-
-function send<T>(message: ToBackground): Promise<T | null> {
-  return chrome.runtime.sendMessage(message).catch(() => null) as Promise<T | null>
 }
 
 const code = (text: string) => h("code", {}, text)

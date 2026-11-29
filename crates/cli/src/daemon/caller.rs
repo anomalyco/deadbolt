@@ -18,6 +18,8 @@ use std::sync::OnceLock;
 use deadbolt_client::peer::{APP_ID, AUTOFILL_ID, CodeSignature, DAEMON_ID, Peer, Process};
 use tracing::warn;
 
+#[cfg(any(test, target_os = "macos"))]
+use crate::lock;
 use crate::protocol::{Ancestor, CallerClass, CallerInfo, Check, Signature};
 
 const SHELLS: [&str; 7] = ["zsh", "bash", "fish", "sh", "dash", "nu", "tcsh"];
@@ -139,10 +141,7 @@ impl Callers {
 
     #[cfg(test)]
     pub fn cache_for_test(&self, peer: Peer, info: CallerInfo) {
-        self.fixtures
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(peer, info);
+        lock(&self.fixtures).insert(peer, info);
     }
 
     /// How the daemon sees `peer`. Blocking: on macOS it asks
@@ -160,23 +159,12 @@ impl Callers {
 
     fn lookup(&self, peer: Peer) -> CallerInfo {
         #[cfg(test)]
-        if let Some(info) = self
-            .fixtures
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&peer)
-        {
+        if let Some(info) = lock(&self.fixtures).get(&peer) {
             return info.clone();
         }
         #[cfg(target_os = "macos")]
         if let Some(token) = peer.token {
-            let cached = self
-                .live
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .entries
-                .get(&token)
-                .cloned();
+            let cached = lock(&self.live).entries.get(&token).cloned();
             if let Some(info) = cached {
                 return if deadbolt_client::peer::live_token(&token) {
                     info
@@ -188,11 +176,7 @@ impl Callers {
             if !info.identified {
                 return info;
             }
-            return self
-                .live
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remember(token, info);
+            return lock(&self.live).remember(token, info);
         }
         self.read(peer)
     }

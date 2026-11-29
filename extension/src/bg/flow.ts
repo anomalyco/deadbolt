@@ -14,7 +14,8 @@
 
 import { IDENTIFIER_ROLES, type FieldRole, type SurfaceKind } from "../messages"
 import type { Account } from "../protocol"
-import { newToken, type FrameTarget } from "./frames"
+import { type FrameTarget } from "./frames"
+import { saltedKey } from "./salted-key"
 import { siteOf, siteOfUrl } from "./site"
 export { siteOfUrl }
 
@@ -399,26 +400,13 @@ export class FlowLearner {
   }
 }
 
-let flowSalt: Promise<string> | undefined
-
 /**
  * Sites are kept under a salted hash, not by name: the list says how often
  * a site's sign-in was seen, not which sites those are. The salt stays
  * with the install (in local storage), so the hashes match from one
  * browser session to the next.
  */
-async function flowKey(site: string): Promise<string> {
-  flowSalt ??= (async () => {
-    const stored = (await chrome.storage.local.get(FLOWS_SALT_KEY))[FLOWS_SALT_KEY]
-    if (typeof stored === "string" && stored) return stored
-    const made = newToken()
-    await chrome.storage.local.set({ [FLOWS_SALT_KEY]: made })
-    return made
-  })()
-  flowSalt.catch(() => (flowSalt = undefined))
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode((await flowSalt) + "\n" + site))
-  return Array.from(new Uint8Array(digest).slice(0, 16), (b) => b.toString(16).padStart(2, "0")).join("")
-}
+const flowKey = saltedKey({ area: "local", saltKey: FLOWS_SALT_KEY, bytes: 16 })
 
 async function readFlows(): Promise<Record<string, SiteFlow>> {
   const stored = (await chrome.storage.local.get(FLOWS_KEY).catch(() => ({})) as Record<string, unknown>)[FLOWS_KEY]

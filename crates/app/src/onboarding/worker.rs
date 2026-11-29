@@ -210,10 +210,9 @@ impl Worker {
             previous.join().ok();
         }
         let fail = move |error| {
-            done(Err(Failure {
-                code: None,
-                message: format!("starting the request thread: {error}"),
-            }))
+            done(Err(Failure::new(format!(
+                "starting the request thread: {error}"
+            ))))
         };
         let post = self.inbox.poster();
         let spawned = post.clone().spawn("deadbolt-onboarding", move |post| {
@@ -255,16 +254,10 @@ async fn set_up(
     match (status.initialized, device) {
         (true, None) => {}
         (true, Some(_)) => {
-            return Err(Failure {
-                code: None,
-                message: ALREADY_SET_UP.into(),
-            });
+            return Err(Failure::new(ALREADY_SET_UP));
         }
         (false, None) => {
-            return Err(Failure {
-                code: None,
-                message: "This device isn't set up yet.".into(),
-            });
+            return Err(Failure::new("This device isn't set up yet."));
         }
         (false, Some(device)) => {
             post.send(Progress::Stage(Stage::Protecting));
@@ -313,10 +306,7 @@ async fn join(
     mut cancelled: oneshot::Receiver<()>,
     post: &Poster<Progress>,
 ) -> Result<VaultInfo, Failure> {
-    let cancel = || Failure {
-        code: None,
-        message: "cancelled".into(),
-    };
+    let cancel = || Failure::new("cancelled");
     let status = tokio::select! {
         status = start(paths, launch, post) => status?,
         _ = &mut cancelled => return Err(cancel()),
@@ -363,10 +353,7 @@ async fn pair(paths: &Paths, post: &Poster<Progress>) -> Result<VaultInfo, Failu
 }
 
 fn unexpected() -> Failure {
-    Failure {
-        code: None,
-        message: "unexpected reply from the daemon".into(),
-    }
+    Failure::new("unexpected reply from the daemon")
 }
 
 #[cfg(test)]

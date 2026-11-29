@@ -610,7 +610,7 @@ fn a_whole_id_names_one_item_and_never_a_text_match() {
         .find(|i| i.id.to_string() == target.id)
         .unwrap()
         .id;
-    write(&mut s, vid, vec![DataOp::delete(id, 1)]).unwrap();
+    write(&mut s, vid, vec![DataOp::delete(id)]).unwrap();
     assert!(
         find_live(s.vault(&vid), &q).is_err(),
         "the decoy {} named after it isn't it",

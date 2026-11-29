@@ -13,7 +13,7 @@ mod tests;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -30,6 +30,7 @@ use super::passkeys;
 use super::session::{self, Loaded, unhex};
 use super::{Conversation, Daemon, ErrorCode, biometric, fail};
 use crate::browser::host::Bucket;
+use crate::lock;
 use crate::protocol::{
     CallerClass, CallerInfo, Command, Fill, LoginRef, Reply, Secret, SiteValues, Verify,
 };
@@ -262,40 +263,37 @@ pub(super) fn is_biometric_cancelled(error: &anyhow::Error) -> bool {
 }
 
 impl Daemon {
-    fn take_autofill_fill_rate(&self) -> Result<()> {
-        let mut bucket = self
-            .autofill_fill_rate
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+    /// Takes one of `rate`'s tokens, or refuses with `message`.
+    fn take_rate(
+        &self,
+        rate: &Mutex<Option<Bucket>>,
+        limit: (u32, Duration),
+        message: &str,
+    ) -> Result<()> {
         let now = Instant::now();
-        if !bucket
-            .get_or_insert_with(|| Bucket::new(FILL_RATE, now))
+        if !lock(rate)
+            .get_or_insert_with(|| Bucket::new(limit, now))
             .take(now)
         {
-            return Err(fail(
-                ErrorCode::RateLimited,
-                "too many AutoFill requests; try again in a moment",
-            ));
+            return Err(fail(ErrorCode::RateLimited, message));
         }
         Ok(())
     }
 
+    fn take_autofill_fill_rate(&self) -> Result<()> {
+        self.take_rate(
+            &self.autofill_fill_rate,
+            FILL_RATE,
+            "too many AutoFill requests; try again in a moment",
+        )
+    }
+
     fn take_autofill_passkey_rate(&self) -> Result<()> {
-        let mut bucket = self
-            .autofill_passkey_rate
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let now = Instant::now();
-        if !bucket
-            .get_or_insert_with(|| Bucket::new(PASSKEY_RATE, now))
-            .take(now)
-        {
-            return Err(fail(
-                ErrorCode::RateLimited,
-                "too many passkey requests; try again in a moment",
-            ));
-        }
-        Ok(())
+        self.take_rate(
+            &self.autofill_passkey_rate,
+            PASSKEY_RATE,
+            "too many passkey requests; try again in a moment",
+        )
     }
 
     /// Ensures the store is unlocked before an AutoFill fill or passkey
@@ -309,12 +307,7 @@ impl Daemon {
         interactive: bool,
         reason: &str,
     ) -> Result<bool> {
-        if self
-            .session
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .is_some()
-        {
+        if lock(&self.session).is_some() {
             return Ok(false);
         }
         // DELETABLE(v1-migrate): `super::set_up` back to `disk::is_initialized`.
@@ -328,17 +321,7 @@ impl Daemon {
         if !interactive || !st.touch_id_ready {
             return Err(fail(ErrorCode::Locked, "locked: unlock Deadbolt to fill"));
         }
-        let outcome = tokio::select! {
-            res = self.unlock_biometric_with_reason(None, reason) => res,
-            () = conv.closed() => return Err(fail(ErrorCode::Cancelled, "the request was cancelled")),
-        };
-        match outcome {
-            Ok(unsealed_here) => Ok(unsealed_here),
-            Err(error) if is_biometric_cancelled(&error) => {
-                Err(fail(ErrorCode::Cancelled, error.to_string()))
-            }
-            Err(error) => Err(error),
-        }
+        self.unlock_biometric_for(conv, None, reason).await
     }
 
     async fn verify_ceremony(

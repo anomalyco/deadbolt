@@ -754,7 +754,7 @@ pub fn remove(s: &mut Engine, vault: Option<&str>, query: &[String]) -> Result<I
     let listing = Listing::new(s.vault(&vault));
     let item = listing.find(query)?;
     let info = listing.info(item, false, false);
-    let delete = DataOp::delete(item.id, s.now());
+    let delete = DataOp::delete(item.id);
     write(s, vault, vec![delete])?;
     Ok(info)
 }
@@ -770,10 +770,10 @@ pub fn remove_id(s: &mut Engine, vault: VaultId, id: ItemId) -> Result<ItemInfo>
         .filter(|item| !item.deleted)
         .ok_or_else(|| anyhow!("no such item"))?;
     let info = live_summary(stored, &item);
-    let now = s.now();
-    write(s, vault, vec![DataOp::delete(id, now)])?;
+    write(s, vault, vec![DataOp::delete(id)])?;
     Ok(info)
 }
+
 /// Brings back the one deleted item `query` matches, as it was.
 pub fn restore(s: &mut Engine, vault: Option<&str>, query: &[String]) -> Result<ItemInfo> {
     let vault = s.resolve(vault)?;

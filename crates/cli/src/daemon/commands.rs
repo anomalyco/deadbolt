@@ -11,9 +11,7 @@ use tokio::io::AsyncWriteExt;
 
 use super::connection::Conversation;
 use super::session::Session;
-use super::{
-    Daemon, ErrorCode, autofill, fail, generate, items, macos_autofill, pairing, sync, watchers,
-};
+use super::{Daemon, ErrorCode, UNLOCK_REASON, autofill, generate, items, pairing, sync, watchers};
 use crate::protocol::{CallerInfo, Change, Command, Message, Reply};
 
 /// What a request needs from the connection it came in on.
@@ -107,17 +105,9 @@ impl Daemon {
                 })
             }
             Command::UnlockBiometric { timeout_secs } => {
-                let outcome = tokio::select! {
-                    res = self.unlock_biometric(timeout_secs) => res,
-                    () = ctx.conv.closed() => return Err(fail(ErrorCode::Cancelled, "the request was cancelled")),
-                };
-                match outcome {
-                    Ok(()) => Ok(Reply::Done),
-                    Err(error) if macos_autofill::is_biometric_cancelled(&error) => {
-                        Err(fail(ErrorCode::Cancelled, error.to_string()))
-                    }
-                    Err(error) => Err(error),
-                }
+                self.unlock_biometric_for(ctx.conv, timeout_secs, UNLOCK_REASON)
+                    .await?;
+                Ok(Reply::Done)
             }
             Command::TouchIdSet { enabled } => {
                 self.set_touch_id(enabled).await?;

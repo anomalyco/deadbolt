@@ -43,6 +43,7 @@ import { cardBrand } from "../payments"
 import { resizeMessage } from "./autofill"
 import { formsTargetFor, type FormsReport } from "./forms"
 import { menuFrameOf, newToken, sendToFrame, targetFor, topTarget, type FrameTarget } from "./frames"
+import { saltedKey } from "./salted-key"
 import { HostError, type VaultBackend } from "./backend"
 import { saveTitle, saveUrl, senderOrigin, siteOf, siteOfUrl } from "./site"
 
@@ -198,25 +199,8 @@ export function cleanFacts(reply: unknown): PageFacts | null {
   return Object.fromEntries(FACTS.map((k) => [k, r[k]])) as unknown as PageFacts
 }
 
-let salting: Promise<string> | undefined
-
 /** The session's salt, so a stored hash can't be checked against a guessed username without it. */
-function salt(): Promise<string> {
-  salting ??= (async () => {
-    const stored = (await chrome.storage.session.get(SALT_KEY))[SALT_KEY]
-    if (typeof stored === "string" && stored) return stored
-    const made = newToken()
-    await chrome.storage.session.set({ [SALT_KEY]: made })
-    return made
-  })()
-  salting.catch(() => (salting = undefined))
-  return salting
-}
-
-async function hashLogin(site: string, username: string): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${await salt()}\n${site}\n${username}`))
-  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("")
-}
+const hashLogin = saltedKey({ area: "session", saltKey: SALT_KEY })
 
 async function neverSites(): Promise<string[]> {
   const list = (await chrome.storage.local.get(NEVER_KEY).catch(() => ({})) as Record<string, unknown>)[NEVER_KEY]
@@ -748,14 +732,14 @@ export class Saver {
 
   /** Not now was said to this login on this site in the last day. */
   private async heldBack(site: string, username: string): Promise<boolean> {
-    const until = (await this.notNow())[await hashLogin(site, username)]
+    const until = (await this.notNow())[await hashLogin(`${site}\n${username}`)]
     return typeof until === "number" && until > this.now()
   }
 
   private async holdBack(site: string, username: string) {
     const now = this.now()
     const held = Object.entries(await this.notNow()).filter((e): e is [string, number] => typeof e[1] === "number" && e[1] > now)
-    held.push([await hashLogin(site, username), now + NOT_NOW_MS])
+    held.push([await hashLogin(`${site}\n${username}`), now + NOT_NOW_MS])
     await chrome.storage.session.set({ [NOT_NOW_KEY]: Object.fromEntries(held) }).catch(() => {})
   }
 

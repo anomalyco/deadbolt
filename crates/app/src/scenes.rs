@@ -386,10 +386,9 @@ pub(crate) const SCENES: &[Scene] = &[
         s.apply(
             daemon::Done::Saved {
                 seq,
-                result: Err(daemon::Failure {
-                    code: None,
-                    message: "invalid value for number: must be 12-19 digits".into(),
-                }),
+                result: Err(daemon::Failure::new(
+                    "invalid value for number: must be 12-19 digits",
+                )),
             },
             &mut Tx::default(),
         );

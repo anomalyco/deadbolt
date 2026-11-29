@@ -38,6 +38,10 @@ export type CardRole = (typeof CARD_ROLES)[number]
 export type FormRole = IdentityRole | CardRole
 export const FORM_ROLES: FormRole[] = [...IDENTITY_ROLES, ...CARD_ROLES]
 export const formKindOf = (role: FormRole): FormKind => ((CARD_ROLES as readonly string[]).includes(role) ? "card" : "identity")
+/** `roles` if it's a list, less anything that isn't one of `allowed`. */
+export function cleanRoles<T extends string>(roles: unknown, allowed: readonly T[]): T[] {
+  return Array.isArray(roles) ? roles.filter((r): r is T => allowed.includes(r)) : []
+}
 
 /** The host fields each role needs. */
 export const FIELDS_FOR: Record<FormRole, HostField[]> = {

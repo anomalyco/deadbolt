@@ -18,7 +18,7 @@ use deadbolt_proto::daemon::{
     Status,
 };
 
-use crate::{Paths, append, encode_json, peer};
+use crate::{Paths, append, peer};
 
 const STATUS_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -350,7 +350,7 @@ impl<R: AsyncBufRead + Unpin> LineReader<R> {
 
 /// `value` as one JSON line. Requests can carry a passphrase.
 fn encode_line(value: &impl serde::Serialize) -> Result<Zeroizing<Vec<u8>>, Error> {
-    encode_json(b"", value, b"\n").map_err(Error::Encode)
+    crate::encode_line(value).map_err(Error::Encode)
 }
 
 /// Sends a request that expects no events.

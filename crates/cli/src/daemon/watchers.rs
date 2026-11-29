@@ -18,6 +18,7 @@ use tokio::sync::Notify;
 use tokio::time::Instant;
 
 use super::session::Changes;
+use crate::lock;
 use crate::protocol::Change;
 
 /// How long a woken watcher gathers changes before sending them.
@@ -148,18 +149,14 @@ impl Watchers {
             app,
             ..Watcher::default()
         });
-        let mut list = self.list.lock().unwrap_or_else(|e| e.into_inner());
+        let mut list = lock(&self.list);
         if self.stopped.load(Ordering::SeqCst) {
-            watcher
-                .pending
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .stopping = true;
+            lock(&watcher.pending).stopping = true;
             watcher.wake.notify_one();
         }
         list.push(watcher.clone());
         if app {
-            *self.starting.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            *lock(&self.starting) = None;
         }
         drop(list);
         if app {
@@ -173,11 +170,11 @@ impl Watchers {
 
     #[cfg(test)]
     pub fn len(&self) -> usize {
-        self.list.lock().unwrap_or_else(|e| e.into_inner()).len()
+        lock(&self.list).len()
     }
 
     fn publish(&self, mark: impl Fn(&mut Pending)) {
-        mark_all(&self.list.lock().unwrap_or_else(|e| e.into_inner()), mark);
+        mark_all(&lock(&self.list), mark);
     }
 
     pub fn changed(&self, changes: &Changes) {
@@ -234,16 +231,13 @@ impl Watchers {
             // Before looking, so an app subscribing after the look still wakes it.
             attached.as_mut().enable();
             let until = {
-                let list = self.list.lock().unwrap_or_else(|e| e.into_inner());
+                let list = lock(&self.list);
                 if let Some(app) = list.iter().rev().find(|w| w.app) {
-                    app.pending
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .activate = Some(token);
+                    lock(&app.pending).activate = Some(token);
                     app.wake.notify_one();
                     return true;
                 }
-                let mut starting = self.starting.lock().unwrap_or_else(|e| e.into_inner());
+                let mut starting = lock(&self.starting);
                 let now = Instant::now();
                 match *starting {
                     Some(until) if until > now => until,
@@ -262,7 +256,7 @@ impl Watchers {
     }
 
     pub fn stopping(&self) {
-        let list = self.list.lock().unwrap_or_else(|e| e.into_inner());
+        let list = lock(&self.list);
         self.stopped.store(true, Ordering::SeqCst);
         mark_all(&list, |p| p.stopping = true);
     }
@@ -270,7 +264,7 @@ impl Watchers {
 
 fn mark_all(list: &[Arc<Watcher>], mark: impl Fn(&mut Pending)) {
     for watcher in list {
-        mark(&mut watcher.pending.lock().unwrap_or_else(|e| e.into_inner()));
+        mark(&mut lock(&watcher.pending));
         watcher.wake.notify_one();
     }
 }
@@ -301,20 +295,13 @@ impl Subscription<'_> {
     }
 
     fn pending(&self) -> std::sync::MutexGuard<'_, Pending> {
-        self.watcher
-            .pending
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
+        lock(&self.watcher.pending)
     }
 }
 
 impl Drop for Subscription<'_> {
     fn drop(&mut self) {
-        self.watchers
-            .list
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .retain(|w| !Arc::ptr_eq(w, &self.watcher));
+        lock(&self.watchers.list).retain(|w| !Arc::ptr_eq(w, &self.watcher));
     }
 }
 

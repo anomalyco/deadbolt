@@ -14,6 +14,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::disk::Zeroizing;
+use crate::lock;
 use anyhow::{Result, bail};
 
 /// Re-confirm the vault passphrase at least once every 14 days so the user
@@ -122,13 +123,13 @@ impl CancelHandle {
     }
 
     pub fn cancel(&self) {
-        let mut guard = self.cancelled.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = lock(&self.cancelled);
         *guard = true;
         self.cv.notify_all();
     }
 
     pub fn is_cancelled(&self) -> bool {
-        *self.cancelled.lock().unwrap_or_else(|e| e.into_inner())
+        *lock(&self.cancelled)
     }
 }
 
@@ -319,7 +320,7 @@ static WARNED_HELPER: AtomicBool = AtomicBool::new(false);
 /// refresh is kicked off so `Daemon::status()` never blocks on a subprocess.
 pub fn cached_status() -> BiometricStatus {
     let now = Instant::now();
-    let cached = *CACHED_STATUS.lock().unwrap_or_else(|e| e.into_inner());
+    let cached = *lock(&CACHED_STATUS);
     if let Some((status, at)) = cached {
         let ttl = if status.is_available() {
             AVAILABLE_TTL
@@ -378,7 +379,7 @@ pub fn refresh_status() -> BiometricStatus {
     #[cfg(not(target_os = "macos"))]
     let status = BiometricStatus::default();
 
-    *CACHED_STATUS.lock().unwrap_or_else(|e| e.into_inner()) = Some((status, Instant::now()));
+    *lock(&CACHED_STATUS) = Some((status, Instant::now()));
     status
 }
 
@@ -606,6 +607,7 @@ mod macos {
     use std::time::{Duration, Instant};
 
     use crate::disk::Zeroizing;
+    use crate::lock;
     use anyhow::{Context, Result, anyhow, bail};
 
     use super::{BiometricStatus, CancelHandle, PROBE_TIMEOUT, UnlockError, prompt_timed_out};
@@ -699,7 +701,7 @@ mod macos {
         if expected_hex.len() != 64 {
             bail!("Touch ID helper was not compiled into this build");
         }
-        let mut cached = VERIFIED.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cached = lock(&VERIFIED);
         let meta = std::fs::metadata(path)
             .map_err(|_| anyhow!(deadbolt_client::peer::missing_helper(path)))?;
         if !meta.is_file() {
@@ -963,7 +965,7 @@ mod macos {
                 return Err(prompt_timed_out());
             }
             let wait_for = (deadline - now).min(Duration::from_millis(25));
-            let cguard = cancel.cancelled.lock().unwrap_or_else(|e| e.into_inner());
+            let cguard = lock(&cancel.cancelled);
             if *cguard {
                 drop(cguard);
                 guard.kill_and_reap();
@@ -1039,7 +1041,7 @@ mod macos {
                 return Err(UnlockError::Unavailable("Touch ID helper timed out".into()));
             }
             let wait_for = (deadline - now).min(Duration::from_millis(25));
-            let cguard = cancel.cancelled.lock().unwrap_or_else(|e| e.into_inner());
+            let cguard = lock(&cancel.cancelled);
             drop(cancel.cv.wait_timeout(cguard, wait_for));
         };
         drop(reader.join());
