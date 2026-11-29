@@ -138,6 +138,10 @@ pub enum ErrorCode {
     InteractionRequired,
     /// The user or closing sheet cancelled an interactive prompt.
     Cancelled,
+    /// Anything else, and any code this build doesn't know (a newer
+    /// daemon's): take it as the daemon's word that the request failed,
+    /// never as success.
+    #[serde(other)]
     Failed,
 }
 
@@ -436,4 +440,28 @@ pub enum Reply {
     RunTainted {
         run: Secret,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A code this build doesn't know reads as `failed`, never as something
+    /// it might act on as success, and every known code still round-trips.
+    #[test]
+    fn an_unknown_error_code_is_failed() {
+        let message: Message = serde_json::from_str(
+            r#"{"type":"error","code":"a-code-from-the-future","message":"x"}"#,
+        )
+        .unwrap();
+        let Message::Error { code, .. } = message else {
+            panic!("{message:?}");
+        };
+        assert_eq!(code, ErrorCode::Failed);
+        for code in [ErrorCode::Cancelled, ErrorCode::Locked, ErrorCode::Failed] {
+            let json = serde_json::to_string(&code).unwrap();
+            let back: ErrorCode = serde_json::from_str(&json).unwrap();
+            assert_eq!(back, code, "{json}");
+        }
+    }
 }

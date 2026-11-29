@@ -8,7 +8,9 @@ use clap::{Args, Subcommand};
 
 use crate::config::{Config, set_breach_checks};
 use crate::paths::Paths;
-use crate::protocol::{Command, Finding, FindingKind, HealthReport, ItemHealth, Reply};
+use crate::protocol::{
+    Command, Finding, FindingKind, HealthCounts, HealthReport, ItemHealth, Reply, RiskLevel,
+};
 
 #[derive(Args)]
 pub struct HealthArgs {
@@ -53,6 +55,21 @@ pub enum HealthCommand {
     },
 }
 
+/// The first flag that only shapes the report, when a subcommand is given:
+/// `ignore`, `unignore` and `breaches` would silently drop it.
+fn report_only_flag(args: &HealthArgs) -> Option<&'static str> {
+    args.command.as_ref()?;
+    [
+        ("--all", args.all),
+        ("--only", !args.only.is_empty()),
+        ("--online", args.online),
+        ("--all-vaults", args.all_vaults),
+        ("--json", args.json),
+    ]
+    .into_iter()
+    .find_map(|(flag, set)| set.then_some(flag))
+}
+
 fn parse_kind(raw: &str) -> Result<FindingKind> {
     FindingKind::parse(&raw.trim().to_ascii_lowercase()).ok_or_else(|| {
         anyhow::anyhow!(
@@ -76,6 +93,9 @@ pub async fn run(
         bail!(
             "--vault does not apply to `health breaches`: breach checks are one setting for this device"
         );
+    }
+    if let Some(flag) = report_only_flag(&args) {
+        bail!("{flag} only applies to the health report, not to a subcommand");
     }
     match args.command {
         Some(HealthCommand::Ignore { item, kind }) => {
@@ -203,6 +223,47 @@ fn filter_report(
             !item.findings.is_empty() || (show_ignored && !item.ignored.is_empty())
         }
     });
+    // The daemon counted before anything was filtered out: report what's
+    // left, including each item's risk level, which may have dropped from
+    // danger to caution or nothing.
+    let mut counts = HealthCounts::default();
+    for item in &mut report.items {
+        let mut danger = false;
+        let mut caution = false;
+        for finding in &item.findings {
+            match finding.kind() {
+                FindingKind::Breached => {
+                    counts.breached += 1;
+                    danger = true;
+                }
+                FindingKind::SiteBreach => {
+                    counts.site_breach += 1;
+                    danger = true;
+                }
+                FindingKind::Reused => {
+                    counts.reused += 1;
+                    danger = true;
+                }
+                FindingKind::Weak => {
+                    counts.weak += 1;
+                    caution = true;
+                }
+                FindingKind::MissingTwoFactor => counts.missing_two_factor += 1,
+                FindingKind::PasskeyAvailable => counts.passkeys_available += 1,
+            }
+        }
+        counts.ignored += item.ignored.len();
+        item.risk = if danger {
+            counts.risk_items += 1;
+            Some(RiskLevel::Danger)
+        } else if caution {
+            counts.risk_items += 1;
+            Some(RiskLevel::Caution)
+        } else {
+            None
+        };
+    }
+    report.counts = counts;
 }
 
 fn print_report(report: &HealthReport, show_upgrades: bool, show_ignored: bool) {
@@ -263,5 +324,101 @@ fn print_item(item: &ItemHealth, show_ignored: bool) {
                 f.summary()
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every flag a subcommand would silently drop is refused when one is
+    /// given.
+    #[test]
+    fn report_only_flags_need_the_report() {
+        let args = |command| HealthArgs {
+            command,
+            all: true,
+            only: Vec::new(),
+            online: false,
+            all_vaults: false,
+            json: false,
+        };
+        assert_eq!(report_only_flag(&args(None)), None);
+        let unignore = HealthCommand::Unignore {
+            item: "github".into(),
+            kind: "weak".into(),
+        };
+        assert_eq!(report_only_flag(&args(Some(unignore))), Some("--all"));
+        let mut only = args(Some(HealthCommand::Breaches { action: None }));
+        only.all = false;
+        only.only = vec!["weak".into()];
+        assert_eq!(report_only_flag(&only), Some("--only"));
+    }
+
+    /// Counts and risk describe what is shown, not what the daemon saw
+    /// before the report was filtered.
+    #[test]
+    fn filtering_recomputes_counts_and_risk() {
+        let item = |id: &str, findings: Vec<Finding>, ignored: Vec<Finding>| ItemHealth {
+            vault: "v".into(),
+            vault_name: "Vault".into(),
+            id: id.into(),
+            kind: "login".into(),
+            label: id.into(),
+            detail: None,
+            site_url: None,
+            change_url: None,
+            password_changed: None,
+            risk: Some(RiskLevel::Danger),
+            findings,
+            ignored,
+        };
+        let mut report = HealthReport {
+            vault: None,
+            counts: HealthCounts {
+                risk_items: 2,
+                breached: 1,
+                missing_two_factor: 1,
+                weak: 1,
+                ..Default::default()
+            },
+            items: vec![
+                item(
+                    "a",
+                    vec![
+                        Finding::Breached { count: 2 },
+                        Finding::MissingTwoFactor { doc_url: None },
+                    ],
+                    vec![],
+                ),
+                item(
+                    "b",
+                    vec![Finding::Weak {
+                        score: 1,
+                        reason: crate::protocol::WeakReason::Common,
+                    }],
+                    vec![],
+                ),
+            ],
+            breach_checks_enabled: false,
+            breach_last_checked: None,
+        };
+        filter_report(
+            &mut report,
+            false,
+            &[FindingKind::Breached, FindingKind::MissingTwoFactor],
+            false,
+        );
+        assert_eq!(report.items.len(), 1);
+        assert_eq!(
+            (report.counts.breached, report.counts.missing_two_factor),
+            (1, 1)
+        );
+        assert_eq!(
+            (report.counts.weak, report.counts.risk_items),
+            (0, 1),
+            "only the breached item is a risk now"
+        );
+        assert_eq!(report.items[0].risk, Some(RiskLevel::Danger));
     }
 }

@@ -53,7 +53,7 @@ fn calls(tools: &[Value]) -> Vec<(String, Value)> {
                 vec![json!({}), json!({"vault": "*", "include_upgrades": true})]
             }
             "deadbolt_broker_hint" => vec![
-                json!({"item": "OpenAI", "service": "openai", "command": "python app.py"}),
+                json!({"item": "OpenAI", "service": "openai", "command": "python"}),
                 json!({"item": "GitHub", "upstream": "https://api.github.com", "field": "password"}),
                 json!({"item": "Plans", "upstream": "https://api.example.com", "header": "x-api-key"}),
             ],
@@ -198,7 +198,7 @@ fn mcp_tools_show_metadata_and_never_a_value() {
     let openai = &result(&calls, &replies, "deadbolt_broker_hint", 0)["structuredContent"];
     assert_eq!(
         openai["command"],
-        "deadbolt run --broker --route 'openai=https://api.openai.com/v1,bearer=deadbolt://personal/OpenAI/credential,env=OPENAI_API_KEY,base-env=OPENAI_BASE_URL' -- python app.py",
+        "deadbolt run --broker --route 'openai=https://api.openai.com/v1,bearer=deadbolt://personal/OpenAI/credential,env=OPENAI_API_KEY,base-env=OPENAI_BASE_URL' -- python",
         "{openai}"
     );
     assert_eq!(openai["item"]["title"], "OpenAI");

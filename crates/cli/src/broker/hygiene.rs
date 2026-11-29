@@ -154,31 +154,68 @@ pub fn decode(text: &str) -> Vec<u8> {
 pub fn glob_match(glob: &str, path: &str) -> bool {
     let glob: Vec<&str> = glob.split('/').collect();
     let path: Vec<&str> = path.split('/').collect();
-    segments_match(&glob, &path)
+    // Every (glob position, path position) is answered once: a glob with
+    // several `**` would otherwise try them in every order, exponentially.
+    let mut memo = vec![vec![None; path.len() + 1]; glob.len() + 1];
+    segments_match(&glob, &path, 0, 0, &mut memo)
 }
 
-fn segments_match(glob: &[&str], path: &[&str]) -> bool {
-    match glob.split_first() {
-        None => path.is_empty(),
-        Some((&"**", rest)) => (0..=path.len()).any(|skip| segments_match(rest, &path[skip..])),
-        Some((first, rest)) => path.split_first().is_some_and(|(segment, more)| {
-            segment_match(first, segment) && segments_match(rest, more)
-        }),
+fn segments_match(
+    glob: &[&str],
+    path: &[&str],
+    at: usize,
+    from: usize,
+    memo: &mut [Vec<Option<bool>>],
+) -> bool {
+    if let Some(known) = memo[at][from] {
+        return known;
     }
+    let matched = match glob.get(at) {
+        None => from == path.len(),
+        Some(&"**") => {
+            (from..=path.len()).any(|skip| segments_match(glob, path, at + 1, skip, memo))
+        }
+        Some(first) => path.get(from).is_some_and(|segment| {
+            segment_match(first, segment) && segments_match(glob, path, at + 1, from + 1, memo)
+        }),
+    };
+    memo[at][from] = Some(matched);
+    matched
 }
 
-fn segment_match(glob: &str, text: &str) -> bool {
-    match glob.split_once('*') {
-        None => glob == text,
-        Some((head, tail)) => {
-            let Some(text) = text.strip_prefix(head) else {
-                return false;
-            };
-            (0..=text.len())
-                .filter(|at| text.is_char_boundary(*at))
-                .any(|at| segment_match(tail, &text[at..]))
+/// `*` within a segment, matched without backtracking: one pass that
+/// remembers the last `*` and where it started, so `a*a*a*b` costs
+/// O(pattern x text), not every split of the text.
+fn segment_match(pattern: &str, text: &str) -> bool {
+    let pattern: Vec<char> = pattern.chars().collect();
+    let text: Vec<char> = text.chars().collect();
+    let (mut p, mut t) = (0, 0);
+    let mut star: Option<(usize, usize)> = None;
+    while t < text.len() {
+        match pattern.get(p) {
+            Some('*') => {
+                star = Some((p, t));
+                p += 1;
+            }
+            Some(&c) if c == text[t] => {
+                p += 1;
+                t += 1;
+            }
+            _ => match star {
+                // Not here: let the last * take one more character.
+                Some((at, marked)) => {
+                    p = at + 1;
+                    t = marked + 1;
+                    star = Some((at, marked + 1));
+                }
+                None => return false,
+            },
         }
     }
+    while pattern.get(p) == Some(&'*') {
+        p += 1;
+    }
+    p == pattern.len()
 }
 
 /// Whether a route with these `prefixes` and `globs` allows `rest`, the
@@ -290,6 +327,19 @@ mod tests {
         assert!(glob_match("/files/*.txt", "/files/a.txt"));
         assert!(!glob_match("/files/*.txt", "/files/a.txt/b"));
         assert!(!glob_match("/v1/*", "/admin"));
+        // Several `**` and no match: answered in one pass each, not by
+        // trying every split of the path (which would not return).
+        let glob = "/**/**/**/**/**/**/**/**/x";
+        assert!(glob_match(glob, "/a/b/c/x"));
+        assert!(!glob_match(glob, "/a/b/c/y"));
+        assert!(glob_match(
+            "/a*a*a*a*a*b",
+            "/aaaaaaaaaaaaaaaaaaaaaaaaaaaaab"
+        ));
+        assert!(!glob_match(
+            "/a*a*a*a*a*b",
+            "/aaaaaaaaaaaaaaaaaaaaaaaaaaaaac"
+        ));
     }
 
     #[test]

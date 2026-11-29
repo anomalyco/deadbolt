@@ -209,15 +209,40 @@ impl Daemon {
         idle.deadline = idle.timeout.map(|t| Instant::now() + t);
     }
 
+    /// Whether the idle timeout ran out with nothing in flight. A cheap
+    /// look first, so the periodic check never waits on the transition.
+    fn idle_expired(&self) -> bool {
+        let idle = self.idle.lock().unwrap_or_else(|e| e.into_inner());
+        idle.deadline.is_some_and(|d| Instant::now() >= d) && self.busy.load(Ordering::SeqCst) == 0
+    }
+
+    /// Locks if the idle timeout ran out. Called from a task of its own, so
+    /// waiting for an unlock or lock in progress never stalls the daemon's
+    /// accept loop; the wait is re-checked once it holds the transition.
     pub(super) async fn check_idle(&self) {
-        let expired = {
-            let idle = self.idle.lock().unwrap_or_else(|e| e.into_inner());
-            idle.deadline.is_some_and(|d| Instant::now() >= d)
-                && self.busy.load(Ordering::SeqCst) == 0
-        };
-        if expired {
-            info!("idle timeout; locking");
-            self.lock().await;
+        if !self.idle_expired() {
+            return;
+        }
+        let transition = self.transition.lock().await;
+        if !self.idle_expired() {
+            // A request started (busy) or a touch moved the deadline while
+            // this waited.
+            return;
+        }
+        info!("idle timeout; locking");
+        self.interrupt_op();
+        self.close_session(&transition).await;
+        self.cancel_biometric_prompt();
+    }
+
+    /// Moves the idle deadline back by time that passed while the computer
+    /// slept with `lock_on_sleep` off: the clock it counts with stops
+    /// while asleep, so sleep would otherwise not count against it. Past
+    /// the deadline it expires, and the next check locks.
+    pub(super) fn advance_idle(&self, slept: Duration) {
+        let mut idle = self.idle.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(deadline) = idle.deadline {
+            idle.deadline = Some(deadline.checked_sub(slept).unwrap_or_else(Instant::now));
         }
     }
 
@@ -233,10 +258,16 @@ impl Daemon {
 
     pub(super) fn set_timeout(&self, timeout_secs: Option<u64>) -> Result<()> {
         let timeout = self.requested_timeout(timeout_secs)?;
+        self.apply_timeout(timeout);
+        Ok(())
+    }
+
+    /// Starts the idle countdown with a timeout already resolved
+    /// ([`Daemon::requested_timeout`]).
+    pub(super) fn apply_timeout(&self, timeout: Option<Duration>) {
         let mut idle = self.idle.lock().unwrap_or_else(|e| e.into_inner());
         idle.timeout = timeout;
         idle.deadline = timeout.map(|t| Instant::now() + t);
-        Ok(())
     }
 
     /// Sets the idle timeout `timeout_secs` asks for if it's no longer than

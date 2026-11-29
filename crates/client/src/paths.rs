@@ -47,6 +47,14 @@ impl Paths {
         self.log.with_file_name("learn")
     }
 
+    /// The marker beside `config.toml` that says Touch ID was reset (a
+    /// wiped or expired key slot) and has not been enrolled again since, so
+    /// the daemon still says so after a restart. Written when a reset is
+    /// found; removed when enrollment succeeds.
+    pub fn touch_id_reset(&self) -> PathBuf {
+        self.config.with_file_name("touch-id-reset")
+    }
+
     /// The paths for an environment given by `vars` instead of the process's
     /// own (`$TMPDIR` aside), e.g. for a test that starts its own daemon.
     pub fn from_vars(vars: impl Fn(&str) -> Option<OsString>) -> Self {

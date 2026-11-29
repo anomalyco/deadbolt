@@ -21,6 +21,10 @@ use crate::client::version;
 use crate::paths::Paths;
 use crate::protocol::MAX_LINE;
 
+/// How long an accept loop waits after a transient accept error before
+/// trying again.
+const ACCEPT_RETRY: Duration = Duration::from_millis(50);
+
 /// Runs the daemon until it's stopped. `old_name`: an older build's update
 /// started it as `deadbolt agent` and waits for it at the old socket
 /// ([`legacy`]).
@@ -87,37 +91,64 @@ pub async fn serve(paths: Paths, old_name: bool) -> Result<()> {
     let mut connections = JoinSet::new();
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
-    let mut tick = tokio::time::interval(Duration::from_secs(1));
+    // Its own task: locking on an idle timeout waits for an unlock or lock
+    // in progress, and the accept loop must keep serving meanwhile.
+    let _idle = AbortOnDrop(tokio::spawn({
+        let daemon = daemon.clone();
+        async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(1));
+            loop {
+                tick.tick().await;
+                daemon.check_idle().await;
+            }
+        }
+    }));
     loop {
         tokio::select! {
             accepted = listener.accept() => {
-                let (stream, _) = accepted.context("accepting control connection")?;
-                let daemon = daemon.clone();
-                connections.spawn(async move { daemon.handle(stream, MAX_LINE).await });
+                match accepted {
+                    Ok((stream, _)) => {
+                        let daemon = daemon.clone();
+                        connections.spawn(async move { daemon.handle(stream, MAX_LINE).await });
+                    }
+                    // A connection lost between the kernel and here is not
+                    // the daemon to die for: log it, let the kernel recover,
+                    // and keep the vault served. Returning out of serve
+                    // would stop the daemon without draining.
+                    Err(error) => {
+                        warn!("accepting a control connection failed: {error}");
+                        tokio::time::sleep(ACCEPT_RETRY).await;
+                    }
+                }
             }
             accepted = async {
                 match autofill.as_ref() {
                     Some((autofill_listener, _)) => autofill_listener.accept().await,
                     None => std::future::pending().await,
                 }
-            } => {
-                let (stream, _) = accepted.context("accepting macOS AutoFill connection")?;
-                let daemon = daemon.clone();
-                connections.spawn(async move {
-                    daemon
-                        .handle_on(
-                            stream,
-                            crate::protocol::MAX_AUTOFILL_LINE,
-                            macos_autofill::SocketKind::AutoFill,
-                        )
-                        .await
-                });
-            }
+            } => match accepted {
+                Ok((stream, _)) => {
+                    let daemon = daemon.clone();
+                    connections.spawn(async move {
+                        daemon
+                            .handle_on(
+                                stream,
+                                crate::protocol::MAX_AUTOFILL_LINE,
+                                macos_autofill::SocketKind::AutoFill,
+                            )
+                            .await
+                    });
+                }
+                // The same: a transient accept error never ends the daemon.
+                Err(error) => {
+                    warn!("accepting a macOS AutoFill connection failed: {error}");
+                    tokio::time::sleep(ACCEPT_RETRY).await;
+                }
+            },
             Some(result) = connections.join_next(), if !connections.is_empty() => report_connection(result),
             _ = daemon.shutdown.notified() => break,
             _ = terminate.recv() => break,
             _ = interrupt.recv() => break,
-            _ = tick.tick() => daemon.check_idle().await,
         }
     }
     info!("daemon stopping");

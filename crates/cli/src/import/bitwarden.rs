@@ -7,8 +7,9 @@ use serde_json::Value;
 
 use super::{
     ATTACHMENT, BAD_CVV, BAD_EMAIL, BAD_EXPIRY, BAD_OTP, BANK_ACCOUNT, Builder, DRIVERS_LICENSE,
-    Imported, LINKED_FIELD, NO_NUMBER, NO_PRIVATE_KEY, PASSKEYS, PASSPORT, PASSWORD_HISTORY,
-    Summary, UNKNOWN_TYPE, array, field_name, item_name, month, number, scalar, tags, text,
+    Imported, LINKED_FIELD, NEVER_URI, NO_NUMBER, NO_PRIVATE_KEY, PASSKEYS, PASSPORT,
+    PASSWORD_HISTORY, Summary, TRASHED, UNKNOWN_TYPE, array, field_name, item_name, month, number,
+    scalar, tags, text,
 };
 use crate::protocol::ImportSource;
 
@@ -47,8 +48,20 @@ fn login(item: &Value, summary: &mut Summary) -> Option<Imported> {
     b.known("username", text(login, "username"));
     b.known_or_extra("otp", text(login, "totp"), BAD_OTP, summary);
     b.known("notes", text(item, "notes"));
+    // Bitwarden's match rules 4 (regex) and 5 (never) name a URI to match
+    // by pattern or never to fill: neither is a URL deadbolt can store and
+    // fill. Count them, so nothing goes missing silently.
+    let uris = array(login, "uris");
+    summary.drop_some(
+        NEVER_URI,
+        uris.iter()
+            .filter(|u| matches!(number(u, "match"), Some(4 | 5)))
+            .count(),
+    );
     b.urls(
-        array(login, "uris").iter().filter_map(|u| text(u, "uri")),
+        uris.iter()
+            .filter(|u| !matches!(number(u, "match"), Some(4 | 5)))
+            .filter_map(|u| text(u, "uri")),
         summary,
     );
     if !array(login, "fido2Credentials").is_empty() {
@@ -166,6 +179,12 @@ pub fn export(export: &Value) -> Result<(Vec<Imported>, Summary)> {
     let mut summary = Summary::new(ImportSource::Bitwarden);
     let mut out = Vec::new();
     for item in items {
+        // Whatever its type, an item in Bitwarden's trash is gone: importing
+        // it would resurrect something the person deleted.
+        if item.get("deletedDate").is_some_and(|d| !d.is_null()) {
+            summary.skip(TRASHED);
+            continue;
+        }
         let mapped = match number(item, "type") {
             Some(1) => login(item, &mut summary),
             Some(2) => note(item, &mut summary),
@@ -482,6 +501,40 @@ mod tests {
                 "warning: 1 URL that is not an absolute URL kept as text",
                 "warning: 1 invalid card code (cvv) kept as an extra field",
                 "dropped: 1 item's password history, 1 linked field",
+            ]
+        );
+    }
+
+    /// An item in the trash isn't imported, and a URI Bitwarden says to
+    /// match by regex or never fill isn't stored as one.
+    #[test]
+    fn trashed_items_and_unfilled_uris_are_left_out() {
+        let export = r#"{"encrypted": false, "items": [
+            {"type": 1, "name": "Deleted", "deletedDate": "2024-05-06T07:08:09.123Z",
+             "login": {"password": "gone", "uris": [{"match": null, "uri": "https://gone.example"}]}},
+            {"type": 1, "name": "Kept", "deletedDate": null,
+             "login": {"password": "kept", "uris": [
+                {"match": 0, "uri": "https://kept.example"},
+                {"match": 4, "uri": "^https://.*\\.example/login$"},
+                {"match": 5, "uri": "https://never.example"}
+             ]}}
+        ]}"#;
+        let (items, summary) = bitwarden(export).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].name.as_deref(), Some("Kept"));
+        assert_eq!(
+            fields(&items[0]),
+            [
+                ("password", "secret", "kept"),
+                ("url", "url", "https://kept.example"),
+            ]
+        );
+        assert_eq!(
+            lines(&summary),
+            [
+                "imported 1 from Bitwarden (logins 1, cards 0)",
+                "skipped 1 trashed item",
+                "dropped: 2 URLs Bitwarden never fills or matches by regex",
             ]
         );
     }

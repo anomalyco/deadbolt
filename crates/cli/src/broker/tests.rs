@@ -757,6 +757,20 @@ fn configs_the_broker_cannot_serve_safely_are_refused() {
         routes: vec![ok(), ok()],
     };
     assert!(twice.validate().is_err());
+    // A secret too short to redact from a reflected response is refused.
+    let mut short = ok();
+    short.auth = BrokerAuth::Bearer {
+        placeholder: PLACEHOLDER.into(),
+        token: Zeroizing::new("short".into()),
+        header_name: "authorization".into(),
+    };
+    let refused = check(short).unwrap_err().to_string();
+    assert!(refused.contains("could not be redacted"), "{refused}");
+    let mut short_key = s3(1);
+    if let BrokerAuth::AwsSigV4 { secret_key, .. } = &mut short_key.auth {
+        *secret_key = Zeroizing::new("short".into());
+    }
+    assert!(check(short_key).is_err());
     // A config prints no secret.
     let printed = format!("{:?}", s3(1));
     assert!(!printed.contains(SECRET_KEY) && !printed.contains(ACCESS_KEY));

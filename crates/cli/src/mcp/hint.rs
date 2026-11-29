@@ -137,7 +137,19 @@ pub(super) async fn broker_hint(paths: &Paths, args: &Args<'_>) -> Result<Value,
         route.push_str(&format!(",header={header}"));
     }
     RouteSpec::parse(&route).map_err(|e| Failure::Params(format!("{e:#}")))?;
-    let program = args.string("command").unwrap_or_else(|| "<command>".into());
+    let program = match args.string("command") {
+        Some(program) => {
+            // The hint is a shell command: a program name with shell
+            // syntax in it would run that instead of the program.
+            if let Some(bad) = shell_metacharacter(&program) {
+                return Err(Failure::Params(format!(
+                    "command {program:?} contains {bad:?}: give the program's name alone, without shell syntax"
+                )));
+            }
+            program
+        }
+        None => "<command>".into(),
+    };
     let command = format!(
         "deadbolt run --broker --route {} -- {program}",
         quote(&route)
@@ -209,6 +221,30 @@ fn alias(upstream: &str) -> String {
     } else {
         alias
     }
+}
+
+/// The first shell metacharacter in `command`, if any: the suggested
+/// command must run the program it names, not what the name says to a shell.
+pub(super) fn shell_metacharacter(command: &str) -> Option<char> {
+    command.chars().find(|c| {
+        c.is_control()
+            || c.is_whitespace()
+            || matches!(
+                c,
+                ';' | '|' | '&' | '$' | '`' | '>' | '<' | '(' | ')' | '{' | '}' | '\\' | '\''
+                    | '"' | '*' | '?' | '[' | ']' | '~' | '#'
+            )
+            // Bidi overrides and marks: a name must read in the direction it
+            // is printed.
+            || matches!(
+                c,
+                '\u{202A}'..='\u{202E}'
+                    | '\u{2066}'..='\u{2069}'
+                    | '\u{200E}'
+                    | '\u{200F}'
+                    | '\u{061C}'
+            )
+    })
 }
 
 /// `text` in single quotes for a POSIX shell.
