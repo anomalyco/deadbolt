@@ -419,6 +419,7 @@ impl Change {
             | D::Activity
             | D::Health
             | D::Update
+            | D::ScreenUnlocked
             | D::Activate { .. } => None,
         }
     }

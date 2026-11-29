@@ -153,16 +153,38 @@ fn vault_detail(status: &Status) -> String {
 }
 
 fn touch_id(status: &Status) -> &'static str {
-    if !status.touch_id_available {
-        "unavailable"
-    } else if !status.touch_id_enabled {
-        "disabled"
-    } else if status.touch_id_reset {
-        "enabled (reset; enter passphrase once)"
-    } else if status.touch_id_ready {
-        "enabled (enrolled)"
-    } else {
-        "enabled (not enrolled)"
+    match status.unlock_method {
+        crate::protocol::UnlockMethod::DeviceSession => {
+            if !status.enclave_available {
+                "with this Mac (unavailable)"
+            } else if status.quick_unlock_reset {
+                "with this Mac (reset; enter passphrase once)"
+            } else if status.quick_unlock_ready {
+                "with this Mac (ready)"
+            } else {
+                "with this Mac (not enrolled)"
+            }
+        }
+        crate::protocol::UnlockMethod::TouchId => {
+            if !status.touch_id_available {
+                "unavailable"
+            } else if status.touch_id_reset {
+                "enabled (reset; enter passphrase once)"
+            } else if status.touch_id_ready {
+                "enabled (enrolled)"
+            } else {
+                "enabled (not enrolled)"
+            }
+        }
+        crate::protocol::UnlockMethod::Passphrase => {
+            if status.touch_id_available {
+                "disabled"
+            } else if status.enclave_available {
+                "unavailable (With this Mac available)"
+            } else {
+                "unavailable"
+            }
+        }
     }
 }
 

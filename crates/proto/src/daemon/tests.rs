@@ -390,6 +390,8 @@ fn every_command_has_a_policy() {
             unlock_timeout_secs: Some(0),
             lock_on_sleep: Some(false),
             clipboard_clear_secs: None,
+            unlock_method: None,
+            passphrase_after_secs: None,
         }
     ));
     assert!(settings.policy().keepalive && settings.policy().busy);
@@ -401,6 +403,20 @@ fn every_command_has_a_policy() {
             unlock_timeout_secs: None,
             lock_on_sleep: None,
             clipboard_clear_secs: None,
+            unlock_method: None,
+            passphrase_after_secs: None,
+        }
+    ));
+    let method: Command = serde_json::from_str(
+        r#"{"cmd":"settings-set","unlock_method":"device-session","passphrase_after_secs":28800}"#,
+    )
+    .unwrap();
+    assert!(matches!(
+        method,
+        Command::SettingsSet {
+            unlock_method: Some(UnlockMethod::DeviceSession),
+            passphrase_after_secs: Some(28_800),
+            ..
         }
     ));
 

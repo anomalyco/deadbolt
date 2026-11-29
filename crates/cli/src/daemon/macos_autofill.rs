@@ -328,7 +328,7 @@ impl Daemon {
             ));
         }
         let st = self.status();
-        if !interactive || !st.touch_id_ready {
+        if !interactive || !st.quick_unlock_ready {
             return Err(fail(ErrorCode::Locked, "locked: unlock Deadbolt to fill"));
         }
         self.unlock_biometric_for(conv, None, reason).await

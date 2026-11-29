@@ -26,7 +26,7 @@ pub(super) async fn prompt(paths: &Paths, open_app: OpenApp) -> Result<Body, Ref
     if status.unlocked {
         return Ok(Body::UnlockPrompt { app: false });
     }
-    if status.touch_id_ready {
+    if status.quick_unlock_ready || status.touch_id_ready {
         match client::simple(paths, Command::UnlockBiometric { timeout_secs: None })
             .await
             .map_err(anyhow::Error::from)

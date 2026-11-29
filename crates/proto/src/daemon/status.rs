@@ -9,6 +9,41 @@ use super::CallerInfo;
 /// otherwise: `config.toml`'s `clipboard_clear_secs` default.
 pub const DEFAULT_CLIPBOARD_CLEAR_SECS: u64 = 30;
 
+/// Default idle auto-lock timeout when `unlock_timeout` is omitted (10 minutes).
+pub const DEFAULT_UNLOCK_TIMEOUT_SECS: u64 = 10 * 60;
+
+/// Default passphrase confirmation cadence for Touch ID unlock (14 days).
+pub const DEFAULT_TOUCH_ID_PASSPHRASE_AFTER_SECS: u64 = 14 * 24 * 60 * 60;
+
+/// Default passphrase confirmation cadence for `With this Mac` unlock (8 hours).
+pub const DEFAULT_SESSION_PASSPHRASE_AFTER_SECS: u64 = 8 * 60 * 60;
+
+/// Hard ceiling for `With this Mac` timed passphrase cadence (24 hours; `0` means until restart).
+pub const MAX_SESSION_PASSPHRASE_AFTER_SECS: u64 = 24 * 60 * 60;
+
+/// How this device unlocks after locking, stored locally in `config.toml`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum UnlockMethod {
+    /// Always ask for the master passphrase.
+    #[default]
+    Passphrase,
+    /// Secure Enclave key gated by Touch ID (`.biometryCurrentSet`).
+    TouchId,
+    /// Secure Enclave key bound to this boot session while the Mac is unlocked.
+    DeviceSession,
+}
+
+impl UnlockMethod {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Passphrase => "passphrase",
+            Self::TouchId => "touch-id",
+            Self::DeviceSession => "device-session",
+        }
+    }
+}
+
 fn default_clipboard_clear_secs() -> u64 {
     DEFAULT_CLIPBOARD_CLEAR_SECS
 }
@@ -46,13 +81,31 @@ pub struct Status {
     pub peers: usize,
     /// Whether this device has Touch ID hardware and an enrolled finger.
     pub touch_id_available: bool,
+    /// Whether this device has a hardware Secure Enclave (for `With this Mac`).
+    #[serde(default)]
+    pub enclave_available: bool,
+    /// Configured quick-unlock method on this device.
+    #[serde(default)]
+    pub unlock_method: UnlockMethod,
+    /// Passphrase confirmation cadence for quick unlock in seconds; `None`
+    /// means never (for Touch ID) or until restart (for `With this Mac`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passphrase_after_secs: Option<u64>,
     /// Whether Touch ID unlock is turned on in config.toml.
     pub touch_id_enabled: bool,
     /// Whether the locked store can be unlocked with Touch ID right now.
     pub touch_id_ready: bool,
     /// Whether Touch ID is enabled on this store, but its enrolled slot was
-    /// reset (expired after 14 days, fingerprint set changed, or passphrase changed).
+    /// reset (expired, fingerprint set changed, or passphrase changed).
     pub touch_id_reset: bool,
+    /// Whether the locked store can be unlocked with quick unlock (Touch ID or
+    /// `With this Mac`) right now.
+    #[serde(default)]
+    pub quick_unlock_ready: bool,
+    /// Whether quick unlock is enabled, but its enrolled slot was reset
+    /// (expired, fingerprints changed, or Mac restarted).
+    #[serde(default)]
+    pub quick_unlock_reset: bool,
     /// DELETABLE(v1-migrate): remove once existing v1 users have migrated to v2.
     /// Whether the store is still a v1 `store.redb`, which the next unlock
     /// moves to v2 (`initialized` is true meanwhile).

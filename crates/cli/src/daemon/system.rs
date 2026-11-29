@@ -4,10 +4,11 @@
 //! - Every platform: the wall clock running ahead of the monotonic clock,
 //!   which stops while the computer sleeps. Seen on wake, so it backs up the
 //!   sources below and is all Linux has for now.
-//! - macOS: an `osascript` helper that observes NSWorkspace's will-sleep
-//!   notification and the `com.apple.screenIsLocked` distributed notification
-//!   on its own run loop. The daemon's main thread runs Tokio, not a run loop,
-//!   and objc2's observer APIs are all `unsafe`.
+//! - macOS: `deadbolt-enclave watch` (pinned by SHA-256) observes NSWorkspace's
+//!   sleep and session-resign notifications, `com.apple.screenIsLocked` /
+//!   `com.apple.screenIsUnlocked`, `CGSessionCopyCurrentDictionary`, and
+//!   macOS HID idle time on its own run loop. Bare dev builds without the
+//!   compiled helper fall back to `osascript`.
 
 use std::time::Duration;
 
@@ -29,6 +30,26 @@ pub enum SystemEvent {
         expect(dead_code, reason = "only the macOS observer reports it")
     )]
     ScreenLocked,
+    /// The macOS screen unlocked, so a focused locked app window can prompt or
+    /// auto-unseal quick unlock.
+    #[cfg_attr(
+        not(any(target_os = "macos", test)),
+        expect(dead_code, reason = "only the macOS observer reports it")
+    )]
+    ScreenUnlocked,
+    /// Seconds since the last macOS keyboard/mouse/trackpad input event.
+    #[cfg_attr(
+        not(any(target_os = "macos", test)),
+        expect(dead_code, reason = "only the macOS observer reports it")
+    )]
+    HidIdle(Duration),
+    /// The macOS sleep/screen-lock observer exited unexpectedly; the daemon
+    /// fails closed (locks) while `lock_on_sleep` is on rather than running blind.
+    #[cfg_attr(
+        not(any(target_os = "macos", test)),
+        expect(dead_code, reason = "only the macOS observer reports it")
+    )]
+    WatcherLost,
 }
 
 /// How often the clocks are compared.
@@ -123,42 +144,81 @@ function run(argv) {
     pub async fn run(events: mpsc::Sender<SystemEvent>) {
         let mut retry = RETRY;
         loop {
-            match helper(&events, &mut retry).await {
+            let mut was_ready = false;
+            match helper(&events, &mut retry, &mut was_ready).await {
                 Ok(()) => return,
-                Err(error) => warn!("sleep and screen-lock watcher stopped: {error:#}"),
+                Err(error) => {
+                    warn!("sleep and screen-lock watcher stopped: {error:#}");
+                    if was_ready && events.send(SystemEvent::WatcherLost).await.is_err() {
+                        return;
+                    }
+                }
             }
             tokio::time::sleep(retry).await;
             retry = (retry * 2).min(RETRY_MAX);
         }
     }
 
-    /// Runs the helper until it exits (an error) or `events` closes.
-    async fn helper(events: &mpsc::Sender<SystemEvent>, retry: &mut Duration) -> Result<()> {
-        let mut child = tokio::process::Command::new("/usr/bin/osascript")
-            .args(["-l", "JavaScript", "-e", HELPER, SCREEN_LOCKED])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .context("starting osascript")?;
+    /// Runs `deadbolt-enclave watch` (falling back to `osascript` only when
+    /// the helper binary isn't compiled into this dev build) until it exits or
+    /// `events` closes.
+    async fn helper(
+        events: &mpsc::Sender<SystemEvent>,
+        retry: &mut Duration,
+        was_ready: &mut bool,
+    ) -> Result<()> {
+        let (label, mut child) = match crate::daemon::biometric::verified_helper_path() {
+            Ok(path) => (
+                "deadbolt-enclave watch",
+                tokio::process::Command::new(path)
+                    .arg("watch")
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null())
+                    .kill_on_drop(true)
+                    .spawn()
+                    .context("starting deadbolt-enclave watch")?,
+            ),
+            Err(_) => (
+                "osascript",
+                tokio::process::Command::new("/usr/bin/osascript")
+                    .args(["-l", "JavaScript", "-e", HELPER, SCREEN_LOCKED])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .kill_on_drop(true)
+                    .spawn()
+                    .context("starting osascript")?,
+            ),
+        };
         let stdout = child.stdout.take().context("no helper output")?;
         let mut lines = BufReader::new(stdout).lines();
         while let Some(line) = lines.next_line().await? {
             let event = match line.as_str() {
                 "ready" => {
-                    info!("watching for sleep and screen lock");
+                    info!(watcher = label, "watching for sleep and screen lock");
                     *retry = RETRY;
+                    *was_ready = true;
                     continue;
                 }
                 "sleep" => SystemEvent::Sleep,
                 "lock" => SystemEvent::ScreenLocked,
-                _ => continue,
+                "unlock" => SystemEvent::ScreenUnlocked,
+                other => {
+                    if let Some(secs) = other
+                        .strip_prefix("idle=")
+                        .and_then(|s| s.parse::<u64>().ok())
+                    {
+                        SystemEvent::HidIdle(Duration::from_secs(secs))
+                    } else {
+                        continue;
+                    }
+                }
             };
             if events.send(event).await.is_err() {
                 return Ok(());
             }
         }
-        bail!("osascript exited ({})", child.wait().await?)
+        bail!("{label} exited ({})", child.wait().await?)
     }
 }
 

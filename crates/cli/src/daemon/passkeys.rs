@@ -150,16 +150,29 @@ impl Daemon {
     /// Whether a ceremony now can verify the user: Touch ID is on, the
     /// Mac has it, and this store has a current enrollment.
     pub(super) fn can_verify(&self) -> bool {
-        self.touch_id_on()
-            && self
-                .with(|s| Ok(s.store.biometric_token()?))
-                .ok()
-                .flatten()
-                .is_some_and(|t| biometric::validate_token(&t, true, session::now()).is_ok())
-    }
-
-    fn touch_id_on(&self) -> bool {
-        self.is_touch_id_available() && Config::load(&self.paths.config).is_ok_and(|c| c.touch_id())
+        let Ok(config) = Config::load(&self.paths.config) else {
+            return false;
+        };
+        if !self.is_touch_id_available() || !config.touch_id() {
+            return false;
+        }
+        let Ok(max_age) = config.passphrase_after() else {
+            return false;
+        };
+        self.with(|s| Ok(s.store.biometric_token()?))
+            .ok()
+            .flatten()
+            .is_some_and(|t| {
+                biometric::validate_token_for(
+                    &t,
+                    biometric::SlotMode::Biometry,
+                    true,
+                    max_age.map(|d| d.as_secs()),
+                    None,
+                    session::now(),
+                )
+                .is_ok()
+            })
     }
 
     /// Verifies the user for a passkey ceremony, as unlock does: with Touch
@@ -223,6 +236,11 @@ impl Daemon {
             }
             return Ok(true);
         }
+        let max_age_secs = Config::load(&self.paths.config)
+            .ok()
+            .and_then(|c| c.passphrase_after().ok())
+            .flatten()
+            .map(|d| d.as_secs());
         let Some(token) = self.with(|s| Ok(s.store.biometric_token()?))? else {
             return Err(anyhow!("Touch ID is not set up"));
         };
@@ -239,8 +257,11 @@ impl Daemon {
                 if let Some(hook) = hook {
                     return hook(&cancel);
                 }
-                biometric::unseal_token(
+                biometric::unseal_token_for(
                     &token,
+                    biometric::SlotMode::Biometry,
+                    max_age_secs,
+                    None,
                     session::now(),
                     &reason,
                     &cancel,

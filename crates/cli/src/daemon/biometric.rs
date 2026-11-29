@@ -17,9 +17,9 @@ use crate::disk::Zeroizing;
 use crate::lock;
 use anyhow::{Result, bail};
 
-/// Re-confirm the vault passphrase at least once every 14 days so the user
-/// does not forget their passphrase while relying on Touch ID.
-pub const MAX_AGE_SECS: u64 = 14 * 24 * 60 * 60;
+/// Default passphrase confirmation cadence for Touch ID (14 days).
+#[cfg(test)]
+pub const MAX_AGE_SECS: u64 = crate::protocol::DEFAULT_TOUCH_ID_PASSPHRASE_AFTER_SECS;
 
 /// Maximum time an interactive Touch ID prompt may stay open before the helper
 /// is killed and the dialog dismissed.
@@ -41,7 +41,36 @@ const UNAVAILABLE_TTL: Duration = Duration::from_secs(2);
 const MAGIC: &[u8; 4] = b"DBSE";
 const VERSION: u8 = 1;
 const FLAG_BIOMETRY_CURRENT_SET: u8 = 1 << 0;
+const FLAG_DEVICE_SESSION: u8 = 1 << 1;
 const HEADER_LEN: usize = 4 + 1 + 1 + 8;
+
+/// Which hardware policy seals a quick-unlock slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlotMode {
+    /// Touch ID (`.biometryCurrentSet`).
+    Biometry,
+    /// `With this Mac` (Secure Enclave key bound to `kern.bootsessionuuid` +
+    /// unlocked macOS console).
+    DeviceSession,
+}
+
+impl SlotMode {
+    pub fn of(method: crate::protocol::UnlockMethod) -> Option<Self> {
+        match method {
+            crate::protocol::UnlockMethod::Passphrase => None,
+            crate::protocol::UnlockMethod::TouchId => Some(Self::Biometry),
+            crate::protocol::UnlockMethod::DeviceSession => Some(Self::DeviceSession),
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn cli_name(self) -> &'static str {
+        match self {
+            Self::Biometry => "biometry",
+            Self::DeviceSession => "session",
+        }
+    }
+}
 
 /// Test-only policy switches for exercising the Secure Enclave headlessly.
 #[cfg(all(test, target_os = "macos"))]
@@ -75,11 +104,19 @@ impl SealPolicy {
 pub struct BiometricStatus {
     pub enclave: bool,
     pub biometrics: bool,
+    pub console_unlocked: bool,
+    pub boot_uuid: Option<[u8; 16]>,
 }
 
 impl BiometricStatus {
+    /// Whether Touch ID (Secure Enclave + enrolled fingerprint) is available.
     pub fn is_available(self) -> bool {
         self.enclave && self.biometrics
+    }
+
+    /// Whether `With this Mac` (Secure Enclave + kernel boot UUID) is available.
+    pub fn is_session_available(self) -> bool {
+        self.enclave && self.boot_uuid.is_some()
     }
 }
 
@@ -89,15 +126,52 @@ impl BiometricStatus {
 pub struct TokenMeta {
     pub flags: u8,
     pub created_at: u64,
+    /// Boot session UUID embedded in a `With this Mac` slot, if any.
+    pub boot_uuid: Option<[u8; 16]>,
 }
 
 impl TokenMeta {
+    /// Whether this token matches `mode`, is within `max_age_secs` (when set),
+    /// and (for `DeviceSession`) matches `current_boot_uuid`.
+    pub fn is_ready_for(
+        self,
+        mode: SlotMode,
+        max_age_secs: Option<u64>,
+        current_boot_uuid: Option<[u8; 16]>,
+        now_secs: u64,
+    ) -> bool {
+        let flag_ok = match mode {
+            SlotMode::Biometry => {
+                (self.flags & FLAG_BIOMETRY_CURRENT_SET != 0)
+                    && (self.flags & FLAG_DEVICE_SESSION == 0)
+            }
+            SlotMode::DeviceSession => {
+                (self.flags & FLAG_DEVICE_SESSION != 0)
+                    && (self.flags & FLAG_BIOMETRY_CURRENT_SET == 0)
+            }
+        };
+        if !flag_ok || now_secs < self.created_at {
+            return false;
+        }
+        if let Some(max) = max_age_secs
+            && now_secs - self.created_at > max
+        {
+            return false;
+        }
+        if mode == SlotMode::DeviceSession
+            && let Some(cur) = current_boot_uuid
+            && self.boot_uuid != Some(cur)
+        {
+            return false;
+        }
+        true
+    }
+
     /// Whether this token was enrolled with `.biometryCurrentSet` and is
-    /// within the 14-day fresh-passphrase window `[created_at, created_at + MAX_AGE_SECS]`.
+    /// within the default 14-day fresh-passphrase window.
+    #[cfg(test)]
     pub fn is_ready(self, now_secs: u64) -> bool {
-        (self.flags & FLAG_BIOMETRY_CURRENT_SET != 0)
-            && now_secs >= self.created_at
-            && now_secs - self.created_at <= MAX_AGE_SECS
+        self.is_ready_for(SlotMode::Biometry, Some(MAX_AGE_SECS), None, now_secs)
     }
 }
 
@@ -208,18 +282,25 @@ pub struct ParsedToken<'a> {
 }
 
 #[cfg(any(target_os = "macos", test))]
-fn encode_header(require_biometry: bool, created_at: u64) -> [u8; HEADER_LEN] {
-    let flags = if require_biometry {
-        FLAG_BIOMETRY_CURRENT_SET
-    } else {
-        0
-    };
+fn encode_header_with_flags(flags: u8, created_at: u64) -> [u8; HEADER_LEN] {
     let mut header = [0u8; HEADER_LEN];
     header[..4].copy_from_slice(MAGIC);
     header[4] = VERSION;
     header[5] = flags;
     header[6..14].copy_from_slice(&created_at.to_le_bytes());
     header
+}
+
+#[cfg(test)]
+fn encode_header(require_biometry: bool, created_at: u64) -> [u8; HEADER_LEN] {
+    encode_header_with_flags(
+        if require_biometry {
+            FLAG_BIOMETRY_CURRENT_SET
+        } else {
+            0
+        },
+        created_at,
+    )
 }
 
 pub fn parse_token(token: &[u8]) -> Result<ParsedToken<'_>> {
@@ -237,10 +318,25 @@ pub fn parse_token(token: &[u8]) -> Result<ParsedToken<'_>> {
     let created_at = u64::from_le_bytes([
         token[6], token[7], token[8], token[9], token[10], token[11], token[12], token[13],
     ]);
+    let enclave_blob = &token[HEADER_LEN..];
+    let boot_uuid = if flags & FLAG_DEVICE_SESSION != 0 {
+        if enclave_blob.len() < 17 || enclave_blob[0] != 16 {
+            bail!("session unlock token is missing its boot session UUID");
+        }
+        let mut uuid = [0u8; 16];
+        uuid.copy_from_slice(&enclave_blob[1..17]);
+        Some(uuid)
+    } else {
+        None
+    };
     Ok(ParsedToken {
-        meta: TokenMeta { flags, created_at },
+        meta: TokenMeta {
+            flags,
+            created_at,
+            boot_uuid,
+        },
         header_aad: &token[..HEADER_LEN],
-        enclave_blob: &token[HEADER_LEN..],
+        enclave_blob,
     })
 }
 
@@ -416,16 +512,25 @@ pub fn group_container(group: &str) -> anyhow::Result<Option<std::path::PathBuf>
     }
 }
 
-/// Generates a fresh `.biometryCurrentSet` Secure Enclave key and seals a new
-/// 256-bit `biometric_key` without touching the sealed store.
-pub fn seal_new(now_secs: u64) -> Result<SealedBiometric, UnlockError> {
-    seal_inner(true, now_secs)
+/// Returns the verified `deadbolt-enclave` helper path on macOS.
+#[cfg(target_os = "macos")]
+pub(super) fn verified_helper_path() -> anyhow::Result<std::path::PathBuf> {
+    macos::verified_helper_path()
 }
 
-/// Enrolls a fresh `.biometryCurrentSet` Secure Enclave key and writes the
-/// biometric slot into `store`.
-pub fn enroll(store: &crate::disk::Unlocked, now_secs: u64) -> Result<TokenMeta, UnlockError> {
-    let sealed = seal_new(now_secs)?;
+/// Generates a fresh Secure Enclave key for `mode` and seals a new 256-bit
+/// `biometric_key` without touching the sealed store.
+pub fn seal_new_for(mode: SlotMode, now_secs: u64) -> Result<SealedBiometric, UnlockError> {
+    seal_inner(mode, mode == SlotMode::Biometry, now_secs)
+}
+
+/// Enrolls a fresh Secure Enclave key for `mode` and writes the slot into `store`.
+pub fn enroll_for(
+    store: &crate::disk::Unlocked,
+    mode: SlotMode,
+    now_secs: u64,
+) -> Result<TokenMeta, UnlockError> {
+    let sealed = seal_new_for(mode, now_secs)?;
     store.set_biometric(&sealed.key, &sealed.token)?;
     Ok(sealed.meta)
 }
@@ -436,84 +541,160 @@ pub fn enroll_with_policy(
     policy: SealPolicy,
     now_secs: u64,
 ) -> Result<TokenMeta, UnlockError> {
-    let sealed = seal_inner(policy.require_biometry, now_secs)?;
+    let sealed = seal_inner(SlotMode::Biometry, policy.require_biometry, now_secs)?;
     store.set_biometric(&sealed.key, &sealed.token)?;
     Ok(sealed.meta)
 }
 
-fn seal_inner(require_biometry: bool, now_secs: u64) -> Result<SealedBiometric, UnlockError> {
+fn seal_inner(
+    mode: SlotMode,
+    require_biometry: bool,
+    now_secs: u64,
+) -> Result<SealedBiometric, UnlockError> {
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (require_biometry, now_secs);
+        let _ = (mode, require_biometry, now_secs);
         Err(UnlockError::Unavailable(
-            "Touch ID is only supported on macOS".into(),
+            "Quick unlock is only supported on macOS".into(),
         ))
     }
     #[cfg(target_os = "macos")]
     {
         let key = crate::disk::generate_biometric_key()?;
-        let header = encode_header(require_biometry, now_secs);
-        let enclave_blob = macos::seal(&key, &header, require_biometry)?;
+        let flags = match mode {
+            SlotMode::Biometry if require_biometry => FLAG_BIOMETRY_CURRENT_SET,
+            SlotMode::Biometry => 0,
+            SlotMode::DeviceSession => FLAG_DEVICE_SESSION,
+        };
+        let header = encode_header_with_flags(flags, now_secs);
+        let enclave_blob = macos::seal(&key, &header, mode, require_biometry)?;
         let mut token = Vec::with_capacity(header.len() + enclave_blob.len());
         token.extend_from_slice(&header);
         token.extend_from_slice(&enclave_blob);
-        let flags = header[5];
+        let parsed = parse_token(&token).map_err(UnlockError::Other)?;
         Ok(SealedBiometric {
             key,
+            meta: parsed.meta,
             token,
-            meta: TokenMeta {
-                flags,
-                created_at: now_secs,
-            },
         })
     }
 }
 
-/// Validates the header and age of `token` before invoking `deadbolt-enclave`.
-pub fn validate_token(
+/// Validates the header, mode, boot UUID, and age of `token` before invoking
+/// `deadbolt-enclave`.
+pub fn validate_token_for(
     token: &[u8],
+    mode: SlotMode,
     require_biometry: bool,
+    max_age_secs: Option<u64>,
+    current_boot_uuid: Option<[u8; 16]>,
     now_secs: u64,
 ) -> Result<ParsedToken<'_>, UnlockError> {
     let parsed = parse_token(token).map_err(|e| UnlockError::Invalidated(e.to_string()))?;
     if now_secs < parsed.meta.created_at {
         return Err(UnlockError::Expired(
-            "system clock is earlier than Touch ID enrollment time".into(),
+            "system clock is earlier than quick unlock enrollment time".into(),
         ));
     }
-    if now_secs - parsed.meta.created_at > MAX_AGE_SECS {
+    if let Some(max) = max_age_secs
+        && now_secs - parsed.meta.created_at > max
+    {
         return Err(UnlockError::Expired(
-            "14-day passphrase confirmation interval elapsed".into(),
+            "passphrase confirmation interval elapsed".into(),
         ));
     }
-    if require_biometry && (parsed.meta.flags & FLAG_BIOMETRY_CURRENT_SET == 0) {
-        return Err(UnlockError::Invalidated(
-            "token was not enrolled with biometryCurrentSet".into(),
-        ));
+    match mode {
+        SlotMode::Biometry => {
+            if parsed.meta.flags & FLAG_DEVICE_SESSION != 0 {
+                return Err(UnlockError::Invalidated(
+                    "token was enrolled for With this Mac, not Touch ID".into(),
+                ));
+            }
+            if require_biometry && (parsed.meta.flags & FLAG_BIOMETRY_CURRENT_SET == 0) {
+                return Err(UnlockError::Invalidated(
+                    "token was not enrolled with biometryCurrentSet".into(),
+                ));
+            }
+        }
+        SlotMode::DeviceSession => {
+            if parsed.meta.flags & FLAG_DEVICE_SESSION == 0
+                || parsed.meta.flags & FLAG_BIOMETRY_CURRENT_SET != 0
+            {
+                return Err(UnlockError::Invalidated(
+                    "token was not enrolled for With this Mac".into(),
+                ));
+            }
+            if let Some(cur) = current_boot_uuid
+                && parsed.meta.boot_uuid != Some(cur)
+            {
+                return Err(UnlockError::Invalidated(
+                    "Mac restarted since session unlock was enrolled".into(),
+                ));
+            }
+        }
     }
     Ok(parsed)
 }
 
-/// Unseals the 32-byte `biometric_key` from `token` via `deadbolt-enclave`
-/// without holding the sealed store open while the Touch ID prompt is on screen.
-pub fn unseal_token(
+/// Validates a Touch ID token against the default 14-day window (used by tests).
+#[cfg(test)]
+pub fn validate_token(
     token: &[u8],
+    require_biometry: bool,
+    now_secs: u64,
+) -> Result<ParsedToken<'_>, UnlockError> {
+    validate_token_for(
+        token,
+        SlotMode::Biometry,
+        require_biometry,
+        Some(MAX_AGE_SECS),
+        None,
+        now_secs,
+    )
+}
+
+/// Unseals the 32-byte `biometric_key` from `token` via `deadbolt-enclave`
+/// without holding the sealed store open while the prompt is on screen.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "unlock policy, cadence, boot session, reason, cancellation and timeout"
+)]
+pub fn unseal_token_for(
+    token: &[u8],
+    mode: SlotMode,
+    max_age_secs: Option<u64>,
+    current_boot_uuid: Option<[u8; 16]>,
     now_secs: u64,
     reason: &str,
     cancel: &CancelHandle,
     timeout: Duration,
 ) -> Result<Zeroizing<[u8; 32]>, UnlockError> {
-    unseal_token_inner(token, true, true, 0, now_secs, reason, cancel, timeout)
+    unseal_token_inner(
+        token,
+        mode,
+        mode == SlotMode::Biometry,
+        mode == SlotMode::Biometry,
+        max_age_secs,
+        current_boot_uuid,
+        0,
+        now_secs,
+        reason,
+        cancel,
+        timeout,
+    )
 }
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "internal helper shared between production Touch ID unseal and headless Secure Enclave tests"
+    reason = "internal helper shared between production quick-unlock unseal and headless Secure Enclave tests"
 )]
 fn unseal_token_inner(
     token: &[u8],
+    mode: SlotMode,
     require_biometry: bool,
     interactive: bool,
+    max_age_secs: Option<u64>,
+    current_boot_uuid: Option<[u8; 16]>,
     sleep_ms: u32,
     now_secs: u64,
     reason: &str,
@@ -523,7 +704,14 @@ fn unseal_token_inner(
     if cancel.is_cancelled() {
         return Err(UnlockError::Cancelled);
     }
-    let parsed = validate_token(token, require_biometry, now_secs)?;
+    let parsed = validate_token_for(
+        token,
+        mode,
+        require_biometry,
+        max_age_secs,
+        current_boot_uuid,
+        now_secs,
+    )?;
 
     #[cfg(not(target_os = "macos"))]
     {
@@ -539,7 +727,7 @@ fn unseal_token_inner(
             return Err(UnlockError::Cancelled);
         }
         Err(UnlockError::Unavailable(
-            "Touch ID is only supported on macOS".into(),
+            "Quick unlock is only supported on macOS".into(),
         ))
     }
     #[cfg(target_os = "macos")]
@@ -547,6 +735,7 @@ fn unseal_token_inner(
         macos::unseal(
             parsed.header_aad,
             parsed.enclave_blob,
+            mode,
             require_biometry,
             interactive,
             sleep_ms,
@@ -578,8 +767,11 @@ pub fn unlock_with_policy(
 
     let key = match unseal_token_inner(
         &token,
+        SlotMode::Biometry,
         policy.require_biometry,
         policy.interactive,
+        Some(MAX_AGE_SECS),
+        None,
         policy.sleep_ms,
         now_secs,
         reason,
@@ -627,7 +819,9 @@ mod macos {
     use crate::lock;
     use anyhow::{Context, Result, anyhow, bail};
 
-    use super::{BiometricStatus, CancelHandle, PROBE_TIMEOUT, UnlockError, prompt_timed_out};
+    use super::{
+        BiometricStatus, CancelHandle, PROBE_TIMEOUT, SlotMode, UnlockError, prompt_timed_out,
+    };
 
     const EXIT_CANCELLED: i32 = 10;
     const EXIT_UNAVAILABLE: i32 = 11;
@@ -771,6 +965,10 @@ mod macos {
                 status.enclave = v.trim() == "1";
             } else if let Some(v) = line.strip_prefix("biometrics=") {
                 status.biometrics = v.trim() == "1";
+            } else if let Some(v) = line.strip_prefix("console_unlocked=") {
+                status.console_unlocked = v.trim() == "1";
+            } else if let Some(v) = line.strip_prefix("boot_uuid=") {
+                status.boot_uuid = parse_hex16(v.trim());
             }
         }
         Ok(status)
@@ -808,17 +1006,29 @@ mod macos {
         bail!("deadbolt-enclave group-container exited with {exit}: {stderr}")
     }
 
+    fn parse_hex16(hex: &str) -> Option<[u8; 16]> {
+        if hex.len() != 32 {
+            return None;
+        }
+        let mut out = [0u8; 16];
+        for (i, byte) in out.iter_mut().enumerate() {
+            *byte = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).ok()?;
+        }
+        Some(out)
+    }
+
     pub fn seal(
         key: &[u8; 32],
         header_aad: &[u8],
+        mode: SlotMode,
         require_biometry: bool,
     ) -> Result<Vec<u8>, UnlockError> {
         let mut cmd = Command::new(
             verified_helper_path().map_err(|e| UnlockError::Unavailable(e.to_string()))?,
         );
-        cmd.arg("seal");
+        cmd.args(["seal", "--mode", mode.cli_name()]);
         #[cfg(test)]
-        if !require_biometry {
+        if mode == SlotMode::Biometry && !require_biometry {
             cmd.arg("--no-biometry");
         }
         #[cfg(not(test))]
@@ -869,6 +1079,7 @@ mod macos {
     pub fn unseal(
         header_aad: &[u8],
         enclave_blob: &[u8],
+        mode: SlotMode,
         require_biometry: bool,
         interactive: bool,
         sleep_ms: u32,
@@ -887,13 +1098,13 @@ mod macos {
         let mut cmd = Command::new(
             verified_helper_path().map_err(|e| UnlockError::Unavailable(e.to_string()))?,
         );
-        cmd.arg("unseal");
+        cmd.args(["unseal", "--mode", mode.cli_name()]);
         if !interactive {
             cmd.arg("--non-interactive");
         }
         #[cfg(test)]
         {
-            if !require_biometry {
+            if mode == SlotMode::Biometry && !require_biometry {
                 cmd.arg("--no-biometry");
             }
             if sleep_ms > 0 {

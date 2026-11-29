@@ -338,3 +338,105 @@ fn biometry_current_set_never_prompts_when_non_interactive() {
         }
     }
 }
+
+#[test]
+fn device_session_roundtrip_console_lock_and_reboot_invalidation() {
+    let cap = refresh_status();
+    if !cap.is_session_available() {
+        eprintln!("skipping DeviceSession test: Secure Enclave or boot UUID unavailable");
+        return;
+    }
+
+    let now = 1_700_000_000;
+    let sealed = match seal_new_for(SlotMode::DeviceSession, now) {
+        Ok(sealed) => sealed,
+        Err(UnlockError::Unavailable(msg)) => {
+            eprintln!("skipping DeviceSession test: Secure Enclave unavailable ({msg})");
+            return;
+        }
+        Err(err) => panic!("unexpected DeviceSession seal failure: {err}"),
+    };
+    assert_eq!(sealed.meta.flags, FLAG_DEVICE_SESSION);
+    assert_eq!(sealed.meta.boot_uuid, cap.boot_uuid);
+
+    // Cross-mode replay: a DeviceSession token is never valid as Touch ID.
+    assert!(matches!(
+        validate_token_for(&sealed.token, SlotMode::Biometry, true, None, None, now + 1),
+        Err(UnlockError::Invalidated(_))
+    ));
+    // Boot UUID mismatch invalidates immediately before touching the enclave.
+    let mut other_boot = cap.boot_uuid.unwrap();
+    other_boot[0] ^= 0xff;
+    assert!(matches!(
+        validate_token_for(
+            &sealed.token,
+            SlotMode::DeviceSession,
+            false,
+            Some(8 * 3600),
+            Some(other_boot),
+            now + 1
+        ),
+        Err(UnlockError::Invalidated(_))
+    ));
+    // Cadence expiry invalidates cleanly.
+    assert!(matches!(
+        validate_token_for(
+            &sealed.token,
+            SlotMode::DeviceSession,
+            false,
+            Some(8 * 3600),
+            cap.boot_uuid,
+            now + 8 * 3600 + 1
+        ),
+        Err(UnlockError::Expired(_))
+    ));
+
+    // Direct helper tests for console-locked refusal (exit 11) and reboot (exit 12).
+    let parsed = parse_token(&sealed.token).unwrap();
+    let aad_len = u16::try_from(parsed.header_aad.len()).unwrap();
+    let mut stdin_bytes =
+        Vec::with_capacity(2 + parsed.header_aad.len() + parsed.enclave_blob.len());
+    stdin_bytes.extend_from_slice(&aad_len.to_le_bytes());
+    stdin_bytes.extend_from_slice(parsed.header_aad);
+    stdin_bytes.extend_from_slice(parsed.enclave_blob);
+
+    let run_helper = |envs: &[(&str, &str)]| {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        let mut cmd = Command::new(deadbolt_enclave::TEST_BIN);
+        cmd.args(["unseal", "--mode", "session"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        for &(k, v) in envs {
+            cmd.env(k, v);
+        }
+        let mut child = cmd.spawn().unwrap();
+        child.stdin.take().unwrap().write_all(&stdin_bytes).unwrap();
+        child.wait_with_output().unwrap()
+    };
+
+    // 1. Unlocked console + matching boot UUID returns the exact 32-byte key.
+    let ok = run_helper(&[("DEADBOLT_TEST_CONSOLE_UNLOCKED", "1")]);
+    assert!(
+        ok.status.success(),
+        "expected session unseal success, got {:?}: {}",
+        ok.status,
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    assert_eq!(ok.stdout.as_slice(), sealed.key.as_slice());
+
+    // 2. Locked console refuses with exit 11 (Unavailable, slot preserved).
+    let locked = run_helper(&[("DEADBOLT_TEST_CONSOLE_UNLOCKED", "0")]);
+    assert_eq!(locked.status.code(), Some(11));
+
+    // 3. Different boot UUID (Mac restarted) refuses with exit 12 (Invalidated).
+    let rebooted = run_helper(&[
+        ("DEADBOLT_TEST_CONSOLE_UNLOCKED", "1"),
+        (
+            "DEADBOLT_TEST_BOOT_UUID",
+            "00000000-0000-0000-0000-000000000000",
+        ),
+    ]);
+    assert_eq!(rebooted.status.code(), Some(12));
+}

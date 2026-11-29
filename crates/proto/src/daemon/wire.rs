@@ -109,6 +109,9 @@ pub enum Change {
     Health,
     /// Whether a newer Deadbolt is available changed: fetch the status.
     Update,
+    /// The computer's screen unlocked (macOS), so a focused locked app window
+    /// can auto-prompt or auto-unseal quick unlock.
+    ScreenUnlocked,
     /// Changes were dropped because the watcher fell behind. Fetch everything.
     Resync,
     /// The daemon is stopping, which locks the store. The stream ends.
