@@ -339,6 +339,7 @@ function position() {
  */
 function openMenu(el: FormControl | null, t: string, rows: number, as: SurfaceMode = "accounts", at?: Box) {
   closeMenu()
+  flushRetiring()
   anchor = el
   anchorOwner = el instanceof HTMLInputElement ? ownerOf(el) : null
   anchorBox = at ? { box: at, x: scrollX, y: scrollY, frame: frameAround(at) } : null
@@ -637,6 +638,16 @@ function hold(on: boolean): boolean {
 export const menuHost = (): HTMLElement | null => host
 
 
+/** A dismissed menu kept hidden briefly so an in-flight key event in its OOPIF finishes acking before detach. */
+let retiring: { el: HTMLElement; timer: ReturnType<typeof setTimeout> } | null = null
+
+function flushRetiring() {
+  if (!retiring) return
+  clearTimeout(retiring.timer)
+  retiring.el.remove()
+  retiring = null
+}
+
 export function closeMenu(refocus = false, dismissed = false) {
   cancelAnimationFrame(raf)
   clearTimeout(curtain?.timer)
@@ -652,10 +663,10 @@ export function closeMenu(refocus = false, dismissed = false) {
   port = null
   const field = anchor
   const el = host
+  const focused = !!el && el.matches(":focus-within")
   host = frame = anchor = null
   anchorBox = null
   held = false
-  el?.remove()
   token = null
   mode = "accounts"
   closing = false
@@ -665,7 +676,30 @@ export function closeMenu(refocus = false, dismissed = false) {
   for (const t of saveTimers) clearTimeout(t)
   saveTimers = []
   menuOrigin = ""
-  if (refocus) field?.focus({ preventScroll: true })
+  if (el && (refocus || focused)) {
+    flushRetiring()
+    raising = true
+    try {
+      if (el.matches(":popover-open")) el.hidePopover()
+    } catch {
+      // Already out of the top layer.
+    } finally {
+      raising = false
+    }
+    el.style.cssText = important({ all: "initial", display: "none", "pointer-events": "none" })
+    if (refocus) field?.focus({ preventScroll: true })
+    else el.blur()
+    retiring = {
+      el,
+      timer: setTimeout(() => {
+        if (retiring?.el === el) retiring = null
+        el.remove()
+      }, 80),
+    }
+  } else {
+    el?.remove()
+    if (refocus) field?.focus({ preventScroll: true })
+  }
 }
 
 /** The save offer, opened by the background after a confirmed sign-in. Top page only. */
@@ -1102,6 +1136,7 @@ export function initMenu(page: PageState) {
   // along; coming back is a new visit.
   window.addEventListener("pagehide", () => {
     closeMenu()
+    flushRetiring()
     hideRing()
     clearTileTimer()
     dismissedFor = null

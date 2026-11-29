@@ -690,7 +690,10 @@ document.addEventListener("keydown", (e) => {
     pressedAt = e.timeStamp
     pressedScale = scaleMatches()
   }
-  if (e.key === "Escape") return void send({ type: "db:menu-dismiss", token })
+  if (e.key === "Escape") {
+    e.preventDefault()
+    return void send({ type: "db:menu-dismiss", token })
+  }
   if (mode === "save") return
   // Tab leaves the list as Escape does: focus goes back to the field, never on into the end of the page.
   if (e.key === "Tab" && mode === "accounts") {
