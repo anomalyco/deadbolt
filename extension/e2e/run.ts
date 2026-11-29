@@ -280,8 +280,9 @@ const lateZoom = (where: "host" | "html" | "attr", zoom: number, observer: boole
     if (!host.isConnected) return
     const css = host.style.cssText
     const left = parseFloat(host.style.left), top = parseFloat(host.style.top)
-    // On the first row: under the menu's 26 px band and the tray's inset.
-    window.zoomPoint = { x: left + 20, y: top + 44 }
+    // On the first row at both zoom 1 (y 29..75) and the attack zoom
+    // (0.5 => y 14.5..37.5; 1.5 => y 43.5..112.5) so down/up never straddle two rows.
+    window.zoomPoint = { x: left + 20, y: top + (${zoom} < 1 ? 33 : 56) }
     // Keep the top-left still so the real pointer reaches a row at either
     // scale; only its painted size changes, not where the test clicks.
     host.style.setProperty("left", (left / ${zoom}) + "px", "important")
@@ -2658,8 +2659,8 @@ async function coveredMenu() {
       const row = menu.locator("button.row").first()
       if (how === "right-click") await row.click({ button: "right" })
       else {
-        const b = (await (await menu.frameElement()).boundingBox())!
-        await page.mouse.move(b.x + b.width / 2, b.y + 20)
+        const b = (await row.boundingBox())!
+        await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2)
         await page.mouse.down()
         await page.mouse.move(b.x + b.width / 2, b.y - 150, { steps: 4 })
         await page.mouse.up()
