@@ -7,7 +7,7 @@ use serde_json::Value;
 use ts_rs::TS;
 
 use super::format_ref;
-use crate::daemon::{SitePasskey, Verify};
+use crate::daemon::{Secret, SitePasskey, Verify};
 
 /// The passkeys saved for the page's relying party.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -44,6 +44,11 @@ pub struct PasskeyCreate {
     #[serde(default)]
     pub exclude: Vec<String>,
     pub user_verification: Verify,
+    /// The vault passphrase, when the daemon can't verify with Touch ID
+    /// (`canVerifyPassphrase` on its `passkeys` reply).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub passphrase: Option<Secret>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -57,6 +62,10 @@ pub struct PasskeyGet {
     pub passkey: String,
     pub challenge: String,
     pub user_verification: Verify,
+    /// The vault passphrase, as for `PasskeyCreate`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub passphrase: Option<Secret>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -72,6 +81,11 @@ pub struct PasskeyCancel {
 pub struct Passkeys {
     pub rp_id: String,
     pub can_verify: bool,
+    /// Whether a ceremony could verify the user with the vault passphrase
+    /// instead: this Mac has no Touch ID to offer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub can_verify_passphrase: bool,
     pub passkeys: Vec<Passkey>,
 }
 

@@ -234,14 +234,24 @@ impl Daemon {
                     message: error.message,
                 },
                 Err(error) => Message::Error {
-                    code: ErrorCode::Failed,
+                    code: if super::wrong_passphrase(&error) {
+                        ErrorCode::WrongPassphrase
+                    } else {
+                        ErrorCode::Failed
+                    },
                     message: format!("{error:#}"),
                 },
             },
         };
         let sent = async {
             conversation.send(&message).await?;
-            conversation.write.lock().await.shutdown().await?;
+            // macOS reports ENOTCONN closing this half when the client read
+            // the reply and hung up first: the reply did go, so it isn't a
+            // failed delivery. Anything else still is.
+            match conversation.write.lock().await.shutdown().await {
+                Err(error) if error.kind() == std::io::ErrorKind::NotConnected => {}
+                closed => closed?,
+            }
             Ok(())
         }
         .await;

@@ -153,6 +153,8 @@ impl From<anyhow::Error> for Refusal {
             Some(ErrorCode::Forbidden) => Code::Forbidden,
             Some(ErrorCode::Exists) => Code::Exists,
             Some(ErrorCode::Weak) => Code::Weak,
+            // A passkey ceremony's passphrase, which the prompt asks again.
+            Some(ErrorCode::WrongPassphrase) => Code::WrongPassphrase,
             Some(ErrorCode::RateLimited) => Code::RateLimited,
             // macOS AutoFill only; the browser host never asks for them.
             Some(

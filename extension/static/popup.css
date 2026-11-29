@@ -429,6 +429,34 @@ main {
   margin-top: 0;
 }
 
+/* The vault's passphrase, when this Mac has no Touch ID to verify with: a
+   plain field, focused first, never a value the page or the extension keeps. */
+.passkey-prompt .field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 11.5px;
+  letter-spacing: var(--tracking-small);
+}
+
+.passkey-prompt .passphrase {
+  height: 30px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-lg);
+  background: var(--layer-01);
+  box-shadow: inset 0 0 0 1px var(--border-muted);
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  letter-spacing: 0;
+}
+
+.passkey-prompt .passphrase:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
 .passkey-prompt .buttons .btn:first-child {
   margin-right: auto;
 }

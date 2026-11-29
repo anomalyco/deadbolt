@@ -19,7 +19,7 @@ use super::host::{
     Body, Bucket, Code, Envelope, Refusal, call, encode, format_ref, parse_ref, unexpected,
 };
 use crate::paths::Paths;
-use crate::protocol::{Command, Reply};
+use crate::protocol::{Command, Reply, Secret};
 
 /// Ceremonies a user starts from Deadbolt's own prompt: a burst, then one a
 /// second.
@@ -40,6 +40,8 @@ use deadbolt_core::passkeys::MAX_USER_NAME;
 /// Base64url of 1023 bytes, WebAuthn's longest credential id.
 const MAX_CREDENTIAL_ID: usize = 1364;
 const MAX_EXCLUDE: usize = 64;
+/// The vault passphrase a page's prompt typed here; the daemon checks it.
+const MAX_PASSPHRASE: usize = 1024;
 
 fn at_most(what: &str, value: &str, max: usize) -> Result<(), Refusal> {
     if value.is_empty() || value.len() > max {
@@ -56,12 +58,25 @@ fn check_page(origin: &str, rp_id: Option<&str>) -> Result<(), Refusal> {
     Ok(())
 }
 
+/// The vault passphrase, when the extension sent one: never empty, never
+/// huge, and never anything this host keeps.
+fn check_passphrase(passphrase: Option<Secret>) -> Result<Option<Secret>, Refusal> {
+    match &passphrase {
+        Some(secret) => {
+            at_most("passphrase", secret.expose(), MAX_PASSPHRASE)?;
+            Ok(passphrase)
+        }
+        None => Ok(None),
+    }
+}
+
 pub async fn list(paths: &Paths, list: PasskeyList) -> Result<Body, Refusal> {
     check_page(&list.origin, list.rp_id.as_deref())?;
     let Reply::Passkeys {
         rp_id,
         passkeys,
         can_verify,
+        can_verify_passphrase,
     } = call(
         paths,
         Command::PasskeyList {
@@ -76,6 +91,7 @@ pub async fn list(paths: &Paths, list: PasskeyList) -> Result<Body, Refusal> {
     Ok(Body::Passkeys(Passkeys {
         rp_id,
         can_verify,
+        can_verify_passphrase,
         passkeys: passkeys.into_iter().map(Into::into).collect(),
     }))
 }
@@ -107,6 +123,7 @@ pub fn create_command(create: PasskeyCreate) -> Result<Command, Refusal> {
         user_display_name: create.user.display_name,
         exclude: create.exclude,
         verify: create.user_verification,
+        passphrase: check_passphrase(create.passphrase)?,
     })
 }
 
@@ -119,6 +136,7 @@ pub fn get_command(get: PasskeyGet) -> Result<Command, Refusal> {
         passkey: parse_ref(&get.passkey)?,
         challenge: get.challenge,
         verify: get.user_verification,
+        passphrase: check_passphrase(get.passphrase)?,
     })
 }
 
@@ -277,6 +295,23 @@ mod tests {
         let mut bad = ok.clone();
         bad["user"]["id"] = "A".repeat(100).into();
         assert!(create(bad).is_err());
+        // A passphrase is the vault's: not empty, and bounded like a page's
+        // other fields.
+        let with = |passphrase: Value| {
+            let mut json = ok.clone();
+            json["passphrase"] = passphrase;
+            create(json)
+        };
+        assert!(matches!(
+            with(Value::from("hunter22")),
+            Ok(Command::PasskeyCreate {
+                passphrase: Some(_),
+                ..
+            })
+        ));
+        assert!(with(Value::from("")).is_err());
+        assert!(with(Value::from("a".repeat(MAX_PASSPHRASE))).is_ok());
+        assert!(with(Value::from("a".repeat(MAX_PASSPHRASE + 1))).is_err());
         let mut bad = ok;
         bad["userVerification"] = "always".into();
         assert!(serde_json::from_value::<PasskeyCreate>(bad).is_err());
@@ -287,5 +322,19 @@ mod tests {
         }))
         .unwrap();
         assert!(get_command(get).is_err());
+        let valid = serde_json::json!({
+            "origin": "https://example.com",
+            "ref": format!("{}:{}", "a".repeat(64), "b".repeat(32)),
+            "challenge": "AAAAAAAAAAAAAAAAAAAAAA", "userVerification": "required",
+            "passphrase": "hunter22",
+        });
+        let get: PasskeyGet = serde_json::from_value(valid).unwrap();
+        assert!(matches!(
+            get_command(get),
+            Ok(Command::PasskeyGet {
+                passphrase: Some(_),
+                ..
+            })
+        ));
     }
 }

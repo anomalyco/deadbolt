@@ -342,7 +342,10 @@ impl From<proto::ErrorCode> for DaemonErrorCode {
             C::RateLimited => Self::RateLimited,
             C::InteractionRequired => Self::InteractionRequired,
             C::Cancelled => Self::Cancelled,
-            C::Failed => Self::Failed,
+            // AutoFill's passkey commands carry no passphrase, so only
+            // `AutofillCommand::Unlock` gets the former: a wrong vault
+            // passphrase is `Failed` there, like any other refusal.
+            C::WrongPassphrase | C::Failed => Self::Failed,
         }
     }
 }

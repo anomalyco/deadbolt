@@ -178,6 +178,7 @@ fn requests() {
                 },
                 exclude: vec![s("Y3JlZA")],
                 user_verification: Verify::Preferred,
+                passphrase: None,
             }),
             json!({"type": "passkey-create", "origin": "https://github.com",
                    "challenge": "Y2hhbGxlbmdl",
@@ -191,6 +192,7 @@ fn requests() {
                 passkey: s(REF),
                 challenge: s("Y2hhbGxlbmdl"),
                 user_verification: Verify::Required,
+                passphrase: None,
             }),
             json!({"type": "passkey-get", "origin": "https://github.com", "rpId": "github.com",
                    "ref": REF, "challenge": "Y2hhbGxlbmdl", "userVerification": "required"}),
@@ -464,9 +466,11 @@ fn replies() {
             Body::Passkeys(Passkeys {
                 rp_id: s("github.com"),
                 can_verify: false,
+                can_verify_passphrase: true,
                 passkeys: vec![passkey],
             }),
-            json!({"type": "passkeys", "rpId": "github.com", "canVerify": false, "passkeys": [
+            json!({"type": "passkeys", "rpId": "github.com", "canVerify": false,
+                   "canVerifyPassphrase": true, "passkeys": [
                 {"ref": REF, "vault": "Personal", "credentialId": "Y3JlZA", "username": "alex"}
             ]}),
         ),
@@ -577,6 +581,7 @@ fn every_error_code_and_change_has_its_wire_name() {
         (ErrorCode::Exists, "exists"),
         (ErrorCode::Cancelled, "cancelled"),
         (ErrorCode::Weak, "weak"),
+        (ErrorCode::WrongPassphrase, "wrong_passphrase"),
         (ErrorCode::Failed, "failed"),
     ];
     for (code, wire) in codes {

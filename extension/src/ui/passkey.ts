@@ -1,7 +1,9 @@
 // The popup's passkey prompt: a page's passkey call, asked here rather than in
-// the page. The native popup and the browser-only vault show it.
+// the page. Without Touch ID to verify the user, it asks for the vault's
+// passphrase instead, and a wrong one keeps the prompt up: the page's own
+// call never fails for a typo.
 
-import type { PasskeyChoice, PasskeyPrompt } from "../messages"
+import type { PasskeyChoice, PasskeyPrompt, PasskeyReply } from "../messages"
 import { h, icon } from "./dom"
 
 const send = <T>(message: unknown): Promise<T | null> => chrome.runtime.sendMessage(message).catch(() => null) as Promise<T | null>
@@ -15,30 +17,84 @@ export interface PasskeyCardHooks {
 
 /** "Sign in to acme.com with a passkey?" or "Save a passkey for acme.com?". */
 export function passkeyCard(prompt: PasskeyPrompt, tabId: number | undefined, hooks: PasskeyCardHooks): HTMLElement {
-  const status = h("p", { class: "error", role: "status" })
+  const status = h("p", { class: "error", role: "status", id: "passkey-status" })
   status.hidden = true
   const card = h("section", { class: "offer passkey-prompt", "aria-label": prompt.kind === "get" ? "Sign in with a passkey" : "Save a passkey" })
-  const choose = async (choice: PasskeyChoice, button: HTMLElement) => {
+  /** Every button, disabled while the daemon checks an answer. */
+  const buttons: HTMLButtonElement[] = []
+  /** The default action, which Enter in the passphrase box submits. */
+  let primary: HTMLButtonElement | undefined
+  /** The passphrase, typed here and nowhere else: it's read when a choice goes, and never kept. */
+  const passphrase =
+    prompt.passphrase && !(prompt.kind === "create" && prompt.registered)
+      ? h("input", {
+          id: "passkey-passphrase",
+          class: "passphrase",
+          type: "password",
+          autocomplete: "off",
+          autocapitalize: "off",
+          spellcheck: "false",
+          "aria-describedby": status.id,
+        })
+      : null
+
+  const busy = (on: boolean) => {
+    card.classList.toggle("busy", on)
+    for (const b of buttons) b.disabled = on
+    if (passphrase) passphrase.disabled = on
+  }
+  /** A wrong passphrase: say why, empty the box, and leave the prompt up. */
+  const retry = (message: string) => {
+    status.textContent = message
+    status.hidden = false
+    // Enabled first: a disabled input takes no focus.
+    busy(false)
+    if (passphrase) {
+      passphrase.value = ""
+      passphrase.focus({ preventScroll: true })
+    }
+  }
+  const choose = async (choice: PasskeyChoice) => {
     if (tabId === undefined) return
-    card.classList.add("busy")
-    button.setAttribute("disabled", "")
-    const reply = await send<{ ok: boolean }>({ type: "pk:popup-choose", tabId, id: prompt.id, choice })
+    if (passphrase && (choice.action === "save" || choice.action === "use")) {
+      if (!passphrase.value) return retry("Enter your passphrase.")
+      choice = { ...choice, passphrase: passphrase.value }
+    }
+    // Whatever was typed goes with the answer, a cancel or a fallback too.
+    if (passphrase) passphrase.value = ""
+    status.hidden = true
+    busy(true)
+    const reply = await send<PasskeyReply>({ type: "pk:popup-choose", tabId, id: prompt.id, choice })
     if (reply?.ok) return hooks.chosen(choice)
+    // A wrong passphrase, or the guess backoff: the prompt is still waiting.
+    if (reply?.retry && passphrase) return retry(reply.message ?? "That passphrase didn't work. Try again.")
     status.textContent = "This request has ended."
     status.hidden = false
     setTimeout(hooks.ended, 1200)
   }
-  const button = (label: string, choice: PasskeyChoice, primary = false) => {
-    const b = h("button", { class: `btn${primary ? " primary" : ""}`, type: "button" }, label)
-    b.addEventListener("click", () => void choose(choice, b))
+  const button = (label: string, choice: PasskeyChoice, isPrimary = false) => {
+    const b = h("button", { class: `btn${isPrimary ? " primary" : ""}`, type: "button" }, label)
+    b.addEventListener("click", () => void choose(choice))
+    buttons.push(b)
+    if (isPrimary) primary = b
     return b
   }
-  const next = prompt.verify ? "Deadbolt asks for Touch ID next." : prompt.passphrase ? "Deadbolt asks for your passphrase next." : ""
+  /** The passphrase box, above the choices it goes with. */
+  const field = passphrase ? h("label", { class: "field" }, h("span", { class: "muted" }, "Passphrase"), passphrase) : null
+  if (passphrase) {
+    passphrase.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter") return
+      event.preventDefault()
+      primary?.click()
+    })
+  }
+  const next = prompt.verify ? "Deadbolt asks for Touch ID next." : ""
   const note = next ? h("p", { class: "note" }, icon("lock"), h("span", {}, next)) : ""
   const other = button("Use another device", { action: "fallback" })
   if (prompt.kind === "get") {
     card.append(
       h("h2", {}, `Sign in to ${prompt.rpId} with a passkey?`),
+      ...(field ? [field] : []),
       h(
         "div",
         { class: "list" },
@@ -72,10 +128,13 @@ export function passkeyCard(prompt: PasskeyPrompt, tabId: number | undefined, ho
         h("div", { class: "line" }, h("span", { class: "muted" }, "Username"), h("span", { class: "value" }, prompt.username || "None")),
         h("div", { class: "line" }, h("span", { class: "muted" }, "Site"), h("span", { class: "value" }, prompt.rpId)),
       ),
+      ...(field ? [field] : []),
       status,
       note,
       h("div", { class: "buttons" }, other, button("Cancel", { action: "cancel" }), button("Save", { action: "save" }, true)),
     )
   }
+  // The popup puts the card in place after this returns: focus it then.
+  if (passphrase) requestAnimationFrame(() => passphrase.isConnected && passphrase.focus({ preventScroll: true }))
   return card
 }

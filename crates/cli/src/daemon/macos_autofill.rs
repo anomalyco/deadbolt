@@ -41,6 +41,11 @@ pub const SUN_PATH_MAX: usize = 103;
 const FILL_RATE: (u32, Duration) = (60, Duration::from_millis(250));
 const PASSKEY_RATE: (u32, Duration) = (10, Duration::from_secs(1));
 
+/// An AutoFill sheet has no passphrase field: required user verification is
+/// Touch ID's here or nobody's. Never asks for the vault's passphrase.
+const NO_TOUCH_ID_UV: &str =
+    "this site requires user verification, and Touch ID is off or not set up";
+
 /// Which listener accepted a connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SocketKind {
@@ -330,7 +335,10 @@ impl Daemon {
         verify: Verify,
         reason: &str,
     ) -> Result<bool> {
-        match self.verify_user(conv, verify, reason).await {
+        if verify == Verify::Required && !self.can_verify() {
+            bail!(NO_TOUCH_ID_UV);
+        }
+        match self.verify_user(conv, verify, reason, None).await {
             Ok(verified) => Ok(verified),
             Err(error) if is_biometric_cancelled(&error) => {
                 Err(fail(ErrorCode::Cancelled, error.to_string()))
@@ -481,11 +489,7 @@ impl Daemon {
                     match verify {
                         Verify::Discouraged => {}
                         Verify::Preferred if !self.can_verify() => {}
-                        Verify::Required if !self.can_verify() => {
-                            bail!(
-                                "this site requires user verification, and Touch ID is off or not set up"
-                            );
-                        }
+                        Verify::Required if !self.can_verify() => bail!(NO_TOUCH_ID_UV),
                         Verify::Preferred | Verify::Required => {
                             return Err(fail(
                                 ErrorCode::InteractionRequired,
@@ -576,11 +580,7 @@ impl Daemon {
                     match verify {
                         Verify::Discouraged => {}
                         Verify::Preferred if !self.can_verify() => {}
-                        Verify::Required if !self.can_verify() => {
-                            bail!(
-                                "this site requires user verification, and Touch ID is off or not set up"
-                            );
-                        }
+                        Verify::Required if !self.can_verify() => bail!(NO_TOUCH_ID_UV),
                         Verify::Preferred | Verify::Required => {
                             return Err(fail(
                                 ErrorCode::InteractionRequired,

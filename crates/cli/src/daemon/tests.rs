@@ -722,6 +722,61 @@ async fn a_failed_kit_reply_relocks_and_keeps_the_kits_for_the_next_unlock() {
     daemon.lock().await;
 }
 
+/// The other side of the same rule: the client reads its reply and hangs
+/// up, as a CLI does, so delivery stands. The kits it was handed must not
+/// come back with a re-lock (macOS reports the close that follows as
+/// ENOTCONN, which isn't a failed delivery).
+#[tokio::test]
+async fn a_reply_the_client_read_is_delivered_even_if_it_hangs_up_first() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+
+    let dir = tempfile::tempdir().unwrap();
+    let fast = crate::disk::KdfParams {
+        m_cost_kib: 64,
+        t_cost: 1,
+        p_cost: 1,
+    };
+    let mut loaded = Loaded::setup(dir.path(), b"test", "device", fast).unwrap();
+    pending_kits(&mut loaded);
+    drop(loaded);
+    let daemon = Daemon::new(test_paths(dir.path()), true, fast);
+    let (server, client) = UnixStream::pair().unwrap();
+    let mut request = serde_json::to_vec(&Request {
+        v: PROTOCOL_VERSION,
+        command: Command::Unlock {
+            passphrase: Zeroizing::new("test".into()),
+            timeout_secs: None,
+        },
+    })
+    .unwrap();
+    request.push(b'\n');
+    // The client is already reading when the reply lands, and drops the
+    // socket as soon as it has it.
+    let reader = tokio::spawn(async move {
+        let mut client = BufReader::new(client);
+        client.get_mut().write_all(&request).await.unwrap();
+        let mut line = String::new();
+        client.read_line(&mut line).await.unwrap();
+        line
+    });
+    daemon.clone().handle(server, MAX_LINE).await.unwrap();
+    let line = reader.await.unwrap();
+    let Message::Ok { reply } = serde_json::from_str(&line).unwrap() else {
+        panic!("not a reply: {line}");
+    };
+    assert!(
+        matches!(&reply, Reply::Unlocked { migrated } if migrated.len() == 1),
+        "{reply:?}"
+    );
+    // Delivered: the daemon stays unlocked, and the kits are gone for good.
+    assert!(daemon.status().unlocked);
+    assert!(
+        daemon
+            .with(|s| Ok(upgrade::pending(s)?.is_empty()))
+            .unwrap()
+    );
+}
+
 #[tokio::test]
 async fn touch_id_set_off_clears_slot_and_updates_status() {
     let dir = tempfile::tempdir().unwrap();

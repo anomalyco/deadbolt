@@ -565,9 +565,9 @@ export type HookReply = { credential: Record<string, string> } | { fallback: tru
 
 /**
  * What the popup asks about a page's passkey call. `verify`: Deadbolt asks
- * for Touch ID before it signs. `passphrase`: the browser-only Deadbolt asks
- * for the passphrase next (Strict, unless the site discourages verification),
- * as a Reauth the popup shows before it closes.
+ * for Touch ID before it signs. `passphrase`: this Mac has no Touch ID to
+ * offer, so the popup asks for the vault's passphrase and, on a wrong one,
+ * keeps asking in place: the page's own call never fails for a typo.
  */
 export type PasskeyPrompt = {
   id: string
@@ -580,5 +580,20 @@ export type PasskeyPrompt = {
   | { kind: "create"; username: string; registered: boolean }
 )
 
-/** `fallback`: the browser's own passkey flow, such as a phone or security key. */
-export type PasskeyChoice = { action: "use"; ref: string } | { action: "save" } | { action: "fallback" } | { action: "cancel" }
+/**
+ * `fallback`: the browser's own passkey flow, such as a phone or security
+ * key. `passphrase`: the vault's, when the prompt asked for it; it goes to
+ * the daemon and is kept nowhere else.
+ */
+export type PasskeyChoice =
+  | { action: "use"; ref: string; passphrase?: string }
+  | { action: "save"; passphrase?: string }
+  | { action: "fallback" }
+  | { action: "cancel" }
+
+/**
+ * The popup's answer to a passkey prompt. `ok`: taken (a passphrase was
+ * right, or the call goes on as before). `retry`: the passphrase was wrong
+ * or is being backed off, so the prompt stays up and `message` says why.
+ */
+export type PasskeyReply = { ok: true } | { ok: false; retry?: true; message?: string }

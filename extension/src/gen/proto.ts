@@ -52,6 +52,7 @@ export type ErrorCode =
   | "exists"
   | "cancelled"
   | "weak"
+  | "wrong_passphrase"
   | "failed"
 
 /**
@@ -124,6 +125,11 @@ export type PasskeyCreate = {
   /** Credential ids already registered, which must not be registered again. */
   exclude: string[]
   userVerification: UserVerification
+  /**
+   * The vault passphrase, when the daemon can't verify with Touch ID
+   * (`canVerifyPassphrase` on its `passkeys` reply).
+   */
+  passphrase?: Secret
 }
 
 export type PasskeyGet = {
@@ -132,6 +138,8 @@ export type PasskeyGet = {
   ref: string
   challenge: string
   userVerification: UserVerification
+  /** The vault passphrase, as for `PasskeyCreate`. */
+  passphrase?: Secret
 }
 
 export type PasskeyCancel = {
@@ -303,6 +311,11 @@ export type Passkey = {
 export type Passkeys = {
   rpId: string
   canVerify: boolean
+  /**
+   * Whether a ceremony could verify the user with the vault passphrase
+   * instead: this Mac has no Touch ID to offer.
+   */
+  canVerifyPassphrase?: boolean
   passkeys: Passkey[]
 }
 

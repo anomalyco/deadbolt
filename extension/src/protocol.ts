@@ -108,6 +108,7 @@ const isCode = memberOf<ErrorCode>({
   exists: true,
   cancelled: true,
   weak: true,
+  wrong_passphrase: true,
   failed: true,
 })
 const REF = /^[0-9a-f]{64}:[0-9a-f]{32}$/
@@ -280,7 +281,7 @@ export function parseReply(raw: Record<string, unknown>): Reply | null {
     case "passkeys": {
       if (!Array.isArray(raw.passkeys) || typeof raw.rpId !== "string") return null
       const passkeys = raw.passkeys.map(passkey).filter((p): p is Passkey => p !== null)
-      return { type: "passkeys", rpId: raw.rpId, canVerify: raw.canVerify === true, passkeys }
+      return { type: "passkeys", rpId: raw.rpId, canVerify: raw.canVerify === true, canVerifyPassphrase: raw.canVerifyPassphrase === true, passkeys }
     }
     case "passkey-created": {
       const f = b64Fields(raw, ["credentialId", "clientDataJSON", "attestationObject", "authenticatorData", "publicKey"] as const)
