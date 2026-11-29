@@ -271,7 +271,7 @@ export const SHRINK_WAITS_MS = 120
  * roll. `el` holds the label and nothing else. Returns how much wider the
  * label ends up, for a container that sizes itself around it.
  */
-export function rollLabel(el: HTMLElement, text: string): number {
+export function rollLabel(el: HTMLElement, text: string, { blur = true }: { blur?: boolean } = {}): number {
   const current = el.dataset.text ?? el.textContent ?? ""
   if (current === text) return 0
   el.dataset.text = text
@@ -293,21 +293,25 @@ export function rollLabel(el: HTMLElement, text: string): number {
   const after = el.getBoundingClientRect().width
   // Width leads a growing label: a slightly shorter spring than the roll. A
   // shrinking one waits a beat, so the old word lifts and fades before its
-  // end is cut at the side.
+  // end is cut at the side. Widths are measured as drawn, and a chip on a
+  // short field is drawn scaled: the animation sets layout px, so it scales
+  // them back before it writes them.
   if (Math.abs(after - before) > 0.5) {
-    const anim = el.animate([{ width: `${before}px` }, { width: `${after}px` }], { ...spring(0.37), delay: after < before ? SHRINK_WAITS_MS : 0, fill: "backwards" })
+    const k = el.offsetWidth ? before / el.offsetWidth : 1
+    const anim = el.animate([{ width: `${before / k}px` }, { width: `${after / k}px` }], { ...spring(0.37), delay: after < before ? SHRINK_WAITS_MS : 0, fill: "backwards" })
     anim.finished.then(() => anim.cancel(), () => {})
   }
   // A growing label lets its width get a head start, so the new word is
   // never readable while it's still cut off at the side.
   // No window clips the roll: a hard edge slices the letters mid-move and
   // cuts descenders off the moment it starts. Each part travels under half a
-  // line and blurs out of the way instead.
+  // line and fades (blurring too, outside the in-page pill) out of the way instead.
   const roll = { ...spring(0.45), delay: after > before + 0.5 ? 100 : 0 }
   const out = el.querySelector<HTMLElement>(".roll-out")
   const into = el.querySelector<HTMLElement>(".roll-in")
-  out?.animate([{ transform: "translateY(0)", opacity: 1, filter: "blur(0)" }, { transform: "translateY(-45%)", opacity: 0, filter: "blur(2px)" }], { ...roll, fill: "both" }).finished.then(() => out.remove(), () => {})
-  into?.animate([{ transform: "translateY(45%)", opacity: 0, filter: "blur(2px)" }, { transform: "translateY(0)", opacity: 1, filter: "blur(0)" }], { ...roll, fill: "backwards" })
+  const soft = (px: number) => (blur ? { filter: `blur(${px}px)` } : {})
+  out?.animate([{ transform: "translateY(0)", opacity: 1, ...soft(0) }, { transform: "translateY(-45%)", opacity: 0, ...soft(2) }], { ...roll, fill: "both" }).finished.then(() => out.remove(), () => {})
+  into?.animate([{ transform: "translateY(45%)", opacity: 0, ...soft(2) }, { transform: "translateY(0)", opacity: 1, ...soft(0) }], { ...roll, fill: "backwards" })
   return after - before
 }
 

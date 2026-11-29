@@ -1,0 +1,116 @@
+import { describe, expect, test } from "bun:test"
+import { colorOf, darkGround, endButton, fieldChip, toneOf } from "../src/content/inline/chip"
+import { boxed } from "../src/content/sweep"
+import { CURTAIN_MS, curtainAt, settled, union, type CurtainPlan } from "../src/ui/curtain"
+
+const box = (left: number, top: number, width: number, height: number) => ({ left, top, width, height })
+
+describe("the curtain tuck", () => {
+  const field = box(100, 200, 300, 40)
+  const menu = box(100, 246, 300, 127)
+  const chip = box(310, 207, 83, 26)
+  const row = box(103, 275, 294, 46)
+  const plan: CurtainPlan = { menu, field, chip, union: union(menu, chip, { width: 1280, height: 800 }), side: "below", reduced: false }
+
+  test("the host's still box holds the list, the chip and their shadows, inside the viewport", () => {
+    const u = plan.union
+    expect(u.left).toBeLessThanOrEqual(menu.left - 20)
+    expect(u.top).toBeLessThanOrEqual(chip.top - 20)
+    expect(u.top + u.height).toBeGreaterThanOrEqual(menu.top + menu.height + 20)
+    expect(union(box(0, 0, 100, 100), box(0, 0, 10, 10), { width: 50, height: 50 })).toEqual({ left: 0, top: 0, width: 50, height: 50 })
+  })
+
+  test("it starts on the row and lands on the chip, the list gone under the field", () => {
+    const start = curtainAt(plan, row, 0)
+    expect(start.chip).toEqual(row)
+    expect(start.menuTop).toBe(menu.top)
+    const end = curtainAt(plan, row, CURTAIN_MS)
+    expect(end.done).toBe(true)
+    for (const k of ["left", "top", "width", "height"] as const) expect(Math.abs(end.chip[k] - chip[k])).toBeLessThan(0.5)
+    // The list's top has gone above the field's bottom edge, past its own height.
+    expect(end.menuTop + menu.height).toBeLessThan(field.top + field.height)
+    expect(end.shadow).toBeLessThan(0.01)
+  })
+
+  test("the chip's width and height lead its travel", () => {
+    const mid = curtainAt(plan, row, 90)
+    expect(mid.lw).toBeGreaterThan(mid.p)
+    expect(settled(220, 0.22)).toBeGreaterThan(0.98)
+  })
+
+  test("reduced motion: no travel, the list fades and the chip fades in at its place", () => {
+    const r = { ...plan, reduced: true }
+    const s = curtainAt(r, row, 40)
+    expect(s.chip).toEqual(chip)
+    expect(s.menuTop).toBe(menu.top)
+    expect(s.chipOpacity).toBe(0)
+    expect(curtainAt(r, row, 230).chipOpacity).toBe(1)
+  })
+})
+
+function input(style: string, html = "") {
+  document.body.innerHTML = `<div><div style="position:relative"><input style="${style}">${html}</div></div>`
+  return document.querySelector("input")!
+}
+
+describe("the chip on its field", () => {
+  test("it's centred on the field, shorter on a short one, and never wider than fits", () => {
+    const wide = fieldChip(null, box(0, 0, 360, 40))
+    expect(wide.height).toBe(26)
+    expect(wide.end).toBe(7)
+    expect(wide.maxWidth).toBeCloseTo(360 * 0.62)
+    const narrow = fieldChip(null, box(0, 0, 120, 27))
+    expect(narrow.height).toBe(21)
+    expect(narrow.maxWidth).toBe(96)
+    // Very narrow: as wide as fits inside it, 6px clear each side.
+    expect(fieldChip(null, box(0, 0, 90, 27)).maxWidth).toBe(78)
+  })
+
+  test("it moves left of a button at the field's end", () => {
+    const el = input("", '<button aria-label="Show password"></button>')
+    const r = box(0, 0, 300, 40)
+    const button = document.querySelector("button")!
+    el.getBoundingClientRect = () => ({ ...r, right: 300, bottom: 40, x: 0, y: 0, toJSON() {} }) as DOMRect
+    button.getBoundingClientRect = () => ({ left: 266, top: 8, width: 24, height: 24, right: 290, bottom: 32, x: 266, y: 8, toJSON() {} }) as DOMRect
+    expect(endButton(el, r)).toBe(266)
+    expect(fieldChip(el, r).end).toBe(300 - 266 + 4)
+  })
+
+  test("its tone is the field's own ground, or what shows through it", () => {
+    expect(toneOf(input("background-color: rgb(255, 255, 255)"))).toBe("light")
+    expect(toneOf(input("background-color: rgb(13, 17, 23)"))).toBe("dark")
+    expect(toneOf(input("background-color: transparent"))).toBe("light")
+  })
+
+  test("it reads the page's own way of writing a colour", () => {
+    expect(darkGround(colorOf("rgb(255 255 255 / 80%)")!)).toBe(false)
+    expect(colorOf("rgb(255 255 255 / 80%)")!.alpha).toBeCloseTo(0.8)
+    expect(colorOf("rgba(0, 0, 0, 0)")!.alpha).toBe(0)
+    // CSS Color 4: L as a fraction or a percentage, its own perceptual scale.
+    expect(darkGround(colorOf("oklch(0.35 0.02 250)")!)).toBe(true)
+    expect(darkGround(colorOf("oklch(75% 0 0)")!)).toBe(false)
+    expect(darkGround(colorOf("oklab(0.3 0 0)")!)).toBe(true)
+    expect(darkGround(colorOf("color(srgb 0.1 0.1 0.12)")!)).toBe(true)
+    expect(darkGround(colorOf("color(display-p3 1 1 1)")!)).toBe(false)
+    expect(colorOf("transparent")).toBeNull()
+    expect(colorOf("currentColor")).toBeNull()
+  })
+
+  test("a field in a shadow root takes its ground from the page around it", () => {
+    document.body.innerHTML = '<div style="background-color: rgb(10, 10, 12)"><span id="wrap"></span></div>'
+    const root = document.getElementById("wrap")!.attachShadow({ mode: "open" })
+    const el = document.createElement("input")
+    el.style.backgroundColor = "transparent"
+    root.append(el)
+    expect(toneOf(el)).toBe("dark")
+  })
+})
+
+describe("the hairline sweep", () => {
+  test("it runs round a field with a box, never round an underline or a bare input", () => {
+    expect(boxed(input("border: 1px solid rgb(200, 200, 200)"))).toBe(true)
+    expect(boxed(input("border: 0; background-color: rgb(255, 255, 255)"))).toBe(true)
+    expect(boxed(input("border: 0; border-bottom: 1px solid rgb(0, 0, 0); background-color: transparent"))).toBe(false)
+    expect(boxed(input("border: 0; background-color: transparent"))).toBe(false)
+  })
+})

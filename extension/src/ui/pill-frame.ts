@@ -3,6 +3,7 @@
 // (db:fold), and the pill, what fades, what travels into it and its check all
 // step on them, on one clock with the frame and on its pixel grid.
 
+import { CHIP } from "./curtain"
 import { devicePx, inFrame, MENU_MOTION, Spring, timing, type SpringState } from "./motion"
 
 /**
@@ -57,20 +58,38 @@ function stepFold(s: Record<Edge, Spring>, moving: boolean) {
   if (moving && !fits) return void (label.style.opacity = "0")
   folding.label = null
   label.style.opacity = ""
-  label.animate([{ opacity: 0, filter: "blur(3px)", transform: "scale(0.96)" }, { opacity: 1, filter: "none", transform: "none" }], timing(MENU_MOTION.pillLabel))
+  label.animate([{ opacity: 0, transform: "scale(0.96)" }, { opacity: 1, transform: "none" }], timing(MENU_MOTION.pillLabel))
 }
 
-/** The pill's frame at rest (inline.ts targetRect), and the pill itself (menu.css .pill). */
-export const PILL_HEIGHT = 32
+/**
+ * The pill's frame at rest (inline.ts targetRect): 26px tall (menu.css
+ * .pill), or shorter on a short field, the pill scaled down to it by `k`
+ * so it never crosses the field's border (db:reveal says which).
+ */
+export const pillBox = { height: CHIP.height, k: 1, maxWidth: 260, tone: null as "light" | "dark" | null }
+
+/** The chip's place on its field, as db:reveal says it: its height, its widest, and the field's ground. */
+export function setPillGeometry({ pillHeight, pillMax, pillTone }: { pillHeight?: unknown; pillMax?: unknown; pillTone?: unknown }) {
+  const height = Number(pillHeight)
+  if (height > 0 && height <= CHIP.height) {
+    pillBox.height = height
+    pillBox.k = height / CHIP.height
+  }
+  const max = Number(pillMax)
+  if (max >= 48) pillBox.maxWidth = max
+  pillBox.tone = pillTone === "light" || pillTone === "dark" ? pillTone : null
+}
+/** Widest the chip's label may run before ellipsising, in unscaled chip px. */
+export function chipLabelMax(hasMark = false): string {
+  return `${Math.max(24, pillBox.maxWidth / pillBox.k - CHIP.padLeft - CHIP.tile - CHIP.gap - CHIP.padRight - (hasMark ? MARK_ROOM : 0))}px`
+}
+
 /** The check (menu.css .pill-mark): its width, its pull-in while closed, and the room it takes open (its 14px, the gap, less its pull-in). */
 const MARK_WIDTH = 14
 const MARK_PULL = -8
 export const MARK_ROOM = 20
-/**
- * What moves with the frame besides the pill's place: the check opening
- * (till the frame stops), and a pill shrinking into its circle (menu.ts toCircle).
- */
-export const riding = { opening: null as HTMLElement | null, closingUp: null as HTMLElement | null }
+/** What moves with the frame besides the pill's place: the check opening, till the frame stops. */
+export const riding = { opening: null as HTMLElement | null }
 
 export function placePill() {
   const pill = document.querySelector<HTMLElement>(".pill")
@@ -79,18 +98,19 @@ export function placePill() {
   // The frame is the pill's place plus these offsets: undo them, anchored at the right
   // (pills grow leftward from the end of the field, and from the top right of the page).
   // On the pixel grid, as the host's box is (inline.ts position), so the two cancel exactly.
-  // The middle is the pill's own (32 px tall at rest), not innerHeight's, which the browser rounds.
+  // Its top is the frame's top at rest, scaled from its top right corner on a short field.
   const ox = s ? devicePx(s.left.value) : 0
   const oy = s ? devicePx(s.top.value) : 0
   const ow = s ? devicePx(s.width.value) : 0
   pill.style.right = `${ox + ow}px`
-  pill.style.top = `${PILL_HEIGHT / 2 - oy}px`
+  pill.style.top = `${-oy}px`
+  pill.style.scale = pillBox.k === 1 ? "" : String(pillBox.k)
   const moving = !!s && !(s.left.done && s.top.done && s.width.done && s.height.done)
   // A check opening takes exactly the room the frame has gained so far, so the
   // tile stays at the frame's left edge, on the frame's own clock.
   const opening = riding.opening
   if (opening) {
-    const k = Math.min(1, Math.max(0, 1 + ow / MARK_ROOM))
+    const k = Math.min(1, Math.max(0, 1 + ow / (MARK_ROOM * pillBox.k)))
     opening.style.width = `${MARK_WIDTH * k}px`
     opening.style.marginLeft = `${MARK_PULL + (MARK_ROOM - MARK_WIDTH) * k}px`
     if (!moving) {
@@ -99,9 +119,6 @@ export function placePill() {
       riding.opening = null
     }
   }
-  // Shrinking into its circle, the pill is exactly as wide as the frame is now.
-  if (riding.closingUp?.isConnected) riding.closingUp.style.width = `${PILL_HEIGHT + Math.max(0, ow)}px`
-
   if (s) stepFold(s, moving)
   // One loop, however often this is called directly.
   if (moving && !host.raf)

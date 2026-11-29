@@ -415,17 +415,21 @@ daemon again.
 
 - **Inline menu.** Focusing a username, email, password or code field in the
   top page after a click or keypress opens a menu of that site's logins,
-  title and username, 6 px above the field, where the browser's own autofill
-  list (which opens below a login field, and which no page can cover) never
-  overlaps it. It goes 6 px below instead near the top of the viewport,
-  when above would cover another field of the form (a password box's list
-  over its username box), and for a field in a frame, whose other fields
-  the top page can't see. A list that grows keeps its edge by the field. It's as wide as the field and
-  left-aligned with it, at least 240 px (room for the avatar, title
-  and username) and at most the viewport less 4 px each side. It doesn't
-  name the site: logins are only ever offered for the page's own site, or a
-  same-site frame's own site, which the page already shows. ↓/↑ choose, ⏎
-  fills, esc or ⇥ closes it with focus back in the field, and ↓ reopens it.
+  title and username, 6 px below the field, where the field's own text and
+  the browser's own autofill list (which opens below a login field, and
+  which no page can cover) stay clear of it. It goes 6 px above instead
+  when it can't fit below, and then over the field's label too, and never
+  over another field of the form when a side without one fits (a password
+  box's list over its username box), nor for a field in a frame, whose
+  other fields the top page can't see. A list that grows keeps its edge by
+  the field. It's a nested shell: an outer 12 px shell whose 26 px band
+  says Deadbolt at its left and the site at its right ("On shop.com", or
+  "Into Stripe on shop.com" from a provider's frame), round a lifted tray
+  (inset 3 px, so 9 px, concentric) that holds the rows and their 6 px
+  highlight. The shell is as wide as the field and left-aligned with it, at
+  least 240 px (room for the avatar, title and username) and at most the
+  viewport less 4 px each side. ↓/↑ choose, ⏎ fills, esc or ⇥ closes it with
+  focus back in the field, and ↓ reopens it.
   ⌘⇧L (Ctrl+Shift+L elsewhere, the `fill` command) or "Fill with Deadbolt"
   in a field's context menu opens it on that field even where the scan
   found no login form: the field as the username (or the password, when
@@ -1832,14 +1836,17 @@ counts, and Enter only after the user came into the menu themselves. An
 identity field lists identities, each with what it will fill of the
 section and its summary ("Home: Fills name, phone, address · Alex Mercer ·
 123 Main St, Brooklyn"); a card field lists cards ("Visa ••4242 · 08/28").
-The caption names where a pick goes: "On shop.com", or "Into Stripe on
+The band names where a pick goes: "On shop.com", or "Into Stripe on
 shop.com" from a provider's frame. A card field also says, when the
 host says Touch ID is on (`canVerify`), that Deadbolt may ask for it. Only
 items with at least one value the section's fields need are listed (from
 the reply's `fields`). Nothing shows while the host doesn't list the
 `forms` capability.
 
-A pick folds the list into the pill, which says Filled. The content
+A pick runs the curtain tuck: the list slides back under the field's edge
+while the picked row's tile and item name lift out and glide into a chip at
+the field's end, 6 px round and named for that item, which then says
+Filled. The content
 script first fixes which fields of the section may be filled
 (`db:forms-approve`); the background asks the host for only the values
 those fields need (`fill-form`, a full name asks for the name's parts, a

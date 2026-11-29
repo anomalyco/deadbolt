@@ -1,64 +1,68 @@
 import { describe, expect, test } from "bun:test"
-import { MENU_GAP, MENU_MARGIN, menuPlace } from "../src/content/inline/dom"
+import { MENU_GAP, MENU_GAP_MAX, MENU_MARGIN, menuPlace } from "../src/content/inline/dom"
+import { chipHeight } from "../src/ui/curtain"
 
 // A 900 px tall viewport and a 150 px list (three rows).
 const VIEW = 900
 const HEIGHT = 150
 const field = (top: number, height = 40) => ({ top, bottom: top + height })
 
-describe("the account list's place by its login field", () => {
-  test("a mid-viewport login field gets it above, its bottom 6 px over the field, clear of the browser's own list below", () => {
-    const r = field(400)
-    const placed = menuPlace(r, HEIGHT, VIEW, true)
-    expect(placed).toEqual({ side: "above", top: r.top - HEIGHT - MENU_GAP })
-    expect(placed.top + HEIGHT).toBe(r.top - 6)
-    // Nothing of it in the band below the field, where Chrome's autofill list opens.
-    expect(placed.top + HEIGHT).toBeLessThan(r.bottom)
-  })
-
-  test("a field near the top of the viewport gets it below, 6 px under the field", () => {
-    for (const top of [0, 20, HEIGHT + MENU_MARGIN + MENU_GAP - 1]) {
+describe("the account list's place by its field", () => {
+  test("it goes below the field, 6 px under it", () => {
+    for (const top of [0, 20, 400, 600]) {
       const r = field(top)
-      expect(menuPlace(r, HEIGHT, VIEW, true)).toEqual({ side: "below", top: r.bottom + 6 })
+      expect(menuPlace(r, HEIGHT, VIEW)).toEqual({ side: "below", top: r.bottom + MENU_GAP })
     }
-    // Just enough room above.
-    const r = field(HEIGHT + MENU_MARGIN + MENU_GAP)
-    expect(menuPlace(r, HEIGHT, VIEW, true).side).toBe("above")
   })
 
-  test("a password box's list doesn't sit on the username box over it: it goes below", () => {
-    const username = field(330)
-    const password = field(400)
-    expect(menuPlace(password, HEIGHT, VIEW, true, null, [username])).toEqual({ side: "below", top: password.bottom + 6 })
-    // A field far enough above is clear of it.
-    expect(menuPlace(password, HEIGHT, VIEW, true, null, [field(100)]).side).toBe("above")
-    // Already above when the username box shows over it (a step that adds it): it moves below.
-    expect(menuPlace(password, HEIGHT, VIEW, true, "above", [username]).side).toBe("below")
+  test("a field with a focus ring gets the gap past its ring, up to 8 px", () => {
+    const r = field(400)
+    expect(menuPlace(r, HEIGHT, VIEW, { gap: 8 }).top).toBe(r.bottom + 8)
+    expect(MENU_GAP_MAX).toBe(8)
   })
 
-  test("an identity or card list stays below, and goes above only when it can't fit there", () => {
-    expect(menuPlace(field(400), HEIGHT, VIEW, false)).toEqual({ side: "below", top: 446 })
-    expect(menuPlace(field(800), HEIGHT, VIEW, false)).toEqual({ side: "above", top: 800 - HEIGHT - 6 })
+  test("it goes above only when it can't fit below, clearing the field's label", () => {
+    const r = field(800)
+    expect(menuPlace(r, HEIGHT, VIEW)).toEqual({ side: "above", top: 800 - HEIGHT - MENU_GAP })
+    // A label over the field: the list sits over the label, not on it.
+    expect(menuPlace(r, HEIGHT, VIEW, { label: 778 })).toEqual({ side: "above", top: 778 - HEIGHT - MENU_GAP })
+    // Below, the label doesn't matter.
+    expect(menuPlace(field(400), HEIGHT, VIEW, { label: 378 }).side).toBe("below")
+  })
+
+  test("above, it doesn't sit on another field of the form unless neither side fits", () => {
+    const password = field(800)
+    expect(menuPlace(password, HEIGHT, VIEW, { others: [field(730)] }).side).toBe("above")
+    expect(menuPlace(password, HEIGHT, VIEW, { others: [field(100)] })).toEqual({ side: "above", top: 800 - HEIGHT - MENU_GAP })
   })
 
   test("with no room either side it goes above, kept inside the viewport", () => {
-    expect(menuPlace(field(60), 880, VIEW, true)).toEqual({ side: "above", top: MENU_MARGIN })
+    expect(menuPlace(field(60), 880, VIEW)).toEqual({ side: "above", top: MENU_MARGIN })
   })
 
-  test("a list that grows above its field keeps its bottom pinned over it, and stays on its side while it fits", () => {
-    const r = field(400)
-    let side = menuPlace(r, 58, VIEW, true).side
-    for (const height of [58, 104, 150, 242]) {
-      const placed = menuPlace(r, height, VIEW, true, side)
-      side = placed.side
-      expect(side).toBe("above")
-      expect(placed.top + height).toBe(r.top - MENU_GAP)
-    }
-    // Opened below (near the top), it stays below as it grows, rather than jumping over the field.
-    const low = field(100)
-    expect(menuPlace(low, 58, VIEW, true).side).toBe("above")
-    expect(menuPlace(low, 104, VIEW, true, "below")).toEqual({ side: "below", top: low.bottom + 6 })
-    // Grown past the room above, it goes below.
-    expect(menuPlace(low, 104, VIEW, true, "above")).toEqual({ side: "below", top: low.bottom + 6 })
+  test("a list that grows keeps its near edge pinned and stays on its side while it fits", () => {
+    const low = field(700)
+    let side = menuPlace(low, 58, VIEW).side
+    expect(side).toBe("below")
+    // Grown past the room below, it goes above, and stays there while it fits.
+    const placed = menuPlace(low, 242, VIEW, { was: side })
+    expect(placed).toEqual({ side: "above", top: 700 - 242 - MENU_GAP })
+    side = placed.side
+    expect(menuPlace(low, 150, VIEW, { was: side }).side).toBe("above")
+    // Opened below, it stays below as it grows while it fits.
+    const r = field(100)
+    for (const height of [58, 104, 150, 242]) expect(menuPlace(r, height, VIEW, { was: "below" })).toEqual({ side: "below", top: r.bottom + MENU_GAP })
+  })
+})
+
+describe("the chip's height on its field", () => {
+  test("26 px where there's room, never over a short field's border", () => {
+    expect(chipHeight(40)).toBe(26)
+    expect(chipHeight(32)).toBe(26)
+    expect(chipHeight(30)).toBe(24)
+    // Hacker News's 27 px boxes.
+    expect(chipHeight(27)).toBe(21)
+    expect(chipHeight(23)).toBe(17)
+    expect(chipHeight(16)).toBe(14)
   })
 })

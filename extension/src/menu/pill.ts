@@ -1,11 +1,13 @@
-// Folding the inline menu or save offer into its status pill, settling it, and shrinking it away.
+// Folding the save offer (and the corner offer's pick) into its status pill, and settling it.
+// A pick from a field's list goes by the curtain tuck instead (menu/curtain-view.ts).
 
 import type { SurfaceMode } from "../messages"
+import { CHIP } from "../ui/curtain"
 import { h, icon } from "../ui/dom"
 import { animateTo, MENU_MOTION, reducedMotion, REDUCED_FADE, rollLabel, SHRINK_WAITS_MS, spring, timing } from "../ui/motion"
-import { folding, host, MARK_ROOM, PILL_HEIGHT, placePill, riding, whenWide } from "../ui/pill-frame"
+import { folding, host, MARK_ROOM, pillBox, placePill, riding, whenWide } from "../ui/pill-frame"
 
-/** A pill's flash as its fill lands, or fails: up quickly, then cooling. */
+/** A pill's rim lighting as its fill lands, or fails: up quickly, then cooling. */
 const PILL_FLASH_MS = 1100
 /** How far the frame's width leads a pill's label roll. */
 const WIDTH_LEAD_MS = 80
@@ -19,49 +21,24 @@ export interface PillHost {
 }
 
 export function createPillController(p: PillHost) {
-  /** The pill's own answer as its ring closes, or goes: its whole ground flashes green, or red, and cools. */
+  /**
+   * The pill's own answer as its fill lands, or doesn't: a thin green rim
+   * inside its edge lights and cools. A failure's red rim stays (menu.css
+   * .pill.failed), so this only lights it.
+   */
   function land(ok: boolean) {
-    // A tinted layer under the pill's content, up fast, then cooling slowly: a light, not a fade.
     const glow = h("span", { class: `pill-glow${ok ? "" : " failed"}`, "aria-hidden": "true" })
     p.surface.append(glow)
     glow
-      .animate([{ opacity: 0, easing: "ease-out" }, { opacity: 1, offset: 0.15, easing: "cubic-bezier(.2,.7,.3,1)" }, { opacity: 0 }], PILL_FLASH_MS)
+      .animate([{ opacity: 0, easing: "ease-out" }, { opacity: 1, offset: 0.18, easing: "cubic-bezier(.2,.7,.3,1)" }, { opacity: 0 }], PILL_FLASH_MS)
       .finished.then(() => glow.remove(), () => glow.remove())
-  }
-
-  /**
-   * A filled pill going: its words fade where they are and its green goes,
-   * then the frame shrinks into the circle at its right end, the pill
-   * narrowing with it frame by frame so the tile rides its left edge there
-   * (placePill), and the circle fades as it arrives.
-   */
-  function toCircle(pill: HTMLElement) {
-    if (reducedMotion()) return p.done()
-    for (const el of pill.querySelectorAll<HTMLElement>(".pill-label, .pill-mark"))
-      el.animate([{ opacity: 1, filter: "blur(0px)" }, { opacity: 0, filter: "blur(2px)" }], { duration: 160, easing: "ease-out", fill: "forwards" })
-    const tile = pill.querySelector<HTMLElement>(".avatar, .offer-mark")
-    if (tile) tile.style.flexShrink = "0"
-    const shrink = spring(MENU_MOTION.frameSize).duration
-    setTimeout(() => {
-      if (!pill.isConnected) return
-      riding.closingUp = pill
-      // The ring goes back to its plain track, the rim's light out.
-      for (const el of pill.querySelectorAll<HTMLElement>(".ring-comet, .pill-glow"))
-        el.animate([{ opacity: getComputedStyle(el).opacity }, { opacity: 0 }], { duration: shrink * 0.5, easing: "ease-out", fill: "forwards" })
-      p.report(PILL_HEIGHT - pill.getBoundingClientRect().width)
-      pill.style.boxSizing = "border-box"
-      pill.style.overflow = "clip"
-      whenWide(PILL_HEIGHT, placePill)
-      // It starts to fade while it's still closing.
-      setTimeout(() => p.done(), shrink * 0.55)
-    }, 120)
   }
 
   /**
    * Folds the surface into a pill at its place on the page (the end of the
    * field the menu belongs to, or the top right for the save offer):
    * `persist` (the picked row's avatar, or the Save button's label) and `lead`
-   * travel into it, everything else fades and blurs where it is, and the frame
+   * travel into it, everything else fades where it is, and the frame
    * contracts from where it is onto the pill, which is laid out at its final
    * size and place from the start. Returns the pill's label. Without `check`,
    * the pill has no check of its own to open when it's done (a pick's ring says so).
@@ -93,7 +70,7 @@ export function createPillController(p: PillHost) {
     for (const el of fading) {
       el.setAttribute("aria-hidden", "true")
       el.style.pointerEvents = "none"
-      animateTo(el, reducedMotion() ? { opacity: "0" } : { opacity: "0", filter: "blur(3px)", transform: "scale(0.96)" }, MENU_MOTION.foldOut)
+      animateTo(el, reducedMotion() ? { opacity: "0" } : { opacity: "0", transform: "scale(0.96)" }, MENU_MOTION.foldOut)
     }
     // The pill's size, before anything moves into it: the label's text and the slots' sizes.
     if (persistIsLabel && persist) label.append(...Array.from(persist.cloneNode(true).childNodes))
@@ -101,8 +78,8 @@ export function createPillController(p: PillHost) {
       if (!el) return
       slot.style.cssText = `display:inline-block;flex-shrink:0;width:${w}px;height:${w}px`
     }
-    size(slots.lead, lead, 22)
-    size(slots.persist, persist && !persistIsLabel && !inPlace ? persist : null, 22)
+    size(slots.lead, lead, CHIP.tile)
+    size(slots.persist, persist && !persistIsLabel && !inPlace ? persist : null, CHIP.tile)
     p.report()
 
     // Once the content script says where the frame is going, the pill takes
@@ -149,6 +126,8 @@ export function createPillController(p: PillHost) {
   function widthOf(label: HTMLElement, text: string): number {
     const probe = h("span", { class: label.className, "aria-hidden": "true" }, text)
     probe.style.cssText = "position:absolute;visibility:hidden;left:0;top:0"
+    // The same room as the pill's label: a chip on a narrow field is cut at a width of its own.
+    probe.style.maxWidth = label.style.maxWidth
     label.parentElement?.append(probe)
     const w = probe.getBoundingClientRect().width
     probe.remove()
@@ -165,7 +144,8 @@ export function createPillController(p: PillHost) {
     const pill = label.parentElement
     if (!pill) return
     const mark = ok ? pill.querySelector<HTMLElement>(".pill-mark") : null
-    const grow = widthOf(label, text) - label.getBoundingClientRect().width + (mark ? MARK_ROOM : 0)
+    // In the frame's pixels: both widths are measured in the pill, a short field's scale and all.
+    const grow = widthOf(label, text) - label.getBoundingClientRect().width + (mark ? MARK_ROOM * pillBox.k : 0)
     const width = Math.ceil(pill.getBoundingClientRect().width + grow)
     // Only the check comes, the words staying: it opens with the frame itself, from the moment the frame starts toward it.
     if (mark && (label.dataset.text ?? label.textContent) === text && grow > 0) {
@@ -185,7 +165,7 @@ export function createPillController(p: PillHost) {
         const { easing, duration } = spring(0.45)
         mark.style.transition = `width ${duration}ms ${easing}, margin-left ${duration}ms ${easing}, opacity 200ms ease-out 120ms`
       }
-      rollLabel(label, text)
+      rollLabel(label, text, { blur: false })
       p.relax()
       pill.classList.toggle("ok", ok)
       pill.classList.toggle("failed", !ok)
@@ -200,5 +180,5 @@ export function createPillController(p: PillHost) {
     whenWide(width, () => setTimeout(say, WIDTH_LEAD_MS))
   }
 
-  return { land, toCircle, fold, settle }
+  return { land, fold, settle }
 }

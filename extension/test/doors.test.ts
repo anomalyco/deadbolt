@@ -155,10 +155,11 @@ describe("the fill shortcut and \"Fill with Deadbolt\"", () => {
     // To every frame of the tab; the one whose field has focus took it.
     expect(fake.delivered).toEqual([{ tabId: 1, message: { type: "db:manual-open" }, options: undefined }])
     expect(queries()).toEqual([expect.objectContaining({ type: "db:query", roles: ["username"], focused: "username", explicit: true, again: true })])
-    // Open, and above the field (two rows and the list's padding, 6 px over its top at 400).
+    // Open, below the field (its bottom at 432), 6 px under it: two rows and the shell round them.
     const host = menuHost()
     expect(host).not.toBeNull()
-    expect(px(host!.style.top) + px(host!.style.height)).toBe(400 - 6)
+    expect(px(host!.style.top)).toBe(432 + 6)
+    expect(px(host!.style.height)).toBe(2 * 46 + 35)
   })
 
   test("\"Fill with Deadbolt\" opens it on the field its context menu was for", async () => {
