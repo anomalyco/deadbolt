@@ -232,24 +232,35 @@ pub fn check(socket: &impl AsFd, expected: &Path) -> Result<Accepted, String> {
     #[cfg(target_os = "linux")]
     {
         // Nothing here tells two processes of one user apart by signature,
-        // so the daemon must be this very file. `/proc` says which one it
-        // is; a binary replaced while it runs keeps its path with a
-        // "(deleted)" suffix.
+        // so when `/proc/<pid>/exe` is readable the daemon must be this very
+        // file (a binary replaced while running keeps its path with a
+        // " (deleted)" suffix). A hardened daemon calls `PR_SET_DUMPABLE = 0`,
+        // which makes Linux return `EACCES` on `/proc/<pid>/exe` for same-UID
+        // non-root peers; in that case verify the process is still live via
+        // `/proc/<pid>/stat` and rely on the same-UID + 0700 socket directory
+        // checks.
         let expected = expected
             .canonicalize()
             .map_err(|e| format!("locating {}: {e}", expected.display()))?;
-        let Some(running) = linux::exe(peer.pid) else {
-            return Err(format!("the daemon (pid {}) exited", peer.pid));
-        };
-        let running = without_deleted(&running);
-        if running != expected {
-            return Err(format!(
-                "the daemon (pid {}) runs {}, not {}: stop that daemon and start Deadbolt from {} again",
-                peer.pid,
-                running.display(),
-                expected.display(),
-                expected.display()
-            ));
+        match std::fs::read_link(format!("/proc/{}/exe", peer.pid)) {
+            Ok(running) => {
+                let running = without_deleted(&running);
+                if running != expected {
+                    return Err(format!(
+                        "the daemon (pid {}) runs {}, not {}: stop that daemon and start Deadbolt from {} again",
+                        peer.pid,
+                        running.display(),
+                        expected.display(),
+                        expected.display()
+                    ));
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                if linux::stat(peer.pid).is_none() {
+                    return Err(format!("the daemon (pid {}) exited", peer.pid));
+                }
+            }
+            Err(_) => return Err(format!("the daemon (pid {}) exited", peer.pid)),
         }
         Ok(Accepted::Expected)
     }
