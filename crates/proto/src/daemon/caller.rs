@@ -18,6 +18,19 @@ pub enum CallerClass {
     Caller,
 }
 
+impl CallerClass {
+    /// The class's fixed name: a span attribute or a log field, never text
+    /// a caller chose.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::App => "app",
+            Self::BrowserHost => "browser-host",
+            Self::AutoFill => "auto-fill",
+            Self::Caller => "caller",
+        }
+    }
+}
+
 /// What the class rests on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]

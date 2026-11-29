@@ -33,7 +33,7 @@ use tracing::info;
 use zeroize::Zeroizing;
 
 use super::session::{Addr, Loaded, clean_name};
-use super::{Conversation, Daemon};
+use super::{Conversation, Daemon, short_id};
 use crate::protocol::{DeviceInfo, Event, Reply, Secret, VaultInfo};
 
 fn handler_error(error: anyhow::Error) -> HandlerError {
@@ -472,7 +472,8 @@ pub async fn join(
             daemon.setup_joined(fresh, passphrase).await?
         }
     };
-    info!(vault = %vault.name, "joined vault");
+    // The vault's id, not its name: a name someone chose is theirs.
+    info!(vault = %short_id(&vault.id), "joined vault");
     daemon.sync_now.notify_one();
     Ok(Reply::Vault { vault })
 }
@@ -563,7 +564,11 @@ pub async fn pair(
         .take()
         .ok_or_else(|| anyhow!("pairing finished without adding the device"))?;
     let vault = daemon.with(|s| Ok(s.vault_info(&vault)))?;
-    info!(vault = %vault.name, device = %device.id, "paired");
+    info!(
+        vault = %short_id(&vault.id),
+        device = %short_id(&device.id),
+        "paired"
+    );
     daemon.sync_now.notify_one();
     Ok(Reply::Device { vault, device })
 }

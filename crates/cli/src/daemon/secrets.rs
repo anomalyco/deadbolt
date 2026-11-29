@@ -258,6 +258,7 @@ mod tests {
                     Ok(peer),
                     Request {
                         v: PROTOCOL_VERSION,
+                        trace: None,
                         command,
                     },
                     &conv,

@@ -42,6 +42,7 @@ async fn stop_reply_precedes_shutdown_even_with_backpressure() {
     }
     let mut request = serde_json::to_vec(&Request {
         v: PROTOCOL_VERSION,
+        trace: None,
         command: Command::Stop,
     })
     .unwrap();
@@ -77,6 +78,7 @@ async fn a_locked_daemon_generates_passwords() {
             let (server, mut client) = UnixStream::pair().unwrap();
             let mut request = serde_json::to_vec(&Request {
                 v: PROTOCOL_VERSION,
+                trace: None,
                 command: Command::Generate {
                     length,
                     symbols,
@@ -162,6 +164,7 @@ async fn stop_notifies_shutdown_when_the_client_cannot_receive_its_reply() {
     let (server, mut client) = UnixStream::pair().unwrap();
     let mut request = serde_json::to_vec(&Request {
         v: PROTOCOL_VERSION,
+        trace: None,
         command: Command::Stop,
     })
     .unwrap();
@@ -700,6 +703,7 @@ async fn a_failed_kit_reply_relocks_and_keeps_the_kits_for_the_next_unlock() {
     let (server, mut client) = UnixStream::pair().unwrap();
     let mut request = serde_json::to_vec(&Request {
         v: PROTOCOL_VERSION,
+        trace: None,
         command: Command::Unlock {
             passphrase: "test".to_string().into(),
             timeout_secs: None,
@@ -746,6 +750,7 @@ async fn a_reply_the_client_read_is_delivered_even_if_it_hangs_up_first() {
     let (server, client) = UnixStream::pair().unwrap();
     let mut request = serde_json::to_vec(&Request {
         v: PROTOCOL_VERSION,
+        trace: None,
         command: Command::Unlock {
             passphrase: deadbolt_proto::daemon::Secret::new("test"),
             timeout_secs: None,

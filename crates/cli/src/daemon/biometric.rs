@@ -148,6 +148,23 @@ pub enum UnlockError {
     Other(anyhow::Error),
 }
 
+impl UnlockError {
+    /// The failure's fixed kind, for a span attribute or a log field: never
+    /// the message, which can name a key or what the store said.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::NotEnrolled => "not-enrolled",
+            Self::Cancelled => "cancelled",
+            Self::TimedOut => "timed-out",
+            Self::Unavailable(_) => "unavailable",
+            Self::Expired(_) => "expired",
+            Self::Invalidated(_) => "invalidated",
+            Self::Store(_) => "store",
+            Self::Other(_) => "other",
+        }
+    }
+}
+
 impl fmt::Display for UnlockError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

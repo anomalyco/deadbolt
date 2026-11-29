@@ -4,14 +4,15 @@
 use std::fs::{self, File, TryLockError};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
+use deadbolt_client::telemetry;
 use tokio::net::UnixListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use super::{
     AbortOnDrop, DRAIN_TIMEOUT, Daemon, biometric, legacy, macos_autofill, ssh_cleanup, system,
@@ -21,9 +22,63 @@ use crate::client::version;
 use crate::paths::Paths;
 use crate::protocol::MAX_LINE;
 
-/// How long an accept loop waits after a transient accept error before
-/// trying again.
-const ACCEPT_RETRY: Duration = Duration::from_millis(50);
+/// How long an accept loop first waits after a transient accept error, and
+/// the longest it waits while they persist: a resource limit that is being
+/// hit (EMFILE, ENFILE) needs room to clear, not a spin.
+const ACCEPT_BACKOFF_START: Duration = Duration::from_millis(50);
+const ACCEPT_BACKOFF_MAX: Duration = Duration::from_secs(5);
+/// At most one accept warning per this, so a limit hit for hours can't fill
+/// the log with 20 lines a second.
+const ACCEPT_WARN_EVERY: Duration = Duration::from_secs(1);
+
+/// An accept loop's error backoff: doubling from [`ACCEPT_BACKOFF_START`]
+/// to [`ACCEPT_BACKOFF_MAX`], back to the start on the next accept.
+#[derive(Default)]
+struct AcceptBackoff {
+    wait: Option<Duration>,
+    warned: Option<Instant>,
+    /// Errors since the last warning, so the next one says how many.
+    suppressed: u64,
+}
+
+impl AcceptBackoff {
+    /// Records an error and returns how long to wait before accepting again,
+    /// logging it at most once per [`ACCEPT_WARN_EVERY`].
+    fn failed(&mut self, socket: &'static str, error: &std::io::Error) -> Duration {
+        let wait = self.wait.map_or(ACCEPT_BACKOFF_START, |wait| {
+            (wait * 2).min(ACCEPT_BACKOFF_MAX)
+        });
+        self.wait = Some(wait);
+        let now = Instant::now();
+        let due = self
+            .warned
+            .is_none_or(|warned| now.duration_since(warned) >= ACCEPT_WARN_EVERY);
+        if due {
+            warn!(
+                socket,
+                error = %error,
+                suppressed = self.suppressed,
+                retry_ms = wait.as_millis() as u64,
+                "accepting a connection failed; backing off"
+            );
+            self.warned = Some(now);
+            self.suppressed = 0;
+        } else {
+            self.suppressed += 1;
+            debug!(socket, error = %error, "accepting a connection failed");
+        }
+        wait
+    }
+
+    /// The next accept worked: the loop is back to its fast path.
+    fn accepted(&mut self) {
+        if self.wait.take().is_some() {
+            debug!("accepting connections recovered");
+        }
+        self.warned = None;
+        self.suppressed = 0;
+    }
+}
 
 /// The most bytes a Unix socket path may hold: `sun_path` is 104 bytes on
 /// macOS and 108 on Linux, a trailing NUL included, so a longer path is cut
@@ -69,7 +124,11 @@ pub async fn serve(paths: Paths, old_name: bool) -> Result<()> {
         .with_context(|| format!("opening {}", paths.lock.display()))?;
     match lock.try_lock() {
         Ok(()) => {}
-        Err(TryLockError::WouldBlock) => bail!("the daemon is already running"),
+        Err(TryLockError::WouldBlock) => bail!(
+            "the daemon is already running (socket {}, log {})",
+            paths.socket.display(),
+            paths.log.display()
+        ),
         Err(TryLockError::Error(error)) => return Err(error).context("locking the daemon"),
     }
     legacy::stop(&paths).await;
@@ -81,7 +140,9 @@ pub async fn serve(paths: Paths, old_name: bool) -> Result<()> {
 
     let env = crate::config::Environment::load();
     let local_net = env.local_net;
+    let kdf_cost = env.kdf.m_cost_kib;
     let socket = paths.socket.clone();
+    let log = paths.log.clone();
     drop(
         tokio::time::timeout(
             Duration::from_millis(500),
@@ -98,11 +159,18 @@ pub async fn serve(paths: Paths, old_name: bool) -> Result<()> {
         procwatch::Config::release("deadbolt daemon")
     });
     let mut autofill = macos_autofill::bind_default().await;
+    // Paths and flags only: what a person needs to find the daemon, its log
+    // and where its traces go, never a secret or a vault's name.
     info!(
         pid = std::process::id(),
         version = %version(),
         local_net,
+        socket = %socket.display(),
+        log = %log.display(),
         autofill_socket = autofill.as_ref().map(|(_, p)| p.display().to_string()),
+        filter = crate::active_filter(),
+        telemetry = telemetry::active_endpoint().is_some(),
+        kdf_cost_kib = kdf_cost,
         "daemon started"
     );
     let (system, events) = mpsc::channel(8);
@@ -125,21 +193,26 @@ pub async fn serve(paths: Paths, old_name: bool) -> Result<()> {
             }
         }
     }));
+    let mut control_errors = AcceptBackoff::default();
+    let mut autofill_errors = AcceptBackoff::default();
     loop {
         tokio::select! {
             accepted = listener.accept() => {
                 match accepted {
                     Ok((stream, _)) => {
+                        control_errors.accepted();
                         let daemon = daemon.clone();
                         connections.spawn(async move { daemon.handle(stream, MAX_LINE).await });
                     }
                     // A connection lost between the kernel and here is not
-                    // the daemon to die for: log it, let the kernel recover,
-                    // and keep the vault served. Returning out of serve
-                    // would stop the daemon without draining.
+                    // the daemon to die for: log it, back off, let the kernel
+                    // recover, and keep the vault served. Returning out of
+                    // serve would stop the daemon without draining. The wait
+                    // holds the other listener too, which is what a
+                    // process-wide limit (EMFILE, ENFILE) leaves anyway; a
+                    // spin would only burn CPU.
                     Err(error) => {
-                        warn!("accepting a control connection failed: {error}");
-                        tokio::time::sleep(ACCEPT_RETRY).await;
+                        tokio::time::sleep(control_errors.failed("control", &error)).await;
                     }
                 }
             }
@@ -150,6 +223,7 @@ pub async fn serve(paths: Paths, old_name: bool) -> Result<()> {
                 }
             } => match accepted {
                 Ok((stream, _)) => {
+                    autofill_errors.accepted();
                     let daemon = daemon.clone();
                     connections.spawn(async move {
                         daemon
@@ -163,8 +237,7 @@ pub async fn serve(paths: Paths, old_name: bool) -> Result<()> {
                 }
                 // The same: a transient accept error never ends the daemon.
                 Err(error) => {
-                    warn!("accepting a macOS AutoFill connection failed: {error}");
-                    tokio::time::sleep(ACCEPT_RETRY).await;
+                    tokio::time::sleep(autofill_errors.failed("autofill", &error)).await;
                 }
             },
             Some(result) = connections.join_next(), if !connections.is_empty() => report_connection(result),
@@ -173,7 +246,11 @@ pub async fn serve(paths: Paths, old_name: bool) -> Result<()> {
             _ = interrupt.recv() => break,
         }
     }
-    info!("daemon stopping");
+    info!(
+        socket = %socket.display(),
+        log = %log.display(),
+        "daemon stopping"
+    );
     drop(listener);
     let autofill_socket = autofill.take().map(|(autofill_listener, path)| {
         drop(autofill_listener);
@@ -249,6 +326,47 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+
+    /// Accept errors double the wait from 50 ms to 5 s, and one accept
+    /// puts the loop straight back on its fast path.
+    #[test]
+    fn accept_errors_back_off_and_recover() {
+        let error = std::io::Error::from_raw_os_error(24); // EMFILE
+        let mut backoff = AcceptBackoff::default();
+        assert_eq!(backoff.failed("control", &error), ACCEPT_BACKOFF_START);
+        assert_eq!(
+            backoff.failed("control", &error),
+            Duration::from_millis(100)
+        );
+        assert_eq!(
+            backoff.failed("control", &error),
+            Duration::from_millis(200)
+        );
+        let mut last = Duration::ZERO;
+        for _ in 0..20 {
+            last = backoff.failed("control", &error);
+            assert!(last <= ACCEPT_BACKOFF_MAX, "{last:?}");
+        }
+        assert_eq!(last, ACCEPT_BACKOFF_MAX, "the wait stops growing at 5 s");
+        backoff.accepted();
+        assert_eq!(backoff.failed("control", &error), ACCEPT_BACKOFF_START);
+    }
+
+    /// A persistent error warns once and then counts, rather than writing
+    /// a line per failed accept.
+    #[test]
+    fn accept_warnings_are_rate_limited() {
+        let error = std::io::Error::from_raw_os_error(24);
+        let mut backoff = AcceptBackoff::default();
+        backoff.failed("control", &error);
+        assert_eq!(backoff.suppressed, 0);
+        for _ in 0..20 {
+            backoff.failed("control", &error);
+        }
+        assert_eq!(backoff.suppressed, 20, "quiet, but counted");
+        backoff.accepted();
+        assert_eq!(backoff.suppressed, 0);
+    }
 
     /// A path at the limit is accepted; one byte over is refused by name,
     /// instead of by the kernel's bare `ENAMETOOLONG`.

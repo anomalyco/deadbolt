@@ -8,6 +8,7 @@ mod caller;
 mod client;
 mod config;
 mod daemon;
+mod debug;
 mod desktop;
 mod disk;
 mod health;
@@ -339,7 +340,7 @@ enum Commands {
     #[command(verbatim_doc_comment)]
     Mcp,
     /// Diagnostics: how the daemon sees you, its live change stream, the
-    /// daemon itself.
+    /// daemon itself, its log and where its traces go.
     #[command(subcommand)]
     Debug(DebugCommand),
     /// Serve the browser extension at ORIGIN over stdin/stdout. Browsers
@@ -365,6 +366,29 @@ enum DebugCommand {
         #[command(subcommand)]
         command: Option<DaemonCommand>,
     },
+    /// Print the end of the daemon's log: its path, size, and the last
+    /// lines. Never a value anyone stored.
+    Logs {
+        /// How many trailing lines to print.
+        #[arg(long, default_value_t = 80, value_name = "N")]
+        lines: usize,
+    },
+    /// Local OTLP traces for a Motel collector: show, turn on or turn off.
+    Telemetry {
+        /// Nothing to show, or `on` or `off` to change `config.toml`.
+        #[command(subcommand)]
+        command: Option<TelemetryCommand>,
+    },
+}
+
+#[derive(Subcommand)]
+pub(crate) enum TelemetryCommand {
+    /// Post traces to the loopback Motel collector (default 127.0.0.1:27686).
+    On,
+    /// Stop posting traces.
+    Off,
+    /// Show where traces would go and what this process dropped.
+    Status,
 }
 
 #[derive(Subcommand)]
@@ -435,8 +459,13 @@ enum VaultCommand {
 
 #[derive(Subcommand)]
 enum DaemonCommand {
-    /// Show whether the daemon is running, and whether it's locked.
-    Status,
+    /// Show whether the daemon is running, and whether it's locked: its
+    /// pid, version, vaults, peers, Touch ID, sockets, log and telemetry.
+    Status {
+        /// Print one JSON object instead of lines.
+        #[arg(long)]
+        json: bool,
+    },
     /// Stop the daemon (locks the store).
     Stop,
 }
@@ -464,15 +493,49 @@ fn main() -> ExitCode {
     code
 }
 
+/// The filter this process's subscriber took, for the daemon's startup
+/// breadcrumb. Empty until [`install_subscriber`] runs.
+static FILTER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// The active tracing filter, as the daemon's log line reports it.
+pub fn active_filter() -> &'static str {
+    FILTER.get().map_or("", String::as_str)
+}
+
+/// Prints spans to stderr with `filter` (or, for nothing said,
+/// `default`), and records what it took.
+fn install_subscriber(default: &'static str) {
+    let asked = config::env("RUST_LOG")
+        .ok()
+        .filter(|filter| !filter.is_empty())
+        .unwrap_or_else(|| default.to_owned());
+    // A filter this build can't parse falls back to the default rather than
+    // leaving the process with no subscriber at all.
+    let (taken, filter) = match tracing_subscriber::EnvFilter::try_new(&asked) {
+        Ok(filter) => (asked, filter),
+        Err(_) => (default.to_owned(), default.into()),
+    };
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .with_ansi(std::io::stderr().is_terminal())
+        .init();
+    drop(FILTER.set(taken));
+}
+
 fn run_main() -> ExitCode {
-    // Traces to a local OpenTelemetry collector, only when asked for.
+    // Traces to a local OpenTelemetry collector, only when asked for: the
+    // environment, else `config.toml`'s `telemetry = true` (so the app's
+    // Finder-launched daemon needs no terminal).
+    let paths = Paths::get();
+    let (setting, config) = (
+        config::env("OTEL_EXPORTER_OTLP_ENDPOINT").ok(),
+        config::Config::load(&paths.config).unwrap_or_default(),
+    );
     telemetry::start(
         "deadbolt",
         &client::version(),
-        config::env("OTEL_EXPORTER_OTLP_ENDPOINT")
-            .ok()
-            .as_deref()
-            .and_then(telemetry::endpoint),
+        config::telemetry_endpoint(&config, setting.as_deref()),
     );
     let mut args: Vec<std::ffi::OsString> = std::env::args_os().collect();
     // `deadbolt ui [flags]` is `deadbolt-ui [flags]`, the app's own program.
@@ -509,14 +572,13 @@ fn run_main() -> ExitCode {
     if !daemon && !matches!(cli.command, Commands::BrowserHost { .. }) {
         sigpipe::reset();
     }
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| if daemon { "warn,deadbolt=info" } else { "warn" }.into()),
-        )
-        .with_writer(std::io::stderr)
-        .with_ansi(std::io::stderr().is_terminal())
-        .init();
+    // The daemon also says what each sync session did (`deadbolt_net=info`):
+    // peers, outcomes and counts, never a value anyone stored.
+    install_subscriber(if daemon {
+        "warn,deadbolt=info,deadbolt_net=info"
+    } else {
+        "warn"
+    });
     let runtime = match tokio::runtime::Runtime::new() {
         Ok(runtime) => runtime,
         Err(error) => {
@@ -664,19 +726,15 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             println!("{}", if stopped { "stopped" } else { "not running" });
         }
         Commands::Debug(DebugCommand::Daemon {
-            command: None | Some(DaemonCommand::Status),
-        }) => match client::running(&paths).await {
-            Some(daemon) => {
-                println!("running pid {} version {}", daemon.pid, daemon.version);
-                if let Some(status) = client::status(&paths).await {
-                    println!("{}", lock_state(&status));
-                }
-            }
-            None => {
-                println!("not running");
-                return Ok(ExitCode::FAILURE);
-            }
-        },
+            command: None | Some(DaemonCommand::Status { json: false }),
+        }) => return debug::daemon_status(&paths, false).await,
+        Commands::Debug(DebugCommand::Daemon {
+            command: Some(DaemonCommand::Status { json: true }),
+        }) => return debug::daemon_status(&paths, true).await,
+        Commands::Debug(DebugCommand::Telemetry { command }) => {
+            debug::telemetry(&paths, command)?;
+        }
+        Commands::Debug(DebugCommand::Logs { lines }) => debug::logs(&paths, lines)?,
         Commands::TouchId { command } => {
             let status = client::ensure_running(&paths).await?;
             match command.unwrap_or(TouchIdCommand::Status) {
@@ -1109,7 +1167,7 @@ fn vault_line(vault: &VaultInfo) -> String {
     line
 }
 
-fn lock_state(status: &Status) -> String {
+pub(crate) fn lock_state(status: &Status) -> String {
     if !status.initialized {
         "not set up".into()
     } else if !status.unlocked {

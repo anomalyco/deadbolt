@@ -11,8 +11,39 @@ use super::{
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Request {
     pub v: u32,
+    /// Where the client's span sits, so the daemon's joins its trace.
+    /// Additive: a request from or to a build without it drops the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trace: Option<TraceParent>,
     #[serde(flatten)]
     pub command: Command,
+}
+
+/// A span's place in its trace: the 16-byte trace id and 8-byte span id,
+/// hex, so a client and the daemon record one trace. Only ids: nothing a
+/// request carried.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TraceParent {
+    pub trace_id: String,
+    pub span_id: String,
+}
+
+impl TraceParent {
+    pub fn new(trace_id: u128, span_id: u64) -> Self {
+        Self {
+            trace_id: format!("{trace_id:032x}"),
+            span_id: format!("{span_id:016x}"),
+        }
+    }
+
+    /// The ids, when both are the hex of the length OTLP gives them and
+    /// neither is zero (an id OTLP calls invalid).
+    pub fn parts(&self) -> Option<(u128, u64)> {
+        let trace = u128::from_str_radix(&self.trace_id, 16).ok()?;
+        let span = u64::from_str_radix(&self.span_id, 16).ok()?;
+        (self.trace_id.len() == 32 && self.span_id.len() == 16 && trace != 0 && span != 0)
+            .then_some((trace, span))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -146,6 +146,7 @@ fn import_reports_read_as_lines() {
 fn app_activate_and_its_replies_are_flat_json_lines() {
     let request = serde_json::to_string(&Request {
         v: PROTOCOL_VERSION,
+        trace: None,
         command: Command::AppActivate {
             token: Some("launcher-token".into()),
         },
@@ -172,6 +173,7 @@ fn app_activate_and_its_replies_are_flat_json_lines() {
 fn watch_round_trips_as_flat_json_lines() {
     let request = serde_json::to_string(&Request {
         v: PROTOCOL_VERSION,
+        trace: None,
         command: Command::Watch { app: true },
     })
     .unwrap();
@@ -228,6 +230,7 @@ fn watch_round_trips_as_flat_json_lines() {
 fn a_status_request_is_just_its_version_and_command() {
     let line = serde_json::to_string(&Request {
         v: PROTOCOL_VERSION,
+        trace: None,
         command: Command::Status,
     })
     .unwrap();
@@ -264,6 +267,7 @@ fn an_item_set_carries_its_unset_fields() {
 fn generate_round_trips() {
     let request = serde_json::to_string(&Request {
         v: PROTOCOL_VERSION,
+        trace: None,
         command: Command::Generate {
             length: 20,
             symbols: false,
@@ -479,6 +483,61 @@ fn every_command_has_a_policy() {
     assert!(!format!("{setup:?}").contains("hunter22"));
 }
 
+/// A client's span joins the daemon's trace through `Request.trace`: the
+/// ids round-trip, a request without one is the plain line, and a malformed
+/// parent is refused rather than becoming trace id zero.
+#[test]
+fn a_trace_parent_round_trips_and_stays_optional() {
+    let parent = TraceParent::new(0x0af7651916cd43dd8448eb211c80319c, 0xb7ad6b7169203331);
+    assert_eq!(parent.trace_id, "0af7651916cd43dd8448eb211c80319c");
+    assert_eq!(parent.span_id, "b7ad6b7169203331");
+    assert_eq!(
+        parent.parts(),
+        Some((0x0af7651916cd43dd8448eb211c80319c, 0xb7ad6b7169203331))
+    );
+
+    let request = serde_json::to_string(&Request {
+        v: PROTOCOL_VERSION,
+        trace: Some(parent.clone()),
+        command: Command::Status,
+    })
+    .unwrap();
+    let back: Request = serde_json::from_str(&request).unwrap();
+    assert_eq!(back.trace, Some(parent));
+    assert_eq!(back.command.name(), "status");
+
+    // No trace in, no field out: an older build reads the same line.
+    let plain = serde_json::to_string(&Request {
+        v: PROTOCOL_VERSION,
+        trace: None,
+        command: Command::Status,
+    })
+    .unwrap();
+    assert_eq!(
+        plain,
+        format!(r#"{{"v":{PROTOCOL_VERSION},"cmd":"status"}}"#)
+    );
+    assert!(
+        serde_json::from_str::<Request>(&plain)
+            .unwrap()
+            .trace
+            .is_none()
+    );
+
+    for (trace_id, span_id) in [
+        ("0", "b7ad6b7169203331"),
+        ("0af7651916cd43dd8448eb211c80319c", "0"),
+        ("0af7651916cd43dd8448eb211c8031", "b7ad6b7169203331"),
+        ("not-hex", "b7ad6b7169203331"),
+    ] {
+        let bad = TraceParent {
+            trace_id: trace_id.into(),
+            span_id: span_id.into(),
+        };
+        assert_eq!(bad.parts(), None, "{bad:?}");
+    }
+}
+
 /// Names in logs and traces are the wire's own.
 #[test]
 fn names_match_the_wire() {
@@ -498,6 +557,14 @@ fn names_match_the_wire() {
         ErrorCode::Failed,
     ] {
         assert_eq!(serde_json::to_value(code).unwrap(), code.name());
+    }
+    for class in [
+        CallerClass::App,
+        CallerClass::BrowserHost,
+        CallerClass::AutoFill,
+        CallerClass::Caller,
+    ] {
+        assert_eq!(serde_json::to_value(class).unwrap(), class.name());
     }
     for json in [
         r#"{"cmd":"status"}"#,

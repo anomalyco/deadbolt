@@ -108,3 +108,20 @@ pub enum RemoteAnomaly {
     /// the store's frames there.
     SelfRollback(SelfRollback),
 }
+
+impl RemoteAnomaly {
+    /// The anomaly's fixed kind, for a log line or a span attribute: the
+    /// description a person reads can name an object's path.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::RemoteRegressed { .. } => "remote-regressed",
+            Self::Withheld { .. } => "withheld",
+            Self::StreamHole { .. } => "stream-hole",
+            Self::StreamGap { .. } => "stream-gap",
+            Self::ChainBroken { .. } => "chain-broken",
+            Self::FraudWiped { .. } => "fraud-wiped",
+            Self::Mismatched { .. } => "mismatched",
+            Self::SelfRollback(_) => "self-rollback",
+        }
+    }
+}

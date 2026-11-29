@@ -189,6 +189,7 @@ impl AutofillDaemonHarness {
     fn send_as_app(&self, command: DaemonCommand) -> Message {
         let mut payload = serde_json::to_string(&Request {
             v: PROTOCOL_VERSION,
+            trace: None,
             command,
         })
         .unwrap();
@@ -219,6 +220,7 @@ impl Drop for AutofillDaemonHarness {
         if self.control_socket.exists() {
             let mut payload = serde_json::to_string(&Request {
                 v: PROTOCOL_VERSION,
+                trace: None,
                 command: DaemonCommand::Stop,
             })
             .unwrap();

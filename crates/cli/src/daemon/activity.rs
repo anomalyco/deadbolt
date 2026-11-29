@@ -10,11 +10,12 @@ use crate::disk::{Budget, Dropped};
 use crate::lock;
 use anyhow::Result;
 use deadbolt_client::peer::Peer;
-use tracing::warn;
+use deadbolt_client::telemetry::Ctx;
+use tracing::{debug, warn};
 
 pub use deadbolt_engine::activity::{KEEP_SECS, Ledger, draft, ledger, reported};
 
-use super::commands::ReqCtx;
+use super::commands::{ReqCtx, error_code};
 use super::{Conversation, Daemon, caller, fail, session};
 use crate::protocol::{
     ActivityEntry, CallerClass, CallerInfo, Command, ErrorCode, Outcome, Reply, Request, Tier,
@@ -61,6 +62,16 @@ impl Daemon {
             .unwrap_or_else(|_| caller::nobody());
         let draft = draft(&request.command, caller.class);
         let command = request.command;
+        // Fixed labels only (the command's name, the caller's class, the
+        // socket, the code): never a value the request carried.
+        let name = command.name();
+        let class = caller.class.name();
+        let started = std::time::Instant::now();
+        let trace = request
+            .trace
+            .as_ref()
+            .and_then(deadbolt_proto::daemon::TraceParent::parts)
+            .map(|(trace, span)| Ctx::from_parts(trace, span));
         // A run's screen answers what it stops; a refusal there (a process
         // inside a run reaching for a secret) is an entry, its own runs'
         // registrations aren't.
@@ -78,6 +89,8 @@ impl Daemon {
             conv,
             caller: &caller,
             can_show_kits: caller.class != CallerClass::AutoFill,
+            trace,
+            socket: socket.label(),
         };
         let mut result = match screened {
             Some(result) => result,
@@ -95,6 +108,34 @@ impl Daemon {
                 }
             }
         };
+        // One line per failed request, and only when it failed: the
+        // command, its code, who asked, the socket, how long it took. An
+        // expected refusal (the store is locked) is a debug line; anything
+        // else is a warning. The error's own text stays out: it can quote
+        // what someone typed or an item's title.
+        if let Err(error) = &result {
+            let code = error_code(error);
+            let elapsed_ms = started.elapsed().as_millis() as u64;
+            if code == ErrorCode::Locked.name() {
+                debug!(
+                    command = name,
+                    code,
+                    caller = class,
+                    socket = ctx.socket,
+                    elapsed_ms,
+                    "command refused: locked"
+                );
+            } else {
+                warn!(
+                    command = name,
+                    code,
+                    caller = class,
+                    socket = ctx.socket,
+                    elapsed_ms,
+                    "command failed"
+                );
+            }
+        }
         ledger::bound_caller(&mut caller);
         if let Ok(Reply::Status(status)) = &mut result {
             status.caller = caller.clone();
@@ -287,6 +328,7 @@ mod tests {
         let (server, mut client) = UnixStream::pair().unwrap();
         let mut line = serde_json::to_vec(&Request {
             v: PROTOCOL_VERSION,
+            trace: None,
             command,
         })
         .unwrap();
@@ -671,6 +713,7 @@ mod tests {
         let (server, mut client) = UnixStream::pair().unwrap();
         let mut line = serde_json::to_vec(&Request {
             v: PROTOCOL_VERSION,
+            trace: None,
             command: Command::ItemNew {
                 vault: None,
                 kind: "note".into(),
@@ -696,6 +739,7 @@ mod tests {
         let (server, client) = UnixStream::pair().unwrap();
         let mut line = serde_json::to_vec(&Request {
             v: PROTOCOL_VERSION,
+            trace: None,
             command: Command::ItemGet {
                 vault: None,
                 query: vec!["big".into()],

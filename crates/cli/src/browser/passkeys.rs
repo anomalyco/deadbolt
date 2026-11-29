@@ -86,7 +86,7 @@ pub async fn list(paths: &Paths, list: PasskeyList) -> Result<Body, Refusal> {
     )
     .await?
     else {
-        return Err(unexpected());
+        return Err(unexpected("passkey-list"));
     };
     Ok(Body::Passkeys(Passkeys {
         rp_id,
@@ -174,7 +174,7 @@ async fn ceremony(paths: &Paths, command: Command) -> Result<Body, Refusal> {
             user_handle,
             verified,
         })),
-        _ => Err(unexpected()),
+        _ => Err(unexpected("passkey-ceremony")),
     }
 }
 
@@ -213,7 +213,10 @@ impl Ceremonies {
         }
         let paths = paths.clone();
         let frames = frames.clone();
-        let task = tokio::spawn(async move {
+        // The connection's span carries into the task, so the ceremony's
+        // daemon request joins its trace.
+        let ctx = deadbolt_client::telemetry::current();
+        let task = tokio::spawn(deadbolt_client::telemetry::scope(ctx, async move {
             let body = ceremony(&paths, command)
                 .await
                 .unwrap_or_else(Refusal::body);
@@ -221,7 +224,7 @@ impl Ceremonies {
             if let Ok(frame) = encode(&envelope) {
                 drop(frames.send(frame).await);
             }
-        });
+        }));
         self.running.insert(key, task.abort_handle());
         Ok(())
     }
