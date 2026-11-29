@@ -142,7 +142,6 @@ thread_local! {
 }
 
 #[derive(Debug, Default, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct Config {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unlock_timeout: Option<String>,
@@ -165,7 +164,6 @@ pub struct Config {
 
 /// An unpacked extension `deadbolt update` keeps current.
 #[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct ExtensionDir {
     pub dir: PathBuf,
 }
@@ -561,18 +559,32 @@ mod tests {
         assert_eq!(Config::load(&path).unwrap().extensions, [other]);
     }
 
-    /// A retired setting is a typo now: the file is refused, not silently
-    /// half-read.
+    /// Retired or future settings in `config.toml` never brick unlock or
+    /// `deadbolt update`: known settings load cleanly and unknown keys are
+    /// dropped on the next write.
     #[test]
-    fn retired_and_unknown_settings_are_refused() {
-        for text in [
-            "extension_dir = \"/ext\"\n",
-            "[[extensions]]\ndir = \"/ext\"\nbuild = \"native\"\n",
-            "ssh_agent = true\n",
-            "breach_check = true\n",
-        ] {
-            assert!(Config::parse(text).is_err(), "{text:?}");
-        }
+    fn unknown_settings_are_ignored_and_dropped_on_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("deadbolt/config.toml");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            "touch_id = true\nextension_build = \"standalone\"\nssh_agent = true\n\n[[extensions]]\ndir = \"/ext\"\nbuild = \"native\"\n",
+        )
+        .unwrap();
+        let cfg = Config::load(&path).unwrap();
+        assert!(cfg.touch_id());
+        assert_eq!(cfg.extensions, vec![ExtensionDir::new("/ext".into())]);
+
+        set_touch_id(&path, false).unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(!saved.contains("extension_build"), "{saved}");
+        assert!(!saved.contains("ssh_agent"), "{saved}");
+        assert!(!saved.contains("build ="), "{saved}");
+        assert_eq!(
+            Config::load(&path).unwrap().extensions,
+            vec![ExtensionDir::new("/ext".into())]
+        );
     }
 
     #[test]
