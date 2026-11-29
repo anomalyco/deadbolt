@@ -36,7 +36,6 @@ pub use checkpoint::{
 };
 pub use clock::{
     Causality, DeltaClock, Dot, VectorClock, compare, diff_clock, frame_clock, happened_before,
-    tie_break,
 };
 pub use codec::{
     MemberBody, MemberOp, Rewrap, Rotate, member_body_wire_len, member_op_wire_len,

@@ -8,6 +8,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use deadbolt_core::ItemId;
 use deadbolt_pack::FsBlocks;
 use deadbolt_pack::blocks::FsReader;
 use zeroize::Zeroizing;
@@ -108,8 +109,15 @@ impl ViewerHandle {
 
     /// Records that an item was filled, for the app's "last used".
     pub fn touch_used(&self, item_id: String, used_unix: u64, now_ms: u64) -> Result<String> {
-        crate::item::parse_item_id(&item_id)?;
-        self.queue(&OutboxMutation::TouchUsed { item_id, used_unix }, now_ms)
+        let id = ItemId::from_hex(&item_id.to_ascii_lowercase())
+            .ok_or_else(|| crate::error::ViewerError::invalid("an item id is 32 hex digits"))?;
+        self.queue(
+            &OutboxMutation::TouchUsed {
+                item_id: id.to_string(),
+                used_unix,
+            },
+            now_ms,
+        )
     }
 }
 

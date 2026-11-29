@@ -132,10 +132,7 @@ impl Engine {
         if !held.verify_base(&checkpoint, &pack, sealed) {
             bail!("the checkpoint is disputed, no longer counts, or does not commit to that pack");
         }
-        if self.store().keeps_packs() && self.store().install_pack(vault, sealed).is_err() {
-            let fresh = self.store().seal_pack(&pack, site)?;
-            self.store().install_pack(vault, &fresh)?;
-        }
+        crate::store::install_or_reseal(self.store(), vault, &pack, sealed, site)?;
         self.vaults
             .get_mut(&vault)
             .context("vault not held")?
@@ -184,10 +181,7 @@ impl Engine {
                     "the checkpoint is disputed, no longer counts, or does not commit to that pack"
                 );
             }
-            if self.store().keeps_packs() && self.store().install_pack(id, &sealed).is_err() {
-                let fresh = self.store().seal_pack(&pack, &site)?;
-                self.store().install_pack(id, &fresh)?;
-            }
+            crate::store::install_or_reseal(self.store(), id, &pack, &sealed, &site)?;
             vault.set_base(checkpoint, pack);
         }
         let result = self.store.append(id, &mut frames.iter());

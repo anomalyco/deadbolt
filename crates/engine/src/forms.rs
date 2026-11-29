@@ -9,11 +9,11 @@
 use std::collections::BTreeMap;
 
 use anyhow::Result;
-use deadbolt_core::{Item, ItemId, VaultId, forms};
-use deadbolt_proto::daemon::{ErrorCode, FormCard, FormIdentity, FormKind, LoginRef, Secret};
+use deadbolt_core::{Item, forms};
+use deadbolt_proto::daemon::{FormCard, FormIdentity, FormKind, LoginRef, Secret};
 
-use crate::autofill::{login_ref, site};
-use crate::{Engine, fail, unhex};
+use crate::Engine;
+use crate::autofill::{login_ref, resolve, site};
 
 /// The identities and cards a form on the page at `origin` can be filled
 /// from, by title. The shared core owns listing metadata and field rules.
@@ -58,15 +58,7 @@ pub fn list(
 /// fields asked checked against its kind's form fields.
 pub fn find(s: &Engine, origin: &str, target: &LoginRef, fields: &[String]) -> Result<Item> {
     site(origin)?;
-    let not_found = || fail(ErrorCode::NotFound, "no such identity or card");
-    let vault = VaultId::from_bytes(unhex(&target.vault).map_err(|_| not_found())?);
-    let id = ItemId::from_bytes(unhex(&target.item).map_err(|_| not_found())?);
-    let item = s
-        .vaults
-        .get(&vault)
-        .and_then(|v| v.item(&id))
-        .filter(|item| !item.deleted && matches!(item.kind.as_str(), "identity" | "card"))
-        .ok_or_else(not_found)?;
+    let (_, item) = resolve(s, target, &["identity", "card"], "no such identity or card")?;
     forms::validate(&item, fields)?;
     Ok(item)
 }

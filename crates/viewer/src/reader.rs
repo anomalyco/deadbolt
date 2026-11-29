@@ -15,6 +15,7 @@
 
 use std::path::Path;
 
+use deadbolt_core::ItemId;
 use deadbolt_core::site;
 use deadbolt_pack::names::{GEN_PREFIX, GEN_SUFFIX, parse_numbered};
 use deadbolt_pack::pack::{ItemRef, PackIndex};
@@ -24,7 +25,7 @@ use crate::bundle::ViewerKeyBundle;
 use crate::error::{Result, ViewerError};
 use deadbolt_core::v2::pack::{ItemHead, ItemSecret};
 
-use crate::item::{ViewerHit, ViewerSecret, item_key, parse_item_id, rp_key, site_key, sites_of};
+use crate::item::{ViewerHit, ViewerSecret, item_key, rp_key, site_key, sites_of};
 
 /// One pack generation, open for lookups and fills.
 pub struct PackViewer<R> {
@@ -188,40 +189,41 @@ impl<R: BlockReader> PackViewer<R> {
     /// One item's Head, by its 32-hex-digit id.
     pub fn lookup_item(&self, item_id: &str) -> Result<Option<ViewerHit>> {
         self.ensure_live()?;
-        let id = parse_item_id(item_id)?;
-        for item in self.refs(&item_key(&id)) {
-            // A deleted Head (or one that is no autofill item) is no hit:
-            // another entry filed under the same key may still be.
-            let Some(hit) = self.head(&item)? else {
-                continue;
-            };
-            if hit.item_id == crate::item::hex_id(&id) {
-                return Ok(Some(hit));
-            }
-        }
-        Ok(None)
+        let id = ItemId::from_hex(&item_id.to_ascii_lowercase())
+            .ok_or_else(|| ViewerError::invalid("an item id is 32 hex digits"))?;
+        Ok(self.live_head(id)?.map(|(_, hit)| hit))
     }
 
     /// One item's Secret, after checking its Head is live and autofillable.
     pub fn fill_secret(&self, item_id: &str) -> Result<ViewerSecret> {
         self.ensure_live()?;
-        let id = parse_item_id(item_id)?;
-        for item in self.refs(&item_key(&id)) {
-            // A Head that isn't shown (a deleted item) is no fill: another
-            // entry filed under the same key may still be.
+        let id = ItemId::from_hex(&item_id.to_ascii_lowercase())
+            .ok_or_else(|| ViewerError::invalid("an item id is 32 hex digits"))?;
+        let Some((item, _)) = self.live_head(id)? else {
+            return Err(ViewerError::NotFound);
+        };
+        let plain = self.reader.read_secret(&self.keys, &item)?;
+        let secret = ItemSecret::decode(&plain).map_err(corrupt)?;
+        if *secret.id.as_bytes() == *id.as_bytes() {
+            return Ok(ViewerSecret::from_record(&secret));
+        }
+        Err(ViewerError::NotFound)
+    }
+
+    /// The live Head that names the item `id`, with the index entry holding
+    /// it. A deleted Head (or one that is no autofill item) is no hit:
+    /// another entry filed under the same key may still be.
+    fn live_head(&self, id: ItemId) -> Result<Option<(ItemRef, ViewerHit)>> {
+        let hex = id.to_string();
+        for item in self.refs(&item_key(id.as_bytes())) {
             let Some(hit) = self.head(&item)? else {
                 continue;
             };
-            if hit.item_id != crate::item::hex_id(&id) {
-                continue;
-            }
-            let plain = self.reader.read_secret(&self.keys, &item)?;
-            let secret = ItemSecret::decode(&plain).map_err(corrupt)?;
-            if *secret.id.as_bytes() == id {
-                return Ok(ViewerSecret::from_record(&secret));
+            if hit.item_id == hex {
+                return Ok(Some((item, hit)));
             }
         }
-        Err(ViewerError::NotFound)
+        Ok(None)
     }
 
     fn refs(&self, key: &[u8]) -> Vec<ItemRef> {

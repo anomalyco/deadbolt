@@ -113,16 +113,6 @@ impl FraudProof {
     pub fn proof_hash(&self) -> [u8; 32] {
         blake3::hash(&self.encode()).into()
     }
-
-    /// First witness (`id_a < id_b`).
-    pub const fn witness_a(&self) -> &FrameWitness {
-        &self.a
-    }
-
-    /// Second witness (`id_a < id_b`).
-    pub const fn witness_b(&self) -> &FrameWitness {
-        &self.b
-    }
 }
 
 fn validate_conflict(

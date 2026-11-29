@@ -7,7 +7,6 @@
 //!
 //! Reconstruction: `clock(f) = clock(prev) ⊔ dclock(f) ⊔ {f.author: f.seq + 1}`.
 
-use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 use crate::id::DeviceId;
@@ -70,11 +69,6 @@ impl VectorClock {
         for &(author, count) in delta.entries() {
             self.raise(author, count);
         }
-    }
-
-    /// True iff this clock is pointwise `>=` `other`.
-    pub fn dominates(&self, other: &Self) -> bool {
-        other.0.iter().all(|(a, &n)| self.get(a) >= n)
     }
 
     /// Canonical `(author, count)` entries in ascending author order.
@@ -243,9 +237,4 @@ pub fn compare(a: (&Dot, &VectorClock), b: (&Dot, &VectorClock)) -> Causality {
         (false, true) => Causality::After,
         _ => Causality::Concurrent,
     }
-}
-
-/// Deterministic total order for concurrent dots: `(author, seq, frame_id)`.
-pub fn tie_break(a: &Dot, b: &Dot) -> Ordering {
-    a.cmp(b)
 }

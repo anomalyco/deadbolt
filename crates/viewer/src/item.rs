@@ -102,25 +102,6 @@ impl fmt::Debug for ViewerSecret {
     }
 }
 
-/// 16 bytes from 32 hex digits, either case.
-pub(crate) fn parse_item_id(hex: &str) -> Result<[u8; 16]> {
-    let bytes = hex.as_bytes();
-    if bytes.len() != 32 {
-        return Err(ViewerError::invalid("an item id is 32 hex digits"));
-    }
-    let digit = |b: u8| {
-        char::from(b)
-            .to_digit(16)
-            .ok_or_else(|| ViewerError::invalid("an item id is 32 hex digits"))
-    };
-    let mut out = [0; 16];
-    for (i, pair) in bytes.as_chunks::<2>().0.iter().enumerate() {
-        out[i] = u8::try_from(digit(pair[0])? << 4 | digit(pair[1])?)
-            .map_err(|_| ViewerError::invalid("an item id is 32 hex digits"))?;
-    }
-    Ok(out)
-}
-
 /// The index key an item is filed under by id.
 pub fn item_key(id: &[u8; 16]) -> Vec<u8> {
     [b"item\0".as_slice(), id].concat()
@@ -140,9 +121,10 @@ pub fn rp_key(rp_id: &str) -> Vec<u8> {
 /// URL, and every site sharing its credentials by core's rule, so a login
 /// saved on `twitter.com` is filed and offered on `x.com` too.
 pub(crate) fn sites_of(hit: &ViewerHit) -> Vec<String> {
-    let mut out: Vec<String> = site::login_domains(hit.urls.iter().map(String::as_str))
+    let mut out: Vec<String> = hit
+        .urls
         .iter()
-        .map(|host| site::registrable_domain(host))
+        .filter_map(|url| site::url_site(url))
         .collect();
     for url in &hit.urls {
         out.extend(site::shared_sites(url));
@@ -160,10 +142,6 @@ fn urls_of(head: &ItemHead) -> Vec<String> {
         .filter(|v| v.kind == "url")
         .map(|v| v.value.clone())
         .collect()
-}
-
-pub(crate) fn hex_id(id: &[u8; 16]) -> String {
-    id.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 impl ViewerHit {
@@ -189,7 +167,7 @@ impl ViewerHit {
             .or_else(|| text("username").filter(|name| !name.is_empty()))
             .unwrap_or_else(|| kind.to_owned());
         Some(Self {
-            item_id: hex_id(head.id.as_bytes()),
+            item_id: head.id.to_string(),
             title,
             username: text("username"),
             // Only logins match saved URLs; passkeys match their relying party.
@@ -235,7 +213,7 @@ impl ViewerSecret {
             _ => None,
         };
         Self {
-            item_id: hex_id(secret.id.as_bytes()),
+            item_id: secret.id.to_string(),
             password: value("password"),
             totp,
             passkey,

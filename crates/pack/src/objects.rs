@@ -9,7 +9,6 @@
 //! so the lock-free iOS viewer can leave one.
 
 use crate::blocks::Blocks;
-use crate::crypto;
 use crate::error::{Error, Result};
 use crate::names::{self, OUTBOX_DIR, OUTBOX_SUFFIX};
 
@@ -41,13 +40,6 @@ pub fn get_blob<B: Blocks>(blocks: &B, hash: &[u8; 32]) -> Result<Vec<u8>> {
         return Err(Error::CorruptBlob { name });
     }
     Ok(bytes)
-}
-
-/// Leaves a sealed entry in the outbox and returns its name.
-pub fn put_outbox<B: Blocks>(blocks: &B, sealed: &[u8]) -> Result<String> {
-    let name = names::outbox(&crypto::random::<16>()?);
-    blocks.create_new(&name, sealed)?;
-    Ok(name)
 }
 
 /// Outbox entries, sorted by name.

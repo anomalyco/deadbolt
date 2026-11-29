@@ -11,7 +11,7 @@ use subtle::ConstantTimeEq;
 use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret as X25519StaticSecret};
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::id::{DeviceId, DeviceSecret, Signature, VaultId};
+use crate::id::{DeviceId, DeviceSecret, Signature, VaultId, bytes_type};
 
 /// Suite identifier for `X25519Wrap` (X25519 + BLAKE3 KDF + XChaCha20-Poly1305).
 pub const SUITE_X25519_WRAP: u8 = 1;
@@ -70,10 +70,6 @@ pub enum CryptoError {
     TransportKeyReusesSignKey,
 }
 
-fn hex(bytes: &[u8], f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    bytes.iter().try_for_each(|b| write!(f, "{b:02x}"))
-}
-
 pub(crate) fn random_bytes<const N: usize>() -> Result<[u8; N], CryptoError> {
     let mut out = [0u8; N];
     crate::rng::fill(&mut out).map_err(|_| CryptoError::Rng)?;
@@ -104,67 +100,25 @@ pub fn derive_frame_id(header_bytes: &[u8; 145], body_hash: &[u8; 32]) -> FrameI
     FrameId(kdf_bytes(CTX_FRAME_ID, &[header_bytes, body_hash]))
 }
 
-macro_rules! v2_bytes_type {
-    ($(#[$doc:meta])* $name:ident, $len:literal) => {
-        $(#[$doc])*
-        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-        pub struct $name([u8; $len]);
-
-        impl $name {
-            /// All-zero sentinel value.
-            pub const ZERO: Self = Self([0u8; $len]);
-
-            /// Wraps raw bytes.
-            pub const fn from_bytes(bytes: [u8; $len]) -> Self {
-                Self(bytes)
-            }
-
-            /// Returns the raw bytes.
-            pub const fn as_bytes(&self) -> &[u8; $len] {
-                &self.0
-            }
-
-            /// True iff all bytes are zero.
-            pub fn is_zero(&self) -> bool {
-                self.0 == [0u8; $len]
-            }
-        }
-
-        impl fmt::Display for $name {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                hex(&self.0, f)
-            }
-        }
-
-        impl fmt::Debug for $name {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                write!(f, concat!(stringify!($name), "("))?;
-                hex(&self.0, f)?;
-                write!(f, ")")
-            }
-        }
-    };
-}
-
-v2_bytes_type!(
+bytes_type!(
     /// Canonical identifier of a v2 frame: `KDF("frame id", hdr || BLAKE3(body))`.
     FrameId,
     32
 );
 
-v2_bytes_type!(
+bytes_type!(
     /// Epoch identifier: exact 1:1 bijection with the minting `Member` frame's `FrameId`.
     EpochId,
     32
 );
 
-v2_bytes_type!(
+bytes_type!(
     /// X25519 public key used for epoch key wrapping (`D_kem` or `R_kem`).
     KemPublic,
     32
 );
 
-v2_bytes_type!(
+bytes_type!(
     /// Transport Ed25519 public key (`D_net`), strictly separate from `DeviceId` (`D_sign`).
     NetPublic,
     32

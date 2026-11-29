@@ -54,7 +54,7 @@ const HEADER_LEN: usize = 8 + 8 + MAC_LEN + 4;
 /// The anchor's record of the newest commit: 56 bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RollbackToken {
-    pub commit_seq: u64,
+    pub seq: u64,
     pub prev_mac: Mac,
     pub cur_mac: Mac,
 }
@@ -64,7 +64,7 @@ impl RollbackToken {
 
     pub fn to_bytes(&self) -> [u8; Self::LEN] {
         let mut out = [0; Self::LEN];
-        out[..8].copy_from_slice(&self.commit_seq.to_be_bytes());
+        out[..8].copy_from_slice(&self.seq.to_be_bytes());
         out[8..8 + MAC_LEN].copy_from_slice(&self.prev_mac);
         out[8 + MAC_LEN..].copy_from_slice(&self.cur_mac);
         out
@@ -76,7 +76,7 @@ impl RollbackToken {
         }
         let mut cursor = Cursor { bytes };
         Some(Self {
-            commit_seq: u64::from_be_bytes(cursor.take()?),
+            seq: u64::from_be_bytes(cursor.take()?),
             prev_mac: cursor.take()?,
             cur_mac: cursor.take()?,
         })
@@ -173,23 +173,11 @@ impl DeviceRoot {
     }
 }
 
-/// One opened commit.
+/// One opened commit: its place in the anchor's chain and its plaintext.
 pub struct LocalState {
-    pub seq: u64,
-    pub prev_mac: Mac,
-    pub cur_mac: Mac,
+    pub token: RollbackToken,
     pub slots: Vec<u8>,
     pub body: Zeroizing<Vec<u8>>,
-}
-
-impl LocalState {
-    pub fn token(&self) -> RollbackToken {
-        RollbackToken {
-            commit_seq: self.seq,
-            prev_mac: self.prev_mac,
-            cur_mac: self.cur_mac,
-        }
-    }
 }
 
 fn aad(vault: &[u8; 32], seq: u64, prev_mac: &Mac, slots: &[u8]) -> Vec<u8> {
@@ -235,6 +223,65 @@ pub fn encode(
     Ok((file, cur_mac))
 }
 
+/// A local file's header and the parts its length words bound, read as far
+/// as its bytes go: a torn prefix and a complete commit share this one
+/// layout, so the crash rules can never disagree about it.
+struct Layout<'a> {
+    /// Whether the first eight bytes are the magic, once all of them are.
+    magic: Option<bool>,
+    seq: Option<u64>,
+    prev_mac: Option<Mac>,
+    /// The key slots' length, once its word is there.
+    slots_len: Option<usize>,
+    /// The key slots, once the header and all of them are there.
+    slots: Option<&'a [u8]>,
+    /// The sealed body's length and every byte after its length word, once
+    /// the slots are there.
+    tail: Option<(&'a [u8], usize)>,
+}
+
+impl<'a> Layout<'a> {
+    fn read(file: &'a [u8]) -> Self {
+        let magic = file.first_chunk::<8>().map(|m| *m == LOCAL_MAGIC);
+        let seq = file
+            .get(8..16)
+            .and_then(|b| b.try_into().ok())
+            .map(u64::from_be_bytes);
+        let prev_mac = file.get(16..16 + MAC_LEN).and_then(|b| b.try_into().ok());
+        let slots_len = file
+            .get(16 + MAC_LEN..HEADER_LEN)
+            .and_then(|b| b.try_into().ok())
+            .map(u32::from_be_bytes)
+            .and_then(|n| usize::try_from(n).ok());
+        let slots = slots_len.and_then(|len| {
+            let end = HEADER_LEN.checked_add(len)?;
+            file.get(HEADER_LEN..end)
+        });
+        let tail = slots.and_then(|slots| {
+            let rest = file.get(HEADER_LEN + slots.len()..)?;
+            let len = u32::from_be_bytes(*rest.first_chunk::<4>()?);
+            Some((rest.get(4..)?, usize::try_from(len).ok()?))
+        });
+        Self {
+            magic,
+            seq,
+            prev_mac,
+            slots_len,
+            slots,
+            tail,
+        }
+    }
+
+    /// The file's length once complete, once its slots and tail are there.
+    fn full_len(&self) -> Option<usize> {
+        let (_, sealed_len) = self.tail?;
+        HEADER_LEN
+            .checked_add(self.slots?.len())?
+            .checked_add(4)?
+            .checked_add(sealed_len)
+    }
+}
+
 /// Parses and opens one file that should hold commit `seq`.
 pub fn decode(
     name: &str,
@@ -244,37 +291,24 @@ pub fn decode(
     file: &[u8],
 ) -> Result<LocalState> {
     let corrupt = |reason| Error::corrupt_local(name, reason);
-    let mut cursor = Cursor { bytes: file };
-    if cursor.take::<8>() != Some(LOCAL_MAGIC) {
+    let layout = Layout::read(file);
+    if layout.magic != Some(true) {
         return Err(corrupt("bad magic"));
     }
-    let file_seq = cursor
-        .take()
-        .map(u64::from_be_bytes)
-        .ok_or_else(|| corrupt("short header"))?;
+    let file_seq = layout.seq.ok_or_else(|| corrupt("short header"))?;
     if file_seq != seq {
         return Err(corrupt("sequence does not match the name"));
     }
-    let prev_mac: Mac = cursor.take().ok_or_else(|| corrupt("short header"))?;
-    let slots_len = cursor
-        .take()
-        .map(u32::from_be_bytes)
-        .ok_or_else(|| corrupt("short header"))?;
-    let slots_len = usize::try_from(slots_len).map_err(|_| corrupt("key slots too large"))?;
-    let (slots, rest) = cursor
-        .bytes
-        .split_at_checked(slots_len)
-        .ok_or_else(|| corrupt("short key slots"))?;
-    let mut cursor = Cursor { bytes: rest };
-    let sealed_len = cursor
-        .take()
-        .map(u32::from_be_bytes)
-        .ok_or_else(|| corrupt("short sealed length"))?;
-    let sealed = cursor.bytes;
-    match usize::try_from(sealed_len).map(|len| len.cmp(&sealed.len())) {
-        Ok(Ordering::Equal) => {}
-        Ok(Ordering::Greater) | Err(_) => return Err(corrupt("short sealed body")),
-        Ok(Ordering::Less) => return Err(corrupt("bytes after the sealed body")),
+    let prev_mac = layout.prev_mac.ok_or_else(|| corrupt("short header"))?;
+    if layout.slots_len.is_none() {
+        return Err(corrupt("short header"));
+    }
+    let slots = layout.slots.ok_or_else(|| corrupt("short key slots"))?;
+    let (sealed, sealed_len) = layout.tail.ok_or_else(|| corrupt("short sealed length"))?;
+    match sealed_len.cmp(&sealed.len()) {
+        Ordering::Equal => {}
+        Ordering::Greater => return Err(corrupt("short sealed body")),
+        Ordering::Less => return Err(corrupt("bytes after the sealed body")),
     }
     if sealed.len() < SEAL_OVERHEAD {
         return Err(corrupt("sealed body too short"));
@@ -282,9 +316,11 @@ pub fn decode(
     // Every byte is present: from here a failure is a wrong key or tampering.
     let body = crypto::open(&root.seal, &aad(vault, seq, &prev_mac, slots), sealed)?;
     Ok(LocalState {
-        seq,
-        prev_mac,
-        cur_mac: mac(root, file),
+        token: RollbackToken {
+            seq,
+            prev_mac,
+            cur_mac: mac(root, file),
+        },
         slots: slots.to_vec(),
         body,
     })
@@ -293,18 +329,21 @@ pub fn decode(
 /// Whether `file` is a strict prefix of a commit-`seq` file: what a power
 /// cut during commit step 1 leaves behind.
 fn is_torn(seq: u64, file: &[u8]) -> bool {
-    let fixed = [LOCAL_MAGIC.as_slice(), &seq.to_be_bytes()].concat();
-    if !fixed.starts_with(&file[..file.len().min(fixed.len())]) {
+    let layout = Layout::read(file);
+    let magic = match layout.magic {
+        Some(ok) => ok,
+        None => LOCAL_MAGIC.starts_with(file),
+    };
+    if !magic {
         return false;
     }
-    let full_len = (|| {
-        let slots_len = u32::from_be_bytes(file.get(HEADER_LEN - 4..HEADER_LEN)?.try_into().ok()?);
-        let at = HEADER_LEN.checked_add(usize::try_from(slots_len).ok()?)?;
-        let sealed_len = u32::from_be_bytes(file.get(at..at.checked_add(4)?)?.try_into().ok()?);
-        at.checked_add(4)?
-            .checked_add(usize::try_from(sealed_len).ok()?)
-    })();
-    full_len.is_none_or(|len| file.len() < len)
+    match layout.seq {
+        Some(seen) if seen != seq => false,
+        Some(_) => layout.full_len().is_none_or(|len| file.len() < len),
+        None => seq
+            .to_be_bytes()
+            .starts_with(file.get(8..).unwrap_or_default()),
+    }
 }
 
 /// The key slots of the newest complete local state, read without any key:
@@ -326,21 +365,17 @@ pub fn peek_slots<B: Blocks>(blocks: &B) -> Result<Option<Vec<u8>>> {
         if is_torn(seq, &bytes) {
             continue;
         }
-        let mut cursor = Cursor { bytes: &bytes };
-        if cursor.take::<8>() != Some(LOCAL_MAGIC) {
+        let layout = Layout::read(&bytes);
+        if layout.magic != Some(true) {
             return Err(Error::corrupt_local(&name, "bad magic"));
         }
-        if cursor.take().map(u64::from_be_bytes) != Some(seq) {
+        if layout.seq != Some(seq) {
             return Err(Error::corrupt_local(
                 &name,
                 "sequence does not match the name",
             ));
         }
-        let slots = (|| {
-            let len = u32::from_be_bytes(bytes.get(HEADER_LEN - 4..HEADER_LEN)?.try_into().ok()?);
-            bytes.get(HEADER_LEN..HEADER_LEN.checked_add(usize::try_from(len).ok()?)?)
-        })();
-        return match slots {
+        return match layout.slots {
             Some(slots) => Ok(Some(slots.to_vec())),
             None => Err(Error::corrupt_local(&name, "short key slots")),
         };
@@ -404,7 +439,7 @@ pub fn open<B: Blocks, A: RollbackAnchor>(
         return match anchor.load()? {
             Some(token) => Err(Error::RollbackDetected {
                 disk: None,
-                anchor: token.commit_seq,
+                anchor: token.seq,
             }),
             None => {
                 for seq in torn {
@@ -415,27 +450,27 @@ pub fn open<B: Blocks, A: RollbackAnchor>(
         };
     };
     match anchor.load()? {
-        Some(token) if disk.seq == token.commit_seq && disk.cur_mac == token.cur_mac => {}
+        Some(token) if disk.token.seq == token.seq && disk.token.cur_mac == token.cur_mac => {}
         Some(token)
-            if Some(disk.seq) == token.commit_seq.checked_add(1)
-                && disk.prev_mac == token.cur_mac =>
+            if Some(disk.token.seq) == token.seq.checked_add(1)
+                && disk.token.prev_mac == token.cur_mac =>
         {
             // Power cut between commit steps 1 and 2: finish step 2.
-            anchor.store(&disk.token())?;
+            anchor.store(&disk.token)?;
         }
         Some(token) => {
             return Err(Error::RollbackDetected {
-                disk: Some(disk.seq),
-                anchor: token.commit_seq,
+                disk: Some(disk.token.seq),
+                anchor: token.seq,
             });
         }
         // A fresh keystore (or none): start anchoring from here.
-        None => anchor.store(&disk.token())?,
+        None => anchor.store(&disk.token)?,
     }
     for seq in torn.into_iter().chain(unreadable) {
         blocks.delete(&local_sealed(seq))?;
     }
-    for &seq in present.iter().filter(|&&seq| seq < disk.seq) {
+    for &seq in present.iter().filter(|&&seq| seq < disk.token.seq) {
         blocks.delete(&local_sealed(seq))?;
     }
     Ok(Some(disk))
@@ -456,23 +491,26 @@ pub fn commit<B: Blocks, A: RollbackAnchor>(
 ) -> Result<LocalState> {
     let (seq, prev_mac) = match prev {
         Some(prev) => (
-            prev.seq
+            prev.token
+                .seq
                 .checked_add(1)
                 .ok_or(Error::InvalidInput("commit sequence overflow"))?,
-            prev.cur_mac,
+            prev.token.cur_mac,
         ),
         None => (1, [0; MAC_LEN]),
     };
     let (file, cur_mac) = encode(vault, root, seq, &prev_mac, slots, body)?;
     blocks.create_new(&local_sealed(seq), &file)?;
     let state = LocalState {
-        seq,
-        prev_mac,
-        cur_mac,
+        token: RollbackToken {
+            seq,
+            prev_mac,
+            cur_mac,
+        },
         slots: slots.to_vec(),
         body: Zeroizing::new(body.to_vec()),
     };
-    anchor.store(&state.token())?;
+    anchor.store(&state.token)?;
     // Best effort: open deletes any superseded file this misses.
     let older = numbered(blocks, LOCAL_PREFIX, LOCAL_SUFFIX).unwrap_or_default();
     for old in older.into_iter().filter(|&old| old < seq) {

@@ -772,19 +772,19 @@ mod tests {
                 assert_eq!(info.name, "personal");
                 assert_eq!(loaded.id, b_dev);
                 assert_eq!(
-                    loaded.peer(&peer.id()).unwrap().addr.as_ref(),
+                    loaded.peer(&peer.id()).unwrap().hint.addr.as_ref(),
                     Some(&peer_addr)
                 );
                 drop(loaded);
                 let reopened = Loaded::open(&store, b"pass").unwrap();
                 assert!(reopened.vaults.contains_key(&vault));
                 assert_eq!(
-                    reopened.peer(&peer.id()).unwrap().addr.as_ref(),
+                    reopened.peer(&peer.id()).unwrap().hint.addr.as_ref(),
                     Some(&peer_addr)
                 );
                 assert_eq!(reopened.meta.device_name, "beta");
                 assert_eq!(
-                    reopened.peer(&dev(&a)).unwrap().name.as_deref(),
+                    reopened.peer(&dev(&a)).unwrap().hint.name.as_deref(),
                     Some("alpha")
                 );
             } else {

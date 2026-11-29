@@ -13,7 +13,7 @@ use std::fmt;
 
 use anyhow::{Result, bail};
 use subtle::ConstantTimeEq;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::Clock;
 
@@ -21,27 +21,20 @@ use crate::Clock;
 pub const MAX_GRANTS: usize = 1024;
 
 /// A capability's id: 32 random bytes, wiped on drop.
-#[derive(Clone)]
-pub struct CapId([u8; 32]);
-
-impl Drop for CapId {
-    fn drop(&mut self) {
-        self.0.zeroize();
-    }
-}
+#[derive(Clone, Zeroize)]
+pub struct CapId(Zeroizing<[u8; 32]>);
 
 impl CapId {
     /// A fresh random id.
     pub fn random() -> Result<Self> {
-        let mut bytes = [0u8; 32];
-        getrandom::fill(&mut bytes).map_err(|e| anyhow::anyhow!("drawing a capability id: {e}"))?;
-        let id = Self(bytes);
-        bytes.zeroize();
-        Ok(id)
+        let mut bytes = Zeroizing::new([0u8; 32]);
+        getrandom::fill(&mut *bytes)
+            .map_err(|e| anyhow::anyhow!("drawing a capability id: {e}"))?;
+        Ok(Self(bytes))
     }
 
     pub fn from_bytes(bytes: [u8; 32]) -> Self {
-        Self(bytes)
+        Self(Zeroizing::new(bytes))
     }
 
     pub fn as_bytes(&self) -> &[u8; 32] {
@@ -51,7 +44,7 @@ impl CapId {
 
 impl PartialEq for CapId {
     fn eq(&self, other: &Self) -> bool {
-        self.0.ct_eq(&other.0).into()
+        self.0.ct_eq(&*other.0).into()
     }
 }
 
@@ -251,7 +244,7 @@ impl CapTable {
     fn find(&self, id: &CapId) -> Option<usize> {
         let mut found = None;
         for (index, grant) in self.grants.iter().enumerate() {
-            if bool::from(grant.id.0.ct_eq(&id.0)) {
+            if bool::from(grant.id.0.ct_eq(&*id.0)) {
                 found = Some(index);
             }
         }
@@ -302,13 +295,6 @@ impl CapTable {
             .is_some()
     }
 
-    /// Ends every grant minted for `subject`; how many.
-    pub fn revoke_subject(&mut self, subject: &str) -> usize {
-        let before = self.grants.len();
-        self.grants.retain(|grant| grant.subject != subject);
-        before - self.grants.len()
-    }
-
     /// Ends every grant, as the device locks. The ids are wiped as they drop.
     pub fn clear(&mut self) {
         self.grants.clear();
@@ -318,12 +304,6 @@ impl CapTable {
     pub fn prune(&mut self, clock: &dyn Clock) {
         let now = now_ms(clock);
         self.grants.retain(|grant| grant.live(now));
-    }
-
-    /// The grants still usable now.
-    pub fn active_count(&self, clock: &dyn Clock) -> usize {
-        let now = now_ms(clock);
-        self.grants.iter().filter(|grant| grant.live(now)).count()
     }
 }
 
@@ -370,11 +350,11 @@ mod tests {
                 GestureKind::CliForeground,
             )
             .unwrap();
-        assert_eq!(caps.active_count(&at(0)), 1);
+        assert_eq!(caps.grants.len(), 1);
         let audit = caps.authorize(&at(999), &id, &CapCheck::Meta).unwrap();
         assert_eq!((audit.uses, audit.remaining), (1, None));
         assert_eq!(audit.minted_by, GestureKind::CliForeground);
-        assert_eq!(caps.active_count(&at(1_000)), 0);
+        assert!(caps.grants.iter().all(|g| !g.live(now_ms(&at(1_000)))));
         assert_eq!(
             caps.authorize(&at(1_000), &id, &CapCheck::Meta),
             Err(CapError::Expired)
@@ -400,7 +380,7 @@ mod tests {
             )
             .unwrap();
         assert!(caps.authorize(&at(10_500), &id, &CapCheck::Meta).is_ok());
-        assert_eq!(caps.active_count(&at(9_999)), 0);
+        assert!(caps.grants.iter().all(|g| !g.live(now_ms(&at(9_999)))));
         assert_eq!(
             caps.authorize(&at(9_999), &id, &CapCheck::Meta),
             Err(CapError::Expired)
@@ -421,7 +401,7 @@ mod tests {
         let check = reveal_check(&["deadbolt://GitHub/token"]);
         let audit = caps.authorize(&at(1), &id, &check).unwrap();
         assert_eq!((audit.uses, audit.remaining), (1, Some(0)));
-        assert_eq!(caps.active_count(&at(1)), 0);
+        assert!(caps.grants.is_empty());
         assert_eq!(caps.authorize(&at(2), &id, &check), Err(CapError::Invalid));
     }
 
@@ -515,7 +495,7 @@ mod tests {
         };
         assert_eq!(caps.authorize(&clock, &a, &CapCheck::Use(sign)), mismatch);
         // A mismatch spends no use.
-        assert_eq!(caps.active_count(&clock), 3);
+        assert_eq!(caps.grants.len(), 3);
     }
 
     #[test]
@@ -534,12 +514,14 @@ mod tests {
         let b = caps
             .mint(&clock, CapVerb::Meta, "two", 60_000, None, gesture)
             .unwrap();
-        caps.mint(&clock, CapVerb::Meta, "two", 60_000, None, gesture)
+        let c = caps
+            .mint(&clock, CapVerb::Meta, "two", 60_000, None, gesture)
             .unwrap();
         assert_ne!(a, b);
         assert!(caps.revoke(&a));
         assert!(!caps.revoke(&a));
-        assert_eq!(caps.revoke_subject("two"), 2);
+        assert!(caps.revoke(&b));
+        assert!(caps.revoke(&c));
         assert_eq!(
             caps.authorize(&clock, &b, &CapCheck::Meta),
             Err(CapError::Invalid)
@@ -573,7 +555,7 @@ mod tests {
             )
             .unwrap();
         engine.lock();
-        assert_eq!(engine.caps.active_count(&clock), 0);
+        assert!(engine.caps.grants.is_empty());
         assert_eq!(
             engine.caps.authorize(&clock, &id, &CapCheck::Meta),
             Err(CapError::Invalid)

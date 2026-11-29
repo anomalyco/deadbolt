@@ -32,12 +32,12 @@ pub mod ssh_keys;
 pub mod state;
 pub mod store;
 
-use data_encoding::HEXLOWER;
 use deadbolt_proto::daemon::{DaemonError, ErrorCode};
 
 pub use clock::Clock;
+pub use deadbolt_core::{hex, unhex};
 pub use state::{Changes, Engine, Meta, ONLINE_WINDOW_SECS, Peer, UnavailableVault};
-pub use store::{MemoryStore, VaultStore};
+pub use store::{MemoryStore, PackStore, VaultStore};
 
 /// An error with the code clients act on (`DaemonError`).
 pub fn fail(code: ErrorCode, message: impl Into<String>) -> anyhow::Error {
@@ -51,18 +51,6 @@ pub fn fail(code: ErrorCode, message: impl Into<String>) -> anyhow::Error {
 /// The code of an error made by [`fail`], if it is one.
 pub fn code(error: &anyhow::Error) -> Option<ErrorCode> {
     error.downcast_ref::<DaemonError>().map(|e| e.code)
-}
-
-pub fn hex(bytes: &[u8]) -> String {
-    HEXLOWER.encode(bytes)
-}
-
-pub fn unhex<const N: usize>(text: &str) -> anyhow::Result<[u8; N]> {
-    HEXLOWER
-        .decode(text.as_bytes())
-        .ok()
-        .and_then(|bytes| bytes.try_into().ok())
-        .ok_or_else(|| anyhow::anyhow!("invalid id {text}"))
 }
 
 #[cfg(test)]

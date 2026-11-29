@@ -76,7 +76,8 @@ impl AmzDate {
     pub fn from_unix(unix: u64) -> Self {
         let days = unix / 86_400;
         let secs = unix % 86_400;
-        let (y, m, d) = civil_from_days(days);
+        let (y, m, d) =
+            deadbolt_core::time::civil_from_days(i64::try_from(days).unwrap_or(i64::MAX));
         let date = format!("{y:04}{m:02}{d:02}");
         let stamp = format!(
             "{date}T{:02}{:02}{:02}Z",
@@ -96,20 +97,6 @@ impl AmzDate {
     pub fn stamp(&self) -> &str {
         &self.stamp
     }
-}
-
-/// Howard Hinnant's `civil_from_days` for days since 1970-01-01.
-fn civil_from_days(days: u64) -> (u64, u64, u64) {
-    let z = days + 719_468;
-    let era = z / 146_097;
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + u64::from(m <= 2);
-    (y, m, d)
 }
 
 /// Where a signature is valid: `<date>/<region>/<service>/aws4_request`.

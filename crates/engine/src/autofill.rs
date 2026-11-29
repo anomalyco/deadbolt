@@ -24,7 +24,7 @@ use deadbolt_proto::daemon::{
 };
 
 use crate::items::{create, label};
-use crate::{Engine, fail, hex, unhex};
+use crate::{Engine, fail, hex};
 
 pub fn site(origin: &str) -> Result<Site> {
     Site::from_origin(origin).map_err(|reason| anyhow!("{origin}: {reason}"))
@@ -44,18 +44,42 @@ pub fn logins<'a>(s: &'a Engine, site: &'a Site) -> impl Iterator<Item = (VaultI
         .flat_map(move |(id, vault)| vault.site_logins(site).map(move |item| (*id, item)))
 }
 
-/// The login `login` names, refused unless it's on `site`.
-pub fn find(s: &Engine, login: &LoginRef, site: &Site) -> Result<(VaultId, Item)> {
-    let not_found = || fail(ErrorCode::NotFound, "no such login");
-    let vault = VaultId::from_bytes(unhex(&login.vault).map_err(|_| not_found())?);
-    let id = ItemId::from_bytes(unhex(&login.item).map_err(|_| not_found())?);
+/// The live item `reference` names, refused as `missing` unless it is
+/// one of `kinds`.
+pub(crate) fn resolve(
+    s: &Engine,
+    reference: &LoginRef,
+    kinds: &[&str],
+    missing: &'static str,
+) -> Result<(VaultId, Item)> {
+    let not_found = || fail(ErrorCode::NotFound, missing);
+    let vault = VaultId::from_hex(&reference.vault).ok_or_else(not_found)?;
+    let id = ItemId::from_hex(&reference.item).ok_or_else(not_found)?;
     let item = s
         .vaults
         .get(&vault)
         .and_then(|v| v.item(&id))
-        .filter(|item| !item.deleted && item.kind == "login")
+        .filter(|item| !item.deleted && kinds.contains(&item.kind.as_str()))
         .ok_or_else(not_found)?;
+    Ok((vault, item))
+}
+
+/// The login `login` names, refused unless it's on `site`.
+pub fn find(s: &Engine, login: &LoginRef, site: &Site) -> Result<(VaultId, Item)> {
+    let (vault, item) = resolve(s, login, &["login"], "no such login")?;
     if !site.matches(urls(&item)) {
+        return Err(fail(
+            ErrorCode::DomainMismatch,
+            format!("{} isn't saved for {}", label(&item), site.domain),
+        ));
+    }
+    Ok((vault, item))
+}
+
+/// The login `login` names, refused unless it is saved for `site` itself.
+pub fn find_owned(s: &Engine, login: &LoginRef, site: &Site) -> Result<(VaultId, Item)> {
+    let (vault, item) = find(s, login, site)?;
+    if !owned(site, &item) {
         return Err(fail(
             ErrorCode::DomainMismatch,
             format!("{} isn't saved for {}", label(&item), site.domain),
@@ -70,17 +94,6 @@ fn owned(site: &Site, item: &Item) -> bool {
     urls(item).any(|url| site.owns_url(url))
 }
 
-/// Refuses `item` unless it is saved for `site` itself.
-fn own(site: &Site, item: &Item) -> Result<()> {
-    if owned(site, item) {
-        return Ok(());
-    }
-    Err(fail(
-        ErrorCode::DomainMismatch,
-        format!("{} isn't saved for {}", label(item), site.domain),
-    ))
-}
-
 fn filled_key(login: &LoginRef) -> String {
     format!("{}:{}", login.vault, login.item)
 }
@@ -91,8 +104,7 @@ fn filled_key(login: &LoginRef) -> String {
 pub fn sign_in(s: &Engine, item: &Item) -> Option<SignIn> {
     let provider = value(item, "sign-in-with")?.to_string();
     let account = value(item, "sign-in-account")
-        .and_then(|id| unhex(id).ok())
-        .map(ItemId::from_bytes)
+        .and_then(ItemId::from_hex)
         .filter(|id| *id != item.id)
         .and_then(|id| {
             s.vaults
@@ -260,8 +272,7 @@ pub fn save(s: &mut Engine, save: Save) -> Result<(LoginRef, bool)> {
         ));
     }
     if let Some(login) = save.login {
-        let (vault, item) = find(s, login, &site)?;
-        own(&site, &item)?;
+        let (vault, item) = find_owned(s, login, &site)?;
         let today = s.today();
         s.update(vault, |v, secret| {
             Ok(v.write(
@@ -307,8 +318,7 @@ pub fn save_recipe(
     recipe: Option<&str>,
 ) -> Result<bool> {
     let site = site(origin)?;
-    let (vault, item) = find(s, login, &site)?;
-    own(&site, &item)?;
+    let (vault, item) = find_owned(s, login, &site)?;
     let op = match recipe {
         Some(raw) => {
             let recipe = SiteRecipe::parse_and_validate(raw, &site).map_err(|e| anyhow!("{e}"))?;
@@ -361,15 +371,7 @@ pub fn link(s: &mut Engine, link: Link) -> Result<(LoginRef, bool)> {
     let provider = sign_in_provider(link.provider)
         .filter(|p| SIGN_IN_HOSTS.iter().any(|(id, _)| id == p))
         .ok_or_else(|| anyhow!("{} isn't a provider Deadbolt links", link.provider.trim()))?;
-    let not_found = || fail(ErrorCode::NotFound, "no such login");
-    let vault = VaultId::from_bytes(unhex(&link.account.vault).map_err(|_| not_found())?);
-    let id = ItemId::from_bytes(unhex(&link.account.item).map_err(|_| not_found())?);
-    let account = s
-        .vaults
-        .get(&vault)
-        .and_then(|v| v.item(&id))
-        .filter(|item| !item.deleted && item.kind == "login")
-        .ok_or_else(not_found)?;
+    let (_, account) = resolve(s, link.account, &["login"], "no such login")?;
     // The account must be the provider's own login, saved at its sign-in host.
     if !urls(&account).any(|u| saved_at_provider(&provider, u, link.test_hosts)) {
         return Err(fail(
@@ -383,7 +385,7 @@ pub fn link(s: &mut Engine, link: Link) -> Result<(LoginRef, bool)> {
     }
     // One already links the site itself to it: that's the link. One on a
     // site sharing its credentials isn't.
-    let account_id = hex(id.as_bytes());
+    let account_id = hex(account.id.as_bytes());
     if let Some((held, item)) = logins(s, &site).find(|(_, item)| {
         owned(&site, item)
             && value(item, "sign-in-with") == Some(provider.as_str())

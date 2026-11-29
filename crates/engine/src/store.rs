@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use deadbolt_core::v2::{EpochId, EpochKey, Frame, Pack};
 use deadbolt_core::{PackSite, VaultId};
 use serde::Serialize;
@@ -36,31 +36,27 @@ pub trait VaultStore: Send + Sync {
     /// committed anyway; `None` when the append certainly failed.
     fn uncertain(&self, error: &anyhow::Error) -> Option<String>;
 
-    /// Whether this store keeps checkpoint packs (`gen-<n>.pack`). One
-    /// that doesn't never checkpoints; its vaults fold from genesis.
-    fn keeps_packs(&self) -> bool {
-        false
+    /// The pack half of this store, when it keeps checkpoint packs
+    /// (`gen-<n>.pack`). One without never checkpoints; its vaults fold from
+    /// genesis.
+    fn packs(&self) -> Option<&dyn PackStore> {
+        None
     }
+}
 
+/// The pack half of a store: the checkpoint generations it keeps, and the
+/// only code that knows how to lay one out and seal it.
+pub trait PackStore: Send + Sync {
     /// Lays `pack` out as the vault's next local generation and seals it
     /// under `site.key`: the exact bytes a checkpoint frame commits to.
-    fn seal_pack(&self, pack: &Pack, site: &PackSite) -> Result<Vec<u8>> {
-        let _ = (pack, site);
-        bail!("this store keeps no packs")
-    }
+    fn seal_pack(&self, pack: &Pack, site: &PackSite) -> Result<Vec<u8>>;
 
     /// Installs sealed pack bytes as `vault`'s newest generation. Every
     /// frame stays: only a remote collects behind a checkpoint.
-    fn install_pack(&self, vault: VaultId, sealed: &[u8]) -> Result<()> {
-        let _ = (vault, sealed);
-        bail!("this store keeps no packs")
-    }
+    fn install_pack(&self, vault: VaultId, sealed: &[u8]) -> Result<()>;
 
     /// The sealed bytes of `vault`'s newest local pack that verifies.
-    fn load_pack(&self, vault: VaultId) -> Result<Option<Vec<u8>>> {
-        let _ = vault;
-        Ok(None)
-    }
+    fn load_pack(&self, vault: VaultId) -> Result<Option<Vec<u8>>>;
 
     /// Opens sealed pack bytes of `vault`, local or fetched, with the key
     /// of the epoch its header names.
@@ -69,10 +65,27 @@ pub trait VaultStore: Send + Sync {
         sealed: &[u8],
         vault: VaultId,
         key_for: &dyn Fn(&EpochId) -> Option<EpochKey>,
-    ) -> Result<Pack> {
-        let _ = (sealed, vault, key_for);
-        bail!("this store keeps no packs")
+    ) -> Result<Pack>;
+}
+
+/// Installs `sealed` as `vault`'s pack, re-sealing `pack` as this device's
+/// own generation when the store can't take it byte for byte. A store
+/// without packs keeps none.
+pub fn install_or_reseal(
+    store: &dyn VaultStore,
+    vault: VaultId,
+    pack: &Pack,
+    sealed: &[u8],
+    site: &PackSite,
+) -> Result<()> {
+    let Some(packs) = store.packs() else {
+        return Ok(());
+    };
+    if packs.install_pack(vault, sealed).is_err() {
+        let fresh = packs.seal_pack(pack, site)?;
+        packs.install_pack(vault, &fresh)?;
     }
+    Ok(())
 }
 
 /// Reads the JSON metadata value `name`.

@@ -10,6 +10,7 @@ use super::frame::{
     FrameError, FrameHeader, JoinConsent, MAX_BACK_LINKS, MAX_BODY_LEN, MAX_DEPS, MAX_PARENTS,
     MAX_WRAPS, rotate_recovery_consent_message,
 };
+use super::wire::{PayloadError, Reader, ascending};
 
 /// Encrypted epoch wrap distribution carried by `MemberOp::Rewrap` or `MemberOp::Add`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -246,55 +247,21 @@ fn encode_member_op(out: &mut Vec<u8>, op: &MemberOp) -> Result<(), FrameError> 
     Ok(())
 }
 
-struct Reader<'a>(&'a [u8]);
-
-impl<'a> Reader<'a> {
-    fn take(&mut self, n: usize) -> Result<&'a [u8], FrameError> {
-        if self.0.len() < n {
-            return Err(FrameError::UnexpectedEnd);
-        }
-        let (head, rest) = self.0.split_at(n);
-        self.0 = rest;
-        Ok(head)
-    }
-
-    fn array<const N: usize>(&mut self) -> Result<[u8; N], FrameError> {
-        self.take(N)?
-            .try_into()
-            .map_err(|_| FrameError::UnexpectedEnd)
-    }
-
-    fn u8(&mut self) -> Result<u8, FrameError> {
-        Ok(self.array::<1>()?[0])
-    }
-
-    fn u32(&mut self) -> Result<u32, FrameError> {
-        Ok(u32::from_be_bytes(self.array::<4>()?))
-    }
-
-    fn u64(&mut self) -> Result<u64, FrameError> {
-        Ok(u64::from_be_bytes(self.array::<8>()?))
-    }
-
-    fn count(&mut self, max: usize, item_size: usize) -> Result<usize, FrameError> {
-        let count = self.u32()? as usize;
-        if count > max {
-            return Err(FrameError::CollectionTooLarge { count, max });
-        }
-        let min_bytes = count
-            .checked_mul(item_size)
-            .ok_or(FrameError::UnexpectedEnd)?;
-        if self.0.len() < min_bytes {
-            return Err(FrameError::UnexpectedEnd);
-        }
-        Ok(count)
-    }
-
-    fn finish(self) -> Result<(), FrameError> {
-        if self.0.is_empty() {
-            Ok(())
-        } else {
-            Err(FrameError::TrailingBytes)
+/// Decoding a `MemberBody` through the shared wire reader answers in the
+/// frame errors its callers already handle.
+impl From<PayloadError> for FrameError {
+    fn from(err: PayloadError) -> Self {
+        match err {
+            PayloadError::UnexpectedEnd => Self::UnexpectedEnd,
+            PayloadError::TrailingBytes => Self::TrailingBytes,
+            PayloadError::TooLarge { len, max, .. } => Self::CollectionTooLarge { count: len, max },
+            PayloadError::NotCanonical(what) => Self::NotCanonical(what),
+            PayloadError::InvalidTag { tag, .. } => Self::InvalidOptionTag(tag),
+            PayloadError::Frame(err) => err,
+            PayloadError::Crypto(err) => Self::Crypto(err),
+            PayloadError::InvalidUtf8(_) | PayloadError::Invalid(_) | PayloadError::WrongKind => {
+                Self::InvalidStructure("invalid member body")
+            }
         }
     }
 }
@@ -302,16 +269,12 @@ impl<'a> Reader<'a> {
 fn decode_rewrap(r: &mut Reader<'_>) -> Result<Rewrap, FrameError> {
     let epoch = EpochId::from_bytes(r.array::<32>()?);
     let suite = r.u8()?;
-    let wraps_len = r.count(MAX_WRAPS, 32 + WRAP_LEN)?;
+    let wraps_len = r.count_bounded(MAX_WRAPS, 32 + WRAP_LEN, "rewrap wraps")?;
     let mut wraps = Vec::with_capacity(wraps_len);
     let mut prev: Option<DeviceId> = None;
     for _ in 0..wraps_len {
-        let recipient = DeviceId::from_bytes(r.array::<32>()?);
-        if let Some(p) = prev
-            && recipient <= p
-        {
-            return Err(FrameError::NotCanonical("rewrap wraps"));
-        }
+        let recipient = r.device()?;
+        ascending(prev.as_ref(), &recipient, "rewrap wraps")?;
         prev = Some(recipient);
         wraps.push((recipient, r.array::<WRAP_LEN>()?));
     }
@@ -324,44 +287,32 @@ fn decode_rewrap(r: &mut Reader<'_>) -> Result<Rewrap, FrameError> {
 
 fn decode_rotate(r: &mut Reader<'_>) -> Result<Rotate, FrameError> {
     let suite = r.u8()?;
-    let parents_len = r.count(MAX_PARENTS, 32)?;
+    let parents_len = r.count_bounded(MAX_PARENTS, 32, "rotate parents")?;
     let mut parents = Vec::with_capacity(parents_len);
-    let mut prev_parent: Option<EpochId> = None;
+    let mut prev: Option<EpochId> = None;
     for _ in 0..parents_len {
-        let p = EpochId::from_bytes(r.array::<32>()?);
-        if let Some(prev) = prev_parent
-            && p <= prev
-        {
-            return Err(FrameError::NotCanonical("rotate parents"));
-        }
-        prev_parent = Some(p);
-        parents.push(p);
+        let parent = EpochId::from_bytes(r.array::<32>()?);
+        ascending(prev.as_ref(), &parent, "rotate parents")?;
+        prev = Some(parent);
+        parents.push(parent);
     }
     let commit = r.array::<32>()?;
-    let back_len = r.count(MAX_BACK_LINKS, 32 + BACK_LINK_LEN)?;
+    let back_len = r.count_bounded(MAX_BACK_LINKS, 32 + BACK_LINK_LEN, "rotate back")?;
     let mut back = Vec::with_capacity(back_len);
-    let mut prev_back: Option<EpochId> = None;
+    let mut prev: Option<EpochId> = None;
     for _ in 0..back_len {
         let parent = EpochId::from_bytes(r.array::<32>()?);
-        if let Some(prev) = prev_back
-            && parent <= prev
-        {
-            return Err(FrameError::NotCanonical("rotate back"));
-        }
-        prev_back = Some(parent);
+        ascending(prev.as_ref(), &parent, "rotate back")?;
+        prev = Some(parent);
         back.push((parent, r.array::<BACK_LINK_LEN>()?));
     }
-    let wraps_len = r.count(MAX_WRAPS, 32 + WRAP_LEN)?;
+    let wraps_len = r.count_bounded(MAX_WRAPS, 32 + WRAP_LEN, "rotate wraps")?;
     let mut wraps = Vec::with_capacity(wraps_len);
-    let mut prev_wrap: Option<DeviceId> = None;
+    let mut prev: Option<DeviceId> = None;
     for _ in 0..wraps_len {
-        let recipient = DeviceId::from_bytes(r.array::<32>()?);
-        if let Some(prev) = prev_wrap
-            && recipient <= prev
-        {
-            return Err(FrameError::NotCanonical("rotate wraps"));
-        }
-        prev_wrap = Some(recipient);
+        let recipient = r.device()?;
+        ascending(prev.as_ref(), &recipient, "rotate wraps")?;
+        prev = Some(recipient);
         wraps.push((recipient, r.array::<WRAP_LEN>()?));
     }
     Ok(Rotate {
@@ -380,7 +331,7 @@ fn decode_member_op(r: &mut Reader<'_>) -> Result<MemberOp, FrameError> {
             recovery_kem: KemPublic::from_bytes(r.array::<32>()?),
         }),
         1 => {
-            let device = DeviceId::from_bytes(r.array::<32>()?);
+            let device = r.device()?;
             let kem = KemPublic::from_bytes(r.array::<32>()?);
             let consent = JoinConsent {
                 net: NetPublic::from_bytes(r.array::<32>()?),
@@ -400,7 +351,7 @@ fn decode_member_op(r: &mut Reader<'_>) -> Result<MemberOp, FrameError> {
             })
         }
         2 => {
-            let device = DeviceId::from_bytes(r.array::<32>()?);
+            let device = r.device()?;
             let last_seen_seq = match r.u8()? {
                 0 => None,
                 1 => Some(r.u64()?),
@@ -425,18 +376,14 @@ pub(crate) fn decode_member_body(
     header: &FrameHeader,
     bytes: &[u8],
 ) -> Result<MemberBody, FrameError> {
-    let mut r = Reader(bytes);
-    let deps_len = r.count(MAX_DEPS, 32)?;
+    let mut r = Reader::new(bytes);
+    let deps_len = r.count_bounded(MAX_DEPS, 32, "deps")?;
     let mut deps = Vec::with_capacity(deps_len);
-    let mut prev_dep: Option<FrameId> = None;
+    let mut prev: Option<FrameId> = None;
     for _ in 0..deps_len {
-        let dep = FrameId::from_bytes(r.array::<32>()?);
-        if let Some(prev) = prev_dep
-            && dep <= prev
-        {
-            return Err(FrameError::NotCanonical("deps"));
-        }
-        prev_dep = Some(dep);
+        let dep = r.frame_id()?;
+        ascending(prev.as_ref(), &dep, "deps")?;
+        prev = Some(dep);
         deps.push(dep);
     }
     let op = match r.u8()? {

@@ -308,14 +308,20 @@ impl Vault {
         self.note_removed();
     }
 
+    /// What a fold needs from this vault's membership: the context every
+    /// membership-aware fold and checkpoint check takes.
+    fn fold_ctx(&self) -> FoldContext<'_> {
+        FoldContext {
+            membership: &self.resolved,
+            adders: &self.adders,
+        }
+    }
+
     /// Folds the data log, from the installed base when there is one, then
     /// drops a base the fold itself found disputed (which may be the very
     /// fold it fed) and folds from genesis instead.
     fn fold(&mut self) {
-        let ctx = FoldContext {
-            membership: &self.resolved,
-            adders: &self.adders,
-        };
+        let ctx = self.fold_ctx();
         self.state = match &self.base {
             // A base the membership no longer counts falls back to genesis.
             Some(base) => v2::fold_from_checkpoint(&ctx, base, self.fold_inputs())
@@ -323,10 +329,7 @@ impl Vault {
             None => v2::fold_from_scratch(&ctx, self.fold_inputs()),
         };
         if self.drop_untrusted_base() {
-            let ctx = FoldContext {
-                membership: &self.resolved,
-                adders: &self.adders,
-            };
+            let ctx = self.fold_ctx();
             self.state = v2::fold_from_scratch(&ctx, self.fold_inputs());
         }
     }

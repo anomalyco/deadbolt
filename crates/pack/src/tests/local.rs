@@ -53,23 +53,23 @@ fn commits_chain_and_leave_one_file() {
     let first = commit(&blocks, &anchor, None, "one");
     let second = commit(&blocks, &anchor, Some(&first), "two");
     let third = commit(&blocks, &anchor, Some(&second), "three");
-    assert_eq!((first.seq, first.prev_mac), (1, [0; 24]));
-    assert_eq!(second.prev_mac, first.cur_mac);
-    assert_eq!(third.prev_mac, second.cur_mac);
+    assert_eq!((first.token.seq, first.token.prev_mac), (1, [0; 24]));
+    assert_eq!(second.token.prev_mac, first.token.cur_mac);
+    assert_eq!(third.token.prev_mac, second.token.cur_mac);
     assert_eq!(local_files(&blocks), ["local-3.sealed"]);
     let opened = open(&blocks, &anchor).unwrap().unwrap();
     assert_eq!(
-        (opened.seq, &opened.body[..], &opened.slots[..]),
+        (opened.token.seq, &opened.body[..], &opened.slots[..]),
         (3, b"three".as_slice(), b"slots".as_slice())
     );
-    assert_eq!(opened.token(), third.token());
-    assert_eq!(anchor.token(), Some(third.token()));
+    assert_eq!(opened.token, third.token);
+    assert_eq!(anchor.token(), Some(third.token));
 }
 
 #[test]
 fn the_token_is_56_bytes() {
     let token = RollbackToken {
-        commit_seq: 7,
+        seq: 7,
         prev_mac: [1; 24],
         cur_mac: [2; 24],
     };
@@ -93,7 +93,7 @@ fn a_crash_at_any_commit_step_reopens_without_a_false_alarm() {
             let ctx = format!("crash at op {op} keeping {keep:?}");
             let blocks = base.reboot();
             let anchor = MemAnchor::new();
-            anchor.set(Some(second.token()));
+            anchor.set(Some(second.token));
             blocks.crash_at(op, keep);
             let result = local::commit(
                 &blocks,
@@ -112,23 +112,27 @@ fn a_crash_at_any_commit_step_reopens_without_a_false_alarm() {
             let opened = open(&after, &anchor)
                 .unwrap_or_else(|err| panic!("{ctx}: {err}"))
                 .unwrap();
-            let body = if opened.seq == 3 { "three" } else { "two" };
+            let body = if opened.token.seq == 3 {
+                "three"
+            } else {
+                "two"
+            };
             assert_eq!(&opened.body[..], body.as_bytes(), "{ctx}");
             assert_eq!(
                 anchor.token(),
-                Some(opened.token()),
+                Some(opened.token),
                 "{ctx}: anchor caught up"
             );
             assert_eq!(
                 local_files(&after),
-                [format!("local-{}.sealed", opened.seq)],
+                [format!("local-{}.sealed", opened.token.seq)],
                 "{ctx}"
             );
 
             let next = commit(&after, &anchor, Some(&opened), "next");
             assert_eq!(
-                open(&after, &anchor).unwrap().unwrap().token(),
-                next.token(),
+                open(&after, &anchor).unwrap().unwrap().token,
+                next.token,
                 "{ctx}"
             );
         }
@@ -151,11 +155,14 @@ fn a_power_cut_between_file_and_anchor_heals_forward() {
     assert!(matches!(failed, Err(Error::Anchor(_))));
     // Both files survive: nothing is deleted before the anchor moves.
     assert_eq!(local_files(&blocks), ["local-2.sealed", "local-3.sealed"]);
-    assert_eq!(anchor.token(), Some(second.token()));
+    assert_eq!(anchor.token(), Some(second.token));
 
     let opened = open(&blocks, &anchor).unwrap().unwrap();
-    assert_eq!((opened.seq, opened.prev_mac), (3, second.cur_mac));
-    assert_eq!(anchor.token(), Some(opened.token()));
+    assert_eq!(
+        (opened.token.seq, opened.token.prev_mac),
+        (3, second.token.cur_mac)
+    );
+    assert_eq!(anchor.token(), Some(opened.token));
     assert_eq!(local_files(&blocks), ["local-3.sealed"]);
 }
 
@@ -261,18 +268,18 @@ fn torn_or_tampered_files_are_never_accepted() {
         Err(Error::Decrypt)
     ));
     assert_eq!(local_files(&blocks), ["local-2.sealed"]);
-    assert_eq!(second.seq, 2);
+    assert_eq!(second.token.seq, 2);
 }
 
 #[test]
 fn without_an_anchor_the_newest_valid_file_wins() {
     let (blocks, _, second) = two_commits();
     let opened = open(&blocks, &NoopAnchor).unwrap().unwrap();
-    assert_eq!(opened.token(), second.token());
+    assert_eq!(opened.token, second.token);
     // A fresh keystore starts anchoring from what's on disk.
     let fresh = MemAnchor::new();
     open(&blocks, &fresh).unwrap();
-    assert_eq!(fresh.token(), Some(second.token()));
+    assert_eq!(fresh.token(), Some(second.token));
 }
 
 /// The bytes of a first commit, with how far into them the sealed body starts.
@@ -309,7 +316,7 @@ fn a_first_commit_cut_short_anywhere_is_cleared_on_open() {
             assert!(local_files(&blocks).is_empty(), "{ctx}: torn file cleared");
             let first = commit(&blocks, &anchor, None, "again");
             let reopened = open(&blocks, &anchor).unwrap().unwrap();
-            assert_eq!(reopened.token(), first.token(), "{ctx}");
+            assert_eq!(reopened.token, first.token, "{ctx}");
             assert_eq!(&reopened.body[..], b"again", "{ctx}");
         }
     }
@@ -327,10 +334,7 @@ fn a_power_cut_during_the_first_commit_never_bricks_the_device() {
         let after = blocks.reboot();
         assert!(open(&after, &anchor).unwrap().is_none(), "keep {keep:?}");
         let first = commit(&after, &anchor, None, "x");
-        assert_eq!(
-            open(&after, &anchor).unwrap().unwrap().token(),
-            first.token()
-        );
+        assert_eq!(open(&after, &anchor).unwrap().unwrap().token, first.token);
     }
 }
 

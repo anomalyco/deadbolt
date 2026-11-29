@@ -91,14 +91,7 @@ impl DataOp {
         name: Option<String>,
         fields: impl IntoIterator<Item = (String, Field)>,
     ) -> Self {
-        Self::Create {
-            kind: kind.into(),
-            name,
-            fields: fields.into_iter().collect(),
-            source: None,
-            favorite: false,
-            tags: BTreeSet::new(),
-        }
+        Self::create_with(kind, name, fields, None, false, [])
     }
 
     /// A `Create` carrying optional mirror provenance, favorite flag, and tags.

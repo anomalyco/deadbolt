@@ -12,6 +12,7 @@
 //! name's id is in the AAD: a copy under another name doesn't open, so one
 //! save can't be replayed as two. Padmé padding hides the password's length.
 
+use deadbolt_core::ItemId;
 use deadbolt_core::v2::{
     EpochKey, KemPublic, KemSecret, SUITE_X25519_WRAP, WRAP_LEN, aead_open, aead_seal, padme_pad,
     padme_unpad, unwrap_epoch_key, wrap_epoch_key,
@@ -155,7 +156,9 @@ fn entry_id(name: &str) -> Result<[u8; 16]> {
         .and_then(|rest| rest.strip_suffix(OUTBOX_SUFFIX))
         .filter(|hex| hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
         .ok_or_else(|| ViewerError::corrupt("not an outbox entry name"))?;
-    crate::item::parse_item_id(hex).map_err(|_| ViewerError::corrupt("not an outbox entry name"))
+    ItemId::from_hex(hex)
+        .map(|id| *id.as_bytes())
+        .ok_or_else(|| ViewerError::corrupt("not an outbox entry name"))
 }
 
 /// Opens one entry's bytes, read from `name`, with the app's `D_kem` secret.

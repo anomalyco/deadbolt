@@ -11,8 +11,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::error::Error;
 use crate::id::{DeviceId, VaultId};
 use crate::v2::{
-    self, CheckpointVerdict, DataBody, EpochId, EpochKey, FoldContext, FrameId, FraudProof,
-    LogKind, Pack, PackCommitment, VectorClock, build_checkpoint, should_checkpoint,
+    self, CheckpointVerdict, DataBody, EpochId, EpochKey, FrameId, FraudProof, LogKind, Pack,
+    PackCommitment, VectorClock, build_checkpoint, should_checkpoint,
 };
 
 use super::Vault;
@@ -72,10 +72,7 @@ impl Vault {
 
     /// Whether [`Vault::adopt_base`] would take `pack` for `checkpoint`.
     pub fn verify_base(&self, checkpoint: &FrameId, pack: &Pack, sealed: &[u8]) -> bool {
-        let ctx = FoldContext {
-            membership: &self.resolved,
-            adders: &self.adders,
-        };
+        let ctx = self.fold_ctx();
         self.checkpoints().any(|(f, _)| f.id == *checkpoint)
             && !self.is_disputed(checkpoint)
             && self.pack_matches(checkpoint, pack, sealed)
@@ -111,10 +108,7 @@ impl Vault {
     /// The counted checkpoint whose payload commits to `pack`, while the
     /// membership still counts what it covers and no member disputed it.
     fn matching_checkpoint(&self, pack: &Pack) -> Option<FrameId> {
-        let ctx = FoldContext {
-            membership: &self.resolved,
-            adders: &self.adders,
-        };
+        let ctx = self.fold_ctx();
         if v2::check_still_valid(&ctx, &pack.meta).is_err() {
             return None;
         }
@@ -187,10 +181,7 @@ impl Vault {
     /// epoch), with its payload. A removed device's later checkpoint, or
     /// one sealed under a throwaway key, is never among them.
     pub fn checkpoints(&self) -> impl Iterator<Item = (&v2::DataFrame, &v2::CheckpointPayload)> {
-        let ctx = FoldContext {
-            membership: &self.resolved,
-            adders: &self.adders,
-        };
+        let ctx = self.fold_ctx();
         self.opened.values().filter_map(move |f| match &f.body {
             DataBody::Checkpoint(p) if ctx.counts(f) => Some((f, p)),
             _ => None,
@@ -309,10 +300,7 @@ impl Vault {
         {
             return true;
         }
-        let ctx = FoldContext {
-            membership: &self.resolved,
-            adders: &self.adders,
-        };
+        let ctx = self.fold_ctx();
         self.opened
             .values()
             .filter(|f| f.author == *by && ctx.counts(f))
@@ -381,10 +369,7 @@ impl Vault {
 
     /// The installed base while the membership still counts what it covers.
     pub(super) fn live_base(&self) -> Option<&Pack> {
-        let ctx = FoldContext {
-            membership: &self.resolved,
-            adders: &self.adders,
-        };
+        let ctx = self.fold_ctx();
         self.base
             .as_ref()
             .filter(|b| v2::check_still_valid(&ctx, &b.meta).is_ok())
@@ -392,10 +377,7 @@ impl Vault {
 
     /// The data frames the fold resolved causally, from the live base on.
     pub(super) fn resolved_data(&self) -> BTreeSet<FrameId> {
-        let ctx = FoldContext {
-            membership: &self.resolved,
-            adders: &self.adders,
-        };
+        let ctx = self.fold_ctx();
         v2::resolved_frames_from(&ctx, self.base.as_ref(), self.fold_inputs())
     }
 
@@ -451,10 +433,7 @@ impl VaultWrite<'_> {
         }
         let (epoch, key) = self.write_epoch(author.keys().sign_key())?;
         let (seq, prev) = self.position(&me, LogKind::Data);
-        let ctx = FoldContext {
-            membership: &self.resolved,
-            adders: &self.adders,
-        };
+        let ctx = self.fold_ctx();
         let pack = v2::compact(&ctx, self.base.as_ref(), self.fold_inputs()).map_err(frame_err)?;
         let site = PackSite {
             vault: self.id,
@@ -527,10 +506,7 @@ impl VaultWrite<'_> {
                 judged.push(f.id);
                 continue;
             }
-            let ctx = FoldContext {
-                membership: &self.resolved,
-                adders: &self.adders,
-            };
+            let ctx = self.fold_ctx();
             let verdict =
                 v2::verify_checkpoint(&k_mac, &ctx, f.id, &payload, None, self.fold_inputs());
             match verdict {
