@@ -175,7 +175,7 @@ async fn run(paths: &Paths, launch: &Launch, job: Job) -> Done {
         // The daemon may have stopped while the unlock screen was up.
         Job::Unlock(passphrase) => {
             let command = Command::Unlock {
-                passphrase,
+                passphrase: passphrase.into(),
                 timeout_secs: None,
             };
             // DELETABLE(v1-migrate): back to `status_after`, as Touch ID.
@@ -514,7 +514,7 @@ async fn import(
     *applied = apply.is_some() && !changed;
     let command = Command::Import {
         vault: None,
-        export: export.text,
+        export: export.text.into(),
         files: export.files,
         apply: *applied,
     };

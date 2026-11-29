@@ -612,7 +612,7 @@ fn a_device_set_up_meanwhile_refuses_the_new_passphrase() {
     let new_device = || {
         Some(NewDevice {
             name: "beta".into(),
-            passphrase: zeroize::Zeroizing::new("another passphrase".into()),
+            passphrase: "another passphrase".to_string().into(),
         })
     };
     let mut worker = Worker::new(device.paths(), device.launch());

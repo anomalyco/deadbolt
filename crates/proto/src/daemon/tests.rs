@@ -329,7 +329,7 @@ fn a_form_fill_names_its_kind_as_before() {
 fn every_command_has_a_policy() {
     let import = Command::Import {
         vault: None,
-        export: Zeroizing::new("csv".into()),
+        export: Secret::new("csv"),
         files: Vec::new(),
         apply: false,
     };
@@ -374,6 +374,84 @@ fn every_command_has_a_policy() {
     assert!(!Command::Status.policy().busy);
     assert!(Command::VaultList.policy().keepalive);
     assert!(!Command::VaultList.carries_client_secret());
+
+    // Writes and page submissions carry the client's own secrets too: the
+    // ones that use the vault count as use, a page look-up or a send doesn't.
+    let site = || "https://example.com".to_string();
+    let password = || PagePassword::Typed(Secret::new("hunter22"));
+    for (command, keepalive) in [
+        (
+            Command::ItemNew {
+                vault: None,
+                kind: "login".into(),
+                name: None,
+                fields: Vec::new(),
+                favorite: false,
+                tags: Vec::new(),
+            },
+            true,
+        ),
+        (
+            Command::ItemSet {
+                vault: None,
+                query: Vec::new(),
+                fields: Vec::new(),
+                name: None,
+                unset: Vec::new(),
+                favorite: None,
+                add_tags: Vec::new(),
+                remove_tags: Vec::new(),
+            },
+            true,
+        ),
+        (
+            Command::SiteSave {
+                origin: site(),
+                login: None,
+                title: "t".into(),
+                url: site(),
+                username: "alex".into(),
+                password: password(),
+            },
+            true,
+        ),
+        (
+            Command::RunUntaint {
+                run: Secret::new("run"),
+            },
+            true,
+        ),
+        (
+            Command::SiteCheck {
+                origin: site(),
+                username: None,
+                password: password(),
+            },
+            false,
+        ),
+        (
+            Command::SendCreate {
+                secret: Secret::new("send"),
+                sealed: String::new(),
+                opens: 1,
+                ttl_secs: 60,
+                label: "l".into(),
+            },
+            false,
+        ),
+    ] {
+        assert!(command.carries_client_secret(), "{command:?}");
+        assert_eq!(command.policy().keepalive, keepalive, "{command:?}");
+    }
+
+    // The passphrase and the export are secrets of the client's too, and
+    // Debug leaves them out.
+    let setup = Command::Setup {
+        passphrase: Secret::new("hunter22"),
+        device_name: "laptop".into(),
+    };
+    assert!(setup.carries_client_secret());
+    assert!(!format!("{setup:?}").contains("hunter22"));
 }
 
 /// Names in logs and traces are the wire's own.

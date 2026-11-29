@@ -2,7 +2,6 @@
 //! whatever its version, and the `Command` it carries.
 
 use serde::{Deserialize, Serialize};
-use zeroize::Zeroizing;
 
 use super::{
     AppAction, AutofillService, ExportFile, FieldInput, Fill, FindingKind, FormKind, LoginRef,
@@ -23,11 +22,11 @@ pub enum Command {
     Stop,
     /// First run: create the device key and store, leaving it unlocked.
     Setup {
-        passphrase: Zeroizing<String>,
+        passphrase: Secret,
         device_name: String,
     },
     Unlock {
-        passphrase: Zeroizing<String>,
+        passphrase: Secret,
         /// Idle timeout in seconds; `None` uses the config file, `Some(0)` never locks.
         timeout_secs: Option<u64>,
     },
@@ -242,7 +241,7 @@ pub enum Command {
     /// A `.1pux`'s attachments come in `files` (`deadbolt_client::export`).
     Import {
         vault: Option<String>,
-        export: Zeroizing<String>,
+        export: Secret,
         #[serde(default)]
         files: Vec<ExportFile>,
         apply: bool,
@@ -637,8 +636,7 @@ impl Command {
             // Answered at once, or waiting on someone else: a send being
             // picked up, an app starting.
             Self::Status | Self::Stop | Self::SendWait { .. } | Self::AppActivate { .. } => P::IDLE,
-            // The passphrase (a join asks for one if the device isn't set
-            // up), the recovery kit, a remote's credentials, an export.
+            // A passphrase, a recovery kit, a remote's credentials, an export.
             Self::Setup { .. }
             | Self::Unlock { .. }
             | Self::Join { .. }
@@ -658,7 +656,6 @@ impl Command {
             // touch the vault, nor SSH key generation.
             Self::ItemCode { .. }
             | Self::SiteLogins { .. }
-            | Self::SiteCheck { .. }
             | Self::FormItems { .. }
             | Self::PasskeyList { .. }
             | Self::SiteGenerateCheck { .. }
@@ -666,7 +663,6 @@ impl Command {
             | Self::AutofillStatus
             | Self::AutofillIdentities
             | Self::AutofillList { .. }
-            | Self::SendCreate { .. }
             | Self::SendList
             | Self::SendShow { .. }
             | Self::SendRevoke { .. }
@@ -679,6 +675,11 @@ impl Command {
                     ..P::USE
                 }
             }
+            // Not use, but a secret of the client's: a page's, a send's.
+            Self::SiteCheck { .. } | Self::SendCreate { .. } => Policy {
+                client_secret: true,
+                ..P::QUIET
+            },
             Self::UnlockBiometric { .. }
             | Self::TouchIdSet { .. }
             | Self::Lock
@@ -697,11 +698,9 @@ impl Command {
             | Self::RemoteRemove { .. }
             | Self::Sync { .. }
             | Self::Pair { .. }
-            | Self::ItemNew { .. }
             | Self::ItemGet { .. }
             | Self::ItemList { .. }
             | Self::TagList { .. }
-            | Self::ItemSet { .. }
             | Self::ItemUnset { .. }
             | Self::ItemRemove { .. }
             | Self::ItemRestore { .. }
@@ -709,7 +708,6 @@ impl Command {
             | Self::SiteFill { .. }
             | Self::SiteGenerate { .. }
             | Self::SiteGenerateKeep { .. }
-            | Self::SiteSave { .. }
             | Self::SiteLink { .. }
             | Self::SiteRecipe { .. }
             | Self::FormFill { .. }
@@ -722,8 +720,12 @@ impl Command {
             | Self::Health { .. }
             | Self::HealthIgnore { .. }
             | Self::BreachChecksSet { .. }
-            | Self::RunTaint
-            | Self::RunUntaint { .. } => P::USE,
+            | Self::RunTaint => P::USE,
+            // Writes the client's own secrets into the vault.
+            Self::ItemNew { .. }
+            | Self::ItemSet { .. }
+            | Self::SiteSave { .. }
+            | Self::RunUntaint { .. } => P::SECRET,
         }
     }
 

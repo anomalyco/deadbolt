@@ -269,7 +269,7 @@ async fn set_up(
         (false, Some(device)) => {
             post.send(Progress::Stage(Stage::Protecting));
             let command = Command::Setup {
-                passphrase: device.passphrase,
+                passphrase: device.passphrase.into(),
                 device_name: device.name,
             };
             deadbolt_client::simple(paths, command).await?;

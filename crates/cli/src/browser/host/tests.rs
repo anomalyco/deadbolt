@@ -5,7 +5,7 @@ use crate::protocol::{
 };
 use deadbolt_proto::browser::{Account, Change as HostChange};
 use std::sync::atomic::Ordering;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 fn json(envelope: &Envelope) -> Value {
     let frame = encode(envelope).unwrap();
@@ -190,6 +190,15 @@ fn fake_daemon(paths: &Paths, script: Vec<Vec<Message>>, cycle: bool) {
                 break;
             }
             let (mut conn, _) = listener.accept().await.unwrap();
+            // A real daemon answers a request, so wait for one before
+            // answering: a client that checks the peer first (the client
+            // library does, in a blocking task) must still find this end
+            // open when it writes.
+            _ = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                conn.read(&mut [0u8; 1024]),
+            )
+            .await;
             for message in &script[n % count] {
                 let line = deadbolt_client::encode_json(b"", message, b"\n").unwrap();
                 conn.write_all(&line).await.ok();
@@ -204,6 +213,14 @@ fn fake_daemon(paths: &Paths, script: Vec<Vec<Message>>, cycle: bool) {
 }
 
 fn test_paths(dir: &std::path::Path) -> Paths {
+    // The fake daemons below run in this process; the check the client
+    // installs in production is for a real one.
+    deadbolt_client::set_daemon_check(Box::new(|socket| {
+        let daemon = deadbolt_client::peer::Peer::of(&socket).map_err(|e| e.to_string())?;
+        (daemon.pid == std::process::id())
+            .then_some(())
+            .ok_or_else(|| format!("unexpected peer pid {}", daemon.pid))
+    }));
     Paths {
         data: dir.join("data"),
         config: dir.join("config"),

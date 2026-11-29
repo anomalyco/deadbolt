@@ -84,7 +84,7 @@ pub use wire::{Answer, Change, ErrorCode, Event, Message, MigratedVault, Reply, 
 #[cfg(test)]
 use std::collections::BTreeMap;
 #[cfg(test)]
-use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
+use zeroize::{Zeroize, ZeroizeOnDrop};
 
 pub use crate::DAEMON_PROTOCOL_VERSION as PROTOCOL_VERSION;
 

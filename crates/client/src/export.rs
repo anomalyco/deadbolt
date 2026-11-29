@@ -22,10 +22,19 @@ use deadbolt_proto::daemon::{ExportFile, MAX_LINE};
 pub use crate::file::MAX_FILE;
 
 /// An export's text, and a `.1pux`'s attachments.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct Export {
     pub text: Zeroizing<String>,
     pub files: Vec<ExportFile>,
+}
+
+impl std::fmt::Debug for Export {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Export")
+            .field("text", &"<redacted>")
+            .field("files", &self.files)
+            .finish()
+    }
 }
 
 impl Export {
@@ -201,31 +210,156 @@ fn onepux(reader: impl Read + Seek) -> Result<Export, ExportError> {
 }
 
 /// The `documentId`s `export.data` names, from its documents and file
-/// fields. Untyped JSON, so an error can't quote a value; unparsable text
-/// names none (the daemon says why it can't read it).
+/// fields. Streamed into `ids` as it reads, so only those ids are kept and
+/// never a password or another value: nothing else is allocated either.
+/// Untyped JSON, so an error can't quote a value; unparsable text names none
+/// (the daemon says why it can't read it).
 fn document_ids(text: &str) -> Vec<String> {
-    fn walk(value: &serde_json::Value, ids: &mut Vec<String>) {
-        match value {
-            serde_json::Value::Object(map) => {
-                for (key, value) in map {
-                    match value {
-                        serde_json::Value::String(id) if key == "documentId" => {
-                            ids.push(id.clone());
-                        }
-                        _ => walk(value, ids),
+    use serde::de::DeserializeSeed;
+
+    /// Walks every object and array, collecting the `documentId` values it
+    /// meets into `0`; every other value is skipped unread.
+    struct Ids<'a>(&'a mut Vec<String>);
+
+    impl<'de> serde::de::Visitor<'de> for Ids<'_> {
+        type Value = ();
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a 1Password export")
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+            while let Some(key) = map.next_key::<String>()? {
+                if key == "documentId" {
+                    if let Some(id) = map.next_value::<DocumentId>()?.0 {
+                        self.0.push(id);
                     }
+                } else {
+                    map.next_value_seed(Ids(&mut *self.0))?;
                 }
             }
-            serde_json::Value::Array(values) => values.iter().for_each(|v| walk(v, ids)),
-            _ => {}
+            Ok(())
+        }
+
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+            while seq.next_element_seed(Ids(&mut *self.0))?.is_some() {}
+            Ok(())
+        }
+
+        // JSON's scalars: nothing to collect, and nothing to keep.
+        fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<(), E> {
+            Ok(())
+        }
+
+        fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<(), E> {
+            Ok(())
+        }
+
+        fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<(), E> {
+            Ok(())
+        }
+
+        fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<(), E> {
+            Ok(())
+        }
+
+        fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<(), E> {
+            Ok(())
+        }
+
+        fn visit_string<E: serde::de::Error>(self, _: String) -> Result<(), E> {
+            Ok(())
+        }
+
+        fn visit_unit<E: serde::de::Error>(self) -> Result<(), E> {
+            Ok(())
+        }
+
+        fn visit_none<E: serde::de::Error>(self) -> Result<(), E> {
+            Ok(())
+        }
+
+        fn visit_some<D: serde::de::Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
+            d.deserialize_any(self)
         }
     }
-    let mut ids = Vec::new();
-    if let Ok(value) = serde_json::from_str::<serde_json::Value>(text) {
-        walk(&value, &mut ids);
+
+    impl<'de> DeserializeSeed<'de> for Ids<'_> {
+        type Value = ();
+
+        fn deserialize<D: serde::de::Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
+            d.deserialize_any(self)
+        }
     }
-    ids.sort();
-    ids.dedup();
+
+    /// One `documentId`'s value: a string, or anything else (left out; a
+    /// 1Password export always names one as a string).
+    struct DocumentId(Option<String>);
+
+    impl<'de> serde::de::Visitor<'de> for DocumentId {
+        type Value = Self;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a document id")
+        }
+
+        fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self, E> {
+            Ok(Self(Some(value.to_owned())))
+        }
+
+        fn visit_string<E: serde::de::Error>(self, value: String) -> Result<Self, E> {
+            Ok(Self(Some(value)))
+        }
+
+        fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self, E> {
+            Ok(Self(None))
+        }
+
+        fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Self, E> {
+            Ok(Self(None))
+        }
+
+        fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Self, E> {
+            Ok(Self(None))
+        }
+
+        fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Self, E> {
+            Ok(Self(None))
+        }
+
+        fn visit_unit<E: serde::de::Error>(self) -> Result<Self, E> {
+            Ok(Self(None))
+        }
+
+        // Never a valid id: skipped, without keeping what it holds.
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self, A::Error> {
+            while map
+                .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+                .is_some()
+            {}
+            Ok(Self(None))
+        }
+
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self, A::Error> {
+            while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+            Ok(Self(None))
+        }
+    }
+
+    impl<'de> serde::Deserialize<'de> for DocumentId {
+        fn deserialize<D: serde::de::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            d.deserialize_any(Self(None))
+        }
+    }
+
+    let mut ids = Vec::new();
+    let mut json = serde_json::Deserializer::from_str(text);
+    if Ids(&mut ids).deserialize(&mut json).is_ok() && json.end().is_ok() {
+        ids.sort();
+        ids.dedup();
+    } else {
+        ids.clear();
+    }
     ids
 }
 
@@ -407,6 +541,19 @@ mod tests {
         assert!(matches!(error, ExportError::NotOnePux), "{error:?}");
         let error = decode(b"PK\x03\x04 not really a zip".to_vec()).unwrap_err();
         assert!(matches!(error, ExportError::Zip(_)), "{error:?}");
+    }
+
+    /// The ids come from anywhere in the tree, and the export's text and
+    /// values never reach its Debug.
+    #[test]
+    fn document_ids_are_streamed_and_the_text_stays_out_of_debug() {
+        let data = r#"{"a": [{"documentId": "one"}, {"nested": {"documentId": "two", "password": "hunter22"}}],
+            "documentId": 7, "odd": {"documentId": ["x"]}}"#;
+        assert_eq!(document_ids(data), ["one", "two"]);
+        assert!(document_ids("{ not json").is_empty());
+        assert!(document_ids(r#"{"documentId": "one"} trailing"#).is_empty());
+        let export = decode(b"Title,Password\nx,hunter22\n".to_vec()).unwrap();
+        assert!(!format!("{export:?}").contains("hunter22"));
     }
 
     #[test]

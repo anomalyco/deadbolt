@@ -89,7 +89,7 @@ impl Daemon {
                 passphrase,
                 device_name,
             } => {
-                self.setup(passphrase, device_name).await?;
+                self.setup(passphrase.into_inner(), device_name).await?;
                 Ok(Reply::Done)
             }
             Command::Unlock {
@@ -97,7 +97,7 @@ impl Daemon {
                 timeout_secs,
             } => {
                 let migrated = self
-                    .unlock_for(passphrase, timeout_secs, ctx.can_show_kits)
+                    .unlock_for(passphrase.into_inner(), timeout_secs, ctx.can_show_kits)
                     .await?;
                 // DELETABLE(v1-migrate): back to `Reply::Done` alone.
                 Ok(if migrated.is_empty() {
@@ -344,7 +344,7 @@ impl Daemon {
                 apply,
             } => {
                 // Mapping needs no session: it runs before taking the lock.
-                let parsed = crate::import::parse_with(&export, &files)?;
+                let parsed = crate::import::parse_with(export.expose(), &files)?;
                 drop((export, files));
                 let report =
                     self.with(|s| super::import::import(s, vault.as_deref(), parsed, apply))?;

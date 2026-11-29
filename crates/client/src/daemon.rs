@@ -130,8 +130,8 @@ pub enum Error {
     NotStarted(PathBuf),
     #[error("the daemon did not stop")]
     NotStopped,
-    /// The daemon failed the [`DaemonCheck`], so the passphrase wasn't sent.
-    #[error("not sending the passphrase: {0}")]
+    /// The daemon failed the [`DaemonCheck`], so the secret wasn't sent.
+    #[error("not sending a secret to an unverified daemon: {0}")]
     UncheckedDaemon(String),
     /// The daemon failed the [`DaemonCheck`], so nothing was sent to it.
     #[error("not talking to the daemon: {0}")]
@@ -891,7 +891,7 @@ mod tests {
             let paths = paths(dir.path());
             let listener = UnixListener::bind(&paths.socket).unwrap();
             let unlock = || Command::Unlock {
-                passphrase: Zeroizing::new("hunter22".into()),
+                passphrase: "hunter22".to_string().into(),
                 timeout_secs: None,
             };
             // No check set yet: nothing is sent.

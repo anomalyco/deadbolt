@@ -216,7 +216,7 @@ async fn autofill_extension_is_confined_to_its_narrow_command_set() {
         Command::Watch { app: false },
         Command::Watch { app: true },
         Command::Unlock {
-            passphrase: Zeroizing::new("test".into()),
+            passphrase: "test".to_string().into(),
             timeout_secs: Some(0),
         },
         Command::UnlockBiometric {
@@ -257,7 +257,7 @@ async fn passphrase_unlock_without_pending_kits_returns_done_to_autofill() {
             socket,
             Some((CallerClass::AutoFill, "macOS AutoFill")),
             Command::Unlock {
-                passphrase: Zeroizing::new("test".into()),
+                passphrase: "test".to_string().into(),
                 timeout_secs: None,
             },
         )
@@ -291,7 +291,7 @@ async fn pending_migration_kits_require_a_caller_that_can_display_them() {
     f.daemon.lock().await;
     let changes = f.daemon.watchers.subscribe(false);
     let unlock = || Command::Unlock {
-        passphrase: Zeroizing::new("test".into()),
+        passphrase: "test".to_string().into(),
         timeout_secs: None,
     };
     let reply = send_on(

@@ -31,7 +31,7 @@ pub async fn run(paths: &Paths, json: bool, from_stdin: bool) -> Result<()> {
     }
     let passphrase = crate::prompt::passphrase(from_stdin, false)?;
     let command = Command::Unlock {
-        passphrase,
+        passphrase: passphrase.into(),
         timeout_secs: None,
     };
     let migrated = match client::simple(paths, command).await? {
