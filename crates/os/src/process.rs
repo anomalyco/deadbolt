@@ -26,14 +26,33 @@ pub struct BsdInfo {
     pub start: (u64, u64),
 }
 
-/// `proc_pidinfo(PROC_PIDTBSDINFO)`. Refused for other users' processes
-/// (launchd and login among them); [`kinfo_proc`] answers for those.
-pub fn bsd_info(pid: u32) -> Option<BsdInfo> {
-    let pid = c_int::try_from(pid).ok()?;
+/// Why a pid's facts didn't read: no process has this pid now (`ESRCH`),
+/// or one does and its facts are refused for another user (`EPERM`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Absent {
+    /// No process has this pid now.
+    Gone,
+    /// A process has it, and its facts can't be read here.
+    Unreadable,
+}
+
+/// `proc_pidinfo(PROC_PIDTBSDINFO)`, saying whether a failed read means the
+/// process is gone (`ESRCH`) or just beyond reach (`EPERM`). Refused for
+/// other users' processes (launchd and login among them); [`kinfo_proc`]
+/// answers for those.
+pub fn bsd_info_state(pid: u32) -> Result<BsdInfo, Absent> {
+    let pid = c_int::try_from(pid).map_err(|_| Absent::Gone)?;
     // SAFETY: `proc_bsdinfo` is plain integers and byte arrays, for which
     // all zeroes is a valid value.
     let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
-    let size = c_int::try_from(size_of::<libc::proc_bsdinfo>()).ok()?;
+    let size = c_int::try_from(size_of::<libc::proc_bsdinfo>()).map_err(|_| Absent::Unreadable)?;
+    // SAFETY: `__error()` is this thread's `errno` slot, live for the thread's
+    // lifetime.
+    let errno = unsafe { libc::__error() };
+    // SAFETY: `errno` is that live slot. It is cleared first because
+    // `proc_pidinfo` may return a short count without setting it, and a stale
+    // `ESRCH` from an earlier call would read this process as gone.
+    unsafe { *errno = 0 };
     // SAFETY: `info` is a writable `proc_bsdinfo` of exactly `size` bytes,
     // the flavor's struct.
     let written = unsafe {
@@ -45,7 +64,15 @@ pub fn bsd_info(pid: u32) -> Option<BsdInfo> {
             size,
         )
     };
-    (written == size).then(|| BsdInfo {
+    if written != size {
+        // Only `ESRCH` proves there is no process; anything else (a stale
+        // or unset errno included) leaves it unreadable, never gone.
+        return Err(match io::Error::last_os_error().raw_os_error() {
+            Some(libc::ESRCH) => Absent::Gone,
+            _ => Absent::Unreadable,
+        });
+    }
+    Ok(BsdInfo {
         status: info.pbi_status,
         ppid: info.pbi_ppid,
         comm: text(&info.pbi_comm),
@@ -53,6 +80,11 @@ pub fn bsd_info(pid: u32) -> Option<BsdInfo> {
         tdev: info.e_tdev,
         start: (info.pbi_start_tvsec, info.pbi_start_tvusec),
     })
+}
+
+/// `proc_pidinfo(PROC_PIDTBSDINFO)`, or `None` whether gone or unreadable.
+pub fn bsd_info(pid: u32) -> Option<BsdInfo> {
+    bsd_info_state(pid).ok()
 }
 
 /// `struct kinfo_proc` (`sysctl` `KERN_PROC_PID`), the fields Deadbolt
@@ -262,7 +294,19 @@ mod tests {
     #[test]
     fn no_process_has_no_facts() {
         assert!(bsd_info(u32::MAX).is_none());
+        assert_eq!(bsd_info_state(u32::MAX), Err(Absent::Gone));
         assert!(kinfo_proc(u32::MAX).is_none());
         assert!(path(u32::MAX).is_none());
+    }
+
+    /// A reaped child's pid is gone by the kernel's own answer: `ESRCH`,
+    /// not a stale success or another user's `EPERM`.
+    #[test]
+    fn a_reaped_child_is_gone() {
+        let mut child = std::process::Command::new("/usr/bin/true").spawn().unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        assert_eq!(bsd_info_state(pid), Err(Absent::Gone));
+        assert!(kinfo_proc(pid).is_none());
     }
 }

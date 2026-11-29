@@ -7,10 +7,12 @@ import Foundation
 
 @MainActor
 private final class SystemExtensionCompleter: ExtensionContextCompleting {
-    weak var controller: ASCredentialProviderViewController?
+    /// The context itself, held strongly: completing or cancelling is how the
+    /// request ends, and the controller around it may be torn down first.
+    private let extensionContext: ASCredentialProviderExtensionContext
 
     init(controller: ASCredentialProviderViewController) {
-        self.controller = controller
+        self.extensionContext = controller.extensionContext
     }
 
     func completePassword(
@@ -18,7 +20,7 @@ private final class SystemExtensionCompleter: ExtensionContextCompleting {
         password: String,
         beforeCompletion: (@Sendable () async -> Void)?
     ) {
-        guard let ctx = controller?.extensionContext else { return }
+        let ctx = extensionContext
         let credential = ASPasswordCredential(user: user, password: password)
         // Completion can end the extension's lifetime. Interactive requests
         // finish indexing first; silent fills pass no work and deliver now.
@@ -33,12 +35,12 @@ private final class SystemExtensionCompleter: ExtensionContextCompleting {
     }
 
     func completeExtensionConfiguration() {
-        controller?.extensionContext.completeExtensionConfigurationRequest()
+        extensionContext.completeExtensionConfigurationRequest()
     }
 
     func cancelRequest(code: ASExtensionError.Code) {
         let error = NSError(domain: ASExtensionErrorDomain, code: code.rawValue)
-        controller?.extensionContext.cancelRequest(withError: error)
+        extensionContext.cancelRequest(withError: error)
     }
 }
 

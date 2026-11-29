@@ -145,12 +145,14 @@ impl Daemon {
                         remote,
                         last_sync: None,
                     };
-                    save(s, &id, Some(&saved))?;
                     // Another store: what this device accepted from the old
-                    // one says nothing about it.
+                    // one says nothing about it. The anchor goes first, so a
+                    // crash between the two writes can't leave a fresh store
+                    // judged by an old anchor (a false `RemoteRegressed`).
                     if before != Some(target(&id, &saved)) {
                         save_anchor(s, &id, &SyncAnchor::default())?;
                     }
+                    save(s, &id, Some(&saved))?;
                     let info = info(&id, &saved, &load_anchor(s, &id)?);
                     Ok(Reply::Remote { remote: Some(info) })
                 })

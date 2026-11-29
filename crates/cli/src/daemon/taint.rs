@@ -27,7 +27,7 @@ use std::time::Instant;
 use anyhow::{Result, bail};
 use deadbolt_client::peer::Peer;
 use deadbolt_client::peer::ancestry::{
-    self, AncestorStep, OsProcesses, ProcessFacts, Start, WalkEnd,
+    self, AncestorStep, OsProcesses, ProcessFacts, ProcessLookup, Start, WalkEnd,
 };
 use deadbolt_engine::cap::{CapId, CapVerb, UseScope};
 use subtle::ConstantTimeEq;
@@ -128,17 +128,19 @@ impl TaintTable {
         Ok(self.entries.swap_remove(index))
     }
 
-    /// Drops a run only when its process's facts are readable and name
-    /// another process (its pid was reused). An unreadable read is
-    /// transient (a zombie leader with live threads, a hidepid mount), and
-    /// dropping the run then would let its descendants through: keep it,
-    /// and keep failing closed.
+    /// Drops a run whose process was reaped: it can have no descendants
+    /// left naming it, so keeping it would only grow the table. A pid that
+    /// now names another process (its start time differs) is not the run
+    /// either. An unreadable read is transient (a zombie leader with live
+    /// threads, a `hidepid` mount), and dropping the run then would let its
+    /// descendants through: keep it, and keep failing closed.
     pub fn prune(&mut self, facts: &impl ProcessFacts) {
-        self.entries.retain(|entry| {
-            facts
-                .facts(entry.root_pid)
-                .is_none_or(|f| f.start == entry.root_start)
-        });
+        self.entries
+            .retain(|entry| match facts.lookup(entry.root_pid) {
+                ProcessLookup::Gone => false,
+                ProcessLookup::Unreadable => true,
+                ProcessLookup::Alive(f) => f.start == entry.root_start,
+            });
     }
 
     fn entry(&self, pid: u32, start: Start) -> Option<&TaintEntry> {
@@ -552,6 +554,56 @@ mod tests {
             table.check_ancestry(&deep, 1099, (1, 0)),
             Taint::Unknown
         ));
+    }
+
+    /// A table that says what each pid is now: alive, unreadable, or gone.
+    struct Lookups(HashMap<u32, ProcessLookup>);
+
+    impl Lookups {
+        fn new(rows: &[(u32, ProcessLookup)]) -> Self {
+            Self(rows.iter().copied().collect())
+        }
+
+        fn alive(start: u64) -> ProcessLookup {
+            ProcessLookup::Alive(Facts {
+                ppid: 1,
+                start: (start, 0),
+            })
+        }
+    }
+
+    impl ProcessFacts for Lookups {
+        fn facts(&self, pid: u32) -> Option<Facts> {
+            self.0.get(&pid).copied().and_then(ProcessLookup::alive)
+        }
+
+        fn lookup(&self, pid: u32) -> ProcessLookup {
+            self.0.get(&pid).copied().unwrap_or(ProcessLookup::Gone)
+        }
+    }
+
+    /// A reaped run leaves nothing behind that can name it, so it is pruned;
+    /// an unreadable one might, so it stays and keeps failing closed; and a
+    /// pid that now names a newer process is not the run.
+    #[test]
+    fn a_reaped_run_is_pruned_but_an_unreadable_one_is_kept() {
+        let mut table = TaintTable::default();
+        table.register(20, (20, 0), None).unwrap(); // reaped
+        table.register(30, (30, 0), None).unwrap(); // unreadable
+        table.register(40, (40, 0), None).unwrap(); // alive, the run's
+        table.register(50, (50, 0), None).unwrap(); // alive, its pid reused
+        let facts = Lookups::new(&[
+            (30, ProcessLookup::Unreadable),
+            (40, Lookups::alive(40)),
+            (50, Lookups::alive(500)),
+        ]);
+        table.prune(&facts);
+        let roots: Vec<u32> = table.entries.iter().map(|e| e.root_pid).collect();
+        assert_eq!(
+            roots,
+            [30, 40],
+            "gone and reused are dropped, unreadable kept"
+        );
     }
 
     /// A run is pruned only when its pid is readable and names another

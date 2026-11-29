@@ -528,11 +528,15 @@ pub fn open_back_link(
         .try_into()
         .map_err(|_| CryptoError::DecryptFailed)?;
     let pt = aead_open(k_back, &nonce, aad, &sealed[NONCE_LEN..])?;
-    let key_bytes: [u8; 32] = pt
+    let key_bytes: &[u8; 32] = pt
         .as_slice()
         .try_into()
         .map_err(|_| CryptoError::DecryptFailed)?;
-    Ok(EpochKey::from_bytes(key_bytes))
+    // The plaintext is wiped when it drops; moving it into the key keeps its
+    // one owner, so no copy of the 32 bytes is left on the stack.
+    let mut key = Zeroizing::new([0u8; 32]);
+    key.copy_from_slice(key_bytes);
+    Ok(EpochKey(key))
 }
 
 /// Builds the canonical wrap `info` byte string:
@@ -662,11 +666,15 @@ pub fn unwrap_epoch_key(
     let dh = recipient_sk.diffie_hellman(&pk_e)?;
     let wrap_key = derive_x25519_wrap_key(&dh, &pk_e, &pk_r, info)?;
     let pt = aead_open(&wrap_key, &[0u8; NONCE_LEN], aad, &wrapped[32..])?;
-    let key_bytes: [u8; 32] = pt
+    let key_bytes: &[u8; 32] = pt
         .as_slice()
         .try_into()
         .map_err(|_| CryptoError::DecryptFailed)?;
-    Ok(EpochKey::from_bytes(key_bytes))
+    // The plaintext is wiped when it drops; moving it into the key keeps its
+    // one owner, so no copy of the 32 bytes is left on the stack.
+    let mut key = Zeroizing::new([0u8; 32]);
+    key.copy_from_slice(key_bytes);
+    Ok(EpochKey(key))
 }
 
 /// Computes the canonical Padmé padded length for a plaintext of `plaintext_len` bytes

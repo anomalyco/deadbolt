@@ -1,5 +1,5 @@
-//! Making a file's bytes reach the disk, and opening one without following
-//! a symbolic link.
+//! Making a file's or a directory's bytes reach the disk, exchanging two
+//! names atomically, and opening a file without following a symbolic link.
 //!
 //! On Apple platforms `fsync` hands a file's bytes to the drive's own cache
 //! and returns: a power cut can still lose them. `F_FULLFSYNC` waits for the
@@ -10,7 +10,10 @@
 
 #![cfg_attr(
     any(target_os = "macos", target_os = "ios"),
-    expect(unsafe_code, reason = "libc::fcntl with F_FULLFSYNC")
+    expect(
+        unsafe_code,
+        reason = "libc::fcntl with F_FULLFSYNC, and macOS's libc::renamex_np with RENAME_SWAP"
+    )
 )]
 
 use std::fs::{File, OpenOptions};
@@ -49,6 +52,106 @@ fn full_fsync(file: &File) -> io::Result<()> {
         Err(io::Error::last_os_error())
     } else {
         Ok(())
+    }
+}
+
+/// Makes a directory's entries (a rename's or a create's new name)
+/// durable. Some file systems refuse to sync a directory at all
+/// (`EINVAL`, `ENOTSUP`); there is no stronger call, so that refusal is not
+/// an error.
+#[cfg(unix)]
+pub fn sync_dir(dir: &Path) -> io::Result<()> {
+    let file = File::open(dir)?;
+    sync_file(&file).or_else(|error| match error.raw_os_error() {
+        Some(libc::EINVAL | libc::ENOTSUP) => Ok(()),
+        _ => Err(error),
+    })
+}
+
+/// Windows has no directory handle to sync; NTFS journals the entry.
+#[cfg(not(unix))]
+pub fn sync_dir(_dir: &Path) -> io::Result<()> {
+    Ok(())
+}
+
+/// Exchanges the names `a` and `b` in one atomic step (`renamex_np` with
+/// `RENAME_SWAP`): after it each names what the other did, and neither is
+/// ever missing. A file system that can't, or a platform with no such call,
+/// reports `ErrorKind::Unsupported`, so the caller falls back.
+#[cfg(target_os = "macos")]
+pub fn rename_swap(a: &Path, b: &Path) -> io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    let c = |path: &Path| {
+        CString::new(path.as_os_str().as_bytes())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "a path holds a NUL"))
+    };
+    let (from, to) = (c(a)?, c(b)?);
+    // SAFETY: both pointers are NUL-terminated strings that outlive the call;
+    // `renamex_np` neither keeps nor writes them.
+    let status = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_SWAP) };
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// Other platforms have no atomic exchange.
+#[cfg(not(target_os = "macos"))]
+pub fn rename_swap(_a: &Path, _b: &Path) -> io::Result<()> {
+    Err(io::Error::from(io::ErrorKind::Unsupported))
+}
+/// Whether a failed [`rename_swap`] says the file system has no exchange to
+/// offer (`EINVAL`, `ENOTSUP`, `ENOSYS`): only then may a caller fall back to
+/// moving the names aside. Any other error is the swap itself failing, with
+/// both names as they were, and must not be worked around.
+pub fn is_unsupported_swap(error: &io::Error) -> bool {
+    if error.kind() == io::ErrorKind::Unsupported {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        matches!(
+            error.raw_os_error(),
+            Some(libc::EINVAL | libc::ENOTSUP | libc::ENOSYS)
+        )
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    /// The two names trade places in one call, each holding what the other
+    /// did.
+    #[test]
+    fn rename_swap_exchanges_two_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a");
+        let b = dir.path().join("b");
+        std::fs::write(&a, "a").unwrap();
+        std::fs::write(&b, "b").unwrap();
+        rename_swap(&a, &b).unwrap();
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "b");
+        assert_eq!(std::fs::read_to_string(&b).unwrap(), "a");
+    }
+
+    /// One side missing is an error with neither name created.
+    #[test]
+    fn rename_swap_needs_both_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a");
+        std::fs::write(&a, "a").unwrap();
+        let missing = dir.path().join("missing");
+        assert!(rename_swap(&a, &missing).is_err());
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "a");
+        assert!(!missing.exists());
     }
 }
 

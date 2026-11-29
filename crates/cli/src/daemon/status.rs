@@ -238,8 +238,15 @@ impl Daemon {
     /// Moves the idle deadline back by time that passed while the computer
     /// slept with `lock_on_sleep` off: the clock it counts with stops
     /// while asleep, so sleep would otherwise not count against it. Past
-    /// the deadline it expires, and the next check locks.
-    pub(super) fn advance_idle(&self, slept: Duration) {
+    /// the deadline it expires, and the next check locks. Only for the
+    /// session `epoch` saw: a sleep that ended between a lock and a fresh
+    /// unlock must not shorten the new session's timeout. `session` is read
+    /// before `idle`, the order `status` takes them.
+    pub(super) fn advance_idle(&self, slept: Duration, epoch: u64) {
+        let session = lock(&self.session);
+        if session.as_ref().map(|s| s.epoch) != Some(epoch) {
+            return;
+        }
         let mut idle = lock(&self.idle);
         if let Some(deadline) = idle.deadline {
             idle.deadline = Some(deadline.checked_sub(slept).unwrap_or_else(Instant::now));

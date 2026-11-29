@@ -117,11 +117,20 @@ public struct UnixSocketDaemonClient: AutofillDaemonClient {
         self.daemonBinary = daemonBinary
     }
 
+    /// The daemon binary beside this extension, when it is really there: a
+    /// dev build run outside Deadbolt.app has no `Contents/Helpers/deadbolt`,
+    /// and naming one anyway fails every call as `peerRejected` instead of
+    /// taking the `daemon: None` path, where a status reply still says what
+    /// the extension needs.
     public static func live() -> UnixSocketDaemonClient {
         let resolved = AppGroupContainer.socketURL()?.path
+        let binary = ContainingBundle.locate().flatMap { bundle -> String? in
+            let path = bundle.daemonBinaryURL.path
+            return FileManager.default.fileExists(atPath: path) ? path : nil
+        }
         return UnixSocketDaemonClient(
             socketPathProvider: { resolved ?? AppGroupContainer.socketURL()?.path },
-            daemonBinary: ContainingBundle.locate()?.daemonBinaryURL.path
+            daemonBinary: binary
         )
     }
 

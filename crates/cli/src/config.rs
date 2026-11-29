@@ -343,8 +343,9 @@ fn change(path: &Path, edit: impl FnOnce(&mut Config)) -> Result<()> {
 }
 
 /// Writes `body` to `path` through a temp file in the same directory,
-/// renamed over it: a crash leaves either the old file or the new one, never
-/// half of either. On Unix the file is readable only by its owner.
+/// renamed over it, then syncs that directory: a crash leaves either the old
+/// file or the new one, never half of either, and never the old name back.
+/// On Unix the file is readable only by its owner.
 fn write_atomic(path: &Path, body: &str) -> Result<()> {
     use std::io::Write;
     let parent = path
@@ -371,7 +372,10 @@ fn write_atomic(path: &Path, body: &str) -> Result<()> {
         file.sync_all()
             .with_context(|| format!("writing {}", fresh.display()))?;
         drop(file);
-        std::fs::rename(&fresh, path).with_context(|| format!("writing {}", path.display()))
+        std::fs::rename(&fresh, path).with_context(|| format!("writing {}", path.display()))?;
+        // The rename's new name, not just the bytes it names: a crash right
+        // after must not find the old config back.
+        deadbolt_os::fs::sync_dir(parent).with_context(|| format!("writing {}", path.display()))
     })();
     if written.is_err() {
         std::fs::remove_file(&fresh).ok();

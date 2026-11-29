@@ -319,6 +319,7 @@ pub mod linux {
     //! `/proc`, for what macOS reads with `proc_pidinfo`.
 
     use std::{
+        ffi::c_int,
         fs, io,
         path::{Path, PathBuf},
     };
@@ -337,21 +338,86 @@ pub mod linux {
         pub start_ticks: u64,
     }
 
+    /// What `/proc` says about a pid.
+    pub(super) enum State {
+        Alive(Stat),
+        /// A pid that exists but can't be used as proof: an unreadable
+        /// `stat` (`EACCES` under `hidepid`, or a torn read), or every
+        /// thread a zombie. Never "gone", so a caller that forgets entries
+        /// fails closed.
+        Unreadable,
+        /// No `/proc/<pid>/stat`: the process was reaped.
+        Gone,
+    }
+
+    impl State {
+        /// The stat of a live process.
+        pub(super) fn alive(self) -> Option<Stat> {
+            match self {
+                Self::Alive(stat) => Some(stat),
+                Self::Unreadable | Self::Gone => None,
+            }
+        }
+    }
+
     /// A live process's stat, `None` once it is dead. A thread-group leader
     /// that called `pthread_exit` shows `Z` while its other threads run:
     /// the process is alive, keeps its pid, parent and start time, and its
     /// children still name it, so it reads as alive.
     pub fn stat(pid: u32) -> Option<Stat> {
-        stat_in(Path::new("/proc"), pid)
+        state(pid).alive()
     }
 
+    /// What `/proc` says about `pid`.
+    pub(super) fn state(pid: u32) -> State {
+        match state_in(Path::new("/proc"), pid) {
+            State::Gone => gone_or_hidden(pid),
+            state => state,
+        }
+    }
+
+    /// A missing `/proc/<pid>/stat` on the real `/proc`: a `hidepid=2` mount
+    /// hides another user's process entirely, so a pid that still answers to
+    /// `kill` (anything but `ESRCH`) exists and is merely unreadable, never
+    /// gone. It is only checked against the real `/proc`: a test's own tree
+    /// says nothing about this machine's pids.
+    fn gone_or_hidden(pid: u32) -> State {
+        let p = c_int::try_from(pid)
+            .ok()
+            .and_then(rustix::process::Pid::from_raw);
+        match p {
+            Some(p)
+                if !matches!(
+                    rustix::process::test_kill_process(p),
+                    Err(rustix::io::Errno::SRCH)
+                ) =>
+            {
+                State::Unreadable
+            }
+            _ => State::Gone,
+        }
+    }
+
+    #[cfg(test)]
     pub(super) fn stat_in(proc: &Path, pid: u32) -> Option<Stat> {
-        let text = fs::read_to_string(proc.join(format!("{pid}/stat"))).ok()?;
-        let (state, stat) = parse_stat(&text)?;
+        state_in(proc, pid).alive()
+    }
+
+    pub(super) fn state_in(proc: &Path, pid: u32) -> State {
+        let text = match fs::read_to_string(proc.join(format!("{pid}/stat"))) {
+            Ok(text) => text,
+            // Only a missing entry proves the process was reaped; `EACCES`
+            // (a `hidepid` mount) or a torn read proves nothing.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return State::Gone,
+            Err(_) => return State::Unreadable,
+        };
+        let Some((state, stat)) = parse_stat(&text) else {
+            return State::Unreadable;
+        };
         match state {
-            "X" => None,
-            "Z" if !live_thread(proc, pid) => None,
-            _ => Some(stat),
+            "X" => State::Gone,
+            "Z" if !live_thread(proc, pid) => State::Unreadable,
+            _ => State::Alive(stat),
         }
     }
 
@@ -641,6 +707,21 @@ mod tests {
         assert!(super::linux::stat_in(proc, 50).is_none(), "dead is dead");
         write("60/stat".into(), line(60, "R"));
         assert_eq!(super::linux::stat_in(proc, 60).unwrap().ppid, 20);
+
+        // Only a missing `stat` proves the process was reaped: a zombie, a
+        // dead thread, and a line that doesn't parse are all no answer.
+        use super::linux::State;
+        assert!(matches!(super::linux::state_in(proc, 99), State::Gone));
+        assert!(matches!(
+            super::linux::state_in(proc, 40),
+            State::Unreadable
+        ));
+        assert!(matches!(super::linux::state_in(proc, 50), State::Gone));
+        write("70/stat".into(), "not a stat line".into());
+        assert!(matches!(
+            super::linux::state_in(proc, 70),
+            State::Unreadable
+        ));
     }
 
     #[cfg(target_os = "linux")]

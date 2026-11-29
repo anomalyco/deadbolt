@@ -109,9 +109,19 @@ impl Daemon {
             // only advance the anchor in the pull below.
             if let RemoteAnomaly::SelfRollback(r) = &anomaly
                 && r.conflicting.is_none()
-                && self_frames_match(store, anchor, &me, &own, &r.remote_ahead).await?
             {
-                continue;
+                match own_frames_ahead(store, anchor, &me, &own, &r.remote_ahead).await? {
+                    OwnAhead::Ours => continue,
+                    // A name that doesn't even hold a valid signed frame is a
+                    // torn upload (a WebDAV PUT cut short), not this replica's
+                    // history: judge it as the mismatch it is, rather than
+                    // halting every sync as a self-rollback.
+                    OwnAhead::Torn(mismatch) => {
+                        anomalies.push(mismatch);
+                        continue;
+                    }
+                    OwnAhead::Foreign => {}
+                }
             }
             rolled_back |= matches!(anomaly, RemoteAnomaly::SelfRollback(_));
             anomalies.push(anomaly);
@@ -136,7 +146,18 @@ impl Daemon {
         }
         let local = |log, seq| own.get(&(log, seq)).copied();
         let judged = plan.judge(&vault, anchor, &me, local, &fetched);
-        anomalies.extend(judged.anomalies.iter().cloned());
+        // The judge sees the fetched frames too, and can call a store's roll
+        // back by what it holds: never publish on top of one.
+        rolled_back |= judged
+            .anomalies
+            .iter()
+            .any(|a| matches!(a, RemoteAnomaly::SelfRollback(_)));
+        for anomaly in &judged.anomalies {
+            // A torn own frame was already reported by `own_frames_ahead`.
+            if !anomalies.contains(anomaly) {
+                anomalies.push(anomaly.clone());
+            }
+        }
         let (frames, proofs) = (&judged.frames, &judged.proofs);
         report.proofs = proofs.len();
 
@@ -569,23 +590,201 @@ fn base_pack_hash(v: &deadbolt_core::Vault) -> Option<[u8; 32]> {
         .map(|(_, p)| p.pack_hash)
 }
 
+/// What the own frames a store holds above the anchor look like.
+enum OwnAhead {
+    /// Each is this replica's own frame: a lost acknowledgement, or a peer
+    /// pushing them on its behalf.
+    Ours,
+    /// One isn't a valid signed frame at all: truncated or planted, so the
+    /// store's name is wrong rather than this replica's history.
+    Torn(RemoteAnomaly),
+    /// One is a valid frame this replica never wrote.
+    Foreign,
+}
+
 /// Whether every own frame the store holds above the anchor is this
 /// replica's own.
-async fn self_frames_match<S: ObjStore + Sync>(
+async fn own_frames_ahead<S: ObjStore + Sync>(
     store: &S,
     anchor: &SyncAnchor,
     me: &DeviceId,
     own: &BTreeMap<(LogKind, u64), FrameId>,
     ahead: &[RemotePath],
-) -> Result<bool> {
+) -> Result<OwnAhead> {
+    // Every frame, not only those before the first torn one: an earlier torn
+    // upload must not hide a valid frame this replica never wrote, which is
+    // the rollback the caller has to see.
+    let mut torn = None;
     for path in ahead {
         let Some(bytes) = store.get(&path.to_name(), None).await? else {
-            return Ok(false);
+            return Ok(OwnAhead::Foreign);
         };
         let local = |log, seq| own.get(&(log, seq)).copied();
-        if check_fetched_as(anchor, me, local, path, &bytes).is_err() {
-            return Ok(false);
+        match check_fetched_as(anchor, me, local, path, &bytes) {
+            Ok(_) => {}
+            Err(anomaly @ RemoteAnomaly::Mismatched { .. }) => torn = torn.or(Some(anomaly)),
+            Err(_) => return Ok(OwnAhead::Foreign),
         }
     }
-    Ok(true)
+    Ok(match torn {
+        Some(anomaly) => OwnAhead::Torn(anomaly),
+        None => OwnAhead::Ours,
+    })
+}
+
+#[cfg(test)]
+mod own_ahead_tests {
+    use deadbolt_remote::SyncAnchor;
+
+    use super::super::store::tests::faulty;
+    use super::super::tests::{device, login, webdav};
+    use crate::protocol::{Command, Reply};
+
+    /// A torn object under this device's own frame name (a WebDAV PUT cut
+    /// short) is a broken object, not its own history moving without it: it is
+    /// reported as a mismatch, so the store can be repaired and nobody is told
+    /// their keys are in use elsewhere.
+    #[tokio::test]
+    async fn a_torn_own_frame_reads_as_a_mismatch_not_a_self_rollback() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = device(dir.path(), 91).await;
+        let (vault, _) = a.with(|s| s.create_vault_with_kit("personal")).unwrap();
+        login(&a, vault, 0);
+        let set = Command::RemoteSet {
+            vault: None,
+            remote: webdav("torn-own-frame"),
+        };
+        a.remote_command(set).await.unwrap();
+        let Reply::RemoteSynced { report } = a
+            .remote_command(Command::RemoteSync { vault: None })
+            .await
+            .unwrap()
+        else {
+            panic!("not a sync report");
+        };
+        assert!(report.anomalies.is_empty(), "{:?}", report.anomalies);
+
+        // A crash lost the anchor after the push, so every own frame is above
+        // it, and one of them was stored torn.
+        a.with(|s| super::save_anchor(s, &vault, &SyncAnchor::default()))
+            .unwrap();
+        let store = faulty("torn-own-frame");
+        let names = store.inner().snapshot().names();
+        for name in names.iter().filter(|name| name.contains("/d/")) {
+            let whole = store.inner().peek(name).unwrap();
+            store.inner().plant(name, &whole[..150]);
+        }
+
+        let Reply::RemoteSynced { report } = a
+            .remote_command(Command::RemoteSync { vault: None })
+            .await
+            .unwrap()
+        else {
+            panic!("not a sync report");
+        };
+        assert!(
+            !report
+                .anomalies
+                .iter()
+                .any(|line| line.contains("moved on the store without it")),
+            "a torn upload is not a self-rollback: {:?}",
+            report.anomalies
+        );
+        assert!(
+            report
+                .anomalies
+                .iter()
+                .any(|line| line.contains("does not verify as a frame")),
+            "{:?}",
+            report.anomalies
+        );
+    }
+
+    /// A torn own frame earlier in the store's list must not stop the check:
+    /// a valid frame this replica never wrote after it is still a stream that
+    /// moved on without it (the keys in use elsewhere), not a broken object.
+    /// The caller reports that as a self-rollback, so returning at the first
+    /// mismatch would hide a rollback behind a bad upload.
+    #[tokio::test]
+    async fn a_torn_frame_before_a_foreign_one_is_still_a_foreign_stream() {
+        use std::collections::BTreeMap;
+
+        use deadbolt_core::v2::{DeviceKeys, Frame, FrameId, LogKind, RecoverySecret};
+        use deadbolt_core::{Author, Vault};
+        use deadbolt_remote::{FaultyObjStore, ObjStore, RemotePath};
+
+        use super::{OwnAhead, own_frames_ahead};
+
+        let author = Author::new(DeviceKeys::from_seed(&[7; 32]), 1);
+        let (mut vault, frames) = Vault::create(
+            &RecoverySecret::from_bytes([3; 32]),
+            &author,
+            "personal",
+            "laptop",
+        )
+        .unwrap();
+        let mut written: Vec<Frame> = Vec::new();
+        vault
+            .transact(
+                |v| v.rename(&author, "renamed").map(drop),
+                |_, made| {
+                    written.extend(made.iter().map(|f| (*f).clone()));
+                    Ok(())
+                },
+            )
+            .unwrap();
+        let me = author.id();
+        let mine: Vec<Frame> = frames
+            .iter()
+            .chain(&written)
+            .filter(|f| f.header().author == me && f.header().kind.log_kind() == LogKind::Data)
+            .cloned()
+            .collect();
+        assert!(mine.len() >= 2, "the device writes its own data frames");
+        let paths: Vec<RemotePath> = mine
+            .iter()
+            .map(|f| RemotePath::Frame {
+                vault: vault.id(),
+                kind: f.header().kind,
+                author: me,
+                seq: f.header().seq,
+            })
+            .collect();
+
+        let store = FaultyObjStore::new();
+        for (frame, path) in mine.iter().zip(&paths) {
+            store
+                .put(&path.to_name(), &frame.encode(), false)
+                .await
+                .unwrap();
+        }
+        // A PUT cut short under the earlier frame's name.
+        store
+            .inner()
+            .plant(&paths[0].to_name(), &mine[0].encode()[..64]);
+
+        let seq = |i: usize| (LogKind::Data, mine[i].header().seq);
+        let foreign = BTreeMap::from([(seq(0), mine[0].id()), (seq(1), frames[0].id())]);
+        assert_ne!(frames[0].id(), mine[1].id());
+        assert!(
+            matches!(
+                own_frames_ahead(&store, &SyncAnchor::default(), &me, &foreign, &paths)
+                    .await
+                    .unwrap(),
+                OwnAhead::Foreign
+            ),
+            "a valid frame this replica never wrote is a rollback, not a torn upload"
+        );
+
+        // The same torn frame with the replica's own frame after it is only
+        // torn: nothing on the store moved without it.
+        let own_frames: BTreeMap<(LogKind, u64), FrameId> =
+            BTreeMap::from([(seq(0), mine[0].id()), (seq(1), mine[1].id())]);
+        assert!(matches!(
+            own_frames_ahead(&store, &SyncAnchor::default(), &me, &own_frames, &paths)
+                .await
+                .unwrap(),
+            OwnAhead::Torn(_)
+        ));
+    }
 }

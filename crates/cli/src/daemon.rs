@@ -40,7 +40,7 @@ mod watch_tests;
 mod watchers;
 
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
@@ -93,7 +93,109 @@ impl Drop for AbortOnDrop {
 #[derive(Clone)]
 struct BiometricFlight {
     cancel: Arc<biometric::CancelHandle>,
-    rx: watch::Receiver<Option<Result<(), BiometricFailure>>>,
+    /// How the prompt ended, and whether the leader's own unseal opened the
+    /// key. Every caller waits on it, the one that started the leader
+    /// included: no caller's request future owns the prompt.
+    rx: watch::Receiver<Option<Result<bool, BiometricFailure>>>,
+    /// How many callers are still waiting for the answer.
+    waiters: Arc<AtomicUsize>,
+    /// Set once the leader holds `transition` and may open the store. From
+    /// then on the work finishes by itself, even with no caller left.
+    opening: Arc<AtomicBool>,
+}
+
+impl BiometricFlight {
+    fn new() -> (Self, watch::Sender<Option<Result<bool, BiometricFailure>>>) {
+        let (tx, rx) = watch::channel(None);
+        (
+            Self {
+                cancel: biometric::CancelHandle::new(),
+                rx,
+                waiters: Arc::new(AtomicUsize::new(0)),
+                opening: Arc::new(AtomicBool::new(false)),
+            },
+            tx,
+        )
+    }
+
+    /// Counts this caller as waiting on the answer until the guard drops.
+    /// Registered under the daemon's flight lock, so a waiter is never
+    /// counted after the leader cleared the flight it means to wait on.
+    fn watch(&self, daemon: Arc<Daemon>) -> FlightWaiter {
+        self.waiters.fetch_add(1, Ordering::SeqCst);
+        FlightWaiter {
+            daemon,
+            cancel: self.cancel.clone(),
+            waiters: self.waiters.clone(),
+            opening: self.opening.clone(),
+        }
+    }
+}
+
+/// One caller's place in a flight. The last to leave before the leader may
+/// open the store ends the prompt: nobody will use the answer, and a sheet
+/// no one is looking at must not stay up. Once the store may be opened it
+/// finishes, so a detached leader never leaves it held by nobody.
+struct FlightWaiter {
+    daemon: Arc<Daemon>,
+    cancel: Arc<biometric::CancelHandle>,
+    waiters: Arc<AtomicUsize>,
+    opening: Arc<AtomicBool>,
+}
+
+impl Drop for FlightWaiter {
+    fn drop(&mut self) {
+        // Under the flight lock: the leader setting `opening` and the last
+        // waiter leaving a prompt nobody wants can never interleave, so a
+        // request that already hung up never leaves a sheet showing.
+        let mut guard = lock(&self.daemon.biometric_flight);
+        if self.waiters.fetch_sub(1, Ordering::SeqCst) == 1 && !self.opening.load(Ordering::SeqCst)
+        {
+            self.cancel.cancel();
+            if guard
+                .as_ref()
+                .is_some_and(|f| Arc::ptr_eq(&f.cancel, &self.cancel))
+            {
+                *guard = None;
+            }
+        }
+    }
+}
+
+/// The flight's own share, held by the task running the leader: when it ends
+/// (or unwinds) it clears the daemon's entry and tells every waiter how the
+/// prompt ended, so none waits on a sender that is gone.
+struct FlightOwner {
+    daemon: Arc<Daemon>,
+    cancel: Arc<biometric::CancelHandle>,
+    done_tx: Option<watch::Sender<Option<Result<bool, BiometricFailure>>>>,
+}
+
+impl FlightOwner {
+    fn finish(&mut self, outcome: Result<bool, BiometricFailure>) {
+        self.clear();
+        if let Some(tx) = self.done_tx.take() {
+            tx.send_replace(Some(outcome));
+        }
+    }
+
+    fn clear(&self) {
+        let mut guard = lock(&self.daemon.biometric_flight);
+        if guard
+            .as_ref()
+            .is_some_and(|f| Arc::ptr_eq(&f.cancel, &self.cancel))
+        {
+            *guard = None;
+        }
+    }
+}
+
+impl Drop for FlightOwner {
+    fn drop(&mut self) {
+        if self.done_tx.is_some() {
+            self.finish(Err(BiometricFailure::Cancelled));
+        }
+    }
 }
 
 /// How a Touch ID prompt ended, for the requests that joined the one
@@ -140,6 +242,9 @@ pub struct Daemon {
     local_net: bool,
     kdf: crate::disk::KdfParams,
     session: Mutex<Option<Session>>,
+    /// Hands each opened session its own epoch, never reused, so an event
+    /// captured for one session can't act on a later one.
+    session_epochs: AtomicU64,
     /// The membership gate: members of any vault this device holds.
     members: Arc<RwLock<HashSet<PeerId>>>,
     /// Cleared on unlock until membership was synced with reachable peers.
@@ -212,6 +317,7 @@ impl Daemon {
             local_net,
             kdf,
             session: Mutex::default(),
+            session_epochs: AtomicU64::new(0),
             members: Arc::default(),
             ready: watch::channel(false).0,
             sync_now: Notify::new(),
@@ -326,6 +432,13 @@ impl Daemon {
     /// sleeps, the wall clock doesn't, and the difference is the sleep.
     async fn follow_system(self: Arc<Self>, mut events: mpsc::Receiver<SystemEvent>) {
         while let Some(event) = events.recv().await {
+            // The session the event is about, read before anything waits:
+            // `transition` can let a lock and a fresh unlock go by, and both
+            // a lock and a sleep must never act on a session newer than the
+            // event that asked.
+            let Some(epoch) = lock(&self.session).as_ref().map(|s| s.epoch) else {
+                continue;
+            };
             let enabled = match Config::load(&self.paths.config) {
                 Ok(config) => config.lock_on_sleep(),
                 Err(error) => {
@@ -333,17 +446,13 @@ impl Daemon {
                     true
                 }
             };
-            let unlocked = lock(&self.session).is_some();
-            if !unlocked {
-                continue;
-            }
             if enabled {
                 info!(?event, "locking");
-                self.lock().await;
+                self.lock_if_epoch(epoch).await;
             } else if let SystemEvent::Slept(slept) = event {
                 // A deadline the sleep carried past locks now, not at the
                 // next periodic check.
-                self.advance_idle(slept);
+                self.advance_idle(slept, epoch);
                 self.check_idle().await;
             }
         }
@@ -595,89 +704,62 @@ impl Daemon {
             return Err(biometric::UnlockError::Cancelled.into());
         }
 
-        let flight_or_wait = {
+        // One flight at a time: a caller that finds one joins it, and the
+        // caller that starts one hands the leader to its own task, so a
+        // request that hangs up never detaches the store opening from
+        // `transition` or leaves a prompt nobody waits for.
+        let (flight, leading, _waiter) = {
             let mut guard = lock(&self.biometric_flight);
             if let Some(existing) = guard.as_ref() {
-                Err(existing.rx.clone())
+                (existing.clone(), false, existing.watch(self.clone()))
             } else {
-                let cancel = biometric::CancelHandle::new();
-                let (tx, rx) = watch::channel(None);
-                *guard = Some(BiometricFlight {
-                    cancel: cancel.clone(),
-                    rx,
-                });
-                Ok((cancel, tx))
-            }
-        };
-
-        let (cancel, done_tx) = match flight_or_wait {
-            Err(mut rx) => {
-                let outcome = rx
-                    .wait_for(Option::is_some)
-                    .await
-                    .ok()
-                    .and_then(|v| v.clone())
-                    .unwrap_or(Err(BiometricFailure::Cancelled));
-                // The finger was for the prompt's own request: this one may
-                // only shorten the timeout that request set, and never claims
-                // `unsealed_here = true` for passkey UV.
-                return match outcome {
-                    Ok(()) => self
-                        .with(|_| self.tighten_timeout(timeout_secs))
-                        .map(|_| false),
-                    Err(BiometricFailure::Other(msg)) if msg == upgrade::COLLECT_KITS => {
-                        Err(fail(ErrorCode::Locked, msg))
-                    }
-                    Err(failure) => Err(failure.into_error()),
+                let (flight, done_tx) = BiometricFlight::new();
+                *guard = Some(flight.clone());
+                let owner = FlightOwner {
+                    daemon: self.clone(),
+                    cancel: flight.cancel.clone(),
+                    done_tx: Some(done_tx),
                 };
+                let leader = self.clone();
+                let cancel = flight.cancel.clone();
+                let opening = flight.opening.clone();
+                let reason = reason.to_string();
+                tokio::spawn(async move {
+                    let mut owner = owner;
+                    let res = leader
+                        .run_biometric_leader(timeout_secs, &reason, cancel, epoch, opening)
+                        .await;
+                    owner.finish(res.map_err(|error| BiometricFailure::of(&error)));
+                });
+                let waiter = flight.watch(self.clone());
+                (flight, true, waiter)
             }
-            Ok(pair) => pair,
         };
 
-        struct FlightCleanup<'a> {
-            daemon: &'a Daemon,
-            cancel: Arc<biometric::CancelHandle>,
-            done_tx: Option<watch::Sender<Option<Result<(), BiometricFailure>>>>,
-        }
-        impl FlightCleanup<'_> {
-            fn clear_flight(&self) {
-                let mut guard = lock(&self.daemon.biometric_flight);
-                if guard
-                    .as_ref()
-                    .is_some_and(|f| Arc::ptr_eq(&f.cancel, &self.cancel))
-                {
-                    *guard = None;
-                }
+        // `_waiter` holds this caller's place until it gets an answer or
+        // hangs up: the last one to leave ends a prompt the store was not
+        // about to open from.
+        let mut rx = flight.rx.clone();
+        let outcome = rx
+            .wait_for(Option::is_some)
+            .await
+            .ok()
+            .and_then(|value| value.clone())
+            .unwrap_or(Err(BiometricFailure::Cancelled));
+        match outcome {
+            // The leader's own request already set the timeout its sheet
+            // asked for. A caller that joined the prompt may only shorten
+            // what that request set, and never claims `unsealed_here = true`
+            // for passkey UV.
+            Ok(unsealed_here) if leading => Ok(unsealed_here),
+            Ok(_) => self
+                .with(|_| self.tighten_timeout(timeout_secs))
+                .map(|_| false),
+            Err(BiometricFailure::Other(msg)) if msg == upgrade::COLLECT_KITS => {
+                Err(fail(ErrorCode::Locked, msg))
             }
+            Err(failure) => Err(failure.into_error()),
         }
-        impl Drop for FlightCleanup<'_> {
-            fn drop(&mut self) {
-                self.cancel.cancel();
-                self.clear_flight();
-                if let Some(tx) = self.done_tx.take() {
-                    tx.send_replace(Some(Err(BiometricFailure::Cancelled)));
-                }
-            }
-        }
-
-        let mut cleanup = FlightCleanup {
-            daemon: self,
-            cancel: cancel.clone(),
-            done_tx: Some(done_tx),
-        };
-
-        let res = self
-            .run_biometric_leader(timeout_secs, reason, cancel.clone(), epoch)
-            .await;
-        cleanup.clear_flight();
-        if let Some(tx) = cleanup.done_tx.take() {
-            let broadcast = match &res {
-                Ok(_) => Ok(()),
-                Err(err) => Err(BiometricFailure::of(err)),
-            };
-            tx.send_replace(Some(broadcast));
-        }
-        res
     }
 
     async fn run_biometric_leader(
@@ -686,6 +768,7 @@ impl Daemon {
         reason: &str,
         cancel: Arc<biometric::CancelHandle>,
         epoch: u64,
+        opening: Arc<AtomicBool>,
     ) -> Result<bool> {
         let now = session::now();
         // A lock or stop may have landed between the flight's own epoch
@@ -822,6 +905,19 @@ impl Daemon {
         // the user ended, so never start one.
         if *self.interrupts.borrow() != epoch {
             return Err(biometric::UnlockError::Cancelled.into());
+        }
+        {
+            // The flight lock: a caller hanging up clears the flight only
+            // under it, so a leader that sets `opening` here is never one
+            // whose last waiter already cancelled the prompt.
+            let _flight = lock(&self.biometric_flight);
+            if cancel.is_cancelled() {
+                return Err(biometric::UnlockError::Cancelled.into());
+            }
+            // The store may be opened from here on: the work finishes even
+            // with every caller gone, so the pack's lock never outlives its
+            // last waiter.
+            opening.store(true, Ordering::SeqCst);
         }
         self.close_quarantined(&_transition).await;
         if lock(&self.session).is_some() {
@@ -981,6 +1077,11 @@ impl Daemon {
         Ok(())
     }
 
+    /// The next session's epoch, handed out once per opened session.
+    fn next_epoch(&self) -> u64 {
+        self.session_epochs.fetch_add(1, Ordering::SeqCst)
+    }
+
     /// Installs an opened store as the session, under the caller's
     /// `transition` guard. The idle timeout is resolved before anything is
     /// installed, and any later error closes what was installed: a bad
@@ -1008,7 +1109,7 @@ impl Daemon {
         });
         self.ready.send_replace(false);
         let node = Node::spawn(config, gate, sync::Handler(self.clone())).await?;
-        let session = Session::new(loaded, node);
+        let session = Session::new(loaded, node, self.next_epoch());
         self.refresh(&session);
         self.ready.send_replace(session.peer_set().is_empty());
         let id: DeviceId = session.id;
@@ -1035,7 +1136,21 @@ impl Daemon {
     }
 
     async fn lock(&self) {
+        self.lock_at(None).await;
+    }
+
+    /// Locks unless the session `epoch` was captured for is gone: a lock and
+    /// a fresh unlock after the event already ended it, and locking now
+    /// would destroy the newer session.
+    async fn lock_if_epoch(&self, epoch: u64) {
+        self.lock_at(Some(epoch)).await;
+    }
+
+    async fn lock_at(&self, epoch: Option<u64>) {
         let transition = self.transition.lock().await;
+        if epoch.is_some_and(|epoch| lock(&self.session).as_ref().map(|s| s.epoch) != Some(epoch)) {
+            return;
+        }
         self.interrupt_op();
         self.close_session(&transition).await;
         self.cancel_biometric_prompt();
