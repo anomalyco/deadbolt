@@ -93,6 +93,27 @@ describe("offers", () => {
   })
 })
 
+describe("what a reload waits for", () => {
+  test("a submitted login kept for an offer, a check being judged and the offer itself are busy", async () => {
+    expect(saver.busy()).toBe(false)
+    await saver.capture(pageSender(), { username: "alex@example.com", password: "correct horse" })
+    expect(saver.busy()).toBe(true)
+    // Judging the sign-in: the capture is let go, but the check is still on its way.
+    const held = hold("check")
+    fake.frames["1:0"] = HOME
+    const settling = saver.settled(pageSender(HOME))
+    await waitFor(() => held.length > 0)
+    expect(saver.busy()).toBe(true)
+    held.shift()!()
+    await settling
+    // The offer waits for an answer.
+    expect(saver.pending(1)).toBeDefined()
+    expect(saver.busy()).toBe(true)
+    await saver.choose(1, saver.pending(1)!.id, "later")
+    expect(saver.busy()).toBe(false)
+  })
+})
+
 describe("answering an offer", () => {
   test("Save and Not now answer only the offer the popup showed", async () => {
     await signIn("new@example.com", "a new password")

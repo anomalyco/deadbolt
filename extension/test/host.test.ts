@@ -77,6 +77,26 @@ describe("Host", () => {
     expect(host.status).toEqual({ state: "ready", version: "0.4.0" })
   })
 
+  test("every hello is heard, with the extension version Deadbolt put in its directory", async () => {
+    const heard: Array<string | undefined> = []
+    const stop = host.onHello((reply) => heard.push(reply.extensionVersion))
+    const ready = host.connect()
+    ports[0].push(hello(1))
+    await ready
+    // A changed push asks hello again: each answer is heard, not only a status change.
+    ports[0].push({ type: "changed", change: "unlocked" })
+    ports[0].push(hello(2, "ready", { extensionVersion: "0.0.0.253" }))
+    await tick()
+    expect(heard).toEqual([undefined, "0.0.0.253"])
+    stop()
+    ports[0].push({ type: "changed", change: "locked" })
+    void host.hello()
+    await tick()
+    ports[0].push(hello(3))
+    await tick()
+    expect(heard).toHaveLength(2)
+  })
+
   test("locked, not set up and unavailable come straight from hello", async () => {
     const ready = host.connect()
     ports[0].push(hello(1, "locked", { detail: "Unlock Deadbolt" }))

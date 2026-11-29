@@ -491,6 +491,9 @@ export class Saver {
   /** The card and identity Deadbolt last filled in a tab (bg/forms.ts): an update may write their unchanged values back. */
   formFilledFrom?: (tabId: number) => { card?: string; identity?: string }
 
+  /** Judges of a sign-in or a submitted form still on their way: a reload waits for them (bg/reload.ts). */
+  private settling = 0
+
   /** Serializes the once-per-site check, so two tabs can't both take the turn. */
   private opening: Promise<unknown> = Promise.resolve()
   private ttl: { capture: number; offer: number; held: number; reprobe: number }
@@ -666,6 +669,11 @@ export class Saver {
    * sign-in worked (see judge).
    */
   async settled(sender: chrome.runtime.MessageSender) {
+    await this.duringSettle(() => this.settle(sender))
+  }
+
+  /** `settled`'s body, counted for busy. */
+  private async settle(sender: chrome.runtime.MessageSender) {
     const tabId = sender.tab?.id
     if (tabId === undefined || sender.frameId !== 0) return
     const form = this.formCaptures.get(tabId)
@@ -836,6 +844,10 @@ export class Saver {
 
   /** The document that submitted says how it went: its fields went away (it went through), or it shows it was turned down. */
   async formOutcome(sender: chrome.runtime.MessageSender, submission: unknown, ok: boolean) {
+    await this.duringSettle(() => this.formResult(sender, submission, ok))
+  }
+
+  private async formResult(sender: chrome.runtime.MessageSender, submission: unknown, ok: boolean) {
     const tabId = sender.tab?.id
     const c = tabId === undefined ? undefined : this.formCaptures.get(tabId)
     if (tabId === undefined || !c || !sender.documentId || sender.documentId !== c.from.document || submission !== c.from.submission) return
@@ -849,6 +861,10 @@ export class Saver {
    * showing the same kind of fields again (posted back, as a declined card is).
    */
   private async formSettled(tabId: number, c: FormCapture, sender: chrome.runtime.MessageSender) {
+    await this.duringSettle(() => this.formPageSettled(tabId, c, sender))
+  }
+
+  private async formPageSettled(tabId: number, c: FormCapture, sender: chrome.runtime.MessageSender) {
     const page = senderOrigin(sender)
     const target = await targetFor(sender)
     if (!page || !target || this.formCaptures.get(tabId) !== c) return
@@ -1107,6 +1123,24 @@ export class Saver {
     o.fallback?.abort?.abort()
     this.dropSurfaces(o.offer.id)
     this.badge(tabId, "")
+  }
+
+  /**
+   * Whether a save offer is open, a submitted login or form is kept for one,
+   * or a check is still being judged: a reload waits for it (bg/reload.ts).
+   */
+  busy(): boolean {
+    return this.offers.size > 0 || this.captures.size > 0 || this.formCaptures.size > 0 || this.settling > 0
+  }
+
+  /** Runs `work` counted as a settle on its way. */
+  private async duringSettle<T>(work: () => Promise<T>): Promise<T> {
+    this.settling++
+    try {
+      return await work()
+    } finally {
+      this.settling--
+    }
   }
 
   /** The offer waiting in this tab, for the popup. */

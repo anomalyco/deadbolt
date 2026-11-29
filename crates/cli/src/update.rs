@@ -27,6 +27,7 @@ mod service;
 mod state;
 
 pub use self::extension::extension_dir_ok;
+pub(crate) use self::extension::registered_extension_version;
 pub use self::install::{Checked, Etags, UpdateArgs, available, run};
 pub use self::notice::notice;
 pub(crate) use self::protocol::build_channel;
@@ -46,7 +47,10 @@ use url::Url;
 use crate::protocol::UpdateInfo;
 
 #[cfg(test)]
-use self::extension::{EXTENSION_LIMIT, EXTENSION_MARKER, extension_version, unpack_extension};
+use self::extension::{
+    EXTENSION_LIMIT, EXTENSION_MARKER, MANIFEST_LIMIT, extension_version, manifest_version,
+    unpack_extension,
+};
 #[cfg(test)]
 use self::install::{
     OUTPUT_LINES, npm_from_release, output_tail, platform_package, served_by_npm, static_for,

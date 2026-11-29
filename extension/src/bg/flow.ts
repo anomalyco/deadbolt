@@ -258,6 +258,11 @@ export class AuthFlows {
     return this.epoch + (this.cancels.get(tabId) ?? 0)
   }
 
+  /** Whether a tab's sign-in session is still going: a reload waits for it (bg/reload.ts). */
+  busy(): boolean {
+    return this.timers.size > 0
+  }
+
   serial<T>(tabId: number, work: () => Promise<T>): Promise<T> {
     const run = (this.queues.get(tabId) ?? Promise.resolve()).then(work)
     this.queues.set(tabId, run.catch(() => {}))

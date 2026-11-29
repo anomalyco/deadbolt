@@ -116,6 +116,30 @@ export class Forms {
     return typeof token === "string" && this.tokens.has(token)
   }
 
+  /** Picks on their way: a reload waits for them (bg/reload.ts). */
+  private picking = 0
+
+  /**
+   * Whether a menu waits on the user, or a pick's fill is in flight: a
+   * reload waits for it (bg/reload.ts).
+   */
+  busy(): boolean {
+    if (this.picking > 0) return true
+    const now = Date.now()
+    for (const t of this.tokens.values()) if (!t.picked && now - t.createdAt <= TOKEN_TTL_MS) return true
+    return false
+  }
+
+  /** Runs `work` counted as a pick on its way. */
+  private async duringPick<T>(work: () => Promise<T>): Promise<T> {
+    this.picking++
+    try {
+      return await work()
+    } finally {
+      this.picking--
+    }
+  }
+
   private async list(origin: string): Promise<FormsReply> {
     const cached = this.lists.get(origin)
     if (cached && Date.now() - cached.at < LIST_TTL_MS) return cached.reply
@@ -256,6 +280,10 @@ export class Forms {
    * hand, and each frame gets the values for its own fields.
    */
   async menuPick(token: string, ref: string, sender: chrome.runtime.MessageSender): Promise<PickReply> {
+    return this.duringPick(() => this.pickIdentity(token, ref, sender))
+  }
+
+  private async pickIdentity(token: string, ref: string, sender: chrome.runtime.MessageSender): Promise<PickReply> {
     const t = await this.token(token, sender)
     if (!t || t.picked) return { ok: false, message: "This menu has expired." }
     t.picked = true

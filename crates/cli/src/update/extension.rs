@@ -22,13 +22,70 @@ pub(super) const EXTENSION_MARKER: &str = ".deadbolt-extension";
 pub(super) const EXTENSION_LIMIT: u64 = 64 << 20;
 pub(super) const EXTENSION_ENTRIES: usize = 4096;
 
+/// The most of an extension's `manifest.json` read: far more than any manifest.
+pub(super) const MANIFEST_LIMIT: u64 = 64 << 10;
+
+/// `dir`'s `manifest.json`, read no further than [`MANIFEST_LIMIT`]. Only
+/// a directory `deadbolt update` may replace is read on its own terms: an
+/// absolute path with no `..` in it, itself a real directory and not a link,
+/// and a `manifest.json` that is a regular file and not a link. A link
+/// elsewhere, a FIFO or a device node is someone else's, and reading one
+/// could hang or hand back something no extension wrote.
+fn manifest(dir: &Path) -> Option<serde_json::Value> {
+    use std::io::Read;
+
+    if !dir.is_absolute()
+        || dir
+            .components()
+            .any(|c| c == std::path::Component::ParentDir)
+    {
+        return None;
+    }
+    let meta = std::fs::symlink_metadata(dir).ok()?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return None;
+    }
+    let file = deadbolt_os::fs::open_read_no_follow(&dir.join("manifest.json")).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut buf = Vec::new();
+    file.take(MANIFEST_LIMIT + 1).read_to_end(&mut buf).ok()?;
+    if buf.len() > usize::try_from(MANIFEST_LIMIT).ok()? {
+        return None;
+    }
+    serde_json::from_slice(&buf).ok()
+}
+
+fn field(manifest: &serde_json::Value, key: &str) -> Option<String> {
+    manifest.get(key)?.as_str().map(str::to_string)
+}
+
 /// The version an unpacked extension says it is: `version_name`, else
 /// `version`.
 pub(super) fn extension_version(dir: &Path) -> Option<String> {
-    let manifest: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(dir.join("manifest.json")).ok()?).ok()?;
-    let field = |key: &str| manifest.get(key)?.as_str().map(str::to_string);
-    field("version_name").or_else(|| field("version"))
+    let manifest = manifest(dir)?;
+    field(&manifest, "version_name").or_else(|| field(&manifest, "version"))
+}
+
+/// The `version` an unpacked extension's manifest names: Chrome's own, the
+/// one `chrome.runtime.getManifest().version` says (`version_name` is only
+/// shown). What the browser host tells the extension in `hello`, so an
+/// unpacked copy `deadbolt update` replaced reloads to load it.
+pub(crate) fn manifest_version(dir: &Path) -> Option<String> {
+    field(&manifest(dir)?, "version")
+}
+
+/// The version of the extension Chrome runs from a registered unpacked
+/// directory (`deadbolt browser install --extension-dir`), if one has a
+/// manifest: the first registered directory that does. None when none is
+/// registered, the config cannot be read, or no manifest can.
+pub(crate) fn registered_extension_version(config: &Path) -> Option<String> {
+    let config = crate::config::Config::load(config).ok()?;
+    config
+        .extensions
+        .iter()
+        .find_map(|registered| manifest_version(&registered.dir))
 }
 
 /// Whether `dir` may be replaced by Deadbolt's extension: an absolute path
@@ -117,7 +174,7 @@ pub(super) fn unpack_extension(archive: &Path, out: &Path) -> Result<()> {
 /// (registered with `deadbolt browser install --extension-dir`). True when
 /// an update is available for any of them. One directory failing doesn't
 /// stop the others.
-#[expect(clippy::too_many_arguments, reason = "two call sites, all distinct")]
+#[expect(clippy::too_many_arguments, reason = "one call site, all distinct")]
 pub(super) async fn extension(
     dirs: &[ExtensionDir],
     service: &Service,
@@ -225,7 +282,7 @@ pub(super) async fn extension_dir(
                 if !quiet {
                     println!(
                         "Updated the browser extension in {} to {version}; \
-                         reload Deadbolt in chrome://extensions",
+                         active browsers will reload automatically when idle",
                         dir.display()
                     );
                 }

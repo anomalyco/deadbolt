@@ -36,6 +36,9 @@ use crate::{
 /// CLI gives up on a session it opened after 15 seconds, including the dial.
 /// Also bounds each idle wait for the first or next stream, independently.
 pub const INBOUND_SYNC_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long a refusal's sender waits for the peer to read it and close: long
+/// enough for a slow reader, short enough that a gone peer costs seconds.
+const REFUSAL_LINGER: Duration = Duration::from_secs(5);
 
 /// Application side of the sync protocol. Heads and entries are opaque bytes.
 ///
@@ -182,7 +185,14 @@ impl SyncConnection {
             Ok(outcome) => Ok(outcome),
             // Close before the streams drop, so the peer sees the reason rather than an
             // implicitly finished stream.
-            Err(err) => Err(fail(&self.conn, err).await),
+            Err(err) => {
+                // A handler's refusal went out as RESULT: let the peer read it
+                // and close first, so this close can't abandon the reason.
+                if matches!(err, Error::Handler(_)) {
+                    linger(&self.conn).await;
+                }
+                Err(fail(&self.conn, err).await)
+            }
         }
     }
 
@@ -225,6 +235,11 @@ pub(crate) async fn serve_sync(
         match n0_future::time::timeout(timeout, session).await {
             Ok(Ok(outcome)) => debug!(peer = %fmt_id(&peer), ?outcome, "served sync session"),
             Ok(Err(err)) => {
+                // A handler's refusal went out as RESULT: let the peer read it
+                // and close first, so this close can't abandon the reason.
+                if matches!(err, Error::Handler(_)) {
+                    linger(&conn).await;
+                }
                 let err = fail(&conn, err).await;
                 debug!(peer = %fmt_id(&peer), "sync session failed: {err}");
             }
@@ -258,16 +273,26 @@ async fn run_session(
     max: usize,
     initiator: bool,
 ) -> Result<SyncOutcome> {
-    let heads = handler.heads(peer).await.map_err(Error::Handler)?;
+    // A handler's refusal goes back as RESULT, in place of the frame it won't
+    // send: the peer reads why on the stream, where a close would race it (see
+    // frame::refuse).
+    let heads = match handler.heads(peer).await {
+        Ok(heads) => heads,
+        Err(error) => return Err(frame::refuse(send, error).await),
+    };
     let ((), mut peer_heads) = tokio::try_join!(
         frame::write(send, tag::HEADS, &heads),
-        frame::expect(recv, tag::HEADS, max),
+        frame::expect_or_refuse(recv, tag::HEADS, max),
     )?;
 
-    let missing = handler
+    let missing = match handler
         .missing_for(peer, std::mem::take(&mut *peer_heads))
         .await
-        .map_err(Error::Handler)?;
+    {
+        Ok(missing) => missing,
+        // In place of the entries coming the other way, which the peer reads.
+        Err(error) => return Err(frame::refuse(send, error).await),
+    };
     let (sent, (received, local)) = tokio::try_join!(
         frame::write_entries(send, missing),
         receive_entries(handler, peer, recv, max),
@@ -324,11 +349,27 @@ async fn receive_entries(
     }
 }
 
+/// Waits for the peer to close after it read a refusal: a closed connection
+/// retransmits nothing, so closing first can abandon the `RESULT` that says why,
+/// and a peer that already dropped this connection answers a later packet with a
+/// stateless reset, which loses it entirely. Ends on the peer's own close or at
+/// [`REFUSAL_LINGER`].
+async fn linger(conn: &Connection) {
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort settling ends on either peer close or its deadline"
+    )]
+    let _ = n0_future::time::timeout(REFUSAL_LINGER, conn.closed()).await;
+}
+
 /// Closes the connection for locally detected failures and maps I/O failures to the
 /// connection's close reason.
 pub(crate) async fn fail(conn: &Connection, err: Error) -> Error {
     match &err {
         Error::Handler(e) => conn.close(close::ABORTED, truncate(&e.to_string())),
+        // The peer's own refusal, which the other side read here: passing it
+        // on says the same reason rather than closing silently.
+        Error::Remote(m) => conn.close(close::ABORTED, truncate(m)),
         Error::Protocol(m) => conn.close(close::PROTOCOL, truncate(m)),
         Error::FrameTooLarge { .. } => conn.close(close::PROTOCOL, b"frame too large"),
         Error::Io(_) | Error::Closed(_) => return settle(conn, err).await,

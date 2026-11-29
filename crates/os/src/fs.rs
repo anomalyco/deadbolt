@@ -69,3 +69,24 @@ pub fn open_no_follow(options: &mut OpenOptions, path: &Path) -> io::Result<File
 pub fn open_no_follow(options: &mut OpenOptions, path: &Path) -> io::Result<File> {
     options.open(path)
 }
+
+/// Opens `path` read-only without following a symbolic link in its last
+/// component, and without waiting on one: a FIFO or a device node opens at
+/// once instead of blocking, and the caller checks `File::metadata` is a
+/// regular file. A name that should be a file is someone else's if it isn't.
+#[cfg(unix)]
+pub fn open_read_no_follow(path: &Path) -> io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let mut options = OpenOptions::new();
+    options.read(true);
+    options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    options.open(path)
+}
+
+/// Other platforms have no `O_NOFOLLOW`: a plain read, checked as a regular
+/// file by the caller.
+#[cfg(not(unix))]
+pub fn open_read_no_follow(path: &Path) -> io::Result<File> {
+    OpenOptions::new().read(true).open(path)
+}

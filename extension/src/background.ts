@@ -10,6 +10,7 @@ import { Host } from "./bg/host"
 import { Learner } from "./bg/learn"
 import { Passkeys } from "./bg/passkeys"
 import { Recipes } from "./bg/recipes"
+import { Reloader } from "./bg/reload"
 import { Saver } from "./bg/save"
 import { SignInWith } from "./bg/signinwith"
 import { ProviderChain } from "./bg/provider-chain"
@@ -67,6 +68,27 @@ function title(status: Status): string {
       return "Deadbolt isn't connected"
   }
 }
+
+// `deadbolt update` replaced an unpacked copy (`hello`), or Chrome has the
+// store's next build (`onUpdateAvailable`): reload once nothing waits on the
+// user (bg/reload.ts). Every ceremony counts: a fill menu or a pick's fill,
+// an identity or card menu, a save offer or a submitted login kept for one, a
+// passkey prompt, a sign-in session, a provider chain, the corner offer, a
+// recording. Each of those asks again when it finishes (see the message
+// handler below), and the reloader's own retry covers the rest.
+const reloader = new Reloader({
+  busy: () =>
+    autofill.busy() ||
+    forms.busy() ||
+    saver.busy() ||
+    passkeys.busy() ||
+    providers.busy() ||
+    signInWith.busy() ||
+    universal.busy() ||
+    learner.busy(),
+})
+reloader.listen()
+host.onHello((hello) => void reloader.hello(hello.extensionVersion))
 
 host.onChange((status, change) => {
   void chrome.runtime.sendMessage({ type: "db:status", status, ...(change ? { change } : {}) } satisfies StatusChanged).catch(() => {})
@@ -193,8 +215,16 @@ async function handle(message: ToBackground, sender: chrome.runtime.MessageSende
 chrome.runtime.onMessage.addListener((message: ToBackground, sender, respond) => {
   if (typeof message?.type !== "string" || !message.type.startsWith("db:") || message.type === ("db:status" as string)) return
   handle(message, sender).then(
-    (reply) => respond(reply ?? null),
-    () => respond(null),
+    (reply) => {
+      respond(reply ?? null)
+      // A menu closed, a pick filled, a submit captured: whatever waited on
+      // the user may be done, so ask the reloader (nothing pending costs a look).
+      void reloader.idle()
+    },
+    () => {
+      respond(null)
+      void reloader.idle()
+    },
   )
   return true
 })
@@ -208,6 +238,8 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   saver.forgetTab(tabId)
   signInWith.forgetTab(tabId)
   learner.forgetTab(tabId)
+  // A closed tab's menu, offer or ceremony is done: the next idle boundary for a waiting reload.
+  void reloader.idle()
 })
 chrome.webNavigation.onCommitted.addListener((d) => {
   providers.navigated(d)

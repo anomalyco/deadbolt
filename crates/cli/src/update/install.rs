@@ -24,6 +24,7 @@ use super::replace::{refuse_foreign_root, update_app, update_cli};
 use super::report::build_report;
 use super::service::{Manifest, Service};
 use super::state::{UpdateState, check_sequence, read_floors};
+use crate::config::ExtensionDir;
 use crate::paths::Paths;
 use crate::protocol::UpdateInfo;
 
@@ -316,6 +317,30 @@ pub(super) fn state_dir(paths: &Paths) -> PathBuf {
         .unwrap_or_default()
 }
 
+/// [`extension`] from `run`'s call sites, which all hold the same update.
+async fn replace_extension(
+    extensions: &[ExtensionDir],
+    service: &Service,
+    state: &UpdateState,
+    channel: &str,
+    bucket: u8,
+    built: Option<&str>,
+    args: &UpdateArgs,
+) -> Result<bool> {
+    extension(
+        extensions,
+        service,
+        state,
+        channel,
+        bucket,
+        built,
+        args.check,
+        args.allow_rollback,
+        args.json,
+    )
+    .await
+}
+
 pub async fn run(paths: &Paths, args: UpdateArgs) -> Result<ExitCode> {
     let built = build_channel();
     let Some(channel) = args.channel.as_deref().or(built) else {
@@ -366,7 +391,15 @@ pub async fn run(paths: &Paths, args: UpdateArgs) -> Result<ExitCode> {
         .map(|m| m.release_version().to_string())
         .unwrap_or_default();
     let quiet = args.json;
+    let from = built.unwrap_or("source");
     let mut available = false;
+    let extensions = crate::config::Config::load(&paths.config)?.extensions;
+    // The registered extension is replaced once the release is validated and
+    // the prompts answered: before an install that restarts the daemon, whose
+    // `started` tells an open browser the manifest's new version to reload
+    // onto (after it came back it would wait for the next restart, or the
+    // host's own watch), and after the match when no install runs.
+    let mut extension: Option<bool> = None;
     match &decision {
         Decision::Reject(reason) => bail!("{url} is not a usable {artifact} manifest ({reason})"),
         Decision::None("up_to_date") if !quiet => {
@@ -420,16 +453,22 @@ pub async fn run(paths: &Paths, args: UpdateArgs) -> Result<ExitCode> {
                 }
                 Some(upgrade) => {
                     if *reason == Reason::Switch {
-                        confirm_switch(
-                            built.unwrap_or("source"),
-                            channel,
-                            version,
-                            args.yes,
-                            quiet,
-                        )?;
+                        confirm_switch(from, channel, version, args.yes, quiet)?;
                     } else {
                         confirm_upgrade(&upgrade.shown, args.yes, quiet)?;
                     }
+                    let ext = replace_extension(
+                        &extensions,
+                        &service,
+                        &state,
+                        channel,
+                        bucket,
+                        built,
+                        &args,
+                    )
+                    .await?;
+                    available |= ext;
+                    extension = Some(ext);
                     update_package(paths, manager, &upgrade, &exe, version, quiet).await?;
                 }
                 None if !quiet => match (manager, command) {
@@ -460,11 +499,16 @@ pub async fn run(paths: &Paths, args: UpdateArgs) -> Result<ExitCode> {
                 }
             } else {
                 if *reason == Reason::Switch {
-                    confirm_switch(built.unwrap_or("source"), channel, version, args.yes, quiet)?;
+                    confirm_switch(from, channel, version, args.yes, quiet)?;
                 }
                 if !quiet {
                     println!("Updating {what} {shown} to {version} ({channel})...");
                 }
+                let ext =
+                    replace_extension(&extensions, &service, &state, channel, bucket, built, &args)
+                        .await?;
+                available |= ext;
+                extension = Some(ext);
                 match &install {
                     Install::App(bundle) => {
                         refuse_foreign_root(bundle.parent().unwrap_or(bundle))?;
@@ -483,20 +527,20 @@ pub async fn run(paths: &Paths, args: UpdateArgs) -> Result<ExitCode> {
             }
         }
     }
-    let extensions = crate::config::Config::load(&paths.config)?.extensions;
-    let ext_available = extension(
-        &extensions,
-        &service,
-        &state,
-        channel,
-        bucket,
-        built,
-        args.check,
-        args.allow_rollback,
-        quiet,
-    )
-    .await?;
-    available |= ext_available;
+    // Neither install path ran, so nothing restarts the daemon, but the
+    // extension is still brought up to the channel: `--check` reports it,
+    // and a package manager may have replaced it without a restart. A build
+    // following another channel asks first, as an install does.
+    if extension.is_none() {
+        if !args.check && !extensions.is_empty() && built.is_some_and(|was| was != channel) {
+            confirm_switch(from, channel, &manifest_version, args.yes, quiet)?;
+        }
+        let ext =
+            replace_extension(&extensions, &service, &state, channel, bucket, built, &args).await?;
+        available |= ext;
+        extension = Some(ext);
+    }
+    let ext_available = extension.unwrap_or_default();
     if args.json {
         let report = build_report(
             VERSION,

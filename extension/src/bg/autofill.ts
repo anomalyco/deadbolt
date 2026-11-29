@@ -250,6 +250,34 @@ export class Autofill {
     return t.menuDocumentId === sender.documentId && sender.tab?.id === t.tabId ? t : undefined
   }
 
+  /** Whether a fill menu is open in any tab: a reload waits for it (bg/reload.ts). */
+  menuOpen(): boolean {
+    const now = Date.now()
+    for (const t of this.tokens.values()) if (!t.notice && !t.picked && now - t.createdAt <= TOKEN_TTL_MS) return true
+    return false
+  }
+
+  /** Fills, generated passwords and popup fills on their way: a reload waits for them (bg/reload.ts). */
+  private filling = 0
+
+  /**
+   * Whether a menu waits on the user, a fill is on its way, or a tab's
+   * sign-in session still goes: a reload waits for it (bg/reload.ts).
+   */
+  busy(): boolean {
+    return this.menuOpen() || this.filling > 0 || this.flows.busy()
+  }
+
+  /** Runs `work` counted as a fill in flight. */
+  private async duringFill<T>(work: () => Promise<T>): Promise<T> {
+    this.filling++
+    try {
+      return await work()
+    } finally {
+      this.filling--
+    }
+  }
+
   private sweep() {
     const now = Date.now()
     for (const [t, v] of this.tokens) if (now - v.createdAt > TOKEN_TTL_MS) this.tokens.delete(t)
@@ -405,6 +433,10 @@ export class Autofill {
   }
 
   async menuPick(token: string, ref: string, sender: chrome.runtime.MessageSender): Promise<PickReply> {
+    return this.duringFill(() => this.pickAccount(token, ref, sender))
+  }
+
+  private async pickAccount(token: string, ref: string, sender: chrome.runtime.MessageSender): Promise<PickReply> {
     const t = await this.token(token, sender)
     // A generated-password menu or a notice pill lists no accounts to pick.
     if (!t || t.generate || t.notice || (t.only && !t.only.includes(ref))) return { ok: false, message: "This menu has expired." }
@@ -454,6 +486,10 @@ export class Autofill {
    * no second try.
    */
   async menuGenerate(token: string, sender: chrome.runtime.MessageSender): Promise<PickReply> {
+    return this.duringFill(() => this.generateFromMenu(token, sender))
+  }
+
+  private async generateFromMenu(token: string, sender: chrome.runtime.MessageSender): Promise<PickReply> {
     const t = await this.token(token, sender)
     if (!t?.generate) return { ok: false, message: "This menu has expired." }
     t.picked = true
@@ -484,12 +520,16 @@ export class Autofill {
     return filled.includes("new-password") ? { ok: true } : { ok: false, message: "The page changed. Try again." }
   }
 
+  async menuSignIn(token: string, ref: string, sender: chrome.runtime.MessageSender): Promise<SignInReply> {
+    return this.duringFill(() => this.signInFromMenu(token, ref, sender))
+  }
+
   /**
    * The user picked a "Sign in with …" row: start following the sign-in in
    * this tab (see SignInWith), and have the page's content script point at
    * the site's own button for it. Nothing is filled, and nothing clicked.
    */
-  async menuSignIn(token: string, ref: string, sender: chrome.runtime.MessageSender): Promise<SignInReply> {
+  private async signInFromMenu(token: string, ref: string, sender: chrome.runtime.MessageSender): Promise<SignInReply> {
     const t = await this.token(token, sender)
     if (!t || t.generate || t.notice || (t.only && !t.only.includes(ref))) return { ok: false, message: "This menu has expired." }
     const reply = await this.list(t.origin).catch(() => null)
@@ -1093,6 +1133,10 @@ export class Autofill {
    * document (sandboxed and opaque-origin pages never make one), nothing.
    */
   async popupFill(tabId: number, ref: string): Promise<PickReply> {
+    return this.duringFill(() => this.fillFromPopup(tabId, ref))
+  }
+
+  private async fillFromPopup(tabId: number, ref: string): Promise<PickReply> {
     // The top page's report may be stale (a page can swap its form for a
     // frame without navigating): ask for a fresh one first.
     const top = this.pages.get(tabId)?.get(0) ?? (await topTarget(tabId)).target

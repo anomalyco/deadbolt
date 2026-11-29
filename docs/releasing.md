@@ -348,8 +348,8 @@ channel's current release isn't the build it runs, a rollback included.
   (regular files and directories only, at most 64 MiB and 4096 entries,
   staged beside it and renamed into place), writing `.deadbolt-extension`
   with the names it installed. It never replaces a directory holding anything
-  else. Then it says to reload Deadbolt in `chrome://extensions`. Without a
-  registered directory it prints the channel's download link.
+  else. Then it says active browsers reload it automatically when idle.
+  Without a registered directory it prints the channel's download link.
   Deadbolt.app doesn't update extensions.
 - **Checks:** manifests come only from `https://anoma.ly/release` (no
   redirects, 30 s, at most 1 MiB, polled with `If-None-Match` so an unchanged

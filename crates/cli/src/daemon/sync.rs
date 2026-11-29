@@ -160,38 +160,54 @@ pub(super) fn barrier_complete<Id: Eq + std::hash::Hash + Ord>(
 
 /// The dial and exchange share one deadline. A remote membership refusal is a
 /// completed contact; other post-connect errors leave the round interrupted.
-async fn attempt<C, T>(
-    connect: impl Future<Output = deadbolt_net::Result<C>>,
-    exchange: impl FnOnce(C) -> T,
+async fn attempt<C, F, T>(
+    connect: impl Fn() -> F,
+    exchange: impl Fn(C) -> T,
 ) -> (
     Attempt,
     std::result::Result<deadbolt_net::SyncOutcome, String>,
 )
 where
+    F: Future<Output = deadbolt_net::Result<C>>,
     T: Future<Output = deadbolt_net::Result<deadbolt_net::SyncOutcome>>,
 {
     let deadline = tokio::time::Instant::now() + SYNC_TIMEOUT;
-    let conn = match tokio::time::timeout_at(deadline, connect).await {
-        Ok(Ok(conn)) => conn,
-        // A peer at its inbound limit refuses the dial: it is there, so retry it.
-        Ok(Err(error @ deadbolt_net::Error::Rejected(_))) => {
-            return (Attempt::Interrupted, Err(error.to_string()));
+    // A reset carries no reason at all: the peer had already dropped the
+    // connection when its close (often a refusal) should have reached us, so
+    // ours never heard why. Asking once more on a fresh connection gets the
+    // answer; a peer that's really away costs one more dial.
+    let mut again = true;
+    loop {
+        let conn = match tokio::time::timeout_at(deadline, connect()).await {
+            Ok(Ok(conn)) => conn,
+            Ok(Err(deadbolt_net::Error::Reset)) if again => {
+                again = false;
+                continue;
+            }
+            // A peer at its inbound limit refuses the dial: it is there, so retry it.
+            Ok(Err(error @ deadbolt_net::Error::Rejected(_))) => {
+                return (Attempt::Interrupted, Err(error.to_string()));
+            }
+            Ok(Err(error)) => return (Attempt::Unreachable, Err(error.to_string())),
+            Err(_) => return (Attempt::Unreachable, Err("dial timed out".into())),
+        };
+        match tokio::time::timeout_at(deadline, exchange(conn)).await {
+            Ok(Ok(outcome)) => return (Attempt::Complete, Ok(outcome)),
+            Ok(Err(deadbolt_net::Error::Reset)) if again => {
+                again = false;
+                continue;
+            }
+            Ok(Err(error @ deadbolt_net::Error::MembershipRejected(_))) => {
+                return (Attempt::Complete, Err(error.to_string()));
+            }
+            // The peer answered and its handler refused: re-dialing the same
+            // peer only stalls the startup barrier for a deterministic answer.
+            Ok(Err(error @ deadbolt_net::Error::Remote(_))) => {
+                return (Attempt::Complete, Err(error.to_string()));
+            }
+            Ok(Err(error)) => return (Attempt::Interrupted, Err(error.to_string())),
+            Err(_) => return (Attempt::Interrupted, Err("sync timed out".into())),
         }
-        Ok(Err(error)) => return (Attempt::Unreachable, Err(error.to_string())),
-        Err(_) => return (Attempt::Unreachable, Err("dial timed out".into())),
-    };
-    match tokio::time::timeout_at(deadline, exchange(conn)).await {
-        Ok(Ok(outcome)) => (Attempt::Complete, Ok(outcome)),
-        Ok(Err(error @ deadbolt_net::Error::MembershipRejected(_))) => {
-            (Attempt::Complete, Err(error.to_string()))
-        }
-        // The peer answered and its handler refused: re-dialing the same
-        // peer only stalls the startup barrier for a deterministic answer.
-        Ok(Err(error @ deadbolt_net::Error::Remote(_))) => {
-            (Attempt::Complete, Err(error.to_string()))
-        }
-        Ok(Err(error)) => (Attempt::Interrupted, Err(error.to_string())),
-        Err(_) => (Attempt::Interrupted, Err("sync timed out".into())),
     }
 }
 
@@ -244,11 +260,14 @@ async fn sync_round(
                 let error = "no device card yet, so no transport key to dial".to_owned();
                 return (id, Attempt::Unreachable, Err(error));
             };
-            let (attempt, result) = attempt(node.connect(addr), |conn| async move {
-                let result = conn.sync().await;
-                conn.close();
-                result
-            })
+            let (attempt, result) = attempt(
+                || node.connect(addr.clone()),
+                |conn| async move {
+                    let result = conn.sync().await;
+                    conn.close();
+                    result
+                },
+            )
             .await;
             (id, attempt, result)
         });
@@ -392,39 +411,67 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn dial_failures_and_timeouts_are_unreachable_but_exchange_failures_are_not() {
         let failed_dial = attempt(
-            async { Err::<(), _>(deadbolt_net::Error::Connect("offline".into())) },
+            || async { Err::<(), _>(deadbolt_net::Error::Connect("offline".into())) },
             |_| async { Ok(outcome()) },
         )
         .await;
         assert_eq!(failed_dial.0, Attempt::Unreachable);
         let dial_timeout = attempt(
-            std::future::pending::<deadbolt_net::Result<()>>(),
+            std::future::pending::<deadbolt_net::Result<()>>,
             |_| async { Ok(outcome()) },
         )
         .await;
         assert_eq!(dial_timeout.0, Attempt::Unreachable);
         let busy_dial = attempt(
-            async { Err::<(), _>(deadbolt_net::Error::Rejected("too many connections".into())) },
+            || async { Err::<(), _>(deadbolt_net::Error::Rejected("too many connections".into())) },
             |_| async { Ok(outcome()) },
         )
         .await;
         assert_eq!(busy_dial.0, Attempt::Interrupted);
-        let failed_exchange = attempt(async { Ok(()) }, |_| async {
-            Err(deadbolt_net::Error::Closed("broken stream".into()))
-        })
+        let failed_exchange = attempt(
+            || async { Ok(()) },
+            |_| async { Err(deadbolt_net::Error::Closed("broken stream".into())) },
+        )
         .await;
         assert_eq!(failed_exchange.0, Attempt::Interrupted);
-        let exchange_timeout = attempt(async { Ok(()) }, |_| std::future::pending()).await;
+        let exchange_timeout = attempt(|| async { Ok(()) }, |_| std::future::pending()).await;
         assert_eq!(exchange_timeout.0, Attempt::Interrupted);
+        // A reset lost the peer's reason: one fresh dial asks again, and never
+        // a third, so a peer that's really gone still ends the attempt.
+        let dials = std::cell::Cell::new(0);
+        let retried = attempt(
+            || {
+                dials.set(dials.get() + 1);
+                async { Err::<(), _>(deadbolt_net::Error::Reset) }
+            },
+            |_| async { Ok(outcome()) },
+        )
+        .await;
+        assert_eq!(dials.get(), 2, "a reset is asked again once");
+        assert_eq!(retried.0, Attempt::Unreachable);
+        let resets = std::cell::Cell::new(0);
+        let twice = attempt(
+            || async { Ok(()) },
+            |_| {
+                resets.set(resets.get() + 1);
+                async { Err(deadbolt_net::Error::Reset) }
+            },
+        )
+        .await;
+        assert_eq!(resets.get(), 2, "and never a third time");
+        assert_eq!(twice.0, Attempt::Interrupted);
     }
 
     #[tokio::test]
     async fn remote_membership_refusal_completes_startup_contact() {
-        let (result, error) = attempt(async { Ok(()) }, |_| async {
-            Err(deadbolt_net::Error::MembershipRejected(
-                "not a member".into(),
-            ))
-        })
+        let (result, error) = attempt(
+            || async { Ok(()) },
+            |_| async {
+                Err(deadbolt_net::Error::MembershipRejected(
+                    "not a member".into(),
+                ))
+            },
+        )
         .await;
         assert!(error.is_err());
         assert_eq!(result, Attempt::Complete);
@@ -432,16 +479,18 @@ mod tests {
             &HashSet::from([[1; 32]]),
             &BTreeMap::from([([1; 32], result)]),
         ));
-        let (result, _) = attempt(async { Ok(()) }, |_| async {
-            Err(deadbolt_net::Error::Rejected("pairing unavailable".into()))
-        })
+        let (result, _) = attempt(
+            || async { Ok(()) },
+            |_| async { Err(deadbolt_net::Error::Rejected("pairing unavailable".into())) },
+        )
         .await;
         assert_eq!(result, Attempt::Interrupted);
         // The peer answered and its handler refused: a third kind of refusal,
         // as final as a membership one.
-        let (result, error) = attempt(async { Ok(()) }, |_| async {
-            Err(deadbolt_net::Error::Remote("not a member".into()))
-        })
+        let (result, error) = attempt(
+            || async { Ok(()) },
+            |_| async { Err(deadbolt_net::Error::Remote("not a member".into())) },
+        )
         .await;
         assert!(error.is_err());
         assert_eq!(result, Attempt::Complete);

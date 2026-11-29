@@ -50,8 +50,14 @@ export interface FakeChrome {
   offscreenDoc: number
   /** chrome.runtime.onInstalled listeners. */
   installedListeners: Array<(details: { reason: string }) => void>
+  /** chrome.runtime.onUpdateAvailable listeners (a Chrome Web Store install). */
+  updateListeners: Array<(details: { version: string }) => void>
+  /** How many times chrome.runtime.reload ran. */
+  reloads: number
   /** This build's manifest version. */
   version: string
+  /** The store's `update_url` in this build's manifest: a packed install when set (a dev build has none). */
+  updateUrl?: string
   /** IndexedDB, as the fake indexedDB keeps it: database, then object store, then key. */
   idb: Record<string, Record<string, Record<string, unknown>>>
   /** Databases whose upgrade was aborted (and rolled back), and connections closed, by name. */
@@ -105,6 +111,8 @@ export function installChrome(): FakeChrome {
     offscreenOpen: true,
     offscreenDoc: 1,
     installedListeners: [],
+    updateListeners: [],
+    reloads: 0,
     version: "1.0.0",
     idb: {},
     idbAborted: [],
@@ -122,7 +130,13 @@ export function installChrome(): FakeChrome {
       onMessage: { addListener: (l: FakeChrome["listeners"][number]) => void fake.listeners.push(l) },
       getContexts: async () => (fake.offscreenOpen ? [{ contextType: "OFFSCREEN_DOCUMENT", documentId: `offscreen-${fake.offscreenDoc}` }] : []),
       onInstalled: { addListener: (l: (details: { reason: string }) => void) => void fake.installedListeners.push(l) },
-      getManifest: () => ({ version: fake.version }),
+      onUpdateAvailable: { addListener: (l: (details: { version: string }) => void) => void fake.updateListeners.push(l) },
+      // Chromium wipes an extension's session storage when it unloads it to reload: a guard has to live elsewhere.
+      reload: () => {
+        fake.reloads++
+        for (const k of Object.keys(fake.session)) delete fake.session[k]
+      },
+      getManifest: () => ({ version: fake.version, ...(fake.updateUrl ? { update_url: fake.updateUrl } : {}) }),
     },
     offscreen: {
       createDocument: async () => {

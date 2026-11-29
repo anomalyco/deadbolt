@@ -3617,7 +3617,7 @@ fn update_replaces_a_standalone_deadbolt_only_once_it_checks_out() {
 
     let output = update(&["update", "--channel", "dev"]);
     assert!(output.status.success());
-    assert!(String::from_utf8_lossy(&output.stdout).contains("chrome://extensions"));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("reload automatically when idle"));
     assert_eq!(
         std::fs::read(&exe).unwrap(),
         b"#!/bin/sh\necho stand-in deadbolt\n"

@@ -303,6 +303,7 @@ fn replies() {
                 detail: Some(s("Set up Deadbolt")),
                 capabilities: CAPABILITIES.map(String::from).to_vec(),
                 touch_id_ready: false,
+                extension_version: None,
             },
             json!({"type": "hello", "protocol": 3, "version": "1.2.3", "status": "not-set-up",
                    "detail": "Set up Deadbolt", "capabilities": CAPABILITIES}),
@@ -315,9 +316,11 @@ fn replies() {
                 detail: None,
                 capabilities: vec![s("unlock-prompt")],
                 touch_id_ready: true,
+                extension_version: Some(s("0.0.0.253")),
             },
             json!({"type": "hello", "protocol": 3, "version": "1.2.3", "status": "locked",
-                   "capabilities": ["unlock-prompt"], "touchIdReady": true}),
+                   "capabilities": ["unlock-prompt"], "touchIdReady": true,
+                   "extensionVersion": "0.0.0.253"}),
         ),
         (
             Body::List {

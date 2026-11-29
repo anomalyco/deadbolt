@@ -361,6 +361,12 @@ impl Node {
                     // The peer or its QUIC stack refused admission: retry, not unreachable.
                     return Err(Error::Rejected(BUSY_REASON.into()));
                 }
+                // The peer closed the dial with a code (`NOT_MEMBER`, a
+                // protocol refusal, a reset): report what it said, as a
+                // later read of the same close would.
+                if let Some(said) = connection(&err).and_then(crate::error::from_close) {
+                    return Err(said);
+                }
                 return Err(Error::Connect(err.to_string()));
             }
         };
@@ -401,17 +407,25 @@ impl Node {
 /// Why a sync connection over a peer's inbound limits was turned away.
 const BUSY_REASON: &str = "too many connections";
 
-/// Whether the peer refused the connection before its handshake (QUIC
-/// `CONNECTION_REFUSED`). Either our handshake cap or the transport itself can
-/// cause this; it does not prove which limit the peer reached.
-fn refused(err: &ConnectError) -> bool {
-    let source = match err {
+/// The connection error a failed dial carries, if it has one: the peer's
+/// close, a reset, or the transport's own.
+fn connection(err: &ConnectError) -> Option<&ConnectionError> {
+    match err {
         ConnectError::Connecting {
             source: ConnectingError::ConnectionError { source, .. },
             ..
         }
-        | ConnectError::Connection { source, .. } => source,
-        _ => return false,
+        | ConnectError::Connection { source, .. } => Some(source),
+        _ => None,
+    }
+}
+
+/// Whether the peer refused the connection before its handshake (QUIC
+/// `CONNECTION_REFUSED`). Either our handshake cap or the transport itself can
+/// cause this; it does not prove which limit the peer reached.
+fn refused(err: &ConnectError) -> bool {
+    let Some(source) = connection(err) else {
+        return false;
     };
     matches!(
         source,

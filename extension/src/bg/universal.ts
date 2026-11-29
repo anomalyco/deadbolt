@@ -147,6 +147,19 @@ export class UniversalSignIn {
     this.nothing.set(signal, Date.now() + 10 * 60_000)
   }
   private open(tabId: number) { return [...this.offers.values()].some((o) => o.tabId === tabId) }
+  /** Picks on their way (a fresh probe, a chain or a sign-in started): a reload waits for them (bg/reload.ts). */
+  private picking = 0
+  /** Whether an offer waits on the user, or a pick is in flight: a reload waits for it (bg/reload.ts). */
+  busy(): boolean { return this.offers.size > 0 || this.picking > 0 }
+  /** Runs `work` counted as a pick on its way. */
+  private async duringPick<T>(work: () => Promise<T>): Promise<T> {
+    this.picking++
+    try {
+      return await work()
+    } finally {
+      this.picking--
+    }
+  }
   /** A fresh sign-in or a recent offer/dismissal on this origin: don't probe at all. */
   private quiet(memory: Memory) {
     return Date.now() - (memory.signedIn ?? 0) < SIGNED_IN_MS || Date.now() < (memory.quietUntil ?? 0)
@@ -232,6 +245,10 @@ export class UniversalSignIn {
       : null
   }
   async pick(token: string, ref: string, sender: chrome.runtime.MessageSender, provider = false): Promise<PickReply> {
+    return this.duringPick(() => this.pickOffered(token, ref, sender, provider))
+  }
+
+  private async pickOffered(token: string, ref: string, sender: chrome.runtime.MessageSender, provider = false): Promise<PickReply> {
     const o = await this.token(token, sender)
     // Gone (see token): the surface is on its way out, and says nothing.
     if (!o || o.picked || !await this.enabled() || this.host.status.state !== "ready") return { ok: false, message: "" }
