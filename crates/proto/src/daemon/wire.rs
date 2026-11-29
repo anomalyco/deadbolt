@@ -125,6 +125,9 @@ pub enum ErrorCode {
     Version,
     /// A site's rules allow only weak generated passwords.
     Weak,
+    /// A passkey ceremony's passphrase was wrong (or a tampered store is
+    /// indistinguishable from one).
+    WrongPassphrase,
     /// The caller may not do this here: a command the socket or the
     /// caller's class doesn't allow.
     Forbidden,
@@ -149,6 +152,7 @@ impl ErrorCode {
             Self::Exists => "exists",
             Self::Version => "version",
             Self::Weak => "weak",
+            Self::WrongPassphrase => "wrong-passphrase",
             Self::Forbidden => "forbidden",
             Self::RateLimited => "rate-limited",
             Self::InteractionRequired => "interaction-required",
@@ -329,6 +333,11 @@ pub enum Reply {
         passkeys: Vec<SitePasskey>,
         /// Whether a ceremony now would verify the user (Touch ID is on).
         can_verify: bool,
+        /// Whether it would with the vault passphrase instead, because this
+        /// Mac has no Touch ID to offer: a site that requires verification
+        /// can still get it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        can_verify_passphrase: bool,
     },
     /// A new passkey's registration. Binary values are base64url.
     PasskeyCreated {

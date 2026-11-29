@@ -38,7 +38,8 @@ impl Daemon {
             let host = crate::site::url_host(origin).unwrap_or_else(|| origin.to_string());
             let reason = format!("fill {} on {host}", label(&item));
             drop(item);
-            self.verify_user(conv, Verify::Preferred, &reason).await?
+            self.verify_user(conv, Verify::Preferred, &reason, None)
+                .await?
         } else {
             false
         };

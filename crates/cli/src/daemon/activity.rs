@@ -246,7 +246,7 @@ impl Daemon {
             clean_label(&caller.label)
         );
         let _busy = self.busy();
-        self.verify_user(conv, crate::protocol::Verify::Required, &reason)
+        self.verify_user(conv, crate::protocol::Verify::Required, &reason, None)
             .await?;
         Ok(())
     }

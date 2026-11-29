@@ -355,8 +355,10 @@ pub enum Command {
     /// Passkeys: those in every vault for the relying party `rp_id` (the
     /// host of the page at `origin` when `None`), refused unless it is that
     /// host or a parent of it on the same site. Says whether a sign-in or
-    /// registration now can verify the user (Touch ID). Replies `passkeys`.
-    /// Doesn't count as use for the idle lock.
+    /// registration now can verify the user with Touch ID (`can_verify`),
+    /// or, when it can't, with the vault passphrase
+    /// (`can_verify_passphrase`). Replies `passkeys`. Doesn't count as use
+    /// for the idle lock.
     PasskeyList {
         origin: String,
         rp_id: Option<String>,
@@ -364,9 +366,12 @@ pub enum Command {
     /// Passkeys: makes a passkey for `rp_id` in the default vault, replacing
     /// one there for the same user, and returns the registration with
     /// client data the daemon builds from `origin`. Verifies the user with
-    /// Touch ID first unless `verify` is `discouraged`; `required` without
-    /// Touch ID fails before anything is stored. Binary values are
-    /// base64url. Replies `passkey-created`.
+    /// Touch ID first unless `verify` is `discouraged`, or, when this Mac
+    /// has no Touch ID to offer (`passkey-list` said
+    /// `can_verify_passphrase`), with `passphrase`, the vault's, checked
+    /// against the same rate-limited backoff as unlock. `required` without
+    /// either fails before anything is stored. Binary values are base64url.
+    /// Replies `passkey-created`.
     PasskeyCreate {
         origin: String,
         rp_id: Option<String>,
@@ -379,17 +384,25 @@ pub enum Command {
         /// Credential ids the site already has; one of them here fails it.
         exclude: Vec<String>,
         verify: Verify,
+        /// The vault passphrase, when Touch ID can't verify the user; wrong
+        /// is `wrong-passphrase`, and counts against the guess backoff.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        passphrase: Option<Secret>,
     },
     /// Passkeys: signs `challenge` with one passkey, refused
     /// (`domain-mismatch`) unless its relying party is `rp_id`, with client
     /// data the daemon builds from `origin`. Verifies the user as
-    /// `PasskeyCreate` does. Replies `passkey-assertion`.
+    /// `PasskeyCreate` does, passphrase included. Replies
+    /// `passkey-assertion`.
     PasskeyGet {
         origin: String,
         rp_id: Option<String>,
         passkey: LoginRef,
         challenge: String,
         verify: Verify,
+        /// The vault passphrase, as for `PasskeyCreate`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        passphrase: Option<Secret>,
     },
     /// Forms: the identities and cards (`kinds`), in every vault, a form
     /// on the page at `origin` can be filled from, without values: an
@@ -658,6 +671,14 @@ impl Command {
             | Self::SendShow { .. }
             | Self::SendRevoke { .. }
             | Self::SshGenerate { .. } => P::QUIET,
+            // A passkey ceremony carries a secret of the client's only when
+            // it carries the passphrase: Touch ID asks for none.
+            Self::PasskeyCreate { passphrase, .. } | Self::PasskeyGet { passphrase, .. } => {
+                Policy {
+                    client_secret: passphrase.is_some(),
+                    ..P::USE
+                }
+            }
             Self::UnlockBiometric { .. }
             | Self::TouchIdSet { .. }
             | Self::Lock
@@ -691,8 +712,6 @@ impl Command {
             | Self::SiteSave { .. }
             | Self::SiteLink { .. }
             | Self::SiteRecipe { .. }
-            | Self::PasskeyCreate { .. }
-            | Self::PasskeyGet { .. }
             | Self::FormFill { .. }
             | Self::ActivityList { .. }
             | Self::ActivityReport { .. }

@@ -317,6 +317,7 @@ impl Daemon {
                         conv,
                         crate::protocol::Verify::Preferred,
                         "delete a saved passkey",
+                        None,
                     )
                     .await?;
                 }

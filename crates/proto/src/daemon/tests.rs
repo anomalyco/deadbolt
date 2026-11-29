@@ -340,6 +340,23 @@ fn every_command_has_a_policy() {
     };
     assert!(import.carries_client_secret() && inspect.carries_client_secret());
     assert!(!inspect.policy().keepalive);
+    // A passkey ceremony carries a secret of the client's only with the
+    // passphrase: Touch ID asks for none.
+    let get = |passphrase| Command::PasskeyGet {
+        origin: "https://example.com".into(),
+        rp_id: None,
+        passkey: LoginRef {
+            vault: "ab".repeat(32),
+            item: "cd".repeat(16),
+        },
+        challenge: "Y2hhbGxlbmdl".into(),
+        verify: Verify::Required,
+        passphrase,
+    };
+    assert!(get(Some(Secret::new("hunter22"))).carries_client_secret());
+    let unverified = get(None);
+    assert!(!unverified.carries_client_secret());
+    assert!(unverified.policy().keepalive && unverified.policy().busy);
     let code = Command::ItemCode {
         vault: None,
         query: Vec::new(),
@@ -370,6 +387,7 @@ fn names_match_the_wire() {
         ErrorCode::Exists,
         ErrorCode::Version,
         ErrorCode::Weak,
+        ErrorCode::WrongPassphrase,
         ErrorCode::Forbidden,
         ErrorCode::RateLimited,
         ErrorCode::InteractionRequired,

@@ -425,6 +425,8 @@ pub enum ErrorCode {
     Cancelled,
     /// A site's rules allow only weak generated passwords.
     Weak,
+    /// A passkey ceremony's passphrase was wrong: ask for it again.
+    WrongPassphrase,
     Failed,
 }
 
