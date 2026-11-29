@@ -17,7 +17,7 @@ fn a_backed_off_unlock_says_when_to_try_again() {
         "Too many wrong passphrases. Try again in 30 s."
     );
     let wrong = Failure {
-        code: Some(ErrorCode::Failed),
+        code: Some(ErrorCode::WrongPassphrase),
         message: "wrong passphrase".into(),
     };
     assert_eq!(
@@ -233,6 +233,7 @@ fn leaving_locked_wipes_a_part_typed_passphrase() {
 #[test]
 fn touch_id_auto_prompts_on_launch_and_focus_never_on_background_lock() {
     use crate::daemon::{Daemon, Failure, Job};
+    use deadbolt_proto::daemon::ErrorCode;
 
     let mut rt = vault();
     let (daemon, jobs, _replies) = Daemon::scripted();
@@ -272,7 +273,7 @@ fn touch_id_auto_prompts_on_launch_and_focus_never_on_background_lock() {
         s.apply(
             Done::UnlockedBiometric(Err((
                 Failure {
-                    code: None,
+                    code: Some(ErrorCode::Cancelled),
                     message: "Touch ID was cancelled: user cancel".into(),
                 },
                 Some(Box::new(locked_status.clone())),
@@ -398,7 +399,7 @@ fn quick_panel_touch_id_unlocks_and_dismisses_if_unfocused_on_cancel() {
         s.apply(
             Done::UnlockedBiometric(Err((
                 Failure {
-                    code: None,
+                    code: Some(deadbolt_proto::daemon::ErrorCode::Cancelled),
                     message: "Touch ID prompt was cancelled".into(),
                 },
                 Some(Box::new(locked_status)),

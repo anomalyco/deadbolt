@@ -456,7 +456,7 @@ pub(crate) const SCENES: &[Scene] = &[
     ("field", |s| {
         vault(s);
         s.search.focused = false;
-        s.nav.field = Some(1);
+        s.nav.field = s.shown_fields().get(1).map(|f| f.name.clone());
     }),
     // ⌘K on github.com.
     ("actions", |s| {

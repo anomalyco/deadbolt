@@ -404,6 +404,10 @@ enum Mode {
     Loopback(RefCell<Loopback>),
     Channel {
         jobs: Sender<Job>,
+        /// The worker's inbox, and our own sender into it: when the worker
+        /// has died, a request that can't be sent posts the bad news itself
+        /// instead of leaving the UI waiting forever.
+        results: Sender<Done>,
         inbox: Receiver<Done>,
         waker: Arc<Mutex<Option<Waker>>>,
         /// Dropping it ends the watch thread.
@@ -544,6 +548,7 @@ impl Daemon {
             waker: waker.clone(),
         };
         let watch_post = post.clone();
+        let worker_post = post.clone();
         let watch_paths = paths.clone();
         std::thread::Builder::new()
             .name("deadbolt-watch".into())
@@ -551,10 +556,11 @@ impl Daemon {
             .expect("spawning the watch thread");
         std::thread::Builder::new()
             .name("deadbolt-daemon".into())
-            .spawn(move || work(paths, launch, requests, post))
+            .spawn(move || work(paths, launch, requests, worker_post))
             .expect("spawning the daemon thread");
         Daemon(Mode::Channel {
             jobs,
+            results: post.results,
             inbox,
             waker,
             _watching: Some(watching),
@@ -597,6 +603,7 @@ impl Daemon {
         let (results, inbox) = channel();
         let daemon = Daemon(Mode::Channel {
             jobs,
+            results: results.clone(),
             inbox,
             waker: Arc::default(),
             _watching: None,
@@ -618,10 +625,13 @@ impl Daemon {
                 prune(&mut lb.queue, |(_, j)| j);
                 lb.most = lb.most.max(lb.queue.len());
             }
-            Mode::Channel { jobs, .. } => {
-                // The worker only stops when this sender drops, so sending cannot fail while
-                // `self` lives.
-                jobs.send(job).ok();
+            Mode::Channel { jobs, results, .. } => {
+                // The worker thread can be gone while the app lives (a panic
+                // it caught, or its loop ended). Say the daemon went away now,
+                // so a request nobody will answer never freezes the window.
+                if jobs.send(job).is_err() {
+                    results.send(Done::Status(None)).ok();
+                }
             }
         }
     }

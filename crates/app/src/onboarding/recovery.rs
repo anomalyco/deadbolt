@@ -5,11 +5,11 @@
 use std::time::Duration;
 
 use rune::{El, SecretCopy, SecretState, Shadow, TextStyle, Transition, col, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
+use rune_kit::{Button, ButtonVariant, Checkbox, ControlSize, Kit};
 
+use super::Step;
 use super::view::{PANEL_W, muted, page, title};
 use super::worker::RecoveryKit;
-use super::{COPIED_FOR, Step};
 use crate::model::App;
 use crate::view::{Notice, Paged, Severity, banner, tnum};
 
@@ -24,6 +24,9 @@ pub struct Recovery {
     /// The vault's id, shortened for reading out.
     pub id: String,
     pub(super) kit: RecoveryKit,
+    /// The person has ticked "I have saved these 24 words somewhere safe":
+    /// only then does "I’ve saved these words" wipe them and open the vault.
+    pub confirmed: bool,
     /// DELETABLE(v1-migrate): with the two below. The kits of the other
     /// vaults an upgrade moved, shown after this one.
     pub(super) then: Vec<Recovery>,
@@ -37,6 +40,7 @@ impl Recovery {
             vault,
             id,
             kit,
+            confirmed: false,
             then: Vec::new(),
             moved: None,
         }
@@ -54,15 +58,16 @@ impl Recovery {
 }
 
 /// A copy of the words: Rune's handle, which clears the clipboard when it
-/// lapses or the step closes, and the check that confirms the copy briefly.
+/// lapses or the step closes, and the live countdown to that clear.
 #[derive(Debug)]
 pub struct KitCopy {
     copy: SecretCopy,
     /// Stamped on the first frame after the click, so time spent idle before
-    /// it never cuts the confirmation short.
+    /// it never cuts the countdown short.
     at: Option<f64>,
-    /// The check has run its time; the clipboard handle stays for its clear.
-    lapsed: bool,
+    /// The whole seconds last drawn, so a wake only redraws when the label
+    /// actually changes.
+    shown: Option<u64>,
 }
 
 impl KitCopy {
@@ -70,40 +75,51 @@ impl KitCopy {
         KitCopy {
             copy,
             at: None,
-            lapsed: false,
+            shown: None,
         }
     }
 
-    /// Whether the button should say "Copied" this frame.
-    pub fn showing(&self, now: f64) -> bool {
-        !self.lapsed && self.at.is_none_or(|at| now - at < COPIED_FOR)
+    /// Seconds left before the clipboard clears; the whole lifetime until the
+    /// first frame stamps the copy.
+    fn left(&self, now: f64) -> f64 {
+        let spent = self.at.map_or(0.0, |at| (now - at).max(0.0));
+        (KIT_LIFETIME.as_secs_f64() - spent).max(0.0)
     }
 
-    /// Stamps the first frame and ends the check COPIED_FOR later. True when
-    /// the button's label changes.
+    /// The button's label while the words are copied: "Copied · clears in 4:58".
+    pub fn label(&self, now: f64) -> String {
+        format!("Copied · clears in {}", clock(self.left(now)))
+    }
+
+    /// Stamps the first frame and wakes each second the countdown's label
+    /// changes. True when the label changed.
     fn poll(&mut self, now: f64, tx: &mut rune::Tx) -> bool {
-        if self.lapsed {
-            return false;
-        }
-        match self.at {
-            None => {
-                self.at = Some(now);
-                tx.wake_after(Duration::from_secs_f64(COPIED_FOR));
-                false
-            }
-            Some(at) if now - at >= COPIED_FOR - 1e-3 => {
-                self.lapsed = true;
-                true
-            }
-            _ => false,
-        }
+        let at = *self.at.get_or_insert(now);
+        // The clock after idle can be behind a fresh stamp; never run backwards.
+        let left = (KIT_LIFETIME.as_secs_f64() - (now - at).max(0.0)).max(0.0);
+        let secs = left.ceil() as u64;
+        tx.wake_after(Duration::from_secs_f64(
+            (left - (secs as f64 - 1.0)).clamp(0.05, 1.0),
+        ));
+        let changed = self.shown != Some(secs);
+        self.shown = Some(secs);
+        changed
     }
+}
+
+/// "4:58": minutes and seconds, rounded up so the words never read as already
+/// gone while they're still on the clipboard.
+fn clock(secs: f64) -> String {
+    let secs = secs.ceil().max(0.0) as u64;
+    format!("{}:{:02}", secs / 60, secs % 60)
 }
 
 impl App {
     /// The moment is over and the vault has words waiting: show them, and
     /// leave the vault unopened until they're saved.
     pub(crate) fn begin_recovery(&mut self) {
+        // These are a fresh vault's words, not the ones a lock took.
+        self.recovery_lost = false;
         let o = &mut self.onboarding;
         match std::mem::replace(&mut o.step, Step::Welcome) {
             Step::Done {
@@ -119,6 +135,7 @@ impl App {
                     vault,
                     id: super::short(&id).to_owned(),
                     kit,
+                    confirmed: false,
                     then: Vec::new(),
                     moved: None,
                 }));
@@ -138,12 +155,24 @@ impl App {
         self.onboarding.copied_kit = Some(KitCopy::new(tx.copy_secret(words, KIT_LIFETIME)));
     }
 
+    /// The save step's checkbox: nothing wipes the words until it's ticked.
+    pub fn confirm_recovery(&mut self) {
+        if let Step::Recovery(recovery) = &mut self.onboarding.step {
+            recovery.confirmed = !recovery.confirmed;
+        }
+    }
+
     /// "I've saved these words": wipe the words now, then open the vault.
+    /// Only once the person has said they're saved: a stray key or click on
+    /// the button must never end the one chance to write them down.
     pub fn save_recovery(&mut self, tx: &mut rune::Tx) {
         let o = &mut self.onboarding;
         let Step::Recovery(recovery) = &mut o.step else {
             return;
         };
+        if !recovery.confirmed {
+            return;
+        }
         // DELETABLE(v1-migrate): an upgrade shows each moved vault's words.
         if let Some(next) = recovery.take_next() {
             o.forget_recovery_copy();
@@ -207,16 +236,13 @@ impl super::Onboarding {
 /// The save step: what the words are for, the numbered grid, the vault's id,
 /// and two actions.
 pub(super) fn recovery(s: &App, k: &Kit, r: &Recovery) -> Paged {
-    let copied = s
-        .onboarding
-        .copied_kit
-        .as_ref()
-        .is_some_and(|c| c.showing(s.clock));
+    let copied = s.onboarding.copied_kit.as_ref().map(|c| c.label(s.clock));
     let about = match r.moved {
         // DELETABLE(v1-migrate)
         Some((n, of)) => super::upgrade::about(n, of),
-        None => "These 24 words are the only way to recover your vault if you \
-                 lose every device. Deadbolt won’t show them again."
+        None => "These 24 words, with a copy of the vault’s frames (or its \
+                 remote store), bring your vault back if you lose every device. \
+                 Deadbolt won’t show them again."
             .into(),
     };
     let mut panel = col()
@@ -266,41 +292,46 @@ pub(super) fn recovery(s: &App, k: &Kit, r: &Recovery) -> Paged {
     if let Some(n) = &s.onboarding.notice {
         panel = panel.child(banner(k, n));
     }
-    panel = panel.child(
-        row()
-            .key("actions")
-            .w_full()
-            .gap(8.0)
-            .child(
-                Button::new(if copied {
-                    "Copied"
-                } else {
-                    "Copy recovery words"
-                })
-                .variant(ButtonVariant::Neutral)
-                .control_size(ControlSize::Large)
-                .icon(if copied {
-                    k.glyph.check_small
-                } else {
-                    k.glyph.copy
-                })
-                .on_press_tx(|s: &mut App, tx| s.copy_recovery(tx))
+    panel = panel
+        .child(
+            Checkbox::new(r.confirmed)
+                .label("I have saved these 24 words somewhere safe")
+                .on_toggle(|s: &mut App| s.confirm_recovery())
                 .build(k)
-                .key("copy-recovery")
-                // Equal halves: "Copied" never shifts its neighbour.
-                .grow(1.0)
-                .transition(Transition::blur_replace()),
-            )
-            .child(
-                Button::new("I’ve saved these words")
-                    .variant(ButtonVariant::Contrast)
-                    .control_size(ControlSize::Large)
-                    .on_press_tx(|s: &mut App, tx| s.save_recovery(tx))
-                    .build(k)
-                    .key("save-recovery")
-                    .grow(1.0),
-            ),
-    );
+                .key("save-confirm"),
+        )
+        .child(
+            row()
+                .key("actions")
+                .w_full()
+                .gap(8.0)
+                .child(
+                    Button::new(copied.as_deref().unwrap_or("Copy recovery words"))
+                        .variant(ButtonVariant::Neutral)
+                        .control_size(ControlSize::Large)
+                        .icon(if copied.is_some() {
+                            k.glyph.check_small
+                        } else {
+                            k.glyph.copy
+                        })
+                        .on_press_tx(|s: &mut App, tx| s.copy_recovery(tx))
+                        .build(k)
+                        .key("copy-recovery")
+                        // Equal halves: the countdown never shifts its neighbour.
+                        .grow(1.0)
+                        .transition(Transition::blur_replace()),
+                )
+                .child(
+                    Button::new("I’ve saved these words")
+                        .variant(ButtonVariant::Contrast)
+                        .control_size(ControlSize::Large)
+                        .disabled(!r.confirmed)
+                        .on_press_tx(|s: &mut App, tx| s.save_recovery(tx))
+                        .build(k)
+                        .key("save-recovery")
+                        .grow(1.0),
+                ),
+        );
     page("recovery", None, panel)
 }
 

@@ -203,7 +203,7 @@ fn page(s: &App, k: &Kit, item: &ItemInfo, full: Option<&ItemInfo>) -> Vec<El> {
     let mut fields = col().key("fields").w_full().gap(2.0);
     if let Some(full) = full {
         for (at, (field, is_code)) in item_fields(full).enumerate() {
-            let on = s.nav.field == Some(at);
+            let on = s.nav.field.as_deref() == Some(field.name.as_str());
             let el = if is_code {
                 code_row(s, &full.id, field, k, on)
             } else {

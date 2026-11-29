@@ -32,6 +32,13 @@ impl VaultPane {
             VaultPane::Settings | VaultPane::Trash | VaultPane::Security
         )
     }
+
+    /// Whether this pane takes the sidebar's search away: Settings,
+    /// Recently Deleted, Security and the install page own the keys, while
+    /// the item and the import view leave the search usable.
+    pub fn blocks_search(self) -> bool {
+        self.replaces_item() || self == VaultPane::Install
+    }
 }
 
 impl App {
@@ -45,6 +52,12 @@ impl App {
             return;
         }
         self.health.pending_fix = None;
+        // The sidebar's search belongs to the item list: a pane that takes
+        // the keys takes its caret too, so nothing looks like it's typing
+        // while Space acts on a row behind the pane.
+        if pane.blocks_search() {
+            self.search.focused = false;
+        }
         match std::mem::replace(&mut self.pane, pane) {
             VaultPane::Item => {}
             // Its file, preview and notice go with it, so nothing of it stays

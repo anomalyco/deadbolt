@@ -362,7 +362,7 @@ fn foot(s: &App, k: &Kit) -> El {
     } else {
         "1–6"
     };
-    let has_rows = !s.health.rows().is_empty();
+    let has_rows = s.health.has_rows();
     let on_ignored = s.health.tab == Tab::Ignored;
     let mut hints = vec![hint(k, "h-tabs", &[tab_keys], "Tabs")];
     if has_rows {

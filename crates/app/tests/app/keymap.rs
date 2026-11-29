@@ -2,6 +2,7 @@
 //! the fields and back, O, ⌘K's actions, the ? sheet, ⌘, Settings and the
 //! new item's type, all without a mouse.
 
+use deadbolt_app::daemon::{Daemon, Job};
 use deadbolt_app::model::App;
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
@@ -107,7 +108,11 @@ fn tab_moves_into_the_fields_and_back() {
     assert_eq!(fields[0], "password");
 
     tap(&mut rt, Key::Tab);
-    assert_eq!(rt.state.nav.field, Some(0), "⇥ into the first field");
+    assert_eq!(
+        rt.state.nav.field.as_deref(),
+        Some(fields[0].as_str()),
+        "⇥ into the first field"
+    );
     assert!(!rt.state.search.focused);
     assert!(
         rt.find("h-field-copy").is_some(),
@@ -122,15 +127,21 @@ fn tab_moves_into_the_fields_and_back() {
 
     // ↓ and J move between fields, stopping at the last; ⏎ copies the one it's on.
     tap(&mut rt, Key::Down);
-    assert_eq!(rt.state.nav.field, Some(1));
+    assert_eq!(rt.state.nav.field.as_deref(), Some(fields[1].as_str()));
     tap(&mut rt, Key::Enter);
     assert_eq!(copied(&rt), Some(fields[1].as_str()));
     for _ in 0..fields.len() + 2 {
         text(&mut rt, "j");
     }
-    assert_eq!(rt.state.nav.field, Some(fields.len() - 1));
+    assert_eq!(
+        rt.state.nav.field.as_deref(),
+        Some(fields[fields.len() - 1].as_str())
+    );
     text(&mut rt, "k");
-    assert_eq!(rt.state.nav.field, Some(fields.len() - 2));
+    assert_eq!(
+        rt.state.nav.field.as_deref(),
+        Some(fields[fields.len() - 2].as_str())
+    );
 
     // ⇥ (or Esc) goes back to the search, and the list keys work again.
     tap(&mut rt, Key::Tab);
@@ -143,7 +154,7 @@ fn tab_moves_into_the_fields_and_back() {
 
     // Typing from a field goes straight into the search without dropping the first letter.
     tap(&mut rt, Key::Tab);
-    assert_eq!(rt.state.nav.field, Some(0));
+    assert_eq!(rt.state.nav.field.as_deref(), Some(fields[0].as_str()));
     text(&mut rt, "g");
     assert_eq!(rt.state.nav.field, None);
     assert!(rt.state.search.focused);
@@ -171,6 +182,75 @@ fn tab_moves_into_the_fields_and_back() {
     tap(&mut rt, Key::Tab);
     command(&mut rt, '1');
     assert_eq!(rt.state.nav.field, None);
+}
+
+/// ⇥ remembers the field by name. A sync or an edit that inserts a field
+/// before it (or removes it) must never make ⏎ copy a different secret.
+#[test]
+fn a_field_the_keys_are_on_is_remembered_by_name_not_position() {
+    let mut rt = scene("vault");
+    tap(&mut rt, Key::Tab);
+    assert_eq!(rt.state.nav.field.as_deref(), Some("password"));
+
+    // A field lands above it: the keys stay on the password.
+    rt.update(|s, _| {
+        let detail = s.detail.as_mut().expect("the item's values");
+        detail.fields.insert(
+            0,
+            deadbolt_proto::daemon::FieldInfo {
+                name: "custom".into(),
+                kind: "text".into(),
+                value: "not the secret".into(),
+            },
+        );
+    });
+    rt.frame(FRAME);
+    tap(&mut rt, Key::Enter);
+    assert_eq!(copied(&rt), Some("password"));
+
+    // The field goes: ⏎ does nothing rather than copying whatever took its place.
+    rt.update(|s, _| {
+        s.copy = None;
+        s.detail
+            .as_mut()
+            .expect("the item's values")
+            .fields
+            .retain(|f| f.name != "password");
+    });
+    rt.frame(FRAME);
+    tap(&mut rt, Key::Enter);
+    assert_eq!(copied(&rt), None, "no other field is copied");
+    assert_eq!(rt.state.nav.field, None);
+}
+
+/// A field that went away must not swallow the vault's shortcuts: ⌘L still
+/// locks, and ⌘F, ⌘N, ⌘E and typing still reach the vault.
+#[test]
+fn cmd_l_still_locks_from_a_field_that_went_away() {
+    let mut rt = scene("vault");
+    let (daemon, jobs, _replies) = Daemon::scripted();
+    rt.state.daemon = daemon;
+    rt.frame(FRAME);
+    while jobs.try_recv().is_ok() {}
+
+    tap(&mut rt, Key::Tab);
+    assert_eq!(rt.state.nav.field.as_deref(), Some("password"));
+    rt.update(|s, _| {
+        s.detail
+            .as_mut()
+            .expect("the item's values")
+            .fields
+            .retain(|f| f.name != "password");
+    });
+    rt.frame(FRAME);
+    while jobs.try_recv().is_ok() {}
+
+    command(&mut rt, 'l');
+    assert_eq!(rt.state.nav.field, None, "the vanished field is forgotten");
+    assert!(
+        matches!(jobs.try_recv(), Ok(Job::Lock)),
+        "⌘L locks from a field that went away"
+    );
 }
 
 #[test]
@@ -384,6 +464,48 @@ fn command_comma_opens_settings_and_its_rows_take_the_keys() {
     command(&mut rt, ',');
     command(&mut rt, ',');
     assert!(!rt.state.settings_open());
+}
+
+/// The sidebar's search is the item list's. With Settings, Recently Deleted
+/// or Security in the item's place it is no field at all: a click makes way
+/// for the search rather than leaving a caret behind a pane whose Space
+/// would flip a setting the person thought they were typing into.
+#[test]
+fn the_sidebar_search_makes_way_instead_of_taking_a_caret_behind_a_pane() {
+    let mut rt = scene("vault");
+    command(&mut rt, ',');
+    assert!(rt.state.settings_open());
+    assert!(!rt.state.search.focused);
+    let breaches = rt.state.health.breach_checks_enabled();
+    let touch_id = rt.state.touch_id_enabled();
+
+    // A click on the search means search: Settings closes, the caret goes in.
+    let (x, y) = rt.find("search-box").expect("the search box");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(FRAME);
+    assert!(!rt.state.settings_open(), "the pane makes way");
+    assert!(rt.state.search.focused);
+
+    // So the Space that follows types, and flips nothing.
+    text(&mut rt, " ");
+    assert_eq!(rt.state.search.text, " ");
+    assert_eq!(rt.state.health.breach_checks_enabled(), breaches);
+    assert_eq!(rt.state.touch_id_enabled(), touch_id);
+
+    // Keys never reach a search behind a pane it isn't showing in: Settings
+    // keeps them, and its toggles stay where they were.
+    command(&mut rt, ',');
+    assert!(rt.state.settings_open());
+    // Tab can't hand the keys to the search either.
+    tap(&mut rt, Key::Tab);
+    assert!(rt.state.settings_open());
+    assert!(!rt.state.search.focused);
+    text(&mut rt, "x");
+    assert!(rt.state.settings_open());
+    assert_eq!(rt.state.search.text, " ");
+    assert_eq!(rt.state.health.breach_checks_enabled(), breaches);
+    assert_eq!(rt.state.touch_id_enabled(), touch_id);
 }
 
 #[test]
