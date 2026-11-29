@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     AppAction, AutofillService, ExportFile, FieldInput, Fill, FindingKind, FormKind, LoginRef,
-    PagePassword, Purpose, RemoteInput, Secret, SiteField, SshKeyKind, Verify,
+    PagePassword, Purpose, RemoteInput, Secret, SiteField, SshKeyKind, UnlockMethod, Verify,
 };
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -606,6 +606,12 @@ pub enum Command {
         lock_on_sleep: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         clipboard_clear_secs: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unlock_method: Option<UnlockMethod>,
+        /// Passphrase check-in cadence in seconds (`Some(0)` means `never` for
+        /// Touch ID or `reboot` for `With this Mac`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        passphrase_after_secs: Option<u64>,
     },
     /// Generates a new SSH key pair (`ed25519` or `ecdsa-p256`) inside the
     /// daemon without writing to a vault yet; needs no unlock. Replies

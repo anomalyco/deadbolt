@@ -291,11 +291,26 @@ async fn system_events_lock_unless_lock_on_sleep_is_off() {
     for event in [
         SystemEvent::ScreenLocked,
         SystemEvent::Slept(Duration::from_secs(60)),
+        SystemEvent::WatcherLost,
     ] {
         daemon.unlock(passphrase(), None).await.unwrap();
+        assert_eq!(next(&mut lines).await, Some(Change::Unlocked));
         deliver(&[event]).await;
         assert!(!unlocked(), "{event:?} locks");
+        assert_eq!(next(&mut lines).await, Some(Change::Locked));
     }
+
+    // ScreenUnlocked reaches watchers even while locked so the desktop app can
+    // auto-prompt or auto-unseal quick unlock.
+    deliver(&[SystemEvent::ScreenUnlocked]).await;
+    assert_eq!(next(&mut lines).await, Some(Change::ScreenUnlocked));
+
+    // Active Mac input (HidIdle < 5s) keeps an unlocked session's idle deadline fresh.
+    daemon.unlock(passphrase(), Some(60)).await.unwrap();
+    assert_eq!(next(&mut lines).await, Some(Change::Unlocked));
+    deliver(&[SystemEvent::HidIdle(Duration::from_secs(1))]).await;
+    assert!(unlocked());
+    assert!(daemon.status().locks_in_secs.is_some_and(|s| s >= 55));
 
     std::fs::write(&daemon.paths.config, "lock_on_sleep = false\n").unwrap();
     daemon.unlock(passphrase(), None).await.unwrap();

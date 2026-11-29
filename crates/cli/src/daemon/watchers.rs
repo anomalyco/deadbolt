@@ -67,6 +67,8 @@ struct Pending {
     health: bool,
     /// Whether an update is available changed.
     update: bool,
+    /// The computer's screen unlocked.
+    screen_unlocked: bool,
     resync: bool,
     stopping: bool,
     /// Another launch asked for the window, with the latest token.
@@ -81,6 +83,7 @@ impl Pending {
             || self.activity
             || self.health
             || self.update
+            || self.screen_unlocked
             || self.resync
             || self.stopping)
             && self.items.is_empty()
@@ -130,6 +133,9 @@ impl Pending {
             }
             if pending.update {
                 out.push(Change::Update);
+            }
+            if pending.screen_unlocked {
+                out.push(Change::ScreenUnlocked);
             }
         }
         if let Some(token) = pending.activate {
@@ -217,6 +223,10 @@ impl Watchers {
 
     pub fn update(&self) {
         self.publish(|p| p.update = true);
+    }
+
+    pub fn screen_unlocked(&self) {
+        self.publish(|p| p.screen_unlocked = true);
     }
 
     /// Asks the most recent app watcher to bring its window forward, true

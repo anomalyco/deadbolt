@@ -346,7 +346,7 @@ impl App {
                     windows.activate_main(token);
                 }
             }
-            Change::Locked | Change::Unlocked | Change::Items { .. } => {}
+            Change::Locked | Change::Unlocked | Change::ScreenUnlocked | Change::Items { .. } => {}
         }
     }
 

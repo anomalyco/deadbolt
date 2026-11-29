@@ -274,6 +274,8 @@ async fn run(paths: &Paths, launch: &Launch, job: Job) -> Done {
                     unlock_timeout_secs,
                     lock_on_sleep,
                     clipboard_clear_secs,
+                    unlock_method: None,
+                    passphrase_after_secs: None,
                 },
                 false,
             )

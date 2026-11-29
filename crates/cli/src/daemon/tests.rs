@@ -676,6 +676,8 @@ async fn touch_id_cannot_unlock_or_extend_a_session_with_pending_kits() {
     assert_eq!(crate::client::code(&error), Some(ErrorCode::Locked));
     let error = daemon
         .run_biometric_leader(
+            biometric::SlotMode::Biometry,
+            Some(biometric::MAX_AGE_SECS),
             None,
             "test",
             biometric::CancelHandle::new(),
@@ -847,7 +849,12 @@ async fn settings_set_writes_config_and_applies_the_timeout() {
         .unwrap();
 
     daemon
-        .set_settings(Some(3600), Some(false), Some(90))
+        .set_settings(crate::config::SettingsPatch {
+            unlock_timeout_secs: Some(3600),
+            lock_on_sleep: Some(false),
+            clipboard_clear_secs: Some(90),
+            ..Default::default()
+        })
         .await
         .unwrap();
     let cfg = Config::load(&daemon.paths.config).unwrap();
@@ -866,15 +873,37 @@ async fn settings_set_writes_config_and_applies_the_timeout() {
 
     // Never applies at once too; changing nothing, or a time out of bounds,
     // is refused.
-    daemon.set_settings(Some(0), None, None).await.unwrap();
+    daemon
+        .set_settings(crate::config::SettingsPatch {
+            unlock_timeout_secs: Some(0),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
     assert_eq!(daemon.status().unlock_timeout_secs, None);
     assert_eq!(daemon.status().locks_in_secs, None);
-    assert!(daemon.set_settings(None, None, None).await.is_err());
-    assert!(daemon.set_settings(None, None, Some(1)).await.is_err());
+    assert!(
+        daemon
+            .set_settings(crate::config::SettingsPatch::default())
+            .await
+            .is_err()
+    );
+    assert!(
+        daemon
+            .set_settings(crate::config::SettingsPatch {
+                clipboard_clear_secs: Some(1),
+                ..Default::default()
+            })
+            .await
+            .is_err()
+    );
     // A timeout past a year is refused, and never reaches the file.
     assert!(
         daemon
-            .set_settings(Some(crate::config::UNLOCK_TIMEOUT_MAX_SECS + 1), None, None)
+            .set_settings(crate::config::SettingsPatch {
+                unlock_timeout_secs: Some(crate::config::UNLOCK_TIMEOUT_MAX_SECS + 1),
+                ..Default::default()
+            })
             .await
             .is_err()
     );
@@ -906,10 +935,22 @@ async fn locked_settings_changes_are_refused_without_writing_config() {
     };
     Loaded::setup(dir.path(), b"test", "device", fast).unwrap();
     let daemon = Daemon::new(test_paths(dir.path()), true, fast);
-    crate::config::set_settings(&daemon.paths.config, Some(8 * 3600), Some(true), None).unwrap();
+    crate::config::set_settings(
+        &daemon.paths.config,
+        crate::config::SettingsPatch {
+            unlock_timeout_secs: Some(8 * 3600),
+            lock_on_sleep: Some(true),
+            ..Default::default()
+        },
+    )
+    .unwrap();
 
     let error = daemon
-        .set_settings(Some(0), Some(false), None)
+        .set_settings(crate::config::SettingsPatch {
+            unlock_timeout_secs: Some(0),
+            lock_on_sleep: Some(false),
+            ..Default::default()
+        })
         .await
         .unwrap_err();
     assert_eq!(crate::client::code(&error), Some(ErrorCode::Locked));
@@ -1344,4 +1385,65 @@ async fn a_disconnected_leader_caller_does_not_cancel_a_coalesced_waiter() {
         "the ended flight is forgotten"
     );
     daemon.lock().await;
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn device_session_enforces_lock_on_sleep_and_never_claims_passkey_uv() {
+    let cap = biometric::refresh_status();
+    if !cap.is_session_available() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let fast = crate::disk::KdfParams {
+        m_cost_kib: 64,
+        t_cost: 1,
+        p_cost: 1,
+    };
+    let daemon = Daemon::new(test_paths(dir.path()), true, fast);
+    daemon
+        .setup(Zeroizing::new("test".to_string()), "studio".into())
+        .await
+        .unwrap();
+
+    if let Err(err) = daemon
+        .set_settings(crate::config::SettingsPatch {
+            unlock_method: Some(crate::protocol::UnlockMethod::DeviceSession),
+            ..Default::default()
+        })
+        .await
+    {
+        if err.to_string().contains("not available") || err.to_string().contains("unavailable") {
+            return;
+        }
+        panic!("unexpected DeviceSession setup failure: {err:#}");
+    }
+
+    let st = daemon.status();
+    assert_eq!(
+        st.unlock_method,
+        crate::protocol::UnlockMethod::DeviceSession
+    );
+    assert!(st.lock_on_sleep);
+    assert_eq!(
+        st.passphrase_after_secs,
+        Some(crate::protocol::DEFAULT_SESSION_PASSPHRASE_AFTER_SECS)
+    );
+    assert!(st.quick_unlock_ready);
+    assert!(!st.touch_id_ready);
+    assert!(
+        !daemon.can_verify(),
+        "With this Mac must never claim WebAuthn UV"
+    );
+
+    // Cannot disable lock_on_sleep while DeviceSession is active.
+    assert!(
+        daemon
+            .set_settings(crate::config::SettingsPatch {
+                lock_on_sleep: Some(false),
+                ..Default::default()
+            })
+            .await
+            .is_err()
+    );
 }

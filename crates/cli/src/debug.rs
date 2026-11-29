@@ -17,7 +17,7 @@ use crate::client;
 use crate::config::{self, Config};
 use crate::paths::Paths;
 use crate::protocol::Status;
-use crate::{TelemetryCommand, lock_state};
+use crate::{TelemetryCommand, duration_words};
 
 /// How much of a log a tail reads from its end: thousands of lines, never
 /// the whole of a rotated 8 MiB file.
@@ -83,7 +83,19 @@ pub(crate) async fn daemon_status(paths: &Paths, json: bool) -> Result<ExitCode>
         std::io::stdout().write_all(out.as_bytes())?;
         return Ok(ExitCode::SUCCESS);
     };
-    writeln!(out, "{}", lock_state(&status))?;
+    let state = if !status.initialized {
+        "not set up"
+    } else if !status.unlocked {
+        "locked"
+    } else {
+        "unlocked"
+    };
+    writeln!(out, "{state}")?;
+    if status.unlocked
+        && let Some(secs) = status.locks_in_secs
+    {
+        writeln!(out, "  locks in\t{}", duration_words(secs))?;
+    }
     writeln!(out, "  protocol\t{}", status.protocol)?;
     writeln!(out, "  store\t{}", status.home)?;
     writeln!(
@@ -153,16 +165,38 @@ fn vault_detail(status: &Status) -> String {
 }
 
 fn touch_id(status: &Status) -> &'static str {
-    if !status.touch_id_available {
-        "unavailable"
-    } else if !status.touch_id_enabled {
-        "disabled"
-    } else if status.touch_id_reset {
-        "enabled (reset; enter passphrase once)"
-    } else if status.touch_id_ready {
-        "enabled (enrolled)"
-    } else {
-        "enabled (not enrolled)"
+    match status.unlock_method {
+        crate::protocol::UnlockMethod::DeviceSession => {
+            if !status.enclave_available {
+                "with this Mac (unavailable)"
+            } else if status.quick_unlock_reset {
+                "with this Mac (reset; enter passphrase once)"
+            } else if status.quick_unlock_ready {
+                "with this Mac (ready)"
+            } else {
+                "with this Mac (not enrolled)"
+            }
+        }
+        crate::protocol::UnlockMethod::TouchId => {
+            if !status.touch_id_available {
+                "unavailable"
+            } else if status.touch_id_reset {
+                "enabled (reset; enter passphrase once)"
+            } else if status.touch_id_ready {
+                "enabled (enrolled)"
+            } else {
+                "enabled (not enrolled)"
+            }
+        }
+        crate::protocol::UnlockMethod::Passphrase => {
+            if status.touch_id_available {
+                "disabled"
+            } else if status.enclave_available {
+                "unavailable (With this Mac available)"
+            } else {
+                "unavailable"
+            }
+        }
     }
 }
 

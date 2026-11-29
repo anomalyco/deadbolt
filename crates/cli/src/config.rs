@@ -1,18 +1,24 @@
 //! `$XDG_CONFIG_HOME/deadbolt/config.toml`:
 //!
 //! ```toml
-//! # Lock the daemon after this long without a deadbolt command (idle timeout).
-//! # "never" (the default) keeps it unlocked until `deadbolt lock`, the daemon
-//! # stops, or the machine reboots. Units: s, m, h, d.
-//! unlock_timeout = "8h"
+//! # Lock the daemon after this long without activity (default "10m").
+//! # "never" keeps it unlocked until `deadbolt lock`, sleep/screen lock, or
+//! # daemon stop. Units: s, m, h, d.
+//! unlock_timeout = "10m"
 //!
-//! # Lock when this computer sleeps or its screen locks (default true).
+//! # Lock when this computer sleeps or its screen locks (default true; always
+//! # true when `unlock_method = "device-session"`).
 //! # macOS sees both as they happen; Linux sees sleep on wake.
 //! lock_on_sleep = true
 //!
-//! # Unlock with Touch ID on macOS after unlocking once with your passphrase
-//! # (default false).
-//! touch_id = true
+//! # Quick unlock on macOS: "passphrase" (default), "touch-id", or
+//! # "device-session" (With this Mac, resets on restart).
+//! unlock_method = "touch-id"
+//!
+//! # How often quick unlock expires and asks for your master passphrase.
+//! # Touch ID default: "14d" ("7d", "14d", "30d", "never").
+//! # With this Mac default: "8h" ("4h", "8h", "24h", "reboot").
+//! passphrase_after = "14d"
 //!
 //! # Check saved passwords against Have I Been Pwned's k-anonymity range
 //! # lookups (default false).
@@ -44,6 +50,10 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use deadbolt_client::telemetry;
+use deadbolt_proto::daemon::{
+    DEFAULT_SESSION_PASSPHRASE_AFTER_SECS, DEFAULT_TOUCH_ID_PASSPHRASE_AFTER_SECS,
+    DEFAULT_UNLOCK_TIMEOUT_SECS, MAX_SESSION_PASSPHRASE_AFTER_SECS, UnlockMethod,
+};
 use serde::{Deserialize, Serialize};
 
 /// How long a copied secret stays on the clipboard by default, in seconds.
@@ -148,6 +158,12 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lock_on_sleep: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unlock_method: Option<UnlockMethod>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passphrase_after: Option<String>,
+    /// Legacy boolean from before `unlock_method`, read on load and replaced by
+    /// `unlock_method` on the next write.
+    #[serde(default, skip_serializing)]
     pub touch_id: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub breach_checks: Option<bool>,
@@ -193,7 +209,12 @@ impl Config {
 
     /// Parses `config.toml` and checks what it can't hold.
     fn parse(text: &str) -> Result<Self> {
-        let cfg: Self = toml::from_str(text)?;
+        let mut cfg: Self = toml::from_str(text)?;
+        if cfg.unlock_method.is_none()
+            && let Some(true) = cfg.touch_id.take()
+        {
+            cfg.unlock_method = Some(UnlockMethod::TouchId);
+        }
         cfg.check()?;
         Ok(cfg)
     }
@@ -212,6 +233,7 @@ impl Config {
         if let Some(timeout) = self.unlock_timeout()? {
             ensure_unlock_timeout(timeout.as_secs())?;
         }
+        let _ = self.passphrase_after()?;
         Ok(())
     }
 
@@ -220,21 +242,44 @@ impl Config {
         self.extensions.iter().find(|e| e.dir == dir)
     }
 
-    /// The configured idle timeout; `None` means never.
+    /// The configured idle timeout; defaults to 10 minutes when omitted, and
+    /// `None` means never.
     pub fn unlock_timeout(&self) -> Result<Option<Duration>> {
-        self.unlock_timeout
-            .as_deref()
-            .map_or(Ok(None), parse_timeout)
+        match self.unlock_timeout.as_deref() {
+            Some(text) => parse_timeout(text),
+            None => Ok(Some(Duration::from_secs(DEFAULT_UNLOCK_TIMEOUT_SECS))),
+        }
     }
 
-    /// Whether to lock when the computer sleeps or its screen locks.
+    /// Whether to lock when the computer sleeps or its screen locks. Always
+    /// `true` while `With this Mac` (`device-session`) is active so vault keys
+    /// are cleared from RAM whenever the screen locks.
     pub fn lock_on_sleep(&self) -> bool {
+        if self.unlock_method() == UnlockMethod::DeviceSession {
+            return true;
+        }
         self.lock_on_sleep.unwrap_or(true)
+    }
+
+    /// The active quick-unlock method on this device.
+    pub fn unlock_method(&self) -> UnlockMethod {
+        match self.unlock_method {
+            Some(method) => method,
+            None if self.touch_id.unwrap_or(false) => UnlockMethod::TouchId,
+            None => UnlockMethod::Passphrase,
+        }
     }
 
     /// Whether Touch ID unlock is enabled in `config.toml`.
     pub fn touch_id(&self) -> bool {
-        self.touch_id.unwrap_or(false)
+        self.unlock_method() == UnlockMethod::TouchId
+    }
+
+    /// How long a quick-unlock slot stays valid before requiring the master
+    /// passphrase again. `None` means `never` (for Touch ID) or `until
+    /// restart` (for `With this Mac`).
+    pub fn passphrase_after(&self) -> Result<Option<Duration>> {
+        parse_passphrase_after(self.unlock_method(), self.passphrase_after.as_deref())
     }
     /// Whether opt-in Have I Been Pwned breach checks are enabled in `config.toml`.
     pub fn breach_checks(&self) -> bool {
@@ -268,9 +313,99 @@ pub fn telemetry_endpoint(config: &Config, setting: Option<&str>) -> Option<Sock
     }
 }
 
-/// Updates `touch_id` in `path` (`config.toml`), preserving other settings.
+/// Parses and validates `passphrase_after` for `method`.
+pub fn parse_passphrase_after(method: UnlockMethod, raw: Option<&str>) -> Result<Option<Duration>> {
+    match method {
+        UnlockMethod::Passphrase => Ok(None),
+        UnlockMethod::TouchId => match raw.map(str::trim) {
+            None | Some("") => Ok(Some(Duration::from_secs(
+                DEFAULT_TOUCH_ID_PASSPHRASE_AFTER_SECS,
+            ))),
+            Some(text) => {
+                let parsed = parse_timeout(text)?;
+                if let Some(d) = parsed {
+                    ensure_unlock_timeout(d.as_secs())?;
+                }
+                Ok(parsed)
+            }
+        },
+        UnlockMethod::DeviceSession => match raw.map(str::trim) {
+            None | Some("") => Ok(Some(Duration::from_secs(
+                DEFAULT_SESSION_PASSPHRASE_AFTER_SECS,
+            ))),
+            Some("reboot" | "0") => Ok(None),
+            Some("never" | "off" | "none") => {
+                bail!("With this Mac always resets on restart; use 4h, 8h, 24h or reboot")
+            }
+            Some(text) => {
+                let Some(d) = parse_timeout(text)? else {
+                    return Ok(None);
+                };
+                if d.as_secs() > MAX_SESSION_PASSPHRASE_AFTER_SECS {
+                    bail!(
+                        "passphrase_after for With this Mac is at most 24h (or reboot), not '{text}'"
+                    );
+                }
+                Ok(Some(d))
+            }
+        },
+    }
+}
+
+/// Formats a `passphrase_after` value for `config.toml`.
+pub fn format_passphrase_after(method: UnlockMethod, secs: u64) -> String {
+    match (method, secs) {
+        (UnlockMethod::DeviceSession, 0) => "reboot".to_owned(),
+        (_, 0) => "never".to_owned(),
+        (_, s) => format_timeout(s),
+    }
+}
+
+/// Validates `passphrase_after_secs` for `method` before saving.
+pub fn validate_passphrase_after_secs(method: UnlockMethod, secs: u64) -> Result<Option<Duration>> {
+    match (method, secs) {
+        (UnlockMethod::Passphrase, _) => {
+            bail!("passphrase_after only applies when quick unlock is enabled")
+        }
+        (UnlockMethod::TouchId, 0) | (UnlockMethod::DeviceSession, 0) => Ok(None),
+        (UnlockMethod::TouchId, s) => {
+            ensure_unlock_timeout(s)?;
+            Ok(Some(Duration::from_secs(s)))
+        }
+        (UnlockMethod::DeviceSession, s) => {
+            if s > MAX_SESSION_PASSPHRASE_AFTER_SECS {
+                bail!("passphrase_after for With this Mac is at most 24 hours (or until restart)");
+            }
+            Ok(Some(Duration::from_secs(s)))
+        }
+    }
+}
+
+/// Updates `unlock_method` in `path` (`config.toml`), preserving other settings.
+pub fn set_unlock_method(path: &Path, method: UnlockMethod) -> Result<()> {
+    change(path, |cfg| {
+        let prev = cfg.unlock_method();
+        cfg.unlock_method = Some(method);
+        cfg.touch_id = None;
+        if prev != method {
+            cfg.passphrase_after = None;
+        }
+        if method == UnlockMethod::DeviceSession {
+            cfg.lock_on_sleep = Some(true);
+        }
+    })
+}
+
+/// Updates Touch ID unlock in `path` (`config.toml`), preserving other settings.
 pub fn set_touch_id(path: &Path, enabled: bool) -> Result<()> {
-    change(path, |cfg| cfg.touch_id = Some(enabled))
+    set_unlock_method(
+        path,
+        if enabled {
+            UnlockMethod::TouchId
+        } else {
+            UnlockMethod::Passphrase
+        },
+    )
 }
 
 /// Updates `breach_checks` in `path` (`config.toml`), preserving other settings.
@@ -284,16 +419,29 @@ pub fn set_telemetry(path: &Path, enabled: bool) -> Result<()> {
     change(path, |cfg| cfg.telemetry = Some(enabled))
 }
 
-/// Changes what Settings holds: the idle timeout (`Some(0)` never locks),
-/// locking on sleep, and how long a copy stays on the clipboard. A setting
-/// left as `None` is untouched.
-pub fn set_settings(
-    path: &Path,
-    unlock_timeout_secs: Option<u64>,
-    lock_on_sleep: Option<bool>,
-    clipboard_clear_secs: Option<u64>,
-) -> Result<()> {
-    if let Some(secs) = clipboard_clear_secs
+/// A partial update to Settings in `config.toml`. Omitted fields are untouched.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct SettingsPatch {
+    pub unlock_timeout_secs: Option<u64>,
+    pub lock_on_sleep: Option<bool>,
+    pub clipboard_clear_secs: Option<u64>,
+    pub unlock_method: Option<UnlockMethod>,
+    pub passphrase_after_secs: Option<u64>,
+}
+
+impl SettingsPatch {
+    pub fn is_empty(&self) -> bool {
+        self.unlock_timeout_secs.is_none()
+            && self.lock_on_sleep.is_none()
+            && self.clipboard_clear_secs.is_none()
+            && self.unlock_method.is_none()
+            && self.passphrase_after_secs.is_none()
+    }
+}
+
+/// Changes what Settings holds in `config.toml`. Omitted fields are untouched.
+pub fn set_settings(path: &Path, patch: SettingsPatch) -> Result<()> {
+    if let Some(secs) = patch.clipboard_clear_secs
         && !(CLIPBOARD_CLEAR_MIN_SECS..=CLIPBOARD_CLEAR_MAX_SECS).contains(&secs)
     {
         bail!(
@@ -301,17 +449,41 @@ pub fn set_settings(
              seconds on the clipboard, not {secs}"
         );
     }
-    if let Some(secs) = unlock_timeout_secs {
+    if let Some(secs) = patch.unlock_timeout_secs {
         ensure_unlock_timeout(secs)?;
     }
+    let current = Config::load(path)?;
+    let target_method = patch
+        .unlock_method
+        .unwrap_or_else(|| current.unlock_method());
+    if target_method == UnlockMethod::DeviceSession && patch.lock_on_sleep == Some(false) {
+        bail!("lock on sleep must stay on while With this Mac is enabled");
+    }
+    if let Some(secs) = patch.passphrase_after_secs {
+        validate_passphrase_after_secs(target_method, secs)?;
+    }
     change(path, |cfg| {
-        if let Some(secs) = unlock_timeout_secs {
+        if let Some(secs) = patch.unlock_timeout_secs {
             cfg.unlock_timeout = Some(format_timeout(secs));
         }
-        if let Some(on) = lock_on_sleep {
+        if let Some(method) = patch.unlock_method {
+            let prev = cfg.unlock_method();
+            cfg.unlock_method = Some(method);
+            cfg.touch_id = None;
+            if prev != method && patch.passphrase_after_secs.is_none() {
+                cfg.passphrase_after = None;
+            }
+            if method == UnlockMethod::DeviceSession {
+                cfg.lock_on_sleep = Some(true);
+            }
+        }
+        if let Some(on) = patch.lock_on_sleep {
             cfg.lock_on_sleep = Some(on);
         }
-        if let Some(secs) = clipboard_clear_secs {
+        if let Some(secs) = patch.passphrase_after_secs {
+            cfg.passphrase_after = Some(format_passphrase_after(target_method, secs));
+        }
+        if let Some(secs) = patch.clipboard_clear_secs {
             cfg.clipboard_clear_secs = Some(secs);
         }
     })
@@ -485,11 +657,25 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
         assert!(
-            set_settings(&path, Some(UNLOCK_TIMEOUT_MAX_SECS + 1), None, None).is_err(),
+            set_settings(
+                &path,
+                SettingsPatch {
+                    unlock_timeout_secs: Some(UNLOCK_TIMEOUT_MAX_SECS + 1),
+                    ..SettingsPatch::default()
+                },
+            )
+            .is_err(),
             "a Settings write past a year is refused"
         );
         assert!(!path.exists(), "and nothing is written");
-        set_settings(&path, Some(8 * 3600), None, None).unwrap();
+        set_settings(
+            &path,
+            SettingsPatch {
+                unlock_timeout_secs: Some(8 * 3600),
+                ..SettingsPatch::default()
+            },
+        )
+        .unwrap();
         assert_eq!(
             Config::load(&path).unwrap().unlock_timeout().unwrap(),
             Some(Duration::from_secs(8 * 3600))
@@ -591,7 +777,16 @@ mod tests {
     fn settings_round_trip_through_the_file() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("deadbolt/config.toml");
-        set_settings(&path, Some(3600), Some(false), Some(90)).unwrap();
+        set_settings(
+            &path,
+            SettingsPatch {
+                unlock_timeout_secs: Some(3600),
+                lock_on_sleep: Some(false),
+                clipboard_clear_secs: Some(90),
+                ..SettingsPatch::default()
+            },
+        )
+        .unwrap();
         let cfg = Config::load(&path).unwrap();
         assert_eq!(
             cfg.unlock_timeout().unwrap(),
@@ -601,7 +796,14 @@ mod tests {
         assert_eq!(cfg.clipboard_clear_secs(), 90);
 
         // Omitted settings are untouched; Some(0) is never.
-        set_settings(&path, Some(0), None, None).unwrap();
+        set_settings(
+            &path,
+            SettingsPatch {
+                unlock_timeout_secs: Some(0),
+                ..SettingsPatch::default()
+            },
+        )
+        .unwrap();
         let cfg = Config::load(&path).unwrap();
         assert_eq!(cfg.unlock_timeout().unwrap(), None);
         assert!(!cfg.lock_on_sleep());
@@ -609,7 +811,14 @@ mod tests {
 
         let error = format!(
             "{:#}",
-            set_settings(&path, None, None, Some(5)).unwrap_err()
+            set_settings(
+                &path,
+                SettingsPatch {
+                    clipboard_clear_secs: Some(5),
+                    ..SettingsPatch::default()
+                },
+            )
+            .unwrap_err()
         );
         assert!(error.contains("10 to 300 seconds"), "{error}");
         std::fs::write(&path, "clipboard_clear_secs = 3600\n").unwrap();
@@ -654,5 +863,123 @@ mod tests {
         assert!(!cfg.touch_id());
         assert!(!cfg.lock_on_sleep());
         assert_eq!(cfg.unlock_timeout.as_deref(), Some("4h"));
+    }
+
+    #[test]
+    fn unlock_method_passphrase_after_and_default_timeout() {
+        // Default idle timeout matches 1Password 8 (10 minutes).
+        let default = Config::default();
+        assert_eq!(
+            default.unlock_timeout().unwrap(),
+            Some(Duration::from_secs(DEFAULT_UNLOCK_TIMEOUT_SECS))
+        );
+        assert_eq!(default.unlock_method(), UnlockMethod::Passphrase);
+        assert_eq!(default.passphrase_after().unwrap(), None);
+
+        // Legacy touch_id = true migrates cleanly on load and persists across unrelated writes.
+        let legacy = Config::parse("touch_id = true\n").unwrap();
+        assert_eq!(legacy.unlock_method(), UnlockMethod::TouchId);
+        assert_eq!(
+            legacy.passphrase_after().unwrap(),
+            Some(Duration::from_secs(DEFAULT_TOUCH_ID_PASSPHRASE_AFTER_SECS))
+        );
+
+        // DeviceSession defaults to 8h, forces lock_on_sleep, rejects "never" and >24h, accepts "reboot".
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        set_settings(
+            &path,
+            SettingsPatch {
+                lock_on_sleep: Some(false),
+                ..SettingsPatch::default()
+            },
+        )
+        .unwrap();
+        assert!(!Config::load(&path).unwrap().lock_on_sleep());
+
+        // Refuses enabling DeviceSession with lock_on_sleep = false.
+        assert!(
+            set_settings(
+                &path,
+                SettingsPatch {
+                    unlock_method: Some(UnlockMethod::DeviceSession),
+                    lock_on_sleep: Some(false),
+                    ..SettingsPatch::default()
+                },
+            )
+            .is_err()
+        );
+
+        // Enabling DeviceSession flips lock_on_sleep on and defaults passphrase_after to 8h.
+        set_settings(
+            &path,
+            SettingsPatch {
+                unlock_method: Some(UnlockMethod::DeviceSession),
+                ..SettingsPatch::default()
+            },
+        )
+        .unwrap();
+        let cfg = Config::load(&path).unwrap();
+        assert_eq!(cfg.unlock_method(), UnlockMethod::DeviceSession);
+        assert!(cfg.lock_on_sleep());
+        assert_eq!(
+            cfg.passphrase_after().unwrap(),
+            Some(Duration::from_secs(DEFAULT_SESSION_PASSPHRASE_AFTER_SECS))
+        );
+
+        // DeviceSession rejects >24h, accepts 24h and reboot (Some(0)).
+        assert!(
+            set_settings(
+                &path,
+                SettingsPatch {
+                    passphrase_after_secs: Some(MAX_SESSION_PASSPHRASE_AFTER_SECS + 1),
+                    ..SettingsPatch::default()
+                },
+            )
+            .is_err()
+        );
+        assert!(
+            Config::parse("unlock_method = \"device-session\"\npassphrase_after = \"never\"\n")
+                .is_err()
+        );
+
+        set_settings(
+            &path,
+            SettingsPatch {
+                passphrase_after_secs: Some(0),
+                ..SettingsPatch::default()
+            },
+        )
+        .unwrap();
+        let cfg = Config::load(&path).unwrap();
+        assert_eq!(cfg.passphrase_after.as_deref(), Some("reboot"));
+        assert_eq!(cfg.passphrase_after().unwrap(), None);
+
+        // Switching to TouchId resets passphrase_after to Touch ID's 14d default.
+        set_settings(
+            &path,
+            SettingsPatch {
+                unlock_method: Some(UnlockMethod::TouchId),
+                ..SettingsPatch::default()
+            },
+        )
+        .unwrap();
+        let cfg = Config::load(&path).unwrap();
+        assert_eq!(
+            cfg.passphrase_after().unwrap(),
+            Some(Duration::from_secs(DEFAULT_TOUCH_ID_PASSPHRASE_AFTER_SECS))
+        );
+        // Touch ID allows "never" (Some(0)).
+        set_settings(
+            &path,
+            SettingsPatch {
+                passphrase_after_secs: Some(0),
+                ..SettingsPatch::default()
+            },
+        )
+        .unwrap();
+        let cfg = Config::load(&path).unwrap();
+        assert_eq!(cfg.passphrase_after.as_deref(), Some("never"));
+        assert_eq!(cfg.passphrase_after().unwrap(), None);
     }
 }

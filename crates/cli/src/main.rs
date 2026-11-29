@@ -41,9 +41,7 @@ use deadbolt_net::PairingCode;
 use deadbolt_proto::daemon as protocol;
 
 use crate::paths::Paths;
-use crate::protocol::{
-    Answer, Command, DeviceInfo, ErrorCode, Event, Reply, Secret, Status, VaultInfo,
-};
+use crate::protocol::{Answer, Command, DeviceInfo, ErrorCode, Event, Reply, Secret, VaultInfo};
 use crate::reply::ReplyExt;
 use deadbolt_client::telemetry;
 
@@ -991,29 +989,33 @@ async fn unlock(
     timeout_secs: Option<u64>,
     from_stdin: bool,
 ) -> Result<Vec<crate::protocol::MigratedVault>> {
-    if can_try_touch_id(from_stdin)
+    if can_try_quick_unlock(from_stdin)
         && let Some(status) = client::status(paths).await
-        && !status.unlocked
+        && (!status.unlocked || timeout_secs.is_some())
     {
-        if status.touch_id_ready {
+        if status.quick_unlock_ready {
             match client::simple(paths, Command::UnlockBiometric { timeout_secs }).await {
                 Ok(_) => return Ok(Vec::new()),
                 Err(err) => {
                     if std::io::stderr().is_terminal() {
                         if let Some(after) = client::status(paths).await
-                            && after.touch_id_reset
+                            && after.quick_unlock_reset
                         {
-                            eprintln!("Touch ID was reset; enter your passphrase.");
+                            eprintln!("{}", quick_unlock_reset_line(&after));
                         } else if err.code() != Some(ErrorCode::Cancelled) {
                             eprintln!("{err:#}");
                         }
                     }
                 }
             }
-        } else if status.touch_id_reset && std::io::stderr().is_terminal() {
-            eprintln!("Touch ID was reset; enter your passphrase.");
-        } else if status.touch_id_enabled && std::io::stderr().is_terminal() {
-            eprintln!("Enter your passphrase once to finish turning on Touch ID.");
+        } else if !status.unlocked && std::io::stderr().is_terminal() {
+            if status.quick_unlock_reset {
+                eprintln!("{}", quick_unlock_reset_line(&status));
+            } else if status.unlock_method != crate::protocol::UnlockMethod::Passphrase
+                && (status.touch_id_enabled || status.enclave_available)
+            {
+                eprintln!("Enter your passphrase once to finish setting up quick unlock.");
+            }
         }
     }
     let passphrase = prompt::passphrase(from_stdin, false)?;
@@ -1028,17 +1030,25 @@ async fn unlock(
     Ok(migrate::migrated(reply))
 }
 
-/// Touch ID is tried on interactive terminals when the user did not supply a
-/// passphrase via flags/env and is not connected over SSH.
-fn can_try_touch_id(from_stdin: bool) -> bool {
+fn quick_unlock_reset_line(status: &crate::protocol::Status) -> &'static str {
+    match status.unlock_method {
+        crate::protocol::UnlockMethod::DeviceSession => {
+            "Quick unlock expired or this Mac restarted; enter your passphrase."
+        }
+        _ => "Touch ID was reset; enter your passphrase.",
+    }
+}
+
+/// Quick unlock (Touch ID or With this Mac) is tried locally when the user did
+/// not supply a passphrase via flags/env and is not connected over SSH.
+fn can_try_quick_unlock(from_stdin: bool) -> bool {
     !from_stdin
         && config::env("DEADBOLT_PASSPHRASE").is_err()
         && config::env("SSH_CONNECTION").is_err()
-        && std::io::stdin().is_terminal()
 }
 
 /// Sends a request. If the store is locked, unlocks inline when it may
-/// prompt; otherwise fails with [`ErrorCode::Locked`].
+/// prompt or quick-unlock; otherwise fails with [`ErrorCode::Locked`].
 pub async fn request(paths: &Paths, command: Command, from_stdin: bool) -> Result<Reply> {
     request_with(paths, command, from_stdin, &mut |event| {
         bail!("unexpected event {event:?}")
@@ -1053,11 +1063,22 @@ async fn request_with(
     on_event: &mut impl FnMut(Event) -> Result<Option<Answer>>,
 ) -> Result<Reply> {
     match client::call(paths, command.clone(), &mut *on_event).await {
-        Err(error) if client::code(&error) == Some(ErrorCode::Locked) && prompt::interactive() => {
-            let migrated = unlock(paths, None, from_stdin).await?;
-            // DELETABLE(v1-migrate): on stderr, beside this command's output.
-            migrate::print(&migrated, true)?;
-            client::call(paths, command, on_event).await
+        Err(error) if client::code(&error) == Some(ErrorCode::Locked) => {
+            if prompt::interactive() {
+                let migrated = unlock(paths, None, from_stdin).await?;
+                // DELETABLE(v1-migrate): on stderr, beside this command's output.
+                migrate::print(&migrated, true)?;
+                client::call(paths, command, on_event).await
+            } else if can_try_quick_unlock(from_stdin)
+                && client::status(paths)
+                    .await
+                    .is_some_and(|s| !s.unlocked && s.quick_unlock_ready)
+            {
+                client::simple(paths, Command::UnlockBiometric { timeout_secs: None }).await?;
+                client::call(paths, command, on_event).await
+            } else {
+                Err(error)
+            }
         }
         result => result,
     }
@@ -1167,20 +1188,8 @@ fn vault_line(vault: &VaultInfo) -> String {
     line
 }
 
-pub(crate) fn lock_state(status: &Status) -> String {
-    if !status.initialized {
-        "not set up".into()
-    } else if !status.unlocked {
-        "locked".into()
-    } else if let Some(secs) = status.locks_in_secs {
-        format!("unlocked (locks in {})", duration_words(secs))
-    } else {
-        "unlocked".into()
-    }
-}
-
 /// A countdown a person reads: `28799` is `7h 58m`, not `28799s`.
-fn duration_words(secs: u64) -> String {
+pub(crate) fn duration_words(secs: u64) -> String {
     let (hours, minutes, seconds) = (secs / 3600, (secs % 3600) / 60, secs % 60);
     match (hours, minutes, seconds) {
         (0, 0, s) => format!("{s}s"),

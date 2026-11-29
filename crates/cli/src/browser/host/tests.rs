@@ -956,9 +956,19 @@ fn locked(touch_id_ready: bool) -> Message {
             peers_online: 0,
             peers: 0,
             touch_id_available: touch_id_ready,
+            enclave_available: touch_id_ready,
+            unlock_method: if touch_id_ready {
+                crate::protocol::UnlockMethod::TouchId
+            } else {
+                crate::protocol::UnlockMethod::Passphrase
+            },
+            passphrase_after_secs: touch_id_ready
+                .then_some(crate::protocol::DEFAULT_TOUCH_ID_PASSPHRASE_AFTER_SECS),
             touch_id_enabled: touch_id_ready,
             touch_id_ready,
             touch_id_reset: false,
+            quick_unlock_ready: touch_id_ready,
+            quick_unlock_reset: false,
             v1_store: false,
             caller: crate::protocol::CallerInfo::unverified("test"),
             update: None,

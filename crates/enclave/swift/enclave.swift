@@ -7,19 +7,22 @@
 //
 // Commands:
 //   deadbolt-enclave status
-//   deadbolt-enclave seal
-//   deadbolt-enclave unseal [--non-interactive] [--reason <text>]
+//   deadbolt-enclave watch
+//   deadbolt-enclave seal [--mode <biometry|session>]
+//   deadbolt-enclave unseal [--mode <biometry|session>] [--non-interactive] [--reason <text>]
 //   deadbolt-enclave group-container <group-id> <daemon-exe>
 //
 // Exit codes:
 //   0  success
 //   2  usage error
 //   10 user or system cancelled Touch ID prompt
-//   11 Touch ID unavailable right now (lid closed, not enrolled, locked out, or auth failed)
-//   12 enrolled Touch ID fingerprint set changed (`stateHash` mismatch)
+//   11 quick unlock unavailable right now (lid closed, not enrolled, locked out, screen locked, or auth failed)
+//   12 enrolled quick unlock invalidated (Touch ID fingerprints changed or Mac restarted)
 //   13 malformed or tampered sealed token
 //   14 unexpected error (never wipes enrollment)
 
+import AppKit
+import CoreGraphics
 import CryptoKit
 import CryptoTokenKit
 import Foundation
@@ -32,6 +35,11 @@ private let gcmBoxLen = 12 + secretLen + 16
 private let hkdfInfoPrefix = Data("deadbolt-enclave/v1".utf8)
 private let aadDomainPrefix = Data("deadbolt-enclave/v1/aad".utf8)
 private let testFallbackStateHash = Data(repeating: 0xaa, count: 32)
+
+private enum SealMode: String {
+    case biometry
+    case session
+}
 
 private enum ExitCode: Int32 {
     case ok = 0
@@ -181,11 +189,140 @@ private func isEnclaveAvailable() -> Bool {
     return SecureEnclave.isAvailable
 }
 
+private func hexEncode(_ data: Data) -> String {
+    data.map { String(format: "%02x", $0) }.joined()
+}
+
+/// The kernel's per-boot session UUID (16 bytes), rotated on every restart.
+private func currentBootUUID() -> Data? {
+    #if DEADBOLT_TEST
+    if let overridden = ProcessInfo.processInfo.environment["DEADBOLT_TEST_BOOT_UUID"] {
+        if overridden == "none" {
+            return nil
+        }
+        guard let uuid = UUID(uuidString: overridden) else {
+            return nil
+        }
+        return withUnsafeBytes(of: uuid.uuid) { Data($0) }
+    }
+    #endif
+    var size = 0
+    guard sysctlbyname("kern.bootsessionuuid", nil, &size, nil, 0) == 0, size > 0 else {
+        return nil
+    }
+    var buf = [CChar](repeating: 0, count: size)
+    guard sysctlbyname("kern.bootsessionuuid", &buf, &size, nil, 0) == 0 else {
+        return nil
+    }
+    let raw = String(cString: buf).trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let uuid = UUID(uuidString: raw) else {
+        return nil
+    }
+    return withUnsafeBytes(of: uuid.uuid) { Data($0) }
+}
+
+/// Whether this user's graphical console session is active and not screen-locked.
+/// Fails closed (false) in headless/SSH-only sessions or when locked.
+private func isConsoleUnlocked() -> Bool {
+    #if DEADBOLT_TEST
+    if let overridden = ProcessInfo.processInfo.environment["DEADBOLT_TEST_CONSOLE_UNLOCKED"] {
+        return overridden == "1"
+    }
+    #endif
+    guard let dict = CGSessionCopyCurrentDictionary() as? [String: Any] else {
+        return false
+    }
+    let onConsole = (dict["kCGSSessionOnConsoleKey"] as? Bool) ?? false
+    let screenLocked = (dict["CGSSessionScreenIsLocked"] as? Bool) ?? false
+    return onConsole && !screenLocked
+}
+
+/// Seconds since the last keyboard, mouse or trackpad event on this Mac.
+private func systemIdleSeconds() -> UInt64 {
+    let anyEvent = CGEventType(rawValue: UInt32.max)!
+    let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: anyEvent)
+    guard idle.isFinite, idle >= 0 else {
+        return 0
+    }
+    return UInt64(idle)
+}
+
 private func runStatus() -> Never {
     let enclave = isEnclaveAvailable()
     let bio = enclave && currentBiometryState().hash != nil
-    let out = "enclave=\(enclave ? 1 : 0)\nbiometrics=\(bio ? 1 : 0)\n"
+    let consoleUnlocked = isConsoleUnlocked()
+    var out = "enclave=\(enclave ? 1 : 0)\nbiometrics=\(bio ? 1 : 0)\nconsole_unlocked=\(consoleUnlocked ? 1 : 0)\n"
+    if let bootUUID = currentBootUUID() {
+        out += "boot_uuid=\(hexEncode(bootUUID))\n"
+    }
     FileHandle.standardOutput.write(Data(out.utf8))
+    exit(ExitCode.ok.rawValue)
+}
+
+/// Watches macOS sleep, screen lock/unlock, fast user switch, and HID idle time,
+/// emitting one line per event to stdout and exiting once its parent dies.
+private func runWatch() -> Never {
+    let parent = getppid()
+    let stdout = FileHandle.standardOutput
+    func say(_ line: String) {
+        stdout.write(Data((line + "\n").utf8))
+    }
+
+    var lastLocked = !isConsoleUnlocked()
+    let workspaceCenter = NSWorkspace.shared.notificationCenter
+    let distributedCenter = DistributedNotificationCenter.default()
+
+    let _sleepObs = workspaceCenter.addObserver(
+        forName: NSWorkspace.willSleepNotification,
+        object: nil,
+        queue: nil
+    ) { _ in
+        say("sleep")
+    }
+    let _resignObs = workspaceCenter.addObserver(
+        forName: NSWorkspace.sessionDidResignActiveNotification,
+        object: nil,
+        queue: nil
+    ) { _ in
+        lastLocked = true
+        say("lock")
+    }
+    let _lockObs = distributedCenter.addObserver(
+        forName: Notification.Name("com.apple.screenIsLocked"),
+        object: nil,
+        queue: nil
+    ) { _ in
+        lastLocked = true
+        say("lock")
+    }
+    let _unlockObs = distributedCenter.addObserver(
+        forName: Notification.Name("com.apple.screenIsUnlocked"),
+        object: nil,
+        queue: nil
+    ) { _ in
+        lastLocked = false
+        say("unlock")
+    }
+
+    let timer = Timer(timeInterval: 2.0, repeats: true) { _ in
+        if getppid() != parent {
+            exit(ExitCode.ok.rawValue)
+        }
+        let nowLocked = !isConsoleUnlocked()
+        if nowLocked && !lastLocked {
+            lastLocked = true
+            say("lock")
+        } else if !nowLocked && lastLocked {
+            lastLocked = false
+            say("unlock")
+        }
+        say("idle=\(systemIdleSeconds())")
+    }
+    RunLoop.current.add(timer, forMode: .default)
+    say("ready")
+    withExtendedLifetime((_sleepObs, _resignObs, _lockObs, _unlockObs, timer)) {
+        RunLoop.current.run()
+    }
     exit(ExitCode.ok.rawValue)
 }
 
@@ -294,7 +431,7 @@ private func runGroupContainer(group: String, daemonPath: String) -> Never {
     exit(ExitCode.ok.rawValue)
 }
 
-private func runSeal(requireBiometry: Bool) -> Never {
+private func runSeal(mode: SealMode, requireBiometry: Bool) -> Never {
     guard isEnclaveAvailable() else {
         fail(.unavailable, "Secure Enclave is not available on this Mac")
     }
@@ -306,21 +443,26 @@ private func runSeal(requireBiometry: Bool) -> Never {
     let externalAAD = Data(input.dropFirst(secretLen))
 
     let stateHash: Data
-    if requireBiometry {
-        guard let current = currentBiometryState().hash else {
-            fail(.unavailable, "Touch ID is not enrolled on this Mac")
+    var flags: SecAccessControlCreateFlags = [.privateKeyUsage]
+    switch mode {
+    case .biometry:
+        if requireBiometry {
+            guard let current = currentBiometryState().hash else {
+                fail(.unavailable, "Touch ID is not enrolled on this Mac")
+            }
+            stateHash = current
+            flags.insert(.biometryCurrentSet)
+        } else {
+            stateHash = currentBiometryState().hash ?? testFallbackStateHash
         }
-        stateHash = current
-    } else {
-        stateHash = currentBiometryState().hash ?? testFallbackStateHash
+    case .session:
+        guard let bootUUID = currentBootUUID(), bootUUID.count == 16 else {
+            fail(.unavailable, "Mac boot session UUID is unavailable")
+        }
+        stateHash = bootUUID
     }
     guard stateHash.count <= Int(UInt8.max) else {
-        fail(.invalidInput, "biometry stateHash too long (\(stateHash.count) bytes)")
-    }
-
-    var flags: SecAccessControlCreateFlags = [.privateKeyUsage]
-    if requireBiometry {
-        flags.insert(.biometryCurrentSet)
+        fail(.invalidInput, "stateHash too long (\(stateHash.count) bytes)")
     }
     var acError: Unmanaged<CFError>?
     guard let access = SecAccessControlCreateWithFlags(
@@ -389,7 +531,7 @@ private func runSeal(requireBiometry: Bool) -> Never {
     }
 }
 
-private func runUnseal(nonInteractive: Bool, requireBiometry: Bool, reason: String) -> Never {
+private func runUnseal(mode: SealMode, nonInteractive: Bool, requireBiometry: Bool, reason: String) -> Never {
     guard isEnclaveAvailable() else {
         fail(.unavailable, "Secure Enclave is not available on this Mac")
     }
@@ -416,8 +558,21 @@ private func runUnseal(nonInteractive: Bool, requireBiometry: Bool, reason: Stri
         fail(.invalidInput, "sealed input length mismatch (got \(input.count), expected \(expectedLen))")
     }
 
-    if isBiometrySetChanged(recordedStateHash: recordedStateHash, requireBiometry: requireBiometry) {
-        fail(.invalidated, "enrolled Touch ID fingerprints changed")
+    switch mode {
+    case .biometry:
+        if isBiometrySetChanged(recordedStateHash: recordedStateHash, requireBiometry: requireBiometry) {
+            fail(.invalidated, "enrolled Touch ID fingerprints changed")
+        }
+    case .session:
+        guard isConsoleUnlocked() else {
+            fail(.unavailable, "Mac screen is locked")
+        }
+        guard recordedStateHash.count == 16,
+              let currentBoot = currentBootUUID(),
+              recordedStateHash == currentBoot
+        else {
+            fail(.invalidated, "Mac restarted since session unlock was enrolled")
+        }
     }
 
     let seBlob = input.subdata(in: seStart ..< (seStart + seLen))
@@ -434,9 +589,10 @@ private func runUnseal(nonInteractive: Bool, requireBiometry: Bool, reason: Stri
         fail(.invalidInput, "malformed public key or sealed box: \(error)")
     }
 
+    let effectiveNonInteractive = nonInteractive || mode == .session
     let ctx = LAContext()
     ctx.localizedFallbackTitle = ""
-    if nonInteractive {
+    if effectiveNonInteractive {
         ctx.interactionNotAllowed = true
     } else if !reason.isEmpty {
         ctx.localizedReason = reason
@@ -451,11 +607,13 @@ private func runUnseal(nonInteractive: Bool, requireBiometry: Bool, reason: Stri
         )
         shared = try seKey.sharedSecretFromKeyAgreement(with: ephPub)
     } catch {
-        if isBiometrySetChanged(recordedStateHash: recordedStateHash, requireBiometry: requireBiometry) {
+        if mode == .biometry
+            && isBiometrySetChanged(recordedStateHash: recordedStateHash, requireBiometry: requireBiometry)
+        {
             fail(.invalidated, "enrolled Touch ID fingerprints changed")
         }
         fail(
-            classifyError(error, nonInteractive: nonInteractive),
+            classifyError(error, nonInteractive: effectiveNonInteractive),
             "Secure Enclave key agreement failed: \(error)"
         )
     }
@@ -490,7 +648,7 @@ private enum EnclaveHelper {
     static func main() {
         let args = Array(CommandLine.arguments.dropFirst())
         guard let cmd = args.first else {
-            fail(.usage, "usage: deadbolt-enclave <status|seal|unseal|group-container>")
+            fail(.usage, "usage: deadbolt-enclave <status|watch|seal|unseal|group-container>")
         }
 
         switch cmd {
@@ -499,29 +657,42 @@ private enum EnclaveHelper {
                 fail(.usage, "status takes no arguments")
             }
             runStatus()
+        case "watch":
+            guard args.count == 1 else {
+                fail(.usage, "watch takes no arguments")
+            }
+            runWatch()
         case "seal":
-            #if DEADBOLT_TEST
+            var mode: SealMode = .biometry
             var requireBiometry = true
-            for arg in args.dropFirst() {
-                if arg == "--no-biometry" {
-                    requireBiometry = false
-                } else {
-                    fail(.usage, "unknown seal argument: \(arg)")
+            var i = 1
+            while i < args.count {
+                switch args[i] {
+                case "--mode":
+                    guard i + 1 < args.count, let parsed = SealMode(rawValue: args[i + 1]) else {
+                        fail(.usage, "--mode requires biometry or session")
+                    }
+                    mode = parsed
+                    i += 2
+                default:
+                    #if DEADBOLT_TEST
+                    if args[i] == "--no-biometry" {
+                        requireBiometry = false
+                        i += 1
+                        continue
+                    }
+                    #endif
+                    fail(.usage, "unknown seal argument: \(args[i])")
                 }
             }
-            runSeal(requireBiometry: requireBiometry)
-            #else
-            guard args.count == 1 else {
-                fail(.usage, "seal takes no arguments")
-            }
-            runSeal(requireBiometry: true)
-            #endif
+            runSeal(mode: mode, requireBiometry: requireBiometry)
         case "group-container":
             guard args.count == 3 else {
                 fail(.usage, "usage: deadbolt-enclave group-container <group-id> <daemon-exe>")
             }
             runGroupContainer(group: args[1], daemonPath: args[2])
         case "unseal":
+            var mode: SealMode = .biometry
             var nonInteractive = false
             var requireBiometry = true
             var reason = "unlock your Deadbolt vaults"
@@ -531,6 +702,12 @@ private enum EnclaveHelper {
             var i = 1
             while i < args.count {
                 switch args[i] {
+                case "--mode":
+                    guard i + 1 < args.count, let parsed = SealMode(rawValue: args[i + 1]) else {
+                        fail(.usage, "--mode requires biometry or session")
+                    }
+                    mode = parsed
+                    i += 2
                 case "--non-interactive":
                     nonInteractive = true
                     i += 1
@@ -565,6 +742,7 @@ private enum EnclaveHelper {
             }
             #endif
             runUnseal(
+                mode: mode,
                 nonInteractive: nonInteractive,
                 requireBiometry: requireBiometry,
                 reason: reason

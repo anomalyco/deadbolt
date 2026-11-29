@@ -342,7 +342,8 @@ fn init_vaults_and_locking() {
 
     // Idle timeout.
     a.run(&["unlock", "--timeout", "2s"]);
-    assert!(a.state().contains("locks in"));
+    assert_eq!(a.state(), "unlocked");
+    assert!(a.run(&["debug", "daemon", "status"]).contains("locks in\t"));
     eventually("idle lock", || a.state() == "locked");
 
     // Config file default.
@@ -353,10 +354,11 @@ fn init_vaults_and_locking() {
     )
     .unwrap();
     a.run(&["unlock"]);
-    let state = a.state();
+    let status = a.run(&["debug", "daemon", "status"]);
+    assert_eq!(a.state(), "unlocked");
     assert!(
-        state.contains("locks in 59m") || state.contains("locks in 1h"),
-        "{state}"
+        status.contains("locks in\t59m") || status.contains("locks in\t1h"),
+        "{status}"
     );
 }
 

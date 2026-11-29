@@ -49,7 +49,7 @@ pub(super) async fn hello(paths: &Paths) -> (Body, bool) {
             Some("Set up Deadbolt to fill passwords: run `deadbolt init`".to_string()),
         ),
         Ok(status) if !status.unlocked => {
-            touch_id_ready = status.touch_id_ready;
+            touch_id_ready = status.quick_unlock_ready || status.touch_id_ready;
             (
                 HostStatus::Locked,
                 Some("Unlock Deadbolt to fill passwords".to_string()),
@@ -119,7 +119,7 @@ pub(super) async fn watch(
             let touch_id_ready = change == Change::Locked
                 && client::status(&paths)
                     .await
-                    .is_some_and(|s| !s.unlocked && s.touch_id_ready);
+                    .is_some_and(|s| !s.unlocked && (s.quick_unlock_ready || s.touch_id_ready));
             let envelope = Envelope {
                 id: None,
                 body: Body::Changed {
