@@ -17,7 +17,7 @@ use crate::client;
 use crate::config::{self, Config};
 use crate::paths::Paths;
 use crate::protocol::Status;
-use crate::{TelemetryCommand, lock_state};
+use crate::{TelemetryCommand, duration_words};
 
 /// How much of a log a tail reads from its end: thousands of lines, never
 /// the whole of a rotated 8 MiB file.
@@ -83,7 +83,19 @@ pub(crate) async fn daemon_status(paths: &Paths, json: bool) -> Result<ExitCode>
         std::io::stdout().write_all(out.as_bytes())?;
         return Ok(ExitCode::SUCCESS);
     };
-    writeln!(out, "{}", lock_state(&status))?;
+    let state = if !status.initialized {
+        "not set up"
+    } else if !status.unlocked {
+        "locked"
+    } else {
+        "unlocked"
+    };
+    writeln!(out, "{state}")?;
+    if status.unlocked
+        && let Some(secs) = status.locks_in_secs
+    {
+        writeln!(out, "  locks in\t{}", duration_words(secs))?;
+    }
     writeln!(out, "  protocol\t{}", status.protocol)?;
     writeln!(out, "  store\t{}", status.home)?;
     writeln!(
