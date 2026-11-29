@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::error::Error;
 use crate::id::{DeviceId, DeviceSecret};
-use crate::v2::{self, EpochId, FoldContext, FrameId, KemPublic, LogKind, RecoverySecret};
+use crate::v2::{self, EpochId, FrameId, KemPublic, LogKind, RecoverySecret};
 
 use super::write::{Author, VaultWrite, frame_err};
 
@@ -35,10 +35,7 @@ impl VaultWrite<'_> {
 
     fn rewrap_missing(&mut self, signer: &DeviceSecret) -> Result<Vec<FrameId>, Error> {
         let me = signer.device_id();
-        let ctx = FoldContext {
-            membership: &self.resolved,
-            adders: &self.adders,
-        };
+        let ctx = self.fold_ctx();
         let counted: BTreeSet<EpochId> = self
             .opened
             .values()

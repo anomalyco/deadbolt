@@ -113,8 +113,8 @@ fn deleted_and_non_autofill_items_are_never_indexed_or_decrypted() {
                 .is_empty(),
             "{kind}"
         );
-        let item =
-            index.lookup_by_key(&keys, &item_key(&crate::item::parse_item_id(&id).unwrap()))[0];
+        let parsed = deadbolt_core::ItemId::from_hex(&id).unwrap();
+        let item = index.lookup_by_key(&keys, &item_key(parsed.as_bytes()))[0];
         // The secret exists but is corrupt: rejecting eligibility must precede reading it.
         blocks.flip_bit("gen-1.pack", item.secret.off as usize + 40, 3);
         let viewer = PackViewer::open(&blocks, &bundle, NOW)

@@ -193,6 +193,27 @@ impl<'a> Reader<'a> {
         Ok(len)
     }
 
+    /// Reads a collection count no higher than `max` whose items each take
+    /// at least `min_item` bytes.
+    pub(crate) fn count_bounded(
+        &mut self,
+        max: usize,
+        min_item: usize,
+        what: &'static str,
+    ) -> Result<usize, PayloadError> {
+        let len = self.u32()? as usize;
+        if len > max {
+            return Err(PayloadError::TooLarge { what, len, max });
+        }
+        let need = len
+            .checked_mul(min_item)
+            .ok_or(PayloadError::UnexpectedEnd)?;
+        if self.0.len() < need {
+            return Err(PayloadError::UnexpectedEnd);
+        }
+        Ok(len)
+    }
+
     /// Reads a length-prefixed UTF-8 string no longer than `max` bytes.
     pub(crate) fn str(&mut self, max: usize, what: &'static str) -> Result<String, PayloadError> {
         let len = self.u32()? as usize;

@@ -92,11 +92,6 @@ impl<V> Register<V> {
         self.writes.last()
     }
 
-    /// True iff concurrent writes disagree about who won.
-    pub fn is_conflicted(&self) -> bool {
-        self.writes.len() > 1
-    }
-
     pub fn is_empty(&self) -> bool {
         self.writes.is_empty()
     }
@@ -220,19 +215,6 @@ impl ItemState {
             })
             .max()
             .map(|(at_ms, dot)| Tombstone { dot, at_ms })
-    }
-
-    /// Created, not deleted, with its current field values.
-    pub fn live_fields(&self) -> Option<BTreeMap<&str, &FieldValue>> {
-        if self.kind.is_empty() || self.deleted() {
-            return None;
-        }
-        Some(
-            self.fields
-                .iter()
-                .filter_map(|(name, reg)| Some((name.as_str(), reg.winner()?.value.as_ref()?)))
-                .collect(),
-        )
     }
 }
 

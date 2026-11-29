@@ -279,7 +279,6 @@ fn a_reader_keeps_its_snapshot_while_the_writer_compacts() {
     compact_all(&blocks).unwrap();
     assert!(!blocks.names().contains(&"gen-1.pack".to_owned()));
     assert_eq!(logical(reader.pack(), &reader.wal().unwrap()), expected);
-    assert_eq!(reader.wal_generations(), [1]);
 }
 
 #[test]

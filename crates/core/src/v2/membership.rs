@@ -54,10 +54,6 @@ impl ResolvedMembership {
         self.devices.contains(device)
     }
 
-    pub fn is_authorized_principal(&self, id: &DeviceId) -> bool {
-        self.devices.contains(id) || self.active_recovery == Some(*id)
-    }
-
     /// Returns `members_now ∪ {recovery_now}` (eligible epoch wrap recipient set for E4).
     pub fn eligible_recipients(&self) -> BTreeSet<DeviceId> {
         let mut set = self.devices.clone();

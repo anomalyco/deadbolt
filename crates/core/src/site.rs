@@ -257,6 +257,25 @@ pub(crate) fn valid_domain(domain: &str) -> bool {
     registrable_domain(&probe) != probe
 }
 
+/// The host of `url` if it is a site of its own: an IPv4 address,
+/// `localhost`, or a valid domain that is not a public suffix.
+fn bare_site_host(host: &str) -> Option<&str> {
+    let host = host.strip_suffix('.').unwrap_or(host);
+    let own =
+        is_dotted_quad(host) || (valid_domain(&registrable_domain(host)) && valid_domain(host));
+    own.then_some(host)
+}
+
+/// The site `url` is on: its host's registrable domain, if that is a site
+/// of its own ([`Site::from_origin`]'s rule). `None` for a URL with no host,
+/// or one on a public suffix or single non-local label.
+pub fn url_site(url: &str) -> Option<String> {
+    url_host(url)
+        .as_deref()
+        .and_then(bare_site_host)
+        .map(registrable_domain)
+}
+
 /// Normalized domain identifiers for `ASCredentialIdentityStore` from a
 /// login's saved URLs, in order without duplicates. Public suffixes, single
 /// labels other than `localhost`, IPv6 addresses and malformed URLs are
@@ -267,11 +286,11 @@ pub fn login_domains<'a>(urls: impl IntoIterator<Item = &'a str>) -> Vec<String>
         let Some(host) = url_host(url) else {
             continue;
         };
-        let bare = host.strip_suffix('.').unwrap_or(&host);
-        let ok =
-            is_dotted_quad(bare) || (valid_domain(&registrable_domain(bare)) && valid_domain(bare));
-        if ok && !out.iter().any(|d| d == bare) {
-            out.push(bare.to_string());
+        let Some(host) = bare_site_host(&host) else {
+            continue;
+        };
+        if !out.iter().any(|d| d == host) {
+            out.push(host.to_string());
         }
     }
     out
@@ -771,6 +790,33 @@ mod tests {
             ]),
             ["gist.github.com", "github.com", "xn--bcher-kva.de"]
         );
+    }
+
+    #[test]
+    fn a_url_names_its_site_of_origin() {
+        assert_eq!(
+            url_site("https://gist.github.com/login").as_deref(),
+            Some("github.com")
+        );
+        assert_eq!(url_site("github.com").as_deref(), Some("github.com"));
+        assert_eq!(
+            url_site("http://localhost:3000").as_deref(),
+            Some("localhost")
+        );
+        assert_eq!(
+            url_site("https://192.168.1.10/login").as_deref(),
+            Some("192.168.1.10")
+        );
+        for bad in [
+            "https://github.io",
+            "https://co.uk",
+            "https://intranet",
+            "https://[::1]",
+            "not a url",
+            "",
+        ] {
+            assert_eq!(url_site(bad), None, "{bad:?}");
+        }
     }
 
     #[test]

@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use deadbolt_core::v2::{Frame, FrameId, FraudProof, LogKind};
 use deadbolt_core::{DeviceId, VaultId};
 
+use super::verify::verify_named;
 use super::{Observed, RemoteAnomaly, SyncAnchor, confirm_missing};
 use crate::error::RemoteError;
 use crate::path::{RemotePath, hex, stream_cursor, stream_prefix};
@@ -205,27 +206,15 @@ async fn judge_existing<S: ObjStore>(
     if existing == step.bytes {
         return Ok(None);
     }
-    let RemotePath::Frame {
-        vault,
-        kind,
-        author,
-        seq,
-    } = step.path
-    else {
-        return Ok(anomaly("not a frame name"));
+    let remote = match verify_named(&step.path, &existing) {
+        Ok(frame) => frame,
+        Err(anomaly) => return Ok(Some(anomaly)),
     };
-    let Ok(remote) = Frame::decode(&existing) else {
-        return Ok(anomaly("does not verify as a frame"));
-    };
-    let h = remote.header();
-    if h.vault != vault || h.author != author || h.seq != seq || h.kind != kind {
-        return Ok(anomaly("frame header disagrees with its name"));
-    }
     if Some(remote.id()) == step.frame_id {
         return Ok(None);
     }
     Ok(Some(RemoteAnomaly::SelfRollback(SelfRollback {
-        log: kind.log_kind(),
+        log: remote.header().kind.log_kind(),
         remote_ahead: Vec::new(),
         conflicting: Some(step.path),
     })))

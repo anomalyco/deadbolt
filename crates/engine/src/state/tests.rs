@@ -214,6 +214,25 @@ fn a_metadata_failure_after_the_frames_keeps_the_kit_and_the_vault() {
     assert_eq!(engine.vault(&id).name(), "renamed");
 }
 
+#[test]
+fn peer_json_keeps_its_wire_shape() {
+    // Older versions wrote the name, address and its age as Peer's own
+    // fields; flattening the hint must keep the same JSON keys.
+    let old = r#"{"name":"laptop","addr":{"relay":null,"direct":[]},"addr_seen":7,"last_seen":9}"#;
+    let peer: Peer = serde_json::from_str(old).unwrap();
+    assert_eq!(peer.hint.name.as_deref(), Some("laptop"));
+    assert_eq!(peer.hint.addr_seen, 7);
+    assert_eq!(peer.last_seen, Some(9));
+    let wire = serde_json::to_value(&peer).unwrap();
+    for key in ["name", "addr", "addr_seen", "last_seen"] {
+        assert!(wire.get(key).is_some(), "{key} missing from {wire}");
+    }
+    let back: Peer = serde_json::from_value(wire).unwrap();
+    assert_eq!(back.hint.name.as_deref(), Some("laptop"));
+    assert_eq!(back.hint.addr_seen, 7);
+    assert_eq!(back.last_seen, Some(9));
+}
+
 struct FailedPack(Shared);
 
 impl VaultStore for FailedPack {
@@ -235,9 +254,12 @@ impl VaultStore for FailedPack {
     fn uncertain(&self, _: &anyhow::Error) -> Option<String> {
         None
     }
-    fn keeps_packs(&self) -> bool {
-        true
+    fn packs(&self) -> Option<&dyn crate::PackStore> {
+        Some(self)
     }
+}
+
+impl crate::PackStore for FailedPack {
     fn seal_pack(
         &self,
         pack: &deadbolt_core::v2::Pack,
@@ -246,6 +268,17 @@ impl VaultStore for FailedPack {
         Ok(pack.split()?.meta.to_vec())
     }
     fn install_pack(&self, _: VaultId, _: &[u8]) -> Result<()> {
+        bail!("injected pack install failure")
+    }
+    fn load_pack(&self, _: VaultId) -> Result<Option<Vec<u8>>> {
+        Ok(None)
+    }
+    fn open_pack(
+        &self,
+        _: &[u8],
+        _: VaultId,
+        _: &dyn Fn(&deadbolt_core::v2::EpochId) -> Option<deadbolt_core::v2::EpochKey>,
+    ) -> Result<deadbolt_core::v2::Pack> {
         bail!("injected pack install failure")
     }
 }
@@ -315,7 +348,13 @@ fn learned_addresses_are_bounded_and_only_current_members_are_recorded() {
     .into();
     engine.learn(&other.id(), Some("peer"), Some(addr.clone()), hints);
     assert!(engine.peer(&unknown).is_none());
-    let learned = engine.peer(&other.id()).unwrap().addr.as_ref().unwrap();
+    let learned = engine
+        .peer(&other.id())
+        .unwrap()
+        .hint
+        .addr
+        .as_ref()
+        .unwrap();
     assert!(learned.relay.is_none());
     assert_eq!(learned.direct.len(), 16);
     engine.learn(
@@ -331,6 +370,7 @@ fn learned_addresses_are_bounded_and_only_current_members_are_recorded() {
         engine
             .peer(&other.id())
             .unwrap()
+            .hint
             .addr
             .as_ref()
             .unwrap()
@@ -383,8 +423,11 @@ fn learned_addresses_reject_unknown_senders_and_future_overwrites() {
         .into(),
     );
     assert_eq!(
-        engine.peer(&target.id()).unwrap().addr.as_ref(),
+        engine.peer(&target.id()).unwrap().hint.addr.as_ref(),
         Some(&addr)
     );
-    assert_eq!(engine.peer(&target.id()).unwrap().addr_seen, engine.now());
+    assert_eq!(
+        engine.peer(&target.id()).unwrap().hint.addr_seen,
+        engine.now()
+    );
 }

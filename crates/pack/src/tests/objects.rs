@@ -1,4 +1,4 @@
-use crate::objects::{get_blob, list_outbox, put_blob, put_outbox};
+use crate::objects::{get_blob, list_outbox, put_blob};
 use crate::{Blocks, Error, MemBlocks, VaultDir};
 
 #[test]
@@ -38,8 +38,13 @@ fn blobs_are_content_addressed_and_checked() {
 #[test]
 fn the_outbox_takes_fresh_names() {
     let blocks = MemBlocks::new();
-    let a = put_outbox(&blocks, b"sealed a").unwrap();
-    let b = put_outbox(&blocks, b"sealed b").unwrap();
+    let put = |bytes: &[u8]| {
+        let name = crate::names::outbox(&crate::crypto::random::<16>().unwrap());
+        blocks.create_new(&name, bytes).unwrap();
+        name
+    };
+    let a = put(b"sealed a");
+    let b = put(b"sealed b");
     assert_ne!(a, b);
     assert!(a.starts_with("outbox/") && a.ends_with(".wrap"));
     let mut both = vec![a.clone(), b.clone()];

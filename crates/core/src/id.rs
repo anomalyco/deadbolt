@@ -1,9 +1,30 @@
 use std::fmt;
 
+use data_encoding::HEXLOWER;
 use ed25519_dalek::{Signer, SigningKey};
 use zeroize::Zeroizing;
 
-fn hex(bytes: &[u8], f: &mut fmt::Formatter<'_>) -> fmt::Result {
+/// Lowercase hex of `bytes`.
+pub fn hex(bytes: &[u8]) -> String {
+    HEXLOWER.encode(bytes)
+}
+
+/// Bytes from `text`, which must be lowercase hex of exactly `N` bytes.
+pub fn unhex<const N: usize>(text: &str) -> Result<[u8; N], HexError> {
+    HEXLOWER
+        .decode(text.as_bytes())
+        .ok()
+        .and_then(|bytes| bytes.try_into().ok())
+        .ok_or(HexError)
+}
+
+/// Not lowercase hex of the expected length.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("not lowercase hex of the expected length")]
+pub struct HexError;
+
+/// Writes `bytes` as lowercase hex.
+pub(crate) fn write_hex(bytes: &[u8], f: &mut fmt::Formatter<'_>) -> fmt::Result {
     bytes.iter().try_for_each(|b| write!(f, "{b:02x}"))
 }
 
@@ -24,32 +45,47 @@ macro_rules! bytes_type {
         pub struct $name(pub(crate) [u8; $len]);
 
         impl $name {
+            /// All-zero sentinel value.
+            pub const ZERO: Self = Self([0u8; $len]);
+
             /// Wraps raw bytes.
             pub const fn from_bytes(bytes: [u8; $len]) -> Self {
                 Self(bytes)
+            }
+
+            /// Parses lowercase hex, exactly `$len` bytes' worth.
+            pub fn from_hex(text: &str) -> Option<Self> {
+                $crate::id::unhex(text).ok().map(Self)
             }
 
             /// The raw bytes.
             pub const fn as_bytes(&self) -> &[u8; $len] {
                 &self.0
             }
+
+            /// True iff all bytes are zero.
+            pub fn is_zero(&self) -> bool {
+                self.0 == [0u8; $len]
+            }
         }
 
         impl fmt::Display for $name {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                hex(&self.0, f)
+                $crate::id::write_hex(&self.0, f)
             }
         }
 
         impl fmt::Debug for $name {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 write!(f, concat!(stringify!($name), "("))?;
-                hex(&self.0, f)?;
+                $crate::id::write_hex(&self.0, f)?;
                 write!(f, ")")
             }
         }
     };
 }
+
+pub(crate) use bytes_type;
 
 bytes_type!(
     /// A device's Ed25519 signing public key (`D_sign`), or a recovery root's.

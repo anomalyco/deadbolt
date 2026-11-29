@@ -21,11 +21,6 @@ pub struct Spellings {
 }
 
 impl Spellings {
-    /// Both `<seq>` and `<seq>.c` are listed.
-    pub const fn is_twin(self) -> bool {
-        self.bare && self.checkpoint
-    }
-
     /// The listed names, bare first (their name order).
     pub fn paths(
         self,

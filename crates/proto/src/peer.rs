@@ -17,7 +17,7 @@ pub struct Addr {
 }
 
 /// What one device knows about another, passed on to a third.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Hint {
     #[serde(default)]
     pub name: Option<String>,

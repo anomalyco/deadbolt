@@ -7,7 +7,6 @@ use zxcvbn::matching::patterns::MatchPattern;
 use crate::Item;
 use crate::autofill::{urls, value};
 use crate::listing::label;
-use crate::site::registrable_domain;
 use crate::site_password::site_caps_weak;
 
 /// Shortest passphrase onboarding accepts.
@@ -160,11 +159,10 @@ fn context_tokens(item: &Item) -> Vec<String> {
         push_words(&label(item));
     }
     for url in urls(item) {
-        if let Some(host) = crate::site::url_host(url) {
-            let site = registrable_domain(&host);
-            if let Some((stem, _)) = site.split_once('.') {
-                push_words(stem);
-            }
+        if let Some(site) = crate::site::url_site(url)
+            && let Some((stem, _)) = site.split_once('.')
+        {
+            push_words(stem);
         }
     }
     for extra in ["ssid", "database", "host", "network", "comment"] {

@@ -17,7 +17,7 @@ impl Engine {
     /// A failure is logged, never raised: the write that triggered it has
     /// already committed.
     pub fn maybe_checkpoint(&mut self, vault: VaultId) -> Option<FrameId> {
-        let due = self.store().keeps_packs()
+        let due = self.store().packs().is_some()
             && self.vaults.get(&vault).is_some_and(|v| {
                 v.is_member(&self.id) && v.parked().is_empty() && v.checkpoint_due()
             });
@@ -37,24 +37,28 @@ impl Engine {
     pub fn checkpoint(&mut self, vault: VaultId) -> Result<FrameId> {
         self.available(vault)?;
         let author = self.author();
-        let store = &self.store;
         let changes = &mut self.changes;
         let held = self.vaults.get_mut(&vault).context("vault not held")?;
         let result = held.transact(
             |w| {
                 w.checkpoint(&author, |pack, site| {
-                    store.seal_pack(pack, site).map_err(|e| format!("{e:#}"))
+                    let packs = self.store.packs().ok_or("this store keeps no packs")?;
+                    packs.seal_pack(pack, site).map_err(|e| format!("{e:#}"))
                 })
                 .map_err(anyhow::Error::from)
             },
             |v, frames| {
-                store.append(vault, &mut frames.iter().copied())?;
+                self.store.append(vault, &mut frames.iter().copied())?;
                 changes.committed(vault, v, frames);
                 Ok(())
             },
         );
         let made = self.check_append(result)?;
-        let installed = self.store.install_pack(vault, &made.sealed);
+        let installed = self
+            .store
+            .packs()
+            .context("this store keeps no packs")?
+            .install_pack(vault, &made.sealed);
         if let Some(v) = self.vaults.get_mut(&vault) {
             v.set_base(made.frame, made.pack);
         }
@@ -84,10 +88,13 @@ pub(crate) fn open_local_pack(
     vault: VaultId,
     held: &Vault,
 ) -> Result<Option<Pack>> {
-    let Some(sealed) = store.load_pack(vault)? else {
+    let Some(packs) = store.packs() else {
         return Ok(None);
     };
-    Ok(Some(store.open_pack(&sealed, vault, &|epoch| {
+    let Some(sealed) = packs.load_pack(vault)? else {
+        return Ok(None);
+    };
+    Ok(Some(packs.open_pack(&sealed, vault, &|epoch| {
         held.epoch_key(epoch).cloned()
     })?))
 }

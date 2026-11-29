@@ -565,8 +565,7 @@ pub fn evaluate(
         // 2FA and passkey upgrade opportunities (logins that aren't SSO links).
         if m.kind == "login" && !m.sign_in_with {
             let covered_by_passkey = m.urls.iter().any(|u| {
-                crate::site::url_host(u)
-                    .map(|h| registrable_domain(&h))
+                crate::site::url_site(u)
                     .is_some_and(|site| has_saved_passkey(&site, m.username.as_deref()))
             });
 

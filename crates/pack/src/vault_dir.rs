@@ -255,17 +255,18 @@ impl<B: Blocks> VaultDir<B> {
         self.generation = Some(m);
         self.next_gen = next;
         // 3. Everything older, including packs a crash left unverifiable.
-        for n in numbered(&self.blocks, GEN_PREFIX, GEN_SUFFIX)?
+        self.delete_below(GEN_PREFIX, GEN_SUFFIX, m)?;
+        self.delete_below(WAL_PREFIX, WAL_SUFFIX, m)?;
+        Ok(())
+    }
+
+    /// Deletes every `<prefix><n><suffix>` below `m`.
+    fn delete_below(&self, prefix: &str, suffix: &str, m: u64) -> Result<()> {
+        for n in numbered(&self.blocks, prefix, suffix)?
             .into_iter()
             .filter(|&n| n < m)
         {
-            self.blocks.delete(&names::gen_pack(n))?;
-        }
-        for n in numbered(&self.blocks, WAL_PREFIX, WAL_SUFFIX)?
-            .into_iter()
-            .filter(|&n| n < m)
-        {
-            self.blocks.delete(&names::wal_log(n))?;
+            self.blocks.delete(&format!("{prefix}{n}{suffix}"))?;
         }
         Ok(())
     }
@@ -328,14 +329,6 @@ impl<B: Blocks> VaultDir<B> {
 
     pub fn list_outbox(&self) -> Result<Vec<String>> {
         objects::list_outbox(&self.blocks)
-    }
-
-    pub fn read_outbox(&self, name: &str) -> Result<Vec<u8>> {
-        self.blocks.read_all(name)
-    }
-
-    pub fn delete_outbox(&self, name: &str) -> Result<bool> {
-        self.blocks.delete(name)
     }
 
     pub fn append_activity(&self, k: u64, sealed: &[u8]) -> Result<u64> {
@@ -473,10 +466,5 @@ impl<R: BlockReader> VaultReader<R> {
             out.extend(log::read_from(&names::wal_log(*n), reader)?);
         }
         Ok(out)
-    }
-
-    /// Generations of the WALs this snapshot holds.
-    pub fn wal_generations(&self) -> Vec<u64> {
-        self.wals.iter().map(|(n, _)| *n).collect()
     }
 }
