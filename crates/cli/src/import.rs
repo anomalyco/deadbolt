@@ -692,7 +692,7 @@ impl Builder {
                 continue;
             }
             let mut field = url_field(uri);
-            if !self.urls.insert(field.value.clone()) {
+            if !self.urls.insert(field.value.to_string()) {
                 continue;
             }
             if field.kind != FieldType::Url {

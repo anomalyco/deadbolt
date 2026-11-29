@@ -537,7 +537,10 @@ fn saved_urls_are_secure_pages_on_the_site() {
     .unwrap();
     let vault = s.resolve(None).unwrap();
     let items = s.vault(&vault).items();
-    assert_eq!(items[0].fields["url"].value, "https://example.com/login");
+    assert_eq!(
+        items[0].fields["url"].value.as_str(),
+        "https://example.com/login"
+    );
 }
 
 /// x.com is twitter.com's `to` site in Apple's shared-credentials list: a
@@ -720,9 +723,13 @@ fn a_taught_form_lists_only_on_its_own_origin() {
     let (vault, item) = find(&s, &bank, &site("https://bank.example").unwrap()).unwrap();
     let stored = item.fields.get(RECIPE_FIELD).unwrap();
     assert_eq!(stored.kind, FieldType::Text);
-    assert_eq!(stored.value, recipe);
+    assert_eq!(stored.value.as_str(), recipe);
     for value in ["alex", "hunter22"] {
-        assert!(!stored.value.contains(value), "{value} in {}", stored.value);
+        assert!(
+            !stored.value.contains(value),
+            "{value} in {}",
+            stored.value.as_str()
+        );
     }
     assert_eq!(
         listed_recipe(&s, "https://portal.bank.example", &bank),

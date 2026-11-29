@@ -147,7 +147,7 @@ pub fn title(item: &Item) -> String {
             last_four(item).unwrap_or_default()
         ),
         "identity" => person(item)
-            .or_else(|| item.fields.get("email").map(|f| f.value.clone()))
+            .or_else(|| item.fields.get("email").map(|f| f.value.to_string()))
             .unwrap_or_else(|| "identity".into()),
         kind => kind.into(),
     }
@@ -573,7 +573,7 @@ mod tests {
             Err(SaveError::WrongField { .. })
         ));
         let update = saved_fields("card", pairs(&[("expiry", "2030-09")]), true).unwrap();
-        assert_eq!(update[0].1.value, "2030-09");
+        assert_eq!(update[0].1.value.as_str(), "2030-09");
         // An identity's values are normalized; ones that don't read as valid are left out.
         let identity = saved_fields(
             "identity",

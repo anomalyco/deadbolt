@@ -605,7 +605,7 @@ impl Serial {
                     .map(|(name, field)| FieldInput {
                         name,
                         kind: None,
-                        value: field.value.clone(),
+                        value: field.value.to_string(),
                     })
                     .collect();
                 if let Some(target) = target {

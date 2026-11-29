@@ -11,11 +11,11 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
-blake3 = { version = "1.8", features = ["zeroize"] }
-chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc", "zeroize"] }
-getrandom = "0.4"
-thiserror = "2.0"
-zeroize = "1.9"
+blake3 = { workspace = true, features = ["zeroize"] }
+chacha20poly1305 = { workspace = true, features = ["alloc", "zeroize"] }
+getrandom = { workspace = true }
+thiserror = { workspace = true }
+zeroize = { workspace = true }
 
 # `FsBlocks` syncs through `deadbolt-os`: a real `F_FULLFSYNC` on Apple
 # platforms, and files opened without following a symbolic link. Absent on
@@ -24,7 +24,7 @@ zeroize = "1.9"
 deadbolt-os = { path = "../os" }
 
 [target.'cfg(all(target_family = "wasm", target_os = "unknown"))'.dependencies]
-getrandom = { version = "0.4", features = ["wasm_js"] }
+getrandom = { workspace = true, features = ["wasm_js"] }
 
 [dev-dependencies]
-tempfile = "3.27.0"
+tempfile = { workspace = true }

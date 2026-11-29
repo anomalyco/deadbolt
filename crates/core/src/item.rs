@@ -13,7 +13,11 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
+
 use crate::ops::{Change, Source, valid_name};
+
+mod schemas;
 
 /// How a field's value is interpreted and shown. An open identifier on the
 /// wire; [`FieldType::Other`] holds types this version does not know, which
@@ -84,11 +88,13 @@ impl fmt::Display for FieldType {
 }
 
 /// A field's value together with its type. Concurrent edits resolve per
-/// field, and the type travels with the value.
-#[derive(Clone, PartialEq, Eq)]
+/// field, and the type travels with the value. The value is wiped when the
+/// field is dropped, and again by its own `Zeroizing`.
+#[derive(Clone, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
 pub struct Field {
+    #[zeroize(skip)]
     pub kind: FieldType,
-    pub value: String,
+    pub value: Zeroizing<String>,
 }
 
 impl fmt::Debug for Field {
@@ -100,32 +106,11 @@ impl fmt::Debug for Field {
     }
 }
 
-impl Drop for Field {
-    fn drop(&mut self) {
-        zeroize::Zeroize::zeroize(&mut self.value);
-    }
-}
-
-#[test]
-fn field_debug_redacts_values_of_every_kind() {
-    for kind in [
-        FieldType::Secret,
-        FieldType::Otp,
-        FieldType::Note,
-        FieldType::Text,
-    ] {
-        let field = Field::new(kind, "private-marker");
-        let debug = format!("{field:?}");
-        assert!(debug.contains("<redacted>"));
-        assert!(!debug.contains("private-marker"));
-    }
-}
-
 impl Field {
     pub fn new(kind: FieldType, value: impl Into<String>) -> Self {
         Self {
             kind,
-            value: value.into(),
+            value: Zeroizing::new(value.into()),
         }
     }
 }
@@ -234,81 +219,6 @@ pub fn valid_file_name(name: &str) -> bool {
         && name != ".."
 }
 
-#[test]
-fn file_values() {
-    let value = file_value("scan.pdf", b"%PDF-1.7 hello");
-    assert_eq!(file_parts(&value).0, "scan.pdf");
-    let contents = file_parts(&value).1.unwrap();
-    assert_eq!(
-        data_encoding::BASE64.decode(contents.as_bytes()).unwrap(),
-        b"%PDF-1.7 hello"
-    );
-    assert_eq!(file_size(contents), Some(14));
-    for (contents, size) in [("", Some(0)), ("YQ==", Some(1)), ("YWI=", Some(2))] {
-        assert_eq!(file_size(contents), size, "{contents}");
-    }
-    // Not base64, or not canonical: "YR==" and "YWJ=" decode as "a" and
-    // "ab" too, with stray bits set.
-    for bad in [
-        "YQ=",
-        "Y===",
-        "YQ==YQ==x",
-        "Y-Q=",
-        "YR==",
-        "YWJ=",
-        "YQ==YQ==",
-    ] {
-        assert_eq!(file_size(bad), None, "{bad}");
-    }
-    assert_eq!(file_parts("scan.pdf"), ("scan.pdf", None));
-    for bad in [
-        "",
-        " a",
-        "a/b",
-        "a\\b",
-        "C:x",
-        "..",
-        "a\tb",
-        &"x".repeat(256),
-    ] {
-        assert!(!valid_file_name(bad), "{bad:?}");
-    }
-    let field = |v: &str| Field::new(FieldType::File, v);
-    let document = schema("document").unwrap();
-    assert!(check_field(document, "file", &field(&value)).is_ok());
-    assert!(check_field(document, "file", &field("scan.pdf\n")).is_ok());
-    for bad in ["scan.pdf", "\nYQ==", "a/b\nYQ==", "scan.pdf\nnot base64"] {
-        assert!(
-            check_field(document, "file", &field(bad)).is_err(),
-            "{bad:?}"
-        );
-    }
-    // The size cap, without building a 10 MiB value twice.
-    let at_cap = file_value("big.bin", &vec![0; MAX_FILE]);
-    assert!(check_field(document, "file", &field(&at_cap)).is_ok());
-    let over = file_value("big.bin", &vec![0; MAX_FILE + 1]);
-    let error = check_field(document, "file", &field(&over)).unwrap_err();
-    assert_eq!(
-        error.to_string(),
-        "invalid value for file: files can be at most 10 MiB"
-    );
-    // And an item's files together, at create.
-    let half = file_value("half.bin", &vec![0; MAX_FILE / 2 + 1]);
-    let fields: BTreeMap<String, Field> = [
-        ("file".to_string(), field(&half)),
-        ("copy".to_string(), field(&half)),
-    ]
-    .into();
-    assert_eq!(
-        check_create("document", None, &fields, None),
-        Err(too_many_files("file"))
-    );
-    // A file may be an extra field of any item.
-    let login = schema("login").unwrap();
-    assert!(check_field(login, "receipt", &field(&value)).is_ok());
-    assert!(check_field(login, "receipt", &field("receipt")).is_err());
-}
-
 /// Extra constraint on a known field's value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
@@ -359,53 +269,6 @@ impl Schema {
     }
 }
 
-const fn known(name: &'static str, kind: FieldType, required: bool) -> SchemaField {
-    SchemaField {
-        multiline: matches!(kind, FieldType::Note),
-        name,
-        kind,
-        required,
-        format: Format::Any,
-    }
-}
-
-/// A secret that spans lines: a secure note's body, a private key.
-const fn secret_lines(name: &'static str, required: bool) -> SchemaField {
-    SchemaField {
-        name,
-        kind: FieldType::Secret,
-        required,
-        format: Format::Any,
-        multiline: true,
-    }
-}
-
-const fn digits(name: &'static str, required: bool, min: usize, max: usize) -> SchemaField {
-    SchemaField {
-        name,
-        kind: FieldType::Secret,
-        required,
-        format: Format::Digits { min, max },
-        multiline: false,
-    }
-}
-
-/// A field of any type, not required.
-const fn optional(name: &'static str, kind: FieldType) -> SchemaField {
-    known(name, kind, false)
-}
-
-/// A plain text field with a format.
-const fn formatted(name: &'static str, format: Format) -> SchemaField {
-    SchemaField {
-        name,
-        kind: FieldType::Text,
-        required: false,
-        format,
-        multiline: false,
-    }
-}
-
 /// The officially assigned ISO 3166-1 alpha-2 codes, sorted.
 const COUNTRIES: &str = "AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ \
 BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ \
@@ -450,394 +313,14 @@ pub fn phone(text: &str) -> Option<String> {
     ((7..=15).contains(&n) && !digits[1..].starts_with('0')).then_some(digits)
 }
 
-#[test]
-fn countries_and_phones() {
-    assert_eq!(COUNTRIES.split(' ').count(), 249);
-    let codes: Vec<&str> = COUNTRIES.split(' ').collect();
-    assert!(codes.windows(2).all(|w| w[0] < w[1]), "sorted, no repeats");
-    assert_eq!(country(" us"), Some("US"));
-    assert_eq!(country("GB"), Some("GB"));
-    for bad in ["UK", "USA", "", "U", "XK", "United States"] {
-        assert_eq!(country(bad), None, "{bad}");
-    }
-    assert_eq!(phone("+1 (555) 010-0100").as_deref(), Some("+15550100100"));
-    assert_eq!(phone("0044 20 7946 0958").as_deref(), Some("+442079460958"));
-    assert_eq!(phone("+1 555 0100").as_deref(), Some("+15550100"));
-    for national in [
-        "(555) 010-0100",
-        "+1 555 0100 x12",
-        "+0 123 4567",
-        "+12345",
-        "",
-    ] {
-        assert_eq!(phone(national), None, "{national}");
-    }
-}
-
-static SCHEMAS: [Schema; 18] = [
-    // `sign-in-with` names the provider of a "Sign in with Google" login
-    // (`google`, `apple`, ...; see `deadbolt_client::protocol::sign_in_provider`)
-    // and `sign-in-account` the login it signs in with, by id. Neither is
-    // secret. See docs/autofill.md.
-    Schema {
-        kind: "login",
-        fields: &[
-            known("password", FieldType::Secret, false),
-            known("username", FieldType::Text, false),
-            known("url", FieldType::Url, false),
-            known("otp", FieldType::Otp, false),
-            known("notes", FieldType::Note, false),
-            formatted("sign-in-with", Format::Line { max: 64 }),
-            formatted("sign-in-account", Format::ItemRef),
-            // A form the user taught it (see crate::site::recipe), as JSON.
-            formatted("autofill-recipe", Format::Line { max: 512 }),
-        ],
-    },
-    Schema {
-        kind: "card",
-        fields: &[
-            digits("number", true, 12, 19),
-            known("expiry", FieldType::Month, false),
-            digits("cvv", false, 3, 4),
-            known("cardholder", FieldType::Text, false),
-            known("pin", FieldType::Secret, false),
-            known("brand", FieldType::Text, false),
-            known("notes", FieldType::Note, false),
-            // An identity whose address is the card's billing address.
-            formatted("billing", Format::ItemRef),
-        ],
-    },
-    // A secure note: the name is its title, and its body is secret.
-    Schema {
-        kind: "note",
-        fields: &[secret_lines("notes", false)],
-    },
-    Schema {
-        kind: "ssh",
-        fields: &[
-            secret_lines("private-key", true),
-            known("public-key", FieldType::Text, false),
-            known("fingerprint", FieldType::Text, false),
-            known("passphrase", FieldType::Secret, false),
-            known("comment", FieldType::Text, false),
-            known("notes", FieldType::Note, false),
-        ],
-    },
-    // A person's details as forms ask for them, named after the HTML
-    // autocomplete tokens: `city` is `address-level2` and `region`
-    // `address-level1`. See docs/autofill.md, "Forms".
-    Schema {
-        kind: "identity",
-        fields: &[
-            known("honorific", FieldType::Text, false),
-            known("given-name", FieldType::Text, false),
-            known("additional-name", FieldType::Text, false),
-            known("family-name", FieldType::Text, false),
-            known("nickname", FieldType::Text, false),
-            known("organization", FieldType::Text, false),
-            known("job-title", FieldType::Text, false),
-            known("email", FieldType::Email, false),
-            formatted("phone", Format::Phone),
-            known("address-line1", FieldType::Text, false),
-            known("address-line2", FieldType::Text, false),
-            known("address-line3", FieldType::Text, false),
-            known("city", FieldType::Text, false),
-            known("region", FieldType::Text, false),
-            known("postal-code", FieldType::Text, false),
-            formatted("country", Format::Country),
-            known("birthday", FieldType::Date, false),
-            known("national-id", FieldType::Secret, false),
-            known("passport", FieldType::Secret, false),
-            known("license", FieldType::Secret, false),
-            known("notes", FieldType::Note, false),
-        ],
-    },
-    // A WebAuthn passkey: an item of its own, found by relying party id
-    // rather than URL. Binary values are base64url; the private key is a
-    // PKCS#8 P-256 key that only the daemon reads (see docs/autofill.md).
-    Schema {
-        kind: "passkey",
-        fields: &[
-            known("rp-id", FieldType::Text, true),
-            known("username", FieldType::Text, false),
-            known("display-name", FieldType::Text, false),
-            known("credential-id", FieldType::Text, true),
-            known("user-handle", FieldType::Text, true),
-            known("private-key", FieldType::Secret, true),
-            known("created", FieldType::Date, false),
-            known("notes", FieldType::Note, false),
-        ],
-    },
-    // An API credential: a token or key and what it's for. `type` says how
-    // it's used (bearer, basic, aws-access-key, ...), `username` is the key
-    // id or account it goes with.
-    Schema {
-        kind: "api",
-        fields: &[
-            known("credential", FieldType::Secret, true),
-            optional("username", FieldType::Text),
-            optional("type", FieldType::Text),
-            optional("url", FieldType::Url),
-            optional("host", FieldType::Text),
-            optional("environment", FieldType::Text),
-            optional("expires", FieldType::Date),
-            optional("notes", FieldType::Note),
-        ],
-    },
-    Schema {
-        kind: "database",
-        fields: &[
-            optional("type", FieldType::Text),
-            optional("host", FieldType::Text),
-            formatted("port", Format::Digits { min: 1, max: 5 }),
-            optional("database", FieldType::Text),
-            optional("username", FieldType::Text),
-            optional("password", FieldType::Secret),
-            optional("connection-string", FieldType::Secret),
-            optional("notes", FieldType::Note),
-        ],
-    },
-    Schema {
-        kind: "server",
-        fields: &[
-            optional("url", FieldType::Url),
-            optional("username", FieldType::Text),
-            optional("password", FieldType::Secret),
-            optional("admin-console", FieldType::Url),
-            optional("notes", FieldType::Note),
-        ],
-    },
-    Schema {
-        kind: "wifi",
-        fields: &[
-            optional("ssid", FieldType::Text),
-            optional("password", FieldType::Secret),
-            optional("security", FieldType::Text),
-            optional("notes", FieldType::Note),
-        ],
-    },
-    // A software license.
-    Schema {
-        kind: "license",
-        fields: &[
-            optional("product", FieldType::Text),
-            optional("version", FieldType::Text),
-            secret_lines("license-key", false),
-            optional("licensed-to", FieldType::Text),
-            optional("email", FieldType::Email),
-            optional("order-number", FieldType::Text),
-            optional("purchased", FieldType::Date),
-            optional("expires", FieldType::Date),
-            optional("notes", FieldType::Note),
-        ],
-    },
-    // A bank account.
-    Schema {
-        kind: "bank",
-        fields: &[
-            optional("bank", FieldType::Text),
-            optional("account-holder", FieldType::Text),
-            optional("account-number", FieldType::Secret),
-            optional("routing-number", FieldType::Text),
-            optional("iban", FieldType::Secret),
-            optional("swift", FieldType::Text),
-            optional("pin", FieldType::Secret),
-            optional("notes", FieldType::Note),
-        ],
-    },
-    // A file: its name travels in the value ([`file_value`]). Any other item
-    // may carry files too, as extra fields of type file.
-    Schema {
-        kind: "document",
-        fields: &[
-            known("file", FieldType::File, true),
-            optional("notes", FieldType::Note),
-        ],
-    },
-    // Documents as 1Password models them. Their numbers are secret; their
-    // countries are free text, as the documents print them.
-    Schema {
-        kind: "passport",
-        fields: &[
-            optional("full-name", FieldType::Text),
-            optional("number", FieldType::Secret),
-            optional("type", FieldType::Text),
-            optional("issuing-country", FieldType::Text),
-            optional("issuing-authority", FieldType::Text),
-            optional("nationality", FieldType::Text),
-            optional("sex", FieldType::Text),
-            optional("birthday", FieldType::Date),
-            optional("birthplace", FieldType::Text),
-            optional("issued", FieldType::Date),
-            optional("expires", FieldType::Date),
-            optional("notes", FieldType::Note),
-        ],
-    },
-    Schema {
-        kind: "driver-license",
-        fields: &[
-            optional("full-name", FieldType::Text),
-            optional("number", FieldType::Secret),
-            optional("class", FieldType::Text),
-            optional("conditions", FieldType::Text),
-            optional("state", FieldType::Text),
-            optional("country", FieldType::Text),
-            optional("address", FieldType::Note),
-            optional("birthday", FieldType::Date),
-            optional("sex", FieldType::Text),
-            optional("height", FieldType::Text),
-            optional("expires", FieldType::Month),
-            optional("notes", FieldType::Note),
-        ],
-    },
-    Schema {
-        kind: "membership",
-        fields: &[
-            optional("organization", FieldType::Text),
-            optional("member-name", FieldType::Text),
-            optional("member-id", FieldType::Secret),
-            optional("pin", FieldType::Secret),
-            optional("url", FieldType::Url),
-            formatted("phone", Format::Phone),
-            optional("member-since", FieldType::Month),
-            optional("expires", FieldType::Month),
-            optional("notes", FieldType::Note),
-        ],
-    },
-    // A cryptocurrency wallet.
-    Schema {
-        kind: "crypto",
-        fields: &[
-            secret_lines("recovery-phrase", false),
-            optional("password", FieldType::Secret),
-            optional("address", FieldType::Text),
-            optional("network", FieldType::Text),
-            optional("notes", FieldType::Note),
-        ],
-    },
-    // Another identity document: a social security number, a national ID
-    // card, a residence permit; `type` says which.
-    Schema {
-        kind: "id-document",
-        fields: &[
-            optional("full-name", FieldType::Text),
-            optional("number", FieldType::Secret),
-            optional("type", FieldType::Text),
-            optional("country", FieldType::Text),
-            optional("issued", FieldType::Date),
-            optional("expires", FieldType::Date),
-            optional("notes", FieldType::Note),
-        ],
-    },
-];
-
-#[test]
-fn every_schema_names_each_field_once_with_valid_names() {
-    let mut kinds = std::collections::BTreeSet::new();
-    for schema in schemas() {
-        assert!(kinds.insert(schema.kind), "{} twice", schema.kind);
-        let mut names = std::collections::BTreeSet::new();
-        for field in schema.fields {
-            assert!(
-                valid_field_name(field.name),
-                "{}.{}",
-                schema.kind,
-                field.name
-            );
-            assert!(
-                names.insert(field.name),
-                "{}.{} twice",
-                schema.kind,
-                field.name
-            );
-        }
-    }
-}
-
-#[test]
-fn new_kinds_check_their_fields() {
-    let ok = |kind: &str, name: &str, field: Field| {
-        check_field(schema(kind).unwrap(), name, &field).is_ok()
-    };
-    let text = |v: &str| Field::new(FieldType::Text, v);
-    let secret = |v: &str| Field::new(FieldType::Secret, v);
-    assert!(ok("api", "credential", secret("sk_live_x")));
-    assert!(!ok("api", "credential", text("sk_live_x")), "secret only");
-    assert!(ok(
-        "api",
-        "expires",
-        Field::new(FieldType::Date, "2027-01-31")
-    ));
-    assert!(!ok(
-        "api",
-        "expires",
-        Field::new(FieldType::Date, "2027-02-31")
-    ));
-    assert!(ok("database", "port", text("5432")));
-    for bad in ["", "543210", "54a", " 5432"] {
-        assert!(!ok("database", "port", text(bad)), "{bad:?}");
-    }
-    assert!(!ok("database", "password", text("pw")), "secret only");
-    assert!(ok("wifi", "ssid", text("Home")));
-    assert!(ok("license", "license-key", secret("AAAA-BBBB\nCCCC")));
-    assert!(ok("bank", "iban", secret("DE89370400440532013000")));
-    assert!(!ok("bank", "account-number", text("123")), "secret only");
-    assert!(ok(
-        "membership",
-        "expires",
-        Field::new(FieldType::Month, "2027-04")
-    ));
-    assert!(ok("membership", "phone", text("+15550100")));
-    assert!(!ok("membership", "phone", text("+1 555 0100")));
-    assert!(ok(
-        "crypto",
-        "recovery-phrase",
-        secret("abandon ability able")
-    ));
-    assert!(ok("passport", "number", secret("X1234567")));
-    assert!(ok(
-        "driver-license",
-        "expires",
-        Field::new(FieldType::Month, "2030-06")
-    ));
-    assert!(ok("id-document", "number", secret("078-05-1120")));
-
-    // Required fields at create: an API credential needs its credential, a
-    // document its file; the others need only a name or a field.
-    let none = BTreeMap::new();
-    assert_eq!(
-        check_create("api", Some("Stripe"), &none, None),
-        Err(ItemError::MissingField("credential"))
-    );
-    assert_eq!(
-        check_create("document", Some("Scan"), &none, None),
-        Err(ItemError::MissingField("file"))
-    );
-    for kind in [
-        "database",
-        "server",
-        "wifi",
-        "license",
-        "bank",
-        "passport",
-        "driver-license",
-        "membership",
-        "crypto",
-        "id-document",
-    ] {
-        assert_eq!(check_create(kind, Some("x"), &none, None), Ok(()), "{kind}");
-        assert_eq!(check_create(kind, None, &none, None), Err(ItemError::Empty));
-    }
-}
-
 /// The built-in item types.
 pub fn schemas() -> &'static [Schema] {
-    &SCHEMAS
+    &schemas::SCHEMAS
 }
 
 /// The schema of item type `kind`, if this version knows it.
 pub fn schema(kind: &str) -> Option<&'static Schema> {
-    SCHEMAS.iter().find(|s| s.kind == kind)
+    schemas::SCHEMAS.iter().find(|s| s.kind == kind)
 }
 
 /// Whether `name` is a valid field name; the same rule as vault names.
@@ -982,24 +465,6 @@ pub fn valid_date(value: &str) -> bool {
     (1..=days).contains(&day)
 }
 
-#[test]
-fn dates() {
-    for ok in ["2024-02-29", "1970-01-01", "2026-12-31"] {
-        assert!(valid_date(ok), "{ok}");
-    }
-    for bad in [
-        "2023-02-29",
-        "2026-13-01",
-        "2026-04-31",
-        "2026-1-01",
-        "26-01-01",
-        "2026-01-00",
-        "+026-01-01",
-    ] {
-        assert!(!valid_date(bad), "{bad}");
-    }
-}
-
 /// Checks one field of an item of type `schema` (known type, name, value).
 pub fn check_field(schema: &Schema, name: &str, field: &Field) -> Result<(), ItemError> {
     if !valid_field_name(name) {
@@ -1061,80 +526,6 @@ pub fn check_field(schema: &Schema, name: &str, field: &Field) -> Result<(), Ite
         }
     }
     Ok(())
-}
-
-#[test]
-fn sign_in_fields() {
-    let login = schema("login").unwrap();
-    let text = |v: &str| Field::new(FieldType::Text, v);
-    assert!(check_field(login, "sign-in-with", &text("google")).is_ok());
-    assert!(check_field(login, "sign-in-with", &text("My company SSO")).is_ok());
-    for bad in [" google", "a\nb", &"x".repeat(65)] {
-        assert!(
-            check_field(login, "sign-in-with", &text(bad)).is_err(),
-            "{bad:?}"
-        );
-    }
-    let id = "0123456789abcdef0123456789abcdef";
-    assert!(check_field(login, "sign-in-account", &text(id)).is_ok());
-    for bad in [&id[1..], &id.to_uppercase(), &format!("{}g", &id[1..])] {
-        assert!(
-            check_field(login, "sign-in-account", &text(bad)).is_err(),
-            "{bad}"
-        );
-    }
-    // Not secret: never masked.
-    let secret = Field::new(FieldType::Secret, "google");
-    assert!(check_field(login, "sign-in-with", &secret).is_err());
-}
-
-#[test]
-fn identity_and_card_fields() {
-    let identity = schema("identity").unwrap();
-    let text = |v: &str| Field::new(FieldType::Text, v);
-    for (name, ok) in [
-        ("phone", "+15550100"),
-        ("phone", "(555) 010-0100"),
-        ("phone", "+1 555 0100 ext. 3"),
-        ("country", "US"),
-        ("given-name", "Alex"),
-        ("address-line1", "123 Main St"),
-    ] {
-        assert!(
-            check_field(identity, name, &text(ok)).is_ok(),
-            "{name} {ok}"
-        );
-    }
-    for (name, bad) in [
-        ("phone", "+1 555 0100"),
-        ("phone", "555\n0100"),
-        ("country", "us"),
-        ("country", "USA"),
-        ("country", "ZZ"),
-    ] {
-        assert!(
-            check_field(identity, name, &text(bad)).is_err(),
-            "{name} {bad}"
-        );
-    }
-    let date = |v: &str| Field::new(FieldType::Date, v);
-    assert!(check_field(identity, "birthday", &date("1990-03-01")).is_ok());
-    assert!(check_field(identity, "birthday", &date("1990-13-01")).is_err());
-    // The old free-text fields are extras like any other.
-    assert!(identity.field("name").is_none() && identity.field("address").is_none());
-    assert!(
-        check_field(
-            identity,
-            "address",
-            &Field::new(FieldType::Note, "1 Main St\nX")
-        )
-        .is_ok()
-    );
-
-    let card = schema("card").unwrap();
-    let id = "0123456789abcdef0123456789abcdef";
-    assert!(check_field(card, "billing", &text(id)).is_ok());
-    assert!(check_field(card, "billing", &text("home")).is_err());
 }
 
 /// Checks what only values written now must satisfy: an otp must be a TOTP
@@ -1245,4 +636,314 @@ pub fn check_create_with(
         return Err(too_many_files(last));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn field_debug_redacts_values_of_every_kind() {
+        for kind in [
+            FieldType::Secret,
+            FieldType::Otp,
+            FieldType::Note,
+            FieldType::Text,
+        ] {
+            let field = Field::new(kind, "private-marker");
+            let debug = format!("{field:?}");
+            assert!(debug.contains("<redacted>"));
+            assert!(!debug.contains("private-marker"));
+        }
+    }
+
+    #[test]
+    fn file_values() {
+        let value = file_value("scan.pdf", b"%PDF-1.7 hello");
+        assert_eq!(file_parts(&value).0, "scan.pdf");
+        let contents = file_parts(&value).1.unwrap();
+        assert_eq!(
+            data_encoding::BASE64.decode(contents.as_bytes()).unwrap(),
+            b"%PDF-1.7 hello"
+        );
+        assert_eq!(file_size(contents), Some(14));
+        for (contents, size) in [("", Some(0)), ("YQ==", Some(1)), ("YWI=", Some(2))] {
+            assert_eq!(file_size(contents), size, "{contents}");
+        }
+        // Not base64, or not canonical: "YR==" and "YWJ=" decode as "a" and
+        // "ab" too, with stray bits set.
+        for bad in [
+            "YQ=",
+            "Y===",
+            "YQ==YQ==x",
+            "Y-Q=",
+            "YR==",
+            "YWJ=",
+            "YQ==YQ==",
+        ] {
+            assert_eq!(file_size(bad), None, "{bad}");
+        }
+        assert_eq!(file_parts("scan.pdf"), ("scan.pdf", None));
+        for bad in [
+            "",
+            " a",
+            "a/b",
+            "a\\b",
+            "C:x",
+            "..",
+            "a\tb",
+            &"x".repeat(256),
+        ] {
+            assert!(!valid_file_name(bad), "{bad:?}");
+        }
+        let field = |v: &str| Field::new(FieldType::File, v);
+        let document = schema("document").unwrap();
+        assert!(check_field(document, "file", &field(&value)).is_ok());
+        assert!(check_field(document, "file", &field("scan.pdf\n")).is_ok());
+        for bad in ["scan.pdf", "\nYQ==", "a/b\nYQ==", "scan.pdf\nnot base64"] {
+            assert!(
+                check_field(document, "file", &field(bad)).is_err(),
+                "{bad:?}"
+            );
+        }
+        // The size cap, without building a 10 MiB value twice.
+        let at_cap = file_value("big.bin", &vec![0; MAX_FILE]);
+        assert!(check_field(document, "file", &field(&at_cap)).is_ok());
+        let over = file_value("big.bin", &vec![0; MAX_FILE + 1]);
+        let error = check_field(document, "file", &field(&over)).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "invalid value for file: files can be at most 10 MiB"
+        );
+        // And an item's files together, at create.
+        let half = file_value("half.bin", &vec![0; MAX_FILE / 2 + 1]);
+        let fields: BTreeMap<String, Field> = [
+            ("file".to_string(), field(&half)),
+            ("copy".to_string(), field(&half)),
+        ]
+        .into();
+        assert_eq!(
+            check_create("document", None, &fields, None),
+            Err(too_many_files("file"))
+        );
+        // A file may be an extra field of any item.
+        let login = schema("login").unwrap();
+        assert!(check_field(login, "receipt", &field(&value)).is_ok());
+        assert!(check_field(login, "receipt", &field("receipt")).is_err());
+    }
+
+    #[test]
+    fn countries_and_phones() {
+        assert_eq!(COUNTRIES.split(' ').count(), 249);
+        let codes: Vec<&str> = COUNTRIES.split(' ').collect();
+        assert!(codes.windows(2).all(|w| w[0] < w[1]), "sorted, no repeats");
+        assert_eq!(country(" us"), Some("US"));
+        assert_eq!(country("GB"), Some("GB"));
+        for bad in ["UK", "USA", "", "U", "XK", "United States"] {
+            assert_eq!(country(bad), None, "{bad}");
+        }
+        assert_eq!(phone("+1 (555) 010-0100").as_deref(), Some("+15550100100"));
+        assert_eq!(phone("0044 20 7946 0958").as_deref(), Some("+442079460958"));
+        assert_eq!(phone("+1 555 0100").as_deref(), Some("+15550100"));
+        for national in [
+            "(555) 010-0100",
+            "+1 555 0100 x12",
+            "+0 123 4567",
+            "+12345",
+            "",
+        ] {
+            assert_eq!(phone(national), None, "{national}");
+        }
+    }
+
+    #[test]
+    fn every_schema_names_each_field_once_with_valid_names() {
+        let mut kinds = std::collections::BTreeSet::new();
+        for schema in schemas() {
+            assert!(kinds.insert(schema.kind), "{} twice", schema.kind);
+            let mut names = std::collections::BTreeSet::new();
+            for field in schema.fields {
+                assert!(
+                    valid_field_name(field.name),
+                    "{}.{}",
+                    schema.kind,
+                    field.name
+                );
+                assert!(
+                    names.insert(field.name),
+                    "{}.{} twice",
+                    schema.kind,
+                    field.name
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn new_kinds_check_their_fields() {
+        let ok = |kind: &str, name: &str, field: Field| {
+            check_field(schema(kind).unwrap(), name, &field).is_ok()
+        };
+        let text = |v: &str| Field::new(FieldType::Text, v);
+        let secret = |v: &str| Field::new(FieldType::Secret, v);
+        assert!(ok("api", "credential", secret("sk_live_x")));
+        assert!(!ok("api", "credential", text("sk_live_x")), "secret only");
+        assert!(ok(
+            "api",
+            "expires",
+            Field::new(FieldType::Date, "2027-01-31")
+        ));
+        assert!(!ok(
+            "api",
+            "expires",
+            Field::new(FieldType::Date, "2027-02-31")
+        ));
+        assert!(ok("database", "port", text("5432")));
+        for bad in ["", "543210", "54a", " 5432"] {
+            assert!(!ok("database", "port", text(bad)), "{bad:?}");
+        }
+        assert!(!ok("database", "password", text("pw")), "secret only");
+        assert!(ok("wifi", "ssid", text("Home")));
+        assert!(ok("license", "license-key", secret("AAAA-BBBB\nCCCC")));
+        assert!(ok("bank", "iban", secret("DE89370400440532013000")));
+        assert!(!ok("bank", "account-number", text("123")), "secret only");
+        assert!(ok(
+            "membership",
+            "expires",
+            Field::new(FieldType::Month, "2027-04")
+        ));
+        assert!(ok("membership", "phone", text("+15550100")));
+        assert!(!ok("membership", "phone", text("+1 555 0100")));
+        assert!(ok(
+            "crypto",
+            "recovery-phrase",
+            secret("abandon ability able")
+        ));
+        assert!(ok("passport", "number", secret("X1234567")));
+        assert!(ok(
+            "driver-license",
+            "expires",
+            Field::new(FieldType::Month, "2030-06")
+        ));
+        assert!(ok("id-document", "number", secret("078-05-1120")));
+
+        // Required fields at create: an API credential needs its credential, a
+        // document its file; the others need only a name or a field.
+        let none = BTreeMap::new();
+        assert_eq!(
+            check_create("api", Some("Stripe"), &none, None),
+            Err(ItemError::MissingField("credential"))
+        );
+        assert_eq!(
+            check_create("document", Some("Scan"), &none, None),
+            Err(ItemError::MissingField("file"))
+        );
+        for kind in [
+            "database",
+            "server",
+            "wifi",
+            "license",
+            "bank",
+            "passport",
+            "driver-license",
+            "membership",
+            "crypto",
+            "id-document",
+        ] {
+            assert_eq!(check_create(kind, Some("x"), &none, None), Ok(()), "{kind}");
+            assert_eq!(check_create(kind, None, &none, None), Err(ItemError::Empty));
+        }
+    }
+
+    #[test]
+    fn dates() {
+        for ok in ["2024-02-29", "1970-01-01", "2026-12-31"] {
+            assert!(valid_date(ok), "{ok}");
+        }
+        for bad in [
+            "2023-02-29",
+            "2026-13-01",
+            "2026-04-31",
+            "2026-1-01",
+            "26-01-01",
+            "2026-01-00",
+            "+026-01-01",
+        ] {
+            assert!(!valid_date(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn sign_in_fields() {
+        let login = schema("login").unwrap();
+        let text = |v: &str| Field::new(FieldType::Text, v);
+        assert!(check_field(login, "sign-in-with", &text("google")).is_ok());
+        assert!(check_field(login, "sign-in-with", &text("My company SSO")).is_ok());
+        for bad in [" google", "a\nb", &"x".repeat(65)] {
+            assert!(
+                check_field(login, "sign-in-with", &text(bad)).is_err(),
+                "{bad:?}"
+            );
+        }
+        let id = "0123456789abcdef0123456789abcdef";
+        assert!(check_field(login, "sign-in-account", &text(id)).is_ok());
+        for bad in [&id[1..], &id.to_uppercase(), &format!("{}g", &id[1..])] {
+            assert!(
+                check_field(login, "sign-in-account", &text(bad)).is_err(),
+                "{bad}"
+            );
+        }
+        // Not secret: never masked.
+        let secret = Field::new(FieldType::Secret, "google");
+        assert!(check_field(login, "sign-in-with", &secret).is_err());
+    }
+
+    #[test]
+    fn identity_and_card_fields() {
+        let identity = schema("identity").unwrap();
+        let text = |v: &str| Field::new(FieldType::Text, v);
+        for (name, ok) in [
+            ("phone", "+15550100"),
+            ("phone", "(555) 010-0100"),
+            ("phone", "+1 555 0100 ext. 3"),
+            ("country", "US"),
+            ("given-name", "Alex"),
+            ("address-line1", "123 Main St"),
+        ] {
+            assert!(
+                check_field(identity, name, &text(ok)).is_ok(),
+                "{name} {ok}"
+            );
+        }
+        for (name, bad) in [
+            ("phone", "+1 555 0100"),
+            ("phone", "555\n0100"),
+            ("country", "us"),
+            ("country", "USA"),
+            ("country", "ZZ"),
+        ] {
+            assert!(
+                check_field(identity, name, &text(bad)).is_err(),
+                "{name} {bad}"
+            );
+        }
+        let date = |v: &str| Field::new(FieldType::Date, v);
+        assert!(check_field(identity, "birthday", &date("1990-03-01")).is_ok());
+        assert!(check_field(identity, "birthday", &date("1990-13-01")).is_err());
+        // The old free-text fields are extras like any other.
+        assert!(identity.field("name").is_none() && identity.field("address").is_none());
+        assert!(
+            check_field(
+                identity,
+                "address",
+                &Field::new(FieldType::Note, "1 Main St\nX")
+            )
+            .is_ok()
+        );
+
+        let card = schema("card").unwrap();
+        let id = "0123456789abcdef0123456789abcdef";
+        assert!(check_field(card, "billing", &text(id)).is_ok());
+        assert!(check_field(card, "billing", &text("home")).is_err());
+    }
 }

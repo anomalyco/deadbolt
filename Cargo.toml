@@ -31,10 +31,40 @@ unwrap_used = "warn"
 # shared-lints end
 
 [workspace.dependencies]
+# Every shared third-party dependency is pinned here once, so a version never
+# drifts between crates. A crate adds only its own features with
+# `{ workspace = true, features = [...] }`, and `default-features = false`
+# where it must build for wasm32 without std.
+anyhow = "1.0.104"
+blake3 = "1.8"
+chacha20poly1305 = { version = "0.11", default-features = false }
+data-encoding = "2.11.1"
+ed25519-dalek = "3.0"
+getrandom = "0.4"
+hmac = "0.13.0"
+libc = "0.2.190"
+p256 = "0.14"
+rustix = { version = "1.1.5", default-features = false }
+serde = "1.0.229"
+serde_json = "1.0.151"
+sha1 = { version = "0.11.0", default-features = false }
+sha2 = { version = "0.11.1", default-features = false }
+subtle = "2.6"
+tempfile = "3.27.0"
+thiserror = "2.0.21"
+tokio = "1.53.3"
+tracing = "0.1.44"
+url = "2.5.8"
+x25519-dalek = { version = "3.0.0", default-features = false }
+zeroize = "1.9"
+
 # Rune is pinned to a rev and bumped deliberately; procwatch comes from the same rev.
 procwatch = { git = "https://github.com/anomalyco/rune", rev = "ac452a9c2b75c462c5eb1659024178f1fbbd416a" }
 
 [profile.release]
+# An overflow is a bug: panic rather than wrap. The release tests in CI run
+# the core, pack, remote and engine with these on.
+overflow-checks = true
 lto = true
 codegen-units = 1
 strip = true

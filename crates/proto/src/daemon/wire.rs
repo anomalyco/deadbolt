@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
+use subtle::ConstantTimeEq;
 use ts_rs::TS;
 use zeroize::Zeroizing;
 
@@ -17,8 +18,19 @@ use super::{
 
 /// A secret on the wire: wiped on drop; Debug leaves it out. A newtype, so
 /// its JSON is the string itself.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Serialize, Deserialize, TS)]
 pub struct Secret(#[ts(as = "String")] Zeroizing<String>);
+
+impl PartialEq for Secret {
+    /// Constant-time in the values' bytes, never short-circuiting on the
+    /// first difference: a caller comparing a typed password with a saved
+    /// one must not leak how much of it matches.
+    fn eq(&self, other: &Self) -> bool {
+        self.0.as_bytes().ct_eq(other.0.as_bytes()).into()
+    }
+}
+
+impl Eq for Secret {}
 
 impl Secret {
     pub fn new(value: impl Into<String>) -> Self {

@@ -132,7 +132,7 @@ fn sign_in_methods_are_kept_and_linked_to_their_accounts() {
     };
     let google = named(&s, "Google");
     let notion = named(&s, "Notion");
-    let value = |item: &Item, field: &str| item.fields.get(field).map(|f| f.value.clone());
+    let value = |item: &Item, field: &str| item.fields.get(field).map(|f| f.value.to_string());
     assert_eq!(value(&notion, "sign-in-with").as_deref(), Some("google"));
     assert_eq!(
         value(&notion, "sign-in-account"),
@@ -183,7 +183,7 @@ fn sign_in_methods_link_to_an_account_already_here() {
         .find(|i| i.name.as_deref() == Some("Notion"))
         .unwrap();
     assert_eq!(
-        notion.fields["sign-in-account"].value,
+        notion.fields["sign-in-account"].value.as_str(),
         hex(google.id.as_bytes())
     );
 }

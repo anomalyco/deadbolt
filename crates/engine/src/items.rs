@@ -233,7 +233,7 @@ fn fields_of(item: &Item, with_otp: bool, with_ssh_private: bool) -> Vec<FieldIn
                 FieldType::File => deadbolt_core::item::file_parts(&item.fields[name].value)
                     .0
                     .to_string(),
-                _ => item.fields[name].value.clone(),
+                _ => item.fields[name].value.to_string(),
             },
         })
         .collect()
@@ -415,7 +415,7 @@ pub fn get(
         for field in info.fields.iter_mut().filter(named) {
             if let Some(file) = item.fields.get(&field.name) {
                 field.value.zeroize();
-                field.value = file.value.clone();
+                field.value = file.value.to_string();
             }
         }
     }

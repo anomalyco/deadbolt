@@ -25,30 +25,32 @@ application = ["dep:deadbolt-core", "dep:deadbolt-proto", "dep:serde", "dep:serd
 [dependencies]
 deadbolt-core = { path = "../core", default-features = false, optional = true }
 deadbolt-proto = { path = "../proto", optional = true }
-serde = { version = "1.0.229", features = ["derive"], optional = true }
-serde_json = { version = "1", optional = true }
+serde = { workspace = true, features = ["derive"], optional = true }
+serde_json = { workspace = true, optional = true }
 argon2 = { version = "0.6", default-features = false, features = ["alloc", "zeroize"] }
-data-encoding = "2.11.1"
-getrandom = "0.4"
-hmac = "0.13.0"
+data-encoding = { workspace = true }
+getrandom = { workspace = true }
+hmac = { workspace = true }
 iroh = { version = "1.3.0", default-features = false, features = ["tls-ring"] }
 iroh-dns = "1.3.0"
 n0-future = "0.3.2"
 qrcode = { version = "0.14.1", default-features = false }
-sha2 = "0.11.1"
+sha2 = { workspace = true, features = ["alloc", "oid"] }
 spake2 = { version = "0.5.0-pre.0", default-features = false }
-thiserror = "2.0.21"
-tokio = { version = "1.53.3", features = ["io-util", "sync", "macros"] }
-tracing = "0.1.44"
-zeroize = "1.9"
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["io-util", "sync", "macros"] }
+tracing = { workspace = true }
+zeroize = { workspace = true }
 
 [target.'cfg(not(all(target_family = "wasm", target_os = "unknown")))'.dependencies]
 iroh = "1.3.0"
-tokio = { version = "1.53.3", features = ["full"] }
+# The runtime, sockets and timers the node actually uses; the harness needs
+# rt-multi-thread and test-util, added by the dev-dependencies below.
+tokio = { workspace = true, features = ["fs", "net", "time", "rt"] }
 
 [target.'cfg(all(target_family = "wasm", target_os = "unknown"))'.dependencies]
-getrandom = { version = "0.4", features = ["wasm_js"] }
+getrandom = { workspace = true, features = ["wasm_js"] }
 
 [dev-dependencies]
-tempfile = "3"
-tokio = { version = "1.53.3", features = ["test-util"] }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["test-util", "rt-multi-thread"] }

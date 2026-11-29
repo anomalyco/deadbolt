@@ -53,7 +53,7 @@ fn a_device_added_during_a_rotation_gets_the_key_by_reader_duty() {
     );
     sync(&b, &mut d);
     assert_eq!(
-        d.v.item(&secret).unwrap().fields["password"].value,
+        d.v.item(&secret).unwrap().fields["password"].value.as_str(),
         "under e1"
     );
     let (mine, _) =
@@ -95,7 +95,10 @@ fn a_frame_under_a_losing_epoch_doesnt_stall_its_authors_later_frames() {
         e.v.create_item(&e.a, "login", None, login("e", "kept"))
             .unwrap();
     sync(&e, &mut a);
-    assert_eq!(a.v.item(&kept).unwrap().fields["password"].value, "kept");
+    assert_eq!(
+        a.v.item(&kept).unwrap().fields["password"].value.as_str(),
+        "kept"
+    );
     assert_eq!(a.v.items(), e.v.items());
     assert_eq!(a.v.items().len(), 1, "nothing under e_lose counts anywhere");
 }
@@ -183,7 +186,10 @@ fn removing_a_stolen_device_cuts_its_additions_and_restores_its_victims() {
             .is_empty()
     );
     sync(&a, &mut b);
-    assert_eq!(b.v.item(&id).unwrap().fields["password"].value, "theft");
+    assert_eq!(
+        b.v.item(&id).unwrap().fields["password"].value.as_str(),
+        "theft"
+    );
     sync(&a, &mut attacker);
     assert!(attacker.v.item(&id).is_none());
     let fresh = Vault::open(attacker.a.keys(), a.v.frames().cloned()).unwrap();
