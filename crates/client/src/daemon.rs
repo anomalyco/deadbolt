@@ -542,15 +542,18 @@ fn spawn(paths: &Paths, launch: &Launch) -> Result<(), Error> {
     Ok(())
 }
 
-/// True when no process holds the daemon lock file.
+/// True when no process holds the daemon lock file. A runtime directory
+/// that has gone (a logout clearing `/run/user/…`) took the lock with it,
+/// so there is nothing to wait for.
 fn lock_free(paths: &Paths) -> bool {
     match fs::File::options()
-        .create(true)
+        .create(false)
         .truncate(false)
         .write(true)
         .open(&paths.lock)
     {
         Ok(file) => file.try_lock().is_ok(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
         Err(_) => false,
     }
 }
@@ -741,6 +744,23 @@ mod tests {
         Launch {
             program: dir.join("our-deadbolt"),
         }
+    }
+
+    /// A runtime directory that has gone is free: `stop` must not wait out
+    /// its 15 seconds for a lock file nothing can hold.
+    #[test]
+    fn a_vanished_runtime_dir_is_lock_free() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(lock_free(&paths(&dir.path().join("gone"))));
+    }
+
+    #[test]
+    fn a_held_lock_is_not_free() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths(dir.path());
+        let held = fs::File::create(&paths.lock).unwrap();
+        held.lock().unwrap();
+        assert!(!lock_free(&paths));
     }
 
     #[test]

@@ -13,6 +13,7 @@ use tracing::warn;
 
 pub use deadbolt_engine::activity::{KEEP_SECS, Ledger, draft, ledger, reported};
 
+use super::commands::ReqCtx;
 use super::{Conversation, Daemon, caller, fail, session};
 use crate::protocol::{
     ActivityEntry, CallerClass, CallerInfo, Command, ErrorCode, Outcome, Reply, Request, Tier,
@@ -72,24 +73,26 @@ impl Daemon {
                 recorded = screened.is_err();
             }),
         };
-        let can_show_kits = caller.class != CallerClass::AutoFill;
+        let ctx = ReqCtx {
+            conv,
+            caller: &caller,
+            can_show_kits: caller.class != CallerClass::AutoFill,
+        };
         let mut result = match screened {
             Some(result) => result,
-            None => match command {
-                command @ Command::ActivityReport { .. } => self.report(&caller, command),
-                Command::Resolve { refs, purpose } => self.resolve(&caller, &refs, purpose),
-                command @ (Command::Health { .. }
-                | Command::HealthIgnore { .. }
-                | Command::BreachChecksSet { .. }) => self.health_command(command).await,
+            None => {
                 // Exporting an SSH private key asks the user each time.
-                command @ Command::ItemGet { .. } => {
-                    match self.verify_ssh_export(&caller, &command, conv).await {
-                        Ok(()) => self.clone().dispatch(command, conv, can_show_kits).await,
-                        Err(error) => Err(error),
+                let allowed = match &command {
+                    command @ Command::ItemGet { .. } => {
+                        self.verify_ssh_export(&caller, command, conv).await
                     }
+                    _ => Ok(()),
+                };
+                match allowed {
+                    Ok(()) => self.clone().dispatch(command, &ctx).await,
+                    Err(error) => Err(error),
                 }
-                command => self.clone().dispatch(command, conv, can_show_kits).await,
-            },
+            }
         };
         ledger::bound_caller(&mut caller);
         if let Ok(Reply::Status(status)) = &mut result {

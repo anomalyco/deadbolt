@@ -172,6 +172,9 @@ impl<B: Blocks> VaultDir<B> {
         if header.generation < self.next_gen {
             return Err(Error::InvalidInput("the pack names an older generation"));
         }
+        header
+            .validate_for_size(bytes.len() as u64)
+            .map_err(Error::InvalidInput)?;
         let (body, trailer) = bytes
             .split_last_chunk::<{ pack::TRAILER_LEN }>()
             .ok_or(Error::InvalidInput("not a pack"))?;

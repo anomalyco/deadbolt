@@ -95,6 +95,14 @@ pub(crate) fn field(value: &FieldValue) -> Field {
     Field::new(FieldType::parse(&value.kind), value.value.clone())
 }
 
+/// The item's own URL field values, before projecting anything else: what
+/// `site_logins` filters on, with no field or attachment cloned.
+pub(crate) fn url_values(state: &ItemState) -> impl Iterator<Item = &str> {
+    fields(state)
+        .filter(|(_, value)| value.kind == FieldType::Url.as_str())
+        .map(|(_, value)| value.value.as_str())
+}
+
 /// Projects one item from its registers.
 pub(crate) fn item(id: ItemId, state: &ItemState) -> Item {
     let mut out = Item {

@@ -233,6 +233,7 @@ pub(super) mod tests {
 
     use deadbolt_core::passkeys as shared;
 
+    use super::super::commands::ReqCtx;
     use super::super::session::{Loaded, hex, unhex};
     use super::*;
     use crate::protocol::ErrorCode;
@@ -718,7 +719,13 @@ pub(super) mod tests {
             };
             *f.daemon.biometric_hook.lock().unwrap() =
                 Some(Arc::new(|_| Err(biometric::UnlockError::Cancelled)));
-            assert!(f.daemon.clone().run(remove(), &conv, true).await.is_err());
+            assert!(
+                f.daemon
+                    .clone()
+                    .run(remove(), &ReqCtx::for_tests(&conv))
+                    .await
+                    .is_err()
+            );
             assert_eq!(count(&f.daemon), 1);
             let key = f.key;
             let calls = Arc::new(AtomicUsize::new(0));
@@ -727,7 +734,11 @@ pub(super) mod tests {
                 seen.fetch_add(1, Ordering::SeqCst);
                 Ok(Zeroizing::new(key))
             }));
-            f.daemon.clone().run(remove(), &conv, true).await.unwrap();
+            f.daemon
+                .clone()
+                .run(remove(), &ReqCtx::for_tests(&conv))
+                .await
+                .unwrap();
             assert_eq!(calls.load(Ordering::SeqCst), 1);
             assert_eq!(count(&f.daemon), 0);
         }
@@ -773,8 +784,7 @@ pub(super) mod tests {
                             vault: Some(made.passkey.vault),
                             query: vec![made.passkey.item],
                         },
-                        &conv,
-                        true,
+                        &ReqCtx::for_tests(&conv),
                     )
                     .await;
                 assert_eq!(removed.is_err(), vanished);

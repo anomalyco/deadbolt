@@ -44,6 +44,47 @@ fn written() -> (MemBlocks, pack::PackSummary) {
     (blocks, summary)
 }
 
+/// The header's structure is checked against the file's size before a
+/// record is read, by a reader and by installing a pack sealed elsewhere.
+#[test]
+fn a_header_that_does_not_fit_the_pack_is_refused() {
+    let (_blocks, summary) = written();
+    let header = summary.header;
+    assert!(header.validate_for_size(summary.len).is_ok());
+    assert_eq!(
+        header.validate_for_size(TRAILER_LEN as u64),
+        Err("too short")
+    );
+    for bad in [
+        PackHeader {
+            index_off: 0,
+            ..header
+        },
+        PackHeader {
+            index_len: 0,
+            ..header
+        },
+        PackHeader {
+            record_count: 1,
+            ..header
+        },
+        PackHeader {
+            record_count: header.record_count + 1,
+            ..header
+        },
+        PackHeader {
+            index_off: summary.len,
+            ..header
+        },
+    ] {
+        assert_eq!(
+            bad.validate_for_size(summary.len),
+            Err("bad header"),
+            "{bad:?}"
+        );
+    }
+}
+
 #[test]
 fn the_header_is_fixed_and_names_the_pack() {
     let (blocks, summary) = written();

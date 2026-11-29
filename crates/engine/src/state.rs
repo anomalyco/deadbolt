@@ -588,6 +588,12 @@ impl Engine {
         self.vaults.get(id)
     }
 
+    /// The vault, or the error a step gets when it has gone since the step
+    /// before: a vault may be locked or dropped across an `await`.
+    pub fn held_vault(&self, id: &VaultId) -> Result<&Vault> {
+        self.held(id).context("vault not held")
+    }
+
     /// Whether a held vault other than `except` is named `name`. An
     /// unavailable one goes by its id, which is never a valid name.
     pub fn name_taken(&self, name: &str, except: Option<VaultId>) -> bool {

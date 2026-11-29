@@ -533,6 +533,26 @@ fn run_main() -> ExitCode {
     }
 }
 
+/// Whether `--vault` names what `command` acts on. Every other command
+/// refuses it, so a vault given by mistake is an error rather than silently
+/// dropped.
+fn takes_vault(command: &Commands) -> bool {
+    match command {
+        Commands::Item(_)
+        | Commands::Import { .. }
+        | Commands::Status { .. }
+        | Commands::Remote(_)
+        | Commands::Recovery(_)
+        | Commands::Sync
+        | Commands::Approve { .. }
+        | Commands::Devices(_)
+        | Commands::Health(_)
+        | Commands::Vault(VaultCommand::ConfirmReinstated { .. }) => true,
+        Commands::Send(args) => !args.manages(),
+        _ => false,
+    }
+}
+
 /// Whether `command` may end with the daemon's update notice: not the
 /// daemon, hosts and helpers other programs run, `update` (which says it
 /// itself), `debug watch`, the app, `run`, whose output is its program's, or
@@ -563,44 +583,14 @@ async fn run(cli: Cli) -> Result<ExitCode> {
     let paths = Paths::get();
     let from_stdin = cli.passphrase_stdin;
     let vault = cli.vault;
-    if vault.is_some()
-        && (matches!(
-            cli.command,
-            Commands::Init { .. }
-                | Commands::Join { .. }
-                | Commands::Recover(_)
-                | Commands::Unlock { .. }
-                | Commands::Lock
-                | Commands::Debug(_)
-                | Commands::Activity { .. }
-                | Commands::Daemon
-                | Commands::OldDaemon
-                | Commands::TouchId { .. }
-                | Commands::Run(_)
-                | Commands::Inject(_)
-                | Commands::Read(_)
-                | Commands::Vault(_)
-                | Commands::App
-                | Commands::Desktop(_)
-                | Commands::Browser(_)
-                | Commands::BrowserHost { .. }
-                | Commands::Update(_)
-                | Commands::Receive(_)
-                | Commands::Mcp
-        ) || matches!(&cli.command, Commands::Send(args) if args.manages()))
-    {
+    if vault.is_some() && !takes_vault(&cli.command) {
         bail!("--vault does not apply to this command");
     }
     caller::install();
     match cli.command {
         // DELETABLE(v1-migrate)
         #[cfg(feature = "v1-migrate")]
-        Commands::Migrate { json } => {
-            if vault.is_some() {
-                bail!("--vault does not apply to this command");
-            }
-            migrate::run(&paths, json, from_stdin).await?;
-        }
+        Commands::Migrate { json } => migrate::run(&paths, json, from_stdin).await?,
         Commands::Send(args) => return send::send(&paths, args, vault, from_stdin).await,
         Commands::Receive(args) => return receive::run(args).await,
         Commands::Mcp => mcp::run(&paths).await?,
