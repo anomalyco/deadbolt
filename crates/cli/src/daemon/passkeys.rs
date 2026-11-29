@@ -4,11 +4,13 @@
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Result, anyhow};
+use deadbolt_client::telemetry;
 #[cfg(test)]
 use zeroize::Zeroizing;
 
 pub use deadbolt_engine::passkeys::*;
 
+use super::commands::finish;
 use super::session;
 use super::{Conversation, Daemon, biometric};
 use crate::config::Config;
@@ -98,7 +100,11 @@ impl Daemon {
                 let reason = format!("save a passkey for {}", new.rp_id);
                 let verified = self.verify_user(conv, verify, &reason, passphrase).await?;
                 let now = i64::try_from(session::now()).unwrap_or(i64::MAX);
-                let made = self.with(|s| create_passkey(s, &new, verified, now))?;
+                let mut sign = telemetry::child("daemon.passkey.sign");
+                let made = self.with(|s| create_passkey(s, &new, verified, now));
+                finish(&mut sign, &made);
+                sign.end();
+                let made = made?;
                 self.sync_now.notify_one();
                 Ok(Reply::PasskeyCreated {
                     passkey: made.passkey,
@@ -123,8 +129,11 @@ impl Daemon {
                 self.with(|s| find(s, &passkey, &rp).map(drop))?;
                 let reason = format!("sign in to {rp} with a passkey");
                 let verified = self.verify_user(conv, verify, &reason, passphrase).await?;
-                let signed =
-                    self.with(|s| sign(s, &origin, &rp, &passkey, &challenge, verified))?;
+                let mut span = telemetry::child("daemon.passkey.sign");
+                let signed = self.with(|s| sign(s, &origin, &rp, &passkey, &challenge, verified));
+                finish(&mut span, &signed);
+                span.end();
+                let signed = signed?;
                 Ok(Reply::PasskeyAssertion {
                     credential_id: signed.credential_id,
                     client_data_json: signed.client_data_json,
@@ -162,6 +171,24 @@ impl Daemon {
     /// offer; an error if the site requires it then, if the passphrase is
     /// wrong, if the user cancels, or if the client hangs up.
     pub(super) async fn verify_user(
+        &self,
+        conv: &Conversation,
+        verify: Verify,
+        reason: &str,
+        passphrase: Option<Secret>,
+    ) -> Result<bool> {
+        // The user's wait (Touch ID, or the passphrase's KDF) has its own
+        // span under the command's, and never names the site.
+        let mut span = telemetry::child("daemon.passkey.verify");
+        let result = self
+            .verify_user_inner(conv, verify, reason, passphrase)
+            .await;
+        finish(&mut span, &result);
+        span.end();
+        result
+    }
+
+    async fn verify_user_inner(
         &self,
         conv: &Conversation,
         verify: Verify,

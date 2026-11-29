@@ -223,6 +223,8 @@ pub(super) fn status(unlocked: bool) -> Status {
             error: None,
         }],
         peers_online: 1,
+        telemetry_endpoint: None,
+        telemetry_dropped: 0,
         peers: 1,
         touch_id_available: false,
         touch_id_enabled: false,

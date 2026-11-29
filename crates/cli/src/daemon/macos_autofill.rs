@@ -54,6 +54,16 @@ pub enum SocketKind {
     AutoFill,
 }
 
+impl SocketKind {
+    /// The socket's fixed name, for a log line or a span attribute.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Control => "control",
+            Self::AutoFill => "autofill",
+        }
+    }
+}
+
 /// Binds the macOS AutoFill socket inside `container` (`0700`, owned by this
 /// user, never a symlink) as `<container>/s` (`0600`).
 pub fn bind_in(container: &Path) -> Result<(UnixListener, PathBuf)> {

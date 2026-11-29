@@ -165,7 +165,7 @@ impl From<anyhow::Error> for Refusal {
             ) => Code::Failed,
             None if matches!(
                 error.downcast_ref::<deadbolt_client::Error>(),
-                Some(deadbolt_client::Error::Connect(_))
+                Some(deadbolt_client::Error::Connect(..))
             ) =>
             {
                 return Self {

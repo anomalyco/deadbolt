@@ -4,6 +4,7 @@
 //! $DEADBOLT_HOME or $XDG_DATA_HOME/deadbolt       the sealed store (device/, v/<vault>/)
 //! $XDG_CONFIG_HOME/deadbolt/config.toml           settings (see config.rs)
 //! $XDG_STATE_HOME/deadbolt<suffix>/daemon.log     daemon log
+//! $XDG_STATE_HOME/deadbolt<suffix>/deadbolt-ui.log  the app's log
 //! $XDG_RUNTIME_DIR/deadbolt<suffix>/daemon.sock   control socket (0600, dir 0700)
 //! $XDG_RUNTIME_DIR/deadbolt<suffix>/daemon.lock   single-instance lock
 //! ```
@@ -39,6 +40,12 @@ pub struct Paths {
 impl Paths {
     pub fn get() -> Self {
         Self::from_vars(|name| env::var_os(name))
+    }
+
+    /// The desktop app's log, beside the daemon's: both are `0600` and
+    /// rotate at 8 MiB ([crate::log]).
+    pub fn ui_log(&self) -> PathBuf {
+        self.log.with_file_name("deadbolt-ui.log")
     }
 
     /// Where the browser extension's recordings (Record) are logged,

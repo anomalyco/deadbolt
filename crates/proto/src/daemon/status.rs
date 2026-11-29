@@ -64,6 +64,14 @@ pub struct Status {
     /// check; `deadbolt update` installs it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update: Option<UpdateInfo>,
+    /// Where the daemon posts OTLP traces (loopback only), when telemetry
+    /// is on. Additive: older builds don't send it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telemetry_endpoint: Option<String>,
+    /// Spans the daemon dropped: its queue was full, or the collector
+    /// couldn't be reached.
+    #[serde(default)]
+    pub telemetry_dropped: u64,
 }
 
 /// A newer Deadbolt the daemon's background check found (docs/releasing.md,

@@ -13,14 +13,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
+use deadbolt_client::telemetry::{self, Ctx, Span};
 use deadbolt_core::{DeviceId, VaultId};
 use deadbolt_net::application;
 use deadbolt_net::{Blob, HandlerError, PeerId, SyncHandler};
 use tokio::task::JoinSet;
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
 
-use super::Daemon;
 use super::session::{Addr, Loaded};
+use super::{Daemon, short_id};
 use crate::protocol::PeerSync;
 
 pub const SYNC_INTERVAL: Duration = Duration::from_secs(30);
@@ -158,14 +159,33 @@ pub(super) fn barrier_complete<Id: Eq + std::hash::Hash + Ord>(
     })
 }
 
+/// Why one peer's attempt didn't complete: a fixed kind for the log (a
+/// message can name an address, which is nobody's business but this device's)
+/// and the sentence a person reads.
+#[derive(Debug)]
+struct Failure {
+    kind: &'static str,
+    message: String,
+}
+
+impl Failure {
+    fn new(kind: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            kind,
+            message: message.into(),
+        }
+    }
+}
+
 /// The dial and exchange share one deadline. A remote membership refusal is a
 /// completed contact; other post-connect errors leave the round interrupted.
 async fn attempt<C, F, T>(
+    peer: &str,
     connect: impl Fn() -> F,
     exchange: impl Fn(C) -> T,
 ) -> (
     Attempt,
-    std::result::Result<deadbolt_net::SyncOutcome, String>,
+    std::result::Result<deadbolt_net::SyncOutcome, Failure>,
 )
 where
     F: Future<Output = deadbolt_net::Result<C>>,
@@ -186,10 +206,26 @@ where
             }
             // A peer at its inbound limit refuses the dial: it is there, so retry it.
             Ok(Err(error @ deadbolt_net::Error::Rejected(_))) => {
-                return (Attempt::Interrupted, Err(error.to_string()));
+                return (
+                    Attempt::Interrupted,
+                    Err(Failure::new("rejected", error.to_string())),
+                );
             }
-            Ok(Err(error)) => return (Attempt::Unreachable, Err(error.to_string())),
-            Err(_) => return (Attempt::Unreachable, Err("dial timed out".into())),
+            Ok(Err(error)) => {
+                return (
+                    Attempt::Unreachable,
+                    Err(Failure::new("dial", error.to_string())),
+                );
+            }
+            Err(_) => {
+                return (
+                    Attempt::Unreachable,
+                    Err(Failure::new(
+                        "dial-timeout",
+                        format!("{peer}: dial timed out after {}s", SYNC_TIMEOUT.as_secs()),
+                    )),
+                );
+            }
         };
         match tokio::time::timeout_at(deadline, exchange(conn)).await {
             Ok(Ok(outcome)) => return (Attempt::Complete, Ok(outcome)),
@@ -198,15 +234,34 @@ where
                 continue;
             }
             Ok(Err(error @ deadbolt_net::Error::MembershipRejected(_))) => {
-                return (Attempt::Complete, Err(error.to_string()));
+                return (
+                    Attempt::Complete,
+                    Err(Failure::new("refused", error.to_string())),
+                );
             }
             // The peer answered and its handler refused: re-dialing the same
             // peer only stalls the startup barrier for a deterministic answer.
             Ok(Err(error @ deadbolt_net::Error::Remote(_))) => {
-                return (Attempt::Complete, Err(error.to_string()));
+                return (
+                    Attempt::Complete,
+                    Err(Failure::new("refused", error.to_string())),
+                );
             }
-            Ok(Err(error)) => return (Attempt::Interrupted, Err(error.to_string())),
-            Err(_) => return (Attempt::Interrupted, Err("sync timed out".into())),
+            Ok(Err(error)) => {
+                return (
+                    Attempt::Interrupted,
+                    Err(Failure::new("sync", error.to_string())),
+                );
+            }
+            Err(_) => {
+                return (
+                    Attempt::Interrupted,
+                    Err(Failure::new(
+                        "sync-timeout",
+                        format!("{peer}: sync timed out after {}s", SYNC_TIMEOUT.as_secs()),
+                    )),
+                );
+            }
         }
     }
 }
@@ -235,9 +290,56 @@ pub async fn sync_all(daemon: &Arc<Daemon>, only: Option<VaultId>) -> Result<Vec
     Ok(sync_round(daemon, only).await?.0)
 }
 
+/// One round with its own span and one line about how it went: peers,
+/// outcomes and the time it took, never a vault's name or an address.
 async fn sync_round(
     daemon: &Arc<Daemon>,
     only: Option<VaultId>,
+) -> Result<(Vec<PeerSync>, BTreeMap<DeviceId, Attempt>)> {
+    let mut span = telemetry::child("daemon.sync.round");
+    let started = std::time::Instant::now();
+    let result = sync_round_inner(daemon, only, span.ctx()).await;
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+    match &result {
+        Ok((peers, _)) => {
+            let ok = peers.iter().filter(|peer| peer.error.is_none()).count();
+            let failed = peers.len() - ok;
+            span.set("targets", peers.len());
+            span.set("ok", ok);
+            span.set("failed", failed);
+            span.set("elapsed_ms", elapsed_ms);
+            let exchanged: usize = peers.iter().map(|peer| peer.sent + peer.received).sum();
+            span.set("exchanged", exchanged);
+            span.ok();
+            if failed > 0 {
+                warn!(
+                    targets = peers.len(),
+                    ok, failed, elapsed_ms, "sync round finished"
+                );
+            } else if exchanged > 0 {
+                // A quiet round has nothing to say; one that moved frames
+                // does, and the log stays readable over months.
+                info!(
+                    targets = peers.len(),
+                    ok, exchanged, elapsed_ms, "sync round finished"
+                );
+            } else {
+                debug!(targets = peers.len(), ok, elapsed_ms, "sync round finished");
+            }
+        }
+        Err(error) => {
+            span.fail(Some(crate::daemon::error_code(error)));
+            warn!(elapsed_ms, "sync round failed");
+        }
+    }
+    span.end();
+    result
+}
+
+async fn sync_round_inner(
+    daemon: &Arc<Daemon>,
+    only: Option<VaultId>,
+    parent: Option<Ctx>,
 ) -> Result<(Vec<PeerSync>, BTreeMap<DeviceId, Attempt>)> {
     let (node, targets) = daemon.with(|s| {
         let peers = match only {
@@ -254,13 +356,28 @@ async fn sync_round(
     let mut tasks = JoinSet::new();
     for (id, addr) in targets {
         let node = node.clone();
+        let peer = short_id(id);
         tasks.spawn(async move {
+            // One span per peer, under the round's.
+            let mut span = parent.map_or_else(
+                || Span::root("daemon.sync.peer"),
+                |parent| Span::child_of(parent, "daemon.sync.peer"),
+            );
             // A member whose card hasn't arrived has no transport key to dial.
             let Some(addr) = addr else {
-                let error = "no device card yet, so no transport key to dial".to_owned();
-                return (id, Attempt::Unreachable, Err(error));
+                span.fail(Some("no-card"));
+                span.end();
+                return (
+                    id,
+                    Attempt::Unreachable,
+                    Err(Failure::new(
+                        "no-card",
+                        "no device card yet, so no transport key to dial",
+                    )),
+                );
             };
             let (attempt, result) = attempt(
+                &peer,
                 || node.connect(addr.clone()),
                 |conn| async move {
                     let result = conn.sync().await;
@@ -269,6 +386,15 @@ async fn sync_round(
                 },
             )
             .await;
+            match &result {
+                Ok(outcome) => {
+                    span.set("sent", outcome.sent);
+                    span.set("received", outcome.received);
+                    span.ok();
+                }
+                Err(failure) => span.fail(Some(failure.kind)),
+            }
+            span.end();
             (id, attempt, result)
         });
     }
@@ -300,9 +426,12 @@ async fn sync_round(
                     .values()
                     .any(|v| v.is_member(&s.id) && v.is_member(&peer));
                 let result = match result {
-                    Ok(_) if !shares && !removed.is_empty() => Err(format!(
-                        "rejected: this device was removed from {}",
-                        removed.join(", ")
+                    Ok(_) if !shares && !removed.is_empty() => Err(Failure::new(
+                        "removed",
+                        format!(
+                            "rejected: this device was removed from {}",
+                            removed.join(", ")
+                        ),
                     )),
                     result => result,
                 };
@@ -313,13 +442,19 @@ async fn sync_round(
                         received: outcome.received,
                         error: None,
                     },
-                    Err(error) => {
-                        debug!(peer = %device.id, "sync failed: {error}");
+                    Err(failure) => {
+                        // The peer's short id and a fixed kind: the message
+                        // itself can name an address, and a vault's name.
+                        warn!(
+                            peer = short_id(&device.id),
+                            kind = failure.kind,
+                            "sync with a peer failed"
+                        );
                         PeerSync {
                             device,
                             sent: 0,
                             received: 0,
-                            error: Some(error),
+                            error: Some(failure.message),
                         }
                     }
                 }
@@ -377,6 +512,12 @@ mod tests {
     use deadbolt_core::v2::{Frame, LogKind};
     use deadbolt_core::{Field, FieldType, Vault, VaultId};
 
+    /// A peer's log line carries the start of its id, never the whole one.
+    #[test]
+    fn a_peer_id_is_short_in_a_log_line() {
+        assert_eq!(short_id(DeviceId::from_bytes([0xab; 32])), "abababab");
+    }
+
     #[test]
     fn startup_requires_attempts_for_current_and_newly_discovered_peers() {
         assert!(!barrier_complete(
@@ -411,35 +552,49 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn dial_failures_and_timeouts_are_unreachable_but_exchange_failures_are_not() {
         let failed_dial = attempt(
+            "peer",
             || async { Err::<(), _>(deadbolt_net::Error::Connect("offline".into())) },
             |_| async { Ok(outcome()) },
         )
         .await;
         assert_eq!(failed_dial.0, Attempt::Unreachable);
+        assert_eq!(failed_dial.1.unwrap_err().kind, "dial");
         let dial_timeout = attempt(
+            "peer",
             std::future::pending::<deadbolt_net::Result<()>>,
             |_| async { Ok(outcome()) },
         )
         .await;
         assert_eq!(dial_timeout.0, Attempt::Unreachable);
+        let timed_out = dial_timeout.1.unwrap_err();
+        assert_eq!(timed_out.kind, "dial-timeout");
+        assert!(
+            timed_out.message.starts_with("peer: dial timed out"),
+            "{}",
+            timed_out.message
+        );
         let busy_dial = attempt(
+            "peer",
             || async { Err::<(), _>(deadbolt_net::Error::Rejected("too many connections".into())) },
             |_| async { Ok(outcome()) },
         )
         .await;
         assert_eq!(busy_dial.0, Attempt::Interrupted);
         let failed_exchange = attempt(
+            "peer",
             || async { Ok(()) },
             |_| async { Err(deadbolt_net::Error::Closed("broken stream".into())) },
         )
         .await;
         assert_eq!(failed_exchange.0, Attempt::Interrupted);
-        let exchange_timeout = attempt(|| async { Ok(()) }, |_| std::future::pending()).await;
+        let exchange_timeout =
+            attempt("peer", || async { Ok(()) }, |_| std::future::pending()).await;
         assert_eq!(exchange_timeout.0, Attempt::Interrupted);
         // A reset lost the peer's reason: one fresh dial asks again, and never
         // a third, so a peer that's really gone still ends the attempt.
         let dials = std::cell::Cell::new(0);
         let retried = attempt(
+            "peer",
             || {
                 dials.set(dials.get() + 1);
                 async { Err::<(), _>(deadbolt_net::Error::Reset) }
@@ -451,6 +606,7 @@ mod tests {
         assert_eq!(retried.0, Attempt::Unreachable);
         let resets = std::cell::Cell::new(0);
         let twice = attempt(
+            "peer",
             || async { Ok(()) },
             |_| {
                 resets.set(resets.get() + 1);
@@ -465,6 +621,7 @@ mod tests {
     #[tokio::test]
     async fn remote_membership_refusal_completes_startup_contact() {
         let (result, error) = attempt(
+            "peer",
             || async { Ok(()) },
             |_| async {
                 Err(deadbolt_net::Error::MembershipRejected(
@@ -480,6 +637,7 @@ mod tests {
             &BTreeMap::from([([1; 32], result)]),
         ));
         let (result, _) = attempt(
+            "peer",
             || async { Ok(()) },
             |_| async { Err(deadbolt_net::Error::Rejected("pairing unavailable".into())) },
         )
@@ -488,6 +646,7 @@ mod tests {
         // The peer answered and its handler refused: a third kind of refusal,
         // as final as a membership one.
         let (result, error) = attempt(
+            "peer",
             || async { Ok(()) },
             |_| async { Err(deadbolt_net::Error::Remote("not a member".into())) },
         )

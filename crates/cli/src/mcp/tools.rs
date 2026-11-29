@@ -311,7 +311,7 @@ fn daemon_failure(error: anyhow::Error) -> Failure {
         Some(code) => (code.name(), format!("{error:#}")),
         None if error
             .downcast_ref::<deadbolt_client::Error>()
-            .is_some_and(|e| matches!(e, deadbolt_client::Error::Connect(_))) =>
+            .is_some_and(|e| matches!(e, deadbolt_client::Error::Connect(..))) =>
         {
             (
                 "not-running",

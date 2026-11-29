@@ -22,6 +22,10 @@
 //! # (default 30).
 //! clipboard_clear_secs = 30
 //!
+//! # Post OTLP traces to a local Motel collector at 127.0.0.1:27686, never
+//! # off this computer (default false). `deadbolt debug telemetry on` sets it.
+//! telemetry = true
+//!
 //! # Unpacked copies of the browser extension that `deadbolt update` keeps
 //! # current (`deadbolt browser install --extension-dir <dir>` adds one,
 //! # `deadbolt browser uninstall --extension-dir <dir>` removes it).
@@ -34,10 +38,12 @@
 //! the one source of truth for the CLI, the app's windows and the daemon: no
 //! client keeps its own copy.
 
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
+use deadbolt_client::telemetry;
 use serde::{Deserialize, Serialize};
 
 /// How long a copied secret stays on the clipboard by default, in seconds.
@@ -149,6 +155,10 @@ pub struct Config {
     /// How long a copied secret stays on the clipboard, 10 to 300 seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clipboard_clear_secs: Option<u64>,
+    /// Post OTLP traces to the loopback Motel collector. Only labels,
+    /// counts, flags and durations: never a value anyone stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telemetry: Option<bool>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extensions: Vec<ExtensionDir>,
 }
@@ -233,12 +243,30 @@ impl Config {
         self.breach_checks.unwrap_or(false)
     }
 
+    /// Whether traces go to the loopback Motel collector (`telemetry = true`).
+    pub fn telemetry(&self) -> bool {
+        self.telemetry.unwrap_or(false)
+    }
+
     /// How long a copied secret stays on the clipboard, in seconds, within
     /// the bounds a file edited by hand may step outside.
     pub fn clipboard_clear_secs(&self) -> u64 {
         self.clipboard_clear_secs
             .unwrap_or(CLIPBOARD_CLEAR_DEFAULT_SECS)
             .clamp(CLIPBOARD_CLEAR_MIN_SECS, CLIPBOARD_CLEAR_MAX_SECS)
+    }
+}
+
+/// Where this process posts OTLP traces. `setting` is
+/// `OTEL_EXPORTER_OTLP_ENDPOINT` when the environment has one: it wins,
+/// and a value that isn't a loopback collector turns telemetry off rather
+/// than sending a trace anywhere else. Without one, `config.toml`'s
+/// `telemetry = true` posts to the loopback Motel default.
+pub fn telemetry_endpoint(config: &Config, setting: Option<&str>) -> Option<SocketAddr> {
+    match setting {
+        Some(setting) => telemetry::endpoint(setting),
+        None if config.telemetry() => telemetry::endpoint(telemetry::LOOPBACK_DEFAULT),
+        None => None,
     }
 }
 
@@ -250,6 +278,12 @@ pub fn set_touch_id(path: &Path, enabled: bool) -> Result<()> {
 /// Updates `breach_checks` in `path` (`config.toml`), preserving other settings.
 pub fn set_breach_checks(path: &Path, enabled: bool) -> Result<()> {
     change(path, |cfg| cfg.breach_checks = Some(enabled))
+}
+
+/// Updates `telemetry` in `path` (`config.toml`), preserving other settings.
+/// A running daemon reads it when it next starts.
+pub fn set_telemetry(path: &Path, enabled: bool) -> Result<()> {
+    change(path, |cfg| cfg.telemetry = Some(enabled))
 }
 
 /// Changes what Settings holds: the idle timeout (`Some(0)` never locks),
@@ -462,6 +496,42 @@ mod tests {
             Config::load(&path).unwrap().unlock_timeout().unwrap(),
             Some(Duration::from_secs(8 * 3600))
         );
+    }
+
+    /// Traces only ever go to a collector on this computer, whether the
+    /// setting came from `config.toml` or the environment, and off is off.
+    #[test]
+    fn traces_only_ever_go_to_loopback() {
+        let local = telemetry::endpoint("http://127.0.0.1:4318");
+        let default = telemetry::endpoint(telemetry::LOOPBACK_DEFAULT);
+        assert_eq!(telemetry_endpoint(&Config::default(), None), None);
+        assert_eq!(
+            telemetry_endpoint(&Config::parse("telemetry = false").unwrap(), None),
+            None
+        );
+        assert_eq!(
+            telemetry_endpoint(&Config::parse("telemetry = true").unwrap(), None),
+            default
+        );
+        // The environment wins, and only a loopback collector is taken.
+        assert_eq!(
+            telemetry_endpoint(&Config::default(), Some("http://127.0.0.1:4318")),
+            local
+        );
+        for off in ["0", "http://10.0.0.2:4318", "https://otel.example.com"] {
+            assert_eq!(
+                telemetry_endpoint(&Config::default(), Some(off)),
+                None,
+                "{off:?}"
+            );
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("deadbolt/config.toml");
+        set_telemetry(&path, true).unwrap();
+        assert!(Config::load(&path).unwrap().telemetry());
+        set_telemetry(&path, false).unwrap();
+        assert!(!Config::load(&path).unwrap().telemetry());
     }
 
     #[test]

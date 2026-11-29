@@ -9,10 +9,16 @@
 //!
 //! Callers only push finished spans onto a bounded channel, dropping them
 //! when it's full; the exporter batches them and drops a batch nothing
-//! listens for. [`capture`] collects one thread's spans instead, for tests.
+//! listens for. Every dropped span is counted ([`dropped`]), so a
+//! collector that isn't running shows as a number rather than silence.
+//! [`capture`] collects one thread's spans instead, for tests.
+//!
+//! A span's [`Ctx`] crosses threads and processes: [`scope`] makes one the
+//! current task's, and a request carries it to the daemon ([`Span::child_of`]).
 
 use std::cell::RefCell;
 use std::collections::hash_map::RandomState;
+use std::future::Future;
 use std::hash::{BuildHasher, Hasher};
 use std::io::{Read as _, Write as _};
 use std::net::{SocketAddr, TcpStream};
@@ -102,11 +108,24 @@ impl Value {
     }
 }
 
-/// A span's place in its trace, for starting a child on another thread.
+/// A span's place in its trace, for starting a child on another thread or
+/// in another process.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Ctx {
     trace: u128,
     span: u64,
+}
+
+impl Ctx {
+    /// A place rebuilt from its ids, as another process sent them.
+    pub fn from_parts(trace: u128, span: u64) -> Self {
+        Self { trace, span }
+    }
+
+    /// The trace and span ids.
+    pub fn parts(self) -> (u128, u64) {
+        (self.trace, self.span)
+    }
 }
 
 /// One timed operation. Inert when telemetry is off: nothing is allocated
@@ -284,6 +303,78 @@ thread_local! {
     static CAPTURE: RefCell<Option<Vec<Json>>> = const { RefCell::new(None) };
 }
 
+tokio::task_local! {
+    /// The span this task's work belongs to (`scope`), which the daemon's
+    /// spans hang from and a request carries on the wire.
+    static CURRENT: Ctx;
+}
+
+/// The span this task (or thread) sits under, when [`scope`] set one.
+pub fn current() -> Option<Ctx> {
+    CURRENT.try_with(|ctx| *ctx).ok()
+}
+
+/// Runs `f` under `ctx`, so spans made inside it are its children and a
+/// request carries its place to the daemon. `None` sets nothing: a span
+/// made inside is a root of its own.
+pub async fn scope<F: Future>(ctx: Option<Ctx>, f: F) -> F::Output {
+    match ctx {
+        Some(ctx) => CURRENT.scope(ctx, f).await,
+        None => f.await,
+    }
+}
+
+/// A span under the current one ([`current`]), or a root when there is none.
+/// For a slow or failing step worth its own timing.
+pub fn child(name: &'static str) -> Span {
+    match current() {
+        Some(ctx) => Span::child_of(ctx, name),
+        None => Span::root(name),
+    }
+}
+
+/// A stage's span, ended when the stage goes out of scope: for a step that
+/// can leave early with `?`. [`Stage::ok`] or [`Stage::fail`] says how it
+/// went; dropped without either, it records a failure with `aborted`, so a
+/// stage that never finished is never mistaken for one that did.
+#[must_use = "a stage ends its span when it drops"]
+pub struct Stage(Option<Span>);
+
+impl Stage {
+    pub fn new(name: &'static str) -> Self {
+        Self(Some(child(name)))
+    }
+
+    pub fn set(&mut self, key: &'static str, value: impl Into<Value>) -> &mut Self {
+        if let Some(span) = &mut self.0 {
+            span.set(key, value);
+        }
+        self
+    }
+
+    /// The stage finished the way it meant to.
+    pub fn ok(&mut self) {
+        if let Some(mut span) = self.0.take() {
+            span.ok();
+            span.end();
+        }
+    }
+
+    /// The stage failed, with a fixed code rather than an error's message.
+    pub fn fail(&mut self, code: &'static str) {
+        if let Some(mut span) = self.0.take() {
+            span.fail(Some(code));
+            span.end();
+        }
+    }
+}
+
+impl Drop for Stage {
+    fn drop(&mut self) {
+        self.fail("aborted");
+    }
+}
+
 /// Runs `f` with this thread's spans collected instead of sent, and returns
 /// them as OTLP JSON spans. Spans start recording inside it even when
 /// telemetry is off.
@@ -327,8 +418,22 @@ pub fn endpoint(setting: &str) -> Option<SocketAddr> {
 
 static EXPORTER: OnceLock<Option<Exporter>> = OnceLock::new();
 
+/// Spans this process dropped: the queue was full, the exporter thread
+/// gone, or the collector unreachable. A number a person can read.
+static DROPPED: AtomicU64 = AtomicU64::new(0);
+
 fn exporter() -> Option<&'static Exporter> {
     EXPORTER.get().and_then(Option::as_ref)
+}
+
+/// How many spans this process dropped so far ([DROPPED]).
+pub fn dropped() -> u64 {
+    DROPPED.load(Ordering::Relaxed)
+}
+
+/// Where this process posts traces, when telemetry is on.
+pub fn active_endpoint() -> Option<SocketAddr> {
+    exporter().map(|exporter| exporter.to)
 }
 
 /// Names this process's service and where its spans go. `None` leaves
@@ -353,6 +458,8 @@ enum Message {
 /// The background thread that posts spans, and the way to it.
 struct Exporter {
     queue: SyncSender<Message>,
+    /// Where it posts, for [`active_endpoint`].
+    to: SocketAddr,
 }
 
 impl Exporter {
@@ -367,12 +474,17 @@ impl Exporter {
             .name("otel-export".into())
             .spawn(move || export(&receive, service, &resource, to))
             .ok()?;
-        Some(Self { queue: send })
+        Some(Self { queue: send, to })
     }
 
-    /// Queues a span, or drops it when the queue is full.
+    /// Queues a span, or drops and counts it when the queue is full or the
+    /// exporter thread has gone.
     fn send(&self, span: Json) {
-        drop(self.queue.try_send(Message::Span(span)));
+        if let Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) =
+            self.queue.try_send(Message::Span(span))
+        {
+            let _ = DROPPED.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     /// Whether the exporter posted (or dropped) everything queued before
@@ -408,7 +520,10 @@ fn export(queue: &Receiver<Message>, service: &str, resource: &Json, to: SocketA
             }
         }
         if !spans.is_empty() {
-            post(to, &payload(service, resource, spans));
+            let count = spans.len();
+            if !post(to, &payload(service, resource, spans)) {
+                let _ = DROPPED.fetch_add(count as u64, Ordering::Relaxed);
+            }
         }
         for done in flushes {
             done.send(()).unwrap_or_default();
@@ -427,10 +542,12 @@ fn payload(service: &str, resource: &Json, spans: Vec<Json>) -> String {
     .to_string()
 }
 
-/// One HTTP/1.1 POST; a refused or slow connection drops the batch.
-fn post(to: SocketAddr, body: &str) {
+/// One HTTP/1.1 POST; false when the collector refused it (a refused or
+/// slow connection, a write that failed, a status that isn't 2xx), so the
+/// batch is counted dropped.
+fn post(to: SocketAddr, body: &str) -> bool {
     let Ok(mut stream) = TcpStream::connect_timeout(&to, CONNECT_TIMEOUT) else {
-        return;
+        return false;
     };
     drop(stream.set_write_timeout(Some(IO_TIMEOUT)));
     drop(stream.set_read_timeout(Some(IO_TIMEOUT)));
@@ -441,11 +558,17 @@ fn post(to: SocketAddr, body: &str) {
     if stream
         .write_all(head.as_bytes())
         .and_then(|()| stream.write_all(body.as_bytes()))
-        .is_ok()
+        .is_err()
     {
-        // Wait for the collector's status line, so a flush means received.
-        drop(stream.read(&mut [0; 256]));
+        return false;
     }
+    // Wait for the collector's status line, so a flush means received: a
+    // 500, an error body or a close before one counts the batch dropped.
+    let mut buf = [0u8; 256];
+    matches!(
+        stream.read(&mut buf),
+        Ok(n) if buf[..n].starts_with(b"HTTP/1.1 2") || buf[..n].starts_with(b"HTTP/1.0 2")
+    )
 }
 
 #[cfg(test)]
@@ -497,12 +620,93 @@ mod tests {
         start("deadbolt-test", "0", None);
         assert!(EXPORTER.get().is_some_and(Option::is_none));
         assert!(!on());
+        assert!(active_endpoint().is_none());
         let span = Span::root("idle").attr("count", 3u32);
         assert!(!span.is_recording());
         assert!(span.ctx().is_none());
         assert!(!span.child("inner").is_recording());
         span.end();
         flush();
+    }
+
+    /// A context rebuilt from another process's ids keeps the trace, so a
+    /// request's span hangs from the client's.
+    #[test]
+    fn a_context_survives_the_wire_and_scope_parents_the_next_span() {
+        let (trace, span) = (0x0af7651916cd43dd8448eb211c80319c, 0xb7ad6b7169203331);
+        let ctx = Ctx::from_parts(trace, span);
+        assert_eq!(ctx.parts(), (trace, span));
+        assert_eq!(Ctx::from_parts(1, 2).parts(), (1, 2));
+        assert!(current().is_none());
+
+        let (_, spans) = capture(|| {
+            let root = Span::root("client.request");
+            let ctx = root.ctx().unwrap();
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap();
+            runtime.block_on(scope(Some(ctx), async {
+                assert_eq!(current(), Some(ctx));
+                child("daemon.command").end();
+            }));
+            assert!(current().is_none(), "the scope ends with its future");
+            root.end();
+        });
+        let [daemon, client] = &spans[..] else {
+            panic!("{spans:?}");
+        };
+        assert_eq!(daemon["parentSpanId"], client["spanId"]);
+        assert_eq!(daemon["traceId"], client["traceId"]);
+    }
+
+    /// A stage marks its span and ends it; one that is dropped without a
+    /// mark records a failure, so an early `?` never reads as success.
+    #[test]
+    fn a_stage_ends_its_span_even_when_it_leaves_early() {
+        let (_, spans) = capture(|| {
+            let mut done = Stage::new("done");
+            done.set("rows", 2u32);
+            done.ok();
+            let mut abandoned = Stage::new("abandoned");
+            abandoned.set("rows", 1u32);
+            drop(abandoned);
+            let mut refused = Stage::new("refused");
+            refused.fail("cancelled");
+        });
+        let [done, abandoned, refused] = &spans[..] else {
+            panic!("{spans:?}");
+        };
+        assert_eq!(attr(done, "outcome"), Some(json!({ "stringValue": "ok" })));
+        assert_eq!(attr(done, "rows"), Some(json!({ "intValue": "2" })));
+        assert_eq!(
+            attr(abandoned, "outcome"),
+            Some(json!({ "stringValue": "error" }))
+        );
+        assert_eq!(
+            attr(abandoned, "error.code"),
+            Some(json!({ "stringValue": "aborted" }))
+        );
+        assert_eq!(
+            attr(refused, "error.code"),
+            Some(json!({ "stringValue": "cancelled" }))
+        );
+    }
+
+    /// A queue that can't take another span counts it as dropped, and a
+    /// collector nothing answers at does the same to its batch.
+    #[test]
+    fn dropped_spans_are_counted() {
+        let (send, keep) = mpsc::sync_channel(1);
+        let exporter = Exporter {
+            queue: send,
+            to: "127.0.0.1:9".parse().unwrap(),
+        };
+        let before = dropped();
+        exporter.send(json!({ "name": "one" }));
+        exporter.send(json!({ "name": "two" }));
+        exporter.send(json!({ "name": "three" }));
+        assert_eq!(dropped(), before + 2, "one queued, two dropped");
+        assert!(matches!(keep.try_recv().unwrap(), Message::Span(_)));
     }
 
     #[test]
@@ -683,6 +887,41 @@ mod tests {
         assert_eq!(spans[0]["parentSpanId"], spans[1]["spanId"]);
     }
 
+    /// A collector that answers with a status other than 2xx, or hangs up
+    /// without one, has its batch counted dropped.
+    #[test]
+    fn a_refused_batch_is_dropped() {
+        let replies: [Option<&[u8]>; 2] = [
+            Some(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n"),
+            None,
+        ];
+        for reply in replies {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let exporter =
+                Exporter::spawn("deadbolt-test", "0", listener.local_addr().unwrap()).unwrap();
+            let server = std::thread::spawn(move || {
+                let (mut conn, _) = listener.accept().unwrap();
+                conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                let mut buf = [0; 4096];
+                drop(conn.read(&mut buf));
+                if let Some(reply) = reply {
+                    conn.write_all(reply).unwrap();
+                }
+            });
+            let (_, spans) = capture(|| Span::root("refused").end());
+            for span in spans {
+                exporter.send(span);
+            }
+            let before = dropped();
+            assert!(exporter.flush());
+            server.join().unwrap();
+            assert!(
+                dropped() > before,
+                "a batch the collector refused is dropped"
+            );
+        }
+    }
+
     #[test]
     fn nothing_listening_drops_the_batch() {
         let addr = TcpListener::bind("127.0.0.1:0")
@@ -692,9 +931,11 @@ mod tests {
         let exporter = Exporter::spawn("deadbolt-test", "0", addr).unwrap();
         let (_, spans) = capture(|| Span::root("lost").end());
         let started = Instant::now();
+        let before = dropped();
         exporter.send(spans.into_iter().next().unwrap());
         assert!(exporter.flush());
         assert!(started.elapsed() < FLUSH_TIMEOUT);
+        assert!(dropped() > before, "a batch nobody received is dropped");
         // And a flush with nothing queued answers too.
         assert!(exporter.flush());
     }

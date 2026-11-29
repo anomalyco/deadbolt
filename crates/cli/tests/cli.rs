@@ -140,16 +140,19 @@ impl Device {
         out.lines().nth(1).unwrap_or_default().to_string()
     }
 
+    /// The daemon's log: `<state>/deadbolt<suffix>/daemon.log`, whose suffix
+    /// the store home's hash decides.
+    fn log_path(&self) -> Option<PathBuf> {
+        let dirs = std::fs::read_dir(self.path("state")).ok()?;
+        dirs.flatten()
+            .map(|dir| dir.path().join("daemon.log"))
+            .find(|path| path.exists())
+    }
+
     fn log(&self) -> String {
-        let mut log = String::new();
-        if let Ok(dirs) = std::fs::read_dir(self.path("state")) {
-            for dir in dirs.flatten() {
-                if let Ok(text) = std::fs::read_to_string(dir.path().join("daemon.log")) {
-                    log.push_str(&text);
-                }
-            }
-        }
-        log
+        self.log_path()
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .unwrap_or_default()
     }
 
     /// Device names listed by `devices`.
@@ -762,6 +765,91 @@ fn app_comes_forward_through_the_daemon_instead_of_starting_again() {
     );
 }
 
+/// The daemon's log is a file only this user can read, inside a directory
+/// only this user can look into, and it says where the daemon's paths are.
+#[test]
+fn the_daemon_log_is_private_and_names_its_paths() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let a = Device::new();
+    a.run(&["init"]);
+    let log = a.log_path().expect("the daemon wrote a log");
+    let mode = std::fs::metadata(&log).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600, "{log:?}");
+    let dir = std::fs::metadata(log.parent().unwrap())
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(dir, 0o700, "the state directory is private");
+    let text = a.log();
+    assert!(text.contains("daemon started"), "{text}");
+    assert!(text.contains("filter="), "{text}");
+    assert!(text.contains("telemetry=false"), "{text}");
+    assert!(text.contains("socket="), "{text}");
+}
+
+/// `debug daemon status` shows every field an operator needs, `--json` too,
+/// and `debug logs` prints the log's header and its end without a secret.
+#[test]
+fn debug_status_logs_and_telemetry_describe_the_daemon() {
+    let a = Device::new();
+    a.run(&["init"]);
+    let out = a.run(&["debug", "daemon", "status"]);
+    for line in [
+        "  socket\t",
+        "  log\t",
+        "  telemetry\toff",
+        "  vaults\t",
+        "  peers\t",
+        "  touch id\t",
+        "  caller\t",
+    ] {
+        assert!(out.contains(line), "{line:?} is missing from {out}");
+    }
+
+    let json: serde_json::Value =
+        serde_json::from_str(&a.run(&["debug", "daemon", "status", "--json"])).unwrap();
+    assert_eq!(json["running"], true);
+    assert_eq!(json["unlocked"], true);
+    assert_eq!(json["protocol"], deadbolt_proto::daemon::PROTOCOL_VERSION);
+    let log = json["log"].as_str().unwrap();
+    assert!(log.ends_with("daemon.log"), "{log}");
+    let size = std::fs::metadata(a.log_path().unwrap()).unwrap().len();
+    assert_eq!(json["log_bytes"].as_u64().unwrap(), size);
+    assert!(json.get("socket").is_some());
+
+    let header = a.run(&["debug", "logs", "--lines", "5"]);
+    let mut lines = header.lines();
+    let first = lines.next().unwrap();
+    assert!(
+        first.ends_with(')') && first.contains("daemon.log"),
+        "{first}"
+    );
+    assert!(lines.count() <= 5, "{header}");
+
+    let tail = a.run(&["debug", "logs", "--lines", "200"]);
+    assert!(tail.contains("daemon started"), "{tail}");
+    assert!(
+        !tail.contains(&format!("passphrase: {PASSPHRASE}")),
+        "{tail}"
+    );
+
+    let status = a.run(&["debug", "telemetry", "status"]);
+    assert!(status.starts_with("setting\tnothing (off)"), "{status}");
+    assert!(status.contains("endpoint\toff"), "{status}");
+
+    let on = a.run(&["debug", "telemetry", "on"]);
+    assert!(on.starts_with("telemetry on\t127.0.0.1:27686"), "{on}");
+    let status = a.run(&["debug", "telemetry", "status"]);
+    assert!(status.starts_with("setting\tconfig.toml"), "{status}");
+    assert!(status.contains("endpoint\t127.0.0.1:27686"), "{status}");
+    let off = a.run(&["debug", "telemetry", "off"]);
+    assert_eq!(off.lines().next().unwrap(), "telemetry off");
+    let status = a.run(&["debug", "telemetry", "status"]);
+    assert!(status.starts_with("setting\tnothing (off)"), "{status}");
+}
+
 #[test]
 fn daemon_is_single_instance() {
     let a = Device::new();
@@ -1061,7 +1149,9 @@ fn shares_a_daemon_of_another_build() {
     }
     assert_eq!(a.daemon_pid().unwrap(), pid);
     let out = a.run(&["debug", "daemon", "status"]);
-    assert!(out.ends_with("version 0.0.0-old\nnot set up\n"), "{out}");
+    let lines: Vec<&str> = out.lines().collect();
+    assert!(lines[0].ends_with("version 0.0.0-old"), "{out}");
+    assert_eq!(lines[1], "not set up", "{out}");
 }
 
 #[test]

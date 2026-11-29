@@ -6,6 +6,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use anyhow::{Result, bail};
+use deadbolt_client::telemetry;
 use deadbolt_core::DeviceId;
 use tokio::time::Instant;
 use tracing::info;
@@ -201,6 +202,8 @@ impl Daemon {
             // Filled in for the connection that asked (`handle`).
             caller: caller::nobody(),
             update: lock(&self.update).clone(),
+            telemetry_endpoint: telemetry::active_endpoint().map(|to| to.to_string()),
+            telemetry_dropped: telemetry::dropped(),
         }
     }
 

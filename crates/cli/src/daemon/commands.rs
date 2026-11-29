@@ -5,13 +5,15 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
-use deadbolt_client::telemetry::Span;
+use deadbolt_client::telemetry::{self, Ctx, Span};
 use deadbolt_core::DeviceId;
 use tokio::io::AsyncWriteExt;
 
 use super::connection::Conversation;
 use super::session::Session;
-use super::{Daemon, ErrorCode, UNLOCK_REASON, autofill, generate, items, pairing, sync, watchers};
+use super::{
+    Daemon, ErrorCode, UNLOCK_REASON, autofill, biometric, generate, items, pairing, sync, watchers,
+};
 use crate::protocol::{CallerInfo, Change, Command, Message, Reply};
 
 /// What a request needs from the connection it came in on.
@@ -21,6 +23,11 @@ pub(super) struct ReqCtx<'a> {
     pub caller: &'a CallerInfo,
     /// Whether this caller may be shown recovery kits.
     pub can_show_kits: bool,
+    /// Where the client's span sits, when the request carried one: the
+    /// command's span is its child, so one trace spans both processes.
+    pub trace: Option<Ctx>,
+    /// The socket it came in on: `control` or `autofill`.
+    pub socket: &'static str,
 }
 
 #[cfg(test)]
@@ -32,8 +39,35 @@ impl<'a> ReqCtx<'a> {
             conv,
             caller: CALLER.get_or_init(|| CallerInfo::unverified("test")),
             can_show_kits: true,
+            trace: None,
+            socket: "control",
         }
     }
+}
+
+/// Marks `span` with how `result` ended: `ok`, or a failure and its fixed
+/// code, never the error's text.
+pub(super) fn finish<T>(span: &mut Span, result: &Result<T>) {
+    match result {
+        Ok(_) => span.ok(),
+        Err(error) => span.fail(Some(error_code(error))),
+    }
+}
+
+/// The fixed name for a failure: the code the daemon assigned, else a
+/// biometric failure's kind, else `failed`. Never the message, which can
+/// quote what someone typed or read from their vault.
+pub fn error_code(error: &anyhow::Error) -> &'static str {
+    if let Some(code) = crate::client::code(error) {
+        return code.name();
+    }
+    if super::wrong_passphrase(error) {
+        return ErrorCode::WrongPassphrase.name();
+    }
+    error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<biometric::UnlockError>())
+        .map_or(ErrorCode::Failed.name(), biometric::UnlockError::kind)
 }
 
 impl Daemon {
@@ -45,12 +79,18 @@ impl Daemon {
         command: Command,
         ctx: &ReqCtx<'_>,
     ) -> Result<Reply> {
-        let mut span = Span::root("daemon.command").attr("command", command.name());
-        let result = self.dispatch_command(command, ctx).await;
-        match &result {
-            Ok(_) => span.ok(),
-            Err(error) => span.fail(crate::client::code(error).map(ErrorCode::name)),
-        }
+        let span = match ctx.trace {
+            Some(trace) => Span::child_of(trace, "daemon.command"),
+            None => Span::root("daemon.command"),
+        };
+        let mut span = span
+            .attr("command", command.name())
+            .attr("caller", ctx.caller.class.name())
+            .attr("socket", ctx.socket);
+        // What runs inside (an unlock's Argon2id, a sync round, a passkey
+        // ceremony) is this span's child and reports its own timing.
+        let result = telemetry::scope(span.ctx(), self.dispatch_command(command, ctx)).await;
+        finish(&mut span, &result);
         span.end();
         result
     }
@@ -563,5 +603,32 @@ impl Daemon {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::DaemonError;
+
+    /// A failure is named by its code, never by its message: the message can
+    /// quote what someone typed or an item's title, and both reach the log.
+    #[test]
+    fn a_failure_is_named_by_its_code_never_its_message() {
+        let error = anyhow::Error::new(DaemonError {
+            code: ErrorCode::NotFound,
+            message: "the item \"My Bank\" is gone".into(),
+        });
+        assert_eq!(error_code(&error), "not-found");
+
+        let error = anyhow::Error::new(biometric::UnlockError::Invalidated(
+            "hunter22 is the passphrase".into(),
+        ));
+        assert_eq!(error_code(&error), "invalidated");
+
+        // A failure the daemon didn't assign a code to is just "failed".
+        let error = anyhow::anyhow!("could not save the login for my-bank.example");
+        assert_eq!(error_code(&error), "failed");
+        assert!(!error_code(&error).contains("my-bank"));
     }
 }

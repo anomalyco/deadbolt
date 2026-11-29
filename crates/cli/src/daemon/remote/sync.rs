@@ -28,8 +28,22 @@ use deadbolt_remote::{
     check_self_rollback, plan_pull, plan_push, push, withheld,
 };
 
+use deadbolt_client::telemetry::Stage;
+use tracing::{info, warn};
+
 use super::{Daemon, Remote, load, load_anchor, save, save_anchor};
 use crate::config::now;
+use crate::daemon::short_id;
+
+/// The kinds in an anomaly list, comma separated, ready for a log line: the
+/// descriptions themselves can name an object's path.
+fn anomaly_kinds(anomalies: &[RemoteAnomaly]) -> String {
+    anomalies
+        .iter()
+        .map(RemoteAnomaly::kind)
+        .collect::<Vec<_>>()
+        .join(",")
+}
 
 /// One line for a person about what the store did.
 pub(super) fn describe(anomaly: &RemoteAnomaly) -> String {
@@ -103,6 +117,9 @@ impl Daemon {
         })?;
         let mut anomalies = Vec::new();
         let mut rolled_back = false;
+        // The pull: what the store had that this device lacked. Its span ends
+        // on every path, an early return with ? included.
+        let mut pull = Stage::new("daemon.remote.pull");
         for anomaly in check_self_rollback(store, &vault, &me, anchor).await? {
             // Own frames above the acknowledged tip that are this replica's
             // (a lost acknowledgement, or a peer pushing them on our behalf)
@@ -175,6 +192,28 @@ impl Daemon {
             Ok(n)
         })?;
         report.pulled = applied.min(before);
+        pull.set("fetched", fetched.len())
+            .set("applied", report.pulled)
+            .set("proofs", report.proofs)
+            .set("anomalies", anomalies.len());
+        if anomalies.is_empty() {
+            pull.ok();
+            info!(
+                fetched = fetched.len(),
+                pulled = report.pulled,
+                proofs = report.proofs,
+                "remote pull"
+            );
+        } else {
+            pull.fail("anomaly");
+            warn!(
+                fetched = fetched.len(),
+                pulled = report.pulled,
+                proofs = report.proofs,
+                kinds = %anomaly_kinds(&anomalies),
+                "remote pull found anomalies"
+            );
+        }
 
         // Checkpoints: adopt each undisputed frontier, and the pack when the
         // covered frames are gone from this device and the store.
@@ -194,10 +233,13 @@ impl Daemon {
                     author: f.author,
                     seq: f.seq,
                     epoch: f.epoch,
-                    key: v
-                        .epoch_key(&f.epoch)
-                        .cloned()
-                        .ok_or_else(|| anyhow::anyhow!("no key"))?,
+                    key: v.epoch_key(&f.epoch).cloned().ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "no key for vault {} epoch {}: this device never received that epoch's key, so it cannot read the checkpoint's pack",
+                            short_id(vault),
+                            f.epoch
+                        )
+                    })?,
                 };
                 let collected =
                     !needs_pack || collected_behind(v, &plan.index, anchor, f, payload, me);
@@ -277,8 +319,22 @@ impl Daemon {
         anomalies.extend(judged.confirm_deferred(anchor));
 
         if !rolled_back {
+            let mut push = Stage::new("daemon.remote.push");
             self.publish(store, vault, anchor, &mut report, &mut anomalies)
                 .await?;
+            push.set("pushed", report.pushed)
+                .set("checkpoints", report.checkpoints)
+                .set("anomalies", anomalies.len());
+            if anomalies.is_empty() {
+                push.ok();
+            } else {
+                push.fail("anomaly");
+            }
+            info!(
+                pushed = report.pushed,
+                checkpoints = report.checkpoints,
+                "remote push"
+            );
             // What the store holds now, the push included.
             let names: Vec<String> = store
                 .list(&area_prefix(&vault, Area::Data), None)
@@ -291,7 +347,32 @@ impl Daemon {
                 let clocks = s.held_vault(&vault)?.member_clocks();
                 Ok(withheld(clocks.values(), &index, &anchor.compacted))
             })?);
+            let mut gc = Stage::new("daemon.remote.gc");
             report.collected = self.collect(store, vault, anchor, &index).await?;
+            gc.set("collected", report.collected)
+                .set("objects", names.len());
+            gc.ok();
+            info!(
+                collected = report.collected,
+                objects = names.len(),
+                "remote gc"
+            );
+        }
+        if anomalies.is_empty() {
+            info!(
+                pulled = report.pulled,
+                pushed = report.pushed,
+                collected = report.collected,
+                "remote sync finished"
+            );
+        } else {
+            warn!(
+                pulled = report.pulled,
+                pushed = report.pushed,
+                collected = report.collected,
+                kinds = %anomaly_kinds(&anomalies),
+                "remote sync finished with anomalies"
+            );
         }
         report.anomalies = anomalies.iter().map(describe).collect();
         Ok(report)

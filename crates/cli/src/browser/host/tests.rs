@@ -962,6 +962,8 @@ fn locked(touch_id_ready: bool) -> Message {
             v1_store: false,
             caller: crate::protocol::CallerInfo::unverified("test"),
             update: None,
+            telemetry_endpoint: None,
+            telemetry_dropped: 0,
         })),
     }
 }

@@ -212,6 +212,7 @@ fn send(
     }
     let line = deadbolt_client::encode_line(&Request {
         v: PROTOCOL_VERSION,
+        trace: None,
         command,
     })
     .map_err(|_| DaemonCallError::InvalidResponse {

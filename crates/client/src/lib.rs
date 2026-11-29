@@ -13,6 +13,8 @@ pub mod export;
 #[cfg(feature = "host")]
 pub mod file;
 #[cfg(feature = "host")]
+pub mod log;
+#[cfg(feature = "host")]
 pub mod paths;
 pub mod peer;
 #[cfg(feature = "host")]

@@ -45,6 +45,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
+use deadbolt_client::telemetry;
 use deadbolt_core::DeviceId;
 use deadbolt_engine::{autofill, fail, generate, items};
 use deadbolt_net::{Membership, Node, NodeConfig, PeerId};
@@ -71,6 +72,7 @@ use watchers::Watchers;
 /// [`lifecycle`].
 #[cfg(test)]
 pub(super) use crate::protocol::MAX_LINE;
+pub(crate) use commands::error_code;
 pub use connection::Conversation;
 pub(super) use lifecycle::remove_socket;
 pub use lifecycle::serve;
@@ -415,6 +417,13 @@ struct Idle {
     deadline: Option<Instant>,
 }
 
+/// The first 8 hex of an id: enough to tell things apart in a log line or a
+/// message, and never the whole id or a name someone chose.
+pub(crate) fn short_id(id: impl std::fmt::Display) -> String {
+    let id = id.to_string();
+    id[..id.len().min(8)].to_owned()
+}
+
 /// Whether `error` says the passphrase was wrong.
 fn wrong_passphrase(error: &anyhow::Error) -> bool {
     error.chain().any(|e| {
@@ -587,10 +596,53 @@ impl Daemon {
         let now = session::now();
         let params = self.kdf;
         let turn = self.guesses.turn()?;
+        // The two slow steps, timed apart: the passphrase's Argon2id and
+        // opening the sealed store. A span made on the blocking thread is a
+        // root of its own, so the request's place is taken here first.
+        let parent = telemetry::current();
         let opened = tokio::task::spawn_blocking(move || {
             // DELETABLE(v1-migrate): a v1 store moves to v2 first.
             migrate_first(&dir, passphrase.as_bytes(), params)?;
-            let loaded = Loaded::open(&dir, passphrase.as_bytes())?;
+            let mut kdf = parent.map_or_else(
+                || telemetry::Span::root("daemon.unlock.kdf"),
+                |parent| telemetry::Span::child_of(parent, "daemon.unlock.kdf"),
+            );
+            let store = match crate::disk::unlock(&dir, passphrase.as_bytes()) {
+                Ok(store) => {
+                    kdf.ok();
+                    store
+                }
+                Err(error) => {
+                    // A wrong passphrase is the expected failure, and the one
+                    // callers act on; anything else is a store that can't be
+                    // opened. Never the error's text.
+                    let error = anyhow::Error::from(error);
+                    kdf.fail(Some(if wrong_passphrase(&error) {
+                        "wrong-passphrase"
+                    } else {
+                        "failed"
+                    }));
+                    kdf.end();
+                    return Err(error);
+                }
+            };
+            kdf.end();
+            let mut open = parent.map_or_else(
+                || telemetry::Span::root("daemon.unlock.open"),
+                |parent| telemetry::Span::child_of(parent, "daemon.unlock.open"),
+            );
+            let loaded = match Loaded::from_unlocked(store) {
+                Ok(loaded) => {
+                    open.ok();
+                    loaded
+                }
+                Err(error) => {
+                    open.fail(Some("failed"));
+                    open.end();
+                    return Err(error);
+                }
+            };
+            open.end();
             let migrated = upgrade::pending(&loaded)?;
             if !can_show_kits {
                 upgrade::require_collected(&loaded)?;
@@ -850,8 +902,24 @@ impl Daemon {
         // hook.
         let unseal = |cancel: Arc<biometric::CancelHandle>, token: Vec<u8>| {
             let reason = prompt_reason.clone();
+            // Spans are made here, in the task: a task-local parent doesn't
+            // follow a blocking thread. The wait is the user's, so it gets
+            // its own span whatever it ends with.
+            let mut span = telemetry::child("daemon.biometric.unseal");
             tokio::task::spawn_blocking(move || {
-                biometric::unseal_token(&token, now, &reason, &cancel, biometric::PROMPT_TIMEOUT)
+                let unsealed = biometric::unseal_token(
+                    &token,
+                    now,
+                    &reason,
+                    &cancel,
+                    biometric::PROMPT_TIMEOUT,
+                );
+                match &unsealed {
+                    Ok(_) => span.ok(),
+                    Err(error) => span.fail(Some(error.kind())),
+                }
+                span.end();
+                unsealed
             })
         };
         #[cfg(test)]
@@ -970,7 +1038,9 @@ impl Daemon {
                     self.biometric_was_enrolled.store(true, Ordering::SeqCst);
                     self.remember_slot(None);
                 }
-                bail!("{err}");
+                // The typed error, not its text: a caller that reads a
+                // cancellation (or a reset) as one still can.
+                return Err(err.into());
             }
         };
 
