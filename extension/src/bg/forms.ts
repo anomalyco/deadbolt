@@ -10,7 +10,7 @@
 // too, and into a payment provider's cross-origin frame (src/payments.ts) on
 // an https page. Every other frame gets nothing.
 
-import { FORM_ROLES, fieldsFor, fillsWords, VERIFIED_FIELDS, type Box, type FormRole, type FormsAck, type FormsApproved, type MenuLoadReply, type PickReply, type QueryReply } from "../messages"
+import { cleanRoles, FORM_ROLES, fieldsFor, fillsWords, VERIFIED_FIELDS, type Box, type FormRole, type FormsAck, type FormsApproved, type MenuLoadReply, type PickReply, type QueryReply } from "../messages"
 import type { FormCard, FormIdentity, FormKind, FormsReply } from "../protocol"
 import { paymentProvider, securePage } from "../payments"
 import { boxesInTop, cleanBox, isBoxes, menuFrameOf, newToken, sendToFrame, topTarget, type FrameTarget } from "./frames"
@@ -81,12 +81,10 @@ export async function formsTargetFor(sender: chrome.runtime.MessageSender, kind:
   return provider ? { ...target, provider: provider.name } : null
 }
 
-const cleanRoles = (roles: unknown): FormRole[] => (Array.isArray(roles) ? roles.filter((r): r is FormRole => FORM_ROLES.includes(r)) : [])
-
 function cleanApproved(reply: unknown): FormsApproved | null {
   const a = reply as Partial<FormsApproved> | null
   if (!a || typeof a.approval !== "string" || !a.approval) return null
-  const roles = cleanRoles(a.roles)
+  const roles = cleanRoles<FormRole>(a.roles, FORM_ROLES)
   if (!roles.length || (a.boxes !== undefined && !isBoxes(a.boxes))) return null
   return { approval: a.approval, roles, boxes: a.boxes }
 }
@@ -186,7 +184,7 @@ export class Forms {
     if (!this.host.capabilities.includes("forms")) return { rows: 0 }
     const state = this.host.status.state
     const site = siteOf(new URL(owner.origin).hostname) ?? owner.origin
-    const sectionRoles = cleanRoles(roles)
+    const sectionRoles = cleanRoles<FormRole>(roles, FORM_ROLES)
     const needs: string[] = fieldsFor(sectionRoles)
     let rows = 0
     if (state === "locked") {
@@ -304,7 +302,7 @@ export class Forms {
       const mine = fieldsFor(a.approved.roles)
       const own = Object.fromEntries(Object.entries(values).filter(([k]) => (mine as string[]).includes(k)))
       const ack = await sendToFrame<FormsAck>(a.target, { type: "db:forms-fill", values: own, form: a.form, approval: a.approved.approval })
-      filled += cleanRoles(ack?.filled).length
+      filled += cleanRoles<FormRole>(ack?.filled, FORM_ROLES).length
     }
     if (!filled) return { ok: false, message: "The page changed. Try again." }
     this.filled.set(t.owner.tabId, { ...this.filled.get(t.owner.tabId), [t.kind]: ref, at: Date.now() })

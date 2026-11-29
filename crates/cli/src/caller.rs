@@ -9,7 +9,8 @@ use deadbolt_client::peer;
 
 use crate::config;
 use crate::paths::Paths;
-use crate::protocol::{ActivityEntry, CallerInfo, Check, Command, Outcome, Reply, Signature};
+use crate::protocol::{ActivityEntry, CallerInfo, Check, Command, Outcome, Signature};
+use crate::reply::ReplyExt;
 
 /// Checks the daemon before sending it a passphrase.
 pub fn install() {
@@ -137,9 +138,9 @@ pub async fn activity(
             limit: Some(page),
             before,
         };
-        let Reply::Activity { entries } = crate::request(paths, command, from_stdin).await? else {
-            bail!("unexpected reply");
-        };
+        let entries = crate::request(paths, command, from_stdin)
+            .await?
+            .activity()?;
         for entry in &entries {
             if json {
                 println!("{}", serde_json::to_string(entry)?);

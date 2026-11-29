@@ -2,7 +2,8 @@
 // asked. Ported from Foyer (github.com/R44VC0RP/foyer,
 // src/autofill/service.ts, by Ryan Vogel).
 
-import { FIELD_ROLES, type Approved, type Box, type FieldRole, type FrameBoxes, type ToContent } from "../messages"
+import { toHex } from "../hex"
+import { cleanRoles, FIELD_ROLES, type Approved, type Box, type FieldRole, type FrameBoxes, type ToContent } from "../messages"
 import { fillableOrigin, sameSite, sameSiteChain, senderOrigin } from "./site"
 
 export interface FrameTarget {
@@ -142,7 +143,7 @@ export async function stillShown(target: FrameTarget, approved: Approved): Promi
 export function cleanApproved(reply: unknown): Approved | null {
   const a = reply as Partial<Approved> | null
   if (!a || typeof a.approval !== "string" || !a.approval || !Array.isArray(a.roles)) return null
-  const roles = a.roles.filter((r): r is FieldRole => FIELD_ROLES.includes(r))
+  const roles = cleanRoles<FieldRole>(a.roles, FIELD_ROLES)
   if (!roles.length || (a.boxes !== undefined && !isBoxes(a.boxes))) return null
   return { approval: a.approval, roles, boxes: a.boxes }
 }
@@ -234,5 +235,5 @@ export const LOGIN_FRAME = { track: true, unsandboxed: true } as const
 export const LOGIN_FRAME_PLACE = { unsandboxed: true, place: true } as const
 
 export function newToken(): string {
-  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("")
+  return toHex(crypto.getRandomValues(new Uint8Array(16)))
 }

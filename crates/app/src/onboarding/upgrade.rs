@@ -30,10 +30,7 @@ pub(crate) async fn unlock(paths: &Paths, launch: &Launch, command: Command) -> 
             status: status.map(Box::new),
             migrated,
         },
-        Ok((_, None)) => Done::Unlocked(Err(Failure {
-            code: None,
-            message: "The daemon stopped.".into(),
-        })),
+        Ok((_, None)) => Done::Unlocked(Err(Failure::new("The daemon stopped."))),
         Ok((_, Some(status))) => Done::Unlocked(Ok(status)),
     }
 }

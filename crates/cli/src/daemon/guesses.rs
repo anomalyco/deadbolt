@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 
 use super::{ErrorCode, fail};
+use crate::lock;
 
 /// Wrong passphrases allowed before checks wait.
 pub const FREE_FAILURES: u32 = 5;
@@ -77,11 +78,7 @@ impl Guesses {
                 "Another passphrase is being checked. Try again in a moment.",
             ));
         };
-        let wait = self
-            .backoff
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .wait(Instant::now());
+        let wait = lock(&self.backoff).wait(Instant::now());
         if let Some(wait) = wait {
             return Err(fail(
                 ErrorCode::RateLimited,
@@ -101,11 +98,7 @@ impl Guesses {
 impl Turn<'_> {
     /// Records whether the passphrase was right.
     pub fn settle(self, right: bool) {
-        let mut backoff = self
-            .guesses
-            .backoff
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut backoff = lock(&self.guesses.backoff);
         if right {
             backoff.succeeded();
         } else {

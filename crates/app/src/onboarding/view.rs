@@ -373,17 +373,22 @@ fn hint(k: &Kit, key: &str, ink: Color, words: impl Into<String>) -> El {
         )
 }
 
+/// A large onboarding field; the caller says what an edit and ⏎ do.
+fn text_field(edit: &TextEdit, placeholder: &str, invalid: bool) -> TextInput {
+    TextInput::new(edit)
+        .placeholder(placeholder)
+        .large()
+        .width(None)
+        .invalid(invalid)
+        .on_key(super::key)
+}
+
 fn device_field(s: &App, k: &Kit, flow: Flow) -> El {
     let o = &s.onboarding;
     let problem = o.device_problem().filter(|_| o.attempted);
-    let input = TextInput::new(&o.device)
-        .placeholder("This device")
-        .large()
-        .width(None)
-        .invalid(problem.is_some())
+    let input = text_field(&o.device, "This device", problem.is_some())
         .on_edit(|s: &mut App| &mut s.onboarding.device)
         .on_change(|s: &mut App, _| s.onboarding.device_edited = true)
-        .on_key(super::key)
         .on_submit(move |s: &mut App, _| s.advance_onboarding(flow))
         .build(k)
         .key("device-input");
@@ -395,13 +400,8 @@ fn vault_field(s: &App, k: &Kit) -> El {
     let o = &s.onboarding;
     let typed = !o.vault.text.trim().is_empty();
     let problem = o.vault_problem().filter(|_| typed || o.attempted);
-    let input = TextInput::new(&o.vault)
-        .placeholder("personal")
-        .large()
-        .width(None)
-        .invalid(problem.is_some())
+    let input = text_field(&o.vault, "personal", problem.is_some())
         .on_edit(|s: &mut App| &mut s.onboarding.vault)
-        .on_key(super::key)
         .on_submit(|s: &mut App, _| s.advance_onboarding(Flow::Create))
         .build(k)
         .key("vault-input");
@@ -413,13 +413,8 @@ fn passphrase_field(s: &App, k: &Kit, flow: Flow) -> El {
     let o = &s.onboarding;
     let strength = o.strength();
     let short = strength == Strength::TooShort;
-    let input = TextInput::new(&o.passphrase)
-        .placeholder("Passphrase")
-        .large()
-        .width(None)
-        .invalid(o.attempted && short)
+    let input = text_field(&o.passphrase, "Passphrase", o.attempted && short)
         .on_edit(|s: &mut App| &mut s.onboarding.passphrase)
-        .on_key(super::key)
         .on_submit(move |s: &mut App, _| {
             if s.onboarding.repeat_matches() == Some(true) {
                 s.submit_onboarding(flow);
@@ -489,13 +484,8 @@ fn strength_hint(k: &Kit, passphrase: &TextEdit, strength: Strength, attempted: 
 fn repeat_field(s: &App, k: &Kit, flow: Flow) -> El {
     let o = &s.onboarding;
     let matches = o.repeat_matches();
-    let input = TextInput::new(&o.repeat)
-        .placeholder("Passphrase again")
-        .large()
-        .width(None)
-        .invalid(matches == Some(false))
+    let input = text_field(&o.repeat, "Passphrase again", matches == Some(false))
         .on_edit(|s: &mut App| &mut s.onboarding.repeat)
-        .on_key(super::key)
         .on_submit(move |s: &mut App, _| s.submit_onboarding(flow))
         .build(k)
         .key("repeat-input");

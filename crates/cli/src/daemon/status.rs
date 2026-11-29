@@ -13,6 +13,7 @@ use tracing::info;
 use super::{Daemon, ErrorCode, Session, biometric, caller, fail, session, sync};
 use crate::client::{protocol, version};
 use crate::config::Config;
+use crate::lock;
 use crate::protocol::Status;
 
 impl Daemon {
@@ -50,7 +51,7 @@ impl Daemon {
 
     /// Runs `f` on the unlocked session.
     pub(super) fn with<T>(&self, f: impl FnOnce(&mut Session) -> Result<T>) -> Result<T> {
-        let mut guard = self.session.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = lock(&self.session);
         let Some(session) = guard.as_mut() else {
             return Err(if crate::disk::is_initialized(&self.paths.data) {
                 fail(ErrorCode::Locked, "locked: run `deadbolt unlock`")
@@ -109,20 +110,13 @@ impl Daemon {
         {
             drop(session.store.clear_biometric());
             self.biometric_was_enrolled.store(false, Ordering::SeqCst);
-            *self
-                .biometric_slot
-                .lock()
-                .unwrap_or_else(|e| e.into_inner()) = None;
+            *lock(&self.biometric_slot) = None;
         }
     }
 
     pub(super) fn is_touch_id_available(&self) -> bool {
         #[cfg(test)]
-        if let Some(override_val) = *self
-            .touch_id_available_override
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-        {
+        if let Some(override_val) = *lock(&self.touch_id_available_override) {
             return override_val;
         }
         biometric::cached_status().is_available()
@@ -130,11 +124,7 @@ impl Daemon {
 
     pub(super) async fn refresh_touch_id_available(&self) -> bool {
         #[cfg(test)]
-        if let Some(override_val) = *self
-            .touch_id_available_override
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-        {
+        if let Some(override_val) = *lock(&self.touch_id_available_override) {
             return override_val;
         }
         tokio::task::spawn_blocking(|| biometric::refresh_status().is_available())
@@ -153,22 +143,19 @@ impl Daemon {
         let touch_id_cfg = config.touch_id();
         let touch_id_enabled = touch_id_available && touch_id_cfg;
         let now = session::now();
-        let slot = *self
-            .biometric_slot
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let slot = *lock(&self.biometric_slot);
         let was_enrolled = slot.is_some() || self.biometric_was_enrolled.load(Ordering::SeqCst);
         let slot_ready = touch_id_enabled && initialized && slot.is_some_and(|m| m.is_ready(now));
         let touch_id_ready = slot_ready;
         let touch_id_reset = touch_id_enabled && initialized && was_enrolled && !slot_ready;
 
-        let guard = self.session.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = lock(&self.session);
         let session = guard.as_ref().filter(|s| !s.append_uncertain);
         let connected: HashSet<DeviceId> = session
             .map(|s| s.connected_devices(s.node.connected_peers()))
             .unwrap_or_default();
         let peers = session.map(|s| s.peer_set()).unwrap_or_default();
-        let idle = self.idle.lock().unwrap_or_else(|e| e.into_inner());
+        let idle = lock(&self.idle);
         let unlocked = session.is_some();
         // While unlocked, the countdown in force is the one an unlock asked
         // for (a one-off timeout included); locked, it's what the file says
@@ -213,23 +200,19 @@ impl Daemon {
             v1_store,
             // Filled in for the connection that asked (`handle`).
             caller: caller::nobody(),
-            update: self
-                .update
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone(),
+            update: lock(&self.update).clone(),
         }
     }
 
     pub(super) fn touch(&self) {
-        let mut idle = self.idle.lock().unwrap_or_else(|e| e.into_inner());
+        let mut idle = lock(&self.idle);
         idle.deadline = idle.timeout.and_then(|t| Instant::now().checked_add(t));
     }
 
     /// Whether the idle timeout ran out with nothing in flight. A cheap
     /// look first, so the periodic check never waits on the transition.
     fn idle_expired(&self) -> bool {
-        let idle = self.idle.lock().unwrap_or_else(|e| e.into_inner());
+        let idle = lock(&self.idle);
         idle.deadline.is_some_and(|d| Instant::now() >= d) && self.busy.load(Ordering::SeqCst) == 0
     }
 
@@ -257,7 +240,7 @@ impl Daemon {
     /// while asleep, so sleep would otherwise not count against it. Past
     /// the deadline it expires, and the next check locks.
     pub(super) fn advance_idle(&self, slept: Duration) {
-        let mut idle = self.idle.lock().unwrap_or_else(|e| e.into_inner());
+        let mut idle = lock(&self.idle);
         if let Some(deadline) = idle.deadline {
             idle.deadline = Some(deadline.checked_sub(slept).unwrap_or_else(Instant::now));
         }
@@ -286,7 +269,7 @@ impl Daemon {
     /// Starts the idle countdown with a timeout already resolved
     /// ([`Daemon::requested_timeout`]).
     pub(super) fn apply_timeout(&self, timeout: Option<Duration>) {
-        let mut idle = self.idle.lock().unwrap_or_else(|e| e.into_inner());
+        let mut idle = lock(&self.idle);
         idle.timeout = timeout;
         idle.deadline = timeout.and_then(|t| Instant::now().checked_add(t));
     }
@@ -297,7 +280,7 @@ impl Daemon {
     /// may lengthen it or make it never.
     pub(super) fn tighten_timeout(&self, timeout_secs: Option<u64>) -> Result<bool> {
         let timeout = self.requested_timeout(timeout_secs)?;
-        let mut idle = self.idle.lock().unwrap_or_else(|e| e.into_inner());
+        let mut idle = lock(&self.idle);
         let tighter = match (timeout, idle.timeout) {
             (_, None) => true,
             (Some(new), Some(current)) => new <= current,

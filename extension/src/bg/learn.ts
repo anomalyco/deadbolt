@@ -15,6 +15,7 @@
 // and never reach the log. Recordings are kept in chrome.storage.session too,
 // so a service worker that restarts picks them up where they were.
 
+import { toHex } from "../hex"
 import { frameOf, IDLE_MS, keyName, LEARN_TTL_MS, MAX_CROSS_EVENTS, MAX_CROSS_STEPS, MAX_EVENTS, MAX_ORIGIN_EVENTS, MAX_INPUTS, MAX_STEPS, MAX_WORDS, keypadText, noDigits, tagsOnly, truthOf, usernameDigest, type LearnEnd, type LearnSession, type LearnStep, type LearnTaken, type Target, type TimelineEvent, type TimelineType } from "../learn"
 import type { LearnReply, RecordedReply, Recording } from "../messages"
 import type { VaultBackend } from "./backend"
@@ -83,7 +84,7 @@ interface Done {
 /** What the user did, not the page: these keep a recording from going idle. */
 const INPUT = new Set<TimelineType>(["pointerdown", "pointerup", "click", "dblclick", "key", "input"])
 const TYPES = new Set<TimelineType>(["pointerdown", "pointerup", "click", "dblclick", "key", "focus", "blur", "input", "change", "submit", "scroll", "unload"])
-const hex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")
+
 
 /** Strings clipped and arrays capped, however the step was put together. */
 function bounded(value: unknown, depth = 0): unknown {
@@ -231,7 +232,7 @@ export class Learner {
     await this.dismiss(tabId)
 
     const site = siteOf(url.hostname) ?? url.hostname
-    const salt = hex(crypto.getRandomValues(new Uint8Array(16)))
+    const salt = toHex(crypto.getRandomValues(new Uint8Array(16)))
     // The saved usernames for the site, only as digests, to tell a typed username.
     const usernames = new Set<string>()
     let saved = 0

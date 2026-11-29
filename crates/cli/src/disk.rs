@@ -41,6 +41,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use crate::lock;
 use deadbolt_core::VaultId;
 use deadbolt_core::v2::{Frame, LogKind};
 use deadbolt_pack::local::{self, LocalState};
@@ -484,7 +485,7 @@ impl Unlocked {
     }
 
     fn inner(&self) -> std::sync::MutexGuard<'_, Inner> {
-        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+        lock(&self.inner)
     }
 
     fn device_root(&self) -> DeviceRoot {

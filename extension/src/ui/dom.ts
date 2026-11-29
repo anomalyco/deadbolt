@@ -1,7 +1,21 @@
 // Small DOM helpers for the extension's own pages. h and svg are ported from
 // Foyer (github.com/R44VC0RP/foyer, src/ui.ts, by Ryan Vogel).
 
+import type { ToBackground } from "../messages"
+
 type Child = Node | string | null | undefined | false
+
+/**
+ * One message to the background: its answer, or null when it can't be asked
+ * (the extension was reloaded) or answers with an error.
+ */
+export function send<T>(message: ToBackground): Promise<T | null> {
+  try {
+    return chrome.runtime.sendMessage(message).catch(() => null) as Promise<T | null>
+  } catch {
+    return Promise.resolve(null)
+  }
+}
 
 export function h<K extends keyof HTMLElementTagNameMap>(
   tag: K,

@@ -3,6 +3,7 @@ use super::connection::{invalid_request, request_line};
 use super::lifecycle::drain_connections;
 use super::*;
 use crate::client::DaemonError;
+use crate::lock;
 use crate::protocol::FieldInput;
 use crate::protocol::PROTOCOL_VERSION;
 use crate::protocol::Request;
@@ -947,13 +948,7 @@ async fn touch_id_off_clears_the_slot_even_when_config_cannot_be_read() {
         "the enrolled slot is gone anyway"
     );
     assert!(!daemon.biometric_was_enrolled.load(Ordering::SeqCst));
-    assert!(
-        daemon
-            .biometric_slot
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .is_none()
-    );
+    assert!(lock(&daemon.biometric_slot).is_none());
 }
 
 #[tokio::test]

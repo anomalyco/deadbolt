@@ -2,10 +2,8 @@
 // page can't see it. The native popup and the browser-only vault show it.
 
 import type { ChooseReply, OfferChoice, SaveOffer, SaveWhat } from "../messages"
-import { h, icon } from "./dom"
+import { h, icon, send } from "./dom"
 import { reducedMotion, rollLabel, timing } from "./motion"
-
-const send = <T>(message: unknown): Promise<T | null> => chrome.runtime.sendMessage(message).catch(() => null) as Promise<T | null>
 
 /** The words for each kind of form offer: the title's noun, and what its one line names. */
 const FORM_WORDS: Record<SaveWhat, { noun: string; line: string }> = {

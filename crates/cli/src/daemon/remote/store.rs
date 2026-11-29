@@ -126,6 +126,8 @@ pub(in crate::daemon) mod tests {
 
     use deadbolt_remote::FaultyObjStore;
 
+    use crate::lock;
+
     static STORES: Mutex<BTreeMap<String, FaultyObjStore>> = Mutex::new(BTreeMap::new());
 
     #[test]
@@ -156,7 +158,7 @@ pub(in crate::daemon) mod tests {
 
     pub(super) fn named(url: &str) -> Option<FaultyObjStore> {
         url.strip_prefix("http://mem.test/")?;
-        let mut stores = STORES.lock().unwrap_or_else(|e| e.into_inner());
+        let mut stores = lock(&STORES);
         Some(stores.entry(url.to_owned()).or_default().clone())
     }
 }

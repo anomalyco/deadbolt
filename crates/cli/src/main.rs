@@ -20,8 +20,10 @@ mod prompt;
 mod receive;
 mod recovery;
 mod remote;
+mod reply;
 mod secrets;
 mod send;
+mod streaming;
 use deadbolt_core::site;
 mod update;
 use deadbolt_core::webauthn;
@@ -29,6 +31,7 @@ use deadbolt_core::webauthn;
 use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use anyhow::{Result, bail};
 use clap::{Args, Parser, Subcommand};
@@ -40,6 +43,7 @@ use crate::paths::Paths;
 use crate::protocol::{
     Answer, Command, DeviceInfo, ErrorCode, Event, Reply, Secret, Status, VaultInfo,
 };
+use crate::reply::ReplyExt;
 use deadbolt_client::telemetry;
 
 /// Counts the heap in dev builds, so `procwatch`'s lines say how much of
@@ -70,6 +74,13 @@ struct Cli {
     vault: Option<String>,
     #[command(subcommand)]
     command: Commands,
+}
+
+/// A mutex's guard, even if a panic poisoned it: a locked vault that
+/// outlives one bad request must still answer, and every use below is
+/// written to leave what it guards consistent.
+pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Exit code when the store is locked.
@@ -618,9 +629,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                 files: export.files,
                 apply: !dry_run,
             };
-            let Reply::Import { report } = request(&paths, command, from_stdin).await? else {
-                bail!("unexpected reply");
-            };
+            let report = request(&paths, command, from_stdin).await?.import()?;
             for line in report.lines(!dry_run) {
                 println!("{line}");
             }
@@ -675,15 +684,13 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                     if !status.initialized {
                         bail!("this device is not set up; run `deadbolt init` or `deadbolt join`");
                     }
-                    let Reply::Done =
-                        request(&paths, Command::TouchIdSet { enabled: true }, from_stdin).await?
-                    else {
-                        bail!("unexpected reply");
-                    };
+                    let reply =
+                        request(&paths, Command::TouchIdSet { enabled: true }, from_stdin).await?;
+                    reply::done(reply)?;
                     println!("Touch ID unlock enabled");
                 }
                 TouchIdCommand::Off => {
-                    client::simple(&paths, Command::TouchIdSet { enabled: false }).await?;
+                    request(&paths, Command::TouchIdSet { enabled: false }, from_stdin).await?;
                     println!("Touch ID unlock disabled");
                 }
                 TouchIdCommand::Status => {
@@ -718,13 +725,9 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             if !status.initialized {
                 setup(&paths, device_name, from_stdin).await?;
             }
-            let Reply::VaultCreated {
-                vault,
-                recovery_kit,
-            } = request(&paths, Command::VaultCreate { name }, from_stdin).await?
-            else {
-                bail!("unexpected reply");
-            };
+            let (vault, recovery_kit) = request(&paths, Command::VaultCreate { name }, from_stdin)
+                .await?
+                .vault_created()?;
             if json {
                 let line = recovery::kit_json(
                     &vault.id,
@@ -762,9 +765,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                 device_name: Some(prompt::device_name(device_name)),
                 passphrase,
             };
-            let Reply::Vault { .. } = join(&paths, command, from_stdin).await? else {
-                bail!("unexpected reply");
-            };
+            join(&paths, command, from_stdin).await?.vault()?;
         }
         Commands::Approve { code } => {
             let code = code.join(" ");
@@ -774,20 +775,18 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                 Some(vault) => Some(vault),
                 None => choose_vault(&paths, from_stdin).await?,
             };
-            let reply = request(&paths, Command::Pair { code, vault }, from_stdin).await?;
-            let Reply::Device { vault, device } = reply else {
-                bail!("unexpected reply");
-            };
+            let (vault, device) = request(&paths, Command::Pair { code, vault }, from_stdin)
+                .await?
+                .device()?;
             println!("✓ added \"{}\" to {}", device_name(&device), vault.name);
         }
         Commands::Devices(args) => {
             client::ensure_running(&paths).await?;
             match args.command {
                 None => {
-                    let reply = request(&paths, Command::Devices { vault }, from_stdin).await?;
-                    let Reply::Devices { devices } = reply else {
-                        bail!("unexpected reply");
-                    };
+                    let devices = request(&paths, Command::Devices { vault }, from_stdin)
+                        .await?
+                        .devices()?;
                     for device in &devices {
                         println!(
                             "{}\t{}\t{}",
@@ -811,11 +810,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                     } else {
                         Command::DeviceRemove { vault, device }
                     };
-                    let Reply::Device { vault, device } =
-                        request(&paths, command, from_stdin).await?
-                    else {
-                        bail!("unexpected reply");
-                    };
+                    let (vault, device) = request(&paths, command, from_stdin).await?.device()?;
                     println!("removed {} from {}", device_name(&device), vault.name);
                 }
             }
@@ -824,11 +819,9 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             client::ensure_running(&paths).await?;
             match command {
                 VaultCommand::Ls => {
-                    let Reply::Vaults { vaults } =
-                        request(&paths, Command::VaultList, from_stdin).await?
-                    else {
-                        bail!("unexpected reply");
-                    };
+                    let vaults = request(&paths, Command::VaultList, from_stdin)
+                        .await?
+                        .vaults()?;
                     for vault in &vaults {
                         println!("{}", vault_line(vault));
                     }
@@ -838,23 +831,17 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                         vault: old.clone(),
                         name: new,
                     };
-                    let Reply::Vault { vault } = request(&paths, command, from_stdin).await? else {
-                        bail!("unexpected reply");
-                    };
+                    let vault = request(&paths, command, from_stdin).await?.vault()?;
                     println!("renamed {old} to {}", vault.name);
                 }
                 VaultCommand::ConfirmReinstated { device } => {
                     let command = Command::VaultConfirmReinstated { vault, device };
-                    let Reply::Vault { vault } = request(&paths, command, from_stdin).await? else {
-                        bail!("unexpected reply");
-                    };
+                    let vault = request(&paths, command, from_stdin).await?.vault()?;
                     println!("{} is no longer parked", vault.name);
                 }
                 VaultCommand::Default { name } => {
                     let command = Command::VaultDefault { vault: name };
-                    let Reply::Vault { vault } = request(&paths, command, from_stdin).await? else {
-                        bail!("unexpected reply");
-                    };
+                    let vault = request(&paths, command, from_stdin).await?.vault()?;
                     println!("default vault {}", vault.name);
                 }
             }
@@ -899,11 +886,9 @@ async fn run(cli: Cli) -> Result<ExitCode> {
         }
         Commands::Sync => {
             client::ensure_running(&paths).await?;
-            let Reply::Sync { peers } =
-                request(&paths, Command::Sync { vault }, from_stdin).await?
-            else {
-                bail!("unexpected reply");
-            };
+            let peers = request(&paths, Command::Sync { vault }, from_stdin)
+                .await?
+                .sync()?;
             if peers.is_empty() {
                 eprintln!("no other devices");
                 return Ok(ExitCode::SUCCESS);
@@ -961,11 +946,8 @@ async fn unlock(
                             && after.touch_id_reset
                         {
                             eprintln!("Touch ID was reset; enter your passphrase.");
-                        } else {
-                            let msg = format!("{err:#}");
-                            if !msg.contains("cancelled") {
-                                eprintln!("{msg}");
-                            }
+                        } else if err.code() != Some(ErrorCode::Cancelled) {
+                            eprintln!("{err:#}");
                         }
                     }
                 }
@@ -1056,10 +1038,12 @@ async fn join(paths: &Paths, command: Command, from_stdin: bool) -> Result<Reply
 /// The vault `approve` adds to when `--vault` isn't given: the only one, else
 /// asked on a terminal (the default first), else an error.
 async fn choose_vault(paths: &Paths, from_stdin: bool) -> Result<Option<String>> {
-    let Reply::Vaults { vaults } = request(paths, Command::VaultList, from_stdin).await? else {
-        bail!("unexpected reply");
-    };
-    let mut vaults: Vec<VaultInfo> = vaults.into_iter().filter(|v| v.member).collect();
+    let mut vaults: Vec<VaultInfo> = request(paths, Command::VaultList, from_stdin)
+        .await?
+        .vaults()?
+        .into_iter()
+        .filter(|v| v.member)
+        .collect();
     if vaults.len() < 2 {
         return Ok(None);
     }

@@ -1,6 +1,6 @@
 // Stateless DOM, geometry, and messaging helpers for the inline menu host.
 
-import type { Box, ToBackground } from "../../messages"
+import type { Box } from "../../messages"
 import { isAccountPage, pageAccountOf } from "../../signin"
 import type { FormControl } from "../detect"
 
@@ -63,14 +63,7 @@ export const formOf = (el: FormControl): Node => el.form ?? el.closest("form") ?
 export const isControl = (el: unknown): el is FormControl =>
   el instanceof HTMLInputElement || el instanceof HTMLSelectElement || el instanceof HTMLTextAreaElement
 
-export function send<T>(message: ToBackground): Promise<T | null> {
-  try {
-    return chrome.runtime.sendMessage(message).catch(() => null) as Promise<T | null>
-  } catch {
-    // The extension was reloaded; this page's script is orphaned.
-    return Promise.resolve(null)
-  }
-}
+export { send } from "../../ui/dom"
 
 /** Where a frame's field is in this page now (see anchorBox). */
 export function boxNow(anchorBox: AnchorBox | null): DOMRect | null {

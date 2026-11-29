@@ -433,10 +433,7 @@ fn many_answer(job: Job) -> Option<daemon::Done> {
         ];
         Some(daemon::Values::new(ItemInfo { fields, ..item }))
     };
-    let missing = || daemon::Failure {
-        code: None,
-        message: "no such item".into(),
-    };
+    let missing = || daemon::Failure::new("no such item");
     Some(match job {
         Job::Get { id, seq, .. } => daemon::Done::Item {
             seq,

@@ -11,10 +11,10 @@
 // dwell (see ui/dom.ts) before it does anything.
 
 
-import type { FieldRole, MenuLoadReply, MenuRefresh, PickReply, SignInReply, Status, StatusChanged, SurfaceMode, ToBackground, UnlockReply } from "./messages"
+import type { FieldRole, MenuLoadReply, MenuRefresh, PickReply, SignInReply, Status, StatusChanged, SurfaceMode, UnlockReply } from "./messages"
 import { provider as providerOf } from "./signin"
 import type { Account } from "./protocol"
-import { avatar, confirmPick, Dwell, Entry, h, icon, watchVisibility } from "./ui/dom"
+import { avatar, confirmPick, Dwell, Entry, h, icon, send, watchVisibility } from "./ui/dom"
 import type { CurtainPlan } from "./ui/curtain"
 import { animateTo, MENU_MOTION, reducedMotion, ROLL_CSS, spring, Spring, timing } from "./ui/motion"
 import { iconKey, onIconSettings, type StoredIcon } from "./ui/icon-store"
@@ -160,10 +160,6 @@ const NARROW_SETTLES_MS = 480
 
 document.head.append(h("style", {}, ROLL_CSS))
 
-function send<T>(message: ToBackground): Promise<T | null> {
-  return chrome.runtime.sendMessage(message).catch(() => null) as Promise<T | null>
-}
-
 /** The surface is done: the content script fades it out (or, `travel`, sends it to the toolbar button). */
 const done = (travel = false) => port?.postMessage({ type: "db:surface-done", travel })
 /**
@@ -217,26 +213,47 @@ const liftHost: LiftHost = {
   port: () => port,
 }
 
+/** A row's tile, title and line: what each kind of row says. */
+function rowWords(item: Row, i: number): [HTMLElement, string, string] {
+  if ("identity" in item) {
+    const { identity } = item
+    const wrote = fills[identity.ref]?.length ? `Fills ${fills[identity.ref].join(", ")}` : ""
+    const line = [wrote, identity.summary].filter(Boolean).join(" · ") || "Fill this address"
+    return [avatar(identity.title), identity.title, line]
+  }
+  if ("card" in item) {
+    const { card } = item
+    const line = card.brand && card.title !== card.brand ? card.title : card.cardholder || card.title
+    return [avatar(card.brand || card.title, icon("card")), cardLine(card), line]
+  }
+  if ("generate" in item) return [avatar("", icon("key")), "Use a strong password", "Saved only if you sign up with it"]
+  if ("unlock" in item) {
+    const { unlock } = item
+    return [
+      avatar("", icon("lock")),
+      unlock.touchId ? "Unlock Deadbolt · Touch ID" : "Unlock Deadbolt",
+      unlock.touchId ? "Then pick a login here" : "Opens Deadbolt to type your passphrase",
+    ]
+  }
+  if ("passkey" in item) return [avatar("", icon("passkey")), item.passkey.username || "Passkey", `Passkey · ${item.passkey.vault}`]
+  if ("provider" in item) {
+    // "Sign in with Google · alex@gmail.com": the provider's mark and name, then the account it uses.
+    const { signIn, title } = item.provider
+    return [providerMark(signIn!.provider), `Sign in with ${providerOf(signIn!.provider).name}`, signIn!.account || title]
+  }
+  if (universal) {
+    const { account } = item
+    return [loginTile(account, i), `Sign in${account.username ? ` as ${account.username}` : ` to ${account.title}`}`, "Fills and submits this sign-in"]
+  }
+  if (continueAs && item.account.username) {
+    return [loginTile(item.account, i), `Continue as ${item.account.username}`, item.account.title]
+  }
+  const { account } = item
+  return [loginTile(account, i), account.title, focused === "otp" ? "Fill the current code" : account.username || "No username"]
+}
+
 function row(item: Row, i: number): HTMLElement {
-  const [tile, title, sub] =
-    "identity" in item
-      ? [avatar(item.identity.title), item.identity.title, [fills[item.identity.ref]?.length ? `Fills ${fills[item.identity.ref].join(", ")}` : "", item.identity.summary].filter(Boolean).join(" · ") || "Fill this address"]
-      : "card" in item
-      ? [avatar(item.card.brand || item.card.title, icon("card")), cardLine(item.card), item.card.brand && item.card.title !== item.card.brand ? item.card.title : item.card.cardholder || item.card.title]
-      : "generate" in item
-      ? [avatar("", icon("key")), "Use a strong password", "Saved only if you sign up with it"]
-      : "unlock" in item
-      ? [avatar("", icon("lock")), item.unlock.touchId ? "Unlock Deadbolt · Touch ID" : "Unlock Deadbolt", item.unlock.touchId ? "Then pick a login here" : "Opens Deadbolt to type your passphrase"]
-      : "passkey" in item
-      ? [avatar("", icon("passkey")), item.passkey.username || "Passkey", `Passkey · ${item.passkey.vault}`]
-      : "provider" in item
-        ? // "Sign in with Google · alex@gmail.com": the provider's mark and name, then the account it uses.
-          [providerMark(item.provider.signIn!.provider), `Sign in with ${providerOf(item.provider.signIn!.provider).name}`, item.provider.signIn!.account || item.provider.title]
-        : universal
-        ? [loginTile(item.account, i), `Sign in${item.account.username ? ` as ${item.account.username}` : ` to ${item.account.title}`}`, "Fills and submits this sign-in"]
-        : continueAs && item.account.username
-        ? [loginTile(item.account, i), `Continue as ${item.account.username}`, item.account.title]
-        : [loginTile(item.account, i), item.account.title, focused === "otp" ? "Fill the current code" : item.account.username || "No username"]
+  const [tile, title, sub] = rowWords(item, i)
   // Quiet facts at the row's end: a login with a 2FA code, and its vault when the list spans several.
   const tags = "account" in item && !universal ? [item.account.hasTotp ? "2FA" : "", manyVaults ? item.account.vault : ""].filter(Boolean) : []
   const r = h(

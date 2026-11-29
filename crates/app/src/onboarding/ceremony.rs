@@ -5,14 +5,14 @@ use rune::{
     Color, Curve, Cycle, Easing, El, Shadow, Spring, TextStyle, Transition, col, el, icon, row,
     text,
 };
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
+use rune_kit::Kit;
 
 use super::view::{PANEL_W, bar, muted, page, title};
 use super::worker::Stage;
 use super::{Flow, Step};
 use crate::model::App;
-use crate::view::Paged;
 use crate::view::banner;
+use crate::view::{Paged, copy_button};
 
 /// The bolt's throw: the one sanctioned flourish (the "playful" spring, .3 / .3).
 const THROW: Spring = Spring::new(0.3, 0.3);
@@ -377,17 +377,14 @@ pub(super) fn code(s: &App, k: &Kit) -> Paged {
                 ),
         )
         .child(
-            Button::new(if copied { "Copied" } else { "Copy command" })
-                .variant(ButtonVariant::Neutral)
-                .control_size(ControlSize::Large)
-                .icon(if copied {
-                    k.glyph.check_small
-                } else {
-                    k.glyph.copy
-                })
-                .on_press_tx(|s: &mut App, tx| s.copy_code(tx))
-                .build(k)
-                .key("copy"),
+            copy_button(
+                k,
+                copied,
+                if copied { "Copied" } else { "Copy command" },
+                |s: &mut App, tx| s.copy_code(tx),
+            )
+            .build(k)
+            .key("copy"),
         );
     // A failed copy.
     if let Some(n) = &o.notice {

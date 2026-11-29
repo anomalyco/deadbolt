@@ -210,18 +210,13 @@ fn send(
         peer::check(&stream, daemon)
             .map_err(|reason| call.or_cancelled(DaemonCallError::PeerRejected { reason }))?;
     }
-    let request = Request {
+    let line = deadbolt_client::encode_line(&Request {
         v: PROTOCOL_VERSION,
         command,
-    };
-    let line = deadbolt_client::encode_json(
-        b"", &request, b"
-",
-    )
+    })
     .map_err(|_| DaemonCallError::InvalidResponse {
         reason: "could not encode the request".into(),
     })?;
-    drop(request);
     write_all(&stream, &line, deadline, &call)?;
     let reply = read_line(&stream, MAX_AUTOFILL_LINE, deadline, &call)?;
     decode(&reply)

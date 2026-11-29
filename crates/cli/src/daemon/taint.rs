@@ -29,10 +29,11 @@ use deadbolt_client::peer::Peer;
 use deadbolt_client::peer::ancestry::{
     self, AncestorStep, OsProcesses, ProcessFacts, Start, WalkEnd,
 };
-use deadbolt_engine::cap::{CapCheck, CapId, UseScope};
+use deadbolt_engine::cap::{CapId, CapVerb, UseScope};
 use subtle::ConstantTimeEq;
 
 use super::{Daemon, fail};
+use crate::lock;
 use crate::protocol::{Command, ErrorCode, Reply, Secret};
 
 /// What a process inside a run hears.
@@ -243,11 +244,11 @@ impl Daemon {
 
 /// What `command` needs of a run's capability, if a capability can allow
 /// it at all.
-fn needs(command: &Command) -> Option<CapCheck> {
+fn needs(command: &Command) -> Option<CapVerb> {
     Some(match command {
-        Command::VaultList | Command::ItemList { .. } | Command::TagList { .. } => CapCheck::Meta,
-        Command::Resolve { refs, .. } => CapCheck::Reveal { refs: refs.clone() },
-        Command::SiteFill { origin, .. } => CapCheck::Use(UseScope::Fill {
+        Command::VaultList | Command::ItemList { .. } | Command::TagList { .. } => CapVerb::Meta,
+        Command::Resolve { refs, .. } => CapVerb::Reveal { refs: refs.clone() },
+        Command::SiteFill { origin, .. } => CapVerb::Use(UseScope::Fill {
             origin: origin.clone(),
         }),
         _ => return None,
@@ -259,7 +260,7 @@ impl Daemon {
     /// inside a run asks beyond its run's capability. `None` lets the
     /// request through. Costs nothing while no run is registered.
     pub(super) fn screen(&self, peer: Option<&Peer>, command: &Command) -> Option<Result<Reply>> {
-        let mut taints = self.taints.lock().unwrap_or_else(|e| e.into_inner());
+        let mut taints = lock(&self.taints);
         if let Command::RunUntaint { run } = command {
             let caller = peer.and_then(|p| Some((p.pid, caller_start(p, &OsProcesses)?)));
             let ended = deadbolt_engine::unhex::<16>(run.expose())

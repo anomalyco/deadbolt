@@ -19,6 +19,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use crate::disk::KdfParams;
+use crate::lock;
 use anyhow::{Context, Result, anyhow, bail};
 use deadbolt_core::v2::DeviceKeys;
 use deadbolt_core::{DeviceId, VaultId};
@@ -263,7 +264,7 @@ impl Joiner for NewDevice<'_> {
             ),
         }
         .map_err(handler_error)?;
-        *self.offer.lock().unwrap_or_else(|e| e.into_inner()) = Some(offer);
+        *lock(&self.offer) = Some(offer);
         Ok(join)
     }
 
@@ -272,12 +273,7 @@ impl Joiner for NewDevice<'_> {
         ctx: &PairingContext,
         welcome: application::WelcomeReplay,
     ) -> Result<(), HandlerError> {
-        let offer = self
-            .offer
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take()
-            .ok_or("no offer")?;
+        let offer = lock(&self.offer).take().ok_or("no offer")?;
         let keys = match &self.home {
             Home::Store(daemon) => daemon.with(|s| Ok(s.keys())).map_err(handler_error)?,
             Home::Memory(memory) => DeviceKeys::from_seed(&memory.seed),
@@ -294,10 +290,10 @@ impl Joiner for NewDevice<'_> {
                         Ok(info)
                     })
                     .map_err(handler_error)?;
-                *self.joined.lock().unwrap_or_else(|e| e.into_inner()) = Some((vault, inviter));
+                *lock(&self.joined) = Some((vault, inviter));
             }
             Home::Memory(_) => {
-                *self.welcomed.lock().unwrap_or_else(|e| e.into_inner()) = Some(welcomed);
+                *lock(&self.welcomed) = Some(welcomed);
             }
         }
         Ok(())
@@ -509,7 +505,7 @@ impl Inviter for ExistingDevice<'_> {
                 Ok((blobs, info))
             })
             .map_err(handler_error)?;
-        *self.added.lock().unwrap_or_else(|e| e.into_inner()) = Some(info);
+        *lock(&self.added) = Some(info);
         Ok(blobs.outgoing(|h| {
             self.daemon
                 .with_data(|s| Ok(h.next(&**s, true)?))
@@ -563,10 +559,7 @@ pub async fn pair(
         }
         _ = conv.closed() => bail!("cancelled"),
     }
-    let device = inviter
-        .added
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
+    let device = lock(&inviter.added)
         .take()
         .ok_or_else(|| anyhow!("pairing finished without adding the device"))?;
     let vault = daemon.with(|s| Ok(s.vault_info(&vault)))?;

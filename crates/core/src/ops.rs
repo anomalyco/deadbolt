@@ -143,9 +143,10 @@ impl DataOp {
         Self::edit(item, Change::Name(name))
     }
 
-    /// Deletes `item` at `at` (seconds since the Unix epoch).
-    pub fn delete(item: ItemId, at: u64) -> Self {
-        Self::edit(item, Change::Delete { at: Some(at) })
+    /// Deletes `item`. A v2 delete is stamped by its own frame; only the v1
+    /// migration carries a time ([`Change::Delete`]).
+    pub fn delete(item: ItemId) -> Self {
+        Self::edit(item, Change::Delete { at: None })
     }
 
     pub fn restore(item: ItemId) -> Self {

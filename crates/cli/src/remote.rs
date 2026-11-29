@@ -16,7 +16,8 @@ use deadbolt_proto::daemon::{RemoteInfo, RemoteInput, RemoteReport, VaultState};
 use zeroize::Zeroizing;
 
 use crate::paths::Paths;
-use crate::protocol::{Command, Reply, Secret};
+use crate::protocol::{Command, Secret};
+use crate::reply::ReplyExt;
 use crate::{client, config, prompt, request};
 
 #[derive(Subcommand)]
@@ -229,17 +230,13 @@ pub async fn remote(
                 vault,
                 remote: input(set)?,
             };
-            let Reply::Remote { remote } = request(paths, command, from_stdin).await? else {
-                bail!("unexpected reply");
-            };
+            let remote = request(paths, command, from_stdin).await?.remote()?;
             show_remote(remote.as_ref());
         }
         RemoteCommand::Show { json } => {
-            let Reply::Remote { remote } =
-                request(paths, Command::RemoteShow { vault }, from_stdin).await?
-            else {
-                bail!("unexpected reply");
-            };
+            let remote = request(paths, Command::RemoteShow { vault }, from_stdin)
+                .await?
+                .remote()?;
             if json {
                 println!("{}", serde_json::to_string(&remote)?);
             } else {
@@ -247,11 +244,9 @@ pub async fn remote(
             }
         }
         RemoteCommand::Sync { json } => {
-            let Reply::RemoteSynced { report } =
-                request(paths, Command::RemoteSync { vault }, from_stdin).await?
-            else {
-                bail!("unexpected reply");
-            };
+            let report = request(paths, Command::RemoteSync { vault }, from_stdin)
+                .await?
+                .remote_synced()?;
             if json {
                 println!("{}", serde_json::to_string(&report)?);
             } else {
@@ -315,9 +310,7 @@ pub async fn recover(paths: &Paths, args: RecoverArgs, from_stdin: bool) -> Resu
         words,
         remote,
     };
-    let Reply::Vault { vault } = request(paths, command, from_stdin).await? else {
-        bail!("unexpected reply");
-    };
+    let vault = request(paths, command, from_stdin).await?.vault()?;
     println!("recovered {} ({})", vault.name, vault.id);
     eprintln!("Every other device was removed. Rotate the recovery kit: deadbolt recovery rotate");
     Ok(())
@@ -333,13 +326,10 @@ pub async fn recovery(
     one_stdin(from_stdin, &[("--words-stdin", words_stdin)])?;
     let words = words(words_stdin, "Current recovery kit (24 words)")?;
     client::ensure_running(paths).await?;
-    let Reply::RecoveryRotated {
-        vault,
-        recovery_kit,
-    } = request(paths, Command::RecoveryRotate { vault, words }, from_stdin).await?
-    else {
-        bail!("unexpected reply");
-    };
+    let (vault, recovery_kit) =
+        request(paths, Command::RecoveryRotate { vault, words }, from_stdin)
+            .await?
+            .recovery_rotated()?;
     if json {
         let kit = crate::recovery::kit_json(
             &vault.id,
@@ -389,12 +379,9 @@ pub async fn status(
 ) -> Result<()> {
     let status = client::ensure_running(paths).await?;
     let states = if status.unlocked {
-        let Reply::VaultStates { vaults } =
-            request(paths, Command::VaultStatus { vault }, from_stdin).await?
-        else {
-            bail!("unexpected reply");
-        };
-        vaults
+        request(paths, Command::VaultStatus { vault }, from_stdin)
+            .await?
+            .vault_states()?
     } else {
         Vec::new()
     };

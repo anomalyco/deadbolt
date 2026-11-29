@@ -4,9 +4,7 @@
 // browser-only vault's popup show the same ones.
 
 import type { LearnReply, RecordedReply, Recording } from "../messages"
-import { h } from "./dom"
-
-const send = <T>(message: unknown): Promise<T | null> => chrome.runtime.sendMessage(message).catch(() => null) as Promise<T | null>
+import { h, send } from "./dom"
 
 /** 0:42, 10:00. */
 const clock = (ms: number) => {
@@ -45,11 +43,15 @@ export function recordControl(tab: () => number | undefined, announce: (text: st
     announce(message)
   }
 
-  const act = async (b: HTMLButtonElement, message: unknown, then?: (reply: Extract<RecordedReply, { ok: true }>) => void) => {
+  const act = async (
+    b: HTMLButtonElement,
+    message: { type: "db:popup-learn"; on: boolean } | { type: "db:popup-recorded"; action: "download" | "delete" | "dismiss" },
+    then?: (reply: Extract<RecordedReply, { ok: true }>) => void,
+  ) => {
     const tabId = tab()
     if (tabId === undefined) return
     b.disabled = true
-    const reply = await send<LearnReply | RecordedReply>({ ...(message as object), tabId })
+    const reply = await send<LearnReply | RecordedReply>({ ...message, tabId })
     b.disabled = false
     if (!reply?.ok) return fail(reply && "message" in reply && reply.message ? reply.message : "Deadbolt didn't answer. Try again.")
     then?.(reply as Extract<RecordedReply, { ok: true }>)

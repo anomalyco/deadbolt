@@ -12,6 +12,7 @@
 
 mod fix;
 mod form;
+mod generator;
 pub mod tags;
 mod types;
 pub mod view;

@@ -138,10 +138,7 @@ fn a_failed_list_after_unlocking_says_why() {
         s.apply(
             Done::Items {
                 generation,
-                result: Err(Failure {
-                    code: None,
-                    message: message.into(),
-                }),
+                result: Err(Failure::new(message)),
             },
             tx,
         );
@@ -297,11 +294,7 @@ fn touch_id_auto_prompts_on_launch_and_focus_never_on_background_lock() {
         s.unlock_touch_id();
         s.apply(
             Done::UnlockedBiometric(Err((
-                Failure {
-                    code: None,
-                    message: "Touch ID was reset (expired after 14 days); enter your passphrase"
-                        .into(),
-                },
+                Failure::new("Touch ID was reset (expired after 14 days); enter your passphrase"),
                 Some(Box::new(reset_status)),
             ))),
             tx,
@@ -462,10 +455,7 @@ fn settings_touch_id_toggle_sends_command_and_reverts_on_failure() {
             Done::TouchIdSet {
                 enabled: false,
                 result: Err((
-                    Failure {
-                        code: None,
-                        message: "Touch ID failed".into(),
-                    },
+                    Failure::new("Touch ID failed"),
                     Some(Box::new(initial_status)),
                 )),
             },

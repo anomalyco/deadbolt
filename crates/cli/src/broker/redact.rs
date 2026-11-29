@@ -11,6 +11,7 @@
 //! phase's characters that only the value's own bytes decide are a pattern,
 //! in the standard and the URL-safe alphabets.
 
+use crate::streaming::StreamingMatcher;
 use zeroize::Zeroizing;
 
 /// Values shorter than this aren't redacted: they'd match by chance, so a
@@ -50,9 +51,7 @@ fn interior(encoding: &data_encoding::Encoding, value: &[u8], phase: usize) -> Z
 
 #[derive(Clone)]
 pub struct Redactor {
-    /// Longest first.
-    patterns: Vec<Zeroizing<Vec<u8>>>,
-    held: Zeroizing<Vec<u8>>,
+    matcher: StreamingMatcher,
 }
 
 impl Redactor {
@@ -83,29 +82,26 @@ impl Redactor {
                 }
             }
         }
-        patterns.sort_by_key(|p| std::cmp::Reverse(p.len()));
         Self {
-            patterns,
-            held: Zeroizing::new(Vec::new()),
+            matcher: StreamingMatcher::new(patterns),
         }
     }
 
     /// What of `chunk` (after what was held) can go out now.
     pub fn push(&mut self, chunk: &[u8]) -> Vec<u8> {
-        self.held.extend_from_slice(chunk);
-        self.scan(false)
+        self.matcher.push(chunk, stars)
     }
 
     /// The rest, at the end of the body.
     pub fn finish(&mut self) -> Vec<u8> {
-        self.scan(true)
+        self.matcher.finish(stars)
     }
 
     /// `bytes` redacted whole (a header value), or `None` if it held no
     /// secret.
     pub fn redact(&self, bytes: &[u8]) -> Option<Vec<u8>> {
         let mut one = self.clone();
-        one.held = Zeroizing::new(Vec::new());
+        one.matcher.clear_held();
         let out = one
             .push(bytes)
             .into_iter()
@@ -113,35 +109,12 @@ impl Redactor {
             .collect::<Vec<u8>>();
         (out != bytes).then_some(out)
     }
+}
 
-    fn scan(&mut self, end: bool) -> Vec<u8> {
-        let buf = std::mem::replace(&mut self.held, Zeroizing::new(Vec::new()));
-        let mut out = Vec::with_capacity(buf.len());
-        let mut i = 0;
-        while i < buf.len() {
-            let rest = &buf[i..];
-            if !end
-                && self
-                    .patterns
-                    .iter()
-                    .any(|p| p.len() > rest.len() && p.starts_with(rest))
-            {
-                self.held.extend_from_slice(rest);
-                break;
-            }
-            match self.patterns.iter().find(|p| rest.starts_with(p)) {
-                Some(p) => {
-                    out.resize(out.len() + p.len(), b'*');
-                    i += p.len();
-                }
-                None => {
-                    out.push(buf[i]);
-                    i += 1;
-                }
-            }
-        }
-        out
-    }
+/// A match goes out as `*`s of its own length, so a response's
+/// `Content-Length` stays true.
+fn stars(out: &mut Vec<u8>, pattern: &[u8]) {
+    out.resize(out.len() + pattern.len(), b'*');
 }
 
 #[cfg(test)]

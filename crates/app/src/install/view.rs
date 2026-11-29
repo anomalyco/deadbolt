@@ -9,7 +9,7 @@ use crate::model::App;
 use crate::onboarding::view::{
     CHEVRON_LEFT, PANEL_W, bar, muted, offer_card, page as centred, title,
 };
-use crate::view::Paged;
+use crate::view::{Paged, copy_button};
 
 fn installer(s: &mut App) -> Option<&mut Installer> {
     s.installer.as_mut()
@@ -36,22 +36,19 @@ fn command(i: &Installer, k: &Kit, now: f64, which: Copied) -> El {
                 .w_full(),
         )
         .child(
-            Button::new(if copied { "Copied" } else { label })
-                .variant(ButtonVariant::Neutral)
-                .control_size(ControlSize::Large)
-                .icon(if copied {
-                    k.glyph.check_small
-                } else {
-                    k.glyph.copy
-                })
-                .on_press_tx(move |s: &mut App, tx: &mut rune::Tx| {
+            copy_button(
+                k,
+                copied,
+                if copied { "Copied" } else { label },
+                move |s: &mut App, tx: &mut rune::Tx| {
                     if let Some(i) = installer(s) {
                         i.copy(which, tx);
                     }
-                })
-                .build(k)
-                .key(if copied { "copied" } else { "copy" })
-                .transition(Transition::blur_replace()),
+                },
+            )
+            .build(k)
+            .key(if copied { "copied" } else { "copy" })
+            .transition(Transition::blur_replace()),
         )
 }
 

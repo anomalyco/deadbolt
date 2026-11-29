@@ -340,6 +340,14 @@ pub struct Failure {
 }
 
 impl Failure {
+    /// A failure the daemon gave no code for: just what went wrong.
+    pub fn new(message: impl Into<String>) -> Self {
+        Self {
+            code: None,
+            message: message.into(),
+        }
+    }
+
     pub fn locked(&self) -> bool {
         self.code == Some(ErrorCode::Locked)
     }

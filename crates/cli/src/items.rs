@@ -15,6 +15,7 @@ use zeroize::Zeroizing;
 use crate::paths::Paths;
 use crate::prompt;
 use crate::protocol::{Code, Command, FieldInput, ItemInfo, Reply, code_field, sign_in_name};
+use crate::reply::ReplyExt;
 
 #[derive(Subcommand)]
 pub enum ItemCommand {
@@ -283,10 +284,7 @@ fn fill_required(kind: &str, inputs: &mut Vec<FieldInput>) -> Result<()> {
 }
 
 async fn item(paths: &Paths, command: Command, from_stdin: bool) -> Result<ItemInfo> {
-    match crate::request(paths, command, from_stdin).await? {
-        Reply::Item { item } => Ok(item),
-        _ => bail!("unexpected reply"),
-    }
+    crate::request(paths, command, from_stdin).await?.item()
 }
 
 fn mask(item: &ItemInfo, field: &crate::protocol::FieldInfo) -> String {
@@ -443,10 +441,7 @@ async fn code(
     from_stdin: bool,
 ) -> Result<Code> {
     let command = Command::ItemCode { vault, query };
-    let Reply::Code { code } = crate::request(paths, command, from_stdin).await? else {
-        bail!("unexpected reply");
-    };
-    Ok(code)
+    crate::request(paths, command, from_stdin).await?.code()
 }
 
 /// The username, else the label, of the item with id `id`, if it is in
@@ -504,11 +499,9 @@ pub async fn run(
                     symbols: !no_symbols,
                     url,
                 };
-                let Reply::Password { password } =
-                    crate::request(paths, command, from_stdin).await?
-                else {
-                    bail!("unexpected reply");
-                };
+                let password = crate::request(paths, command, from_stdin)
+                    .await?
+                    .password()?;
                 fields.push(FieldInput {
                     name: "password".into(),
                     kind: None,
@@ -520,12 +513,7 @@ pub async fn run(
                     .iter()
                     .find(|f| f.name == "comment")
                     .map(|f| f.value.clone());
-                let Reply::SshGenerated {
-                    private_key,
-                    public_key,
-                    fingerprint,
-                    ..
-                } = crate::request(
+                let (private_key, public_key, fingerprint) = crate::request(
                     paths,
                     Command::SshGenerate {
                         kind: crate::protocol::SshKeyKind::Ed25519,
@@ -534,9 +522,7 @@ pub async fn run(
                     from_stdin,
                 )
                 .await?
-                else {
-                    bail!("unexpected reply");
-                };
+                .ssh_generated()?;
                 fields.push(FieldInput {
                     name: "private-key".into(),
                     kind: None,
@@ -636,9 +622,7 @@ pub async fn run(
                 tags,
                 favorites,
             };
-            let Reply::Items { items } = crate::request(paths, command, from_stdin).await? else {
-                bail!("unexpected reply");
-            };
+            let items = crate::request(paths, command, from_stdin).await?.items()?;
             for item in &items {
                 match (deleted, item.deleted_at) {
                     (true, Some(at)) => println!("{}\tdeleted {}", line(item), crate::ago(at)),
@@ -649,9 +633,7 @@ pub async fn run(
         }
         ItemCommand::Tags => {
             let command = Command::TagList { vault };
-            let Reply::Tags { tags } = crate::request(paths, command, from_stdin).await? else {
-                bail!("unexpected reply");
-            };
+            let tags = crate::request(paths, command, from_stdin).await?.tags()?;
             for entry in &tags {
                 println!("{}\t{}", entry.tag, entry.count);
             }

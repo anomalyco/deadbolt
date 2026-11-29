@@ -10,10 +10,11 @@
 use rune::{El, Shadow, Spring, SpringPair, Transition, col, el, icon, row, spacer, text};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Placement, Popover,
-    SegmentedControl, State, Switch, TextArea, TextInput,
+    TextArea, TextInput,
 };
 
-use super::{Conflict, Delete, Field, Form, Input, LENGTHS, editable, type_matches};
+use super::generator::{fix_actions, generator};
+use super::{Conflict, Delete, Field, Form, Input, editable, type_matches};
 use crate::model::{App, title_case};
 use crate::view::theme::{PLUS, REGENERATE, STAR, STAR_FILL, TRASH, kind_icon, kind_name};
 use crate::view::{Notice, Severity};
@@ -89,12 +90,7 @@ fn head(s: &App, k: &Kit, f: &Form, layer: &mut Vec<El>) -> El {
         .grow(1.0)
         .shrink()
         .min_w(0.0);
-    let fav_label = if f.favorite { "Unfavorite" } else { "Favorite" };
-    let star = IconButton::new(if f.favorite { &STAR_FILL } else { &STAR })
-        .variant(IconButtonVariant::GhostMuted)
-        .label(fav_label)
-        .help(fav_label)
-        .shortcut("⌘D")
+    let star = favorite_button(f.favorite)
         .disabled(f.saving)
         .on_press(|s: &mut App| s.toggle_form_favorite())
         .build(k)
@@ -309,17 +305,16 @@ fn file_control(k: &Kit, input: &Input, i: usize, invalid: bool, saving: bool) -
 fn conflict(k: &Kit, f: &Form) -> Option<El> {
     let conflict = f.conflict?;
     let notice = match conflict {
-        Conflict::Changed => Notice {
-            severity: Severity::Caution,
-            title: "Changed on another device".into(),
-            body: "Saving keeps what you changed here and their changes to the other fields."
-                .into(),
-        },
-        Conflict::Deleted => Notice {
-            severity: Severity::Caution,
-            title: "Deleted on another device".into(),
-            body: "Saving adds it back.".into(),
-        },
+        Conflict::Changed => Notice::new(
+            Severity::Caution,
+            "Changed on another device",
+            "Saving keeps what you changed here and their changes to the other fields.",
+        ),
+        Conflict::Deleted => Notice::new(
+            Severity::Caution,
+            "Deleted on another device",
+            "Saving adds it back.",
+        ),
     };
     let mut block = col()
         .key("conflict")
@@ -542,96 +537,6 @@ fn secret_actions(k: &Kit, input: &Input, i: usize, generates: bool, saving: boo
     )
 }
 
-/// The generator's length and symbols; changing either generates again.
-/// Neither changes while the form saves.
-fn generator(s: &App, k: &Kit, saving: bool) -> El {
-    let labels: Vec<String> = LENGTHS.iter().map(usize::to_string).collect();
-    let at = LENGTHS.iter().position(|l| *l == s.edit.length);
-    row()
-        .key("generator")
-        .w_full()
-        .gap(12.0)
-        .center_y()
-        .child(
-            text("Length")
-                .key("length-label")
-                .font(k.ty.text_small)
-                .color(k.c.text_muted),
-        )
-        .child(
-            disable(
-                SegmentedControl::new(&labels, at)
-                    .fit()
-                    .on_pick(|s: &mut App, i, _| {
-                        if let Some(length) = LENGTHS.get(i) {
-                            s.set_length(*length);
-                        }
-                    }),
-                labels.len(),
-                saving,
-            )
-            .build(k)
-            .key("length")
-            .label("Password length"),
-        )
-        .child(spacer())
-        .child(
-            Switch::new(s.edit.symbols)
-                .label("Symbols")
-                .disabled(saving)
-                .on_toggle(|s: &mut App| s.toggle_symbols())
-                .build(k)
-                .key("symbols"),
-        )
-}
-
-fn fix_actions(s: &App, k: &Kit, f: &Form) -> El {
-    let mut bar = row()
-        .key("fix-actions")
-        .w_full()
-        .ml(-8.0)
-        .gap(4.0)
-        .center_y();
-    bar = bar.child(
-        Button::new("Copy current password")
-            .variant(ButtonVariant::GhostMuted)
-            .control_size(ControlSize::Small)
-            .disabled(f.saving)
-            .help("Copy current password")
-            .shortcut("⇧⌘C")
-            .on_press_tx(|s: &mut App, tx| {
-                s.copy_base_password(tx);
-            })
-            .build(k)
-            .key("copy-current"),
-    );
-    if let Some(site_label) = s.fix_site_label(f) {
-        bar = bar.child(
-            Button::new(site_label)
-                .variant(ButtonVariant::GhostMuted)
-                .control_size(ControlSize::Small)
-                .disabled(f.saving)
-                .help("Open change-password page")
-                .shortcut("⌘O")
-                .on_press_tx(|s: &mut App, tx| s.open_fix_site(tx))
-                .build(k)
-                .key("open-fix-site"),
-        );
-    }
-    bar
-}
-
-/// Every segment disabled, which also drops their presses (Rune's
-/// `SegmentedControl` has no `disabled` of its own).
-fn disable(mut control: SegmentedControl, segments: usize, disabled: bool) -> SegmentedControl {
-    if disabled {
-        for i in 0..segments {
-            control = control.segment_state(i, State::Disabled);
-        }
-    }
-    control
-}
-
 pub(super) fn problem(k: &Kit, key: &str, message: &str) -> El {
     text(message.to_owned())
         .key(key)
@@ -688,18 +593,22 @@ fn foot(k: &Kit, f: &Form) -> El {
         )
 }
 
+/// The star that stars or unstars: named for what a press does to it.
+fn favorite_button(favorite: bool) -> IconButton {
+    let label = if favorite { "Unfavorite" } else { "Favorite" };
+    IconButton::new(if favorite { &STAR_FILL } else { &STAR })
+        .variant(IconButtonVariant::GhostMuted)
+        .label(label)
+        .help(label)
+        .shortcut("⌘D")
+}
+
 /// Edit and Delete beside the item's title (a passkey has only Delete).
 /// While its confirm shows, the delete button is the confirm.
 pub fn item_actions(s: &App, k: &Kit) -> El {
     let ready = s.detail.is_some();
-    let fav = s.selected_item().is_some_and(|i| i.favorite);
-    let fav_label = if fav { "Unfavorite" } else { "Favorite" };
     let mut actions = row().key("item-actions").gap(4.0).center_y().child(
-        IconButton::new(if fav { &STAR_FILL } else { &STAR })
-            .variant(IconButtonVariant::GhostMuted)
-            .label(fav_label)
-            .help(fav_label)
-            .shortcut("⌘D")
+        favorite_button(s.selected_item().is_some_and(|i| i.favorite))
             .on_press_tx(|s: &mut App, tx| s.toggle_favorite(tx))
             .build(k)
             .key("favorite"),

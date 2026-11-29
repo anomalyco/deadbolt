@@ -170,7 +170,7 @@ impl fmt::Debug for PairingListener {
 
 impl Drop for PairingListener {
     fn drop(&mut self) {
-        self.node.inner.gate.close_pairing(self.slot);
+        self.node.inner.gate.close_pairing(self.slot, false);
         self.publication.finish(Record::Closed);
     }
 }
@@ -455,7 +455,7 @@ impl PairingListener {
                         return Err(Error::PairingExpired);
                     }
                     Ok(Err(Error::PairingCodeMismatch)) => {
-                        self.node.inner.gate.consume_pairing(self.slot);
+                        self.node.inner.gate.close_pairing(self.slot, true);
                         self.publication.finish(Record::Used);
                         return Err(Error::PairingCodeMismatch);
                     }
@@ -465,7 +465,7 @@ impl PairingListener {
             }
         };
         // Single use: nobody else can reach the pairing protocol from here on.
-        self.node.inner.gate.consume_pairing(self.slot);
+        self.node.inner.gate.close_pairing(self.slot, true);
         self.publication.finish(Record::Used);
         drop(proving);
 
