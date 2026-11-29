@@ -74,6 +74,13 @@ pub(super) fn handle(objects: &Objects, req: &MockRequest) -> MockResponse {
     if req.path == "/redirect-bucket/v/moved" || req.path.starts_with("/redirect-bucket") {
         return MockResponse::status(307).header("location", "/evil/stolen");
     }
+    if req.path.starts_with("/moved-bucket") {
+        return MockResponse::body(
+            301,
+            "<Error><Code>PermanentRedirect</Code><Region>eu-west-1</Region>\
+             <Endpoint>bucket.s3.eu-west-1.amazonaws.com</Endpoint></Error>",
+        );
+    }
     let Some(rest) = req.path.strip_prefix("/bucket") else {
         return MockResponse::status(404);
     };
@@ -301,6 +308,34 @@ async fn redirects_are_refused_not_followed() {
         Err(RemoteError::Redirect { .. })
     ));
     assert!(requests(&log).iter().all(|r| !r.path.starts_with("/evil")));
+}
+
+#[tokio::test]
+async fn a_301_says_which_region_or_endpoint_the_bucket_wants() {
+    let objects: Objects = Arc::default();
+    let state = objects.clone();
+    let (addr, _) = serve(move |req| handle(&state, req)).await;
+    let config = S3Config::new(
+        &format!("http://{addr}"),
+        "moved-bucket",
+        "auto",
+        "",
+        Addressing::Path,
+        credentials(),
+    )
+    .unwrap();
+    let store = S3ObjStore::new(config).unwrap().with_clock(|| NOW);
+    let err = store.get("v/moved", None).await.unwrap_err();
+    assert!(
+        matches!(err, RemoteError::Redirect { status: 301, .. }),
+        "{err:?}"
+    );
+    let message = err.to_string();
+    assert!(message.contains("Region: eu-west-1"), "{message}");
+    assert!(
+        message.contains("Endpoint: bucket.s3.eu-west-1.amazonaws.com"),
+        "{message}"
+    );
 }
 
 #[tokio::test]

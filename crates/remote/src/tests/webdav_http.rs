@@ -241,6 +241,43 @@ async fn list_walks_collections_with_prefix_and_after() {
     assert!(store.list("nothing/", None).await.unwrap().is_empty());
 }
 
+/// A proxy that rewrites its URLs answers with names on its own origin:
+/// that must say so, not read as an empty directory.
+#[tokio::test]
+async fn a_multistatus_naming_no_name_under_the_base_is_an_error() {
+    let (addr, _) = serve(|req| match req.method.as_str() {
+        "PROPFIND" => MockResponse::body(
+            207,
+            format!(
+                concat!(
+                    r#"<?xml version="1.0"?><d:multistatus xmlns:d="DAV:">"#,
+                    r#"<d:response><d:href>https://elsewhere.example.com{}v/</d:href>"#,
+                    "<d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype>",
+                    "</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>",
+                    "</d:multistatus>",
+                ),
+                BASE
+            ),
+        ),
+        _ => MockResponse::status(405),
+    })
+    .await;
+    let config = WebDavConfig::new(
+        &format!("http://{addr}{BASE}"),
+        DavAuth::Basic {
+            user: "alex@example.com".into(),
+            password: "secret".to_owned().into(),
+        },
+    )
+    .unwrap();
+    let store = WebDavObjStore::new(config).unwrap();
+    let err = store.list("", None).await.unwrap_err();
+    assert!(
+        err.to_string().contains("configured origin"),
+        "an origin mismatch must name itself: {err}"
+    );
+}
+
 #[tokio::test]
 async fn webdav_redirects_and_auth_failures_are_errors() {
     let (store, _, log) = mock_dav().await;

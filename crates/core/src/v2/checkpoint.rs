@@ -16,6 +16,7 @@ use super::frame::Frame;
 use super::pack::Pack;
 use super::state::{FoldedState, state_mac};
 use super::wire::{PayloadError, Reader, Writer, ascending};
+use subtle::ConstantTimeEq;
 
 /// Errors folding from or building a checkpoint.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -266,8 +267,8 @@ pub fn verify_checkpoint<'f>(
     let meta_ok = super::fold::compact_at(ctx, None, usable, Some(&frontier))
         .ok()
         .and_then(|ours| meta_mac(k_mac, &ours).ok())
-        .is_some_and(|mac| mac == payload.meta_mac);
-    if expected_state_mac == payload.state_mac && meta_ok && pack_ok {
+        .is_some_and(|mac| mac_eq(&mac, &payload.meta_mac));
+    if mac_eq(&expected_state_mac, &payload.state_mac) && meta_ok && pack_ok {
         return Ok(CheckpointVerdict::Agreed);
     }
     if pack_ok && covered.iter().any(|f| !ctx.counts(f)) {
@@ -293,6 +294,12 @@ pub fn pack_matches(
     seen == payload.pack_commitment() && content_matches(k_mac, payload, pack)
 }
 
+/// Whether two keyed commitments are equal, without stopping at the first
+/// differing byte: an attacker guessing a MAC learns nothing from timing.
+fn mac_eq(a: &[u8; 32], b: &[u8; 32]) -> bool {
+    bool::from(a.ct_eq(b))
+}
+
 fn meta_mac(k_mac: &[u8; 32], pack: &Pack) -> Result<[u8; 32], PayloadError> {
     let mut hash = blake3::Hasher::new_keyed(k_mac);
     hash.update(b"checkpoint metadata");
@@ -305,6 +312,6 @@ fn meta_mac(k_mac: &[u8; 32], pack: &Pack) -> Result<[u8; 32], PayloadError> {
 pub fn content_matches(k_mac: &[u8; 32], payload: &CheckpointPayload, pack: &Pack) -> bool {
     pack.meta.validate(&pack.state).is_ok()
         && pack.meta.frontier == payload.frontier_map()
-        && meta_mac(k_mac, pack).is_ok_and(|mac| mac == payload.meta_mac)
-        && state_mac(k_mac, &pack.state).is_ok_and(|mac| mac == payload.state_mac)
+        && meta_mac(k_mac, pack).is_ok_and(|mac| mac_eq(&mac, &payload.meta_mac))
+        && state_mac(k_mac, &pack.state).is_ok_and(|mac| mac_eq(&mac, &payload.state_mac))
 }

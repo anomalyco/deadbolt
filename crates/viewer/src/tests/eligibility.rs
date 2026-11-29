@@ -117,7 +117,9 @@ fn deleted_and_non_autofill_items_are_never_indexed_or_decrypted() {
             index.lookup_by_key(&keys, &item_key(&crate::item::parse_item_id(&id).unwrap()))[0];
         // The secret exists but is corrupt: rejecting eligibility must precede reading it.
         blocks.flip_bit("gen-1.pack", item.secret.off as usize + 40, 3);
-        let viewer = PackViewer::open(&blocks, &bundle, NOW).unwrap();
+        let viewer = PackViewer::open(&blocks, &bundle, NOW)
+            .unwrap()
+            .with_clock(|| NOW);
         assert!(viewer.lookup_site("example.com").unwrap().is_empty());
         assert_eq!(viewer.lookup_item(&id).unwrap(), None);
         blocks.take_reads();
@@ -230,7 +232,9 @@ fn fill_and_lookup_skip_a_deleted_head_ahead_of_the_live_one() {
         )
         .unwrap();
 
-    let viewer = PackViewer::open(&blocks, &bundle.unwrap(), NOW).unwrap();
+    let viewer = PackViewer::open(&blocks, &bundle.unwrap(), NOW)
+        .unwrap()
+        .with_clock(|| NOW);
     let id = deadbolt_pack::names::hex(live.as_bytes());
     assert_eq!(
         viewer.lookup_item(&id).unwrap().map(|hit| hit.title),
@@ -248,7 +252,9 @@ fn unnamed_logins_use_the_url_host_then_username() {
     for name in [None, Some("Example")] {
         let (blocks, bundle, id) =
             fixture("login", name, Some("https://www.example.com/login"), false);
-        let viewer = PackViewer::open(&blocks, &bundle, NOW).unwrap();
+        let viewer = PackViewer::open(&blocks, &bundle, NOW)
+            .unwrap()
+            .with_clock(|| NOW);
         assert_eq!(
             viewer.lookup_site("example.com").unwrap()[0].title,
             name.unwrap_or("example.com")
@@ -259,7 +265,9 @@ fn unnamed_logins_use_the_url_host_then_username() {
         );
     }
     let (blocks, bundle, id) = fixture("login", None, None, false);
-    let viewer = PackViewer::open(&blocks, &bundle, NOW).unwrap();
+    let viewer = PackViewer::open(&blocks, &bundle, NOW)
+        .unwrap()
+        .with_clock(|| NOW);
     assert_eq!(viewer.lookup_item(&id).unwrap().unwrap().title, "alex");
 }
 
@@ -275,10 +283,100 @@ fn passkeys_match_only_their_relying_party_even_with_a_saved_url() {
             .lookup_by_key(&keys, &site_key("example.com"))
             .is_empty()
     );
-    let viewer = PackViewer::open(&blocks, &bundle, NOW).unwrap();
+    let viewer = PackViewer::open(&blocks, &bundle, NOW)
+        .unwrap()
+        .with_clock(|| NOW);
     assert!(viewer.lookup_site("example.com").unwrap().is_empty());
     assert_eq!(viewer.lookup_rp("other.com").unwrap()[0].title, "other.com");
     assert!(viewer.fill_secret(&id).unwrap().passkey.is_some());
+}
+
+#[test]
+fn a_login_is_offered_on_a_site_sharing_its_credentials_one_way() {
+    // Apple's list: twitter.com's logins are offered on x.com, never the reverse.
+    let (blocks, bundle, id) = fixture("login", Some("T"), Some("https://twitter.com"), false);
+    let viewer = PackViewer::open(&blocks, &bundle, NOW)
+        .unwrap()
+        .with_clock(|| NOW);
+    assert_eq!(viewer.lookup_site("https://x.com").unwrap()[0].item_id, id);
+    assert_eq!(
+        viewer.lookup_site("https://twitter.com").unwrap()[0].item_id,
+        id
+    );
+    assert!(viewer.lookup_site("https://envato.com").unwrap().is_empty());
+
+    let (blocks, bundle, _) = fixture("login", Some("X"), Some("https://x.com"), false);
+    let viewer = PackViewer::open(&blocks, &bundle, NOW)
+        .unwrap()
+        .with_clock(|| NOW);
+    assert!(
+        viewer
+            .lookup_site("https://twitter.com")
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn the_field_named_otp_wins_over_an_earlier_field_of_that_kind() {
+    let author = Author::new(DeviceKeys::from_seed(&[71; 32]), NOW * 1000);
+    let (mut vault, _) = Vault::create(
+        &RecoverySecret::from_bytes([72; 32]),
+        &author,
+        "viewer",
+        "test",
+    )
+    .unwrap();
+    // "a-one-time" sorts first, so only core's name rule can pick "otp".
+    let fields = vec![
+        (
+            "a-one-time".into(),
+            Field::new(FieldType::Otp, "JBSWY3DPEHPK3PXP"),
+        ),
+        ("otp".into(), Field::new(FieldType::Otp, "GEZDGNBVGY3TQOJQ")),
+        ("password".into(), Field::new(FieldType::Secret, "pw")),
+        (
+            "url".into(),
+            Field::new(FieldType::Url, "https://example.com"),
+        ),
+    ];
+    let (id, _) = vault
+        .transact(
+            |w| w.create_item(&author, "login", Some("Otp".into()), fields),
+            |_, _| Ok::<_, Error>(()),
+        )
+        .unwrap();
+    let blocks = MemBlocks::new();
+    let mut bundle = None;
+    vault
+        .transact(
+            |w| {
+                w.checkpoint(&author, |core, site| {
+                    let input = pack_input(core, site, 1).map_err(|e| e.to_string())?;
+                    let summary = pack::write(&blocks, "gen-1.pack", &input, site.key.as_bytes())
+                        .map_err(|e| e.to_string())?;
+                    bundle = Some(crate::ViewerKeyBundle::derive_for_pack(
+                        &site.key,
+                        &summary.header,
+                        &super::device_kem().public_key(),
+                        super::EXPIRES,
+                    ));
+                    Ok(Vec::new())
+                })
+            },
+            |_, _| Ok::<_, Error>(()),
+        )
+        .unwrap();
+    let viewer = PackViewer::open(&blocks, &bundle.unwrap(), NOW)
+        .unwrap()
+        .with_clock(|| NOW);
+    let secret = viewer
+        .fill_secret(&deadbolt_pack::names::hex(id.as_bytes()))
+        .unwrap();
+    assert_eq!(
+        secret.totp.as_deref().map(String::as_str),
+        Some("GEZDGNBVGY3TQOJQ")
+    );
 }
 
 #[test]

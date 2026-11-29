@@ -111,12 +111,16 @@ impl WebDavObjStore {
         }
         let body = String::from_utf8(reply.body)
             .map_err(|_| RemoteError::Protocol("PROPFIND reply is not UTF-8".into()))?;
+        let entries = parse_multistatus(&body)?;
+        let replied = !entries.is_empty();
+        let mut in_base = false;
         let mut out = Vec::new();
-        for entry in parse_multistatus(&body)? {
+        for entry in entries {
             for href in &entry.hrefs {
                 let Some(rel) = self.config.name_of_href(href) else {
                     continue;
                 };
+                in_base = true;
                 if rel == dir || rel.trim_end_matches('/') == dir.trim_end_matches('/') {
                     continue;
                 }
@@ -128,6 +132,13 @@ impl WebDavObjStore {
                 };
                 out.push((rel, is_dir));
             }
+        }
+        // A server behind a proxy that rewrites its URLs names another
+        // origin: say so, instead of reading that as an empty directory.
+        if replied && !in_base {
+            return Err(RemoteError::Protocol(format!(
+                "PROPFIND {dir}: the reply names nothing under the configured origin"
+            )));
         }
         Ok(out)
     }

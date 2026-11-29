@@ -390,6 +390,39 @@ fn checkpoint_authenticates_metadata_even_when_state_and_sealed_bytes_match() {
     assert!(!v.acked(&b.id(), &a.id(), seq));
 }
 
+/// Opening with a hook that installs the stored pack folds from it; the
+/// vault is the one folding every frame from genesis gives, and a pack the
+/// checkpoint doesn't commit to is refused.
+#[test]
+fn open_prepared_installs_the_local_pack_as_the_fold_base() {
+    let a = author(1);
+    let b = author(2);
+    let (mut v, _) = vault(&a, "personal");
+    fill(&mut v, &a, 12);
+    let made = checkpoint(&mut v, &a);
+    let frames: Vec<_> = v.frames().cloned().collect();
+
+    let mut installed = None;
+    let reopened = Vault::open_prepared(a.keys(), frames.clone(), |open| {
+        installed = Some(open.install_base(made.pack.clone()));
+    })
+    .unwrap();
+    assert_eq!(installed, Some(true));
+    assert_eq!(reopened.base_checkpoint(), Some(made.frame));
+    assert_eq!(reopened.items(), v.items());
+
+    let mut other = made.pack.clone();
+    other.meta.frontier.insert(b.id(), (0, FrameId::ZERO));
+    let mut refused = None;
+    let genesis = Vault::open_prepared(a.keys(), frames, |open| {
+        refused = Some(open.install_base(other));
+    })
+    .unwrap();
+    assert_eq!(refused, Some(false));
+    assert!(genesis.base_checkpoint().is_none());
+    assert_eq!(genesis.items(), v.items());
+}
+
 #[test]
 fn maximum_frontier_is_rejected_and_removal_does_not_overflow() {
     let a = author(1);

@@ -439,18 +439,130 @@ fn rotation_coverage(
                     }
                     _ => true,
                 };
+                // The past frames this node saw whose own rotation check passed.
+                let past: Vec<usize> = (0..idx).filter(|&j| ok[j] && node.saw(j)).collect();
                 // A superset of past recipients makes the usual complete-wrap case cheap.
-                let covers_all_admissions = (0..idx).filter(|&j| ok[j] && node.saw(j)).all(|j| {
-                    match nodes[j]
-                        .frame
-                        .member_body()
-                        .and_then(|body| body.op.as_ref())
+                //
+                // A device a later `Remove` definitively took out needs no wrap any
+                // more: without that, every rotation after the first removal would fall
+                // back to resolving the whole past (the removal's recipients are not
+                // wrapped, so the superset test can never pass again). The fast path may
+                // only say so where every resolution of `past` agrees, so it walks the one
+                // admission chain a resolution is forced to take: the unique unvoided
+                // genesis, then each `Add` whose author that chain admitted and that no
+                // `Remove`, handoff (retirement) or `Member` fork can cut.
+                let op = |j: usize| nodes[j].frame.member_body().and_then(|b| b.op.as_ref());
+                let author = |j: usize| nodes[j].frame.header().author;
+                // A conservative recovery lineage: the genesis author and every handoff
+                // recipient. Those are admitted by `Create` or `RotateRecovery` alone, so
+                // an `Add` never explains them.
+                let lineage: BTreeSet<DeviceId> = past
+                    .iter()
+                    .filter(|&&j| !nodes[j].void)
+                    .filter_map(|&j| match op(j) {
+                        Some(MemberOp::Create { .. }) if is_genesis(vault, nodes[j].frame) => {
+                            Some(author(j))
+                        }
+                        Some(MemberOp::RotateRecovery { new, .. }) => Some(*new),
+                        _ => None,
+                    })
+                    .collect();
+                // Everything that can cut an author's frames: a `Remove` of it, a handoff
+                // retiring it, or a `Member` fork.
+                let targeted: BTreeSet<DeviceId> = past
+                    .iter()
+                    .filter_map(|&j| match op(j) {
+                        Some(MemberOp::Remove { device, .. }) => Some(*device),
+                        _ => None,
+                    })
+                    .collect();
+                let retired: BTreeSet<DeviceId> = past
+                    .iter()
+                    .filter_map(|&j| match op(j) {
+                        Some(MemberOp::RotateRecovery { .. }) => Some(author(j)),
+                        _ => None,
+                    })
+                    .collect();
+                let mut clean_admit: BTreeMap<DeviceId, usize> = BTreeMap::new();
+                if let Some(g) = past.iter().copied().find(|&g| {
+                    !nodes[g].void
+                        && is_genesis(vault, nodes[g].frame)
+                        && !member_forks.contains_key(&author(g))
+                }) {
+                    clean_admit.insert(author(g), g);
+                }
+                for &j in &past {
+                    let Some(MemberOp::Add { device, .. }) = op(j) else {
+                        continue;
+                    };
+                    let Some(&a_idx) = clean_admit.get(&author(j)) else {
+                        continue;
+                    };
+                    if nodes[j].void
+                        || member_forks.contains_key(&author(j))
+                        || targeted.contains(&author(j))
+                        || retired.contains(&author(j))
+                        || lineage.contains(device)
+                        || (j != a_idx && !nodes[j].saw(a_idx))
                     {
-                        Some(MemberOp::Create { .. }) => covered(&nodes[j].frame.header().author),
-                        Some(MemberOp::Add { device, .. }) => covered(device),
-                        Some(MemberOp::RotateRecovery { new, .. }) => covered(new),
-                        _ => true,
+                        continue;
                     }
+                    clean_admit.entry(*device).or_insert(j);
+                }
+                let mut adds: BTreeMap<DeviceId, usize> = BTreeMap::new();
+                let mut add_count: BTreeMap<DeviceId, usize> = BTreeMap::new();
+                let mut removes: BTreeMap<DeviceId, usize> = BTreeMap::new();
+                let mut remove_count: BTreeMap<DeviceId, usize> = BTreeMap::new();
+                for &j in &past {
+                    match op(j) {
+                        Some(MemberOp::Add { device, .. }) => {
+                            *add_count.entry(*device).or_default() += 1;
+                            adds.entry(*device).or_insert(j);
+                        }
+                        Some(MemberOp::Remove { device, .. }) => {
+                            *remove_count.entry(*device).or_default() += 1;
+                            removes.entry(*device).or_insert(j);
+                        }
+                        _ => {}
+                    }
+                }
+                // The one removal shape every resolution of `past` agrees takes `device`
+                // out for good: exactly one `Add` and one `Remove` of it, a remover on the
+                // clean chain that saw that `Add`, and a removal that cuts none of the
+                // device's own frames (`choose_removals`'s `cuts_nothing`).
+                let removed = |device: &DeviceId| {
+                    if lineage.contains(device)
+                        || add_count.get(device) != Some(&1)
+                        || remove_count.get(device) != Some(&1)
+                    {
+                        return false;
+                    }
+                    let (Some(&dev_admit), Some(&r)) = (adds.get(device), removes.get(device))
+                    else {
+                        return false;
+                    };
+                    if nodes[r].void {
+                        return false;
+                    }
+                    let remover = author(r);
+                    let Some(&rem_admit) = clean_admit.get(&remover) else {
+                        return false;
+                    };
+                    clean_admit.get(device) == Some(&dev_admit)
+                        && nodes[r].saw(dev_admit)
+                        && !targeted.contains(&remover)
+                        && !retired.contains(&remover)
+                        && !member_forks.contains_key(&remover)
+                        && (r == rem_admit || nodes[r].saw(rem_admit))
+                        && past.iter().all(|&i| {
+                            nodes[i].void || author(i) != *device || i == r || nodes[r].saw(i)
+                        })
+                };
+                let covers_all_admissions = past.iter().all(|&j| match op(j) {
+                    Some(MemberOp::Create { .. }) => covered(&nodes[j].frame.header().author),
+                    Some(MemberOp::Add { device, .. }) => removed(device) || covered(device),
+                    Some(MemberOp::RotateRecovery { new, .. }) => covered(new),
+                    _ => true,
                 });
                 new_covered
                     && (covers_all_admissions || {

@@ -136,12 +136,17 @@ pub fn rp_key(rp_id: &str) -> Vec<u8> {
     [b"rp\0".as_slice(), rp_id.as_bytes()].concat()
 }
 
-/// The sites a Head is filed under: the registrable domain of each saved URL.
+/// The sites a Head is filed under: the registrable domain of each saved
+/// URL, and every site sharing its credentials by core's rule, so a login
+/// saved on `twitter.com` is filed and offered on `x.com` too.
 pub(crate) fn sites_of(hit: &ViewerHit) -> Vec<String> {
     let mut out: Vec<String> = site::login_domains(hit.urls.iter().map(String::as_str))
         .iter()
         .map(|host| site::registrable_domain(host))
         .collect();
+    for url in &hit.urls {
+        out.extend(site::shared_sites(url));
+    }
     out.sort_unstable();
     out.dedup();
     out
@@ -208,11 +213,18 @@ impl ViewerSecret {
     /// What a fill needs from a Secret record.
     pub fn from_record(secret: &ItemSecret) -> Self {
         let value = |name: &str| secret.value(name).map(|v| Zeroizing::new(v.value.clone()));
+        // Core's rule (`autofill::otp`): the field named `otp`, else the
+        // first field of that kind.
         let totp = secret
-            .fields
-            .keys()
-            .filter_map(|name| secret.value(name))
-            .find(|v| v.kind == "otp")
+            .value("otp")
+            .filter(|v| v.kind == "otp")
+            .or_else(|| {
+                secret
+                    .fields
+                    .keys()
+                    .filter_map(|name| secret.value(name))
+                    .find(|v| v.kind == "otp")
+            })
             .map(|v| Zeroizing::new(v.value.clone()));
         let passkey = match (value("private-key"), secret.fill.get("credential-id")) {
             (Some(private_key), Some(credential_id)) => Some(ViewerPasskey {

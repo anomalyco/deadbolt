@@ -172,44 +172,11 @@ impl Listing {
         with_otp: bool,
         with_ssh_private: bool,
     ) -> ItemInfo {
-        let mut fields = Vec::new();
-        if with_fields {
-            let known: Vec<&str> = schema(&item.kind)
-                .map(|s| s.fields.iter().map(|f| f.name).collect())
-                .unwrap_or_default();
-            let order = known
-                .iter()
-                .copied()
-                .filter(|name| item.fields.contains_key(*name))
-                .chain(
-                    item.fields
-                        .keys()
-                        .map(String::as_str)
-                        .filter(|n| !known.contains(n)),
-                )
-                .filter(|name| !crate::passkeys::private(item, name));
-            fields = order
-                .map(|name| FieldInfo {
-                    name: name.into(),
-                    kind: item.fields[name].kind.to_string(),
-                    value: match item.fields[name].kind {
-                        FieldType::Otp if !with_otp => String::new(),
-                        _ if !with_ssh_private
-                            && item.kind == "ssh"
-                            && matches!(name, "private-key" | "passphrase") =>
-                        {
-                            String::new()
-                        }
-                        FieldType::File => {
-                            deadbolt_core::item::file_parts(&item.fields[name].value)
-                                .0
-                                .to_string()
-                        }
-                        _ => item.fields[name].value.clone(),
-                    },
-                })
-                .collect();
-        }
+        let fields = if with_fields {
+            fields_of(item, with_otp, with_ssh_private)
+        } else {
+            Vec::new()
+        };
         summarize(
             item,
             short_id(&self.ids, &item.id.to_string()),
@@ -232,6 +199,65 @@ impl Listing {
             |item| self.info(item, false, false),
         )
     }
+}
+
+/// One item's field infos, in schema order then by name, with its values:
+/// as listed, except one-time passwords and an SSH key's private half.
+fn fields_of(item: &Item, with_otp: bool, with_ssh_private: bool) -> Vec<FieldInfo> {
+    let known: Vec<&str> = schema(&item.kind)
+        .map(|s| s.fields.iter().map(|f| f.name).collect())
+        .unwrap_or_default();
+    let order = known
+        .iter()
+        .copied()
+        .filter(|name| item.fields.contains_key(*name))
+        .chain(
+            item.fields
+                .keys()
+                .map(String::as_str)
+                .filter(|n| !known.contains(n)),
+        )
+        .filter(|name| !crate::passkeys::private(item, name));
+    order
+        .map(|name| FieldInfo {
+            name: name.into(),
+            kind: item.fields[name].kind.to_string(),
+            value: match item.fields[name].kind {
+                FieldType::Otp if !with_otp => String::new(),
+                _ if !with_ssh_private
+                    && item.kind == "ssh"
+                    && matches!(name, "private-key" | "passphrase") =>
+                {
+                    String::new()
+                }
+                FieldType::File => deadbolt_core::item::file_parts(&item.fields[name].value)
+                    .0
+                    .to_string(),
+                _ => item.fields[name].value.clone(),
+            },
+        })
+        .collect()
+}
+
+/// The live item an exact id alone names: one whole 32-hex-digit id as the
+/// query's only word, which names that item and no other. Anything else is a
+/// search, and takes the listing path.
+fn exact_live(vault: &Vault, query: &[String]) -> Option<Item> {
+    let [word] = query else {
+        return None;
+    };
+    let id = crate::unhex::<16>(&word.to_ascii_lowercase()).ok()?;
+    vault
+        .item(&ItemId::from_bytes(id))
+        .filter(|item| !item.deleted)
+}
+
+/// [`live_summary`] with its values: an item looked up by its id, without
+/// cloning every other item in the vault (`Listing::new`).
+fn live_detail(vault: &Vault, item: &Item, otp: bool, ssh_private: bool) -> ItemInfo {
+    let mut info = live_summary(vault, item);
+    info.fields = fields_of(item, otp, ssh_private);
+    info
 }
 
 /// Single-target writes search one materialized item at a time. Only on an
@@ -372,9 +398,18 @@ pub fn get(
     files: &[String],
     deleted: bool,
 ) -> Result<ItemInfo> {
-    let listing = Listing::pick(s.vault(&s.resolve(vault)?), deleted);
-    let item = listing.find(query)?;
-    let mut info = listing.info_with(item, true, otp, ssh_private);
+    let held = s.vault(&s.resolve(vault)?);
+    // An exact id needs no listing of the vault: find, show and go.
+    let exact = (!deleted).then(|| exact_live(held, query)).flatten();
+    let (mut info, item) = match exact {
+        Some(item) => (live_detail(held, &item, otp, ssh_private), item),
+        None => {
+            let listing = Listing::pick(held, deleted);
+            let item = listing.find(query)?.clone();
+            let info = listing.info_with(&item, true, otp, ssh_private);
+            (info, item)
+        }
+    };
     if !files.is_empty() {
         let named = |f: &&mut FieldInfo| f.kind == "file" && files.contains(&f.name);
         for field in info.fields.iter_mut().filter(named) {
@@ -390,18 +425,22 @@ pub fn get(
 /// The current one-time code of the item's `otp` field, else of its first
 /// field of type otp, at `now` (since the unix epoch).
 pub fn code(s: &Engine, vault: Option<&str>, query: &[String], now: Duration) -> Result<Code> {
-    let listing = Listing::new(s.vault(&s.resolve(vault)?));
-    let item = listing.find(query)?;
+    let held = s.vault(&s.resolve(vault)?);
+    let exact = exact_live(held, query);
+    let item = match exact {
+        Some(item) => item,
+        None => Listing::new(held).find(query)?.clone(),
+    };
     let field = item
         .fields
         .get("otp")
         .filter(|f| f.kind == FieldType::Otp)
         .or_else(|| item.fields.values().find(|f| f.kind == FieldType::Otp));
     let Some(field) = field else {
-        bail!("{} has no one-time password", label(item));
+        bail!("{} has no one-time password", label(&item));
     };
     let totp = Totp::parse(&field.value)
-        .map_err(|e| anyhow!("the one-time password of {} is invalid: {e}", label(item)))?;
+        .map_err(|e| anyhow!("the one-time password of {} is invalid: {e}", label(&item)))?;
     let valid_until = totp.valid_until(now.as_secs());
     let remaining = Duration::from_secs(valid_until).saturating_sub(now);
     Ok(Code {
@@ -435,7 +474,9 @@ pub fn list_filtered(
     favorites_only: bool,
 ) -> Result<Vec<ItemInfo>> {
     let listing = Listing::pick(s.vault(&s.resolve(vault)?), deleted);
-    let any_tagged = listing.has_any_tagged();
+    // Parse the query once for every item it is tested against.
+    let parsed = Query::from_words(query);
+    let any_tagged = parsed.any_tag && listing.has_any_tagged();
     let mut items: Vec<ItemInfo> = listing
         .items
         .iter()
@@ -445,7 +486,7 @@ pub fn list_filtered(
                 && filter_tags
                     .iter()
                     .all(|t| item_has_tag(i.tags.iter().map(String::as_str), t))
-                && matches(i, query, any_tagged)
+                && matches_parsed(i, &parsed, any_tagged)
         })
         .map(|i| listing.info(i, false, false))
         .collect();

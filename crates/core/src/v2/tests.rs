@@ -4,6 +4,7 @@ mod causality;
 mod checkpoints;
 mod compaction;
 mod continuity;
+mod coverage;
 mod dataplane;
 mod epochs;
 mod lineage;

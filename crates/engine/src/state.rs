@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::cap::{CapAudit, CapCheck, CapError, CapId, CapTable};
+use crate::checkpoint::open_local_pack;
 use crate::clock::{Clock, utc_date};
 use crate::store::{VaultStore, get_json, set_json};
 use crate::{fail, unhex};
@@ -164,8 +165,30 @@ impl Engine {
         }
         let keys = engine.keys();
         for (id, frames) in grouped {
-            // Never publish a partial vault for use or sync.
-            let result = frames.and_then(|frames| Ok(Vault::open(&keys, frames)?));
+            // Never publish a partial vault for use or sync. The local pack,
+            // when there is one, goes in before the fold so it runs once: from
+            // the checkpoint's frontier, not from genesis and the pack after.
+            let store = engine.store();
+            let result = frames.and_then(|frames| {
+                Ok(Vault::open_prepared(&keys, frames, |vault| {
+                    match open_local_pack(store, id, vault) {
+                        Err(error) => tracing::warn!(
+                            vault = %id,
+                            %error,
+                            "local pack unusable; folding from genesis"
+                        ),
+                        Ok(None) => {}
+                        Ok(Some(pack)) => {
+                            if !vault.install_base(pack) {
+                                tracing::warn!(
+                                    vault = %id,
+                                    "no counted, undisputed checkpoint holds the local pack; folding from genesis"
+                                );
+                            }
+                        }
+                    }
+                })?)
+            });
             match result {
                 Ok(mut vault) => {
                     let removed: Vec<String> =
@@ -178,9 +201,6 @@ impl Engine {
                     engine.vaults.insert(id, vault);
                     if let Err(error) = engine.load_proofs(&id) {
                         tracing::warn!(vault = %id, %error, "stored fraud proofs unreadable");
-                    }
-                    if let Err(error) = engine.load_base(id) {
-                        tracing::warn!(vault = %id, %error, "local pack unusable; folding from genesis");
                     }
                 }
                 Err(error) => {
