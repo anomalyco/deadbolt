@@ -166,22 +166,12 @@ impl<R: BlockReader> PackReader<R> {
     pub fn from_reader(name: &str, reader: R) -> Result<Self> {
         let corrupt = |reason| Error::corrupt_pack(name, reason);
         let size = reader.size()?;
-        let min = (HEADER_LEN + 2 * RECORD_OVERHEAD + TRAILER_LEN) as u64;
-        if size < min {
+        if size < HEADER_LEN as u64 {
             return Err(corrupt("too short"));
         }
         let header = PackHeader::decode(&reader.read_range(0, HEADER_LEN)?)
             .ok_or_else(|| corrupt("bad header"))?;
-        let body_end = size - TRAILER_LEN as u64;
-        let index_end = header.index_off.checked_add(u64::from(header.index_len));
-        let sane = header.index_off >= (HEADER_LEN + RECORD_OVERHEAD) as u64
-            && header.index_len as usize >= RECORD_OVERHEAD
-            && index_end.is_some_and(|end| end <= body_end)
-            && header.record_count >= 2
-            && header.record_count.is_multiple_of(2);
-        if !sane {
-            return Err(corrupt("bad header"));
-        }
+        header.validate_for_size(size).map_err(corrupt)?;
         let id = header.id();
         Ok(Self {
             name: name.to_owned(),

@@ -67,6 +67,16 @@ pub async fn run(
     passphrase_stdin: bool,
     args: HealthArgs,
 ) -> Result<ExitCode> {
+    // Each of these would otherwise drop what it was given: every vault is
+    // not one vault, and a breach-check setting is the device's.
+    if args.all_vaults && vault.is_some() {
+        bail!("--all-vaults checks every vault: pass --vault or --all-vaults, not both");
+    }
+    if vault.is_some() && matches!(args.command.as_ref(), Some(HealthCommand::Breaches { .. })) {
+        bail!(
+            "--vault does not apply to `health breaches`: breach checks are one setting for this device"
+        );
+    }
     match args.command {
         Some(HealthCommand::Ignore { item, kind }) => {
             let kind = parse_kind(&kind)?;
@@ -77,6 +87,7 @@ pub async fn run(
                 kind,
                 ignored: true,
             };
+            crate::client::ensure_running(paths).await?;
             let Reply::Health { .. } = crate::request(paths, cmd, passphrase_stdin).await? else {
                 bail!("unexpected reply");
             };
@@ -92,6 +103,7 @@ pub async fn run(
                 kind,
                 ignored: false,
             };
+            crate::client::ensure_running(paths).await?;
             let Reply::Health { .. } = crate::request(paths, cmd, passphrase_stdin).await? else {
                 bail!("unexpected reply");
             };
@@ -128,11 +140,21 @@ pub async fn run(
             _ => unreachable!(),
         },
         None => {
+            // Checked before the daemon is started or asked: a typo in
+            // --only is a usage error, not a round trip.
+            let show_ignored = args.only.iter().any(|k| k == "ignored");
+            let filter_kinds: Vec<FindingKind> = args
+                .only
+                .iter()
+                .filter(|k| k.as_str() != "ignored")
+                .map(|k| parse_kind(k))
+                .collect::<Result<_>>()?;
             let target = if args.all_vaults {
                 Some("*".to_owned())
             } else {
                 vault
             };
+            crate::client::ensure_running(paths).await?;
             let cmd = Command::Health {
                 vault: target,
                 online: args.online,
@@ -141,13 +163,6 @@ pub async fn run(
             else {
                 bail!("unexpected reply");
             };
-            let show_ignored = args.only.iter().any(|k| k == "ignored");
-            let filter_kinds: Vec<FindingKind> = args
-                .only
-                .iter()
-                .filter(|k| k.as_str() != "ignored")
-                .map(|k| parse_kind(k))
-                .collect::<Result<_>>()?;
 
             filter_report(&mut report, args.all, &filter_kinds, show_ignored);
 

@@ -3076,6 +3076,18 @@ fn send_ls_show_and_revoke_manage_links() {
 }
 
 #[test]
+fn confirm_reinstated_takes_a_vault_selector() {
+    let a = Device::new();
+    a.run(&["init"]);
+    // The vault selector reaches the command, which then says no such device.
+    let err = a.fail(&["--vault", "personal", "vault", "confirm-reinstated", "nope"]);
+    assert!(!err.contains("--vault does not apply"), "{err}");
+    // Vault listings take none.
+    let err = a.fail(&["--vault", "personal", "vault", "ls"]);
+    assert!(err.contains("--vault does not apply"), "{err}");
+}
+
+#[test]
 fn recover_refuses_a_vault_selector() {
     let a = Device::new();
     let err = a.fail(&[

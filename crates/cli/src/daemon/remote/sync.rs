@@ -95,10 +95,7 @@ impl Daemon {
             ..RemoteReport::default()
         };
         let own: BTreeMap<(LogKind, u64), FrameId> = self.with(|s| {
-            let v = s
-                .vaults
-                .get(&vault)
-                .ok_or_else(|| anyhow::anyhow!("vault not held"))?;
+            let v = s.held_vault(&vault)?;
             Ok(v.frames()
                 .filter(|f| f.header().author == me)
                 .map(|f| ((f.header().kind.log_kind(), f.header().seq), f.id()))
@@ -162,7 +159,7 @@ impl Daemon {
         // covered frames are gone from this device and the store.
         for id in checkpoints {
             let found = self.with(|s| {
-                let v = &s.vaults[&vault];
+                let v = s.held_vault(&vault)?;
                 let Some((f, payload)) = v.checkpoints().find(|(f, _)| f.id == id) else {
                     return Ok(None);
                 };
@@ -215,10 +212,10 @@ impl Daemon {
                     continue;
                 };
                 let adopted = self.with(|s| {
-                    let pack = crate::disk::open_pack(&sealed, vault, &|e| {
-                        s.vaults[&vault].epoch_key(e).cloned()
-                    })?;
-                    if !s.vaults[&vault].verify_base(&id, &pack, &sealed) {
+                    let v = s.held_vault(&vault)?;
+                    let pack =
+                        crate::disk::open_pack(&sealed, vault, &|e| v.epoch_key(e).cloned())?;
+                    if !v.verify_base(&id, &pack, &sealed) {
                         return Ok(false);
                     }
                     s.adopt_pack(vault, id, pack, &sealed, &site)?;
@@ -240,7 +237,7 @@ impl Daemon {
         // Only what the vault took: a frame it refused (its signer not yet
         // admitted, say) must be fetched again once it can be.
         let held: BTreeSet<FrameId> = self.with(|s| {
-            let v = &s.vaults[&vault];
+            let v = s.held_vault(&vault)?;
             Ok(frames
                 .iter()
                 .map(|f| f.id())
@@ -270,7 +267,7 @@ impl Daemon {
                 .collect();
             let index = deadbolt_remote::RemoteIndex::from_names(&vault, &names);
             anomalies.extend(self.with(|s| {
-                let clocks = s.vaults[&vault].member_clocks();
+                let clocks = s.held_vault(&vault)?.member_clocks();
                 Ok(withheld(clocks.values(), &index, &anchor.compacted))
             })?);
             report.collected = self.collect(store, vault, anchor, &index).await?;
@@ -304,7 +301,7 @@ impl Daemon {
         // gone from here, so cover them with a checkpoint of this device's
         // own, whose pack it holds byte for byte.
         self.with(|s| {
-            let v = &s.vaults[&vault];
+            let v = s.held_vault(&vault)?;
             let Some(base) = base_pack_hash(v) else {
                 return Ok(());
             };
@@ -318,7 +315,7 @@ impl Daemon {
             Ok(())
         })?;
         let outbox = self.with(|s| {
-            let v = &s.vaults[&vault];
+            let v = s.held_vault(&vault)?;
             let local = s.store.load_pack(vault)?;
             let local_hash = local.as_ref().map(|b| PackCommitment::of(b).hash);
             // This device's own older checkpoints its base covers, whose packs
@@ -418,7 +415,7 @@ impl Daemon {
         let now_ms = now().saturating_mul(1000);
         let packs = store.list(&area_prefix(&vault, Area::Pack), None).await?;
         let gc = self.with(|s| {
-            let v = &s.vaults[&vault];
+            let v = s.held_vault(&vault)?;
             let (Some(base), Some(base_id)) = (v.base(), v.base_checkpoint()) else {
                 return Ok(None);
             };

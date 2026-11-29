@@ -107,5 +107,36 @@ pub fn named(found: &ResolvedSecret) -> String {
 
 /// The reference that names `found`, by vault and title.
 pub fn reference_of(found: &ResolvedSecret) -> String {
-    format!("deadbolt://{}/{}/{}", found.vault, found.title, found.field)
+    Reference {
+        vault: Some(found.vault.clone()),
+        item: found.title.clone(),
+        field: found.field.clone(),
+    }
+    .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A title with a `/` or `%` in it comes back as the same reference:
+    /// the parts are percent-escaped, not pasted in raw.
+    #[test]
+    fn references_round_trip_titles_with_slashes_and_percents() {
+        for title in ["GitHub", "ACME/Prod", "100%", "a/b%c"] {
+            let found = ResolvedSecret {
+                vault: "personal".into(),
+                item: "i1".into(),
+                title: title.into(),
+                field: "password".into(),
+                value: Secret::new("hunter2"),
+                file: false,
+            };
+            let text = reference_of(&found);
+            let parsed = Reference::parse(&text).expect("a reference this made");
+            assert_eq!(parsed.vault.as_deref(), Some("personal"), "{text}");
+            assert_eq!(parsed.item, title, "{text}");
+            assert_eq!(parsed.field, "password", "{text}");
+        }
+    }
 }

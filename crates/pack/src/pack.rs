@@ -111,6 +111,28 @@ impl PackHeader {
     pub fn id(&self) -> PackId {
         PackId(blake3::hash(&self.encode()).into())
     }
+
+    /// Checks the header's structure against a pack of `size` bytes, trailer
+    /// included: a Meta record after the header, an Index record, and an even
+    /// record count of at least two (Meta and Index), with the index ending
+    /// before the trailer.
+    pub fn validate_for_size(&self, size: u64) -> Result<(), &'static str> {
+        let min = (HEADER_LEN + 2 * RECORD_OVERHEAD + TRAILER_LEN) as u64;
+        if size < min {
+            return Err("too short");
+        }
+        let body_end = size - TRAILER_LEN as u64;
+        let index_end = self.index_off.checked_add(u64::from(self.index_len));
+        let sane = self.index_off >= (HEADER_LEN + RECORD_OVERHEAD) as u64
+            && self.index_len as usize >= RECORD_OVERHEAD
+            && index_end.is_some_and(|end| end <= body_end)
+            && self.record_count >= 2
+            && self.record_count.is_multiple_of(2);
+        if !sane {
+            return Err("bad header");
+        }
+        Ok(())
+    }
 }
 
 pub(crate) struct Cursor<'a> {

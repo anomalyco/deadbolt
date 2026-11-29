@@ -11,6 +11,20 @@ fn human_health(device: &Device, args: &[&str]) -> String {
     out
 }
 
+/// A vault and a set of vaults are different scopes, and breach checks are
+/// the device's: each is refused rather than silently dropped. A bad
+/// `--only` is a usage error before the daemon is started or asked.
+#[test]
+fn health_refuses_a_vault_it_would_drop() {
+    let a = Device::new();
+    let err = a.fail(&["--vault", "personal", "health", "--all-vaults"]);
+    assert!(err.contains("--all-vaults checks every vault"), "{err}");
+    let err = a.fail(&["--vault", "personal", "health", "breaches", "on"]);
+    assert!(err.contains("--vault does not apply"), "{err}");
+    let err = a.fail(&["health", "--only", "bogus"]);
+    assert!(err.contains("unknown finding kind"), "{err}");
+}
+
 #[test]
 fn offline_health_flags_risks_skips_pins_syncs_and_ignores() {
     let a = Device::new();

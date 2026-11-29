@@ -497,12 +497,7 @@ impl Vault {
                 view::known(s)
                     && !s.deleted()
                     && s.kind.winner().is_some_and(|w| w.value == "login")
-                    && site.matches(crate::autofill::field_urls(
-                        view::fields(s)
-                            .map(|(_, v)| view::field(v))
-                            .collect::<Vec<_>>()
-                            .iter(),
-                    ))
+                    && site.matches(view::url_values(s))
             })
             .map(|(id, s)| view::item(*id, s))
     }

@@ -3,7 +3,6 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 
 use anyhow::{Context, Result, bail};
 use deadbolt_client::telemetry::Span;
@@ -15,7 +14,29 @@ use super::session::Session;
 use super::{
     Daemon, ErrorCode, autofill, fail, generate, items, macos_autofill, pairing, sync, watchers,
 };
-use crate::protocol::{Change, Command, Message, Reply};
+use crate::protocol::{CallerInfo, Change, Command, Message, Reply};
+
+/// What a request needs from the connection it came in on.
+pub(super) struct ReqCtx<'a> {
+    pub conv: &'a Conversation,
+    /// Who asked: the commands only some callers may make need it.
+    pub caller: &'a CallerInfo,
+    /// Whether this caller may be shown recovery kits.
+    pub can_show_kits: bool,
+}
+
+#[cfg(test)]
+impl<'a> ReqCtx<'a> {
+    /// A context for a test that drives [`Daemon::run`] directly.
+    pub(super) fn for_tests(conv: &'a Conversation) -> Self {
+        static CALLER: std::sync::OnceLock<CallerInfo> = std::sync::OnceLock::new();
+        Self {
+            conv,
+            caller: CALLER.get_or_init(|| CallerInfo::unverified("test")),
+            can_show_kits: true,
+        }
+    }
+}
 
 impl Daemon {
     /// Runs `command` in a `daemon.command` span when telemetry is on. The
@@ -24,11 +45,10 @@ impl Daemon {
     pub(super) async fn dispatch(
         self: Arc<Self>,
         command: Command,
-        conv: &Conversation,
-        can_show_kits: bool,
+        ctx: &ReqCtx<'_>,
     ) -> Result<Reply> {
         let mut span = Span::root("daemon.command").attr("command", command.name());
-        let result = self.dispatch_command(command, conv, can_show_kits).await;
+        let result = self.dispatch_command(command, ctx).await;
         match &result {
             Ok(_) => span.ok(),
             Err(error) => span.fail(crate::client::code(error).map(ErrorCode::name)),
@@ -40,34 +60,25 @@ impl Daemon {
     async fn dispatch_command(
         self: Arc<Self>,
         command: Command,
-        conv: &Conversation,
-        can_show_kits: bool,
+        ctx: &ReqCtx<'_>,
     ) -> Result<Reply> {
         // Whether it is use and holds the daemon busy: `Command::policy`.
         let policy = command.policy();
-        let (used, busy) = (policy.keepalive, policy.busy);
-        if busy {
-            self.busy.fetch_add(1, Ordering::SeqCst);
-        }
-        if used {
+        // The guard, not a count: a cancelled request drops it with the
+        // future, so it can never leave the daemon busy and defeat the idle
+        // lock.
+        let _busy = policy.busy.then(|| self.busy());
+        if policy.keepalive {
             self.touch();
         }
-        let result = self.clone().run(command, conv, can_show_kits).await;
-        if used {
+        let result = self.clone().run(command, ctx).await;
+        if policy.keepalive {
             self.touch();
-        }
-        if busy {
-            self.busy.fetch_sub(1, Ordering::SeqCst);
         }
         result
     }
 
-    pub(super) async fn run(
-        self: Arc<Self>,
-        command: Command,
-        conv: &Conversation,
-        can_show_kits: bool,
-    ) -> Result<Reply> {
+    pub(super) async fn run(self: Arc<Self>, command: Command, ctx: &ReqCtx<'_>) -> Result<Reply> {
         match command {
             Command::Status => Ok(Reply::Status(Box::new(self.status()))),
             Command::Stop => {
@@ -86,7 +97,7 @@ impl Daemon {
                 timeout_secs,
             } => {
                 let migrated = self
-                    .unlock_for(passphrase, timeout_secs, can_show_kits)
+                    .unlock_for(passphrase, timeout_secs, ctx.can_show_kits)
                     .await?;
                 // DELETABLE(v1-migrate): back to `Reply::Done` alone.
                 Ok(if migrated.is_empty() {
@@ -98,7 +109,7 @@ impl Daemon {
             Command::UnlockBiometric { timeout_secs } => {
                 let outcome = tokio::select! {
                     res = self.unlock_biometric(timeout_secs) => res,
-                    () = conv.closed() => return Err(fail(ErrorCode::Cancelled, "the request was cancelled")),
+                    () = ctx.conv.closed() => return Err(fail(ErrorCode::Cancelled, "the request was cancelled")),
                 };
                 match outcome {
                     Ok(()) => Ok(Reply::Done),
@@ -122,7 +133,7 @@ impl Daemon {
             } else {
                 Reply::NoApp
             }),
-            Command::ActivityReport { .. } => bail!("reports are answered as they arrive"),
+            command @ Command::ActivityReport { .. } => self.report(ctx.caller, command),
             Command::ActivityList {
                 since,
                 limit,
@@ -217,8 +228,8 @@ impl Daemon {
             Command::Join {
                 device_name,
                 passphrase,
-            } => pairing::join(&self, conv, device_name, passphrase).await,
-            Command::Pair { code, vault } => pairing::pair(&self, conv, code, vault).await,
+            } => pairing::join(&self, ctx.conv, device_name, passphrase).await,
+            Command::Pair { code, vault } => pairing::pair(&self, ctx.conv, code, vault).await,
             Command::ItemGet {
                 vault,
                 query,
@@ -314,7 +325,7 @@ impl Daemon {
                 })?;
                 if passkey {
                     self.verify_user(
-                        conv,
+                        ctx.conv,
                         crate::protocol::Verify::Preferred,
                         "delete a saved passkey",
                         None,
@@ -355,7 +366,7 @@ impl Daemon {
             Command::SendList => Ok(self.send_list().await),
             Command::SendShow { id } => self.send_show(&id).await,
             Command::SendRevoke { id } => self.send_revoke(&id).await,
-            Command::SendWait { id } => self.send_wait(&id, conv).await,
+            Command::SendWait { id } => self.send_wait(&id, ctx.conv).await,
             Command::Generate {
                 length,
                 symbols,
@@ -486,19 +497,17 @@ impl Daemon {
                 origin,
                 item,
                 fields,
-            } => self.form_fill(&origin, &item, &fields, conv).await,
+            } => self.form_fill(&origin, &item, &fields, ctx.conv).await,
             command @ (Command::PasskeyList { .. }
             | Command::PasskeyCreate { .. }
-            | Command::PasskeyGet { .. }) => self.passkey(command, conv).await,
+            | Command::PasskeyGet { .. }) => self.passkey(command, ctx.conv).await,
             Command::RunTaint | Command::RunUntaint { .. } => {
                 bail!("runs are answered with the caller")
             }
-            Command::Resolve { .. }
-            | Command::Health { .. }
+            Command::Resolve { refs, purpose } => self.resolve(ctx.caller, &refs, purpose),
+            command @ (Command::Health { .. }
             | Command::HealthIgnore { .. }
-            | Command::BreachChecksSet { .. } => {
-                bail!("references and health are answered with the caller")
-            }
+            | Command::BreachChecksSet { .. }) => self.health_command(command).await,
             Command::SshGenerate { kind, comment } => self.ssh_generate(kind, comment.as_deref()),
             Command::SshInspect {
                 private_key,
@@ -510,7 +519,9 @@ impl Daemon {
             | Command::AutofillList { .. }
             | Command::AutofillFill { .. }
             | Command::AutofillPasskeyGet { .. }
-            | Command::AutofillPasskeyCreate { .. }) => self.macos_autofill(command, conv).await,
+            | Command::AutofillPasskeyCreate { .. }) => {
+                self.macos_autofill(command, ctx.conv).await
+            }
         }
     }
 
