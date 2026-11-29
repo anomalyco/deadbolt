@@ -74,7 +74,7 @@ smoke() {
     trap cleanup_smoke EXIT
     DEADBOLT_PASSPHRASE="release check" "$1" init --device-name release < /dev/null
     for bin in "$1" "$2"; do
-      "$bin" debug daemon status | grep -qx unlocked || die "$bin does not take the daemon $1 started."
+      "$bin" debug daemon status | grep -x unlocked > /dev/null || die "$bin does not take the daemon $1 started."
       "$bin" debug whoami > /dev/null || die "$bin's daemon does not answer whoami."
     done
     "$2" new login --name Example username=release password=release-check-password < /dev/null
