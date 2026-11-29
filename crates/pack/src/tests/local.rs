@@ -239,17 +239,15 @@ fn skipping_past_the_anchor_is_a_rollback() {
 #[test]
 fn torn_or_tampered_files_are_never_accepted() {
     let (blocks, anchor, second) = two_commits();
-    // A tampered key slot fails the AEAD; the anchor then sees nothing valid.
+    // A tampered key slot fails the AEAD. That is reported as what it is,
+    // with the file kept, rather than blamed on a rollback the disk can't
+    // prove: the anchor alone isn't evidence of one when a file won't open.
     blocks.flip_bit("local-2.sealed", 8 + 8 + 24 + 4 + 1, 0);
-    assert!(matches!(
-        open(&blocks, &anchor),
-        Err(Error::RollbackDetected {
-            disk: None,
-            anchor: 2
-        })
-    ));
+    assert!(matches!(open(&blocks, &anchor), Err(Error::Decrypt)));
+    assert_eq!(local_files(&blocks), ["local-2.sealed"]);
 
-    // A wrong root opens nothing, and deletes nothing.
+    // A wrong root (or another vault's state) opens nothing, and deletes
+    // nothing, with or without an anchor.
     let (blocks, anchor, _) = two_commits();
     let wrong = local::open(
         &blocks,
@@ -260,7 +258,7 @@ fn torn_or_tampered_files_are_never_accepted() {
     assert!(matches!(wrong, Err(Error::Decrypt)));
     assert!(matches!(
         local::open(&blocks, &anchor, &[7; 32], &root()),
-        Err(Error::RollbackDetected { .. })
+        Err(Error::Decrypt)
     ));
     assert_eq!(local_files(&blocks), ["local-2.sealed"]);
     assert_eq!(second.seq, 2);

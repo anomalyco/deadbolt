@@ -152,21 +152,26 @@ impl Unlocked {
         }
     }
 
-    /// Every chunk's records, oldest chunk first.
-    fn read_chunks(&self, inner: &Inner) -> Result<Vec<(u64, Vec<Vec<u8>>)>> {
-        let mut out = Vec::new();
-        for k in inner.device.activity_logs()? {
-            out.push((k, inner.device.read_activity(k)?));
-        }
-        Ok(out)
-    }
-
+    /// Every chunk's records, oldest chunk first. A chunk that no longer
+    /// scans (a flipped byte mid-file) is a convenience lost, never vault
+    /// state: it is skipped, and the rows after it start a fresh chunk, so a
+    /// damaged log can't keep Activity, or a device's unlock, from working.
     fn load_index(&self, inner: &Inner) -> Result<Index> {
         let mut rows = Vec::new();
         let mut seen = BTreeSet::new();
         let (mut floor, mut dropped) = (0, Dropped::default());
         let (mut chunk, mut in_chunk) = (0, 0);
-        for (k, records) in self.read_chunks(inner)? {
+        for k in inner.device.activity_logs()? {
+            let records = match inner.device.read_activity(k) {
+                Ok(records) => records,
+                Err(deadbolt_pack::Error::CorruptLog { .. }) => {
+                    // Counted full, so the next row opens `activity-<k+1>`
+                    // instead of appending after bytes that never scan.
+                    (chunk, in_chunk) = (k, CHUNK_RECORDS);
+                    continue;
+                }
+                Err(err) => return Err(err.into()),
+            };
             (chunk, in_chunk) = (k, records.len());
             for sealed in records {
                 match self.open_record(k, &sealed)? {

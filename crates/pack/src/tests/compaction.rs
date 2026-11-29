@@ -352,3 +352,127 @@ fn carrying_a_frame_no_wal_holds_is_refused() {
     assert_eq!(logical(before.pack(), &before.wal().unwrap()), expected);
     check_open(&blocks, &expected, "after a valid carry");
 }
+
+#[test]
+fn a_pack_generation_at_the_top_or_far_ahead_is_refused() {
+    let blocks = MemBlocks::new();
+    let (mut dir, _) = VaultDir::open(blocks.clone()).unwrap();
+    let frames: Vec<Vec<u8>> = (0..4).map(frame).collect();
+    // `u64::MAX` has no successor to name, and a generation a million past
+    // the directory's own would make every later pack number a leap away.
+    for generation in [u64::MAX, 2_000_000] {
+        let mut input = pack_input(&frames);
+        input.generation = generation;
+        let encoded = crate::pack::encode(&input, &EPOCH_KEY).unwrap();
+        assert!(
+            matches!(
+                dir.compact_encoded(&encoded.bytes, &frames),
+                Err(Error::InvalidInput(_))
+            ),
+            "{generation}"
+        );
+        assert!(blocks.names().is_empty(), "{generation}: nothing written");
+    }
+    assert_eq!(dir.next_generation(), 1, "the counter never moved");
+    // The last generation it may accept still works.
+    let mut input = pack_input(&frames);
+    input.generation = 1_000_001;
+    let encoded = crate::pack::encode(&input, &EPOCH_KEY).unwrap();
+    assert_eq!(
+        dir.compact_encoded(&encoded.bytes, &[])
+            .unwrap()
+            .header
+            .generation,
+        1_000_001
+    );
+}
+
+#[test]
+fn a_corrupt_sole_pack_with_its_wal_refuses_an_empty_open() {
+    let (blocks, _) = base(true);
+    // gen-1 is the only pack and wal-1 was written with it: the compaction
+    // committed, so no other file holds those frames. An open with no base
+    // would drop them; the writer must report the pack instead.
+    blocks.flip_bit("gen-1.pack", 200, 0);
+    assert!(matches!(
+        VaultDir::open(blocks.clone()),
+        Err(Error::CorruptPack { .. })
+    ));
+    // A lock-free reader refuses the same empty snapshot: it must never
+    // serve an empty vault from a pack that is still there but broken.
+    assert!(matches!(
+        VaultReader::open(&blocks),
+        Err(Error::CorruptPack { .. })
+    ));
+}
+
+#[test]
+fn a_corrupt_committed_pack_beneath_a_torn_newer_one_refuses_an_empty_open() {
+    let (blocks, _) = base(true);
+    // gen-2 is a step-1 write a crash cut short: it has no WAL, so on its own
+    // it would be passed over. Present but torn, it must not hide gen-1,
+    // which was the commit point (wal-1 exists) and whose frames no other
+    // file holds.
+    let gen1 = blocks.read_all("gen-1.pack").unwrap();
+    blocks
+        .create_new("gen-2.pack", &gen1[..gen1.len() / 2])
+        .unwrap();
+    blocks.flip_bit("gen-1.pack", 200, 0);
+    assert!(matches!(
+        VaultDir::open(blocks.clone()),
+        Err(Error::CorruptPack { .. })
+    ));
+    assert!(matches!(
+        VaultReader::open(&blocks),
+        Err(Error::CorruptPack { .. })
+    ));
+}
+
+#[test]
+fn a_corrupt_activity_log_never_stops_an_open() {
+    let blocks = MemBlocks::new();
+    let (dir, _) = VaultDir::open(blocks.clone()).unwrap();
+    dir.append_activity(0, b"one").unwrap();
+    dir.append_activity(0, b"two").unwrap();
+    drop(dir);
+    // A flipped byte in the first record, with a valid one after it, is
+    // corruption, not a torn append: activity skips it, and the device still
+    // opens.
+    blocks.flip_bit("activity-0.log", 16, 0);
+    let (dir, _) = VaultDir::open(blocks.clone()).unwrap();
+    assert!(matches!(
+        dir.read_activity(0),
+        Err(Error::CorruptLog { .. })
+    ));
+    // A later append starts a fresh chunk rather than writing after junk.
+    dir.append_activity(1, b"three").unwrap();
+    assert_eq!(dir.read_activity(1).unwrap(), [b"three".to_vec()]);
+}
+
+#[test]
+fn a_carried_list_that_is_not_the_wal_tail_is_refused() {
+    let (blocks, expected) = base(true);
+    let names = blocks.names();
+    let (mut dir, loaded) = VaultDir::open(blocks.clone()).unwrap();
+    let all: Vec<Vec<u8>> = logical(loaded.pack.as_ref(), &loaded.wal)
+        .into_iter()
+        .collect();
+    // wal-1 holds frames 4..8. A tail that stops before the last record
+    // leaves frames behind that the pack has never seen: step 3 would delete
+    // their WAL, so the compaction writes nothing and reports it.
+    for carried in [vec![frame(7)], all[4..8].to_vec()] {
+        assert!(
+            matches!(
+                dir.compact(pack_input(&all[..4]), &EPOCH_KEY, &carried),
+                Err(Error::InvalidInput(_))
+            ),
+            "{carried:?}"
+        );
+        assert_eq!(blocks.names(), names, "nothing written");
+    }
+    // The records that are the tail still compact.
+    dir.compact(pack_input(&all[..7]), &EPOCH_KEY, &all[7..])
+        .unwrap();
+    drop(dir);
+    check_open(&blocks, &expected, "after a tail carry");
+}

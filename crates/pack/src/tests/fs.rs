@@ -201,3 +201,69 @@ fn a_failed_partial_append_leaves_nothing_behind_for_the_retry() {
     let (_, loaded) = VaultDir::open(FsBlocks::open(&root).unwrap()).unwrap();
     assert_eq!(loaded.wal, expected);
 }
+
+/// A link where a vault's name belongs is someone else's file: never read,
+/// appended to or truncated through, and never written through a linked
+/// directory.
+#[cfg(unix)]
+#[test]
+fn fs_blocks_refuse_symbolic_links() {
+    use std::os::unix::fs::symlink;
+
+    let (dir, blocks) = temp();
+    let root = dir.path().join("v").join("vault");
+    let outside = dir.path().join("outside.log");
+    std::fs::write(&outside, b"not ours").unwrap();
+    symlink(&outside, root.join("wal-9.log")).unwrap();
+
+    assert!(matches!(
+        blocks.read_all("wal-9.log"),
+        Err(Error::Io { .. })
+    ));
+    assert!(matches!(
+        blocks.append_sync("wal-9.log", b"x"),
+        Err(Error::Io { .. })
+    ));
+    assert!(matches!(
+        blocks.truncate_tail("wal-9.log", 0),
+        Err(Error::Io { .. })
+    ));
+    // A link is not a file the writer lists either.
+    assert!(blocks.list_prefix("wal-").unwrap().is_empty());
+    assert_eq!(std::fs::read(&outside).unwrap(), b"not ours");
+
+    let elsewhere = dir.path().join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    symlink(&elsewhere, root.join("blob")).unwrap();
+    assert!(matches!(
+        blocks.create_new("blob/abcd", b"blob"),
+        Err(Error::Io { .. })
+    ));
+    assert!(
+        !elsewhere.join("abcd").exists(),
+        "nothing created through it"
+    );
+    // A file the link's target already holds, for the operations below.
+    std::fs::write(elsewhere.join("abcd"), b"someone else's").unwrap();
+    // `O_NOFOLLOW` only covers the basename: every operation through a
+    // linked directory is refused too, not just the one that creates.
+    assert!(matches!(
+        blocks.open_read("blob/abcd"),
+        Err(Error::Io { .. })
+    ));
+    assert!(matches!(
+        blocks.append_sync("blob/abcd", b"x"),
+        Err(Error::Io { .. })
+    ));
+    assert!(matches!(blocks.list_prefix("blob/"), Err(Error::Io { .. })));
+    assert!(matches!(blocks.delete("blob/abcd"), Err(Error::Io { .. })));
+    assert!(matches!(
+        blocks.truncate_tail("blob/abcd", 0),
+        Err(Error::Io { .. })
+    ));
+    assert_eq!(
+        std::fs::read(elsewhere.join("abcd")).unwrap(),
+        b"someone else's",
+        "the linked directory's file is untouched"
+    );
+}

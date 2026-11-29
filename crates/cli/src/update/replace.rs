@@ -1,6 +1,7 @@
 //! Replacing what is installed: staging a download beside its destination,
 //! checking its signature, unpacking it and moving it into place.
 
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -109,29 +110,42 @@ pub(super) fn refuse_foreign_root(dir: &Path) -> Result<()> {
 
 /// Moves each `(new, dest)` into place, first moving every existing `dest`
 /// into `aside`. On any failure every `dest` gets its old file back (or
-/// none, if it had none), so the pair never ends half replaced.
+/// none, if it had none), so the pair never ends half replaced; if putting
+/// one back fails too, the error says which and why, so it is never a silent
+/// half swap. Once every file is in place the destination's directory is
+/// synced, so a crash right after doesn't find the old names back.
 pub(super) fn swap(files: &[(PathBuf, PathBuf)], aside: &Path) -> Result<()> {
     std::fs::create_dir_all(aside)?;
     let mut moved: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
-    let restore = |moved: &[(PathBuf, Option<PathBuf>)]| {
+    // Every file the rollback could not put back, for the error.
+    let restore = |moved: &[(PathBuf, Option<PathBuf>)]| -> Vec<String> {
+        let mut failed = Vec::new();
         for (dest, old) in moved.iter().rev() {
-            match old {
-                Some(old) => {
-                    std::fs::rename(old, dest).ok();
-                }
-                None => {
-                    std::fs::remove_file(dest).ok();
-                }
+            let put_back = match old {
+                Some(old) => std::fs::rename(old, dest),
+                // A newly introduced file the failed swap never put in place
+                // has nothing to put back.
+                None => match std::fs::remove_file(dest) {
+                    Err(error) if error.kind() != ErrorKind::NotFound => Err(error),
+                    _ => Ok(()),
+                },
+            };
+            if let Err(error) = put_back {
+                failed.push(format!("{}: {error}", dest.display()));
             }
         }
+        failed
     };
     for (i, (_, dest)) in files.iter().enumerate() {
         let old = aside.join(i.to_string());
         match std::fs::symlink_metadata(dest) {
             Ok(_) => {
                 if let Err(error) = std::fs::rename(dest, &old) {
-                    restore(&moved);
-                    return Err(error).with_context(|| format!("moving {} aside", dest.display()));
+                    return Err(failure(
+                        format!("moving {} aside", dest.display()),
+                        &restore(&moved),
+                        error.into(),
+                    ));
                 }
                 moved.push((dest.clone(), Some(old)));
             }
@@ -140,10 +154,65 @@ pub(super) fn swap(files: &[(PathBuf, PathBuf)], aside: &Path) -> Result<()> {
     }
     for (new, dest) in files {
         if let Err(error) = std::fs::rename(new, dest) {
-            restore(&moved);
-            return Err(error).with_context(|| format!("replacing {}", dest.display()));
+            return Err(failure(
+                format!("replacing {}", dest.display()),
+                &restore(&moved),
+                error.into(),
+            ));
         }
     }
+    let mut dirs: Vec<&Path> = files.iter().filter_map(|(_, dest)| dest.parent()).collect();
+    dirs.sort_unstable();
+    dirs.dedup();
+    for dir in dirs {
+        sync_dir(dir)?;
+    }
+    Ok(())
+}
+
+/// A failed swap or install whose rollback could not put every old file
+/// back: they are still where they were moved aside, so the caller must keep
+/// the stage directory for the user.
+#[derive(Debug)]
+struct RollbackFailed(String);
+
+impl std::fmt::Display for RollbackFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// `what` failed, with `rollback` naming every file that could not be put
+/// back. The error is marked when it names one, so the caller knows the old
+/// files are still there.
+fn failure(what: String, rollback: &[String], error: anyhow::Error) -> anyhow::Error {
+    match rollback {
+        [] => error.context(what),
+        failed => error.context(RollbackFailed(format!(
+            "{what}; rolling back failed for {}",
+            failed.join("; ")
+        ))),
+    }
+}
+
+/// Whether a failed swap or install could not put every old file back.
+fn rollback_failed(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<RollbackFailed>().is_some()
+}
+
+/// Keeps the stage directory a failed rollback left the old files in, and
+/// says where they are, so dropping it never deletes what the user still has.
+fn keep_old(error: anyhow::Error, stage: tempfile::TempDir) -> anyhow::Error {
+    let kept = stage.keep();
+    error.context(format!(
+        "the old files could not be put back; they are still in {}",
+        kept.display()
+    ))
+}
+
+/// Makes a directory's entries (a rename's new name) durable.
+fn sync_dir(dir: &Path) -> Result<()> {
+    deadbolt_os::fs::sync_file(&std::fs::File::open(dir)?)?;
     Ok(())
 }
 
@@ -242,6 +311,9 @@ pub(super) fn unpack_cli(archive: &Path, out: &Path) -> Result<Vec<PathBuf>> {
                     .with_context(|| format!("the release has {name} twice"))?;
                 std::io::copy(&mut (&mut data).take(size), &mut file)?;
                 std::io::copy(&mut data, &mut std::io::sink())?;
+                // Durable before the rename: the swap's fsync covers the
+                // name, not bytes the kernel still holds in cache.
+                deadbolt_os::fs::sync_file(&file)?;
                 written.push(path);
             }
             other => bail!(
@@ -338,7 +410,15 @@ pub(super) async fn update_cli(
         files.push((ui.clone(), dir.join("deadbolt-ui")));
     }
     files.push((new, exe.to_path_buf()));
-    swap(&files, &stage.path().join("old"))?;
+    if let Err(error) = swap(&files, &stage.path().join("old")) {
+        // A rollback that couldn't put everything back leaves the old files
+        // in the stage directory: keep it, and say where they are.
+        return Err(if rollback_failed(&error) {
+            keep_old(error, stage)
+        } else {
+            error
+        });
+    }
     if !quiet {
         println!("Updated {}", exe.display());
     }
@@ -502,23 +582,40 @@ pub(super) async fn update_app(
     let swapped = std::fs::rename(bundle, &old)
         .with_context(|| format!("moving {} aside", bundle.display()))
         .and_then(|()| {
-            std::fs::rename(&new, bundle).or_else(|error| {
-                std::fs::rename(&old, bundle).ok();
-                Err(error).with_context(|| format!("installing {}", bundle.display()))
+            std::fs::rename(&new, bundle).map_err(|error| match std::fs::rename(&old, bundle) {
+                Ok(()) => {
+                    anyhow::Error::new(error).context(format!("installing {}", bundle.display()))
+                }
+                // Never a silent half swap: say the old app is still aside.
+                Err(back) => anyhow::Error::new(error).context(RollbackFailed(format!(
+                    "installing {}, and putting the old app back failed: {back}",
+                    bundle.display()
+                ))),
             })
         });
-    // Restart only if the old daemon stopped, as for a CLI update.
-    if stopped {
+    // Restart only if the old daemon stopped, as for a CLI update, and only
+    // when there is an app to run: a failed swap may have taken the bundle
+    // away, and a daemon is never started from a missing helper.
+    if stopped && bundle.exists() {
         restart_daemon(paths, bundle.join("Contents/Helpers/deadbolt"), quiet).await;
     }
     let reopen = || {
-        if app_ran && let Err(error) = Command::new(OPEN).arg(bundle).status() {
+        if app_ran
+            && bundle.exists()
+            && let Err(error) = Command::new(OPEN).arg(bundle).status()
+        {
             eprintln!("warning: couldn't reopen {}: {error}", bundle.display());
         }
     };
     if let Err(error) = swapped {
         reopen();
-        return Err(error);
+        // A rollback that couldn't put the old app back leaves it in the stage
+        // directory: keep it, and say where it is.
+        return Err(if rollback_failed(&error) {
+            keep_old(error, stage)
+        } else {
+            error
+        });
     }
     let trashed = trash(&old, &format!("Deadbolt-{VERSION}"));
     if !quiet {
