@@ -80,11 +80,61 @@ pub(crate) fn walk(
                 }
             }
             Event::Eof => break,
-            Event::Comment(_) | Event::Decl(_) | Event::PI(_) | Event::DocType(_) => {}
+            // A document type can declare entities that expand to arbitrary
+            // content (billion laughs, external entities): a listing never
+            // needs one, so refuse it rather than ignore it.
+            Event::DocType(_) => {
+                return Err(RemoteError::Protocol(
+                    "XML document types are refused".into(),
+                ));
+            }
+            Event::Comment(_) | Event::Decl(_) | Event::PI(_) => {}
         }
     }
     if !path.is_empty() {
         return Err(RemoteError::Protocol("truncated XML".into()));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn walked(xml: &str) -> Result<Vec<(String, String)>, RemoteError> {
+        let mut out = Vec::new();
+        walk(xml, |path, text| {
+            out.push((path.join("/"), text.to_owned()));
+            Ok(())
+        })?;
+        Ok(out)
+    }
+
+    /// A listing has no use for a document type, and one can declare
+    /// entities that expand without bound: it is refused, not skipped.
+    #[test]
+    fn a_document_type_is_refused() {
+        for xml in [
+            r#"<?xml version="1.0"?><!DOCTYPE a><a>ok</a>"#,
+            r#"<!DOCTYPE lolz [<!ENTITY lol "lol"><!ENTITY lol2 "&lol;&lol;">]><a>&lol2;</a>"#,
+        ] {
+            assert!(
+                matches!(
+                    walk(xml, |_, _| Ok(())),
+                    Err(RemoteError::Protocol(ref reason)) if reason.contains("document type")
+                ),
+                "{xml}"
+            );
+        }
+    }
+
+    #[test]
+    fn namespaces_drop_and_text_unescapes() {
+        let fields = walked(
+            r#"<?xml version="1.0"?><D:multistatus xmlns:D="DAV:"><D:href>/a%20b</D:href><n>1 &amp; 2</n></D:multistatus>"#,
+        )
+        .unwrap();
+        assert!(fields.contains(&("multistatus/href".into(), "/a%20b".into())));
+        assert!(fields.contains(&("multistatus/n".into(), "1 & 2".into())));
+    }
 }

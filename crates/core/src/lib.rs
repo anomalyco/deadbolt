@@ -22,6 +22,7 @@
 //! that break the item rules in [`item`] are rejected when written.
 
 pub mod autofill;
+mod bundled;
 mod error;
 pub mod forms;
 #[cfg(feature = "health")]

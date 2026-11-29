@@ -16,23 +16,23 @@ default = ["http"]
 http = ["dep:reqwest", "dep:rustls"]
 
 [dependencies]
-blake3 = "1.8"
+blake3 = { workspace = true }
 deadbolt-core = { path = "../core", default-features = false }
 # The sealed format only: no iroh, so the crate stays small and wasm32-clean.
 deadbolt-send = { path = "../send", default-features = false }
-hmac = "0.13.0"
+hmac = { workspace = true }
 quick-xml = "0.42"
-sha2 = { version = "0.11.1", default-features = false }
-thiserror = "2.0"
-url = "2.5.8"
-zeroize = "1.9"
+sha2 = { workspace = true, default-features = false }
+thiserror = { workspace = true }
+url = { workspace = true }
+zeroize = { workspace = true }
 # Already in the tree through deadbolt-cli (`deadbolt update`), with ring.
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"], optional = true }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"], optional = true }
 
 # deadbolt-core draws keys from the browser's crypto in a wasm32 host.
 [target.'cfg(all(target_family = "wasm", target_os = "unknown"))'.dependencies]
-getrandom = { version = "0.4", features = ["wasm_js"] }
+getrandom = { workspace = true, features = ["wasm_js"] }
 
 [dev-dependencies]
-tokio = { version = "1.53.3", features = ["rt", "macros", "net", "io-util", "sync"] }
+tokio = { workspace = true, features = ["rt", "macros", "net", "io-util", "sync"] }

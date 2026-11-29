@@ -17,28 +17,28 @@ health = ["dep:zxcvbn"]
 sim = []
 
 [dependencies]
-blake3 = { version = "1.8", features = ["zeroize"] }
-chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc", "zeroize"] }
-data-encoding = "2.11.1"
-ed25519-dalek = "3.0"
-subtle = "2.6"
-x25519-dalek = { version = "3.0.0", default-features = false, features = ["precomputed-tables", "static_secrets", "zeroize"] }
-getrandom = "0.4"
-hmac = "0.13.0"
-sha1 = { version = "0.11.0", default-features = false }
-sha2 = { version = "0.11.1", default-features = false }
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1"
+blake3 = { workspace = true, features = ["zeroize"] }
+chacha20poly1305 = { workspace = true, features = ["alloc", "zeroize"] }
+data-encoding = { workspace = true }
+ed25519-dalek = { workspace = true }
+subtle = { workspace = true }
+x25519-dalek = { workspace = true, features = ["precomputed-tables", "static_secrets", "zeroize"] }
+getrandom = { workspace = true }
+hmac = { workspace = true }
+sha1 = { workspace = true }
+sha2 = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
 psl = "2.1.245"
-p256 = { version = "0.14", features = ["ecdsa", "pkcs8", "getrandom"] }
-url = "2.5.8"
-thiserror = "2.0"
-zeroize = "1.9"
+p256 = { workspace = true, features = ["ecdsa", "pkcs8", "getrandom"] }
+url = { workspace = true }
+thiserror = { workspace = true }
+zeroize = { workspace = true, features = ["derive"] }
 zxcvbn = { version = "3.1.1", default-features = false, optional = true }
 
 # Standalone wasm32 builds draw from the host's crypto, as pack and engine do.
 [target.'cfg(all(target_family = "wasm", target_os = "unknown"))'.dependencies]
-getrandom = { version = "0.4", features = ["wasm_js"] }
+getrandom = { workspace = true, features = ["wasm_js"] }
 
 [dev-dependencies]
 proptest = "1.9"

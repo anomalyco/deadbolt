@@ -16,41 +16,41 @@ use crate::{Engine, fail};
 
 /// The one item in `vault` that `query` names: its title (any case), its
 /// whole id or an id prefix of at least 4 characters. None or several is
-/// an error, listing the candidates by short id.
+/// an error, listing the candidates by short id. The match is moved out of
+/// the scan, never cloned; only an ambiguous query pays for a listing.
 fn item(s: &Engine, vault: VaultId, query: &str) -> Result<Item> {
-    let listing = Listing::new(s.vault(&vault));
+    let held = s.vault(&vault);
     let lower = query.trim().to_lowercase();
     let hex = lower.len() >= 4 && lower.bytes().all(|b| b.is_ascii_hexdigit());
-    let found: Vec<&Item> = listing
-        .items
-        .iter()
+    let mut found: Vec<Item> = held
+        .iter_items()
         .filter(|item| {
             label(item).to_lowercase() == lower || (hex && item.id.to_string().starts_with(&lower))
         })
         .collect();
-    let vault_name = s.vault(&vault).name();
-    match found.as_slice() {
-        [item] => Ok((*item).clone()),
-        [] => Err(fail(
+    let vault_name = held.name();
+    if found.len() > 1 {
+        let listing = Listing::new(held);
+        let mut lines: Vec<String> = found
+            .iter()
+            .map(|item| line(&listing.info(item, false, false)))
+            .collect();
+        lines.sort();
+        return Err(fail(
+            ErrorCode::Failed,
+            format!(
+                "{query:?} names {} items in vault {vault_name}; use its short id instead:\n{}",
+                found.len(),
+                lines.join("\n")
+            ),
+        ));
+    }
+    found.pop().ok_or_else(|| {
+        fail(
             ErrorCode::NotFound,
             format!("no item titled {query:?} (or with that id) in vault {vault_name}"),
-        )),
-        many => {
-            let mut lines: Vec<String> = many
-                .iter()
-                .map(|item| line(&listing.info(item, false, false)))
-                .collect();
-            lines.sort();
-            Err(fail(
-                ErrorCode::Failed,
-                format!(
-                    "{query:?} names {} items in vault {vault_name}; use its short id instead:\n{}",
-                    many.len(),
-                    lines.join("\n")
-                ),
-            ))
-        }
-    }
+        )
+    })
 }
 
 /// The value `reference` names at `now`: a one-time password field gives
@@ -85,7 +85,7 @@ pub fn find(s: &Engine, reference: &Reference, now: Duration) -> Result<Resolved
                 .map_err(|e| anyhow!("the one-time password of {title} is invalid: {e}"))?;
             Zeroizing::new(totp.code(now.as_secs()))
         }
-        _ => Zeroizing::new(field.value.clone()),
+        _ => field.value.clone(),
     };
     if value.is_empty() {
         bail!("{title} › {} is empty", reference.field);
@@ -95,7 +95,7 @@ pub fn find(s: &Engine, reference: &Reference, now: Duration) -> Result<Resolved
         item: item.id.to_string(),
         title,
         field: reference.field.clone(),
-        value: Secret::new(value.as_str()),
+        value: Secret::from(value),
         file: field.kind == FieldType::File,
     })
 }

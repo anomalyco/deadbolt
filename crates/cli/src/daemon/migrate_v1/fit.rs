@@ -228,7 +228,7 @@ mod tests {
     fn file(name: &str, len: usize) -> Field {
         Field {
             kind: FieldType::File,
-            value: item::file_value(name, &vec![7; len]).as_str().into(),
+            value: item::file_value(name, &vec![7; len]),
         }
     }
 
@@ -274,13 +274,7 @@ mod tests {
         let fields = BTreeMap::from([
             ("file".to_owned(), file("a.bin", six)),
             ("more".to_owned(), file("b.bin", six)),
-            (
-                "notes".to_owned(),
-                Field {
-                    kind: FieldType::Note,
-                    value: "two scans".into(),
-                },
-            ),
+            ("notes".to_owned(), Field::new(FieldType::Note, "two scans")),
         ]);
         let fitted = vault(one(document(fields.clone(), 2)));
         assert_eq!(fitted.items.len(), 2);

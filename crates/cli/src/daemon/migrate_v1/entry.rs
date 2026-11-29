@@ -172,7 +172,7 @@ impl Reader<'_> {
     fn field(&mut self) -> Result<Field> {
         Ok(Field {
             kind: FieldType::parse(&self.string()?),
-            value: self.string()?,
+            value: self.string()?.into(),
         })
     }
 

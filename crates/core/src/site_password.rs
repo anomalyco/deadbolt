@@ -12,10 +12,11 @@
 //! ones push it out or the daemon locks (the session holding it is dropped
 //! and the values wiped). Candidates never push out a pending password.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::sync::LazyLock;
 use std::time::Duration;
 
+use crate::bundled::load_table;
 use crate::password_rules::{self, CharSet, Refused, Rules};
 use serde::Deserialize;
 use zeroize::Zeroizing;
@@ -39,12 +40,13 @@ struct Quirk {
     rules: String,
 }
 
-static QUIRKS: LazyLock<HashMap<String, String>> = LazyLock::new(|| {
-    serde_json::from_str::<HashMap<String, Quirk>>(include_str!(
+static QUIRKS: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| {
+    load_table::<BTreeMap<String, Quirk>>(include_str!(
         "../data/password-rules/password-rules.json"
     ))
-    .map(|quirks| quirks.into_iter().map(|(k, v)| (k, v.rules)).collect())
-    .unwrap_or_default()
+    .into_iter()
+    .map(|(k, v)| (k, v.rules))
+    .collect()
 });
 
 /// The quirk for `host`, or for the nearest parent of it on its site.

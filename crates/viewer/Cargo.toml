@@ -24,13 +24,13 @@ ffi = ["dep:uniffi"]
 # No `health`: zxcvbn has no place in an extension.
 deadbolt-core = { path = "../core", default-features = false }
 deadbolt-pack = { path = "../pack" }
-getrandom = "0.4"
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.151"
-thiserror = "2.0"
+getrandom = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
 # Same version as deadbolt-ffi: one UniFFI generator for every Swift binding.
 uniffi = { version = "=0.32.2", optional = true }
-zeroize = { version = "1.9", features = ["serde"] }
+zeroize = { workspace = true, features = ["serde"] }
 
 [dev-dependencies]
-tempfile = "3.27.0"
+tempfile = { workspace = true }

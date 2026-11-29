@@ -16,12 +16,13 @@
 //! way always says which site it was saved for, so callers rank these after
 //! every login of the page's own site (see [`super::Closeness::Shared`]).
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
 use serde::Deserialize;
 
 use super::{is_dotted_quad, registrable_domain, valid_domain};
+use crate::bundled::load_table;
 
 /// One entry of the shared-credentials list, its sites sorted and deduped.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,13 +44,14 @@ struct Raw {
 }
 
 static GROUPS: LazyLock<Vec<Group>> =
-    LazyLock::new(|| parse(include_str!("../../data/health/shared.json")));
+    LazyLock::new(|| parse_entries(load_table(include_str!("../../data/health/shared.json"))));
 
 /// The page's site, to the other sites whose logins it is offered.
-static OFFERED: LazyLock<HashMap<String, BTreeSet<String>>> = LazyLock::new(|| offers(&GROUPS));
+static OFFERED: LazyLock<BTreeMap<String, BTreeSet<String>>> = LazyLock::new(|| offers(&GROUPS));
 
 /// The inverse: a saved site, to the pages that offer its logins.
-static OFFERED_ON: LazyLock<HashMap<String, BTreeSet<String>>> = LazyLock::new(|| invert(&OFFERED));
+static OFFERED_ON: LazyLock<BTreeMap<String, BTreeSet<String>>> =
+    LazyLock::new(|| invert(&OFFERED));
 
 /// The bundled shared-credentials list.
 pub fn groups() -> &'static [Group] {
@@ -71,8 +73,8 @@ pub fn offered_on(saved: &str) -> BTreeSet<String> {
 }
 
 /// [`OFFERED`] read backwards.
-fn invert(offered: &HashMap<String, BTreeSet<String>>) -> HashMap<String, BTreeSet<String>> {
-    let mut map: HashMap<String, BTreeSet<String>> = HashMap::new();
+fn invert(offered: &BTreeMap<String, BTreeSet<String>>) -> BTreeMap<String, BTreeSet<String>> {
+    let mut map: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for (page, saved) in offered {
         for saved in saved {
             map.entry(saved.clone()).or_default().insert(page.clone());
@@ -82,9 +84,14 @@ fn invert(offered: &HashMap<String, BTreeSet<String>>) -> HashMap<String, BTreeS
 }
 
 /// Parses Apple's list, dropping what isn't a site of its own, and groups
-/// left with nothing to share.
+/// left with nothing to share. A test feeds it malformed JSON to check the
+/// tolerance; the bundled table itself fails closed (see `crate::bundled`).
+#[cfg(test)]
 pub(crate) fn parse(json: &str) -> Vec<Group> {
-    let raw: Vec<Raw> = serde_json::from_str(json).unwrap_or_default();
+    parse_entries(serde_json::from_str(json).unwrap_or_default())
+}
+
+fn parse_entries(raw: Vec<Raw>) -> Vec<Group> {
     let mut groups = Vec::new();
     for entry in raw {
         let shared = sites(&entry.shared);
@@ -99,8 +106,8 @@ pub(crate) fn parse(json: &str) -> Vec<Group> {
     groups
 }
 
-fn offers(groups: &[Group]) -> HashMap<String, BTreeSet<String>> {
-    let mut map: HashMap<String, BTreeSet<String>> = HashMap::new();
+fn offers(groups: &[Group]) -> BTreeMap<String, BTreeSet<String>> {
+    let mut map: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut offer = |page: &String, saved: &String| {
         if page != saved {
             map.entry(page.clone()).or_default().insert(saved.clone());

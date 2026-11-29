@@ -121,7 +121,7 @@ fn key(kind: &str, name: Option<&str>, fields: &BTreeMap<String, Field>) -> Opti
     let value = |field| {
         fields
             .get(field)
-            .map_or(String::new(), |f: &Field| f.value.clone())
+            .map_or(String::new(), |f: &Field| f.value.to_string())
     };
     // A sign-in link is the import's own doing, not the item's content.
     let whole = || {
@@ -297,7 +297,7 @@ pub fn import(
             *report
                 .sign_in
                 .providers
-                .entry(provider.value.clone())
+                .entry(provider.value.to_string())
                 .or_default() += 1;
             links.extend(item.sign_in_link.map(|link| (new.len(), link)));
         }

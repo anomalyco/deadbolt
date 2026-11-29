@@ -17,7 +17,7 @@ crate-type = ["cdylib", "rlib"]
 [target.'cfg(all(target_family = "wasm", target_os = "unknown"))'.dependencies]
 deadbolt-send = { path = "../send", features = ["serde"] }
 js-sys = "0.3.106"
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { workspace = true, features = ["derive"] }
 serde-wasm-bindgen = "0.6"
 # Pinned: the site's build runs the wasm-bindgen CLI of exactly this version.
 wasm-bindgen = "=0.2.129"

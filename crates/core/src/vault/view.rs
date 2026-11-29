@@ -197,7 +197,7 @@ fn clear(item: ItemId, field: impl Into<String>) -> v2::DataOp {
 /// The v2 ops for one change to `item`.
 pub(crate) fn translate_change(item: ItemId, change: &Change, out: &mut Vec<v2::DataOp>) {
     out.push(match change {
-        Change::Set { field, value } => set(item, field, value.kind.as_str(), value.value.clone()),
+        Change::Set { field, value } => set(item, field, value.kind.as_str(), value.value.as_str()),
         Change::Remove { field } => clear(item, field),
         Change::Name(Some(name)) => set(item, NAME, "name", name.clone()),
         Change::Name(None) => clear(item, NAME),

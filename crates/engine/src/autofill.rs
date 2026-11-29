@@ -328,7 +328,7 @@ pub fn save_recipe(
                     format!("the learned form is for {}, not {origin}", recipe.origin),
                 ));
             }
-            let json = recipe.to_json();
+            let json = recipe.to_json().map_err(|e| anyhow!("{e}"))?;
             if value(&item, RECIPE_FIELD) == Some(json.as_str()) {
                 return Ok(false);
             }
