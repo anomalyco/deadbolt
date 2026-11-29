@@ -550,6 +550,57 @@ fn auto_lock_and_lock_on_sleep_follow_the_status() {
     assert_eq!(rt.state.lock_on_sleep(), !before);
 }
 
+#[test]
+fn quick_unlock_rows_disclose_passphrase_cadence_and_lock_sleep_for_device_session() {
+    let mut rt = scene("vault");
+    // Mac Studio: Secure Enclave present, no Touch ID sensor.
+    rt.update(|s, _| {
+        if let Some(st) = &mut s.status {
+            st.touch_id_available = false;
+            st.touch_id_enabled = false;
+            st.enclave_available = true;
+            st.unlock_method = deadbolt_proto::daemon::UnlockMethod::Passphrase;
+            st.lock_on_sleep = false;
+        }
+    });
+    command(&mut rt, ',');
+    let rows = deadbolt_app::settings::rows(&rt.state);
+    assert_eq!(rows[0], deadbolt_app::settings::Row::QuickUnlock);
+    assert!(
+        !rows.contains(&deadbolt_app::settings::Row::PassphraseAfter),
+        "Require passphrase stays hidden when Quick unlock is Off"
+    );
+
+    // Stepping right turns on With this Mac, reveals Require passphrase (8h default),
+    // and enforces Lock on sleep = On.
+    rt.update(|s, _| s.nav.row = 0);
+    tap(&mut rt, Key::Right);
+    assert_eq!(
+        rt.state.unlock_method(),
+        deadbolt_proto::daemon::UnlockMethod::DeviceSession
+    );
+    assert_eq!(rt.state.passphrase_after_secs(), Some(8 * 3600));
+    assert!(rt.state.lock_on_sleep());
+    let rows = deadbolt_app::settings::rows(&rt.state);
+    assert_eq!(rows[1], deadbolt_app::settings::Row::PassphraseAfter);
+
+    // Step Require passphrase: 8h -> 24h -> Until restart (None).
+    rt.update(|s, _| s.nav.row = 1);
+    tap(&mut rt, Key::Right);
+    assert_eq!(rt.state.passphrase_after_secs(), Some(24 * 3600));
+    tap(&mut rt, Key::Right);
+    assert_eq!(rt.state.passphrase_after_secs(), None);
+
+    // Lock on sleep cannot be toggled off while With this Mac is active.
+    let sleep_idx = rows
+        .iter()
+        .position(|r| *r == deadbolt_app::settings::Row::LockOnSleep)
+        .unwrap();
+    rt.update(move |s, _| s.nav.row = sleep_idx);
+    tap(&mut rt, Key::Enter);
+    assert!(rt.state.lock_on_sleep());
+}
+
 /// The breach switch's own failure shows under it; a failed Security report
 /// never does, and never replaces the switch's description.
 #[test]
@@ -709,15 +760,17 @@ fn a_shorter_settings_page_keeps_its_highlight() {
     };
     assert!(lit(&rt, "set-keyboard-row") > 0.0, "the last row is lit");
 
-    // Touch ID leaves the list: one row fewer, and the keys' row is past it.
+    // Quick unlock leaves the list (both Quick unlock and Require passphrase):
+    // the keys' row is past the end and stays clamped on the last row.
     rt.update(|s, _| {
         if let Some(status) = &mut s.status {
             status.touch_id_available = false;
+            status.enclave_available = false;
         }
     });
     settle(&mut rt, 0.2);
     let shorter = deadbolt_app::settings::rows(&rt.state);
-    assert_eq!(shorter.len(), rows.len() - 1);
+    assert!(shorter.len() < rows.len());
     assert!(rt.state.nav.row >= shorter.len(), "the keys' row went");
     assert!(
         lit(&rt, "set-keyboard-row") > 0.0,

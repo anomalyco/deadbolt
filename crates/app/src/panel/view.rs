@@ -215,11 +215,20 @@ fn vault(s: &App, k: &Kit) -> El {
 }
 
 fn locked(s: &App, k: &Kit) -> El {
-    let about = match (device_name(s), s.touch_id_ready()) {
-        (Some(name), true) => format!("Use Touch ID or enter your passphrase to unlock {name}."),
-        (None, true) => "Use Touch ID or enter your passphrase to unlock this device.".into(),
-        (Some(name), false) => format!("Enter your passphrase to unlock {name}."),
-        (None, false) => "Enter your passphrase to unlock this device.".into(),
+    let is_session = s.unlock_method() == deadbolt_proto::daemon::UnlockMethod::DeviceSession;
+    let about = match (device_name(s), s.quick_unlock_ready(), is_session) {
+        (Some(name), true, true) => {
+            format!("Unlock with this Mac or enter your passphrase for {name}.")
+        }
+        (None, true, true) => "Unlock with this Mac or enter your passphrase.".into(),
+        (Some(name), true, false) => {
+            format!("Use Touch ID or enter your passphrase to unlock {name}.")
+        }
+        (None, true, false) => {
+            "Use Touch ID or enter your passphrase to unlock this device.".into()
+        }
+        (Some(name), false, _) => format!("Enter your passphrase to unlock {name}."),
+        (None, false, _) => "Enter your passphrase to unlock this device.".into(),
     };
     col()
         .key("unlock")
@@ -304,7 +313,13 @@ fn footer(s: &App, k: &Kit) -> El {
 fn enter_does(s: &App) -> &'static str {
     match &s.screen {
         Screen::Vault => s.enter_hint().unwrap_or_default(),
-        Screen::Locked if s.touch_id_ready() && s.passphrase.text.is_empty() => "Touch ID",
+        Screen::Locked if s.quick_unlock_ready() && s.passphrase.text.is_empty() => {
+            if s.unlock_method() == deadbolt_proto::daemon::UnlockMethod::DeviceSession {
+                "Unlock"
+            } else {
+                "Touch ID"
+            }
+        }
         Screen::Locked => "Unlock",
         Screen::Onboarding => "Open Deadbolt",
         Screen::Failed(_) => "Try again",

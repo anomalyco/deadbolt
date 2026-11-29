@@ -5,7 +5,10 @@
 //! truth for every setting here: each change is a settings-set request, and
 //! the status it answers with is what these rows draw.
 
-use deadbolt_proto::daemon::DEFAULT_CLIPBOARD_CLEAR_SECS;
+use deadbolt_proto::daemon::{
+    DEFAULT_CLIPBOARD_CLEAR_SECS, DEFAULT_SESSION_PASSPHRASE_AFTER_SECS,
+    DEFAULT_TOUCH_ID_PASSPHRASE_AFTER_SECS, UnlockMethod,
+};
 use rune::{Color, El, Key, KeyEvent, Transition, Tx, col, row, spacer, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Keybind, Kit, Switch};
 
@@ -21,8 +24,10 @@ pub const CLEAR_STEPS: [u64; 5] = [10, 30, 60, 120, 300];
 
 /// How long the vaults may sit idle before they lock, in seconds; None
 /// never locks.
-pub const UNLOCK_STEPS: [Option<u64>; 6] = [
+pub const UNLOCK_STEPS: [Option<u64>; 8] = [
+    Some(60),
     Some(5 * 60),
+    Some(10 * 60),
     Some(15 * 60),
     Some(60 * 60),
     Some(8 * 60 * 60),
@@ -30,12 +35,33 @@ pub const UNLOCK_STEPS: [Option<u64>; 6] = [
     None,
 ];
 
+/// Passphrase check-in cadence options for Touch ID (None = Never).
+pub const TOUCH_ID_CADENCE_STEPS: [Option<u64>; 4] =
+    [Some(7 * 86_400), Some(14 * 86_400), Some(30 * 86_400), None];
+
+/// Passphrase check-in cadence options for `With this Mac` (None = Until restart).
+pub const SESSION_CADENCE_STEPS: [Option<u64>; 4] =
+    [Some(4 * 3600), Some(8 * 3600), Some(24 * 3600), None];
+
+/// Quick-unlock methods supported by this machine, in stepper order.
+pub fn available_methods(s: &App) -> Vec<UnlockMethod> {
+    let mut methods = vec![UnlockMethod::Passphrase];
+    if s.touch_id_available() {
+        methods.push(UnlockMethod::TouchId);
+    }
+    if s.enclave_available() {
+        methods.push(UnlockMethod::DeviceSession);
+    }
+    methods
+}
+
 /// A row the keys can be on. Every one of them changes a setting or opens
 /// something; the devices and update rows are information, and the keys skip
 /// them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Row {
-    TouchId,
+    QuickUnlock,
+    PassphraseAfter,
     AutoLock,
     LockOnSleep,
     Clear,
@@ -49,7 +75,8 @@ pub enum Row {
 impl Row {
     fn key(self) -> &'static str {
         match self {
-            Row::TouchId => "touch-id",
+            Row::QuickUnlock => "quick-unlock",
+            Row::PassphraseAfter => "passphrase-after",
             Row::AutoLock => "auto-lock",
             Row::LockOnSleep => "lock-on-sleep",
             Row::Clear => "clear",
@@ -65,8 +92,11 @@ impl Row {
 /// The rows the page shows, in order.
 pub fn rows(s: &App) -> Vec<Row> {
     let mut rows = Vec::new();
-    if s.touch_id_available() {
-        rows.push(Row::TouchId);
+    if available_methods(s).len() > 1 {
+        rows.push(Row::QuickUnlock);
+        if s.quick_unlock_enabled() {
+            rows.push(Row::PassphraseAfter);
+        }
     }
     rows.push(Row::AutoLock);
     rows.push(Row::LockOnSleep);
@@ -161,6 +191,8 @@ impl App {
     /// ← and → on a row that steps through values.
     fn adjust(&mut self, row: Option<Row>, by: isize) {
         match row {
+            Some(Row::QuickUnlock) => self.step_unlock_method(by),
+            Some(Row::PassphraseAfter) => self.step_passphrase_after(by),
             Some(Row::AutoLock) => self.step_unlock_timeout(by),
             Some(Row::Clear) => self.step_clear_after(by),
             _ => {}
@@ -170,8 +202,8 @@ impl App {
     /// ↵ or Space on a row.
     fn act(&mut self, row: Option<Row>, _: &mut Tx) {
         match row {
-            Some(Row::TouchId) if !self.touch_id_busy => self.toggle_touch_id(),
-            Some(Row::TouchId) => {}
+            Some(Row::QuickUnlock) => self.step_unlock_method(1),
+            Some(Row::PassphraseAfter) => self.step_passphrase_after(1),
             Some(Row::AutoLock) => self.step_unlock_timeout(1),
             Some(Row::LockOnSleep) => self.toggle_lock_on_sleep(),
             Some(Row::Clear) => self.step_clear_after(1),
@@ -209,6 +241,70 @@ impl App {
             unlock_timeout_secs: None,
             lock_on_sleep: None,
             clipboard_clear_secs: Some(next),
+            unlock_method: None,
+            passphrase_after_secs: None,
+        });
+    }
+
+    /// Steps through available quick-unlock methods on this Mac.
+    pub fn step_unlock_method(&mut self, by: isize) {
+        let methods = available_methods(self);
+        if methods.len() <= 1 {
+            return;
+        }
+        let current = self.unlock_method();
+        let at = methods.iter().position(|m| *m == current).unwrap_or(0);
+        let next_idx = (at as isize + by).clamp(0, methods.len() as isize - 1) as usize;
+        let next = methods[next_idx];
+        if next == current {
+            return;
+        }
+        if let Some(status) = &mut self.status {
+            status.unlock_method = next;
+            status.touch_id_enabled = next == UnlockMethod::TouchId && status.touch_id_available;
+            status.passphrase_after_secs = match next {
+                UnlockMethod::Passphrase => None,
+                UnlockMethod::TouchId => Some(DEFAULT_TOUCH_ID_PASSPHRASE_AFTER_SECS),
+                UnlockMethod::DeviceSession => Some(DEFAULT_SESSION_PASSPHRASE_AFTER_SECS),
+            };
+            if next == UnlockMethod::DeviceSession {
+                status.lock_on_sleep = true;
+            }
+        }
+        self.settings_error = None;
+        self.daemon.send(crate::daemon::Job::SettingsSet {
+            key: Row::QuickUnlock.key(),
+            unlock_timeout_secs: None,
+            lock_on_sleep: None,
+            clipboard_clear_secs: None,
+            unlock_method: Some(next),
+            passphrase_after_secs: None,
+        });
+    }
+
+    /// Steps through passphrase confirmation cadences for the active method.
+    pub fn step_passphrase_after(&mut self, by: isize) {
+        let steps: &[Option<u64>] = match self.unlock_method() {
+            UnlockMethod::TouchId => &TOUCH_ID_CADENCE_STEPS,
+            UnlockMethod::DeviceSession => &SESSION_CADENCE_STEPS,
+            UnlockMethod::Passphrase => return,
+        };
+        let current = self.passphrase_after_secs();
+        let next = step_option(steps, current, by);
+        if next == current {
+            return;
+        }
+        if let Some(status) = &mut self.status {
+            status.passphrase_after_secs = next;
+        }
+        self.settings_error = None;
+        self.daemon.send(crate::daemon::Job::SettingsSet {
+            key: Row::PassphraseAfter.key(),
+            unlock_timeout_secs: None,
+            lock_on_sleep: None,
+            clipboard_clear_secs: None,
+            unlock_method: None,
+            passphrase_after_secs: Some(next.unwrap_or(0)),
         });
     }
 
@@ -229,11 +325,16 @@ impl App {
             unlock_timeout_secs: Some(next.unwrap_or(0)),
             lock_on_sleep: None,
             clipboard_clear_secs: None,
+            unlock_method: None,
+            passphrase_after_secs: None,
         });
     }
 
     /// Whether the vaults lock when this Mac sleeps or its screen locks.
     pub fn toggle_lock_on_sleep(&mut self) {
+        if self.unlock_method() == UnlockMethod::DeviceSession {
+            return;
+        }
         let next = !self.lock_on_sleep();
         if let Some(status) = &mut self.status {
             status.lock_on_sleep = next;
@@ -244,6 +345,8 @@ impl App {
             unlock_timeout_secs: None,
             lock_on_sleep: Some(next),
             clipboard_clear_secs: None,
+            unlock_method: None,
+            passphrase_after_secs: None,
         });
     }
 
@@ -396,34 +499,70 @@ pub fn page(s: &App, k: &Kit) -> El {
             .children(error)
     };
     let mut security = Vec::new();
-    if s.touch_id_available() {
-        let error = s
-            .touch_id_error
-            .as_ref()
-            .map(|error| problem(k, "touch-id-error", error));
-        let desc = col()
-            .key("words")
-            .gap(2.0)
-            .grow(1.0)
-            .shrink()
-            .min_w(0.0)
-            .child(about(
+    let methods = available_methods(s);
+    if methods.len() > 1 {
+        let method = s.unlock_method();
+        let method_idx = methods.iter().position(|m| *m == method).unwrap_or(0);
+        let method_desc = match method {
+            UnlockMethod::Passphrase => "Always ask for your vault passphrase.",
+            UnlockMethod::TouchId => {
+                "Use your fingerprint on this Mac. Resets if enrolled fingers change."
+            }
+            UnlockMethod::DeviceSession => {
+                "Unlock automatically while this Mac is unlocked. Anyone who unlocks this Mac can open Deadbolt."
+            }
+        };
+        security.push(row_el(
+            Row::QuickUnlock,
+            "Quick unlock",
+            described(Row::QuickUnlock, about(k, method_desc)),
+            stepper(
                 k,
-                "Use your fingerprint instead of your passphrase on this Mac. Turning it off removes the enrolled key.",
-            ))
-            .children(error);
-        let switch = Switch::new(s.touch_id_enabled())
-            .label("Unlock with Touch ID")
-            .hide_label()
-            .disabled(s.touch_id_busy)
-            .on_toggle(|s: &mut App| {
-                s.focus_row(Row::TouchId);
-                s.toggle_touch_id();
-            })
-            .build(k)
-            .key("touch-id-switch")
-            .focusable(false);
-        security.push(row_el(Row::TouchId, "Unlock with Touch ID", desc, switch));
+                "quick-unlock",
+                method_words(method),
+                on(Row::QuickUnlock),
+                method_idx > 0,
+                method_idx + 1 < methods.len(),
+                step_method,
+            ),
+        ));
+        if s.quick_unlock_enabled() {
+            let steps: &[Option<u64>] = match method {
+                UnlockMethod::TouchId => &TOUCH_ID_CADENCE_STEPS,
+                UnlockMethod::DeviceSession => &SESSION_CADENCE_STEPS,
+                UnlockMethod::Passphrase => &[],
+            };
+            let cadence = s.passphrase_after_secs();
+            let cadence_desc = match (method, cadence) {
+                (UnlockMethod::TouchId, None) => {
+                    "Touch ID won't expire on a timer; keep your 24-word recovery kit safe."
+                }
+                (UnlockMethod::TouchId, Some(_)) => {
+                    "So you remember your passphrase; resets Touch ID when due."
+                }
+                (UnlockMethod::DeviceSession, None) => {
+                    "Ask for your passphrase again when this Mac restarts."
+                }
+                (UnlockMethod::DeviceSession, Some(_)) => {
+                    "Ask for your passphrase again after this long, or when this Mac restarts."
+                }
+                (UnlockMethod::Passphrase, _) => "",
+            };
+            security.push(row_el(
+                Row::PassphraseAfter,
+                "Require passphrase",
+                described(Row::PassphraseAfter, about(k, cadence_desc)),
+                stepper(
+                    k,
+                    "passphrase-after",
+                    &cadence_words(method, cadence),
+                    on(Row::PassphraseAfter),
+                    can_step_option(steps, cadence, -1),
+                    can_step_option(steps, cadence, 1),
+                    step_cadence,
+                ),
+            ));
+        }
     }
     let timeout = s.unlock_timeout_secs();
     security.push(row_el(
@@ -433,7 +572,7 @@ pub fn page(s: &App, k: &Kit) -> El {
         // last status would be wrong the minute after it was drawn.
         described(
             Row::AutoLock,
-            about(k, "Locks the vaults after this long without a command."),
+            about(k, "Locks the vaults after this long without activity."),
         ),
         stepper(
             k,
@@ -445,9 +584,11 @@ pub fn page(s: &App, k: &Kit) -> El {
             step_unlock,
         ),
     ));
+    let session_locked_sleep = s.unlock_method() == UnlockMethod::DeviceSession;
     let sleep_switch = Switch::new(s.lock_on_sleep())
         .label("Lock on sleep")
         .hide_label()
+        .disabled(session_locked_sleep)
         .on_toggle(|s: &mut App| {
             s.focus_row(Row::LockOnSleep);
             s.toggle_lock_on_sleep();
@@ -455,13 +596,15 @@ pub fn page(s: &App, k: &Kit) -> El {
         .build(k)
         .key("lock-on-sleep-switch")
         .focusable(false);
+    let sleep_desc = if session_locked_sleep {
+        "Vault keys clear from memory while locked, then unlock when you return."
+    } else {
+        "Lock when this Mac sleeps or its screen locks."
+    };
     security.push(row_el(
         Row::LockOnSleep,
         "Lock on sleep",
-        described(
-            Row::LockOnSleep,
-            about(k, "Lock when this Mac sleeps or its screen locks."),
-        ),
+        described(Row::LockOnSleep, about(k, sleep_desc)),
         sleep_switch,
     ));
     let clear = s.clipboard_clear_secs();
@@ -770,6 +913,38 @@ fn info(k: &Kit, key: &str, label: &str, detail: &str) -> El {
         )
 }
 
+fn method_words(method: UnlockMethod) -> &'static str {
+    match method {
+        UnlockMethod::Passphrase => "Off",
+        UnlockMethod::TouchId => "Touch ID",
+        UnlockMethod::DeviceSession => "With this Mac",
+    }
+}
+
+fn cadence_words(method: UnlockMethod, secs: Option<u64>) -> String {
+    match (method, secs) {
+        (UnlockMethod::DeviceSession, None) => "Until restart".to_owned(),
+        (_, None) => "Never".to_owned(),
+        (_, Some(s)) if s >= 86_400 && s % 86_400 == 0 => {
+            let days = s / 86_400;
+            format!("{days} day{}", if days == 1 { "" } else { "s" })
+        }
+        (_, Some(s)) => timeout_words(Some(s)),
+    }
+}
+
+/// ← and → on Quick unlock: the keys stay on its row while it steps.
+fn step_method(s: &mut App, by: isize) {
+    s.focus_row(Row::QuickUnlock);
+    s.step_unlock_method(by);
+}
+
+/// ← and → on Require passphrase: the keys stay on its row while it steps.
+fn step_cadence(s: &mut App, by: isize) {
+    s.focus_row(Row::PassphraseAfter);
+    s.step_passphrase_after(by);
+}
+
 /// ← and → on Auto-lock: the keys stay on its row while it steps.
 fn step_unlock(s: &mut App, by: isize) {
     s.focus_row(Row::AutoLock);
@@ -885,7 +1060,22 @@ mod tests {
 
         assert_eq!(step_option(&UNLOCK_STEPS, None, 1), None);
         assert_eq!(step_option(&UNLOCK_STEPS, None, -1), Some(24 * 3600));
-        assert_eq!(step_option(&UNLOCK_STEPS, Some(300), -1), Some(300));
+        assert_eq!(step_option(&UNLOCK_STEPS, Some(60), -1), Some(60));
+        assert_eq!(step_option(&UNLOCK_STEPS, Some(300), -1), Some(60));
+        assert_eq!(step_option(&UNLOCK_STEPS, Some(300), 1), Some(600));
+        assert_eq!(
+            cadence_words(UnlockMethod::TouchId, Some(14 * 86_400)),
+            "14 days"
+        );
+        assert_eq!(cadence_words(UnlockMethod::TouchId, None), "Never");
+        assert_eq!(
+            cadence_words(UnlockMethod::DeviceSession, Some(8 * 3600)),
+            "8 hours"
+        );
+        assert_eq!(
+            cadence_words(UnlockMethod::DeviceSession, None),
+            "Until restart"
+        );
         assert_eq!(step_option(&UNLOCK_STEPS, Some(3600), 1), Some(8 * 3600));
         assert_eq!(
             step_option(&UNLOCK_STEPS, Some(4 * 3600), 1),

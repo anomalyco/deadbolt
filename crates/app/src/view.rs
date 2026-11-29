@@ -248,13 +248,14 @@ pub(crate) fn passphrase_field(s: &App, k: &Kit) -> El {
         .key("passphrase")
 }
 
-/// Use Touch ID when a biometric slot is ready on this lock screen.
+/// Quick-unlock button when Touch ID or `With this Mac` is ready on this lock screen.
 pub(crate) fn touch_id_button(s: &App, k: &Kit) -> Option<El> {
-    s.touch_id_ready().then(|| {
-        let label = if s.touch_id_unlocking {
-            "Touch ID…"
-        } else {
-            "Use Touch ID"
+    s.quick_unlock_ready().then(|| {
+        let label = match (s.unlock_method(), s.touch_id_unlocking) {
+            (deadbolt_proto::daemon::UnlockMethod::DeviceSession, true) => "Unlocking…",
+            (deadbolt_proto::daemon::UnlockMethod::DeviceSession, false) => "Unlock with this Mac",
+            (_, true) => "Touch ID…",
+            (_, false) => "Use Touch ID",
         };
         Button::new(label)
             .variant(ButtonVariant::Neutral)
@@ -270,17 +271,42 @@ pub(crate) fn touch_id_button(s: &App, k: &Kit) -> Option<El> {
 /// changed, or passphrase changed).
 pub const TOUCH_ID_RESET: &str = "Touch ID was reset; enter your passphrase.";
 
+/// Shown when `With this Mac` expired or the Mac restarted.
+pub const SESSION_RESET: &str =
+    "Quick unlock expired or this Mac restarted; enter your passphrase.";
+
 /// Shown when Touch ID is enabled in `config.toml` before a biometric slot has
 /// ever been enrolled.
 pub const TOUCH_ID_FINISH_SETUP: &str = "Enter your passphrase once to finish turning on Touch ID.";
 
+/// Shown when `With this Mac` is enabled before a slot has been enrolled.
+pub const SESSION_FINISH_SETUP: &str =
+    "Enter your passphrase once to finish setting up quick unlock.";
+
 pub(crate) fn unlock_error(s: &App, k: &Kit) -> Option<El> {
+    let is_session = s.unlock_method() == deadbolt_proto::daemon::UnlockMethod::DeviceSession;
     let (key, msg, ink) = if let Some(e) = &s.unlock_error {
         ("error", e.as_str(), k.c.danger.fg)
-    } else if s.touch_id_reset() {
-        ("touch-id-reset", TOUCH_ID_RESET, k.c.text_muted)
-    } else if s.touch_id_enabled() && !s.touch_id_ready() {
-        ("touch-id-finish", TOUCH_ID_FINISH_SETUP, k.c.text_muted)
+    } else if s.quick_unlock_reset() {
+        (
+            "touch-id-reset",
+            if is_session {
+                SESSION_RESET
+            } else {
+                TOUCH_ID_RESET
+            },
+            k.c.text_muted,
+        )
+    } else if s.quick_unlock_enabled() && !s.quick_unlock_ready() {
+        (
+            "touch-id-finish",
+            if is_session {
+                SESSION_FINISH_SETUP
+            } else {
+                TOUCH_ID_FINISH_SETUP
+            },
+            k.c.text_muted,
+        )
     } else {
         return None;
     };

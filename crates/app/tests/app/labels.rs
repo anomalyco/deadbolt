@@ -90,7 +90,12 @@ fn touch_id_controls_name_themselves() {
     );
     let settings = runtime(&deadbolt_app::spec(), (820.0, 540.0), "settings-touch-id");
     assert!(
-        has(&settings, "switch", "Unlock with Touch ID"),
+        has(&settings, "button", "Quick unlock"),
+        "{:?}",
+        labels(&settings)
+    );
+    assert!(
+        has(&settings, "button", "Require passphrase"),
         "{:?}",
         labels(&settings)
     );

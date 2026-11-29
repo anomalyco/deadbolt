@@ -346,7 +346,15 @@ impl App {
                     windows.activate_main(token);
                 }
             }
-            Change::Locked | Change::Unlocked | Change::ScreenUnlocked | Change::Items { .. } => {}
+            Change::ScreenUnlocked => {
+                if self.screen == Screen::Locked && self.window_focused && self.panel.is_none() {
+                    self.touch_id_prompted = false;
+                    if self.should_auto_prompt_touch_id() {
+                        self.unlock_touch_id();
+                    }
+                }
+            }
+            Change::Locked | Change::Unlocked | Change::Items { .. } => {}
         }
     }
 
