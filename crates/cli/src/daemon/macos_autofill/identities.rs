@@ -33,10 +33,12 @@ pub fn identities(s: &Loaded) -> IdentitySnapshot {
     let mut one_time_codes = Vec::new();
 
     for (vault_id, vault) in &s.vaults {
-        for item in vault.items() {
-            if item.deleted {
-                continue;
-            }
+        // Only the two kinds listed here are materialized, and neither with a
+        // file's contents: identities are names, domains and record ids.
+        for item in vault
+            .iter_items_of_kind("login")
+            .chain(vault.iter_items_of_kind("passkey"))
+        {
             let record_id = format!("{}:{}", hex(vault_id.as_bytes()), hex(item.id.as_bytes()));
             let rank =
                 i64::try_from(filled.get(&record_id).copied().unwrap_or(0)).unwrap_or(i64::MAX);

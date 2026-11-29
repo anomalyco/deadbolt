@@ -202,8 +202,14 @@ pub fn host(url: &str) -> String {
     }
 }
 
+/// A plain field by name. Never a file field: a projection without file
+/// contents keeps a file's name where the whole item keeps its payload, so
+/// reading either here would make the two diverge.
 fn value<'a>(item: &'a Item, field: &str) -> Option<&'a str> {
-    item.fields.get(field).map(|f| f.value.as_str())
+    item.fields
+        .get(field)
+        .filter(|f| f.kind != FieldType::File)
+        .map(|f| f.value.as_str())
 }
 
 /// The item's name, else a label derived from its fields.
@@ -232,8 +238,11 @@ pub fn label(item: &Item) -> String {
         "wifi" => value(item, "ssid").unwrap_or("Wi-Fi network").into(),
         "license" => value(item, "product").unwrap_or("software license").into(),
         "bank" => value(item, "bank").unwrap_or("bank account").into(),
-        "document" => value(item, "file")
-            .map(|f| crate::item::file_parts(f).0)
+        "document" => item
+            .fields
+            .get("file")
+            .filter(|f| f.kind == FieldType::File)
+            .map(|f| crate::item::file_parts(&f.value).0)
             .unwrap_or("document")
             .into(),
         "passport" | "driver-license" | "id-document" => value(item, "full-name")
@@ -273,10 +282,7 @@ pub fn detail(item: &Item) -> Option<String> {
         "wifi" => first(&["security"]),
         "license" => first(&["licensed-to", "version"]),
         "bank" => first(&["account-holder"]),
-        "document" => value(item, "file")
-            .and_then(|f| crate::item::file_parts(f).1)
-            .and_then(crate::item::file_size)
-            .map(file_size),
+        "document" => item.file_size("file").map(file_size),
         "passport" | "id-document" => first(&["type", "issuing-country", "country"]),
         "driver-license" => first(&["state", "country"]),
         "membership" => first(&["member-name"]),

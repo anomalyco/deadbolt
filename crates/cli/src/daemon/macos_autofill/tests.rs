@@ -943,6 +943,89 @@ async fn passkey_hash_ceremonies_verify_signatures_coalesce_locked_touch_id_and_
     assert_eq!(cancelled_ub.load(Ordering::SeqCst), 1);
 }
 
+/// Attachments change nothing AutoFill reads: the picker's logins and the
+/// identities snapshot (hash included) ignore every file's contents, on the
+/// login itself and on unrelated documents alike.
+#[tokio::test]
+async fn large_attachments_change_no_autofill_list_or_identity_hash() {
+    let f = unlocked().await;
+    f.daemon
+        .with(|s| {
+            let file = |name: &str, bytes: usize| FieldInput {
+                name: "file".into(),
+                kind: Some("file".into()),
+                value: deadbolt_core::item::file_value(name, &vec![1u8; bytes]).to_string(),
+            };
+            let inputs = vec![
+                FieldInput {
+                    name: "url".into(),
+                    kind: Some("url".into()),
+                    value: "https://github.com/login".into(),
+                },
+                FieldInput {
+                    name: "username".into(),
+                    kind: None,
+                    value: "octocat".into(),
+                },
+                FieldInput {
+                    name: "password".into(),
+                    kind: None,
+                    value: "hunter2-collector".into(),
+                },
+                file("codes.pdf", 1024 * 1024),
+            ];
+            create(s, None, "login", Some("GitHub".into()), inputs).unwrap();
+            Ok(())
+        })
+        .unwrap();
+
+    let list = |daemon| {
+        let daemon = daemon;
+        async move {
+            send_on(
+                &daemon,
+                SocketKind::AutoFill,
+                Some((CallerClass::AutoFill, "macOS AutoFill")),
+                Command::AutofillList {
+                    services: vec![AutofillService {
+                        identifier: "github.com".into(),
+                        kind: AutofillServiceKind::Domain,
+                    }],
+                    rp_id: None,
+                    allowed_credentials: Vec::new(),
+                    for_otp: false,
+                },
+            )
+            .await
+        }
+    };
+    let before = serde_json::to_string(&list(f.daemon.clone()).await).unwrap();
+    let hash_before = f.daemon.with(|s| Ok(identities(s).hash)).unwrap();
+
+    // A document holding two megabytes, and a second one for good measure.
+    f.daemon
+        .with(|s| {
+            for (name, file) in [("Scan", "scan.png"), ("Receipt", "receipt.pdf")] {
+                let inputs = vec![FieldInput {
+                    name: "file".into(),
+                    kind: Some("file".into()),
+                    value: deadbolt_core::item::file_value(file, &vec![7u8; 2 * 1024 * 1024])
+                        .to_string(),
+                }];
+                create(s, None, "document", Some(name.into()), inputs).unwrap();
+            }
+            Ok(())
+        })
+        .unwrap();
+
+    let after = serde_json::to_string(&list(f.daemon.clone()).await).unwrap();
+    assert_eq!(after, before);
+    assert_eq!(
+        f.daemon.with(|s| Ok(identities(s).hash)).unwrap(),
+        hash_before
+    );
+}
+
 #[tokio::test]
 async fn activity_records_fills_and_passkeys_without_values_and_skips_lookups() {
     let f = unlocked().await;

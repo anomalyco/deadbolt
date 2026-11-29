@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 
 use crate::health::{
-    Finding, FindingKind, IGNORE_ALWAYS, PassphraseStrength, RiskLevel, SiteBreach, WeakReason,
-    build_memo, change_password_url, check_weak, directory, evaluate, hibp_key_of, hibp_parts,
-    item_fingerprint, passphrase_strength,
+    Finding, FindingKind, IGNORE_ALWAYS, MAX_REUSED_PEERS, PassphraseStrength, RiskLevel,
+    SiteBreach, WeakReason, build_memo, change_password_url, check_weak, directory, evaluate,
+    hibp_key_of, hibp_parts, item_fingerprint, passphrase_strength,
 };
 use crate::vault::testing::{author, vault as new_vault};
 use crate::{DataOp, Field, FieldType, Item, Vault};
@@ -445,6 +445,146 @@ fn breach_dates_and_synced_ignores_lapse_automatically_when_password_changes() {
     );
 }
 
+/// A memo and a finding read no file contents: an item with a large
+/// attachment fingerprints and evaluates exactly as it does without one.
+#[test]
+fn attachments_never_change_a_fingerprint_or_a_finding() {
+    let secret = author(8);
+    let (mut vault, _) = new_vault(&secret, "personal");
+    let file = |name: &str, bytes: usize| {
+        Field::new(
+            FieldType::File,
+            crate::item::file_value(name, &vec![0u8; bytes]).to_string(),
+        )
+    };
+    let shared = "Rt8#vBn3!pQm9@xLz5&wKc2";
+    vault
+        .create_item(
+            &secret,
+            "login",
+            Some("Bank".into()),
+            [
+                (
+                    "url".into(),
+                    Field::new(FieldType::Url, "https://bank.example.com"),
+                ),
+                ("username".into(), Field::new(FieldType::Text, "alex")),
+                ("password".into(), Field::new(FieldType::Secret, shared)),
+                ("receipt".into(), file("receipt.pdf", 512 * 1024)),
+            ],
+        )
+        .unwrap();
+    vault
+        .create_item(
+            &secret,
+            "login",
+            Some("Store".into()),
+            [
+                (
+                    "url".into(),
+                    Field::new(FieldType::Url, "https://store.example.com"),
+                ),
+                ("username".into(), Field::new(FieldType::Text, "alex")),
+                ("password".into(), Field::new(FieldType::Secret, shared)),
+            ],
+        )
+        .unwrap();
+    vault
+        .create_item(
+            &secret,
+            "document",
+            Some("Scan".into()),
+            [("file".into(), file("scan.png", 1024 * 1024))],
+        )
+        .unwrap();
+
+    let whole = vault.items();
+    let lean = vault.items_without_files();
+    assert!(
+        whole.iter().any(|i| i
+            .fields
+            .values()
+            .any(|f| f.kind == FieldType::File && f.value.len() > 1000)),
+        "the vault really holds attachments"
+    );
+    let vid = vault.id().to_string();
+    let name = vault.name();
+    let memos = |items: &[Item]| -> Vec<_> {
+        items
+            .iter()
+            .map(|item| build_memo(&REUSE_KEY, &HIBP_KEY, &vid, name, item, None))
+            .collect()
+    };
+    let (a, b) = (memos(&whole), memos(&lean));
+    assert_eq!(
+        a.iter().map(|m| m.fingerprint).collect::<Vec<_>>(),
+        b.iter().map(|m| m.fingerprint).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        a.iter()
+            .map(|m| (m.id.clone(), m.label.clone(), m.detail.clone()))
+            .collect::<Vec<_>>(),
+        b.iter()
+            .map(|m| (m.id.clone(), m.label.clone(), m.detail.clone()))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        evaluate(&a, None, &BTreeMap::new(), None),
+        evaluate(&b, None, &BTreeMap::new(), None)
+    );
+    let scan = b.iter().find(|m| m.kind == "document").unwrap();
+    assert_eq!(scan.detail.as_deref(), Some("1.0 MB"));
+}
+
+/// A password shared by fifty items names twenty of them per finding, not
+/// all forty-nine: `count` stays exact and the peers stay bounded, so the
+/// report is linear in items rather than quadratic.
+#[test]
+fn a_widely_reused_password_caps_its_peers_and_keeps_the_exact_count() {
+    let secret = author(6);
+    let (mut vault, _) = new_vault(&secret, "personal");
+    let ops: Vec<DataOp> = (0..50)
+        .map(|i| {
+            DataOp::create(
+                "database",
+                Some(format!("DB {i:02}")),
+                [
+                    (
+                        "host".into(),
+                        Field::new(FieldType::Text, format!("db-{i}.example.com")),
+                    ),
+                    (
+                        "password".into(),
+                        Field::new(FieldType::Secret, "Rt8#vBn3!pQm9@xLz5&wKc2"),
+                    ),
+                ],
+            )
+        })
+        .collect();
+    vault.create_items(&secret, ops).unwrap();
+    assert_eq!(vault.items_without_files().len(), 50);
+
+    let memos = memos_for(&vault);
+    let (counts, items) = evaluate(&memos, None, &BTreeMap::new(), None);
+    assert_eq!(counts.reused, 50);
+    assert_eq!(items.len(), 50);
+    for item in &items {
+        let Finding::Reused { count, others } = &item.findings[0] else {
+            panic!("{:?} is not a reuse finding", item.findings);
+        };
+        assert_eq!(*count, 50, "{}", item.label);
+        assert_eq!(others.len(), MAX_REUSED_PEERS, "{}", item.label);
+        assert!(others.iter().all(|o| o.id != item.id), "{}", item.label);
+        // The kept peers are the alphabetically first ones, deterministically.
+        assert!(
+            others.windows(2).all(|w| w[0].label <= w[1].label),
+            "{}",
+            item.label
+        );
+    }
+    assert!(items[0].findings[0].summary().ends_with("and 48 others"));
+}
+
 #[test]
 fn hibp_parts_match_sha1_test_vector_and_incremental_fingerprints_hold() {
     // SHA-1("password") = 5BAA61E4C9B93F3F0682250B6CF8331B7EE68FD8
@@ -497,4 +637,57 @@ fn hibp_parts_match_sha1_test_vector_and_incremental_fingerprints_hold() {
         .filter(|it| before.get(&it.id) != Some(&item_fingerprint(&REUSE_KEY, "personal", it)))
         .count();
     assert_eq!(changed, 1, "only the 1 edited item changes fingerprint");
+}
+
+/// Worst first: an item with a finding sorts before one with none, whatever
+/// their labels, so a stamped, strong login never leads the list.
+#[test]
+fn items_with_a_finding_sort_before_clean_items() {
+    let secret = author(12);
+    let (mut vault, _) = new_vault(&secret, "personal");
+    let (clean, _) = vault
+        .create_item(
+            &secret,
+            "login",
+            Some("Alpha".into()),
+            [
+                (
+                    "url".into(),
+                    Field::new(FieldType::Url, "https://alpha.example.com"),
+                ),
+                (
+                    "password".into(),
+                    Field::new(FieldType::Secret, "Rt8#vBn3!pQm9@xLz5&wKc2"),
+                ),
+            ],
+        )
+        .unwrap();
+    vault
+        .write(
+            &secret,
+            vec![DataOp::password_changed(clean, Some("2026-11-01".into()))],
+        )
+        .unwrap();
+    vault
+        .create_item(
+            &secret,
+            "login",
+            Some("Zulu".into()),
+            [
+                (
+                    "url".into(),
+                    Field::new(FieldType::Url, "https://zulu.example.com"),
+                ),
+                ("password".into(), Field::new(FieldType::Secret, "hunter22")),
+            ],
+        )
+        .unwrap();
+
+    let memos = memos_for(&vault);
+    let (_, items) = evaluate(&memos, None, &BTreeMap::new(), None);
+    let listed: Vec<(&str, bool)> = items
+        .iter()
+        .map(|ih| (ih.label.as_str(), ih.findings.is_empty()))
+        .collect();
+    assert_eq!(listed, [("Zulu", false), ("Alpha", true)]);
 }

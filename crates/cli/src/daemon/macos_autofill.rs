@@ -203,7 +203,7 @@ fn find_any_login(s: &Loaded, login: &LoginRef) -> Result<(VaultId, Item)> {
     let item = s
         .vaults
         .get(&vault)
-        .and_then(|v| v.item(&id))
+        .and_then(|v| v.item_without_files(&id))
         .filter(|item| !item.deleted && item.kind == "login")
         .ok_or_else(not_found)?;
     Ok((vault, item))

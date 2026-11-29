@@ -1,5 +1,6 @@
 use super::*;
 use deadbolt_core::listing::normalize;
+use deadbolt_proto::daemon::Reference;
 
 use crate::testing::engine as loaded;
 
@@ -30,6 +31,185 @@ fn at(secs: u64) -> Duration {
 
 fn words(query: &str) -> Vec<String> {
     query.split(' ').map(String::from).collect()
+}
+
+/// An item's `file` field holding a file named `name`.
+fn attachment(name: &str, bytes: &[u8]) -> FieldInput {
+    FieldInput {
+        name: "file".into(),
+        kind: Some("file".into()),
+        value: deadbolt_core::item::file_value(name, bytes).to_string(),
+    }
+}
+
+/// Everything a listing, a get, a tag list and a secret lookup read, as
+/// comparable text (the protocol types carry no equality).
+fn reads(s: &Engine) -> Vec<String> {
+    let fields = |info: &ItemInfo| -> Vec<String> {
+        info.fields
+            .iter()
+            .map(|f| format!("{}:{}={}", f.name, f.kind, f.value))
+            .collect()
+    };
+    let mut out: Vec<String> = list(s, None, &[], None, false)
+        .unwrap()
+        .iter()
+        .map(|i| {
+            format!(
+                "{}|{}|{}|{}|{}",
+                i.id,
+                i.label,
+                i.detail.clone().unwrap_or_default(),
+                i.favorite,
+                i.tags.join(",")
+            )
+        })
+        .collect();
+    out.push(format!("tags: {:?}", tags(s, None).unwrap()));
+    for query in ["bank", "scan"] {
+        let info = get(s, None, &words(query), false, false, &[], false).unwrap();
+        out.push(format!(
+            "get {query}: {}|{}|{:?}",
+            info.label,
+            info.detail.clone().unwrap_or_default(),
+            fields(&info)
+        ));
+    }
+    for (item, field) in [("Bank", "password"), ("Scan", "file")] {
+        let reference = Reference {
+            vault: None,
+            item: item.into(),
+            field: field.into(),
+        };
+        let found = crate::secrets::find(s, &reference, at(0)).unwrap();
+        out.push(format!(
+            "secret {item}/{field}: {}|{}|{}",
+            found.item, found.title, found.field
+        ));
+    }
+    out
+}
+
+/// Attachments are never read to list, tag, get or resolve a secret: a
+/// document's size still shows, a file reference still gives every byte,
+/// and changing the bytes changes none of the other reads.
+#[test]
+fn large_attachments_change_no_listing_tag_or_secret_lookup() {
+    let mut s = loaded();
+    let scan = vec![7u8; 1024 * 1024];
+    create(
+        &mut s,
+        None,
+        "login",
+        Some("Bank".into()),
+        vec![
+            input("url", "https://bank.example.com"),
+            input("username", "alex"),
+            input("password", "Vq7#mRz2!pKx9"),
+        ],
+    )
+    .unwrap();
+    create(
+        &mut s,
+        None,
+        "document",
+        Some("Scan".into()),
+        vec![attachment("scan.png", &scan)],
+    )
+    .unwrap();
+    create(
+        &mut s,
+        None,
+        "note",
+        Some("Recipe".into()),
+        vec![input("notes", "sourdough")],
+    )
+    .unwrap();
+    set_with(
+        &mut s,
+        None,
+        &words("scan"),
+        Vec::new(),
+        None,
+        &[],
+        None,
+        &["travel".to_string()],
+        &[],
+    )
+    .unwrap();
+    let listing = list(&s, None, &[], None, false).unwrap();
+    let document = listing.iter().find(|i| i.kind == "document").unwrap();
+    assert_eq!(document.detail.as_deref(), Some("1.0 MB"));
+
+    let before = reads(&s);
+    // Same name and size, different bytes, and a second attachment on an
+    // unrelated note: nothing a reader of the listing sees may move.
+    let restamped = vec![9u8; 1024 * 1024];
+    set_with(
+        &mut s,
+        None,
+        &words("scan"),
+        vec![attachment("scan.png", &restamped)],
+        None,
+        &[],
+        None,
+        &[],
+        &[],
+    )
+    .unwrap();
+    set_with(
+        &mut s,
+        None,
+        &words("recipe"),
+        vec![attachment("appendix.pdf", &vec![3u8; 2 * 1024 * 1024])],
+        None,
+        &[],
+        None,
+        &[],
+        &[],
+    )
+    .unwrap();
+    assert_eq!(reads(&s), before);
+
+    // A file reference resolves the whole file, not the listing's name.
+    let expected = deadbolt_core::item::file_value("scan.png", &restamped);
+    let whole = get(
+        &s,
+        None,
+        &words("scan"),
+        false,
+        false,
+        &["file".to_string()],
+        false,
+    )
+    .unwrap();
+    assert_eq!(
+        whole
+            .fields
+            .iter()
+            .find(|f| f.name == "file")
+            .unwrap()
+            .value,
+        expected.as_str()
+    );
+    let named = get(&s, None, &words("scan"), false, false, &[], false).unwrap();
+    assert_eq!(
+        named
+            .fields
+            .iter()
+            .find(|f| f.name == "file")
+            .unwrap()
+            .value,
+        "scan.png"
+    );
+    let reference = Reference {
+        vault: None,
+        item: "Scan".into(),
+        field: "file".into(),
+    };
+    let found = crate::secrets::find(&s, &reference, at(0)).unwrap();
+    assert!(found.file);
+    assert_eq!(found.value.expose(), expected.as_str());
 }
 
 #[test]
@@ -433,6 +613,7 @@ fn item(kind: &str, name: Option<&str>, fields: &[(&str, &str)]) -> Item {
         password_changed: None,
         ignored: BTreeMap::new(),
         deleted: false,
+        file_sizes: BTreeMap::new(),
     }
 }
 

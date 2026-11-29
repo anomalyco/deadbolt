@@ -41,9 +41,10 @@ pub fn rp_id(origin: &str, rp_id: Option<&str>) -> Result<String> {
 /// Every passkey for the relying party `rp`, in every vault.
 pub fn passkeys<'a>(s: &'a Engine, rp: &'a str) -> impl Iterator<Item = (VaultId, Item)> + 'a {
     s.vaults.iter().flat_map(move |(id, vault)| {
+        // The kind is checked before anything is materialized: logins, notes
+        // and documents with attachments are never cloned to answer a passkey.
         vault
-            .items()
-            .into_iter()
+            .iter_items_of_kind("passkey")
             .filter(|item| shared::matches(item, rp))
             .map(move |item| (*id, item))
     })
@@ -171,4 +172,73 @@ pub fn sign(
 ) -> Result<Assertion> {
     let (_, item) = find(s, passkey, rp)?;
     shared::sign(&item, origin, rp, challenge, verified).map_err(shared_error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::items::create;
+    use crate::testing::engine;
+    use deadbolt_proto::daemon::FieldInput;
+
+    /// What a caller sees of the found passkeys, as comparable values.
+    fn found(s: &Engine, rp: &str) -> Vec<(VaultId, String, Option<usize>)> {
+        passkeys(s, rp)
+            .map(|(vault, item)| {
+                let private = item.fields.get("private-key").map(|f| f.value.len());
+                (vault, item.id.to_string(), private)
+            })
+            .collect()
+    }
+
+    /// Only passkey items are materialized, so a login holding a large
+    /// attachment changes nothing the passkey list says, and the item still
+    /// carries the private key the daemon signs with.
+    #[test]
+    fn a_large_attachment_elsewhere_changes_no_passkey() {
+        let mut s = engine();
+        let challenge = deadbolt_core::webauthn::b64(&[5; 32]);
+        let user = deadbolt_core::webauthn::b64(b"alex");
+        let new = check_create(
+            &s,
+            "https://example.com",
+            None,
+            &challenge,
+            &user,
+            "alex",
+            &[],
+        )
+        .expect("a fresh challenge");
+        create_passkey(&mut s, &new, false, 1_798_000_000).expect("a registered passkey");
+
+        let before = found(&s, "example.com");
+        assert_eq!(before.len(), 1);
+        assert!(
+            before[0].2.is_some_and(|len| len > 0),
+            "the private key stays with the passkey"
+        );
+
+        create(
+            &mut s,
+            None,
+            "login",
+            Some("Bank".into()),
+            vec![
+                FieldInput {
+                    name: "password".into(),
+                    kind: None,
+                    value: "Vq7#mRz2!pKx9".into(),
+                },
+                FieldInput {
+                    name: "file".into(),
+                    kind: Some("file".into()),
+                    value: deadbolt_core::item::file_value("scan.png", &vec![7u8; 2 * 1024 * 1024])
+                        .to_string(),
+                },
+            ],
+        )
+        .expect("a login with an attachment");
+
+        assert_eq!(found(&s, "example.com"), before);
+    }
 }

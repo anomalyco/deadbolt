@@ -68,10 +68,9 @@ pub(super) fn list_for_picker(
         let filled = s.filled();
         let mut all = Vec::new();
         for (vault_id, vault) in &s.vaults {
-            for item in vault.items() {
-                if item.deleted || item.kind != "login" {
-                    continue;
-                }
+            // Logins only, and never a file's contents: the picker lists a
+            // title, a username and whether a password or code is there.
+            for item in vault.iter_items_of_kind("login") {
                 let login = SiteLogin {
                     login: login_ref(vault_id, &item.id),
                     vault: vault.name().to_string(),
@@ -91,13 +90,14 @@ pub(super) fn list_for_picker(
                 all.push((used, item.favorite, login));
             }
         }
-        all.sort_by(|(ua, fa, a), (ub, fb, b)| {
-            Reverse(*ua)
-                .cmp(&Reverse(*ub))
-                .then_with(|| Reverse(*fa).cmp(&Reverse(*fb)))
-                .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
-                .then_with(|| a.username.cmp(&b.username))
-                .then_with(|| (&a.login.vault, &a.login.item).cmp(&(&b.login.vault, &b.login.item)))
+        all.sort_by_cached_key(|(used, favorite, login)| {
+            (
+                Reverse(*used),
+                Reverse(*favorite),
+                login.title.to_lowercase(),
+                login.username.clone(),
+                (login.login.vault.clone(), login.login.item.clone()),
+            )
         });
         (all.into_iter().map(|(_, _, l)| l).collect(), true)
     } else {

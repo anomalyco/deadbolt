@@ -8,6 +8,7 @@ use crate::{Author, DataOp, Error, Field, FieldType, Heads, ItemId, Vault};
 
 mod admission;
 mod audit;
+mod files;
 mod root;
 mod rotate;
 

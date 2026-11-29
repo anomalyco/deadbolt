@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
 use deadbolt_core::totp::Totp;
-use deadbolt_core::{FieldType, Item, VaultId};
+use deadbolt_core::{FieldType, Item, ItemId, VaultId};
 use deadbolt_proto::daemon::{ErrorCode, Reference, ResolvedSecret, Secret};
 use zeroize::Zeroizing;
 
@@ -15,25 +15,34 @@ use crate::items::{Listing, label, line};
 use crate::{Engine, fail};
 
 /// The one item in `vault` that `query` names: its title (any case), its
-/// whole id or an id prefix of at least 4 characters. None or several is
-/// an error, listing the candidates by short id. The match is moved out of
-/// the scan, never cloned; only an ambiguous query pays for a listing.
+/// whole id or an id prefix of at least 4 characters. None or several is an
+/// error, listing the candidates by short id. The scan holds ids, not items:
+/// a title comes from a projection without file contents, and only the one
+/// item the reference names is read whole, so `find` can hand out a file.
 fn item(s: &Engine, vault: VaultId, query: &str) -> Result<Item> {
     let held = s.vault(&vault);
     let lower = query.trim().to_lowercase();
     let hex = lower.len() >= 4 && lower.bytes().all(|b| b.is_ascii_hexdigit());
-    let mut found: Vec<Item> = held
-        .iter_items()
+    let found: Vec<ItemId> = held
+        .iter_items_without_files()
         .filter(|item| {
             label(item).to_lowercase() == lower || (hex && item.id.to_string().starts_with(&lower))
         })
+        .map(|item| item.id)
         .collect();
     let vault_name = held.name();
+    let missing = || {
+        fail(
+            ErrorCode::NotFound,
+            format!("no item titled {query:?} (or with that id) in vault {vault_name}"),
+        )
+    };
     if found.len() > 1 {
         let listing = Listing::new(held);
         let mut lines: Vec<String> = found
             .iter()
-            .map(|item| line(&listing.info(item, false, false)))
+            .filter_map(|id| held.item_without_files(id))
+            .map(|item| line(&listing.info(&item, false, false)))
             .collect();
         lines.sort();
         return Err(fail(
@@ -45,12 +54,8 @@ fn item(s: &Engine, vault: VaultId, query: &str) -> Result<Item> {
             ),
         ));
     }
-    found.pop().ok_or_else(|| {
-        fail(
-            ErrorCode::NotFound,
-            format!("no item titled {query:?} (or with that id) in vault {vault_name}"),
-        )
-    })
+    let id = found.first().ok_or_else(missing)?;
+    held.item(id).ok_or_else(missing)
 }
 
 /// The value `reference` names at `now`: a one-time password field gives

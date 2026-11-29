@@ -120,14 +120,16 @@ pub struct Listing {
 }
 
 impl Listing {
+    /// The live items, without file contents: a listing reads names, labels
+    /// and search words, and `get` reads the one item it shows whole.
     pub fn new(vault: &Vault) -> Self {
-        Self::of(vault.items(), None)
+        Self::of(vault.items_without_files(), None)
     }
 
     /// The deleted items instead, newest first ([`Vault::deleted`]). Short
     /// ids are unique among them.
     pub fn deleted(vault: &Vault) -> Self {
-        let deleted = vault.deleted();
+        let deleted = vault.deleted_without_files();
         let at = deleted
             .iter()
             .filter_map(|d| Some((d.item.id, d.at?)))
@@ -248,7 +250,7 @@ fn exact_live(vault: &Vault, query: &[String]) -> Option<Item> {
     };
     let id = crate::unhex::<16>(&word.to_ascii_lowercase()).ok()?;
     vault
-        .item(&ItemId::from_bytes(id))
+        .item_without_files(&ItemId::from_bytes(id))
         .filter(|item| !item.deleted)
 }
 
@@ -264,10 +266,10 @@ fn live_detail(vault: &Vault, item: &Item, otp: bool, ssh_private: bool) -> Item
 /// ambiguous query do we retain multiple rows, and then just public labels.
 pub fn find_live(vault: &Vault, query: &[String]) -> Result<Item> {
     let parsed = Query::from_words(query);
-    let tagged = parsed.any_tag && vault.iter_items().any(|i| !i.tags.is_empty());
+    let tagged = parsed.any_tag && vault.iter_tags().any(|tags| !tags.is_empty());
     unique_match(
         vault
-            .iter_items()
+            .iter_items_without_files()
             .filter(|item| matches_parsed(item, &parsed, tagged)),
         query,
         false,
@@ -368,7 +370,7 @@ fn write(s: &mut Engine, vault: VaultId, ops: Vec<DataOp>) -> Result<FrameId> {
 fn info(s: &Engine, vault: VaultId, id: &ItemId) -> Result<ItemInfo> {
     let vault = s.vault(&vault);
     let item = vault
-        .item(id)
+        .item_without_files(id)
         .ok_or_else(|| anyhow!("{id} was written but doesn't count on this device yet"))?;
     Ok(live_summary(vault, &item))
 }
@@ -401,19 +403,22 @@ pub fn get(
     let held = s.vault(&s.resolve(vault)?);
     // An exact id needs no listing of the vault: find, show and go.
     let exact = (!deleted).then(|| exact_live(held, query)).flatten();
-    let (mut info, item) = match exact {
-        Some(item) => (live_detail(held, &item, otp, ssh_private), item),
+    let (mut info, id) = match exact {
+        Some(item) => (live_detail(held, &item, otp, ssh_private), item.id),
         None => {
             let listing = Listing::pick(held, deleted);
-            let item = listing.find(query)?.clone();
-            let info = listing.info_with(&item, true, otp, ssh_private);
-            (info, item)
+            let found = listing.find(query)?;
+            let info = listing.info_with(found, true, otp, ssh_private);
+            (info, found.id)
         }
     };
     if !files.is_empty() {
+        // The listing holds a file's name, not its contents: read the chosen
+        // item whole, and only when one of its files is asked for.
+        let whole = held.item(&id);
         let named = |f: &&mut FieldInfo| f.kind == "file" && files.contains(&f.name);
         for field in info.fields.iter_mut().filter(named) {
-            if let Some(file) = item.fields.get(&field.name) {
+            if let Some(file) = whole.as_ref().and_then(|i| i.fields.get(&field.name)) {
                 field.value.zeroize();
                 field.value = file.value.to_string();
             }
@@ -491,21 +496,17 @@ pub fn list_filtered(
         .map(|i| listing.info(i, false, false))
         .collect();
     if !deleted {
-        items.sort_by(|a, b| {
-            (!a.favorite, a.label.to_lowercase(), &a.id).cmp(&(
-                !b.favorite,
-                b.label.to_lowercase(),
-                &b.id,
-            ))
-        });
+        // Cache each folded label once instead of allocating it per comparison.
+        items.sort_by_cached_key(|a| (!a.favorite, a.label.to_lowercase(), a.id.clone()));
     }
     Ok(items)
 }
 
 pub fn tags(s: &Engine, vault: Option<&str>) -> Result<Vec<TagCount>> {
-    let items = s.vault(&s.resolve(vault)?).items();
+    // Tags only: a tag list never reads a field or an attachment.
+    let sets: Vec<_> = s.vault(&s.resolve(vault)?).iter_tags().collect();
     Ok(
-        tag_counts(items.iter().map(|i| i.tags.iter().map(String::as_str)))
+        tag_counts(sets.iter().map(|tags| tags.iter().map(String::as_str)))
             .into_iter()
             .map(|(tag, count)| TagCount { tag, count })
             .collect(),
@@ -766,7 +767,7 @@ pub fn remove_id(s: &mut Engine, vault: VaultId, id: ItemId) -> Result<ItemInfo>
         .get(&vault)
         .ok_or_else(|| anyhow!("no such vault"))?;
     let item = stored
-        .item(&id)
+        .item_without_files(&id)
         .filter(|item| !item.deleted)
         .ok_or_else(|| anyhow!("no such item"))?;
     let info = live_summary(stored, &item);

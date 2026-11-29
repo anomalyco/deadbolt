@@ -157,7 +157,9 @@ impl Daemon {
             for (&vid, vault) in &s.vaults {
                 let vname = vault.name().to_owned();
                 let vhex = vid.to_string();
-                for item in vault.items() {
+                // Fingerprints read a file's name, never its bytes, and a memo
+                // reads labels and secrets: no attachment is ever cloned here.
+                for item in vault.iter_items_without_files() {
                     let key = (vid, item.id);
                     live_keys.insert(key);
                     let fp = item_fingerprint(&reuse_key, &vname, &item);
@@ -219,7 +221,7 @@ impl Daemon {
                 let Some(vault) = s.vaults.get(&vid) else {
                     continue;
                 };
-                let Some(current) = vault.item(&iid).filter(|i| !i.deleted) else {
+                let Some(current) = vault.item_without_files(&iid).filter(|i| !i.deleted) else {
                     continue;
                 };
                 if item_fingerprint(&s.health.reuse_key, vault.name(), &current) == memo.fingerprint
@@ -278,7 +280,7 @@ impl Daemon {
             let hibp_key = *s.health.hibp_key;
             let mut candidates = Vec::new();
             for vault in s.vaults.values() {
-                for item in vault.items() {
+                for item in vault.iter_items_without_files() {
                     let Some(pw_field) = audited_password_field(&item.kind) else {
                         continue;
                     };

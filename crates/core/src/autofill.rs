@@ -90,9 +90,12 @@ pub fn password_update_at(id: ItemId, password: &str, date: &str) -> Vec<DataOp>
     ]
 }
 
+/// A plain field by name: never a file field, whose value a projection
+/// without file contents keeps as the file's name rather than its payload.
 pub fn value<'a>(item: &'a Item, field: &str) -> Option<&'a str> {
     item.fields
         .get(field)
+        .filter(|f| f.kind != FieldType::File)
         .map(|f| f.value.as_str())
         .filter(|v| !v.is_empty())
 }

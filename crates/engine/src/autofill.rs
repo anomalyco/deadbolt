@@ -58,7 +58,7 @@ pub(crate) fn resolve(
     let item = s
         .vaults
         .get(&vault)
-        .and_then(|v| v.item(&id))
+        .and_then(|v| v.item_without_files(&id))
         .filter(|item| !item.deleted && kinds.contains(&item.kind.as_str()))
         .ok_or_else(not_found)?;
     Ok((vault, item))
@@ -109,7 +109,7 @@ pub fn sign_in(s: &Engine, item: &Item) -> Option<SignIn> {
         .and_then(|id| {
             s.vaults
                 .values()
-                .find_map(|v| v.item(&id).filter(|i| !i.deleted))
+                .find_map(|v| v.item_without_files(&id).filter(|i| !i.deleted))
         })
         .map(|account| {
             value(&account, "username")

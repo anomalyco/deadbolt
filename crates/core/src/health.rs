@@ -102,6 +102,11 @@ pub struct HealthPeer {
     pub detail: Option<String>,
 }
 
+/// The most other accounts one `Reused` finding names. A password shared by
+/// a hundred items still writes each of their findings as `count: 100` with
+/// twenty peers, not a hundred peers apiece.
+pub const MAX_REUSED_PEERS: usize = 20;
+
 /// One concrete finding on an item. Never carries secret values or hashes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
@@ -118,6 +123,7 @@ pub enum Finding {
     },
     Reused {
         /// Total distinct accounts sharing this password, this item included.
+        /// Exact even when `others` is capped.
         count: usize,
         others: Vec<HealthPeer>,
     },
@@ -166,17 +172,20 @@ impl Finding {
                 "{title} breached {} · password date unknown",
                 short_month(date)
             ),
-            Self::Reused { others, .. } => match others.as_slice() {
-                [one] => format!("Same password as {}", one.label),
-                [first, rest @ ..] => {
+            // `count` is exact, `others` capped: only the first peer is named,
+            // and the rest counted from the total so the line never under-reports.
+            Self::Reused { count, others } => match others.as_slice() {
+                [] => "Reused password".into(),
+                [one] if *count <= 2 => format!("Same password as {}", one.label),
+                [first, ..] => {
+                    let rest = count.saturating_sub(2);
                     format!(
                         "Same password as {} and {} {}",
                         first.label,
-                        rest.len(),
-                        if rest.len() == 1 { "other" } else { "others" }
+                        rest,
+                        if rest == 1 { "other" } else { "others" }
                     )
                 }
-                [] => "Reused password".into(),
             },
             Self::Weak { score, reason } => reason.summary(*score).into(),
             Self::MissingTwoFactor { .. } => "Supports authenticator codes".into(),
@@ -476,6 +485,43 @@ pub fn evaluate(
         }
     }
 
+    // The peers a reuse finding names, resolved once per digest instead of
+    // once per item: a password shared by a thousand items costs one sort of
+    // its accounts and twenty-one stored peers, not a thousand sorts.
+    let mut reuse_peers: BTreeMap<[u8; 32], Vec<(AccountKey, HealthPeer)>> = BTreeMap::new();
+    for (digest, accounts) in &by_digest {
+        if accounts.len() <= 1 {
+            continue;
+        }
+        let mut peers: Vec<(AccountKey, HealthPeer)> = accounts
+            .iter()
+            .filter_map(|(account, indices)| {
+                let o = &memos[*indices.first()?];
+                Some((
+                    account.clone(),
+                    HealthPeer {
+                        vault: o.vault_id.clone(),
+                        vault_name: o.vault_name.clone(),
+                        id: o.id.clone(),
+                        label: o.label.clone(),
+                        detail: o.detail.clone(),
+                    },
+                ))
+            })
+            .collect();
+        // One peer more than a finding names, so leaving out an item's own
+        // account still leaves a full set.
+        peers.sort_by_cached_key(|(_, peer)| {
+            (
+                peer.label.to_lowercase(),
+                peer.vault.clone(),
+                peer.id.clone(),
+            )
+        });
+        peers.truncate(MAX_REUSED_PEERS + 1);
+        reuse_peers.insert(*digest, peers);
+    }
+
     let mut counts = HealthCounts::default();
     let mut out = Vec::new();
 
@@ -531,23 +577,19 @@ pub fn evaluate(
             && let Some(accounts) = by_digest.get(&digest)
             && accounts.len() > 1
         {
-            let mut others = Vec::new();
-            for (acct, indices) in accounts {
-                if acct == own_account {
-                    continue;
-                }
-                if let Some(&other_idx) = indices.first() {
-                    let o = &memos[other_idx];
-                    others.push(HealthPeer {
-                        vault: o.vault_id.clone(),
-                        vault_name: o.vault_name.clone(),
-                        id: o.id.clone(),
-                        label: o.label.clone(),
-                        detail: o.detail.clone(),
-                    });
-                }
-            }
-            others.sort_by_key(|a| a.label.to_lowercase());
+            // Peers were sorted and capped once per digest: leave this item's
+            // own account out and take the first `MAX_REUSED_PEERS`.
+            let others = reuse_peers
+                .get(&digest)
+                .map(|peers| {
+                    peers
+                        .iter()
+                        .filter(|(acct, _)| acct != own_account)
+                        .take(MAX_REUSED_PEERS)
+                        .map(|(_, peer)| peer.clone())
+                        .collect()
+                })
+                .unwrap_or_default();
             push(Finding::Reused {
                 count: accounts.len(),
                 others,
@@ -647,17 +689,17 @@ pub fn evaluate(
         }
     }
 
-    // Sort worst items first, then alphabetically by label.
-    out.sort_by(|a, b| {
-        let rank = |ih: &ItemHealth| ih.findings.first().map(Finding::kind);
-        match (rank(a), rank(b)) {
-            (Some(ka), Some(kb)) => ka.cmp(&kb),
-            (Some(_), None) => std::cmp::Ordering::Less,
-            (None, Some(_)) => std::cmp::Ordering::Greater,
-            (None, None) => std::cmp::Ordering::Equal,
-        }
-        .then_with(|| a.label.to_lowercase().cmp(&b.label.to_lowercase()))
-        .then_with(|| a.id.cmp(&b.id))
+    // Sort worst items first, then alphabetically by label: each item's
+    // lowercased label is built once for the whole sort. An item with no
+    // finding sorts after every one that has one.
+    out.sort_by_cached_key(|ih| {
+        let first = ih.findings.first().map(Finding::kind);
+        (
+            first.is_none(),
+            first,
+            ih.label.to_lowercase(),
+            ih.id.clone(),
+        )
     });
 
     (counts, out)
