@@ -20,11 +20,36 @@ fn main() {
     println!("cargo:rerun-if-env-changed=DEADBOLT_APPLE_SIGNING_IDENTITY");
     println!("cargo:rerun-if-env-changed=DEADBOLT_ENCLAVE_PREBUILT");
 
+    // As crates/client/build.rs: the same team signs the daemon and this
+    // helper, so a team that names no code is refused here too.
+    let given = |name| {
+        std::env::var(name)
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty() && v != "-")
+    };
+    let identity = given("DEADBOLT_APPLE_SIGNING_IDENTITY");
+    let team = given("DEADBOLT_APPLE_TEAM_ID")
+        .or_else(|| given("DEADBOLT_TEAM_ID"))
+        .or_else(|| identity.as_deref().and_then(team_of));
+    if let (Some(identity), None) = (&identity, &team) {
+        panic!(
+            "DEADBOLT_APPLE_SIGNING_IDENTITY ({identity}) names no team: set DEADBOLT_APPLE_TEAM_ID"
+        );
+    }
+    if let Some(team) = &team
+        && !(team.len() == 10 && team.bytes().all(|b| b.is_ascii_alphanumeric()))
+    {
+        panic!("{team} isn't an Apple team ID");
+    }
+
     let prebuilt = std::env::var_os("DEADBOLT_ENCLAVE_PREBUILT")
         .filter(|dir| !dir.is_empty())
         .map(PathBuf::from);
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
-        if let Err(reason) = build_macos_enclave_helpers(prebuilt.as_deref()) {
+        if let Err(reason) =
+            build_macos_enclave_helpers(prebuilt.as_deref(), identity.as_deref(), team.as_deref())
+        {
             // A release build must never quietly ship without Touch ID.
             assert!(
                 prebuilt.is_none(),
@@ -49,7 +74,11 @@ fn emit_empty_enclave_env() {
     clippy::disallowed_methods,
     reason = "build script reads Cargo TARGET env to compile the macOS Secure Enclave helper"
 )]
-fn build_macos_enclave_helpers(prebuilt: Option<&Path>) -> Result<(), String> {
+fn build_macos_enclave_helpers(
+    prebuilt: Option<&Path>,
+    signing_identity: Option<&str>,
+    signing_team: Option<&str>,
+) -> Result<(), String> {
     let swift_srcs = [PathBuf::from("swift/enclave.swift")];
     let build_rs = PathBuf::from("build.rs");
     let plist_path = PathBuf::from("swift/Info.plist");
@@ -69,35 +98,21 @@ fn build_macos_enclave_helpers(prebuilt: Option<&Path>) -> Result<(), String> {
         }
     });
 
-    let signing_identity = std::env::var("DEADBOLT_APPLE_SIGNING_IDENTITY")
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty() && s != "-");
-    // As crates/client/build.rs: the Release workflow sets DEADBOLT_TEAM_ID.
-    let given = |name| {
-        std::env::var(name)
-            .ok()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty() && s != "-")
-    };
-    let signing_team = given("DEADBOLT_APPLE_TEAM_ID")
-        .or_else(|| given("DEADBOLT_TEAM_ID"))
-        .or_else(|| signing_identity.as_deref().and_then(team_of));
     // Where the production helper came from: a prebuilt directory or the
     // signing identity and team. A change rebuilds both helpers.
     let source = match prebuilt {
         Some(dir) => format!("prebuilt:{}", dir.display()),
         None => format!(
             "{}:{}",
-            signing_identity.as_deref().unwrap_or("-"),
-            signing_team.as_deref().unwrap_or("-")
+            signing_identity.unwrap_or("-"),
+            signing_team.unwrap_or("-")
         ),
     };
     let id_stamp = out_dir.join("deadbolt-enclave.signing-identity");
     let prev_identity = std::fs::read_to_string(&id_stamp).ok();
     let identity_changed = prev_identity.as_deref() != Some(source.as_str());
 
-    let entitlements = match (&signing_identity, &signing_team) {
+    let entitlements = match (signing_identity, signing_team) {
         (Some(_), Some(team)) => {
             let path = out_dir.join("enclave.entitlements");
             let xml = format!(
@@ -112,7 +127,11 @@ fn build_macos_enclave_helpers(prebuilt: Option<&Path>) -> Result<(), String> {
                  </dict>\n\
                  </plist>\n"
             );
-            std::fs::write(&path, xml).map_err(|e| format!("write {}: {e}", path.display()))?;
+            // Keep the mtime stable when the team didn't change, so the
+            // rebuild check below can trust it as a dependency.
+            if std::fs::read_to_string(&path).ok().as_deref() != Some(xml.as_str()) {
+                std::fs::write(&path, xml).map_err(|e| format!("write {}: {e}", path.display()))?;
+            }
             Some(path)
         }
         _ => None,
@@ -125,7 +144,7 @@ fn build_macos_enclave_helpers(prebuilt: Option<&Path>) -> Result<(), String> {
             &build_rs,
             &plist_path,
             target_triple,
-            signing_identity.as_deref(),
+            signing_identity,
             entitlements.as_deref(),
             identity_changed,
             false,
@@ -223,12 +242,16 @@ fn compile_one(
     out_bin: &Path,
 ) -> Result<(), String> {
     let modified = |path: &Path| std::fs::metadata(path).and_then(|m| m.modified()).ok();
+    let dependencies: Vec<&Path> = swift_srcs
+        .iter()
+        .map(PathBuf::as_path)
+        .chain([build_rs, plist_path])
+        .chain(entitlements)
+        .collect();
     if !force_rebuild
         && let Some(bin_t) = modified(out_bin)
-        && swift_srcs
+        && dependencies
             .iter()
-            .map(PathBuf::as_path)
-            .chain([build_rs])
             .all(|src| modified(src).is_some_and(|t| bin_t >= t))
     {
         return Ok(());
@@ -297,9 +320,11 @@ fn compile_one(
     Ok(())
 }
 
+/// The team in "Developer ID Application: Name (TEAM123456)".
 fn team_of(identity: &str) -> Option<String> {
-    let team = identity.strip_suffix(')')?.rsplit_once('(')?.1;
-    (team.len() == 10 && team.bytes().all(|b| b.is_ascii_alphanumeric())).then(|| team.to_string())
+    let open = identity.rfind('(')?;
+    let team = identity.get(open + 1..)?.strip_suffix(')')?;
+    Some(team.to_string())
 }
 
 fn hex_encode(bytes: &[u8]) -> String {

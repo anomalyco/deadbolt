@@ -83,10 +83,19 @@ private final class LoginRowView: NSView {
     var onSingleClick: (() -> Void)?
     var onDoubleClick: (() -> Void)?
 
-    private let isSelectedRow: Bool
+    /// Selection is mutated in place so arrow keys never rebuild the list.
+    var isSelected: Bool {
+        didSet {
+            guard isSelected != oldValue else { return }
+            returnHint.isHidden = !isSelected
+            needsDisplay = true
+        }
+    }
+
+    private let returnHint = NSTextField(labelWithString: "⏎")
 
     init(login: SiteLogin, showVault: Bool, isSelected: Bool) {
-        self.isSelectedRow = isSelected
+        self.isSelected = isSelected
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
 
@@ -125,13 +134,11 @@ private final class LoginRowView: NSView {
             rowStack.addArrangedSubview(badge)
         }
 
-        if isSelected {
-            let returnHint = NSTextField(labelWithString: "⏎")
-            returnHint.font = .monospacedSystemFont(ofSize: 11, weight: .medium)
-            returnHint.textColor = .secondaryLabelColor
-            returnHint.setContentHuggingPriority(.required, for: .horizontal)
-            rowStack.addArrangedSubview(returnHint)
-        }
+        returnHint.font = .monospacedSystemFont(ofSize: 11, weight: .medium)
+        returnHint.textColor = .secondaryLabelColor
+        returnHint.setContentHuggingPriority(.required, for: .horizontal)
+        returnHint.isHidden = !isSelected
+        rowStack.addArrangedSubview(returnHint)
 
         addSubview(rowStack)
         NSLayoutConstraint.activate([
@@ -150,7 +157,7 @@ private final class LoginRowView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         let inset = bounds.insetBy(dx: 1, dy: 1)
         let path = NSBezierPath(roundedRect: inset, xRadius: 8, yRadius: 8)
-        if isSelectedRow {
+        if isSelected {
             Palette.selectedRowFill.setFill()
             path.fill()
             Palette.selectedRowBorder.setStroke()
@@ -175,6 +182,73 @@ private final class FlippedDocumentView: NSView {
     override var isFlipped: Bool { true }
 }
 
+/// Warning tint has to follow the effective appearance, so the layer fill is
+/// re-resolved whenever AppKit swaps appearance instead of being baked once.
+private final class WarningBannerView: NSView {
+    private let label: NSTextField
+
+    init(message: String) {
+        self.label = NSTextField(wrappingLabelWithString: message)
+        super.init(frame: .zero)
+        wantsLayer = true
+        translatesAutoresizingMaskIntoConstraints = false
+        layer?.cornerRadius = 6
+        layer?.masksToBounds = true
+
+        label.font = .systemFont(ofSize: 11, weight: .medium)
+        label.textColor = Palette.warningText
+        label.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(label)
+
+        NSLayoutConstraint.activate([
+            label.topAnchor.constraint(equalTo: topAnchor, constant: 6),
+            label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
+    override var wantsUpdateLayer: Bool { true }
+
+    override func updateLayer() {
+        applyWarningFill()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyWarningFill()
+        let textColor = Palette.warningText
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            self.label.textColor = textColor
+        }
+        needsDisplay = true
+    }
+
+    private func applyWarningFill() {
+        let fill = Palette.warningFill
+        let targetLayer = layer
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            targetLayer?.backgroundColor = fill.cgColor
+        }
+    }
+}
+
+private struct FooterRow {
+    let view: NSStackView
+    let primary: NSButton
+}
+
+private struct LockedFooterRow {
+    let view: NSStackView
+    let touchId: NSButton
+    let unlock: NSButton
+}
+
 @MainActor
 public final class AutoFillRootView: NSView, NSSearchFieldDelegate, NSTextFieldDelegate {
     private let model: AutoFillControllerModel
@@ -187,6 +261,30 @@ public final class AutoFillRootView: NSView, NSSearchFieldDelegate, NSTextFieldD
     private let listStack = NSStackView()
 
     private var lastRenderedScreenTag: String = ""
+    /// Tracks the locked screen's in-flight state so focus returns to the
+    /// passphrase field once unlocking or Touch ID settles, not mid-attempt.
+    private var lockedBusy = false
+
+    // One persistent set of views per screen: rendering only swaps them when
+    // the screen changes, so typing never destroys the focused field.
+    private var statusTitleLabel: NSTextField?
+    private var statusDetailLabel: NSTextField?
+    private var statusPrimaryButton: NSButton?
+
+    private var lockedTitleLabel: NSTextField?
+    private var lockedSubtitleLabel: NSTextField?
+    private var lockedErrorLabel: NSTextField?
+    private var lockedTouchIdButton: NSButton?
+    private var lockedUnlockButton: NSButton?
+
+    private var pickerTopStack: NSStackView?
+    private var pickerBanner: WarningBannerView?
+    private var pickerErrorLabel: NSTextField?
+    private var pickerPrimaryButton: NSButton?
+    private var pickerEmptyLabel: NSTextField?
+    private var pickerRows: [LoginRowView] = []
+    private var pickerRowLogins: [SiteLogin] = []
+    private var pickerRowShowVault = false
 
     public init(model: AutoFillControllerModel) {
         self.model = model
@@ -238,6 +336,22 @@ public final class AutoFillRootView: NSView, NSSearchFieldDelegate, NSTextFieldD
         contextField.lineBreakMode = .byTruncatingMiddle
         contextField.alignment = .right
 
+        // Fixed configuration lives here, not in the per-screen builders, so
+        // screen transitions never stack duplicate constraints or re-add the
+        // list document view.
+        passphraseField.placeholderString = "Passphrase"
+        passphraseField.font = .systemFont(ofSize: 13)
+        passphraseField.bezelStyle = .roundedBezel
+        passphraseField.translatesAutoresizingMaskIntoConstraints = false
+        passphraseField.heightAnchor.constraint(equalToConstant: 28).isActive = true
+
+        searchField.placeholderString = "Search logins"
+        searchField.font = .systemFont(ofSize: 13)
+        searchField.sendsSearchStringImmediately = true
+        searchField.translatesAutoresizingMaskIntoConstraints = false
+
+        configureLoginScrollList()
+
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
@@ -280,45 +394,69 @@ public final class AutoFillRootView: NSView, NSSearchFieldDelegate, NSTextFieldD
         let screenChanged = tag != lastRenderedScreenTag
         lastRenderedScreenTag = tag
 
-        for subview in bodyContainer.subviews {
-            subview.removeFromSuperview()
+        if screenChanged {
+            clearBody()
         }
 
         switch model.screen {
         case let .connecting(message):
-            buildStatusScreen(title: message, detail: nil, primaryTitle: nil, primaryAction: nil)
+            if screenChanged {
+                buildStatusScreen()
+            }
+            updateStatusScreen(
+                title: message,
+                detail: nil,
+                primaryTitle: nil,
+                primaryAction: nil
+            )
         case .syncingConfiguration:
-            buildStatusScreen(
+            if screenChanged {
+                buildStatusScreen()
+            }
+            updateStatusScreen(
                 title: "Updating AutoFill suggestions…",
                 detail: nil,
                 primaryTitle: nil,
                 primaryAction: nil
             )
         case .notInitialized:
-            buildStatusScreen(
+            if screenChanged {
+                buildStatusScreen()
+            }
+            updateStatusScreen(
                 title: "Deadbolt isn't set up yet",
                 detail: "Open Deadbolt to create a vault or join an existing device.",
                 primaryTitle: "Open Deadbolt",
                 primaryAction: #selector(handleOpenDeadbolt)
             )
         case let .failed(message):
-            buildStatusScreen(
+            if screenChanged {
+                buildStatusScreen()
+            }
+            updateStatusScreen(
                 title: "Can't reach Deadbolt",
                 detail: message,
                 primaryTitle: "Try Again",
                 primaryAction: #selector(handleRetry)
             )
         case let .locked(touchIdReady, touchIdReset, unlocking, touchIdInFlight, error):
-            buildLockedScreen(
+            if screenChanged {
+                buildLockedScreen()
+            }
+            updateLockedScreen(
                 touchIdReady: touchIdReady,
                 touchIdReset: touchIdReset,
                 unlocking: unlocking,
                 touchIdInFlight: touchIdInFlight,
                 error: error,
-                shouldFocus: focusIfChanged && screenChanged
+                shouldFocus: focusIfChanged && screenChanged,
+                focusIfChanged: focusIfChanged
             )
         case .picker:
-            buildPickerScreen(shouldFocus: focusIfChanged && screenChanged)
+            if screenChanged {
+                buildPickerScreen()
+            }
+            updatePickerScreen(shouldFocus: focusIfChanged && screenChanged)
         }
     }
 
@@ -339,41 +477,60 @@ public final class AutoFillRootView: NSView, NSSearchFieldDelegate, NSTextFieldD
         }
     }
 
-    private func buildStatusScreen(
-        title: String,
-        detail: String?,
-        primaryTitle: String?,
-        primaryAction: Selector?
-    ) {
-        let titleLabel = NSTextField(labelWithString: title)
+    private func clearBody() {
+        for subview in bodyContainer.subviews {
+            subview.removeFromSuperview()
+        }
+        statusTitleLabel = nil
+        statusDetailLabel = nil
+        statusPrimaryButton = nil
+        lockedTitleLabel = nil
+        lockedSubtitleLabel = nil
+        lockedErrorLabel = nil
+        lockedTouchIdButton = nil
+        lockedUnlockButton = nil
+        pickerTopStack = nil
+        pickerBanner = nil
+        pickerErrorLabel = nil
+        pickerPrimaryButton = nil
+        pickerEmptyLabel = nil
+        pickerRows = []
+        pickerRowLogins = []
+        pickerRowShowVault = false
+        lockedBusy = false
+        for view in listStack.arrangedSubviews {
+            listStack.removeArrangedSubview(view)
+            view.removeFromSuperview()
+        }
+    }
+
+    // MARK: - Status screen
+
+    private func buildStatusScreen() {
+        let titleLabel = NSTextField(labelWithString: "")
         titleLabel.font = .systemFont(ofSize: 14, weight: .semibold)
         titleLabel.textColor = .labelColor
         titleLabel.alignment = .center
 
-        let stack = NSStackView(views: [titleLabel])
+        let detailLabel = NSTextField(wrappingLabelWithString: "")
+        detailLabel.font = .systemFont(ofSize: 12, weight: .regular)
+        detailLabel.textColor = .secondaryLabelColor
+        detailLabel.alignment = .center
+        detailLabel.maximumNumberOfLines = 3
+        detailLabel.isHidden = true
+        detailLabel.translatesAutoresizingMaskIntoConstraints = false
+        detailLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 330).isActive = true
+
+        let stack = NSStackView(views: [titleLabel, detailLabel])
         stack.orientation = .vertical
         stack.alignment = .centerX
         stack.spacing = 8
         stack.translatesAutoresizingMaskIntoConstraints = false
 
-        if let detail, !detail.isEmpty {
-            let detailLabel = NSTextField(wrappingLabelWithString: detail)
-            detailLabel.font = .systemFont(ofSize: 12, weight: .regular)
-            detailLabel.textColor = .secondaryLabelColor
-            detailLabel.alignment = .center
-            detailLabel.maximumNumberOfLines = 3
-            stack.addArrangedSubview(detailLabel)
-            detailLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 330).isActive = true
-        }
-
-        let footer = makeFooter(
-            primaryTitle: primaryTitle,
-            primaryEnabled: true,
-            primaryAction: primaryAction
-        )
+        let footer = makeFooter()
 
         bodyContainer.addSubview(stack)
-        bodyContainer.addSubview(footer)
+        bodyContainer.addSubview(footer.view)
 
         NSLayoutConstraint.activate([
             stack.centerXAnchor.constraint(equalTo: bodyContainer.centerXAnchor),
@@ -381,31 +538,99 @@ public final class AutoFillRootView: NSView, NSSearchFieldDelegate, NSTextFieldD
             stack.leadingAnchor.constraint(greaterThanOrEqualTo: bodyContainer.leadingAnchor, constant: 24),
             stack.trailingAnchor.constraint(lessThanOrEqualTo: bodyContainer.trailingAnchor, constant: -24),
 
-            footer.leadingAnchor.constraint(equalTo: bodyContainer.leadingAnchor, constant: 18),
-            footer.trailingAnchor.constraint(equalTo: bodyContainer.trailingAnchor, constant: -18),
-            footer.bottomAnchor.constraint(equalTo: bodyContainer.bottomAnchor, constant: -14),
+            footer.view.leadingAnchor.constraint(equalTo: bodyContainer.leadingAnchor, constant: 18),
+            footer.view.trailingAnchor.constraint(equalTo: bodyContainer.trailingAnchor, constant: -18),
+            footer.view.bottomAnchor.constraint(equalTo: bodyContainer.bottomAnchor, constant: -14),
         ])
+
+        statusTitleLabel = titleLabel
+        statusDetailLabel = detailLabel
+        statusPrimaryButton = footer.primary
     }
 
-    private func buildLockedScreen(
+    private func updateStatusScreen(
+        title: String,
+        detail: String?,
+        primaryTitle: String?,
+        primaryAction: Selector?
+    ) {
+        statusTitleLabel?.stringValue = title
+
+        if let detailLabel = statusDetailLabel {
+            let text = detail ?? ""
+            detailLabel.stringValue = text
+            detailLabel.isHidden = text.isEmpty
+        }
+
+        if let primary = statusPrimaryButton {
+            let text = primaryTitle ?? ""
+            primary.title = text
+            primary.action = primaryAction
+            primary.isHidden = text.isEmpty || primaryAction == nil
+        }
+    }
+
+    // MARK: - Locked screen
+
+    private func buildLockedScreen() {
+        let titleLabel = NSTextField(labelWithString: "")
+        titleLabel.font = .systemFont(ofSize: 14, weight: .semibold)
+        titleLabel.textColor = .labelColor
+
+        let subtitleLabel = NSTextField(wrappingLabelWithString: "")
+        subtitleLabel.font = .systemFont(ofSize: 12, weight: .regular)
+        subtitleLabel.textColor = .secondaryLabelColor
+
+        let errorLabel = NSTextField(wrappingLabelWithString: "")
+        errorLabel.font = .systemFont(ofSize: 11.5, weight: .medium)
+        errorLabel.textColor = Palette.errorText
+        errorLabel.isHidden = true
+        errorLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let formStack = NSStackView(views: [titleLabel, subtitleLabel, passphraseField, errorLabel])
+        formStack.orientation = .vertical
+        formStack.alignment = .leading
+        formStack.spacing = 10
+        formStack.translatesAutoresizingMaskIntoConstraints = false
+
+        NSLayoutConstraint.activate([
+            passphraseField.widthAnchor.constraint(equalTo: formStack.widthAnchor),
+            errorLabel.widthAnchor.constraint(equalTo: formStack.widthAnchor),
+        ])
+
+        let footer = makeLockedFooter()
+
+        bodyContainer.addSubview(formStack)
+        bodyContainer.addSubview(footer.view)
+
+        NSLayoutConstraint.activate([
+            formStack.topAnchor.constraint(equalTo: bodyContainer.topAnchor, constant: 20),
+            formStack.leadingAnchor.constraint(equalTo: bodyContainer.leadingAnchor, constant: 20),
+            formStack.trailingAnchor.constraint(equalTo: bodyContainer.trailingAnchor, constant: -20),
+
+            footer.view.leadingAnchor.constraint(equalTo: bodyContainer.leadingAnchor, constant: 18),
+            footer.view.trailingAnchor.constraint(equalTo: bodyContainer.trailingAnchor, constant: -18),
+            footer.view.bottomAnchor.constraint(equalTo: bodyContainer.bottomAnchor, constant: -14),
+        ])
+
+        lockedTitleLabel = titleLabel
+        lockedSubtitleLabel = subtitleLabel
+        lockedErrorLabel = errorLabel
+        lockedTouchIdButton = footer.touchId
+        lockedUnlockButton = footer.unlock
+    }
+
+    private func updateLockedScreen(
         touchIdReady: Bool,
         touchIdReset: Bool,
         unlocking: Bool,
         touchIdInFlight: Bool,
         error: String?,
-        shouldFocus: Bool
+        shouldFocus: Bool,
+        focusIfChanged: Bool
     ) {
-        let titleText: String = {
-            if touchIdInFlight {
-                return "Touch ID to unlock Deadbolt"
-            }
-            return "Deadbolt is locked"
-        }()
-        let titleLabel = NSTextField(labelWithString: titleText)
-        titleLabel.font = .systemFont(ofSize: 14, weight: .semibold)
-        titleLabel.textColor = .labelColor
-
-        let subtitleText: String = {
+        let title = touchIdInFlight ? "Touch ID to unlock Deadbolt" : "Deadbolt is locked"
+        let subtitle: String = {
             if touchIdReset {
                 return "Touch ID changed on this Mac. Enter your passphrase to unlock."
             }
@@ -414,169 +639,192 @@ public final class AutoFillRootView: NSView, NSSearchFieldDelegate, NSTextFieldD
             }
             return "Enter your passphrase to unlock and fill."
         }()
-        let subtitleLabel = NSTextField(wrappingLabelWithString: subtitleText)
-        subtitleLabel.font = .systemFont(ofSize: 12, weight: .regular)
-        subtitleLabel.textColor = .secondaryLabelColor
 
-        passphraseField.placeholderString = "Passphrase"
-        passphraseField.font = .systemFont(ofSize: 13)
+        lockedTitleLabel?.stringValue = title
+        lockedSubtitleLabel?.stringValue = subtitle
         passphraseField.isEnabled = !unlocking
-        passphraseField.bezelStyle = .roundedBezel
-        passphraseField.translatesAutoresizingMaskIntoConstraints = false
 
-        let formStack = NSStackView(views: [titleLabel, subtitleLabel, passphraseField])
-        formStack.orientation = .vertical
-        formStack.alignment = .leading
-        formStack.spacing = 10
-        formStack.translatesAutoresizingMaskIntoConstraints = false
-
-        NSLayoutConstraint.activate([
-            passphraseField.widthAnchor.constraint(equalTo: formStack.widthAnchor),
-            passphraseField.heightAnchor.constraint(equalToConstant: 28),
-        ])
-
-        if let error, !error.isEmpty {
-            let errorLabel = NSTextField(wrappingLabelWithString: error)
-            errorLabel.font = .systemFont(ofSize: 11.5, weight: .medium)
-            errorLabel.textColor = Palette.errorText
-            formStack.addArrangedSubview(errorLabel)
-            errorLabel.widthAnchor.constraint(equalTo: formStack.widthAnchor).isActive = true
+        if let errorLabel = lockedErrorLabel {
+            let text = error ?? ""
+            errorLabel.stringValue = text
+            errorLabel.isHidden = text.isEmpty
         }
 
-        let footer = makeLockedFooter(
-            touchIdReady: touchIdReady,
-            unlocking: unlocking,
-            touchIdInFlight: touchIdInFlight
-        )
+        if let touchButton = lockedTouchIdButton {
+            touchButton.title = touchIdInFlight ? "Touch ID…" : "Use Touch ID"
+            touchButton.isHidden = !touchIdReady
+            touchButton.isEnabled = !unlocking && !touchIdInFlight
+        }
+        if let unlockButton = lockedUnlockButton {
+            unlockButton.title = unlocking ? "Unlocking…" : "Unlock"
+            unlockButton.isEnabled = !unlocking
+        }
 
-        bodyContainer.addSubview(formStack)
-        bodyContainer.addSubview(footer)
+        let busy = unlocking || touchIdInFlight
+        let becameIdle = lockedBusy && !busy
+        lockedBusy = busy
 
-        NSLayoutConstraint.activate([
-            formStack.topAnchor.constraint(equalTo: bodyContainer.topAnchor, constant: 20),
-            formStack.leadingAnchor.constraint(equalTo: bodyContainer.leadingAnchor, constant: 20),
-            formStack.trailingAnchor.constraint(equalTo: bodyContainer.trailingAnchor, constant: -20),
-
-            footer.leadingAnchor.constraint(equalTo: bodyContainer.leadingAnchor, constant: 18),
-            footer.trailingAnchor.constraint(equalTo: bodyContainer.trailingAnchor, constant: -18),
-            footer.bottomAnchor.constraint(equalTo: bodyContainer.bottomAnchor, constant: -14),
-        ])
-
-        if shouldFocus, !touchIdInFlight {
+        if (shouldFocus || (focusIfChanged && becameIdle)), !busy {
             window?.makeFirstResponder(passphraseField)
         }
     }
 
-    private func buildPickerScreen(shouldFocus: Bool) {
-        searchField.placeholderString = "Search logins"
-        if searchField.stringValue != model.searchQuery {
-            searchField.stringValue = model.searchQuery
-        }
-        searchField.font = .systemFont(ofSize: 13)
-        searchField.sendsSearchStringImmediately = true
-        searchField.translatesAutoresizingMaskIntoConstraints = false
+    // MARK: - Picker screen
 
-        let topStack = NSStackView(views: [searchField])
+    private func buildPickerScreen() {
+        let errorLabel = NSTextField(wrappingLabelWithString: "")
+        errorLabel.font = .systemFont(ofSize: 11.5, weight: .medium)
+        errorLabel.textColor = Palette.errorText
+        errorLabel.isHidden = true
+        errorLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let topStack = NSStackView(views: [searchField, errorLabel])
         topStack.orientation = .vertical
         topStack.alignment = .leading
         topStack.spacing = 8
         topStack.translatesAutoresizingMaskIntoConstraints = false
-        searchField.widthAnchor.constraint(equalTo: topStack.widthAnchor).isActive = true
 
-        if model.unassociated {
-            let banner = makeWarningBanner(
-                "Unverified app. Pick a login only if you trust this window."
-            )
-            topStack.addArrangedSubview(banner)
-            banner.widthAnchor.constraint(equalTo: topStack.widthAnchor).isActive = true
-        }
+        let footer = makeFooter()
+        footer.primary.action = #selector(handleFillSelected)
+        footer.primary.isHidden = false
 
-        if let pickerError = model.pickerError, !pickerError.isEmpty {
-            let errLabel = NSTextField(wrappingLabelWithString: pickerError)
-            errLabel.font = .systemFont(ofSize: 11.5, weight: .medium)
-            errLabel.textColor = Palette.errorText
-            topStack.addArrangedSubview(errLabel)
-            errLabel.widthAnchor.constraint(equalTo: topStack.widthAnchor).isActive = true
-        }
-
-        let footer = makeFooter(
-            primaryTitle: model.filling ? "Filling…" : "Fill Password",
-            primaryEnabled: !model.filling && model.selectedLogin != nil,
-            primaryAction: #selector(handleFillSelected)
-        )
+        let emptyLabel = NSTextField(wrappingLabelWithString: "")
+        emptyLabel.font = .systemFont(ofSize: 12.5, weight: .regular)
+        emptyLabel.textColor = .secondaryLabelColor
+        emptyLabel.alignment = .center
+        emptyLabel.isHidden = true
+        emptyLabel.translatesAutoresizingMaskIntoConstraints = false
 
         bodyContainer.addSubview(topStack)
-        bodyContainer.addSubview(footer)
+        bodyContainer.addSubview(footer.view)
+        bodyContainer.addSubview(emptyLabel)
+        bodyContainer.addSubview(listScrollView)
 
         NSLayoutConstraint.activate([
+            searchField.widthAnchor.constraint(equalTo: topStack.widthAnchor),
+            errorLabel.widthAnchor.constraint(equalTo: topStack.widthAnchor),
+
             topStack.topAnchor.constraint(equalTo: bodyContainer.topAnchor, constant: 14),
             topStack.leadingAnchor.constraint(equalTo: bodyContainer.leadingAnchor, constant: 18),
             topStack.trailingAnchor.constraint(equalTo: bodyContainer.trailingAnchor, constant: -18),
 
-            footer.leadingAnchor.constraint(equalTo: bodyContainer.leadingAnchor, constant: 18),
-            footer.trailingAnchor.constraint(equalTo: bodyContainer.trailingAnchor, constant: -18),
-            footer.bottomAnchor.constraint(equalTo: bodyContainer.bottomAnchor, constant: -14),
+            footer.view.leadingAnchor.constraint(equalTo: bodyContainer.leadingAnchor, constant: 18),
+            footer.view.trailingAnchor.constraint(equalTo: bodyContainer.trailingAnchor, constant: -18),
+            footer.view.bottomAnchor.constraint(equalTo: bodyContainer.bottomAnchor, constant: -14),
+
+            listScrollView.topAnchor.constraint(equalTo: topStack.bottomAnchor, constant: 10),
+            listScrollView.leadingAnchor.constraint(equalTo: bodyContainer.leadingAnchor, constant: 18),
+            listScrollView.trailingAnchor.constraint(equalTo: bodyContainer.trailingAnchor, constant: -18),
+            listScrollView.bottomAnchor.constraint(equalTo: footer.view.topAnchor, constant: -10),
+
+            emptyLabel.centerXAnchor.constraint(equalTo: bodyContainer.centerXAnchor),
+            emptyLabel.centerYAnchor.constraint(equalTo: bodyContainer.centerYAnchor, constant: 6),
+            emptyLabel.leadingAnchor.constraint(greaterThanOrEqualTo: bodyContainer.leadingAnchor, constant: 24),
+            emptyLabel.trailingAnchor.constraint(lessThanOrEqualTo: bodyContainer.trailingAnchor, constant: -24),
         ])
 
-        if model.filteredLogins.isEmpty {
-            let emptyText = model.allLogins.isEmpty
-                ? "No saved logins match \(model.contextLabel)."
-                : "No logins match \"\(model.searchQuery)\"."
-            let emptyLabel = NSTextField(wrappingLabelWithString: emptyText)
-            emptyLabel.font = .systemFont(ofSize: 12.5, weight: .regular)
-            emptyLabel.textColor = .secondaryLabelColor
-            emptyLabel.alignment = .center
-            emptyLabel.translatesAutoresizingMaskIntoConstraints = false
-            bodyContainer.addSubview(emptyLabel)
-            NSLayoutConstraint.activate([
-                emptyLabel.centerXAnchor.constraint(equalTo: bodyContainer.centerXAnchor),
-                emptyLabel.centerYAnchor.constraint(equalTo: bodyContainer.centerYAnchor, constant: 6),
-                emptyLabel.leadingAnchor.constraint(greaterThanOrEqualTo: bodyContainer.leadingAnchor, constant: 24),
-                emptyLabel.trailingAnchor.constraint(lessThanOrEqualTo: bodyContainer.trailingAnchor, constant: -24),
-            ])
-        } else {
-            configureLoginScrollList()
-            bodyContainer.addSubview(listScrollView)
-            NSLayoutConstraint.activate([
-                listScrollView.topAnchor.constraint(equalTo: topStack.bottomAnchor, constant: 10),
-                listScrollView.leadingAnchor.constraint(equalTo: bodyContainer.leadingAnchor, constant: 18),
-                listScrollView.trailingAnchor.constraint(equalTo: bodyContainer.trailingAnchor, constant: -18),
-                listScrollView.bottomAnchor.constraint(equalTo: footer.topAnchor, constant: -10),
-            ])
+        pickerTopStack = topStack
+        pickerErrorLabel = errorLabel
+        pickerPrimaryButton = footer.primary
+        pickerEmptyLabel = emptyLabel
+    }
+
+    private func updatePickerScreen(shouldFocus: Bool) {
+        if searchField.stringValue != model.searchQuery {
+            searchField.stringValue = model.searchQuery
         }
+
+        if let topStack = pickerTopStack {
+            if model.unassociated, pickerBanner == nil {
+                let banner = WarningBannerView(
+                    message: "Unverified app. Pick a login only if you trust this window."
+                )
+                topStack.insertArrangedSubview(banner, at: 1)
+                banner.widthAnchor.constraint(equalTo: topStack.widthAnchor).isActive = true
+                pickerBanner = banner
+            } else if !model.unassociated, let banner = pickerBanner {
+                topStack.removeArrangedSubview(banner)
+                banner.removeFromSuperview()
+                pickerBanner = nil
+            }
+        }
+
+        if let errorLabel = pickerErrorLabel {
+            let text = model.pickerError ?? ""
+            errorLabel.stringValue = text
+            errorLabel.isHidden = text.isEmpty
+        }
+
+        if let primary = pickerPrimaryButton {
+            primary.title = model.filling ? "Filling…" : "Fill Password"
+            primary.isEnabled = !model.filling && model.selectedLogin != nil
+            // makeFooter starts hidden for status screens; the picker's
+            // "Fill Password" action and its Return key equivalent must show.
+            primary.isHidden = false
+        }
+
+        updatePickerRows()
+        updatePickerEmptyState()
 
         if shouldFocus {
             window?.makeFirstResponder(searchField)
         }
     }
 
-    private func configureLoginScrollList() {
-        for view in listStack.arrangedSubviews {
-            listStack.removeArrangedSubview(view)
-            view.removeFromSuperview()
+    private func updatePickerRows() {
+        let showVault = model.hasMultipleVaults
+        let logins = model.filteredLogins
+        if logins != pickerRowLogins || showVault != pickerRowShowVault {
+            for view in listStack.arrangedSubviews {
+                listStack.removeArrangedSubview(view)
+                view.removeFromSuperview()
+            }
+            pickerRows = logins.indices.map { idx in
+                let row = LoginRowView(
+                    login: logins[idx],
+                    showVault: showVault,
+                    isSelected: idx == model.selectedIndex
+                )
+                row.onSingleClick = { [weak self] in
+                    self?.model.selectRow(idx)
+                }
+                row.onDoubleClick = { [weak self] in
+                    self?.model.fillRow(idx)
+                }
+                listStack.addArrangedSubview(row)
+                row.widthAnchor.constraint(equalTo: listStack.widthAnchor).isActive = true
+                return row
+            }
+            pickerRowLogins = logins
+            pickerRowShowVault = showVault
+        } else {
+            for (idx, row) in pickerRows.enumerated() {
+                row.isSelected = idx == model.selectedIndex
+            }
         }
+
+        guard model.selectedIndex >= 0, model.selectedIndex < pickerRows.count else { return }
+        let selectedRow = pickerRows[model.selectedIndex]
+        layoutSubtreeIfNeeded()
+        selectedRow.scrollToVisible(selectedRow.bounds)
+    }
+
+    private func updatePickerEmptyState() {
+        let isEmpty = model.filteredLogins.isEmpty
+        listScrollView.isHidden = isEmpty
+        guard let emptyLabel = pickerEmptyLabel else { return }
+        emptyLabel.isHidden = !isEmpty
+        guard isEmpty else { return }
+        emptyLabel.stringValue = model.allLogins.isEmpty
+            ? "No saved logins match \(model.contextLabel)."
+            : "No logins match \"\(model.searchQuery)\"."
+    }
+
+    private func configureLoginScrollList() {
         listStack.orientation = .vertical
         listStack.alignment = .leading
         listStack.spacing = 6
         listStack.translatesAutoresizingMaskIntoConstraints = false
-
-        let showVault = model.hasMultipleVaults
-        var selectedRowView: NSView?
-        for (idx, login) in model.filteredLogins.enumerated() {
-            let isSelected = idx == model.selectedIndex
-            let row = LoginRowView(login: login, showVault: showVault, isSelected: isSelected)
-            row.onSingleClick = { [weak self] in
-                self?.model.selectRow(idx)
-            }
-            row.onDoubleClick = { [weak self] in
-                self?.model.fillRow(idx)
-            }
-            listStack.addArrangedSubview(row)
-            row.widthAnchor.constraint(equalTo: listStack.widthAnchor).isActive = true
-            if isSelected {
-                selectedRowView = row
-            }
-        }
 
         let docView = FlippedDocumentView()
         docView.translatesAutoresizingMaskIntoConstraints = false
@@ -601,38 +849,9 @@ public final class AutoFillRootView: NSView, NSSearchFieldDelegate, NSTextFieldD
                 listStack.bottomAnchor.constraint(equalTo: docView.bottomAnchor),
             ])
         }
-
-        if let selectedRowView {
-            layoutSubtreeIfNeeded()
-            selectedRowView.scrollToVisible(selectedRowView.bounds)
-        }
     }
 
-    private func makeWarningBanner(_ message: String) -> NSView {
-        let box = NSView()
-        box.wantsLayer = true
-        box.translatesAutoresizingMaskIntoConstraints = false
-        let label = NSTextField(wrappingLabelWithString: message)
-        label.font = .systemFont(ofSize: 11, weight: .medium)
-        label.textColor = Palette.warningText
-        label.translatesAutoresizingMaskIntoConstraints = false
-        box.addSubview(label)
-        NSLayoutConstraint.activate([
-            label.topAnchor.constraint(equalTo: box.topAnchor, constant: 6),
-            label.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -6),
-            label.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 10),
-            label.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -10),
-        ])
-        box.layer?.cornerRadius = 6
-        box.layer?.backgroundColor = Palette.warningFill.cgColor
-        return box
-    }
-
-    private func makeLockedFooter(
-        touchIdReady: Bool,
-        unlocking: Bool,
-        touchIdInFlight: Bool
-    ) -> NSView {
+    private func makeFooter() -> FooterRow {
         let cancelBtn = NSButton(title: "Cancel", target: self, action: #selector(handleCancel))
         cancelBtn.bezelStyle = .rounded
         cancelBtn.keyEquivalent = "\u{1b}"
@@ -640,66 +859,49 @@ public final class AutoFillRootView: NSView, NSSearchFieldDelegate, NSTextFieldD
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
-        var views: [NSView] = [cancelBtn, spacer]
+        let primary = NSButton(title: "", target: self, action: nil)
+        primary.bezelStyle = .rounded
+        primary.keyEquivalent = "\r"
+        primary.isHidden = true
 
-        if touchIdReady {
-            let touchTitle = touchIdInFlight ? "Touch ID…" : "Use Touch ID"
-            let touchBtn = NSButton(
-                title: touchTitle,
-                target: self,
-                action: #selector(handleTouchID)
-            )
-            touchBtn.bezelStyle = .rounded
-            touchBtn.isEnabled = !unlocking && !touchIdInFlight
-            views.append(touchBtn)
-        }
+        let row = NSStackView(views: [cancelBtn, spacer, primary])
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 8
+        row.translatesAutoresizingMaskIntoConstraints = false
+        return FooterRow(view: row, primary: primary)
+    }
 
-        let unlockTitle = unlocking ? "Unlocking…" : "Unlock"
+    private func makeLockedFooter() -> LockedFooterRow {
+        let cancelBtn = NSButton(title: "Cancel", target: self, action: #selector(handleCancel))
+        cancelBtn.bezelStyle = .rounded
+        cancelBtn.keyEquivalent = "\u{1b}"
+
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        let touchBtn = NSButton(
+            title: "Use Touch ID",
+            target: self,
+            action: #selector(handleTouchID)
+        )
+        touchBtn.bezelStyle = .rounded
+        touchBtn.isHidden = true
+
         let unlockBtn = NSButton(
-            title: unlockTitle,
+            title: "Unlock",
             target: self,
             action: #selector(handleSubmitUnlock)
         )
         unlockBtn.bezelStyle = .rounded
         unlockBtn.keyEquivalent = "\r"
-        unlockBtn.isEnabled = !unlocking
-        views.append(unlockBtn)
 
-        let row = NSStackView(views: views)
+        let row = NSStackView(views: [cancelBtn, spacer, touchBtn, unlockBtn])
         row.orientation = .horizontal
         row.alignment = .centerY
         row.spacing = 8
         row.translatesAutoresizingMaskIntoConstraints = false
-        return row
-    }
-
-    private func makeFooter(
-        primaryTitle: String?,
-        primaryEnabled: Bool,
-        primaryAction: Selector?
-    ) -> NSView {
-        let cancelBtn = NSButton(title: "Cancel", target: self, action: #selector(handleCancel))
-        cancelBtn.bezelStyle = .rounded
-        cancelBtn.keyEquivalent = "\u{1b}"
-
-        let spacer = NSView()
-        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-
-        var views: [NSView] = [cancelBtn, spacer]
-        if let primaryTitle, let primaryAction {
-            let primary = NSButton(title: primaryTitle, target: self, action: primaryAction)
-            primary.bezelStyle = .rounded
-            primary.keyEquivalent = "\r"
-            primary.isEnabled = primaryEnabled
-            views.append(primary)
-        }
-
-        let row = NSStackView(views: views)
-        row.orientation = .horizontal
-        row.alignment = .centerY
-        row.spacing = 8
-        row.translatesAutoresizingMaskIntoConstraints = false
-        return row
+        return LockedFooterRow(view: row, touchId: touchBtn, unlock: unlockBtn)
     }
 
     // MARK: - Controls & Keyboard
