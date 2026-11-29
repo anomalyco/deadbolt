@@ -110,6 +110,30 @@ async function openApp() {
   }
 }
 
+async function unlockFromPopup() {
+  if (openingApp) return
+  openingApp = true
+  announce("Unlocking Deadbolt.")
+  try {
+    const res = await send<{ ok: boolean; app: boolean; cancelled?: boolean }>({ type: "db:popup-unlock" })
+    if (res?.ok && res.app) {
+      window.close()
+      return
+    }
+    if (res?.ok) {
+      void render(true)
+      return
+    }
+    if (res?.cancelled) {
+      announce("Unlock cancelled.")
+      return
+    }
+    showOpenHelp()
+  } finally {
+    openingApp = false
+  }
+}
+
 /** Where to find Deadbolt, said once: the note stays put while it applies. */
 function showOpenHelp() {
   announce("Open Deadbolt from Applications or Spotlight, or run deadbolt unlock.")
@@ -165,9 +189,9 @@ function statusBody(status: Status): HTMLElement | null {
     case "disconnected":
       return state(
         icon("plug"),
-        "Can't reach Deadbolt",
-        para(status.message),
-        para("If you moved or updated Deadbolt, install the browser helper again:"),
+        "Reconnecting to Deadbolt…",
+        para(status.message || "Deadbolt is restarting or not reachable right now."),
+        para("If you moved Deadbolt and this doesn't recover, run:"),
         commandBlock("deadbolt browser install"),
       )
     case "unavailable":
@@ -175,11 +199,13 @@ function statusBody(status: Status): HTMLElement | null {
     case "not-set-up":
       return state(icon("keyhole"), "Set up Deadbolt first", para("Create your vault in the Deadbolt app, or run ", code("deadbolt init"), "."), openButton(true))
     case "locked": {
+      const unlockBtn = h("button", { class: "btn primary", type: "button" }, "Unlock Deadbolt")
+      unlockBtn.addEventListener("click", () => void unlockFromPopup())
       return state(
         icon("lock"),
         "Unlock Deadbolt",
-        para("Unlock it in the app, or run ", code("deadbolt unlock"), ". The browser never asks for your passphrase."),
-        openButton(true),
+        para("Unlock with quick unlock or in the Deadbolt app. The browser never asks for your passphrase."),
+        unlockBtn,
       )
     }
     case "ready":

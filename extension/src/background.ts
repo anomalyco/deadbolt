@@ -6,6 +6,7 @@ import { Autofill } from "./bg/autofill"
 import { listenFillDoors } from "./bg/doors"
 import { Forms } from "./bg/forms"
 import { fromExtensionPage } from "./bg/frames"
+import { HostError } from "./bg/backend"
 import { Host } from "./bg/host"
 import { Learner } from "./bg/learn"
 import { TopPages } from "./bg/pages"
@@ -216,6 +217,18 @@ async function handle(message: ToBackground, sender: chrome.runtime.MessageSende
       return host.openApp().then(
         () => true,
         () => false,
+      )
+    case "db:popup-unlock":
+      if (!fromExtensionPage(sender, "popup.html")) return { ok: false, app: false }
+      if (host.capabilities.includes("unlock-prompt")) {
+        return host.unlockPrompt().then(
+          (reply) => ({ ok: true, app: reply.app }),
+          (err) => ({ ok: false, app: false, cancelled: err instanceof HostError && err.code === "cancelled" }),
+        )
+      }
+      return host.openApp().then(
+        () => ({ ok: true, app: true }),
+        () => ({ ok: false, app: false }),
       )
   }
 }

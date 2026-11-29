@@ -1,6 +1,6 @@
 //! Unlocking (passphrase and Touch ID), locking, and reconnecting.
 
-use deadbolt_proto::daemon::{ErrorCode, Status};
+use deadbolt_proto::daemon::{ErrorCode, Status, UnlockMethod};
 use rune::Tx;
 
 use crate::daemon::{Failure, Job};
@@ -49,7 +49,11 @@ impl App {
                 if let Some(st) = status {
                     self.status = Some(*st);
                 }
-                self.unlock_error = biometric_unlock_message(&failure, self.touch_id_reset());
+                self.unlock_error = biometric_unlock_message(
+                    &failure,
+                    self.quick_unlock_reset(),
+                    self.unlock_method(),
+                );
                 self.passphrase.focused = true;
                 if self.panel.is_some() && !self.window_focused {
                     self.dismiss(tx);
@@ -86,6 +90,24 @@ impl App {
         self.status.as_ref().is_some_and(|s| s.touch_id_available)
     }
 
+    pub fn enclave_available(&self) -> bool {
+        self.status.as_ref().is_some_and(|s| s.enclave_available)
+    }
+
+    pub fn unlock_method(&self) -> UnlockMethod {
+        self.status.as_ref().map_or(UnlockMethod::Passphrase, |s| {
+            if s.unlock_method == UnlockMethod::Passphrase && s.touch_id_enabled {
+                UnlockMethod::TouchId
+            } else {
+                s.unlock_method
+            }
+        })
+    }
+
+    pub fn passphrase_after_secs(&self) -> Option<u64> {
+        self.status.as_ref().and_then(|s| s.passphrase_after_secs)
+    }
+
     pub fn touch_id_enabled(&self) -> bool {
         self.status.as_ref().is_some_and(|s| s.touch_id_enabled)
     }
@@ -98,12 +120,33 @@ impl App {
         self.status.as_ref().is_some_and(|s| s.touch_id_reset)
     }
 
+    pub fn quick_unlock_ready(&self) -> bool {
+        self.status
+            .as_ref()
+            .is_some_and(|s| s.quick_unlock_ready || s.touch_id_ready)
+    }
+
+    pub fn quick_unlock_reset(&self) -> bool {
+        self.status
+            .as_ref()
+            .is_some_and(|s| s.quick_unlock_reset || s.touch_id_reset)
+    }
+
+    pub fn quick_unlock_enabled(&self) -> bool {
+        match self.unlock_method() {
+            UnlockMethod::Passphrase => false,
+            UnlockMethod::TouchId => self.touch_id_available(),
+            UnlockMethod::DeviceSession => self.enclave_available(),
+        }
+    }
+
     pub fn busy_unlocking(&self) -> bool {
         self.unlocking || self.touch_id_unlocking
     }
 
     /// True when the lock screen is frontmost and should auto-prompt Touch ID
-    /// once (launch while locked, main window regaining focus, or panel summon).
+    /// or auto-unseal `With this Mac` once (launch while locked, main window
+    /// regaining focus, screen unlock while frontmost, or panel summon).
     pub fn should_auto_prompt_touch_id(&self) -> bool {
         let active = match self.panel_phase() {
             Some(phase) => phase == crate::panel::Phase::Open,
@@ -111,15 +154,15 @@ impl App {
         };
         active
             && self.screen == Screen::Locked
-            && self.touch_id_ready()
+            && self.quick_unlock_ready()
             && !self.touch_id_prompted
             && !self.busy_unlocking()
             && self.passphrase.text.is_empty()
     }
 
-    /// Prompts Touch ID to unlock the store.
+    /// Runs quick unlock (Touch ID or `With this Mac`).
     pub fn unlock_touch_id(&mut self) {
-        if self.busy_unlocking() || !self.touch_id_ready() {
+        if self.busy_unlocking() || !self.quick_unlock_ready() {
             return;
         }
         self.touch_id_prompted = true;
@@ -171,7 +214,7 @@ impl App {
             return;
         }
         if self.passphrase.text.is_empty() {
-            if self.touch_id_ready() && !self.touch_id_unlocking {
+            if self.quick_unlock_ready() && !self.touch_id_unlocking {
                 self.unlock_touch_id();
             }
             return;
@@ -212,8 +255,12 @@ pub(super) fn unlock_message(failure: &Failure) -> String {
     }
 }
 
-pub(super) fn biometric_unlock_message(failure: &Failure, reset: bool) -> Option<String> {
-    // A cancelled prompt and a biometric slot the status says was reset need
+pub(super) fn biometric_unlock_message(
+    failure: &Failure,
+    reset: bool,
+    method: UnlockMethod,
+) -> Option<String> {
+    // A cancelled prompt and a slot the status says was reset need
     // no error line: the lock screen shows what to do next.
     if reset || failure.code == Some(ErrorCode::Cancelled) {
         return None;
@@ -221,5 +268,10 @@ pub(super) fn biometric_unlock_message(failure: &Failure, reset: bool) -> Option
     if failure.code == Some(ErrorCode::Locked) {
         return Some("Deadbolt is locked. Enter your passphrase.".into());
     }
-    Some("Touch ID couldn't unlock this device. Enter your passphrase.".into())
+    match method {
+        UnlockMethod::DeviceSession => {
+            Some("Couldn't unlock automatically. Enter your passphrase.".into())
+        }
+        _ => Some("Touch ID couldn't unlock this device. Enter your passphrase.".into()),
+    }
 }

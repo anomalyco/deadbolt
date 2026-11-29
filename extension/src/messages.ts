@@ -248,6 +248,8 @@ export type ToBackground =
   | { type: "db:popup-recorded"; tabId: number; action: "download" | "delete" | "dismiss" }
   /** "Open Deadbolt": bring the app's window forward (bg/host.ts). Answers whether it opened. */
   | { type: "db:open-app" }
+  /** "Unlock Deadbolt" from the locked toolbar popup: triggers quick unlock or opens the app. */
+  | { type: "db:popup-unlock" }
   // passkeys (bg/passkeys.ts): the content script relays the page's hook
   /** `request`: the hook's id for the call; `options`: the page's options, checked in the background. */
   | { type: "pk:get" | "pk:create"; request: number; options: unknown; allowed: boolean }
