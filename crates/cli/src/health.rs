@@ -202,6 +202,7 @@ fn filter_report(
     only: &[FindingKind],
     show_ignored: bool,
 ) {
+    let total_ignored = report.counts.ignored;
     let keep_finding = |f: &Finding| {
         if !only.is_empty() {
             only.contains(&f.kind())
@@ -262,6 +263,9 @@ fn filter_report(
         } else {
             None
         };
+    }
+    if !show_ignored && only.is_empty() {
+        counts.ignored = total_ignored;
     }
     report.counts = counts;
 }
