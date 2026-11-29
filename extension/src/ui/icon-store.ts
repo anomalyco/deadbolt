@@ -28,11 +28,17 @@ export async function iconSettings(): Promise<IconSettings> {
   return iconSettingsOf(stored)
 }
 
-export async function setIconSetting(which: keyof IconSettings, on: boolean) {
-  await chrome.storage.local.set({ [which === "menu" ? ICONS_MENU_KEY : ICONS_VAULT_KEY]: on }).catch(() => {})
+/** Saves one switch; false when storage refused, so the popup can put it back. */
+export async function setIconSetting(which: keyof IconSettings, on: boolean): Promise<boolean> {
+  try {
+    await chrome.storage.local.set({ [which === "menu" ? ICONS_MENU_KEY : ICONS_VAULT_KEY]: on })
+  } catch {
+    return false
+  }
   // Off in both places: the kept icons go too, and no more are kept.
   const now = await iconSettings()
   if (!now.menu && !now.vault) await clearIcons()
+  return true
 }
 
 /** Calls `changed` whenever either setting changes, from any page. */

@@ -277,10 +277,12 @@ pub fn setting(s: &App, k: &Kit) -> Option<El> {
     Some(
         crate::settings::button(label)
             .on_press(|s: &mut App| {
+                s.focus_row(crate::settings::Row::Command);
                 s.close_settings();
                 s.show_installer();
             })
             .build(k)
-            .key("install"),
+            .key("install")
+            .focusable(false),
     )
 }

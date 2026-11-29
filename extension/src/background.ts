@@ -181,6 +181,12 @@ async function handle(message: ToBackground, sender: chrome.runtime.MessageSende
       return fromExtensionPage(sender, "popup.html") ? saver.savingOn(message.tabId) : false
     case "db:popup-recipe-reset":
       return fromExtensionPage(sender, "popup.html") ? recipes.reset(message.tabId) : false
+    case "db:open-app":
+      if (!fromExtensionPage(sender, "popup.html")) return false
+      return host.openApp().then(
+        () => true,
+        () => false,
+      )
   }
 }
 

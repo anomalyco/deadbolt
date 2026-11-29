@@ -56,7 +56,8 @@ pub fn tier(command: &Command) -> Tier {
         | C::Pair { .. }
         | C::ItemRemove { .. }
         | C::Import { .. }
-        | C::BreachChecksSet { .. } => Tier::Never,
+        | C::BreachChecksSet { .. }
+        | C::SettingsSet { .. } => Tier::Never,
         C::Watch { .. }
         | C::VaultList
         | C::Devices { .. }

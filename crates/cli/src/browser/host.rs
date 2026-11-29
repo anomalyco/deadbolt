@@ -710,6 +710,14 @@ impl Serial {
                 }
                 unlock::prompt(&self.paths, self.open_app).await
             }
+            // Starting the app takes as long as an unlock prompt: same burst.
+            Request::OpenApp => {
+                if !self.unlocks.take(Instant::now()) {
+                    return Err(Refusal::slow_down());
+                }
+                unlock::open(&self.paths, self.open_app).await?;
+                Ok(Body::OpenApp)
+            }
             Request::SaveRecipe {
                 origin,
                 login,

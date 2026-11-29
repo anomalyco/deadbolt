@@ -263,6 +263,26 @@ async fn run(paths: &Paths, launch: &Launch, job: Job) -> Done {
         Job::BreachChecksSet { enabled, seq } => {
             crate::health::set_breach_checks(paths, enabled, seq).await
         }
+        Job::SettingsSet {
+            key,
+            unlock_timeout_secs,
+            lock_on_sleep,
+            clipboard_clear_secs,
+        } => Done::SettingsSet {
+            key,
+            result: status_after(
+                paths,
+                None,
+                Command::SettingsSet {
+                    unlock_timeout_secs,
+                    lock_on_sleep,
+                    clipboard_clear_secs,
+                },
+                false,
+            )
+            .await
+            .map_err(|(failure, _)| failure),
+        },
         Job::Create {
             kind,
             name,

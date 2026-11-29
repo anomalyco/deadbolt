@@ -1131,8 +1131,20 @@ fn lock_state(status: &Status) -> String {
     } else if !status.unlocked {
         "locked".into()
     } else if let Some(secs) = status.locks_in_secs {
-        format!("unlocked (locks in {secs}s)")
+        format!("unlocked (locks in {})", duration_words(secs))
     } else {
         "unlocked".into()
+    }
+}
+
+/// A countdown a person reads: `28799` is `7h 58m`, not `28799s`.
+fn duration_words(secs: u64) -> String {
+    let (hours, minutes, seconds) = (secs / 3600, (secs % 3600) / 60, secs % 60);
+    match (hours, minutes, seconds) {
+        (0, 0, s) => format!("{s}s"),
+        (0, m, 0) => format!("{m}m"),
+        (0, m, s) => format!("{m}m {s}s"),
+        (h, 0, _) => format!("{h}h"),
+        (h, m, _) => format!("{h}h {m}m"),
     }
 }

@@ -25,6 +25,22 @@ fn health_refuses_a_vault_it_would_drop() {
     assert!(err.contains("unknown finding kind"), "{err}");
 }
 
+/// `breaches` prints a value, so `--json` shapes its answer; a report-only
+/// flag is still refused where it would be dropped.
+#[test]
+fn breach_checks_read_as_json() {
+    let a = Device::new();
+    a.run(&["init", "--device-name", "alpha"]);
+    let out = human_health(&a, &["health", "breaches", "status", "--json"]);
+    let value: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(value["breach_checks"], "off", "{out}");
+    let out = human_health(&a, &["health", "breaches", "on", "--json"]);
+    let value: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(value["breach_checks"], "on", "{out}");
+    let err = a.fail(&["health", "--json", "ignore", "GitHub", "weak"]);
+    assert!(err.contains("--json only applies"), "{err}");
+}
+
 #[test]
 fn offline_health_flags_risks_skips_pins_syncs_and_ignores() {
     let a = Device::new();

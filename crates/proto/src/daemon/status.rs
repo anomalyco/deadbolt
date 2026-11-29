@@ -5,6 +5,14 @@ use serde::{Deserialize, Serialize};
 
 use super::CallerInfo;
 
+/// How long a copied secret stays on the clipboard when nothing says
+/// otherwise: `config.toml`'s `clipboard_clear_secs` default.
+pub const DEFAULT_CLIPBOARD_CLEAR_SECS: u64 = 30;
+
+fn default_clipboard_clear_secs() -> u64 {
+    DEFAULT_CLIPBOARD_CLEAR_SECS
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Status {
     pub pid: u32,
@@ -19,6 +27,19 @@ pub struct Status {
     pub unlocked: bool,
     /// Seconds until the idle timeout locks the store.
     pub locks_in_secs: Option<u64>,
+    /// The idle timeout in force: `None` never locks. `Command::SettingsSet`
+    /// changes it, and the daemon applies it to the open vault at once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unlock_timeout_secs: Option<u64>,
+    /// Whether the vault locks when this computer sleeps or its screen locks.
+    #[serde(default)]
+    pub lock_on_sleep: bool,
+    /// Whether opt-in Have I Been Pwned breach checks are on.
+    #[serde(default)]
+    pub breach_checks_enabled: bool,
+    /// How long a copied secret stays on the clipboard, in seconds.
+    #[serde(default = "default_clipboard_clear_secs")]
+    pub clipboard_clear_secs: u64,
     pub device: Option<DeviceInfo>,
     pub vaults: Vec<VaultInfo>,
     pub peers_online: usize,

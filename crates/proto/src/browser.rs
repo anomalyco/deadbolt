@@ -51,7 +51,7 @@ pub const MAX_REPLY: usize = 1024 * 1024;
 
 /// What this host does, in `hello`. The extension offers a feature only when
 /// the host names it.
-pub const CAPABILITIES: [&str; 12] = [
+pub const CAPABILITIES: [&str; 13] = [
     "list",
     "fill",
     "check",
@@ -63,6 +63,7 @@ pub const CAPABILITIES: [&str; 12] = [
     "forms",
     "save-form",
     "unlock-prompt",
+    "open-app",
     "site-recipe",
 ];
 
@@ -177,6 +178,10 @@ pub enum Request {
     /// it's ready, else Deadbolt's own window, where the passphrase is
     /// typed. The browser never asks for the passphrase.
     UnlockPrompt,
+    /// The user clicked "Open Deadbolt" (the popup's, or a state's): bring
+    /// the app's window forward, starting it when it isn't running. Answered
+    /// `open-app` once it's up, or an error when it can't be opened.
+    OpenApp,
     /// Keeps `recipe`, the form the user just taught it on the page
     /// (`deadbolt_core::site::recipe`, JSON of at most 512 bytes and no
     /// values), on the login `ref` names, or with none clears it. Only a
@@ -361,6 +366,8 @@ pub enum Body {
     UnlockPrompt {
         app: bool,
     },
+    /// The answer to `open-app`: Deadbolt's window is up.
+    OpenApp,
     SaveRecipe,
 }
 

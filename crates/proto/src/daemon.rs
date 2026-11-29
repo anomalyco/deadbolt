@@ -77,7 +77,9 @@ pub use site::{
     PasskeyIdentity, PasswordIdentity, SignIn, SiteField, SiteLogin, SitePasskey, SiteStatus,
     SiteValues, Verify,
 };
-pub use status::{DeviceInfo, PeerSync, Status, UpdateInfo, VaultInfo};
+pub use status::{
+    DEFAULT_CLIPBOARD_CLEAR_SECS, DeviceInfo, PeerSync, Status, UpdateInfo, VaultInfo,
+};
 pub use wire::{Answer, Change, ErrorCode, Event, Message, MigratedVault, Reply, Secret};
 
 // `tests.rs` reads these through `super::*`.

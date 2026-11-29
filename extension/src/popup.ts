@@ -26,6 +26,8 @@ let icons: IconSettings = { menu: false, vault: true }
 let settingsOpen = false
 /** The control to give focus back to once the popup has repainted (its data-focus), as a repaint replaces every element. */
 let refocus: string | null = null
+/** Settings just opened: its first control takes focus on the next paint. */
+let focusSettings = false
 /** What a screen reader says as it happens ("Copied the username"); outside #app, so a repaint keeps it. */
 const live = h("p", { class: "sr-only", role: "status", "aria-live": "polite" })
 document.body.append(live)
@@ -90,12 +92,34 @@ function swapIcon(button: HTMLElement, name: "check" | "copy") {
   }, 1400)
 }
 
-// Deadbolt has no URL scheme or host message that opens the app, so "Open
-// Deadbolt" says where to find it instead of launching it.
-function openApp() {
+// "Open Deadbolt" asks the host to bring the app's window forward, starting
+// it when it isn't running (the host's `open-app`). Only a headless or older
+// helper says no: then the popup says where to find it instead.
+/** A click that is still asking: a second one would start a second request. */
+let openingApp = false
+
+async function openApp() {
+  if (openingApp) return
+  openingApp = true
+  announce("Opening Deadbolt.")
+  try {
+    const opened = await send<boolean>({ type: "db:open-app" })
+    if (opened) {
+      window.close()
+      return
+    }
+    showOpenHelp()
+  } finally {
+    openingApp = false
+  }
+}
+
+/** Where to find Deadbolt, said once: the note stays put while it applies. */
+function showOpenHelp() {
+  announce("Open Deadbolt from Applications or Spotlight, or run deadbolt unlock.")
   const help = document.getElementById("open-help")
   if (help) {
-    help.hidden = !help.hidden
+    help.hidden = false
     return
   }
   document.querySelector(".body")?.append(
@@ -169,7 +193,7 @@ function statusBody(status: Status): HTMLElement | null {
 
 function openButton(primary: boolean): HTMLElement {
   const b = h("button", { class: `btn${primary ? " primary" : ""}`, type: "button" }, "Open Deadbolt")
-  b.addEventListener("click", openApp)
+  b.addEventListener("click", () => void openApp())
   return b
 }
 
@@ -272,8 +296,12 @@ function resetLearnedButton(): HTMLElement {
 function settingsButton(): HTMLElement {
   const b = h("button", { class: `icon-button${settingsOpen ? " on" : ""}`, type: "button", title: "Settings", "aria-label": "Settings", "aria-pressed": String(settingsOpen), "data-focus": "settings" }, icon("gear"))
   b.addEventListener("click", () => {
-    settingsOpen = !settingsOpen
-    refocus = "settings"
+    const opening = !settingsOpen
+    settingsOpen = opening
+    // Opening puts the caret in Settings' first control; closing gives the
+    // gear its focus back.
+    refocus = opening ? null : "settings"
+    focusSettings = opening
     void render(true)
   })
   return b
@@ -292,7 +320,7 @@ function paint(reply: PopupReply | null, changed: boolean) {
   const body = settingsOpen ? settingsBody() : (statusBody(status) ?? (reply ? siteBody(reply) : null))
 
   // Status pushes re-render; skip it when nothing visible changed.
-  const key = JSON.stringify([status, reply?.site, reply?.accounts, reply?.unfillable, reply?.error, reply?.offer, reply?.passkey, reply?.savingOff, settingsOpen, icons.vault])
+  const key = JSON.stringify([status, reply?.site, reply?.accounts, reply?.unfillable, reply?.error, reply?.offer, reply?.passkey, reply?.savingOff, settingsOpen, icons.menu, icons.vault])
   if (key === rendered && !changed) return
   const first = rendered === ""
   rendered = key
@@ -300,7 +328,7 @@ function paint(reply: PopupReply | null, changed: boolean) {
   // Locked and not set up already have an Open Deadbolt button.
   const hasOpen = status.state === "locked" || status.state === "not-set-up"
   const open = hasOpen ? null : h("button", { class: "link", type: "button" }, "Open Deadbolt", icon("arrow"))
-  open?.addEventListener("click", openApp)
+  open?.addEventListener("click", () => void openApp())
   const oldBody = root.querySelector<HTMLElement>(".body")
   const oldTop = oldBody?.offsetTop ?? 0
   const body2 = h(
@@ -328,6 +356,11 @@ function paint(reply: PopupReply | null, changed: boolean) {
   // Keyboard focus stays on the button that repainted the popup, not on the page's body.
   if (refocus) root.querySelector<HTMLElement>(`[data-focus="${refocus}"]`)?.focus({ preventScroll: true })
   refocus = null
+  // Settings opens on its first control, so the keys work at once.
+  if (focusSettings) {
+    focusSettings = false
+    root.querySelector<HTMLElement>(".settings input, .settings button")?.focus({ preventScroll: true })
+  }
   // The first paint is at rest. After that, a whole new state is softened:
   // the old one blurs, shrinks and fades out over the new one as it comes in,
   // on the same frame, never waiting for the exit.
@@ -351,6 +384,15 @@ onIconSettings((now) => {
 })
 chrome.runtime.onMessage.addListener((message: StatusChanged) => {
   if (message?.type === "db:status") void render()
+})
+
+// Escape closes Settings and gives the gear its focus back, as Done does.
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape" || !settingsOpen) return
+  event.preventDefault()
+  settingsOpen = false
+  refocus = "settings"
+  void render(true)
 })
 
 // A vault that's slow to answer shows that it's connecting, never an empty popup.

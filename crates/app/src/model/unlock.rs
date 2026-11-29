@@ -76,7 +76,7 @@ impl App {
                         self.on_locked(tx);
                     }
                 } else {
-                    self.touch_id_error = Some(failure.message);
+                    self.touch_id_error = Some(crate::onboarding::sentence(&failure.message));
                 }
             }
         }
