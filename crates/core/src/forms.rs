@@ -2,7 +2,7 @@
 //! origin and perform reauthentication before releasing selected values.
 
 use crate::autofill::value;
-use crate::{Item, ItemId, Vault, VaultId};
+use crate::{FieldType, Item, ItemId, Vault, VaultId};
 
 /// An identity's fields a form may ask for: never its ID numbers or notes.
 pub const IDENTITY_FORM_FIELDS: [&str; 17] = [
@@ -98,7 +98,9 @@ pub fn present(item: &Item) -> Vec<String> {
 pub fn person(item: &Item) -> Option<String> {
     let parts: Vec<&str> = ["given-name", "family-name"]
         .iter()
-        .filter_map(|f| item.fields.get(*f).map(|f| f.value.as_str()))
+        .filter_map(|f| item.fields.get(*f))
+        .filter(|f| f.kind != FieldType::File)
+        .map(|f| f.value.as_str())
         .map(str::trim)
         .filter(|v| !v.is_empty())
         .collect();
@@ -107,8 +109,14 @@ pub fn person(item: &Item) -> Option<String> {
     }
     item.fields
         .get("nickname")
+        .filter(|f| f.kind != FieldType::File)
         .map(|f| f.value.as_str())
-        .or_else(|| item.fields.get("name").map(|f| f.value.as_str()))
+        .or_else(|| {
+            item.fields
+                .get("name")
+                .filter(|f| f.kind != FieldType::File)
+                .map(|f| f.value.as_str())
+        })
         .map(str::to_string)
 }
 
@@ -129,7 +137,12 @@ pub fn summary(item: &Item) -> String {
 
 /// The last four digits of the normalized card number.
 pub fn last_four(item: &Item) -> Option<&str> {
-    let number = item.fields.get("number")?.value.as_str();
+    let number = item
+        .fields
+        .get("number")
+        .filter(|f| f.kind != FieldType::File)?
+        .value
+        .as_str();
     Some(&number[number.len().saturating_sub(4)..])
 }
 
@@ -143,11 +156,17 @@ pub fn title(item: &Item) -> String {
             "{} •••• {}",
             item.fields
                 .get("brand")
+                .filter(|f| f.kind != FieldType::File)
                 .map_or("card", |f| f.value.as_str()),
             last_four(item).unwrap_or_default()
         ),
         "identity" => person(item)
-            .or_else(|| item.fields.get("email").map(|f| f.value.to_string()))
+            .or_else(|| {
+                item.fields
+                    .get("email")
+                    .filter(|f| f.kind != FieldType::File)
+                    .map(|f| f.value.to_string())
+            })
             .unwrap_or_else(|| "identity".into()),
         kind => kind.into(),
     }
@@ -161,7 +180,7 @@ fn billing(vaults: &[&Vault], card: &Item) -> Option<Reference> {
     let id = ItemId::from_bytes(bytes.try_into().ok()?);
     vaults.iter().find_map(|vault| {
         vault
-            .item(&id)
+            .item_without_files(&id)
             .filter(|i| !i.deleted && i.kind == "identity")
             .map(|_| Reference {
                 vault: vault.id(),
@@ -174,43 +193,47 @@ fn billing(vaults: &[&Vault], card: &Item) -> Option<Reference> {
 /// The caller supplies vaults in its usual iteration order for stable ties.
 pub fn list(vaults: &[&Vault], kinds: &[&str]) -> (Vec<Identity>, Vec<Card>) {
     let (mut identities, mut cards) = (Vec::new(), Vec::new());
+    // Each requested kind once, checked before an item is materialized: an
+    // identity or card listing is names, addresses and a last four, so no
+    // other kind's file contents are read or cloned.
+    let mut wanted: Vec<&str> = kinds.to_vec();
+    wanted.sort_unstable();
+    wanted.dedup();
     for vault in vaults {
-        for item in vault
-            .items()
-            .into_iter()
-            .filter(|item| kinds.contains(&item.kind.as_str()))
-        {
-            let item_ref = Reference {
-                vault: vault.id(),
-                item: item.id,
-            };
-            match item.kind.as_str() {
-                "identity" => identities.push(Identity {
-                    item: item_ref,
-                    vault: vault.name().into(),
-                    title: title(&item),
-                    summary: summary(&item),
-                    favorite: item.favorite,
-                    fields: present(&item),
-                }),
-                "card" => cards.push(Card {
-                    item: item_ref,
-                    vault: vault.name().into(),
-                    title: title(&item),
-                    brand: value(&item, "brand").map(str::to_string),
-                    last4: last_four(&item).unwrap_or_default().into(),
-                    expiry: value(&item, "expiry").map(str::to_string),
-                    cardholder: value(&item, "cardholder").map(str::to_string),
-                    billing: billing(vaults, &item),
-                    favorite: item.favorite,
-                    fields: present(&item),
-                }),
-                _ => {}
+        for &kind in &wanted {
+            for item in vault.iter_items_of_kind(kind) {
+                let item_ref = Reference {
+                    vault: vault.id(),
+                    item: item.id,
+                };
+                match item.kind.as_str() {
+                    "identity" => identities.push(Identity {
+                        item: item_ref,
+                        vault: vault.name().into(),
+                        title: title(&item),
+                        summary: summary(&item),
+                        favorite: item.favorite,
+                        fields: present(&item),
+                    }),
+                    "card" => cards.push(Card {
+                        item: item_ref,
+                        vault: vault.name().into(),
+                        title: title(&item),
+                        brand: value(&item, "brand").map(str::to_string),
+                        last4: last_four(&item).unwrap_or_default().into(),
+                        expiry: value(&item, "expiry").map(str::to_string),
+                        cardholder: value(&item, "cardholder").map(str::to_string),
+                        billing: billing(vaults, &item),
+                        favorite: item.favorite,
+                        fields: present(&item),
+                    }),
+                    _ => {}
+                }
             }
         }
     }
-    identities.sort_by_key(|i| (!i.favorite, i.title.to_lowercase(), i.item.item));
-    cards.sort_by_key(|c| (!c.favorite, c.title.to_lowercase(), c.item.item));
+    identities.sort_by_cached_key(|i| (!i.favorite, i.title.to_lowercase(), i.item.item));
+    cards.sort_by_cached_key(|c| (!c.favorite, c.title.to_lowercase(), c.item.item));
     (identities, cards)
 }
 
@@ -317,6 +340,7 @@ pub fn same_number(card: &Item, typed: &str) -> bool {
     let saved = (card.kind == "card" && !card.deleted)
         .then(|| card.fields.get("number"))
         .flatten()
+        .filter(|f| f.kind != FieldType::File)
         .map(|f| f.value.as_str());
     saved.is_some() && crate::autofill::same_password(saved, &typed)
 }

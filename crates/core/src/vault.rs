@@ -525,6 +525,14 @@ impl Vault {
         Some(view::item(*id, state))
     }
 
+    /// One item, including deleted ones, with every file field's contents
+    /// left out: the same projection [`Vault::items_without_files`] makes,
+    /// for a caller that has the id already.
+    pub fn item_without_files(&self, id: &ItemId) -> Option<Item> {
+        let state = self.state.items.get(id).filter(|s| view::known(s))?;
+        Some(view::item_without_files(*id, state))
+    }
+
     /// Closest live item ids on either side of `id`, for unique display prefixes.
     pub fn live_neighbors(&self, id: ItemId) -> [Option<ItemId>; 2] {
         use std::ops::Bound::{Excluded, Unbounded};
@@ -553,9 +561,35 @@ impl Vault {
             .map(|(id, s)| view::item(*id, s))
     }
 
+    /// Live items in id order with every file field's contents left out: a
+    /// listing, tag, health or autofill read wants a document's name and
+    /// size, never its ten megabytes. Materialized one at a time, as
+    /// [`Vault::iter_items`]; [`Vault::item`] gives one item whole.
+    pub fn iter_items_without_files(&self) -> impl Iterator<Item = Item> + '_ {
+        self.state
+            .items
+            .iter()
+            .filter(|(_, s)| view::known(s) && !s.deleted())
+            .map(|(id, s)| view::item_without_files(*id, s))
+    }
+
+    /// Live items of one kind in id order, without file contents: the kind
+    /// is checked before anything is materialized, so every other kind's
+    /// attachments are never cloned at all.
+    pub fn iter_items_of_kind<'a>(&'a self, kind: &'a str) -> impl Iterator<Item = Item> + 'a {
+        self.state
+            .items
+            .iter()
+            .filter(move |(_, s)| {
+                view::known(s) && !s.deleted() && s.kind.winner().is_some_and(|w| w.value == kind)
+            })
+            .map(|(id, s)| view::item_without_files(*id, s))
+    }
+
     /// Live logins for a page's registrable domain or a site sharing its
     /// credentials ([`crate::site::shared`]), in item-id order. Checks
-    /// the URL fields before materializing anything else.
+    /// the URL fields before materializing anything else, and keeps no file
+    /// contents: a fill reads a login's password, username or code.
     pub fn site_logins<'a>(
         &'a self,
         site: &'a crate::site::Site,
@@ -569,7 +603,7 @@ impl Vault {
                     && s.kind.winner().is_some_and(|w| w.value == "login")
                     && site.matches(view::url_values(s))
             })
-            .map(|(id, s)| view::item(*id, s))
+            .map(|(id, s)| view::item_without_files(*id, s))
     }
 
     /// All items that are not deleted, ordered by id.
@@ -577,15 +611,44 @@ impl Vault {
         self.iter_items().collect()
     }
 
+    /// All live items without file contents, ordered by id.
+    pub fn items_without_files(&self) -> Vec<Item> {
+        self.iter_items_without_files().collect()
+    }
+
+    /// The tags of every live item, in id order: a tag list needs no field,
+    /// no label and no item.
+    pub fn iter_tags(&self) -> impl Iterator<Item = BTreeSet<String>> + '_ {
+        self.state
+            .items
+            .iter()
+            .filter(|(_, s)| view::known(s) && !s.deleted())
+            .map(|(_, s)| view::tags(s))
+    }
+
     /// Deleted items, newest first, then by id.
     pub fn deleted(&self) -> Vec<Deleted> {
+        self.deleted_with(true)
+    }
+
+    /// Deleted items without file contents, newest first, then by id: what a
+    /// trash listing shows, and what a restore finds by.
+    pub fn deleted_without_files(&self) -> Vec<Deleted> {
+        self.deleted_with(false)
+    }
+
+    fn deleted_with(&self, files: bool) -> Vec<Deleted> {
         let mut deleted: Vec<Deleted> = self
             .state
             .items
             .iter()
             .filter(|(_, s)| view::known(s) && s.deleted())
             .map(|(id, s)| Deleted {
-                item: view::item(*id, s),
+                item: if files {
+                    view::item(*id, s)
+                } else {
+                    view::item_without_files(*id, s)
+                },
                 at: view::deleted_at(s),
             })
             .collect();

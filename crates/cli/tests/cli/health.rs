@@ -116,6 +116,50 @@ fn offline_health_flags_risks_skips_pins_syncs_and_ignores() {
     assert_eq!(r.counts.weak, 1, "ignore lapsed on password change");
 }
 
+/// Attachments are never part of health: adding a document that holds a
+/// megabyte changes no count, finding or item, and the document itself is
+/// never flagged.
+#[test]
+fn attachments_never_change_the_health_report() {
+    let a = Device::new();
+    a.run(&["init", "--device-name", "alpha"]);
+    let shared = "Vq7#mRz2!pKx9@wLt4&nBe8";
+    for (name, url) in [
+        ("GitHub", "https://github.com"),
+        ("GitLab", "https://gitlab.com"),
+    ] {
+        a.run(&[
+            "new",
+            "login",
+            "--name",
+            name,
+            &format!("url={url}"),
+            "username=alex",
+            &format!("password={shared}"),
+        ]);
+    }
+    let before: deadbolt_proto::daemon::HealthReport =
+        serde_json::from_str(&human_health(&a, &["health", "--json"])).unwrap();
+    assert_eq!(before.counts.reused, 2);
+
+    let scan = a.path("scan.bin");
+    std::fs::write(&scan, vec![7u8; 1024 * 1024]).unwrap();
+    a.run(&[
+        "new",
+        "document",
+        "--name",
+        "Scan",
+        &format!("file={}", scan.display()),
+    ]);
+
+    let json = human_health(&a, &["health", "--json"]);
+    assert!(!json.contains(shared), "never leak secrets");
+    let after: deadbolt_proto::daemon::HealthReport = serde_json::from_str(&json).unwrap();
+    assert_eq!(after.counts, before.counts);
+    assert_eq!(after.items, before.items);
+    assert!(after.items.iter().all(|i| i.label != "Scan"), "{json}");
+}
+
 #[test]
 fn hibp_range_checks_are_opt_in_padded_deduplicated_and_cached() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
