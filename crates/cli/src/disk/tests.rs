@@ -365,3 +365,80 @@ fn the_store_is_private_to_its_user() {
     // wal, local, LOCK}
     assert!(seen >= 11, "{seen} entries");
 }
+
+/// A device whose own state can't be written fails the metadata write, but
+/// only one vault commit is left unanchored: the next attempt reopens and
+/// heals it. A second unanchored commit would be a rollback no reopen can
+/// accept, and the vault would never open again.
+#[cfg(unix)]
+#[test]
+fn a_failed_anchor_commit_heals_instead_of_bricking_the_vault() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (dir, id, _) = vault_with_state();
+    let name = format!("vault/{id}/removed");
+    let store = unlock(dir.path(), b"pass").unwrap();
+    assert_eq!(&**store.meta_get(&name).unwrap().unwrap(), b"[1,2]");
+
+    // The vault's directory stays writable; only the device's is not.
+    let device = dir.path().join(DEVICE);
+    fs::set_permissions(&device, fs::Permissions::from_mode(0o500)).unwrap();
+    for value in [b"[1,2,3]".as_slice(), b"[1,2,3,4]"] {
+        assert!(store.meta_set(&name, value).is_err(), "{value:?}");
+    }
+    fs::set_permissions(&device, fs::Permissions::from_mode(0o700)).unwrap();
+    drop(store);
+
+    // The first commit landed but never got its anchor: a reopen heals it
+    // rather than reporting a rollback, and the vault keeps working.
+    let store = unlock(dir.path(), b"pass").unwrap();
+    assert_eq!(&**store.meta_get(&name).unwrap().unwrap(), b"[1,2,3]");
+    store.meta_set(&name, b"[1,2,3,4]").unwrap();
+    drop(store);
+    let store = unlock(dir.path(), b"pass").unwrap();
+    assert_eq!(&**store.meta_get(&name).unwrap().unwrap(), b"[1,2,3,4]");
+}
+
+#[test]
+fn a_corrupt_activity_log_never_bricks_unlock() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = init_with_params(dir.path(), b"pass", &[1; 32], FAST).unwrap();
+    row(&store, 1, 0, ROOMY);
+    row(&store, 2, 0, ROOMY);
+    drop(store);
+
+    // Flip a byte in the first record with a valid one after it: the chunk
+    // no longer scans, which used to fail every open of the device.
+    let path = dir.path().join(DEVICE).join("activity-0.log");
+    let mut bytes = fs::read(&path).unwrap();
+    bytes[20] ^= 1;
+    fs::write(&path, &bytes).unwrap();
+
+    let store = unlock(dir.path(), b"pass").unwrap();
+    assert!(store.activity_list(0, None, 10).unwrap().rows.is_empty());
+    // New rows go to a fresh chunk; the damaged one is skipped, not fatal.
+    row(&store, 3, 0, ROOMY);
+    assert_eq!(rows(&store), ["3"]);
+    drop(store);
+    let store = unlock(dir.path(), b"pass").unwrap();
+    assert_eq!(rows(&store), ["3"]);
+}
+
+/// The store never makes a symbolic link into a private directory: the
+/// chmod would widen its target.
+#[cfg(unix)]
+#[test]
+fn a_symlinked_store_directory_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("target");
+    fs::create_dir(&target).unwrap();
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
+    let link = dir.path().join("data");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+
+    assert!(init_with_params(&link, b"pass", &[7; 32], FAST).is_err());
+    let mode = fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o755, "the link's target was left alone");
+}

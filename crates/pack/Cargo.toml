@@ -17,6 +17,12 @@ getrandom = "0.4"
 thiserror = "2.0"
 zeroize = "1.9"
 
+# `FsBlocks` syncs through `deadbolt-os`: a real `F_FULLFSYNC` on Apple
+# platforms, and files opened without following a symbolic link. Absent on
+# wasm32, which has no file system.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+deadbolt-os = { path = "../os" }
+
 [target.'cfg(all(target_family = "wasm", target_os = "unknown"))'.dependencies]
 getrandom = { version = "0.4", features = ["wasm_js"] }
 

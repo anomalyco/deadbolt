@@ -1,8 +1,13 @@
 //! [`FsBlocks`]: a vault directory on a real file system.
 //!
 //! - Create is `O_CREAT | O_EXCL` (`create_new`), append is `O_APPEND`, and
-//!   both `sync_all` before returning (W2), then sync the directory on Unix
-//!   so the new name is durable too.
+//!   both sync through `deadbolt_os::fs::sync_file` before returning (W2:
+//!   `F_FULLFSYNC` on Apple platforms, where `fsync` alone can stay in the
+//!   drive's cache), then sync the directory on Unix so the new name is
+//!   durable too.
+//! - On Unix every file is opened with `O_NOFOLLOW` and no directory below
+//!   the root may be a symbolic link: a link where a vault's name belongs is
+//!   someone else's file, never read or written through.
 //! - On Windows, Rust opens files with `FILE_SHARE_READ | FILE_SHARE_WRITE |
 //!   FILE_SHARE_DELETE`, so a reader's open handle never blocks the writer
 //!   deleting an old generation, and names are never reused (W6).
@@ -71,20 +76,48 @@ impl FsBlocks {
         check_name(name)?;
         let mut path = self.root.clone();
         path.extend(name.split('/'));
+        // `O_NOFOLLOW` covers only the last component, so a linked `blob/`
+        // or `outbox/` would still send a read, append or delete wherever it
+        // points. Every operation (not just the ones that create) refuses one.
+        #[cfg(unix)]
+        if let Some(dir) = path.parent()
+            && dir != self.root
+        {
+            refuse_symlink(dir, name)?;
+        }
         Ok(path)
     }
 
     /// The directory a new file goes in, created (and made durable) if needed.
+    /// A directory below the root that is a symbolic link is refused: writing
+    /// through it would put a vault's bytes wherever it points.
     fn parent_of(&self, path: &Path, name: &str) -> Result<PathBuf> {
         let dir = path
             .parent()
             .map_or_else(|| self.root.clone(), Path::to_path_buf);
-        if dir != self.root && !dir.is_dir() {
-            create_dirs(&dir).map_err(io_error(name))?;
-            sync_dir(&self.root, name)?;
+        if dir != self.root {
+            #[cfg(unix)]
+            refuse_symlink(&dir, name)?;
+            if !dir.is_dir() {
+                create_dirs(&dir).map_err(io_error(name))?;
+                sync_dir(&self.root, name)?;
+            }
         }
         Ok(dir)
     }
+}
+
+/// Refuses a directory below the root that is a symbolic link: a vault's
+/// bytes belong inside the vault, never wherever a link points.
+#[cfg(unix)]
+fn refuse_symlink(dir: &Path, name: &str) -> Result<()> {
+    if fs::symlink_metadata(dir).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return Err(Error::Io {
+            name: name.to_owned(),
+            source: io::Error::other("refusing a symbolic link"),
+        });
+    }
+    Ok(())
 }
 
 impl Blocks for FsBlocks {
@@ -94,7 +127,7 @@ impl Blocks for FsBlocks {
     fn create_new(&self, name: &str, bytes: &[u8]) -> Result<()> {
         let path = self.path(name)?;
         let dir = self.parent_of(&path, name)?;
-        let mut file = match new_file().write(true).create_new(true).open(&path) {
+        let mut file = match open_new(&path) {
             Ok(file) => file,
             Err(err) if err.kind() == ErrorKind::AlreadyExists => {
                 return Err(Error::AlreadyExists {
@@ -103,7 +136,10 @@ impl Blocks for FsBlocks {
             }
             Err(err) => return Err(io_error(name)(err)),
         };
-        if let Err(err) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+        if let Err(err) = file
+            .write_all(bytes)
+            .and_then(|()| deadbolt_os::fs::sync_file(&file))
+        {
             drop(file);
             // Don't leave a half-written file behind a failed (not crashed)
             // write. If this fails too, the next open treats the leftover as a
@@ -116,19 +152,18 @@ impl Blocks for FsBlocks {
 
     fn append_sync(&self, name: &str, bytes: &[u8]) -> Result<u64> {
         let path = self.path(name)?;
-        let (mut file, created) = match OpenOptions::new().append(true).open(&path) {
+        let (mut file, created) = match open_append(&path, false) {
             Ok(file) => (file, false),
             Err(err) if err.kind() == ErrorKind::NotFound => {
                 self.parent_of(&path, name)?;
-                let file = new_file().append(true).create(true).open(&path);
-                (file.map_err(io_error(name))?, true)
+                (open_append(&path, true).map_err(io_error(name))?, true)
             }
             Err(err) => return Err(io_error(name)(err)),
         };
         let offset = file.metadata().map_err(io_error(name))?.len();
         if let Err(err) = self
             .write_append(&mut file, bytes)
-            .and_then(|()| file.sync_all())
+            .and_then(|()| deadbolt_os::fs::sync_file(&file))
         {
             drop(file);
             // A failed (not crashed) append mustn't leave part of a record
@@ -138,10 +173,10 @@ impl Blocks for FsBlocks {
             // on Windows). If that fails too, the caller still sees the
             // write's own error, and the next writer's open cuts the junk off
             // as a torn tail.
-            let _rollback = OpenOptions::new()
-                .write(true)
-                .open(&path)
-                .and_then(|file| file.set_len(offset).and_then(|()| file.sync_all()));
+            let _rollback = open_write(&path).and_then(|file| {
+                file.set_len(offset)
+                    .and_then(|()| deadbolt_os::fs::sync_file(&file))
+            });
             return Err(io_error(name)(err));
         }
         if created {
@@ -154,7 +189,10 @@ impl Blocks for FsBlocks {
     }
 
     fn open_read(&self, name: &str) -> Result<FsReader> {
-        let file = File::open(self.path(name)?).map_err(io_error(name))?;
+        let path = self.path(name)?;
+        let mut options = OpenOptions::new();
+        options.read(true);
+        let file = deadbolt_os::fs::open_no_follow(&mut options, &path).map_err(io_error(name))?;
         Ok(FsReader {
             name: name.to_owned(),
             file: Mutex::new(file),
@@ -165,6 +203,11 @@ impl Blocks for FsBlocks {
         let (dir, file_prefix) = split_prefix(prefix)?;
         let mut path = self.root.clone();
         path.extend(dir.split('/').filter(|part| !part.is_empty()));
+        // A linked directory would list someone else's files as the vault's.
+        #[cfg(unix)]
+        if path != self.root {
+            refuse_symlink(&path, prefix)?;
+        }
         let entries = match fs::read_dir(&path) {
             Ok(entries) => entries,
             Err(err) if err.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
@@ -203,10 +246,7 @@ impl Blocks for FsBlocks {
     }
 
     fn truncate_tail(&self, name: &str, len: u64) -> Result<()> {
-        let file = OpenOptions::new()
-            .write(true)
-            .open(self.path(name)?)
-            .map_err(io_error(name))?;
+        let file = open_write(&self.path(name)?).map_err(io_error(name))?;
         if len > file.metadata().map_err(io_error(name))?.len() {
             return Err(Error::InvalidTruncate {
                 name: name.to_owned(),
@@ -214,17 +254,14 @@ impl Blocks for FsBlocks {
             });
         }
         file.set_len(len)
-            .and_then(|()| file.sync_all())
+            .and_then(|()| deadbolt_os::fs::sync_file(&file))
             .map_err(io_error(name))
     }
 
     fn try_lock_writer(&self) -> Result<FsLock> {
-        let file = new_file()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(self.root.join(LOCK))
+        let mut options = new_file();
+        options.read(true).write(true).create(true).truncate(false);
+        let file = deadbolt_os::fs::open_no_follow(&mut options, &self.root.join(LOCK))
             .map_err(io_error(LOCK))?;
         // A lock stays held for a moment after its writer drops it while a
         // child process spawned elsewhere in this process still has the
@@ -311,6 +348,27 @@ fn new_file() -> OpenOptions {
     options
 }
 
+/// Creates a file that must not exist yet, and never follows a link.
+fn open_new(path: &Path) -> io::Result<File> {
+    let mut options = new_file();
+    options.write(true).create_new(true);
+    deadbolt_os::fs::open_no_follow(&mut options, path)
+}
+
+/// Opens a file for appending, creating it (and its parent) if `create`.
+fn open_append(path: &Path, create: bool) -> io::Result<File> {
+    let mut options = new_file();
+    options.append(true).create(create);
+    deadbolt_os::fs::open_no_follow(&mut options, path)
+}
+
+/// Opens an existing file for writing, and never follows a link.
+fn open_write(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.write(true);
+    deadbolt_os::fs::open_no_follow(&mut options, path)
+}
+
 /// Creates `dir` and any missing parents: `0700` on Unix.
 fn create_dirs(dir: &Path) -> io::Result<()> {
     let mut builder = fs::DirBuilder::new();
@@ -324,7 +382,7 @@ fn create_dirs(dir: &Path) -> io::Result<()> {
 #[cfg(unix)]
 fn sync_dir(dir: &Path, name: &str) -> Result<()> {
     File::open(dir)
-        .and_then(|dir| dir.sync_all())
+        .and_then(|dir| deadbolt_os::fs::sync_file(&dir))
         .map_err(io_error(name))
 }
 

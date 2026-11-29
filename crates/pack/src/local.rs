@@ -352,11 +352,12 @@ pub fn peek_slots<B: Blocks>(blocks: &B) -> Result<Option<Vec<u8>>> {
 /// is the single writer: once a state is accepted, torn or unreadable files
 /// above it and superseded files below it are deleted.
 ///
-/// With no state on disk and nothing anchored: `Ok(None)` when there are no
-/// files, or only torn ones (a first commit cut short, deleted here so the
-/// next commit succeeds); [`Error::Decrypt`] when a complete file fails
-/// authentication (a wrong root), and [`Error::CorruptLocal`] for any other
-/// damaged file, both leaving every file in place.
+/// With nothing decoded, a file that is there but won't open is reported as
+/// what it is: [`Error::Decrypt`] when a complete file fails authentication
+/// (a wrong root), [`Error::CorruptLocal`] for other damage. Both leave every
+/// file in place, anchor or not. With no file at all, a newer anchor is
+/// [`Error::RollbackDetected`]; otherwise this is `Ok(None)`, clearing only
+/// torn files (a first commit cut short) so the next commit succeeds.
 pub fn open<B: Blocks, A: RollbackAnchor>(
     blocks: &B,
     anchor: &A,
@@ -392,14 +393,20 @@ pub fn open<B: Blocks, A: RollbackAnchor>(
         }
     }
     let Some(disk) = newest else {
-        return match (anchor.load()?, failure) {
-            (Some(token), _) => Err(Error::RollbackDetected {
+        // A complete file that won't open (a wrong root, a damaged file) is
+        // the specific answer, and it stays on disk for inspection: blaming
+        // a rollback instead would hide what happened and throw away the one
+        // file that can still say it. Only with nothing unreadable is a
+        // newer anchor a rollback the disk can prove.
+        if let Some(err) = failure {
+            return Err(err);
+        }
+        return match anchor.load()? {
+            Some(token) => Err(Error::RollbackDetected {
                 disk: None,
                 anchor: token.commit_seq,
             }),
-            // A complete file that won't open: never a reason to delete it.
-            (None, Some(err)) => Err(err),
-            (None, None) => {
+            None => {
                 for seq in torn {
                     blocks.delete(&local_sealed(seq))?;
                 }
