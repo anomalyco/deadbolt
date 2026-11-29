@@ -44,7 +44,7 @@ import { learning } from "./learn"
 import { deepActiveElement, eventTarget, markOwnHost } from "./shadow"
 import {
   boxNow, corner, covered, formOf, frameAround, frameStyle, GESTURE_WINDOW_MS, hostTag, important, isControl,
-  MAX_RAISES, MENU_CAPTION, MENU_CHROME, MENU_MARGIN, MENU_MIN_WIDTH, MENU_ROW, menuPlace, modalAround, pageAccount, PILL_MAX,
+  labelTop, MAX_RAISES, MENU_CHROME, MENU_MARGIN, MENU_MIN_WIDTH, MENU_ROW, menuGap, menuPlace, modalAround, pageAccount, PILL_MAX,
   RADIUS, REVEAL_LATEST_MS, SAVE_CAP_MS, SAVE_GUESS, SAVE_LOAD_MS, send, SHADOW, unzoom, within,
   type AnchorBox, type MenuSide, type Rect,
 } from "./inline/dom"
@@ -55,6 +55,8 @@ import {
   clearTileTimer, framedGone, getFramedFor, onFrameScroll, pointAtProvider, pointAtTile, trackFramed,
 } from "./inline/framed"
 import { createPlacementGuard } from "./inline/guard"
+import { CHIP, CURTAIN_MS, REDUCED_CURTAIN_MS, union, type CurtainPlan } from "../ui/curtain"
+import { fieldChip, type FieldChip } from "./inline/chip"
 
 export { markSubmitted, noteSubmitGesture, send }
 
@@ -93,9 +95,21 @@ let token: string | null = null
 let port: MessagePort | null = null
 let raf = 0
 let menuHeight = 0
-/** A login field's list goes above it when there's room (see menuPlace); the side it took stays while it fits. */
-let preferAbove = false
+/** The list's gap to its field, measured as it opens (see menuGap). */
+let gap = 0
+/** The side of its field the list took (see menuPlace): it stays there while it fits. */
 let side: MenuSide | null = null
+/**
+ * A pick's curtain tuck (ui/curtain.ts): asked for by the frame (db:curtain-lift),
+ * then planned and handed to it, then on (the host still on the plan's union),
+ * till the chip lands. `at` is where the field was when it was planned: the
+ * host follows only the field's scrolling from there. A size the frame asks
+ * for meanwhile waits for the landing (`later`).
+ */
+let lift = false
+/** Where a pick's chip rests on the field, read as the list opens (see fieldChip). */
+let chipAt: FieldChip | null = null
+let curtain: { plan: CurtainPlan; on: boolean; at: { left: number; top: number }; timer?: ReturnType<typeof setTimeout>; later?: () => void } | null = null
 let raises = 0
 /** Set while Deadbolt itself hides and shows the host. */
 let raising = false
@@ -171,6 +185,8 @@ const fillHost = {
   closeMenu: () => closeMenu(),
   clearGesture: () => { lastGestureAt = 0 },
   pillSettled,
+  // The chip's frame shows a waiting ring only while the values are still on their way (menu.ts pick).
+  filling: () => port?.postMessage({ type: "db:filling" }),
   ownPill,
   openPill: (el: FormControl, t: string) => openMenu(el, t, 0, "pill"),
 }
@@ -220,23 +236,34 @@ function targetRect(): Rect | null {
   // The saved pill stays in the same corner. A pill for a frame's field sits
   // on where the field shows (anchorBox), out of sight while the frame's
   // fields are checked (see hold).
-  if (mode === "pill" && !anchor && !anchorBox) return corner(Math.min(wanted.width || 180, 320), 32)
+  if (mode === "pill" && !anchor && !anchorBox) return corner(Math.min(wanted.width || 180, 320), CHIP.height)
   const r = anchor ? anchor.getBoundingClientRect() : boxNow(anchorBox)
   if (!r) return null
+  if (curtain) {
+    // The tuck holds still where it was planned, moving only as its field scrolls (see curtain).
+    const box = curtain.on ? curtain.plan.union : curtain.plan.menu
+    return { ...box, left: box.left + r.left - curtain.at.left, top: box.top + r.top - curtain.at.top }
+  }
   if (mode === "pill") {
-    // On the field, at its end: beside the text the user sees being filled, not over the next field.
-    const height = 32
-    const width = Math.min(wanted.width || 140, 260)
-    const inside = r.width >= width + 48
-    const left = inside ? r.right - width - (r.height - height) / 2 : Math.min(r.right + 6, innerWidth - width - 4)
+    // On the field, at its end: beside the text the user sees being filled,
+    // not over the next field. Inset from the field's corner as much as it
+    // is from its top, so its corner is concentric with the field's.
+    // Clear of a button at the field's end, centred on the field as it is now.
+    // The field's own button and ground, read once: the pill's place is the
+    // same on every frame of the spring, and a frame's field has neither.
+    const at = (chipAt ??= fieldChip(anchor, r))
+    const height = at.height
+    const inside = at.maxWidth >= 72
+    const width = Math.min(wanted.width || 140, PILL_MAX.width, inside ? at.maxWidth : PILL_MAX.width)
+    const left = inside ? r.right - width - at.end : Math.min(r.right + 6, innerWidth - width - 4)
     return { left, top: r.top + (r.height - height) / 2, width, height }
   }
   // As wide as the field (or the frame's box), left-aligned with it, within
-  // the viewport; a login list above the field, clear of the browser's own
-  // autofill list below it (see menuPlace).
+  // the viewport; below the field, above it only when it can't fit there,
+  // and then over its label too (see menuPlace).
   const width = Math.min(Math.max(r.width, MENU_MIN_WIDTH), innerWidth - 2 * MENU_MARGIN)
   const left = Math.min(Math.max(MENU_MARGIN, r.left), innerWidth - width - MENU_MARGIN)
-  const placed = menuPlace(r, menuHeight, innerHeight, preferAbove, side, preferAbove ? fieldsUnder(left, width) : [])
+  const placed = menuPlace(r, menuHeight, innerHeight, { was: side, gap, label: labelTop(anchor), others: fieldsUnder(left, width) })
   side = placed.side
   return { left, top: placed.top, width, height: menuHeight }
 }
@@ -292,20 +319,25 @@ function position() {
     // Held, it isn't drawn at all: it may sit on a frame's field being checked (see hold).
     display: held ? "none" : "block",
     "z-index": "2147483647",
-    ...(closing ? { "pointer-events": "none" } : {}),
+    // While it fades out, and through a tuck, it lets clicks through: the
+    // tuck's box is padded round the list and the chip, over the field's own
+    // buttons, and nothing of it is the user's to press.
+    ...(closing || curtain?.on ? { "pointer-events": "none" } : {}),
   })
   guard.afterStyleWrite()
   // While it fades out it lets clicks through (and anything under it would
-  // read as a cover): only a surface still in use goes back on top.
-  if (!closing && !held && covered(host)) raise()
+  // read as a cover): only a surface still in use goes back on top. The
+  // tuck's padded box covers the field round it by design, so it never
+  // counts as covered while it plays.
+  if (!closing && !held && !curtain?.on && covered(host)) raise()
   if (host) raf = requestAnimationFrame((time) => inFrame(time, position))
 }
 
 /**
  * Opens the surface: under `el` with the account list, or with no field, the
- * save offer. `captioned` for an identity or card list, which says where a pick goes.
+ * save offer.
  */
-function openMenu(el: FormControl | null, t: string, rows: number, as: SurfaceMode = "accounts", at?: Box, captioned = false) {
+function openMenu(el: FormControl | null, t: string, rows: number, as: SurfaceMode = "accounts", at?: Box) {
   closeMenu()
   anchor = el
   anchorOwner = el instanceof HTMLInputElement ? ownerOf(el) : null
@@ -318,12 +350,12 @@ function openMenu(el: FormControl | null, t: string, rows: number, as: SurfaceMo
   for (const s of Object.values(offset)) s.jump(0)
   lastTarget = null
   const shown = Math.min(Math.max(rows, 1), 5)
-  menuHeight = shown * MENU_ROW + MENU_CHROME + (captioned ? MENU_CAPTION : 0)
-  // An identity or card list stays below its field; a login list goes above.
-  // Not for a frame's field: this page can't see the frame's other fields,
-  // which a list above might cover (see fieldsUnder).
-  preferAbove = as === "accounts" && !captioned && !!el
+  menuHeight = shown * MENU_ROW + MENU_CHROME
+  gap = menuGap(el)
   side = null
+  lift = false
+  curtain = null
+  chipAt = null
   raises = 0
   const box = (host = document.createElement(hostTag()))
   box.setAttribute("popover", "manual")
@@ -372,7 +404,7 @@ function openMenu(el: FormControl | null, t: string, rows: number, as: SurfaceMo
     // frame itself stays opaque and still while the visibility dwell runs.
     const r = anchor ? anchor.getBoundingClientRect() : boxNow(anchorBox)
     const origin = !r || (lastTarget?.top ?? r.bottom) >= r.bottom ? "top left" : "bottom left"
-    port?.postMessage(cornerOffer ? { type: "db:reveal", corner: true } : { type: "db:reveal", origin })
+    port?.postMessage(cornerOffer ? { type: "db:reveal", corner: true } : { type: "db:reveal", origin, ...pillGeometry() })
     const radius = cornerOffer ? SAVE_GUESS.height / 2 : RADIUS
     const shadow = document.createElement("div")
     shadow.style.cssText = `all:initial;position:absolute;inset:0;border-radius:${radius}px;box-shadow:${SHADOW()};pointer-events:none;${cornerOffer ? "" : `transform-origin:${origin};`}`
@@ -395,7 +427,8 @@ function openMenu(el: FormControl | null, t: string, rows: number, as: SurfaceMo
     const restore = () => {
       revealAnim = null
       shadow.remove()
-      if (frame === f) f.style.boxShadow = SHADOW()
+      // Mid-tuck the frame draws its own shadows (see curtainOn).
+      if (frame === f && !curtain?.on) f.style.boxShadow = SHADOW()
     }
     revealAnim = anim
     anim.finished.then(restore, restore)
@@ -414,6 +447,8 @@ let revealTimer: ReturnType<typeof setTimeout> | undefined
  */
 function resize(height: number, width: number | undefined, next: SurfaceMode | undefined) {
   if (next !== undefined && next !== mode && next !== "pill") return
+  // Mid-tuck, the host holds still: the frame's new size waits for the landing.
+  if (curtain) return void (curtain.later = () => resize(height, width, next))
   const changed = next !== undefined && next !== mode
   const first = wanted.height === 0
   if (changed) mode = next!
@@ -428,6 +463,8 @@ function resize(height: number, width: number | undefined, next: SurfaceMode | u
   }
   reveal?.()
   if (same || !lastTarget) return
+  // A pick from the list: the curtain tuck, not the frame folding.
+  if (changed && lift && startCurtain()) return
   // The offer's first size isn't a change anyone made: it lands there.
   if (first && (mode === "save" || mode === "signin")) return void (lastTarget = targetRect())
   retarget(changed ? MENU_MOTION.frameMode : MENU_MOTION.frameSize)
@@ -441,7 +478,7 @@ function resize(height: number, width: number | undefined, next: SurfaceMode | u
       springs: { left: offset.left.snapshot(), top: offset.top.snapshot(), width: offset.width.snapshot(), height: offset.height.snapshot() },
     })
   if (changed && frame) {
-    const radius = (targetRect()?.height ?? 2 * RADIUS) / 2
+    const radius = pillRadius()
     const anim = frame.animate([{ borderRadius: getComputedStyle(frame).borderRadius }, { borderRadius: `${radius}px` }], { ...timing(MENU_MOTION.frameMode), fill: "forwards" })
     anim.finished.then(
       () => {
@@ -453,6 +490,89 @@ function resize(height: number, width: number | undefined, next: SurfaceMode | u
   }
 }
 
+/** The pill's corner: 6px, scaled down with it on a short field (see chipHeight). */
+const pillRadius = () => (CHIP.radius * (targetRect()?.height ?? CHIP.height)) / CHIP.height
+
+/** The chip's place on the field, for the frame to size and tint its pill by (db:reveal). */
+function pillGeometry(): { pillHeight: number; pillMax: number; pillTone?: string } {
+  const r = anchor ? anchor.getBoundingClientRect() : boxNow(anchorBox)
+  chipAt = r ? fieldChip(anchor, r) : null
+  if (!chipAt) return { pillHeight: CHIP.height, pillMax: PILL_MAX.width }
+  // Room for the words: a field too narrow to hold them keeps the pill at its
+  // own widest and lets it out past the field's end instead of squeezing.
+  const max = chipAt.maxWidth >= 72 ? Math.min(PILL_MAX.width, chipAt.maxWidth) : PILL_MAX.width
+  return { pillHeight: chipAt.height, pillMax: max, ...(chipAt.tone ? { pillTone: chipAt.tone } : {}) }
+}
+
+/**
+ * The frame lifted its picked row (db:curtain-lift) and now asks to be a
+ * pill: plan the tuck from where the list is, where the field is and where
+ * the chip will rest, and hand the plan to the frame. The host stays on the
+ * list till the frame is ready (db:curtain-ready, see curtainOn).
+ */
+function startCurtain(): boolean {
+  lift = false
+  const r = anchor ? anchor.getBoundingClientRect() : boxNow(anchorBox)
+  const chip = targetRect()
+  if (!r || !chip || !written || !port || !frame) return false
+  const menu = { ...written }
+  const plan: CurtainPlan = {
+    menu,
+    field: { left: r.left, top: r.top, width: r.width, height: r.height },
+    chip,
+    union: union(menu, chip, { width: innerWidth, height: innerHeight }),
+    side: side ?? "below",
+    reduced: reducedMotion(),
+  }
+  for (const s of Object.values(offset)) s.jump(0)
+  curtain = { plan, on: false, at: { left: r.left, top: r.top } }
+  lastTarget = targetRect()
+  port.postMessage({ type: "db:curtain", plan })
+  // A frame that never answers lands anyway.
+  curtain.timer = setTimeout(endCurtain, 400)
+  return true
+}
+
+/**
+ * The frame is ready: the host takes the union box, with no shadow or
+ * corner of its own (the frame draws the list's and the chip's), and the
+ * frame plays the tuck on its own clock from its resize.
+ */
+function curtainOn() {
+  if (!curtain || curtain.on) return
+  clearTimeout(curtain.timer)
+  curtain.on = true
+  revealAnim?.cancel()
+  if (frame) {
+    frame.style.boxShadow = "none"
+    frame.style.borderRadius = "0"
+  }
+  cancelAnimationFrame(raf)
+  position()
+  if (curtain) curtain.timer = setTimeout(endCurtain, curtain.plan.reduced ? REDUCED_CURTAIN_MS : CURTAIN_MS)
+}
+
+/** The chip has landed: the host jumps onto it and takes its corner and shadow, and the frame lays out the pill. */
+function endCurtain() {
+  if (!curtain) return
+  clearTimeout(curtain.timer)
+  const later = curtain.later
+  curtain = null
+  // The frame's own clock may still be short of the landing (a throttled tab):
+  // it stops its tuck here, on the chip's place, rather than waiting its way out.
+  port?.postMessage({ type: "db:curtain-end" })
+  lastTarget = targetRect()
+  if (frame) {
+    frame.style.borderRadius = `${pillRadius()}px`
+    frame.style.boxShadow = SHADOW()
+  }
+  if (host) {
+    cancelAnimationFrame(raf)
+    position()
+  }
+  later?.()
+}
+
 /**
  * Fades the surface out, then removes it. `travel`: a saved login leaves
  * toward the toolbar button at the top right, where it now lives.
@@ -461,6 +581,9 @@ function leave(travel = false) {
   if (closing) return
   if (!host || !frame) return closeMenu()
   closing = true
+  // Left mid-tuck: the tuck's timer mustn't land a surface that's going.
+  clearTimeout(curtain?.timer)
+  curtain = null
   revealAnim?.cancel()
   const f = frame
   const done = () => {
@@ -516,6 +639,9 @@ export const menuHost = (): HTMLElement | null => host
 
 export function closeMenu(refocus = false, dismissed = false) {
   cancelAnimationFrame(raf)
+  clearTimeout(curtain?.timer)
+  curtain = null
+  lift = false
   stopResume()
   guard.reset()
   reveal = null
@@ -593,7 +719,7 @@ function pillSettled(ms: number): Promise<void> {
   const until = performance.now() + ms
   return new Promise((resolve) => {
     const check = () => {
-      const still = mode === "pill" && Object.values(offset).every((s) => Math.abs(s.value - s.target) < 1) && ownPill() !== null
+      const still = mode === "pill" && !curtain && Object.values(offset).every((s) => Math.abs(s.value - s.target) < 1) && ownPill() !== null
       if (still || !host || performance.now() > until) return resolve()
       requestAnimationFrame(check)
     }
@@ -684,7 +810,7 @@ async function maybeOpenForms(el: FormControl, how: Asked) {
     const roles = [...new Set(sectionFields(state.formFields(), f.section, f.kind).filter(fillsNow).map((x) => x.role))]
     const reply = await send<QueryReply>({ type: "db:forms-query", kind: f.kind, form: state.formsForm(), section: f.section, roles, explicit, ...(box ? { box } : {}) })
     if (!reply?.rows) emptyUntil.set(el, Date.now() + 15_000)
-    else if (isTop && reply.token && deepActiveElement() === el) openMenu(el, reply.token, reply.rows, "accounts", undefined, true)
+    else if (isTop && reply.token && deepActiveElement() === el) openMenu(el, reply.token, reply.rows, "accounts")
   })().finally(() => (querying = null))
 }
 
@@ -864,6 +990,9 @@ function onPortMessage(e: MessageEvent<{ type?: unknown; travel?: unknown; count
     return
   }
   if (e.data?.type === "db:surface-done") return leave(e.data.travel === true)
+  // A pick's tuck (see startCurtain): the frame lifted its row, then is ready to play it.
+  if (e.data?.type === "db:curtain-lift") return void (lift = mode === "accounts" && (!!anchor || !!anchorBox))
+  if (e.data?.type === "db:curtain-ready") return curtainOn()
   // The offer changing shape (pill, card, dot): its corners follow its frame's size.
   if (e.data?.type === "db:radius" && mode === "save" && frame && typeof e.data.radius === "number") return roundTo(Math.min(Math.max(e.data.radius, 0), 20))
   if (e.data?.type !== "db:matches" || mode !== "accounts" || !anchor || e.data.count !== 0) return
@@ -893,7 +1022,10 @@ function onMenuReady(event: MessageEvent<{ type?: unknown }>) {
   // The frame's own word that its pill or offer is done, over the channel only it and this script hold.
   port.onmessage = onPortMessage
   guard.tellGeometry()
-  if (!reveal) port.postMessage(mode === "save" || mode === "signin" ? { type: "db:reveal", corner: true } : { type: "db:reveal" })
+  // Before the token, so the frame knows the field it's on before it lays
+  // anything out (a notice pill sizes and tints itself by it).
+  if (mode !== "save" && mode !== "signin") port.postMessage({ type: "db:pill-geometry", ...pillGeometry() })
+  if (!reveal) port.postMessage(mode === "save" || mode === "signin" ? { type: "db:reveal", corner: true } : { type: "db:reveal", ...pillGeometry() })
   // Typed before the frame was ready: narrow it now.
   const typed = anchor && mode === "accounts" && anchor.value && typedSinceOpen ? anchor.value : ""
   if (typed) port.postMessage({ type: "db:filter", query: typed.slice(0, 200) })
@@ -993,7 +1125,7 @@ export function initMenu(page: PageState) {
         approvedForms(formsStateOf(state), String(message.approval)).then((boxes) => respond(boxes ? { boxes } : null), () => respond(null))
         return true
       case "db:open-at":
-        return void respond(openAt(String(message.token), Number(message.rows), message.box, message.mode === "pill" ? "pill" : "accounts", message.captioned === true))
+        return void respond(openAt(String(message.token), Number(message.rows), message.box, message.mode === "pill" ? "pill" : "accounts"))
       case "db:move-at":
         return void respond(moveAt(String(message.token), message.box))
       case "db:hold":
@@ -1057,13 +1189,13 @@ export function initMenu(page: PageState) {
 /**
  * The menu for a field in a frame below, at `box` in this page (see
  * Autofill.query and Forms.query), or a session step's pill on it (`as`
- * "pill", see Autofill.fill). `captioned` for an identity or card list. Top page only.
+ * "pill", see Autofill.fill). Top page only.
  */
-function openAt(t: string, rows: number, box: Box, as: "accounts" | "pill", captioned: boolean): boolean {
+function openAt(t: string, rows: number, box: Box, as: "accounts" | "pill"): boolean {
   if (!isTop || document.hidden || (host && (mode === "save" || as === "pill"))) return false
   if (as === "accounts" && !(Number.isFinite(rows) && rows >= 1)) return false
   if (!box || ![box.left, box.top, box.right, box.bottom].every(Number.isFinite)) return false
-  openMenu(null, t, as === "pill" ? 0 : rows, as, box, captioned)
+  openMenu(null, t, as === "pill" ? 0 : rows, as, box)
   return true
 }
 

@@ -11,6 +11,7 @@ import { learning } from "../learn"
 import type { PageState } from "../inline"
 import { GONE_COUNTS_MS } from "./dom"
 import { framedGone } from "./framed"
+import { sweep } from "../sweep"
 
 export interface FillHost {
   state(): PageState
@@ -20,6 +21,8 @@ export interface FillHost {
   closeMenu(): void
   clearGesture(): void
   pillSettled(ms: number): Promise<void>
+  /** A pick's values are here (Touch ID and the host are done): its chip has nothing more to wait for. */
+  filling(): void
   ownPill(): Element | null
   openPill(el: FormControl, token: string): void
 }
@@ -52,6 +55,7 @@ export async function applyFill(h: FillHost, message: Extract<ToContent, { type:
   // say how the fill went and goes by itself. Any other fill (the popup's,
   // an email-first step) closes what's open.
   if (h.mode() !== "pill") h.closeMenu()
+  else if (!message.automatic && typeof message.notice !== "string") h.filling()
   // Filling focuses each field. Without this, the keypress that chose the
   // login would reopen the menu on the first field, covering the next one.
   h.clearGesture()
@@ -77,6 +81,8 @@ export async function applyFill(h: FillHost, message: Extract<ToContent, { type:
   if (filled.length) {
     lastFilled = written
     submittedSinceFill = false
+    // A pick's (or the popup's) fill lights the fields it wrote, once.
+    if (!message.automatic && typeof message.notice !== "string") sweep(written)
   }
   last?.focus({ preventScroll: true })
   // A sign-in session's step, filled without a pick: a pill on the field
@@ -98,6 +104,7 @@ export async function applyFill(h: FillHost, message: Extract<ToContent, { type:
  */
 export async function applyFormsFill(h: FillHost, message: Extract<ToContent, { type: "db:forms-fill" }>): Promise<FormsAck> {
   if (h.mode() !== "pill") h.closeMenu()
+  else h.filling()
   h.clearGesture()
   const values = message.values && typeof message.values === "object" ? message.values : {}
   const state = h.state()
@@ -108,6 +115,7 @@ export async function applyFormsFill(h: FillHost, message: Extract<ToContent, { 
   // An identity's fields below the fold were approved for this pick: each is scrolled to as it's written (see offScreen).
   const reach = targets[0].kind === "identity" && h.isTop ? (el: FormControl) => offScreen(el) : undefined
   const { filled } = await fillForm(targets, values, (el) => fillCheck(targets[0].kind, h.ownPill())(el), reach)
+  sweep(targets.filter((t) => filled.includes(t.role)).map((t) => t.el))
   return { filled }
 }
 

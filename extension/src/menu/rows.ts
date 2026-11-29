@@ -105,12 +105,12 @@ export function matches(item: Row, q: string): boolean {
   return hay.some((s) => s.toLowerCase().includes(q))
 }
 
-/** What a pick's pill calls it: the login's username, or the item's name. */
+/** What a pick's chip calls it: the item's title, never a username or email the page shows next to it. */
 export function pillName(a: Row): string {
-  if ("identity" in a) return a.identity.title
-  if ("card" in a) return cardLine(a.card)
+  if ("identity" in a) return a.identity.title || "Identity"
+  if ("card" in a) return a.card.title || "Card"
   if ("generate" in a) return "Strong password"
-  if ("passkey" in a) return a.passkey.username || "Passkey"
-  if ("account" in a) return a.account.username || a.account.title
+  if ("passkey" in a) return "Passkey"
+  if ("account" in a) return a.account.title || a.account.username || "Login"
   return ""
 }

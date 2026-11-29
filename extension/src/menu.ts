@@ -1,5 +1,5 @@
 // Deadbolt's surface in the page: the account list under a login field, the
-// pill a pick folds into while it fills, and the save offer after a
+// chip a pick tucks into while it fills (menu/curtain-view.ts), and the save offer after a
 // confirmed sign-in. It runs as an extension page inside an iframe on the
 // page, so the page can neither read nor click it. The account list is
 // ported from Foyer (github.com/R44VC0RP/foyer, src/menu.ts, by Ryan Vogel).
@@ -15,12 +15,14 @@ import type { FieldRole, MenuLoadReply, MenuRefresh, PickReply, SignInReply, Sta
 import { provider as providerOf } from "./signin"
 import type { Account } from "./protocol"
 import { avatar, confirmPick, Dwell, Entry, h, icon, watchVisibility } from "./ui/dom"
+import type { CurtainPlan } from "./ui/curtain"
 import { animateTo, MENU_MOTION, reducedMotion, ROLL_CSS, spring, Spring, timing } from "./ui/motion"
 import { iconKey, onIconSettings, type StoredIcon } from "./ui/icon-store"
-import { onFold } from "./ui/pill-frame"
+import { chipLabelMax, onFold, pillBox, placePill, setPillGeometry } from "./ui/pill-frame"
 import { ring } from "./ui/ring"
 import { siteTile } from "./ui/site-icon"
 import { COLLAPSE_GRACE_MS, FILLED_STAYS_MS, renderOffer, REPLAY_MS, ROW, type OfferState } from "./menu/offer"
+import { badge, lift, onCurtain, onCurtainEnd, type LiftHost } from "./menu/curtain-view"
 import { createPillController } from "./menu/pill"
 import { cardLine, CHEVRON, matches, notice, pillName, providerMark, type Row } from "./menu/rows"
 
@@ -34,8 +36,10 @@ const rowsEl = document.getElementById("rows")!
 const highlightEl = document.getElementById("highlight")!
 /** A quiet line under the list, only when there's something to say ("Pick again in a moment."). */
 const foot = document.getElementById("foot")!
-/** The site, small, over a list of two or more. */
-const caption = document.getElementById("caption")!
+/** The band's right end: where a pick goes ("On shop.com"), or the site the logins are for. */
+const siteEl = document.getElementById("site")!
+/** What the list tucks behind as it goes under its field (menu/curtain-view.ts). */
+const stage = document.getElementById("stage")!
 /**
  * What a screen reader says as it happens: "Filled", "Saved", why a pick
  * didn't go ahead. Inside this frame like the rest, so the page hears none of it.
@@ -48,8 +52,12 @@ let accounts: Row[] = []
  * title and username (every login here is the page's own site's).
  */
 let siteIcons: Record<string, StoredIcon | null> | null = null
-/** Whether this list's rows go without a tile: a login list with icons off. */
+/** Whether this list's logins go without their sites' icons (icons off): each keeps its letter tile. */
 let bare = false
+/** A pick's values reached the page (db:filling): only Deadbolt's own writing is left, which is no wait to show. */
+let filling = false
+/** Whether the logins listed come from more than one vault: then each row names its own. */
+let manyVaults = false
 /** A site icon resolving after this long since the list showed just appears: the user may be about to pick. */
 const REVEAL_WITHIN_MS = 250
 let focused: FieldRole = "username"
@@ -143,6 +151,10 @@ const COVERED = "This menu is covered. Nothing was filled."
 /** The pointer moving onto the corner offer's top account this long lists the others: passing over it doesn't. */
 const EXPAND_AFTER_MS = 150
 const FAILED_STAYS_MS = 1800
+/** A filled chip rests this long with its check before it goes. */
+const FILLED_RESTS_MS = 700
+/** A fill not answered this long after its chip landed shows that it's waiting. */
+const WAITS_AFTER_MS = 80
 /** How long narrowing's row animations run: the dwell starts again after. */
 const NARROW_SETTLES_MS = 480
 
@@ -168,7 +180,10 @@ let ready = false
 /** Tells the parent the size this mode needs, whenever it changes. */
 function report(grow = 0) {
   if (!token || !ready) return
-  const height = Math.ceil(mode === "pill" ? 32 : mode === "save" ? offerSize().height : surface.offsetHeight || surface.getBoundingClientRect().height)
+  // Nothing loaded yet: the band alone has a height now, but the page shows
+  // the menu only once it has its rows, a notice or a message (see content/inline.ts reveal).
+  if (mode === "accounts" && !rowsEl.childElementCount && foot.hidden) return
+  const height = Math.ceil(mode === "pill" ? pillBox.height : mode === "save" ? offerSize().height : surface.offsetHeight || surface.getBoundingClientRect().height)
   const pill = document.querySelector<HTMLElement>(".pill")
   // The pill hugs its content: it is the whole pill, padding included.
   const offer = mode === "save" ? offerSize() : null
@@ -185,13 +200,22 @@ new ResizeObserver(() => mode !== "pill" && report()).observe(surface)
 
 // ---- The account list ----------------------------------------------------------
 
-const { land, toCircle, fold, settle } = createPillController({
+const { land, fold, settle } = createPillController({
   surface,
   setMode: (next) => { mode = next },
   report,
   done,
   relax,
 })
+
+const liftHost: LiftHost = {
+  surface,
+  stage,
+  highlight: highlightEl,
+  setMode: (next) => { mode = next },
+  report: () => report(),
+  port: () => port,
+}
 
 function row(item: Row, i: number): HTMLElement {
   const [tile, title, sub] =
@@ -213,13 +237,15 @@ function row(item: Row, i: number): HTMLElement {
         : continueAs && item.account.username
         ? [loginTile(item.account, i), `Continue as ${item.account.username}`, item.account.title]
         : [loginTile(item.account, i), item.account.title, focused === "otp" ? "Fill the current code" : item.account.username || "No username"]
+  // Quiet facts at the row's end: a login with a 2FA code, and its vault when the list spans several.
+  const tags = "account" in item && !universal ? [item.account.hasTotp ? "2FA" : "", manyVaults ? item.account.vault : ""].filter(Boolean) : []
   const r = h(
     "button",
     // Rows aren't tab stops: the list is, and says which row is active (see listbox).
     { class: `row${i === active ? " active" : ""}`, type: "button", role: "option", id: `row-${i}`, tabindex: "-1", "aria-selected": String(i === active) },
-    // A provider's mark shows even in a bare list: it says who the row signs in with.
-    bare && !("provider" in item) ? null : tile,
+    tile,
     h("span", { class: "text" }, h("span", { class: "title" }, title), h("span", { class: "sub" }, sub)),
+    tags.length ? h("span", { class: "tags" }, ...tags.map((t) => h("span", { class: "tag" }, t))) : null,
   )
   // A pointer's click only: Enter or Space on a focused row clicks it too (detail 0).
   r.addEventListener("click", (e) => e.isTrusted && e.detail > 0 && void pick(i))
@@ -252,6 +278,11 @@ let revealable = new Set<string>()
  * while a press is checked (see press).
  */
 function loginTile(account: Account, i: number): HTMLElement {
+  if (bare) {
+    const el = avatar(account.title)
+    el.classList.add("site")
+    return el
+  }
   const url = account.urls.find(Boolean) ?? ""
   let key = ""
   try {
@@ -297,9 +328,9 @@ function say(text: string) {
   announce(text)
 }
 
-function setCaption(site: string) {
-  caption.textContent = site
-  caption.hidden = !site
+/** The band's right end: the site the list is for, or where a pick goes. */
+function setSite(text: string) {
+  siteEl.textContent = text
 }
 
 /**
@@ -401,7 +432,7 @@ function narrow(text: string) {
         r.hidden = true
         r.style.cssText = ""
       }
-      const anim = animateTo(r, reduced ? { opacity: "0" } : { opacity: "0", filter: "blur(3px)", transform: "scale(0.96)" }, MENU_MOTION.rowOut, { fill: false })
+      const anim = animateTo(r, reduced ? { opacity: "0" } : { opacity: "0", transform: "scale(0.96)" }, MENU_MOTION.rowOut, { fill: false })
       if (anim) anim.finished.then(finish, finish)
       else finish()
     } else if (!shown(r) && want) {
@@ -410,7 +441,7 @@ function narrow(text: string) {
       r.hidden = false
       r.style.cssText = ""
       if (typeof r.animate === "function")
-        r.animate(reduced ? [{ opacity: 0 }, { opacity: 1 }] : [{ opacity: 0, filter: "blur(3px)", transform: "scale(0.96)" }, { opacity: 1, filter: "blur(0px)", transform: "none" }], timing(MENU_MOTION.rowIn))
+        r.animate(reduced ? [{ opacity: 0 }, { opacity: 1 }] : [{ opacity: 0, transform: "scale(0.96)" }, { opacity: 1, transform: "none" }], timing(MENU_MOTION.rowIn))
     }
   })
   const slid = new Map<HTMLElement, number>()
@@ -450,9 +481,8 @@ function showStatus(status: Status, unlock = false) {
     active = 0
     bare = false
     listbox("Deadbolt")
-    rowsEl.classList.remove("bare")
     rowsEl.replaceChildren(...accounts.map(row))
-    setCaption("")
+    setSite("")
     say("")
     return highlight()
   }
@@ -470,7 +500,7 @@ function showStatus(status: Status, unlock = false) {
     rowsEl.replaceChildren(notice(icon("plug"), "Deadbolt isn't available", "Open the toolbar button to see why"))
     say("")
   }
-  setCaption("")
+  setSite("")
 }
 
 /**
@@ -497,42 +527,85 @@ async function pick(i: number) {
   // "Sign in with …" fills nothing: the page's own button for it gets a ring, and the user clicks it.
   if ("provider" in a) return signInWith(i, a.provider)
   if ("unlock" in a) return unlock(i, a.unlock.touchId)
-  // Checked: now it may move. A ring turns round the avatar while the fill is on its way.
+  // Checked: now it may move.
   document.body.classList.remove("held")
   highlightEl.classList.remove("pressing")
   const passkey = "passkey" in a
   const signing = passkey || universal || ("account" in a && signsIn.has(a.account.ref))
-  // A row without a tile (no site icons) gets a bare one in the pill, for the ring to turn round.
-  const tile = rowsEl.querySelectorAll<HTMLElement>("button.row")[i]?.querySelector<HTMLElement>(".avatar") ?? h("span", { class: "avatar bare", "aria-hidden": "true" })
-  // The pill names what was picked and keeps that name: the ring says how it's going.
+  const rowEl = rowsEl.querySelectorAll<HTMLElement>("button.row")[i]
+  const tile = rowEl?.querySelector<HTMLElement>(".avatar") ?? null
+  // The chip names what was picked (its title, never the username) and keeps that name.
   const name = pillName(a)
-  const label = fold(tile, name)
-  const turning = ring(tile)
   announce(signing ? "Signing in…" : "Filling…")
   const ref = "identity" in a ? a.identity.ref : "card" in a ? a.card.ref : passkey ? a.passkey.ref : "account" in a ? a.account.ref : ""
-  const reply = await send<PickReply>("generate" in a ? { type: "db:menu-generate", token } : { type: "db:menu-pick", token, ref })
+  filling = false
+  // Said only once the surface has started to move: the pick's own size (the
+  // frame folding, or the tuck lifting the row) reaches the content script
+  // first, so a fast answer can't land on a list that hasn't moved yet.
+  const sendPick = () => send<PickReply>("generate" in a ? { type: "db:menu-generate", token } : { type: "db:menu-pick", token, ref })
+  // The corner offer folds into its pill; a field's list tucks under its field as the row becomes the chip.
+  if (universal || !rowEl) return foldPick(tile, name, sendPick)
+  const chip = lift(liftHost, rowEl, tile, name)
+  // A fill that really waits (Touch ID, a slow host) shows it, once the chip
+  // has landed and its values still haven't reached the page: a fast one
+  // never shows a ring at all. (The page writes only once the chip has
+  // landed, see content/inline.ts pillSettled, so the answer itself always
+  // comes after the landing.)
+  const asked = sendPick()
+  let answered = false
+  let turning: ReturnType<typeof ring> | null = null
+  void chip.landed.then(() => setTimeout(() => !answered && !filling && chip.tile.isConnected && (turning = ring(chip.tile)), WAITS_AFTER_MS))
+  const reply = await asked
+  answered = true
   idle()
+  await chip.landed
   if (reply?.ok) {
     // A passkey's sign-in closes the surface from the background once it's through.
     if (passkey) return
-    const going = universal || reply.submitted === true
-    const pill = label.parentElement
-    turning.close(() => {
-      if (!pill) return
-      land(true)
-      // The check opens as the ring closes, the frame widening for it first.
-      settle(label, name, true)
-    })
+    const ok = () => {
+      chip.pill.classList.add("ok")
+      badge(chip.tile)
+    }
+    const ringed = turning as ReturnType<typeof ring> | null
+    if (ringed) ringed.close(ok)
+    else ok()
     relax()
-    announce(going ? "Continuing sign-in" : "Filled")
-    return void setTimeout(() => (label.parentElement ? toCircle(label.parentElement) : done()), FILLED_STAYS_MS + 450)
+    announce(reply.submitted === true ? "Continuing sign-in" : "Filled")
+    return void setTimeout(() => done(), FILLED_RESTS_MS + (ringed ? 450 : 0))
   }
-  // The corner offer gone under the pick (its page no longer qualifies): it leaves without a word.
-  if (universal && !reply?.message) return done()
   const message = reply?.message || "Couldn't fill. Try again."
   say(message)
   announce(`Couldn't fill. ${message}`)
-  label.title = message
+  chip.label.title = message
+  ;(turning as ReturnType<typeof ring> | null)?.stop(() => {})
+  settle(chip.label, "Couldn't fill", false)
+  setTimeout(() => done(), FAILED_STAYS_MS)
+}
+
+/** A pick from the corner offer: it folds into its pill, a ring turning round the tile while the fill is on its way. */
+async function foldPick(tile: HTMLElement | null, name: string, sendPick: () => Promise<PickReply | null>) {
+  // A row without a tile gets a bare one in the pill, for the ring to turn round.
+  const t = tile ?? h("span", { class: "avatar bare", "aria-hidden": "true" })
+  const label = fold(t, name)
+  const turning = ring(t)
+  // After the fold: its size is the content script's to hear before anything else.
+  const reply = await sendPick()
+  idle()
+  if (reply?.ok) {
+    turning.close(() => {
+      if (!label.parentElement) return
+      land(true)
+      settle(label, name, true)
+    })
+    relax()
+    announce("Continuing sign-in")
+    return void setTimeout(() => done(), FILLED_STAYS_MS + 450)
+  }
+  // Gone under the pick (its page no longer qualifies): it leaves without a word.
+  if (!reply?.message) return done()
+  say(reply.message)
+  announce(`Couldn't fill. ${reply.message}`)
+  label.title = reply.message
   turning.stop(() => land(false))
   settle(label, "Couldn't fill", false)
   setTimeout(() => done(), FAILED_STAYS_MS)
@@ -676,19 +749,18 @@ function show(reply: MenuLoadReply) {
     listbox(null)
     highlightEl.hidden = true
     rowsEl.replaceChildren(notice(icon("keyhole"), "No logins here", `Nothing saved for ${reply.site}`))
-    setCaption("")
+    setSite(reply.site)
     return say("")
   }
   listbox(reply.kind === "generate" ? "Passwords" : "Logins")
   siteIcons = reply.kind === "accounts" ? (reply.icons ?? null) : null
   // The corner offer always shows each account's mark: the provider's, or the site's tile.
   bare = reply.kind === "accounts" && !siteIcons && !universal
-  rowsEl.classList.toggle("bare", bare)
   revealable = new Set(reply.kind === "accounts" ? (reply.reveal ?? []) : [])
   listedAt = performance.now()
+  manyVaults = new Set(accounts.flatMap((a) => ("account" in a ? [a.account.vault] : []))).size > 1
   rowsEl.replaceChildren(...accounts.map(row))
-  // No site over logins: they're only ever the page's own site's (or a same-site frame's), which the page shows.
-  setCaption("")
+  setSite(reply.site)
   // Fields the user asked to fill by hand: the pick teaches Deadbolt the form (bg/recipes.ts).
   say(reply.kind === "accounts" && reply.teach ? "Your pick teaches Deadbolt this form" : "")
   // The list is already at rest when it opens: no slide on the first paint.
@@ -812,15 +884,14 @@ function showForms(reply: Extract<MenuLoadReply, { kind: "forms" }>) {
     listbox(null)
     highlightEl.hidden = true
     rowsEl.replaceChildren(notice(icon(reply.form === "card" ? "card" : "keyhole"), reply.form === "card" ? "No cards saved" : "No addresses saved", "Add one in Deadbolt"))
-    setCaption("")
+    setSite("")
     return say("")
   }
   listbox(reply.form === "card" ? "Cards" : "Addresses")
   bare = false
-  rowsEl.classList.remove("bare")
   rowsEl.replaceChildren(...accounts.map(row))
   // Where a pick goes, always: a payment provider's frames on the site, or the site itself.
-  setCaption(reply.into ? `Into ${reply.into} on ${reply.site}` : `On ${reply.site}`)
+  setSite(reply.into ? `Into ${reply.into} on ${reply.site}` : `On ${reply.site}`)
   say(reply.passphrase ? "Deadbolt asks for your passphrase first." : reply.verify ? "Deadbolt may ask for Touch ID." : "")
   if (query) for (const [i, r] of Array.from(rowsEl.querySelectorAll<HTMLElement>("button.row")).entries()) r.hidden = !matches(accounts[i], query)
   const left = visible()
@@ -834,15 +905,33 @@ function showForms(reply: Extract<MenuLoadReply, { kind: "forms" }>) {
  * "Password filled", "Code filled": a sign-in session filled the next step
  * (see bg/autofill.ts Session), and this pill on the field says so, then goes.
  */
+/** Applies field geometry (height/scale, max width, light/dark ground) and updates any mounted resting chip (e.g. showNotice). */
+function applyPillGeometry(data: Parameters<typeof setPillGeometry>[0]) {
+  setPillGeometry(data)
+  const pill = document.querySelector<HTMLElement>(".pill.chip:not(.lifting)")
+  if (!pill) return
+  pill.classList.toggle("tone-light", pillBox.tone === "light")
+  pill.classList.toggle("tone-dark", pillBox.tone === "dark")
+  const label = pill.querySelector<HTMLElement>(".pill-label")
+  if (label) label.style.maxWidth = chipLabelMax(!!pill.querySelector(".pill-mark"))
+  placePill()
+  if (ready) report()
+}
+
 function showNotice(notice: Extract<MenuLoadReply, { kind: "notice" }>) {
   mode = "pill"
   surface.classList.add("folded")
+  surface.style.visibility = "hidden"
   for (const el of Array.from(surface.children) as HTMLElement[]) el.hidden = true
   const label = h("span", { class: "pill-label" }, notice.label)
   label.dataset.text = notice.label
-  const pill = h("div", { class: "pill ok" }, avatar(notice.title), label, h("span", { class: "pill-mark", "aria-hidden": "true" }, icon("check")))
+  label.style.maxWidth = chipLabelMax(true)
+  // A chip like a pick's: its own ground, the field's where it has one (db:pill-geometry).
+  const pill = h("div", { class: `pill ok chip${pillBox.tone ? ` tone-${pillBox.tone}` : ""}` }, avatar(notice.title), label, h("span", { class: "pill-mark", "aria-hidden": "true" }, icon("check")))
   document.body.append(pill)
   announce(notice.label)
+  // Laid out at its place on the field before its size goes: the frame springs onto the chip, not off it.
+  placePill()
   report()
   setTimeout(() => done(), FILLED_STAYS_MS + 600)
 }
@@ -944,11 +1033,10 @@ async function claim(offered: string, origin: string, channel: MessagePort | und
   if (!reply) return say("This menu has expired.")
   token = offered
   parentOrigin = origin
-  show(reply)
-  // Mounting the offer's text starts its font load; measure once it's ready so
-  // the compact pill lands at its real width instead of springing from fallback.
-  if (reply.kind === "offer" && document.fonts) await Promise.race([document.fonts.ready, new Promise((r) => setTimeout(r, 50))])
-  // Came with the token, so it's the content script's: the page never sees it.
+  // Wire the content script's channel before mounting so the queued
+  // db:pill-geometry arrives before a notice chip reports its first size.
+  let gotPillGeometry: (() => void) | undefined
+  const pillReady = reply.kind === "notice" && channel ? new Promise<void>((r) => (gotPillGeometry = r)) : null
   if (channel) {
     port = channel
     channel.onmessage = (e: MessageEvent<{ type?: unknown }>) => {
@@ -957,9 +1045,12 @@ async function claim(offered: string, origin: string, channel: MessagePort | und
       else if (data?.type === "db:menu-enter") entry.offered(performance.now(), document.hasFocus())
       else if (data?.type === "db:reveal") {
         const corner = data.corner === true
+        applyPillGeometry(data as Parameters<typeof setPillGeometry>[0])
         const origin = typeof data.origin === "string" ? data.origin : "top left"
-        for (const el of [surface, ...Array.from(document.querySelectorAll<HTMLElement>(".pill"))]) {
-          if (!corner) el.style.transformOrigin = origin
+        for (const el of [surface, ...Array.from(document.querySelectorAll<HTMLElement>(".pill"))].filter((e) => e.style.visibility !== "hidden")) {
+          // The surface grows from its corner by the field; a pill keeps its own
+          // (100% 0, menu.css .pill), so it never grows across the field from its far end.
+          if (!corner && el === surface) el.style.transformOrigin = origin
           if (corner && mode === "save" && getOfferState() === "compact") el.style.borderRadius = `${ROW / 2}px`
           const anim = el.animate(
             reducedMotion()
@@ -989,7 +1080,14 @@ async function claim(offered: string, origin: string, channel: MessagePort | und
         // wait (a new version) when it changed, not again on recovery.
         const back = !!was && now.visible && !was.visible && was.width === now.width && was.height === now.height && was.dpr === now.dpr && was.version === now.version
         if (!back) dwell.moved(performance.now())
+      } else if (data?.type === "db:pill-geometry") {
+        applyPillGeometry(data as Parameters<typeof setPillGeometry>[0])
+        gotPillGeometry?.()
+        gotPillGeometry = undefined
       } else if (data?.type === "db:fold" && mode === "pill") onFold(e.data as Parameters<typeof onFold>[0])
+      else if (data?.type === "db:filling") filling = true
+      else if (data?.type === "db:curtain" && mode === "pill") onCurtain((e.data as { plan: CurtainPlan }).plan)
+      else if (data?.type === "db:curtain-end") onCurtainEnd()
       else if (data?.type === "db:filter" && typeof data.query === "string") narrow(data.query)
       // The pointer near the offer pauses its bar, as being on it does.
       else if (data?.type === "db:near") document.body.classList.toggle("near", data.near === true)
@@ -997,6 +1095,11 @@ async function claim(offered: string, origin: string, channel: MessagePort | und
       else if (data?.type === "db:away") away()
     }
   }
+  if (pillReady) await Promise.race([pillReady, new Promise((r) => setTimeout(r, 16))])
+  show(reply)
+  // Mounting the offer's text starts its font load; measure once it's ready so
+  // the compact pill lands at its real width instead of springing from fallback.
+  if (reply.kind === "offer" && document.fonts) await Promise.race([document.fonts.ready, new Promise((r) => setTimeout(r, 50))])
   // Keep the frame exactly as big as the content (fonts load late and change
   // sizes): the visibility guard only trusts a fully visible surface.
   ready = true

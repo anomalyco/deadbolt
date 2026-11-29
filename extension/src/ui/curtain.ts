@@ -1,0 +1,131 @@
+// The curtain tuck: a pick's one gesture from the account list to the chip on
+// the field. The list slides back under the field's edge (its last 6px
+// fading, never a box shrinking below the field) while the picked row's tile
+// and title lift out onto the chip and glide into the end of the field.
+//
+// The host holds still on one padded box around the list and the chip's
+// place for the whole tuck (see union), so the page's script and the frame
+// never have to agree on a moving edge: the frame draws everything in it on
+// its own clock, from this module, and the host jumps to the chip's box once
+// it has landed. The frame lays itself out by the box it finds itself in.
+
+export interface Box {
+  left: number
+  top: number
+  width: number
+  height: number
+}
+
+/** Which side of its field the list was on. */
+export type Side = "above" | "below"
+
+/** What the content script hands the frame as the tuck starts (db:curtain), all in the page's viewport. */
+export interface CurtainPlan {
+  /** The list as it was at the pick. */
+  menu: Box
+  /** The field. */
+  field: Box
+  /** The chip's place at rest: the pill's frame. */
+  chip: Box
+  /** The host's box for the whole tuck (see union). */
+  union: Box
+  side: Side
+  reduced: boolean
+}
+
+/** Travel and the tuck share one spring; the chip's width and height lead it (seconds, bounce 0). */
+export const TRAVEL = 0.3
+export const LEAD = 0.22
+/** The soft edge the list fades over as it goes under the field. */
+export const TUCK_FADE = 6
+/** Room around the list and the chip for their shadows. */
+export const SHADOW_ROOM = 24
+/** When the host jumps onto the chip: the travel spring is within a fraction of a pixel by then. */
+export const CURTAIN_MS = 420
+export const REDUCED_CURTAIN_MS = 230
+/** The chip at rest in design pixels, before it is scaled to a short field. */
+export const CHIP = { height: 26, radius: 6, tile: 18, tileRadius: 5, padLeft: 4, padRight: 10, gap: 6 }
+
+/** How far a critically damped spring settling in `duration` seconds has gone after `ms`, 0 to 1. */
+export function settled(ms: number, duration: number): number {
+  if (ms <= 0) return 0
+  const w = (2 * Math.PI) / duration
+  const t = ms / 1000
+  return 1 - (1 + w * t) * Math.exp(-w * t)
+}
+
+export const lerp = (a: number, b: number, k: number) => a + (b - a) * k
+const clamp = (v: number, lo = 0, hi = 1) => Math.min(hi, Math.max(lo, v))
+/** Smoothstep from a to b. */
+export const ease = (a: number, b: number, v: number) => {
+  const k = clamp((v - a) / (b - a))
+  return k * k * (3 - 2 * k)
+}
+
+/** The chip's height on a field `height` tall: 26 where there's room, never over the field's border. */
+export function chipHeight(height: number): number {
+  return Math.min(CHIP.height, Math.max(height - 6, Math.min(height - 2, 16)))
+}
+
+/** The box around the list and the chip, with room for their shadows, inside the viewport. */
+export function union(menu: Box, chip: Box, viewport: { width: number; height: number }): Box {
+  const left = Math.max(0, Math.floor(Math.min(menu.left, chip.left) - SHADOW_ROOM))
+  const top = Math.max(0, Math.floor(Math.min(menu.top, chip.top) - SHADOW_ROOM))
+  const right = Math.min(viewport.width, Math.ceil(Math.max(menu.left + menu.width, chip.left + chip.width) + SHADOW_ROOM))
+  const bottom = Math.min(viewport.height, Math.ceil(Math.max(menu.top + menu.height, chip.top + chip.height) + SHADOW_ROOM))
+  return { left, top, width: Math.max(1, right - left), height: Math.max(1, bottom - top) }
+}
+
+/** Where everything is `ms` into the tuck. */
+export interface CurtainState {
+  /** Travel (and the tuck), 0 to 1. */
+  p: number
+  /** The chip's width and height lead, 0 to 1. */
+  lw: number
+  /** The list's top, in the viewport. */
+  menuTop: number
+  /** The field's edge the list goes under, in the viewport. */
+  edge: number
+  menuOpacity: number
+  /** The list's shadow, 1 at rest. */
+  shadow: number
+  /** The chip, in the viewport, from `row` (the picked row's box). */
+  chip: Box
+  chipOpacity: number
+  /** The chip's scale toward a short field's (chip.height / 26). */
+  scale: number
+  done: boolean
+}
+
+export function curtainAt(plan: CurtainPlan, row: Box, ms: number): CurtainState {
+  const { menu, field, chip, side } = plan
+  const below = side === "below"
+  const edge = below ? field.top + field.height : field.top
+  const k = chip.height / CHIP.height
+  if (plan.reduced) {
+    // No travel: the list fades where it is, then the chip fades in at its place.
+    const out = 1 - ease(0, 1, ms / 150)
+    return { p: 1, lw: 1, menuTop: menu.top, edge, menuOpacity: out, shadow: out, chip, chipOpacity: ease(0, 1, (ms - 60) / 150), scale: k, done: ms >= REDUCED_CURTAIN_MS }
+  }
+  const p = settled(ms, TRAVEL)
+  const lw = settled(ms, LEAD)
+  // Far enough that the list's shadow is under the field too.
+  const gap = below ? menu.top - edge : edge - menu.top - menu.height
+  const reach = menu.height + Math.max(0, gap) + 40
+  const right = lerp(row.left + row.width, chip.left + chip.width, p)
+  const cy = lerp(row.top + row.height / 2, chip.top + chip.height / 2, p)
+  const width = lerp(row.width, chip.width, lw)
+  const height = lerp(row.height, chip.height, lw)
+  return {
+    p,
+    lw,
+    menuTop: below ? menu.top - reach * p : menu.top + reach * p,
+    edge,
+    menuOpacity: p > 0.999 ? 0 : 1,
+    shadow: 1 - p,
+    chip: { left: right - width, top: cy - height / 2, width, height },
+    chipOpacity: 1,
+    scale: lerp(1, k, lw),
+    done: ms >= CURTAIN_MS,
+  }
+}

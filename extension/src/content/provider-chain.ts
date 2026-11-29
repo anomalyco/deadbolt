@@ -586,7 +586,7 @@ function fadePill(after = 0) {
   fading = true
   clearTimeout(fadeTimer)
   fadeTimer = setTimeout(() => {
-    const anim = leaving.animate(reducedMotion() ? [{ opacity: 1 }, { opacity: 0 }] : [{ opacity: 1 }, { opacity: 0, filter: "blur(3px)" }], { ...timing(0.25), fill: "forwards" })
+    const anim = leaving.animate([{ opacity: 1 }, { opacity: 0 }], { ...timing(0.25), fill: "forwards" })
     // Gone within the budget even if the animation never finishes.
     const gone = () => { if (host === leaving) removePill() }
     anim.finished.then(gone, gone)

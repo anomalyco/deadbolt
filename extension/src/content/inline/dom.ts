@@ -6,16 +6,15 @@ import type { FormControl } from "../detect"
 
 /** A row's height: the app's list rows (menu.css .row). */
 export const MENU_ROW = 46
-/** The list's 6px padding, top and bottom. */
-export const MENU_CHROME = 12
-/** The caption over an identity or card list: where a pick goes. Login lists have none. */
-export const MENU_CAPTION = 22
+/** The shell round the rows: its 26px band, the tray's 3px inset below, and the list's 3px padding top and bottom (menu.css). */
+export const MENU_CHROME = 35
 /** The narrowest the menu gets under a narrow field: an avatar, a title and username. */
 export const MENU_MIN_WIDTH = 240
 /** The menu's gap to each side of the viewport. */
 export const MENU_MARGIN = 4
-/** The account list's gap to its field. */
+/** The account list's gap to its field, plus the field's focus ring (see focusRing), up to MENU_GAP_MAX. */
 export const MENU_GAP = 6
+export const MENU_GAP_MAX = 8
 /** The save offer's place: the top right corner, near the toolbar button. */
 export const SAVE_INSET = 12
 /** The offer's compact pill, before its frame says its size. */
@@ -39,8 +38,8 @@ export const SAMPLES = [
 ]
 export const SAVE_LOAD_MS = 3000
 export const SAVE_CAP_MS = 60_000
-/** The largest a pill can be. */
-export const PILL_MAX = { width: 260, height: 32 }
+/** The largest a pill can be (menu.css .pill, ui/curtain.ts CHIP). */
+export const PILL_MAX = { width: 260, height: 26 }
 /** A frame that never says its size grows in anyway after this long. */
 export const REVEAL_LATEST_MS = 500
 export const GESTURE_WINDOW_MS = 1000
@@ -109,13 +108,23 @@ export function frameAround(box: Box): { el: Element; left: number; top: number 
 /** Which side of its field the account list is on. */
 export type MenuSide = "above" | "below"
 
+/** How the account list sits by its field (see menuPlace). */
+export interface PlaceOptions {
+  /** The side it's on already. */
+  was?: MenuSide | null
+  /** Its gap to the field (see menuGap). */
+  gap?: number
+  /** The top of the field's label over it, which a list above clears too. */
+  label?: number | null
+  /** The form's other fields under the list's width. */
+  others?: Array<{ top: number; bottom: number }>
+}
+
 /**
- * Where the account list of `height` goes over field `r` in a viewport
- * `viewport` tall: its side, and its top. A login field's list goes above
- * it whenever it fits there (`above`), `MENU_GAP` over the field's top:
- * the browser's own autofill list for that field opens below it, and a page
- * can't cover that list, so the two never overlap. Near the top of the
- * viewport, and for any other list, it goes below, else above anyway.
+ * Where the account list of `height` goes by field `r` in a viewport
+ * `viewport` tall: its side, and its top. It goes below, `gap` under the
+ * field, and above only when it can't fit there; then over the field's
+ * label too, so it never hides what the field is for.
  *
  * `was`, the side it's on already, keeps it there while it still fits, so a
  * list that grows (`db:menu-resize`) grows away from its field with its
@@ -123,21 +132,44 @@ export type MenuSide = "above" | "below"
  *
  * `others`: the form's other fields under the list's width. Above never
  * covers one of them (a password box's list would sit on the username box
- * over it, taking the click meant for it); then it goes below.
+ * over it, taking the click meant for it) unless neither side fits.
  */
-export function menuPlace(
-  r: { top: number; bottom: number },
-  height: number,
-  viewport: number,
-  above: boolean,
-  was: MenuSide | null = null,
-  others: Array<{ top: number; bottom: number }> = [],
-): { side: MenuSide; top: number } {
-  const aboveTop = r.top - height - MENU_GAP
-  const fitsAbove = r.top >= height + MENU_MARGIN + MENU_GAP && !others.some((o) => o.bottom > aboveTop && o.top < r.top)
-  const fitsBelow = r.bottom + MENU_GAP + height < viewport
-  const side: MenuSide = was === "above" && fitsAbove ? "above" : was === "below" && fitsBelow ? "below" : above && fitsAbove ? "above" : fitsBelow ? "below" : "above"
-  return { side, top: side === "above" ? Math.max(MENU_MARGIN, r.top - height - MENU_GAP) : r.bottom + MENU_GAP }
+export function menuPlace(r: { top: number; bottom: number }, height: number, viewport: number, { was = null, gap = MENU_GAP, label = null, others = [] }: PlaceOptions = {}): { side: MenuSide; top: number } {
+  const ceiling = label !== null && label < r.top ? label : r.top
+  const aboveTop = ceiling - height - gap
+  const fitsAbove = aboveTop >= MENU_MARGIN && !others.some((o) => o.bottom > aboveTop && o.top < r.top)
+  const fitsBelow = r.bottom + gap + height < viewport
+  const side: MenuSide = was === "above" && fitsAbove ? "above" : fitsBelow ? "below" : "above"
+  return { side, top: side === "above" ? Math.max(MENU_MARGIN, aboveTop) : r.bottom + gap }
+}
+
+/**
+ * The list's gap to `el`: MENU_GAP clear of the focus ring it draws round
+ * itself (an outline, or a box-shadow's spread), up to MENU_GAP_MAX.
+ */
+export function menuGap(el: Element | null): number {
+  if (!el) return MENU_GAP
+  const style = getComputedStyle(el)
+  let ring = 0
+  if (style.outlineStyle !== "none") ring = (parseFloat(style.outlineWidth) || 0) + Math.max(0, parseFloat(style.outlineOffset) || 0)
+  for (const shadow of style.boxShadow === "none" ? [] : style.boxShadow.split(/,(?![^(]*\))/)) {
+    if (shadow.includes("inset")) continue
+    // Lengths only: a number the shadow's own words carry ("0 0 0 .5px" has none, a colour's alpha isn't one) never reads as a spread.
+    const lengths = shadow.replace(/rgba?\([^)]*\)|#[0-9a-f]+|[a-z-]+\([^)]*\)/gi, "").match(/-?\d+(?:\.\d+)?px/g)?.map(parseFloat) ?? []
+    // x, y, blur, spread: what rings the box is its spread, past any offset down.
+    if (lengths.length >= 4) ring = Math.max(ring, lengths[3] + Math.max(0, lengths[1]))
+  }
+  return Math.min(MENU_GAP_MAX, MENU_GAP + Math.max(0, ring))
+}
+
+/** The top of `el`'s label when it sits over the field (a list above clears it), else null. */
+export function labelTop(el: Element | null): number | null {
+  const field = el?.getBoundingClientRect()
+  const label = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement ? el.labels?.[0] : null
+  if (!field || !label) return null
+  const r = label.getBoundingClientRect()
+  const over = r.width > 0 && r.height > 0 && r.bottom <= field.top + 2 && field.top - r.bottom < 40 && r.right > field.left && r.left < field.right
+  return over ? r.top : null
 }
 
 /** A random valid custom-element name, such as `kqzvt-hmwbe`. */
@@ -209,7 +241,7 @@ export function unzoom(el: Element): number {
 }
 
 export function frameStyle(radius: number) {
-  return `all:initial;position:relative;width:100%;height:100%;border:0;border-radius:${radius}px;box-shadow:${SHADOW()};background:transparent;color-scheme:normal;`
+  return `all:initial;position:relative;width:100%;height:100%;border:0;border-radius:${radius}px;box-shadow:${SHADOW()};background:transparent;color-scheme:light dark;`
 }
 
 /**

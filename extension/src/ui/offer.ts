@@ -56,7 +56,7 @@ export function offerCard(offer: SaveOffer, tabId: number | undefined, render: (
     if (choice !== "save" && choice !== "new") return void render(true)
     const doneEl = h("div", { class: "done" }, h("span", { class: "done-mark" }, icon("check")), h("span", {}, reply.message))
     card.replaceChildren(doneEl)
-    doneEl.animate(reducedMotion() ? [{ opacity: 0 }, { opacity: 1 }] : [{ opacity: 0, filter: "blur(4px)", transform: "scale(0.96)" }, { opacity: 1, filter: "none", transform: "none" }], timing(0.3))
+    doneEl.animate(reducedMotion() ? [{ opacity: 0 }, { opacity: 1 }] : [{ opacity: 0, transform: "scale(0.96)" }, { opacity: 1, transform: "none" }], timing(0.3))
     setTimeout(() => void render(true), 1200)
   }
   const never = h("button", { class: "link", type: "button" }, "Never for this site")

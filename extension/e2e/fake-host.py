@@ -65,6 +65,11 @@ if os.environ.get("DEADBOLT_FAKE_USERNAME"):
     ACCOUNTS[0]["username"] = VALUES[REF1]["username"] = os.environ["DEADBOLT_FAKE_USERNAME"]
 if os.environ.get("DEADBOLT_FAKE_PASSWORD"):
     VALUES[REF1]["password"] = os.environ["DEADBOLT_FAKE_PASSWORD"]
+# The two logins' titles, as a recording of a real site's page names them.
+if os.environ.get("DEADBOLT_FAKE_TITLE"):
+    ACCOUNTS[0]["title"] = os.environ["DEADBOLT_FAKE_TITLE"]
+if os.environ.get("DEADBOLT_FAKE_TITLE2"):
+    ACCOUNTS[1]["title"] = os.environ["DEADBOLT_FAKE_TITLE2"]
 # DEADBOLT_FAKE_KEYLOGIN=1 adds a login with no username, as an imported key
 # or PIN often is.
 if os.environ.get("DEADBOLT_FAKE_KEYLOGIN"):

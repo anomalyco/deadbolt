@@ -309,7 +309,7 @@ export type ToContent =
    * identity or card field in a frame below; with `mode` "pill", a sign-in
    * session step's pill on that field instead. Top page only.
    */
-  | { type: "db:open-at"; token: string; rows: number; box: Box; mode?: "pill"; captioned?: true }
+  | { type: "db:open-at"; token: string; rows: number; box: Box; mode?: "pill" }
   /** The frame's field the open menu `token` is for now shows at `box` in this page (see db:menu-move). Top page only. */
   | { type: "db:move-at"; token: string; box: Box }
   /** Which of the form's identity or card fields may be filled now: those of `section`, or every one of `kind` (see Approved). */
