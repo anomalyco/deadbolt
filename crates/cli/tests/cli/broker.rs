@@ -279,3 +279,94 @@ fn a_brokered_command_holds_only_placeholders() {
         TcpStream::connect(format!("127.0.0.1:{port}")).is_err()
     });
 }
+
+/// `deadbolt ask` with `auto_approve_vaults`: injects a placeholder into the
+/// command's environment, brokers the real bearer token to the upstream, taints
+/// the child process tree, and records an `ask` Activity entry without any value.
+#[test]
+fn ask_auto_approve_vault_brokers_secret_and_taints_child() {
+    const TOKEN: &str = "sk-agent-ask-token-99887766554433";
+    let a = Device::new();
+    a.run(&["init", "--device-name", "alpha"]);
+    a.run(&["init", "agent"]);
+    a.run(&[
+        "--vault",
+        "agent",
+        "new",
+        "api",
+        "--name",
+        "OpenAI",
+        &format!("credential={TOKEN}"),
+    ]);
+    std::fs::create_dir_all(a.path("config/deadbolt")).unwrap();
+    std::fs::write(
+        a.path("config/deadbolt/config.toml"),
+        "auto_approve_vaults = [\"agent\"]\n",
+    )
+    .unwrap();
+
+    let (api, api_got) = upstream(|req| {
+        req.header("authorization") == Some("Bearer sk-agent-ask-token-99887766554433")
+    });
+    let script = format!(
+        r#"set -eu
+env > "{env}"
+curl -sS -o /dev/null -w '%{{http_code}}' -H "Authorization: Bearer $OPENAI_API_KEY" "$OPENAI_BASE_URL/models" > "{body}"
+if "{bin}" read deadbolt://agent/OpenAI/credential >/dev/null 2>&1; then
+  echo "leaked" > "{taint}"
+else
+  echo "blocked" > "{taint}"
+fi
+"#,
+        env = a.path("ask-env.txt").display(),
+        body = a.path("ask-body.txt").display(),
+        taint = a.path("ask-taint.txt").display(),
+        bin = BIN,
+    );
+    let out = a
+        .cmd(&[
+            "--vault",
+            "agent",
+            "ask",
+            "--upstream",
+            &format!("http://127.0.0.1:{api}/v1"),
+            "--item",
+            "OpenAI",
+            "--env",
+            "OPENAI_API_KEY",
+            "--base-env",
+            "OPENAI_BASE_URL",
+            "--for",
+            "test broker ask",
+            "--",
+            "sh",
+            "-c",
+            &script,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "deadbolt ask failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let env = std::fs::read_to_string(a.path("ask-env.txt")).unwrap();
+    assert!(!env.contains(TOKEN), "child env leaked raw token");
+    assert!(env_var(&env, "OPENAI_API_KEY").starts_with("db_ph_"));
+    assert_eq!(
+        std::fs::read_to_string(a.path("ask-body.txt")).unwrap(),
+        "200"
+    );
+    assert_eq!(
+        std::fs::read_to_string(a.path("ask-taint.txt"))
+            .unwrap()
+            .trim(),
+        "blocked"
+    );
+    assert_eq!(api_got.lock().unwrap().len(), 1);
+
+    // Activity recorded `ask` without the secret value.
+    let act = a.run(&["activity", "--json"]);
+    assert!(act.contains("\"command\":\"ask\""), "{act}");
+    assert!(!act.contains(TOKEN), "activity leaked raw token");
+}

@@ -52,7 +52,7 @@ fn calls(tools: &[Value]) -> Vec<(String, Value)> {
             "deadbolt_health_summary" => {
                 vec![json!({}), json!({"vault": "*", "include_upgrades": true})]
             }
-            "deadbolt_broker_hint" => vec![
+            "deadbolt_ask" => vec![
                 json!({"item": "OpenAI", "service": "openai", "command": "python"}),
                 json!({"item": "GitHub", "upstream": "https://api.github.com", "field": "password"}),
                 json!({"item": "Plans", "upstream": "https://api.example.com", "header": "x-api-key"}),
@@ -195,21 +195,21 @@ fn mcp_tools_show_metadata_and_never_a_value() {
         .collect();
     assert!(flagged.contains(&"one.example"), "{health}");
 
-    let openai = &result(&calls, &replies, "deadbolt_broker_hint", 0)["structuredContent"];
+    let openai = &result(&calls, &replies, "deadbolt_ask", 0)["structuredContent"];
     assert_eq!(
         openai["command"],
-        "deadbolt run --broker --route 'openai=https://api.openai.com/v1,bearer=deadbolt://personal/OpenAI/credential,env=OPENAI_API_KEY,base-env=OPENAI_BASE_URL' -- python",
+        "deadbolt ask --route 'openai=https://api.openai.com/v1,bearer=deadbolt://personal/OpenAI/credential,env=OPENAI_API_KEY,base-env=OPENAI_BASE_URL' -- python",
         "{openai}"
     );
     assert_eq!(openai["item"]["title"], "OpenAI");
     assert_eq!(openai["warnings"], json!([]));
-    let github = &result(&calls, &replies, "deadbolt_broker_hint", 1)["structuredContent"];
+    let github = &result(&calls, &replies, "deadbolt_ask", 1)["structuredContent"];
     assert_eq!(
         github["route"],
         "github=https://api.github.com,bearer=deadbolt://personal/GitHub/password,env=GITHUB_API_KEY,base-env=GITHUB_BASE_URL",
         "{github}"
     );
-    let plans = &result(&calls, &replies, "deadbolt_broker_hint", 2)["structuredContent"];
+    let plans = &result(&calls, &replies, "deadbolt_ask", 2)["structuredContent"];
     assert_eq!(
         plans["reference"], "deadbolt://personal/Plans/notes",
         "{plans}"
@@ -233,13 +233,13 @@ fn mcp_tools_show_metadata_and_never_a_value() {
                 assert_eq!(structured["state"], "locked", "{structured}");
                 assert_eq!(structured["vault_count"], Value::Null);
             }
-            "deadbolt_broker_hint" => {
+            "deadbolt_ask" => {
                 assert_eq!(result["isError"], false, "{reply}");
                 assert!(
                     structured["command"]
                         .as_str()
                         .unwrap()
-                        .starts_with("deadbolt run --broker --route '")
+                        .starts_with("deadbolt ask --route '")
                 );
                 assert!(
                     structured["warnings"][0]

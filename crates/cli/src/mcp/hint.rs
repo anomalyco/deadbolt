@@ -5,51 +5,20 @@
 use serde_json::{Value, json};
 
 use super::tools::{Args, Failure, item_list, reference, reference_name, reference_vault};
-use crate::broker::launch::RouteSpec;
+use crate::broker::launch::{RouteSpec, find_service};
 use crate::paths::Paths;
 use crate::protocol::ItemInfo;
 use deadbolt_core::listing::primary_field;
-
-/// An API whose route Deadbolt knows.
-struct Service {
-    name: &'static str,
-    upstream: &'static str,
-    env: &'static str,
-    base_env: &'static str,
-    header: Option<&'static str>,
-}
-
-const SERVICES: [Service; 2] = [
-    Service {
-        name: "openai",
-        upstream: "https://api.openai.com/v1",
-        env: "OPENAI_API_KEY",
-        base_env: "OPENAI_BASE_URL",
-        header: None,
-    },
-    Service {
-        name: "anthropic",
-        upstream: "https://api.anthropic.com",
-        env: "ANTHROPIC_API_KEY",
-        base_env: "ANTHROPIC_BASE_URL",
-        header: Some("x-api-key"),
-    },
-];
 
 pub(super) async fn broker_hint(paths: &Paths, args: &Args<'_>) -> Result<Value, Failure> {
     let asked = args.string("item").unwrap_or_default();
     let vault = args.string("vault");
     let service = match args.string("service") {
-        Some(name) => Some(
-            SERVICES
-                .iter()
-                .find(|s| s.name.eq_ignore_ascii_case(&name))
-                .ok_or_else(|| {
-                    Failure::Params(format!(
-                        "no service {name:?}: give openai or anthropic, or upstream with the API's https URL"
-                    ))
-                })?,
-        ),
+        Some(name) => Some(find_service(&name).ok_or_else(|| {
+            Failure::Params(format!(
+                "no service {name:?}: give openai or anthropic, or upstream with the API's https URL"
+            ))
+        })?),
         None => None,
     };
     let upstream = match (args.string("upstream"), service) {
@@ -150,8 +119,13 @@ pub(super) async fn broker_hint(paths: &Paths, args: &Args<'_>) -> Result<Value,
         }
         None => "<command>".into(),
     };
+    let purpose = args.string("purpose");
+    let for_flag = match &purpose {
+        Some(p) => format!(" --for {}", quote(p)),
+        None => String::new(),
+    };
     let command = format!(
-        "deadbolt run --broker --route {} -- {program}",
+        "deadbolt ask --route {}{for_flag} -- {program}",
         quote(&route)
     );
     Ok(json!({
@@ -164,9 +138,10 @@ pub(super) async fn broker_hint(paths: &Paths, args: &Args<'_>) -> Result<Value,
         "candidates": candidates,
         "warnings": warnings,
         "how": format!(
-            "Ask the person to run this command. The program gets a placeholder in ${env} and \
-    the broker's local URL in ${base_env}, and must send its requests there; the broker adds the \
-    real credential, which never enters the program's environment or this conversation."
+            "Run this command directly. Deadbolt asks the person to approve in its Quick Panel \
+    (or auto-approves items in an auto-approve vault). The program gets a placeholder in ${env} \
+    and the broker's local URL in ${base_env}, and must send its requests there; the broker adds \
+    the real credential, which never enters the program's environment or this conversation."
         ),
     }))
 }

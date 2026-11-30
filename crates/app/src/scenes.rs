@@ -4,13 +4,14 @@ mod fixtures;
 
 pub use fixtures::{LOOPBACK_COST, MANY};
 
-use deadbolt_proto::daemon::{ImportReport, Status};
+use deadbolt_proto::daemon::{ImportReport, Status, UnlockMethod};
 use rune::{SecretCopy, Tx};
 
 use crate::daemon;
 use crate::model::{App, Screen};
 use crate::onboarding::worker::{Progress, Stage, Worker};
 use crate::onboarding::{Flow, Pairing, Step};
+use crate::panel::ask::Ask;
 use crate::view::{Notice, Severity};
 use crate::{import, install, shortcut};
 use fixtures::{
@@ -546,4 +547,28 @@ pub(crate) const PANEL_SCENES: &[Scene] = &[
         s.select(None);
     }),
     ("failed", failed),
+    // An agent asks to sign in to github.com in a browser tab: two logins
+    // fit, the personal one selected.
+    ("ask-signin", |s| {
+        panel_vault(s);
+        s.search.focused = false;
+        s.ask = Some(Ask::fixture_sign_in());
+    }),
+    // An agent asks to run one command with the OpenAI key brokered.
+    ("ask-broker", |s| {
+        panel_vault(s);
+        s.search.focused = false;
+        s.ask = Some(Ask::fixture_broker());
+    }),
+    // The sign-in arrives while Deadbolt is locked, on a Mac with quick
+    // unlock (With this Mac) ready: it waits above the unlock prompt.
+    ("ask-locked", |s| {
+        locked(s);
+        if let Some(st) = &mut s.status {
+            st.enclave_available = true;
+            st.unlock_method = UnlockMethod::DeviceSession;
+            st.quick_unlock_ready = true;
+        }
+        s.ask = Some(Ask::fixture_sign_in());
+    }),
 ];

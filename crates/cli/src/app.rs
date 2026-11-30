@@ -20,6 +20,9 @@ use crate::protocol::Reply;
 /// The hidden subcommand that runs `deadbolt-ui` in the foreground, taking
 /// Rune's flags (`--scene`, `--snap`, `--panel`, …).
 pub const UI: &str = "ui";
+/// Flag that starts `deadbolt-ui` windowless as a macOS accessory waiting for
+/// an incoming `Change::Ask` without flashing the main window or search bar.
+pub const ASK_HOST_FLAG: &str = "--ask-host";
 /// The app's program outside a bundle.
 const UI_PROGRAM: &str = "deadbolt-ui";
 /// Names the `deadbolt-ui` to run, ahead of every other place.
@@ -281,6 +284,36 @@ fn start(program: &Path) -> Result<()> {
         .spawn()
         .with_context(|| format!("starting {}", program.display()))?;
     Ok(())
+}
+
+/// Starts `deadbolt-ui --ask-host` detached in the background when a
+/// `deadbolt ask` arrives and no desktop app watcher is attached. Returns
+/// `true` if a UI process was spawned.
+pub fn spawn_ask_host() -> bool {
+    let macos = cfg!(target_os = "macos");
+    if !graphical(macos, |name| crate::config::env(name).ok()) {
+        return false;
+    }
+    if crate::config::env(NO_UI).is_ok_and(|v| !v.is_empty() && v != "0") {
+        return false;
+    }
+    if crate::config::env("SSH_CONNECTION").is_ok_and(|v| !v.is_empty()) {
+        return false;
+    }
+    let Ok(exe) = this_binary() else {
+        return false;
+    };
+    let Some(program) = this_ui(&exe) else {
+        return false;
+    };
+    Command::new(&program)
+        .arg(ASK_HOST_FLAG)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .is_ok()
 }
 
 /// Removes `~/Applications/Deadbolt.app` when it's a link an npm install

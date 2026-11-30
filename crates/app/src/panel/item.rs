@@ -10,7 +10,7 @@ use crate::view::theme::PANEL_ITEM_TITLE;
 use crate::view::{item_fields, masked_secret, tnum};
 
 /// The width of a field's name.
-const NAME_W: f32 = 96.0;
+pub(super) const NAME_W: f32 = 96.0;
 
 pub fn view(s: &App, k: &Kit) -> El {
     let pane = col()

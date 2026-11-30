@@ -27,6 +27,39 @@ use deadbolt_client::peer::ancestry::{OsProcesses, ProcessFacts};
 
 /// The variable every brokered command gets: `http://127.0.0.1:<port>`.
 pub const BROKER_URL: &str = "DEADBOLT_BROKER_URL";
+
+/// A well-known HTTP API whose broker route Deadbolt knows.
+pub struct ServicePreset {
+    pub name: &'static str,
+    pub upstream: &'static str,
+    pub env: &'static str,
+    pub base_env: &'static str,
+    pub header: Option<&'static str>,
+}
+
+/// Known API presets shared by `deadbolt ask --service` and `deadbolt mcp`.
+pub const SERVICE_PRESETS: [ServicePreset; 2] = [
+    ServicePreset {
+        name: "openai",
+        upstream: "https://api.openai.com/v1",
+        env: "OPENAI_API_KEY",
+        base_env: "OPENAI_BASE_URL",
+        header: None,
+    },
+    ServicePreset {
+        name: "anthropic",
+        upstream: "https://api.anthropic.com",
+        env: "ANTHROPIC_API_KEY",
+        base_env: "ANTHROPIC_BASE_URL",
+        header: Some("x-api-key"),
+    },
+];
+
+pub fn find_service(name: &str) -> Option<&'static ServicePreset> {
+    SERVICE_PRESETS
+        .iter()
+        .find(|s| s.name.eq_ignore_ascii_case(name))
+}
 /// How long the broker has to say it's listening.
 const READY: Duration = Duration::from_secs(10);
 
@@ -181,6 +214,44 @@ impl RouteSpec {
         }
         .validate()?;
         Ok(spec)
+    }
+
+    /// Canonical display summary for `deadbolt ask`'s Quick Panel card:
+    /// `(destination, carried, scope_fingerprint)`.
+    pub fn ask_summary(&self) -> (String, String, String) {
+        let destination = self
+            .upstream
+            .strip_prefix("https://")
+            .or_else(|| self.upstream.strip_prefix("http://"))
+            .unwrap_or(&self.upstream)
+            .trim_end_matches('/')
+            .to_string();
+        let carried = match &self.auth {
+            Auth::Bearer { header: None, .. } => "Bearer header".to_string(),
+            Auth::Bearer {
+                header: Some(h), ..
+            } => format!("{h} header"),
+            Auth::SigV4 {
+                region, service, ..
+            } => format!("AWS SigV4 ({region}/{service})"),
+        };
+        let mut parts = vec![
+            format!("upstream={}", self.upstream),
+            format!("carried={carried}"),
+        ];
+        let mut refs: Vec<&str> = self.refs().into_iter().map(String::as_str).collect();
+        refs.sort_unstable();
+        parts.push(format!("refs={}", refs.join(",")));
+        if !self.methods.is_empty() {
+            parts.push(format!("methods={}", self.methods.join(",")));
+        }
+        if !self.prefixes.is_empty() {
+            parts.push(format!("prefixes={}", self.prefixes.join(",")));
+        }
+        if !self.globs.is_empty() {
+            parts.push(format!("globs={}", self.globs.join(",")));
+        }
+        (destination, carried, parts.join("|"))
     }
 
     /// The references the route needs resolved.

@@ -174,6 +174,11 @@ pub struct Config {
     /// counts, flags and durations: never a value anyone stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub telemetry: Option<bool>,
+    /// Vault names or ids whose items `deadbolt ask` may broker without
+    /// popping the confirmation card while unlocked (still never reveals raw
+    /// values; still logged in Activity). Example: `["Agent"]`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub auto_approve_vaults: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extensions: Vec<ExtensionDir>,
 }
@@ -297,6 +302,16 @@ impl Config {
         self.clipboard_clear_secs
             .unwrap_or(CLIPBOARD_CLEAR_DEFAULT_SECS)
             .clamp(CLIPBOARD_CLEAR_MIN_SECS, CLIPBOARD_CLEAR_MAX_SECS)
+    }
+
+    /// Whether `deadbolt ask` may broker items in this vault without popping
+    /// the confirmation card while Deadbolt is unlocked.
+    pub fn is_auto_approve_vault(&self, vault_id: &str, vault_name: &str) -> bool {
+        self.auto_approve_vaults.iter().any(|entry| {
+            let entry = entry.trim();
+            !entry.is_empty()
+                && (entry.eq_ignore_ascii_case(vault_name) || entry.eq_ignore_ascii_case(vault_id))
+        })
     }
 }
 

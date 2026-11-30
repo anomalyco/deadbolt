@@ -18,8 +18,8 @@ use std::sync::{Arc, Mutex};
 use deadbolt_client::export::ExportError;
 use deadbolt_client::{Error, Launch, Paths};
 use deadbolt_proto::daemon::{
-    ActivityEntry, AppAction, Change, Code, ErrorCode, FieldInput, FindingKind, HealthReport,
-    ImportReport, ItemInfo, SshKeyKind, Status,
+    ActivityEntry, AppAction, AskDecision, Change, Code, ErrorCode, FieldInput, FindingKind,
+    HealthReport, ImportReport, ItemInfo, SshKeyKind, Status,
 };
 use rune::Waker;
 use tokio::sync::oneshot;
@@ -185,6 +185,11 @@ pub enum Job {
         item: String,
         title: String,
         field: String,
+    },
+    /// Answers a pending `deadbolt ask` prompt.
+    AskDecide {
+        id: String,
+        decision: AskDecision,
     },
 }
 

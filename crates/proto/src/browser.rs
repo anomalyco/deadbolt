@@ -420,7 +420,9 @@ impl Change {
             | D::Health
             | D::Update
             | D::ScreenUnlocked
-            | D::Activate { .. } => None,
+            | D::Activate { .. }
+            | D::Ask { .. }
+            | D::AskGone { .. } => None,
         }
     }
 }

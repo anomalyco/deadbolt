@@ -206,6 +206,7 @@ pub(super) fn status(unlocked: bool) -> Status {
         lock_on_sleep: true,
         breach_checks_enabled: false,
         clipboard_clear_secs: 30,
+        auto_approve_vaults: vec![],
         caller: deadbolt_proto::daemon::CallerInfo::unverified("fixture"),
         device: Some(DeviceInfo {
             id: "d1".into(),

@@ -4,8 +4,9 @@
 use serde::{Deserialize, Serialize};
 
 use super::{
-    AppAction, AutofillService, ExportFile, FieldInput, Fill, FindingKind, FormKind, LoginRef,
-    PagePassword, Purpose, RemoteInput, Secret, SiteField, SshKeyKind, UnlockMethod, Verify,
+    AppAction, AskDecision, AskNeed, AutofillService, ExportFile, FieldInput, Fill, FindingKind,
+    FormKind, LoginRef, PagePassword, Purpose, RemoteInput, Secret, SiteField, SshKeyKind,
+    UnlockMethod, Verify,
 };
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -638,6 +639,18 @@ pub enum Command {
     RunUntaint {
         run: Secret,
     },
+    /// `deadbolt ask`: asks the person (or an auto-approve vault rule / live
+    /// 15-minute session lease) for one scoped brokered credential use.
+    /// Replies `asked`.
+    Ask {
+        need: AskNeed,
+        purpose: String,
+    },
+    /// Answers a pending `ask` from Deadbolt's desktop app.
+    AskDecide {
+        id: String,
+        decision: AskDecision,
+    },
 }
 
 /// What the daemon does around a command, decided for every command (see
@@ -771,7 +784,9 @@ impl Command {
             | Self::HealthIgnore { .. }
             | Self::BreachChecksSet { .. }
             | Self::SettingsSet { .. }
-            | Self::RunTaint => P::USE,
+            | Self::RunTaint
+            | Self::Ask { .. }
+            | Self::AskDecide { .. } => P::USE,
             // Writes the client's own secrets into the vault.
             Self::ItemNew { .. }
             | Self::ItemSet { .. }
@@ -865,6 +880,8 @@ impl Command {
             Self::SshInspect { .. } => "ssh-inspect",
             Self::RunTaint => "run-taint",
             Self::RunUntaint { .. } => "run-untaint",
+            Self::Ask { .. } => "ask",
+            Self::AskDecide { .. } => "ask-decide",
         }
     }
 }

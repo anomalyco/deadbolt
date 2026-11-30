@@ -88,7 +88,7 @@ glyph!(
     r#"<circle cx="6" cy="5.5" r="2.25" stroke="currentColor" stroke-width="1.25"/><path d="M2.5 12.75c.4-2 1.8-3.25 3.5-3.25.8 0 1.5.25 2.1.7" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/><circle cx="11.25" cy="9" r="1.75" stroke="currentColor" stroke-width="1.25"/><path d="M11.25 10.75v2.75M11.25 12.25h1.25" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/>"#
 );
 glyph!(
-    API,
+    pub(crate) API,
     "kind-api",
     r#"<path d="M6 3c-1.5 0-1.75.75-1.75 1.75v1.5c0 .9-.5 1.5-1.5 1.75.98.25 1.5.85 1.5 1.75v1.5C4.25 12.25 4.5 13 6 13M10 3c1.5 0 1.75.75 1.75 1.75v1.5c0 .9.5 1.5 1.5 1.75-1 .25-1.5.85-1.5 1.75v1.5c0 1-.25 1.75-1.75 1.75" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>"#
 );
@@ -146,6 +146,11 @@ glyph!(
     CRYPTO,
     "kind-crypto",
     r#"<path d="M3 4.75c0-.83.67-1.5 1.5-1.5h7.25v2.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/><rect x="3" y="5.75" width="10.25" height="7" rx="1.25" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/><path d="M10.5 9.25h.01" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>"#
+);
+glyph!(
+    pub(crate) GLOBE,
+    "deadbolt-globe",
+    r#"<circle cx="8" cy="8" r="5.75" stroke="currentColor" stroke-width="1.25"/><path d="M2.25 8h11.5M8 2.25c1.6 1.55 2.5 3.6 2.5 5.75s-.9 4.2-2.5 5.75c-1.6-1.55-2.5-3.6-2.5-5.75s.9-4.2 2.5-5.75z" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>"#
 );
 glyph!(
     pub(crate) SLIDERS,

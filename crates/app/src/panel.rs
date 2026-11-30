@@ -5,6 +5,7 @@
 //! copy.
 //! `window` holds how it opens, closes and is placed. See docs/app.md.
 
+pub mod ask;
 pub mod item;
 pub mod view;
 pub mod window;
@@ -103,7 +104,7 @@ impl App {
             self.copy = None;
         }
         self.forget_items();
-        self.search.focused = self.screen == Screen::Vault;
+        self.search.focused = self.screen == Screen::Vault && self.ask.is_none();
         if !self.busy_unlocking() {
             self.passphrase.clear();
             self.unlock_error = None;
@@ -247,6 +248,8 @@ impl App {
         let Some(panel) = &mut self.panel else { return };
         panel.phase = Phase::Hidden;
         self.window_focused = false;
+        // Answered, denied or lapsed: deny any still-open daemon Ask on close.
+        self.deny_pending_ask();
         if let Some(windows) = &self.windows {
             windows.hide_panel();
         }
@@ -320,6 +323,9 @@ impl App {
     pub fn panel_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if self.panel_shortcut(ev, tx) {
             return true;
+        }
+        if let Some(handled) = self.ask_key(ev, tx) {
+            return handled;
         }
         if self.screen == Screen::Vault && !self.panel_inert() {
             if let Some(handled) = self.nav_key(ev, tx) {

@@ -41,8 +41,9 @@ pub fn panel(s: &App, cx: &mut Cx<App>) -> El {
     window
 }
 
-fn card(s: &App, k: &Kit) -> El {
-    let (header, body) = match &s.screen {
+/// The header and body of the screen the card shows.
+fn screen(s: &App, k: &Kit) -> (El, El) {
+    match &s.screen {
         Screen::Vault => (search(s, k), vault(s, k)),
         // DELETABLE(v1-migrate): the kits an upgrade makes show only in
         // Deadbolt's window, so the first unlock happens there.
@@ -99,7 +100,13 @@ fn card(s: &App, k: &Kit) -> El {
             title(k, "connecting", k.glyph.lock, "Deadbolt"),
             message(k, "connecting", "Starting Deadbolt…", None),
         ),
-    };
+    }
+}
+
+fn card(s: &App, k: &Kit) -> El {
+    // An agent's Ask takes the card over the vault, and waits above the
+    // unlock prompt while locked.
+    let (header, body) = super::ask::card(s, k).unwrap_or_else(|| screen(s, k));
     let close = Spring::new(CLOSE as f32, 0.0);
     let card = k.elevate(
         col()
@@ -149,11 +156,11 @@ fn card(s: &App, k: &Kit) -> El {
     }
 }
 
-fn rule(key: &str, k: &Kit) -> El {
+pub(super) fn rule(key: &str, k: &Kit) -> El {
     el().key(key).h(1.0).w_full().fill(k.c.border_weak)
 }
 
-fn header(key: &str) -> El {
+pub(super) fn header(key: &str) -> El {
     row()
         .key(key)
         .w_full()
@@ -214,7 +221,7 @@ fn vault(s: &App, k: &Kit) -> El {
         .child(super::item::view(s, k))
 }
 
-fn locked(s: &App, k: &Kit) -> El {
+pub(super) fn locked(s: &App, k: &Kit) -> El {
     let is_session = s.unlock_method() == deadbolt_proto::daemon::UnlockMethod::DeviceSession;
     let about = match (device_name(s), s.quick_unlock_ready(), is_session) {
         (Some(name), true, true) => {
@@ -269,22 +276,30 @@ fn message(k: &Kit, key: &str, body: &str, action: Option<El>) -> El {
         .children(action.map(|a| a.key("action")))
 }
 
-/// What ⏎ does, rolling into the copy's line (as in the vault's copy notice)
-/// once it lands or if it failed; a notice replaces it. The other keys sit on
-/// the right.
-fn footer(s: &App, k: &Kit) -> El {
-    let copied = matches!(s.panel_phase(), Some(Phase::Copied { .. }));
-    let copy = s
-        .copy
-        .as_ref()
-        .filter(|copy| copied || copy.error.is_some());
-    let mut bar = row()
+/// The footer's bar.
+pub(super) fn bar() -> El {
+    row()
         .key("footer")
         .w_full()
         .h(FOOTER_H)
         .px(14.0)
         .gap(8.0)
-        .center_y();
+        .center_y()
+}
+
+/// What ⏎ does, rolling into the copy's line (as in the vault's copy notice)
+/// once it lands or if it failed; a notice replaces it. The other keys sit on
+/// the right.
+fn footer(s: &App, k: &Kit) -> El {
+    if let Some(ask) = s.shown_ask() {
+        return super::ask::footer(s, k, ask);
+    }
+    let copied = matches!(s.panel_phase(), Some(Phase::Copied { .. }));
+    let copy = s
+        .copy
+        .as_ref()
+        .filter(|copy| copied || copy.error.is_some());
+    let mut bar = bar();
     let enter = enter_does(s);
     if let (None, Some(notice)) = (copy, &s.notice) {
         bar = bar.child(
@@ -310,7 +325,7 @@ fn footer(s: &App, k: &Kit) -> El {
     bar.child(hint(k, "h-close", &["esc"], "Close"))
 }
 
-fn enter_does(s: &App) -> &'static str {
+pub(super) fn enter_does(s: &App) -> &'static str {
     match &s.screen {
         Screen::Vault => s.enter_hint().unwrap_or_default(),
         Screen::Locked if s.quick_unlock_ready() && s.passphrase.text.is_empty() => {

@@ -726,6 +726,7 @@ mod tests {
             lock_on_sleep: true,
             breach_checks_enabled: false,
             clipboard_clear_secs: 30,
+            auto_approve_vaults: vec![],
             device: None,
             vaults: vec![],
             peers_online: 0,

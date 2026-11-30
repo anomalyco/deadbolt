@@ -7,8 +7,8 @@ pub mod ledger;
 
 use anyhow::Result;
 use deadbolt_proto::daemon::{
-    ActivityEntry, ActivityItem, AppAction, CallerClass, CallerInfo, Command, ErrorCode, Fill,
-    FormKind, Outcome, Purpose, Reference, Reply, Tier,
+    ActivityEntry, ActivityItem, AppAction, AskNeed, CallerClass, CallerInfo, Command, ErrorCode,
+    Fill, FormKind, Outcome, Purpose, Reference, Reply, Tier,
 };
 
 pub use ledger::Ledger;
@@ -37,7 +37,8 @@ pub fn tier(command: &Command) -> Tier {
         | C::SshGenerate { .. }
         | C::SshInspect { .. }
         | C::RunTaint
-        | C::RunUntaint { .. } => Tier::Always,
+        | C::RunUntaint { .. }
+        | C::AskDecide { .. } => Tier::Always,
         C::Setup { .. }
         | C::Unlock { .. }
         | C::UnlockBiometric { .. }
@@ -100,6 +101,7 @@ pub fn tier(command: &Command) -> Tier {
             Purpose::Run | Purpose::Inject => Tier::Use,
             Purpose::Read => Tier::Read,
         },
+        C::Ask { .. } => Tier::Use,
     }
 }
 
@@ -187,7 +189,7 @@ pub fn draft(command: &Command, class: CallerClass) -> Option<Draft> {
         return None;
     }
     // Secrets for commands are entries from anyone.
-    let daemon = matches!(command, Command::Resolve { .. });
+    let daemon = matches!(command, Command::Resolve { .. } | Command::Ask { .. });
     // What a class asks without it being a request of its own.
     let quiet = match class {
         CallerClass::App => true,
@@ -342,7 +344,11 @@ pub fn draft(command: &Command, class: CallerClass) -> Option<Draft> {
         Command::AutofillPasskeyCreate { rp_id, .. } => (titled(rp_id), vec!["passkey".into()]),
         // The items and fields named, as given; the reply names what was
         // found. Never a value.
-        Command::Resolve { refs, .. } => {
+        Command::Resolve { refs, .. }
+        | Command::Ask {
+            need: AskNeed::Broker(deadbolt_proto::daemon::AskBroker { refs, .. }),
+            ..
+        } => {
             let mut items: Vec<ActivityItem> = Vec::new();
             let mut fields: Vec<String> = Vec::new();
             for reference in refs {
@@ -399,7 +405,12 @@ impl Draft {
             }
             Err(error) => match crate::code(error) {
                 Some(ErrorCode::Locked) => Outcome::Locked,
-                Some(ErrorCode::Forbidden | ErrorCode::RateLimited) => Outcome::Refused,
+                Some(
+                    ErrorCode::Forbidden
+                    | ErrorCode::RateLimited
+                    | ErrorCode::Denied
+                    | ErrorCode::Cancelled,
+                ) => Outcome::Refused,
                 _ => Outcome::Failed,
             },
         };
@@ -451,7 +462,7 @@ impl Draft {
                     item.title = format!("{title} · {}", item.title);
                 }
             }
-            Reply::Secrets { secrets } => {
+            Reply::Secrets { secrets } | Reply::Asked { secrets, .. } => {
                 self.items.clear();
                 self.fields.clear();
                 for secret in secrets {

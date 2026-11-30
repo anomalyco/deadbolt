@@ -206,7 +206,10 @@ impl Daemon {
                     };
                 match screened {
                     Some(screened) => screened,
-                    None => return self.watch(&conversation, app).await,
+                    None => {
+                        let is_app = app && super::ask::may_decide_ask(&caller);
+                        return self.watch(&conversation, is_app).await;
+                    }
                 }
             }
             Ok(request) => {

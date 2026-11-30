@@ -21,7 +21,9 @@ use zeroize::Zeroizing;
 
 use crate::broker::launch::{self, RouteSpec};
 use crate::paths::Paths;
-use crate::protocol::{Command, Purpose, Reference, ResolvedSecret, SCHEME, Secret};
+use crate::protocol::{
+    AskBroker, AskNeed, Command, Purpose, Reference, ResolvedSecret, SCHEME, Secret,
+};
 use crate::reply::ReplyExt;
 use crate::streaming::StreamingMatcher;
 use crate::{client, request};
@@ -63,6 +65,42 @@ pub struct RunArgs {
     /// max-body=BYTES.
     #[arg(long, value_name = "ALIAS=URL[,…]", requires = "broker")]
     route: Vec<String>,
+    /// The command and its arguments, after `--`.
+    #[arg(last = true, required = true, value_name = "COMMAND")]
+    command: Vec<OsString>,
+}
+
+#[derive(Args)]
+pub struct AskArgs {
+    /// Route spec: ALIAS=URL[,KEY=VALUE…], repeatable (same syntax as
+    /// `deadbolt run --broker --route`).
+    #[arg(long, value_name = "ALIAS=URL[,…]")]
+    route: Vec<String>,
+    /// Shorthand for a known HTTP API: `openai` or `anthropic`. Requires
+    /// `--item`.
+    #[arg(long, value_name = "NAME")]
+    service: Option<String>,
+    /// Item title or short id for `--service` or `--upstream`.
+    #[arg(long, value_name = "ITEM")]
+    item: Option<String>,
+    /// Field name for `--service` or `--upstream` (default: `credential`).
+    #[arg(long, value_name = "FIELD")]
+    field: Option<String>,
+    /// Upstream HTTPS base URL when not using a named `--service`.
+    #[arg(long, value_name = "URL")]
+    upstream: Option<String>,
+    /// Placeholder environment variable name when using `--service` / `--upstream`.
+    #[arg(long, value_name = "VAR")]
+    env: Option<String>,
+    /// Base URL environment variable name when using `--service` / `--upstream`.
+    #[arg(long = "base-env", value_name = "VAR")]
+    base_env: Option<String>,
+    /// Carry the token bare in this header instead of `Authorization: Bearer`.
+    #[arg(long, value_name = "NAME")]
+    header: Option<String>,
+    /// Short explanation shown quoted on the confirmation card.
+    #[arg(long = "for", value_name = "PURPOSE")]
+    purpose: Option<String>,
     /// The command and its arguments, after `--`.
     #[arg(last = true, required = true, value_name = "COMMAND")]
     command: Vec<OsString>,
@@ -437,6 +475,195 @@ pub async fn run(paths: &Paths, args: RunArgs, from_stdin: bool) -> Result<ExitC
         tracing::debug!("ending the run: {error:#}");
     }
     result
+}
+
+/// `deadbolt ask`: requests confirmation (or auto-approves via
+/// `auto_approve_vaults` / live 15m RAM lease), then launches a local broker
+/// and runs the command with placeholders only.
+pub async fn ask(
+    paths: &Paths,
+    args: AskArgs,
+    vault: Option<String>,
+    from_stdin: bool,
+) -> Result<ExitCode> {
+    let hardening = deadbolt_os::mem::harden_process(deadbolt_os::mem::HardeningOptions {
+        deny_debugger: !cfg!(any(debug_assertions, test)),
+    });
+    for (protection, outcome) in hardening.failures() {
+        tracing::warn!("deadbolt ask: {protection}: {outcome}");
+    }
+    let mut route_strings = args.route;
+    if args.service.is_some() || args.upstream.is_some() || args.item.is_some() {
+        let item = args
+            .item
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .context("pass --item <TITLE_OR_ID> with --service or --upstream")?;
+        let service = match args.service.as_deref() {
+            Some(name) => Some(launch::find_service(name).with_context(|| {
+                format!("unknown service {name:?}: use openai or anthropic, or pass --upstream")
+            })?),
+            None => None,
+        };
+        let upstream = args
+            .upstream
+            .clone()
+            .or_else(|| service.map(|s| s.upstream.to_string()))
+            .context("pass --service (openai, anthropic) or --upstream https://...")?;
+        let alias = service
+            .map(|s| s.name.to_string())
+            .unwrap_or_else(|| upstream_alias(&upstream));
+        let upper = alias.to_ascii_uppercase().replace('-', "_");
+        let env_var = args
+            .env
+            .clone()
+            .or_else(|| service.map(|s| s.env.to_string()))
+            .unwrap_or_else(|| format!("{upper}_API_KEY"));
+        let base_env = args
+            .base_env
+            .clone()
+            .or_else(|| service.map(|s| s.base_env.to_string()))
+            .unwrap_or_else(|| format!("{upper}_BASE_URL"));
+        let header = args
+            .header
+            .clone()
+            .or_else(|| service.and_then(|s| s.header.map(String::from)));
+        let field = args.field.as_deref().unwrap_or("credential");
+        let reference = match vault.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(v) => format!("{SCHEME}{v}/{item}/{field}"),
+            None => format!("{SCHEME}{item}/{field}"),
+        };
+        let mut spec =
+            format!("{alias}={upstream},bearer={reference},env={env_var},base-env={base_env}");
+        if let Some(header) = header {
+            spec.push_str(&format!(",header={header}"));
+        }
+        route_strings.push(spec);
+    }
+    if route_strings.is_empty() {
+        bail!("name at least one route with --route or --service/--upstream");
+    }
+    let routes = route_strings
+        .iter()
+        .map(|route| RouteSpec::parse(route))
+        .collect::<Result<Vec<_>>>()?;
+    let (program, rest) = args
+        .command
+        .split_first()
+        .context("name a command to run after --")?;
+    let mut vars: IndexMap<String, EnvValue> = IndexMap::new();
+    let inherited = |name: &str| crate::config::env(name).is_ok() || vars.contains_key(name);
+    let placeholders: Vec<(String, String)> = routes
+        .iter()
+        .flat_map(|r| r.placeholders(inherited))
+        .collect();
+    for (name, value) in placeholders {
+        vars.insert(name, EnvValue::Literal(Zeroizing::new(value)));
+    }
+    let mut refs = Vec::new();
+    for r in routes.iter().flat_map(RouteSpec::refs) {
+        if !refs.contains(r) {
+            refs.push(r.clone());
+        }
+    }
+    let summaries: Vec<(String, String, String)> =
+        routes.iter().map(RouteSpec::ask_summary).collect();
+    let destination = summaries
+        .iter()
+        .map(|(d, _, _)| d.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let carried = summaries
+        .iter()
+        .map(|(_, c, _)| c.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut scopes: Vec<&str> = summaries.iter().map(|(_, _, s)| s.as_str()).collect();
+    scopes.sort_unstable();
+    let scope = scopes.join(";");
+    let command_summary = std::iter::once(program)
+        .chain(rest.iter())
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let purpose = args
+        .purpose
+        .unwrap_or_else(|| format!("Run {command_summary}"));
+    client::ensure_running(paths).await?;
+    let (secrets, _auto_approved) = request(
+        paths,
+        Command::Ask {
+            need: AskNeed::Broker(AskBroker {
+                refs: refs.clone(),
+                destination,
+                carried,
+                command: command_summary,
+                scope,
+            }),
+            purpose,
+        },
+        from_stdin,
+    )
+    .await?
+    .asked()?;
+    if secrets.len() != refs.len() {
+        bail!(
+            "daemon returned {} secrets for {} references",
+            secrets.len(),
+            refs.len()
+        );
+    }
+    let mut values: HashMap<String, ResolvedSecret> = refs.into_iter().zip(secrets).collect();
+    let run = taint(paths, from_stdin).await?;
+    let result = async {
+        let running = launch::launch(launch::config(&routes, &values)?).await?;
+        values.clear();
+        let url = format!("http://127.0.0.1:{}", running.port);
+        vars.insert(
+            launch::BROKER_URL.to_string(),
+            EnvValue::Literal(Zeroizing::new(url)),
+        );
+        for (name, url) in routes.iter().filter_map(|r| r.base_url(running.port)) {
+            vars.insert(name, EnvValue::Literal(Zeroizing::new(url)));
+        }
+        let unset: Vec<&str> = routes
+            .iter()
+            .flat_map(|r| r.unset().iter().copied())
+            .collect();
+        let result = supervise(program, rest, &vars, &unset, values, false).await;
+        running.stop().await;
+        result
+    }
+    .await;
+    let untaint = Command::RunUntaint { run };
+    if let Err(error) = request(paths, untaint, from_stdin).await {
+        tracing::debug!("ending the ask run: {error:#}");
+    }
+    result
+}
+
+fn upstream_alias(upstream: &str) -> String {
+    let host = upstream
+        .strip_prefix("https://")
+        .or_else(|| upstream.strip_prefix("http://"))
+        .unwrap_or(upstream)
+        .split(['/', ':'])
+        .next()
+        .unwrap_or("api");
+    let raw = host
+        .split('.')
+        .find(|part| !matches!(*part, "api" | "www"))
+        .unwrap_or("api");
+    let clean: String = raw
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    if clean.is_empty() {
+        "api".into()
+    } else {
+        clean.to_ascii_lowercase()
+    }
 }
 
 /// Drops (and so wipes) the values no variable in `vars` references.

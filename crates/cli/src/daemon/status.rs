@@ -235,6 +235,7 @@ impl Daemon {
             lock_on_sleep: config.lock_on_sleep(),
             breach_checks_enabled: config.breach_checks(),
             clipboard_clear_secs: config.clipboard_clear_secs(),
+            auto_approve_vaults: config.auto_approve_vaults.clone(),
             device: session.map(|s| s.device_info(&s.id, &connected)),
             vaults: session.map(|s| s.vault_infos()).unwrap_or_default(),
             peers_online: session

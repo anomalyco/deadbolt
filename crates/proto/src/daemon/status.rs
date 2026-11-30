@@ -75,6 +75,10 @@ pub struct Status {
     /// How long a copied secret stays on the clipboard, in seconds.
     #[serde(default = "default_clipboard_clear_secs")]
     pub clipboard_clear_secs: u64,
+    /// Vault names or ids whose items `deadbolt ask` brokers without prompting
+    /// while unlocked (configured via `auto_approve_vaults` in config.toml).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub auto_approve_vaults: Vec<String>,
     pub device: Option<DeviceInfo>,
     pub vaults: Vec<VaultInfo>,
     pub peers_online: usize,

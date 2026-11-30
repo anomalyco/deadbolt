@@ -389,7 +389,7 @@ impl From<proto::ErrorCode> for DaemonErrorCode {
             // AutoFill's passkey commands carry no passphrase, so only
             // `AutofillCommand::Unlock` gets the former: a wrong vault
             // passphrase is `Failed` there, like any other refusal.
-            C::WrongPassphrase | C::Failed => Self::Failed,
+            C::WrongPassphrase | C::Denied | C::Busy | C::Failed => Self::Failed,
         }
     }
 }
