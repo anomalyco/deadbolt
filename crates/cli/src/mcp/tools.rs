@@ -52,7 +52,7 @@ which is the default. Needs the store unlocked. Never returns secret values.",
         title: "List items",
         description: "Items in a vault: id, title, type, tags, the username or other \
 non-secret detail, the names of the item type's fields, and a deadbolt:// reference to \
-its main field for deadbolt ask and deadbolt_ask. Field values are never returned. \
+its main field for deadbolt ask. Field values are never returned. \
 Needs the store unlocked.",
         arguments: &[
             VAULT,
@@ -138,7 +138,11 @@ the person for the credential itself.",
                 "string",
                 "Short reason shown on Deadbolt's confirmation card.",
             ),
-            ("command", "string", "The program to run, after --."),
+            (
+                "command",
+                "string",
+                "Program name alone (no spaces or flags); append arguments to the returned command.",
+            ),
         ],
         required: &["item"],
     },

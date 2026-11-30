@@ -54,7 +54,7 @@ mod wire;
 #[cfg(test)]
 mod tests;
 
-pub use ask::{AskBroker, AskDecision, AskNeed, AskPrompt};
+pub use ask::{AskBroker, AskDecision, AskPrompt};
 pub use caller::{
     ActivityEntry, ActivityItem, Ancestor, AppAction, CallerClass, CallerInfo, Check, Outcome,
     Signature, Tier, UNVERIFIED_LINUX,

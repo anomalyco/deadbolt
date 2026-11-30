@@ -28,6 +28,10 @@
 //! # (default 30).
 //! clipboard_clear_secs = 30
 //!
+//! # Vault names or ids whose items `deadbolt ask` may broker silently while
+//! # unlocked (still never reveals raw values; still logged in Activity).
+//! # auto_approve_vaults = ["agent"]
+//!
 //! # Post OTLP traces to a local Motel collector at 127.0.0.1:27686, never
 //! # off this computer (default false). `deadbolt debug telemetry on` sets it.
 //! telemetry = true

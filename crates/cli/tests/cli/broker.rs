@@ -365,8 +365,9 @@ fi
     );
     assert_eq!(api_got.lock().unwrap().len(), 1);
 
-    // Activity recorded `ask` without the secret value.
+    // Activity recorded `ask-auto` with the destination and never the secret value.
     let act = a.run(&["activity", "--json"]);
-    assert!(act.contains("\"command\":\"ask\""), "{act}");
+    assert!(act.contains("\"command\":\"ask-auto\""), "{act}");
+    assert!(act.contains("OpenAI · 127.0.0.1:"), "{act}");
     assert!(!act.contains(TOKEN), "activity leaked raw token");
 }

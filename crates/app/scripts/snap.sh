@@ -78,7 +78,7 @@ done
 # (a browser sign-in, a brokered API key, and one waiting on an unlock), and
 # 0.6 s after a copy (the footer shows the countdown).
 for theme in dark light; do
-  for scene in empty filtering no-match empty-vault locked locked-error locked-touch-id locked-touch-id-reset not-set-up failed ask-signin ask-broker ask-locked; do
+  for scene in empty filtering no-match empty-vault locked locked-error locked-touch-id locked-touch-id-reset not-set-up failed ask-broker ask-locked; do
     app --window panel --scene "$scene" --theme "$theme" --snap "$out/panel-$scene-$theme.png" "$@"
   done
   app --window panel --scene copied --at 0.6 --theme "$theme" --snap "$out/panel-copied-$theme.png" "$@"

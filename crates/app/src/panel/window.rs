@@ -65,7 +65,7 @@ impl Windows {
     /// Brings the panel up fresh (see `App::summon`), placed under the pointer and in front.
     pub fn summon_panel(&self) {
         self.panel.update(|s, tx| {
-            s.clear_ask_without_reply();
+            s.cancel_pending_ask();
             s.summon(tx);
         });
         self.present_panel();
@@ -74,7 +74,6 @@ impl Windows {
     /// Opens (or updates) the Quick Panel for an incoming `deadbolt ask` prompt.
     pub fn summon_ask(&self, prompt: AskPrompt) {
         self.panel.update(move |s, tx| s.summon_ask(prompt, tx));
-        self.present_panel();
     }
 
     /// Closes the Quick Panel if it is showing the pending `ask` with `id`.
@@ -97,11 +96,6 @@ impl Windows {
     /// For `--panel`: the main window waits to be opened, and the panel comes up.
     pub fn start_with_panel(&self, main: rune::App<App>) -> rune::App<App> {
         self.summon_panel();
-        main.windowless()
-    }
-
-    /// For `--ask-host`: both windows stay hidden until an `Ask` or shortcut arrives.
-    pub fn start_hidden(&self, main: rune::App<App>) -> rune::App<App> {
         main.windowless()
     }
 

@@ -1359,7 +1359,9 @@ impl Daemon {
             .unwrap_or_else(|e| e.into_inner())
             .clear();
         self.ready.send_replace(false);
-        self.ask.on_locked();
+        if let Some(id) = self.ask.on_locked() {
+            self.watchers.clear_ask(id);
+        }
         *lock(&self.idle) = Idle::default();
         if let Some(mut session) = session {
             self.watchers.locked();

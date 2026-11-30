@@ -148,11 +148,6 @@ glyph!(
     r#"<path d="M3 4.75c0-.83.67-1.5 1.5-1.5h7.25v2.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/><rect x="3" y="5.75" width="10.25" height="7" rx="1.25" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/><path d="M10.5 9.25h.01" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>"#
 );
 glyph!(
-    pub(crate) GLOBE,
-    "deadbolt-globe",
-    r#"<circle cx="8" cy="8" r="5.75" stroke="currentColor" stroke-width="1.25"/><path d="M2.25 8h11.5M8 2.25c1.6 1.55 2.5 3.6 2.5 5.75s-.9 4.2-2.5 5.75c-1.6-1.55-2.5-3.6-2.5-5.75s.9-4.2 2.5-5.75z" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>"#
-);
-glyph!(
     pub(crate) SLIDERS,
     "sliders",
     r#"<path d="M2.75 5h6M11.75 5h1.5M2.75 11h1.5M7.25 11h6" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/><circle cx="10.25" cy="5" r="1.5" stroke="currentColor" stroke-width="1.25"/><circle cx="5.75" cy="11" r="1.5" stroke="currentColor" stroke-width="1.25"/>"#

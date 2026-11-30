@@ -70,9 +70,12 @@ async fn activate_running(paths: &Paths) -> bool {
 /// usage: only when none of stdin, stdout and stderr is a terminal, a
 /// graphical session exists (always on macOS; a Wayland or X display on
 /// Linux), it isn't an SSH session and `DEADBOLT_NO_UI` isn't set.
+fn ui_opted_out(var: &impl Fn(&str) -> Option<String>) -> bool {
+    var(NO_UI).is_some_and(|v| !v.is_empty() && v != "0") || set(var, "SSH_CONNECTION")
+}
+
 pub fn bare_opens_app(terminal: bool, macos: bool, var: impl Fn(&str) -> Option<String>) -> bool {
-    let opted_out = var(NO_UI).is_some_and(|v| !v.is_empty() && v != "0");
-    if terminal || opted_out || set(&var, "SSH_CONNECTION") {
+    if terminal || ui_opted_out(&var) {
         return false;
     }
     graphical(macos, var)
@@ -286,34 +289,76 @@ fn start(program: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Starts `deadbolt-ui --ask-host` detached in the background when a
-/// `deadbolt ask` arrives and no desktop app watcher is attached. Returns
-/// `true` if a UI process was spawned.
-pub fn spawn_ask_host() -> bool {
-    let macos = cfg!(target_os = "macos");
-    if !graphical(macos, |name| crate::config::env(name).ok()) {
-        return false;
-    }
-    if crate::config::env(NO_UI).is_ok_and(|v| !v.is_empty() && v != "0") {
-        return false;
-    }
-    if crate::config::env("SSH_CONNECTION").is_ok_and(|v| !v.is_empty()) {
-        return false;
-    }
-    let Ok(exe) = this_binary() else {
-        return false;
-    };
-    let Some(program) = this_ui(&exe) else {
-        return false;
-    };
-    Command::new(&program)
-        .arg(ASK_HOST_FLAG)
+/// Spawns `program` detached with `args`, reaping its exit status on a
+/// background thread so the long-lived daemon never leaves zombies.
+fn spawn_reaped(program: &Path, args: &[&str]) -> bool {
+    let Ok(mut child) = Command::new(program)
+        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .process_group(0)
         .spawn()
-        .is_ok()
+    else {
+        return false;
+    };
+    if let Err(err) = std::thread::Builder::new()
+        .name("deadbolt-ui-reap".into())
+        .spawn(move || {
+            drop(child.wait());
+        })
+    {
+        tracing::debug!("deadbolt-ui reap thread failed: {err}");
+    }
+    true
+}
+
+/// Starts `deadbolt-ui --ask-host` detached in the background when a
+/// `deadbolt ask` arrives and no desktop app watcher is attached. Returns
+/// `true` if a UI process that can answer `Ask` was started.
+pub fn spawn_ask_host() -> bool {
+    let macos = cfg!(target_os = "macos");
+    let var = |name: &str| crate::config::env(name).ok();
+    if ui_opted_out(&var) || !graphical(macos, var) {
+        return false;
+    }
+    let Ok(exe) = this_binary() else {
+        return false;
+    };
+    match locate(&exe, macos, this_ui(&exe)) {
+        Target::Bundle(bundle) => spawn_reaped(
+            Path::new("/usr/bin/open"),
+            &[
+                "-g",
+                "-j",
+                "-a",
+                &bundle.to_string_lossy(),
+                "--args",
+                ASK_HOST_FLAG,
+            ],
+        ),
+        Target::Program(program) => {
+            // In release macOS builds, a bare unbundled `deadbolt-ui` won't
+            // satisfy `CallerClass::App`; try Launch Services' signed bundle
+            // instead, and fail fast if none is installed.
+            if macos && !cfg!(debug_assertions) {
+                return spawn_reaped(
+                    Path::new("/usr/bin/open"),
+                    &["-g", "-j", "-b", BUNDLE_ID, "--args", ASK_HOST_FLAG],
+                );
+            }
+            spawn_reaped(&program, &[ASK_HOST_FLAG])
+        }
+        Target::Missing => {
+            if macos && !cfg!(debug_assertions) {
+                return spawn_reaped(
+                    Path::new("/usr/bin/open"),
+                    &["-g", "-j", "-b", BUNDLE_ID, "--args", ASK_HOST_FLAG],
+                );
+            }
+            false
+        }
+    }
 }
 
 /// Removes `~/Applications/Deadbolt.app` when it's a link an npm install

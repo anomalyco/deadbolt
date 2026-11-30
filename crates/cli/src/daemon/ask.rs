@@ -2,12 +2,13 @@
 //!
 //! - One active prompt at a time (identical asks coalesce; distinct concurrent
 //!   asks fail fast with `ErrorCode::Busy`).
-//! - 60-second timeout; 60-second silent deny cooldown per route scope.
+//! - 60-second timeout; 60-second silent cooldown on explicit `Deny` (never on
+//!   `Cancel` / click-away / timeout).
 //! - Vault-as-profile (`auto_approve_vaults` in `config.toml`) brokers silently
 //!   while unlocked, still never revealing values and still writing Activity.
-//! - `⌘⏎ Allow 15m` caches an in-memory lease keyed by caller session + route
-//!   scope, wiped immediately when Deadbolt locks.
-//! - Mints a real `CapTable` `UseScope::Inject` capability for every grant.
+//! - `⌘⏎ Allow 15m` caches an in-memory lease keyed by caller session, daemon
+//!   session epoch, and daemon-computed canonical scope + resolved item ids,
+//!   wiped immediately when Deadbolt locks.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -15,9 +16,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
-use deadbolt_engine::cap::{CapVerb, GestureKind, UseScope};
 use deadbolt_engine::secrets::{find, named, reference_of};
-use tokio::sync::{Notify, watch};
+use tokio::sync::watch;
 use tokio::time::Instant;
 
 use super::connection::Conversation;
@@ -25,13 +25,13 @@ use super::{Daemon, ErrorCode, fail};
 use crate::config::Config;
 use crate::lock;
 use crate::protocol::{
-    AskDecision, AskNeed, AskPrompt, CallerClass, CallerInfo, Check, Reference, Reply,
+    AskBroker, AskDecision, AskPrompt, CallerClass, CallerInfo, Check, Reference, Reply,
     ResolvedSecret, Verify,
 };
 
 /// How long an `Ask` waits for the person to answer.
 pub const ASK_TIMEOUT: Duration = Duration::from_secs(60);
-/// Silent deny cooldown for the same route scope after a denial.
+/// Silent cooldown for the same canonical scope after an explicit `Deny`.
 pub const DENY_COOLDOWN: Duration = Duration::from_secs(60);
 /// Lifetime of an in-memory `⌘⏎ Allow 15m` broker session lease (wiped on lock).
 pub const SESSION_LEASE: Duration = Duration::from_secs(15 * 60);
@@ -48,6 +48,20 @@ struct AskKey {
     scope: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ResolvedTarget {
+    vault: String,
+    item_id: String,
+    field: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LeaseEntry {
+    until: Instant,
+    epoch: u64,
+    targets: Vec<ResolvedTarget>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Outcome {
     Decided(AskDecision),
@@ -58,6 +72,13 @@ enum Outcome {
 struct ActiveAsk {
     id: String,
     key: AskKey,
+    /// Set while the active ask is waiting on a locked vault; flipped to false
+    /// once any waiter refreshes the card after unlock.
+    locked_start: bool,
+    /// Item targets resolved at prompt time (present when unlocked at prompt or
+    /// after unlock refresh), verified again after approval to stop title
+    /// retargeting TOCTOU.
+    targets: Option<Vec<ResolvedTarget>>,
     tx: watch::Sender<Option<Outcome>>,
     rx: watch::Receiver<Option<Outcome>>,
     waiters: usize,
@@ -67,27 +88,41 @@ struct ActiveAsk {
 struct AskState {
     active: Option<ActiveAsk>,
     denied_until: HashMap<String, Instant>,
-    leases: HashMap<AskKey, Instant>,
+    leases: HashMap<AskKey, LeaseEntry>,
 }
 
 /// Coordinates pending `Ask` prompts, deny cooldowns, and RAM-only 15m leases.
-#[derive(Default)]
 pub(super) struct AskHub {
     state: Mutex<AskState>,
-    unlocked: Notify,
+    /// Monotonic unlock counter: never drops an unlock that lands while waiting
+    /// for `deadbolt-ui --ask-host` to attach.
+    unlocked: watch::Sender<u64>,
+}
+
+impl Default for AskHub {
+    fn default() -> Self {
+        Self {
+            state: Mutex::default(),
+            unlocked: watch::channel(0).0,
+        }
+    }
 }
 
 impl AskHub {
-    /// Wipes all 15-minute session leases when the daemon locks.
-    pub fn on_locked(&self) {
+    /// Wipes all 15-minute session leases and cancels any active unlocked ask
+    /// when the daemon locks, returning its id if a card should be cleared.
+    pub fn on_locked(&self) -> Option<String> {
         let mut state = lock(&self.state);
         state.leases.clear();
+        let active = state.active.take()?;
+        active.tx.send_replace(Some(Outcome::Cancelled));
+        Some(active.id)
     }
 
     /// Wakes any `Ask` waiting on a locked vault so it can re-evaluate with
     /// real vault/item metadata (or auto-approve if in an auto-approve vault).
     pub fn on_unlocked(&self) {
-        self.unlocked.notify_waiters();
+        self.unlocked.send_modify(|n| *n = n.wrapping_add(1));
     }
 
     /// Cancels any active prompt during daemon shutdown.
@@ -101,10 +136,7 @@ impl AskHub {
     fn is_cooling_down(&self, scope: &str, now: Instant) -> bool {
         let mut state = lock(&self.state);
         state.denied_until.retain(|_, until| *until > now);
-        state
-            .denied_until
-            .get(scope)
-            .is_some_and(|until| *until > now)
+        state.denied_until.contains_key(scope)
     }
 
     fn note_denied(&self, scope: &str, now: Instant) {
@@ -114,20 +146,41 @@ impl AskHub {
             .insert(scope.to_string(), now + DENY_COOLDOWN);
     }
 
-    fn has_live_lease(&self, key: &AskKey, now: Instant) -> bool {
+    fn has_live_lease(
+        &self,
+        key: &AskKey,
+        epoch: u64,
+        targets: &[ResolvedTarget],
+        now: Instant,
+    ) -> bool {
         let mut state = lock(&self.state);
-        state.leases.retain(|_, until| *until > now);
-        state.leases.get(key).is_some_and(|until| *until > now)
+        state.leases.retain(|_, entry| entry.until > now);
+        state
+            .leases
+            .get(key)
+            .is_some_and(|entry| entry.epoch == epoch && entry.targets == targets)
     }
 
-    fn grant_lease(&self, key: AskKey, now: Instant) {
+    fn grant_lease(&self, key: AskKey, epoch: u64, targets: Vec<ResolvedTarget>, now: Instant) {
         let mut state = lock(&self.state);
-        state.leases.insert(key, now + SESSION_LEASE);
+        state.leases.insert(
+            key,
+            LeaseEntry {
+                until: now + SESSION_LEASE,
+                epoch,
+                targets,
+            },
+        );
     }
 
     /// Claims the active ask slot, or coalesces onto an identical pending ask.
     /// Returns `Ok((id, rx, is_leader))` or `Err(Busy)`.
-    fn enter(&self, key: AskKey) -> Result<(String, watch::Receiver<Option<Outcome>>, bool)> {
+    fn enter(
+        &self,
+        key: AskKey,
+        locked_start: bool,
+        targets: Option<Vec<ResolvedTarget>>,
+    ) -> Result<(String, watch::Receiver<Option<Outcome>>, bool)> {
         let mut state = lock(&self.state);
         if let Some(active) = state.active.as_mut() {
             if active.key == key {
@@ -136,7 +189,7 @@ impl AskHub {
             }
             return Err(fail(
                 ErrorCode::Busy,
-                "another approval prompt is already open",
+                "another approval prompt is already open; wait up to a minute and retry",
             ));
         }
         let mut bytes = [0u8; 16];
@@ -146,6 +199,8 @@ impl AskHub {
         state.active = Some(ActiveAsk {
             id: id.clone(),
             key,
+            locked_start,
+            targets,
             tx,
             rx: rx.clone(),
             waiters: 1,
@@ -153,16 +208,45 @@ impl AskHub {
         Ok((id, rx, true))
     }
 
-    fn decide(&self, id: &str, outcome: Outcome) -> bool {
+    /// Claims the one-time locked->unlocked refresh for `id`, returning `true`
+    /// only for the first waiter to transition it.
+    fn take_unlock_refresh(&self, id: &str, targets: Vec<ResolvedTarget>) -> bool {
         let mut state = lock(&self.state);
-        let matches = state.active.as_ref().is_some_and(|a| a.id == id);
-        if !matches {
+        let Some(active) = state.active.as_mut() else {
+            return false;
+        };
+        if active.id != id || !active.locked_start {
             return false;
         }
-        if let Some(active) = state.active.take() {
-            active.tx.send_replace(Some(outcome));
-        }
+        active.locked_start = false;
+        active.targets = Some(targets);
         true
+    }
+
+    fn is_locked_start(&self, id: &str) -> bool {
+        lock(&self.state)
+            .active
+            .as_ref()
+            .is_some_and(|a| a.id == id && a.locked_start)
+    }
+
+    fn expected_targets(&self, id: &str) -> Option<Vec<ResolvedTarget>> {
+        lock(&self.state)
+            .active
+            .as_ref()
+            .filter(|a| a.id == id)
+            .and_then(|a| a.targets.clone())
+    }
+
+    fn decide(&self, id: &str, outcome: Outcome) -> bool {
+        let mut state = lock(&self.state);
+        if state.active.as_ref().is_some_and(|a| a.id == id) {
+            if let Some(active) = state.active.take() {
+                active.tx.send_replace(Some(outcome));
+            }
+            return true;
+        }
+        false
     }
 
     fn leave(&self, id: &str) -> bool {
@@ -187,21 +271,22 @@ impl AskHub {
 struct AskGuard<'a> {
     daemon: &'a Daemon,
     id: String,
-    active: bool,
 }
 
 impl Drop for AskGuard<'_> {
     fn drop(&mut self) {
-        if self.active && self.daemon.ask.leave(&self.id) {
+        if self.daemon.ask.leave(&self.id) {
             self.daemon.watchers.clear_ask(self.id.clone());
         }
     }
 }
 
 /// Whether `caller` may watch as the desktop app and decide pending `Ask`s.
-/// On signed release macOS builds, only Deadbolt's signed desktop app
-/// (`CallerClass::App`) qualifies. Browser hosts and AutoFill extensions never
-/// qualify.
+/// - Browser hosts and AutoFill extensions never qualify.
+/// - `CallerClass::App` (signed macOS bundle) always qualifies.
+/// - Debug/test builds allow local dev/integration binaries.
+/// - Release macOS (`Check::Signature` / `Check::None`) requires `CallerClass::App`.
+/// - Release Linux (`Check::Unverified`) matches `deadbolt-ui` / `Deadbolt`.
 pub(super) fn may_decide_ask(caller: &CallerInfo) -> bool {
     if matches!(
         caller.class,
@@ -212,67 +297,76 @@ pub(super) fn may_decide_ask(caller: &CallerInfo) -> bool {
     if caller.class == CallerClass::App {
         return true;
     }
-    if cfg!(test) {
+    if cfg!(any(test, debug_assertions)) {
         return true;
     }
-    if caller.check == Check::Signature && !cfg!(debug_assertions) {
-        return false;
+    match caller.check {
+        Check::Signature | Check::None => false,
+        Check::Unverified => caller
+            .program
+            .as_deref()
+            .and_then(|p| Path::new(p).file_name())
+            .and_then(|n| n.to_str())
+            .is_some_and(|name| name == "deadbolt-ui" || name == "Deadbolt"),
     }
-    caller
-        .program
-        .as_deref()
-        .and_then(|p| Path::new(p).file_name())
-        .and_then(|n| n.to_str())
-        .is_some_and(|name| name == "deadbolt-ui" || name == "Deadbolt")
 }
 
 /// Stable session key for coalescing and 15-minute in-memory leases: skips
 /// transient wrapper shells (`deadbolt`, `sh`, `zsh`, `bash`) so consecutive
-/// shell invocations from the same OpenCode session or terminal share a lease.
+/// shell invocations from the same session share a lease, while separating
+/// headless processes without a TTY by their non-shell ancestor PID.
 fn caller_session_key(caller: &CallerInfo) -> String {
-    let anchor = caller
-        .ancestry
-        .iter()
-        .find(|a| {
-            let name = a.name.to_ascii_lowercase();
-            !matches!(
-                name.as_str(),
-                "deadbolt" | "sh" | "zsh" | "bash" | "dash" | "fish"
-            )
-        })
-        .map(|a| a.path.as_deref().unwrap_or(&a.name).to_string())
-        .unwrap_or_else(|| caller.label.clone());
-    match &caller.tty {
-        Some(tty) => format!("{anchor}|{tty}"),
-        None => anchor,
+    let anchor = caller.ancestry.iter().find(|a| {
+        let name = a.name.to_ascii_lowercase();
+        !matches!(
+            name.as_str(),
+            "deadbolt" | "sh" | "zsh" | "bash" | "dash" | "fish"
+        )
+    });
+    match (anchor, &caller.tty) {
+        (Some(a), Some(tty)) => format!("{}|{tty}", a.path.as_deref().unwrap_or(&a.name)),
+        (Some(a), None) => format!("{}|pid:{}", a.path.as_deref().unwrap_or(&a.name), a.pid),
+        (None, Some(tty)) => format!("{}|{tty}", caller.label),
+        (None, None) => format!("{}|pid:{:?}", caller.label, caller.pid),
     }
 }
 
-/// Friendly caller display name for the Quick Panel's "Asked by" row.
-fn caller_display(caller: &CallerInfo) -> String {
-    for a in &caller.ancestry {
-        let lower = a.name.to_ascii_lowercase();
-        if lower.contains("opencode") {
-            return "OpenCode".into();
-        }
-        if lower.contains("claude") {
-            return "Claude".into();
-        }
-        if lower.contains("codex") {
-            return "Codex".into();
-        }
+/// Computes a daemon-owned canonical scope digest from validated references,
+/// destination, and carried header so a caller cannot spoof leases, coalescing,
+/// or cooldowns.
+fn canonical_scope(parsed: &[Reference], destination: &str, carried: &str) -> String {
+    let mut canonical_refs: Vec<String> = parsed.iter().map(ToString::to_string).collect();
+    canonical_refs.sort();
+    canonical_refs.dedup();
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(destination.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(carried.as_bytes());
+    for r in &canonical_refs {
+        hasher.update(b"\0");
+        hasher.update(r.as_bytes());
     }
-    if !caller.label.is_empty() {
-        caller.label.clone()
-    } else {
-        "Local process".into()
-    }
+    hasher.finalize().to_hex().to_string()
+}
+
+/// True for Unicode control and invisible bidi/format characters that could
+/// spoof or rearrange text on the confirmation card.
+fn is_unsafe_char(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{061C}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{FEFF}'
+        )
 }
 
 fn clean_text(raw: &str, max_chars: usize, fallback: &str) -> String {
     let cleaned: String = raw
         .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
+        .map(|c| if is_unsafe_char(c) { ' ' } else { c })
         .collect();
     let trimmed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
     if trimmed.is_empty() {
@@ -281,20 +375,40 @@ fn clean_text(raw: &str, max_chars: usize, fallback: &str) -> String {
     trimmed.chars().take(max_chars).collect()
 }
 
+fn locked_service_label(parsed: &[Reference]) -> String {
+    let mut names: Vec<String> = Vec::new();
+    for r in parsed {
+        let name = clean_text(&r.item, 80, "credential");
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    match names.as_slice() {
+        [] => "credential".into(),
+        [one] => one.clone(),
+        [first, ..] => format!("{first} ({} items)", names.len()),
+    }
+}
+
 struct ResolvedBroker {
     secrets: Vec<ResolvedSecret>,
+    targets: Vec<ResolvedTarget>,
     service: String,
     vault: String,
     auto_approved: bool,
+    session_epoch: u64,
 }
 
 impl Daemon {
-    /// Resolves `refs` against an unlocked session, checking `auto_approve_vaults`.
+    /// Resolves `refs` against an unlocked session, capturing `session.epoch`,
+    /// resolved item UUIDs, and whether every vault is in `auto_approve_vaults`.
     fn inspect_broker_refs(&self, parsed: &[Reference]) -> Result<ResolvedBroker> {
         let config = Config::load(&self.paths.config).unwrap_or_default();
         self.with(|s| {
             let now = crate::config::wall_clock();
+            let session_epoch = s.epoch;
             let mut secrets = Vec::with_capacity(parsed.len());
+            let mut targets = Vec::with_capacity(parsed.len());
             let mut all_auto = true;
             let mut vault_names = Vec::new();
             let mut titles = Vec::new();
@@ -325,55 +439,55 @@ impl Daemon {
                 if !titles.contains(&found.title) {
                     titles.push(found.title.clone());
                 }
+                targets.push(ResolvedTarget {
+                    vault: found.vault.clone(),
+                    item_id: found.item.clone(),
+                    field: found.field.clone(),
+                });
                 secrets.push(found);
             }
-            let service = if titles.len() == 1 {
+            let raw_service = if titles.len() == 1 {
                 titles[0].clone()
             } else {
                 format!("{} ({} items)", titles[0], titles.len())
             };
-            let vault = vault_names.join(", ");
+            let service = clean_text(&raw_service, 80, "credential");
+            let vault = clean_text(&vault_names.join(", "), 80, "");
             Ok(ResolvedBroker {
                 secrets,
+                targets,
                 service,
                 vault,
                 auto_approved: all_auto,
+                session_epoch,
             })
         })
     }
 
-    fn mint_broker_caps(
+    /// Re-resolves `parsed` after approval and aborts if any item was renamed
+    /// or swapped between prompt time and decision time.
+    fn resolve_verified(
         &self,
-        refs: &[String],
-        scope: &str,
-        subject: &str,
-        ttl: Duration,
-        max_uses: Option<u32>,
-        minted_by: GestureKind,
-    ) -> Result<()> {
-        let ttl_ms = u64::try_from(ttl.as_millis()).unwrap_or(u64::MAX).max(1);
-        self.with(|s| {
-            for ref_uri in refs {
-                s.mint_cap(
-                    CapVerb::Use(UseScope::Inject {
-                        ref_uri: ref_uri.clone(),
-                        route: scope.to_string(),
-                    }),
-                    subject,
-                    ttl_ms,
-                    max_uses,
-                    minted_by,
-                )?;
-            }
-            Ok(())
-        })
+        parsed: &[Reference],
+        expected: Option<&[ResolvedTarget]>,
+    ) -> Result<ResolvedBroker> {
+        let fresh = self.inspect_broker_refs(parsed)?;
+        if let Some(expected) = expected
+            && fresh.targets != expected
+        {
+            return Err(fail(
+                ErrorCode::Cancelled,
+                "item changed while waiting for approval; ask again",
+            ));
+        }
+        Ok(fresh)
     }
 
     pub(super) async fn ask(
         self: Arc<Self>,
         caller: &CallerInfo,
         conv: &Conversation,
-        need: AskNeed,
+        broker: AskBroker,
         purpose: String,
     ) -> Result<Reply> {
         if matches!(
@@ -385,7 +499,6 @@ impl Daemon {
                 "this caller cannot request broker approvals",
             ));
         }
-        let AskNeed::Broker(broker) = need;
         if broker.refs.is_empty() {
             bail!("ask needs at least one reference");
         }
@@ -397,18 +510,15 @@ impl Daemon {
             .iter()
             .map(|r| Reference::parse(r).map_err(|e| anyhow!(e)))
             .collect::<Result<Vec<Reference>>>()?;
-        let scope = clean_text(&broker.scope, 512, "");
-        if scope.is_empty() {
-            bail!("ask scope cannot be empty");
-        }
         let destination = clean_text(&broker.destination, 160, "local broker");
         let carried = clean_text(&broker.carried, 64, "Bearer header");
         let command = clean_text(&broker.command, 160, "command");
-        let purpose = clean_text(&purpose, MAX_PURPOSE_CHARS, &format!("Run {command}"));
-        let caller_name = caller_display(caller);
+        let purpose = clean_text(&purpose, MAX_PURPOSE_CHARS, "");
+        let caller_name = clean_text(&caller.label, 80, "Local process");
         let session_key = caller_session_key(caller);
+        let scope = canonical_scope(&parsed, &destination, &carried);
         let key = AskKey {
-            caller: session_key.clone(),
+            caller: session_key,
             scope: scope.clone(),
         };
         let now = Instant::now();
@@ -420,32 +530,24 @@ impl Daemon {
             ));
         }
 
+        // Subscribe to unlock counter BEFORE inspecting the vault so an unlock
+        // landing during app launch can never be missed.
+        let mut unlocked_rx = self.ask.unlocked.subscribe();
+        let mut seen_unlock = *unlocked_rx.borrow_and_update();
+
         // Fast path while unlocked: check vault-as-profile or live 15m RAM lease.
         let initial = match self.inspect_broker_refs(&parsed) {
             Ok(info) => {
                 if info.auto_approved {
-                    self.mint_broker_caps(
-                        &broker.refs,
-                        &scope,
-                        &session_key,
-                        Duration::from_secs(90),
-                        Some(1),
-                        GestureKind::AppApproval,
-                    )?;
                     return Ok(Reply::Asked {
                         secrets: info.secrets,
                         auto_approved: true,
                     });
                 }
-                if self.ask.has_live_lease(&key, now) {
-                    self.mint_broker_caps(
-                        &broker.refs,
-                        &scope,
-                        &session_key,
-                        Duration::from_secs(90),
-                        Some(1),
-                        GestureKind::AppApproval,
-                    )?;
+                if self
+                    .ask
+                    .has_live_lease(&key, info.session_epoch, &info.targets, now)
+                {
                     return Ok(Reply::Asked {
                         secrets: info.secrets,
                         auto_approved: false,
@@ -457,11 +559,13 @@ impl Daemon {
             Err(error) => return Err(error),
         };
 
-        let (id, mut rx, is_leader) = self.ask.enter(key.clone())?;
-        let mut guard = AskGuard {
+        let initial_targets = initial.as_ref().map(|i| i.targets.clone());
+        let (id, mut rx, is_leader) =
+            self.ask
+                .enter(key.clone(), initial.is_none(), initial_targets.clone())?;
+        let _guard = AskGuard {
             daemon: &self,
             id: id.clone(),
-            active: true,
         };
 
         let make_prompt = |service: String, vault: String| AskPrompt {
@@ -474,92 +578,129 @@ impl Daemon {
             carried: carried.clone(),
             command: command.clone(),
             expires_secs: ASK_TIMEOUT.as_secs() as u32,
-            allow_session: true,
         };
 
-        let mut locked_start = initial.is_none();
         if is_leader {
             let prompt = match &initial {
                 Some(info) => make_prompt(info.service.clone(), info.vault.clone()),
-                None => make_prompt(destination.clone(), String::new()),
+                None => make_prompt(locked_service_label(&parsed), String::new()),
             };
             let mut delivered = self.watchers.send_ask(prompt.clone());
-            if !delivered
-                && !cfg!(test)
-                && crate::app::spawn_ask_host()
-                && self.watchers.wait_for_app(APP_ATTACH_WAIT).await
-            {
-                delivered = self.watchers.send_ask(prompt);
+            if !delivered && !cfg!(test) {
+                let should_wait = if self.watchers.try_reserve_app_start() {
+                    crate::app::spawn_ask_host()
+                } else {
+                    true
+                };
+                if should_wait && self.watchers.wait_for_app(APP_ATTACH_WAIT).await {
+                    delivered = self.watchers.send_ask(prompt);
+                }
             }
             if !delivered {
                 // Headless fallback: if Touch ID can verify on macOS while unlocked,
                 // prompt directly via LocalAuthentication; otherwise fail closed.
-                drop(guard);
-                if initial.is_some() && self.biometric_status().is_available() {
+                if let Some(info) = &initial
+                    && self.biometric_status().is_available()
+                {
                     let reason = format!(
                         "allow {caller_name} to broker {} for {destination}",
-                        initial
-                            .as_ref()
-                            .map(|i| i.service.as_str())
-                            .unwrap_or(&destination)
+                        info.service
                     );
-                    self.verify_user(conv, Verify::Required, &reason, None)
-                        .await?;
-                    let fresh = self.inspect_broker_refs(&parsed)?;
-                    self.mint_broker_caps(
-                        &broker.refs,
-                        &scope,
-                        &session_key,
-                        Duration::from_secs(90),
-                        Some(1),
-                        GestureKind::Biometric,
-                    )?;
-                    return Ok(Reply::Asked {
-                        secrets: fresh.secrets,
-                        auto_approved: false,
-                    });
+                    match self
+                        .verify_user(conv, Verify::Required, &reason, None)
+                        .await
+                    {
+                        Ok(true) => {
+                            let fresh = self.resolve_verified(&parsed, Some(&info.targets))?;
+                            self.ask
+                                .decide(&id, Outcome::Decided(AskDecision::AllowOnce));
+                            self.watchers.clear_ask(id.clone());
+                            return Ok(Reply::Asked {
+                                secrets: fresh.secrets,
+                                auto_approved: false,
+                            });
+                        }
+                        Ok(false) => {
+                            self.ask.decide(&id, Outcome::Cancelled);
+                            self.watchers.clear_ask(id.clone());
+                            return Err(fail(
+                                ErrorCode::Cancelled,
+                                "verification did not complete",
+                            ));
+                        }
+                        Err(error) => {
+                            self.ask.decide(&id, Outcome::Cancelled);
+                            self.watchers.clear_ask(id.clone());
+                            return Err(error);
+                        }
+                    }
                 }
+                self.ask.decide(&id, Outcome::Cancelled);
+                self.watchers.clear_ask(id.clone());
                 return Err(fail(
                     ErrorCode::InteractionRequired,
-                    "Deadbolt's desktop app isn't running to approve this request; start Deadbolt or configure auto_approve_vaults",
+                    "Deadbolt's desktop app isn't running to approve this request; start Deadbolt or configure auto_approve_vaults in config.toml",
                 ));
             }
         }
 
         let deadline = Instant::now() + ASK_TIMEOUT;
         let mut stopping = self.stopping.subscribe();
+        let mut expected_targets = initial_targets;
+
         let outcome = loop {
             if let Some(outcome) = *rx.borrow_and_update() {
                 break outcome;
             }
-            let unlocked = self.ask.unlocked.notified();
-            tokio::pin!(unlocked);
-            unlocked.as_mut().enable();
+            // If an unlock already landed (including during wait_for_app),
+            // refresh the locked card immediately.
+            let current_unlock = *unlocked_rx.borrow_and_update();
+            if self.ask.is_locked_start(&id) && current_unlock != seen_unlock {
+                seen_unlock = current_unlock;
+                match self.inspect_broker_refs(&parsed) {
+                    Ok(info) => {
+                        if self.ask.take_unlock_refresh(&id, info.targets.clone()) {
+                            expected_targets = Some(info.targets.clone());
+                            if info.auto_approved {
+                                self.ask.decide(&id, Outcome::AutoApproved);
+                                self.watchers.clear_ask(id.clone());
+                                break Outcome::AutoApproved;
+                            }
+                            if self.ask.has_live_lease(
+                                &key,
+                                info.session_epoch,
+                                &info.targets,
+                                Instant::now(),
+                            ) {
+                                self.ask
+                                    .decide(&id, Outcome::Decided(AskDecision::AllowOnce));
+                                self.watchers.clear_ask(id.clone());
+                                break Outcome::Decided(AskDecision::AllowOnce);
+                            }
+                            self.watchers
+                                .send_ask(make_prompt(info.service, info.vault));
+                        }
+                    }
+                    Err(error) if crate::client::code(&error) == Some(ErrorCode::Locked) => {}
+                    Err(error) => {
+                        self.ask.decide(&id, Outcome::Cancelled);
+                        self.watchers.clear_ask(id.clone());
+                        return Err(error);
+                    }
+                }
+                continue;
+            }
+
+            let check_unlock = self.ask.is_locked_start(&id);
             tokio::select! {
                 changed = rx.changed() => {
                     if changed.is_err() {
                         break Outcome::Cancelled;
                     }
                 }
-                () = &mut unlocked, if locked_start && is_leader => {
-                    match self.inspect_broker_refs(&parsed) {
-                        Ok(info) => {
-                            locked_start = false;
-                            if info.auto_approved {
-                                self.ask.decide(&id, Outcome::AutoApproved);
-                                self.watchers.clear_ask(id.clone());
-                                break Outcome::AutoApproved;
-                            }
-                            let updated = make_prompt(info.service, info.vault);
-                            self.watchers.send_ask(updated);
-                        }
-                        Err(error) if crate::client::code(&error) == Some(ErrorCode::Locked) => {}
-                        Err(error) => {
-                            self.ask.decide(&id, Outcome::Cancelled);
-                            self.watchers.clear_ask(id.clone());
-                            guard.active = false;
-                            return Err(error);
-                        }
+                res = unlocked_rx.changed(), if check_unlock => {
+                    if res.is_err() {
+                        break Outcome::Cancelled;
                     }
                 }
                 () = conv.closed() => {
@@ -574,52 +715,30 @@ impl Daemon {
             }
         };
 
-        // Leave active slot cleanly (the decider already cleared it for Decided/AutoApproved).
-        guard.active = true;
-        drop(guard);
+        // Pick up targets captured by whichever waiter refreshed on unlock.
+        if expected_targets.is_none() {
+            expected_targets = self.ask.expected_targets(&id);
+        }
 
         match outcome {
             Outcome::AutoApproved => {
-                let fresh = self.inspect_broker_refs(&parsed)?;
-                self.mint_broker_caps(
-                    &broker.refs,
-                    &scope,
-                    &session_key,
-                    Duration::from_secs(90),
-                    Some(1),
-                    GestureKind::AppApproval,
-                )?;
+                let fresh = self.resolve_verified(&parsed, expected_targets.as_deref())?;
                 Ok(Reply::Asked {
                     secrets: fresh.secrets,
                     auto_approved: true,
                 })
             }
             Outcome::Decided(AskDecision::AllowOnce) => {
-                let fresh = self.inspect_broker_refs(&parsed)?;
-                self.mint_broker_caps(
-                    &broker.refs,
-                    &scope,
-                    &session_key,
-                    Duration::from_secs(90),
-                    Some(1),
-                    GestureKind::AppApproval,
-                )?;
+                let fresh = self.resolve_verified(&parsed, expected_targets.as_deref())?;
                 Ok(Reply::Asked {
                     secrets: fresh.secrets,
                     auto_approved: false,
                 })
             }
             Outcome::Decided(AskDecision::AllowSession) => {
-                let fresh = self.inspect_broker_refs(&parsed)?;
-                self.ask.grant_lease(key, Instant::now());
-                self.mint_broker_caps(
-                    &broker.refs,
-                    &scope,
-                    &session_key,
-                    SESSION_LEASE,
-                    None,
-                    GestureKind::AppApproval,
-                )?;
+                let fresh = self.resolve_verified(&parsed, expected_targets.as_deref())?;
+                self.ask
+                    .grant_lease(key, fresh.session_epoch, fresh.targets, Instant::now());
                 Ok(Reply::Asked {
                     secrets: fresh.secrets,
                     auto_approved: false,
@@ -627,11 +746,14 @@ impl Daemon {
             }
             Outcome::Decided(AskDecision::Deny) => {
                 self.ask.note_denied(&scope, Instant::now());
-                Err(fail(ErrorCode::Denied, "request denied"))
+                Err(fail(
+                    ErrorCode::Denied,
+                    "request denied (won't re-prompt for this route for 60s)",
+                ))
             }
-            Outcome::Cancelled => Err(fail(
+            Outcome::Decided(AskDecision::Cancel) | Outcome::Cancelled => Err(fail(
                 ErrorCode::Cancelled,
-                "approval timed out or cancelled",
+                "approval cancelled or timed out",
             )),
         }
     }
@@ -648,7 +770,11 @@ impl Daemon {
                 "only Deadbolt's desktop app may answer approval prompts",
             ));
         }
-        if self.ask.decide(id, Outcome::Decided(decision)) {
+        let outcome = match decision {
+            AskDecision::Cancel => Outcome::Cancelled,
+            other => Outcome::Decided(other),
+        };
+        if self.ask.decide(id, outcome) {
             self.watchers.clear_ask(id.to_string());
         }
         Ok(Reply::Done)
@@ -699,6 +825,32 @@ mod tests {
         serde_json::from_str(&line).unwrap()
     }
 
+    async fn watch_app(
+        daemon: &Arc<Daemon>,
+        conns: &mut JoinSet<Result<()>>,
+    ) -> (
+        tokio::io::Lines<BufReader<tokio::net::unix::OwnedReadHalf>>,
+        tokio::net::unix::OwnedWriteHalf,
+    ) {
+        let (server, client) = UnixStream::pair().unwrap();
+        conns.spawn(daemon.clone().handle(server, super::super::MAX_LINE));
+        let (read, mut write) = client.into_split();
+        write
+            .write_all(&wire(Command::Watch { app: true }))
+            .await
+            .unwrap();
+        let mut lines = BufReader::new(read).lines();
+        let first: Message =
+            serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+        assert!(matches!(
+            first,
+            Message::Change {
+                change: Change::Watching
+            }
+        ));
+        (lines, write)
+    }
+
     async fn next_ask(
         lines: &mut tokio::io::Lines<BufReader<tokio::net::unix::OwnedReadHalf>>,
     ) -> AskPrompt {
@@ -737,50 +889,25 @@ mod tests {
         }
     }
 
-    async fn watch_app(
-        daemon: &Arc<Daemon>,
-        conns: &mut JoinSet<Result<()>>,
-    ) -> (
-        tokio::io::Lines<BufReader<tokio::net::unix::OwnedReadHalf>>,
-        tokio::net::unix::OwnedWriteHalf,
-    ) {
-        let (server, client) = UnixStream::pair().unwrap();
-        conns.spawn(daemon.clone().handle(server, super::super::MAX_LINE));
-        let (read, mut write) = client.into_split();
-        write
-            .write_all(&wire(Command::Watch { app: true }))
-            .await
-            .unwrap();
-        let mut lines = BufReader::new(read).lines();
-        let first: Message =
-            serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
-        assert!(matches!(
-            first,
-            Message::Change {
-                change: Change::Watching
-            }
-        ));
-        (lines, write)
-    }
-
-    fn broker_ask(reference: &str, scope: &str) -> Command {
+    fn broker_ask(reference: &str, destination: &str) -> Command {
         Command::Ask {
-            need: AskNeed::Broker(AskBroker {
+            broker: AskBroker {
                 refs: vec![reference.into()],
-                destination: "api.openai.com/v1".into(),
+                destination: destination.into(),
                 carried: "Bearer header".into(),
                 command: "python eval.py".into(),
-                scope: scope.into(),
-            }),
+            },
             purpose: "run changelog eval".into(),
         }
     }
 
     async fn setup_vault_item(daemon: &Arc<Daemon>, vault_name: &str, title: &str, secret: &str) {
-        daemon
-            .setup(Zeroizing::new("pass".into()), "studio".into())
-            .await
-            .unwrap();
+        if !crate::disk::is_initialized(&daemon.paths.data) {
+            daemon
+                .setup(Zeroizing::new("pass".into()), "studio".into())
+                .await
+                .unwrap();
+        }
         let v = daemon.with(|s| s.create_vault(vault_name)).unwrap();
         daemon
             .with(|s| {
@@ -810,11 +937,41 @@ mod tests {
         assert!(may_decide_ask(&caller));
     }
 
+    #[test]
+    fn clean_text_strips_bidi_and_control_characters() {
+        assert_eq!(
+            clean_text("hello\u{202E}dlrow\n\t!", 40, "fallback"),
+            "hello dlrow !"
+        );
+    }
+
     #[tokio::test]
     async fn allow_once_and_allow_session_and_lock_clears_lease() {
         let dir = tempfile::tempdir().unwrap();
         let daemon = test_daemon(dir.path());
         setup_vault_item(&daemon, "work", "OpenAI API", "sk-live-secret").await;
+        daemon
+            .with(|s| {
+                let v = s
+                    .vaults
+                    .values()
+                    .find(|v| v.name() == "work")
+                    .unwrap()
+                    .id()
+                    .to_string();
+                super::super::items::create(
+                    s,
+                    Some(&v),
+                    "api",
+                    Some("Other Key".into()),
+                    vec![FieldInput {
+                        name: "credential".into(),
+                        kind: None,
+                        value: "sk-other-secret".into(),
+                    }],
+                )
+            })
+            .unwrap();
         let mut conns = JoinSet::new();
         let (mut app_lines, _app_w) = watch_app(&daemon, &mut conns).await;
 
@@ -823,14 +980,13 @@ mod tests {
         let ask1 = tokio::spawn(async move {
             send_cmd(
                 &d1,
-                broker_ask("deadbolt://work/OpenAI API/credential", "openai-1"),
+                broker_ask("deadbolt://work/OpenAI API/credential", "api.openai.com/v1"),
             )
             .await
         });
         let prompt = next_ask(&mut app_lines).await;
         assert_eq!(prompt.service, "OpenAI API");
         assert_eq!(prompt.vault, "work");
-        assert!(prompt.allow_session);
 
         let decided = send_cmd(
             &daemon,
@@ -855,15 +1011,14 @@ mod tests {
         };
         assert!(!auto_approved);
         assert_eq!(secrets[0].value.expose(), "sk-live-secret");
-
         assert_eq!(next_ask_gone(&mut app_lines).await, prompt.id);
 
-        // 2. AllowSession grants a 15-minute RAM lease: second ask succeeds without prompting!
+        // 2. AllowSession grants a 15-minute RAM lease for OpenAI API only.
         let d2 = daemon.clone();
         let ask2 = tokio::spawn(async move {
             send_cmd(
                 &d2,
-                broker_ask("deadbolt://work/OpenAI API/credential", "openai-2"),
+                broker_ask("deadbolt://work/OpenAI API/credential", "api.openai.com/v1"),
             )
             .await
         });
@@ -884,16 +1039,43 @@ mod tests {
         ));
         let _ = next_ask_gone(&mut app_lines).await;
 
-        // Immediate repeat hits the lease silently!
+        // Immediate repeat for the same ref hits the lease silently!
         let cached = send_cmd(
             &daemon,
-            broker_ask("deadbolt://work/OpenAI API/credential", "openai-2"),
+            broker_ask("deadbolt://work/OpenAI API/credential", "api.openai.com/v1"),
         )
         .await;
         assert!(matches!(
             cached,
             Message::Ok {
                 reply: Reply::Asked { .. }
+            }
+        ));
+
+        // Asking for a DIFFERENT item to the same destination does NOT reuse the lease!
+        let d3 = daemon.clone();
+        let ask3 = tokio::spawn(async move {
+            send_cmd(
+                &d3,
+                broker_ask("deadbolt://work/Other Key/credential", "api.openai.com/v1"),
+            )
+            .await
+        });
+        let p3 = next_ask(&mut app_lines).await;
+        assert_eq!(p3.service, "Other Key");
+        send_cmd(
+            &daemon,
+            Command::AskDecide {
+                id: p3.id,
+                decision: AskDecision::Cancel,
+            },
+        )
+        .await;
+        assert!(matches!(
+            ask3.await.unwrap(),
+            Message::Error {
+                code: ErrorCode::Cancelled,
+                ..
             }
         ));
 
@@ -907,18 +1089,46 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn deny_triggers_cooldown_and_distinct_concurrent_ask_is_busy() {
+    async fn cancel_has_no_cooldown_while_deny_triggers_cooldown_and_concurrent_is_busy() {
         let dir = tempfile::tempdir().unwrap();
         let daemon = test_daemon(dir.path());
         setup_vault_item(&daemon, "work", "OpenAI API", "sk-live").await;
         let mut conns = JoinSet::new();
         let (mut app_lines, _app_w) = watch_app(&daemon, &mut conns).await;
 
+        // Cancel frees slot immediately with NO cooldown.
+        let d0 = daemon.clone();
+        let ask0 = tokio::spawn(async move {
+            send_cmd(
+                &d0,
+                broker_ask("deadbolt://work/OpenAI API/credential", "api.openai.com/v1"),
+            )
+            .await
+        });
+        let p0 = next_ask(&mut app_lines).await;
+        send_cmd(
+            &daemon,
+            Command::AskDecide {
+                id: p0.id,
+                decision: AskDecision::Cancel,
+            },
+        )
+        .await;
+        assert!(matches!(
+            ask0.await.unwrap(),
+            Message::Error {
+                code: ErrorCode::Cancelled,
+                ..
+            }
+        ));
+        let _ = next_ask_gone(&mut app_lines).await;
+
+        // Immediately re-asking after Cancel opens a fresh card!
         let d1 = daemon.clone();
         let ask1 = tokio::spawn(async move {
             send_cmd(
                 &d1,
-                broker_ask("deadbolt://work/OpenAI API/credential", "scope-a"),
+                broker_ask("deadbolt://work/OpenAI API/credential", "api.openai.com/v1"),
             )
             .await
         });
@@ -927,7 +1137,7 @@ mod tests {
         // A distinct concurrent ask gets ErrorCode::Busy immediately.
         let busy = send_cmd(
             &daemon,
-            broker_ask("deadbolt://work/OpenAI API/credential", "scope-b"),
+            broker_ask("deadbolt://work/OpenAI API/credential", "api.anthropic.com"),
         )
         .await;
         assert!(matches!(
@@ -938,7 +1148,7 @@ mod tests {
             }
         ));
 
-        // Deny the active ask.
+        // Explicit Deny records 60s cooldown.
         send_cmd(
             &daemon,
             Command::AskDecide {
@@ -955,10 +1165,10 @@ mod tests {
             }
         ));
 
-        // Re-asking the same scope within 60s fails silently without prompting.
+        // Re-asking the same route within 60s fails silently without prompting.
         let cooled = send_cmd(
             &daemon,
-            broker_ask("deadbolt://work/OpenAI API/credential", "scope-a"),
+            broker_ask("deadbolt://work/OpenAI API/credential", "api.openai.com/v1"),
         )
         .await;
         assert!(matches!(
@@ -976,12 +1186,14 @@ mod tests {
         let daemon = test_daemon(dir.path());
         setup_vault_item(&daemon, "agent", "Dev OpenAI", "sk-dev-123").await;
         std::fs::create_dir_all(daemon.paths.config.parent().unwrap()).unwrap();
-        std::fs::write(&daemon.paths.config, "auto_approve_vaults = [\"Agent\"]\n").unwrap();
+        std::fs::write(&daemon.paths.config, "auto_approve_vaults = [\"agent\"]\n").unwrap();
 
-        // No app watcher even needed when vault is in auto_approve_vaults!
         let reply = send_cmd(
             &daemon,
-            broker_ask("deadbolt://agent/Dev OpenAI/credential", "dev-openai"),
+            broker_ask(
+                "deadbolt://agent/Dev OpenAI/credential",
+                "api.openai.com/v1",
+            ),
         )
         .await;
         let Message::Ok {
@@ -1007,24 +1219,25 @@ mod tests {
         let mut conns = JoinSet::new();
         let (mut app_lines, _app_w) = watch_app(&daemon, &mut conns).await;
 
-        // Ask while locked: app receives initial locked prompt with empty vault.
+        // Ask while locked: app receives locked prompt using item name, empty vault.
         let d1 = daemon.clone();
         let ask1 = tokio::spawn(async move {
             send_cmd(
                 &d1,
-                broker_ask("deadbolt://work/OpenAI API/credential", "coalesce-1"),
+                broker_ask("deadbolt://work/OpenAI API/credential", "api.openai.com/v1"),
             )
             .await
         });
         let locked_prompt = next_ask(&mut app_lines).await;
         assert_eq!(locked_prompt.vault, "");
+        assert_eq!(locked_prompt.service, "OpenAI API");
 
         // Identical concurrent ask coalesces onto the same open card.
         let d2 = daemon.clone();
         let ask2 = tokio::spawn(async move {
             send_cmd(
                 &d2,
-                broker_ask("deadbolt://work/OpenAI API/credential", "coalesce-1"),
+                broker_ask("deadbolt://work/OpenAI API/credential", "api.openai.com/v1"),
             )
             .await
         });
@@ -1034,16 +1247,7 @@ mod tests {
             .unlock(Zeroizing::new("pass".into()), None)
             .await
             .unwrap();
-        let updated = loop {
-            let line = app_lines.next_line().await.unwrap().unwrap();
-            let m: Message = serde_json::from_str(&line).unwrap();
-            if let Message::Change {
-                change: Change::Ask { prompt },
-            } = m
-            {
-                break prompt;
-            }
-        };
+        let updated = next_ask(&mut app_lines).await;
         assert_eq!(updated.id, locked_prompt.id);
         assert_eq!(updated.service, "OpenAI API");
         assert_eq!(updated.vault, "work");

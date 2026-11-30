@@ -547,20 +547,13 @@ pub(crate) const PANEL_SCENES: &[Scene] = &[
         s.select(None);
     }),
     ("failed", failed),
-    // An agent asks to sign in to github.com in a browser tab: two logins
-    // fit, the personal one selected.
-    ("ask-signin", |s| {
-        panel_vault(s);
-        s.search.focused = false;
-        s.ask = Some(Ask::fixture_sign_in());
-    }),
     // An agent asks to run one command with the OpenAI key brokered.
     ("ask-broker", |s| {
         panel_vault(s);
         s.search.focused = false;
         s.ask = Some(Ask::fixture_broker());
     }),
-    // The sign-in arrives while Deadbolt is locked, on a Mac with quick
+    // The broker ask arrives while Deadbolt is locked, on a Mac with quick
     // unlock (With this Mac) ready: it waits above the unlock prompt.
     ("ask-locked", |s| {
         locked(s);
@@ -569,6 +562,6 @@ pub(crate) const PANEL_SCENES: &[Scene] = &[
             st.unlock_method = UnlockMethod::DeviceSession;
             st.quick_unlock_ready = true;
         }
-        s.ask = Some(Ask::fixture_sign_in());
+        s.ask = Some(Ask::fixture_broker());
     }),
 ];

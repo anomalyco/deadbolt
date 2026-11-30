@@ -114,6 +114,9 @@ pub struct App {
     pub panel: Option<crate::panel::Panel>,
     /// An agent's request waiting on an answer, in the quick panel's card.
     pub ask: Option<crate::panel::ask::Ask>,
+    /// Most recently decided or dismissed Ask id so an in-flight unlock update
+    /// from the daemon cannot reopen a card the person already closed.
+    pub(crate) closed_ask_id: Option<String>,
     /// Handles to both windows, when the app runs both (not headless or in tests).
     pub windows: Option<crate::panel::window::Windows>,
     /// Seconds on Rune's clock (virtual when headless).
@@ -178,6 +181,7 @@ impl App {
             reduced_motion: false,
             panel: None,
             ask: None,
+            closed_ask_id: None,
             windows: None,
             clock: 0.0,
             generation: 0,
@@ -639,6 +643,7 @@ impl App {
     /// The window is closing: clear our clipboard copies, wipe what we read
     /// and typed, and hang up a join.
     pub fn close(&mut self, tx: &mut Tx) {
+        self.cancel_pending_ask();
         self.forget_vault(tx);
         self.passphrase.clear();
         self.forget_onboarding();

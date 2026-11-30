@@ -29,8 +29,8 @@ use crate::view::{LIST_EDGE, device_name, instant, scroll_col, tnum, vault_name}
 pub(crate) use crate::view::theme::{FACT, glyph_tile, kind_name};
 
 /// A list row: the item's label over its detail.
-pub(crate) const ROW_H: f32 = 46.0;
-pub(crate) const ROW_GAP: f32 = 2.0;
+const ROW_H: f32 = 46.0;
+const ROW_GAP: f32 = 2.0;
 const ROWS_PAD: f32 = 6.0;
 
 /// What a row says under its label: the item's detail, else its kind.

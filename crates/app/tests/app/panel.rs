@@ -6,7 +6,7 @@
 
 use deadbolt_app::daemon::{Daemon, Done, Job, Values};
 use deadbolt_app::model::{App, Screen, VaultPane};
-use deadbolt_app::panel::ask::What;
+
 use deadbolt_app::panel::window::Windows;
 use deadbolt_app::panel::{self, Phase};
 use deadbolt_proto::daemon::{Change, ItemInfo};
@@ -1564,30 +1564,16 @@ fn press(rt: &mut Runtime<App>, k: Key) {
     rt.frame(FRAME);
 }
 
-/// The account an Ask's sign-in has selected.
-fn account(rt: &Runtime<App>) -> Option<usize> {
-    match rt.state.ask.as_ref()?.what {
-        What::SignIn { selected, .. } => Some(selected),
-        What::Broker { .. } => None,
-    }
-}
-
 #[test]
 fn an_ask_takes_the_card_and_its_keys() {
-    let mut rt = runtime("ask-signin", true);
-    assert!(shows(&rt, "Sign in to github.com"));
-    assert!(shows(&rt, "Brave · tab 14"));
-    assert!(shows(&rt, "kit@anomaly.co"), "every account that fits");
-    assert!(
-        shows(&rt, "“Check CI logs on PR #3318”"),
-        "the purpose, quoted"
-    );
-    assert_eq!(footer(&rt), "Sign in");
-    press(&mut rt, Key::Down);
-    press(&mut rt, Key::Down);
-    assert_eq!(account(&rt), Some(1), "↓ stops at the last account");
-    press(&mut rt, Key::Up);
-    assert_eq!(account(&rt), Some(0));
+    let mut rt = runtime("ask-broker", true);
+    assert!(shows(&rt, "Use OpenAI API"));
+    assert!(shows(&rt, "Local broker"));
+    assert!(shows(&rt, "api.openai.com/v1"));
+    assert!(shows(&rt, "python eval.py"));
+    assert!(shows(&rt, "“Run changelog eval”"), "the purpose, quoted");
+    assert!(shows(&rt, "Allow 15m"));
+    assert_eq!(footer(&rt), "Allow once");
     // A key that isn't the Ask's never reaches the vault behind the card.
     press(&mut rt, Key::Text("g".into()));
     assert_eq!(rt.state.search.text, "");
@@ -1599,29 +1585,26 @@ fn an_ask_takes_the_card_and_its_keys() {
 }
 
 #[test]
-fn an_ask_counts_down_and_lapses_as_a_denial() {
+fn an_ask_counts_down_and_lapses_quietly() {
     let mut rt = runtime("ask-broker", true);
-    assert!(shows(&rt, "Use OpenAI API"));
-    assert!(shows(&rt, "python eval.py"));
-    assert_eq!(footer(&rt), "Allow once");
     assert!(shows(&rt, "58s"));
     rt.frame(1.5);
     assert!(shows(&rt, "57s"), "a second at a time");
     rt.frame(57.0);
     frames(&mut rt, 30);
-    assert_eq!(phase(&rt), Phase::Hidden, "unanswered, it's denied");
+    assert_eq!(phase(&rt), Phase::Hidden, "unanswered, it closes");
     assert!(rt.state.ask.is_none());
 }
 
 #[test]
-fn a_locked_ask_waits_above_the_unlock_prompt() {
+fn a_locked_ask_waits_without_auto_unlocking() {
     let mut rt = runtime("ask-locked", true);
-    assert!(shows(&rt, "Unlock to sign in to github.com"));
+    assert!(shows(&rt, "Unlock to use OpenAI API"));
     assert!(shows(&rt, "OpenCode"), "who asked shows before the unlock");
     assert!(shows(&rt, "Unlock with this Mac"));
     assert!(
-        !shows(&rt, "kit@personal.me"),
-        "no account is named while locked"
+        !rt.state.should_auto_prompt_touch_id(),
+        "an incoming Ask never auto-unlocks a locked vault"
     );
     assert_eq!(footer(&rt), "Unlock");
     press(&mut rt, Key::Escape);

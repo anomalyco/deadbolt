@@ -60,6 +60,50 @@ pub fn find_service(name: &str) -> Option<&'static ServicePreset> {
         .iter()
         .find(|s| s.name.eq_ignore_ascii_case(name))
 }
+
+/// A route alias from an upstream URL's host: `api.example.com` is `example`.
+pub fn upstream_alias(upstream: &str) -> String {
+    let host = upstream
+        .split_once("://")
+        .map_or(upstream, |(_, rest)| rest)
+        .split(['/', ':', '?'])
+        .next()
+        .unwrap_or_default();
+    let labels: Vec<&str> = host.split('.').filter(|l| !l.is_empty()).collect();
+    let label = match labels.as_slice() {
+        [.., name, "co" | "com", _cc] => name,
+        [.., name, _tld] => name,
+        [only] => only,
+        _ => "api",
+    };
+    let alias: String = label
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .collect::<String>()
+        .to_ascii_lowercase();
+    if alias.is_empty() {
+        "api".into()
+    } else {
+        alias
+    }
+}
+
+/// Formats a bearer `--route` specification shared by `deadbolt ask` and
+/// `deadbolt mcp`.
+pub fn bearer_route(
+    alias: &str,
+    upstream: &str,
+    reference: &str,
+    env: &str,
+    base_env: &str,
+    header: Option<&str>,
+) -> String {
+    let mut route = format!("{alias}={upstream},bearer={reference},env={env},base-env={base_env}");
+    if let Some(header) = header {
+        route.push_str(&format!(",header={header}"));
+    }
+    route
+}
 /// How long the broker has to say it's listening.
 const READY: Duration = Duration::from_secs(10);
 
@@ -216,9 +260,8 @@ impl RouteSpec {
         Ok(spec)
     }
 
-    /// Canonical display summary for `deadbolt ask`'s Quick Panel card:
-    /// `(destination, carried, scope_fingerprint)`.
-    pub fn ask_summary(&self) -> (String, String, String) {
+    /// Display summary for `deadbolt ask`'s Quick Panel card: `(destination, carried)`.
+    pub fn ask_summary(&self) -> (String, String) {
         let destination = self
             .upstream
             .strip_prefix("https://")
@@ -235,23 +278,7 @@ impl RouteSpec {
                 region, service, ..
             } => format!("AWS SigV4 ({region}/{service})"),
         };
-        let mut parts = vec![
-            format!("upstream={}", self.upstream),
-            format!("carried={carried}"),
-        ];
-        let mut refs: Vec<&str> = self.refs().into_iter().map(String::as_str).collect();
-        refs.sort_unstable();
-        parts.push(format!("refs={}", refs.join(",")));
-        if !self.methods.is_empty() {
-            parts.push(format!("methods={}", self.methods.join(",")));
-        }
-        if !self.prefixes.is_empty() {
-            parts.push(format!("prefixes={}", self.prefixes.join(",")));
-        }
-        if !self.globs.is_empty() {
-            parts.push(format!("globs={}", self.globs.join(",")));
-        }
-        (destination, carried, parts.join("|"))
+        (destination, carried)
     }
 
     /// The references the route needs resolved.

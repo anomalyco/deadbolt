@@ -240,6 +240,7 @@ impl Daemon {
         status.peers = 0;
         status.peers_online = 0;
         status.home = String::new();
+        status.auto_approve_vaults = Vec::new();
         status
     }
 }

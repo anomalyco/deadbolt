@@ -179,7 +179,7 @@ pub fn run(argv: Vec<String>) {
         if panel_first {
             main = windows.start_with_panel(main);
         } else if ask_host {
-            main = windows.start_hidden(main);
+            main = main.windowless();
         }
         let specs = vec![
             rune::WindowSpec::from_app("main", main),

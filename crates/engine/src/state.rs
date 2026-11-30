@@ -13,7 +13,7 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use crate::cap::{CapAudit, CapError, CapId, CapTable, CapVerb, GestureKind};
+use crate::cap::{CapAudit, CapError, CapId, CapTable, CapVerb};
 use crate::checkpoint::open_local_pack;
 use crate::clock::{Clock, utc_date};
 use crate::fail;
@@ -244,25 +244,6 @@ impl Engine {
     /// host drops the engine next; until then no capability answers.
     pub fn lock(&mut self) {
         self.caps.clear();
-    }
-
-    /// [`CapTable::mint`] at this engine's now.
-    pub fn mint_cap(
-        &mut self,
-        verb: CapVerb,
-        subject: &str,
-        ttl_ms: u64,
-        max_uses: Option<u32>,
-        minted_by: GestureKind,
-    ) -> Result<CapId> {
-        self.caps.mint(
-            self.clock.as_ref(),
-            verb,
-            subject,
-            ttl_ms,
-            max_uses,
-            minted_by,
-        )
     }
 
     /// [`CapTable::authorize`] at this engine's now.

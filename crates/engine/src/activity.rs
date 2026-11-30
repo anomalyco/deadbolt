@@ -7,7 +7,7 @@ pub mod ledger;
 
 use anyhow::Result;
 use deadbolt_proto::daemon::{
-    ActivityEntry, ActivityItem, AppAction, AskNeed, CallerClass, CallerInfo, Command, ErrorCode,
+    ActivityEntry, ActivityItem, AppAction, AskBroker, CallerClass, CallerInfo, Command, ErrorCode,
     Fill, FormKind, Outcome, Purpose, Reference, Reply, Tier,
 };
 
@@ -126,6 +126,8 @@ pub struct Draft {
     /// The browser filling a form: an entry only for a card, not for an
     /// identity's address and contact details.
     cards_only: bool,
+    /// Broker destination for `Command::Ask`, appended to each item's title.
+    destination: Option<String>,
 }
 
 fn named(vault: &Option<String>, query: &[String]) -> Vec<ActivityItem> {
@@ -346,7 +348,7 @@ pub fn draft(command: &Command, class: CallerClass) -> Option<Draft> {
         // found. Never a value.
         Command::Resolve { refs, .. }
         | Command::Ask {
-            need: AskNeed::Broker(deadbolt_proto::daemon::AskBroker { refs, .. }),
+            broker: AskBroker { refs, .. },
             ..
         } => {
             let mut items: Vec<ActivityItem> = Vec::new();
@@ -380,6 +382,12 @@ pub fn draft(command: &Command, class: CallerClass) -> Option<Draft> {
         fields,
         cards_only: class == CallerClass::BrowserHost
             && matches!(command, Command::FormFill { .. }),
+        destination: match command {
+            Command::Ask { broker, .. } if !broker.destination.is_empty() => {
+                Some(broker.destination.clone())
+            }
+            _ => None,
+        },
     })
 }
 
@@ -462,7 +470,7 @@ impl Draft {
                     item.title = format!("{title} · {}", item.title);
                 }
             }
-            Reply::Secrets { secrets } | Reply::Asked { secrets, .. } => {
+            Reply::Secrets { secrets } => {
                 self.items.clear();
                 self.fields.clear();
                 for secret in secrets {
@@ -470,6 +478,29 @@ impl Draft {
                         vault: Some(secret.vault.clone()),
                         id: Some(secret.item.clone()),
                         title: secret.title.clone(),
+                    };
+                    push_once(&mut self.items, item);
+                    push_once(&mut self.fields, secret.field.clone());
+                }
+            }
+            Reply::Asked {
+                secrets,
+                auto_approved,
+            } => {
+                if *auto_approved {
+                    self.command = "ask-auto";
+                }
+                self.items.clear();
+                self.fields.clear();
+                for secret in secrets {
+                    let title = match &self.destination {
+                        Some(dest) => format!("{} · {dest}", secret.title),
+                        None => secret.title.clone(),
+                    };
+                    let item = ActivityItem {
+                        vault: Some(secret.vault.clone()),
+                        id: Some(secret.item.clone()),
+                        title,
                     };
                     push_once(&mut self.items, item);
                     push_once(&mut self.fields, secret.field.clone());
@@ -517,5 +548,48 @@ pub fn reported(
         fields: vec![field],
         outcome: Outcome::Allowed,
         more: 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use deadbolt_proto::daemon::{ResolvedSecret, Secret};
+
+    fn ask_entry(auto_approved: bool) -> ActivityEntry {
+        let cmd = Command::Ask {
+            broker: AskBroker {
+                refs: vec!["deadbolt://ai/OpenAI API/credential".into()],
+                destination: "api.openai.com/v1".into(),
+                carried: "Bearer header".into(),
+                command: "python eval.py".into(),
+            },
+            purpose: "run eval".into(),
+        };
+        let pending = draft(&cmd, CallerClass::Caller).unwrap();
+        let reply = Ok(Reply::Asked {
+            secrets: vec![ResolvedSecret {
+                vault: "ai".into(),
+                item: "item-1".into(),
+                title: "OpenAI API".into(),
+                field: "credential".into(),
+                value: Secret::from("sk-secret".to_string()),
+                file: false,
+            }],
+            auto_approved,
+        });
+        pending.finish(CallerInfo::unverified("opencode"), 1_700_000_000, &reply)
+    }
+
+    #[test]
+    fn ask_records_destination_and_distinguishes_auto_approved() {
+        let manual = ask_entry(false);
+        assert_eq!(manual.command, "ask");
+        assert_eq!(manual.items[0].title, "OpenAI API · api.openai.com/v1");
+        assert_eq!(manual.fields, vec!["credential"]);
+
+        let auto = ask_entry(true);
+        assert_eq!(auto.command, "ask-auto");
+        assert_eq!(auto.items[0].title, "OpenAI API · api.openai.com/v1");
     }
 }

@@ -2,6 +2,7 @@
 compile_error!("deadbolt currently supports Unix platforms only");
 
 mod app;
+mod ask;
 mod broker;
 mod browser;
 mod caller;
@@ -215,7 +216,7 @@ enum Commands {
     ///
     ///   deadbolt ask --service openai --item "OpenAI API" --for "run eval" -- python eval.py
     #[command(verbatim_doc_comment)]
-    Ask(secrets::AskArgs),
+    Ask(ask::AskArgs),
     /// Fill a template's {{ deadbolt://… }} references and write it 0600.
     ///
     ///   deadbolt inject -i config.tpl -o config.json
@@ -604,7 +605,7 @@ fn run_main() -> ExitCode {
             eprintln!("error: {error:#}");
             match client::code(&error) {
                 Some(ErrorCode::Locked) => ExitCode::from(EXIT_LOCKED),
-                Some(ErrorCode::Forbidden) => ExitCode::from(EXIT_DENIED),
+                Some(ErrorCode::Forbidden | ErrorCode::Denied) => ExitCode::from(EXIT_DENIED),
                 _ => ExitCode::FAILURE,
             }
         }
@@ -706,7 +707,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
         Commands::Daemon => daemon::serve(paths, false).await?,
         Commands::OldDaemon => daemon::serve(paths, true).await?,
         Commands::Run(args) => return secrets::run(&paths, args, from_stdin).await,
-        Commands::Ask(args) => return secrets::ask(&paths, args, vault, from_stdin).await,
+        Commands::Ask(args) => return ask::run(&paths, args, vault, from_stdin).await,
         Commands::Inject(args) => secrets::inject(&paths, args, from_stdin).await?,
         Commands::Read(args) => secrets::read(&paths, args, from_stdin).await?,
         Commands::Health(args) => return health::run(&paths, vault, from_stdin, args).await,

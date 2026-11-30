@@ -125,6 +125,13 @@ pub(crate) async fn daemon_status(paths: &Paths, json: bool) -> Result<ExitCode>
             status.lock_on_sleep, status.breach_checks_enabled, status.v1_store
         )?;
     }
+    if !status.auto_approve_vaults.is_empty() {
+        writeln!(
+            out,
+            "  auto-approve\t{}",
+            status.auto_approve_vaults.join(", ")
+        )?;
+    }
     write_paths(&mut out, paths, size)?;
     writeln!(out, "  telemetry\t{}", telemetry_line(&status))?;
     std::io::stdout().write_all(out.as_bytes())?;

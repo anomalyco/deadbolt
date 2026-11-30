@@ -1,6 +1,6 @@
 //! Agent- and script-requested credential use (`deadbolt ask`): the request
-//! describes one scoped use (never a raw reveal), the Quick Panel shows a
-//! canonical prompt, and only Deadbolt's desktop app may answer it.
+//! describes one scoped brokered use (never a raw reveal), the Quick Panel
+//! shows a canonical prompt, and only Deadbolt's desktop app may answer it.
 
 use serde::{Deserialize, Serialize};
 
@@ -19,17 +19,6 @@ pub struct AskBroker {
     pub carried: String,
     /// Short command summary (e.g. `python eval.py`).
     pub command: String,
-    /// Canonical route fingerprint used for coalescing, 60s deny cooldown, and
-    /// 15-minute in-memory session leases.
-    pub scope: String,
-}
-
-/// What `deadbolt ask` asks the daemon for. Raw secret reveals are
-/// unrepresentable here.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "kebab-case")]
-pub enum AskNeed {
-    Broker(AskBroker),
 }
 
 /// What Deadbolt's Quick Panel renders for a pending `Ask`.
@@ -39,9 +28,9 @@ pub struct AskPrompt {
     pub id: String,
     /// Best-effort caller breadcrumb from kernel process ancestry.
     pub caller: String,
-    /// Untrusted short purpose string, displayed quoted.
+    /// Untrusted short purpose string, displayed quoted when non-empty.
     pub purpose: String,
-    /// Item title (or destination while locked).
+    /// Item title (or cleaned item name from reference while locked).
     pub service: String,
     /// Vault name (empty while locked).
     pub vault: String,
@@ -53,16 +42,17 @@ pub struct AskPrompt {
     pub command: String,
     /// Whole seconds until the ask expires.
     pub expires_secs: u32,
-    /// Whether the card offers `⌘⏎ Allow 15m` alongside `⏎ Allow once`.
-    #[serde(default)]
-    pub allow_session: bool,
 }
 
-/// How the person answered a pending `Ask`.
+/// How the person (or closing window) answered a pending `Ask`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum AskDecision {
     AllowOnce,
     AllowSession,
+    /// Explicit refusal (Esc / Deny): records a 60-second silent cooldown.
     Deny,
+    /// Dismissed without refusing (click-away, timeout, window close): frees
+    /// the slot immediately with no cooldown.
+    Cancel,
 }

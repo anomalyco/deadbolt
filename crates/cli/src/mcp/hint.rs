@@ -1,11 +1,11 @@
-//! `deadbolt_broker_hint`: the `deadbolt run --broker` command that gives a
-//! program an API credential it never holds (docs/broker.md). The route it
-//! builds is checked by the same parser `deadbolt run` uses.
+//! `deadbolt_ask`: builds the `deadbolt ask` command that gives a program an
+//! API credential it never holds (docs/broker.md). The route it builds is
+//! checked by the same parser `deadbolt ask` uses.
 
 use serde_json::{Value, json};
 
 use super::tools::{Args, Failure, item_list, reference, reference_name, reference_vault};
-use crate::broker::launch::{RouteSpec, find_service};
+use crate::broker::launch::{RouteSpec, bearer_route, find_service, upstream_alias};
 use crate::paths::Paths;
 use crate::protocol::ItemInfo;
 use deadbolt_core::listing::primary_field;
@@ -32,7 +32,7 @@ pub(super) async fn broker_hint(paths: &Paths, args: &Args<'_>) -> Result<Value,
     };
     let alias = match service {
         Some(service) => service.name.to_string(),
-        None => alias(&upstream),
+        None => upstream_alias(&upstream),
     };
     let upper = alias.to_ascii_uppercase().replace('-', "_");
     let env = args
@@ -101,10 +101,14 @@ pub(super) async fn broker_hint(paths: &Paths, args: &Args<'_>) -> Result<Value,
     let in_vault = reference_vault(paths, vault.as_deref()).await.or(vault);
     let reference = reference(in_vault.as_deref(), &name, &field);
 
-    let mut route = format!("{alias}={upstream},bearer={reference},env={env},base-env={base_env}");
-    if let Some(header) = &header {
-        route.push_str(&format!(",header={header}"));
-    }
+    let route = bearer_route(
+        &alias,
+        &upstream,
+        &reference,
+        &env,
+        &base_env,
+        header.as_deref(),
+    );
     RouteSpec::parse(&route).map_err(|e| Failure::Params(format!("{e:#}")))?;
     let program = match args.string("command") {
         Some(program) => {
@@ -170,34 +174,6 @@ fn summary(item: &ItemInfo) -> Value {
     })
 }
 
-/// A route alias from an upstream URL's host: `api.example.com` is
-/// `example`.
-fn alias(upstream: &str) -> String {
-    let host = upstream
-        .split_once("://")
-        .map_or(upstream, |(_, rest)| rest)
-        .split(['/', ':', '?'])
-        .next()
-        .unwrap_or_default();
-    let labels: Vec<&str> = host.split('.').filter(|l| !l.is_empty()).collect();
-    let label = match labels.as_slice() {
-        [.., name, "co" | "com", _cc] => name,
-        [.., name, _tld] => name,
-        [only] => only,
-        _ => "api",
-    };
-    let alias: String = label
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
-        .collect::<String>()
-        .to_ascii_lowercase();
-    if alias.is_empty() {
-        "api".into()
-    } else {
-        alias
-    }
-}
-
 /// The first shell metacharacter in `command`, if any: the suggested
 /// command must run the program it names, not what the name says to a shell.
 pub(super) fn shell_metacharacter(command: &str) -> Option<char> {
@@ -233,10 +209,10 @@ mod tests {
 
     #[test]
     fn aliases_name_the_host() {
-        assert_eq!(alias("https://api.example.com/v1"), "example");
-        assert_eq!(alias("https://api.example.co.uk"), "example");
-        assert_eq!(alias("http://localhost:8080/x"), "localhost");
-        assert_eq!(alias("https://"), "api");
+        assert_eq!(upstream_alias("https://api.example.com/v1"), "example");
+        assert_eq!(upstream_alias("https://api.example.co.uk"), "example");
+        assert_eq!(upstream_alias("http://localhost:8080/x"), "localhost");
+        assert_eq!(upstream_alias("https://"), "api");
     }
 
     #[test]

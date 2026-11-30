@@ -311,6 +311,19 @@ impl Watchers {
         }
     }
 
+    /// Reserves the `STARTING` window for spawning `deadbolt-ui --ask-host`.
+    /// Returns `true` if this caller should spawn it, or `false` if another
+    /// launch is already in flight.
+    pub fn try_reserve_app_start(&self) -> bool {
+        let mut starting = lock(&self.starting);
+        let now = Instant::now();
+        if starting.is_some_and(|until| until > now) {
+            return false;
+        }
+        *starting = Some(now + STARTING);
+        true
+    }
+
     /// Waits up to `timeout` for an app watcher to subscribe.
     pub async fn wait_for_app(&self, timeout: Duration) -> bool {
         let deadline = Instant::now() + timeout;

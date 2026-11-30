@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::{
-    AppAction, AskDecision, AskNeed, AutofillService, ExportFile, FieldInput, Fill, FindingKind,
+    AppAction, AskBroker, AskDecision, AutofillService, ExportFile, FieldInput, Fill, FindingKind,
     FormKind, LoginRef, PagePassword, Purpose, RemoteInput, Secret, SiteField, SshKeyKind,
     UnlockMethod, Verify,
 };
@@ -643,7 +643,7 @@ pub enum Command {
     /// 15-minute session lease) for one scoped brokered credential use.
     /// Replies `asked`.
     Ask {
-        need: AskNeed,
+        broker: AskBroker,
         purpose: String,
     },
     /// Answers a pending `ask` from Deadbolt's desktop app.

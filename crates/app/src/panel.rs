@@ -248,8 +248,8 @@ impl App {
         let Some(panel) = &mut self.panel else { return };
         panel.phase = Phase::Hidden;
         self.window_focused = false;
-        // Answered, denied or lapsed: deny any still-open daemon Ask on close.
-        self.deny_pending_ask();
+        // Answered, denied or closed: cancel any still-open daemon Ask on hide.
+        self.cancel_pending_ask();
         if let Some(windows) = &self.windows {
             windows.hide_panel();
         }
@@ -324,8 +324,8 @@ impl App {
         if self.panel_shortcut(ev, tx) {
             return true;
         }
-        if let Some(handled) = self.ask_key(ev, tx) {
-            return handled;
+        if self.ask_key(ev, tx) {
+            return true;
         }
         if self.screen == Screen::Vault && !self.panel_inert() {
             if let Some(handled) = self.nav_key(ev, tx) {
