@@ -37,6 +37,7 @@
 //! exchanged between different builds, so `Request` and `Status` must stay
 //! readable by older and newer ones.
 
+mod ask;
 mod caller;
 mod command;
 mod health;
@@ -53,6 +54,7 @@ mod wire;
 #[cfg(test)]
 mod tests;
 
+pub use ask::{AskBroker, AskDecision, AskPrompt};
 pub use caller::{
     ActivityEntry, ActivityItem, Ancestor, AppAction, CallerClass, CallerInfo, Check, Outcome,
     Signature, Tier, UNVERIFIED_LINUX,

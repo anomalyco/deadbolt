@@ -19,7 +19,7 @@ use tokio::time::Instant;
 
 use super::session::Changes;
 use crate::lock;
-use crate::protocol::Change;
+use crate::protocol::{AskPrompt, Change};
 
 /// How long a woken watcher gathers changes before sending them.
 pub const COALESCE: Duration = Duration::from_millis(25);
@@ -73,6 +73,10 @@ struct Pending {
     stopping: bool,
     /// Another launch asked for the window, with the latest token.
     activate: Option<Option<String>>,
+    /// Only for an app watcher: a pending `deadbolt ask` prompt.
+    ask: Option<AskPrompt>,
+    /// Only for an app watcher: a pending `ask` ended.
+    ask_gone: Option<String>,
 }
 
 impl Pending {
@@ -89,6 +93,8 @@ impl Pending {
             && self.items.is_empty()
             && self.devices.is_empty()
             && self.activate.is_none()
+            && self.ask.is_none()
+            && self.ask_gone.is_none()
     }
 
     fn changed(&mut self, changes: &Changes) {
@@ -140,6 +146,14 @@ impl Pending {
         }
         if let Some(token) = pending.activate {
             out.push(Change::Activate { token });
+        }
+        if let Some(id) = pending.ask_gone {
+            out.push(Change::AskGone { id });
+        }
+        if let Some(prompt) = pending.ask {
+            out.push(Change::Ask {
+                prompt: Box::new(prompt),
+            });
         }
         if pending.stopping {
             out.push(Change::Stopping);
@@ -198,6 +212,8 @@ impl Watchers {
                 update: p.update,
                 stopping: p.stopping,
                 activate: p.activate.take(),
+                ask: p.ask.take(),
+                ask_gone: p.ask_gone.take(),
                 ..Pending::default()
             };
         });
@@ -261,6 +277,69 @@ impl Watchers {
             tokio::select! {
                 () = &mut attached => {}
                 () = tokio::time::sleep_until(until) => {}
+            }
+        }
+    }
+
+    /// Sends a pending `ask` prompt to the most recent app watcher.
+    /// Returns `true` if an app watcher is attached and received it.
+    pub fn send_ask(&self, prompt: AskPrompt) -> bool {
+        let list = lock(&self.list);
+        if let Some(app) = list.iter().rev().find(|w| w.app) {
+            let mut pending = lock(&app.pending);
+            pending.ask_gone = None;
+            pending.ask = Some(prompt);
+            drop(pending);
+            app.wake.notify_one();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Tells every app watcher that `id` is no longer pending.
+    pub fn clear_ask(&self, id: String) {
+        let list = lock(&self.list);
+        for app in list.iter().filter(|w| w.app) {
+            let mut pending = lock(&app.pending);
+            if pending.ask.as_ref().is_some_and(|p| p.id == id) {
+                pending.ask = None;
+            }
+            pending.ask_gone = Some(id.clone());
+            drop(pending);
+            app.wake.notify_one();
+        }
+    }
+
+    /// Reserves the `STARTING` window for spawning `deadbolt-ui --ask-host`.
+    /// Returns `true` if this caller should spawn it, or `false` if another
+    /// launch is already in flight.
+    pub fn try_reserve_app_start(&self) -> bool {
+        let mut starting = lock(&self.starting);
+        let now = Instant::now();
+        if starting.is_some_and(|until| until > now) {
+            return false;
+        }
+        *starting = Some(now + STARTING);
+        true
+    }
+
+    /// Waits up to `timeout` for an app watcher to subscribe.
+    pub async fn wait_for_app(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let attached = self.attached.notified();
+            tokio::pin!(attached);
+            attached.as_mut().enable();
+            if lock(&self.list).iter().any(|w| w.app) {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            tokio::select! {
+                () = &mut attached => {}
+                () = tokio::time::sleep_until(deadline) => return lock(&self.list).iter().any(|w| w.app),
             }
         }
     }

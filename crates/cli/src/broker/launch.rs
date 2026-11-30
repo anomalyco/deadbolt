@@ -27,6 +27,83 @@ use deadbolt_client::peer::ancestry::{OsProcesses, ProcessFacts};
 
 /// The variable every brokered command gets: `http://127.0.0.1:<port>`.
 pub const BROKER_URL: &str = "DEADBOLT_BROKER_URL";
+
+/// A well-known HTTP API whose broker route Deadbolt knows.
+pub struct ServicePreset {
+    pub name: &'static str,
+    pub upstream: &'static str,
+    pub env: &'static str,
+    pub base_env: &'static str,
+    pub header: Option<&'static str>,
+}
+
+/// Known API presets shared by `deadbolt ask --service` and `deadbolt mcp`.
+pub const SERVICE_PRESETS: [ServicePreset; 2] = [
+    ServicePreset {
+        name: "openai",
+        upstream: "https://api.openai.com/v1",
+        env: "OPENAI_API_KEY",
+        base_env: "OPENAI_BASE_URL",
+        header: None,
+    },
+    ServicePreset {
+        name: "anthropic",
+        upstream: "https://api.anthropic.com",
+        env: "ANTHROPIC_API_KEY",
+        base_env: "ANTHROPIC_BASE_URL",
+        header: Some("x-api-key"),
+    },
+];
+
+pub fn find_service(name: &str) -> Option<&'static ServicePreset> {
+    SERVICE_PRESETS
+        .iter()
+        .find(|s| s.name.eq_ignore_ascii_case(name))
+}
+
+/// A route alias from an upstream URL's host: `api.example.com` is `example`.
+pub fn upstream_alias(upstream: &str) -> String {
+    let host = upstream
+        .split_once("://")
+        .map_or(upstream, |(_, rest)| rest)
+        .split(['/', ':', '?'])
+        .next()
+        .unwrap_or_default();
+    let labels: Vec<&str> = host.split('.').filter(|l| !l.is_empty()).collect();
+    let label = match labels.as_slice() {
+        [.., name, "co" | "com", _cc] => name,
+        [.., name, _tld] => name,
+        [only] => only,
+        _ => "api",
+    };
+    let alias: String = label
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .collect::<String>()
+        .to_ascii_lowercase();
+    if alias.is_empty() {
+        "api".into()
+    } else {
+        alias
+    }
+}
+
+/// Formats a bearer `--route` specification shared by `deadbolt ask` and
+/// `deadbolt mcp`.
+pub fn bearer_route(
+    alias: &str,
+    upstream: &str,
+    reference: &str,
+    env: &str,
+    base_env: &str,
+    header: Option<&str>,
+) -> String {
+    let mut route = format!("{alias}={upstream},bearer={reference},env={env},base-env={base_env}");
+    if let Some(header) = header {
+        route.push_str(&format!(",header={header}"));
+    }
+    route
+}
 /// How long the broker has to say it's listening.
 const READY: Duration = Duration::from_secs(10);
 
@@ -181,6 +258,27 @@ impl RouteSpec {
         }
         .validate()?;
         Ok(spec)
+    }
+
+    /// Display summary for `deadbolt ask`'s Quick Panel card: `(destination, carried)`.
+    pub fn ask_summary(&self) -> (String, String) {
+        let destination = self
+            .upstream
+            .strip_prefix("https://")
+            .or_else(|| self.upstream.strip_prefix("http://"))
+            .unwrap_or(&self.upstream)
+            .trim_end_matches('/')
+            .to_string();
+        let carried = match &self.auth {
+            Auth::Bearer { header: None, .. } => "Bearer header".to_string(),
+            Auth::Bearer {
+                header: Some(h), ..
+            } => format!("{h} header"),
+            Auth::SigV4 {
+                region, service, ..
+            } => format!("AWS SigV4 ({region}/{service})"),
+        };
+        (destination, carried)
     }
 
     /// The references the route needs resolved.

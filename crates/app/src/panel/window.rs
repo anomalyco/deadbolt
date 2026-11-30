@@ -11,6 +11,8 @@ use rune::{
 };
 use rune_kit::Kit;
 
+use deadbolt_proto::daemon::AskPrompt;
+
 use crate::model::App;
 
 /// Where the panel opens: centred near the top of the display under the
@@ -28,6 +30,9 @@ pub const PLACE: (DisplayTarget, OverlayPlacement) = (
 
 /// `deadbolt-ui --panel` starts with the panel instead of the main window.
 pub const FLAG: &str = "--panel";
+/// `deadbolt-ui --ask-host` starts hidden as a macOS accessory waiting for
+/// an incoming `Change::Ask` without flashing the main window or search bar.
+pub const ASK_HOST_FLAG: &str = "--ask-host";
 
 /// The default shortcut pressed inside Deadbolt: ⇧⌘Space (Ctrl+Shift+Space
 /// off macOS). Only while it isn't registered globally (`App::shortcut_fallback`).
@@ -59,8 +64,21 @@ impl Windows {
 
     /// Brings the panel up fresh (see `App::summon`), placed under the pointer and in front.
     pub fn summon_panel(&self) {
-        self.panel.update(|s, tx| s.summon(tx));
+        self.panel.update(|s, tx| {
+            s.cancel_pending_ask();
+            s.summon(tx);
+        });
         self.present_panel();
+    }
+
+    /// Opens (or updates) the Quick Panel for an incoming `deadbolt ask` prompt.
+    pub fn summon_ask(&self, prompt: AskPrompt) {
+        self.panel.update(move |s, tx| s.summon_ask(prompt, tx));
+    }
+
+    /// Closes the Quick Panel if it is showing the pending `ask` with `id`.
+    pub fn dismiss_ask(&self, id: String) {
+        self.panel.update(move |s, tx| s.dismiss_ask(&id, tx));
     }
 
     /// Places the panel under the pointer and puts it in front.

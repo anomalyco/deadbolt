@@ -112,6 +112,11 @@ pub struct App {
     pub reduced_motion: bool,
     /// Set in the quick panel's `App` only.
     pub panel: Option<crate::panel::Panel>,
+    /// An agent's request waiting on an answer, in the quick panel's card.
+    pub ask: Option<crate::panel::ask::Ask>,
+    /// Most recently decided or dismissed Ask id so an in-flight unlock update
+    /// from the daemon cannot reopen a card the person already closed.
+    pub(crate) closed_ask_id: Option<String>,
     /// Handles to both windows, when the app runs both (not headless or in tests).
     pub windows: Option<crate::panel::window::Windows>,
     /// Seconds on Rune's clock (virtual when headless).
@@ -175,6 +180,8 @@ impl App {
             sidebar: rune_kit::shell::PaneState::new(272.0).range(200.0, 312.0),
             reduced_motion: false,
             panel: None,
+            ask: None,
+            closed_ask_id: None,
             windows: None,
             clock: 0.0,
             generation: 0,
@@ -218,6 +225,7 @@ impl App {
             self.set_pane(VaultPane::Item);
             changed = true;
         }
+        changed |= self.tick_ask(now, tx);
         changed |= self.poll_panel(now, tx);
         changed
     }
@@ -344,6 +352,16 @@ impl App {
             Change::Activate { token } => {
                 if let Some(windows) = &self.windows {
                     windows.activate_main(token);
+                }
+            }
+            Change::Ask { prompt } => {
+                if let Some(windows) = &self.windows {
+                    windows.summon_ask(*prompt);
+                }
+            }
+            Change::AskGone { id } => {
+                if let Some(windows) = &self.windows {
+                    windows.dismiss_ask(id);
                 }
             }
             Change::ScreenUnlocked => {
@@ -625,6 +643,7 @@ impl App {
     /// The window is closing: clear our clipboard copies, wipe what we read
     /// and typed, and hang up a join.
     pub fn close(&mut self, tx: &mut Tx) {
+        self.cancel_pending_ask();
         self.forget_vault(tx);
         self.passphrase.clear();
         self.forget_onboarding();

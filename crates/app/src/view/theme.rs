@@ -88,7 +88,7 @@ glyph!(
     r#"<circle cx="6" cy="5.5" r="2.25" stroke="currentColor" stroke-width="1.25"/><path d="M2.5 12.75c.4-2 1.8-3.25 3.5-3.25.8 0 1.5.25 2.1.7" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/><circle cx="11.25" cy="9" r="1.75" stroke="currentColor" stroke-width="1.25"/><path d="M11.25 10.75v2.75M11.25 12.25h1.25" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/>"#
 );
 glyph!(
-    API,
+    pub(crate) API,
     "kind-api",
     r#"<path d="M6 3c-1.5 0-1.75.75-1.75 1.75v1.5c0 .9-.5 1.5-1.5 1.75.98.25 1.5.85 1.5 1.75v1.5C4.25 12.25 4.5 13 6 13M10 3c1.5 0 1.75.75 1.75 1.75v1.5c0 .9.5 1.5 1.5 1.75-1 .25-1.5.85-1.5 1.75v1.5c0 1-.25 1.75-1.75 1.75" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>"#
 );

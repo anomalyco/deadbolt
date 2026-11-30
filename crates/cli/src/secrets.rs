@@ -95,7 +95,7 @@ pub struct ReadArgs {
 
 /// An environment variable's value: a reference to resolve, or as given.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum EnvValue {
+pub(crate) enum EnvValue {
     Reference(String),
     Literal(Zeroizing<String>),
 }
@@ -350,26 +350,25 @@ async fn pump(
     }
 }
 
-/// `deadbolt run`: resolves the references, runs the command with them in
-/// its environment and exits with its code (128 + the signal if one ended
-/// it).
-pub async fn run(paths: &Paths, args: RunArgs, from_stdin: bool) -> Result<ExitCode> {
-    // Before a secret is in memory: no core dump, not dumpable (Linux),
-    // no debugger (macOS, release builds). The command gets none of it
-    // but the core limit: Linux resets dumpable on its `execve`, macOS
-    // drops `PT_DENY_ATTACH` on the fork.
+/// Hardens this process before holding any secret in memory.
+pub(crate) fn harden(label: &str) {
+    // No core dump, not dumpable (Linux), no debugger (macOS, release builds).
+    // The command gets none of it but the core limit: Linux resets dumpable on
+    // its `execve`, macOS drops `PT_DENY_ATTACH` on the fork.
     let hardening = deadbolt_os::mem::harden_process(deadbolt_os::mem::HardeningOptions {
         deny_debugger: !cfg!(any(debug_assertions, test)),
     });
     for (protection, outcome) in hardening.failures() {
-        tracing::warn!("deadbolt run: {protection}: {outcome}");
+        tracing::warn!("{label}: {protection}: {outcome}");
     }
-    let mut vars = environment(&args)?;
-    let routes = args
-        .route
-        .iter()
-        .map(|route| RouteSpec::parse(route))
-        .collect::<Result<Vec<_>>>()?;
+}
+
+/// Populates route placeholder env vars into `vars` and returns the
+/// deduplicated references needed by `vars` and `routes`.
+pub(crate) fn route_env_vars(
+    routes: &[RouteSpec],
+    vars: &mut IndexMap<String, EnvValue>,
+) -> Vec<String> {
     let inherited = |name: &str| crate::config::env(name).is_ok() || vars.contains_key(name);
     let placeholders: Vec<(String, String)> = routes
         .iter()
@@ -392,11 +391,38 @@ pub async fn run(paths: &Paths, args: RunArgs, from_stdin: bool) -> Result<ExitC
             refs.push(r.clone());
         }
     }
-    let mut values = resolve(paths, refs, Purpose::Run, from_stdin).await?;
-    let (program, rest) = args
-        .command
-        .split_first()
-        .context("name a command to run after --")?;
+    refs
+}
+
+/// Pairs resolved secrets back with their requested reference URIs.
+pub(crate) fn by_reference(
+    refs: Vec<String>,
+    secrets: Vec<ResolvedSecret>,
+) -> Result<HashMap<String, ResolvedSecret>> {
+    if secrets.len() != refs.len() {
+        bail!(
+            "daemon returned {} secrets for {} references",
+            secrets.len(),
+            refs.len()
+        );
+    }
+    Ok(refs.into_iter().zip(secrets).collect())
+}
+
+/// Taints this process tree, starts the local broker (if `routes` is
+/// non-empty), drops broker-only secrets from memory, supervises the child,
+/// stops the broker, and ends the taint.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn broker_and_supervise(
+    paths: &Paths,
+    routes: &[RouteSpec],
+    program: &OsString,
+    rest: &[OsString],
+    vars: &mut IndexMap<String, EnvValue>,
+    mut values: HashMap<String, ResolvedSecret>,
+    mask: bool,
+    from_stdin: bool,
+) -> Result<ExitCode> {
     // From here until the command exits, this process and everything it
     // starts get nothing from the daemon (`daemon/taint.rs`). Registering
     // before the spawn leaves the command no moment untainted.
@@ -408,11 +434,11 @@ pub async fn run(paths: &Paths, args: RunArgs, from_stdin: bool) -> Result<ExitC
         let broker = if routes.is_empty() {
             None
         } else {
-            let running = launch::launch(launch::config(&routes, &values)?).await?;
+            let running = launch::launch(launch::config(routes, &values)?).await?;
             // The broker has its secrets now. Those only it uses go: the
             // command never sees them, so its output can't hold them, and
             // they aren't left in this process to mask.
-            only_in_env(&mut values, &vars);
+            only_in_env(&mut values, vars);
             let url = format!("http://127.0.0.1:{}", running.port);
             vars.insert(
                 launch::BROKER_URL.to_string(),
@@ -424,7 +450,7 @@ pub async fn run(paths: &Paths, args: RunArgs, from_stdin: bool) -> Result<ExitC
             unset.extend(routes.iter().flat_map(|r| r.unset()));
             Some(running)
         };
-        let result = supervise(program, rest, &vars, &unset, values, !args.no_mask).await;
+        let result = supervise(program, rest, vars, &unset, values, mask).await;
         if let Some(broker) = broker {
             broker.stop().await;
         }
@@ -437,6 +463,36 @@ pub async fn run(paths: &Paths, args: RunArgs, from_stdin: bool) -> Result<ExitC
         tracing::debug!("ending the run: {error:#}");
     }
     result
+}
+
+/// `deadbolt run`: resolves the references, runs the command with them in
+/// its environment and exits with its code (128 + the signal if one ended
+/// it).
+pub async fn run(paths: &Paths, args: RunArgs, from_stdin: bool) -> Result<ExitCode> {
+    harden("deadbolt run");
+    let mut vars = environment(&args)?;
+    let routes = args
+        .route
+        .iter()
+        .map(|route| RouteSpec::parse(route))
+        .collect::<Result<Vec<_>>>()?;
+    let refs = route_env_vars(&routes, &mut vars);
+    let values = resolve(paths, refs, Purpose::Run, from_stdin).await?;
+    let (program, rest) = args
+        .command
+        .split_first()
+        .context("name a command to run after --")?;
+    broker_and_supervise(
+        paths,
+        &routes,
+        program,
+        rest,
+        &mut vars,
+        values,
+        !args.no_mask,
+        from_stdin,
+    )
+    .await
 }
 
 /// Drops (and so wipes) the values no variable in `vars` references.

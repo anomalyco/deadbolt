@@ -153,6 +153,7 @@ impl App {
             None => self.window_focused,
         };
         active
+            && self.ask.is_none()
             && self.screen == Screen::Locked
             && self.quick_unlock_ready()
             && !self.touch_id_prompted

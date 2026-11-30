@@ -161,6 +161,8 @@ impl From<anyhow::Error> for Refusal {
                 ErrorCode::Version
                 | ErrorCode::InteractionRequired
                 | ErrorCode::Cancelled
+                | ErrorCode::Denied
+                | ErrorCode::Busy
                 | ErrorCode::Failed,
             ) => Code::Failed,
             None if matches!(

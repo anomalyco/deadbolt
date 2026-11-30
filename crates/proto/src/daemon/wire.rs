@@ -10,10 +10,10 @@ use ts_rs::TS;
 use zeroize::Zeroizing;
 
 use super::{
-    ActivityEntry, Code, DeviceInfo, FormCard, FormIdentity, FormKind, HealthReport, ImportReport,
-    ItemInfo, LoginRef, OneTimeCodeIdentity, PasskeyIdentity, PasswordIdentity, PeerSync,
-    RemoteInfo, RemoteReport, ResolvedSecret, SendInfo, SenderInfo, SiteLogin, SitePasskey,
-    SiteStatus, SiteValues, Status, TagCount, VaultInfo, VaultState,
+    ActivityEntry, AskPrompt, Code, DeviceInfo, FormCard, FormIdentity, FormKind, HealthReport,
+    ImportReport, ItemInfo, LoginRef, OneTimeCodeIdentity, PasskeyIdentity, PasswordIdentity,
+    PeerSync, RemoteInfo, RemoteReport, ResolvedSecret, SendInfo, SenderInfo, SiteLogin,
+    SitePasskey, SiteStatus, SiteValues, Status, TagCount, VaultInfo, VaultState,
 };
 
 /// A secret on the wire: wiped on drop; Debug leaves it out. A newtype, so
@@ -121,6 +121,15 @@ pub enum Change {
     Activate {
         token: Option<String>,
     },
+    /// Only to an app watcher: a pending `deadbolt ask` waiting for approval.
+    Ask {
+        prompt: Box<AskPrompt>,
+    },
+    /// Only to an app watcher: the pending `ask` ended (answered, timed out,
+    /// auto-approved after unlock, or caller disconnected).
+    AskGone {
+        id: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -153,6 +162,10 @@ pub enum ErrorCode {
     InteractionRequired,
     /// The user or closing sheet cancelled an interactive prompt.
     Cancelled,
+    /// The person denied an `ask` (or it is in its 60-second deny cooldown).
+    Denied,
+    /// Another `ask` confirmation prompt is already open.
+    Busy,
     /// Anything else, and any code this build doesn't know (a newer
     /// daemon's): take it as the daemon's word that the request failed,
     /// never as success.
@@ -176,6 +189,8 @@ impl ErrorCode {
             Self::RateLimited => "rate-limited",
             Self::InteractionRequired => "interaction-required",
             Self::Cancelled => "cancelled",
+            Self::Denied => "denied",
+            Self::Busy => "busy",
             Self::Failed => "failed",
         }
     }
@@ -454,6 +469,12 @@ pub enum Reply {
     /// `run-taint` registered the caller: `run` (hex) ends it.
     RunTainted {
         run: Secret,
+    },
+    /// Approved secrets for `deadbolt ask`'s local broker.
+    Asked {
+        secrets: Vec<ResolvedSecret>,
+        #[serde(default)]
+        auto_approved: bool,
     },
 }
 

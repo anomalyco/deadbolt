@@ -2,6 +2,7 @@
 //! unlocked, runs the iroh node while unlocked, and serves the control socket.
 
 mod activity;
+mod ask;
 pub mod biometric;
 mod caller;
 mod commands;
@@ -285,6 +286,8 @@ pub struct Daemon {
     busy: AtomicUsize,
     shutdown: Notify,
     watchers: Watchers,
+    /// Coordinates pending `deadbolt ask` prompts, deny cooldowns, and 15m leases.
+    ask: ask::AskHub,
     /// Who connections come from.
     callers: caller::Callers,
     /// The `deadbolt run`s going on, whose processes get nothing.
@@ -339,6 +342,7 @@ impl Daemon {
             busy: AtomicUsize::new(0),
             shutdown: Notify::new(),
             watchers: Watchers::default(),
+            ask: ask::AskHub::default(),
             callers: caller::Callers::new(),
             taints: Mutex::default(),
             activity: Mutex::default(),
@@ -1306,6 +1310,7 @@ impl Daemon {
             self.cancel_biometric_prompt();
             return Err(error);
         }
+        self.ask.on_unlocked();
         info!(device = %id, "unlocked");
         Ok(())
     }
@@ -1354,6 +1359,9 @@ impl Daemon {
             .unwrap_or_else(|e| e.into_inner())
             .clear();
         self.ready.send_replace(false);
+        if let Some(id) = self.ask.on_locked() {
+            self.watchers.clear_ask(id);
+        }
         *lock(&self.idle) = Idle::default();
         if let Some(mut session) = session {
             self.watchers.locked();

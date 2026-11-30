@@ -74,10 +74,11 @@ for theme in dark light; do
   done
 done
 # The quick panel, dark and light: just opened, filtering, nothing found, an
-# empty vault, locked, a wrong passphrase, not set up, failed, and 0.6 s after
-# a copy (the footer shows the countdown).
+# empty vault, locked, a wrong passphrase, not set up, failed, an agent's Ask
+# (a browser sign-in, a brokered API key, and one waiting on an unlock), and
+# 0.6 s after a copy (the footer shows the countdown).
 for theme in dark light; do
-  for scene in empty filtering no-match empty-vault locked locked-error locked-touch-id locked-touch-id-reset not-set-up failed; do
+  for scene in empty filtering no-match empty-vault locked locked-error locked-touch-id locked-touch-id-reset not-set-up failed ask-broker ask-locked; do
     app --window panel --scene "$scene" --theme "$theme" --snap "$out/panel-$scene-$theme.png" "$@"
   done
   app --window panel --scene copied --at 0.6 --theme "$theme" --snap "$out/panel-copied-$theme.png" "$@"

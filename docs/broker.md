@@ -128,3 +128,16 @@ loopback host.
 - `gh` insists on HTTPS for a custom host. Use `curl` against the route or
   `deadbolt run --env` for it.
 - No activity record is written per brokered request yet.
+
+## `deadbolt ask`
+
+`deadbolt ask` runs the same local broker and process-tree taint as `deadbolt run --broker`, gated by an explicit confirmation card in Deadbolt's Quick Panel:
+
+```sh
+deadbolt ask --service openai --item "OpenAI API" --for "run changelog eval" -- python eval.py
+```
+
+- **Approve once (`⏎`):** allows one brokered run.
+- **Allow 15m (`⌘⏎` / `⌃⏎`):** caches an in-memory lease for the same caller session, item, and destination for 15 minutes; wiped immediately when Deadbolt locks.
+- **Deny (`esc`):** refuses the request (exit code 4) and enforces a 60-second silent cooldown for that route. Clicking away or letting the 60-second card lapse cancels without starting a cooldown.
+- **Vault as profile (`auto_approve_vaults`):** add `auto_approve_vaults = ["agent"]` in `config.toml` (`$XDG_CONFIG_HOME/deadbolt/config.toml`) to broker items in those vaults silently while Deadbolt is unlocked. Values are still never exposed to the child process, and every use is recorded in Activity as `ask-auto`.

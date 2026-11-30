@@ -552,6 +552,10 @@ impl Daemon {
                 bail!("runs are answered with the caller")
             }
             Command::Resolve { refs, purpose } => self.resolve(ctx.caller, &refs, purpose),
+            Command::Ask { broker, purpose } => {
+                self.ask(ctx.caller, ctx.conv, broker, purpose).await
+            }
+            Command::AskDecide { id, decision } => self.ask_decide(ctx.caller, &id, decision),
             command @ (Command::Health { .. }
             | Command::HealthIgnore { .. }
             | Command::BreachChecksSet { .. }) => self.health_command(command).await,

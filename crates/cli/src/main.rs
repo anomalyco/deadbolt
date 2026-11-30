@@ -2,6 +2,7 @@
 compile_error!("deadbolt currently supports Unix platforms only");
 
 mod app;
+mod ask;
 mod broker;
 mod browser;
 mod caller;
@@ -209,6 +210,13 @@ enum Commands {
     /// command that means to show a value.
     #[command(verbatim_doc_comment)]
     Run(secrets::RunArgs),
+    /// Ask for one brokered credential use (or auto-approve via
+    /// `auto_approve_vaults` / 15-minute session lease) and run COMMAND with
+    /// placeholders only, never exposing the raw secret.
+    ///
+    ///   deadbolt ask --service openai --item "OpenAI API" --for "run eval" -- python eval.py
+    #[command(verbatim_doc_comment)]
+    Ask(ask::AskArgs),
     /// Fill a template's {{ deadbolt://… }} references and write it 0600.
     ///
     ///   deadbolt inject -i config.tpl -o config.json
@@ -597,7 +605,7 @@ fn run_main() -> ExitCode {
             eprintln!("error: {error:#}");
             match client::code(&error) {
                 Some(ErrorCode::Locked) => ExitCode::from(EXIT_LOCKED),
-                Some(ErrorCode::Forbidden) => ExitCode::from(EXIT_DENIED),
+                Some(ErrorCode::Forbidden | ErrorCode::Denied) => ExitCode::from(EXIT_DENIED),
                 _ => ExitCode::FAILURE,
             }
         }
@@ -618,6 +626,7 @@ fn takes_vault(command: &Commands) -> bool {
         | Commands::Approve { .. }
         | Commands::Devices(_)
         | Commands::Health(_)
+        | Commands::Ask(_)
         | Commands::Vault(VaultCommand::ConfirmReinstated { .. }) => true,
         Commands::Send(args) => !args.manages(),
         _ => false,
@@ -638,6 +647,7 @@ fn notices_updates(command: &Commands) -> bool {
             | Commands::Debug(DebugCommand::Watch)
             | Commands::App
             | Commands::Run(_)
+            | Commands::Ask(_)
             | Commands::Mcp
     )
 }
@@ -697,6 +707,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
         Commands::Daemon => daemon::serve(paths, false).await?,
         Commands::OldDaemon => daemon::serve(paths, true).await?,
         Commands::Run(args) => return secrets::run(&paths, args, from_stdin).await,
+        Commands::Ask(args) => return ask::run(&paths, args, vault, from_stdin).await,
         Commands::Inject(args) => secrets::inject(&paths, args, from_stdin).await?,
         Commands::Read(args) => secrets::read(&paths, args, from_stdin).await?,
         Commands::Health(args) => return health::run(&paths, vault, from_stdin, args).await,

@@ -77,6 +77,7 @@ pub fn run(argv: Vec<String>) {
     let extra = rune::extra_args();
     let reduced_motion = extra.iter().any(|a| a == "--reduced-motion");
     let panel_first = extra.iter().any(|a| a == panel::window::FLAG);
+    let ask_host = extra.iter().any(|a| a == panel::window::ASK_HOST_FLAG);
     launch.set("live", live);
     launch.set("headless", headless);
     launch.set("panel_first", panel_first);
@@ -95,7 +96,7 @@ pub fn run(argv: Vec<String>) {
     // Started for the panel, Deadbolt runs without a Dock icon so launching
     // doesn't activate it and the app you were in keeps focus; opening the
     // main window brings the icon back (`Windows::open_main`).
-    let accessory = live && panel_first;
+    let accessory = live && (panel_first || ask_host);
     let shortcut_file = live.then(|| Paths::get().config.with_file_name("app-shortcut"));
     let chosen = shortcut_file
         .as_deref()
@@ -177,6 +178,8 @@ pub fn run(argv: Vec<String>) {
         // Headless too, so a `--script` with displays and a pointer shows where it's placed.
         if panel_first {
             main = windows.start_with_panel(main);
+        } else if ask_host {
+            main = main.windowless();
         }
         let specs = vec![
             rune::WindowSpec::from_app("main", main),

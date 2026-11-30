@@ -12,6 +12,25 @@ use crate::view::{item_fields, masked_secret, tnum};
 /// The width of a field's name.
 const NAME_W: f32 = 96.0;
 
+/// One name-and-value row shared by the panel's item pane and `Ask` card.
+pub(super) fn field_row(k: &Kit, key: impl Into<String>, name: impl Into<String>, value: El) -> El {
+    row()
+        .key(key.into())
+        .w_full()
+        .min_h(32.0)
+        .gap(8.0)
+        .center_y()
+        .child(
+            text(name.into())
+                .key("name")
+                .font(k.ty.text_small)
+                .color(k.c.text_faint)
+                .w(NAME_W)
+                .truncate(),
+        )
+        .child(value.key("value").grow(1.0).shrink().min_w(0.0))
+}
+
 pub fn view(s: &App, k: &Kit) -> El {
     let pane = col()
         .key("item")
@@ -67,30 +86,12 @@ pub fn view(s: &App, k: &Kit) -> El {
             } else {
                 title_case(&field.name)
             };
-            fields = fields.child(
-                row()
-                    .key(format!("field-{}", field.name))
-                    .w_full()
-                    .h(32.0)
-                    .gap(8.0)
-                    .center_y()
-                    .child(
-                        text(name)
-                            .key("name")
-                            .font(k.ty.text_small)
-                            .color(k.c.text_faint)
-                            .w(NAME_W)
-                            .truncate(),
-                    )
-                    .child(
-                        value
-                            .key("value")
-                            .grow(1.0)
-                            .shrink()
-                            .min_w(0.0)
-                            .truncate_fade(),
-                    ),
-            );
+            fields = fields.child(field_row(
+                k,
+                format!("field-{}", field.name),
+                name,
+                value.truncate_fade(),
+            ));
         }
         if !full.tags.is_empty() {
             let line = full
@@ -99,32 +100,15 @@ pub fn view(s: &App, k: &Kit) -> El {
                 .map(|t| format!("#{t}"))
                 .collect::<Vec<_>>()
                 .join("  ");
-            fields = fields.child(
-                row()
-                    .key("field-tags")
-                    .w_full()
-                    .h(32.0)
-                    .gap(8.0)
-                    .center_y()
-                    .child(
-                        text("Tags")
-                            .key("name")
-                            .font(k.ty.text_small)
-                            .color(k.c.text_faint)
-                            .w(NAME_W)
-                            .truncate(),
-                    )
-                    .child(
-                        text(line)
-                            .key("value")
-                            .font(k.ty.text_small)
-                            .color(k.c.text_muted)
-                            .grow(1.0)
-                            .shrink()
-                            .min_w(0.0)
-                            .truncate_fade(),
-                    ),
-            );
+            fields = fields.child(field_row(
+                k,
+                "field-tags",
+                "Tags",
+                text(line)
+                    .font(k.ty.text_small)
+                    .color(k.c.text_muted)
+                    .truncate_fade(),
+            ));
         }
     }
     pane.child(head).child(fields)

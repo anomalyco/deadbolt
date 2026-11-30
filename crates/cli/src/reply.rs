@@ -108,4 +108,6 @@ replies! {
     ssh_generated: SshGenerated { private_key, public_key, fingerprint, .. } => (Secret, String, String) [private_key, public_key, fingerprint];
     /// The id that ends a run's registration.
     run_tainted: RunTainted { run, .. } => Secret [run];
+    /// Secrets approved by `deadbolt ask` for the local broker.
+    asked: Asked { secrets, auto_approved, .. } => (Vec<ResolvedSecret>, bool) [secrets, auto_approved];
 }
