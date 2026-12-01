@@ -1,5 +1,5 @@
 #!/bin/bash
-# Run on macOS. Local builds: hivemind run --kind cargo --fetch .lab-output -- bash crates/app/scripts/bundle.sh
+# Run on macOS: bash crates/app/scripts/bundle.sh
 # CI can invoke this script directly. --universal requires both Rust Darwin targets.
 set -euo pipefail
 [[ $(uname -s) == Darwin ]] || { echo 'Bundling requires macOS.' >&2; exit 1; }

@@ -4,32 +4,6 @@ Design for starring items and organizing them with tags (including nested paths 
 
 Favorites and tags live on `Item` inside the signed data log, epoch-encrypted in `deadbolt-pack` storage (`wal-<n>.log` / `gen-<n>.pack`) and in transit over iroh and blind remote storage like every other item datum. `favorite` resolves as a causal boolean register, and `tags` resolves as a per-tag add-wins Observed-Remove Set, so two devices adding different tags or one unstarring while another edits a password converge without losing work. Every importer (`.1pux`, 1Password CSV, Bitwarden `.json`) carries favorites and tags or folders over instead of dropping them. The daemon control protocol exposes both to the CLI, desktop app, quick panel, and browser extension, where favorites rank first and `#work` filters to `work` and every tag nested under `work/`.
 
-## Open decisions
-
-Each item below states the recommended default used in this plan and the main alternative.
-
-1. **Favorites in the sidebar and quick panel: flat list sorted first vs. a separate "Favorites" section.**
-   - **Recommended:** Keep one flat virtualized list with favorites sorted ahead of other items (`(!favorite, label, id)`) and a small muted star beside a favorite's title. Every row stays 46 pt (`vault::ROW_H`), O(1) virtual-scroll math holds, `⌘1–9` jumps straight to your top nine favorites when search is empty, and no section headers or dividers break the list.
-   - **Alternative:** Split the unfiltered sidebar into "Favorites" and "All items" sections with header rows.
-
-2. **Keyboard shortcut to star or unstar the selected item: `⌘D` vs. `⇧⌘F`.**
-   - **Recommended:** `⌘D` (Ctrl+D off macOS). Every existing chord in `crates/app/src/keys.rs` and `edit.rs` leaves `⌘D` free (`Delete` is `⌘⌫`), Rune's focused search `TextEdit` does not claim `⌘D`, and the single-modifier chord matches browser bookmarking. Also expose Favorite / Unfavorite in `⌘K` Actions and as a star icon button in the item toolbar.
-   - **Alternative:** `⇧⌘F`, paired mnemonically with `⌘F` (Search). `⇧⌘F` is also unbound everywhere in the app.
-
-3. **Tag casing and spaces: case-preserving with case-folded matching vs. lowercase slugs.**
-   - **Recommended:** Preserve display case (`Work/AWS`, `Tax 2026`), deduplicate and match case-insensitively (`#work/aws` matches `Work/AWS`), trim `/` segments, and accept both `#"Tax 2026"` and hyphenated `#tax-2026` in search. Imported 1Password tags and Bitwarden folders keep the names users gave them.
-   - **Alternative:** Normalize every tag to lowercase hyphenated slugs (`work/aws`, `tax-2026`) on write and import so every tag is an unquoted `#token`.
-
-4. **CLI surface for starring and tagging: flags on `new` / `set` / `ls` vs. top-level verbs.**
-   - **Recommended:** Add `--favorite` / `--no-favorite`, `--tag`, and `--untag` to `deadbolt set` (matching `--name`, so field edits, renames, tags, and favorite changes commit in one signed entry), `--favorite` and `--tag` to `deadbolt new`, `--tag` and `--favorites` to `deadbolt ls` (aliased as `deadbolt items`), plus `deadbolt tags` to list tags with counts.
-   - **Alternative:** Add dedicated top-level `deadbolt star` / `unstar` and `deadbolt tag` / `untag` subcommands alongside or instead of `set` flags.
-
-5. **Bitwarden folders and collections on import: map to tags vs. drop.**
-   - **Recommended:** Map each item's `folderId` (`folders[].name`) and organization `collectionIds` (`collections[].name`) to tags. Bitwarden uses `/` in folder names for hierarchy (`Work/AWS`), which maps directly to nested Deadbolt tags.
-   - **Alternative:** Import `favorite` only and keep dropping Bitwarden folders.
-
----
-
 ## 1. Data model and convergence (`crates/core`)
 
 ### Synced item state, not per-device metadata
@@ -171,11 +145,11 @@ Each raw tag or folder name passes through `deadbolt_core::tag::normalize_tag`. 
 
 ### Deduplication on `deadbolt import`
 
-`daemon/import.rs::key` deduplicates re-imports by item content (login host/username/password, card number, SSH private key, or whole fields). `favorite` and `tags` stay **out** of `Key` so re-importing an export after tagging or starring items in Deadbolt still skips existing items rather than creating duplicates. (The live `deadbolt sync 1password` mirror was retired; see `docs/sync-1password.md`.)
+`daemon/import.rs::key` deduplicates re-imports by item content (login host/username/password, card number, SSH private key, or whole fields). `favorite` and `tags` stay **out** of `Key` so re-importing an export after tagging or starring items in Deadbolt still skips existing items rather than creating duplicates. (The live `deadbolt sync 1password` mirror was retired; see `docs/design.md`.)
 
 ---
 
-## 4. CLI and control protocol (Protocol 22)
+## 4. CLI and control protocol
 
 ### CLI commands (`crates/cli/src/items.rs`)
 
@@ -202,9 +176,9 @@ deadbolt tags                       # prints `<tag>\t<count>` for every tag and 
 - `deadbolt ls` keeps its existing `short\tlabel[\tdetail]` columns so shell pipelines that cut by tab do not break, and sorts **favorites first** (`(!favorite, label.to_lowercase(), id)`).
 - Ambiguous item lookups (`Listing::find` in `get`, `show`, `set`, `code`, `rm`) accept `#tag` and `is:favorite` tokens in `QUERY`, so `deadbolt get "#work" github` disambiguates two GitHub logins without needing a hex id prefix.
 
-### Control protocol (`DAEMON_PROTOCOL_VERSION = 22`)
+### Control protocol
 
-Bump `DAEMON_PROTOCOL_VERSION` from `21` to `22` in `crates/proto/src/lib.rs`. `status` and `stop` stay version-independent, so `ensure_running` stops an older `v21` daemon cleanly and starts `v22`.
+Added in daemon protocol 22. `status` and `stop` stay version-independent, so `ensure_running` stops an older daemon cleanly and starts the current one.
 
 - **`ItemInfo`** (in `crates/proto/src/daemon/items.rs`):
   - `pub favorite: bool`
@@ -265,58 +239,3 @@ Checked against every shortcut in `keys::SHORTCUTS`, `edit.rs`, `import.rs`, `pa
   - `crates/core/src/forms.rs`: `forms::list` sorts identities and cards by `(!item.favorite, title.to_lowercase(), item.id)`, putting starred cards and identities at the top of checkout and address menus.
   - `crates/engine/src/passkeys.rs`: sorts passkeys for an RP by `(!item.favorite, username, vault, id)`.
 
----
-
-## 6. Module organization and file sizes
-
-New code goes into focused capability modules with **no `mod.rs`**, keeping touched files under the 800-line warning threshold and splitting existing oversized files via pure moves before behavior edits:
-
-| Crate / path | Current lines (non-test / total) | Plan |
-|---|---|---|
-| `crates/core/src/tag.rs` *(new)* | 0 -> ~180 | Tag normalization, `valid_tag`, `/` hierarchy matching, `Query` (`#tag`, `#"…"`, `is:favorite`), `tag_counts` |
-| `crates/core/src/vault_tests.rs` | existing suites | Favorite/tag CRDT, register-fold order-independence, and hierarchy cases, appended to the existing suites |
-| `crates/core/src/item.rs` | 1,203 / 1,203 | Only add `InvalidTag` / `TooManyTags` variants and 6-line calls to `crate::tag` in `check_create` / `check_change` |
-| `crates/core/src/ops.rs` | item ops and changes | Add `favorite` and `tags` to `DataOp::Create` and `Change::{Favorite, TagAdd, TagRemove}` |
-| `crates/core/src/v2/state.rs` | folded registers | Read `@favorite` and `@tag/<folded tag>` from `ItemState.fields`, with the per-item tag cap in `crates/core/src/vault/view.rs` |
-| `crates/core/src/autofill.rs`, `forms.rs` | 144, 250 | 3-line `favorite` rank key in each |
-| `crates/proto/src/daemon/reports.rs`, `daemon/tests.rs` | protocol structs and tests | Add `favorite`, `tags` and `TagCount` to the item and tag replies |
-| `crates/cli/src/import/tags.rs` *(new)* | 0 -> ~40 | Rename `import/mod.rs` -> `import.rs` (no `mod.rs`), then add shared tag/folder cleanup for `onepassword.rs`, `bitwarden.rs`, `csv.rs`, and `op.rs` |
-| `crates/cli/src/daemon/commands.rs` | command dispatch | Handle `favorite`, tags, `ItemList` filters and `TagList`; tests in `crates/cli/src/daemon/tests.rs` |
-| `crates/app/src/vault.rs` | sidebar rows | Add quiet star glyph on favorite rows |
-| `crates/app/src/model/favorite.rs` *(new)* | 0 -> ~90 | `App::toggle_favorite`, optimistic list resort, `App::filter_by_tag` (keeps `model.rs` at 650 lines and `edit.rs` at 909 lines untouched by star logic) |
-| `crates/app/src/edit/tags.rs` *(new)* | 0 -> ~220 | Tag chip editor, input, and existing-tag autocomplete `Popover` (keeps `edit/view.rs` at ~755 lines and `edit.rs` from growing) |
-| `crates/app/src/palette/tags.rs` *(new)* | 0 -> ~140 | `Filter by tag…` view inside `⌘K` (`palette.rs` + `palette/tags.rs`, no `mod.rs`) |
-| `crates/app/tests/app/tags.rs` *(new)* | 0 -> ~220 | Module of the single `tests/app/main.rs` binary covering `⌘D`, `#tag` filtering, chip clicks, palette tag picker, and form tag editing |
-| `extension/src/popup.ts` | popup list | Inline menu and primary Fill button follow `Rank`'s favorite tie-break; the extension draws no tag chips |
-
----
-
-## 7. PR-sized steps and risks
-
-### Delivery steps (against `dev`)
-
-1. **PR 1: Core model, register mapping, CRDT merge, and query parser (`crates/core`).**
-   - Land `tag.rs`, `vault_tests.rs`, `ops.rs` (`DataOp::Create` favorite/tags, `Change::{Favorite, TagAdd, TagRemove}`), `vault/view.rs` (`@favorite` and `@tag/<folded>` registers and their translate), `item.rs` errors, and `autofill.rs` / `forms.rs` favorite ranking.
-   - Gate: `cargo test -p deadbolt-core` (including `PROPTEST_CASES=500`). Zero wire change for entries without stars or tags.
-
-2. **PR 2: Protocol 22 split, daemon, CLI, and simulator (`crates/proto`, `crates/cli`).**
-   - Commit 1 (pure move): extract the item command and reply types into `crates/proto/src/daemon/items.rs`.
-   - Commit 2: bump `DAEMON_PROTOCOL_VERSION = 22`; wire `ItemNew`, `ItemSet`, `ItemList`, `TagList`, `passkeys::list` favorite sort, CLI flags (`new`, `set`, `ls` / `items`, `show`, `tags`), and `daemon::sim` `Favorite` / `Tag` / `Untag` actions with `SECRET_MARKER`.
-   - Gate: `cargo test -p deadbolt-client -p deadbolt-cli` and `DEADBOLT_SIM_SEEDS=1000 cargo test -p deadbolt-cli --bin deadbolt daemon::sim::exploration`.
-
-3. **PR 3: 1Password (`.1pux`, CSV) and Bitwarden imports (`crates/cli`).**
-   - Land `import/tags.rs`, carry over favorites and tags/folders in `onepassword.rs`, `csv.rs`, and `bitwarden.rs`, drop `FAVORITE` / `TAG` / `FOLDER` from dropped tallies, and update `docs/design.md`.
-   - Gate: `cargo test -p deadbolt-cli import::`.
-
-4. **PR 4: Desktop app and quick panel (`crates/app`).**
-   - Bump Rune `rev` pins first if Rune `dev` has advanced (`AGENTS.md`).
-   - Land `model/favorite.rs`, `edit/tags.rs`, `palette/tags.rs`, row stars, item-page `#tag` chips, `⌘D` shortcut, quick-panel ranking, and `tests/app/tags.rs`; compare `crates/app/scripts/snap.sh` stills before and after.
-   - Gate: `cargo test -p deadbolt-app`.
-
-5. **PR 5: Browser extension (`extension/`).**
-   - Wire favorite ranking in `deadbolt-core` / `deadbolt-engine` for popup and inline autofill menus.
-   - Gate: `bun run check`.
-
-### Risks and mitigations
-- **Typing `#` in search:** a naive `#tag` filter would match zero items the instant `#` is typed, flashing an empty state before the first letter of the tag. Treating a trailing bare `#` as "items with any tag" (or keeping all items when none have tags) keeps the list steady on every keystroke.
-- **Optimistic `⌘D` race with background sync:** if the user toggles `⌘D` while the store locks or another write lands, `Done::Saved` / `Change::Items` reconciles from the daemon's authoritative list, and `Locked` errors transition cleanly via `on_locked`.

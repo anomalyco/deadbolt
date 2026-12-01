@@ -1,6 +1,6 @@
 # Deadbolt Send
 
-2026-10-27. One-time links that hand files, secrets or vault items to someone who doesn't use Deadbolt. Built in `crates/send` (protocol and crypto, native and WebAssembly), `crates/send-web` (the browser wrapper), the daemon (`crates/cli/src/daemon/send.rs`), the CLI (`crates/cli/src/send.rs`, `crates/cli/src/receive.rs`) and the site's receive page (`site/r.html`, `site/src/receive/`).
+One-time links that hand files, secrets or vault items to someone who doesn't use Deadbolt. Built in `crates/send` (protocol and crypto, native and WebAssembly), `crates/send-web` (the browser wrapper), the daemon (`crates/cli/src/daemon/send.rs`), the CLI (`crates/cli/src/send.rs`, `crates/cli/src/receive.rs`) and the site's receive page (`site/r.html`, `site/src/receive/`).
 
 ## Model
 
@@ -76,7 +76,7 @@ deadbolt receive <LINK|#FRAGMENT> [--output DIR] [--force] [--json]
 - `deadbolt receive <link>` opens a link from a terminal through the same `crates/send` `receive` as the browser page, using direct addresses as well as the relay. It never contacts deadbolt.pw and needs no vault or daemon. It takes the whole link or only the fragment after `#`, so links can be shared terminal to terminal.
 - Values go to stdout: a short text entry (the browser page's rule: `text/*` or no type, valid UTF-8, at most 4 KB, no file extension) prints alone, several print as `name<TAB>value` with groups as `group/field`; the title and note go to stderr. Everything else is written under `--output` (default `.`), refusing existing files without `--force` and any name that isn't a single path component (no `..`, no separators). `--json` prints `{title, note, values, files}` on one line instead.
 - Receive errors are the page's (`invalid-link`, `offline`, `expired`, `used`, `revoked`, `unknown`, `corrupt`) and exit 1. Connecting is capped at 20 seconds, each step at 30.
-- Control protocol 10: `send-create`, `send-list`, `send-show`, `send-revoke`, `send-wait` (`crates/client/src/protocol.rs`).
+- The CLI talks to the daemon with `SendCreate`, `SendList`, `SendShow`, `SendRevoke` and `SendWait` (`crates/proto/src/daemon/command.rs`).
 
 ## Receive page
 

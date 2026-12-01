@@ -1,5 +1,5 @@
 //! `deadbolt send`: one-time links to files, secrets and vault items, served
-//! live by the daemon (see `docs/proposals/send.md`), and its `ls`, `show`
+//! live by the daemon (see `docs/send.md`), and its `ls`, `show`
 //! and `revoke` for the links made.
 //!
 //! The client builds and seals the bundle; the daemon gets only the sealed

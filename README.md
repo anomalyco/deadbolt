@@ -99,7 +99,7 @@ deadbolt read deadbolt://personal/GitHub/password     # prints one value
 
 `run` conceals the values in the command's output (so the command's output is a pipe, not your terminal: `--no-mask` keeps the terminal), passes stdin and signals through and exits with the command's code. Masking stops accidents, not a command that means to show a value. `deadbolt activity` lists every resolve, never a value.
 
-While the vault is unlocked, any program running as you can read it, with no prompt, as with an unlocked `op` session or `pass` with gpg-agent: lock it (`deadbolt lock`, or let the idle lock do it) when you're away. See "Callers" in [`docs/design.md`](docs/design.md).
+While the vault is unlocked, any program running as you can read it without a prompt; see "Callers" in [`docs/design.md`](docs/design.md).
 
 ## Send
 
@@ -123,18 +123,13 @@ A short text value prints alone on stdout, an item's fields as `field<TAB>value`
 ## Docs
 
 - [`docs/design.md`](docs/design.md) — **the current v2 design** (signed `DBF2` frames, epoch keys, the 24-word recovery kit, never-rename pack files, blind HTTP remotes, QR and code pairing).
-- [`docs/app.md`](docs/app.md) — the desktop app (Rune, in `crates/app`): plan, keyboard, motion, and the first slice.
-- [`docs/proposals/send.md`](docs/proposals/send.md) — Deadbolt Send: one-time links to files, secrets and vault items, served live peer to peer and opened in any browser or with `deadbolt receive`.
+- [`docs/app.md`](docs/app.md) — the desktop app (Rune, in `crates/app`): screens, keyboard and motion.
+- [`docs/send.md`](docs/send.md) — Deadbolt Send: one-time links to files, secrets and vault items, served live peer to peer and opened in any browser or with `deadbolt receive`.
 - [`docs/autofill.md`](docs/autofill.md) — browser autofill: the native messaging host, its message set, domain rules and threat model.
 - [`docs/secrets.md`](docs/secrets.md) — `deadbolt run`, `inject` and `read`: references, masking and Activity.
-- `docs/research/` — prior art
-  - [`01-inkandswitch.md`](docs/research/01-inkandswitch.md) — Keyhive, BeeKEM, Beelay/Subduction, Automerge
-  - [`02-rust-sync-stacks.md`](docs/research/02-rust-sync-stacks.md) — iroh, p2panda, Willow, Loro/Automerge/yrs
-  - [`03-mailbox-pairing-keys.md`](docs/research/03-mailbox-pairing-keys.md) — mailboxes (Nostr, S3, folders), pairing, how other password managers handle keys and recovery
-- `docs/history/` — how we got here: the v0 proposal, the no-infrastructure (Nostr mailbox) revision, and two adversarial critiques of them. Superseded by `docs/design.md`; kept for the reasoning. These docs reference the research files by bare filename.
 
 ## Site
 
-`site/` is the website: a landing page (`/`) and an animated architecture walkthrough (`/architecture/`), in the style of opentunnel.xyz (Vite, React, Motion, WebGL2 prints; fonts are Anton and IBM Plex Mono, OFL, licences in `site/public/fonts/`). `cd site && bun install && bun run dev` serves it on http://127.0.0.1:5197. `bun run deploy` builds it and deploys `site/dist` to deadbolt.pw with Wrangler; `site/public/install` is the install script served at `/install`. `/r` is Deadbolt Send's receive page; building the site first compiles its WebAssembly (`site/scripts/wasm.sh`, which needs the `wasm32-unknown-unknown` target and `wasm-bindgen-cli`, see `docs/proposals/send.md`).
+`site/` is the website: a landing page (`/`) and an animated architecture walkthrough (`/architecture/`), in the style of opentunnel.xyz (Vite, React, Motion, WebGL2 prints; fonts are Anton and IBM Plex Mono, OFL, licences in `site/public/fonts/`). `cd site && bun install && bun run dev` serves it on http://127.0.0.1:5197. `bun run deploy` builds it and deploys `site/dist` to deadbolt.pw with Wrangler; `site/public/install` is the install script served at `/install`. `/r` is Deadbolt Send's receive page; building the site first compiles its WebAssembly (`site/scripts/wasm.sh`, which needs the `wasm32-unknown-unknown` target and `wasm-bindgen-cli`, see `docs/send.md`).
 
 ![deadbolt](site/screenshots/above-the-fold.png)
