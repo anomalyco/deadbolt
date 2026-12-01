@@ -571,6 +571,7 @@ async fn local_item_commands_work_immediately_after_unlock_with_offline_peers() 
                 .into(),
             files: Vec::new(),
             apply: true,
+            by_vault: false,
         },
         Command::ItemRemove {
             vault: None,

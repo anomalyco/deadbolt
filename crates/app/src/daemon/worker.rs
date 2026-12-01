@@ -530,9 +530,10 @@ async fn import(
         export: export.text.into(),
         files: export.files,
         apply: *applied,
+        by_vault: false,
     };
     let report = call(paths, command, |r| match r {
-        Reply::Import { report } => Some(report),
+        Reply::Import { report, .. } => Some(report),
         _ => None,
     })
     .await

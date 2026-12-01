@@ -75,10 +75,20 @@ impl Preview {
         self.report.total()
     }
 
-    /// Nothing new, and that's because it's all here already (rather than
-    /// the export holding nothing Deadbolt takes).
+    /// Items imported before that it would bring up to date.
+    pub fn updates(&self) -> usize {
+        self.report.updated_total()
+    }
+
+    /// What importing it would write: new items and updates.
+    pub fn changes(&self) -> usize {
+        self.new_items() + self.updates()
+    }
+
+    /// Nothing to import, and that's because it's all here already (rather
+    /// than the export holding nothing Deadbolt takes).
     pub fn all_here(&self) -> bool {
-        self.new_items() == 0 && self.report.duplicates > 0
+        self.changes() == 0 && self.report.duplicates > 0
     }
 }
 
@@ -202,12 +212,13 @@ impl App {
         });
     }
 
-    /// The preview's primary button: imports what's new, or with nothing new, closes.
+    /// The preview's primary button: imports what's new or changed, or with
+    /// nothing to import, closes.
     pub fn confirm_import(&mut self) {
         let Phase::Preview(preview) = &self.import.phase else {
             return;
         };
-        if preview.new_items() == 0 {
+        if preview.changes() == 0 {
             self.cancel_import();
             return;
         }
@@ -272,10 +283,8 @@ impl App {
             _ => return,
         };
         match result {
-            Ok(Imported::Done(report)) if report.total() > 0 => {
-                let n = report.total();
-                self.import.imported =
-                    Some((format!("Imported {n} from {}", report.source), self.clock));
+            Ok(Imported::Done(report)) if report.total() + report.updated_total() > 0 => {
+                self.import.imported = Some((imported(&report), self.clock));
                 tx.wake_after(Duration::from_secs_f64(IMPORTED_FOR));
                 self.import.phase = Phase::Idle;
                 self.close_pane(VaultPane::Import);
@@ -449,6 +458,25 @@ fn problem(failure: ImportFailure, file: &str, apply: bool) -> Notice {
     }
 }
 
+/// "Imported 12 from 1Password", "Updated 3 from 1Password", "Imported 12
+/// and updated 3 from 1Password".
+pub fn imported(report: &ImportReport) -> String {
+    let (n, u) = (report.total(), report.updated_total());
+    let did = match (n, u) {
+        (_, 0) => format!("Imported {n}"),
+        (0, _) => format!("Updated {u}"),
+        _ => format!("Imported {n} and updated {u}"),
+    };
+    format!("{did} from {}", report.source)
+}
+
+/// "3 changed since the last import": items imported before that it brings
+/// up to date. `None` when there are none.
+pub fn updates(report: &ImportReport) -> Option<String> {
+    let n = report.updated_total();
+    (n > 0).then(|| format!("{n} changed since the last import"))
+}
+
 /// "12 new logins · 3 cards · 2 secure notes", "1 new login", "2 new SSH keys".
 pub fn new_items(report: &ImportReport) -> String {
     let counts = report.counts();
@@ -508,9 +536,15 @@ pub fn changed(file: &str) -> Notice {
     )
 }
 
-/// The primary button: "Import 12 items".
-pub fn import_label(n: usize) -> String {
-    format!("Import {n} {}", if n == 1 { "item" } else { "items" })
+/// The primary button: "Import 12 items", "Update 3 items", "Import 12,
+/// update 3".
+pub fn import_label(new: usize, updates: usize) -> String {
+    let items = |n| if n == 1 { "item" } else { "items" };
+    match (new, updates) {
+        (_, 0) => format!("Import {new} {}", items(new)),
+        (0, _) => format!("Update {updates} {}", items(updates)),
+        _ => format!("Import {new}, update {updates}"),
+    }
 }
 
 #[cfg(test)]
@@ -528,6 +562,8 @@ mod tests {
             warnings: Vec::new(),
             dropped: Vec::new(),
             sign_in: Default::default(),
+            updated: Default::default(),
+            vaults: Vec::new(),
         }
     }
 
@@ -543,8 +579,25 @@ mod tests {
             "2 new logins · 3 secure notes · 2 SSH keys · 1 identity"
         );
         assert_eq!(r(&[("ssh", 1)]), "1 new SSH key");
-        assert_eq!(import_label(1), "Import 1 item");
-        assert_eq!(import_label(15), "Import 15 items");
+        assert_eq!(import_label(1, 0), "Import 1 item");
+        assert_eq!(import_label(15, 0), "Import 15 items");
+        assert_eq!(import_label(0, 1), "Update 1 item");
+        assert_eq!(import_label(12, 3), "Import 12, update 3");
+    }
+
+    #[test]
+    fn updates_read_naturally() {
+        let mut r = report(&[("login", 12)]);
+        assert_eq!(imported(&r), "Imported 12 from 1Password");
+        assert_eq!(updates(&r), None);
+        r.updated = [("login".to_owned(), 2), ("card".to_owned(), 1)].into();
+        assert_eq!(imported(&r), "Imported 12 and updated 3 from 1Password");
+        assert_eq!(
+            updates(&r).as_deref(),
+            Some("3 changed since the last import")
+        );
+        r.new.clear();
+        assert_eq!(imported(&r), "Updated 3 from 1Password");
     }
 
     #[test]

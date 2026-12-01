@@ -267,16 +267,21 @@ pub enum Command {
     },
     /// Imports another password manager's export (the text of the file, see
     /// `deadbolt_client::export`); the daemon detects the format. Items already in the
-    /// vault, or earlier in the export, are skipped as duplicates. With
-    /// `apply` it creates all new items or none, in as few entries as fit;
-    /// without, it writes nothing. Replies `import`.
+    /// vault, or earlier in the export, are skipped as duplicates; a 1Password
+    /// item imported before and changed only in 1Password since is updated in
+    /// place. With `apply` it creates all new items or none, in as few entries
+    /// as fit; without, it writes nothing. Replies `import`.
     /// A `.1pux`'s attachments come in `files` (`deadbolt_client::export`).
+    /// With `by_vault` (a `.1pux` only; not with `vault`), each 1Password
+    /// vault's items go to the vault here of the same name, created if missing.
     Import {
         vault: Option<String>,
         export: Secret,
         #[serde(default)]
         files: Vec<ExportFile>,
         apply: bool,
+        #[serde(default)]
+        by_vault: bool,
     },
     /// A new random password of `length` characters (8 to 256): letters and
     /// digits, and symbols if `symbols`, honoring `url`'s vendored site rules

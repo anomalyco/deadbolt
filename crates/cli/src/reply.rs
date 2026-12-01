@@ -5,9 +5,9 @@
 use anyhow::{Result, bail};
 
 use crate::protocol::{
-    ActivityEntry, Code, DeviceInfo, HealthReport, ImportReport, ItemInfo, PeerSync, RemoteInfo,
-    RemoteReport, Reply, ResolvedSecret, Secret, SendInfo, SenderInfo, TagCount, VaultInfo,
-    VaultState,
+    ActivityEntry, Code, CreatedVault, DeviceInfo, HealthReport, ImportReport, ItemInfo, PeerSync,
+    RemoteInfo, RemoteReport, Reply, ResolvedSecret, Secret, SendInfo, SenderInfo, TagCount,
+    VaultInfo, VaultState,
 };
 
 /// What a reply's fields come to: nothing, one, or a tuple.
@@ -86,8 +86,8 @@ replies! {
     items: Items { items, .. } => Vec<ItemInfo> [items];
     /// The tags in use, with their counts.
     tags: Tags { tags, .. } => Vec<TagCount> [tags];
-    /// What an import did (or would do).
-    import: Import { report, .. } => ImportReport [report];
+    /// What an import did (or would do), and the vaults it created.
+    import: Import { report, created, .. } => (ImportReport, Vec<CreatedVault>) [report, created];
     /// An item's current one-time code.
     code: Code { code, .. } => Code [code];
     /// A generated password.

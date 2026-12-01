@@ -254,6 +254,19 @@ pub(crate) const SCENES: &[Scene] = &[
             }),
         );
     }),
+    // A newer 1Password export: a few new items, a few changed since.
+    ("import-updates", |s| {
+        vault(s);
+        show_preview(
+            s,
+            import_preview(ImportReport {
+                new: [("login".into(), 4)].into(),
+                updated: [("login".into(), 3), ("card".into(), 1)].into(),
+                duplicates: 228,
+                ..import_report()
+            }),
+        );
+    }),
     // An export of documents only: nothing Deadbolt takes.
     ("import-nothing-to-import", |s| {
         vault(s);

@@ -250,6 +250,13 @@ pub struct MigratedVault {
     pub recovery_kit: Secret,
 }
 
+/// A vault an import created (`by_vault`), and its recovery kit, shown once.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreatedVault {
+    pub vault: VaultInfo,
+    pub recovery_kit: Secret,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "reply", rename_all = "kebab-case")]
 pub enum Reply {
@@ -317,6 +324,9 @@ pub enum Reply {
     },
     Import {
         report: ImportReport,
+        /// The vaults it created, each with its recovery kit.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        created: Vec<CreatedVault>,
     },
     Code {
         code: Code,

@@ -265,6 +265,8 @@ pub(super) fn import_report() -> ImportReport {
             tally(4, "attachment", "attachments"),
         ],
         sign_in: Default::default(),
+        updated: Default::default(),
+        vaults: Vec::new(),
     }
 }
 
