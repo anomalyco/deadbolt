@@ -6,7 +6,6 @@ export const SITE = "https://deadbolt.pw"
 export const PAGE = `${SITE}/changelog`
 export const ATOM = `${PAGE}/atom.xml`
 export const JSON_FEED = `${PAGE}/feed.json`
-export const MARKDOWN = `${SITE}/changelog.md`
 const TITLE = "deadbolt changelog"
 const DESCRIPTION = "What's new in deadbolt, the password manager with no server, newest first."
 

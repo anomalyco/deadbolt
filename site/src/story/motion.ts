@@ -8,7 +8,6 @@ export const clamp01 = (x: number) => Math.min(1, Math.max(0, x))
 export const span = (t: number, a: number, b: number) => clamp01((t - a) / (b - a))
 export const mix = (a: number, b: number, t: number) => a + (b - a) * t
 export const smoothstep = (x: number) => { const t = clamp01(x); return t * t * (3 - 2 * t) }
-export const cubicOut = (x: number) => 1 - Math.pow(1 - clamp01(x), 3)
 
 /** Minimum-jerk travel: continuous velocity and acceleration into rest. */
 export const smootherstep = (x: number) => { const t = clamp01(x); return t * t * t * (t * (t * 6 - 15) + 10) }

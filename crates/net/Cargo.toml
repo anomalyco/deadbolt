@@ -17,7 +17,7 @@ path = "tests/net/main.rs"
 [features]
 # Only the opt-in debug CLI in the no-uplink relay harness trusts its ephemeral CA.
 private-relay-fixture = []
-# Exposes transport bypasses for deterministic simulations, never needed by the CLI runtime.
+# Exposes transport bypasses for deterministic simulations (tests and the CLI simulator).
 sim = []
 # Shared vault envelopes and application rules for native and browser devices.
 application = ["dep:deadbolt-core", "dep:deadbolt-proto", "dep:serde", "dep:serde_json"]

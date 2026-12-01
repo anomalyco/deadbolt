@@ -36,8 +36,6 @@ export interface CurtainPlan {
 /** Travel and the tuck share one spring; the chip's width and height lead it (seconds, bounce 0). */
 export const TRAVEL = 0.3
 export const LEAD = 0.22
-/** The soft edge the list fades over as it goes under the field. */
-export const TUCK_FADE = 6
 /** Room around the list and the chip for their shadows. */
 export const SHADOW_ROOM = 24
 /** When the host jumps onto the chip: the travel spring is within a fraction of a pixel by then. */

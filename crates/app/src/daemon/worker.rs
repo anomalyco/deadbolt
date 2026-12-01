@@ -193,10 +193,6 @@ async fn run(paths: &Paths, launch: &Launch, job: Job) -> Done {
             let command = Command::UnlockBiometric { timeout_secs: None };
             Done::UnlockedBiometric(status_after(paths, Some(launch), command, true).await)
         }
-        Job::TouchIdSet(enabled) => Done::TouchIdSet {
-            enabled,
-            result: status_after(paths, None, Command::TouchIdSet { enabled }, true).await,
-        },
         Job::Lock => Done::Locked(
             deadbolt_client::simple(paths, Command::Lock)
                 .await

@@ -69,7 +69,6 @@ impl App {
                 self.nav.row = 0;
                 self.hotkey.recorder.cancel();
                 self.hotkey.reset_error = None;
-                self.touch_id_error = None;
                 self.activity.forget();
             }
             VaultPane::Trash => self.trash.forget(),

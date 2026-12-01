@@ -452,53 +452,6 @@ fn quick_panel_touch_id_unlocks_and_dismisses_if_unfocused_on_cancel() {
 }
 
 #[test]
-fn settings_touch_id_toggle_sends_command_and_reverts_on_failure() {
-    use crate::daemon::{Daemon, Failure, Job};
-
-    let mut rt = main("settings-touch-id");
-    let (daemon, jobs, _replies) = Daemon::scripted();
-    rt.state.daemon = daemon;
-    assert!(rt.state.touch_id_enabled());
-    let initial_status = rt.state.status.clone().unwrap();
-
-    rt.update(|s, _| s.toggle_touch_id());
-    assert!(!rt.state.touch_id_enabled());
-    assert!(rt.state.touch_id_busy);
-    assert!(jobs.try_iter().any(|j| matches!(j, Job::TouchIdSet(false))));
-
-    // While `touch_id_busy` is true, an incoming Status reply (e.g. from watch)
-    // must not flip the switch back to its pre-toggle value.
-    rt.update(|s, tx| {
-        s.apply(Done::Status(Some(initial_status.clone())), tx);
-    });
-    assert!(
-        !rt.state.touch_id_enabled(),
-        "pending toggle value preserved across intermediate Status replies"
-    );
-
-    // On TouchIdSet failure, the fresh Status from the daemon restores the switch.
-    rt.update(|s, tx| {
-        s.apply(
-            Done::TouchIdSet {
-                enabled: false,
-                result: Err((
-                    Failure::new("Touch ID failed"),
-                    Some(Box::new(initial_status)),
-                )),
-            },
-            tx,
-        );
-    });
-    assert!(
-        rt.state.touch_id_enabled(),
-        "restored from fresh Status on failure"
-    );
-    // "Touch ID failed." is the failure as a sentence, not the daemon's
-    // raw line (a TOML path or an OS error).
-    assert_eq!(rt.state.touch_id_error.as_deref(), Some("Touch ID failed."));
-}
-
-#[test]
 fn ssh_key_generator_fills_the_new_item() {
     use crate::daemon::{Daemon, Job};
     use crate::ssh::SshGeneratedKey;
