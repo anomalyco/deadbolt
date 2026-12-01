@@ -4,10 +4,7 @@ Deadbolt audits saved credentials inside `deadbolt daemon` and sends `Deadbolt.a
 
 ## Only password fields are scored, and weak ones use `zxcvbn`
 
-Deadbolt's two existing strength functions solve different problems:
-
-- `crates/core/src/password_rules.rs` (`strength`) counts the exact combinatorial space of a generator rule (`MIN_BITS = 60.0`), assuming uniform random choices from a known alphabet. It cannot score a human-chosen password.
-- `crates/app/src/onboarding.rs` (`strength`) estimates character-class pool bits, which scores `"Password123!"` (~78 pool bits) as `Strong` even though cracking lists try it in milliseconds.
+`crates/core/src/password_rules.rs` (`strength`) counts the exact combinatorial space of a generator rule (`MIN_BITS = 60.0`), assuming uniform random choices from a known alphabet, so it can't score a human-chosen password. Health checks and onboarding's passphrase meter use `zxcvbn` instead.
 
 ### Estimator and thresholds
 
@@ -63,14 +60,14 @@ Two items that represent the **same account** should not be flagged as password 
 
 People who salt one base password per site (`BasePass-gh!`, `BasePass-aws!`, or `Summer2025!` and `Summer2026!`) lose every account once one leaks. Pairwise Levenshtein distance across 3,000 passwords requires ~4.5 million comparisons (~50 to 150 ms) and inspects raw plaintexts pairwise.
 
-If Deadbolt flags near-duplicates, it can do so in $O(N)$ time (~0.5 ms for 3,000 items) with the same keyed-hash model:
+Near-duplicates could be flagged in $O(N)$ time (~0.5 ms for 3,000 items) with the same keyed-hash model:
 
 1. Lowercase ASCII characters in the password.
 2. Strip tokens of 3+ letters taken from the item's `registrable_domain` stem and `username`.
 3. Trim leading and trailing ASCII digits and punctuation.
 4. If at least 5 characters remain and the string differs from the raw password, compute `blake3::keyed_hash(&reuse_key, skeleton.as_bytes())`.
 
-Generated passwords keep 20+ random interior characters and never collide; human-mutated base passwords (`Summer2025!` and `Summer2026?`, `alex-github!` and `alex-linear!`) collide in one pass. Ship exact reuse first so v1 has zero false positives, and treat skeleton `Similar` warnings as an explicit scope choice (Decision 2).
+Generated passwords keep 20+ random interior characters and never collide; human-mutated base passwords (`Summer2025!` and `Summer2026?`, `alex-github!` and `alex-linear!`) collide in one pass. Deadbolt flags exact reuse only, which has no false positives; similar-password warnings are not built.
 
 ## Breach checks separate leaked passwords from breached websites
 
@@ -158,7 +155,7 @@ Together they add **~292 KiB uncompressed** (~70 KiB compressed in release archi
 
 ### Updating and attribution
 
-A scheduled weekly GitHub Actions workflow runs `scripts/sync-health-data.ts`, verifies the PGP `.sig` files published by `2fa.directory` and `passkeys.2fa.directory`, and opens a PR against `dev` when entries change. Bundling keeps offline installs working, makes every directory change reviewable in git, and avoids client traffic hitting community Cloudflare endpoints (`2fa.directory` asks apps to cache rather than poll from clients). Only `breaches.json` also refreshes directly in the daemon once a week when `breach_checks = true`.
+The tables are refreshed by hand with `bun scripts/sync-health-data.ts` (2FA, passkeys and breaches) and `bun scripts/sync-quirks.ts` (Apple's quirks) and committed (`crates/core/data/health/README.md`). Bundling keeps offline installs working, makes every directory change reviewable in git, and avoids client traffic hitting community Cloudflare endpoints (`2fa.directory` asks apps to cache rather than poll from clients). Only `breaches.json` also refreshes directly in the daemon once a week when `breach_checks = true`.
 
 Include upstream license files and commit/date stamps in `crates/core/data/health/` (`LICENSE.md`, `README.md`) and one attribution note under Settings › Security: *"Directory data from 2FA Directory, Passkeys Directory, Apple Password Manager Resources, and Have I Been Pwned."* (`cargo deny check` inspects Rust crate licenses in `Cargo.lock`, where `zxcvbn` is MIT.)
 
@@ -187,7 +184,7 @@ For a vault of 3,000 items (2,400 passwords, 1,800 unique) on an Apple Silicon M
 | 500-item import | `zxcvbn` x 500 new items + regroup | **~30–75 ms** |
 | Memory held while unlocked | 3,000 memo entries (`ItemId`, 32-byte digest, flags, ~120 B each) | **~360 KiB** |
 
-On unlock, `Daemon` returns from `Unlock` / `UnlockBiometric` immediately and runs the cold pass on `tokio::task::spawn_blocking` over a `Zeroizing` snapshot of `(VaultId, ItemId, item_fingerprint, inputs)`. When it finishes, it populates `Session`'s health memo (skipping any item already edited in the meantime by comparing `item_fingerprint`) and sends `Change::Health`. Subsequent writes (`items::create`, `items::set`, `items::remove_id`, `import`, `mirror`, `autofill::site_save`, synced entries) recompute only items whose `item_fingerprint` changed. Locking drops `Session` and wipes the memo and `reuse_key`.
+On unlock, `Daemon` returns from `Unlock` / `UnlockBiometric` immediately and runs the cold pass on `tokio::task::spawn_blocking` over a `Zeroizing` snapshot of `(VaultId, ItemId, item_fingerprint, inputs)`. When it finishes, it populates `Session`'s health memo (skipping any item already edited in the meantime by comparing `item_fingerprint`) and sends `Change::Health`. Subsequent writes (`items::create`, `items::set`, `items::remove_id`, `import`, `autofill::site_save`, synced entries) recompute only items whose `item_fingerprint` changed. Locking drops `Session` and wipes the memo and `reuse_key`.
 
 ## UI: calm indicators, a keyboard Security view, and a one-step fix flow
 
@@ -255,36 +252,11 @@ deadbolt health unignore Linear weak
   - Dismissals never appear in `ItemGet`, edit forms, exports, or `deadbolt send`.
   - For password findings (`weak`, `reused`, `breached`, `site-breach`), `at` is the frame hash of the winning write to `password` (`ItemState` in `crates/core/src/v2/state.rs`, exposed as `Item::password_entry` in `crates/core/src/vault/view.rs`). Every vault member already holds that frame, so storing its hash leaks zero password-equality information while automatically expiring the ignore the instant any new `password` write wins. For item-level findings (`missing-2fa`, `passkey`), `at` is `Hash([0; 32])` and clears automatically once an `otp` or `passkey` exists.
 
-## Code organization, testing, and PR plan
+## Where the code lives
 
-### Module layout
-
-Follow Deadbolt's capability layout (no `mod.rs`, files well under 800 non-test lines, sibling `*_tests.rs` files):
-
-- `crates/core/src/health.rs` + `crates/core/src/health/{strength,reuse,directory}.rs` + `crates/core/src/health_tests.rs`: pure scoring, schema scoping, keyed-hash reuse, directory matching, breach-date comparison.
-- `crates/core/data/health/`: `2fa.json`, `passkeys.json`, `breaches.json`, `change-urls.json`, `shared.json`, `README.md`, `LICENSE.md`, refreshed by `scripts/sync-health-data.ts`.
-- `crates/proto/src/daemon/health.rs`: `HealthReport`, `ItemHealth`, `Finding`, `FindingKind`, `RiskLevel`, re-exported from `crates/proto/src/daemon.rs`.
-- `crates/cli/src/daemon/health.rs` + `crates/cli/src/daemon/health/hibp.rs`: `Session` incremental memo, `spawn_blocking` cold scan, `"cli/hibp-cache"` and `"cli/site-breaches"` persistence, `reqwest` HIBP range client with `Add-Padding: true` and debug-only loopback override `DEADBOLT_HIBP_URL`.
-- `crates/cli/src/health.rs`: `deadbolt health` subcommands and text/JSON formatting.
-- `crates/app/src/health.rs` + `crates/app/src/health/view.rs`: Security view state, key handling, overview rendering, and inline item-page callout.
-
-### Testing without a real vault
-
-1. **Core unit, property, and scale tests (`crates/core/src/health_tests.rs`):**
-   - Synthetic items across all 18 schemas asserting `card.pin`, `bank.pin`, `membership.pin`, `api.credential`, `ssh.private-key`, `crypto.recovery-phrase`, and extra `pin:secret` fields on `login` never flag weak, reused, or breached.
-   - `zxcvbn` checks on common passwords, keyboard walks, `user_inputs` context tokens, site-quirk ceilings (`password-rules.json`), and 60-bit+ generated passwords.
-   - Reuse checks across multiple vaults, `shared-credentials.json` equivalence (`amazon.com` + `amazon.co.uk`), same-domain + same-username collapse, and `sign-in-with` exemptions.
-   - Subdomain rollup checks (`accounts.google.com` matching `mail.google.com` in `2fa.json`; `apple.com` matching `appleid.apple.com`), SMS-only 2FA exclusion, and `password-changed` vs `BreachDate` matrix.
-   - Synthetic 3,000-item vault benchmark test verifying incremental 1-item update updates only 1 `zxcvbn` entry.
-2. **Deterministic loopback HIBP tests (`crates/cli/tests/cli.rs`):**
-   - Debug-only `DEADBOLT_HIBP_URL` (restricted to `127.0.0.1` and `[::1]` under `cfg!(debug_assertions)`, matching `DEADBOLT_RELEASE_URL` in `crates/cli/src/update.rs`).
-   - Local `TcpListener` fixture serving padded `:0` and breached `:N` suffixes for public test vectors (`"password"` -> `5BAA6...`), verifying `Add-Padding: true`, prefix deduplication, permanent `count > 0` caching, 14-day TTL on `count == 0`, zero network traffic when `breach_checks = false`, and immediate cancellation on `deadbolt lock`.
-3. **Headless Rune app tests and scenes (`crates/app/tests/app/health.rs`, wired in `tests/app/main.rs`):**
-   - Loopback-daemon fixtures (`scenes/fixtures.rs`) verifying `Security` opens from `⌘K` and `⇧⌘H` without fetching item secret values, `vault-head` does not shift row y-positions when health arrives, `Fix` opens the form with a revealed generated password and working `Copy current password`, and `snap.sh` captures `security`, `vault-risk`, and `fix-password` stills.
-
-## Decisions
-
-1. **Syncing "Ignore warning" across devices:** Synced via `Change::Ignore` on `Item` (the `@ignore/<kind>` register over `v2::DataOp`, apart from `fields` like `Source`; `crates/core/src/ops.rs` and `crates/core/src/vault/view.rs`), bound to `Item::password_entry` for password findings and `Hash([0; 32])` for item-wide findings.
-2. **Near-duplicate ("similar") passwords in Reuse:** Exact password reuse only (`blake3::keyed_hash`), collapsing same-account logins across `shared-credentials.json` and excluding `wifi` and `ssh`.
-3. **Sidebar warning number and row dots:** Count and dot only **risks** (`Breached`, `SiteBreach`, `Reused`, `Weak`) in the everyday vault sidebar; keep `MissingTwoFactor` and `PasskeyAvailable` as upgrade tabs inside `Security` (`⇧⌘H`, `⌘K`) and item-page callouts.
-4. **Password change dates and site-level breach alerts:** Stamp `password_changed` (`YYYY-MM-DD`, `Change::PasswordChanged`, the `@password-changed` register over `v2::DataOp`) automatically on password writes and `.1pux` / `op` / Bitwarden imports, checking both opt-in HIBP Pwned Passwords ranges and bundled HIBP `/breaches` site dates.
+- `crates/core/src/health.rs`, `crates/core/src/health/` (`strength.rs`, `reuse.rs`, `directory.rs`) and `crates/core/src/health_tests.rs`: scoring, schema scoping, keyed-hash reuse, directory matching and breach-date comparison.
+- `crates/core/data/health/`: the bundled directory tables, their sources and licenses.
+- `crates/proto/src/daemon/health.rs`: `HealthReport`, `ItemHealth`, `Finding`, `FindingKind`, `RiskLevel`.
+- `crates/cli/src/daemon/health.rs` and `crates/cli/src/daemon/health/hibp.rs`: the incremental memo, the cold scan, the breach caches and the HIBP range client (debug builds may point it at loopback with `DEADBOLT_HIBP_URL`).
+- `crates/cli/src/health.rs`: `deadbolt health`.
+- `crates/app/src/health.rs` and `crates/app/src/health/view.rs`: the Security view and the item-page callout.

@@ -41,7 +41,6 @@ pub enum Job {
     Status,
     Unlock(Zeroizing<String>),
     UnlockBiometric,
-    TouchIdSet(bool),
     Lock,
     /// The list; `generation` tells a reply from before a lock from a current one.
     List {
@@ -207,10 +206,6 @@ pub enum Done {
     /// The outcome of a Touch ID unlock attempt, plus the fresh status when it
     /// failed so the lock screen sees if the biometric slot was reset.
     UnlockedBiometric(Result<Status, (Failure, Option<Box<Status>>)>),
-    TouchIdSet {
-        enabled: bool,
-        result: Result<Status, (Failure, Option<Box<Status>>)>,
-    },
     Locked(Result<(), Failure>),
     Items {
         generation: u64,

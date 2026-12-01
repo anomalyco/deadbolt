@@ -82,27 +82,6 @@ The host refuses to start for any origin other than the extension's, and
 `allowed_origins` already stops the browser from connecting any other
 extension.
 
-## Load the extension unpacked (Brave, Chrome, Arc, Edge, Helium)
-
-There's no store listing yet. Build it and load it from disk:
-
-```sh
-cd extension
-bun install
-bun run build                  # writes extension/dist
-deadbolt browser install       # lets the browser start deadbolt browser-host
-```
-
-1. Open `brave://extensions` (`chrome://extensions` in Chrome, Arc and
-   Helium, `edge://extensions` in Edge).
-2. Turn on **Developer mode**.
-3. Click **Load unpacked** and choose `extension/dist`.
-
-The manifest's `key` gives it the id `jhocodkhpifjndffenppfmdkmiolngal`, the
-one `install` allows. After rebuilding, click the reload arrow on its card.
-If the toolbar popup says the helper isn't installed, run
-`deadbolt browser install` and open the popup again.
-
 ## The extension
 
 ### Universal sign-in
@@ -1226,7 +1205,7 @@ logins' hosts in `menu-load`.
 [Simple Icons](https://simpleicons.org) (CC0 data, the `simple-icons`
 devDependency, pinned) has about 3,500 brand marks: 4.6 MB of path data,
 2 MB gzipped, too much to add to every install for a 28 px tile.
-`bun scripts/simple-icons.ts` keeps the brands whose own domain (their
+`bun extension/scripts/simple-icons.ts` keeps the brands whose own domain (their
 `source` URL's registrable domain, when its name is the brand's slug) ranks
 highest on a pinned [Tranco](https://tranco-list.eu) list (`PYK6J`), the top
 500, plus a hand map for big sites whose source is elsewhere (google.com,
@@ -1277,15 +1256,6 @@ called), and the menu opens and is pickable exactly as without icons. An
 icon that isn't ready within 250 ms of the list showing just appears, and a
 press stops a reveal where it is and shows the icon at rest, as nothing in
 the frame may animate while `confirmPick` checks the press.
-
-### Tracing rasters
-
-A quick colour-quantize-then-trace of 64 px favicons (k-means to four
-colours, marching squares on each colour's mask) was tried against the plain
-raster at the menu's and the list's sizes (GitHub's, Vercel's and a generic
-globe, 64 px from `_favicon/`). At 17–26 px the traced icon is no sharper,
-its edges come out lumpier, and it's 90–175 KB of path per icon, so rasters
-stay rasters: the dither works on pixels anyway.
 
 ## Recording a site
 
@@ -1558,7 +1528,7 @@ uses the bounded [universal sign-in provider chain](#one-pick-through-a-provider
     on a click; this sends the page nothing. With no login for the linked
     account, the username on the form narrows it as anywhere else. Nothing
     fills by itself there.
-- **Test hosts, in e2e builds only.** `scripts/build.ts --e2e <dir>`
+- **Test hosts, in e2e builds only.** `extension/scripts/build.ts --e2e <dir>`
   (which `e2e/run.ts` runs for itself) defines `DEADBOLT_E2E`: only that
   build takes a provider host ending in `.test` for the same one in `.com`
   (`accounts.google.test` for `accounts.google.com`), over http too. Every
@@ -1962,7 +1932,7 @@ steps out of the top layer and isn't drawn for a moment (Chromium reads
 nothing as fully visible while anything shows there, and a frame's pill
 sits on its field).
 
-e2e builds (`scripts/build.ts --e2e`) also take a provider host with `.test`
+e2e builds (`extension/scripts/build.ts --e2e`) also take a provider host with `.test`
 for `.com` over http, and an http top page on `localhost` or a `.test` host,
 so the e2e run can serve a Stripe-like frame on `js.stripe.test`. Every
 other build defines that branch away.
@@ -2764,18 +2734,11 @@ Pushes carry no id and no values. Refetch what's on screen.
 - **Passkeys:** ES256 only, no attestation other than `none`, no
   extensions (`prf`, `largeBlob`, `credProps`), no editing a passkey, and no
   import or export. A passkey from another manager can't be brought over.
-- **"Sign in with…" (SSO):** remembering which identity provider a site uses
-  isn't supported.
 - **Firefox and Safari:** Firefox passes different host arguments and uses a
   different manifest. Safari needs an app extension.
 - **Touch ID on fill:** an unlocked vault fills without asking again.
   Passkeys and a card's number or code ask (see Passkeys, Forms).
-- **Unlocking from the browser:** the extension can say Deadbolt is locked but
-  can't unlock it. Use the app or `deadbolt unlock`.
 - **Choosing the vault for a new login:** new logins go to the default vault.
-- **Opening the app from the browser:** Deadbolt registers no URL scheme and
-  the host has no message for it, so the popup says where to find the app
-  instead.
 
 ## Prior art
 

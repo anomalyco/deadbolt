@@ -62,30 +62,6 @@ impl App {
         }
     }
 
-    pub(super) fn on_touch_id_set(&mut self, enabled: bool, result: BiometricResult, tx: &mut Tx) {
-        self.touch_id_busy = false;
-        match result {
-            Ok(status) => {
-                self.touch_id_error = None;
-                self.on_status(status, tx);
-            }
-            Err((failure, status)) => {
-                if let Some(st) = status {
-                    self.on_status(*st, tx);
-                } else if let Some(st) = &mut self.status {
-                    st.touch_id_enabled = !enabled;
-                }
-                if failure.locked() {
-                    if self.screen != Screen::Locked {
-                        self.on_locked(tx);
-                    }
-                } else {
-                    self.touch_id_error = Some(crate::onboarding::sentence(&failure.message));
-                }
-            }
-        }
-    }
-
     pub fn touch_id_available(&self) -> bool {
         self.status.as_ref().is_some_and(|s| s.touch_id_available)
     }
@@ -190,22 +166,6 @@ impl App {
         }
         if self.should_auto_prompt_touch_id() {
             self.unlock_touch_id();
-        }
-    }
-
-    /// Toggles "Unlock with Touch ID" in the Settings popover.
-    pub fn toggle_touch_id(&mut self) {
-        if self.touch_id_busy || !self.touch_id_available() {
-            return;
-        }
-        let next = !self.touch_id_enabled();
-        self.touch_id_error = None;
-        if let Some(status) = &mut self.status {
-            status.touch_id_enabled = next;
-        }
-        if self.daemon.is_live() {
-            self.touch_id_busy = true;
-            self.daemon.send(Job::TouchIdSet(next));
         }
     }
 

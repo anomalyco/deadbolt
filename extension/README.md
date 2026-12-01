@@ -1,6 +1,7 @@
 # Deadbolt for Chromium
 
-Deadbolt's browser extension for Chrome, Brave, Arc and Edge (Manifest V3). It
+Deadbolt's browser extension for Chrome, Brave, Arc, Edge, Chromium and Helium
+(Manifest V3). It
 fills and saves logins, and makes and signs in with passkeys, through
 `deadbolt browser-host`, the native messaging host, which passes each request
 to the Deadbolt daemon. The daemon decides which logins a page gets and signs
@@ -79,9 +80,7 @@ runs the slices side by side (about 2 minutes instead of about 12).
 
 ## Not here
 
-- **Opening the app.** Deadbolt has no URL scheme and the host no message for
-  it, so "Open Deadbolt" in the popup says where to find the app.
-- "Sign in with…" memory, Firefox and Safari.
+- Firefox and Safari.
 
 ## Credit
 

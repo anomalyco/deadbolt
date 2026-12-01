@@ -137,7 +137,7 @@ loopback host.
 deadbolt ask --service openai --item "OpenAI API" --for "run changelog eval" -- python eval.py
 ```
 
-- **Approve once (`⏎`):** allows one brokered run.
-- **Allow 15m (`⌘⏎` / `⌃⏎`):** caches an in-memory lease for the same caller session, item, and destination for 15 minutes; wiped immediately when Deadbolt locks.
+- **Allow once (`⏎`):** allows one brokered run.
+- **Allow 15m (`⌘⏎` / `⌃⏎`):** keeps an in-memory lease for 15 minutes, keyed by the caller's session, the daemon's unlock session, the request's scope (references, destination and carried header) and the items they resolved to. Locking wipes every lease.
 - **Deny (`esc`):** refuses the request (exit code 4) and enforces a 60-second silent cooldown for that route. Clicking away or letting the 60-second card lapse cancels without starting a cooldown.
 - **Vault as profile (`auto_approve_vaults`):** add `auto_approve_vaults = ["agent"]` in `config.toml` (`$XDG_CONFIG_HOME/deadbolt/config.toml`) to broker items in those vaults silently while Deadbolt is unlocked. Values are still never exposed to the child process, and every use is recorded in Activity as `ask-auto`.

@@ -1,6 +1,6 @@
 ---
 name: deadbolt
-description: Use the Deadbolt local-first password manager CLI safely from scripts and AI agents — install, unlock non-interactively, inject secrets with deadbolt:// references, manage items, pair devices, share one-time Send links, audit password health, and update.
+description: Use the Deadbolt local-first password manager CLI safely from scripts and AI agents — install, unlock non-interactively, broker API credentials with deadbolt ask or deadbolt run --broker so the raw secret never reaches the agent, inject secrets with deadbolt:// references, manage items, pair devices, share one-time Send links, audit password health, and update.
 ---
 
 # Deadbolt CLI Reference
@@ -48,7 +48,7 @@ Deadbolt is built to be driven non-interactively from flags, environment variabl
 ### Global flags
 
 - `--passphrase-stdin` — read the passphrase from the first line of stdin instead of `DEADBOLT_PASSPHRASE` (`init`, `join`, `unlock`, or any command that triggers an unlock).
-- `-v, --vault <VAULT>` — vault to act on (default: this device's default vault). Rejected on commands where `--vault` does not apply (`init`, `join`, `unlock`, `lock`, `run`, `inject`, `read`, `vault`, `activity`, `receive`, `update`, `touchid`, `app`, `desktop`, `browser`, `debug`, and `send ls|show|revoke`).
+- `-v, --vault <VAULT>` — vault to act on (default: this device's default vault). Rejected on commands where `--vault` does not apply (`init`, `join`, `unlock`, `lock`, `run`, `inject`, `read`, `vault`, `activity`, `receive`, `update`, `touchid`, `app`, `desktop`, `browser`, `debug`, `mcp`, and `send ls|show|revoke`).
 
 ### Environment variables
 
@@ -71,7 +71,7 @@ Deadbolt is built to be driven non-interactively from flags, environment variabl
 | `0` | Success. For `deadbolt run`, exits with the child command's exit code (or `128 + signal`). |
 | `1` | General error (invalid arguments, item not found, offline peer, or `debug daemon status` when stopped). |
 | `3` | Store is locked. Unlock first (`deadbolt unlock`) or pass `DEADBOLT_PASSPHRASE` / `--passphrase-stdin`. |
-| `4` | Request refused by daemon (forbidden). For `deadbolt send --wait`, the link expired unopened. |
+| `4` | Request refused by the daemon (forbidden), or a `deadbolt ask` the person denied. For `deadbolt send --wait`, the link expired unopened. |
 | `5` | For `deadbolt send --wait`, the link was revoked before pickup. |
 | `10` | For `deadbolt update --check`, an update is available (`0` when already up to date). |
 
@@ -91,7 +91,8 @@ Deadbolt is built to be driven non-interactively from flags, environment variabl
 
 ### Security rules for agents
 
-- Prefer `deadbolt run` or `deadbolt inject` over `deadbolt get` / `deadbolt read` so secret values stay out of command-line arguments, transcripts, and scrollback.
+- For an HTTP API or AWS call, use `deadbolt ask` or `deadbolt run --broker`: the command gets a placeholder and a local URL, and the real credential never enters its environment.
+- Otherwise prefer `deadbolt run` or `deadbolt inject` over `deadbolt get` / `deadbolt read` so secret values stay out of command-line arguments, transcripts, and scrollback.
 - Never print, log, or commit resolved secrets.
 - Every resolve and read is recorded in `deadbolt activity` (items and fields only, never values).
 
@@ -124,6 +125,8 @@ deadbolt lock
 # macOS Touch ID unlock
 deadbolt touchid [on | off | status]
 ```
+
+On macOS, `deadbolt unlock` (and the unlock before any other command) first tries quick unlock (Touch ID, or With this Mac set in the app's Settings) when it's ready, unless `--passphrase-stdin`, `DEADBOLT_PASSPHRASE` or an SSH session is in play; it falls back to the passphrase. `deadbolt touchid off` turns quick unlock off entirely (`unlock_method = "passphrase"`).
 
 ### Pairing & device management
 
@@ -204,6 +207,29 @@ deadbolt read deadbolt://personal/GitHub/password [--no-newline]
 ```
 
 `deadbolt run` resolves `--env`, `--env-file` (`NAME=VALUE`, `#` comments, `export`, quotes), and any inherited environment variable whose value starts with `deadbolt://`, then replaces each secret (plus URL-encoded and unpadded base64 forms, length >= 3) in stdout/stderr with `<concealed by deadbolt>`.
+
+### Brokered credentials for agents (`ask` & `run --broker`)
+
+The command gets a placeholder token and a loopback base URL; a local broker swaps in the real credential on allowed routes, so the secret never appears in the command's environment, output or transcript.
+
+```sh
+# Ask the person (a confirmation card in Deadbolt's Quick Panel) for one brokered use
+deadbolt ask --service openai --item "OpenAI API" --for "run eval" -- python eval.py
+deadbolt ask --service anthropic --item "Anthropic" --for "summarize logs" -- ./summarize.sh
+
+# Any HTTPS API: name the upstream (or pass full --route specs)
+deadbolt ask --upstream https://api.example.com --item "Example API" --env EXAMPLE_TOKEN --base-env EXAMPLE_URL -- ./client
+
+# No prompt: route the secret through the broker directly
+deadbolt run --broker \
+  --route 'openai=https://api.openai.com/v1,bearer=deadbolt://AI/OpenAI/key,env=OPENAI_API_KEY,base-env=OPENAI_BASE_URL' \
+  -- python app.py
+```
+
+- `deadbolt ask` exits `4` when the person denies (or a denial is cooling down for a minute). **Allow 15m** covers repeats of the same request for 15 minutes; locking ends it.
+- Items in vaults listed in `auto_approve_vaults = ["agent"]` (`config.toml`) are brokered without a prompt while unlocked, and still recorded in `deadbolt activity`.
+- `--route ALIAS=URL[,KEY=VALUE…]` takes `bearer=`, `header=`, `sigv4=REGION/SERVICE` with `access-key=`/`secret-key=`, `env=`, `base-env=`, and `method=`, `prefix=`, `glob=` limits. Full rules: <https://github.com/anomalyco/deadbolt/blob/dev/docs/broker.md>.
+- `deadbolt mcp` serves value-free tools to MCP clients over stdio; its `deadbolt_ask` tool returns a `deadbolt ask` command to run.
 
 ### One-time sharing (`send` & `receive`)
 
