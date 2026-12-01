@@ -319,3 +319,99 @@ async fn a_stopped_daemon_is_a_tool_result() {
         }
     }
 }
+
+/// The newest handshake revision is negotiated; the stateless one never is,
+/// since it has no handshake.
+#[tokio::test]
+async fn initialize_negotiates_2025_revisions_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = nowhere(dir.path());
+    let init = |id, version: &str| {
+        request(
+            id,
+            "initialize",
+            json!({"protocolVersion": version, "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}),
+        )
+    };
+    let replies = exchange(
+        &paths,
+        &[
+            init(1, "2025-11-25"),
+            init(2, "2025-06-18"),
+            init(3, "2026-07-28"),
+            init(4, "1999-01-01"),
+        ],
+    )
+    .await;
+    let versions: Vec<&str> = replies
+        .iter()
+        .map(|r| r["result"]["protocolVersion"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        versions,
+        ["2025-11-25", "2025-06-18", "2025-11-25", "2025-11-25"]
+    );
+    assert!(
+        replies
+            .iter()
+            .all(|r| r["result"].get("resultType").is_none())
+    );
+}
+
+/// A stateless (2026-07-28) client discovers the server, then sends each
+/// request with its revision in `_meta`: every result says it is complete
+/// and names the server, and the tool list says how long it keeps.
+#[tokio::test]
+async fn speaks_the_stateless_revision() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = nowhere(dir.path());
+    let meta =
+        |version: &str| json!({"_meta": {"io.modelcontextprotocol/protocolVersion": version}});
+    let mut call = meta("2026-07-28");
+    call["name"] = json!("deadbolt_list_items");
+    let replies = exchange(
+        &paths,
+        &[
+            request(1, "server/discover", json!({})),
+            request(2, "tools/list", meta("2026-07-28")),
+            request(3, "tools/call", call),
+            request(4, "tools/list", meta("2027-01-01")),
+            request(5, "tools/list", json!({})),
+        ],
+    )
+    .await;
+    let discover = &replies[0]["result"];
+    assert_eq!(
+        discover["supportedVersions"],
+        json!([
+            "2026-07-28",
+            "2025-11-25",
+            "2025-06-18",
+            "2025-03-26",
+            "2024-11-05"
+        ])
+    );
+    assert!(discover["capabilities"]["tools"].is_object());
+    for result in [discover, &replies[1]["result"]] {
+        assert_eq!(result["resultType"], "complete", "{result}");
+        assert_eq!(
+            result["_meta"]["io.modelcontextprotocol/serverInfo"]["name"],
+            "deadbolt"
+        );
+        assert!(result["ttlMs"].as_u64().is_some() && result["cacheScope"] == "private");
+    }
+    assert_eq!(replies[1]["result"]["tools"], json!(tools::list()));
+    // A stopped daemon is a tool result, stamped too; only lists carry cache hints.
+    let called = &replies[2]["result"];
+    assert_eq!(called["resultType"], "complete", "{called}");
+    assert!(
+        called["content"].is_array() && called.get("ttlMs").is_none(),
+        "{called}"
+    );
+    let unsupported = &replies[3]["error"];
+    assert_eq!(unsupported["code"], UNSUPPORTED_PROTOCOL_VERSION);
+    assert_eq!(unsupported["data"]["requested"], "2027-01-01");
+    assert_eq!(unsupported["data"]["supported"][0], "2026-07-28");
+    // Without a revision it's the handshake era: unstamped.
+    assert!(replies[4]["result"].get("resultType").is_none());
+}

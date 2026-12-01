@@ -3,7 +3,11 @@
 //!
 //! JSON-RPC 2.0, one message per line (MCP's stdio transport): `initialize`,
 //! `ping`, `tools/list` and `tools/call`, with notifications such as
-//! `notifications/initialized` accepted and left unanswered. Its tools
+//! `notifications/initialized` accepted and left unanswered. It speaks the
+//! stateless revision (2026-07-28) too: `server/discover` instead of the
+//! handshake, and a request naming that revision in its `_meta` gets a
+//! result stamped for it ([`Era::Modern`]). It keeps no state between
+//! requests, so one process can serve every directory (OpenCode pools it). Its tools
 //! ([`tools`]) ask the daemon only what carries no values (`status`,
 //! `vault-list`, `item-list`, `health`), never `item-get`, `item-code` or
 //! `resolve`, so no value ever reaches this process to leak. An agent that
@@ -26,9 +30,25 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufRea
 
 use crate::paths::Paths;
 
-/// The protocol revisions this server speaks, newest first. A client asking
-/// for another gets the newest.
-const PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
+/// The revisions this server speaks through `initialize`, newest first. A
+/// client asking for another gets the newest.
+const PROTOCOL_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+
+/// The stateless revisions it speaks, newest first: no handshake, each
+/// request naming its revision in `_meta`, offered by `server/discover`.
+/// Never offered by `initialize`, which is the older revisions' handshake.
+const MODERN_VERSIONS: [&str; 1] = ["2026-07-28"];
+
+/// The `_meta` keys a stateless request names its revision by, and a result
+/// names this server by.
+const PROTOCOL_VERSION_META: &str = "io.modelcontextprotocol/protocolVersion";
+const SERVER_INFO_META: &str = "io.modelcontextprotocol/serverInfo";
+
+/// How long a client may keep the tool list: it never changes while this
+/// process runs.
+const TOOLS_TTL_MS: u64 = 60 * 60 * 1000;
+
+const UNSUPPORTED_PROTOCOL_VERSION: i64 = -32022;
 
 const PARSE_ERROR: i64 = -32700;
 const INVALID_REQUEST: i64 = -32600;
@@ -127,15 +147,98 @@ async fn answer(paths: &Paths, line: &str) -> Option<Value> {
     // are never answered.
     let id = id?;
     let params = message.get("params").cloned().unwrap_or_else(|| json!({}));
+    let era = match Era::of(method, &params) {
+        Ok(era) => era,
+        Err(requested) => return Some(unsupported(id, &requested)),
+    };
     Some(match dispatch(paths, method, &params).await {
-        Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
+        Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": era.stamp(method, result)}),
         Err(error) => failure(id, error.code, &error.message),
+    })
+}
+
+/// The protocol era a request is in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Era {
+    /// After an `initialize` handshake (2025-11-25 and older).
+    Legacy,
+    /// Stateless (2026-07-28): every result carries `resultType`, the
+    /// server's identity in `_meta`, and a list's cache hints.
+    Modern,
+}
+
+impl Era {
+    /// `server/discover` is the stateless revision's own; another request is
+    /// stateless when its `_meta` names a revision. `Err` with that revision
+    /// if this server doesn't speak it.
+    fn of(method: &str, params: &Value) -> Result<Self, String> {
+        let named = params
+            .get("_meta")
+            .and_then(|meta| meta.get(PROTOCOL_VERSION_META))
+            .and_then(Value::as_str);
+        match named {
+            Some(version) if MODERN_VERSIONS.contains(&version) => Ok(Self::Modern),
+            Some(version) => Err(version.to_string()),
+            None if method == "server/discover" => Ok(Self::Modern),
+            None => Ok(Self::Legacy),
+        }
+    }
+
+    fn stamp(self, method: &str, mut result: Value) -> Value {
+        if self == Self::Legacy {
+            return result;
+        }
+        if let Some(fields) = result.as_object_mut() {
+            fields.insert("resultType".into(), json!("complete"));
+            let mut meta = serde_json::Map::new();
+            meta.insert(SERVER_INFO_META.into(), server_info());
+            fields.insert("_meta".into(), Value::Object(meta));
+            if matches!(method, "tools/list" | "server/discover") {
+                fields.insert("ttlMs".into(), json!(TOOLS_TTL_MS));
+                fields.insert("cacheScope".into(), json!("private"));
+            }
+        }
+        result
+    }
+}
+
+/// Every revision this server speaks, newest first.
+fn supported_versions() -> Vec<&'static str> {
+    MODERN_VERSIONS
+        .into_iter()
+        .chain(PROTOCOL_VERSIONS)
+        .collect()
+}
+
+/// A request naming a revision this server doesn't speak: says which it does.
+fn unsupported(id: Value, requested: &str) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": {
+            "code": UNSUPPORTED_PROTOCOL_VERSION,
+            "message": format!("unsupported protocol version {requested:?}"),
+            "data": { "supported": supported_versions(), "requested": requested },
+        },
+    })
+}
+
+fn server_info() -> Value {
+    json!({
+        "name": "deadbolt",
+        "title": "Deadbolt",
+        "version": crate::client::version(),
     })
 }
 
 async fn dispatch(paths: &Paths, method: &str, params: &Value) -> Result<Value, RpcError> {
     match method {
         "initialize" => Ok(initialize(params)),
+        "server/discover" => Ok(json!({
+            "supportedVersions": supported_versions(),
+            "capabilities": { "tools": { "listChanged": false } },
+            "instructions": INSTRUCTIONS,
+        })),
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({ "tools": tools::list() })),
         "tools/call" => {
@@ -166,11 +269,7 @@ fn initialize(params: &Value) -> Value {
     json!({
         "protocolVersion": version,
         "capabilities": { "tools": { "listChanged": false } },
-        "serverInfo": {
-            "name": "deadbolt",
-            "title": "Deadbolt",
-            "version": crate::client::version(),
-        },
+        "serverInfo": server_info(),
         "instructions": INSTRUCTIONS,
     })
 }
