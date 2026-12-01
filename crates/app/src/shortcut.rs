@@ -448,7 +448,10 @@ impl App {
         self.shortcut_fallback = fallback;
         if let Some(windows) = &self.windows {
             windows.shortcut_fallback(fallback);
-            windows.set_menu(h.shortcut.as_ref());
+            // Only bind the menu's keyEquivalent when globally registered; otherwise
+            // AppKit's menu bar intercepts ⇧⌘Space while the panel is open and runs
+            // `show_panel` before `panel_shortcut` can dismiss it.
+            windows.set_menu(h.shortcut.as_ref().filter(|_| h.registered()));
         }
     }
 

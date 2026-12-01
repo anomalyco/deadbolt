@@ -1,29 +1,29 @@
-//! An agent or script's `deadbolt ask`, rendered inside the quick panel's card:
-//! one scoped brokered credential use that the person allows once (`⏎`), allows
-//! for 15 minutes in memory (`⌘⏎` / `⌃⏎`), or denies (`esc`). Clicking away,
-//! closing the window, or letting the countdown lapse cancels without starting
-//! a deny cooldown. Locked, the request waits above the unlock prompt until the
-//! person unlocks explicitly.
+//! An agent or script's `deadbolt ask`, rendered as a compact, intrinsic-height
+//! confirmation card: one scoped brokered credential use that the person allows
+//! once (`⏎`), allows for 15 minutes in memory (`⌘⏎` / `⌃⏎`), or denies (`esc`).
+//! Clicking away, closing the window, opening the normal search panel, or
+//! letting the countdown lapse cancels without starting a deny cooldown.
+//! Locked, the request waits above the unlock prompt until unlocked explicitly.
 
 use std::time::Duration;
 
+use deadbolt_proto::daemon::UnlockMethod;
 use deadbolt_proto::daemon::{AskDecision, AskPrompt};
-use rune::{Cursor, El, Key, KeyEvent, Tx, col, icon, row, spacer, text};
-use rune_kit::{Badge, Kit};
+use rune::{El, Key, KeyEvent, Tx, col, icon, row, spacer, text};
+use rune_kit::{Badge, Button, ButtonVariant, ControlSize, Kit};
 
 use super::Phase;
-use super::item::field_row;
-use super::view::{bar, enter_does, header, locked, rule};
+use super::item::{field_row, group_card};
+use super::view::bar;
 use crate::daemon::Job;
 use crate::model::{App, Screen};
-use crate::view::theme::{API, PANEL_HEADER};
-use crate::view::{copy_line, hint, tnum};
-
-/// The body's inset: its text starts where the header's icon does.
+use crate::view::theme::{API, PANEL_ITEM_TITLE};
+use crate::view::tnum;
+use crate::view::{passphrase_field, unlock_error};
 const INSET: f32 = 18.0;
 
 pub struct Ask {
-    /// The daemon's pending ask id (`None` for synthetic scenes).
+    /// The daemon's pending ask id (`None` for synthetic scenes or once decided).
     pub id: Option<String>,
     /// The program that asked, as the daemon observed it.
     pub caller: String,
@@ -101,7 +101,7 @@ impl App {
     }
 
     /// Opens or updates the Quick Panel for an incoming live `Ask` prompt.
-    pub(crate) fn summon_ask(&mut self, prompt: AskPrompt, tx: &mut Tx) {
+    pub fn summon_ask(&mut self, prompt: AskPrompt, tx: &mut Tx) {
         if self.closed_ask_id.as_deref() == Some(prompt.id.as_str()) {
             return;
         }
@@ -131,20 +131,22 @@ impl App {
         }
     }
 
-    /// Dismisses the card when the daemon reports `id` ended on its own.
-    pub(crate) fn dismiss_ask(&mut self, id: &str, tx: &mut Tx) {
-        if self.ask.as_ref().and_then(|a| a.id.as_deref()) == Some(id) {
+    /// Dismisses the card when the daemon reports `id` ended on its own, keeping
+    /// the Ask rendered while the card fades out.
+    pub fn dismiss_ask(&mut self, id: &str, tx: &mut Tx) {
+        if let Some(ask) = &mut self.ask
+            && ask.id.as_deref() == Some(id)
+        {
             self.closed_ask_id = Some(id.to_owned());
-            self.ask = None;
+            ask.id = None;
             self.dismiss(tx);
         }
     }
 
-    /// Sends `Cancel` (no cooldown) to the daemon if a live Ask was closed
-    /// without an explicit Allow or Deny (click-away, window close, quit,
-    /// opening the normal search panel).
-    pub(crate) fn cancel_pending_ask(&mut self) {
-        if let Some(id) = self.ask.take().and_then(|a| a.id) {
+    /// Cancels any unanswered daemon `Ask` id without unmounting `self.ask`, so
+    /// a closing card keeps its layout while fading out.
+    pub(super) fn cancel_ask_id(&mut self) {
+        if let Some(id) = self.ask.as_mut().and_then(|a| a.id.take()) {
             self.closed_ask_id = Some(id.clone());
             self.daemon.send(Job::AskDecide {
                 id,
@@ -153,7 +155,15 @@ impl App {
         }
     }
 
-    fn decide_ask(&mut self, decision: AskDecision, tx: &mut Tx) {
+    /// Sends `Cancel` (no cooldown) to the daemon if a live Ask was closed
+    /// without an explicit Allow or Deny (click-away, window close, quit,
+    /// opening the normal search panel), and clears `self.ask`.
+    pub(crate) fn cancel_pending_ask(&mut self) {
+        self.cancel_ask_id();
+        self.ask = None;
+    }
+
+    pub(super) fn decide_ask(&mut self, decision: AskDecision, tx: &mut Tx) {
         if let Some(id) = self.ask.as_mut().and_then(|a| a.id.take()) {
             self.closed_ask_id = Some(id.clone());
             self.daemon.send(Job::AskDecide { id, decision });
@@ -171,6 +181,11 @@ impl App {
         if self.screen == Screen::Locked {
             if ev.key == Key::Escape {
                 self.decide_ask(AskDecision::Deny, tx);
+                return true;
+            }
+            if ev.key == Key::Enter && self.quick_unlock_ready() && self.passphrase.text.is_empty()
+            {
+                self.submit_unlock();
                 return true;
             }
             return false;
@@ -220,126 +235,159 @@ pub(super) fn card(s: &App, k: &Kit) -> Option<(El, El)> {
     let ask = s.shown_ask()?;
     let waiting = s.screen == Screen::Locked;
     let glyph = if waiting { k.glyph.lock } else { &API };
-    let head = header(if waiting { "ask-locked" } else { "ask" })
-        .gap(6.0)
-        .child(icon(glyph, 18.0).color(k.c.icon_muted))
+
+    let tile = row()
+        .key("ask-tile")
+        .size(34.0, 34.0)
+        .center()
+        .radius(9.0)
+        .continuous_corners()
+        .fill(k.c.layer_02)
+        .child(icon(glyph, 17.0).color(k.c.icon_base));
+
+    let head = row()
+        .key(if waiting { "ask-locked" } else { "ask" })
+        .w_full()
+        .px(INSET)
+        .py(13.0)
+        .gap(12.0)
+        .center_y()
+        .child(tile)
         .child(
-            text(ask.title(waiting))
-                .key("title")
-                .font(PANEL_HEADER)
-                .color(k.c.text_strong)
+            col()
+                .key("ask-titles")
+                .gap(2.0)
+                .grow(1.0)
                 .shrink()
                 .min_w(0.0)
-                .truncate_fade(),
+                .child(
+                    text(ask.title(waiting))
+                        .key("title")
+                        .font(PANEL_ITEM_TITLE)
+                        .color(k.c.text_strong)
+                        .truncate_fade(),
+                )
+                .child(
+                    row()
+                        .key("caller-line")
+                        .gap(4.0)
+                        .center_y()
+                        .child(text("Requested by").font(k.ty.small).color(k.c.text_muted))
+                        .child(
+                            text(ask.caller.clone())
+                                .key("caller")
+                                .font(k.ty.small_medium)
+                                .color(k.c.text_base)
+                                .truncate_fade(),
+                        ),
+                ),
         )
-        .child(spacer())
         .child(Badge::new("Local broker").build(k).key("place"));
+
+    let scope_rows = scope_lines(k, ask, waiting);
     let body = if waiting {
-        col()
+        let mut locked_body = col()
             .key("ask-locked-body")
             .w_full()
-            .child(facts("who", who(k, ask)))
-            .child(rule("rule-ask", k))
-            .child(locked(s, k))
+            .px(INSET)
+            .py(14.0)
+            .gap(12.0)
+            .child(group_card(k, "what", scope_rows));
+        // Only show the passphrase input when quick unlock isn't ready;
+        // otherwise the single footer Unlock button handles it in one gesture.
+        if !s.quick_unlock_ready() || !s.passphrase.text.is_empty() {
+            locked_body = locked_body.child(passphrase_field(s, k));
+        }
+        locked_body.children(unlock_error(s, k))
     } else {
         col()
             .key("ask-body")
             .w_full()
-            .child(facts(
-                "what",
-                vec![
-                    field_row(k, "fact-Vault", "Vault", plain(k, &ask.vault)),
-                    field_row(
-                        k,
-                        "fact-Destination",
-                        "Destination",
-                        row()
-                            .gap(8.0)
-                            .center_y()
-                            .child(plain(k, &ask.destination))
-                            .child(
-                                text(ask.carried.clone())
-                                    .font(k.ty.text_small)
-                                    .color(k.c.text_faint),
-                            ),
-                    ),
-                    field_row(
-                        k,
-                        "fact-Command",
-                        "Command",
-                        text(ask.command.clone())
-                            .font(k.ty.mono)
-                            .color(k.c.text_base)
-                            .truncate_fade(),
-                    ),
-                ],
-            ))
-            .child(rule("rule-ask", k))
-            .child(facts("who", who(k, ask)))
+            .px(INSET)
+            .py(14.0)
+            .gap(10.0)
+            .child(group_card(k, "what", scope_rows))
             .child(
-                text("Injects a placeholder on localhost. The process never receives your key.")
-                    .key("note")
-                    .font(k.ty.text_small)
-                    .color(k.c.text_muted)
-                    .wrap()
+                row()
+                    .key("note-row")
                     .w_full()
-                    .px(INSET)
-                    .pt(6.0),
+                    .px(2.0)
+                    .gap(6.0)
+                    .center_y()
+                    .child(icon(k.glyph.lock, 12.0).color(k.c.icon_faint))
+                    .child(
+                        text("Key stays in Deadbolt — process only gets a localhost placeholder.")
+                            .key("note")
+                            .font(k.ty.small)
+                            .color(k.c.text_muted)
+                            .shrink()
+                            .min_w(0.0)
+                            .wrap(),
+                    ),
             )
     };
     Some((head, body))
 }
 
-/// Clickable footer actions matching the panel's keycap hints, plus remaining seconds.
-pub(super) fn footer(s: &App, k: &Kit, ask: &Ask) -> El {
-    let waiting = s.screen == Screen::Locked;
-    let does = if waiting { enter_does(s) } else { "Allow once" };
-    let primary = copy_line(k, "footer-line", None, does, false)
-        .cursor(Cursor::Pointer)
-        .on_press_tx(move |s: &mut App, tx| {
-            if s.screen == Screen::Locked {
-                s.submit_unlock();
-            } else {
-                s.decide_ask(AskDecision::AllowOnce, tx);
-            }
-        });
-    let mut foot = bar().child(primary).child(spacer());
-    if !waiting {
-        let keys: &[&str] = if cfg!(target_os = "macos") {
-            &["⌘", "⏎"]
-        } else {
-            &["⌃", "⏎"]
-        };
-        foot = foot.child(
-            hint(k, "h-session", keys, "Allow 15m")
-                .cursor(Cursor::Pointer)
-                .on_press_tx(|s: &mut App, tx| s.decide_ask(AskDecision::AllowSession, tx)),
-        );
+fn scope_lines(k: &Kit, ask: &Ask, waiting: bool) -> Vec<El> {
+    let mut rows = vec![
+        field_row(
+            k,
+            "fact-Destination",
+            "Destination",
+            row()
+                .gap(8.0)
+                .center_y()
+                .child(
+                    text(ask.destination.clone())
+                        .font(k.ty.mono)
+                        .color(k.c.text_strong)
+                        .shrink()
+                        .min_w(0.0)
+                        .truncate_fade(),
+                )
+                .child(
+                    row()
+                        .h(19.0)
+                        .px(6.0)
+                        .center_y()
+                        .radius(5.0)
+                        .continuous_corners()
+                        .fill(if k.dark {
+                            k.c.layer_02
+                        } else {
+                            k.dark_a(0.055)
+                        })
+                        .child(
+                            text(ask.carried.clone())
+                                .font(k.ty.small)
+                                .color(k.c.text_muted),
+                        ),
+                ),
+        ),
+        field_row(
+            k,
+            "fact-Command",
+            "Command",
+            text(ask.command.clone())
+                .font(k.ty.mono)
+                .color(k.c.text_strong)
+                .truncate_fade(),
+        ),
+    ];
+    if !waiting && !ask.vault.is_empty() {
+        rows.push(field_row(
+            k,
+            "fact-Vault",
+            "Vault",
+            text(ask.vault.clone())
+                .font(k.ty.text_small)
+                .color(k.c.text_base)
+                .truncate_fade(),
+        ));
     }
-    foot.child(
-        hint(k, "h-deny", &["esc"], "Deny")
-            .cursor(Cursor::Pointer)
-            .on_press_tx(|s: &mut App, tx| s.decide_ask(AskDecision::Deny, tx)),
-    )
-    .child(
-        text(format!("{}s", ask.left))
-            .key("left")
-            .font(tnum(k.ty.small))
-            .color(k.c.text_faint)
-            .ml(6.0),
-    )
-}
-
-/// Who asked and, when supplied, why (wrapping long purpose text cleanly).
-fn who(k: &Kit, ask: &Ask) -> Vec<El> {
-    let mut lines = vec![field_row(
-        k,
-        "fact-Asked by",
-        "Asked by",
-        plain(k, &ask.caller).truncate_fade(),
-    )];
     if !ask.purpose.is_empty() {
-        lines.push(field_row(
+        rows.push(field_row(
             k,
             "fact-Purpose",
             "Purpose",
@@ -350,16 +398,96 @@ fn who(k: &Kit, ask: &Ask) -> Vec<El> {
                 .py(4.0),
         ));
     }
-    lines
+    rows
 }
 
-fn plain(k: &Kit, value: &str) -> El {
-    text(value.to_owned())
-        .font(k.ty.text_small)
-        .color(k.c.text_base)
-}
+/// Tactile button footer with native inline shortcuts and tabular countdown.
+pub(super) fn footer(s: &App, k: &Kit, ask: &Ask) -> El {
+    let waiting = s.screen == Screen::Locked;
+    let does = if waiting {
+        if s.busy_unlocking() {
+            "Unlocking…"
+        } else if s.quick_unlock_ready() && s.unlock_method() == UnlockMethod::TouchId {
+            "Unlock with Touch ID"
+        } else {
+            "Unlock"
+        }
+    } else {
+        "Allow once"
+    };
 
-/// A group of name-and-value lines, as the panel's item shows its fields.
-fn facts(key: &str, lines: Vec<El>) -> El {
-    col().key(key).w_full().px(INSET).py(8.0).children(lines)
+    let deny = Button::new("Deny")
+        .variant(ButtonVariant::GhostMuted)
+        .control_size(ControlSize::Large)
+        .shortcut("esc")
+        .on_press_tx(|s: &mut App, tx| s.decide_ask(AskDecision::Deny, tx))
+        .build(k)
+        .key("h-deny")
+        .focusable(false)
+        .child(
+            text("esc")
+                .font(k.ty.small_medium)
+                .color(k.c.text_faint)
+                .a11y_hidden(),
+        );
+
+    let primary_disabled = waiting && s.busy_unlocking();
+    let primary = Button::new(does)
+        .variant(ButtonVariant::Submit)
+        .control_size(ControlSize::Large)
+        .disabled(primary_disabled)
+        .shortcut("enter")
+        .on_press_tx(move |s: &mut App, tx| {
+            if s.screen == Screen::Locked {
+                s.submit_unlock();
+            } else {
+                s.decide_ask(AskDecision::AllowOnce, tx);
+            }
+        })
+        .build(k)
+        .key("footer-line")
+        .focusable(false)
+        .child(
+            text("⏎")
+                .font(k.ty.small_medium)
+                .color(k.c.submit_icon.alpha(0.65))
+                .a11y_hidden(),
+        );
+
+    let mut foot = bar(k)
+        .h(48.0)
+        .gap(8.0)
+        .child(
+            text(format!("{}s", ask.left))
+                .key("left")
+                .font(tnum(k.ty.small_medium))
+                .color(k.c.text_faint),
+        )
+        .child(spacer())
+        .child(deny);
+
+    if !waiting {
+        let (session_shortcut, session_glyph) = if cfg!(target_os = "macos") {
+            ("cmd+enter", "⌘⏎")
+        } else {
+            ("ctrl+enter", "⌃⏎")
+        };
+        let allow_session = Button::new("Allow 15m")
+            .variant(ButtonVariant::Neutral)
+            .control_size(ControlSize::Large)
+            .shortcut(session_shortcut)
+            .on_press_tx(|s: &mut App, tx| s.decide_ask(AskDecision::AllowSession, tx))
+            .build(k)
+            .key("h-session")
+            .focusable(false)
+            .child(
+                text(session_glyph)
+                    .font(k.ty.small_medium)
+                    .color(k.c.text_muted)
+                    .a11y_hidden(),
+            );
+        foot = foot.child(allow_session);
+    }
+
+    foot.child(primary)
 }

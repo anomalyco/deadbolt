@@ -86,3 +86,31 @@ test("a picked menu still resizes and dismisses until its owner closes it", asyn
   await forms.menuClose(token, pageSender())
   expect(forms.owns(token)).toBe(false)
 })
+
+test("a locked form menu offers one-click unlock and refreshes in place once unlocked", async () => {
+  host.host.capabilities.push("unlock-prompt")
+  const origSend = host.host.send.bind(host.host)
+  host.host.send = (async (req: Parameters<typeof origSend>[0], options?: Parameters<typeof origSend>[1]) => {
+    if (req.type === "unlock-prompt") {
+      host.requests.push(req)
+      return { type: "unlock-prompt", app: false }
+    }
+    return origSend(req, options)
+  }) as typeof host.host.send
+  host.setStatus({ state: "locked", touchId: true })
+
+  const token = await menu()
+  expect(await forms.menuLoad(token, menuSender(), SITE)).toEqual({
+    kind: "status",
+    status: { state: "locked", touchId: true },
+    unlock: true,
+  })
+  expect(await forms.menuUnlock(token, menuSender())).toEqual({ ok: true, app: false })
+  expect(host.requests.some((r) => r.type === "unlock-prompt")).toBe(true)
+
+  host.setStatus({ state: "ready", version: "0.0.0" })
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(fake.sent).toContainEqual({ type: "db:menu-refresh", token })
+  expect(fake.delivered.some((d) => d.message.type === "db:menu-resumed" && d.message.token === token)).toBe(true)
+  expect(await forms.menuLoad(token, menuSender(), SITE)).toMatchObject({ kind: "forms", form: "identity" })
+})

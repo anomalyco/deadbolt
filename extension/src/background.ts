@@ -168,6 +168,7 @@ async function handle(message: ToBackground, sender: chrome.runtime.MessageSende
     case "db:menu-generate":
       return autofill.menuGenerate(message.token, sender)
     case "db:menu-unlock":
+      if (forms.owns(message.token)) return forms.menuUnlock(String(message.token), sender)
       return autofill.menuUnlock(String(message.token), sender)
     case "db:menu-signin":
       if (universal.owns(message.token)) return universal.provider(message.token, String(message.ref), sender)

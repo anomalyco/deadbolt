@@ -191,9 +191,6 @@ impl App {
         }
     }
 
-    // ---------------------------------------------------------------------------------------
-    // Daemon replies
-
     /// Applies what the daemon sent back. True when anything changed.
     pub fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
         self.clock = now;
@@ -231,6 +228,12 @@ impl App {
     }
 
     pub fn apply(&mut self, done: Done, tx: &mut Tx) {
+        if self.panel.is_some()
+            && !self.loaded
+            && matches!(done, Done::Connected(Ok(_)) | Done::Status(Some(_)))
+        {
+            tx.instant();
+        }
         match done {
             Done::Connected(Ok(status)) => {
                 self.on_status(status, tx);
@@ -315,9 +318,7 @@ impl App {
 
     /// A change the daemon streamed. It says what changed; this refetches.
     fn on_change(&mut self, change: Change, tx: &mut Tx) {
-        // A panel that's confirming a copy or going only follows the vault
-        // closing; its summon fetches the rest.
-        if self.panel_inert() && !matches!(change, Change::Locked | Change::Stopping) {
+        if !self.panel_accepts_change(&change) {
             return;
         }
         match change {
@@ -549,7 +550,7 @@ impl App {
             (_, Screen::Locked) => {
                 self.forget_onboarding();
                 self.show(Screen::Locked);
-                self.passphrase.focused = true;
+                self.passphrase.focused = !self.panel_hidden();
             }
             _ => self.show(screen),
         }
@@ -576,7 +577,7 @@ impl App {
         self.recovery_lost = false;
         self.forget_onboarding();
         self.show(Screen::Vault);
-        self.search.focused = true;
+        self.search.focused = self.ask.is_none() && !self.panel_hidden();
     }
 
     pub(super) fn on_failure(&mut self, failure: Failure, tx: &mut Tx) {
