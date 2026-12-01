@@ -103,10 +103,13 @@ pub fn run(argv: Vec<String>) {
         .map_or_else(|| Some(shortcut::default()), shortcut::load);
     rune::run_windows_with_args(rune::RunOptions { accessory }, argv, move |_| {
         // Process-wide, so it covers the panel too; `RUNE_GPU_BACKEND=wgpu` overrides it.
+        // `.standard_menus()` ensures `--panel` and `--ask-host` accessory launches
+        // still get macOS Edit/Window shortcuts (⌘V paste in passphrase, ⌘A, ⌘W).
         let mut main = rune::App::new(spec())
             .chrome(view::CHROME)
+            .standard_menus()
             .gpu_backend(rune::GpuBackend::Metal);
-        let mut quick = rune::App::new(panel::spec()).windowless();
+        let mut quick = rune::App::new(panel::spec()).standard_menus().windowless();
         // Native menus are macOS's; headless scripts reach them everywhere.
         if cfg!(target_os = "macos") || headless {
             for item in panel::window::menu(chosen.as_ref()) {
@@ -142,6 +145,13 @@ pub fn run(argv: Vec<String>) {
                 app
             })
             .on_focus(|s, focused, tx| s.main_focus(focused, tx))
+            .on_reopen(|s, has_visible, _| {
+                if !has_visible && let Some(windows) = &s.windows {
+                    windows.open_main();
+                    return true;
+                }
+                false
+            })
             .on_close(|s, tx| s.quit(tx));
         // Registers on the panel's App and sets its menu: Rune attaches every
         // window before any queued update runs.

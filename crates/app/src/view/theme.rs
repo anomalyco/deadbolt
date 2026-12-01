@@ -23,7 +23,7 @@ pub(crate) const TITLE: TextStyle = TextStyle::new(22.0, 600.0).lh(28.0);
 pub(crate) const SUBHEADING: TextStyle = TextStyle::new(20.0, 500.0).lh(26.0);
 pub(crate) const CARD_TITLE: TextStyle = TextStyle::new(17.0, 500.0).lh(22.0);
 pub(crate) const PANEL_HEADER: TextStyle = TextStyle::new(17.0, 400.0).lh(24.0);
-pub(crate) const PANEL_ITEM_TITLE: TextStyle = TextStyle::new(15.0, 600.0).lh(20.0);
+pub(crate) const PANEL_ITEM_TITLE: TextStyle = TextStyle::new(15.5, 600.0).lh(20.0);
 /// The 11.5/440 second line Seer's rows use.
 pub(crate) const FACT: TextStyle = TextStyle::new(11.5, 440.0).lh(14.0);
 

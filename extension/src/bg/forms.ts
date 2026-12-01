@@ -10,13 +10,14 @@
 // too, and into a payment provider's cross-origin frame (src/payments.ts) on
 // an https page. Every other frame gets nothing.
 
-import { cleanRoles, FORM_ROLES, fieldsFor, fillsWords, VERIFIED_FIELDS, type Box, type FormRole, type FormsAck, type FormsApproved, type MenuLoadReply, type PickReply, type QueryReply } from "../messages"
+import { cleanRoles, FORM_ROLES, fieldsFor, fillsWords, VERIFIED_FIELDS, type Box, type FormRole, type FormsAck, type FormsApproved, type MenuLoadReply, type MenuRefresh, type PickReply, type QueryReply, type UnlockReply } from "../messages"
 import type { FormCard, FormIdentity, FormKind, FormsReply } from "../protocol"
 import { paymentProvider, securePage } from "../payments"
 import { boxesInTop, cleanBox, isBoxes, menuFrameOf, newToken, sendToFrame, topTarget, type FrameTarget } from "./frames"
 import { fillError, resizeMessage } from "./autofill"
 import { HostError, type VaultBackend } from "./backend"
 import { fillableOrigin, sameSite, senderOrigin, siteOf } from "./site"
+import { Unlocker, type PendingUnlock } from "./unlock"
 
 const TOKEN_TTL_MS = 2 * 60_000
 /** How long a fill's item is remembered for a save after it. */
@@ -96,20 +97,54 @@ export class Forms {
   private pages = new Map<number, Map<number, FormsReport>>()
   /** Sites whose fields already showed the locked row on focus since Deadbolt last locked or unlocked. */
   private lockedShown = new Set<string>()
+  private lastState: string
   /** The card and identity each tab last had filled, and when: a save may write their unchanged values back to them (bg/save.ts). */
   private filled = new Map<number, { card?: string; identity?: string; at: number }>()
+  /** The locked form menu waiting on an unlock it asked for (see bg/unlock.ts). */
+  readonly unlocker: Unlocker
 
   constructor(private host: VaultBackend) {
+    this.lastState = host.status.state
     host.onChange((status) => {
       this.lists.clear()
-      this.lockedShown.clear()
-      // Locked or gone: no menu may still pick, and no fill is remembered for a save.
+      if (status.state !== this.lastState) this.lockedShown.clear()
+      this.lastState = status.state
+      // Locked or gone: no unlocked menu may still pick, and no fill is remembered for a save.
+      // Keep a locked menu waiting on an unlock it triggered open until ready.
       if (status.state !== "ready") {
-        for (const [token, t] of this.tokens) void sendToFrame(t.owner, { type: "db:close-menu", token })
-        this.tokens.clear()
+        for (const [token, t] of this.tokens) {
+          if (status.state === "locked" && this.unlocker.pending?.token === token) continue
+          void sendToFrame(t.owner, { type: "db:close-menu", token })
+          this.tokens.delete(token)
+        }
         this.filled.clear()
       }
     })
+    // After the listener above, so a menu that unlocked lists afresh.
+    this.unlocker = new Unlocker(host, (p) => this.resumeUnlock(p))
+  }
+
+  /** The user picked "Unlock Deadbolt" in a locked form menu: quick unlock, or Deadbolt's window (see bg/unlock.ts). */
+  async menuUnlock(token: string, sender: chrome.runtime.MessageSender): Promise<UnlockReply> {
+    const t = await this.token(token, sender)
+    if (!t || t.picked) return { ok: false, message: "This menu has expired." }
+    t.createdAt = Date.now()
+    const pending = { tabId: t.owner.tabId, token }
+    if (this.host.status.state !== "ready") return this.unlocker.prompt(pending)
+    await this.resumeUnlock({ ...pending, at: Date.now() })
+    return { ok: true, app: false }
+  }
+
+  /** The vault unlocked while this form menu waited on it: refresh in place and focus if items fit. */
+  private async resumeUnlock(p: PendingUnlock) {
+    const t = this.tokens.get(p.token)
+    if (!t || t.picked || t.owner.tabId !== p.tabId || Date.now() - t.createdAt > TOKEN_TTL_MS) return
+    t.createdAt = Date.now()
+    const reply = await this.list(t.source.origin).catch(() => null)
+    await chrome.runtime.sendMessage({ type: "db:menu-refresh", token: p.token } satisfies MenuRefresh).catch(() => {})
+    if (reply && usable(reply, t.kind, t.needs).length > 0) {
+      await sendToFrame(t.owner, { type: "db:menu-resumed", token: p.token })
+    }
   }
 
   owns(token: unknown): boolean {
@@ -249,7 +284,12 @@ export class Forms {
   async menuLoad(token: string, sender: chrome.runtime.MessageSender, parent: string): Promise<MenuLoadReply | null> {
     const t = await this.token(token, sender, parent)
     if (!t || t.picked) return null
-    if (this.host.status.state !== "ready") return { kind: "status", status: this.host.status }
+    if (this.host.status.state !== "ready")
+      return {
+        kind: "status",
+        status: this.host.status,
+        ...(this.host.status.state === "locked" && this.host.capabilities.includes("unlock-prompt") ? { unlock: true } : {}),
+      }
     try {
       const reply = await this.list(t.source.origin)
       const site = siteOf(new URL(t.owner.origin).hostname) ?? new URL(t.owner.origin).hostname

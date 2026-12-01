@@ -311,18 +311,73 @@ pub(super) fn may_decide_ask(caller: &CallerInfo) -> bool {
     }
 }
 
+fn is_wrapper_process(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "deadbolt" | "sh" | "zsh" | "bash" | "dash" | "fish" | "nu" | "env"
+    )
+}
+
+fn is_system_root(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "launchd" | "systemd" | "init" | "login" | "sshd" | "sshd-session"
+    )
+}
+
+/// Extracts the macOS `.app` bundle name from an executable path when present
+/// (e.g. `/Applications/Ghostty.app/Contents/MacOS/ghostty` -> `Ghostty`).
+fn app_bundle_name(path: &str) -> Option<&str> {
+    path.split('/').find_map(|seg| seg.strip_suffix(".app"))
+}
+
+/// Human-readable caller label for the Quick Panel card: since the direct peer
+/// is always the `deadbolt` CLI binary, walk kernel-reported ancestry past
+/// `deadbolt` and transient wrapper shells to name the actual app or agent
+/// (e.g. `OpenCode`, `Ghostty`, `Cursor`), preserving `· unverified` on Linux.
+fn caller_display(caller: &CallerInfo) -> String {
+    let primary = caller
+        .ancestry
+        .iter()
+        .find(|a| !is_wrapper_process(&a.name) && !is_system_root(&a.name))
+        .or_else(|| {
+            caller
+                .ancestry
+                .iter()
+                .find(|a| !a.name.eq_ignore_ascii_case("deadbolt") && !is_system_root(&a.name))
+        });
+    let raw = match primary {
+        Some(a) => {
+            if let Some(bundle) = a.path.as_deref().and_then(app_bundle_name) {
+                bundle.to_string()
+            } else {
+                let lower = a.name.to_ascii_lowercase();
+                if lower == "opencode-cli" || lower == "opencode" {
+                    "OpenCode".to_string()
+                } else {
+                    a.name.clone()
+                }
+            }
+        }
+        None => caller.label.clone(),
+    };
+    let base = clean_text(&raw, 64, "Local process");
+    if caller.check == Check::Unverified && !base.contains("unverified") {
+        format!("{base} · unverified")
+    } else {
+        base
+    }
+}
+
 /// Stable session key for coalescing and 15-minute in-memory leases: skips
 /// transient wrapper shells (`deadbolt`, `sh`, `zsh`, `bash`) so consecutive
 /// shell invocations from the same session share a lease, while separating
 /// headless processes without a TTY by their non-shell ancestor PID.
 fn caller_session_key(caller: &CallerInfo) -> String {
-    let anchor = caller.ancestry.iter().find(|a| {
-        let name = a.name.to_ascii_lowercase();
-        !matches!(
-            name.as_str(),
-            "deadbolt" | "sh" | "zsh" | "bash" | "dash" | "fish"
-        )
-    });
+    let anchor = caller
+        .ancestry
+        .iter()
+        .find(|a| !is_wrapper_process(&a.name) && !is_system_root(&a.name));
     match (anchor, &caller.tty) {
         (Some(a), Some(tty)) => format!("{}|{tty}", a.path.as_deref().unwrap_or(&a.name)),
         (Some(a), None) => format!("{}|pid:{}", a.path.as_deref().unwrap_or(&a.name), a.pid),
@@ -514,7 +569,7 @@ impl Daemon {
         let carried = clean_text(&broker.carried, 64, "Bearer header");
         let command = clean_text(&broker.command, 160, "command");
         let purpose = clean_text(&purpose, MAX_PURPOSE_CHARS, "");
-        let caller_name = clean_text(&caller.label, 80, "Local process");
+        let caller_name = caller_display(caller);
         let session_key = caller_session_key(caller);
         let scope = canonical_scope(&parsed, &destination, &carried);
         let key = AskKey {
@@ -935,6 +990,41 @@ mod tests {
         assert!(!may_decide_ask(&caller));
         caller.class = CallerClass::App;
         assert!(may_decide_ask(&caller));
+    }
+
+    #[test]
+    fn caller_display_walks_past_deadbolt_and_wrapper_shells() {
+        use crate::protocol::Ancestor;
+        let mut caller = CallerInfo::unverified("deadbolt");
+        caller.check = Check::Signature;
+        caller.ancestry = vec![
+            Ancestor {
+                pid: 10,
+                name: "deadbolt".into(),
+                path: Some("/usr/local/bin/deadbolt".into()),
+            },
+            Ancestor {
+                pid: 9,
+                name: "zsh".into(),
+                path: Some("/bin/zsh".into()),
+            },
+            Ancestor {
+                pid: 8,
+                name: "opencode-cli".into(),
+                path: Some("/Users/kit/opencode-cli".into()),
+            },
+        ];
+        assert_eq!(caller_display(&caller), "OpenCode");
+
+        caller.ancestry[2] = Ancestor {
+            pid: 8,
+            name: "ghostty".into(),
+            path: Some("/Applications/Ghostty.app/Contents/MacOS/ghostty".into()),
+        };
+        assert_eq!(caller_display(&caller), "Ghostty");
+
+        caller.check = Check::Unverified;
+        assert_eq!(caller_display(&caller), "Ghostty · unverified");
     }
 
     #[test]

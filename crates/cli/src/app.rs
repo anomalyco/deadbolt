@@ -326,11 +326,13 @@ pub fn spawn_ask_host() -> bool {
         return false;
     };
     match locate(&exe, macos, this_ui(&exe)) {
+        // Note: never pass `-j` (`NSWorkspaceLaunchAndHide`) here — hiding the
+        // NSApplication on macOS suppresses its non-activating Quick Panel.
+        // `--ask-host` already runs as an accessory app with no main window.
         Target::Bundle(bundle) => spawn_reaped(
             Path::new("/usr/bin/open"),
             &[
                 "-g",
-                "-j",
                 "-a",
                 &bundle.to_string_lossy(),
                 "--args",
@@ -344,7 +346,7 @@ pub fn spawn_ask_host() -> bool {
             if macos && !cfg!(debug_assertions) {
                 return spawn_reaped(
                     Path::new("/usr/bin/open"),
-                    &["-g", "-j", "-b", BUNDLE_ID, "--args", ASK_HOST_FLAG],
+                    &["-g", "-b", BUNDLE_ID, "--args", ASK_HOST_FLAG],
                 );
             }
             spawn_reaped(&program, &[ASK_HOST_FLAG])
@@ -353,7 +355,7 @@ pub fn spawn_ask_host() -> bool {
             if macos && !cfg!(debug_assertions) {
                 return spawn_reaped(
                     Path::new("/usr/bin/open"),
-                    &["-g", "-j", "-b", BUNDLE_ID, "--args", ASK_HOST_FLAG],
+                    &["-g", "-b", BUNDLE_ID, "--args", ASK_HOST_FLAG],
                 );
             }
             false

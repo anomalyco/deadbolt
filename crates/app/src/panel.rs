@@ -83,10 +83,39 @@ impl App {
         self.panel.as_ref().map(|p| p.phase)
     }
 
+    pub(crate) fn panel_hidden(&self) -> bool {
+        self.panel_phase() == Some(Phase::Hidden)
+    }
+
     /// The panel takes no picks: its copy's confirmation shows, or the card
     /// is leaving or gone. Only Escape acts.
     pub(crate) fn panel_inert(&self) -> bool {
         self.panel_phase().is_some_and(|p| p != Phase::Open)
+    }
+
+    /// Whether the panel processes a streamed daemon `Change`. Confirming or
+    /// fading out, it follows only a lock or stop; hidden, it also tracks
+    /// status-only changes (never fetching or holding items) so its next
+    /// summon opens on the right screen without flashing `Connecting`.
+    pub(crate) fn panel_accepts_change(&self, change: &deadbolt_proto::daemon::Change) -> bool {
+        use deadbolt_proto::daemon::Change;
+        match self.panel_phase() {
+            Some(Phase::Copied { .. } | Phase::Closing { .. }) => {
+                matches!(change, Change::Locked | Change::Stopping)
+            }
+            Some(Phase::Hidden) => matches!(
+                change,
+                Change::Watching
+                    | Change::Resync
+                    | Change::Locked
+                    | Change::Unlocked
+                    | Change::Vaults
+                    | Change::Devices { .. }
+                    | Change::Update
+                    | Change::Stopping
+            ),
+            Some(Phase::Open) | None => true,
+        }
     }
 
     /// Summoned: open fresh and at rest, with no animation: check on the
@@ -136,6 +165,10 @@ impl App {
             return false;
         }
         panel.phase = Phase::Closing { until };
+        // Cancel any unanswered daemon Ask as soon as the close begins so the
+        // waiting CLI unblocks at once and an unlock update mid-fade cannot
+        // revive a dismissed card, while keeping `self.ask` mounted to fade out.
+        self.cancel_ask_id();
         self.close_palette();
         self.passphrase.clear();
         true
@@ -210,17 +243,18 @@ impl App {
 
     /// Summoned (`App::summon`), then placed under the pointer and in front.
     pub fn show_panel(&mut self, tx: &mut Tx) {
+        self.cancel_pending_ask();
         self.summon(tx);
         if let Some(windows) = &self.windows {
             windows.present_panel();
         }
     }
 
-    /// The global shortcut, registered on the panel's `App`: up if it's away,
-    /// away if it's up.
+    /// The global shortcut, registered on the panel's `App`: up if it's away
+    /// (or replacing an agent's `Ask` with the search panel), away if it's up.
     pub fn toggle_panel(&mut self, tx: &mut Tx) {
         match self.panel_phase() {
-            Some(Phase::Open | Phase::Copied { .. }) => self.dismiss(tx),
+            Some(Phase::Open | Phase::Copied { .. }) if self.ask.is_none() => self.dismiss(tx),
             Some(_) => self.show_panel(tx),
             None => self.open_panel(),
         }
@@ -228,12 +262,13 @@ impl App {
 
     /// ⇧⌘Space inside Deadbolt while it isn't registered globally
     /// (`App::shortcut_fallback`): the main window brings the panel up; the
-    /// panel closes.
+    /// panel closes (or swaps an `Ask` card for the normal search panel).
     pub(crate) fn panel_shortcut(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if !self.shortcut_fallback || !window::is_shortcut(ev) {
             return false;
         }
         match self.panel {
+            Some(_) if self.ask.is_some() => self.show_panel(tx),
             Some(_) => self.dismiss(tx),
             None => self.open_panel(),
         }
@@ -309,13 +344,17 @@ impl App {
         self.search_key(ev, tx)
     }
 
-    /// Escape in one of the panel's fields closes the panel, before the field
-    /// would take it to blur.
+    /// Escape in one of the panel's fields closes the panel (or denies a
+    /// locked `Ask`), before the field would take it to blur.
     pub(crate) fn panel_escape(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if self.panel.is_none() || ev.key != Key::Escape {
             return false;
         }
-        self.dismiss(tx);
+        if self.shown_ask().is_some() && !self.panel_inert() {
+            self.decide_ask(deadbolt_proto::daemon::AskDecision::Deny, tx);
+        } else {
+            self.dismiss(tx);
+        }
         true
     }
 

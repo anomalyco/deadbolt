@@ -1601,7 +1601,10 @@ fn a_locked_ask_waits_without_auto_unlocking() {
     let mut rt = runtime("ask-locked", true);
     assert!(shows(&rt, "Unlock to use OpenAI API"));
     assert!(shows(&rt, "OpenCode"), "who asked shows before the unlock");
-    assert!(shows(&rt, "Unlock with this Mac"));
+    assert!(
+        !shows(&rt, "Unlock with this Mac"),
+        "no duplicate unlock button in the body when the footer Unlock button handles it"
+    );
     assert!(
         !rt.state.should_auto_prompt_touch_id(),
         "an incoming Ask never auto-unlocks a locked vault"
@@ -1609,4 +1612,324 @@ fn a_locked_ask_waits_without_auto_unlocking() {
     assert_eq!(footer(&rt), "Unlock");
     press(&mut rt, Key::Escape);
     assert!(matches!(phase(&rt), Phase::Closing { .. }), "Esc denies it");
+}
+
+fn live_ask_prompt(id: &str) -> deadbolt_proto::daemon::AskPrompt {
+    deadbolt_proto::daemon::AskPrompt {
+        id: id.into(),
+        caller: "OpenCode".into(),
+        purpose: "Run changelog eval".into(),
+        service: "OpenAI API".into(),
+        vault: "AI".into(),
+        destination: "api.openai.com/v1".into(),
+        carried: "Bearer header".into(),
+        command: "python eval.py".into(),
+        expires_secs: 58,
+    }
+}
+
+/// Pressing ⇧⌘Space (`toggle_panel`, `show_panel`, or `panel_shortcut`) while an
+/// `Ask` is open — or fading out after an answer — cancels any unanswered `Ask`
+/// once and opens the normal search panel fresh and at rest.
+#[test]
+fn shortcut_and_show_panel_cancel_and_clear_pending_ask_in_every_phase() {
+    use deadbolt_proto::daemon::AskDecision;
+
+    // 1. Live Ask open -> `toggle_panel` cancels it and opens normal search.
+    let mut rt = runtime("ask-broker", true);
+    let items = rt.state.items.clone();
+    let (daemon, jobs, _replies) = Daemon::scripted();
+    rt.state.daemon = daemon;
+    rt.update(|s, _| s.ask.as_mut().unwrap().id = Some("ask-open".into()));
+    rt.frame(FRAME);
+
+    rt.update(|s, tx| s.toggle_panel(tx));
+    rt.frame(FRAME);
+    answer_list(&mut rt, &items);
+    rt.frame(FRAME);
+
+    let decisions: Vec<_> = jobs
+        .try_iter()
+        .filter_map(|j| match j {
+            Job::AskDecide { id, decision } => Some((id, decision)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        decisions,
+        vec![("ask-open".to_owned(), AskDecision::Cancel)],
+        "⇧⌘Space cancels the open Ask without a deny cooldown"
+    );
+    assert!(rt.state.ask.is_none());
+    assert_eq!(phase(&rt), Phase::Open);
+    assert!(rt.state.search.focused);
+    assert!(!shows(&rt, "Use OpenAI API"));
+    assert!(shows(&rt, "Cloudflare"));
+
+    // 2. Answered Ask fading out in `Phase::Closing` -> `toggle_panel` clears
+    //    the residual `self.ask` without sending a second decision and opens search.
+    let mut rt = runtime("ask-broker", true);
+    let (daemon, jobs, _replies) = Daemon::scripted();
+    rt.state.daemon = daemon;
+    rt.update(|s, _| s.ask.as_mut().unwrap().id = Some("ask-closing".into()));
+    rt.frame(FRAME);
+
+    press(&mut rt, Key::Enter);
+    assert!(matches!(phase(&rt), Phase::Closing { .. }));
+    let first: Vec<_> = jobs
+        .try_iter()
+        .filter_map(|j| match j {
+            Job::AskDecide { id, decision } => Some((id, decision)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        first,
+        vec![("ask-closing".to_owned(), AskDecision::AllowOnce)]
+    );
+
+    rt.update(|s, tx| s.toggle_panel(tx));
+    rt.frame(FRAME);
+    answer_list(&mut rt, &items);
+    rt.frame(FRAME);
+
+    let extra: Vec<_> = jobs
+        .try_iter()
+        .filter(|j| matches!(j, Job::AskDecide { .. }))
+        .collect();
+    assert!(extra.is_empty(), "no duplicate decision on reopen");
+    assert!(rt.state.ask.is_none());
+    assert_eq!(phase(&rt), Phase::Open);
+    assert_eq!(find(&rt, "card").unwrap().1, 1.0, "reopened at rest");
+    assert!(rt.state.search.focused);
+    assert!(!shows(&rt, "Use OpenAI API"));
+}
+
+/// While `ask-locked` has keyboard focus inside the passphrase field, pressing
+/// `Esc` must dispatch `AskDecision::Deny` (not `Cancel`) and wipe the field.
+#[test]
+fn locked_ask_escape_from_focused_passphrase_sends_deny_not_cancel() {
+    use deadbolt_proto::daemon::AskDecision;
+
+    let mut rt = runtime("ask-locked", true);
+    let (daemon, jobs, _replies) = Daemon::scripted();
+    rt.state.daemon = daemon;
+    rt.update(|s, _| {
+        if let Some(st) = &mut s.status {
+            st.quick_unlock_ready = false;
+            st.touch_id_ready = false;
+        }
+        s.ask.as_mut().unwrap().id = Some("ask-locked-1".into());
+        s.passphrase.focused = true;
+    });
+    frames(&mut rt, 2);
+    assert!(rt.has_secure_focus());
+
+    for c in "hunt".chars() {
+        rt.key(key(Key::Text(c.into())));
+    }
+    rt.frame(FRAME);
+    assert_eq!(rt.state.passphrase.text, "hunt");
+
+    press(&mut rt, Key::Escape);
+    assert!(matches!(phase(&rt), Phase::Closing { .. }));
+    assert!(rt.state.passphrase.text.is_empty());
+
+    let decisions: Vec<_> = jobs
+        .try_iter()
+        .filter_map(|j| match j {
+            Job::AskDecide { id, decision } => Some((id, decision)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        decisions,
+        vec![("ask-locked-1".to_owned(), AskDecision::Deny)],
+        "Esc from the focused passphrase field denies the Ask"
+    );
+
+    frames(&mut rt, 30);
+    assert_eq!(phase(&rt), Phase::Hidden);
+    assert!(
+        !jobs.try_iter().any(|j| matches!(j, Job::AskDecide { .. })),
+        "hiding does not send a trailing Cancel after Deny"
+    );
+}
+
+/// Clicking away cancels the daemon `Ask` immediately (keeping the card's Ask
+/// view during its fade-out), and a late unlock update for that `id` cannot
+/// resurrect the dismissed card.
+#[test]
+fn clicking_away_from_ask_cancels_immediately_and_resists_late_updates() {
+    use deadbolt_proto::daemon::AskDecision;
+
+    let mut rt = runtime("ask-broker", true);
+    let (daemon, jobs, _replies) = Daemon::scripted();
+    rt.state.daemon = daemon;
+    rt.update(|s, _| s.ask.as_mut().unwrap().id = Some("ask-away".into()));
+    frames(&mut rt, 2);
+
+    rt.update(|s, tx| s.panel_focus(false, tx));
+    rt.frame(FRAME);
+    assert!(matches!(phase(&rt), Phase::Closing { .. }));
+    assert!(
+        shows(&rt, "Use OpenAI API"),
+        "Ask stays mounted while fading out"
+    );
+
+    let decisions: Vec<_> = jobs
+        .try_iter()
+        .filter_map(|j| match j {
+            Job::AskDecide { id, decision } => Some((id, decision)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        decisions,
+        vec![("ask-away".to_owned(), AskDecision::Cancel)],
+        "cancelled as soon as close starts, without waiting 300ms"
+    );
+
+    // An in-flight daemon update with the same id during the fade must be ignored.
+    let prompt = live_ask_prompt("ask-away");
+    rt.update(move |s, tx| s.summon_ask(prompt, tx));
+    rt.frame(FRAME);
+    assert!(
+        matches!(phase(&rt), Phase::Closing { .. }),
+        "stale unlock update for a dismissed Ask id does not reopen the card"
+    );
+    frames(&mut rt, 30);
+    assert_eq!(phase(&rt), Phase::Hidden);
+    assert!(rt.state.ask.is_none());
+
+    // `dismiss_ask` (`Change::AskGone`) also keeps the Ask view mounted during fade-out.
+    let mut rt = runtime("ask-broker", true);
+    rt.update(|s, _| s.ask.as_mut().unwrap().id = Some("ask-gone".into()));
+    frames(&mut rt, 2);
+    rt.update(|s, tx| s.dismiss_ask("ask-gone", tx));
+    rt.frame(FRAME);
+    assert!(matches!(phase(&rt), Phase::Closing { .. }));
+    assert!(
+        shows(&rt, "Use OpenAI API"),
+        "dismiss_ask fades the Ask card rather than snapping to search mid-fade"
+    );
+    frames(&mut rt, 30);
+    assert_eq!(phase(&rt), Phase::Hidden);
+    assert!(rt.state.ask.is_none());
+}
+
+/// Clicking `Allow once`, `Allow 15m`, and `Deny` in the Ask footer dispatches
+/// each corresponding `AskDecision`, and the Ask card shrink-wraps without dead
+/// bottom void.
+#[test]
+fn ask_footer_buttons_click_and_card_shrink_wraps_content() {
+    use deadbolt_proto::daemon::AskDecision;
+
+    let rt = runtime("ask-broker", true);
+    let card_rect = find(&rt, "card").expect("ask card").0;
+    assert!(
+        card_rect[3] < panel::SIZE.1 - panel::MARGIN * 2.0 - 40.0,
+        "Ask card uses compact intrinsic height instead of 400pt full height ({card_rect:?})"
+    );
+
+    for (target, expected) in [
+        ("footer-line", AskDecision::AllowOnce),
+        ("h-session", AskDecision::AllowSession),
+        ("h-deny", AskDecision::Deny),
+    ] {
+        let mut rt = runtime("ask-broker", true);
+        let (daemon, jobs, _replies) = Daemon::scripted();
+        rt.state.daemon = daemon;
+        rt.update(|s, _| s.ask.as_mut().unwrap().id = Some(format!("ask-{target}")));
+        frames(&mut rt, 2);
+
+        let (r, _) = find(&rt, target).unwrap_or_else(|| panic!("missing {target}"));
+        let (x, y) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(FRAME);
+
+        let decisions: Vec<_> = jobs
+            .try_iter()
+            .filter_map(|j| match j {
+                Job::AskDecide { id, decision } => Some((id, decision)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(decisions, vec![(format!("ask-{target}"), expected)]);
+        assert!(matches!(phase(&rt), Phase::Closing { .. }));
+    }
+}
+
+/// While hidden from launch (e.g. `--ask-host` or before first summon), the
+/// panel tracks daemon status changes without fetching items, so its first
+/// summon opens directly on `Screen::Vault` with search focused and no
+/// `Starting Deadbolt…` flash.
+#[test]
+fn hidden_panel_tracks_status_without_fetching_items_or_flashing_connecting() {
+    let status = runtime("empty", true).state.status.clone().unwrap();
+    let (daemon, jobs, replies) = Daemon::scripted();
+    let mut app = App::panel(daemon);
+    app.panel.as_mut().unwrap().phase = Phase::Hidden;
+    assert_eq!(app.screen, Screen::Connecting);
+
+    let mut rt = Runtime::new(
+        app,
+        panel::view::panel,
+        panel::SIZE,
+        Env {
+            system_dark: true,
+            scale: 1.0,
+        },
+    );
+    rt.poll = Some(|s, now, tx| s.poll(now, tx));
+    rt.on_key = Some(|s, ev, tx| s.panel_key(ev, tx));
+    rt.frame(0.0);
+
+    replies.send(Done::Changed(Change::Watching)).unwrap();
+    frames(&mut rt, 2);
+    let sent: Vec<_> = jobs.try_iter().collect();
+    assert!(sent.iter().any(|j| matches!(j, Job::Status)));
+    assert!(
+        !sent
+            .iter()
+            .any(|j| matches!(j, Job::List { .. } | Job::Get { .. }))
+    );
+
+    replies.send(Done::Status(Some(status))).unwrap();
+    frames(&mut rt, 2);
+    assert_eq!(rt.state.screen, Screen::Vault);
+    assert!(
+        rt.state.items.is_empty(),
+        "still holds no items while hidden"
+    );
+    assert!(!rt.state.search.focused, "unfocused while hidden");
+
+    rt.update(|s, tx| s.summon(tx));
+    rt.frame(FRAME);
+    assert_eq!(phase(&rt), Phase::Open);
+    assert!(rt.state.search.focused, "search focused on frame 0");
+    assert!(!shows(&rt, "Starting Deadbolt…"));
+    assert!(
+        jobs.try_iter().any(|j| matches!(j, Job::List { .. })),
+        "summon immediately requests the list without an extra round-trip"
+    );
+}
+
+/// Clicking a field row in the quick panel's item inspector copies that field
+/// and confirms without stealing focus from the search box.
+#[test]
+fn clicking_a_field_row_in_panel_copies_that_field_and_confirms() {
+    let mut rt = runtime("empty", true);
+    let clip = share_clipboard([&mut rt, &mut runtime("empty", true)]);
+    frames(&mut rt, 4);
+
+    let (r, _) = find(&rt, "field-username").expect("username row");
+    let (x, y) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(FRAME);
+
+    assert_eq!(board(&clip).as_deref(), Some("sam@example.com"));
+    assert!(matches!(phase(&rt), Phase::Copied { .. }));
 }
