@@ -90,7 +90,8 @@ const CLUES: Array<[FormRole, RegExp]> = ([
   ["family-name", /\b(last ?name|surname|family ?name|lname|last|nachname|familienname|nom de famille|nom(?! complet)|apellidos?|cognome|achternaam|sobrenome|фамилия)\b/],
   ["honorific-prefix", /\b(salutation|honorific|anrede|civilite|tratamiento|prefix)\b/],
   ["address-line3", /\b(address ?(line)? ?3|address3|addr3|street3)\b/],
-  ["address-line2", /\b(address ?(line)? ?2|address2|addr2|street2|apt|apartment|suite|unit|flat|floor|building|adresszusatz|complemento|complement( d adresse)?|piso)\b/],
+  // A second street line by its number, by what it holds (a unit), or by how forms word it: "Address continued", "Additional address", "c/o".
+  ["address-line2", /\b(address ?(line)? ?(2|two)|address2|addr ?2|street ?(address ?)?(2|two)|line ?(2|two)|second ?(address ?|street ?)?line|(address|addr|street|line) ?(continued|continuation|contd?)|(additional|secondary|extra) (street ?)?address|care of|c ?\/ ?o|apt|apartment|suite|unit|flat|floor|building|adresszusatz|complemento|complement( d adresse)?|piso)\b/],
   ["address-line1", /\b(address ?(line)? ?1|address1|addr1|street1|street( address)?|address|strasse|stra[sß]e und hausnummer|calle|rue|straat|direccion|adresse|indirizzo|endereco|住所|地址|адрес)\b/],
   ["postal-code", /\b(zip( ?code)?|postal( ?code)?|post ?code|postcode|plz|postleitzahl|codigo postal|code postal|cep|cap|郵便番号|邮编|индекс)\b/],
   ["address-level2", /\b(city|town|suburb|locality|ort|stadt|ciudad|ville|citta|localidad|cidade|plaats|市区町村|城市|город)\b/],
@@ -246,7 +247,9 @@ export function scanForms(source: ScanSource = openRoots()): FormField[] {
   // After the selects: an expiry in month and year dropdowns counts.
   notACard(found, graph)
   outOfContext(found, graph)
-  const fields = sectionsOf(found.filter((c): c is Candidate & { role: FormRole } => c.role !== null))
+  const detected = found.filter((c): c is Candidate & { role: FormRole } => c.role !== null)
+  consecutiveAddressLines(detected)
+  const fields = sectionsOf(detected)
   // One lone box guessed from its text (a newsletter's email, a phone
   // number on its own) isn't an address form; one the site marked is.
   const tokened = new Set(found.filter((c) => autocompleteRole(c.el) !== null).map((c) => c.el))
@@ -389,6 +392,37 @@ function contextSection(el: Element): string {
     if (node === form) break
   }
   return ""
+}
+
+/** Words that say which address a box is for: a box that names one its neighbour doesn't is another address. */
+const ADDRESS_KIND = w(/\b(home|work|office|business|company|billing|bill to|invoice|shipping|ship to|delivery|deliver to|mailing|postal|physical|residential|permanent|temporary|current|previous|former|prior|old|new|alternate|alternative|other|legal|registered|school|campus)\b/)
+const ADDRESS_KINDS = new RegExp(ADDRESS_KIND.source, "gu")
+const addressKinds = (c: Candidate) => new Set((c.display + c.code).match(ADDRESS_KINDS) ?? [])
+
+/**
+ * Street lines one after the other are one address's lines. A box whose
+ * text only says "address" ("Address (optional)", a second box under one
+ * "Street address" label) right after an address's first or second line,
+ * with no other detected field between them, in the same form and the same
+ * shipping or billing block, is that address's next line: left as a first
+ * line, it would start a new section (see sectionsOf) and cut the address
+ * off from its own city, state and postal code. Only a role guessed from
+ * text is changed, never one the site marked by autocomplete, and never a
+ * box that names another address than the one before ("Home address", then
+ * "Work address"). Two address blocks have a city or postal code between
+ * their streets, and stay two.
+ */
+function consecutiveAddressLines(found: Array<Candidate & { role: FormRole }>) {
+  for (let i = 1; i < found.length; i++) {
+    const prev = found[i - 1]
+    const c = found[i]
+    if (c.role !== "address-line1" || (prev.role !== "address-line1" && prev.role !== "address-line2")) continue
+    if (!(c.el instanceof HTMLInputElement) || autocompleteRole(c.el) !== null || formOf(c.el) !== formOf(prev.el)) continue
+    if ((tokenSection(c.el) || contextSection(c.el)) !== (tokenSection(prev.el) || contextSection(prev.el))) continue
+    const before = addressKinds(prev)
+    if ([...addressKinds(c)].some((kind) => !before.has(kind))) continue
+    c.role = prev.role === "address-line1" ? "address-line2" : "address-line3"
+  }
 }
 
 /**

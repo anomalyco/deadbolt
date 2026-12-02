@@ -8,7 +8,8 @@ DEADBOLT_FAKE_FILL_DELAY holds each fill reply for that many seconds
 (DEADBOLT_FAKE_LIST_DELAY each list reply), and
 DEADBOLT_FAKE_SIGNIN adds "Sign in with Google" logins, and
 DEADBOLT_FAKE_GOOGLE lists three Google logins instead of its own, and
-DEADBOLT_FAKE_KEYLOGIN adds a login with no username. Saves
+DEADBOLT_FAKE_KEYLOGIN adds a login with no username, and
+DEADBOLT_FAKE_ONE_LINE adds an identity with its address on one line. Saves
 are checked against the spec's title and URL rules. Generated passwords are held per
 origin, as the daemon holds them: candidates until generate-keep, then
 pending, and check and save resolve only pending ones. Fields that allow
@@ -59,6 +60,12 @@ FORM_VALUES = {
     VISA: {"number": "4242424242424242", "cvv": "123", "expiry": "2028-08", "cardholder": "Alex Mercer", "brand": "Visa"},
 }
 VALUES = {REF1: {"username": "alex@acme.test", "password": "correct horse", "totp": "492039"}, REF2: {"username": "admin", "password": "hunter2"}}
+# DEADBOLT_FAKE_ONE_LINE=1 adds "Mailing", an identity that keeps its whole
+# address in its first line, as one typed into a single box is saved.
+if os.environ.get("DEADBOLT_FAKE_ONE_LINE"):
+    MAILING = "c" * 64 + ":" + "4" * 32
+    IDENTITIES.append({"ref": MAILING, "title": "Mailing", "summary": "Alex Mercer · 123 Main St, Apt 4, Brooklyn, NY, 11201, United States"})
+    FORM_VALUES[MAILING] = {"given-name": "Alex", "family-name": "Mercer", "address-line1": "123 Main St, Apt 4, Brooklyn, NY, 11201, United States"}
 # DEADBOLT_FAKE_USERNAME and DEADBOLT_FAKE_PASSWORD replace the first login's
 # values (corpus/sweep.ts, on real sites).
 if os.environ.get("DEADBOLT_FAKE_USERNAME"):

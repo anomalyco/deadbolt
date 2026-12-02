@@ -4,8 +4,9 @@
 // these its helpers.
 //
 // The e2e logins are the fake host's: alex@acme.test ("correct horse", with
-// a one-time code) and admin ("hunter2"); the identity "Home" and the card
-// "Personal Visa".
+// a one-time code) and admin ("hunter2"); the identities "Home" and "Work",
+// the card "Personal Visa", and for the pages that pick it "Mailing", an
+// identity with its whole address on one line.
 
 import type { BrowserContext, Frame, Page, Worker } from "playwright-core"
 import { BACKUP_CODES, EMAIL_CODE, PAGES, SMS_CODE, type Account } from "./site"
@@ -20,7 +21,8 @@ export interface Harness<R extends GauntletRun> {
   /** http://localhost:<port> */
   site: string
   port: number
-  launch(options?: { record?: string; scale?: number }): Promise<R>
+  /** `oneLine`: the vault also lists "Mailing", an identity that keeps its whole address in its first line. */
+  launch(options?: { record?: string; scale?: number; oneLine?: boolean }): Promise<R>
   close(run: R): Promise<void>
   check(ok: boolean, what: string): boolean
   settled(menu: Frame): Promise<void>
@@ -686,6 +688,43 @@ export function gauntletScenarios<R extends GauntletRun>(h: Harness<R>): { scena
       await c.page.click("#submit")
       c.ok(!!(await wait("saved", async () => (await c.page.locator("#result[data-ok]").count()) > 0)), "and the form submits")
     },
+    "mailing-address-continued": async (c) => {
+      const FIELDS = ["#first", "#last", "#street", "#street-more", "#city", "#country", "#state", "#zip"]
+      // Twice: an identity with its address in parts, then one that keeps the whole address in its first line.
+      for (const [title, how] of [["Home", "an identity with its address in parts"], ["Mailing", "an identity with its whole address on one line"]]) {
+        await c.page.goto(g("mailing-address-continued"))
+        c.ok(!(await c.page.isVisible("#street")), "the mailing address is hidden until Paper check is chosen")
+        await c.page.click("#pay-check")
+        await c.page.waitForSelector("#street", { state: "visible" })
+        c.ok((await c.page.locator("#state option").count()) === 1 && (await value(c.page, "#state")) === "0", "the state list holds only its Select placeholder, value 0")
+        c.ok(await pickForm(c, "#street", title), `one pick of ${how} fills`)
+        c.ok(await filledWith(c.page, "#state", "32", 5000), "the state is chosen once the country's states load, by its code in \"NY - New York\"")
+        const got = await Promise.all(FIELDS.map((s) => value(c.page, s)))
+        c.ok(JSON.stringify(got) === JSON.stringify(["Alex", "Mercer", "123 Main St", "Apt 4", "Brooklyn", "US", "32", "11201"]), `all eight fields, the unit in the Continued line (${got.join(" | ")})`)
+        c.ok(got[2].length <= 40 && got[3].length <= 40, `neither street line is over its 40 characters (${got[2].length}, ${got[3].length})`)
+        await c.page.click("#submit")
+        const saved = await wait("saved", async () => (await c.page.locator("#result[data-ok], #error").count()) > 0)
+        c.ok(!!saved && (await c.page.locator("#result[data-ok]").count()) > 0, `and the page takes it (${(await c.page.locator("#error").textContent({ timeout: 500 }).catch(() => "")) || "no error"})`)
+      }
+    },
+    "address-optional-line": async (c) => {
+      await c.page.goto(g("address-optional-line"))
+      const SHIP = ["#ship-street", "#ship-street-b", "#ship-city", "#ship-state", "#ship-zip"]
+      const BILL = ["#bill-street", "#bill-city", "#bill-state", "#bill-zip"]
+      const read = (sels: string[]) => Promise.all(sels.map((s) => value(c.page, s)))
+      c.ok(await pickForm(c, "#ship-street", "Home"), "one pick on the shipping street fills")
+      let ship = await read(SHIP)
+      c.ok(JSON.stringify(ship) === JSON.stringify(["123 Main St", "Apt 4", "Brooklyn", "NY", "11201"]), `both street lines and the rest of the shipping address (${ship.join(" | ")})`)
+      let bill = await read(BILL)
+      c.ok(bill.every((v) => !v), `the billing address gets 0 bytes (${bill.join(" | ")})`)
+      c.ok(await pickForm(c, "#bill-street", "Work"), "a pick on the billing street fills")
+      bill = await read(BILL)
+      c.ok(JSON.stringify(bill) === JSON.stringify(["1 Market St", "San Francisco", "CA", "94105"]), `the billing address, from another identity (${bill.join(" | ")})`)
+      ship = await read(SHIP)
+      c.ok(JSON.stringify(ship) === JSON.stringify(["123 Main St", "Apt 4", "Brooklyn", "NY", "11201"]), `and the shipping address is as it was (${ship.join(" | ")})`)
+      await c.page.click("#submit")
+      c.ok(!!(await wait("saved", async () => (await c.page.locator("#result[data-ok]").count()) > 0)), "and the form submits")
+    },
     "spa-shell-save": async (c) => {
       await c.page.goto(g("spa-shell-save"))
       await reported(c.run, "/gauntlet/spa-shell-save")
@@ -747,7 +786,8 @@ export function gauntletScenarios<R extends GauntletRun>(h: Harness<R>): { scena
     const only = process.env.GAUNTLET_PAGES?.split(",").filter(Boolean)
     const slugs = only ? all.filter((s) => only.includes(s)) : all
     if (!slugs.length) return
-    const run = await h.launch(h.video ? { record: h.video, scale: 1 } : {})
+    // The one-line identity is listed only for the pages that pick it: every other menu is as it was.
+    const run = await h.launch({ ...(h.video ? { record: h.video, scale: 1 } : {}), oneLine: slugs.includes("mailing-address-continued") })
     try {
       for (const slug of slugs) {
         const page = await run.context.newPage()
@@ -805,6 +845,6 @@ export function gauntletScenarios<R extends GauntletRun>(h: Harness<R>): { scena
   if (missing.length) throw new Error(`gauntlet pages without a scenario: ${missing.join(", ")}`)
   return {
     scenarios: Object.fromEntries(Object.entries(units).map(([name, slugs]) => [name, () => runPages(slugs)])),
-    cost: { gauntletSignIn: 38, gauntletCodes: 80, gauntletIdentity: 19, gauntletDom: 52, gauntletDom2: 50, gauntletFlows: 55, gauntletTraps: 95 },
+    cost: { gauntletSignIn: 38, gauntletCodes: 80, gauntletIdentity: 19, gauntletDom: 52, gauntletDom2: 50, gauntletFlows: 55, gauntletTraps: 115 },
   }
 }

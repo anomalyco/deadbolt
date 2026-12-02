@@ -4,7 +4,9 @@
 // concealed inputs (the ACSAC 2024 concealment tricks), decoy fields that are
 // no sign-in at all, a checkout whose fields all sit below the fold, code
 // boxes that take a code only as a paste, a card form behind a strict mask,
-// and a single-page app that signs in without a page load.
+// a single-page app that signs in without a page load, a mailing address
+// revealed by a radio button whose second line is "… Continued" and whose
+// states load after the country, and two street boxes with one label.
 // Every account, code and answer here is made up.
 
 import type { Account, PageInfo } from "./site"
@@ -18,6 +20,8 @@ export const TRAP_PAGES: PageInfo[] = [
   { slug: "below-fold-checkout", group: "Traps", title: "Checkout below the fold", blurb: "Shipping address and card under a tall summary." },
   { slug: "paste-otp-boxes", group: "Traps", title: "Paste-only code boxes", blurb: "Six boxes that turn a written digit down and take the code only as a paste." },
   { slug: "masked-card", group: "Traps", title: "Strictly masked card", blurb: "Card number and expiry masks that take a character at a time." },
+  { slug: "mailing-address-continued", group: "Traps", title: "Mailing address behind a radio button", blurb: "“Address Continued”, 40 characters a line, states by number after the country." },
+  { slug: "address-optional-line", group: "Traps", title: "Two street boxes, one label", blurb: "“Street Address (optional)”, then a billing address in the same form." },
   { slug: "spa-shell-save", group: "Traps", title: "Single-page sign-in", blurb: "No page load: the form goes and an avatar menu shows. No Sign out link." },
 ]
 
@@ -261,7 +265,72 @@ document.getElementById("f").addEventListener("submit",async(e)=>{e.preventDefau
         strictMaskScript,
       )
     },
+    // A payout form as claims and benefits sites draw one: the mailing
+    // address shows only once "Paper check" is chosen; its second street
+    // line is "… Continued" (no number, no autocomplete); both street lines
+    // take 40 characters at most; and the state list holds only
+    // <option value="0">Select</option> until the country is chosen, then
+    // loads options with the site's own numbers for values.
+    "mailing-address-continued": async (req, _u, _r, form) => {
+      const slug = "mailing-address-continued"
+      const STATES: Record<string, Array<[number, string]>> = {
+        CA: [[60, "ON - Ontario"], [61, "QC - Quebec"]],
+        US: [[5, "CA - California"], [32, "NY - New York"], [43, "TX - Texas"], [47, "WA - Washington"]],
+      }
+      if (req.method === "POST") {
+        const f = await form()
+        const long = ["street", "street_more"].filter((n) => (f[n] ?? "").length > 40)
+        const missing = ["first", "last", "street", "city", "zip"].filter((n) => !f[n]?.trim())
+        const state = (STATES[f.country] ?? []).find(([v]) => String(v) === f.state)
+        const error = f.method !== "check" ? "Choose Paper check." : long.length ? `${long.join(", ")}: too many characters` : missing.length || !state ? `Required: ${[...missing, ...(state ? [] : ["state"])].join(", ")}` : ""
+        if (error) return h("Payment method", `<h1>Payment method</h1><p class="error" id="error" role="alert">${esc(error)}</p><p class="muted"><a href="${url(slug)}">Back</a></p>`, slug)
+        const rows = Object.entries({ ...f, state: state![1] }).map(([n, v]) => `<tr><td class="muted">${esc(n)}</td><td>${esc(v)}</td></tr>`).join("")
+        return h("Saved", `<div class="result" id="result" data-ok="1"><h1>Saved</h1><table>${rows}</table></div>`, slug)
+      }
+      return h(
+        "Payment method",
+        `<h1>Payment method</h1><p class="lede">How would you like to be paid?</p><form method="post" action="${url(slug)}" novalidate>
+          <label><input type="radio" name="method" value="deposit" id="pay-deposit" checked> Direct deposit</label>
+          <label><input type="radio" name="method" value="check" id="pay-check"> Paper check</label>
+          <div id="mailing" style="display:none"><h2 style="font-size:15px;margin:16px 0 0">Where should we mail it?</h2>
+          <label for="first">*First Name</label><input id="first" name="first">
+          <label for="last">*Last Name</label><input id="last" name="last">
+          <label for="street">*Current Address</label><input id="street" name="street" maxlength="40">
+          <label for="street-more">Current Address Continued</label><input id="street-more" name="street_more" maxlength="40">
+          <label for="city">*City</label><input id="city" name="city">
+          <label for="country">*Country</label><select id="country" name="country"><option value="0">Select</option><option value="CA">Canada</option><option value="US">United States</option></select>
+          <label for="state">*State</label><select id="state" name="state"><option value="0">Select</option></select>
+          <label for="zip">*Zip Code</label><input id="zip" name="zip"></div>
+          <button type="submit" id="submit">Continue</button></form>`,
+        slug,
+        `const STATES=${JSON.stringify(STATES)};const c=document.getElementById("country"),s=document.getElementById("state"),m=document.getElementById("mailing")
+for(const r of document.querySelectorAll("input[name=method]"))r.addEventListener("change",()=>{m.style.display=document.getElementById("pay-check").checked?"":"none"})
+c.addEventListener("change",()=>{s.innerHTML='<option value="0">Select</option>';const chosen=c.value;setTimeout(()=>{if(c.value!==chosen)return;s.innerHTML='<option value="0">Select</option>'+(STATES[chosen]||[]).map(([v,n])=>'<option value="'+v+'">'+n+'</option>').join("")},150)})`,
+      )
+    },
 
+    // Two street boxes one after the other with the same label, the second
+    // only "(optional)", and a billing address after the shipping one in
+    // the same form under headings alone: the first two are one address's
+    // lines, and the billing address is still its own.
+    "address-optional-line": async (req) => {
+      const slug = "address-optional-line"
+      if (req.method === "POST") return k.savedProfile(req, slug)
+      const block = (p: string, second: boolean) =>
+        `<label for="${p}-street">Street Address</label><input id="${p}-street" name="${p}_street">
+          ${second ? `<label for="${p}-street-b">Street Address (optional)</label><input id="${p}-street-b" name="${p}_street_b">` : ""}
+          <label for="${p}-city">City</label><input id="${p}-city" name="${p}_city">
+          <div class="row"><div><label for="${p}-state">State</label><select id="${p}-state" name="${p}_state"><option value="">State</option>${k.regions.map(([v, n]) => `<option value="${v}">${n}</option>`).join("")}</select></div>
+          <div><label for="${p}-zip">Postal Code</label><input id="${p}-zip" name="${p}_zip"></div></div>`
+      return h(
+        "Checkout",
+        `<h1>Checkout</h1><form method="post" action="${url(slug)}">
+          <h2 style="font-size:15px;margin:16px 0 0">Shipping address</h2>${block("ship", true)}
+          <h2 style="font-size:15px;margin:20px 0 0">Billing address</h2>${block("bill", false)}
+          <button type="submit" id="submit">Place order</button></form>`,
+        slug,
+      )
+    },
     // Signs in without a page load: a wrong password shows an alert and
     // clears the box; the right one swaps the form for an app shell whose
     // only sign of the account is an avatar menu.

@@ -1313,6 +1313,8 @@ interface LaunchOptions {
   keyLogin?: boolean
   /** "deny": the fake host turns down Touch ID for a card's number. */
   touchId?: string
+  /** The fake host adds "Mailing", an identity with its whole address in its first line. */
+  oneLine?: boolean
   /** http origins the browser treats as secure contexts, which WebAuthn needs. */
   secure?: string[]
 }
@@ -1358,6 +1360,7 @@ async function launch(options: LaunchOptions = {}): Promise<Run> {
       DEADBOLT_FAKE_GOOGLE: options.google ? "1" : "",
       DEADBOLT_FAKE_KEYLOGIN: options.keyLogin ? "1" : "",
       DEADBOLT_FAKE_TOUCHID: options.touchId ?? "",
+      DEADBOLT_FAKE_ONE_LINE: options.oneLine ? "1" : "",
       ...options.realHost,
     },
   })

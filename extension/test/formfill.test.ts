@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { approveForms, fillCheck, fillForm, offScreen, takeApproved, type FormsState } from "../src/content/formfill"
 import { formFieldInPlace, scanForms } from "../src/content/forms"
+import type { FormRole } from "../src/messages"
 
 // happy-dom does no layout: each element sits where its data-y says on a
 // page 800 px tall in view, scrolled by "scrolled"; data-x, data-w and data-h
@@ -249,5 +250,66 @@ describe("fields in a shadow root under the page's form", () => {
     const [f] = scanForms()
     document.body.append(document.getElementById("widget")!)
     expect(formFieldInPlace(f)).toBe(false)
+  })
+})
+
+// A payout form's mailing address, as claims and benefits sites draw it:
+// "… Continued" for the second street line, 40 characters a line, and a
+// state list that holds only <option value="0">Select</option> until the
+// country is chosen, then loads options whose values are the site's own numbers.
+describe("a mailing address with a continued line and states that load after the country", () => {
+  const STATES: Record<string, string> = { US: `<option value="5">CA - California</option><option value="32">NY - New York</option>`, CA: `<option value="60">ON - Ontario</option>` }
+  function mailing(countries = `<option value="CA">Canada</option><option value="US">United States</option>`) {
+    document.body.innerHTML = `<form>
+      <label for="first">*First Name</label><input id="first"><label for="last">*Last Name</label><input id="last">
+      <label for="street">*Current Address</label><input id="street" maxlength="40"><label for="more">Current Address Continued</label><input id="more" maxlength="40">
+      <label for="city">*City</label><input id="city">
+      <label for="country">*Country</label><select id="country"><option value="0">Select</option>${countries}</select>
+      <label for="state">*State</label><select id="state"><option value="0">Select</option></select>
+      <label for="zip">*Zip Code</label><input id="zip">
+    </form>`
+    const country = $("country") as unknown as HTMLSelectElement
+    const state = $("state") as unknown as HTMLSelectElement
+    country.addEventListener("change", () => {
+      state.innerHTML = `<option value="0">Select</option>`
+      const chosen = country.value
+      setTimeout(() => chosen === country.value && (state.innerHTML = `<option value="0">Select</option>${STATES[chosen] ?? ""}`), 150)
+    })
+  }
+  const all = () => ["first", "last", "street", "more", "city", "country", "state", "zip"].map((id) => $(id).value)
+  const ROLES: FormRole[] = ["given-name", "family-name", "address-line1", "address-line2", "address-level2", "country", "address-level1", "postal-code"]
+  const alex = { "given-name": "Alex", "family-name": "Mercer" }
+
+  test("an identity with its whole address on one line fills every part, the street within its 40 characters", async () => {
+    mailing()
+    const line = "123 Main St, San Francisco, CA, 94117, United States"
+    expect(line.length).toBeGreaterThan(40)
+    const { filled } = await fillForm(scanForms(), { ...alex, "address-line1": line }, () => true)
+    expect(all()).toEqual(["Alex", "Mercer", "123 Main St", "", "San Francisco", "US", "5", "94117"])
+    expect(filled.sort()).toEqual(ROLES.filter((r) => r !== "address-line2").sort())
+    expect(($("state") as unknown as HTMLSelectElement).selectedOptions[0].text).toBe("CA - California")
+  })
+
+  test("a unit in the line goes into the continued box", async () => {
+    mailing()
+    await fillForm(scanForms(), { ...alex, "address-line1": "123 Main St, Apt 4, Brooklyn, NY, 11201, United States" }, () => true)
+    expect(all()).toEqual(["Alex", "Mercer", "123 Main St", "Apt 4", "Brooklyn", "US", "32", "11201"])
+  })
+
+  test("an identity with its address in parts: the state is chosen once the country's states load", async () => {
+    mailing()
+    const { filled } = await fillForm(scanForms(), { ...alex, "address-line1": "123 Main St", "address-line2": "Apt 4", city: "Brooklyn", region: "NY", "postal-code": "11201", country: "US" }, () => true)
+    expect(all()).toEqual(["Alex", "Mercer", "123 Main St", "Apt 4", "Brooklyn", "US", "32", "11201"])
+    expect(filled.sort()).toEqual([...ROLES].sort())
+    expect(($("state") as unknown as HTMLSelectElement).selectedOptions[0].text).toBe("NY - New York")
+  })
+
+  test("with no country chosen there's no list to wait for: the state is left at once", async () => {
+    mailing(`<option value="CA">Canada</option>`)
+    const start = Date.now()
+    const { filled } = await fillForm(scanForms(), { ...alex, "address-line1": "123 Main St", city: "Brooklyn", region: "NY", "postal-code": "11201", country: "US" }, () => true)
+    expect(Date.now() - start).toBeLessThan(1500)
+    expect(filled).not.toContain("address-level1")
+    expect([$("country").value, $("state").value]).toEqual(["0", "0"])
   })
 })

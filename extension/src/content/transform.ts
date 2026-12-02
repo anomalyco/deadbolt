@@ -93,6 +93,28 @@ export function matchOption(el: HTMLSelectElement, wanted: string[]): string | u
   return opts.find((o) => wanted.some((w) => w.length > 2 && plain(o.text).trim().startsWith(w)))?.value
 }
 
+/**
+ * A region in a select whose values are the site's own numbers and whose
+ * text carries the code beside the name ("NY - New York", "New York (NY)"):
+ * the option that reads as exactly the two together, else the only option
+ * that holds the name as whole words ("State of New York"), or, for a
+ * region known only by its code, the only one that starts or ends with it.
+ * Two options that could be it give none.
+ */
+function regionOption(el: HTMLSelectElement, forms: string[]): string | undefined {
+  const opts = Array.from(el.options)
+    .filter((o) => !o.disabled)
+    .map((o) => ({ value: o.value, text: plain(o.text).trim() }))
+  const only = (found: typeof opts) => (found.length === 1 ? found[0].value : undefined)
+  if (forms.length > 1) {
+    const [code, name] = forms
+    return only(opts.filter((o) => o.text === `${code} ${name}` || o.text === `${name} ${code}`)) ?? only(opts.filter((o) => ` ${o.text} `.includes(` ${name} `)))
+  }
+  const [r] = forms
+  if (!r) return undefined
+  return r.length <= 3 ? only(opts.filter((o) => o.text.startsWith(`${r} `) || o.text.endsWith(` ${r}`))) : only(opts.filter((o) => ` ${o.text} `.includes(` ${r} `)))
+}
+
 // ---- Values per role -------------------------------------------------------------
 
 /** A full name's given and family names: all but the last word, and the last. */
@@ -219,7 +241,7 @@ export function valueFor(role: FormRole, el: FormControl, v: FormValues): string
     case "address-level1": {
       if (!v.region) return undefined
       const forms = regionForms(v.region, v.country ?? "")
-      if (select) return matchOption(select, forms)
+      if (select) return matchOption(select, forms) ?? regionOption(select, forms)
       // A two- or three-letter box takes the code.
       const len = maxLen(el)
       return len > 0 && len <= 3 && forms[0].length <= len ? forms[0].toUpperCase() : v.region

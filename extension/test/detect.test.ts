@@ -540,6 +540,73 @@ describe("identity and payment forms", () => {
     expect(c.section).not.toBe(a.section)
   })
 
+  test("a second street line by its wording, not only its number", () => {
+    // Between a city and a postal code, so only its own words can say what it is.
+    const roleOf = (label: string) => {
+      page(`<form><label for="a">City</label><input id="a"><label for="b">${label}</label><input id="b"><label for="c">ZIP</label><input id="c"></form>`, "/checkout")
+      return scanForms().find((f) => f.el.id === "b")?.role
+    }
+    const second = ["Current Address Continued", "Address (cont.)", "Address cont'd", "Street Address 2", "Address Line Two", "Second address line", "Line 2", "Mailing address 2", "Additional address information", "Secondary address", "Extra address details", "Care of", "C/O"]
+    expect(second.map((label) => [label, roleOf(label)])).toEqual(second.map((label) => [label, "address-line2"]))
+    // "Contact" and "Continue" aren't "cont."; an address that's merely somebody's is still a first line.
+    const first = ["Contact address", "Address to continue with", "Street address"]
+    expect(first.map((label) => [label, roleOf(label)])).toEqual(first.map((label) => [label, "address-line1"]))
+  })
+
+  // A payout form's mailing address: its second line is "… Continued", with no number anywhere and no autocomplete.
+  test("an address and its continued line are one section with their city, country, state and postal code", () => {
+    page(`<form>
+      <label for="fn">*First Name</label><input id="fn"><label for="ln">*Last Name</label><input id="ln">
+      <label for="st">*Current Address</label><input id="st" maxlength="40"><label for="more">Current Address Continued</label><input id="more" maxlength="40">
+      <label for="ci">*City</label><input id="ci">
+      <label for="co">*Country</label><select id="co"><option value="0">Select</option><option value="US">United States</option></select>
+      <label for="re">*State</label><select id="re"><option value="0">Select</option></select>
+      <label for="zp">*Zip Code</label><input id="zp">
+    </form>`, "/payment")
+    const fields = scanForms()
+    expect(fields.map((f) => f.role)).toEqual(["given-name", "family-name", "address-line1", "address-line2", "address-level2", "country", "address-level1", "postal-code"])
+    expect(new Set(fields.map((f) => f.section)).size).toBe(1)
+  })
+
+  test("street boxes one after the other are one address's lines", () => {
+    page(`<form>
+      <label for="a">Street Address</label><input id="a"><label for="b">Street Address (optional)</label><input id="b">
+      <label for="c">City</label><input id="c"><label for="d">Postal Code</label><input id="d">
+    </form>`, "/checkout")
+    let fields = scanForms()
+    expect(fields.map((f) => f.role)).toEqual(["address-line1", "address-line2", "address-level2", "postal-code"])
+    expect(new Set(fields.map((f) => f.section)).size).toBe(1)
+    // Three of them, the first marked by the site: the two guessed after it follow on.
+    page(`<form><label for="a">Address</label><input id="a" autocomplete="address-line1"><input id="b" name="address_b" aria-label="Address"><input id="c" name="address_c" aria-label="Address"><label for="d">City</label><input id="d"></form>`, "/checkout")
+    fields = scanForms()
+    expect(fields.map((f) => f.role)).toEqual(["address-line1", "address-line2", "address-line3", "address-level2"])
+    expect(new Set(fields.map((f) => f.section)).size).toBe(1)
+  })
+
+  test("two addresses in one form, each with its city and postal code, are still two sections", () => {
+    const block = (p: string, second: boolean) =>
+      `<label for="${p}a">Street Address</label><input id="${p}a">${second ? `<label for="${p}b">Street Address (optional)</label><input id="${p}b">` : ""}
+       <label for="${p}c">City</label><input id="${p}c"><label for="${p}s">State</label><input id="${p}s"><label for="${p}z">Postal Code</label><input id="${p}z">`
+    page(`<form><h2>Shipping address</h2>${block("s", true)}<h2>Billing address</h2>${block("b", false)}</form>`, "/checkout")
+    const fields = scanForms()
+    expect(fields.map((f) => f.role)).toEqual(["address-line1", "address-line2", "address-level2", "address-level1", "postal-code", "address-line1", "address-level2", "address-level1", "postal-code"])
+    const sections = [...new Set(fields.map((f) => f.section))]
+    expect(sections.length).toBe(2)
+    expect(fields.map((f) => sections.indexOf(f.section))).toEqual([0, 0, 0, 0, 0, 1, 1, 1, 1])
+  })
+
+  test("a street box that names another address, or that the site marked, is no second line", () => {
+    // Each address on one line: "Work address" isn't the home address's second line.
+    page(`<form><label for="n">Full name</label><input id="n"><label for="a">Home address</label><input id="a"><label for="b">Work address</label><input id="b"></form>`, "/profile")
+    expect(scanForms().map((f) => [f.el.id, f.role])).toEqual([["n", "name"], ["a", "address-line1"]])
+    page(`<form><input id="a" autocomplete="shipping address-line1"><input id="b" autocomplete="billing address-line1"></form>`, "/checkout")
+    expect(formRoles()).toEqual(["address-line1", "address-line1"])
+    page(`<form><input id="a" autocomplete="address-line1"><input id="b" autocomplete="address-line1"><input autocomplete="postal-code"></form>`, "/checkout")
+    const [a, b] = scanForms()
+    expect([a.role, b.role]).toEqual(["address-line1", "address-line1"])
+    expect(a.section).not.toBe(b.section)
+  })
+
   test("a card: number, expiry as one box, code, name on card", () => {
     page(`<form>
       <label for="n">Card number</label><input id="n" inputmode="numeric">
