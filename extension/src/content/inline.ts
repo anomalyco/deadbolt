@@ -94,6 +94,15 @@ let token: string | null = null
 /** Handed to the menu with its token; only this script can say "the user pressed ↓" over it. */
 let port: MessagePort | null = null
 let raf = 0
+/**
+ * While a corner surface rests (see position), how often it checks nothing
+ * covers it, and when it last did. Its frames still run every time.
+ */
+const IDLE_MS = 250
+let coveredAt = -Infinity
+/** The style position() last wrote, and the host's style as it read back after: unchanged, it isn't written again. */
+let wroteStyle = ""
+let readStyle = ""
 let menuHeight = 0
 /** The list's gap to its field, measured as it opens (see menuGap). */
 let gap = 0
@@ -224,6 +233,8 @@ function show(el: HTMLElement) {
  */
 function raise() {
   if (!host) return
+  // Checked again next frame, resting or not.
+  coveredAt = -Infinity
   if (++raises > MAX_RAISES) return closeMenu()
   show(host)
   if (!host.matches(":popover-open")) return closeMenu()
@@ -302,7 +313,7 @@ function position() {
   lastTarget = to
   const at = gridBox(to, offset)
   written = at
-  host.style.cssText = important({
+  const style = important({
     all: "initial",
     // Undoes a CSS zoom the page put on an element the host is in (<html>,
     // or the field's dialog): zoom multiplies down the tree, top layer or
@@ -324,12 +335,34 @@ function position() {
     // buttons, and nothing of it is the user's to press.
     ...(closing || curtain?.on ? { "pointer-events": "none" } : {}),
   })
-  guard.afterStyleWrite()
+  // Written again only when it would change: what this frame wants differs,
+  // or the page restyled the host since (its style no longer reads back as ours).
+  const write = style !== wroteStyle || host.style.cssText !== readStyle
+  if (write) {
+    host.style.cssText = style
+    wroteStyle = style
+    readStyle = host.style.cssText
+  }
+  // The page wrote too, inside our assignment (an upgraded host's
+  // attributeChangedCallback, even one that removes the style): forget what
+  // was written, so the next frame writes again whatever it reads back.
+  if (!guard.afterStyleWrite() && write) wroteStyle = ""
   // While it fades out it lets clicks through (and anything under it would
   // read as a cover): only a surface still in use goes back on top. The
   // tuck's padded box covers the field round it by design, so it never
   // counts as covered while it plays.
-  if (!closing && !held && !curtain?.on && covered(host)) raise()
+  if (!closing && !held && !curtain?.on) {
+    // A corner surface that has landed, with nothing moving, rests: nothing
+    // is written, and it hit-tests itself every IDLE_MS instead of every
+    // frame. Its frame is still asked for every time, so it keeps its place
+    // ahead of any frame the page asks for later.
+    const resting = !write && !anchor && !anchorBox && !reveal && Object.values(offset).every((s) => s.done)
+    const now = performance.now()
+    if (!resting || now - coveredAt >= IDLE_MS) {
+      coveredAt = now
+      if (covered(host)) raise()
+    }
+  }
   if (host) raf = requestAnimationFrame((time) => inFrame(time, position))
 }
 
@@ -667,6 +700,8 @@ function flushRetiring() {
 
 export function closeMenu(refocus = false, dismissed = false) {
   cancelAnimationFrame(raf)
+  wroteStyle = readStyle = ""
+  coveredAt = -Infinity
   clearTimeout(curtain?.timer)
   curtain = null
   lift = false

@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test"
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test"
 import { FILL_MENU, fillCommand, fillMenuClicked, listenFillDoors } from "../src/bg/doors"
 import { scanPage, type Field } from "../src/content/detect"
 import type { FormField } from "../src/content/forms"
@@ -441,5 +441,88 @@ describe("scanning before a menu opens", () => {
     } finally {
       scans.stop()
     }
+  })
+})
+
+describe("a corner surface at rest", () => {
+  // Frames stepped by hand, 50 ms apart on a clock of the test's own: no
+  // wall-clock waits, and exactly as many frames as asked for.
+  /** What this describe replaces, as the file's own setup left it (see beforeAll), put back after each test. */
+  let real: { raf: typeof requestAnimationFrame; cancel: typeof cancelAnimationFrame; now: () => number; hit: typeof document.elementFromPoint }
+  let queued = new Map<number, FrameRequestCallback>()
+  let next = 0
+  let clock = 0
+  /** Who each frame callback that ran was: Deadbolt's, or the page's own. */
+  let ran: string[] = []
+  let page: FrameRequestCallback | null = null
+  const step = (n = 1) => {
+    for (let i = 0; i < n; i++) {
+      clock += 50
+      const due = [...queued.values()]
+      queued = new Map()
+      for (const cb of due) {
+        ran.push(cb === page ? "page" : "deadbolt")
+        cb(clock)
+      }
+    }
+  }
+
+  beforeEach(() => {
+    real = { raf: globalThis.requestAnimationFrame, cancel: globalThis.cancelAnimationFrame, now: performance.now, hit: document.elementFromPoint }
+    queued = new Map()
+    ran = []
+    page = null
+    clock = 10_000
+    globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => (queued.set(++next, cb), next)) as typeof requestAnimationFrame
+    globalThis.cancelAnimationFrame = ((id: number) => void queued.delete(id)) as typeof cancelAnimationFrame
+    performance.now = () => clock
+  })
+
+  afterEach(() => {
+    closeMenu()
+    globalThis.requestAnimationFrame = real.raf
+    globalThis.cancelAnimationFrame = real.cancel
+    performance.now = real.now
+    document.elementFromPoint = real.hit
+  })
+
+  /** Opens the offer (`type`) and gives it its first size: it lands there at once. */
+  async function landed(type: "db:surface" | "db:signin-offer", token: string): Promise<HTMLElement> {
+    expect(await toContent({ type, token } as ToContent)).toBe(true)
+    expect(await toContent({ type: "db:resize-menu", token, height: 44, width: 200 })).toBe(true)
+    return menuHost()!
+  }
+
+  test("writes nothing and hit-tests itself every 250 ms, still asking for every frame; a page restyle is put back by the next one", async () => {
+    const host = await landed("db:surface", "save-1")
+    const top = host.style.top
+    const writes = new MutationObserver(() => {})
+    writes.observe(host, { attributes: true, attributeFilter: ["style"] })
+    let hits = 0
+    document.elementFromPoint = (x, y) => (hits++, real.hit.call(document, x, y))
+    // 600 ms at rest: a frame each 50 ms, a hit test of its 5 points at 250 and 500.
+    step(12)
+    expect(writes.takeRecords()).toEqual([])
+    expect(hits).toBe(2 * 5)
+    expect(ran).toEqual(Array(12).fill("deadbolt"))
+    // The page moves it, or takes its style away: put back by the next frame.
+    host.style.top = "300px"
+    step()
+    expect(host.style.top).toBe(top)
+    host.removeAttribute("style")
+    step()
+    expect(host.style.top).toBe(top)
+    writes.disconnect()
+  })
+
+  test("the sign-in offer: a frame the page asks for while it rests runs after Deadbolt's", async () => {
+    await landed("db:signin-offer", "signin-1")
+    step(6)
+    ran = []
+    // A late restyle: the page asks for a frame of its own.
+    page = () => {}
+    requestAnimationFrame(page)
+    step()
+    expect(ran).toEqual(["deadbolt", "page"])
   })
 })
