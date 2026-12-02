@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, test } from "bun:test"
 import { Learner } from "../src/bg/learn"
-import { frameOf, IDLE_MS, keypadText, keyName, LEARN_TTL_MS, lengthBand, MAX_CROSS_EVENTS, MAX_EVENTS, MAX_ORIGIN_EVENTS, noDigits, scrub, shapeOf, truthOf, usernameDigest, wordDigest, type LearnSession, type LearnStep } from "../src/learn"
+import { frameOf, IDLE_MS, keypadText, keyName, LEARN_TTL_MS, lengthBand, MAX_CROSS_STEPS, MAX_EVENTS, MAX_ORIGIN_EVENTS, noDigits, scrub, shapeOf, truthOf, usernameDigest, wordDigest, type LearnSession, type LearnStep } from "../src/learn"
 import type { RequestBody as Request } from "../src/protocol"
 import { fakeHost, installChrome, pageSender, type FakeChrome } from "./chrome"
 
@@ -291,7 +291,19 @@ describe("Learner", () => {
     for (let i = 0; i < 25; i++) await learner.step(ad, id, step({}))
     expect(await learner.step(ad, id, step({}))).toBe("full")
     expect(await learner.step(pageSender(), id, step({}))).toBe(true)
-    expect(await learner.status(1)).toMatchObject({ state: "on", steps: MAX_CROSS_EVENTS + 1 })
+    expect(await learner.status(1)).toMatchObject({ state: "on", steps: MAX_CROSS_STEPS + 1 })
+  })
+
+  test("the popup counts recorded steps, not timeline events, while on and once done", async () => {
+    await learner.start(1)
+    const { id } = broadcast()[0]!
+    expect(await learner.step(pageSender(), id, step({}))).toBe(true)
+    expect(await learner.step(pageSender(), id, step({}))).toBe(true)
+    expect(await learner.events(pageSender(), id, Array.from({ length: 5 }, (_, t) => ({ t, type: "scroll", x: 0, y: t })))).toBe(true)
+    expect(await learner.status(1)).toMatchObject({ state: "on", steps: 2 })
+    await learner.stop(1, "stopped")
+    expect(lines.at(-1)?.line).toMatchObject({ event: "end", steps: 2, events: 5 })
+    expect(await learner.status(1)).toMatchObject({ state: "done", steps: 2 })
   })
 
   test("refuses steps of another session or tab", async () => {
