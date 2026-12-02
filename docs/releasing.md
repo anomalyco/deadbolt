@@ -247,7 +247,18 @@ channel's current release isn't the build it runs, a rollback included.
     `~/.Trash/Deadbolt-<old version>.app`, the new one renamed into place,
     quarantine cleared if present, and the daemon restarted from whichever
     bundle is in place, even if the swap failed and the old one was put back
-    (the vault comes back locked). An app on a disk image or under App
+    (the vault comes back locked). A running app is quit first and opened
+    again last (`update/app.rs`): it is found by its executable's path,
+    `<bundle>/Contents/MacOS/Deadbolt`, never by its bundle id, so another
+    copy of Deadbolt elsewhere is left alone; each process is asked to quit
+    as its Quit menu does (`NSRunningApplication`), and the update waits up
+    to 3 s for it to be gone, then sends `SIGTERM` and waits 2 s more,
+    before the daemon stops or anything moves. A bundle swapped under a
+    process still closing would hand the reopen to that process, and leave
+    no app running. It comes back as it ran: `open -a <bundle>`, or for an
+    app that was only `deadbolt ask`'s background host (`--ask-host`),
+    `open -g -a <bundle> --args --ask-host`, with no window and no Dock
+    icon. A cask's `brew upgrade --cask` is wrapped the same way. An app on a disk image or under App
     Translocation is refused, and one whose cask record exists
     (`<brew prefix>/Caskroom/deadbolt`) gets the manifest's
     `brew upgrade --cask` instead.
@@ -314,7 +325,7 @@ channel's current release isn't the build it runs, a rollback included.
   built: nothing on disk turns it off, so an unsigned dev build can't update
   itself until dev builds are signed. Only builds from source rely on the
   checksum alone, as the install script does. `codesign`, `spctl`, `ditto`,
-  `xattr`, `osascript` and `open` run from `/usr/bin` (`/usr/sbin/spctl`), and
+  `xattr` and `open` run from `/usr/bin` (`/usr/sbin/spctl`), and
   one that can't run is an error, never "unsigned".
 - **Older manifests:** the highest `sequence` seen for each artifact and
   channel is kept in `$XDG_STATE_HOME/deadbolt/release-sequences.json`, and a

@@ -1,7 +1,9 @@
 //! A process's facts by pid, from `proc_pidinfo`, `proc_pidpath` and
 //! `sysctl`, which `libc` declares but nothing wraps. Each answers for
 //! whichever process has the pid at that moment; callers that need it to be a
-//! particular process confirm that some other way (an audit token).
+//! particular process confirm that some other way (an audit token, or the
+//! start time they read with it). Also asking one to end: an app to quit, as
+//! its Quit menu does, or any process with `SIGTERM`.
 
 #![expect(unsafe_code, reason = "libproc and sysctl calls nothing wraps safely")]
 
@@ -178,6 +180,94 @@ pub fn procargs2(pid: u32) -> Option<Vec<u8>> {
     Some(buffer)
 }
 
+/// The arguments the process was started with, its name first: `argc`
+/// strings from [`procargs2`], after the exec path and the NULs that pad it.
+/// `None` for another user's process, or one that has since gone.
+pub fn argv(pid: u32) -> Option<Vec<String>> {
+    let raw = procargs2(pid)?;
+    let argc = i32::from_ne_bytes(raw.get(..4)?.try_into().ok()?);
+    let argc = usize::try_from(argc).ok()?;
+    let rest = raw.get(4..)?;
+    let rest = rest.get(rest.iter().position(|b| *b == 0)?..)?;
+    let Some(start) = rest.iter().position(|b| *b != 0) else {
+        return (argc == 0).then(Vec::new);
+    };
+    let args: Vec<String> = rest
+        .get(start..)?
+        .split(|b| *b == 0)
+        .take(argc)
+        .map(|arg| String::from_utf8_lossy(arg).into_owned())
+        .collect();
+    (args.len() == argc).then_some(args)
+}
+
+/// Every pid there is now (`proc_listallpids`), in the kernel's order. A
+/// process may start or end as this returns: it is a place to look, never
+/// proof.
+pub fn pids() -> Vec<u32> {
+    // SAFETY: with no buffer, the call only counts.
+    let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
+    let Ok(mut room) = usize::try_from(count) else {
+        return Vec::new();
+    };
+    loop {
+        // Room for what started since the count.
+        room += 64;
+        let mut buffer: Vec<libc::pid_t> = vec![0; room];
+        let Ok(bytes) = c_int::try_from(size_of_val(buffer.as_slice())) else {
+            return Vec::new();
+        };
+        // SAFETY: `buffer` is writable for `bytes` bytes.
+        let filled = unsafe { libc::proc_listallpids(buffer.as_mut_ptr().cast::<c_void>(), bytes) };
+        let Ok(filled) = usize::try_from(filled) else {
+            return Vec::new();
+        };
+        // A full buffer may have left some out: ask again with more.
+        if filled < room {
+            buffer.truncate(filled);
+            return buffer
+                .into_iter()
+                .filter_map(|pid| u32::try_from(pid).ok())
+                .filter(|pid| *pid != 0)
+                .collect();
+        }
+        room *= 2;
+    }
+}
+
+/// Asks the app that is process `pid` to quit, as its Quit menu item does
+/// (`-[NSRunningApplication terminate]`): it gets to save, clear what it
+/// copied and say no. Whether the request was sent; `false` for a process
+/// that isn't an app Launch Services knows. That exact process, never
+/// another copy of the app with the same bundle id.
+pub fn request_quit_app(pid: u32) -> bool {
+    let Ok(pid) = libc::pid_t::try_from(pid) else {
+        return false;
+    };
+    objc2::rc::autoreleasepool(|_| {
+        objc2_app_kit::NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
+            .is_some_and(|app| app.terminate())
+    })
+}
+
+/// Sends `SIGTERM` to process `pid`, if it is still the one that started
+/// at `start` ([`BsdInfo::start`]) and hasn't already exited: a pid handed
+/// to another process since is never signalled. Whether the signal went.
+pub fn terminate_pid(pid: u32, start: (u64, u64)) -> bool {
+    let Ok(info) = bsd_info_state(pid) else {
+        return false;
+    };
+    let Ok(pid) = libc::pid_t::try_from(pid) else {
+        return false;
+    };
+    if info.start != start || info.status == ZOMBIE {
+        return false;
+    }
+    // SAFETY: `kill` takes a pid and a signal's number, and no memory.
+    let sent = unsafe { libc::kill(pid, libc::SIGTERM) };
+    sent == 0
+}
+
 /// `sysctl(mib)` into `out`, or, with `out` empty, the size it needs.
 fn sysctl(mib: &[c_int], out: &mut [u8]) -> io::Result<usize> {
     let mut mib = mib.to_vec();
@@ -281,6 +371,76 @@ mod tests {
         let args = procargs2(me).unwrap();
         let argc = i32::from_ne_bytes(args[..4].try_into().unwrap());
         assert_eq!(usize::try_from(argc).unwrap(), std::env::args_os().count());
+    }
+
+    #[test]
+    fn the_process_table_lists_this_process_and_launchd() {
+        let all = pids();
+        assert!(all.contains(&std::process::id()));
+        assert!(all.contains(&1));
+        assert!(!all.contains(&0));
+    }
+
+    #[test]
+    fn argv_is_what_a_process_was_started_with() {
+        let mine: Vec<String> = std::env::args().collect();
+        assert_eq!(argv(std::process::id()), Some(mine));
+        let mut child = std::process::Command::new("/bin/sleep")
+            .args(["30", "", "--ask-host"])
+            .spawn()
+            .unwrap();
+        // The child is `sleep` once it has exec'd; until then, this test.
+        let wanted: Vec<String> = ["/bin/sleep", "30", "", "--ask-host"]
+            .map(String::from)
+            .to_vec();
+        let mut got = None;
+        for _ in 0..200 {
+            got = argv(child.id());
+            if got.as_ref() == Some(&wanted) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(got, Some(wanted));
+        // Root's launchd keeps its arguments to itself; nobody has none.
+        assert_eq!(argv(1), None);
+        assert_eq!(argv(u32::MAX), None);
+    }
+
+    /// `SIGTERM` goes only to the process that started when the caller
+    /// looked: a wrong start time (the pid reused) signals nothing.
+    #[test]
+    fn terminate_signals_only_the_process_that_was_seen() {
+        use std::os::unix::process::ExitStatusExt;
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let start = bsd_info(pid).unwrap().start;
+        assert!(!terminate_pid(pid, (start.0 + 1, start.1)));
+        assert_eq!(child.try_wait().unwrap(), None);
+        assert!(terminate_pid(pid, start));
+        assert_eq!(child.wait().unwrap().signal(), Some(libc::SIGTERM));
+        // Exited and reaped: nothing left to signal.
+        assert!(!terminate_pid(pid, start));
+        assert!(!terminate_pid(u32::MAX, start));
+    }
+
+    /// A process that is no app has nothing to ask: no quit is sent.
+    #[test]
+    fn only_an_app_can_be_asked_to_quit() {
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        assert!(!request_quit_app(child.id()));
+        assert!(!request_quit_app(u32::MAX));
+        assert_eq!(child.try_wait().unwrap(), None);
+        child.kill().unwrap();
+        child.wait().unwrap();
     }
 
     #[test]
