@@ -11,6 +11,7 @@ ignore = [
     { id = "RUSTSEC-2026-0370", reason = "zvariant: Linux-only, through Rune's zbus 5 / accesskit_unix atspi; drop when Rune moves back to zbus 6" },
     { id = "RUSTSEC-2026-0371", reason = "zbus_names: Linux-only, through Rune's zbus 5 / accesskit_unix atspi; drop when Rune moves back to zbus 6" },
     { id = "RUSTSEC-2026-0372", reason = "zvariant_derive: Linux-only, through Rune's zbus 5 / accesskit_unix atspi; drop when Rune moves back to zbus 6" },
+    { id = "RUSTSEC-2026-0192", reason = "ttf-parser: Linux-only, through Rune's winit sctk-adwaita / ab_glyph (Wayland title bars); drop when Rune's winit stops pulling it in" },
     { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained but pulled in by zxcvbn and iroh's netwatch/wmi; no replacement available yet" },
 ]
 
