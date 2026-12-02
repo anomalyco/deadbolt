@@ -71,12 +71,6 @@ for size in 16 32 128 256 512; do
 done
 iconutil -c icns "$scratch/Deadbolt.iconset" -o "$app/Contents/Resources/Deadbolt.icns"
 
-if $universal; then
-  bash crates/app/scripts/build-autofill.sh --universal --ffi-target-dir "$target" "$scratch/DeadboltAutoFill.appex" "$version" "$build" >/dev/null
-else
-  bash crates/app/scripts/build-autofill.sh --ffi-target-dir "$target" "$scratch/DeadboltAutoFill.appex" "$version" "$build" >/dev/null
-fi
-
 bundle_autofill=false
 if [[ ${DEADBOLT_BUNDLE_AUTOFILL:-} == 1 ]]; then
   bundle_autofill=true
@@ -86,6 +80,11 @@ elif [[ -n ${DEADBOLT_AUTOFILL_PROVISION_PROFILE:-} || -z ${DEADBOLT_ENCLAVE_PRE
   bundle_autofill=true
 fi
 if $bundle_autofill; then
+  autofill_flags=(--ffi-target-dir "$target")
+  if $universal; then
+    autofill_flags=(--universal "${autofill_flags[@]}")
+  fi
+  bash crates/app/scripts/build-autofill.sh "${autofill_flags[@]}" "$scratch/DeadboltAutoFill.appex" "$version" "$build" >/dev/null
   mkdir -p "$app/Contents/PlugIns"
   cp -R "$scratch/DeadboltAutoFill.appex" "$app/Contents/PlugIns/DeadboltAutoFill.appex"
 fi
