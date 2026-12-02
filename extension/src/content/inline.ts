@@ -94,6 +94,15 @@ let token: string | null = null
 /** Handed to the menu with its token; only this script can say "the user pressed ↓" over it. */
 let port: MessagePort | null = null
 let raf = 0
+/**
+ * While a corner surface rests (see position), how often it checks nothing
+ * covers it, and when it last did. Its frames still run every time.
+ */
+const IDLE_MS = 250
+let coveredAt = -Infinity
+/** The style position() last wrote, and the host's style as it read back after: unchanged, it isn't written again. */
+let wroteStyle = ""
+let readStyle = ""
 let menuHeight = 0
 /** The list's gap to its field, measured as it opens (see menuGap). */
 let gap = 0
@@ -224,6 +233,8 @@ function show(el: HTMLElement) {
  */
 function raise() {
   if (!host) return
+  // Checked again next frame, resting or not.
+  coveredAt = -Infinity
   if (++raises > MAX_RAISES) return closeMenu()
   show(host)
   if (!host.matches(":popover-open")) return closeMenu()
@@ -302,7 +313,7 @@ function position() {
   lastTarget = to
   const at = gridBox(to, offset)
   written = at
-  host.style.cssText = important({
+  const style = important({
     all: "initial",
     // Undoes a CSS zoom the page put on an element the host is in (<html>,
     // or the field's dialog): zoom multiplies down the tree, top layer or
@@ -324,12 +335,34 @@ function position() {
     // buttons, and nothing of it is the user's to press.
     ...(closing || curtain?.on ? { "pointer-events": "none" } : {}),
   })
-  guard.afterStyleWrite()
+  // Written again only when it would change: what this frame wants differs,
+  // or the page restyled the host since (its style no longer reads back as ours).
+  const write = style !== wroteStyle || host.style.cssText !== readStyle
+  if (write) {
+    host.style.cssText = style
+    wroteStyle = style
+    readStyle = host.style.cssText
+  }
+  // The page wrote too, inside our assignment (an upgraded host's
+  // attributeChangedCallback, even one that removes the style): forget what
+  // was written, so the next frame writes again whatever it reads back.
+  if (!guard.afterStyleWrite() && write) wroteStyle = ""
   // While it fades out it lets clicks through (and anything under it would
   // read as a cover): only a surface still in use goes back on top. The
   // tuck's padded box covers the field round it by design, so it never
   // counts as covered while it plays.
-  if (!closing && !held && !curtain?.on && covered(host)) raise()
+  if (!closing && !held && !curtain?.on) {
+    // A corner surface that has landed, with nothing moving, rests: nothing
+    // is written, and it hit-tests itself every IDLE_MS instead of every
+    // frame. Its frame is still asked for every time, so it keeps its place
+    // ahead of any frame the page asks for later.
+    const resting = !write && !anchor && !anchorBox && !reveal && Object.values(offset).every((s) => s.done)
+    const now = performance.now()
+    if (!resting || now - coveredAt >= IDLE_MS) {
+      coveredAt = now
+      if (covered(host)) raise()
+    }
+  }
   if (host) raf = requestAnimationFrame((time) => inFrame(time, position))
 }
 
@@ -667,6 +700,8 @@ function flushRetiring() {
 
 export function closeMenu(refocus = false, dismissed = false) {
   cancelAnimationFrame(raf)
+  wroteStyle = readStyle = ""
+  coveredAt = -Infinity
   clearTimeout(curtain?.timer)
   curtain = null
   lift = false
@@ -783,27 +818,33 @@ const emptyUntil = new WeakMap<Element, number>()
  */
 type Asked = "focus" | "click" | "again"
 
-async function maybeOpen(el: FormControl, how: Asked = "focus") {
+/**
+ * `scanned`: the caller just scanned the page (see refreshMenu), so the field
+ * isn't scanned again here.
+ */
+async function maybeOpen(el: FormControl, how: Asked = "focus", scanned = false) {
+  // Neither menu opens without these, so nothing is scanned for when they
+  // fail. While the tab learns its site, the user signs in by hand.
+  if (querying || dismissedFor === el || !recentGesture() || learning()) return
+  // The save offer stays until it's answered or its time runs out, and a
+  // menu already open on the field stays as it is.
+  if (host && (mode === "save" || anchor === el)) return
+  const explicit = how !== "focus"
+  if (!explicit && ((emptyUntil.get(el) ?? 0) > Date.now() || quiet.has(el))) return
   // The form as it is now, not as the last scan (up to 750 ms ago) saw it:
   // a password box the page just showed, say. A menu opened on an older
   // scan would fill nothing ("The page changed") once the next one runs.
-  if (el instanceof HTMLInputElement && !querying && !(anchor === el && host)) state.rescan()
-  if (!(el instanceof HTMLInputElement) || !targetFor(el)) return maybeOpenForms(el, how)
-  // While the tab learns its site, the user signs in by hand.
-  if (querying || dismissedFor === el || !recentGesture() || learning()) return
-  // The save offer stays until it's answered or its time runs out.
-  if (host && mode === "save") return
-  const explicit = how !== "focus"
-  if (!explicit && (emptyUntil.get(el) ?? 0) > Date.now()) return
+  if (!scanned && el instanceof HTMLInputElement) state.rescan()
+  const t = el instanceof HTMLInputElement ? targetFor(el) : undefined
+  if (!t || !(el instanceof HTMLInputElement)) return maybeOpenForms(el, explicit)
   // Out of the way while the user types for themselves (see onInput).
-  if (quiet.has(el) ? how === "focus" : byHand.has(formOf(el)) && how !== "again") return
-  const t = targetFor(el)
-  if (!t || !MENU_ROLES.includes(t.role)) return
+  if (!quiet.has(el) && byHand.has(formOf(el)) && how !== "again") return
+  if (!MENU_ROLES.includes(t.role)) return
   const kind = state.kind()
   const generating = t.role === "new-password"
   if (generating && !(kind && GENERATE_KINDS.includes(kind))) return
-  // Open already; in a frame, the background opened it in the top page (a rescan mustn't open it again).
-  if ((anchor === el && host) || (getFramedFor() === el && how === "focus")) return
+  // In a frame, the background opened it in the top page already (a rescan mustn't open it again).
+  if (getFramedFor() === el && how === "focus") return
   querying = (async () => {
     // In a frame, the background opens the menu in the top page, under where the field shows (see Autofill.query).
     const at = isTop ? undefined : fillable(el) ? visibleBox(el) : null
@@ -834,18 +875,13 @@ async function maybeOpen(el: FormControl, how: Asked = "focus") {
 
 /**
  * An identity or card field: the identities or cards to fill its section
- * with, on the same gesture rules as a login field. In a frame, the
- * background opens the menu in the top page, under where the field shows
- * (see Forms.query); the frame only says where that is.
+ * with, on the same gesture rules as a login field (checked in maybeOpen).
+ * In a frame, the background opens the menu in the top page, under where
+ * the field shows (see Forms.query); the frame only says where that is.
  */
-async function maybeOpenForms(el: FormControl, how: Asked) {
-  if (querying || dismissedFor === el || !recentGesture() || learning()) return
-  if (host && mode === "save") return
-  const explicit = how !== "focus"
-  if (!explicit && (emptyUntil.get(el) ?? 0) > Date.now()) return
-  if (quiet.has(el) && how === "focus") return
+async function maybeOpenForms(el: FormControl, explicit: boolean) {
   const f = state.formFields().find((x) => x.el === el)
-  if (!f || (anchor === el && host)) return
+  if (!f) return
   querying = (async () => {
     const box = isTop ? undefined : fillable(el) ? visibleBox(el) : null
     if (box === null) return
@@ -1330,8 +1366,8 @@ function resumed(t: string): boolean {
 /** Stops waiting for this window's focus to resume the menu (see resumed). */
 let stopResume = () => {}
 
-/** Called after each page scan: offer the menu on an already-focused field. */
+/** Called after each page scan: offer the menu on an already-focused field (scanned just now, so not again). */
 export function refreshMenu(focused: HTMLInputElement) {
-  if (!host) void maybeOpen(focused, "focus")
+  if (!host) void maybeOpen(focused, "focus", true)
 }
 

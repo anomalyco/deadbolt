@@ -236,13 +236,15 @@ export function createPlacementGuard(h: GuardHost) {
     if (h.written() && !h.held() && !placed()) placementChanged()
   }
 
-  function afterStyleWrite() {
+  /** Whether the records since beforePosition are exactly one style write to the host: position()'s own, and nothing of the page's. */
+  function afterStyleWrite(): boolean {
     const host = h.host()
     // Only this synchronous style assignment is ours. Do not discard additional
     // records: a page may upgrade the random host to a custom element and run
     // an attributeChangedCallback synchronously inside the assignment.
     const own = placementObserver?.takeRecords() ?? []
-    if (own.length !== 1 || own[0].target !== host || own[0].attributeName !== "style") placementChanges(own)
+    const ours = own.length === 1 && own[0].target === host && own[0].attributeName === "style"
+    if (!ours) placementChanges(own)
     watchPaint()
     // Publish recovery once, not every sub-pixel step of a size spring. The
     // resize observer publishes actual size changes as before.
@@ -266,6 +268,7 @@ export function createPlacementGuard(h: GuardHost) {
       }
       resized = null
     }
+    return ours
   }
 
   function checkPlacement(version: unknown): boolean {

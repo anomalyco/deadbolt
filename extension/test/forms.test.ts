@@ -225,6 +225,34 @@ describe("from the popup", () => {
     expect(delivered("db:forms-fill").map(([doc, m]) => [doc, m.values])).toEqual([["top-doc", { number: VISA.number, cvv: VISA.cvv }]])
   })
 
+  test("a provider's frame is checked through the page as a login frame is: unsandboxed and tracked, then placed for the menu", async () => {
+    await providerFrame(3, "https://js.stripe.com/v3/elements-inner-card.html", "stripe-doc", ["cc-number"])
+    // The top page answers only what it was asked to check: a sandboxed frame
+    // element, or one asked about without a visibility reading, shows nothing.
+    const asked: Array<Record<string, unknown>> = []
+    scripts["top-doc db:frame-child"] = (m: Record<string, unknown>) => (asked.push(m), m.unsandboxed === true && (m.track === true || m.place === true) ? { boxes: [BOX] } : null)
+    expect(await forms.popupFill(1, "card", VISA_REF)).toEqual({ ok: true })
+    expect(delivered("db:forms-fill").map(([doc]) => doc)).toEqual(["stripe-doc"])
+    // Approved, then checked again once the values were in hand: both with LOGIN_FRAME.
+    expect(asked.map((m) => [m.track, m.unsandboxed, m.place])).toEqual([[true, true, undefined], [true, true, undefined]])
+    // A click into the frame's field: the menu's place is checked with
+    // LOGIN_FRAME_PLACE (Deadbolt's own surface isn't a cover there).
+    asked.length = 0
+    scripts["top-doc db:open-at"] = true
+    const reply = await forms.query(frame(3, "https://js.stripe.com/v3/elements-inner-card.html", "stripe-doc"), "card", 0, "s0", true, BOX, ["cc-number"])
+    expect(reply.rows).toBeGreaterThan(0)
+    expect(asked.map((m) => [m.track, m.unsandboxed, m.place])).toEqual([[undefined, true, true]])
+  })
+
+  test("a provider's frame in a sandboxed frame element gets nothing", async () => {
+    await providerFrame(3, "https://js.stripe.com/v3/elements-inner-card.html", "stripe-doc", ["cc-number"])
+    // What embed.ts answers for `<iframe sandbox>` when asked `unsandboxed`.
+    scripts["top-doc db:frame-child"] = (m: Record<string, unknown>) => (m.unsandboxed === true ? null : { boxes: [BOX] })
+    expect(await forms.popupFill(1, "card", VISA_REF)).toEqual({ ok: false, message: expect.any(String) })
+    expect(delivered("db:forms-fill")).toEqual([])
+    expect(await forms.query(frame(3, "https://js.stripe.com/v3/elements-inner-card.html", "stripe-doc"), "card", 0, "s0", true, BOX, ["cc-number"])).toEqual({ rows: 0 })
+  })
+
   test("a frame that stops showing while Touch ID is asked gets nothing", async () => {
     await providerFrame(3, "https://js.stripe.com/v3/elements-inner-card.html", "stripe-doc", ["cc-number"])
     scripts["stripe-doc db:forms-approved"] = null

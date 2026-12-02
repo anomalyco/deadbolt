@@ -213,7 +213,7 @@ export class Learner {
   async status(tabId: number): Promise<Recording> {
     await this.ready
     const a = this.tabs.get(tabId)
-    if (a) return { state: "on", host: a.host, startedAt: a.startedAt, until: a.until, steps: a.events }
+    if (a) return { state: "on", host: a.host, startedAt: a.startedAt, until: a.until, steps: a.steps }
     const d = this.done.get(tabId)
     if (d) return { state: "done", ...d }
     const why = blocked(await topUrl(tabId))
@@ -425,7 +425,7 @@ export class Learner {
     if (reason !== "closed") {
       void this.broadcast(tabId, null)
       this.badge(tabId)
-      const d: Done = { session: a.id, host: a.host, steps: a.events }
+      const d: Done = { session: a.id, host: a.host, steps: a.steps }
       this.done.set(tabId, d)
       void chrome.storage.session.set({ [DONE + tabId]: d }).catch(() => {})
     }

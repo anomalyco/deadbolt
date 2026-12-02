@@ -34,8 +34,8 @@ const POSTAL: Record<string, RegExp> = {
 const ANY_POSTAL = /^(?:\d{5}(?:-\d{4})?|\d{4}(?: ?[A-Z]{2})?|[A-Z]\d[A-Z] ?\d[A-Z]\d|[A-Z]{1,2}\d[A-Z\d]? ?\d[A-Z]{2})$/i
 /** "CA 94117", "ON M5V 2T6", "London SW1A 1AA": something, then a postal code. */
 const BEFORE_POSTAL = /^(.*\S)\s+(\d{5}(?:-\d{4})?|\d{4}|[A-Z]\d[A-Z] ?\d[A-Z]\d|[A-Z]{1,2}\d[A-Z\d]? ?\d[A-Z]{2})$/i
-/** "10115 Berlin", "1012 AB Amsterdam": a postal code, then the city. */
-const POSTAL_FIRST = /^(\d{4,5}|\d{4} ?[A-Z]{2})\s+(\p{L}.*)$/u
+/** "10115 Berlin", "1012 AB Amsterdam": a postal code, then the city. The Dutch form goes first: four digits alone would leave its letters to the city. */
+const POSTAL_FIRST = /^(\d{4} ?[A-Z]{2}|\d{4,5})\s+(\p{L}.*)$/u
 const UNIT = /^(?:(?:apt|apartment|suite|ste|unit|flat|floor|fl|room|rm|bldg|building)\.?\s|#\s?\d)/i
 const letters = (s: string) => /\p{L}/u.test(s)
 

@@ -129,7 +129,7 @@ export function labelText(el: FormControl, labels: ArrayLike<HTMLLabelElement> =
 export const composedParent = (el: Element): Element | null => el.parentElement ?? ((el.getRootNode() as ShadowRoot).host ?? null)
 
 /** The nearest element around `el` matching `selector`, through shadow hosts. */
-function composedClosest(el: Element, selector: string): Element | null {
+export function composedClosest(el: Element, selector: string): Element | null {
   for (let node: Element | null = el; node; ) {
     const found = node.closest(selector)
     if (found) return found

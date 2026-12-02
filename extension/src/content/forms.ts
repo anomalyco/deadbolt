@@ -30,7 +30,7 @@ export interface FormField {
 
 /** The field is still where it was scanned. */
 export const formFieldInPlace = (f: FormField) =>
-  f.el.isConnected && (f.el.form ?? f.el.closest("form")) === f.form && f.el.parentNode === f.parent
+  f.el.isConnected && formOf(f.el) === f.form && f.el.parentNode === f.parent
 
 const SKIP_TYPES = new Set(["hidden", "submit", "button", "image", "reset", "checkbox", "radio", "file", "range", "color", "password", "search", "time", "week", "datetime-local", "url"])
 /** Section modifiers that can come before the field name in an autocomplete attribute. */
