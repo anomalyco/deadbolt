@@ -607,6 +607,25 @@ describe("identity and payment forms", () => {
     expect(a.section).not.toBe(b.section)
   })
 
+  test("an address box in another fieldset, another part of the page, or that says it's a different one, is no second line", () => {
+    const second = () => scanForms().find((f) => f.el.id === "b")?.role
+    // Two fieldsets, each with one "Address" box: the legends name the addresses, the boxes don't.
+    const sets = (work: string) =>
+      `<form><label for="n">Full name</label><input id="n"><fieldset><legend>Home address</legend><label for="a">Address</label><input id="a"></fieldset>${work}</form>`
+    page(sets(`<fieldset><legend>Work address</legend><label for="b">Address</label><input id="b"></fieldset>`), "/profile")
+    expect(second()).not.toBe("address-line2")
+    // One fieldset around both boxes is still one address.
+    page(`<form><label for="n">Full name</label><input id="n"><fieldset><legend>Home address</legend><label for="a">Address</label><input id="a"><input id="b" name="address_b" aria-label="Address"></fieldset></form>`, "/profile")
+    expect(second()).toBe("address-line2")
+    // No form: two sections of the page are two clusters.
+    page(`<section><h2>Home</h2><label for="n">Full name</label><input id="n"><label for="a">Address</label><input id="a"></section><section><h2>Work</h2><label for="b">Address</label><input id="b"><label for="c">City</label><input id="c"></section>`, "/profile")
+    expect(second()).toBe("address-line1")
+    page(`<form><label for="n">Full name</label><input id="n"><label for="a">Address</label><input id="a"><label for="b">Different address</label><input id="b"></form>`, "/profile")
+    expect(second()).not.toBe("address-line2")
+    page(`<form><label for="n">Full name</label><input id="n"><label for="a">Mailing address</label><input id="a"><label for="b">Primary address</label><input id="b"></form>`, "/profile")
+    expect(second()).not.toBe("address-line2")
+  })
+
   test("a card: number, expiry as one box, code, name on card", () => {
     page(`<form>
       <label for="n">Card number</label><input id="n" inputmode="numeric">

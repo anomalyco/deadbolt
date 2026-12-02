@@ -312,4 +312,28 @@ describe("a mailing address with a continued line and states that load after the
     expect(filled).not.toContain("address-level1")
     expect([$("country").value, $("state").value]).toEqual(["0", "0"])
   })
+
+  // The wait is one for all of them: a list that loaded while an earlier one used the wait up is still chosen from.
+  test("a list that loaded while an earlier one never did is still chosen from", async () => {
+    document.body.innerHTML = `<form>
+      <label for="first">First Name</label><input id="first">
+      <label for="state">State</label><select id="state" disabled><option value="">Select</option></select>
+      <label for="country">Country</label><select id="country"><option value="">Select</option></select>
+    </form>`
+    const fields = scanForms()
+    expect(fields.map((f) => f.role)).toEqual(["given-name", "address-level1", "country"])
+    const now = Date.now
+    // The country's list arrives, and then the wait is over before the state's turn ends.
+    setTimeout(() => {
+      $("country").innerHTML = `<option value="">Select</option><option value="US">United States</option>`
+      Date.now = () => now() + 60_000
+    }, 150)
+    try {
+      const { filled } = await fillForm(fields, { ...alex, region: "NY", country: "US" }, () => true)
+      expect([$("country").value, $("state").value]).toEqual(["US", ""])
+      expect(filled.sort()).toEqual(["country", "given-name"])
+    } finally {
+      Date.now = now
+    }
+  })
 })

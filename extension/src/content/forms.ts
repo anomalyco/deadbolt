@@ -63,8 +63,8 @@ export function plain(text: string): string {
  * Whole words for Latin and Cyrillic text; CJK, which runs words together,
  * matches anywhere. The patterns below are written `\b(…)\b` for reading.
  */
-const w = (r: RegExp) =>
-  new RegExp(r.source.replace(/^\\b\(/, "(?<![\\p{Script=Latin}\\p{Script=Cyrillic}\\p{N}])(?:").replace(/\)\\b$/, ")(?![\\p{Script=Latin}\\p{Script=Cyrillic}\\p{N}])"), "u")
+const w = (r: RegExp, flags = "u") =>
+  new RegExp(r.source.replace(/^\\b\(/, "(?<![\\p{Script=Latin}\\p{Script=Cyrillic}\\p{N}])(?:").replace(/\)\\b$/, ")(?![\\p{Script=Latin}\\p{Script=Cyrillic}\\p{N}])"), flags)
 
 /** Never a card or an address: coupons, gift cards, searches and the like. */
 const NOT_A_FORM_FIELD = w(/\b(gift ?card|coupon|promo|voucher|discount|search|captcha|loyalty|referral|quantity|qty|comment|message|subject|newsletter|subscribe)\b/)
@@ -248,7 +248,7 @@ export function scanForms(source: ScanSource = openRoots()): FormField[] {
   notACard(found, graph)
   outOfContext(found, graph)
   const detected = found.filter((c): c is Candidate & { role: FormRole } => c.role !== null)
-  consecutiveAddressLines(detected)
+  consecutiveAddressLines(detected, graph)
   const fields = sectionsOf(detected)
   // One lone box guessed from its text (a newsletter's email, a phone
   // number on its own) isn't an address form; one the site marked is.
@@ -395,29 +395,29 @@ function contextSection(el: Element): string {
 }
 
 /** Words that say which address a box is for: a box that names one its neighbour doesn't is another address. */
-const ADDRESS_KIND = w(/\b(home|work|office|business|company|billing|bill to|invoice|shipping|ship to|delivery|deliver to|mailing|postal|physical|residential|permanent|temporary|current|previous|former|prior|old|new|alternate|alternative|other|legal|registered|school|campus)\b/)
-const ADDRESS_KINDS = new RegExp(ADDRESS_KIND.source, "gu")
+const ADDRESS_KINDS = w(/\b(home|work|office|business|company|billing|bill to|invoice|shipping|ship to|delivery|deliver to|mailing|postal|physical|residential|permanent|temporary|current|previous|former|prior|old|new|alternate|alternative|other|different|primary|legal|registered|school|campus)\b/, "gu")
 const addressKinds = (c: Candidate) => new Set((c.display + c.code).match(ADDRESS_KINDS) ?? [])
 
 /**
  * Street lines one after the other are one address's lines. A box whose
  * text only says "address" ("Address (optional)", a second box under one
  * "Street address" label) right after an address's first or second line,
- * with no other detected field between them, in the same form and the same
- * shipping or billing block, is that address's next line: left as a first
- * line, it would start a new section (see sectionsOf) and cut the address
- * off from its own city, state and postal code. Only a role guessed from
- * text is changed, never one the site marked by autocomplete, and never a
- * box that names another address than the one before ("Home address", then
- * "Work address"). Two address blocks have a city or postal code between
- * their streets, and stay two.
+ * with no other detected field between them, in the same form, cluster and
+ * fieldset and the same shipping or billing block, is that address's next
+ * line: left as a first line, it would start a new section (see sectionsOf)
+ * and cut the address off from its own city, state and postal code. Only a
+ * role guessed from text is changed, never one the site marked by
+ * autocomplete, and never a box that names another address than the one
+ * before ("Home address", then "Work address"). Two address blocks have a
+ * city or postal code between their streets, and stay two.
  */
-function consecutiveAddressLines(found: Array<Candidate & { role: FormRole }>) {
+function consecutiveAddressLines(found: Array<Candidate & { role: FormRole }>, graph: FormGraph) {
   for (let i = 1; i < found.length; i++) {
     const prev = found[i - 1]
     const c = found[i]
     if (c.role !== "address-line1" || (prev.role !== "address-line1" && prev.role !== "address-line2")) continue
-    if (!(c.el instanceof HTMLInputElement) || autocompleteRole(c.el) !== null || formOf(c.el) !== formOf(prev.el)) continue
+    if (!(c.el instanceof HTMLInputElement) || autocompleteRole(c.el) !== null) continue
+    if (formOf(c.el) !== formOf(prev.el) || graph.clusterOf(c.el) !== graph.clusterOf(prev.el) || c.el.closest("fieldset") !== prev.el.closest("fieldset")) continue
     if ((tokenSection(c.el) || contextSection(c.el)) !== (tokenSection(prev.el) || contextSection(prev.el))) continue
     const before = addressKinds(prev)
     if ([...addressKinds(c)].some((kind) => !before.has(kind))) continue

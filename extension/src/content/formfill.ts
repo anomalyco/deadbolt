@@ -269,8 +269,8 @@ async function fillAll(fields: FormField[], given: FormValues, check: (el: FormC
   for (const f of filled.length ? later : []) {
     // No country chosen, no list to wait for: a state the select doesn't have is left alone at once.
     if (onCountry.has(f) && !filled.includes("country")) continue
-    let value: string | undefined
-    while (Date.now() < until && (unloaded(f.el) || (value = valueFor(f.role, f.el, values)) === undefined)) await sleep(100)
+    while ((unloaded(f.el) || valueFor(f.role, f.el, values) === undefined) && Date.now() < until) await sleep(100)
+    const value = unloaded(f.el) ? undefined : valueFor(f.role, f.el, values)
     if (!value || !ok([f])(f.el)) continue
     if (setFormValue(f.el, value, ok([f]))) {
       filled.push(f.role)

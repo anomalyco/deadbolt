@@ -93,26 +93,34 @@ export function matchOption(el: HTMLSelectElement, wanted: string[]): string | u
   return opts.find((o) => wanted.some((w) => w.length > 2 && plain(o.text).trim().startsWith(w)))?.value
 }
 
+/** Every region name in the tables, plain: "west virginia" holds "virginia" and isn't it. */
+const REGION_NAMES = [...new Set(Object.values(REGIONS).flatMap((table) => Object.values(table).map((name) => plain(name).trim())))]
+
 /**
  * A region in a select whose values are the site's own numbers and whose
  * text carries the code beside the name ("NY - New York", "New York (NY)"):
  * the option that reads as exactly the two together, else the only option
- * that holds the name as whole words ("State of New York"), or, for a
- * region known only by its code, the only one that starts or ends with it.
- * Two options that could be it give none.
+ * that holds the name as whole words ("State of New York") and no longer
+ * region's name around it ("West Virginia" for Virginia), or, for a region
+ * known only by its code, the only one that starts or ends with it. Two
+ * options that could be it give none; an option with no value is a prompt.
  */
 function regionOption(el: HTMLSelectElement, forms: string[]): string | undefined {
   const opts = Array.from(el.options)
-    .filter((o) => !o.disabled)
-    .map((o) => ({ value: o.value, text: plain(o.text).trim() }))
-  const only = (found: typeof opts) => (found.length === 1 ? found[0].value : undefined)
-  if (forms.length > 1) {
-    const [code, name] = forms
-    return only(opts.filter((o) => o.text === `${code} ${name}` || o.text === `${name} ${code}`)) ?? only(opts.filter((o) => ` ${o.text} `.includes(` ${name} `)))
+    .filter((o) => !o.disabled && o.value)
+    .map((o) => ({ value: o.value, text: ` ${plain(o.text).trim()} ` }))
+  const only = (is: (text: string) => boolean) => {
+    const found = opts.filter((o) => is(o.text))
+    return found.length === 1 ? found[0].value : undefined
   }
-  const [r] = forms
-  if (!r) return undefined
-  return r.length <= 3 ? only(opts.filter((o) => o.text.startsWith(`${r} `) || o.text.endsWith(` ${r}`))) : only(opts.filter((o) => ` ${o.text} `.includes(` ${r} `)))
+  const whole = (w: string) => {
+    const longer = REGION_NAMES.filter((name) => name !== w && ` ${name} `.includes(` ${w} `))
+    return only((text) => text.includes(` ${w} `) && !longer.some((name) => text.includes(` ${name} `)))
+  }
+  const [code, name] = forms
+  if (name) return only((text) => text === ` ${code} ${name} ` || text === ` ${name} ${code} `) ?? whole(name)
+  if (!code) return undefined
+  return code.length <= 3 ? only((text) => text.startsWith(` ${code} `) || text.endsWith(` ${code} `)) : whole(code)
 }
 
 // ---- Values per role -------------------------------------------------------------
