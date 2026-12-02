@@ -115,12 +115,6 @@ impl FraudProof {
         self.verified
     }
 
-    /// Verifies both witnesses again with strict Ed25519 verification and zero keys.
-    /// [`FraudProof::verified`] is the same answer without the two signature checks.
-    pub fn verify(&self) -> Result<VerifiedFraud, FraudError> {
-        verify_conflict(&self.a, &self.b)
-    }
-
     /// Returns the content hash `BLAKE3(encode())` used for `x/<hash>` storage.
     pub fn proof_hash(&self) -> [u8; 32] {
         blake3::hash(&self.encode()).into()

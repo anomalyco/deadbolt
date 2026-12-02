@@ -191,7 +191,7 @@ fn resolve_checked<'a>(
         .map(|(_, data)| data.clone())
         .unwrap_or_default();
     // A proven fork frame is void whether or not this peer holds it.
-    let mut proven_fork_frames: BTreeMap<FrameId, BTreeSet<DeviceId>> = BTreeMap::new();
+    let mut proven_fork_frames: Vec<(FrameId, DeviceId)> = Vec::new();
 
     // A `FraudProof` was strictly verified when it was built or decoded: read that result
     // instead of verifying both signatures again on every resolve.
@@ -208,12 +208,8 @@ fn resolve_checked<'a>(
                     .entry(verified.author)
                     .and_modify(|s| *s = (*s).min(verified.seq))
                     .or_insert(verified.seq);
-                for id in [verified.id_a, verified.id_b] {
-                    proven_fork_frames
-                        .entry(id)
-                        .or_default()
-                        .insert(verified.author);
-                }
+                proven_fork_frames
+                    .extend([verified.id_a, verified.id_b].map(|id| (id, verified.author)));
             }
             LogKind::Data => {
                 data_fork_seq
@@ -235,8 +231,8 @@ fn resolve_checked<'a>(
     let nodes = dag.nodes;
     let dag_frames: BTreeSet<FrameId> = nodes.iter().map(|n| n.frame.id()).collect();
     let mut fork_descendants = fork_descendants(&nodes);
-    for (id, authors) in proven_fork_frames {
-        fork_descendants.entry(id).or_default().extend(authors);
+    for (id, author) in proven_fork_frames {
+        fork_descendants.entry(id).or_default().insert(author);
     }
 
     let rotation_ok = match checked {

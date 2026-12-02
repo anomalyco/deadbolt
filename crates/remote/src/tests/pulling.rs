@@ -207,7 +207,7 @@ async fn a_twin_fetches_both_spellings_and_resolves_to_fraud_or_one() {
     let Twin::Fraud(proof) = resolved else {
         panic!("both verify: equivocation");
     };
-    assert_eq!(proof.verify().unwrap().seq, 2);
+    assert_eq!(proof.verified().seq, 2);
     // Judged whole, the twin is the proof and neither of its frames.
     let me = device(9).device_id();
     let fetched = fetch(&store, &plan).await;

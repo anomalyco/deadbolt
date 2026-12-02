@@ -388,7 +388,6 @@ fn a_fraud_proof_carries_its_verified_summary() {
     assert_eq!(proof, decoded);
 
     let verified = proof.verified();
-    assert_eq!(verified, proof.verify().unwrap());
     assert!(verified.id_a < verified.id_b);
     assert_eq!(
         (verified.vault, verified.author, verified.log, verified.seq),
