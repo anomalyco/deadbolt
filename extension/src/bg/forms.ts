@@ -48,6 +48,8 @@ interface FormsToken {
   createdAt: number
   menuDocumentId?: string
   picked?: boolean
+  /** A pick's values went to the field's own frame, which let go of the menu then (see applyFormsFill). */
+  filled?: boolean
 }
 
 export interface FormsReport extends Placed {
@@ -120,8 +122,9 @@ export class Forms {
       if (status.state !== "ready") {
         for (const [token, t] of this.tokens) {
           if (status.state === "locked" && this.unlocker.pending?.token === token) continue
-          void sendToFrame(t.owner, { type: "db:close-menu", token })
           this.tokens.delete(token)
+          void sendToFrame(t.owner, { type: "db:close-menu", token })
+          void this.menuGone(t)
         }
         this.filled.clear()
       }
@@ -377,6 +380,7 @@ export class Forms {
     for (const a of shown) {
       const mine = fieldsFor(a.approved.roles)
       const own = Object.fromEntries(Object.entries(values).filter(([k]) => (mine as string[]).includes(k)))
+      if (a.target.frameId === t.source.frameId) t.filled = true
       const ack = await sendToFrame<FormsAck>(a.target, { type: "db:forms-fill", values: own, form: a.form, approval: a.approved.approval })
       filled += cleanRoles<FormRole>(ack?.filled, FORM_ROLES).length
     }
@@ -546,9 +550,19 @@ export class Forms {
     const t = this.tokens.get(token)
     if (!t || sender.tab?.id !== t.owner.tabId || sender.documentId !== t.owner.documentId) return
     this.tokens.delete(token)
-    // A frame's field: its frame hears the menu went (see db:menu-gone). Not for a pill, which the frame let go
-    // of when it filled, nor while another menu is open for a field there: that one is the frame's menu now.
-    if (t.source.frameId !== 0 && !t.picked && !this.openFor(t.source).length) await sendToFrame(t.source, { type: "db:menu-gone" })
+    await this.menuGone(t)
+  }
+
+  /**
+   * A menu went, its token put away: the frame its field is in hears (see
+   * db:menu-gone), or it would watch the field for a menu that isn't there.
+   * Not once the pick's values went to it, when it let go of the menu (a
+   * pick that filled nothing there, Touch ID turned down, say, it still
+   * hears of), nor while another menu is open for a field there: that one
+   * is the frame's menu now.
+   */
+  private async menuGone(t: FormsToken) {
+    if (t.source.frameId !== 0 && !t.filled && !this.openFor(t.source).length) await sendToFrame(t.source, { type: "db:menu-gone" })
   }
 
   /**

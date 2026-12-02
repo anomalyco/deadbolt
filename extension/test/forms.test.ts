@@ -373,6 +373,38 @@ describe("from the popup", () => {
       expect(forms.owns(token)).toBe(false)
       expect(delivered("db:menu-gone")).toEqual([])
     })
+
+    test("a pick Touch ID turned down filled nothing: the frame still hears when its menu goes", async () => {
+      const token = await framedMenu()
+      await forms.menuLoad(token, menuSender(), SITE)
+      host.host.send = (async (req: { type: string }) => {
+        if (req.type === "fill-form") throw new HostError("failed", "no")
+        return { type: "forms", canVerify: true, identities: IDENTITIES, cards: CARDS }
+      }) as unknown as typeof host.host.send
+      expect(await forms.menuPick(token, VISA_REF, menuSender())).toEqual({ ok: false, message: "Touch ID didn't confirm it's you. Nothing was filled." })
+      expect(delivered("db:forms-fill")).toEqual([])
+      await forms.menuClose(token, pageSender())
+      expect(forms.owns(token)).toBe(false)
+      expect(delivered("db:menu-gone")).toEqual([["bt-number", { type: "db:menu-gone" }]])
+    })
+
+    test("locking closes it and tells the frame; a pill's frame, which let go of it, hears nothing", async () => {
+      const token = await framedMenu()
+      host.setStatus({ state: "locked", version: "0.0.0" } as Status)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(forms.owns(token)).toBe(false)
+      expect(delivered("db:close-menu")).toEqual([["top-doc", { type: "db:close-menu", token }]])
+      expect(delivered("db:menu-gone")).toEqual([["bt-number", { type: "db:menu-gone" }]])
+
+      host.setStatus({ state: "ready", version: "0.0.0" } as Status)
+      const pill = await framedMenu()
+      await forms.menuLoad(pill, menuSender(), SITE)
+      expect(await forms.menuPick(pill, VISA_REF, menuSender())).toEqual({ ok: true })
+      host.setStatus({ state: "locked", version: "0.0.0" } as Status)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(forms.owns(pill)).toBe(false)
+      expect(delivered("db:menu-gone").length).toBe(1)
+    })
   })
 
   test("a fill on its way holds off a reload", async () => {

@@ -228,7 +228,7 @@ function resolveParts(found: Candidate[], graph: FormGraph) {
   const scope = (c: Candidate) => graph.clusterOf(c.el)
   const kinds = new Map<Candidate, ReturnType<typeof optionsKind>>()
   for (const c of found) if (!c.role && c.el instanceof HTMLSelectElement) kinds.set(c, optionsKind(c.el))
-  const inBday = new Set(found.filter((c) => !c.role && bdayGroup(c.el)))
+  const inBday = new Set(found.filter((c) => bdayGroup(c.el)))
   for (const c of found) {
     if (c.role) continue
     const kind = kinds.get(c)
