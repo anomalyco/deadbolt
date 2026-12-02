@@ -13,7 +13,7 @@
 import { cleanRoles, FORM_ROLES, fieldsFor, fillsWords, shortExpiry, VERIFIED_FIELDS, type Box, type CopyReply, type FormRole, type FormsAck, type FormsApproved, type MenuLoadReply, type MenuRefresh, type PickReply, type PopupForms, type QueryReply, type UnlockReply } from "../messages"
 import type { CardCopyField, FormCard, FormIdentity, FormKind, FormsReply } from "../protocol"
 import { paymentProvider, securePage } from "../payments"
-import { boxesInTop, cleanBox, isBoxes, menuFrameOf, newToken, sendToFrame, topTarget, type FrameTarget } from "./frames"
+import { boxesInTop, cleanBox, isBoxes, LOGIN_FRAME, LOGIN_FRAME_PLACE, menuFrameOf, newToken, sendToFrame, topTarget, type FrameTarget } from "./frames"
 import { fillError, resizeMessage } from "./autofill"
 import { HostError, type VaultBackend } from "./backend"
 import { fillableOrigin, sameSite, senderOrigin, siteOf } from "./site"
@@ -240,7 +240,7 @@ export class Forms {
     if (source.frameId !== 0) {
       const own = cleanBox(box)
       const top = own ? await chrome.webNavigation.getFrame({ tabId: source.tabId, frameId: 0 }).catch(() => null) : null
-      const shown = own ? await boxesInTop(source, [own]) : null
+      const shown = own ? await boxesInTop(source, [own], LOGIN_FRAME_PLACE) : null
       if (!top?.documentId || !shown) return { rows: 0 }
       owner = { tabId: source.tabId, frameId: 0, documentId: top.documentId, origin: new URL(top.url).origin }
       at = shown[0]
@@ -396,7 +396,7 @@ export class Forms {
       const framed = x.target.frameId !== 0
       const a = cleanApproved(await sendToFrame(x.target, { type: "db:forms-approve", form: x.form, kind, ...(x.section !== undefined ? { section: x.section } : {}), measure: framed }))
       if (!a) continue
-      if (framed && !(a.boxes && (await boxesInTop(x.target, a.boxes)))) continue
+      if (framed && !(a.boxes && (await boxesInTop(x.target, a.boxes, LOGIN_FRAME)))) continue
       approved.push({ target: x.target, form: x.form, approved: a })
     }
     return approved
@@ -558,7 +558,7 @@ export class Forms {
 
 async function stillShown(target: FrameTarget, approved: FormsApproved): Promise<boolean> {
   const boxes = (await sendToFrame<{ boxes: Box[] }>(target, { type: "db:forms-approved", approval: approved.approval }))?.boxes
-  return isBoxes(boxes) && !!(await boxesInTop(target, boxes))
+  return isBoxes(boxes) && !!(await boxesInTop(target, boxes, LOGIN_FRAME))
 }
 
 /**

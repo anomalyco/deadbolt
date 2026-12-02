@@ -856,6 +856,9 @@ describe("filling a frame's form", () => {
     scripts["mid-doc db:frame-child"] = (m: { unsandboxed?: boolean }) => (m.unsandboxed ? null : { boxes: [LOW] })
     expect(await frameMenu()).toBeUndefined()
     expect(delivered("db:open-at")).toEqual([])
+    // Nor the popup's fill: its frames are checked for a sandbox too.
+    expect(await autofill.popupFill(1, ACCOUNTS[1].ref)).toEqual(NOT_SHOWN)
+    expect(delivered("db:fill")).toEqual([])
   })
 
   test("not under a cross-site frame, even when the frame is on the top page's site", async () => {
