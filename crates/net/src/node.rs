@@ -587,14 +587,12 @@ struct GateState {
 }
 
 impl GateState {
-    /// Why a pairing connection can't be taken, if it can't.
-    fn pairing_refusal(&self) -> Option<(iroh::endpoint::VarInt, &'static [u8])> {
-        if self.pairing.as_ref().is_some_and(PairingSlot::open) {
-            None
-        } else if self.used {
-            Some((close::PAIRING_USED, PAIRING_USED_REASON))
-        } else {
-            Some(Refusal::NotPairing.close())
+    /// The open pairing slot, or the close a pairing connection gets without one.
+    fn pairing(&self) -> Result<&PairingSlot, (VarInt, &'static [u8])> {
+        match &self.pairing {
+            Some(slot) if slot.open() => Ok(slot),
+            _ if self.used => Err((close::PAIRING_USED, PAIRING_USED_REASON)),
+            _ => Err(Refusal::NotPairing.close()),
         }
     }
 }
@@ -646,10 +644,7 @@ impl Gate {
     /// caller updates [`Membership`], so a connection admitted concurrently with a
     /// removal is always either rejected here or closed there. No sticky revocation set is
     /// needed, so a device removed from one vault can still pair into another vault later.
-    fn admit(
-        &self,
-        conn: &Connection,
-    ) -> std::result::Result<(), (iroh::endpoint::VarInt, &'static [u8])> {
+    fn admit(&self, conn: &Connection) -> Result<(), (VarInt, &'static [u8])> {
         let peer = *conn.remote_id().as_bytes();
         let mut st = self.lock();
         let kind = match conn.alpn() {
@@ -660,10 +655,8 @@ impl Gate {
                 ConnKind::Sync
             }
             PAIR_ALPN => {
-                if conn.side() == Side::Server
-                    && let Some(refusal) = st.pairing_refusal()
-                {
-                    return Err(refusal);
+                if conn.side() == Side::Server {
+                    st.pairing()?;
                 }
                 ConnKind::Pair
             }
@@ -752,15 +745,7 @@ impl Gate {
     /// The open pairing slot's sender, or why a dialer can't be taken: the
     /// slot is closed, or a pairing is still finishing (`used`).
     fn route_pairing(&self) -> Result<mpsc::Sender<Connection>, (VarInt, &'static [u8])> {
-        let st = self.lock();
-        match st.pairing_refusal() {
-            None => st
-                .pairing
-                .as_ref()
-                .map(|s| s.tx.clone())
-                .ok_or(Refusal::NotPairing.close()),
-            Some(refusal) => Err(refusal),
-        }
+        self.lock().pairing().map(|slot| slot.tx.clone())
     }
 }
 
