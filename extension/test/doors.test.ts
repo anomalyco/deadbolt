@@ -2,7 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:tes
 import { FILL_MENU, fillCommand, fillMenuClicked, listenFillDoors } from "../src/bg/doors"
 import { scanPage, type Field } from "../src/content/detect"
 import type { FormField } from "../src/content/forms"
-import { closeMenu, initMenu, menuHost, type PageState } from "../src/content/inline"
+import { closeMenu, initMenu, menuHost, refreshMenu, type PageState } from "../src/content/inline"
 import { manualFields, withManual } from "../src/content/manual"
 import type { ToContent } from "../src/messages"
 import { installChrome, settle, type FakeChrome } from "./chrome"
@@ -388,5 +388,58 @@ describe("a dismissed menu's host", () => {
     closeMenu(true)
     window.dispatchEvent(new Event("pagehide"))
     expect(first.isConnected).toBe(false)
+  })
+})
+
+describe("scanning before a menu opens", () => {
+  const LOGIN = `<form><input type="email" name="email" autocomplete="username" data-box="20 400 240 32"><input type="password" name="pw" data-box="20 440 240 32"></form>`
+  /** Counts the page scans the menu asks for. */
+  function countScans(): { n: number; stop(): void } {
+    const scan = state.rescan
+    const count = { n: 0, stop: () => void (state.rescan = scan) }
+    state.rescan = () => {
+      count.n++
+      scan()
+    }
+    return count
+  }
+
+  test("an autofocused field the page scan just found isn't scanned again", async () => {
+    document.body.innerHTML = LOGIN
+    state.rescan()
+    // The user's click into the page: the menu may open.
+    input("pw").dispatchEvent(trusted(new PointerEvent("pointerdown", { bubbles: true, composed: true })))
+    const scans = countScans()
+    try {
+      // What content.ts's scan does once it has run refresh(): the focused field gets the menu.
+      refreshMenu(input("email"))
+      await settle()
+      expect(scans.n).toBe(0)
+      expect(queries()).toEqual([expect.objectContaining({ focused: "email" })])
+    } finally {
+      scans.stop()
+    }
+  })
+
+  test("nor any field when no menu can open (no gesture): only a field asked for for real is scanned first", async () => {
+    document.body.innerHTML = LOGIN
+    state.rescan()
+    const scans = countScans()
+    try {
+      // Focus from the page's own script, with no click or key of the user's.
+      input("email").focus()
+      refreshMenu(input("email"))
+      await settle()
+      expect(scans.n).toBe(0)
+      expect(queries()).toEqual([])
+      // A click into the password box: scanned once, as it is now, then asked.
+      input("pw").dispatchEvent(trusted(new PointerEvent("pointerdown", { bubbles: true, composed: true })))
+      input("pw").focus()
+      await settle()
+      expect(scans.n).toBe(1)
+      expect(queries()).toEqual([expect.objectContaining({ focused: "password" })])
+    } finally {
+      scans.stop()
+    }
   })
 })

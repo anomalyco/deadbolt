@@ -783,27 +783,33 @@ const emptyUntil = new WeakMap<Element, number>()
  */
 type Asked = "focus" | "click" | "again"
 
-async function maybeOpen(el: FormControl, how: Asked = "focus") {
+/**
+ * `scanned`: the caller just scanned the page (see refreshMenu), so the field
+ * isn't scanned again here.
+ */
+async function maybeOpen(el: FormControl, how: Asked = "focus", scanned = false) {
+  // Neither menu opens without these, so nothing is scanned for when they
+  // fail. While the tab learns its site, the user signs in by hand.
+  if (querying || dismissedFor === el || !recentGesture() || learning()) return
+  // The save offer stays until it's answered or its time runs out, and a
+  // menu already open on the field stays as it is.
+  if (host && (mode === "save" || anchor === el)) return
+  const explicit = how !== "focus"
+  if (!explicit && ((emptyUntil.get(el) ?? 0) > Date.now() || quiet.has(el))) return
   // The form as it is now, not as the last scan (up to 750 ms ago) saw it:
   // a password box the page just showed, say. A menu opened on an older
   // scan would fill nothing ("The page changed") once the next one runs.
-  if (el instanceof HTMLInputElement && !querying && !(anchor === el && host)) state.rescan()
-  if (!(el instanceof HTMLInputElement) || !targetFor(el)) return maybeOpenForms(el, how)
-  // While the tab learns its site, the user signs in by hand.
-  if (querying || dismissedFor === el || !recentGesture() || learning()) return
-  // The save offer stays until it's answered or its time runs out.
-  if (host && mode === "save") return
-  const explicit = how !== "focus"
-  if (!explicit && (emptyUntil.get(el) ?? 0) > Date.now()) return
+  if (!scanned && el instanceof HTMLInputElement) state.rescan()
+  const t = el instanceof HTMLInputElement ? targetFor(el) : undefined
+  if (!t || !(el instanceof HTMLInputElement)) return maybeOpenForms(el, explicit)
   // Out of the way while the user types for themselves (see onInput).
-  if (quiet.has(el) ? how === "focus" : byHand.has(formOf(el)) && how !== "again") return
-  const t = targetFor(el)
-  if (!t || !MENU_ROLES.includes(t.role)) return
+  if (!quiet.has(el) && byHand.has(formOf(el)) && how !== "again") return
+  if (!MENU_ROLES.includes(t.role)) return
   const kind = state.kind()
   const generating = t.role === "new-password"
   if (generating && !(kind && GENERATE_KINDS.includes(kind))) return
-  // Open already; in a frame, the background opened it in the top page (a rescan mustn't open it again).
-  if ((anchor === el && host) || (getFramedFor() === el && how === "focus")) return
+  // In a frame, the background opened it in the top page already (a rescan mustn't open it again).
+  if (getFramedFor() === el && how === "focus") return
   querying = (async () => {
     // In a frame, the background opens the menu in the top page, under where the field shows (see Autofill.query).
     const at = isTop ? undefined : fillable(el) ? visibleBox(el) : null
@@ -834,18 +840,13 @@ async function maybeOpen(el: FormControl, how: Asked = "focus") {
 
 /**
  * An identity or card field: the identities or cards to fill its section
- * with, on the same gesture rules as a login field. In a frame, the
- * background opens the menu in the top page, under where the field shows
- * (see Forms.query); the frame only says where that is.
+ * with, on the same gesture rules as a login field (checked in maybeOpen).
+ * In a frame, the background opens the menu in the top page, under where
+ * the field shows (see Forms.query); the frame only says where that is.
  */
-async function maybeOpenForms(el: FormControl, how: Asked) {
-  if (querying || dismissedFor === el || !recentGesture() || learning()) return
-  if (host && mode === "save") return
-  const explicit = how !== "focus"
-  if (!explicit && (emptyUntil.get(el) ?? 0) > Date.now()) return
-  if (quiet.has(el) && how === "focus") return
+async function maybeOpenForms(el: FormControl, explicit: boolean) {
   const f = state.formFields().find((x) => x.el === el)
-  if (!f || (anchor === el && host)) return
+  if (!f) return
   querying = (async () => {
     const box = isTop ? undefined : fillable(el) ? visibleBox(el) : null
     if (box === null) return
@@ -1330,8 +1331,8 @@ function resumed(t: string): boolean {
 /** Stops waiting for this window's focus to resume the menu (see resumed). */
 let stopResume = () => {}
 
-/** Called after each page scan: offer the menu on an already-focused field. */
+/** Called after each page scan: offer the menu on an already-focused field (scanned just now, so not again). */
 export function refreshMenu(focused: HTMLInputElement) {
-  if (!host) void maybeOpen(focused, "focus")
+  if (!host) void maybeOpen(focused, "focus", true)
 }
 
