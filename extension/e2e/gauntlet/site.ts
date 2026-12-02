@@ -32,6 +32,12 @@ export interface GauntletOptions {
   sameSiteOrigin?: (url: URL) => string | null
   /** The origin a cross-site frame comes from, for this request. */
   crossSiteOrigin?: (url: URL) => string | null
+  /**
+   * The origin a payment provider's hosted card fields come from, for this
+   * request: one Deadbolt takes for the provider's (src/payments.ts; in an
+   * e2e build, its host with .test for .com).
+   */
+  pciOrigin?: (url: URL) => string | null
   /** A line for the index about which login to use. */
   hint?: string
 }
@@ -422,7 +428,7 @@ window.__gauntletClosed={value:(id)=>root.getElementById(id).value,rect:(id)=>ro
 
   const pages: Record<string, (req: Request, u: URL, rest: string, form: () => Promise<Record<string, string>>) => Response | Promise<Response>> = {
     // ---- Traps (traps.ts) ----
-    ...trapPages({ h, url, login, find, ticket, signedIn, errorLine, esc, savedProfile, plainFields: () => plainFields(), clientLogin, regions: REGIONS.US, smsCode: SMS_CODE, codeOk }),
+    ...trapPages({ h, url, login, find, ticket, signedIn, errorLine, esc, savedProfile, plainFields: () => plainFields(), clientLogin, regions: REGIONS.US, smsCode: SMS_CODE, codeOk, pciOrigin: (u) => opts.pciOrigin?.(u) ?? null, crossSiteOrigin: (u) => opts.crossSiteOrigin?.(u) ?? null }),
 
     // ---- Sign-in ----
     basic: async (req, _u, _r, form) => {

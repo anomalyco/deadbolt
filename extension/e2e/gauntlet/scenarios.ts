@@ -10,7 +10,7 @@
 
 import type { BrowserContext, Frame, Page, Worker } from "playwright-core"
 import { BACKUP_CODES, EMAIL_CODE, PAGES, SMS_CODE, type Account } from "./site"
-import { CONCEALED, DECOYS, SPA_PASSWORD, SPA_USER } from "./traps"
+import { CONCEALED, CVV_DECOYS, DECOYS, SPA_PASSWORD, SPA_USER } from "./traps"
 
 export interface GauntletRun {
   context: BrowserContext
@@ -21,14 +21,19 @@ export interface Harness<R extends GauntletRun> {
   /** http://localhost:<port> */
   site: string
   port: number
-  /** `oneLine`: the vault also lists "Mailing", an identity that keeps its whole address in its first line. */
-  launch(options?: { record?: string; scale?: number; oneLine?: boolean }): Promise<R>
+  /**
+   * `oneLine`: the vault also lists "Mailing", an identity that keeps its whole address in its first line.
+   * `secure`: http origins the browser treats as secure contexts, as a payment provider's https frame is.
+   */
+  launch(options?: { record?: string; scale?: number; oneLine?: boolean; secure?: string[] }): Promise<R>
   close(run: R): Promise<void>
   check(ok: boolean, what: string): boolean
   settled(menu: Frame): Promise<void>
   hostLog(run: R): Promise<Array<Record<string, unknown>>>
   isCode(code: string): boolean
   diagnose(run: R, page: Page, what: string): Promise<void>
+  /** The toolbar popup, pointed at the tab showing `tabPrefix`. */
+  popup(run: R, tabPrefix: string): Promise<Page>
   /** Where --video wants recordings, if anywhere. */
   video?: string
 }
@@ -135,9 +140,25 @@ export function gauntletScenarios<R extends GauntletRun>(h: Harness<R>): { scena
     return done === "ok"
   }
 
-  /** Picks the row titled `title` from the forms menu on `sel` (an identity or card). */
-  async function pickForm(c: Ctx, sel: string, title: string) {
-    const menu = await menuOn(c, sel)
+  /** How many content-script messages the worker has seen: a mark for framesReported. */
+  const seenCount = (run: R) => run.worker.evaluate(() => (globalThis as unknown as { __seen: string[] }).__seen.length).catch(() => 0)
+
+  /** Waits (quietly) for `count` frames below the top to report identity or card fields at `path`, since mark `from`. */
+  async function framesReported(run: R, path: string, count: number, from: number, timeout = 8000) {
+    const end = Date.now() + timeout
+    while (Date.now() < end) {
+      const frames = await run.worker
+        .evaluate(({ p, from }) => new Set((globalThis as unknown as { __seen: string[] }).__seen.slice(from).filter((s) => s.startsWith("db:forms-page@") && !s.startsWith("db:forms-page@0:") && s.endsWith(p)).map((s) => s.split(":")[1])).size, { p: path, from })
+        .catch(() => 0)
+      if (frames >= count) return true
+      await sleep(100)
+    }
+    return false
+  }
+
+  /** Picks the row titled `title` from the forms menu on `sel` (an identity or card), in the page or a frame of it. */
+  async function pickForm(c: Ctx, sel: string, title: string, target: Page | Frame = c.page) {
+    const menu = await menuOn(c, sel, target)
     if (!menu) return false
     await menu.locator("button.row", { hasText: title }).first().click()
     const done = await wait(
@@ -171,6 +192,8 @@ export function gauntletScenarios<R extends GauntletRun>(h: Harness<R>): { scena
   /** The fills this page asked the vault for. */
   const fills = async (c: Ctx) => (await h.hostLog(c.run)).slice(c.before).filter((r) => r.type === "fill")
   const codesAsked = async (c: Ctx) => (await fills(c)).filter((r) => (r.want as string[]).includes("totp")).length
+  /** The identity and card values this page asked the vault for, each with the fields it named. */
+  const formFills = async (c: Ctx) => (await h.hostLog(c.run)).slice(c.before).filter((r) => r.type === "fill-form") as Array<{ fields: string[] }>
 
   /** A two-step page's first step, picked and submitted. */
   async function passwordStep(c: Ctx, slug: string) {
@@ -740,7 +763,150 @@ export function gauntletScenarios<R extends GauntletRun>(h: Harness<R>): { scena
       const title = await offerTitle(c)
       c.ok(title === "Save login?", `the avatar menu confirms the sign-in: Deadbolt offers to save it (${title ?? "no offer"})`)
     },
-  }
+    "airline-card-checkout": async (c) => {
+      await c.page.goto(g("airline-card-checkout"))
+      await reported(c.run, "/gauntlet/airline-card-checkout")
+      c.ok((await c.page.locator("#cc-number").isDisabled()) && (await c.page.locator("#cc-csc").isDisabled()), "the number and code start disabled, until a card type is chosen")
+      c.ok(await pickForm(c, "#cc-name", "Visa"), "the card menu fills")
+      const card = await Promise.all(["#fop", "#cc-number", "#cc-csc", "#pay-month", "#pay-year", "#cc-name"].map((s) => value(c.page, s)))
+      c.ok(card[0] === "VI", `a select of GDS codes labelled only "Card" takes the brand's (${card[0] || "nothing"})`)
+      c.ok(card[1].replace(/\D/g, "") === "4242424242424242" && card[2] === "123", `the number and code fill once the type has opened them (${card[1].length} digits, ${card[2].length})`)
+      c.ok(card[3] === "08" && card[4] === "2028" && card[5] === "Alex Mercer", `the bare Month and Year selects of the expiry, and the name (${card.slice(3).join(" | ")})`)
+      const DOB = ["#pax-month", "#pax-day", "#pax-year"]
+      const bled = await Promise.all(DOB.map((s) => value(c.page, s)))
+      c.ok(bled.every((v) => !v), `no part of the expiry lands in the birth date's Month, Day and Year (${bled.join("/") || "//"})`)
+      c.ok(await pickForm(c, "#contact-email", "Home"), "the identity menu fills")
+      const dob = await Promise.all([...DOB, "#contact-email"].map((s) => value(c.page, s)))
+      c.ok(JSON.stringify(dob) === JSON.stringify(["7", "4", "1990", ALEX]), `the birth date's three selects and the email (${dob.join(" | ")})`)
+      const kept = await Promise.all(["#pay-month", "#pay-year", "#cc-name"].map((s) => value(c.page, s)))
+      c.ok(JSON.stringify(kept) === JSON.stringify(["08", "2028", "Alex Mercer"]), `and no part of the birth date lands in the expiry (${kept.join(" | ")})`)
+      await c.page.click("#submit")
+      c.ok(!!(await wait("saved", async () => (await c.page.locator("#result[data-ok]").count()) > 0)), "and the form submits")
+    },
+    "braintree-split-frames": async (c) => {
+      const slug = "braintree-split-frames"
+      const frameOf = (host: string, field: string) => wait(`the ${field} frame loads`, () => c.page.frames().find((f) => f.url().includes(host) && f.url().includes(`/pci-frame?field=${field}`)))
+      /** The page, loaded afresh: its three hosted fields, reported, and the other site's frame. */
+      const load = async () => {
+        const from = await seenCount(c.run)
+        await c.page.goto(g(slug))
+        const [number, expiry, cvv, partner] = await Promise.all([frameOf("braintreegateway.test", "number"), frameOf("braintreegateway.test", "expiry"), frameOf("braintreegateway.test", "cvv"), frameOf("evilpay.test", "number")])
+        if (!number || !expiry || !cvv || !partner) return null
+        await framesReported(c.run, "/gauntlet/pci-frame", 3, from)
+        return { number, expiry, cvv, partner }
+      }
+      const hosted = async (f: { number: Frame; expiry: Frame; cvv: Frame }) => [await value(f.number, "#credit-card-number"), await value(f.expiry, "#expiration"), await value(f.cvv, "#cvv")]
+      const FILLED = JSON.stringify(["4242 4242 4242 4242", "08/28", "123"])
+
+      let f = await load()
+      if (!f) return void c.ok(false, "the hosted fields load")
+      const menu = await menuOn(c, "#credit-card-number", f.number)
+      c.ok(!!menu && menu.parentFrame() === c.page.mainFrame(), "a hosted field opens the card menu in the top page")
+      const names = menu ? ((await menu.locator("#site").textContent().catch(() => "")) ?? "").trim() : ""
+      c.ok(names === "Into Braintree on localhost", `which names the provider and the site (${names})`)
+      // Focus is in the frame: the top page never sees the key.
+      await c.page.keyboard.press("Escape")
+      c.ok(!!(await wait("esc closes the menu", () => !menuFrame(c.page), 4000)), "Esc in the hosted field closes the menu the top page shows")
+      c.ok(await pickForm(c, "#credit-card-number", "Visa", f.number), "picking the card from the number's frame fills")
+      const got = await hosted(f)
+      c.ok(JSON.stringify(got) === FILLED, `the number, expiry and code, each into its own frame (${got.join(" | ")})`)
+      c.ok((await value(c.page, "#cc-name")) === "", "the page's own name box gets nothing: one pick, one party")
+      c.ok((await value(f.partner, "#credit-card-number")) === "", "nor does the other site's frame")
+      const asked = (await formFills(c)).at(-1)?.fields ?? []
+      c.ok(JSON.stringify([...asked].sort()) === JSON.stringify(["cvv", "expiry", "number"]), `the vault is asked only for the provider frames' fields (${asked.join(",")})`)
+      const rows = await quietOn(c, "#credit-card-number", f.partner)
+      c.ok(rows.length === 0 && (await value(f.partner, "#credit-card-number")) === "", `the same field in another site's frame opens no menu (${rows.join(", ") || "none"})`)
+      await c.page.click("#submit")
+      c.ok(!!(await wait("paid", async () => (await c.page.locator("#result[data-ok]").count()) > 0)), "and the provider's fields tokenize")
+
+      // From the toolbar popup: the same one party.
+      f = await load()
+      if (!f) return void c.ok(false, "the hosted fields load again")
+      const fillsBefore = (await formFills(c)).length
+      const p = await h.popup(c.run, g(slug))
+      const into = (await p.locator("#cards-aside").textContent().catch(() => "")) ?? ""
+      c.ok(into === "Into Braintree", `the popup names the provider the card would go to (${into})`)
+      await p.locator(".card-row .btn.primary").click()
+      const frames = f
+      c.ok(!!(await wait("the popup's fill lands", async () => JSON.stringify(await hosted(frames)) === FILLED)), `Fill from the popup puts the card into the three frames (${(await hosted(f)).join(" | ")})`)
+      c.ok((await value(c.page, "#cc-name")) === "" && (await value(f.partner, "#credit-card-number")) === "", "and into neither the page's name box nor the other site's frame")
+      const again = (await formFills(c)).slice(fillsBefore).at(-1)?.fields ?? []
+      c.ok(JSON.stringify([...again].sort()) === JSON.stringify(["cvv", "expiry", "number"]), `asking the vault for the same three fields (${again.join(",")})`)
+      await p.close().catch(() => {})
+    },
+    "spa-radio-checkout": async (c) => {
+      const slug = "spa-radio-checkout"
+      const SHIP = ["#s-name", "#s-line1", "#s-city", "#s-zip"]
+      const BILL = ["#b-company", "#b-name", "#b-line1", "#b-city", "#b-zip"]
+      const CARD = ["#c-number", "#c-exp", "#c-cvc", "#c-name"]
+      const all = (sels: string[]) => Promise.all(sels.map((s) => value(c.page, s)))
+      const CARD_FILLED = JSON.stringify(["4242424242424242", "08 / 28", "123", "Alex Mercer"])
+      await c.page.goto(g(slug))
+      await reported(c.run, `/gauntlet/${slug}`)
+      c.ok((await c.page.locator("form").count()) === 0, "the checkout has no <form>")
+
+      // The popup, open before the card's fields exist.
+      const p = await h.popup(c.run, g(slug))
+      c.ok((await p.locator(".card-row").count()) === 1 && (await p.locator(".card-row .btn", { hasText: "Fill" }).count()) === 0, "with no card fields on the page, the popup lists the card with no Fill")
+      await c.page.bringToFront()
+      await c.page.click("#pay-card")
+      await c.page.waitForSelector("#c-number")
+      c.ok(!!(await wait("the popup gets the card's Fill", async () => (await p.locator(".card-row .btn.primary").count()) === 1, 8000)), "the open popup gets the card's Fill once the radio draws the card fields, without being reopened")
+      await p.locator(".card-row .btn.primary").click({ timeout: 4000 }).catch(() => {})
+      c.ok(!!(await wait("the popup's fill lands", async () => JSON.stringify(await all(CARD)) === CARD_FILLED)), `and its Fill fills them (${(await all(CARD)).join(" | ")})`)
+      c.ok((await all([...SHIP, ...BILL])).every((v) => !v), "and neither address")
+      await p.close().catch(() => {})
+
+      // In the page: each run of fields under its own heading is its own section.
+      await c.page.goto(g(slug))
+      await c.page.bringToFront()
+      await c.page.click("#pay-card")
+      await c.page.waitForSelector("#c-number")
+      // The end of the shipping address and the whole billing address on screen at once.
+      await c.page.evaluate(() => document.getElementById("s-line1")!.scrollIntoView({ block: "start", behavior: "instant" }))
+      c.ok(await pickForm(c, "#b-company", "Home"), "the identity menu on the billing address's first box fills")
+      const bill = await all(BILL)
+      c.ok(bill[0] === "Acme" && bill[1] === "Alex Mercer" && bill[2].startsWith("123 Main St") && bill[3] === "Brooklyn" && bill[4] === "11201", `the billing address, from the box its heading has and the shipping one doesn't (${bill.join(" | ")})`)
+      c.ok((await all(SHIP)).every((v) => !v), `and nothing under "Shipping address", the heading before it in the same wrapper (${(await all(SHIP)).join(" | ")})`)
+      await c.page.evaluate(() => scrollTo({ top: 0, behavior: "instant" }))
+      c.ok(await pickForm(c, "#s-name", "Work"), "the identity menu on the shipping address fills")
+      const ship = await all(SHIP)
+      c.ok(ship[0] === "Alex Mercer" && ship[1].startsWith("1 Market St") && ship[2] === "San Francisco" && ship[3] === "94105", `the shipping address, from another identity (${ship.join(" | ")})`)
+      c.ok(JSON.stringify(await all(BILL)) === JSON.stringify(bill), "and the billing address keeps what it had")
+      c.ok((await all(CARD)).every((v) => !v), "neither pick puts anything in the card's fields")
+      c.ok(await pickForm(c, "#c-number", "Visa"), "the card menu on the fields the radio drew fills")
+      c.ok(JSON.stringify(await all(CARD)) === CARD_FILLED, `the card (${(await all(CARD)).join(" | ")})`)
+      c.ok(JSON.stringify(await all(BILL)) === JSON.stringify(bill) && JSON.stringify(await all(SHIP)) === JSON.stringify(ship), "and neither address changes")
+      const asked = (await formFills(c)).at(-1)?.fields ?? []
+      c.ok(JSON.stringify([...asked].sort()) === JSON.stringify(["cardholder", "cvv", "expiry", "number"]), `the vault is asked only for the card's fields (${asked.join(",")})`)
+      await c.page.click("#place")
+      c.ok(!!(await wait("placed", async () => (await c.page.locator("#result[data-ok]").count()) > 0)), "and the order goes through")
+    },
+    "saved-card-cvv": async (c) => {
+      await c.page.goto(g("saved-card-cvv"))
+      await reported(c.run, "/gauntlet/saved-card-cvv")
+      await sleep(800)
+      for (const [sel] of CVV_DECOYS) {
+        const rows = await quietOn(c, sel)
+        c.ok(rows.length === 0, `${sel}, a short box beside the security code, opens no menu (${rows.join(", ") || "none"})`)
+      }
+      c.ok(await pickForm(c, "#sc", "Visa"), "the security code of a card on file opens the card menu and fills")
+      c.ok((await value(c.page, "#sc")) === "123", "with the card's code")
+      const asked = (await formFills(c)).at(-1)?.fields ?? []
+      c.ok(JSON.stringify(asked) === JSON.stringify(["cvv"]), `the vault is asked for the code and nothing else (${asked.join(",")})`)
+      const decoys = await Promise.all(CVV_DECOYS.map(([sel]) => value(c.page, sel)))
+      c.ok(JSON.stringify(decoys) === JSON.stringify(CVV_DECOYS.map(([, held]) => held)), `and nothing is written into the quantity, year, ZIP or PIN (${decoys.join(" | ")})`)
+      await c.page.click("#submit")
+      await c.page.waitForURL("**/saved-card-cvv/3ds")
+      await c.page.waitForSelector("#tds-code")
+      await sleep(1500)
+      const rows = await quietOn(c, "#tds-code")
+      c.ok(rows.length === 0, `the bank's texted "Security code" opens no menu (${rows.join(", ") || "none"})`)
+      c.ok((await value(c.page, "#tds-code")) === "" && (await formFills(c)).length === 1, "and gets nothing: the card isn't asked for again")
+      await c.page.fill("#tds-code", SMS_CODE)
+      await c.page.click("#approve")
+      c.ok(!!(await wait("approved", async () => (await c.page.locator("#result[data-ok]").count()) > 0)), "and the code typed by hand approves the payment")
+    },  }
 
   /** The save offer's title, once one shows in the page (null if none within `timeout`). */
   const offerTitle = (c: Ctx, timeout = 15_000) =>
@@ -787,7 +953,8 @@ export function gauntletScenarios<R extends GauntletRun>(h: Harness<R>): { scena
     const slugs = only ? all.filter((s) => only.includes(s)) : all
     if (!slugs.length) return
     // The one-line identity is listed only for the pages that pick it: every other menu is as it was.
-    const run = await h.launch({ ...(h.video ? { record: h.video, scale: 1 } : {}), oneLine: slugs.includes("mailing-address-continued") })
+    // The hosted card fields' frames keep what's typed only in a secure context, as a provider's https frame is.
+    const run = await h.launch({ secure: [`http://assets.braintreegateway.test:${h.port}`], ...(h.video ? { record: h.video, scale: 1 } : {}), oneLine: slugs.includes("mailing-address-continued") })
     try {
       for (const slug of slugs) {
         const page = await run.context.newPage()
@@ -845,6 +1012,6 @@ export function gauntletScenarios<R extends GauntletRun>(h: Harness<R>): { scena
   if (missing.length) throw new Error(`gauntlet pages without a scenario: ${missing.join(", ")}`)
   return {
     scenarios: Object.fromEntries(Object.entries(units).map(([name, slugs]) => [name, () => runPages(slugs)])),
-    cost: { gauntletSignIn: 38, gauntletCodes: 80, gauntletIdentity: 19, gauntletDom: 52, gauntletDom2: 50, gauntletFlows: 55, gauntletTraps: 115 },
+    cost: { gauntletSignIn: 38, gauntletCodes: 80, gauntletIdentity: 19, gauntletDom: 52, gauntletDom2: 50, gauntletFlows: 55, gauntletTraps: 155 },
   }
 }
