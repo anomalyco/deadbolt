@@ -16,6 +16,7 @@
 //! running install would ([`APP_REQUIREMENT`]). Each replacement is staged
 //! beside its destination and renamed into place.
 
+mod app;
 mod extension;
 mod install;
 mod method;

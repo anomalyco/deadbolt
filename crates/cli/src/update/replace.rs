@@ -43,8 +43,6 @@ pub(super) const CODESIGN: &str = "/usr/bin/codesign";
 const SPCTL: &str = "/usr/sbin/spctl";
 const DITTO: &str = "/usr/bin/ditto";
 const XATTR: &str = "/usr/bin/xattr";
-const OSASCRIPT: &str = "/usr/bin/osascript";
-const OPEN: &str = "/usr/bin/open";
 
 /// Whether a standalone `deadbolt`'s replacement must be signed with
 /// Deadbolt's Developer ID: always for a release build (one published on a
@@ -611,27 +609,24 @@ pub(super) async fn update_app(
         )?;
     }
 
-    // Verified: stop the old app and its daemon, then swap.
-    let app_ran = quit_app()?;
-    let stopped = stop_daemon(paths).await;
+    // Verified. The app quits first and is gone before anything moves (a
+    // window still closing would start the old daemon again, or take the
+    // reopen meant for the new app), then its daemon stops, then the swap.
+    // The app comes back last, as it ran, whether the swap worked or not.
     let old = stage.path().join("old.app");
-    let swapped = swap_app(&new, bundle, &old);
-    // Restart only if the old daemon stopped, as for a CLI update, and only
-    // when there is an app to run: a failed swap may have taken the bundle
-    // away, and a daemon is never started from a missing helper.
-    if stopped && bundle.exists() {
-        restart_daemon(paths, bundle.join("Contents/Helpers/deadbolt"), quiet).await;
-    }
-    let reopen = || {
-        if app_ran
-            && bundle.exists()
-            && let Err(error) = Command::new(OPEN).arg(bundle).status()
-        {
-            eprintln!("warning: couldn't reopen {}: {error}", bundle.display());
+    let swapped = super::app::around(bundle, async {
+        let stopped = stop_daemon(paths).await;
+        let swapped = swap_app(&new, bundle, &old);
+        // Restart only if the old daemon stopped, as for a CLI update, and
+        // only when there is an app to run: a failed swap may have taken the
+        // bundle away, and a daemon is never started from a missing helper.
+        if stopped && bundle.exists() {
+            restart_daemon(paths, bundle.join("Contents/Helpers/deadbolt"), quiet).await;
         }
-    };
+        swapped
+    })
+    .await;
     if let Err(error) = swapped {
-        reopen();
         // A rollback that couldn't put the old app back leaves it in the stage
         // directory: keep it, and say where it is.
         return Err(if rollback_failed(&error) {
@@ -651,7 +646,6 @@ pub(super) async fn update_app(
             std::fs::remove_dir_all(&old).ok();
         }
     }
-    reopen();
     Ok(())
 }
 
@@ -701,26 +695,6 @@ fn swap_app(new: &Path, bundle: &Path, old: &Path) -> Result<()> {
         sync_dir(parent)?;
     }
     Ok(())
-}
-
-/// Quits Deadbolt.app if it runs, and says whether it did.
-fn quit_app() -> Result<bool> {
-    let running = Command::new(OSASCRIPT)
-        .args(["-e", "application id \"anomaly.deadbolt\" is running"])
-        .stdin(Stdio::null())
-        .output()
-        .with_context(|| format!("running {OSASCRIPT}"))?;
-    let running = String::from_utf8_lossy(&running.stdout).trim() == "true";
-    if running {
-        Command::new(OSASCRIPT)
-            .args(["-e", "tell application id \"anomaly.deadbolt\" to quit"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .with_context(|| format!("running {OSASCRIPT}"))?;
-    }
-    Ok(running)
 }
 
 /// Moves `path` to `~/.Trash/<name>.app` (or `<name> 2.app`, …), if it can.

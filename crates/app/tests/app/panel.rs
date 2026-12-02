@@ -563,6 +563,16 @@ fn focus_loss_while_closing_keeps_the_copy() {
 }
 
 /// The placement request itself; place.rs checks where it lands.
+/// macOS draws a window's own shadow and rim around its whole frame: for the
+/// panel, a rectangle around the transparent margin the card sits in. The
+/// card casts its own, so the window asks for none (`window_server` checks
+/// what WindowServer then draws).
+#[test]
+fn its_window_asks_macos_for_no_shadow() {
+    let options = format!("{:?}", panel::window::options());
+    assert!(options.contains("shadow: Some(false)"), "{options}");
+}
+
 #[test]
 fn it_opens_under_the_pointer_near_the_top() {
     use rune::{Align, DisplayTarget, OverlayPlacement, ScreenEdge};

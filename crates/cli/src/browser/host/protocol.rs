@@ -12,7 +12,8 @@ use zeroize::Zeroizing;
 
 use crate::client;
 use crate::protocol::{
-    CARD_FORM_FIELDS, ErrorCode, FormKind, IDENTITY_FORM_FIELDS, LoginRef, SiteField,
+    CARD_FORM_FIELDS, ErrorCode, FormKind, IDENTITY_FORM_FIELDS, LoginRef, PagePassword, Secret,
+    SiteField,
 };
 use crate::site::Site;
 
@@ -114,6 +115,33 @@ pub(super) fn form_fields(mut fields: Vec<String>) -> Result<Vec<String>, Refusa
         ));
     }
     Ok(fields)
+}
+
+/// A page's password for `check` and `save`: the one typed, or a generated
+/// one's id, never both, with a username of at most [`MAX_USERNAME`].
+pub(super) fn check_login(
+    username: &str,
+    password: Option<Secret>,
+    generated: Option<String>,
+) -> Result<PagePassword, Refusal> {
+    if username.chars().count() > MAX_USERNAME {
+        return Err(Refusal::bad(format!(
+            "a username is at most {MAX_USERNAME} characters"
+        )));
+    }
+    match (password, generated) {
+        (Some(password), None) => {
+            let len = password.expose().chars().count();
+            if len == 0 || len > MAX_PASSWORD {
+                return Err(Refusal::bad(format!(
+                    "a password is 1 to {MAX_PASSWORD} characters"
+                )));
+            }
+            Ok(PagePassword::Typed(password))
+        }
+        (None, Some(id)) if !id.is_empty() && id.len() <= 64 => Ok(PagePassword::Generated(id)),
+        _ => Err(Refusal::bad("a password or a generated one's id, not both")),
+    }
 }
 
 pub(in super::super) struct Refusal {

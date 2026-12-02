@@ -1,13 +1,13 @@
 use super::learn::{LEARN_READ, MAX_LEARN_LOGS};
 use super::*;
 use crate::protocol::{
-    Change, ErrorCode, FormCard, FormIdentity, Message, SignIn, SiteStatus, SiteValues,
+    Change, ErrorCode, FormCard, FormIdentity, Message, Secret, SignIn, SiteStatus, SiteValues,
 };
 use deadbolt_proto::browser::{Account, Change as HostChange};
 use std::sync::atomic::Ordering;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-fn json(envelope: &Envelope) -> Value {
+pub(super) fn json(envelope: &Envelope) -> Value {
     let frame = encode(envelope).unwrap();
     let len = u32::from_ne_bytes(frame[..4].try_into().unwrap()) as usize;
     assert_eq!(len, frame.len() - 4);
@@ -180,7 +180,7 @@ fn buckets_allow_a_burst_then_one_per_interval() {
 /// A fake daemon at `paths`: each connection gets the next of `script`'s
 /// lines and is closed, round and round if `cycle`, else holding the
 /// last connection open.
-fn fake_daemon(paths: &Paths, script: Vec<Vec<Message>>, cycle: bool) {
+pub(super) fn fake_daemon(paths: &Paths, script: Vec<Vec<Message>>, cycle: bool) {
     let listener = tokio::net::UnixListener::bind(&paths.socket).unwrap();
     tokio::spawn(async move {
         let count = script.len();
@@ -212,7 +212,7 @@ fn fake_daemon(paths: &Paths, script: Vec<Vec<Message>>, cycle: bool) {
     });
 }
 
-fn test_paths(dir: &std::path::Path) -> Paths {
+pub(super) fn test_paths(dir: &std::path::Path) -> Paths {
     // The fake daemons below run in this process; the check the client
     // installs in production is for a real one.
     deadbolt_client::set_daemon_check(Box::new(|socket| {

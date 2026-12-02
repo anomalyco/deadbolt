@@ -1,7 +1,8 @@
 /* The toolbar popup, drawn as the app's quick panel (theme.css). */
 
+/* Wide enough for a card's row on a checkout: its name, its three copies and Fill. */
 body {
-  width: 360px;
+  width: 376px;
 }
 
 main {
@@ -13,9 +14,15 @@ main {
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 48px;
-  padding: 0 14px;
+  height: 44px;
+  padding: 0 8px 0 14px;
   border-bottom: 1px solid var(--border-weak);
+}
+
+/* Settings, open: the gear stays pressed. */
+.top .icon-button.on {
+  background: var(--pressed);
+  color: var(--icon);
 }
 
 .top .logo {
@@ -54,15 +61,6 @@ main {
   border-radius: 50%;
   background: var(--faint);
   transition: background-color 300ms ease-out;
-}
-
-.pill.ok {
-  background: var(--success-bg);
-  color: var(--text-success);
-}
-
-.pill.ok::before {
-  background: var(--success);
 }
 
 .pill.warn {
@@ -173,6 +171,17 @@ main {
   white-space: nowrap;
 }
 
+/* Logins, cards, addresses: each a head and its rows, one under the other. */
+.group + .group,
+.group + .link.learned + .group {
+  margin-top: 14px;
+}
+
+/* A copy just made, said where the eye already is ("Copied · clears in 30s"). */
+.section-head .mono.copied {
+  color: var(--text-success);
+}
+
 .list {
   display: flex;
   flex-direction: column;
@@ -182,7 +191,10 @@ main {
   overflow-y: auto;
 }
 
-.account {
+/* A login's row (.account) and a card's or an address's (.form-item) are one
+   row: a tile, two lines, its actions. */
+.account,
+.form-item {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -193,36 +205,133 @@ main {
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .account:hover {
+  .account:hover,
+  .form-item:hover {
     background: var(--hover);
     transition: none;
   }
 }
 
-.account-text {
+.account-text,
+.form-text {
   flex: 1;
   min-width: 0;
 }
 
 .account-title,
-.account-sub {
+.account-sub,
+.form-title,
+.form-sub {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.account-title {
+.account-title,
+.form-title {
   font-size: 13px;
   line-height: 20px;
   color: var(--text);
 }
 
-.account-sub {
+.account-sub,
+.form-sub {
   margin-top: 1px;
   font-size: 11.5px;
   line-height: 14px;
   letter-spacing: 0;
   color: var(--text-faint);
+}
+
+/* A card's digits and dates line up from row to row. */
+.form-sub,
+.card-row .form-title {
+  font-variant-numeric: tabular-nums;
+}
+
+.card-row {
+  gap: 8px;
+}
+
+.card-row .avatar {
+  margin-right: 2px;
+}
+
+/* A card's copies: one quiet control of three, the copy glyph naming it. Each
+   press copies; none of them ever shows a value. */
+.copy-set {
+  display: inline-flex;
+  align-items: stretch;
+  flex-shrink: 0;
+  height: 24px;
+  border-radius: 7px;
+  box-shadow: inset 0 0 0 1px var(--border-muted);
+}
+
+.copy-glyph {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  color: var(--icon-faint);
+}
+
+.copy-glyph svg {
+  width: 12px;
+  height: 12px;
+}
+
+.copy-pill {
+  all: unset;
+  box-sizing: border-box;
+  display: grid;
+  place-items: center;
+  min-width: 32px;
+  padding: 0 6px;
+  border-left: 1px solid var(--border-muted);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: var(--weight-medium);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+  cursor: pointer;
+  transition:
+    background-color 120ms ease-out,
+    color 120ms ease-out;
+}
+
+.copy-pill:last-child {
+  border-radius: 0 7px 7px 0;
+}
+
+.copy-pill svg {
+  width: 13px;
+  height: 13px;
+  animation: settle-in 180ms var(--settle);
+}
+
+.copy-pill:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.copy-pill:active {
+  background: var(--pressed);
+}
+
+.copy-pill[disabled] {
+  background: none;
+  color: var(--icon-faint);
+  cursor: default;
+}
+
+.copy-pill.confirmed {
+  color: var(--text-success);
+}
+
+.copy-pill:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -1px;
+  border-radius: 5px;
 }
 
 .empty {
@@ -267,23 +376,19 @@ main {
   font-size: 12px;
 }
 
+/* Open Deadbolt, and the version it answers as. Left out where there's
+   neither (see paint). */
 .bottom {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  height: 40px;
+  height: 34px;
   padding: 0 14px;
   border-top: 1px solid var(--border-weak);
 }
 
-.bottom-end {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.bottom-end .icon-button.on {
-  background: var(--pressed);
+.bottom .mono {
+  font-size: 11px;
 }
 
 /* The native popup's settings, in place of the site's logins. */
@@ -296,6 +401,52 @@ main {
 .site.settings .switch-row {
   margin: 0 -10px;
   padding: 10px;
+}
+
+/* A setting that's a thing to do, not a switch: Record this tab. */
+.site.settings .section-head {
+  margin-top: 8px;
+}
+
+.site.settings .section-head:first-child {
+  margin-top: 0;
+}
+
+.action-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 0;
+}
+
+.action-row .text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+
+.action-row .title {
+  font-size: 13px;
+  font-weight: var(--weight-medium);
+}
+
+.action-row .sub {
+  font-size: 12px;
+  line-height: 18px;
+  letter-spacing: 0;
+  color: var(--muted);
+  text-wrap: pretty;
+}
+
+.action-row kbd {
+  padding: 1px 4px;
+  border-radius: var(--radius-sm);
+  background: var(--layer-02);
+  color: var(--text);
+  font-size: 11px;
+  white-space: nowrap;
 }
 
 .site.settings .buttons {
@@ -467,16 +618,10 @@ main {
   white-space: nowrap;
 }
 
-/* Record: a dot in the header, red while the tab records, and the bar under
-   the header that says what it's doing. The red is the app icon's. */
-.icon-button.record .rec-dot {
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  box-shadow: inset 0 0 0 1.6px currentColor;
-}
-
-.icon-button.record.recording {
+/* Record: its button in Settings, red while the tab records, and the bar
+   under the header that says what a recording is doing. The red is the app
+   icon's. */
+.btn.record.recording {
   color: #f02e29;
 }
 
@@ -484,19 +629,12 @@ main {
   flex-shrink: 0;
 }
 
-.icon-button.record.recording .rec-dot,
 .record-bar .rec-dot {
   width: 8px;
   height: 8px;
   border-radius: 50%;
   background: #f02e29;
-  box-shadow: none;
   animation: rec-pulse 1.6s ease-in-out infinite;
-}
-
-.icon-button.record.recording .rec-dot {
-  width: 10px;
-  height: 10px;
 }
 
 @keyframes rec-pulse {
@@ -553,13 +691,6 @@ main {
   display: flex;
   align-self: flex-end;
   gap: 6px;
-}
-
-.record-bar[data-state="blocked"] {
-  min-height: 0;
-  font-size: 11.5px;
-  font-weight: var(--weight);
-  color: var(--text-faint);
 }
 
 .record-bar .error {

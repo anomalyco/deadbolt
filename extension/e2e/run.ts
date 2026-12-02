@@ -1490,9 +1490,12 @@ async function shotAround(page: Page, name: string, frame: Frame, include?: stri
 }
 
 /** The popup page, pointed at a tab: tabs.query would otherwise find the popup's own tab. */
+/** The toolbar popup's width (static/popup.css). */
+const POPUP_WIDTH = 376
+
 async function popup(run: Run, tabPrefix: string, name?: string): Promise<Page> {
   const page = await run.context.newPage()
-  await page.setViewportSize({ width: 360, height: 420 })
+  await page.setViewportSize({ width: POPUP_WIDTH, height: 420 })
   await page.goto(`chrome-extension://${ID}/popup.html`)
   await page.evaluate(async (prefix) => {
     // Without the tabs permission tab.url is hidden; webNavigation has it, as the background uses.
@@ -1512,7 +1515,7 @@ async function popup(run: Run, tabPrefix: string, name?: string): Promise<Page> 
   await Bun.sleep(400)
   if (name) {
     const height = await page.evaluate(() => Math.ceil(document.body.getBoundingClientRect().height))
-    await shot(page, name, { x: 0, y: 0, width: 360, height })
+    await shot(page, name, { x: 0, y: 0, width: POPUP_WIDTH, height })
   }
   return page
 }
@@ -1615,6 +1618,11 @@ async function fillAndTotp(scheme: Scheme) {
     const p = await popup(run, site, `popup-ready-${scheme}`)
     check((await p.locator(POPUP_TITLE).allTextContents()).join(",") === "Acme,Acme admin", "popup lists the site's logins")
     check(!(await p.locator("button", { hasText: /copy password/i }).count()), "popup offers no password copy")
+    check((await p.locator(".top .pill").count()) === 0 && (await p.locator(".top button").count()) === 1, "unlocked, the header is the mark, the name and Settings")
+    check(!((await p.locator("#app").textContent()) ?? "").includes("never copies"), "and nothing lectures about the clipboard")
+    // The vault's card is there to copy from, under the logins, with no Fill: this page has no card fields.
+    check((await p.locator(".site .section-head .label").allTextContents()).join(",") === "Logins,Cards", "the vault's cards list under the logins")
+    check((await p.locator(".card-row .copy-pill").allTextContents()).join(",") === "Number,Expiry,CVV" && (await p.locator(".card-row .btn").count()) === 0, "each with its copies, and no Fill where the page has no card fields")
   } catch (err) {
     check(false, `fill scenario threw: ${(err as Error).message.split("\n")[0]}`)
     await diagnose(run, page, "fill")
@@ -5290,6 +5298,32 @@ async function formsFrames() {
       }
     }
 
+    // From the toolbar popup, on the same checkout: the card first, into the provider's frame alone.
+    await page.goto(`${site}/forms/stripe`)
+    const checkout = await until("the Stripe frame loads again", () => page.frames().find((f) => f.url().includes("js.stripe.test")) ?? null)
+    if (checkout) {
+      await formsFound(run, page, "/forms/card-frame")
+      const p = await popup(run, site, "popup-checkout-light")
+      check((await p.locator(".site .section-head .label").allTextContents()).join(",") === "Cards,Logins", "on a checkout with no login form, the popup lists cards first")
+      check(((await p.locator("#cards-aside").textContent()) ?? "") === "Into Stripe", "and names the provider the card would go to")
+      check((await p.locator(POPUP_TITLE).allTextContents()).join(",") === "Acme,Acme admin", "the logins under them are only logins")
+      check((await p.locator(".btn.primary").count()) === 1 && (await p.locator(".card-row .btn.primary").count()) === 1, "the card's Fill is the one primary button")
+      // A copy needs no field: the expiry, as the card shows it.
+      const fillsBefore = (await formFills(run)).length
+      await p.locator(".card-row .copy-pill", { hasText: "Expiry" }).click()
+      // (The fake host can't copy, so it hands the one field back for the popup to; a headless clipboard isn't read here.)
+      const copyAsk = await until("the host is asked for the expiry", async () => (await formFills(run)).slice(fillsBefore).at(-1) ?? null)
+      check(JSON.stringify(copyAsk?.fields) === JSON.stringify(["expiry"]) && copyAsk?.origin === site, `a copy asks the host for that one field, for the page's origin (${copyAsk?.fields.join(",")})`)
+      await p.locator(".card-row .btn.primary").click()
+      check(!!(await until("the card fills from the popup", async () => (await checkout.inputValue("#cardnumber")) === "4242424242424242")), "Fill from the popup puts the card into the provider's frame")
+      const got = await values(checkout, ["cardnumber", "exp-date", "cvc"])
+      check(JSON.stringify(got) === JSON.stringify(["4242424242424242", "08 / 28", "123"]), `all of its fields (${got.join(" | ")})`)
+      check((await page.inputValue("#holder")) === "", "and not the page's own name-on-card box: one fill, one party")
+      const asked = (await formFills(run)).at(-1)
+      check(JSON.stringify(asked?.fields.sort()) === JSON.stringify(["cvv", "expiry", "number"]) && asked?.origin === site, `fill-form asks only for the provider frame's fields, for the page's origin (${asked?.fields.join(",")})`)
+      await p.close().catch(() => {})
+    }
+
     await page.goto(`${site}/forms/unknown`)
     const evil = await until("the unknown frame loads", () => page.frames().find((f) => f.url().includes("evilpay.test")) ?? null)
     if (evil) {
@@ -5497,22 +5531,28 @@ const recordShortcut = (run: Run, prefix = site) =>
     }
   }, prefix)
 
-/** Popup stills of Record in `scheme`: the button, recording, and done. Only with --stills. */
+/** Popup stills of Record in `scheme`: its row in Settings, recording, and done. Only with --stills. */
 async function recordStills(scheme: Scheme) {
   const run = await launch({ scheme, reducedMotion: true })
   const page = await run.context.newPage()
-  // The whole popup, at its own width.
-  const still = async (name: string) => {
+  // The whole popup, at its own width; `settings`: with Settings open.
+  const still = async (name: string, settings = false) => {
     const p = await popup(run, site)
+    if (settings) {
+      await p.locator('.top button[aria-label="Settings"]').click()
+      await p.waitForSelector(".settings button.record")
+      await p.setViewportSize({ width: POPUP_WIDTH, height: 600 })
+    }
     const { width, height } = await p.evaluate(() => document.body.getBoundingClientRect())
-    await p.setViewportSize({ width: Math.ceil(width), height: 420 })
-    await shot(p, name, { x: 0, y: 0, width: Math.ceil(width), height: Math.min(420, Math.ceil(height)) })
+    const tall = settings ? 600 : 420
+    await p.setViewportSize({ width: Math.ceil(width), height: tall })
+    await shot(p, name, { x: 0, y: 0, width: Math.ceil(width), height: Math.min(tall, Math.ceil(height)) })
     await p.close()
   }
   try {
     await page.goto(`${site}/login?next=home`)
     await formFound(page)
-    await still(`record-${scheme}-1-button`)
+    await still(`record-${scheme}-1-settings`, true)
     await recordShortcut(run)
     await until("recording", async () => (await badge(run)) === "REC")
     await page.click("#email")
@@ -5528,7 +5568,7 @@ async function recordStills(scheme: Scheme) {
 }
 
 /**
- * Record, from the popup's header: on a plain-http page too, where "Learn
+ * Record, from the popup's Settings: on a plain-http page too, where "Learn
  * this site" never showed. The toolbar says REC and the popup "Recording ·
  * 0:0x"; what the user does is logged as steps and a timeline (clicks,
  * named keys, navigations), never what's typed or pasted, while Deadbolt's
@@ -5544,7 +5584,10 @@ async function learnAndNever() {
     // A plain-http page gets no logins, so Learn this site was hidden there.
     await page.goto(`http://intranet.example:${server.port}/login?next=home`)
     const plain = await popup(run, "http://intranet.example")
-    check((await plain.locator(".top button.record:not([disabled])").count()) === 1, "Record shows in the header on a plain-http page, where Learn this site was hidden")
+    check((await plain.locator("button.record").count()) === 0, "the header has no unexplained Record dot")
+    await plain.locator('.top button[aria-label="Settings"]').click()
+    check((await plain.locator(".settings button.record:not([disabled])").count()) === 1, "Record is a named row in Settings on a plain-http page, where Learn this site was hidden")
+    check(((await plain.locator(".settings .action-row .title").textContent()) ?? "") === "Record this tab", "and says what it records")
     await plain.close()
     const shortcut = (await run.worker.evaluate(() => chrome.commands.getAll())).find((c) => c.name === "record")?.shortcut ?? ""
     check(/^(Alt\+Shift\+[A-Z]|⌥⇧[A-Z])$/.test(shortcut), `the record command has its shortcut (${shortcut || "none"})`)
@@ -5553,7 +5596,9 @@ async function learnAndNever() {
     await page.goto(`${site}/login?next=home`)
     await formFound(page)
     const p = await popup(run, site)
-    await p.locator(".top button.record").click()
+    check((await p.locator(".record-bar:not([hidden])").count()) === 0, "no recording, no bar under the header")
+    await p.locator('.top button[aria-label="Settings"]').click()
+    await p.locator(".settings button.record").click()
     check(!!(await until("the toolbar says REC", async () => (await badge(run)) === "REC")), "Record starts recording the tab, and the toolbar button says REC")
     await p.close().catch(() => {})
     const live = await popup(run, site)

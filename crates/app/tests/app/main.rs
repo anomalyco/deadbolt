@@ -34,3 +34,6 @@ mod shortcut;
 mod tags;
 // DELETABLE(v1-migrate): remove once existing v1 users have migrated to v2.
 mod upgrade;
+// The probe it runs is in debug builds of the app only.
+#[cfg(all(debug_assertions, target_os = "macos"))]
+mod window_server;

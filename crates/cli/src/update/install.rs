@@ -469,7 +469,8 @@ pub async fn run(paths: &Paths, args: UpdateArgs) -> Result<ExitCode> {
                     .await?;
                     available |= ext;
                     extension = Some(ext);
-                    update_package(paths, manager, &upgrade, &exe, version, quiet).await?;
+                    let upgrading = update_package(paths, manager, &upgrade, &exe, version, quiet);
+                    super::app::around_cask(manager == Manager::BrewCask, &exe, upgrading).await?;
                 }
                 None if !quiet => match (manager, command) {
                     (Manager::Package, _) | (_, None) => {

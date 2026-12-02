@@ -14,6 +14,7 @@
 //! Deadbolt's window forward, only on `unlock-prompt` ([`unlock`]), which
 //! the user's click in the extension's locked menu sends.
 
+mod clipboard;
 mod learn;
 mod protocol;
 mod unlock;
@@ -34,14 +35,14 @@ use super::passkeys::{self, Ceremonies};
 use super::{EXTENSION_ID, extension_origin};
 use crate::client;
 use crate::paths::Paths;
-use crate::protocol::{Command, FieldInput, FormKind, LoginRef, PagePassword, Reply, Secret};
+use crate::protocol::{Command, FieldInput, FormKind, LoginRef, Reply};
 use learn::{learn, learn_read, learn_session};
 pub(crate) use protocol::Bucket;
 use protocol::MAX_REQUEST;
 pub(super) use protocol::{Body, Code, Envelope, Refusal, encode, format_ref, parse_ref};
 use protocol::{
-    Head, MAX_PASSWORD, MAX_TITLE, MAX_URL, MAX_USERNAME, Request, field_rules, form_fields,
-    form_kinds, generated_id, invalid, refuse, site, write_frames,
+    Head, MAX_TITLE, MAX_URL, Request, check_login, field_rules, form_fields, form_kinds,
+    generated_id, invalid, refuse, site, write_frames,
 };
 use watch::{Announce, EXTENSION_POLL, RECONNECT, hello, watch};
 
@@ -110,32 +111,6 @@ fn stdin() -> Result<Box<dyn AsyncRead + Unpin + Send>> {
     })
 }
 
-/// one or the other.
-fn check_login(
-    username: &str,
-    password: Option<Secret>,
-    generated: Option<String>,
-) -> Result<PagePassword, Refusal> {
-    if username.chars().count() > MAX_USERNAME {
-        return Err(Refusal::bad(format!(
-            "a username is at most {MAX_USERNAME} characters"
-        )));
-    }
-    match (password, generated) {
-        (Some(password), None) => {
-            let len = password.expose().chars().count();
-            if len == 0 || len > MAX_PASSWORD {
-                return Err(Refusal::bad(format!(
-                    "a password is 1 to {MAX_PASSWORD} characters"
-                )));
-            }
-            Ok(PagePassword::Typed(password))
-        }
-        (None, Some(id)) if !id.is_empty() && id.len() <= 64 => Ok(PagePassword::Generated(id)),
-        _ => Err(Refusal::bad("a password or a generated one's id, not both")),
-    }
-}
-
 pub(super) async fn call(paths: &Paths, command: Command) -> Result<Reply, Refusal> {
     Ok(client::simple(paths, command)
         .await
@@ -182,6 +157,8 @@ struct Serial {
     unlocks: Bucket,
     /// How `unlock-prompt` brings Deadbolt's window forward.
     open_app: unlock::OpenApp,
+    /// What `copy-card` put on the clipboard and has yet to clear.
+    copies: clipboard::Copies,
 }
 
 /// Where a request goes once read.
@@ -210,6 +187,7 @@ impl Host {
                 learns: Bucket::new(LEARNS, now),
                 unlocks: Bucket::new(UNLOCKS, now),
                 open_app: None,
+                copies: clipboard::Copies::system(),
             },
             ceremonies: Ceremonies::new(now),
         }
@@ -693,6 +671,8 @@ impl Serial {
                     created: true,
                 })
             }
+            // A number or code may wait on Touch ID, as a fill of one does.
+            Request::CopyCard(copy) => self.copy_card(copy).await,
             Request::PasskeyList(list) => {
                 if !self.passkey_lists.take(Instant::now()) {
                     return Err(Refusal::slow_down());

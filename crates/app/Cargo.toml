@@ -33,15 +33,23 @@ deadbolt-proto = { path = "../proto" }
 procwatch = { workspace = true }
 # Rune is pinned to a rev and bumped deliberately (see the workspace's procwatch pin).
 # `tooling` stays on so release scripts (`snap.sh`, `bundle.sh`, `verify-macos-release.sh`) can run `--snap` / `--list-scenes`.
-rune = { git = "https://github.com/anomalyco/rune", rev = "ac452a9c2b75c462c5eb1659024178f1fbbd416a", features = ["native-file-dialog", "metal-backend", "tooling"] }
-rune-kit = { git = "https://github.com/anomalyco/rune", rev = "ac452a9c2b75c462c5eb1659024178f1fbbd416a" }
-rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "ac452a9c2b75c462c5eb1659024178f1fbbd416a" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "bf6616fc3af46630df484c61aa16000740ae1e15", features = ["native-file-dialog", "metal-backend", "tooling"] }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "bf6616fc3af46630df484c61aa16000740ae1e15" }
+rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "bf6616fc3af46630df484c61aa16000740ae1e15" }
 rustix = { workspace = true, features = ["system", "fs", "std"] }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["rt", "net", "io-util", "macros", "sync", "time"] }
 url = { workspace = true }
 zeroize = { workspace = true }
+
+# The quick panel's WindowServer probe (`panel/probe.rs`), in debug builds only.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSPanel", "NSResponder", "NSWindow"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes", "CFData"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGDataProvider", "CGImage", "CGWindow"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray"] }
 
 [dev-dependencies]
 tempfile = { workspace = true }

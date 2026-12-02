@@ -21,6 +21,12 @@ describe("parseHostMessage", () => {
     expect(parseHostMessage({ id: 2, type: "save-recipe" })).toEqual({ kind: "reply", id: 2, reply: { type: "save-recipe" } })
   })
 
+  test("copied-card says when the clipboard clears, and never carries a value", () => {
+    expect(parseHostMessage({ id: 3, type: "copied-card", verified: true, clearSecs: 30, value: "4242424242424242" })).toEqual({ kind: "reply", id: 3, reply: { type: "copied-card", verified: true, clearSecs: 30 } })
+    expect(parseHostMessage({ id: 3, type: "copied-card", clearSecs: 45.9 })).toEqual({ kind: "reply", id: 3, reply: { type: "copied-card", verified: false, clearSecs: 45 } })
+    for (const clearSecs of [undefined, "30", -1, Infinity]) expect(parseHostMessage({ id: 3, type: "copied-card", verified: true, clearSecs })).toBeNull()
+  })
+
   test("hello says when Touch ID can unlock, and unlock-prompt says whether the app came forward", () => {
     const hello = parseHostMessage({ id: 1, type: "hello", protocol: 3, version: "x", status: "locked", capabilities: ["unlock-prompt"], touchIdReady: true })
     expect(hello).toMatchObject({ kind: "reply", reply: { status: "locked", touchIdReady: true } })

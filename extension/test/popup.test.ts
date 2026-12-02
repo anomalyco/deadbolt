@@ -1,8 +1,8 @@
 // The toolbar popup's own page: what it shows for the tab in front, and what
 // a repaint is owed to.
 import { describe, expect, test } from "bun:test"
-import type { PopupReply } from "../src/messages"
-import { installChrome, settle, type FakeChrome } from "./chrome"
+import type { PopupForms, PopupReply } from "../src/messages"
+import { ACCOUNTS, CARDS, IDENTITIES, VISA_REF, installChrome, settle, type FakeChrome } from "./chrome"
 
 // happy-dom's own animations reject their `finished` promise when the next
 // paint cancels them, which a browser's popup ignores: land them at once.
@@ -22,8 +22,16 @@ root.replaceChildren = (...nodes: (Node | string)[]) => {
   return replace(...nodes)
 }
 
+/** What the background answers the popup's other messages with, by type. */
+let answers: Record<string, unknown> = {}
 fake = installChrome()
-fake.runtimeAnswer = (message) => ((message as { type?: string }).type === "db:popup-load" ? reply : undefined)
+fake.runtimeAnswer = (message) => {
+  const type = (message as { type: string }).type
+  return type === "db:popup-load" ? reply : answers[type]
+}
+// Nothing here may reach the real clipboard.
+const clipboard: string[] = []
+Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (text: string) => void clipboard.push(text) } })
 // The popup reads #app and paints as it loads.
 await import("../src/popup")
 await settle()
@@ -95,5 +103,163 @@ describe("Open Deadbolt", () => {
       expect(openLink()).toBeNull()
       expect(root.querySelector(".state .btn")).not.toBeNull()
     }
+  })
+})
+
+const texts = (selector: string) => [...root.querySelectorAll(selector)].map((el) => el.textContent)
+const sentOf = (type: string) => fake.sent.filter((m) => (m as { type: string }).type === type)
+const click = async (el: Element | null | undefined) => {
+  ;(el as HTMLElement).click()
+  await settle()
+}
+
+describe("the popup's chrome", () => {
+  test("says nothing in the header while it works, and what's wrong when it doesn't", async () => {
+    fake.tabs = { 1: { active: true, windowId: 7 } }
+    reply = loaded({ site: "example.com", accounts: ACCOUNTS })
+    await push()
+    expect(root.querySelector(".top .pill")).toBeNull()
+    // Settings is the header's one control; nothing unexplained beside it.
+    expect([...root.querySelectorAll(".top button")].map((b) => b.getAttribute("aria-label"))).toEqual(["Settings"])
+    expect(root.textContent).not.toContain("never copies passwords")
+    expect(texts(".bottom .mono")).toEqual(["0.4.0"])
+    for (const [status, said] of [[{ state: "locked", detail: "Unlock Deadbolt" }, "Locked"], [{ state: "not-installed" }, "Not connected"], [{ state: "not-set-up" }, "Not set up"]] as const) {
+      reply = loaded({ status })
+      await push()
+      expect(texts(".top .pill")).toEqual([said])
+      // Nothing to open and no version to name: no empty bar under the state.
+      expect(root.querySelector(".bottom")).toBeNull()
+    }
+  })
+
+  test("Record is a named row in Settings, and asks nothing while it idles", async () => {
+    answers = { "db:popup-record": { state: "off" }, "db:popup-learn": { ok: true } }
+    reply = loaded({ site: "example.com", accounts: ACCOUNTS })
+    await push()
+    expect(root.querySelector("button.record")).toBeNull()
+    expect(root.querySelector<HTMLElement>(".record-bar")?.hidden).toBe(true)
+    const asked = sentOf("db:popup-record").length
+    await new Promise((resolve) => setTimeout(resolve, 1150))
+    expect(sentOf("db:popup-record").length).toBe(asked)
+
+    await click(root.querySelector('.top button[aria-label="Settings"]'))
+    const row = root.querySelector(".settings .action-row")
+    expect(row?.querySelector(".title")?.textContent).toBe("Record this tab")
+    expect(row?.querySelector("button.record")?.textContent).toBe("Record")
+    // Open, Settings says nothing about the vault's state in the header.
+    expect(root.querySelector(".top .pill")).toBeNull()
+    await click(row?.querySelector("button.record"))
+    expect(sentOf("db:popup-learn").at(-1)).toEqual({ type: "db:popup-learn", on: true, tabId: 1 })
+    await click([...root.querySelectorAll(".settings .btn")].find((b) => b.textContent === "Done"))
+  })
+
+  test("a recording shows under the header, with Stop, and its clock runs", async () => {
+    answers = { "db:popup-record": { state: "on", host: "example.com", startedAt: Date.now() - 42_000, until: Date.now() + 60_000, steps: 3 } }
+    reply = loaded({ site: "example.com", accounts: ACCOUNTS, error: "repaint" })
+    await push()
+    const bar = root.querySelector<HTMLElement>('.record-bar[data-state="on"]')
+    expect(bar?.hidden).toBe(false)
+    expect(bar?.querySelector(".record-text")?.textContent).toMatch(/^Recording · 0:4\d$/)
+    expect([...(bar?.querySelectorAll("button") ?? [])].map((b) => b.textContent)).toEqual(["Stop"])
+    const asked = sentOf("db:popup-record").length
+    await new Promise((resolve) => setTimeout(resolve, 1150))
+    expect(sentOf("db:popup-record").length).toBeGreaterThan(asked)
+    // A page no extension can script: the row says why; no bar.
+    answers = { "db:popup-record": { state: "blocked", message: "Chrome doesn't let extensions into this page." } }
+    reply = loaded({ unfillable: "scheme" })
+    await push()
+    expect(root.querySelector<HTMLElement>(".record-bar")?.hidden).toBe(true)
+    await click(root.querySelector('.top button[aria-label="Settings"]'))
+    expect(root.querySelector(".settings .action-row .sub")?.textContent).toBe("Chrome doesn't let extensions into this page.")
+    expect(root.querySelector<HTMLButtonElement>(".settings button.record")?.disabled).toBe(true)
+    await click([...root.querySelectorAll(".settings .btn")].find((b) => b.textContent === "Done"))
+    answers = { "db:popup-record": { state: "off" } }
+  })
+})
+
+describe("cards and addresses", () => {
+  const forms = (over: Partial<PopupForms> = {}): PopupForms => ({ cards: CARDS, identities: IDENTITIES, canVerify: true, ...over })
+  const heads = () => texts(".site .section-head .label")
+
+  test("cards list under the logins on any page, to copy from; addresses only where the page has fields for one", async () => {
+    answers = { "db:popup-record": { state: "off" } }
+    reply = loaded({ site: "example.com", accounts: ACCOUNTS, forms: forms() })
+    await push()
+    expect(heads()).toEqual(["Logins", "Cards"])
+    // A login's classes stay a login's.
+    expect(texts(".account-title")).toEqual(ACCOUNTS.map((a) => a.title))
+    expect(texts(".form-title")).toEqual(["Visa •••• 4242"])
+    expect(texts(".card-row .form-sub")).toEqual(["08/28"])
+    expect(texts(".copy-pill")).toEqual(["Number", "Expiry", "CVV"])
+    // The card has no security code: nothing to copy there.
+    expect([...root.querySelectorAll<HTMLButtonElement>(".copy-pill")].map((b) => b.disabled)).toEqual([false, false, true])
+    // No fields on the page: no Fill for the card, and the login's stays the primary one.
+    expect(root.querySelector(".card-row .btn")).toBeNull()
+    expect(root.querySelectorAll(".btn.primary").length).toBe(1)
+    expect(root.querySelector(".account .btn.primary")).not.toBeNull()
+    expect([...root.querySelectorAll("button")].some((b) => /copy password/i.test(`${b.textContent} ${b.title} ${b.getAttribute("aria-label")}`))).toBe(false)
+  })
+
+  test("a checkout with no login form puts what it asks for first, with the one primary Fill", async () => {
+    reply = loaded({ site: "example.com", accounts: ACCOUNTS, forms: forms({ cardFill: { into: "Stripe" }, identityFill: true }) })
+    await push()
+    expect(heads()).toEqual(["Cards", "Addresses", "Logins"])
+    expect(document.getElementById("cards-aside")?.textContent).toBe("Into Stripe")
+    expect(texts(".identity-row .form-sub")).toEqual(["Alex Mercer · 123 Main St, Brooklyn"])
+    expect([...root.querySelectorAll(".btn.primary")].map((b) => b.getAttribute("aria-label"))).toEqual(["Fill Visa •••• 4242"])
+    // With a login form showing too, the logins keep their place.
+    reply = loaded({ site: "example.com", accounts: ACCOUNTS, forms: forms({ cardFill: {}, identityFill: true, loginForm: true }) })
+    await push()
+    expect(heads()).toEqual(["Logins", "Cards", "Addresses"])
+    expect(root.querySelector(".account .btn.primary")).not.toBeNull()
+    expect(root.querySelectorAll(".btn.primary").length).toBe(1)
+  })
+
+  test("a guest checkout shows its cards at once, with no box about logins", async () => {
+    reply = loaded({ site: "shop.example", accounts: [], forms: forms({ cardFill: {} }) })
+    await push()
+    expect(heads()).toEqual(["Cards"])
+    expect(root.querySelector(".empty")).toBeNull()
+    // Without a checkout, a site with no logins still says so, above the cards.
+    reply = loaded({ site: "shop.example", accounts: [], forms: forms() })
+    await push()
+    expect(heads()).toEqual(["Logins", "Cards"])
+    expect(root.querySelector(".empty")?.textContent).toContain("No logins saved for shop.example")
+  })
+
+  test("Fill asks the background for the card or the identity, and says why it couldn't", async () => {
+    answers = { "db:popup-record": { state: "off" }, "db:popup-form-fill": { ok: false, message: "That form isn't fully visible. Nothing was filled." } }
+    reply = loaded({ site: "shop.example", accounts: [], forms: forms({ cardFill: {}, identityFill: true }) })
+    await push()
+    await click(root.querySelector(".card-row .btn"))
+    expect(sentOf("db:popup-form-fill").at(-1)).toEqual({ type: "db:popup-form-fill", tabId: 1, kind: "card", ref: VISA_REF })
+    expect(document.getElementById("error")?.textContent).toBe("That form isn't fully visible. Nothing was filled.")
+    expect(root.querySelector<HTMLButtonElement>(".card-row .btn")?.disabled).toBe(false)
+    await click(root.querySelector(".identity-row .btn"))
+    expect(sentOf("db:popup-form-fill").at(-1)).toEqual({ type: "db:popup-form-fill", tabId: 1, kind: "identity", ref: IDENTITIES[0].ref })
+  })
+
+  test("a copy is the host's: the popup says it's done and when it clears, and holds no value", async () => {
+    answers = { "db:popup-record": { state: "off" }, "db:popup-card-copy": { ok: true, clearSecs: 30 } }
+    reply = loaded({ site: "shop.example", accounts: [], forms: forms({ cardFill: { into: "Stripe" } }) })
+    await push()
+    const copied = clipboard.length
+    const [num] = root.querySelectorAll<HTMLButtonElement>(".copy-pill")
+    expect(num.getAttribute("aria-label")).toBe("Copy card number for Visa •••• 4242")
+    await click(num)
+    expect(sentOf("db:popup-card-copy").at(-1)).toEqual({ type: "db:popup-card-copy", tabId: 1, ref: VISA_REF, field: "number" })
+    expect(num.classList.contains("confirmed")).toBe(true)
+    expect(document.getElementById("cards-aside")?.textContent).toBe("Copied · clears in 30s")
+    expect(clipboard.length).toBe(copied)
+    // A host that can't copy hands the text back: the popup copies that.
+    answers["db:popup-card-copy"] = { ok: true, text: "08/28" }
+    await click(root.querySelectorAll(".copy-pill")[1])
+    expect(clipboard.at(-1)).toBe("08/28")
+    expect(document.getElementById("cards-aside")?.textContent).toBe("Copied")
+    // Touch ID turned down: nothing copied, and why.
+    answers["db:popup-card-copy"] = { ok: false, message: "Touch ID didn't confirm it's you. Nothing was copied." }
+    await click(num)
+    expect(document.getElementById("error")?.textContent).toBe("Touch ID didn't confirm it's you. Nothing was copied.")
+    expect(clipboard.length).toBe(copied + 1)
   })
 })

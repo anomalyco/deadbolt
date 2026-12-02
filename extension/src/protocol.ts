@@ -24,6 +24,7 @@ export type SaveReply = ReplyOf<"save">
 export type FormsReply = ReplyOf<"forms">
 export type FillFormReply = ReplyOf<"fill-form">
 export type SaveFormReply = ReplyOf<"save-form">
+export type CopiedCardReply = ReplyOf<"copied-card">
 export type PasskeysReply = ReplyOf<"passkeys">
 export type PasskeyCreatedReply = ReplyOf<"passkey-created">
 export type PasskeyAssertionReply = ReplyOf<"passkey-assertion">
@@ -50,6 +51,7 @@ export interface ReplyFor {
   forms: FormsReply
   "fill-form": FillFormReply
   "save-form": SaveFormReply
+  "copy-card": CopiedCardReply
   "passkey-list": PasskeysReply
   "passkey-create": PasskeyCreatedReply
   "passkey-get": PasskeyAssertionReply
@@ -76,6 +78,7 @@ export const REPLY_TYPE: { [K in keyof ReplyFor]: ReplyFor[K]["type"] } = {
   forms: "forms",
   "fill-form": "fill-form",
   "save-form": "save-form",
+  "copy-card": "copied-card",
   "passkey-list": "passkeys",
   "passkey-create": "passkey-created",
   "passkey-get": "passkey-assertion",
@@ -283,6 +286,9 @@ export function parseReply(raw: Record<string, unknown>): Reply | null {
     }
     case "save-form":
       return isRef(raw.ref) ? { type: "save-form", ref: raw.ref, created: raw.created === true } : null
+    case "copied-card":
+      // Never a value: the host put it on the clipboard itself.
+      return typeof raw.clearSecs === "number" && Number.isFinite(raw.clearSecs) && raw.clearSecs >= 0 ? { type: "copied-card", verified: raw.verified === true, clearSecs: Math.floor(raw.clearSecs) } : null
     case "passkeys": {
       if (!Array.isArray(raw.passkeys) || typeof raw.rpId !== "string") return null
       const passkeys = raw.passkeys.map(passkey).filter((p): p is Passkey => p !== null)

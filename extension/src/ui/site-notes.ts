@@ -1,7 +1,6 @@
 // What the popup says about the tab besides its logins: Record (src/learn.ts),
-// its button in the header and the bar under it, and "Saving is off for
-// acme.com", which undoes Never for this site. The native popup and the
-// browser-only vault's popup show the same ones.
+// its row in Settings and the bar under the header while a recording runs or
+// waits, and "Saving is off for acme.com", which undoes Never for this site.
 
 import type { LearnReply, RecordedReply, Recording } from "../messages"
 import { h, send } from "./dom"
@@ -13,21 +12,25 @@ const clock = (ms: number) => {
 }
 
 export interface RecordControl {
-  /** The header's Record button: always there on a web page, disabled where Chrome lets no extension in. */
-  button: HTMLButtonElement
-  /** Under the header: "Recording · 0:42" and Stop, "Recorded 38 steps on …" with Download and Delete, or why it can't. */
+  /** Settings' "Record this tab": what it's for, its shortcut, and Record or Stop. Disabled where Chrome lets no extension in, with why. */
+  row: HTMLElement
+  /** Under the header, only while there's something to act on: "Recording · 0:42" and Stop, or "Recorded 38 steps on …" with Download and Delete. */
   bar: HTMLElement
   refresh(): Promise<void>
 }
 
+const ABOUT = "When a page doesn't fill right: keeps the shape of what you do here, never what you type, in a file you can send."
+
 /**
- * Record for the popup's tab (`tab()`), whatever the vault's state: it
- * follows the background once a second, so the shortcut, the time cap and a
- * closed tab show here too. Starting closes the popup: the user does what
- * they want recorded next.
+ * Record for the popup's tab (`tab()`), whatever the vault's state. It asks
+ * the background as the popup paints, and once a second only while the tab
+ * records, for the clock, the time cap and a closed tab. Starting closes the
+ * popup: the user does what they want recorded next.
  */
 export function recordControl(tab: () => number | undefined, announce: (text: string) => void): RecordControl {
-  const button = h("button", { class: "icon-button record", type: "button", "data-focus": "record" }, h("span", { class: "rec-dot", "aria-hidden": "true" }))
+  const button = h("button", { class: "btn record", type: "button", "data-focus": "record", "aria-describedby": "record-hint" }, "Record")
+  const hint = h("span", { class: "sub", id: "record-hint" }, ABOUT)
+  const row = h("div", { class: "action-row" }, h("span", { class: "text" }, h("span", { class: "title" }, "Record this tab"), hint), button)
   const bar = h("div", { class: "record-bar", role: "group", "aria-label": "Recording" })
   bar.hidden = true
   const error = h("p", { class: "error", role: "alert" })
@@ -35,6 +38,7 @@ export function recordControl(tab: () => number | undefined, announce: (text: st
   let shown = ""
   let shortcut = ""
   let time: HTMLElement | null = null
+  let ticking: ReturnType<typeof setInterval> | undefined
 
   const fail = (message: string) => {
     error.textContent = message
@@ -62,18 +66,28 @@ export function recordControl(tab: () => number | undefined, announce: (text: st
   const stop = (b: HTMLButtonElement) => act(b, { type: "db:popup-learn", on: false }, () => announce("Stopped recording."))
   button.addEventListener("click", () => void (rec.state === "on" ? stop(button) : start(button)))
 
+  /** The clock runs only while the tab records: an idle popup asks nothing. */
+  function tick(on: boolean) {
+    if (on === (ticking !== undefined)) return
+    if (on) ticking = setInterval(() => void refresh(), 1000)
+    else {
+      clearInterval(ticking)
+      ticking = undefined
+    }
+  }
+
   function paint() {
     const on = rec.state === "on"
+    tick(on)
+    button.textContent = on ? "Stop" : "Record"
     button.classList.toggle("recording", on)
     button.disabled = rec.state === "blocked"
-    button.setAttribute("aria-pressed", String(on))
-    const label = on ? "Stop recording" : "Record what you do on this page"
-    button.setAttribute("aria-label", label)
-    button.title = rec.state === "blocked" ? rec.message : `${label}${shortcut ? ` (${shortcut})` : ""}`
+    button.setAttribute("aria-label", on ? "Stop recording this tab" : "Record this tab")
+    hint.replaceChildren(rec.state === "blocked" ? rec.message : ABOUT, ...(shortcut && rec.state !== "blocked" ? [" ", h("kbd", {}, shortcut), on ? " stops it too." : " starts it too."] : []))
     time = null
     bar.dataset.state = rec.state
-    bar.hidden = rec.state === "off"
-    if (rec.state === "blocked") return bar.replaceChildren(h("span", {}, rec.message))
+    // The row says why a page can't be recorded; the bar is for a recording.
+    bar.hidden = rec.state === "off" || rec.state === "blocked"
     if (rec.state === "on") {
       time = h("span", { class: "record-time" }, clock(Date.now() - rec.startedAt))
       const stopButton = h("button", { class: "btn", type: "button" }, "Stop")
@@ -119,9 +133,8 @@ export function recordControl(tab: () => number | undefined, announce: (text: st
       paint()
     })
     .catch(() => {})
-  setInterval(() => void refresh(), 1000)
   paint()
-  return { button, bar, refresh }
+  return { row, bar, refresh }
 }
 
 function save(text: string, name: string) {

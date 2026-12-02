@@ -150,6 +150,14 @@ fn requests() {
                    "fields": ["given-name", "number"]}),
         ),
         (
+            Request::CopyCard(CopyCard {
+                origin: origin(),
+                item: s(REF),
+                field: CardCopyField::Cvv,
+            }),
+            json!({"type": "copy-card", "origin": "https://github.com", "ref": REF, "field": "cvv"}),
+        ),
+        (
             Request::SaveForm {
                 origin: origin(),
                 kind: FormKind::Card,
@@ -464,6 +472,13 @@ fn replies() {
                 created: false,
             },
             json!({"type": "save-form", "ref": REF, "created": false}),
+        ),
+        (
+            Body::CopiedCard {
+                verified: true,
+                clear_secs: 30,
+            },
+            json!({"type": "copied-card", "verified": true, "clearSecs": 30}),
         ),
         (
             Body::Passkeys(Passkeys {

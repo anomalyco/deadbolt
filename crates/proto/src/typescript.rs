@@ -9,9 +9,9 @@ use deadbolt_core::forms::{CARD_FORM_FIELDS, IDENTITY_FORM_FIELDS};
 use ts_rs::{Config, TS};
 
 use crate::browser::{
-    self, Account, Body, Change, Entry, EntrySignIn, ErrorCode, FieldRules, FormCard, FormIdentity,
-    HostStatus, Passkey, PasskeyAssertion, PasskeyCancel, PasskeyCreate, PasskeyCreated,
-    PasskeyGet, PasskeyList, PasskeyUser, Passkeys, Request,
+    self, Account, Body, CardCopyField, Change, CopyCard, Entry, EntrySignIn, ErrorCode,
+    FieldRules, FormCard, FormIdentity, HostStatus, Passkey, PasskeyAssertion, PasskeyCancel,
+    PasskeyCreate, PasskeyCreated, PasskeyGet, PasskeyList, PasskeyUser, Passkeys, Request,
 };
 use crate::daemon::{Fill, FormKind, Secret, SignIn, SiteStatus, SiteValues, Verify};
 
@@ -69,6 +69,8 @@ export type FormField = IdentityField | CardField
     types.add::<FieldRules>();
     types.add::<EntrySignIn>();
     types.add::<Entry>();
+    types.add::<CardCopyField>();
+    types.add::<CopyCard>();
     types.add::<PasskeyList>();
     types.add::<PasskeyUser>();
     types.add::<PasskeyCreate>();

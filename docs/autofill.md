@@ -177,9 +177,20 @@ Each pick fills either the merchant's own site or a single payment provider's
 frames, never both at once, naming both in the menu header (`Into Stripe on
 shop.com`).
 
+### Toolbar popup
+
+The toolbar popup also lists saved payment cards (on every autofillable page,
+with 1-click **Number**, **Expiry**, and **CVV** copy buttons and **Fill** when card
+fields are detected) and addresses when address fields are detected. On checkout
+pages without a login form, Cards and Addresses appear first. Popup **Fill**
+follows the same single-party and visibility rules as inline picks; card copy
+uses `copy-card` so the native host writes directly to the system's concealed
+pasteboard and auto-clears after `clipboard_clear_secs` (surviving Touch ID
+closing the popup; passwords are still never copied).
+
 ## Recording a site
 
-When detector rules miss a form, **Record** in the popup header (or `⌥⇧R` /
+When detector rules miss a form, **Record this tab** in the popup's Settings (or `⌥⇧R` /
 `Alt+Shift+D`) logs value-free DOM snapshots and interaction timelines to
 `~/.local/state/deadbolt/learn/<session>.jsonl` via `learn`
 (`extension/src/content/learn.ts`, summarized by `extension/corpus/learned.ts`).
