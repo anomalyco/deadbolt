@@ -29,9 +29,9 @@ export interface RowOptions {
 
 /** A card's copies, as its row names them and a screen reader says them. */
 const COPIES: Array<{ field: CardCopyField; label: string; name: string; title: string }> = [
-  { field: "number", label: "Num", name: "card number", title: "Copy card number" },
-  { field: "expiry", label: "Exp", name: "expiry", title: "Copy expiry (MM/YY)" },
-  { field: "cvv", label: "CVV", name: "security code", title: "Copy security code" },
+  { field: "number", label: "Number", name: "card number", title: "Copy card number" },
+  { field: "expiry", label: "Expiry", name: "expiry", title: "Copy expiry (MM/YY)" },
+  { field: "cvv", label: "CVV", name: "CVV", title: "Copy CVV" },
 ]
 
 /** "Visa ••4242 · 08/28", less what the card's name already says. */
@@ -62,7 +62,7 @@ function fillButton(host: FormRowHost, kind: FormKind, ref: string, title: strin
   return fill
 }
 
-/** Num, Exp and CVV: one press copies. A card without the field has its pill off. */
+/** Number, Expiry and CVV: one press copies. A card without the field has its pill off. */
 function copySet(host: FormRowHost, card: FormCard): HTMLElement {
   const pills = COPIES.map(({ field, label, name, title }) => {
     const has = card.fields.includes(field)

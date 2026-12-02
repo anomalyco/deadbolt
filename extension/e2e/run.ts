@@ -1622,7 +1622,7 @@ async function fillAndTotp(scheme: Scheme) {
     check(!((await p.locator("#app").textContent()) ?? "").includes("never copies"), "and nothing lectures about the clipboard")
     // The vault's card is there to copy from, under the logins, with no Fill: this page has no card fields.
     check((await p.locator(".site .section-head .label").allTextContents()).join(",") === "Logins,Cards", "the vault's cards list under the logins")
-    check((await p.locator(".card-row .copy-pill").allTextContents()).join(",") === "Num,Exp,CVV" && (await p.locator(".card-row .btn").count()) === 0, "each with its copies, and no Fill where the page has no card fields")
+    check((await p.locator(".card-row .copy-pill").allTextContents()).join(",") === "Number,Expiry,CVV" && (await p.locator(".card-row .btn").count()) === 0, "each with its copies, and no Fill where the page has no card fields")
   } catch (err) {
     check(false, `fill scenario threw: ${(err as Error).message.split("\n")[0]}`)
     await diagnose(run, page, "fill")
@@ -5310,7 +5310,7 @@ async function formsFrames() {
       check((await p.locator(".btn.primary").count()) === 1 && (await p.locator(".card-row .btn.primary").count()) === 1, "the card's Fill is the one primary button")
       // A copy needs no field: the expiry, as the card shows it.
       const fillsBefore = (await formFills(run)).length
-      await p.locator(".card-row .copy-pill", { hasText: "Exp" }).click()
+      await p.locator(".card-row .copy-pill", { hasText: "Expiry" }).click()
       // (The fake host can't copy, so it hands the one field back for the popup to; a headless clipboard isn't read here.)
       const copyAsk = await until("the host is asked for the expiry", async () => (await formFills(run)).slice(fillsBefore).at(-1) ?? null)
       check(JSON.stringify(copyAsk?.fields) === JSON.stringify(["expiry"]) && copyAsk?.origin === site, `a copy asks the host for that one field, for the page's origin (${copyAsk?.fields.join(",")})`)

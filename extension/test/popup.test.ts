@@ -190,7 +190,7 @@ describe("cards and addresses", () => {
     expect(texts(".account-title")).toEqual(ACCOUNTS.map((a) => a.title))
     expect(texts(".form-title")).toEqual(["Visa •••• 4242"])
     expect(texts(".card-row .form-sub")).toEqual(["08/28"])
-    expect(texts(".copy-pill")).toEqual(["Num", "Exp", "CVV"])
+    expect(texts(".copy-pill")).toEqual(["Number", "Expiry", "CVV"])
     // The card has no security code: nothing to copy there.
     expect([...root.querySelectorAll<HTMLButtonElement>(".copy-pill")].map((b) => b.disabled)).toEqual([false, false, true])
     // No fields on the page: no Fill for the card, and the login's stays the primary one.

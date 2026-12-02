@@ -180,7 +180,7 @@ shop.com`).
 ### Toolbar popup
 
 The toolbar popup also lists saved payment cards (on every autofillable page,
-with 1-click **Num**, **Exp**, and **CVV** copy buttons and **Fill** when card
+with 1-click **Number**, **Expiry**, and **CVV** copy buttons and **Fill** when card
 fields are detected) and addresses when address fields are detected. On checkout
 pages without a login form, Cards and Addresses appear first. Popup **Fill**
 follows the same single-party and visibility rules as inline picks; card copy

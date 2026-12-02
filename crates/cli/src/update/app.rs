@@ -16,6 +16,7 @@ use std::future::Future;
 use std::path::Path;
 use std::time::Duration;
 
+#[cfg(target_os = "macos")]
 use crate::app::ASK_HOST_FLAG;
 
 /// The app's own executable in its bundle.
