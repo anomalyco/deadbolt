@@ -374,7 +374,7 @@ fn checkpoint_authenticates_metadata_even_when_state_and_sealed_bytes_match() {
     assert!(tampered.meta.validate(&tampered.state).is_ok());
     assert_ne!(tampered.meta, made.pack.meta);
     assert!(!v.pack_matches(&made.frame, &tampered, &made.sealed));
-    assert_eq!(v.adopt_local_base(tampered), None);
+    assert!(!v.install_base(tampered));
 
     let mut inflated = made.pack.clone();
     inflated

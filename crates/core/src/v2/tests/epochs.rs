@@ -500,7 +500,12 @@ proptest! {
         let expected_tip = clean_tips[0];
         let allowed = res_final.eligible_recipients();
         prop_assert!(
-            g_final.get(&expected_tip).unwrap().recipients.is_subset(&allowed),
+            g_final
+                .get(&expected_tip)
+                .unwrap()
+                .wrap_offers
+                .keys()
+                .all(|r| allowed.contains(r)),
             "I1: selected write epoch must be clean"
         );
 

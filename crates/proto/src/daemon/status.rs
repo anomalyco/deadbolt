@@ -34,16 +34,6 @@ pub enum UnlockMethod {
     DeviceSession,
 }
 
-impl UnlockMethod {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Passphrase => "passphrase",
-            Self::TouchId => "touch-id",
-            Self::DeviceSession => "device-session",
-        }
-    }
-}
-
 fn default_clipboard_clear_secs() -> u64 {
     DEFAULT_CLIPBOARD_CLEAR_SECS
 }

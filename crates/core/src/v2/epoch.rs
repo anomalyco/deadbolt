@@ -96,9 +96,8 @@ pub struct EpochInfo {
     pub parents: Vec<EpochId>,
     pub commit: [u8; 32],
     pub back: Vec<(EpochId, [u8; BACK_LINK_LEN])>,
-    /// Rule E3: plaintext union of creation wraps and authorized `Rewrap`s.
-    pub recipients: BTreeSet<DeviceId>,
-    /// All wrap offers per recipient (multiple offers allow Graft 1 recovery repair-wraps).
+    /// Rule E3: all creation and authorized `Rewrap` offers per recipient (multiple offers allow
+    /// Graft 1 recovery repair-wraps).
     pub wrap_offers: BTreeMap<DeviceId, Vec<WrapOffer>>,
 }
 
@@ -188,10 +187,8 @@ impl EpochGraph {
             };
             let h = frame.header();
             let epoch_id = EpochId::from_frame_id(fid);
-            let mut recipients = BTreeSet::new();
             let mut wrap_offers: BTreeMap<DeviceId, Vec<WrapOffer>> = BTreeMap::new();
             for &(recipient, wrap) in &rot.wraps {
-                recipients.insert(recipient);
                 wrap_offers.entry(recipient).or_default().push(WrapOffer {
                     frame_id: fid,
                     author: h.author,
@@ -214,7 +211,6 @@ impl EpochGraph {
                     parents: rot.parents.clone(),
                     commit: rot.commit,
                     back: rot.back.clone(),
-                    recipients,
                     wrap_offers,
                 },
             );
@@ -234,7 +230,6 @@ impl EpochGraph {
             };
             let h = frame.header();
             for &(recipient, wrap) in &r.wraps {
-                info.recipients.insert(recipient);
                 info.wrap_offers
                     .entry(recipient)
                     .or_default()
@@ -453,7 +448,7 @@ impl EpochGraph {
             .filter(|id| {
                 self.epochs
                     .get(id)
-                    .is_some_and(|i| i.recipients.is_subset(&allowed))
+                    .is_some_and(|i| i.wrap_offers.keys().all(|r| allowed.contains(r)))
             })
             .collect()
     }
@@ -555,21 +550,8 @@ impl EpochGraph {
     }
 
     /// Epochs `recipient` can unlock, as far as `keyring` can check: direct wraps plus E5
-    /// back-links this keyring verified. Every direct offer must match the deterministic
-    /// wrap of a held key, so naming a recipient alone never proves delivery.
-    pub fn reachable_by(
-        &self,
-        recipient: &DeviceId,
-        keyring: &EpochKeyring,
-        resolved: &ResolvedMembership,
-    ) -> BTreeSet<EpochId> {
-        let back = self.verified_back_links(keyring);
-        self.reachable_by_with_back(recipient, keyring, resolved, &back)
-    }
-
-    /// [`reachable_by`] over back-links already verified: a pass over many
-    /// recipients opens each back-link's X25519 secret once, not once per
-    /// recipient.
+    /// back-links already verified (so a pass over many recipients opens each back-link's
+    /// X25519 secret once, and naming a recipient alone never proves delivery).
     fn reachable_by_with_back(
         &self,
         recipient: &DeviceId,
