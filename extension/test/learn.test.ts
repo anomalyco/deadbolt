@@ -54,7 +54,7 @@ describe("Learner", () => {
     lines = []
     under = ""
     const list = h.host.send.bind(h.host)
-    ;(h.host as unknown as { capabilities: string[] }).capabilities = ["list", "fill", "check", "save", "passkeys", "learn", "learn-files"]
+    h.host.capabilities = ["list", "fill", "check", "save", "passkeys", "learn", "learn-files"]
     ;(h.host as unknown as { send: unknown }).send = async (req: Request) => {
       if (req.type === "learn-read") {
         const text = lines.filter((l) => l.session === req.session).map((l) => `${JSON.stringify(l.line)}\n`).join("")
@@ -459,7 +459,7 @@ describe("Learner", () => {
   })
 
   test("a host that can't log says so", async () => {
-    ;(h.host as unknown as { capabilities: string[] }).capabilities = ["list", "fill"]
+    h.host.capabilities = ["list", "fill"]
     const reply = await learner.start(1)
     expect(reply.ok).toBe(false)
     expect(lines.length).toBe(0)

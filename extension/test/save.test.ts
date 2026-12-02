@@ -1225,7 +1225,7 @@ describe("cards and identities typed into a form", () => {
   })
 
   test("a vault that can't save forms gets nothing kept", async () => {
-    ;(host.host as { capabilities: string[] }).capabilities = ["list", "fill", "forms"]
+    host.host.capabilities = ["list", "fill", "forms"]
     await checkout({ card: TYPED })
     expect(host.requests).toEqual([])
   })
