@@ -3,7 +3,6 @@
 //! authority, and not part of the signed vault log.
 
 use core::net::SocketAddr;
-use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
@@ -26,9 +25,6 @@ pub struct Hint {
     #[serde(default)]
     pub addr_seen: u64,
 }
-
-/// Hints by device id (lowercase hex).
-pub type Hints = BTreeMap<String, Hint>;
 
 /// A device name as stored and shown: trimmed, without control characters,
 /// at most 64 characters.

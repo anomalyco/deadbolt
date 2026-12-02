@@ -96,14 +96,13 @@ export async function install(query: string) {
       }
       if (drawing && mode !== "hitches") {
         // The frame again, into a light of our own: draw is pure, and walking its tree renders the components.
-        const fade = Number(svg.querySelector(":scope > g")?.getAttribute("opacity") ?? 1)
         const light = emptyLight()
         const { cards, visit } = cardCollector()
         const walk = walkReactSvg(s.draw(s.seen!.t, light, s.seen!.story), {
-          host: s.name, name: storyNameOf, react: React, opacity: fade, ink: false, text: false, visit,
+          host: s.name, name: storyNameOf, react: React, ink: false, text: false, visit,
           aggregate: (component: string) => component === "BorderLight" ? "glow" : undefined,
         })
-        const lights = s.probe.sample(light, fade, cards)
+        const lights = s.probe.sample(light, cards)
         const k = r.width / s.scene.width, x0 = r.left + scrollX, y0 = r.top + scrollY
         s.lights = lights.elements.map(([key, e]) => [`${s.name} ${key}`, { ...e, x: x0 + e.x * k, y: y0 + e.y * k, w: e.w * k, h: e.h * k }])
         const prefix = `${s.name}: `

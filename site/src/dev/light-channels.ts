@@ -2,8 +2,8 @@ import type { Light, Tone } from "../story/light"
 import { DARK, type Box, type Point } from "../story/motion"
 
 // A story's light as motion-lint sees it: every light entry becomes a channel (one number per frame) or an element
-// (a moving dot, an opening ring), named after the card it belongs to. Values are what reaches the screen: times
-// the scene's fade, and absent below light.ts's LIVE threshold, as `pack` drops them.
+// (a moving dot, an opening ring), named after the card it belongs to. Values are what reaches the screen: absent
+// below light.ts's LIVE threshold, as `pack` drops them.
 //
 //   flood <card> <tone>[ (n)].intensity / .reach   light wicking into a card, and how far its front has got (one
 //                                                  channel per flood: a second landing in the card is (2))
@@ -118,7 +118,7 @@ export function createLightProbe(options: {
   }
 
   return {
-    sample(light: Light, fade: number, cards: readonly Card[]): LightSample {
+    sample(light: Light, cards: readonly Card[]): LightSample {
       const elements: [string, ElementSample][] = []
       const channels: [string, ChannelSample][] = []
       const level = (name: string, v: number) => {
@@ -127,11 +127,11 @@ export function createLightProbe(options: {
 
       // Heads, embers and sparks: tracked dots, matched to last frame's cheapest pair first (distance, and
       // differences of size and brightness, so a head leaving its ember behind keeps its name).
-      const dots = brightest(light.dots, BUDGET.dots, d => d.intensity * fade)
+      const dots = brightest(light.dots, BUDGET.dots, d => d.intensity)
       const pairs: [number, number, number][] = []
       dots.forEach((d, j) => heads.forEach((h, i) => {
         const dist = Math.hypot(h.at[0] - d.at[0], h.at[1] - d.at[1])
-        if (h.tone === d.tone && dist <= maxStep) pairs.push([dist + 4 * Math.abs(h.radius - d.radius) + 4 * Math.abs(h.intensity - d.intensity * fade), i, j])
+        if (h.tone === d.tone && dist <= maxStep) pairs.push([dist + 4 * Math.abs(h.radius - d.radius) + 4 * Math.abs(h.intensity - d.intensity), i, j])
       }))
       pairs.sort((a, b) => a[0] - b[0])
       const matched = new Map<number, number>(), taken = new Set<number>()
@@ -143,28 +143,28 @@ export function createLightProbe(options: {
       const nextHeads: typeof heads = []
       dots.forEach((d, j) => {
         const was = matched.get(j)
-        const seen = { at: d.at, radius: d.radius, intensity: d.intensity * fade }
+        const seen = { at: d.at, radius: d.radius, intensity: d.intensity }
         const head = was !== undefined ? { ...heads[was]!, ...seen } : { id: next++, tone: d.tone, name: `dot from ${cardOf(cards, undefined, d.at)}`, ...seen }
         nextHeads.push(head)
         elements.push([`light:dot#${head.id}`, {
-          x: d.at[0] - d.radius, y: d.at[1] - d.radius, w: 2 * d.radius, h: 2 * d.radius, a: Math.min(1, d.intensity * fade),
+          x: d.at[0] - d.radius, y: d.at[1] - d.radius, w: 2 * d.radius, h: 2 * d.radius, a: Math.min(1, d.intensity),
           meta: { cls: "light:dot", nm: `${head.name}#${head.id}`, view: "light", host },
         }])
       })
       heads = nextHeads
 
       // Rings: keyed by their centre.
-      for (const r of brightest(light.rings, BUDGET.rings, r => r.intensity * fade)) {
+      for (const r of brightest(light.rings, BUDGET.rings, r => r.intensity)) {
         const outer = r.radius + r.width / 2
         elements.push([`light:ring ${r.tone} ${key(r.at)}`, {
-          x: r.at[0] - outer, y: r.at[1] - outer, w: 2 * outer, h: 2 * outer, a: Math.min(1, r.intensity * fade),
+          x: r.at[0] - outer, y: r.at[1] - outer, w: 2 * outer, h: 2 * outer, a: Math.min(1, r.intensity),
           meta: { cls: "light:ring", nm: `ring at ${cardOf(cards, undefined, r.at)}`, view: "light", host },
         }])
       }
 
       // Floods: by card, tone and where the light came in, and nearest in reach and brightness; a front that falls
       // back is a new flood.
-      const live = brightest(light.floods, BUDGET.floods, f => f.intensity * fade)
+      const live = brightest(light.floods, BUDGET.floods, f => f.intensity)
       const card = live.map(f => cardOf(cards, f.box))
       const places = live.map((f, j) => `${card[j]} ${key(f.from)}`)
       const floodPairs: [number, number, number][] = []
@@ -185,7 +185,7 @@ export function createLightProbe(options: {
           name = n === 1 ? base : `${base} (${n})`
         }
         nextFloods.push({ place: places[j]!, tone: f.tone, reach: f.reach, intensity: f.intensity, name })
-        const v = f.intensity * fade * (options.flood ?? 1)
+        const v = f.intensity * (options.flood ?? 1)
         level(`${name}.intensity`, v)
         channels.push([`${name}.reach`, { v: f.reach, kind: "position", unit: "u", gate: `${name}.intensity` }])
       })
@@ -196,13 +196,13 @@ export function createLightProbe(options: {
         for (const box of light.frames) {
           let v = 0
           for (const d of dots) v += d.intensity * falloff(toOutline(d.at, box) / CATCH_RADIUS) * CATCH * (options.reflection ?? 1)
-          level(`catch ${cardOf(cards, box)}`, v * fade)
+          level(`catch ${cardOf(cards, box)}`, v)
         }
       }
 
       // Trails: chains of segments, matched to last frame's by the path points they share.
       const chains: { tone: Tone; points: Set<string>; heat: number; first: Point; end: string }[] = []
-      const packed = new Set(brightest(light.segments, BUDGET.segments, s => Math.max(s.heat[0], s.heat[1]) * fade))
+      const packed = new Set(brightest(light.segments, BUDGET.segments, s => Math.max(s.heat[0], s.heat[1])))
       for (const s of light.segments.filter(s => packed.has(s))) {
         const last = chains[chains.length - 1]
         const heat = Math.max(s.heat[0], s.heat[1])
@@ -227,14 +227,14 @@ export function createLightProbe(options: {
         if (best >= 0) used.add(best)
         const trail = best >= 0 ? { ...trails[best]!, points: c.points } : { id: next++, tone: c.tone, points: c.points, name: `trail ${next - 1} from ${cardOf(cards, undefined, c.first)}` }
         nextTrails.push(trail)
-        level(`${trail.name}.heat`, c.heat * fade)
+        level(`${trail.name}.heat`, c.heat)
       }
       trails = nextTrails
 
       // Prints: a card's band of ink.
-      for (const p of brightest(light.prints, BUDGET.prints, p => p.level * fade)) {
+      for (const p of brightest(light.prints, BUDGET.prints, p => p.level)) {
         const name = `print ${cardOf(cards, p.box)}`
-        const v = p.level * fade * (options.ink ?? 1)
+        const v = p.level * (options.ink ?? 1)
         channels.push([`${name}.visible`, { v, kind: "level", passive: true }])
         level(`${name} ${p.tone}.level`, v)
         // A cipher's churn counts sets of bits (each whole number a new one), so it steps; a hatch's is a distance.

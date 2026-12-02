@@ -1,6 +1,6 @@
 import type { Light } from "../../story/light"
 import { across, between, cipher, send, soundOfSend, timing, type Send } from "../../story/beats"
-import { Carried, DeviceGlyph, Frame, edge } from "../../story/devices"
+import { Carried, DeviceGlyph, Frame, Wire, edge } from "../../story/devices"
 import { clamp01, flashes, shade, smoothstep, span, working, type Box, type Point } from "../../story/motion"
 import { Story, type StoryApi, type StoryScene } from "../../story/Story"
 
@@ -89,12 +89,6 @@ export const daemonScene: StoryScene = {
     cipher(light, STORE_BAND, { tone: "red", level: .75, seed: 7, open: opening > .01 ? { from: [592, STORE[1] + STORE[3]], radius: 36 * opening } : undefined })
     return <Daemon t={t} light={light} story={story} />
   },
-}
-
-function Wire({ id, d, t, story, dashed }: { id: string; d: string; t: number; story: StoryApi; dashed?: boolean }) {
-  const level = story.focus(t, id, .22)
-  const lit = clamp01((level - .22) / .78)
-  return <path d={d} fill="none" stroke={shade("#252525", ["#7c7972", lit])} strokeDasharray={dashed ? "2 5" : undefined} />
 }
 
 function Daemon({ t, light, story }: { t: number; light: Light; story: StoryApi }) {

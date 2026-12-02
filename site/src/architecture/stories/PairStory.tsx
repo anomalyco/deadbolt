@@ -1,7 +1,7 @@
 import type { Light } from "../../story/light"
 import { across, bridge, panX, send, soundOfSend, spark, timing, type Send } from "../../story/beats"
-import { Carried, Frame } from "../../story/devices"
-import { clamp01, flashes, rolling, shade, span, springAt, springs, wipe, working, type Box } from "../../story/motion"
+import { Carried, Frame, Wire } from "../../story/devices"
+import { flashes, rolling, shade, span, springAt, springs, wipe, working, type Box } from "../../story/motion"
 import { Story, type StoryApi, type StoryScene } from "../../story/Story"
 
 // Pairing (`deadbolt/pair/1`): a new phone shows a ticket + QR code; you give the ticket to the desktop (already a
@@ -115,12 +115,6 @@ function QrTicket({ x, y, t, story }: { x: number; y: number; t: number; story: 
       {QR_MODULES.map(([mx, my]) => <rect key={`${mx}-${my}`} x={x + mx * 3.4} y={y + my * 3.4} width={3.1} height={3.1} fill="#e8e4dc" />)}
     </g>
   </g>
-}
-
-function Wire({ id, d, t, story, dashed }: { id: string; d: string; t: number; story: StoryApi; dashed?: boolean }) {
-  const level = story.focus(t, id, .22)
-  const lit = clamp01((level - .22) / .78)
-  return <path d={d} fill="none" stroke={shade("#252525", ["#7c7972", lit])} strokeDasharray={dashed ? "2 5" : undefined} />
 }
 
 function Pair({ t, light, story }: { t: number; light: Light; story: StoryApi }) {

@@ -48,7 +48,7 @@ Deadbolt is built to be driven non-interactively from flags, environment variabl
 ### Global flags
 
 - `--passphrase-stdin` — read the passphrase from the first line of stdin instead of `DEADBOLT_PASSPHRASE` (`init`, `join`, `unlock`, or any command that triggers an unlock).
-- `-v, --vault <VAULT>` — vault to act on (default: this device's default vault). Rejected on commands where `--vault` does not apply (`init`, `join`, `unlock`, `lock`, `run`, `inject`, `read`, `vault`, `activity`, `receive`, `update`, `touchid`, `app`, `desktop`, `browser`, `debug`, `mcp`, and `send ls|show|revoke`).
+- `-v, --vault <VAULT>` — vault to act on (default: this device's default vault). Rejected on commands where `--vault` does not apply (`init`, `join`, `unlock`, `lock`, `recover`, `run`, `inject`, `read`, `vault ls|rename|default`, `import --by-vault`, `health --all-vaults`, `health breaches`, `activity`, `receive`, `update`, `touchid`, `app`, `desktop`, `browser`, `debug`, `mcp`, and `send ls|show|revoke`).
 
 ### Environment variables
 
@@ -79,13 +79,21 @@ Deadbolt is built to be driven non-interactively from flags, environment variabl
 
 `--json` is a per-command flag (not global) supported on:
 
+- `deadbolt init --json` — `{"vault", "name", "default", "recovery_kit"}`
+- `deadbolt status --json` — `{"status", "vaults"}`
+- `deadbolt remote show --json`
+- `deadbolt remote sync --json`
+- `deadbolt recovery rotate --json`
 - `deadbolt activity --json` — one JSON object per line
 - `deadbolt send --yes --json` — `{"id", "link", "expires"}` (`--json` requires `--yes`)
 - `deadbolt send ls --json`
 - `deadbolt send show <id> --json`
 - `deadbolt receive <link> --json` — `{"title", "note", "values", "files"}`
 - `deadbolt health --json` — audit report (never includes secret values or hashes)
+- `deadbolt health breaches --json` — `{"breach_checks": "on"|"off"}`
+- `deadbolt update [--check] --json`
 - `deadbolt debug whoami --json`
+- `deadbolt debug daemon status --json`
 
 `deadbolt debug watch` always streams JSON lines of daemon state changes (never secret values). Listing commands (`ls`, `devices`, `vault ls`, `tags`, `touchid status`) print clean tab-separated lines; `get`, `read`, and `code` print raw values on stdout.
 
@@ -114,13 +122,14 @@ deadbolt://[vault/]item/field
 
 ```sh
 # Create a new vault on first run (default vault name: personal)
-printf '%s\n' "$PASS" | deadbolt --passphrase-stdin init personal --device-name work-laptop
+printf '%s\n' "$PASS" | deadbolt --passphrase-stdin init personal --device-name work-laptop [--json]
 
 # Unlock (optional idle lock timeout: 30s, 15m, 8h, 1d, never)
 deadbolt unlock --timeout 8h
 
-# Lock immediately
+# Lock immediately, or inspect lock and per-vault state (parked reasons, sealed frames, pack gen, remote)
 deadbolt lock
+deadbolt status [--json]
 
 # macOS Touch ID unlock
 deadbolt touchid [on | off | status]
@@ -143,10 +152,21 @@ deadbolt approve violin-garden-tiger-lamp-zoo
 deadbolt devices
 deadbolt devices remove <name-or-id>
 
-# Manage vaults
+# Manage vaults (confirm-reinstated unparks a vault after a removed device is re-added; takes -v/--vault)
 deadbolt vault ls
 deadbolt vault rename <old> <new>
 deadbolt vault default <name>
+deadbolt vault confirm-reinstated <device-name-or-id>
+
+# Blind remote sync (S3/R2/MinIO or WebDAV), 24-word recovery kit rotation, and disaster recovery
+deadbolt remote set s3 --endpoint <url> --bucket <name> [--region auto] [--prefix <dir/>] [--path-style] [--credentials-stdin]
+deadbolt remote set webdav --url <collection-url> [--username <user>] [--credentials-stdin]
+deadbolt remote show [--json]
+deadbolt remote sync [--json]
+deadbolt remote remove
+deadbolt recovery rotate [--words-stdin] [--json]
+deadbolt recover <vault-id> [--words-stdin] s3 --endpoint <url> --bucket <name> [--region auto] [--prefix <dir/>] [--path-style] [--credentials-stdin]
+deadbolt recover <vault-id> [--words-stdin] webdav --url <collection-url> [--username <user>] [--credentials-stdin]
 
 # Sync immediately with peers
 deadbolt sync
@@ -255,21 +275,23 @@ deadbolt receive 'https://deadbolt.pw/r#...' --output ./downloads [--force] [--j
 
 ```sh
 # Import from 1Password (.1pux/CSV), Apple Passwords CSV, Bitwarden (.json), or CSV
+# Re-importing the same export skips duplicates; re-importing a newer .1pux updates unchanged items in place.
+# --by-vault imports a .1pux into vaults matching each 1Password vault name, creating missing ones (conflicts with --vault).
 deadbolt import ./export.1pux --dry-run
-deadbolt import ./export.1pux
+deadbolt import ./export.1pux [--by-vault]
 
 # Audit saved passwords (offline by default; --online queries HIBP k-anonymity range API)
 deadbolt health [--all] [--only weak,reused,breached,site-breach,2fa,passkeys,ignored] [--online] [--all-vaults] [--json]
 deadbolt health ignore <item> <kind>
 deadbolt health unignore <item> <kind>
-deadbolt health breaches [on | off | status]
+deadbolt health breaches [on | off | status] [--json]
 
 # Inspect daemon access history (never logs secret values)
 deadbolt activity [--since 1h] [--limit 100] [--json]
 
 # Check for or install updates (also updates registered unpacked browser extensions)
-deadbolt update --check          # exits 10 if an update is available, 0 if current
-deadbolt update [--channel dev|beta|stable] [--yes]
+deadbolt update --check [--json] # exits 10 if an update is available, 0 if current
+deadbolt update [--channel dev|beta|stable] [--yes] [--json]
 
 # Desktop app, browser extension registration, and daemon diagnostics
 deadbolt app
@@ -278,7 +300,7 @@ deadbolt browser install [--extension-dir <dir>]
 deadbolt browser uninstall [--extension-dir <dir>]
 deadbolt debug whoami [--json]
 deadbolt debug watch
-deadbolt debug daemon [status | stop]
+deadbolt debug daemon [status [--json] | stop]
 ```
 
 ## More Resources

@@ -25,7 +25,8 @@ internal APIs directly and update their callers.
 ## Commands
 
 `bun run check` runs the extension's typecheck, tests and build, then
-`bash scripts/file-size.sh`, formatting, Clippy (warnings are errors),
+`bash scripts/file-size.sh`, `bash scripts/check-ca-roots.sh`, formatting,
+Clippy (warnings are errors),
 `bun run check:wasm`, workspace tests, `cargo deny check` and
 `cargo machete` (unused dependencies; a false positive goes in that crate's
 `[package.metadata.cargo-machete]` ignored list). Install stable Rust with

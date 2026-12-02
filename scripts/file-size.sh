@@ -17,7 +17,6 @@ cd "$(git rev-parse --show-toplevel)"
 
 SOFT=800 HARD=1500 TESTCAP=1000 FOLDER_SOFT=40 FOLDER_HARD=60
 EXC=scripts/file-size-exceptions.txt
-FOLDER_EXC=scripts/folder-shape-exceptions.txt
 warn_only=0 update=0 raise=0
 for a in "$@"; do
   case "$a" in
@@ -146,15 +145,6 @@ check_shape() {
 
 rows=$(measure)
 ceil_of() { [ -f "$EXC" ] && awk -v p="$1" '$1 == p { print $2; exit }' "$EXC" || true; }
-folder_allowed() {
-  local key="$1" count="$2"
-  [ -f "$FOLDER_EXC" ] || return 1
-  awk -v k="$key" -v c="$count" '
-    { sub(/#.*/, ""); if (NF == 0) next; p = $1; sub(/\/$/, "", p); sub(/[-_]?\*$/, "", p)
-      if (p == k) { if (NF < 2 || c <= $2) { found = 1; exit } }
-    }
-    END { exit (found ? 0 : 1) }' "$FOLDER_EXC"
-}
 
 errors=0 warns=0 oversoft=0 overhard=0 families=0 overfolders=0
 out=$(mktemp); trap 'rm -f "$out"' EXIT
@@ -200,9 +190,6 @@ if [ -n "$shape_rows" ]; then
   while read -r kind target count extra; do
     [ -n "$kind" ] || continue
     if [ "$kind" = "family" ]; then
-      if folder_allowed "$extra" "$count"; then
-        continue
-      fi
       families=$((families + 1))
       errors=$((errors + 1))
       printf '%6d  %-6s %s (prefix family; move into a folder)\n' "$count" "ERROR" "$target" >> "$out"
@@ -210,9 +197,6 @@ if [ -n "$shape_rows" ]; then
     elif [ "$kind" = "folder" ]; then
       overfolders=$((overfolders + 1))
       if [ "$extra" = "hard" ]; then
-        if folder_allowed "$target" "$count"; then
-          continue
-        fi
         errors=$((errors + 1))
         printf '%6d  %-6s %s (folder limit %d)\n' "$count" "ERROR" "$target" "$FOLDER_HARD" >> "$out"
         ann error "$target" "folder has $count non-test sources (limit $FOLDER_HARD)"

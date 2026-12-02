@@ -304,17 +304,6 @@ function prime() {
   for (const k of kinds) window.addEventListener(k, unlock, { capture: true, passive: true })
 }
 
-/** The page's sound, as one object. */
-export const sound = {
-  get enabled() {
-    return enabled
-  },
-  setEnabled,
-  play,
-  subscribe,
-  output,
-}
-
 if (hasWindow) {
   if (enabled) prime()
   document.addEventListener("visibilitychange", settle)

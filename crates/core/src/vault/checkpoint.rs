@@ -79,16 +79,6 @@ impl Vault {
             && v2::check_still_valid(&ctx, &pack.meta).is_ok()
     }
 
-    /// Installs this device's own stored pack as the base: the one a
-    /// counted, undisputed checkpoint commits to the contents of (the file
-    /// may be this device's re-sealing), while the membership still counts
-    /// what it covers. Returns the checkpoint, or None (nothing installed).
-    pub fn adopt_local_base(&mut self, pack: Pack) -> Option<FrameId> {
-        let checkpoint = self.matching_checkpoint(&pack)?;
-        self.set_base(checkpoint, pack);
-        Some(checkpoint)
-    }
-
     /// Installs a stored pack as the fold's base before that fold runs, as
     /// [`Vault::open_prepared`]'s hook does: the single fold then starts from
     /// it. The fold that follows judges it again, so a pack this had no

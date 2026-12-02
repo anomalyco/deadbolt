@@ -1,15 +1,15 @@
 // @ts-nocheck: a Bun script; the site's tsconfig has no Node or Bun types.
 //
 // A deterministic motion sweep of every architecture story. Each scene is a pure function of its clock, so this steps
-// the clock at a fixed dt over the whole story, its dim-out and the loop seam, renders each step's React tree without
-// a browser (motion-lint's React SVG walker), records every light entry as a channel, and runs motion-lint's rules.
-// No timing noise: the same commit gives the same report, so it can gate CI with --check.
+// the clock at a fixed dt over the whole story, renders each step's React tree without a browser (motion-lint's React
+// SVG walker), records every light entry as a channel, and runs motion-lint's rules. No timing noise: the same commit
+// gives the same report, so it can gate CI with --check.
 //
 //   bun run motion-sweep [--scene mesh] [--dt 0.008333] [--top 10] [--out <dir>] [--check] [--json]
-//                        [--config <file>] [--commit <label>] [--hold-at-end]
+//                        [--config <file>] [--commit <label>]
 //
 // --check exits 1 when any candidate scores global.checkMinScore or more. --commit names a tree that isn't a git
-// checkout (an old commit's `git archive`); --hold-at-end draws the dim-out at the last step, as before f715c1c.
+// checkout (an old commit's `git archive`).
 //
 // Needs motion-lint checked out beside deadbolt, or MOTION_LINT_DIR.
 // Traces go to <out> (default: a temp dir) as a motion-lint sweep: `motion-lint analyze <out> --config site/src/dev/motion/lint.config.json`.
@@ -19,7 +19,6 @@ import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import * as React from "react"
 import { emptyLight } from "../../story/light"
-import { smoothstep, span } from "../../story/motion"
 import { storyApi } from "../../story/Story"
 import { cardCollector, createLightProbe, storyNameOf } from "../light-channels"
 
@@ -40,14 +39,6 @@ const top = Number(flag("top") ?? 10)
 const only = flag("scene")
 const configPath = flag("config") ?? join(import.meta.dir, "lint.config.json")
 const { config } = loadConfig(configPath)
-
-// Story.tsx's loop (not exported): the scene dims out over FADE after its last step while its clock keeps running,
-// then comes back up at its first pose over REFADE, from negative clock time. Keep in step with Story.tsx.
-// `--hold-at-end` draws the dim-out at the last step's time instead, as Story.tsx did before f715c1c.
-const FADE = .8, REFADE = .5
-const sceneFade = (t: number, duration: number) => t < 0 ? smoothstep(span(t, -REFADE, 0)) : 1 - smoothstep(span(t, duration, duration + FADE))
-const sceneClock = (t: number, duration: number) => has("hold-at-end") ? Math.max(0, Math.min(t, duration)) : Math.max(0, t)
-const SEAM = .6
 
 /** Font sizes of story.css's scene type, in scene units. */
 const FONT: Record<string, number> = {
@@ -82,20 +73,19 @@ for (const [name, scene] of scenes) {
   const started = performance.now()
   const writer = sweepClock({
     launch: name, width: scene.width, height: scene.height, dt,
-    segments: [[0, scene.duration + FADE], [-REFADE, SEAM]],
+    segments: [[0, scene.duration]],
     header: { units: "scene", scene: name, commit: head },
     sample: (t: number) => {
       const light = emptyLight()
-      const fade = sceneFade(t, scene.duration)
       const { cards, visit, seen } = cardCollector()
-      const tree = scene.draw(sceneClock(t, scene.duration), light, story)
+      const tree = scene.draw(t, light, story)
       // Walking the tree renders the scene's components (some still push lights as they render).
       const walk = walkReactSvg(tree, {
-        host: name, name: storyNameOf, fontSize, react: React, opacity: fade, visit,
+        host: name, name: storyNameOf, fontSize, react: React, visit,
         aggregate: (component: string) => component === "BorderLight" ? "glow" : undefined,
       })
       if (seen.borderLight) svgBorders = true
-      const lights = probe.sample(light, fade, cards)
+      const lights = probe.sample(light, cards)
       return { elements: [...walk.elements, ...lights.elements], channels: [...walk.channels, ...lights.channels] }
     },
   })
@@ -115,7 +105,7 @@ if (has("json")) {
   for (const r of report) {
     const byRule: Record<string, number> = {}
     for (const c of r.candidates) byRule[c.rule] = (byRule[c.rule] ?? 0) + 1
-    console.log(`\n${r.scene}  ${+r.duration.toFixed(3)} s + ${FADE} s fade + seam · ${r.frames} frames · ${r.candidates.length} candidates${r.candidates.length ? ` (${Object.entries(byRule).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} ${v}`).join(", ")})` : ""} · ${r.ms} ms`)
+    console.log(`\n${r.scene}  ${+r.duration.toFixed(3)} s · ${r.frames} frames · ${r.candidates.length} candidates${r.candidates.length ? ` (${Object.entries(byRule).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} ${v}`).join(", ")})` : ""} · ${r.ms} ms`)
     for (const c of r.candidates.slice(0, top)) {
       const at = c.clock !== undefined ? `${c.clock.toFixed(3).padStart(7)} s` : "".padStart(9)
       const times = c.occurrences > 1 ? ` ×${c.occurrences}` : ""

@@ -50,7 +50,7 @@ writes `manifest-key.txt` into the manifest's `key`, which fixes the id at
 | `src/content/forms.ts`   | Identity and payment field roles and sections; `transform.ts` shapes values  |
 | `src/content/`           | Detection, Shadow DOM, filling, the menu frame, field rules, passkey channel |
 | `src/menu.ts`            | The in-page surface: account list, generated password, fill pill, save offer |
-| `src/popup.ts`           | Toolbar popup: logins, offers, passkeys, Record                              |
+| `src/popup.ts`           | Toolbar popup: logins, cards, addresses, Fill, concealed copy, offers, passkeys, Record |
 | `src/ui/motion.ts`       | Springs (CSS `linear()` and retargeting), rolled labels                      |
 | `src/gen/proto.ts`       | Host message types, generated from crates/proto (`bun run gen:proto`)        |
 | `src/protocol.ts`        | Reply helpers and checks on what the host sends                              |
