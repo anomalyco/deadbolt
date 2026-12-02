@@ -1,6 +1,6 @@
 import type { Light } from "../../story/light"
 import { across, panX, send, soundOfSend, timing, type Send } from "../../story/beats"
-import { Carried, Frame } from "../../story/devices"
+import { Carried, Frame, Wire } from "../../story/devices"
 import { clamp01, flashes, shade, rolling, wipe, type Box } from "../../story/motion"
 import { Story, type StoryApi, type StoryScene } from "../../story/Story"
 
@@ -131,12 +131,6 @@ function Ledger({ box, rows, footer, footerAt, t, story, clipId }: {
       <text x={x + 18} y={y + 214} dominantBaseline="middle" className="story-note" fill={shade("#6e6e6e", ["#e8e4dc", lit])}>{footer}</text>
     </g>
   </g>
-}
-
-function Wire({ id, d, t, story }: { id: string; d: string; t: number; story: StoryApi }) {
-  const level = story.focus(t, id, .22)
-  const lit = clamp01((level - .22) / .78)
-  return <path d={d} fill="none" stroke={shade("#252525", ["#7c7972", lit])} />
 }
 
 function Sync({ t, light, story }: { t: number; light: Light; story: StoryApi }) {

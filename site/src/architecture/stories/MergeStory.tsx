@@ -1,6 +1,6 @@
 import type { Light } from "../../story/light"
 import { across, between, panX, send, soundOfSend, timing, type Send } from "../../story/beats"
-import { Carried, Frame } from "../../story/devices"
+import { Carried, Frame, Wire } from "../../story/devices"
 import { clamp01, flashes, shade, span, springAt, springs, rolling, wipe, type Box } from "../../story/motion"
 import { Story, type StoryApi, type StoryScene } from "../../story/Story"
 
@@ -79,12 +79,6 @@ export const mergeScene: StoryScene = {
     for (const shot of SHOTS) send(light, shot, t)
     return <Merge t={t} light={light} story={story} />
   },
-}
-
-function Wire({ id, d, t, story, dashed }: { id: string; d: string; t: number; story: StoryApi; dashed?: boolean }) {
-  const level = story.focus(t, id, .22)
-  const lit = clamp01((level - .22) / .78)
-  return <path d={d} fill="none" stroke={shade("#252525", ["#7c7972", lit])} strokeDasharray={dashed ? "2 5" : undefined} />
 }
 
 function Merge({ t, light, story }: { t: number; light: Light; story: StoryApi }) {

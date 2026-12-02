@@ -107,16 +107,16 @@ function brightest<T>(list: T[], max: number, level: (item: T) => number) {
 }
 
 /** Packs a frame. Returns null when nothing is lit or printed, so the caller can clear once and rest. */
-export function pack(light: Light, data: Float32Array, size: { width: number; height: number; scale: number }, params: LightParams, fade = 1) {
+export function pack(light: Light, data: Float32Array, size: { width: number; height: number; scale: number }, params: LightParams) {
   data.fill(0)
-  const segments = brightest(light.segments, MAX.segments, s => Math.max(s.heat[0], s.heat[1]) * fade)
-  const dots = brightest(light.dots, MAX.dots, d => d.intensity * fade)
-  const rings = brightest(light.rings, MAX.rings, r => r.intensity * fade)
-  const floods = brightest(light.floods, MAX.floods, f => f.intensity * fade)
-  const prints = brightest(light.prints, MAX.prints, p => p.level * fade)
+  const segments = brightest(light.segments, MAX.segments, s => Math.max(s.heat[0], s.heat[1]))
+  const dots = brightest(light.dots, MAX.dots, d => d.intensity)
+  const rings = brightest(light.rings, MAX.rings, r => r.intensity)
+  const floods = brightest(light.floods, MAX.floods, f => f.intensity)
+  const prints = brightest(light.prints, MAX.prints, p => p.level)
   if (!segments.length && !dots.length && !rings.length && !floods.length && !prints.length) return null
   data.set([
-    size.width, size.height, size.scale, fade,
+    size.width, size.height, size.scale, 0,
     segments.length, dots.length, rings.length, floods.length,
     prints.length, 0, 0, 0,
     params.exposure, params.bloom, params.grain, params.glow,
@@ -284,7 +284,7 @@ fn sdSegment(p: vec2f, a: vec2f, b: vec2f) -> f32 {
 
   // Light (not ink) catches the paper's tooth.
   col *= 1.0 - look.z * (grain - 0.35);
-  col = (1.0 - exp(-(col + ink) * look.x)) * head.w;
+  col = 1.0 - exp(-(col + ink) * look.x);
   // Dither the 8-bit output by half a step either way at every level, so a fading glow thins out pixel by pixel
   // through its last steps instead of vanishing at one threshold; unlit pixels stay black (they never reach half).
   col += (ign(frag.xy) - 0.5) / 255.0;
@@ -436,7 +436,7 @@ void main() {
   }
 
   col *= 1.0 - look.z * (grain - 0.35);
-  col = (1.0 - exp(-(col + ink) * look.x)) * head.w;
+  col = 1.0 - exp(-(col + ink) * look.x);
   col += (ign(fragXY) - 0.5) / 255.0;
   col = max(col, vec3(0.0));
   float alpha = clamp(max(col.r, max(col.g, col.b)), 0.0, 1.0);

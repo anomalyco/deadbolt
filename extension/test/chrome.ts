@@ -36,18 +36,8 @@ export interface FakeChrome {
   runtimeAnswer: (message: unknown) => unknown
   /** chrome.runtime.onMessage listeners; `deliver` calls them as Chrome would. */
   listeners: Array<(message: unknown, sender: chrome.runtime.MessageSender, respond: (reply: unknown) => void) => unknown>
-  alarms: Record<string, { periodInMinutes?: number; when?: number }>
-  /** Optional permissions granted (chrome.permissions). */
-  granted: Set<string>
-  /** How many times each alarm was created. */
-  alarmsCreated: Record<string, number>
-  alarmListeners: Array<(alarm: { name: string }) => void>
-  idleListeners: Array<(state: string) => void>
   /** URLs opened with chrome.tabs.create. */
   opened: string[]
-  offscreenOpen: boolean
-  /** The open offscreen document's id: a new one each time it's created. */
-  offscreenDoc: number
   /** chrome.runtime.onInstalled listeners. */
   installedListeners: Array<(details: { reason: string }) => void>
   /** chrome.runtime.onUpdateAvailable listeners (a Chrome Web Store install). */
@@ -60,9 +50,6 @@ export interface FakeChrome {
   updateUrl?: string
   /** IndexedDB, as the fake indexedDB keeps it: database, then object store, then key. */
   idb: Record<string, Record<string, Record<string, unknown>>>
-  /** Databases whose upgrade was aborted (and rolled back), and connections closed, by name. */
-  idbAborted: string[]
-  idbClosed: string[]
 }
 
 /** A message to the extension from `sender`, answered by the first listener that responds (null if none does). */
@@ -102,21 +89,12 @@ export function installChrome(): FakeChrome {
     sent: [],
     runtimeAnswer: () => undefined,
     listeners: [],
-    alarms: {},
-    granted: new Set(),
-    alarmsCreated: {},
-    alarmListeners: [],
-    idleListeners: [],
     opened: [],
-    offscreenOpen: true,
-    offscreenDoc: 1,
     installedListeners: [],
     updateListeners: [],
     reloads: 0,
     version: "1.0.0",
     idb: {},
-    idbAborted: [],
-    idbClosed: [],
   }
   ;(globalThis as unknown as { indexedDB: unknown }).indexedDB = fakeIndexedDB(fake)
   ;(globalThis as unknown as { chrome: unknown }).chrome = {
@@ -128,7 +106,6 @@ export function installChrome(): FakeChrome {
         return fake.runtimeAnswer(message)
       },
       onMessage: { addListener: (l: FakeChrome["listeners"][number]) => void fake.listeners.push(l) },
-      getContexts: async () => (fake.offscreenOpen ? [{ contextType: "OFFSCREEN_DOCUMENT", documentId: `offscreen-${fake.offscreenDoc}` }] : []),
       onInstalled: { addListener: (l: (details: { reason: string }) => void) => void fake.installedListeners.push(l) },
       onUpdateAvailable: { addListener: (l: (details: { version: string }) => void) => void fake.updateListeners.push(l) },
       // Chromium wipes an extension's session storage when it unloads it to reload: a guard has to live elsewhere.
@@ -138,26 +115,6 @@ export function installChrome(): FakeChrome {
       },
       getManifest: () => ({ version: fake.version, ...(fake.updateUrl ? { update_url: fake.updateUrl } : {}) }),
     },
-    offscreen: {
-      createDocument: async () => {
-        fake.offscreenOpen = true
-        fake.offscreenDoc++
-      },
-      closeDocument: async () => void (fake.offscreenOpen = false),
-    },
-    alarms: {
-      get: async (name: string) => (fake.alarms[name] ? { name, ...fake.alarms[name] } : undefined),
-      create: async (name: string, info: { periodInMinutes?: number; when?: number }) => {
-        fake.alarms[name] = info
-        fake.alarmsCreated[name] = (fake.alarmsCreated[name] ?? 0) + 1
-      },
-      clear: async (name: string) => delete fake.alarms[name],
-      onAlarm: { addListener: (l: (alarm: { name: string }) => void) => void fake.alarmListeners.push(l) },
-    },
-    permissions: {
-      contains: async ({ permissions = [] }: { permissions?: string[] }) => permissions.every((p) => fake.granted.has(p)),
-    },
-    idle: { onStateChanged: { addListener: (l: (state: string) => void) => void fake.idleListeners.push(l) } },
     webNavigation: {
       getFrame: async ({ tabId, frameId }: { tabId: number; frameId: number }) => fake.frames[`${tabId}:${frameId}`] ?? null,
       getAllFrames: async ({ tabId }: { tabId: number }) =>
@@ -228,7 +185,6 @@ function fakeIndexedDB(fake: FakeChrome) {
           req.transaction = {
             abort: () => {
               aborted = true
-              fake.idbAborted.push(name)
               delete fake.idb[name]
             },
           }
@@ -245,7 +201,7 @@ function fakeIndexedDB(fake: FakeChrome) {
               }
             },
           }),
-          close: () => void fake.idbClosed.push(name),
+          close: () => {},
         }
         if (fresh) req.onupgradeneeded?.()
         req.transaction = null

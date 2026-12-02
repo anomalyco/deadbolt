@@ -1,6 +1,6 @@
 import type { Light } from "../../story/light"
 import { across, cubic, hatch, panX, send, soundOfSend, timing, type Send } from "../../story/beats"
-import { Carried, Frame, edge } from "../../story/devices"
+import { Carried, Frame, Wire, edge } from "../../story/devices"
 import { belt, clamp01, flashes, rolling, shade, wipe, type Box } from "../../story/motion"
 import { Story, type StoryApi, type StoryScene } from "../../story/Story"
 
@@ -89,13 +89,6 @@ function meshLights(t: number, light: Light) {
   const running = clamp01(speed / BELT_SPEED)
   hatch(light, RELAY_BAND, { tone: "ivory", level: .55 * (1 - running), seed: 4, churn: travel })
   hatch(light, RELAY_BAND, { tone: "red", level: 1.15 * running, seed: 4, churn: travel })
-}
-
-function Wire({ id, d, t, story, dashed }: { id: string; d: string; t: number; story: StoryApi; dashed?: boolean }) {
-  const level = story.focus(t, id, .22)
-  const lit = clamp01((level - .22) / .78)
-  const stroke = shade("#252525", ["#7c7972", lit])
-  return <path d={d} fill="none" stroke={stroke} strokeDasharray={dashed ? "2 5" : undefined} />
 }
 
 function Mesh({ t, light, story }: { t: number; light: Light; story: StoryApi }) {

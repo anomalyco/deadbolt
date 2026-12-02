@@ -168,6 +168,23 @@ export function Frame({ id, box, t, story, light, label, detail, glyph, impulses
   </g>
 }
 
+/** A wire between cards that brightens with the scene's focus; `dashed` marks an indirect hop, `drawn` (0..1) draws it on. */
+export function Wire({ id, d, t, story, dashed, drawn }: {
+  id: string
+  d: string
+  t: number
+  story: StoryApi
+  dashed?: boolean
+  drawn?: number
+}) {
+  if (drawn !== undefined && drawn <= 0) return null
+  const level = story.focus(t, id, .22)
+  const lit = clamp01((level - .22) / .78)
+  return <path d={d} fill="none" stroke={shade("#252525", ["#7c7972", lit])}
+    pathLength={drawn !== undefined ? 1 : undefined}
+    strokeDasharray={drawn !== undefined ? `${drawn} 2` : dashed ? "2 5" : undefined} />
+}
+
 /** Words riding a packet head along a path: above it, or beside it on a vertical hop. */
 export function Carried({ shot, t, label, side = "above" }: { shot: Send; t: number; label?: string; side?: "above" | "left" | "right" }) {
   const { launch, lands } = timing(shot)

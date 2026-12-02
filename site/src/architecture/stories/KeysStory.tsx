@@ -1,7 +1,7 @@
 import type { Light } from "../../story/light"
 import { across, between, cipher, drawOn, drawProgress, panX, send, soundOfSend, spark, timing, type Send } from "../../story/beats"
-import { Carried, Frame, RefusalMark, edge, refusal } from "../../story/devices"
-import { clamp01, flashes, shade, span, rolling, wipe, working, type Box } from "../../story/motion"
+import { Carried, Frame, RefusalMark, Wire, edge, refusal } from "../../story/devices"
+import { clamp01, flashes, span, rolling, wipe, working, type Box } from "../../story/motion"
 import { Story, type StoryApi, type StoryScene } from "../../story/Story"
 
 // Unlocking the desktop: the passphrase stretches through Argon2id (64 MiB, 3 passes) into the local unlock key,
@@ -126,13 +126,6 @@ function keysLights(t: number, light: Light) {
   drawOn(light, toData, t, REVEAL, .45, "red", .7)
   drawOn(light, toDevice, t, REVEAL + .06, .45, "red", .7)
   refusal(light, SOCKET, t, REFUSED)
-}
-
-function Wire({ id, d, t, story, drawn = 1 }: { id: string; d: string; t: number; story: StoryApi; drawn?: number }) {
-  if (drawn <= 0) return null
-  const level = story.focus(t, id, .22)
-  const lit = clamp01((level - .22) / .78)
-  return <path d={d} fill="none" stroke={shade("#252525", ["#7c7972", lit])} pathLength={1} strokeDasharray={`${drawn} 2`} />
 }
 
 function Keys({ t, light, story }: { t: number; light: Light; story: StoryApi }) {

@@ -2,8 +2,8 @@ import { StrictMode, useState } from "react"
 import { createRoot } from "react-dom/client"
 import { Ink } from "../print/Ink"
 import { Justified } from "../print/Justified"
+import { MeshStory } from "../architecture/stories/MeshStory"
 import { Masthead } from "../print/Masthead"
-import { MeshScene } from "./MeshScene"
 import "../styles.css"
 
 const github = "https://github.com/anomalyco/deadbolt"
@@ -34,7 +34,7 @@ function Landing() {
     <main>
       <Masthead />
 
-      <div className="bleed"><MeshScene /></div>
+      <div className="bleed"><MeshStory /></div>
 
       <Justified className="description" text="a password manager with no server. your devices hold the vault and sync with each other directly, end-to-end encrypted. a new device joins only by pairing with one you already have. no accounts. nothing of ours to breach." />
 
