@@ -9,6 +9,10 @@
 export const NATIVE_HOST = "anomaly.deadbolt.browser"
 export const PROTOCOL = 3
 
+/** What a host can say it does, in `hello`. A feature is offered only when the host names it. */
+export const CAPABILITIES = ["list", "fill", "check", "save", "generate", "passkeys", "learn", "learn-files", "forms", "save-form", "unlock-prompt", "open-app", "site-recipe", "card-copy"] as const
+export type Capability = (typeof CAPABILITIES)[number]
+
 /** An identity's fields a form may ask for, named after the HTML autocomplete tokens (`city` is `address-level2`, `region` `address-level1`). */
 export const IDENTITY_FIELDS = ["honorific", "given-name", "additional-name", "family-name", "nickname", "organization", "job-title", "email", "phone", "address-line1", "address-line2", "address-line3", "city", "region", "postal-code", "country", "birthday"] as const
 /** A card's fields a form may ask for. `number` and `cvv` raise Touch ID in the daemon when it's on; `expiry` is `YYYY-MM`. */
@@ -367,7 +371,7 @@ export type Body =
       status: HostStatus
       detail?: string
       /** What this host does (`CAPABILITIES`). */
-      capabilities: string[]
+      capabilities: Capability[]
       /** Locked, and Touch ID can unlock it now (`unlock-prompt` asks for it). */
       touchIdReady?: boolean
       /**

@@ -3,8 +3,8 @@
 // crates/proto into ./gen/proto.ts (`bun run gen:proto`); this file adds the
 // TypeScript-only helpers and checks what the host sends.
 
-import type { Account, Body, CardField, Change, CheckStatus, ErrorCode, FormCard, FormField, FormIdentity, HostStatus, IdentityField, Passkey, SignIn } from "./gen/proto"
-import { CARD_FIELDS, IDENTITY_FIELDS } from "./gen/proto"
+import type { Account, Body, Capability, CardField, Change, CheckStatus, ErrorCode, FormCard, FormField, FormIdentity, HostStatus, IdentityField, Passkey, SignIn } from "./gen/proto"
+import { CAPABILITIES, CARD_FIELDS, IDENTITY_FIELDS } from "./gen/proto"
 
 export * from "./gen/proto"
 
@@ -124,6 +124,8 @@ const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "obj
 const str = (v: unknown, max = 4096): string | undefined => (typeof v === "string" && v.length <= max ? v : undefined)
 const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((s): s is string => typeof s === "string") : [])
 
+const isCapability = (v: string): v is Capability => (CAPABILITIES as readonly string[]).includes(v)
+
 export const isRef = (v: unknown): v is string => typeof v === "string" && REF.test(v)
 /** Base64url without padding, non-empty. */
 export const isB64url = (v: unknown, max = 1 << 16): v is string => typeof v === "string" && v.length > 0 && v.length <= max && B64URL.test(v)
@@ -238,7 +240,8 @@ export function parseReply(raw: Record<string, unknown>): Reply | null {
         version: str(raw.version, 200) ?? "",
         status: raw.status,
         detail: str(raw.detail, 1000),
-        capabilities: strings(raw.capabilities),
+        // A newer host may name what this extension doesn't know: it has no use for it.
+        capabilities: strings(raw.capabilities).filter(isCapability),
         ...(raw.touchIdReady === true ? { touchIdReady: true } : {}),
         // The unpacked extension `deadbolt update` keeps current, when one is registered.
         ...(str(raw.extensionVersion, 64) ? { extensionVersion: raw.extensionVersion as string } : {}),

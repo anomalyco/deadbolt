@@ -3,7 +3,7 @@
 // the tests' fakes.
 
 import type { Status } from "../messages"
-import type { Change, ErrorCode, ReplyFor, RequestBody, UnlockPromptReply } from "../protocol"
+import type { Capability, Change, ErrorCode, ReplyFor, RequestBody, UnlockPromptReply } from "../protocol"
 
 export class HostError extends Error {
   constructor(
@@ -24,8 +24,8 @@ export type Listener = (status: Status, change?: Change) => void
 
 export interface VaultBackend {
   status: Status
-  /** What the vault said it can do in its last hello; a feature it doesn't name is never offered. */
-  capabilities: string[]
+  /** What the vault said it can do in its last hello; a feature it doesn't name is never offered. A name the protocol doesn't have fails to compile. */
+  capabilities: Capability[]
   onChange(listener: Listener): () => void
   /** Resolves once hello has been answered (or failed). */
   connect(): Promise<void>

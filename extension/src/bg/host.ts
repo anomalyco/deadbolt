@@ -4,7 +4,7 @@
 // and turns `changed` pushes into a status that the popup and menus follow.
 
 import type { Status } from "../messages"
-import { NATIVE_HOST, parseHostMessage, PROTOCOL, REPLY_TYPE, type Change, type ErrorReply, type HelloReply, type Reply, type ReplyFor, type RequestBody, type UnlockPromptReply } from "../protocol"
+import { NATIVE_HOST, parseHostMessage, PROTOCOL, REPLY_TYPE, type Capability, type Change, type ErrorReply, type HelloReply, type Reply, type ReplyFor, type RequestBody, type UnlockPromptReply } from "../protocol"
 import { cancelled, HostError, type Listener, type SendOptions, type VaultBackend } from "./backend"
 
 const TIMEOUT_MS = 30_000
@@ -34,7 +34,7 @@ export class Host implements VaultBackend {
   private ready: Promise<void> | null = null
   status: Status = { state: "connecting" }
   /** What the host said it can do in its last hello. */
-  capabilities: string[] = []
+  capabilities: Capability[] = []
   /** Bumped by every hello sent and every status change: an answer older than the newest word says nothing when it lands. */
   private seq = 0
   /** The `seq` of the newest status: a hello that went out before it is the older word, and says nothing. */

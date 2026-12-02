@@ -94,8 +94,9 @@ fn owned(site: &Site, item: &Item) -> bool {
     urls(item).any(|url| site.owns_url(url))
 }
 
+/// The key a login's last fill is kept under: its ref's text.
 fn filled_key(login: &LoginRef) -> String {
-    format!("{}:{}", login.vault, login.item)
+    login.to_string()
 }
 
 /// How a login signs in with another account: its `sign-in-with`, and the

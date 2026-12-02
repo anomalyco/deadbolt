@@ -50,7 +50,8 @@ pub const MAX_REQUEST: usize = 64 * 1024;
 pub const MAX_REPLY: usize = 1024 * 1024;
 
 /// What this host does, in `hello`. The extension offers a feature only when
-/// the host names it.
+/// the host names it, and checks each name against this list: the bindings
+/// carry it as `CAPABILITIES` and its `Capability` union.
 pub const CAPABILITIES: [&str; 14] = [
     "list",
     "fill",
@@ -285,6 +286,7 @@ pub enum Body {
         #[ts(optional)]
         detail: Option<String>,
         /// What this host does ([`CAPABILITIES`]).
+        #[ts(type = "Array<Capability>")]
         capabilities: Vec<String>,
         /// Locked, and Touch ID can unlock it now (`unlock-prompt` asks for it).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -605,7 +607,8 @@ impl CardCopyField {
     }
 }
 
-/// A login's ref as the extension holds it: `<vault id>:<item id>`.
+/// A login's ref as the extension holds it: `<vault id>:<item id>`, as
+/// [`LoginRef`] writes itself.
 pub fn format_ref(login: &LoginRef) -> String {
-    format!("{}:{}", login.vault, login.item)
+    login.to_string()
 }
