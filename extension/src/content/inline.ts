@@ -827,10 +827,11 @@ async function maybeOpen(el: FormControl, how: Asked = "focus", scanned = false)
   // fail. While the tab learns its site, the user signs in by hand.
   if (querying || dismissedFor === el || !recentGesture() || learning()) return
   // The save offer stays until it's answered or its time runs out, and a
-  // menu already open on the field stays as it is.
+  // menu already open on the field stays as it is: in a frame, the one the
+  // background opened in the top page for it (a rescan mustn't open it again).
   if (host && (mode === "save" || anchor === el)) return
   const explicit = how !== "focus"
-  if (!explicit && ((emptyUntil.get(el) ?? 0) > Date.now() || quiet.has(el))) return
+  if (!explicit && ((emptyUntil.get(el) ?? 0) > Date.now() || quiet.has(el) || getFramedFor() === el)) return
   // The form as it is now, not as the last scan (up to 750 ms ago) saw it:
   // a password box the page just showed, say. A menu opened on an older
   // scan would fill nothing ("The page changed") once the next one runs.
@@ -843,8 +844,6 @@ async function maybeOpen(el: FormControl, how: Asked = "focus", scanned = false)
   const kind = state.kind()
   const generating = t.role === "new-password"
   if (generating && !(kind && GENERATE_KINDS.includes(kind))) return
-  // In a frame, the background opened it in the top page already (a rescan mustn't open it again).
-  if (getFramedFor() === el && how === "focus") return
   querying = (async () => {
     // In a frame, the background opens the menu in the top page, under where the field shows (see Autofill.query).
     const at = isTop ? undefined : fillable(el) ? visibleBox(el) : null
@@ -881,8 +880,7 @@ async function maybeOpen(el: FormControl, how: Asked = "focus", scanned = false)
  */
 async function maybeOpenForms(el: FormControl, explicit: boolean) {
   const f = state.formFields().find((x) => x.el === el)
-  // In a frame, the background opened it in the top page already (a rescan mustn't open it again).
-  if (!f || (getFramedFor() === el && !explicit)) return
+  if (!f) return
   querying = (async () => {
     const box = isTop ? undefined : fillable(el) ? visibleBox(el) : null
     if (box === null) return

@@ -235,7 +235,8 @@ function resolveParts(found: Candidate[], graph: FormGraph) {
     if (kind === "card-brand" || kind === "past-year" || kind === "day") c.role = roleFromOptions(kind, false)
     else if (inBday.has(c)) c.role = bdayPart(c.display + c.code) ?? roleFromOptions(kind, false)
   }
-  const cardScopes = new Set(found.filter((c) => c.role && formKindOf(c.role) === "card" && c.role !== "cc-csc").map(scope))
+  // A card's fields make their cluster a card's: not a security code alone, nor a list of brands with no name of its own (a filter's).
+  const cardScopes = new Set(found.filter((c) => c.role && formKindOf(c.role) === "card" && c.role !== "cc-csc" && kinds.get(c) !== "card-brand").map(scope))
   const payFrame = inPaymentFrame()
   const inCard = (c: Candidate) => !inBday.has(c) && (payFrame || cardScopes.has(scope(c)))
   const guessed = new Set<Candidate>()
@@ -248,16 +249,28 @@ function resolveParts(found: Candidate[], graph: FormGraph) {
   }
   // Years still to come are never a birthday's: those first, so a month beside one knows it.
   for (const c of found) if (!c.role && kinds.get(c) === "future-year") resolve(c, inCard(c))
-  // Beside a birthday's day or year (and no expiry year nearer), a month is the birthday's. Not one in a
-  // group that names the birth date: its parts are all in the group, and what's outside is something else's.
+  // Beside a birthday's day or year that has no month yet, a month or year is the birthday's, unless an
+  // expiry's part still without its other is nearer. Not beside one in a group that names the birth
+  // date: its parts are all in the group, and what's outside is something else's.
   const birthdayNear = (i: number) => {
-    const near = (roles: FormRole[]) => [1, 2].find((d) => [found[i - d], found[i + d]].some((n) => n && n.role && !inBday.has(n) && roles.includes(n.role) && scope(n) === scope(found[i])))
-    const bday = near(["bday-day", "bday-year"])
-    const expiry = near(["cc-exp-year"])
+    const at = (j: number) => {
+      const n = found[j]
+      return n && !inBday.has(n) && scope(n) === scope(found[i]) ? n.role : null
+    }
+    const without = (j: number, role: FormRole, reach: number[]) => !reach.some((d) => at(j + d) === role)
+    const near = (want: (j: number, role: FormRole) => boolean) =>
+      [1, 2].find((d) =>
+        [i - d, i + d].some((j) => {
+          const role = at(j)
+          return !!role && want(j, role)
+        }),
+      )
+    const bday = near((j, r) => (r === "bday-day" || r === "bday-year") && without(j, "bday-month", [-2, -1, 1, 2]))
+    const expiry = near((j, r) => (r === "cc-exp-year" && without(j, "cc-exp-month", [-1, 1])) || (r === "cc-exp-month" && without(j, "cc-exp-year", [-1, 1])))
     return bday !== undefined && (expiry === undefined || expiry >= bday)
   }
   found.forEach((c, i) => {
-    if (!c.role) resolve(c, !birthdayNear(i) && inCard(c))
+    if (!c.role) resolve(c, inCard(c) && !birthdayNear(i))
   })
   if (payFrame) return
   const beside = (c: Candidate, is: (role: FormRole) => boolean) => found.some((o) => o !== c && o.role && is(o.role) && scope(o) === scope(c))

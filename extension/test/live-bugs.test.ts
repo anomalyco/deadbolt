@@ -265,7 +265,13 @@ describe("card and identity fields in context", () => {
     page(`<form><label for="t">Class</label><select id="t">${opt("MC", "Main cabin")}${opt("DS", "Domestic saver")}${opt("F", "First")}</select><label for="n">Card number</label><input id="n"></form>`, "/payment")
     expect(formRoles()).toEqual({ n: "cc-number" })
     // Alone (a filter over a list of payments), a list of brands is no card form.
-    page(`<form><label for="t">Show</label><select id="t">${opt("", "All")}${opt("visa", "Visa")}${opt("mastercard", "Mastercard")}</select><button>Filter</button></form>`, "/transactions")
+    const show = `<label for="t">Show</label><select id="t">${opt("", "All")}${opt("visa", "Visa")}${opt("mastercard", "Mastercard")}</select>`
+    page(`<form>${show}<button>Filter</button></form>`, "/transactions")
+    expect(scanForms()).toEqual([])
+    // Nor with a Month and a Year beside it (a statement's filter): the list makes neither an expiry's, nor they it a card's.
+    page(`<form>${show}<select id="m" aria-label="Month">${expMonths}</select><select id="y" aria-label="Year">${expYears}</select><button>Filter</button></form>`, "/transactions")
+    expect(scanForms()).toEqual([])
+    page(`<form>${show}<label for="m">Month</label><input id="m" maxlength="2"><label for="y">Year</label><input id="y" maxlength="4"><button>Filter</button></form>`, "/transactions")
     expect(scanForms()).toEqual([])
   })
 
@@ -282,6 +288,14 @@ describe("card and identity fields in context", () => {
       <select id="em" aria-label="Month">${expMonths}</select><select id="ey" aria-label="Year">${expYears}</select>
       <select id="bd" aria-label="Day">${birthDays}</select><select id="bm" aria-label="Month">${birthMonths}</select><select id="by" aria-label="Year">${birthYears}</select></form>`, "/payment")
     expect(formRoles()).toEqual({ n: "cc-number", em: "cc-exp-month", ey: "cc-exp-year", bd: "bday-day", bm: "bday-month", by: "bday-year" })
+    // The birth date first, right before the expiry: its year has its month, and doesn't take the expiry's.
+    page(`<form><select id="bm" aria-label="Month">${birthMonths}</select><select id="bd" aria-label="Day">${birthDays}</select><select id="by" aria-label="Year">${birthYears}</select>
+      <select id="em" aria-label="Month">${expMonths}</select><select id="ey" aria-label="Year">${expYears}</select><label for="n">Card number</label><input id="n"></form>`, "/payment")
+    expect(formRoles()).toEqual({ bm: "bday-month", bd: "bday-day", by: "bday-year", em: "cc-exp-month", ey: "cc-exp-year", n: "cc-number" })
+    // A typed expiry right before the birth date: its Year, beside its Month, stays the card's.
+    page(`<form><label for="n">Card number</label><input id="n"><label for="xm">Month</label><input id="xm" maxlength="2"><label for="xy">Year</label><input id="xy" maxlength="4">
+      <select id="bm" aria-label="Month">${birthMonths}</select><select id="bd" aria-label="Day">${birthDays}</select><select id="by" aria-label="Year">${birthYears}</select></form>`, "/payment")
+    expect(formRoles()).toEqual({ n: "cc-number", xm: "cc-exp-month", xy: "cc-exp-year", bm: "bday-month", bd: "bday-day", by: "bday-year" })
   })
 
   test("a birth date's typed Month, Day and Year under its legend in a card's form are the birthday's, not a second expiry", () => {
