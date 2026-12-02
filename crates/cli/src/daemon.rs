@@ -732,7 +732,7 @@ impl Daemon {
         };
         match outcome {
             Ok(unsealed_here) => Ok(unsealed_here),
-            Err(error) if macos_autofill::is_biometric_cancelled(&error) => {
+            Err(error) if commands::reply_code(&error) == ErrorCode::Cancelled => {
                 Err(fail(ErrorCode::Cancelled, error.to_string()))
             }
             Err(error) => Err(error),

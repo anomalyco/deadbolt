@@ -11,23 +11,33 @@ use crate::protocol::{CallerClass, CallerInfo, Purpose, Reference, Reply};
 /// The most references one `resolve` names.
 const MAX_REFS: usize = 256;
 
-/// The SSH private halves among `found`, as item id and field: what a
-/// Touch ID prompt for exporting them was about.
-fn ssh_exports(found: &[Found]) -> Vec<(&str, &str)> {
+/// The SSH private halves among `found`, as vault, item id and field: what
+/// a Touch ID prompt for exporting them was about.
+fn ssh_exports(found: &[Found]) -> Vec<(&str, &str, &str)> {
     found
         .iter()
         .filter(|f| f.ssh_private)
-        .map(|f| (f.secret.item.as_str(), f.secret.field.as_str()))
+        .map(|f| {
+            (
+                f.secret.vault.as_str(),
+                f.secret.item.as_str(),
+                f.secret.field.as_str(),
+            )
+        })
         .collect()
 }
 
 /// The SSH keys among `found` whose private half would leave, as a Touch ID
-/// prompt names them: the one title, or the first and how many more.
+/// prompt names them: the one title, or the first and how many more. A key
+/// is a vault's item, so two keys that share a title are two.
 fn ssh_export_title(found: &[Found]) -> String {
+    let mut keys: Vec<(&str, &str)> = Vec::new();
     let mut titles: Vec<&str> = Vec::new();
-    for f in found.iter().filter(|f| f.ssh_private) {
-        if !titles.contains(&f.secret.title.as_str()) {
-            titles.push(&f.secret.title);
+    for secret in found.iter().filter(|f| f.ssh_private).map(|f| &f.secret) {
+        let key = (secret.vault.as_str(), secret.item.as_str());
+        if !keys.contains(&key) {
+            keys.push(key);
+            titles.push(&secret.title);
         }
     }
     match titles.as_slice() {
@@ -389,6 +399,57 @@ mod tests {
             .resolve(&caller, &conv, &private, Purpose::Read)
             .await;
         assert_eq!(value(reply.unwrap()), *key.private_key);
+    }
+
+    /// A prompt counts the keys that would leave, each a vault's item: its
+    /// two private fields are one key, and two keys that share a title in
+    /// two vaults are two, which used to read as one.
+    #[test]
+    fn a_prompt_counts_ssh_keys_not_their_titles() {
+        use crate::protocol::{ResolvedSecret, Secret};
+
+        let found = |vault: &str, item: &str, title: &str, field: &str| Found {
+            secret: ResolvedSecret {
+                vault: vault.into(),
+                item: item.into(),
+                title: title.into(),
+                field: field.into(),
+                value: Secret::new("value"),
+                file: false,
+            },
+            ssh_private: field != "public-key",
+        };
+        assert_eq!(ssh_export_title(&[]), "");
+        let one = [
+            found("personal", "a1", "Deploy", "private-key"),
+            found("personal", "a1", "Deploy", "passphrase"),
+            found("personal", "c3", "Laptop", "public-key"),
+        ];
+        assert_eq!(ssh_export_title(&one), "Deploy");
+        let namesakes = [
+            found("personal", "a1", "Deploy", "private-key"),
+            found("work", "b2", "Deploy", "private-key"),
+        ];
+        assert_eq!(ssh_export_title(&namesakes), "Deploy and 1 more");
+        let three = [
+            found("personal", "a1", "Deploy", "private-key"),
+            found("work", "b2", "Deploy", "passphrase"),
+            found("work", "c3", "Laptop", "private-key"),
+        ];
+        assert_eq!(ssh_export_title(&three), "Deploy and 2 more");
+
+        // What a prompt was about is the vault's item too: the same item id
+        // and field in another vault is not what was agreed to.
+        let here = [found("personal", "a1", "Deploy", "private-key")];
+        let there = [found("work", "a1", "Deploy", "private-key")];
+        assert_eq!(
+            ssh_exports(&one),
+            [
+                ("personal", "a1", "private-key"),
+                ("personal", "a1", "passphrase")
+            ]
+        );
+        assert_ne!(ssh_exports(&here), ssh_exports(&there));
     }
 
     /// The prompt names the key it read. A title that names another key by

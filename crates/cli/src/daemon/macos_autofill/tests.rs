@@ -1133,20 +1133,24 @@ async fn status_offers_quick_unlock_with_this_mac() {
     assert!(!touch_id_ready);
 }
 
+/// A Touch ID prompt the user cancelled or left unanswered until it timed
+/// out, or a request whose client hung up, is `cancelled` by the daemon's
+/// one classifier: from the error's type, never its message.
 #[test]
 fn an_unanswered_touch_id_prompt_counts_as_cancelled() {
+    use super::super::commands::reply_code;
     use biometric::UnlockError;
-    assert!(is_biometric_cancelled(&UnlockError::TimedOut.into()));
-    assert!(is_biometric_cancelled(&UnlockError::Cancelled.into()));
+
+    let cancelled = ErrorCode::Cancelled;
+    assert_eq!(reply_code(&UnlockError::TimedOut.into()), cancelled);
+    assert_eq!(reply_code(&UnlockError::Cancelled.into()), cancelled);
     // Through a context layer, and by the code the daemon gave it.
     let wrapped = anyhow::Error::from(UnlockError::Cancelled).context("unlocking");
-    assert!(is_biometric_cancelled(&wrapped));
-    assert!(is_biometric_cancelled(&fail(
-        ErrorCode::Cancelled,
-        "the request was cancelled"
-    )));
+    assert_eq!(reply_code(&wrapped), cancelled);
+    let hung_up = fail(ErrorCode::Cancelled, "the request was cancelled");
+    assert_eq!(reply_code(&hung_up), cancelled);
     let unavailable = UnlockError::Unavailable("no finger enrolled".into());
-    assert!(!is_biometric_cancelled(&unavailable.into()));
+    assert_ne!(reply_code(&unavailable.into()), cancelled);
     // By type, never by what the message says: text that merely reads like
     // a cancel is an ordinary failure.
     for text in [
@@ -1155,7 +1159,7 @@ fn an_unanswered_touch_id_prompt_counts_as_cancelled() {
         "Touch ID prompt was cancelled",
         "Touch ID prompt timed out",
     ] {
-        assert!(!is_biometric_cancelled(&anyhow::anyhow!(text)), "{text}");
+        assert_ne!(reply_code(&anyhow::anyhow!(text)), cancelled, "{text}");
     }
 }
 

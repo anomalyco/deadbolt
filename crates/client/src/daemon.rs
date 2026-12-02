@@ -525,6 +525,19 @@ fn serves(status: &Status, paths: &Paths) -> bool {
         || status.home == paths.data.display().to_string()
 }
 
+/// `status`, when the `daemon` that sent it serves `paths`' store
+/// ([`serves`]); [`Error::OtherStore`], naming both, when it serves another.
+fn checked_store(daemon: DaemonId, status: Status, paths: &Paths) -> Result<Status, Error> {
+    if serves(&status, paths) {
+        return Ok(status);
+    }
+    Err(Error::OtherStore {
+        daemon: Box::new(daemon),
+        serves: status.home,
+        wanted: paths.data.clone(),
+    })
+}
+
 /// Starts the daemon unless one that speaks [`PROTOCOL_VERSION`] is running.
 ///
 /// The app and the CLI share this rule, so two builds never take turns
@@ -554,14 +567,7 @@ pub async fn ensure_running(paths: &Paths, launch: &Launch) -> Result<Status, Er
                 let Some(status) = status else {
                     return Err(Error::MismatchedDaemon(Box::new(daemon)));
                 };
-                if !serves(&status, paths) {
-                    return Err(Error::OtherStore {
-                        daemon: Box::new(daemon),
-                        serves: status.home,
-                        wanted: paths.data.clone(),
-                    });
-                }
-                return Ok(status);
+                return checked_store(daemon, status, paths);
             }
             std::cmp::Ordering::Greater => return Err(Error::NewerDaemon(Box::new(daemon))),
             std::cmp::Ordering::Less => {
@@ -572,8 +578,15 @@ pub async fn ensure_running(paths: &Paths, launch: &Launch) -> Result<Status, Er
     spawn(paths, launch)?;
     for _ in 0..250 {
         tokio::time::sleep(Duration::from_millis(20)).await;
-        if let Some(status) = status(paths).await {
-            return Ok(status);
+        // The daemon that answers may be one another client started
+        // meanwhile, for its own store: the same check as one found running.
+        if let Some(Probe {
+            daemon,
+            status: Some(status),
+            checked: Ok(()),
+        }) = probe(paths).await
+        {
+            return checked_store(daemon, status, paths);
         }
     }
     Err(Error::NotStarted(paths.log.clone()))
@@ -913,6 +926,37 @@ mod tests {
             }
             // Asked what it is, and nothing else: not stopped, not replaced.
             assert_eq!(*asked.lock().unwrap(), ["status"]);
+        });
+    }
+
+    /// The daemon that answers after a start is checked like one found
+    /// running: another client can start one for its own store at this
+    /// socket in between, and it used to be taken for ours.
+    #[test]
+    fn a_daemon_that_comes_up_for_another_store_is_refused_too() {
+        run(async {
+            let dir = tempfile::tempdir().unwrap();
+            let paths = paths(dir.path());
+            let elsewhere = dir.path().join("another-store");
+            // Nothing runs yet. Once ours has been started (its log is
+            // there), a daemon for another store takes the socket.
+            let (theirs, home) = (paths.clone(), elsewhere.clone());
+            tokio::spawn(async move {
+                while !theirs.log.exists() {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+                fake_daemon_serving(&theirs, PROTOCOL_VERSION, &home);
+            });
+            // A program that starts and serves nothing.
+            let started = Launch {
+                program: "true".into(),
+            };
+            let error = ensure_running(&paths, &started).await.unwrap_err();
+            let Error::OtherStore { serves, wanted, .. } = &error else {
+                panic!("{error:?}");
+            };
+            assert_eq!(std::path::Path::new(serves), elsewhere);
+            assert_eq!(*wanted, paths.data);
         });
     }
 

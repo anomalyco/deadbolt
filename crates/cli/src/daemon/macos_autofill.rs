@@ -25,7 +25,6 @@ pub use identities::{identities, identities_hash};
 use picker::{MAX_CREDENTIALS, list_for_picker, resolve_service};
 
 use super::autofill::{self, login_ref, otp, value};
-use super::commands::reply_code;
 use super::items::label;
 use super::passkeys;
 use super::session::{self, Loaded, unhex};
@@ -251,14 +250,6 @@ fn map_passkey_error(error: shared_passkeys::Error) -> anyhow::Error {
     }
 }
 
-/// A Touch ID prompt the user cancelled or left unanswered until it timed
-/// out, or a request whose client hung up: `cancelled`, by the daemon's one
-/// classifier ([`reply_code`]). Decided from the error's type, never its
-/// message.
-pub(super) fn is_biometric_cancelled(error: &anyhow::Error) -> bool {
-    reply_code(error) == ErrorCode::Cancelled
-}
-
 /// The extension's view of the daemon's status.
 ///
 /// `touch_id_ready` is older on the wire than "With this Mac": it says a
@@ -347,13 +338,7 @@ impl Daemon {
         if verify == Verify::Required && !self.can_verify() {
             bail!(NO_TOUCH_ID_UV);
         }
-        match self.verify_user(conv, verify, reason, None).await {
-            Ok(verified) => Ok(verified),
-            Err(error) if is_biometric_cancelled(&error) => {
-                Err(fail(ErrorCode::Cancelled, error.to_string()))
-            }
-            Err(error) => Err(error),
-        }
+        self.verify_user(conv, verify, reason, None).await
     }
 
     /// What both passkey ceremonies do between a request that parsed and

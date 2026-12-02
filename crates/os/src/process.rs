@@ -241,6 +241,11 @@ pub fn pids() -> Vec<u32> {
 /// check narrows that window to the moments between it and the ask, which
 /// nothing here can close.
 fn seen_pid(pid: u32, start: (u64, u64)) -> Option<libc::pid_t> {
+    // Pid 0 is no process to ask: to `kill` it names the caller's own
+    // process group.
+    if pid == 0 {
+        return None;
+    }
     let info = bsd_info_state(pid).ok()?;
     if info.start != start || info.status == ZOMBIE {
         return None;
@@ -479,6 +484,11 @@ mod tests {
         child.wait().unwrap();
         assert_eq!(seen_pid(pid, start), None);
         assert_eq!(seen_pid(u32::MAX, start), None);
+        // Pid 0 is never one, whatever start time comes with it: the
+        // kernel's own, where that can be read.
+        let kernel = bsd_info(0).map_or(start, |info| info.start);
+        assert_eq!(seen_pid(0, kernel), None);
+        assert!(!terminate_pid(0, kernel));
     }
 
     #[test]

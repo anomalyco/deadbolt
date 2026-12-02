@@ -79,6 +79,14 @@ struct Settled {
     targets: Option<Vec<ResolvedTarget>>,
 }
 
+impl Settled {
+    /// An ask that ended with nobody deciding it: its waiter stopped waiting.
+    const CANCELLED: Self = Self {
+        outcome: Outcome::Cancelled,
+        targets: None,
+    };
+}
+
 struct ActiveAsk {
     id: String,
     key: AskKey,
@@ -628,10 +636,11 @@ impl Daemon {
             Err(error) => return Err(error),
         };
 
-        let initial_targets = initial.as_ref().map(|i| i.targets.clone());
-        let (id, mut rx, is_leader) =
-            self.ask
-                .enter(key.clone(), initial.is_none(), initial_targets.clone())?;
+        let (id, mut rx, is_leader) = self.ask.enter(
+            key.clone(),
+            initial.is_none(),
+            initial.as_ref().map(|i| i.targets.clone()),
+        )?;
         let _guard = AskGuard {
             daemon: &self,
             id: id.clone(),
@@ -668,64 +677,51 @@ impl Daemon {
             if !delivered {
                 // Headless fallback: if Touch ID can verify on macOS while unlocked,
                 // prompt directly via LocalAuthentication; otherwise fail closed.
-                if let Some(info) = &initial
-                    && self.biometric_status().is_available()
-                {
-                    let reason = format!(
-                        "allow {caller_name} to broker {} for {destination}",
-                        info.service
-                    );
-                    match self
-                        .verify_user(conv, Verify::Required, &reason, None)
-                        .await
-                    {
-                        Ok(true) => {
-                            let fresh = self.resolve_verified(&parsed, Some(&info.targets))?;
-                            self.ask
-                                .decide(&id, Outcome::Decided(AskDecision::AllowOnce));
-                            self.watchers.clear_ask(id.clone());
-                            return Ok(Reply::Asked {
-                                secrets: fresh.secrets,
-                                auto_approved: false,
-                            });
-                        }
-                        Ok(false) => {
-                            self.ask.decide(&id, Outcome::Cancelled);
-                            self.watchers.clear_ask(id.clone());
-                            return Err(fail(
-                                ErrorCode::Cancelled,
-                                "verification did not complete",
-                            ));
-                        }
-                        Err(error) => {
-                            self.ask.decide(&id, Outcome::Cancelled);
-                            self.watchers.clear_ask(id.clone());
-                            return Err(error);
+                let verified = match &initial {
+                    Some(info) if self.biometric_status().is_available() => {
+                        let reason = format!(
+                            "allow {caller_name} to broker {} for {destination}",
+                            info.service
+                        );
+                        match self
+                            .verify_user(conv, Verify::Required, &reason, None)
+                            .await
+                        {
+                            Ok(true) => Ok(()),
+                            Ok(false) => {
+                                Err(fail(ErrorCode::Cancelled, "verification did not complete"))
+                            }
+                            Err(error) => Err(error),
                         }
                     }
+                    _ => Err(fail(
+                        ErrorCode::InteractionRequired,
+                        "Deadbolt's desktop app isn't running to approve this request; start Deadbolt or configure auto_approve_vaults in config.toml",
+                    )),
+                };
+                // Touch ID stood in for the card, so its answer settles the
+                // ask for every waiter before any of them reads the vault:
+                // each, this one too, takes its answer from the wait below.
+                let outcome = match &verified {
+                    Ok(()) => Outcome::Decided(AskDecision::AllowOnce),
+                    Err(_) => Outcome::Cancelled,
+                };
+                if self.ask.decide(&id, outcome) {
+                    self.watchers.clear_ask(id.clone());
                 }
-                self.ask.decide(&id, Outcome::Cancelled);
-                self.watchers.clear_ask(id.clone());
-                return Err(fail(
-                    ErrorCode::InteractionRequired,
-                    "Deadbolt's desktop app isn't running to approve this request; start Deadbolt or configure auto_approve_vaults in config.toml",
-                ));
+                verified?;
             }
         }
 
         let deadline = Instant::now() + ASK_TIMEOUT;
         let mut stopping = self.stopping.subscribe();
-        let mut expected_targets = initial_targets;
 
-        let outcome = loop {
+        // How the ask ended, with the targets its card named: from whichever
+        // waiter resolved it, and the only targets an answer is checked
+        // against. A waiter that joined a locked ask has none of its own.
+        let settled = loop {
             if let Some(settled) = rx.borrow_and_update().clone() {
-                // The card's targets, from whichever waiter resolved it: a
-                // waiter that joined a locked ask has none of its own, and
-                // one that resolved its own checks against the card anyway.
-                if settled.targets.is_some() {
-                    expected_targets = settled.targets;
-                }
-                break settled.outcome;
+                break settled;
             }
             // If an unlock already landed (including during wait_for_app),
             // refresh the locked card immediately.
@@ -735,25 +731,31 @@ impl Daemon {
                 match self.inspect_broker_refs(&parsed) {
                     Ok(info) => {
                         if self.ask.take_unlock_refresh(&id, info.targets.clone()) {
-                            expected_targets = Some(info.targets.clone());
-                            if info.auto_approved {
-                                self.ask.decide(&id, Outcome::AutoApproved);
-                                self.watchers.clear_ask(id.clone());
-                                break Outcome::AutoApproved;
-                            }
-                            if self.ask.has_live_lease(
+                            // Already allowed, without a card: settled here,
+                            // and read back with every other waiter next turn.
+                            let allowed = if info.auto_approved {
+                                Some(Outcome::AutoApproved)
+                            } else if self.ask.has_live_lease(
                                 &key,
                                 info.session_epoch,
                                 &info.targets,
                                 Instant::now(),
                             ) {
-                                self.ask
-                                    .decide(&id, Outcome::Decided(AskDecision::AllowOnce));
-                                self.watchers.clear_ask(id.clone());
-                                break Outcome::Decided(AskDecision::AllowOnce);
+                                Some(Outcome::Decided(AskDecision::AllowOnce))
+                            } else {
+                                None
+                            };
+                            match allowed {
+                                Some(outcome) => {
+                                    if self.ask.decide(&id, outcome) {
+                                        self.watchers.clear_ask(id.clone());
+                                    }
+                                }
+                                None => {
+                                    self.watchers
+                                        .send_ask(make_prompt(info.service, info.vault));
+                                }
                             }
-                            self.watchers
-                                .send_ask(make_prompt(info.service, info.vault));
                         }
                     }
                     Err(error) if crate::client::code(&error) == Some(ErrorCode::Locked) => {}
@@ -770,43 +772,44 @@ impl Daemon {
             tokio::select! {
                 changed = rx.changed() => {
                     if changed.is_err() {
-                        break Outcome::Cancelled;
+                        break Settled::CANCELLED;
                     }
                 }
                 res = unlocked_rx.changed(), if check_unlock => {
                     if res.is_err() {
-                        break Outcome::Cancelled;
+                        break Settled::CANCELLED;
                     }
                 }
                 () = conv.closed() => {
                     return Err(fail(ErrorCode::Cancelled, "caller disconnected"));
                 }
                 _ = stopping.wait_for(|s| *s) => {
-                    break Outcome::Cancelled;
+                    break Settled::CANCELLED;
                 }
                 () = tokio::time::sleep_until(deadline) => {
-                    break Outcome::Cancelled;
+                    break Settled::CANCELLED;
                 }
             }
         };
 
-        match outcome {
+        let expected = settled.targets.as_deref();
+        match settled.outcome {
             Outcome::AutoApproved => {
-                let fresh = self.resolve_verified(&parsed, expected_targets.as_deref())?;
+                let fresh = self.resolve_verified(&parsed, expected)?;
                 Ok(Reply::Asked {
                     secrets: fresh.secrets,
                     auto_approved: true,
                 })
             }
             Outcome::Decided(AskDecision::AllowOnce) => {
-                let fresh = self.resolve_verified(&parsed, expected_targets.as_deref())?;
+                let fresh = self.resolve_verified(&parsed, expected)?;
                 Ok(Reply::Asked {
                     secrets: fresh.secrets,
                     auto_approved: false,
                 })
             }
             Outcome::Decided(AskDecision::AllowSession) => {
-                let fresh = self.resolve_verified(&parsed, expected_targets.as_deref())?;
+                let fresh = self.resolve_verified(&parsed, expected)?;
                 self.ask
                     .grant_lease(key, fresh.session_epoch, fresh.targets, Instant::now());
                 Ok(Reply::Asked {
@@ -1450,6 +1453,86 @@ mod tests {
         )
         .await;
         for reply in [ask1.await.unwrap(), ask2.await.unwrap()] {
+            let Message::Error { code, message } = reply else {
+                panic!("a swapped item was answered: {reply:?}");
+            };
+            assert_eq!(code, ErrorCode::Cancelled, "{message}");
+            assert!(message.contains("item changed"), "{message}");
+        }
+    }
+
+    /// With no app to show a card, Touch ID answers for it, and that answer
+    /// settles the ask for every waiter before any of them reads the vault.
+    /// The asker whose prompt it was used to check its own answer first: when
+    /// that failed (here the title names another item by then) it left
+    /// without settling, and a second identical ask waited out the minute.
+    #[tokio::test]
+    async fn a_headless_touch_id_answer_settles_every_waiter() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let f = super::super::passkeys::tests::daemon::unlocked().await;
+        let daemon = f.daemon.clone();
+        let credential = |value: &str| {
+            vec![FieldInput {
+                name: "credential".into(),
+                kind: None,
+                value: value.into(),
+            }]
+        };
+        let create = |value: &str| {
+            let fields = credential(value);
+            daemon
+                .with(|s| {
+                    super::super::items::create(s, None, "api", Some("OpenAI API".into()), fields)
+                })
+                .unwrap()
+                .id
+        };
+        let approved = create("sk-approved");
+
+        // The sheet stays up until the test lets go of it.
+        let up = Arc::new(AtomicBool::new(false));
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let (shown, held, unseal) = (up.clone(), Mutex::new(held), f.key);
+        *daemon.biometric_hook.lock().unwrap() = Some(Arc::new(move |_| {
+            shown.store(true, Ordering::SeqCst);
+            lock(&held).recv().unwrap();
+            Ok(Zeroizing::new(unseal))
+        }));
+
+        let ask = || {
+            let daemon = daemon.clone();
+            tokio::spawn(async move {
+                send_cmd(
+                    &daemon,
+                    broker_ask("deadbolt://OpenAI API/credential", "api.openai.com/v1"),
+                )
+                .await
+            })
+        };
+        let (ask1, ask2) = (ask(), ask());
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !up.load(Ordering::SeqCst)
+                || lock(&daemon.ask.state).active.as_ref().map(|a| a.waiters) != Some(2)
+            {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        })
+        .await
+        .expect("two asks never shared one Touch ID prompt");
+
+        // The title now names a different item than the prompt was about.
+        daemon
+            .with(|s| super::super::items::remove(s, None, std::slice::from_ref(&approved)))
+            .unwrap();
+        create("sk-swapped");
+        release.send(()).unwrap();
+
+        for waiter in [ask1, ask2] {
+            let reply = tokio::time::timeout(Duration::from_secs(5), waiter)
+                .await
+                .expect("a waiter was left waiting on an ask nobody settled")
+                .unwrap();
             let Message::Error { code, message } = reply else {
                 panic!("a swapped item was answered: {reply:?}");
             };
