@@ -63,11 +63,11 @@ export function plain(text: string): string {
  * Whole words for Latin and Cyrillic text; CJK, which runs words together,
  * matches anywhere. The patterns below are written `\b(…)\b` for reading.
  */
-const w = (r: RegExp) =>
-  new RegExp(r.source.replace(/^\\b\(/, "(?<![\\p{Script=Latin}\\p{Script=Cyrillic}\\p{N}])(?:").replace(/\)\\b$/, ")(?![\\p{Script=Latin}\\p{Script=Cyrillic}\\p{N}])"), "u")
+const w = (r: RegExp, flags = "u") =>
+  new RegExp(r.source.replace(/^\\b\(/, "(?<![\\p{Script=Latin}\\p{Script=Cyrillic}\\p{N}])(?:").replace(/\)\\b$/, ")(?![\\p{Script=Latin}\\p{Script=Cyrillic}\\p{N}])"), flags)
 
-/** Never a card or an address: coupons, gift cards, searches and the like. */
-const NOT_A_FORM_FIELD = w(/\b(gift ?card|coupon|promo|voucher|discount|search|captcha|loyalty|referral|quantity|qty|comment|message|subject|newsletter|subscribe)\b/)
+/** Never a card or an address: coupons, gift cards, searches and the like, and how long somebody has been at an address. */
+const NOT_A_FORM_FIELD = w(/\b(gift ?card|coupon|promo|voucher|discount|search|captcha|loyalty|referral|quantity|qty|comment|message|subject|newsletter|subscribe|years? at|months? at|time at|how long)\b/)
 const CARD_CONTEXT = w(/\b(card|credit|debit|cc|kreditkarte|tarjeta|carte|carta|cartao|kaart|カード|卡)\b/)
 
 /** In order: the first that matches wins, so narrower roles come before the ones they'd be mistaken for. */
@@ -90,7 +90,8 @@ const CLUES: Array<[FormRole, RegExp]> = ([
   ["family-name", /\b(last ?name|surname|family ?name|lname|last|nachname|familienname|nom de famille|nom(?! complet)|apellidos?|cognome|achternaam|sobrenome|фамилия)\b/],
   ["honorific-prefix", /\b(salutation|honorific|anrede|civilite|tratamiento|prefix)\b/],
   ["address-line3", /\b(address ?(line)? ?3|address3|addr3|street3)\b/],
-  ["address-line2", /\b(address ?(line)? ?2|address2|addr2|street2|apt|apartment|suite|unit|flat|floor|building|adresszusatz|complemento|complement( d adresse)?|piso)\b/],
+  // A second street line by its number, by what it holds (a unit), or by how forms word it: "Address continued", "Additional address", "c/o".
+  ["address-line2", /\b(address ?(line)? ?(2|two)|address2|addr ?2|street ?(address ?)?(2|two)|line ?(2|two)|second ?(address ?|street ?)?line|(address|addr|street|line) ?(continued|continuation|contd?)|(additional|secondary|extra) (street ?)?address|care of|c ?\/ ?o|apt|apartment|suite|unit|flat|floor|building|adresszusatz|complemento|complement( d adresse)?|piso)\b/],
   ["address-line1", /\b(address ?(line)? ?1|address1|addr1|street1|street( address)?|address|strasse|stra[sß]e und hausnummer|calle|rue|straat|direccion|adresse|indirizzo|endereco|住所|地址|адрес)\b/],
   ["postal-code", /\b(zip( ?code)?|postal( ?code)?|post ?code|postcode|plz|postleitzahl|codigo postal|code postal|cep|cap|郵便番号|邮编|индекс)\b/],
   ["address-level2", /\b(city|town|suburb|locality|ort|stadt|ciudad|ville|citta|localidad|cidade|plaats|市区町村|城市|город)\b/],
@@ -112,7 +113,8 @@ const LOGIN_WORDS = w(/\b(user ?name|login|password|passwort|account|benutzernam
 /** The role text names, if any: a label first, then the id and name. */
 function fromText(display: string, code: string): FormRole | null {
   for (const text of [display, code]) {
-    if (!text.trim() || NOT_A_FORM_FIELD.test(text) || LOGIN_WORDS.test(text)) continue
+    if (NOT_A_FORM_FIELD.test(text)) return null
+    if (!text.trim() || LOGIN_WORDS.test(text)) continue
     for (const [role, re] of CLUES) {
       if (!re.test(text)) continue
       // "Name" next to "card" is the cardholder; plain "card" words never make an address.
@@ -246,6 +248,7 @@ export function scanForms(source: ScanSource = openRoots()): FormField[] {
   // After the selects: an expiry in month and year dropdowns counts.
   notACard(found, graph)
   outOfContext(found, graph)
+  consecutiveAddressLines(found, graph)
   const fields = sectionsOf(found.filter((c): c is Candidate & { role: FormRole } => c.role !== null))
   // One lone box guessed from its text (a newsletter's email, a phone
   // number on its own) isn't an address form; one the site marked is.
@@ -389,6 +392,37 @@ function contextSection(el: Element): string {
     if (node === form) break
   }
   return ""
+}
+
+/** Words that say which address a box is for: a box that names one its neighbour doesn't is another address. */
+const ADDRESS_KINDS = w(/\b(home|work|office|business|company|billing|bill to|invoice|shipping|ship to|delivery|deliver to|mailing|postal|physical|residential|permanent|temporary|current|previous|former|prior|old|new|alternate|alternative|other|different|primary|legal|registered|school|campus)\b/, "gu")
+const addressKinds = (c: Candidate) => new Set((c.display + c.code).match(ADDRESS_KINDS) ?? [])
+
+/**
+ * Street lines one after the other are one address's lines. A box whose
+ * text only says "address" ("Address (optional)", a second box under one
+ * "Street address" label) right after an address's first or second line,
+ * with no other box between them (a field of ours or not), in the same
+ * form, cluster and fieldset and the same shipping or billing block, is
+ * that address's next line: left as a first line, it would start a new
+ * section (see sectionsOf) and cut the address off from its own city, state
+ * and postal code. Only a role guessed from text is changed, never one the
+ * site marked by autocomplete, and never a box that names another address
+ * than the one before ("Home address", then "Work address"). Two address
+ * blocks have a city or postal code between their streets, and stay two.
+ */
+function consecutiveAddressLines(found: Candidate[], graph: FormGraph) {
+  for (let i = 1; i < found.length; i++) {
+    const prev = found[i - 1]
+    const c = found[i]
+    if (c.role !== "address-line1" || (prev.role !== "address-line1" && prev.role !== "address-line2")) continue
+    if (!(c.el instanceof HTMLInputElement) || autocompleteRole(c.el) !== null) continue
+    if (formOf(c.el) !== formOf(prev.el) || graph.clusterOf(c.el) !== graph.clusterOf(prev.el) || c.el.closest("fieldset") !== prev.el.closest("fieldset")) continue
+    if ((tokenSection(c.el) || contextSection(c.el)) !== (tokenSection(prev.el) || contextSection(prev.el))) continue
+    const before = addressKinds(prev)
+    if ([...addressKinds(c)].some((kind) => !before.has(kind))) continue
+    c.role = prev.role === "address-line1" ? "address-line2" : "address-line3"
+  }
 }
 
 /**

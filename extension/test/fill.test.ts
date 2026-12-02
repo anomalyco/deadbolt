@@ -476,6 +476,31 @@ describe("form values", () => {
     expect(valueFor("address-level1", el(`<input maxlength="2">`), { ...alex, region: "New York" })).toBe("NY")
   })
 
+  test("a region in a select with the site's own numbers for values and the code beside the name", () => {
+    const states = (...texts: string[]) => el(`<select><option value="0">Select</option>${texts.map((t, i) => `<option value="${i + 1}">${t}</option>`).join("")}</select>`)
+    expect(valueFor("address-level1", states("NJ - New Jersey", "NY - New York", "VA - Virginia", "WV - West Virginia"), alex)).toBe("2")
+    expect(valueFor("address-level1", states("NJ - New Jersey", "NY - New York", "VA - Virginia", "WV - West Virginia"), { ...alex, region: "Virginia" })).toBe("3")
+    expect(valueFor("address-level1", states("AR - Arkansas", "KS - Kansas"), { ...alex, region: "Kansas" })).toBe("2")
+    expect(valueFor("address-level1", states("New Jersey (NJ)", "New York (NY)"), alex)).toBe("2")
+    expect(valueFor("address-level1", states("State of New Jersey", "State of New York"), alex)).toBe("2")
+    // "West Virginia" holds "Virginia" and isn't it, alone or beside the real one.
+    expect(valueFor("address-level1", states("WV - West Virginia"), { ...alex, region: "VA" })).toBeUndefined()
+    expect(valueFor("address-level1", states("WV - West Virginia"), { ...alex, region: "Virginia" })).toBeUndefined()
+    expect(valueFor("address-level1", states("State of Virginia", "WV - West Virginia"), { ...alex, region: "VA" })).toBe("1")
+    expect(valueFor("address-level1", states("West Virginia (WV)", "Commonwealth of Virginia"), { ...alex, region: "West Virginia" })).toBe("1")
+    // An option with no value is a prompt, whatever it says.
+    const prompted = (...texts: string[]) => el(`<select><option value="">Select (e.g. New York)</option>${texts.map((t, i) => `<option value="${i + 1}">${t}</option>`).join("")}</select>`)
+    expect(valueFor("address-level1", prompted("NJ - New Jersey"), alex)).toBeUndefined()
+    expect(valueFor("address-level1", prompted("State of New Jersey", "State of New York"), alex)).toBe("2")
+    // Two options that could be it, another region's code, or only the placeholder: none.
+    expect(valueFor("address-level1", states("Upstate New York", "Downstate New York"), alex)).toBeUndefined()
+    expect(valueFor("address-level1", states("AR - Arkansas"), { ...alex, region: "KS" })).toBeUndefined()
+    expect(valueFor("address-level1", states("NYC - New York City borough"), { ...alex, region: "NV" })).toBeUndefined()
+    expect(valueFor("address-level1", states(), alex)).toBeUndefined()
+    // A region known only by its code, in a country with no table here.
+    expect(valueFor("address-level1", states("BE - Berlin", "BY - Bayern"), { ...alex, country: "DE", region: "BY" })).toBe("2")
+  })
+
   test("birthday whole and in parts", () => {
     expect(valueFor("bday", el(`<input type="date">`), alex)).toBe("1990-07-04")
     expect(valueFor("bday", el(`<input placeholder="MM/DD/YYYY">`), alex)).toBe("07/04/1990")

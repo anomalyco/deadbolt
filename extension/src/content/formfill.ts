@@ -140,6 +140,14 @@ const approveCheck = (kind: FormKind, ours?: Element | null) => (el: FormControl
 /** A select with nothing to choose yet: disabled, or only placeholder options (no value). */
 const unloaded = (el: FormControl) => el instanceof HTMLSelectElement && (el.disabled || !Array.from(el.options).some((o) => o.value))
 
+/**
+ * A state select beside a country that doesn't list the identity's region
+ * yet: a placeholder with a value of its own (`<option value="0">Select</option>`),
+ * or another country's regions, until the country chosen loads its own.
+ */
+const awaitsCountry = (f: FormField, roles: FormRole[], values: FormValues) =>
+  f.el instanceof HTMLSelectElement && f.role === "address-level1" && !!values.region && roles.includes("country") && valueFor(f.role, f.el, values) === undefined
+
 /** Roles a mask often formats as they're typed, turning a whole value written at once down (see typeChars). */
 const MASKED = new Set<FormRole>(["cc-number", "cc-exp", "tel", "tel-national"])
 
@@ -202,6 +210,8 @@ async function fillAll(fields: FormField[], given: FormValues, check: (el: FormC
   const ok = (group: FormField[]) => (el: FormControl) => group.every(formFieldInPlace) && check(el)
   const done = new Set<FormField>()
   const later: FormField[] = []
+  /** Of `later`, the state selects that wait only on a country this fill chose. */
+  const onCountry = new Set<FormField>()
   for (const f of ordered) {
     if (done.has(f)) continue
     if (f.role === "cc-number" && f.split) {
@@ -223,6 +233,12 @@ async function fillAll(fields: FormField[], given: FormValues, check: (el: FormC
     // A select that has nothing to choose yet waits for the fields before it (its country) to load it.
     if (unloaded(f.el)) {
       later.push(f)
+      continue
+    }
+    // So does a state select with no option for the region: the country's change may load it.
+    if (awaitsCountry(f, roles, values)) {
+      later.push(f)
+      onCountry.add(f)
       continue
     }
     // A combobox for a country or state is chosen in, not typed in (see combobox.ts).
@@ -251,8 +267,10 @@ async function fillAll(fields: FormField[], given: FormValues, check: (el: FormC
   // option, through the full check.
   const until = Date.now() + DEPENDENT_WAIT_MS
   for (const f of filled.length ? later : []) {
-    let value: string | undefined
-    while (Date.now() < until && (unloaded(f.el) || (value = valueFor(f.role, f.el, values)) === undefined)) await sleep(100)
+    // No country chosen, no list to wait for: a state the select doesn't have is left alone at once.
+    if (onCountry.has(f) && !filled.includes("country")) continue
+    while ((unloaded(f.el) || valueFor(f.role, f.el, values) === undefined) && Date.now() < until) await sleep(100)
+    const value = unloaded(f.el) ? undefined : valueFor(f.role, f.el, values)
     if (!value || !ok([f])(f.el)) continue
     if (setFormValue(f.el, value, ok([f]))) {
       filled.push(f.role)
