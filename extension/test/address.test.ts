@@ -35,6 +35,25 @@ describe("parseAddress", () => {
     expect(parseAddress("Beispielstraße 5, 10115 Berlin")).toEqual({ line1: "Beispielstraße 5", city: "Berlin", postal: "10115" })
   })
 
+  test("Dutch postcodes keep their letters: the city is only the city", () => {
+    expect(parseAddress("Prinsengracht 1, 1012 AB Amsterdam")).toEqual({ line1: "Prinsengracht 1", city: "Amsterdam", postal: "1012 AB" })
+    expect(parseAddress("Prinsengracht 1, 1012AB Amsterdam")).toEqual({ line1: "Prinsengracht 1", city: "Amsterdam", postal: "1012AB" })
+    expect(parseAddress("Prinsengracht 1, 1012 AB Amsterdam, Netherlands")).toEqual({ line1: "Prinsengracht 1", city: "Amsterdam", postal: "1012 AB", country: "NL" })
+    // Four or five digits alone still go as they did.
+    expect(parseAddress("Beispielstraße 5, 10115 Berlin")).toEqual({ line1: "Beispielstraße 5", city: "Berlin", postal: "10115" })
+    expect(parseAddress("Rue Exemple 3, 1000 Bruxelles")).toEqual({ line1: "Rue Exemple 3", city: "Bruxelles", postal: "1000" })
+  })
+
+  test("US state codes and Australian addresses read as before beside the Dutch form", () => {
+    expect(parseAddress("1112 Cole St, San Francisco, CA")).toEqual({ line1: "1112 Cole St", city: "San Francisco", region: "CA", country: "US" })
+    expect(parseAddress("1 Main St, Dover, DE")).toEqual({ line1: "1 Main St", city: "Dover", region: "DE", country: "US" })
+    expect(parseAddress("1112 Cole St, San Francisco, CA 94117")).toEqual(sf)
+    expect(parseAddress("1 Main St, Dover, DE 19901")).toEqual({ line1: "1 Main St", city: "Dover", region: "DE", postal: "19901", country: "US" })
+    expect(parseAddress("1 Peachtree St, Atlanta, GA 30303, USA")).toEqual({ line1: "1 Peachtree St", city: "Atlanta", region: "GA", postal: "30303", country: "US" })
+    expect(parseAddress("1 Example St, Sydney NSW 2000, Australia")).toEqual({ line1: "1 Example St", city: "Sydney", region: "NSW", postal: "2000", country: "AU" })
+    expect(parseAddress("1 Example St, Melbourne VIC 3000")).toEqual({ line1: "1 Example St", city: "Melbourne", region: "VIC", postal: "3000", country: "AU" })
+  })
+
   test("anything unsure is null", () => {
     expect(parseAddress("1112 Cole St")).toBeNull()
     expect(parseAddress("1112 Cole St, San Francisco")).toBeNull()
