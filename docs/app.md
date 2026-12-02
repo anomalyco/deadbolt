@@ -69,7 +69,7 @@ Deadbolt's desktop UI (`crates/app`, binary `deadbolt-ui`), built in
 - **Passkey:** Shows `Site`, `Username`, `Created`, and `Notes` (private keys
   never leave the daemon; passkey fields are not editable in `⌘E`).
 - **Add / edit (`crates/app/src/edit.rs`):** `⌘N` opens with the filterable
-  18-type picker focused (`edit/types.rs`); `⌘E` edits in place. Unrevealed
+  17-type picker focused (`edit/types.rs`); `⌘E` edits in place. Unrevealed
   OTP, secure-note body, and SSH private-key fields stay `Kept` until replaced
   or explicitly revealed via `Show`. `edit/tags.rs` edits tags with prefix
   completions. Emits a minimal `ItemSet` diff; concurrent remote edits surface

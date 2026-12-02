@@ -218,9 +218,9 @@ bundled in public releases.
   read closed shadow-root iframes. Visibility sampling (`<= 100 ms` cadence),
   same-site frame restrictions, and the 1-per-10-minute corner-offer budget cap
   clickjacking and password-check side channels.
-- **Idle lock:** `fill`, `fill-form`, `generate`, `save`, `save-form`, and
-  passkey ceremonies count as vault activity; passive `hello`, `list`, `forms`,
-  `check`, and `passkey-list` queries do not.
+- **Idle lock:** `fill`, `fill-form`, `copy-card`, `generate`, `save`,
+  `save-form`, `save-recipe`, and passkey ceremonies count as vault activity;
+  passive `hello`, `list`, `forms`, `check`, and `passkey-list` queries do not.
 - **Current limits:** Chromium unpacked extension only (Firefox, Chrome Web
   Store listing, and released Safari/macOS AutoFill are not shipped yet); ES256
   passkeys without `prf`/`largeBlob` or CXF import/export; new browser saves go
