@@ -103,12 +103,50 @@ pub enum PagePassword {
 }
 
 /// One login, unambiguously: its vault's id and its item id.
+///
+/// As text it is `<vault>:<item>`, the ref the browser extension holds: 64 lowercase hex
+/// digits, a colon, 32 more. [`Display`](std::fmt::Display) writes that and
+/// [`FromStr`](std::str::FromStr) reads only that.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LoginRef {
     pub vault: String,
     pub item: String,
 }
 
+impl std::fmt::Display for LoginRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}:{}", self.vault, self.item)
+    }
+}
+
+/// Text that isn't a [`LoginRef`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InvalidLoginRef;
+
+impl std::fmt::Display for InvalidLoginRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("invalid ref")
+    }
+}
+
+impl std::error::Error for InvalidLoginRef {}
+
+impl std::str::FromStr for LoginRef {
+    type Err = InvalidLoginRef;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let hex = |s: &str, len: usize| {
+            s.len() == len && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        };
+        match text.split_once(':') {
+            Some((vault, item)) if hex(vault, 64) && hex(item, 32) => Ok(Self {
+                vault: vault.into(),
+                item: item.into(),
+            }),
+            _ => Err(InvalidLoginRef),
+        }
+    }
+}
 /// A value autofill can ask for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "kebab-case")]

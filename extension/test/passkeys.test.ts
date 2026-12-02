@@ -317,7 +317,7 @@ describe("origins Deadbolt has no relying party id for", () => {
 
 describe("host", () => {
   test("a host that doesn't do passkeys leaves them to the browser", async () => {
-    ;(h.host as { capabilities: string[] }).capabilities = ["list", "fill", "check", "save"]
+    h.host.capabilities = ["list", "fill", "check", "save"]
     expect(await call("get", pageSender(), 1, get())).toEqual({ fallback: true })
     expect(h.requests).toEqual([])
   })

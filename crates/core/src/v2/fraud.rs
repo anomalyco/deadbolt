@@ -44,20 +44,36 @@ pub struct VerifiedFraud {
 
 /// A 482-byte keyless proof of equivocation: two strictly verified signatures by the same
 /// author for the same `(vault, log_kind, seq)` with distinct `FrameId`s.
+///
+/// There is no unverified one: building and decoding both verify the two signatures, and
+/// the proof keeps what that established ([`FraudProof::verified`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FraudProof {
     a: FrameWitness,
     b: FrameWitness,
+    verified: VerifiedFraud,
 }
 
 impl FraudProof {
     /// Builds a canonical `FraudProof` from two conflicting `FrameWitness`es.
     pub fn from_witnesses(w1: FrameWitness, w2: FrameWitness) -> Result<Self, FraudError> {
-        let (h1, id1) = w1.verify()?;
-        let (h2, id2) = w2.verify()?;
-        validate_conflict(&h1, id1, &h2, id2)?;
-        let (a, b) = if id1 < id2 { (w1, w2) } else { (w2, w1) };
-        Ok(Self { a, b })
+        let verified = verify_conflict(&w1, &w2)?;
+        if verified.id_a < verified.id_b {
+            return Ok(Self {
+                a: w1,
+                b: w2,
+                verified,
+            });
+        }
+        Ok(Self {
+            a: w2,
+            b: w1,
+            verified: VerifiedFraud {
+                id_a: verified.id_b,
+                id_b: verified.id_a,
+                ..verified
+            },
+        })
     }
 
     /// Builds a canonical `FraudProof` from two conflicting `Frame`s.
@@ -86,33 +102,38 @@ impl FraudProof {
             .map_err(|_| FraudError::InvalidLength(bytes.len()))?;
         let a = FrameWitness::decode_unchecked(&a_bytes)?;
         let b = FrameWitness::decode_unchecked(&b_bytes)?;
-        let proof = Self { a, b };
-        let verified = proof.verify()?;
+        let verified = verify_conflict(&a, &b)?;
         if verified.id_a >= verified.id_b {
             return Err(FraudError::NotCanonical);
         }
-        Ok(proof)
+        Ok(Self { a, b, verified })
     }
 
-    /// Verifies both witnesses with strict Ed25519 verification and zero keys.
-    pub fn verify(&self) -> Result<VerifiedFraud, FraudError> {
-        let (ha, id_a) = self.a.verify()?;
-        let (hb, id_b) = self.b.verify()?;
-        validate_conflict(&ha, id_a, &hb, id_b)?;
-        Ok(VerifiedFraud {
-            vault: ha.vault,
-            author: ha.author,
-            log: ha.kind.log_kind(),
-            seq: ha.seq,
-            id_a,
-            id_b,
-        })
+    /// What verifying this proof established when it was built or decoded: who
+    /// equivocated, where, and with which two frames. No signature is checked again.
+    pub const fn verified(&self) -> VerifiedFraud {
+        self.verified
     }
 
     /// Returns the content hash `BLAKE3(encode())` used for `x/<hash>` storage.
     pub fn proof_hash(&self) -> [u8; 32] {
         blake3::hash(&self.encode()).into()
     }
+}
+
+/// Strictly verifies both witnesses and that they conflict; `id_a` is `a`'s frame.
+fn verify_conflict(a: &FrameWitness, b: &FrameWitness) -> Result<VerifiedFraud, FraudError> {
+    let (ha, id_a) = a.verify()?;
+    let (hb, id_b) = b.verify()?;
+    validate_conflict(&ha, id_a, &hb, id_b)?;
+    Ok(VerifiedFraud {
+        vault: ha.vault,
+        author: ha.author,
+        log: ha.kind.log_kind(),
+        seq: ha.seq,
+        id_a,
+        id_b,
+    })
 }
 
 fn validate_conflict(

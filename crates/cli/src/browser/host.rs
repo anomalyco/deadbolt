@@ -39,7 +39,7 @@ use crate::protocol::{Command, FieldInput, FormKind, LoginRef, Reply};
 use learn::{learn, learn_read, learn_session};
 pub(crate) use protocol::Bucket;
 use protocol::MAX_REQUEST;
-pub(super) use protocol::{Body, Code, Envelope, Refusal, encode, format_ref, parse_ref};
+pub(super) use protocol::{Body, Code, Envelope, Refusal, encode, parse_ref};
 use protocol::{
     Head, MAX_TITLE, MAX_URL, Request, check_login, field_rules, form_fields, form_kinds,
     generated_id, invalid, refuse, site, write_frames,
@@ -445,7 +445,7 @@ impl Serial {
                 };
                 Ok(Body::Check {
                     status,
-                    matches: matches.iter().map(format_ref).collect(),
+                    matches: matches.iter().map(ToString::to_string).collect(),
                 })
             }
             Request::Save {
@@ -494,7 +494,7 @@ impl Serial {
                         return Err(unexpected("save"));
                     };
                     return Ok(Body::Save {
-                        login: format_ref(&login),
+                        login: login.to_string(),
                         created,
                     });
                 }
@@ -527,7 +527,7 @@ impl Serial {
                     return Err(unexpected("save"));
                 };
                 Ok(Body::Save {
-                    login: format_ref(&login),
+                    login: login.to_string(),
                     created,
                 })
             }
@@ -641,7 +641,7 @@ impl Serial {
                         return Err(unexpected("save-form"));
                     }
                     return Ok(Body::SaveForm {
-                        item: format_ref(&target),
+                        item: target.to_string(),
                         created: false,
                     });
                 }
@@ -667,7 +667,7 @@ impl Serial {
                     .find(|r| r.item == item.id)
                     .ok_or_else(|| unexpected("save-form"))?;
                 Ok(Body::SaveForm {
-                    item: format_ref(&created),
+                    item: created.to_string(),
                     created: true,
                 })
             }

@@ -75,9 +75,9 @@ pub use reports::{Code, ImportReport, ImportSource, ImportVaultReport, SignInCou
 pub use resolve::{Purpose, ResolvedSecret};
 pub use send::{SendInfo, SendState, SenderInfo};
 pub use site::{
-    AutofillService, AutofillServiceKind, Fill, LoginRef, OneTimeCodeIdentity, PagePassword,
-    PasskeyIdentity, PasswordIdentity, SignIn, SiteField, SiteLogin, SitePasskey, SiteStatus,
-    SiteValues, Verify,
+    AutofillService, AutofillServiceKind, Fill, InvalidLoginRef, LoginRef, OneTimeCodeIdentity,
+    PagePassword, PasskeyIdentity, PasswordIdentity, SignIn, SiteField, SiteLogin, SitePasskey,
+    SiteStatus, SiteValues, Verify,
 };
 pub use status::{
     DEFAULT_CLIPBOARD_CLEAR_SECS, DEFAULT_SESSION_PASSPHRASE_AFTER_SECS,

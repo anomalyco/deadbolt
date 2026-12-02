@@ -655,3 +655,38 @@ fn names_match_the_wire() {
         assert_eq!(tag, command.name(), "{json}");
     }
 }
+
+/// A login's ref is `<vault>:<item>` in lowercase hex, and nothing else parses.
+#[test]
+fn a_login_ref_is_its_vault_and_item_in_lowercase_hex() {
+    let vault = "ab".repeat(32);
+    let item = "cd".repeat(16);
+    let text = format!("{vault}:{item}");
+    let login: LoginRef = text.parse().unwrap();
+    assert_eq!(
+        login,
+        LoginRef {
+            vault: vault.clone(),
+            item: item.clone()
+        }
+    );
+    assert_eq!(login.to_string(), text);
+    for bad in [
+        String::new(),
+        ":".into(),
+        vault.clone(),
+        format!("{vault}:"),
+        format!(":{item}"),
+        format!("{vault}:{}", &item[2..]),
+        format!("{vault}:{vault}"),
+        format!("{item}:{vault}"),
+        format!("{}:{item}", vault.to_uppercase()),
+        format!("{vault}:{}", item.to_uppercase()),
+        format!("{vault}:{item}:{item}"),
+        format!(" {vault}:{item}"),
+        format!("{vault}:{item}\n"),
+        format!("{}g:{item}", &vault[1..]),
+    ] {
+        assert_eq!(bad.parse::<LoginRef>(), Err(InvalidLoginRef), "{bad:?}");
+    }
+}

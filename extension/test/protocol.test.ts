@@ -4,8 +4,8 @@ import { isRef, parseHostMessage } from "../src/protocol"
 const REF = `${"a".repeat(64)}:${"b".repeat(32)}`
 
 describe("parseHostMessage", () => {
-  test("hello", () => {
-    const m = parseHostMessage({ id: 1, type: "hello", protocol: 1, version: "0.4.0", status: "locked", detail: "Unlock Deadbolt", capabilities: ["list", "fill", "check", "save"] })
+  test("hello, without the capabilities this extension doesn't know", () => {
+    const m = parseHostMessage({ id: 1, type: "hello", protocol: 1, version: "0.4.0", status: "locked", detail: "Unlock Deadbolt", capabilities: ["list", "fill", "check", "save", "future-capability", 42] })
     expect(m).toEqual({
       kind: "reply",
       id: 1,

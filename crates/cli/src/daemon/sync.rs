@@ -575,7 +575,7 @@ mod tests {
         );
         let busy_dial = attempt(
             "peer",
-            || async { Err::<(), _>(deadbolt_net::Error::Rejected("too many connections".into())) },
+            || async { Err::<(), _>(deadbolt_net::Error::Rejected(deadbolt_net::Refusal::Busy)) },
             |_| async { Ok(outcome()) },
         )
         .await;
@@ -639,7 +639,11 @@ mod tests {
         let (result, _) = attempt(
             "peer",
             || async { Ok(()) },
-            |_| async { Err(deadbolt_net::Error::Rejected("pairing unavailable".into())) },
+            |_| async {
+                Err(deadbolt_net::Error::Rejected(
+                    deadbolt_net::Refusal::NotPairing,
+                ))
+            },
         )
         .await;
         assert_eq!(result, Attempt::Interrupted);

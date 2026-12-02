@@ -228,8 +228,7 @@ impl Vault {
     pub fn add_proofs(&mut self, proofs: impl IntoIterator<Item = FraudProof>) -> usize {
         let mut added = 0;
         for proof in proofs {
-            let ours = proof.verify().is_ok_and(|v| v.vault == self.id);
-            if ours && !self.proofs.contains(&proof) {
+            if proof.verified().vault == self.id && !self.proofs.contains(&proof) {
                 self.proofs.push(proof);
                 added += 1;
             }

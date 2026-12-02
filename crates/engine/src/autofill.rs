@@ -94,10 +94,6 @@ fn owned(site: &Site, item: &Item) -> bool {
     urls(item).any(|url| site.owns_url(url))
 }
 
-fn filled_key(login: &LoginRef) -> String {
-    format!("{}:{}", login.vault, login.item)
-}
-
 /// How a login signs in with another account: its `sign-in-with`, and the
 /// username (else the title) of its `sign-in-account`, if that login is in
 /// one of the vaults here. Nothing else of that login.
@@ -153,7 +149,7 @@ pub fn list(s: &Engine, origin: &str) -> Result<(String, Vec<SiteLogin>)> {
                 sign_in: sign_in(s, &item),
                 recipe: recipe(&site, page.as_deref(), &item),
             };
-            let used = filled.get(&filled_key(&login.login)).copied().unwrap_or(0);
+            let used = filled.get(&login.login.to_string()).copied().unwrap_or(0);
             (autofill::rank(origin, &item, used), login)
         })
         .collect();
@@ -191,7 +187,7 @@ pub fn fill(
         }
     }
     // Only ranks a site's logins: never fail a fill that was allowed.
-    if let Err(error) = s.set_filled(filled_key(login), now.as_secs()) {
+    if let Err(error) = s.set_filled(login, now.as_secs()) {
         tracing::warn!(%error, "remembering the fill failed");
     }
     Ok(values)
@@ -225,7 +221,7 @@ pub fn check(
         if checked == status {
             for item in own.iter().filter(|item| ids.contains(&item.id)) {
                 let login = login_ref(vault, &item.id);
-                let used = filled.get(&filled_key(&login)).copied().unwrap_or(0);
+                let used = filled.get(&login.to_string()).copied().unwrap_or(0);
                 matches.push((autofill::rank(origin, item, used), login));
             }
         }

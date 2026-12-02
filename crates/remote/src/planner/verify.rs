@@ -120,10 +120,7 @@ pub fn check_fetched_fraud(
     if proof.proof_hash() != hash {
         return Err(mismatched("fraud proof hash disagrees with its name"));
     }
-    let verified = proof
-        .verify()
-        .map_err(|_| mismatched("does not verify as a fraud proof"))?;
-    if verified.vault != *vault {
+    if proof.verified().vault != *vault {
         return Err(mismatched("fraud proof of another vault"));
     }
     Ok(proof)

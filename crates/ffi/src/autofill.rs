@@ -584,19 +584,17 @@ pub(crate) fn reply(reply: proto::Reply) -> Option<AutofillReply> {
 /// `<vault>:<item>`.
 #[uniffi::export]
 pub fn login_ref_record_identifier(login: LoginRef) -> String {
-    format!("{}:{}", login.vault, login.item)
+    proto::LoginRef::from(login).to_string()
 }
 
 /// The login a record identifier names: 64 hex digits of vault id, `:`,
 /// 32 of item id, read as lowercase. `None` for anything else.
 #[uniffi::export]
 pub fn login_ref_from_record_identifier(raw: String) -> Option<LoginRef> {
-    let (vault, item) = raw.split_once(':')?;
-    let hex = |s: &str, len| s.len() == len && s.bytes().all(|b| b.is_ascii_hexdigit());
-    (hex(vault, 64) && hex(item, 32)).then(|| LoginRef {
-        vault: vault.to_ascii_lowercase(),
-        item: item.to_ascii_lowercase(),
-    })
+    raw.to_ascii_lowercase()
+        .parse::<proto::LoginRef>()
+        .ok()
+        .map(Into::into)
 }
 
 /// The AutoFill socket's name in the App Group container.

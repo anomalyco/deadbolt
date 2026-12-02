@@ -95,9 +95,8 @@ impl<'a> RefGraph<'a> {
 
         // Scan explicit proofs + all frame pairs directly (no detect_fraud_in_frames call).
         for p in proofs {
-            if let Ok(v) = p.verify()
-                && v.vault == vault
-            {
+            let v = p.verified();
+            if v.vault == vault {
                 match v.log {
                     LogKind::Member => {
                         member_fork_seq

@@ -493,6 +493,18 @@ pub fn compact<'f>(
     compact_at(ctx, base, view, None)
 }
 
+/// True iff `frame` is past `frontier`: a later seq than its author's frontier frame, or by
+/// an author the frontier does not name. Such a frame is never folded at that frontier; it
+/// only closes clocks.
+pub(super) fn above_frontier(
+    frontier: &BTreeMap<DeviceId, (u64, FrameId)>,
+    frame: &DataFrame,
+) -> bool {
+    frontier
+        .get(&frame.author)
+        .is_none_or(|(seq, _)| frame.seq > *seq)
+}
+
 /// Compacts only the supplied frontier, retaining resolved tail frames as causal witnesses.
 pub(crate) fn compact_at<'f>(
     ctx: &FoldContext<'_>,
@@ -531,9 +543,7 @@ pub(crate) fn compact_at<'f>(
             .position(|(f, _)| {
                 !ctx.counts(f)
                     || !ctx.decidable(f)
-                    || frontier.is_some_and(|limit| {
-                        limit.get(&f.author).is_none_or(|(seq, _)| f.seq > *seq)
-                    })
+                    || frontier.is_some_and(|limit| above_frontier(limit, f))
             })
             .unwrap_or(chain.len());
         chain.truncate(keep);

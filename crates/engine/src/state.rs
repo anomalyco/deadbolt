@@ -7,7 +7,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, bail};
 use deadbolt_core::v2::{DeviceKeys, Frame, NetPublic, RecoverySecret};
 use deadbolt_core::{Author, DeviceId, Vault, VaultId, VaultWrite, recovery, valid_name};
-use deadbolt_proto::daemon::{DeviceInfo, ErrorCode, VaultInfo};
+use deadbolt_proto::daemon::{DeviceInfo, ErrorCode, LoginRef, VaultInfo};
 use deadbolt_proto::peer::{Addr, Hint, clean_name};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
@@ -363,7 +363,8 @@ impl Engine {
     }
 
     /// When each login was last filled into a web page, in Unix seconds, by
-    /// `vault:item`. Kept on this device only, to rank a site's logins.
+    /// its ref's text ([`LoginRef`]'s `vault:item`). Kept on this device only,
+    /// to rank a site's logins.
     pub fn filled(&self) -> BTreeMap<String, u64> {
         get_json(self.store(), META_FILLED)
             .ok()
@@ -371,9 +372,9 @@ impl Engine {
             .unwrap_or_default()
     }
 
-    pub fn set_filled(&self, login: String, at: u64) -> Result<()> {
+    pub fn set_filled(&self, login: &LoginRef, at: u64) -> Result<()> {
         let mut filled = self.filled();
-        filled.insert(login, at);
+        filled.insert(login.to_string(), at);
         while filled.len() > MAX_FILLED {
             let Some(oldest) = filled
                 .iter()

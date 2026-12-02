@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use crate::error::RemoteError;
 use crate::mem::{MemObjStore, MemSnapshot};
 use crate::path::validate_prefix;
-use crate::store::{ByteRange, ObjStore, PutOutcome};
+use crate::store::{ByteRange, ObjStore, PutOutcome, finish_listing};
 
 type Matcher = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
@@ -214,11 +214,7 @@ impl ObjStore for FaultyObjStore {
         }
         let stale = self.faults().stale_list.clone();
         let names = match stale {
-            Some(snapshot) => {
-                let mut names = snapshot.names();
-                names.retain(|n| n.starts_with(prefix) && after.is_none_or(|a| n.as_str() > a));
-                names
-            }
+            Some(snapshot) => finish_listing(snapshot.names(), prefix, after),
             None => self.inner.list_now(prefix, after)?,
         };
         Ok(names.into_iter().filter(|n| !self.hidden(n)).collect())

@@ -45,10 +45,9 @@ use zeroize::Zeroizing;
 
 use crate::{
     Blob, Node, PAIR_ALPN, PAIR_EXPORTER_LABEL, PAIR_LABEL, PairingCode, PeerAddr, PeerId,
-    error::{Error, HandlerError, Result, close, from_conn},
+    error::{Error, HandlerError, Refusal, Result, close, close_with, from_conn, linger, refuse},
     frame::{self, tag},
     rendezvous::{Client, Lookup, Record, current_bucket},
-    sync::{fail, truncate},
 };
 
 /// How long a pairing code works.
@@ -59,7 +58,6 @@ const PROOF_TIMEOUT: Duration = Duration::from_secs(30);
 /// dialer is legitimate; the rest are refused as busy until a slot frees up, at the
 /// latest after [`PROOF_TIMEOUT`].
 const MAX_PROVING: usize = 16;
-const LINGER_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long the dialer looks for the new device's record and retries dialing it.
 pub const DEFAULT_FIND_TIMEOUT: Duration = Duration::from_secs(30);
 const FIND_INTERVAL: Duration = Duration::from_millis(500);
@@ -463,7 +461,7 @@ impl PairingListener {
                 Some(res) = proving.join_next(), if !proving.is_empty() => match res {
                     Ok(Ok(proven)) if Instant::now() < self.expires_at => break proven,
                     Ok(Ok(proven)) => {
-                        proven.conn.close(close::PAIRING_UNAVAILABLE, b"expired");
+                        refuse(&proven.conn, Refusal::PairingExpired);
                         return Err(Error::PairingExpired);
                     }
                     Ok(Err(Error::PairingCodeMismatch)) => {
@@ -500,7 +498,7 @@ impl PairingListener {
                 debug!(peer = %crate::fmt_id(&remote), "paired");
                 Ok(outcome)
             }
-            Err(err) => Err(fail_pairing(&conn, err).await),
+            Err(err) => Err(close_with(&conn, err).await),
         }
     }
 }
@@ -515,7 +513,7 @@ async fn listener_prove(
     let (mut send, mut recv) = match n0_future::time::timeout(PROOF_TIMEOUT, conn.accept_bi()).await
     {
         Ok(Ok(streams)) => streams,
-        Ok(Err(e)) => return Err(fail_pairing(&conn, Error::Closed(e.to_string())).await),
+        Ok(Err(e)) => return Err(close_with(&conn, Error::Closed(e.to_string())).await),
         Err(_) => {
             conn.close(close::PROTOCOL, b"timeout");
             return Err(Error::Timeout);
@@ -540,7 +538,7 @@ async fn listener_prove(
             recv,
             pairing,
         }),
-        Ok(Err(err)) => Err(fail_pairing(&conn, err).await),
+        Ok(Err(err)) => Err(close_with(&conn, err).await),
         Err(_) => {
             conn.close(close::PROTOCOL, b"timeout");
             Err(Error::Timeout)
@@ -646,15 +644,13 @@ impl Node {
                             debug!(%error, "dialing the new device");
                         }
                         Err(Error::Connect(_)) => return Err(Error::PairingNotFound),
-                        Err(Error::Rejected(reason)) if reason == "not pairing" => {
+                        Err(Error::Rejected(Refusal::NotPairing)) => {
                             return Err(Error::PairingNotFound);
                         }
                         // The new device has every proof slot taken (a
                         // dialer ahead of this one, or one still timing
                         // out): keep trying until the deadline.
-                        Err(Error::Rejected(reason))
-                            if reason == "busy" && Instant::now() < deadline =>
-                        {
+                        Err(Error::Rejected(Refusal::PairingBusy)) if Instant::now() < deadline => {
                             debug!("the new device is busy; retrying");
                         }
                         other => return other,
@@ -690,7 +686,7 @@ impl Node {
         let max = self.inner.max_frame_len;
         let (mut send, mut recv) = match conn.open_bi().await {
             Ok(streams) => streams,
-            Err(e) => return Err(fail_pairing(&conn, Error::Closed(e.to_string())).await),
+            Err(e) => return Err(close_with(&conn, Error::Closed(e.to_string())).await),
         };
         // Streams outlive the block so a failure closes the connection (with its reason)
         // before they are dropped.
@@ -715,38 +711,9 @@ impl Node {
                 conn.close(close::DONE, b"paired");
                 Ok(outcome)
             }
-            Err(err) => Err(fail_pairing(&conn, err).await),
+            Err(err) => Err(close_with(&conn, err).await),
         }
     }
-}
-
-async fn fail_pairing(conn: &Connection, err: Error) -> Error {
-    match &err {
-        Error::PairingCodeMismatch => conn.close(close::PAIRING_PROOF_FAILED, b"wrong code"),
-        Error::PairingCodeUsed => conn.close(close::PAIRING_USED, b"code already used"),
-        Error::Remote(m) => conn.close(close::ABORTED, truncate(m)),
-        // This side's refusal went out as RESULT (see frame::refuse): let the
-        // peer read it and close first, rather than closing over it.
-        Error::Handler(_) => {
-            linger(conn).await;
-            return fail(conn, err).await;
-        }
-        _ => return fail(conn, err).await,
-    }
-    err
-}
-
-/// Waits for the peer to close after it read a refusal: a closed connection
-/// retransmits nothing, so closing first can abandon the `RESULT` that says why,
-/// and a peer that already dropped this connection answers a later packet with a
-/// stateless reset, which loses it entirely. Ends on the peer's own close or at
-/// [`LINGER_TIMEOUT`].
-async fn linger(conn: &Connection) {
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "best-effort settling ends on either peer close or its deadline"
-    )]
-    let _ = n0_future::time::timeout(LINGER_TIMEOUT, conn.closed()).await;
 }
 
 /// `"deadbolt/pair/3" || listener id || dialer id || TLS exporter(32)`. The exporter value
@@ -1176,7 +1143,7 @@ mod tests {
             .unwrap();
         assert!(matches!(
             from_conn(&conns[index], Error::Timeout),
-            Error::Rejected(reason) if reason == "busy"
+            Error::Rejected(Refusal::PairingBusy)
         ));
         tokio::time::sleep(Duration::from_millis(200)).await;
         let open = conns.iter().filter(|c| c.close_reason().is_none()).count();

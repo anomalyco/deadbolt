@@ -11,7 +11,7 @@ use crate::id::{DeviceId, DeviceSecret, VaultId};
 
 use super::crypto::{EpochId, EpochKey, FrameId};
 use super::data::{DataFrame, DataOp, decode_mheads, encode_mheads};
-use super::fold::{FoldContext, fold_subset};
+use super::fold::{FoldContext, above_frontier, fold_subset};
 use super::frame::Frame;
 use super::pack::Pack;
 use super::state::{FoldedState, state_mac};
@@ -222,23 +222,39 @@ pub fn fold_at_frontier<'f>(
     frames: impl IntoIterator<Item = &'f DataFrame>,
     frontier: &BTreeMap<DeviceId, (u64, FrameId)>,
 ) -> Option<FoldedState> {
-    fold_covered(ctx, frames, frontier).map(|(state, _)| state)
+    fold_covered(ctx, frames, frontier).map(|covered| covered.state)
 }
 
-/// [`fold_at_frontier`] plus the covered frames.
+/// [`fold_at_frontier`]'s state and the frames it came from.
+struct Covered<'f> {
+    state: FoldedState,
+    /// Each author's frames on its chain up to the frontier: what the fold applied.
+    frames: Vec<&'f DataFrame>,
+    /// `frames` plus every held frame above the frontier, which only close clocks. Both of
+    /// a checkpoint's commitments (`state_mac`, `meta_mac`) are recomputed from this one
+    /// selection, so they can never be judged over different frames.
+    view: Vec<&'f DataFrame>,
+}
+
 fn fold_covered<'f>(
     ctx: &FoldContext<'_>,
     frames: impl IntoIterator<Item = &'f DataFrame>,
     frontier: &BTreeMap<DeviceId, (u64, FrameId)>,
-) -> Option<(FoldedState, Vec<&'f DataFrame>)> {
+) -> Option<Covered<'f>> {
     let all: Vec<&DataFrame> = frames.into_iter().collect();
     let covered = frontier_chains(all.iter().copied(), frontier)?;
     let ids: BTreeSet<FrameId> = covered.iter().map(|f| f.id).collect();
-    // Fork siblings at or below the frontier are left out; frames above it only close clocks.
-    let usable = all
+    // Fork siblings at or below the frontier are left out.
+    let view: Vec<&DataFrame> = all
         .into_iter()
-        .filter(|f| ids.contains(&f.id) || frontier.get(&f.author).is_none_or(|(s, _)| f.seq > *s));
-    Some((fold_subset(ctx, usable, &ids)?, covered))
+        .filter(|f| ids.contains(&f.id) || above_frontier(frontier, f))
+        .collect();
+    let state = fold_subset(ctx, view.iter().copied(), &ids)?;
+    Some(Covered {
+        state,
+        frames: covered,
+        view,
+    })
 }
 
 /// Verifies a checkpoint as a full peer holding `frames`. `k_mac` is `K_mac` of the checkpoint
@@ -254,24 +270,19 @@ pub fn verify_checkpoint<'f>(
     frames: impl IntoIterator<Item = &'f DataFrame>,
 ) -> Result<CheckpointVerdict, PayloadError> {
     let frontier = payload.frontier_map();
-    let frames: Vec<_> = frames.into_iter().collect();
-    let Some((ours, covered)) = fold_covered(ctx, frames.iter().copied(), &frontier) else {
+    let Some(ours) = fold_covered(ctx, frames, &frontier) else {
         return Ok(CheckpointVerdict::Unverifiable);
     };
-    let expected_state_mac = state_mac(k_mac, &ours)?;
+    let expected_state_mac = state_mac(k_mac, &ours.state)?;
     let pack_ok = pack.is_none_or(|(p, seen)| pack_matches(k_mac, payload, p, seen));
-    let ids: BTreeSet<_> = covered.iter().map(|f| f.id).collect();
-    let usable = frames.iter().copied().filter(|f| {
-        ids.contains(&f.id) || frontier.get(&f.author).is_none_or(|(seq, _)| f.seq > *seq)
-    });
-    let meta_ok = super::fold::compact_at(ctx, None, usable, Some(&frontier))
+    let meta_ok = super::fold::compact_at(ctx, None, ours.view.iter().copied(), Some(&frontier))
         .ok()
         .and_then(|ours| meta_mac(k_mac, &ours).ok())
         .is_some_and(|mac| mac_eq(&mac, &payload.meta_mac));
     if mac_eq(&expected_state_mac, &payload.state_mac) && meta_ok && pack_ok {
         return Ok(CheckpointVerdict::Agreed);
     }
-    if pack_ok && covered.iter().any(|f| !ctx.counts(f)) {
+    if pack_ok && ours.frames.iter().any(|f| !ctx.counts(f)) {
         return Ok(CheckpointVerdict::Invalidated);
     }
     Ok(CheckpointVerdict::Disputed {
