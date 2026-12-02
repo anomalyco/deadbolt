@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { approveForms, fillCheck, fillForm, offScreen, takeApproved, type FormsState } from "../src/content/formfill"
-import { scanForms } from "../src/content/forms"
+import { formFieldInPlace, scanForms } from "../src/content/forms"
 
 // happy-dom does no layout: each element sits where its data-y says on a
 // page 800 px tall in view, scrolled by "scrolled"; data-x, data-w and data-h
@@ -187,5 +187,67 @@ describe("an identity pick on a tall checkout", () => {
     } finally {
       document.elementFromPoint = one
     }
+  })
+})
+
+describe("fields in a shadow root under the page's form", () => {
+  // A checkout whose fields a web component renders in its shadow root,
+  // inside the page's own <form>: scanned as that form's (formOf crosses the
+  // shadow boundary), so they must still read as in place when the pick fills.
+  // Its street line sits below the fold (the page is 800 px tall in view).
+  function shadowCheckout(): HTMLFormElement {
+    scrolled = 0
+    scrolls = []
+    for (const el of [document.documentElement, document.body]) el.removeAttribute("style")
+    document.body.innerHTML = `<form id="pay" style="overflow-x:visible;overflow-y:visible"><div id="widget" style="overflow-x:visible;overflow-y:visible"></div></form>`
+    const root = document.getElementById("widget")!.attachShadow({ mode: "open" })
+    root.innerHTML = `<input id="cardnumber" autocomplete="cc-number" data-y="100"><input id="cardname" autocomplete="cc-name" data-y="150"><input id="first" autocomplete="given-name" data-y="200"><input id="zip" autocomplete="postal-code" data-y="250"><input id="street" autocomplete="address-line1" data-y="950">`
+    return document.getElementById("pay") as HTMLFormElement
+  }
+  const inShadow = (id: string) => document.getElementById("widget")!.shadowRoot!.getElementById(id) as HTMLInputElement
+
+  test("a card or identity field there is in place, and fills", async () => {
+    const form = shadowCheckout()
+    const fields = scanForms()
+    expect(fields.map((f) => f.role).sort()).toEqual(["address-line1", "cc-name", "cc-number", "given-name", "postal-code"])
+    for (const f of fields) {
+      expect(f.form).toBe(form)
+      expect(formFieldInPlace(f)).toBe(true)
+    }
+    const card = fields.filter((f) => f.kind === "card")
+    expect((await fillForm(card, { number: "4242424242424242", cardholder: "Alex Mercer" }, () => true)).filled.sort()).toEqual(["cc-name", "cc-number"])
+    const identity = fields.filter((f) => f.kind === "identity" && f.role !== "address-line1")
+    expect((await fillForm(identity, { "given-name": "Alex", "postal-code": "11201" }, () => true)).filled.sort()).toEqual(["given-name", "postal-code"])
+  })
+
+  test("one below the fold may be scrolled to, and fills there; the scrolling boxes above its host are put back", async () => {
+    const form = shadowCheckout()
+    const street = inShadow("street")
+    expect(offScreen(street, inShadow("first"))).toBe(true)
+    // Not into another form's field's reach, nor under an inert ancestor beyond the shadow root.
+    document.getElementById("widget")!.setAttribute("inert", "")
+    expect(offScreen(street)).toBe(false)
+    document.getElementById("widget")!.removeAttribute("inert")
+    // The page's form scrolls on its own: kept and put back across the shadow boundary.
+    form.scrollTop = 30
+    const restored: unknown[] = []
+    form.scrollTo = ((options: ScrollToOptions) => void restored.push(options)) as typeof form.scrollTo
+    const fields = scanForms().filter((f) => f.role === "address-line1")
+    const shown = (el: Element) => {
+      const r = el.getBoundingClientRect()
+      return r.top >= 0 && r.bottom <= innerHeight
+    }
+    const { filled } = await fillForm(fields, { "address-line1": "123 Main St" }, shown, (el) => offScreen(el))
+    expect(filled).toEqual(["address-line1"])
+    expect(street.value).toBe("123 Main St")
+    expect(scrolled).toBe(0)
+    expect(restored).toContainEqual({ left: 0, top: 30, behavior: "instant" })
+  })
+
+  test("moved out from under its form, it isn't", () => {
+    shadowCheckout()
+    const [f] = scanForms()
+    document.body.append(document.getElementById("widget")!)
+    expect(formFieldInPlace(f)).toBe(false)
   })
 })

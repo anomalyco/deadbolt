@@ -11,6 +11,7 @@ import type { FormControl } from "./detect"
 import { ownBoxes } from "./embed"
 import { clippedBox, fillable, filledByDeadbolt, hiddenByStyle, noteFilled, onTop, ownValue, typedByUser } from "./fill"
 import { formFieldInPlace, sectionFields, type FormField } from "./forms"
+import { composedClosest, composedParent, formOf } from "./graph"
 import { withAddressParts } from "./address"
 import { cardBrand } from "../payments"
 import { chooseOption, isCombobox } from "./combobox"
@@ -80,9 +81,10 @@ export function onScreen(el: FormControl, ours?: Element | null, disabledSelect 
  */
 export function offScreen(el: FormControl, anchor?: FormControl): boolean {
   if (!el.isConnected || el.disabled || ("readOnly" in el && el.readOnly) || el.tabIndex < 0) return false
-  const form = el.form ?? el.closest("form")
-  if (!form || (anchor && form !== (anchor.form ?? anchor.closest("form")))) return false
-  if (el.closest("[inert], [aria-hidden=true]")) return false
+  // Through shadow roots, as the scan finds a field's form (see formOf).
+  const form = formOf(el)
+  if (!form || (anchor && form !== formOf(anchor))) return false
+  if (composedClosest(el, "[inert], [aria-hidden=true]")) return false
   const r = el.getBoundingClientRect()
   if (r.width < MIN_IDENTITY.width || r.height < MIN_IDENTITY.height || hiddenByStyle(el)) return false
   if (r.left < 0 || r.right > innerWidth || r.top + scrollY < 0) return false
@@ -111,7 +113,7 @@ class ScrollKeeper {
   /** Scrolls `el` into view, keeping where everything was first. */
   bring(el: Element) {
     if (!this.kept.has(window)) this.kept.set(window, [scrollX, scrollY])
-    for (let node = el.parentElement; node; node = node.parentElement) if (!this.kept.has(node) && (node.scrollTop || node.scrollLeft || node.scrollHeight > node.clientHeight)) this.kept.set(node, [node.scrollLeft, node.scrollTop])
+    for (let node = composedParent(el); node; node = composedParent(node)) if (!this.kept.has(node) && (node.scrollTop || node.scrollLeft || node.scrollHeight > node.clientHeight)) this.kept.set(node, [node.scrollLeft, node.scrollTop])
     // Instant, whatever the page's scroll-behavior: the field is checked right after.
     el.scrollIntoView?.({ block: "center", inline: "nearest", behavior: "instant" })
   }
