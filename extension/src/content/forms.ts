@@ -72,7 +72,7 @@ const CARD_CONTEXT = w(/\b(card|credit|debit|cc|kreditkarte|tarjeta|carte|carta|
 
 /** In order: the first that matches wins, so narrower roles come before the ones they'd be mistaken for. */
 const CLUES: Array<[FormRole, RegExp]> = ([
-  ["cc-csc", /\b(cvc2?|cvv2?|cvn|csc|cid|security code|card verification|verification (code|number|value)|codigo de seguridad|code de securite|cryptogramme|prufnummer|kartenprufnummer|sicherheitscode|codice di sicurezza|beveiligingscode|セキュリティコード|安全码)\b/],
+  ["cc-csc", /\b(cvc2?|cvv2?|cvn|csc|cid|security code|card verification|verification (number|value)|codigo de seguridad|code de securite|cryptogramme|prufnummer|kartenprufnummer|sicherheitscode|codice di sicurezza|beveiligingscode|セキュリティコード|安全码)\b/],
   ["cc-number", /\b(card ?(number|no|num|nr)|cc ?(num|number|no)|ccnumber|cardnumber|credit card|debit card|numero de (la )?tarjeta|numero de carte|kartennummer|numero (della )?carta|kaartnummer|numero do cartao|カード番号|卡号|номер карты)\b/],
   ["cc-exp", /\b(mm ?\/? ?(yyyy|yy|aaaa|aa|jjjj|jj))\b/],
   ["cc-exp-month", /\b((exp|expiry|expiration|expires|valid|ablauf|venc\w*|caduc\w*|scad\w*)\s*(\w+\s+)?(month|mm|mois|monat|mes|mese)|(month|mm|mois|monat|mes)\s*(of\s+)?(exp\w*)|cc ?exp ?month|cc ?month|exp ?mm)\b/],
@@ -110,6 +110,9 @@ const YEAR = w(/\b(year|yyyy|yy|jahr|ano|annee|anno)\b/)
 /** Logins' own words: a field that says these isn't a name or address. */
 const LOGIN_WORDS = w(/\b(user ?name|login|password|passwort|account|benutzername)\b/)
 
+/** The part of a birth date a field's text names: the whole date in one box, or its day, month or year. */
+const bdayPart = (text: string): FormRole | null => (FULL_DATE.test(text) ? "bday" : DAY.test(text) ? "bday-day" : MONTH.test(text) ? "bday-month" : YEAR.test(text) ? "bday-year" : null)
+
 /** The role text names, if any: a label first, then the id and name. */
 function fromText(display: string, code: string): FormRole | null {
   for (const text of [display, code]) {
@@ -119,7 +122,7 @@ function fromText(display: string, code: string): FormRole | null {
       if (!re.test(text)) continue
       // "Name" next to "card" is the cardholder; plain "card" words never make an address.
       if (role === "name" && CARD_CONTEXT.test(text)) return "cc-name"
-      if (role === "bday") return FULL_DATE.test(text) ? "bday" : DAY.test(text) ? "bday-day" : MONTH.test(text) ? "bday-month" : YEAR.test(text) ? "bday-year" : "bday"
+      if (role === "bday") return bdayPart(text) ?? "bday"
       return role
     }
   }
@@ -146,12 +149,21 @@ function tokenSection(el: FormControl): string {
 const MONTH_NAMES = /^(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|janv|fevr|mars|avr|mai|juin|juil|aout|sept|okt|dez|ene|abr|ago|dic|gen|mag|giu|lug|set|ott)/
 const COUNTRY_WORDS = /^(united states|canada|united kingdom|germany|deutschland|france|spain|espana|italy|italia|japan|australia|mexico|netherlands|brazil|brasil|india|china|sweden|switzerland|ireland)$/
 const US_STATE_WORDS = /^(alabama|alaska|arizona|california|colorado|florida|georgia|new york|texas|washington|ohio|oregon|ontario|quebec|british columbia|new south wales|victoria|queensland)$/
+/** A card brand as a select's option names it, and the two-letter codes airlines and booking engines use for the commonest four. */
+const CARD_BRAND_WORDS = /^(visa|master ?card|amex|american express|discover( network)?|diners( club)?|jcb|union ?pay)$/
+const CARD_BRAND_CODES = new Set(["vi", "mc", "ax", "ds"])
 
-/** What a select's options are, if they say: months, days, years (past or future), countries or regions. */
-export function optionsKind(el: HTMLSelectElement): "month" | "day" | "past-year" | "future-year" | "country" | "region" | null {
+/** What a select's options are, if they say: card brands, months, days, years (past or future), countries or regions. */
+export function optionsKind(el: HTMLSelectElement): "card-brand" | "month" | "day" | "past-year" | "future-year" | "country" | "region" | null {
   const opts = Array.from(el.options)
     .map((o) => ({ value: o.value.trim().toLowerCase(), text: plain(o.text).trim() }))
     .filter((o) => o.value || o.text)
+  // A short list with two brands by name, or three by code ("VI", "MC", "AX").
+  if (opts.length >= 2 && opts.length <= 12) {
+    const named = opts.filter((o) => CARD_BRAND_WORDS.test(o.text) || CARD_BRAND_WORDS.test(o.value)).length
+    const coded = opts.filter((o) => CARD_BRAND_CODES.has(o.value) || CARD_BRAND_CODES.has(o.text)).length
+    if (named >= 2 || coded >= 3) return "card-brand"
+  }
   const numbers = opts.map((o) => Number(o.value || o.text)).filter((n) => Number.isInteger(n))
   const year = new Date().getFullYear()
   if (opts.length >= 12 && opts.length <= 14 && opts.filter((o) => MONTH_NAMES.test(o.text)).length >= 10) return "month"
@@ -166,9 +178,11 @@ export function optionsKind(el: HTMLSelectElement): "month" | "day" | "past-year
   return null
 }
 
-/** The role a select's options give it, in a card section or not. */
-function roleFromOptions(el: HTMLSelectElement, card: boolean): FormRole | null {
-  switch (optionsKind(el)) {
+/** The role a select's options give it (what optionsKind made of them), in a card section or not. */
+function roleFromOptions(kind: ReturnType<typeof optionsKind> | undefined, card: boolean): FormRole | null {
+  switch (kind) {
+    case "card-brand":
+      return "cc-type"
     case "month":
       return card ? "cc-exp-month" : "bday-month"
     case "future-year":
@@ -185,13 +199,91 @@ function roleFromOptions(el: HTMLSelectElement, card: boolean): FormRole | null 
   return null
 }
 
-/** A select labelled only "month" or "year": what kind follows from its section. */
-function roleForDatePart(role: FormRole | null, el: FormControl, display: string, card: boolean): FormRole | null {
-  if (role) return role
-  if (!MONTH.test(display) && !YEAR.test(display)) return null
-  const month = MONTH.test(display)
-  if (card) return month ? "cc-exp-month" : "cc-exp-year"
-  return el instanceof HTMLSelectElement ? roleFromOptions(el, false) : null
+const BDAY = CLUES.find(([role]) => role === "bday")![1]
+
+/** Whether a group a few levels around the field (a fieldset's legend, a labelled group) says it's a birth date's. */
+function bdayGroup(el: Element): boolean {
+  const form = formOf(el)
+  const root = el.getRootNode() as Document | ShadowRoot
+  let node = el.parentElement
+  for (let depth = 0; node && depth < 4 && node !== form && node !== document.body; depth++, node = node.parentElement) {
+    const named = (node.getAttribute("aria-labelledby") ?? "").split(/\s+/).filter(Boolean).map((id) => root.getElementById?.(id)?.textContent ?? "")
+    const text = plain([node.querySelector(":scope > legend")?.textContent ?? "", node.getAttribute("aria-label") ?? "", ...named].join(" ").slice(0, 200))
+    if (BDAY.test(text)) return true
+  }
+  return false
+}
+
+/**
+ * Selects and date parts with no role of their own: their options, or what's
+ * around them, say. A list of card brands is the card's type, and one of
+ * birth years or days a birthday's, wherever they are; so is any part in a
+ * group that says it's a birth date's, a card's form included. A bare
+ * "Month" or "Year" is a card's expiry only in a cluster that has a card
+ * field other than a security code, and not when it sits with a birthday's
+ * day or year; a guessed expiry part with no other part beside it goes back
+ * to nothing. A payment provider's frame holds one part alone.
+ */
+function resolveParts(found: Candidate[], graph: FormGraph) {
+  const scope = (c: Candidate) => graph.clusterOf(c.el)
+  const kinds = new Map<Candidate, ReturnType<typeof optionsKind>>()
+  for (const c of found) if (!c.role && c.el instanceof HTMLSelectElement) kinds.set(c, optionsKind(c.el))
+  const inBday = new Set(found.filter((c) => bdayGroup(c.el)))
+  for (const c of found) {
+    if (c.role) continue
+    const kind = kinds.get(c)
+    if (kind === "card-brand" || kind === "past-year" || kind === "day") c.role = roleFromOptions(kind, false)
+    else if (inBday.has(c)) c.role = bdayPart(c.display + c.code) ?? roleFromOptions(kind, false)
+  }
+  // A card's fields make their cluster a card's: not a security code alone, nor a list of brands with no name of its own (a filter's).
+  const cardScopes = new Set(found.filter((c) => c.role && formKindOf(c.role) === "card" && c.role !== "cc-csc" && kinds.get(c) !== "card-brand").map(scope))
+  const payFrame = inPaymentFrame()
+  const inCard = (c: Candidate) => !inBday.has(c) && (payFrame || cardScopes.has(scope(c)))
+  const guessed = new Set<Candidate>()
+  // In a card's cluster, "Month" and "Year" are its expiry's; anywhere, the options say.
+  const resolve = (c: Candidate, card: boolean) => {
+    const text = c.display + c.code
+    const expiry: FormRole | null = !card ? null : MONTH.test(text) ? "cc-exp-month" : YEAR.test(text) ? "cc-exp-year" : null
+    c.role = expiry ?? roleFromOptions(kinds.get(c), card)
+    if (c.role) guessed.add(c)
+  }
+  // Years still to come are never a birthday's: those first, so a month beside one knows it.
+  for (const c of found) if (!c.role && kinds.get(c) === "future-year") resolve(c, inCard(c))
+  // The birthday's part a bare month or year is (its month, or its year), when it's right beside a
+  // birthday's day, year, or month with its day, that still lacks that part, and not right beside an
+  // expiry's part still without its other. A select is what its options say; a box, what it's called.
+  // Not beside one in a group that names the birth date: its parts are all in the group, and what's
+  // outside is something else's.
+  const birthdayNear = (i: number): FormRole | null => {
+    const at = (j: number) => {
+      const n = found[j]
+      return n && !inBday.has(n) && scope(n) === scope(found[i]) ? n.role : null
+    }
+    const without = (j: number, role: FormRole, reach: number[]) => !reach.some((d) => at(j + d) === role)
+    const near = (want: (j: number, role: FormRole) => boolean) =>
+      [i - 1, i + 1].some((j) => {
+        const role = at(j)
+        return !!role && want(j, role)
+      })
+    const kind = kinds.get(found[i])
+    const text = found[i].display + found[i].code
+    const part = kind === "month" || (!kind && MONTH.test(text)) ? "bday-month" : !kind && YEAR.test(text) ? "bday-year" : null
+    if (!part) return null
+    const bday = near((j, r) => (r === "bday-day" || r === "bday-year" || (r === "bday-month" && !without(j, "bday-day", [-1, 1]))) && without(j, part, [-2, -1, 0, 1, 2]))
+    const expiry = near((j, r) => (r === "cc-exp-year" && without(j, "cc-exp-month", [-1, 1])) || (r === "cc-exp-month" && without(j, "cc-exp-year", [-1, 1])))
+    return bday && !expiry ? part : null
+  }
+  found.forEach((c, i) => {
+    if (!c.role) {
+      c.role = birthdayNear(i)
+      if (!c.role) resolve(c, inCard(c))
+    }
+  })
+  if (payFrame) return
+  const beside = (c: Candidate, is: (role: FormRole) => boolean) => found.some((o) => o !== c && o.role && is(o.role) && scope(o) === scope(c))
+  for (const c of guessed) if ((c.role === "cc-exp-month" && !beside(c, (r) => r === "cc-exp-year")) || (c.role === "cc-exp-year" && !beside(c, (r) => r === "cc-exp-month"))) c.role = null
+  // A list of brands with no other card field around it is a filter or a setting, not a card's type.
+  for (const [c, kind] of kinds) if (kind === "card-brand" && !beside(c, (r) => formKindOf(r) === "card")) c.role = null
 }
 
 // ---- The page ------------------------------------------------------------------
@@ -225,6 +317,8 @@ export function scanForms(source: ScanSource = openRoots()): FormField[] {
     const display = plain(graph.label(el))
     const code = codeOf(el)
     let role = ac ?? fromText(display, code)
+    // A security code is three or four digits: a longer box guessed from its words is some other code's.
+    if (!ac && role === "cc-csc" && el instanceof HTMLInputElement && el.maxLength >= 5) role = null
     // A street address in one box is a textarea.
     if (role === "address-line1" && el instanceof HTMLTextAreaElement) role = "street-address"
     if (el instanceof HTMLTextAreaElement && role && role !== "street-address") role = null
@@ -238,13 +332,7 @@ export function scanForms(source: ScanSource = openRoots()): FormField[] {
     found.push({ el, role, display, code, maxLength: el instanceof HTMLInputElement && el.maxLength > 0 ? el.maxLength : 0 })
   }
   splitCardBoxes(found)
-  // Selects and date parts with no role of their own: their options, or their section, say.
-  const cardForms = new Set(found.filter((c) => c.role && formKindOf(c.role) === "card").map((c) => formOf(c.el)))
-  for (const c of found) {
-    if (c.role) continue
-    const card = cardForms.has(formOf(c.el))
-    c.role = roleForDatePart(null, c.el, c.display + c.code, card) ?? (c.el instanceof HTMLSelectElement ? roleFromOptions(c.el, card) : null)
-  }
+  resolveParts(found, graph)
   // After the selects: an expiry in month and year dropdowns counts.
   notACard(found, graph)
   outOfContext(found, graph)
@@ -283,8 +371,15 @@ const OPT_IN = w(/\b(save \d+|\d+ off|exclusive (offers?|deals?)|(text|sms) offe
 
 /** A newsletter's or an updates list's words, around a lone email box. */
 const NEWSLETTER = w(/\b(newsletters?|subscribe|subscription|mailing list|sign ?up for|get (the )?(latest|updates)|email updates|stay (in touch|updated|informed)|join our|inbox|emails? sign ?up)\b/)
-/** Words that put a lone expiry or security code on a card: a payment's, not a texted code's or a link's. */
-const PAYMENT_CONTEXT = w(/\b(card|credit|debit|cc|cvc2?|cvv2?|cvn|csc|payment|pay|billing|checkout|kreditkarte|tarjeta|carte|carta|cartao|kaart|zahlung|paiement|pago|pagamento|カード|卡|支付)\b/)
+/**
+ * Words that put a lone expiry or security code on a card: a payment's, not
+ * a texted code's or a link's. A saved card's brand counts where it can be
+ * nothing else ("Mastercard", "Visa ending in 4242", "Discover •••• 1117"):
+ * "visa" and "discover" alone are other things' words too.
+ */
+const PAYMENT_CONTEXT = w(/\b(card|credit|debit|cc|cvc2?|cvv2?|cvn|csc|payment|pay|billing|checkout|kreditkarte|tarjeta|carte|carta|cartao|kaart|zahlung|paiement|pago|pagamento|カード|卡|支付|mastercard|amex|american express|diners club|jcb|unionpay|(visa|discover) (ending|ends|x*\d{4}))\b/)
+/** A code sent to the user, or an authenticator's or the bank's own check: never the three digits on a card. */
+const SENT_CODE = w(/\b(texted|sms|text message|emailed|we sent|sent (you |a |the )?(\d+[- ]digit )?(verification |security )?code|resend( code| it)?|one[- ]time|authenticator|3 ?d ?secure|verified by visa|visa secure|securecode|identity check|safekey|protectbuy)\b/)
 /** An address's own boxes, beside which a region or city is one. */
 const ADDRESS_ROLES: ReadonlySet<FormRole | null> = new Set(["street-address", "address-line1", "address-line2", "address-line3", "postal-code", "address-level2", "address-level1", "country"])
 const COUNTRY = w(/\b(country|nation|pais|pays|paese|land|国|страна)\b/)
@@ -296,8 +391,9 @@ const ADDRESS_CONTEXT = w(/\b(address|shipping|billing|delivery|ship to|deliver 
 /**
  * Roles guessed from text that their cluster gives no reason for: a
  * security code or expiry with no card number, name or type beside it and
- * no word of a card or payment (a texted code's "Verification code", a share
- * link's "Link expires"); a region or city with no other address box and no
+ * no word of a card or payment (a share link's "Link expires"), or a security
+ * code alone under words of a code that was sent (a bank's "We texted a
+ * 6-digit code"); a region or city with no other address box and no
  * word of an address (an SSO form's "Data region"). A role the site marked
  * by autocomplete stays.
  */
@@ -312,9 +408,13 @@ function outOfContext(found: Candidate[], graph: FormGraph) {
       text ??= plain(graph.context(cluster)) + all.map((c) => c.display + c.code).join(" ")
       return re.test(unless ? text.replace(unless, " ") : text)
     }
+    // A card's own form, or a provider's frame: nothing in it is out of context.
+    const fullCard = cardFrame || all.some((c) => c.role === "cc-number" || c.role === "cc-name" || c.role === "cc-type")
     const card = own.filter((c) => c.role?.startsWith("cc-"))
-    if (card.length && !cardFrame && !all.some((c) => c.role === "cc-number" || c.role === "cc-name" || c.role === "cc-type") && !says(PAYMENT_CONTEXT))
-      for (const c of card) c.role = null
+    if (card.length && !fullCard && !says(PAYMENT_CONTEXT)) for (const c of card) c.role = null
+    // A code the cluster says was sent, with no card number, name, type or expiry beside it (a bank's 3-D Secure step), is that code.
+    const codes = own.filter((c) => c.role === "cc-csc")
+    if (codes.length && !fullCard && !all.some((c) => EXPIRY.has(c.role)) && says(SENT_CODE)) for (const c of codes) c.role = null
     // "Country/Region" is a country's box, which needs no address beside it.
     const region = own.filter((c) => (c.role === "address-level1" || c.role === "address-level2") && !COUNTRY.test(c.display + c.code))
     if (region.length && !all.some((c) => ADDRESS_ROLES.has(c.role) && !region.includes(c)) && !says(ADDRESS_CONTEXT, EMAIL_ADDRESS))
@@ -386,10 +486,13 @@ function contextSection(el: Element): string {
   const form = formOf(el)
   for (let depth = 0; node && depth < 8; depth++, node = node.parentElement) {
     const own = plain([node.id, node.getAttribute("class"), node.getAttribute("aria-label"), node.getAttribute("data-section")].filter(Boolean).join(" ").replace(/[_\-]+/g, " "))
-    const heading = node.querySelector(":scope > legend, :scope > h1, :scope > h2, :scope > h3, :scope > h4, :scope > [role=heading]")
+    // The heading over the field: of the node's own headings, the last one before it ("Billing address" after "Shipping address").
+    const heading = Array.from(node.querySelectorAll(":scope > legend, :scope > h1, :scope > h2, :scope > h3, :scope > h4, :scope > [role=heading]"))
+      .filter((h) => Boolean(h.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING))
+      .pop()
     const text = own + plain(heading?.textContent?.slice(0, 120) ?? "")
     for (const [name, re] of SECTION_WORDS) if (re.test(text)) return name
-    if (node === form) break
+    if (node === form || node === document.body) break
   }
   return ""
 }

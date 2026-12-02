@@ -454,6 +454,12 @@ export interface StatusChanged {
   change?: Change
 }
 
+/** To the popup: the identity or card fields tab `tabId`'s frames report changed (a card form a checkout just drew). */
+export interface FormsChanged {
+  type: "db:forms-changed"
+  tabId: number
+}
+
 /**
  * Broadcast to open menus once the vault unlocked from menu `token` and
  * its site's logins are in hand (bg/unlock.ts): that menu loads again, in place.

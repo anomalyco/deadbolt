@@ -337,3 +337,52 @@ describe("a mailing address with a continued line and states that load after the
     }
   })
 })
+
+describe("a card whose type opens its number and code", () => {
+  // Saved with no brand: its number says Mastercard.
+  const card = { number: "5555555555554444", cvv: "123", expiry: "2028-08", cardholder: "Alex Mercer" }
+  const state = (): FormsState => ({ fields: () => scanForms(), form: () => 1, rescan() {} })
+  /** An airline's payment form: the number and code disabled until a type is chosen, then enabled `delay` ms later (0: at once; null: never). */
+  function airline(delay: number | null) {
+    scrolled = 0
+    scrolls = []
+    for (const el of [document.documentElement, document.body]) el.removeAttribute("style")
+    document.body.innerHTML = `<form style="overflow-x:visible;overflow-y:visible">
+      <label for="t">Card</label><select id="t" data-y="100"><option value="">Select</option><option>AX</option><option>DS</option><option>MC</option><option>VI</option></select>
+      <label for="n">Card number</label><input id="n" data-y="150" disabled>
+      <label for="c">Security code</label><input id="c" data-y="200" maxlength="4" disabled>
+      <label for="h">Name on card</label><input id="h" data-y="250"></form>`
+    const open = () => ["n", "c"].forEach((id) => ($(id).disabled = !$("t").value))
+    if (delay !== null) $("t").addEventListener("change", () => (delay ? setTimeout(open, delay) : open()))
+  }
+  const fill = async () => {
+    const s = state()
+    const approved = (await approveForms(s, 1, "card", undefined, false))!
+    return fillForm(takeApproved(s, approved.approval, 1)!, card, (el) => fillCheck("card")(el))
+  }
+  const held = () => ["t", "n", "c", "h"].map((id) => $(id).value)
+
+  test("approves the disabled number and code to wait for the type, only where there's one to choose", async () => {
+    airline(null)
+    expect((await approveForms(state(), 1, "card", undefined, false))?.roles.sort()).toEqual(["cc-csc", "cc-name", "cc-number", "cc-type"])
+    // No type to choose: a disabled field is one the page keeps shut.
+    $("t").disabled = true
+    expect((await approveForms(state(), 1, "card", undefined, false))?.roles).toEqual(["cc-name"])
+  })
+
+  test("chooses the type first, then fills what that opens, at once or a moment later", async () => {
+    for (const delay of [0, 150]) {
+      airline(delay)
+      const { filled } = await fill()
+      expect([delay, [...filled].sort()]).toEqual([delay, ["cc-csc", "cc-name", "cc-number", "cc-type"]])
+      expect([delay, held()]).toEqual([delay, ["MC", "5555555555554444", "123", "Alex Mercer"]])
+    }
+  })
+
+  test("a number and code the page never opens get nothing", async () => {
+    airline(null)
+    const { filled } = await fill()
+    expect([...filled].sort()).toEqual(["cc-name", "cc-type"])
+    expect(held()).toEqual(["MC", "", "", "Alex Mercer"])
+  })
+})

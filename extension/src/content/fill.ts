@@ -867,9 +867,11 @@ function paintedOver(el: Element, root: Document | ShadowRoot, x: number, y: num
  * field: `ours` names it, so it isn't taken for a cover. It's gone by the
  * time anything is written. `paint: false` leaves out the paint check
  * (see paintedOver), for checks that aren't about writing a value.
+ * `allowDisabled`: a disabled field passes, for approving one a fill waits
+ * on the page to enable (see approveForms); nothing is written while it is.
  */
-export function fillable(el: FormControl, ours?: Element | null, paint = true): boolean {
-  if (!el.isConnected || el.disabled || ("readOnly" in el && el.readOnly)) return false
+export function fillable(el: FormControl, ours?: Element | null, paint = true, allowDisabled = false): boolean {
+  if (!el.isConnected || (el.disabled && !allowDisabled) || ("readOnly" in el && el.readOnly)) return false
   const r = el.getBoundingClientRect()
   if (r.width < MIN_SIDE || r.height < MIN_SIDE || hiddenByStyle(el)) return false
   el.scrollIntoView?.({ block: "nearest", inline: "nearest" })

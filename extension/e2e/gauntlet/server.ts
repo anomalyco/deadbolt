@@ -8,7 +8,9 @@
 // GAUNTLET_URL is the public origin written into seed.json.
 // GAUNTLET_SAME_SITE and GAUNTLET_CROSS_SITE are origins that serve this same
 // server, for the frame pages: another origin of the same site, and another
-// site. Without them those pages say they aren't available.
+// site. GAUNTLET_PCI is the origin its hosted card fields come from: a payment
+// provider's as Deadbolt knows it (src/payments.ts), so only an e2e build
+// fills them here. Without them those pages say they aren't available.
 
 import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs"
 import { randomBytes, randomInt } from "node:crypto"
@@ -76,6 +78,7 @@ const handle = gauntlet({
   accounts: [account],
   sameSiteOrigin: () => process.env.GAUNTLET_SAME_SITE ?? null,
   crossSiteOrigin: () => process.env.GAUNTLET_CROSS_SITE ?? null,
+  pciOrigin: () => process.env.GAUNTLET_PCI ?? null,
   hint: `Sign in as <strong>${s.username}</strong> (save it to Deadbolt from seed.json, with its TOTP). The same account answers to ${s.aliases.phone}, customer number ${s.aliases.customerNumber} and username “${s.aliases.username}”; birth date ${s.birthday}.`,
 })
 

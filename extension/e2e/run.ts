@@ -816,6 +816,7 @@ const server = Bun.serve({
         fixedCodes: ["492039"],
         sameSiteOrigin: (u) => (u.hostname.endsWith(".acme.test") ? `http://accounts.acme.test:${u.port}` : null),
         crossSiteOrigin: (u) => `http://pay.evilpay.test:${u.port}`,
+        pciOrigin: (u) => `http://assets.braintreegateway.test:${u.port}`,
       })
       return (await gauntletSite(req)) ?? new Response("not found", { status: 404 })
     }
@@ -1345,7 +1346,7 @@ async function launch(options: LaunchOptions = {}): Promise<Run> {
     // *.acme.test is one site on this machine: two origins of it for the sign-in session runs; *.apple.test for Apple's sign-in frame.
     // CDP DPR emulation alone does not change ResizeObserver device pixels
     // or an extension OOPIF's DPR. Scale the renderer too, as a real display does.
-    args: [`--force-device-scale-factor=${options.scale ?? 2}`, `--disable-extensions-except=${dist}`, `--load-extension=${dist}`, "--host-resolver-rules=MAP *.acme.test 127.0.0.1, MAP *.apple.test 127.0.0.1, MAP *.schwab.test 127.0.0.1, MAP *.google.test 127.0.0.1, MAP *.stripe.test 127.0.0.1, MAP *.evilpay.test 127.0.0.1, MAP intranet.example 127.0.0.1", ...(options.secure ? [`--unsafely-treat-insecure-origin-as-secure=${options.secure.join(",")}`] : [])],
+    args: [`--force-device-scale-factor=${options.scale ?? 2}`, `--disable-extensions-except=${dist}`, `--load-extension=${dist}`, "--host-resolver-rules=MAP *.acme.test 127.0.0.1, MAP *.apple.test 127.0.0.1, MAP *.schwab.test 127.0.0.1, MAP *.google.test 127.0.0.1, MAP *.stripe.test 127.0.0.1, MAP *.braintreegateway.test 127.0.0.1, MAP *.evilpay.test 127.0.0.1, MAP intranet.example 127.0.0.1", ...(options.secure ? [`--unsafely-treat-insecure-origin-as-secure=${options.secure.join(",")}`] : [])],
     ignoreDefaultArgs: [...(options.bfcache ? ["--disable-back-forward-cache"] : []), ...(options.scrollbars ? ["--hide-scrollbars"] : [])],
     ...(options.record ? { recordVideo: { dir: options.record, size: { width: 900, height: 640 } } } : {}),
     env: {
@@ -5318,7 +5319,8 @@ async function formsFrames() {
       const copyAsk = await until("the host is asked for the expiry", async () => (await formFills(run)).slice(fillsBefore).at(-1) ?? null)
       check(JSON.stringify(copyAsk?.fields) === JSON.stringify(["expiry"]) && copyAsk?.origin === site, `a copy asks the host for that one field, for the page's origin (${copyAsk?.fields.join(",")})`)
       await p.locator(".card-row .btn.primary").click()
-      check(!!(await until("the card fills from the popup", async () => (await checkout.inputValue("#cardnumber")) === "4242424242424242")), "Fill from the popup puts the card into the provider's frame")
+      // (The code is written last, a beat after the number: reading at the number's arrival raced it.)
+      check(!!(await until("the card fills from the popup", async () => (await checkout.inputValue("#cardnumber")) === "4242424242424242" && (await checkout.inputValue("#cvc")) !== "")), "Fill from the popup puts the card into the provider's frame")
       const got = await values(checkout, ["cardnumber", "exp-date", "cvc"])
       check(JSON.stringify(got) === JSON.stringify(["4242424242424242", "08 / 28", "123"]), `all of its fields (${got.join(" | ")})`)
       check((await page.inputValue("#holder")) === "", "and not the page's own name-on-card box: one fill, one party")
@@ -5887,7 +5889,7 @@ const once: Record<string, () => Promise<void>> = {
   formsTouchId,
   learnAndNever,
 }
-const gauntletRun = gauntletScenarios<Run>({ site, port: server.port!, launch, close, check, settled, hostLog, isCode, diagnose, video })
+const gauntletRun = gauntletScenarios<Run>({ site, port: server.port!, launch, close, check, settled, hostLog, isCode, diagnose, popup, video })
 Object.assign(once, gauntletRun.scenarios)
 const groups: Record<string, string[]> = { gauntlet: Object.keys(gauntletRun.scenarios), forms: ["formsSurface", "formsShapes", "formsFrames", "formsTouchId"], security: ["securityPage", "keyboardEntry", "coveredMenu", "menuScale", "menuPosition", "topLayer", "viewportResize", "occlusionSweep", "midFill", "coveredPill", "backForward"] }
 const picked = only?.split(",").flatMap((name) => groups[name] ?? [name])

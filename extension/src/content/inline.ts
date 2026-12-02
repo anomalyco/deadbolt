@@ -827,14 +827,15 @@ async function maybeOpen(el: FormControl, how: Asked = "focus", scanned = false)
   // fail. While the tab learns its site, the user signs in by hand.
   if (querying || dismissedFor === el || !recentGesture() || learning()) return
   // The save offer stays until it's answered or its time runs out, and a
-  // menu already open on the field stays as it is.
+  // menu already open on the field stays as it is: in a frame, the one the
+  // background opened in the top page for it (a rescan mustn't open it again).
   if (host && (mode === "save" || anchor === el)) return
   const explicit = how !== "focus"
-  if (!explicit && ((emptyUntil.get(el) ?? 0) > Date.now() || quiet.has(el))) return
+  if (!explicit && ((emptyUntil.get(el) ?? 0) > Date.now() || quiet.has(el) || getFramedFor() === el)) return
   // The form as it is now, not as the last scan (up to 750 ms ago) saw it:
   // a password box the page just showed, say. A menu opened on an older
   // scan would fill nothing ("The page changed") once the next one runs.
-  if (!scanned && el instanceof HTMLInputElement) state.rescan()
+  if (!scanned) state.rescan()
   const t = el instanceof HTMLInputElement ? targetFor(el) : undefined
   if (!t || !(el instanceof HTMLInputElement)) return maybeOpenForms(el, explicit)
   // Out of the way while the user types for themselves (see onInput).
@@ -843,8 +844,6 @@ async function maybeOpen(el: FormControl, how: Asked = "focus", scanned = false)
   const kind = state.kind()
   const generating = t.role === "new-password"
   if (generating && !(kind && GENERATE_KINDS.includes(kind))) return
-  // In a frame, the background opened it in the top page already (a rescan mustn't open it again).
-  if (getFramedFor() === el && how === "focus") return
   querying = (async () => {
     // In a frame, the background opens the menu in the top page, under where the field shows (see Autofill.query).
     const at = isTop ? undefined : fillable(el) ? visibleBox(el) : null
@@ -890,7 +889,8 @@ async function maybeOpenForms(el: FormControl, explicit: boolean) {
     const roles = [...new Set(sectionFields(state.formFields(), f.section, f.kind).filter(fillsNow).map((x) => x.role))]
     const reply = await send<QueryReply>({ type: "db:forms-query", kind: f.kind, form: state.formsForm(), section: f.section, roles, explicit, ...(box ? { box } : {}) })
     if (!reply?.rows) emptyUntil.set(el, Date.now() + 15_000)
-    else if (isTop && reply.token && deepActiveElement() === el) openMenu(el, reply.token, reply.rows, "accounts")
+    else if (!isTop) trackFramed(el)
+    else if (reply.token && deepActiveElement() === el) openMenu(el, reply.token, reply.rows, "accounts")
   })().finally(() => (querying = null))
 }
 
@@ -970,7 +970,8 @@ function onPointerDown(event: PointerEvent) {
   lastPointer = target ?? null
   if (!isTop && getFramedFor() && target !== getFramedFor()) framedGone(true)
   // Clicking a field that already has focus (e.g. autofocus) opens the menu too.
-  if (isControl(target) && target === deepActiveElement() && !host) {
+  // (Not a frame's field the top page's menu is open for: it's open already.)
+  if (isControl(target) && target === deepActiveElement() && !host && getFramedFor() !== target) {
     if (dismissedFor === target) dismissedFor = null
     void maybeOpen(target, "again")
   }

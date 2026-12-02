@@ -345,7 +345,7 @@ const OBSERVE: MutationObserverInit = {
   childList: true,
   subtree: true,
   attributes: true,
-  attributeFilter: ["type", "class", "hidden", "autocomplete", "aria-hidden", "inert", "style"],
+  attributeFilter: ["type", "class", "hidden", "autocomplete", "aria-hidden", "inert", "style", "disabled", "readonly"],
 }
 let observer: MutationObserver | null = null
 
@@ -358,6 +358,9 @@ function start() {
     if (location.href !== lastUrl) scheduleScan()
   }, 1000)
   document.addEventListener("visibilitychange", scheduleScan)
+  // A frame can be scanned before the page above has given it its size: its
+  // fields aren't drawn yet, and nothing in it changes when they are.
+  window.addEventListener("resize", scheduleScan)
   // A box that slides open (Apple's password box) is drawn in full only once
   // its transition ends, which no mutation says: scan again then.
   const moved = (e: Event) => {
