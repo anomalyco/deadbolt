@@ -626,6 +626,18 @@ describe("identity and payment forms", () => {
     expect(second()).not.toBe("address-line2")
   })
 
+  test("a box between two street boxes parts them, whether or not it's a field of ours", () => {
+    const fields = (label: string) => {
+      page(`<form><label for="n">Full name</label><input id="n"><label for="a">Address</label><input id="a"><label for="y">${label}</label><input id="y"><label for="b">Address</label><input id="b"><label for="c">City</label><input id="c"></form>`, "/apply")
+      return scanForms().map((f) => [f.el.id, f.role])
+    }
+    const two = [["n", "name"], ["a", "address-line1"], ["b", "address-line1"], ["c", "address-level2"]]
+    // How long somebody has lived there is no line of the address, for all that it says "address".
+    expect(fields("Years at address")).toEqual(two)
+    expect(fields("How long have you lived at this address?")).toEqual(two)
+    expect(fields("Monthly rent")).toEqual(two)
+  })
+
   test("a card: number, expiry as one box, code, name on card", () => {
     page(`<form>
       <label for="n">Card number</label><input id="n" inputmode="numeric">

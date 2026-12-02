@@ -66,8 +66,8 @@ export function plain(text: string): string {
 const w = (r: RegExp, flags = "u") =>
   new RegExp(r.source.replace(/^\\b\(/, "(?<![\\p{Script=Latin}\\p{Script=Cyrillic}\\p{N}])(?:").replace(/\)\\b$/, ")(?![\\p{Script=Latin}\\p{Script=Cyrillic}\\p{N}])"), flags)
 
-/** Never a card or an address: coupons, gift cards, searches and the like. */
-const NOT_A_FORM_FIELD = w(/\b(gift ?card|coupon|promo|voucher|discount|search|captcha|loyalty|referral|quantity|qty|comment|message|subject|newsletter|subscribe)\b/)
+/** Never a card or an address: coupons, gift cards, searches and the like, and how long somebody has been at an address. */
+const NOT_A_FORM_FIELD = w(/\b(gift ?card|coupon|promo|voucher|discount|search|captcha|loyalty|referral|quantity|qty|comment|message|subject|newsletter|subscribe|years? at|months? at|time at|how long)\b/)
 const CARD_CONTEXT = w(/\b(card|credit|debit|cc|kreditkarte|tarjeta|carte|carta|cartao|kaart|カード|卡)\b/)
 
 /** In order: the first that matches wins, so narrower roles come before the ones they'd be mistaken for. */
@@ -247,9 +247,8 @@ export function scanForms(source: ScanSource = openRoots()): FormField[] {
   // After the selects: an expiry in month and year dropdowns counts.
   notACard(found, graph)
   outOfContext(found, graph)
-  const detected = found.filter((c): c is Candidate & { role: FormRole } => c.role !== null)
-  consecutiveAddressLines(detected, graph)
-  const fields = sectionsOf(detected)
+  consecutiveAddressLines(found, graph)
+  const fields = sectionsOf(found.filter((c): c is Candidate & { role: FormRole } => c.role !== null))
   // One lone box guessed from its text (a newsletter's email, a phone
   // number on its own) isn't an address form; one the site marked is.
   const tokened = new Set(found.filter((c) => autocompleteRole(c.el) !== null).map((c) => c.el))
@@ -402,16 +401,16 @@ const addressKinds = (c: Candidate) => new Set((c.display + c.code).match(ADDRES
  * Street lines one after the other are one address's lines. A box whose
  * text only says "address" ("Address (optional)", a second box under one
  * "Street address" label) right after an address's first or second line,
- * with no other detected field between them, in the same form, cluster and
- * fieldset and the same shipping or billing block, is that address's next
- * line: left as a first line, it would start a new section (see sectionsOf)
- * and cut the address off from its own city, state and postal code. Only a
- * role guessed from text is changed, never one the site marked by
- * autocomplete, and never a box that names another address than the one
- * before ("Home address", then "Work address"). Two address blocks have a
- * city or postal code between their streets, and stay two.
+ * with no other box between them (a field of ours or not), in the same
+ * form, cluster and fieldset and the same shipping or billing block, is
+ * that address's next line: left as a first line, it would start a new
+ * section (see sectionsOf) and cut the address off from its own city, state
+ * and postal code. Only a role guessed from text is changed, never one the
+ * site marked by autocomplete, and never a box that names another address
+ * than the one before ("Home address", then "Work address"). Two address
+ * blocks have a city or postal code between their streets, and stay two.
  */
-function consecutiveAddressLines(found: Array<Candidate & { role: FormRole }>, graph: FormGraph) {
+function consecutiveAddressLines(found: Candidate[], graph: FormGraph) {
   for (let i = 1; i < found.length; i++) {
     const prev = found[i - 1]
     const c = found[i]
