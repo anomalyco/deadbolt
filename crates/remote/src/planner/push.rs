@@ -81,10 +81,7 @@ pub fn plan_push(vault: &VaultId, outbox: Outbox) -> Result<PushPlan, RemoteErro
     }
     let mut frauds = BTreeMap::new();
     for proof in outbox.frauds {
-        let verified = proof
-            .verify()
-            .map_err(|e| RemoteError::Plan(format!("fraud proof: {e}")))?;
-        if verified.vault != *vault {
+        if proof.verified().vault != *vault {
             return Err(RemoteError::Plan("fraud proof of another vault".into()));
         }
         frauds.insert(proof.proof_hash(), proof.encode().to_vec());

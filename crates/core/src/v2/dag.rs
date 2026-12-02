@@ -29,6 +29,12 @@ impl BitSet {
             *dst |= src;
         }
     }
+    fn intersects(&self, other: &Self) -> bool {
+        self.words
+            .iter()
+            .zip(other.words.iter())
+            .any(|(a, b)| a & b != 0)
+    }
 }
 
 pub(super) struct DagNode<'a> {
@@ -145,4 +151,28 @@ pub(super) fn build_dag<'a>(
         });
     }
     Dag { nodes, unplaced }
+}
+
+/// For each placed frame that is a voided fork frame or causally descends from one, the
+/// forked authors whose fork it descends from. One pass over the nodes: an author's void
+/// frames are a mask, and a node descends from that fork iff its past meets the mask.
+pub(super) fn fork_descendants(nodes: &[DagNode<'_>]) -> BTreeMap<FrameId, BTreeSet<DeviceId>> {
+    let mut void_by_author: BTreeMap<DeviceId, BitSet> = BTreeMap::new();
+    for (idx, node) in nodes.iter().enumerate() {
+        if node.void {
+            void_by_author
+                .entry(node.frame.header().author)
+                .or_insert_with(|| BitSet::new(nodes.len()))
+                .set(idx);
+        }
+    }
+    let mut out: BTreeMap<FrameId, BTreeSet<DeviceId>> = BTreeMap::new();
+    for (idx, node) in nodes.iter().enumerate() {
+        for (author, voids) in &void_by_author {
+            if voids.contains(idx) || node.past.intersects(voids) {
+                out.entry(node.frame.id()).or_default().insert(*author);
+            }
+        }
+    }
+    out
 }

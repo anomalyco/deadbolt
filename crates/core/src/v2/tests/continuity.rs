@@ -278,3 +278,124 @@ fn withheld_fork_chain_heads_never_count() {
     assert!(!res.counts_data(&id, 0, &[m2b.id()]), "a withheld branch");
     assert!(!res.counts_data(&id, 0, &[m0.id(), m2b.id()]));
 }
+
+/// A forked author's data is judged against its own fork only. A head that descends from
+/// another author's fork is void to build on (`is_fork_void`), but does not disqualify data
+/// by an author whose own fork it stays outside of.
+#[test]
+fn a_fork_voids_heads_for_its_own_author_only() {
+    let p = pool();
+    let r0 = &p.roots[0];
+    let (b, c) = (&p.devices[1], &p.devices[2]);
+    let k0 = EpochKey::from_bytes([11; 32]);
+    let create = build_create_frame(r0, p.nonce, &k0).unwrap();
+    let vault = create.header().vault;
+    let e0 = EpochId::from_frame_id(create.id());
+    let add_b = build_add_frame(
+        &p.root_sks[0],
+        vault,
+        &view(&[&create]),
+        1,
+        create.id(),
+        vec![create.id()],
+        b.device_id(),
+        b.kem_public(),
+        sign_join_consent(b, &vault, &r0.recovery_id()),
+        Some((e0, &k0)),
+    )
+    .unwrap();
+    let add_c = build_add_frame(
+        &p.root_sks[0],
+        vault,
+        &view(&[&create, &add_b]),
+        2,
+        add_b.id(),
+        vec![add_b.id()],
+        c.device_id(),
+        c.kem_public(),
+        sign_join_consent(c, &vault, &r0.recovery_id()),
+        Some((e0, &k0)),
+    )
+    .unwrap();
+    let member = |keys: &DeviceKeys, seq: u64, prev: FrameId, deps: Vec<FrameId>, tag: u8| {
+        Frame::sign_member(
+            keys.sign_key(),
+            vault,
+            seq,
+            prev,
+            MemberBody {
+                deps,
+                op: None,
+                rotate: Some(dummy_rotate(vec![e0], keys.device_id(), tag)),
+            },
+        )
+        .unwrap()
+    };
+    // B forks at seq 1. C builds on one branch, then forks at its own seq 1.
+    let b0 = member(b, 0, FrameId::ZERO, vec![add_c.id()], 30);
+    let b1a = member(b, 1, b0.id(), vec![b0.id()], 31);
+    let b1b = member(b, 1, b0.id(), vec![b0.id()], 32);
+    let c0 = member(c, 0, FrameId::ZERO, vec![b1a.id()], 33);
+    let c1a = member(c, 1, c0.id(), vec![c0.id()], 34);
+    let c1b = member(c, 1, c0.id(), vec![c0.id()], 35);
+
+    let frames = vec![
+        create,
+        add_b,
+        add_c.clone(),
+        b0.clone(),
+        b1a.clone(),
+        b1b.clone(),
+        c0.clone(),
+        c1a.clone(),
+        c1b.clone(),
+    ];
+    let res = assert_matches_ref(vault, &frames, &[]);
+    let (b_id, c_id) = (b.device_id(), c.device_id());
+    assert_eq!(res.member_fork_seq.get(&b_id), Some(&1));
+    assert_eq!(res.member_fork_seq.get(&c_id), Some(&1));
+
+    // Nothing honest builds on a fork frame or on anything under one, whoever forked.
+    for void in [&b1a, &b1b, &c0, &c1a, &c1b] {
+        assert!(res.is_fork_void(&void.id()));
+    }
+    assert!(!res.is_fork_void(&b0.id()));
+    assert!(!res.is_fork_void(&add_c.id()));
+
+    // `c0` is under B's fork and outside C's: C's data may cite it, B's may not.
+    assert!(res.counts_data(&c_id, 0, &[c0.id()]));
+    assert!(!res.counts_data(&c_id, 0, &[c1a.id()]));
+    assert!(!res.counts_data(&b_id, 0, &[c0.id()]));
+    assert!(res.counts_data(&b_id, 0, &[b0.id()]));
+}
+
+/// A proof keeps what verifying it established, in canonical order, however it was made.
+#[test]
+fn a_fraud_proof_carries_its_verified_summary() {
+    let p = pool();
+    let b = &p.devices[1];
+    let k0 = EpochKey::from_bytes([12; 32]);
+    let create = build_create_frame(&p.roots[0], p.nonce, &k0).unwrap();
+    let vault = create.header().vault;
+    let e0 = EpochId::from_frame_id(create.id());
+    let d0 = Frame::seal_data(b.sign_key(), vault, 0, FrameId::ZERO, e0, &k0, b"a").unwrap();
+    let d1 = Frame::seal_data(b.sign_key(), vault, 0, FrameId::ZERO, e0, &k0, b"b").unwrap();
+
+    let proof = FraudProof::from_frames(&d0, &d1).unwrap();
+    let swapped = FraudProof::from_frames(&d1, &d0).unwrap();
+    let decoded = FraudProof::decode(&proof.encode()).unwrap();
+    assert_eq!(proof, swapped);
+    assert_eq!(proof, decoded);
+
+    let verified = proof.verified();
+    assert_eq!(verified, proof.verify().unwrap());
+    assert!(verified.id_a < verified.id_b);
+    assert_eq!(
+        (verified.vault, verified.author, verified.log, verified.seq),
+        (vault, b.device_id(), LogKind::Data, 0)
+    );
+    assert_eq!(
+        (verified.id_a, verified.id_b),
+        (d0.id().min(d1.id()), d0.id().max(d1.id()))
+    );
+}

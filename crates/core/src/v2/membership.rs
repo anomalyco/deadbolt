@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::id::{DeviceId, VaultId};
 
 use super::crypto::{EpochId, FrameId, KemPublic, NetPublic};
-use super::dag::{DagNode, build_dag};
+use super::dag::{DagNode, build_dag, fork_descendants};
 use super::frame::{Frame, FrameKind, LogKind, MemberOp};
 pub use super::fraud::{
     FRAUD_PROOF_LEN, FraudError, FraudProof, VerifiedFraud, detect_fraud_in_frames,
@@ -44,9 +44,10 @@ pub struct ResolvedMembership {
     /// `Member` frames held but not placed: a missing `dep` or `prev`, or a `prev` that does
     /// not continue the author's log. They count for nothing until they can be placed.
     pub unplaced_frames: BTreeSet<FrameId>,
-    /// For each author that forked in `Member`, every `Member` frame ID equal to or
-    /// causally descending from any voided fork frame of that author.
-    fork_descendants: BTreeMap<DeviceId, BTreeSet<FrameId>>,
+    /// For each `Member` frame that is a voided fork frame or causally descends from one,
+    /// the forked authors whose fork it descends from (and each proven fork frame, held or
+    /// not, under its author). Keyed by frame because both readers ask about one frame.
+    fork_descendants: BTreeMap<FrameId, BTreeSet<DeviceId>>,
 }
 
 impl ResolvedMembership {
@@ -69,24 +70,18 @@ impl ResolvedMembership {
 
     /// Highest data seq of `author` that counts in a contiguous stream `0..=last`.
     pub fn counted_through(&self, author: &DeviceId, last: u64) -> Option<u64> {
-        if let Some(&fork_seq) = self.data_fork_seq.get(author) {
-            let cap = fork_seq.checked_sub(1)?;
-            let base = if self.devices.contains(author) {
-                Some(last)
-            } else {
-                self.removed.get(author).copied().flatten()
-            }?;
-            return Some(base.min(cap).min(last));
-        }
-        if self.devices.contains(author) {
-            Some(last)
+        // A `Data` fork voids the fork seq and everything after it; a fork at seq 0 leaves
+        // nothing that counts.
+        let cap = match self.data_fork_seq.get(author) {
+            Some(&fork_seq) => fork_seq.checked_sub(1)?,
+            None => u64::MAX,
+        };
+        let base = if self.devices.contains(author) {
+            last
         } else {
-            self.removed
-                .get(author)
-                .copied()
-                .flatten()
-                .map(|cutoff| cutoff.min(last))
-        }
+            self.removed.get(author).copied().flatten()?
+        };
+        Some(base.min(cap).min(last))
     }
 
     /// True iff `epoch` was minted by an authorized `Member` frame. Counted data must be sealed
@@ -100,21 +95,25 @@ impl ResolvedMembership {
     /// True iff `frame` is a voided fork frame of a forked author, or descends
     /// from one: no honest frame may build on it.
     pub fn is_fork_void(&self, frame: &FrameId) -> bool {
-        self.fork_descendants.values().any(|d| d.contains(frame))
+        self.fork_descendants.contains_key(frame)
     }
 
     /// True iff a data frame by `author` at `seq` with membership view `mheads` counts.
     ///
-    /// For an author that forked in `Member`, every head must be a placed frame outside the
-    /// fork's descendants: a head this peer cannot place may be a withheld fork-chain frame.
+    /// For an author that forked in `Member`, every head must be a placed frame outside its
+    /// own fork's descendants: a head this peer cannot place may be a withheld fork-chain
+    /// frame. A head under another author's fork does not disqualify it.
     pub fn counts_data(&self, author: &DeviceId, seq: u64, mheads: &[FrameId]) -> bool {
         if self.counted_through(author, seq) != Some(seq) {
             return false;
         }
         if self.member_fork_seq.contains_key(author) {
-            let descendants = self.fork_descendants.get(author);
             return mheads.iter().all(|h| {
-                self.dag_frames.contains(h) && descendants.is_none_or(|d| !d.contains(h))
+                self.dag_frames.contains(h)
+                    && !self
+                        .fork_descendants
+                        .get(h)
+                        .is_some_and(|forks| forks.contains(author))
             });
         }
         true
@@ -191,26 +190,30 @@ fn resolve_checked<'a>(
     let mut data_fork_seq: BTreeMap<DeviceId, u64> = outer_forks
         .map(|(_, data)| data.clone())
         .unwrap_or_default();
-    let mut explicit_member_fork_ids: BTreeMap<DeviceId, BTreeSet<FrameId>> = BTreeMap::new();
+    // A proven fork frame is void whether or not this peer holds it.
+    let mut proven_fork_frames: BTreeMap<FrameId, BTreeSet<DeviceId>> = BTreeMap::new();
 
+    // A `FraudProof` was strictly verified when it was built or decoded: read that result
+    // instead of verifying both signatures again on every resolve.
     let implicit_proofs = detect_fraud_in_frames(all_frames.iter().copied());
     for verified in fraud_proofs
         .into_iter()
-        .filter_map(|p| p.verify().ok())
-        .chain(implicit_proofs.iter().filter_map(|p| p.verify().ok()))
+        .map(FraudProof::verified)
+        .filter(|verified| verified.vault == *vault)
+        .chain(implicit_proofs.iter().map(FraudProof::verified))
     {
-        if verified.vault != *vault {
-            continue;
-        }
         match verified.log {
             LogKind::Member => {
                 member_fork_seq
                     .entry(verified.author)
                     .and_modify(|s| *s = (*s).min(verified.seq))
                     .or_insert(verified.seq);
-                let set = explicit_member_fork_ids.entry(verified.author).or_default();
-                set.insert(verified.id_a);
-                set.insert(verified.id_b);
+                for id in [verified.id_a, verified.id_b] {
+                    proven_fork_frames
+                        .entry(id)
+                        .or_default()
+                        .insert(verified.author);
+                }
             }
             LogKind::Data => {
                 data_fork_seq
@@ -231,36 +234,17 @@ fn resolve_checked<'a>(
     let dag = build_dag(&by_id, &member_fork_seq);
     let nodes = dag.nodes;
     let dag_frames: BTreeSet<FrameId> = nodes.iter().map(|n| n.frame.id()).collect();
-    let mut fork_descendants = explicit_member_fork_ids;
-    for (idx, node) in nodes.iter().enumerate() {
-        if node.void {
-            fork_descendants
-                .entry(node.frame.header().author)
-                .or_default()
-                .insert(node.frame.id());
-        }
-        for (fork_author, &fork_seq) in &member_fork_seq {
-            let descends = (0..nodes.len()).any(|ancestor| {
-                nodes[ancestor].void
-                    && nodes[ancestor].frame.header().author == *fork_author
-                    && nodes[ancestor].frame.header().seq >= fork_seq
-                    && (ancestor == idx || node.saw(ancestor))
-            });
-            if descends {
-                fork_descendants
-                    .entry(*fork_author)
-                    .or_default()
-                    .insert(node.frame.id());
-            }
-        }
+    let mut fork_descendants = fork_descendants(&nodes);
+    for (id, authors) in proven_fork_frames {
+        fork_descendants.entry(id).or_default().extend(authors);
     }
 
     let rotation_ok = match checked {
         Some(checked) => nodes.iter().map(|n| checked[&n.frame.id()]).collect(),
         None => rotation_coverage(vault, &nodes, &member_fork_seq, &data_fork_seq),
     };
-    let structural_lineage = compute_recovery_lineage(vault, &nodes, &rotation_ok);
-    let structural = authorize(vault, &nodes, &[], &structural_lineage, &rotation_ok);
+    let lineage = recovery_lineage(vault, &nodes, &rotation_ok);
+    let structural = authorize(vault, &nodes, &[], &lineage, &rotation_ok);
     let genesis_creator_forked = nodes.iter().any(|n| {
         n.frame.header().seq == 0
             && matches!(
@@ -269,33 +253,32 @@ fn resolve_checked<'a>(
             )
             && member_fork_seq.get(&n.frame.header().author) == Some(&0)
     });
-    let mutual_removals = find_mutual_removals(&nodes, &structural, &structural_lineage);
-    let (chosen, authority) =
-        choose_removals(vault, &nodes, structural, &structural_lineage, &rotation_ok);
+    let mutual_removals = find_mutual_removals(&nodes, &structural, &lineage);
+    let (chosen, authority) = choose_removals(vault, &nodes, structural, &lineage, &rotation_ok);
 
     // A retired root's handoff is a non-void frame, so any later `Member` fork of that root is
     // above its retire seq and cannot undo it; recovery roots never write counted data either.
     // Only the active root forking, or a root forking at or before its own handoff, freezes.
-    let retired_root_forked = authority.retired_roots.iter().any(|(root, &ret_idx)| {
+    let retired_root_forked = lineage.retired.iter().any(|(root, &ret_idx)| {
         let retire_seq = nodes[ret_idx].frame.header().seq;
         member_fork_seq.get(root).is_some_and(|&s| s <= retire_seq)
     });
-    let active_root_forked = authority
-        .lineage_order
+    let active_root_forked = lineage
+        .order
         .last()
         .is_some_and(|root| member_fork_seq.contains_key(root) || data_fork_seq.contains_key(root));
     let recovery_frozen = genesis_creator_forked || retired_root_forked || active_root_forked;
     let active_recovery = if recovery_frozen {
         None
     } else {
-        authority.lineage_order.last().copied()
+        lineage.order.last().copied()
     };
 
     let mut devices: BTreeSet<DeviceId> = authority
         .admissions
         .keys()
         .copied()
-        .filter(|id| !authority.lineage.contains(id))
+        .filter(|id| !lineage.contains(id))
         .collect();
     let mut removed: BTreeMap<DeviceId, Option<u64>> = BTreeMap::new();
     let mut chosen_ids: BTreeSet<FrameId> = BTreeSet::new();
@@ -314,7 +297,7 @@ fn resolve_checked<'a>(
     }
 
     for (&author, &fork_seq) in &data_fork_seq {
-        if authority.lineage.contains(&author) {
+        if lineage.contains(&author) {
             continue;
         }
         if devices.remove(&author) || removed.contains_key(&author) {
@@ -339,7 +322,7 @@ fn resolve_checked<'a>(
         .filter(|(pair, between)| {
             !settled_by_root(
                 &nodes,
-                &authority.lineage,
+                &lineage,
                 &authorized_frames,
                 &devices,
                 *pair,
@@ -364,7 +347,7 @@ fn resolve_checked<'a>(
     ResolvedMembership {
         devices,
         active_recovery,
-        recovery_lineage: authority.lineage_order,
+        recovery_lineage: lineage.order,
         recovery_frozen,
         removed,
         kem_keys,
@@ -382,9 +365,6 @@ fn resolve_checked<'a>(
 #[derive(Default)]
 struct Authority {
     admissions: BTreeMap<DeviceId, Vec<usize>>,
-    lineage: BTreeSet<DeviceId>,
-    lineage_order: Vec<DeviceId>,
-    retired_roots: BTreeMap<DeviceId, usize>,
     kem_keys: BTreeMap<DeviceId, KemPublic>,
     nets: BTreeMap<DeviceId, NetPublic>,
     removals: BTreeSet<usize>,
@@ -637,14 +617,45 @@ fn rotation_coverage(
     ok
 }
 
-fn compute_recovery_lineage(
+/// The `class = 0` recovery lineage of one resolve: derived once by [`recovery_lineage`],
+/// then only read. Removals never touch it (a root is no `Remove`'s victim), so it is the
+/// same under every set of chosen removals.
+#[derive(Default)]
+struct RecoveryLineage {
+    /// Roots in handoff order `[R_0, R_1, ...]`.
+    order: Vec<DeviceId>,
+    /// The node that admitted each root: genesis for `R_0`, else the handoff naming it.
+    admitted: BTreeMap<DeviceId, usize>,
+    /// The handoff node that retired each root but the last.
+    retired: BTreeMap<DeviceId, usize>,
+}
+
+impl RecoveryLineage {
+    fn contains(&self, device: &DeviceId) -> bool {
+        self.admitted.contains_key(device)
+    }
+
+    /// True iff `author` is a root that handed off before node `idx`. Nodes are in causal
+    /// order, so that handoff never saw `idx`: a retired root authorizes nothing more.
+    fn retired_before(&self, author: &DeviceId, idx: usize) -> bool {
+        self.retired.get(author).is_some_and(|&ret| ret < idx)
+    }
+
+    /// True iff node `idx` is the handoff that retired `author`.
+    fn handed_off_at(&self, author: &DeviceId, idx: usize) -> bool {
+        self.retired.get(author) == Some(&idx)
+    }
+}
+
+/// The one place the handoff rule lives: a non-void, covered `RotateRecovery` by the live
+/// root, which saw its own admission, to a key that is neither a root already nor was ever
+/// added as an ordinary device.
+fn recovery_lineage(
     vault: &VaultId,
     nodes: &[DagNode<'_>],
     rotation_ok: &[bool],
-) -> BTreeSet<DeviceId> {
-    let mut lineage = BTreeSet::new();
-    let mut retired: BTreeMap<DeviceId, usize> = BTreeMap::new();
-    let mut root_admitted: BTreeMap<DeviceId, usize> = BTreeMap::new();
+) -> RecoveryLineage {
+    let mut lineage = RecoveryLineage::default();
     let Some(genesis_idx) = nodes
         .iter()
         .position(|n| !n.void && is_genesis(vault, n.frame))
@@ -652,34 +663,27 @@ fn compute_recovery_lineage(
         return lineage;
     };
     let genesis_author = nodes[genesis_idx].frame.header().author;
-    lineage.insert(genesis_author);
-    root_admitted.insert(genesis_author, genesis_idx);
+    lineage.order.push(genesis_author);
+    lineage.admitted.insert(genesis_author, genesis_idx);
     for (idx, node) in nodes.iter().enumerate() {
         if idx == genesis_idx || node.void || !rotation_ok[idx] {
             continue;
         }
         let author = node.frame.header().author;
-        let Some(&admit_idx) = root_admitted.get(&author) else {
+        let Some(&admit_idx) = lineage.admitted.get(&author) else {
             continue;
         };
-        if !node.saw(admit_idx) {
-            continue;
-        }
-        if retired
-            .get(&author)
-            .is_some_and(|&ret_idx| ret_idx != idx && !nodes[ret_idx].saw(idx))
-        {
+        if !node.saw(admit_idx) || lineage.retired.contains_key(&author) {
             continue;
         }
         if let Some(MemberOp::RotateRecovery { new, .. }) =
             node.frame.member_body().and_then(|b| b.op.as_ref())
-            && !retired.contains_key(&author)
             && !lineage.contains(new)
             && !added_as_device(nodes, new, idx)
         {
-            lineage.insert(*new);
-            retired.insert(author, idx);
-            root_admitted.insert(*new, idx);
+            lineage.order.push(*new);
+            lineage.admitted.insert(*new, idx);
+            lineage.retired.insert(author, idx);
         }
     }
     lineage
@@ -689,13 +693,14 @@ fn authorize(
     vault: &VaultId,
     nodes: &[DagNode<'_>],
     chosen: &[usize],
-    known_lineage: &BTreeSet<DeviceId>,
+    lineage: &RecoveryLineage,
     rotation_ok: &[bool],
 ) -> Authority {
     let mut state = Authority::default();
     let mut cuts: BTreeMap<DeviceId, Vec<usize>> = BTreeMap::new();
     for &r_idx in chosen {
         if let Some(victim) = remove_target(nodes[r_idx].frame) {
+            debug_assert!(!lineage.contains(&victim), "a root is never removed");
             cuts.entry(victim).or_default().push(r_idx);
         }
     }
@@ -713,8 +718,6 @@ fn authorize(
         return state;
     };
     state.admissions.insert(genesis_author, vec![genesis_idx]);
-    state.lineage.insert(genesis_author);
-    state.lineage_order.push(genesis_author);
     state.kem_keys.insert(genesis_author, *recovery_kem);
     state.non_removal_frames.insert(genesis.id());
 
@@ -734,11 +737,7 @@ fn authorize(
         if cut {
             continue;
         }
-        let retired = state
-            .retired_roots
-            .get(&author)
-            .is_some_and(|&ret_idx| ret_idx != idx && !nodes[ret_idx].saw(idx));
-        if retired || !state.admitted_before(&author, idx, nodes) {
+        if lineage.retired_before(&author, idx) || !state.admitted_before(&author, idx, nodes) {
             continue;
         }
         match &body.op {
@@ -754,7 +753,7 @@ fn authorize(
                 let readd = cuts
                     .get(device)
                     .is_some_and(|removals| removals.iter().any(|&r_idx| node.saw(r_idx)));
-                if !known_lineage.contains(device) && !readd {
+                if !lineage.contains(device) && !readd {
                     state.admissions.entry(*device).or_default().push(idx);
                     state.kem_keys.entry(*device).or_insert(*kem);
                     state.nets.entry(*device).or_insert(consent.net);
@@ -762,19 +761,12 @@ fn authorize(
                 }
             }
             Some(MemberOp::Remove { device, .. }) => {
-                if !known_lineage.contains(device) && state.admitted_before(device, idx, nodes) {
+                if !lineage.contains(device) && state.admitted_before(device, idx, nodes) {
                     state.removals.insert(idx);
                 }
             }
             Some(MemberOp::RotateRecovery { new, new_kem, .. }) => {
-                if state.lineage.contains(&author)
-                    && !state.retired_roots.contains_key(&author)
-                    && !state.lineage.contains(new)
-                    && !added_as_device(nodes, new, idx)
-                {
-                    state.lineage.insert(*new);
-                    state.lineage_order.push(*new);
-                    state.retired_roots.insert(author, idx);
+                if lineage.handed_off_at(&author, idx) {
                     state.admissions.entry(*new).or_default().push(idx);
                     state.kem_keys.insert(*new, *new_kem);
                     state.non_removal_frames.insert(node.frame.id());
@@ -792,13 +784,13 @@ fn choose_removals(
     vault: &VaultId,
     nodes: &[DagNode<'_>],
     structural: Authority,
-    structural_lineage: &BTreeSet<DeviceId>,
+    lineage: &RecoveryLineage,
     rotation_ok: &[bool],
 ) -> (Vec<usize>, Authority) {
     let mut candidates: Vec<usize> = structural.removals.iter().copied().collect();
     candidates.sort_by_key(|&idx| {
         let author = nodes[idx].frame.header().author;
-        let class = u8::from(!structural_lineage.contains(&author));
+        let class = u8::from(!lineage.contains(&author));
         let first_idx = structural.admissions[&author][0];
         (
             class,
@@ -838,7 +830,7 @@ fn choose_removals(
             continue;
         }
         chosen.push(candidate);
-        let trial = authorize(vault, nodes, &chosen, structural_lineage, rotation_ok);
+        let trial = authorize(vault, nodes, &chosen, lineage, rotation_ok);
         let valid = chosen.iter().all(|&winner| {
             let Some(w_victim) = remove_target(nodes[winner].frame) else {
                 return false;
@@ -865,7 +857,7 @@ fn choose_removals(
 fn find_mutual_removals(
     nodes: &[DagNode<'_>],
     structural: &Authority,
-    lineage: &BTreeSet<DeviceId>,
+    lineage: &RecoveryLineage,
 ) -> BTreeMap<(DeviceId, DeviceId), Vec<usize>> {
     let mut edges: BTreeMap<(DeviceId, DeviceId), Vec<usize>> = BTreeMap::new();
     let mut by_root: Vec<(usize, DeviceId)> = Vec::new();
@@ -905,7 +897,7 @@ fn find_mutual_removals(
 /// hands the kit on, so a rotation never undoes the settlement.
 fn settled_by_root(
     nodes: &[DagNode<'_>],
-    lineage: &BTreeSet<DeviceId>,
+    lineage: &RecoveryLineage,
     authorized: &BTreeSet<FrameId>,
     devices: &BTreeSet<DeviceId>,
     (a, b): (DeviceId, DeviceId),
