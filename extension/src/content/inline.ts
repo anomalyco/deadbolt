@@ -834,7 +834,7 @@ async function maybeOpen(el: FormControl, how: Asked = "focus", scanned = false)
   // The form as it is now, not as the last scan (up to 750 ms ago) saw it:
   // a password box the page just showed, say. A menu opened on an older
   // scan would fill nothing ("The page changed") once the next one runs.
-  if (!scanned && el instanceof HTMLInputElement) state.rescan()
+  if (!scanned) state.rescan()
   const t = el instanceof HTMLInputElement ? targetFor(el) : undefined
   if (!t || !(el instanceof HTMLInputElement)) return maybeOpenForms(el, explicit)
   // Out of the way while the user types for themselves (see onInput).
@@ -881,7 +881,8 @@ async function maybeOpen(el: FormControl, how: Asked = "focus", scanned = false)
  */
 async function maybeOpenForms(el: FormControl, explicit: boolean) {
   const f = state.formFields().find((x) => x.el === el)
-  if (!f) return
+  // In a frame, the background opened it in the top page already (a rescan mustn't open it again).
+  if (!f || (getFramedFor() === el && !explicit)) return
   querying = (async () => {
     const box = isTop ? undefined : fillable(el) ? visibleBox(el) : null
     if (box === null) return
@@ -890,7 +891,8 @@ async function maybeOpenForms(el: FormControl, explicit: boolean) {
     const roles = [...new Set(sectionFields(state.formFields(), f.section, f.kind).filter(fillsNow).map((x) => x.role))]
     const reply = await send<QueryReply>({ type: "db:forms-query", kind: f.kind, form: state.formsForm(), section: f.section, roles, explicit, ...(box ? { box } : {}) })
     if (!reply?.rows) emptyUntil.set(el, Date.now() + 15_000)
-    else if (isTop && reply.token && deepActiveElement() === el) openMenu(el, reply.token, reply.rows, "accounts")
+    else if (!isTop) trackFramed(el)
+    else if (reply.token && deepActiveElement() === el) openMenu(el, reply.token, reply.rows, "accounts")
   })().finally(() => (querying = null))
 }
 

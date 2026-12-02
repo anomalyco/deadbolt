@@ -106,6 +106,8 @@ export async function applyFormsFill(h: FillHost, message: Extract<ToContent, { 
   if (h.mode() !== "pill") h.closeMenu()
   else h.filling()
   h.clearGesture()
+  // In a frame, the menu this fill was picked from is a pill now: Esc or a click here is about nothing of it.
+  framedGone(false)
   const values = message.values && typeof message.values === "object" ? message.values : {}
   const state = h.state()
   const targets = takeApproved(formsStateOf(state), String(message.approval), message.form)

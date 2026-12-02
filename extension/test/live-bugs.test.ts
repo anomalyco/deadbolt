@@ -232,6 +232,111 @@ describe("card and identity fields in context", () => {
       <label><input type="checkbox" name="news"> Subscribe to our newsletter</label><button>Continue to shipping</button></form>`, "/checkout")
     expect(formRoles()).toEqual({ em: "email" })
   })
+
+  const opt = (value: string | number, text: string | number = value) => `<option value="${value}">${text}</option>`
+  const range = (n: number, from: number, step = 1) => Array.from({ length: n }, (_, i) => from + i * step)
+  const thisYear = new Date().getFullYear()
+  const expMonths = opt("", "Month") + range(12, 1).map((m) => opt(String(m).padStart(2, "0"))).join("")
+  const expYears = opt("", "Year") + range(12, thisYear).map((y) => opt(y)).join("")
+  const birthMonths = opt("", "Month") + ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"].map((m, i) => opt(i + 1, m)).join("")
+  const birthDays = opt("", "Day") + range(31, 1).map((d) => opt(d)).join("")
+  const birthYears = opt("", "Year") + range(90, thisYear - 16, -1).map((y) => opt(y)).join("")
+  /** A card type select as booking engines write it: GDS codes, nothing else. */
+  const gds = opt("", "Select") + ["AX", "DS", "MC", "VI"].map((c) => opt(c)).join("")
+
+  test("a longer code box, or one called only a verification code, is no card's security code", () => {
+    page(`<form><h2>Payment</h2><label for="n">Card number</label><input id="n"><label for="v">Card verification code</label><input id="v" maxlength="4"></form>`, "/checkout")
+    expect(formRoles()).toEqual({ n: "cc-number", v: "cc-csc" })
+    page(`<form><h2>Confirm your payment</h2><label for="v">Verification code</label><input id="v"><button>Confirm</button></form>`, "/confirm")
+    expect(scanForms()).toEqual([])
+    page(`<form><h2>Confirm your payment</h2><label for="v">Security code</label><input id="v" maxlength="6"><button>Confirm</button></form>`, "/confirm")
+    expect(scanForms()).toEqual([])
+    // One the site marked is the card's, whatever its length.
+    page(`<form><label for="v">Security code</label><input id="v" maxlength="6" autocomplete="cc-csc"></form>`, "/confirm")
+    expect(formRoles()).toEqual({ v: "cc-csc" })
+  })
+
+  test("a select of card brands is the card's type, by name or by the codes booking engines use", () => {
+    page(`<form><label for="t">Card</label><select id="t">${gds}</select><label for="n">Card number</label><input id="n"></form>`, "/payment")
+    expect(formRoles()).toEqual({ t: "cc-type", n: "cc-number" })
+    page(`<form><label for="t">Pay with</label><select id="t">${opt("visa", "Visa")}${opt("mastercard", "MasterCard")}${opt("paypal", "PayPal")}</select><label for="n">Card number</label><input id="n"></form>`, "/payment")
+    expect(formRoles()).toEqual({ t: "cc-type", n: "cc-number" })
+    // Two codes among other things aren't a list of brands.
+    page(`<form><label for="t">Class</label><select id="t">${opt("MC", "Main cabin")}${opt("DS", "Domestic saver")}${opt("F", "First")}</select><label for="n">Card number</label><input id="n"></form>`, "/payment")
+    expect(formRoles()).toEqual({ n: "cc-number" })
+    // Alone (a filter over a list of payments), a list of brands is no card form.
+    page(`<form><label for="t">Show</label><select id="t">${opt("", "All")}${opt("visa", "Visa")}${opt("mastercard", "Mastercard")}</select><button>Filter</button></form>`, "/transactions")
+    expect(scanForms()).toEqual([])
+  })
+
+  test("a birth date's Month, Day and Year in a card's form are the birthday's; the expiry's Month and Year are the card's", () => {
+    // An airline's payment step: a bare "Month" and "Year" twice in one form.
+    page(`<form><label for="t">Card</label><select id="t">${gds}</select><label for="n">Card number</label><input id="n">
+      <div><select id="em" aria-label="Month">${expMonths}</select><select id="ey" aria-label="Year">${expYears}</select></div>
+      <label for="c">Security code</label><input id="c" maxlength="4">
+      <fieldset><legend>Date of birth</legend><select id="bm" aria-label="Month">${birthMonths}</select><select id="bd" aria-label="Day">${birthDays}</select><select id="by" aria-label="Year">${birthYears}</select></fieldset>
+      <label for="e">Email</label><input id="e" type="email"></form>`, "/payment")
+    expect(formRoles()).toEqual({ t: "cc-type", n: "cc-number", em: "cc-exp-month", ey: "cc-exp-year", c: "cc-csc", bm: "bday-month", bd: "bday-day", by: "bday-year", e: "email" })
+    // No group names the birth date, day first, right after the expiry: the day beside its month says whose it is.
+    page(`<form><label for="n">Card number</label><input id="n">
+      <select id="em" aria-label="Month">${expMonths}</select><select id="ey" aria-label="Year">${expYears}</select>
+      <select id="bd" aria-label="Day">${birthDays}</select><select id="bm" aria-label="Month">${birthMonths}</select><select id="by" aria-label="Year">${birthYears}</select></form>`, "/payment")
+    expect(formRoles()).toEqual({ n: "cc-number", em: "cc-exp-month", ey: "cc-exp-year", bd: "bday-day", bm: "bday-month", by: "bday-year" })
+  })
+
+  test("a bare Month or Year with no other part of an expiry beside it isn't one", () => {
+    // A saved card's code beside a vehicle's year: the code is the card's, the year isn't.
+    page(`<form><p>Pay with Visa ending in 4242</p><label for="y">Year</label><input id="y" maxlength="4"><label for="sc">Security code</label><input id="sc" maxlength="4"></form>`, "/pay")
+    expect(formRoles()).toEqual({ sc: "cc-csc" })
+    page(`<form><label for="n">Card number</label><input id="n"><label for="y">Year</label><input id="y" maxlength="4"></form>`, "/pay")
+    expect(formRoles()).toEqual({ n: "cc-number" })
+    page(`<form><label for="n">Card number</label><input id="n"><label for="m">Month</label><input id="m" maxlength="2"><label for="y">Year</label><input id="y" maxlength="4"></form>`, "/pay")
+    expect(formRoles()).toEqual({ n: "cc-number", m: "cc-exp-month", y: "cc-exp-year" })
+  })
+
+  test("a payment provider's frame holding one part of the expiry keeps it", () => {
+    Object.defineProperty(window, "top", { configurable: true, get: () => ({}) })
+    setURL("https://assets.braintreegateway.com/web/3.100.0/html/hosted-fields-frame.min.html")
+    document.body.innerHTML = `<form><select id="m" aria-label="Month">${expMonths}</select></form>`
+    expect(formRoles()).toEqual({ m: "cc-exp-month" })
+    document.body.innerHTML = `<form><label for="y">Year</label><input id="y" maxlength="4"></form>`
+    expect(formRoles()).toEqual({ y: "cc-exp-year" })
+  })
+
+  test("a saved card's brand beside a lone security code puts it on a card; other things' words don't", () => {
+    const prompt = (said: string) => `<form><p>${said}</p><label for="sc">Security code</label><input id="sc" maxlength="4"><button>Continue</button></form>`
+    for (const said of ["Mastercard •••• 4444", "Visa ending in 4242", "Discover ****1117", "American Express"]) {
+      page(prompt(said), "/review")
+      expect([said, formRoles()]).toEqual([said, { sc: "cc-csc" }])
+    }
+    for (const said of ["Discover what's new in your account.", "Enter the code from your visa application.", "We called the number ending in 42."]) {
+      page(prompt(said), "/review")
+      expect([said, scanForms()]).toEqual([said, []])
+    }
+  })
+
+  test("a code the bank sent is never the card's, even among words of a card and a payment", () => {
+    page(`<form><h2>Visa Secure</h2><p>We texted a 6-digit verification code to the phone ending in 42. Enter it to approve the $48.00 payment on your card ending in 4242.</p>
+      <label for="c">Security code</label><input id="c" inputmode="numeric"><button>Approve payment</button></form>`, "/3ds")
+    expect(scanForms()).toEqual([])
+    // The bank's program by name says whose code it is.
+    page(`<form><h2>Mastercard Identity Check</h2><label for="c">Security code</label><input id="c"><button>Submit</button></form>`, "/acs")
+    expect(scanForms()).toEqual([])
+    // A whole card form that mentions a text message keeps its code.
+    page(`<form><label for="n">Card number</label><input id="n"><label for="c">Security code</label><input id="c" maxlength="4"><p>We'll send your receipt by SMS.</p></form>`, "/pay")
+    expect(formRoles()).toEqual({ n: "cc-number", c: "cc-csc" })
+  })
+
+  test("fields under sibling headings in one wrapper take the heading just before them", () => {
+    page(`<main><div><h3>Shipping address</h3><label for="sn">Full name</label><input id="sn"><label for="sa">Street address</label><input id="sa">
+      <h3>Billing address</h3><label for="bc">Company</label><input id="bc"><label for="bn">Full name</label><input id="bn"><label for="ba">Street address</label><input id="ba"></div></main>`, "/checkout")
+    const sections = Object.fromEntries(scanForms().map((f) => [f.el.id, f.section.split(":")[2]]))
+    expect(sections).toEqual({ sn: "shipping", sa: "shipping", bc: "billing", bn: "billing", ba: "billing" })
+    // The box only the billing address has is in its section, not the one before it.
+    const bySection = new Map<string, string[]>()
+    for (const f of scanForms()) bySection.set(f.section, [...(bySection.get(f.section) ?? []), f.el.id])
+    expect([...bySection.values()]).toEqual([["sn", "sa"], ["bc", "bn", "ba"]])
+  })
 })
 
 describe("controls with markup inside", () => {

@@ -10,7 +10,7 @@
 import type { FormRole, FormValues } from "../messages"
 import type { FormControl } from "./detect"
 import { plain } from "./forms"
-import { luhn } from "../payments"
+import { cardBrand, luhn } from "../payments"
 
 const digits = (s: string) => s.replace(/\D/g, "")
 const pad = (n: number | string) => String(n).padStart(2, "0")
@@ -212,6 +212,20 @@ export function cardNumberText(el: FormControl, number: string): string {
 }
 
 /**
+ * How a card type select names each brand, the brand's own name first: its
+ * other spellings, and the two-letter codes airlines and booking engines use.
+ */
+const BRAND_NAMES = [
+  ["visa", "vi"],
+  ["mastercard", "master card", "mc"],
+  ["american express", "amex", "ax"],
+  ["discover", "discover card", "discover network", "ds", "disc"],
+  ["diners club", "diners", "dc", "dn"],
+  ["jcb", "jc"],
+  ["unionpay", "union pay", "china unionpay", "china union pay", "up", "cup"],
+]
+
+/**
  * What each role writes, given the values and the element. Undefined: the
  * values don't have it, or (for a select) no option matches.
  */
@@ -306,10 +320,12 @@ export function valueFor(role: FormRole, el: FormControl, v: FormValues): string
     case "cc-csc":
       return v.cvv ? digits(v.cvv) : undefined
     case "cc-type": {
-      if (!v.brand) return undefined
-      const b = plain(v.brand).trim()
-      const aliases = b === "american express" ? [b, "amex"] : b === "mastercard" ? [b, "master card", "mc"] : [b]
-      return select ? matchOption(select, aliases) ?? Array.from(select.options).find((o) => plain(o.text).includes(` ${aliases[0].split(" ")[0]}`))?.value : v.brand
+      // A card saved with no brand has one in its number's first digits.
+      const brand = v.brand || (v.number ? cardBrand(v.number) : undefined)
+      if (!brand) return undefined
+      const b = plain(brand).trim()
+      const aliases = BRAND_NAMES.find((names) => names.includes(b)) ?? [b]
+      return select ? matchOption(select, aliases) ?? Array.from(select.options).find((o) => plain(o.text).includes(` ${aliases[0].split(" ")[0]}`))?.value : brand
     }
     case "cc-exp":
     case "cc-exp-month":

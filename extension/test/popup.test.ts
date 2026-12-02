@@ -262,4 +262,27 @@ describe("cards and addresses", () => {
     expect(document.getElementById("error")?.textContent).toBe("Touch ID didn't confirm it's you. Nothing was copied.")
     expect(clipboard.length).toBe(copied + 1)
   })
+
+  test("a card form the page draws while the popup is open gets its Fill, with no reopening", async () => {
+    /** The background's word that a tab's fields changed. */
+    const changed = async (tabId: number) => {
+      for (const listener of fake.listeners) listener({ type: "db:forms-changed", tabId }, {} as chrome.runtime.MessageSender, () => {})
+      await settle()
+    }
+    fake.tabs = { 1: { active: true, windowId: 7 } }
+    answers = { "db:popup-record": { state: "off" } }
+    reply = loaded({ site: "shop.example", accounts: [], forms: forms() })
+    await push()
+    expect(root.querySelector(".card-row .btn")).toBeNull()
+    // The checkout draws its card fields.
+    reply = loaded({ site: "shop.example", accounts: [], forms: forms({ cardFill: {} }) })
+    const loads = sentOf("db:popup-load").length
+    // Another tab's fields are another popup's.
+    await changed(2)
+    expect(sentOf("db:popup-load").length).toBe(loads)
+    expect(root.querySelector(".card-row .btn")).toBeNull()
+    await changed(1)
+    expect(sentOf("db:popup-load").length).toBe(loads + 1)
+    expect(root.querySelector(".card-row .btn.primary")?.getAttribute("aria-label")).toBe("Fill Visa •••• 4242")
+  })
 })

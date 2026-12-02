@@ -130,12 +130,15 @@ class ScrollKeeper {
 export const fillCheck = (kind: FormKind, ours?: Element | null) => (el: FormControl) => (kind === "identity" ? onScreen(el, ours) : fillable(el, ours))
 
 /**
- * The check at approval: as fillCheck, except that an address select the
- * page has disabled until an earlier field is chosen (a state list waiting
- * for its country) is approved to wait for it. It's written only once the
- * page enables it, after the full check again (see fillForm).
+ * The check at approval: as fillCheck, except that a field the page has
+ * disabled until an earlier one is chosen is approved to wait for it: an
+ * address select (a state list waiting for its country), and with
+ * `cardGate` (the card's form has a card type to choose, enabled), a card
+ * field (a number and code a checkout opens once the type is picked). It's
+ * written only once the page enables it, after the full check again (see
+ * fillForm).
  */
-const approveCheck = (kind: FormKind, ours?: Element | null) => (el: FormControl) => (kind === "identity" ? onScreen(el, ours, true) : fillable(el, ours))
+const approveCheck = (kind: FormKind, ours?: Element | null, cardGate = false) => (el: FormControl) => (kind === "identity" ? onScreen(el, ours, true) : fillable(el, ours, true, cardGate))
 
 /** A select with nothing to choose yet: disabled, or only placeholder options (no value). */
 const unloaded = (el: FormControl) => el instanceof HTMLSelectElement && (el.disabled || !Array.from(el.options).some((o) => o.value))
@@ -205,8 +208,11 @@ async function fillAll(fields: FormField[], given: FormValues, check: (el: FormC
     ordered = ordered.filter((f) => !late.includes(f))
     ordered.splice(region, 0, ...late)
   }
+  // A card's type first, wherever it is: a checkout can keep the number and code disabled until it's chosen.
+  if (ordered.some((f) => f.role === "cc-type")) ordered = [...ordered.filter((f) => f.role === "cc-type"), ...ordered.filter((f) => f.role !== "cc-type")]
   // With a calling code box of its own, the number box takes the national number.
   const national = roles.includes("tel-country-code")
+  const roleOf = (f: FormField): FormRole => (f.role === "tel" && national ? "tel-national" : f.role)
   const ok = (group: FormField[]) => (el: FormControl) => group.every(formFieldInPlace) && check(el)
   const done = new Set<FormField>()
   const later: FormField[] = []
@@ -230,8 +236,8 @@ async function fillAll(fields: FormField[], given: FormValues, check: (el: FormC
       continue
     }
     done.add(f)
-    // A select that has nothing to choose yet waits for the fields before it (its country) to load it.
-    if (unloaded(f.el)) {
+    // A field the page has disabled, or a select with nothing to choose yet, waits for the fields before it (its country, its card type) to open it.
+    if (f.el.disabled || unloaded(f.el)) {
       later.push(f)
       continue
     }
@@ -252,7 +258,7 @@ async function fillAll(fields: FormField[], given: FormValues, check: (el: FormC
       }
       continue
     }
-    const value = valueFor(f.role === "tel" && national ? "tel-national" : f.role, f.el, values)
+    const value = valueFor(roleOf(f), f.el, values)
     if (value === undefined || value === "" || !ok([f])(f.el)) continue
     if (!(f.el instanceof HTMLSelectElement) && (await typedByUser(f.el, f.el.value))) continue
     // A beat between fields for pages that react to each one (a country that redraws the region list).
@@ -262,17 +268,19 @@ async function fillAll(fields: FormField[], given: FormValues, check: (el: FormC
       last = f.el
     }
   }
-  // Selects the page fills in once an earlier choice is made: only after
-  // this fill wrote something, for a moment, each one once it has its
-  // option, through the full check.
+  // Fields the page fills in or enables once an earlier choice is made (a
+  // country's states, a card type's number and code): only after this fill
+  // wrote something, for a moment, each one once it's enabled and has its
+  // value, through the full check.
   const until = Date.now() + DEPENDENT_WAIT_MS
   for (const f of filled.length ? later : []) {
     // No country chosen, no list to wait for: a state the select doesn't have is left alone at once.
     if (onCountry.has(f) && !filled.includes("country")) continue
-    while ((unloaded(f.el) || valueFor(f.role, f.el, values) === undefined) && Date.now() < until) await sleep(100)
-    const value = unloaded(f.el) ? undefined : valueFor(f.role, f.el, values)
+    while ((f.el.disabled || unloaded(f.el) || valueFor(roleOf(f), f.el, values) === undefined) && Date.now() < until) await sleep(100)
+    const value = f.el.disabled || unloaded(f.el) ? undefined : valueFor(roleOf(f), f.el, values)
     if (!value || !ok([f])(f.el)) continue
-    if (setFormValue(f.el, value, ok([f]))) {
+    if (!(f.el instanceof HTMLSelectElement) && (await typedByUser(f.el, f.el.value))) continue
+    if (writeValue(f, value, ok([f]))) {
       filled.push(f.role)
       last = f.el
     }
@@ -285,7 +293,9 @@ export async function approveForms(state: FormsState, form: number, kind: FormKi
   state.rescan()
   if (state.form() !== form) return null
   const all = sectionFields(state.fields(), section, kind)
-  const shown = all.filter((f) => approveCheck(kind, ours)(f.el))
+  // A card type to choose, enabled: the card's fields the page keeps disabled until then are approved to wait for it.
+  const cardGate = kind === "card" && all.some((f) => f.role === "cc-type" && !f.el.disabled)
+  const shown = all.filter((f) => approveCheck(kind, ours, cardGate)(f.el))
   // An identity's fields off screen in the form of one that shows go too, scrolled to as they're written (see offScreen). Not for a frame, whose fields must all show.
   const anchors = shown.map((f) => f.el)
   const fields = kind === "identity" && !measure && anchors.length ? all.filter((f) => shown.includes(f) || anchors.some((a) => offScreen(f.el, a))) : shown

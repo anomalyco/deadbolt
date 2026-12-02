@@ -10,7 +10,7 @@
 // too, and into a payment provider's cross-origin frame (src/payments.ts) on
 // an https page. Every other frame gets nothing.
 
-import { cleanRoles, FORM_ROLES, fieldsFor, fillsWords, shortExpiry, VERIFIED_FIELDS, type Box, type CopyReply, type FormRole, type FormsAck, type FormsApproved, type MenuLoadReply, type MenuRefresh, type PickReply, type PopupForms, type QueryReply, type UnlockReply } from "../messages"
+import { cleanRoles, FORM_ROLES, fieldsFor, fillsWords, shortExpiry, VERIFIED_FIELDS, type Box, type CopyReply, type FormRole, type FormsAck, type FormsApproved, type FormsChanged, type MenuLoadReply, type MenuRefresh, type PickReply, type PopupForms, type QueryReply, type UnlockReply } from "../messages"
 import type { CardCopyField, FormCard, FormIdentity, FormKind, FormsReply } from "../protocol"
 import { paymentProvider, securePage } from "../payments"
 import { boxesInTop, cleanBox, isBoxes, LOGIN_FRAME, LOGIN_FRAME_PLACE, menuFrameOf, newToken, sendToFrame, topTarget, type FrameTarget } from "./frames"
@@ -208,6 +208,8 @@ export class Forms {
     if (!clean.length) frames.delete(target.frameId)
     else frames.set(target.frameId, { ...target, kinds: [...clean], form: form as number })
     this.pages.set(target.tabId, frames)
+    // An open popup lists what the page has now.
+    void chrome.runtime.sendMessage({ type: "db:forms-changed", tabId: target.tabId } satisfies FormsChanged).catch(() => {})
     // The top page hears whether a provider's card frame is below it: its own
     // submit may then carry a card typed there (see bg/save.ts formCapture).
     if (target.frameId !== 0) {
@@ -452,6 +454,8 @@ export class Forms {
     if (!approved.length) return { ok: false, message: NOT_SHOWN }
     const fields = fieldsFor(approved.flatMap((a) => a.approved.roles))
     if (!fields.length) return { ok: false, message: "The page changed. Try again." }
+    // As a menu lists it: an item with none of what the fields take fills nothing, so nothing is asked for.
+    if (!usable(reply as FormsReply, kind, fields).some((i) => i.ref === ref)) return { ok: false, message: `That ${what} has none of those fields.` }
     const verify = fields.some((f) => VERIFIED_FIELDS.includes(f))
     let values: Record<string, string>
     try {
@@ -540,7 +544,52 @@ export class Forms {
 
   async menuClose(token: string, sender: chrome.runtime.MessageSender) {
     const t = this.tokens.get(token)
-    if (t && sender.tab?.id === t.owner.tabId && sender.documentId === t.owner.documentId) this.tokens.delete(token)
+    if (!t || sender.tab?.id !== t.owner.tabId || sender.documentId !== t.owner.documentId) return
+    this.tokens.delete(token)
+    // A frame's field: its frame hears the menu went (see db:menu-gone).
+    if (t.source.frameId !== 0) await sendToFrame(t.source, { type: "db:menu-gone" })
+  }
+
+  /**
+   * A frame's card field the menu opened for in the top page: the user typed
+   * in it, clicked elsewhere in the frame, or pressed esc there, none of
+   * which the top page sees. Its open menu goes; a pick's pill stays.
+   */
+  async menuAway(sender: chrome.runtime.MessageSender) {
+    for (const [token, t] of this.framed(sender)) {
+      this.tokens.delete(token)
+      await sendToFrame(t.owner, { type: "db:close-menu", token })
+    }
+  }
+
+  /**
+   * A frame's field the menu is open for in the top page moved inside its
+   * frame: it now shows at `box` in the frame's viewport. The box goes up
+   * through every frame with the checks it had when the menu opened (see
+   * query), and the menu follows it there; when it doesn't show, the menu
+   * goes. True if a menu followed.
+   */
+  async menuMove(sender: chrome.runtime.MessageSender, box: unknown): Promise<boolean> {
+    const own = cleanBox(box)
+    let moved = false
+    for (const [token, t] of this.framed(sender)) {
+      const shown = own ? await boxesInTop(t.source, [own], LOGIN_FRAME_PLACE) : null
+      if (shown && this.tokens.get(token) === t && (await sendToFrame<boolean>(t.owner, { type: "db:move-at", token, box: shown[0] })) === true) {
+        moved = true
+        continue
+      }
+      // Picked (it's a pill now) or closed while the box went up: not this move's to close.
+      if (t.picked || this.tokens.get(token) !== t) continue
+      this.tokens.delete(token)
+      await sendToFrame(t.owner, { type: "db:close-menu", token })
+    }
+    return moved
+  }
+
+  /** The open menus for a field in the frame `sender` is, a frame below the top page. */
+  private framed(sender: chrome.runtime.MessageSender): Array<[string, FormsToken]> {
+    if (sender.id !== chrome.runtime.id || !sender.frameId || !sender.documentId || sender.tab?.id === undefined) return []
+    return [...this.tokens].filter(([, t]) => !t.picked && t.source.tabId === sender.tab!.id && t.source.frameId === sender.frameId && t.source.documentId === sender.documentId)
   }
 
   navigated(d: { tabId: number; frameId: number }) {

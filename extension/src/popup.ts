@@ -6,7 +6,7 @@
 // pages whose fields can't be filled: the host copies those itself, marked as
 // a secret and cleared after a while.
 
-import type { PickReply, PopupForms, PopupReply, Status, StatusChanged } from "./messages"
+import type { FormsChanged, PickReply, PopupForms, PopupReply, Status, StatusChanged } from "./messages"
 import type { Account } from "./protocol"
 import { provider } from "./signin"
 import { h, icon, ICONS, monogram, send, svg } from "./ui/dom"
@@ -468,8 +468,9 @@ onIconSettings((now) => {
   icons = now
   void render()
 })
-chrome.runtime.onMessage.addListener((message: StatusChanged) => {
-  if (message?.type === "db:status") void render()
+// And the page's fields: a card form a checkout draws while the popup is open gets its Fill.
+chrome.runtime.onMessage.addListener((message: StatusChanged | FormsChanged) => {
+  if (message?.type === "db:status" || (message?.type === "db:forms-changed" && message.tabId === tabId)) void render()
 })
 
 // Escape closes Settings and gives the gear its focus back, as Done does.

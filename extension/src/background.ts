@@ -138,10 +138,14 @@ async function handle(message: ToBackground, sender: chrome.runtime.MessageSende
       return saver.formOutcome(sender, message.submission, message.ok === true)
     case "db:submitted":
       return autofill.submitted(sender)
+    // A frame's field is a login's or a card's: each asks only about its own open menu.
     case "db:menu-away":
-      return autofill.menuAway(sender, message.dismissed === true)
-    case "db:menu-move":
-      return autofill.menuMove(sender, message.box)
+      await Promise.all([autofill.menuAway(sender, message.dismissed === true), forms.menuAway(sender)])
+      return
+    case "db:menu-move": {
+      const moved = await Promise.all([autofill.menuMove(sender, message.box), forms.menuMove(sender, message.box)])
+      return moved.some(Boolean)
+    }
     case "db:learn-step":
       return learner.step(sender, String(message.session), message.step)
     case "db:learn-events":

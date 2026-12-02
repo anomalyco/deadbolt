@@ -345,7 +345,7 @@ const OBSERVE: MutationObserverInit = {
   childList: true,
   subtree: true,
   attributes: true,
-  attributeFilter: ["type", "class", "hidden", "autocomplete", "aria-hidden", "inert", "style"],
+  attributeFilter: ["type", "class", "hidden", "autocomplete", "aria-hidden", "inert", "style", "disabled", "readonly"],
 }
 let observer: MutationObserver | null = null
 

@@ -275,6 +275,83 @@ describe("from the popup", () => {
     expect(await forms.popupFill(1, "card", VISA_REF)).toEqual({ ok: false, message: "Deadbolt can't fill this page." })
   })
 
+  test("a card with none of what the page's fields take isn't asked for", async () => {
+    // The page asks only for a security code; the listed card has none.
+    Object.assign(scripts, { "top-doc db:forms-approve": { approval: "top-ok", roles: ["cc-csc"] }, "top-doc db:forms-fill": { filled: ["cc-csc"] } })
+    await forms.page(pageSender(), ["card"], 0)
+    expect(await forms.popupFill(1, "card", VISA_REF)).toEqual({ ok: false, message: "That card has none of those fields." })
+    expect(host.requests.some((r) => r.type === "fill-form")).toBe(false)
+    expect(delivered("db:forms-fill")).toEqual([])
+  })
+
+  test("an open popup hears when a tab's fields change", async () => {
+    await forms.page(pageSender(), ["card"], 0)
+    expect(fake.sent).toContainEqual({ type: "db:forms-changed", tabId: 1 })
+    // A frame that may get nothing reports nothing.
+    const sent = fake.sent.length
+    fake.frames["1:9"] = { url: "https://pay.evil.example/card", documentId: "evil-doc", parentFrameId: 0 }
+    await forms.page(frame(9, "https://pay.evil.example/card", "evil-doc"), ["card"], 0)
+    expect(fake.sent.length).toBe(sent)
+  })
+
+  describe("the menu for a field in a provider's frame", () => {
+    const BT = "https://assets.braintreegateway.com/web/hosted-fields-frame.html#number"
+    const field = () => frame(3, BT, "bt-number")
+    /** Opens the card menu for the frame's number field; its token, as the top page got it. */
+    async function framedMenu(): Promise<string> {
+      await providerFrame(3, BT, "bt-number", ["cc-number"])
+      Object.assign(scripts, { "top-doc db:open-at": true, "top-doc db:close-menu": true, "top-doc db:move-at": true, "bt-number db:menu-gone": true })
+      expect(await forms.query(field(), "card", 3, "s0", true, BOX, ["cc-number"])).toEqual({ rows: 1 })
+      return String(delivered("db:open-at").at(-1)![1].token)
+    }
+
+    test("goes when the frame says the user left the field, and only on that frame's word", async () => {
+      const token = await framedMenu()
+      await forms.menuAway(frame(4, BT, "bt-other"))
+      await forms.menuAway(pageSender())
+      await forms.menuAway({ ...field(), id: "another-extension" })
+      expect(forms.owns(token)).toBe(true)
+      await forms.menuAway(field())
+      expect(forms.owns(token)).toBe(false)
+      expect(delivered("db:close-menu")).toEqual([["top-doc", { type: "db:close-menu", token }]])
+    })
+
+    test("follows the field when it moves in its frame, and goes when it no longer shows", async () => {
+      const token = await framedMenu()
+      const moved = { left: 10, top: 80, right: 210, bottom: 110 }
+      expect(await forms.menuMove(field(), moved)).toBe(true)
+      // Where the top page says the box shows, through the frame.
+      expect(delivered("db:move-at")).toEqual([["top-doc", { type: "db:move-at", token, box: BOX }]])
+      expect(forms.owns(token)).toBe(true)
+      scripts["top-doc db:frame-child"] = null
+      expect(await forms.menuMove(field(), moved)).toBe(false)
+      expect(forms.owns(token)).toBe(false)
+      expect(delivered("db:close-menu")).toEqual([["top-doc", { type: "db:close-menu", token }]])
+      expect(await forms.menuMove(field(), moved)).toBe(false)
+    })
+
+    test("a picked menu is a pill: the frame's word doesn't take it away", async () => {
+      const token = await framedMenu()
+      expect(await forms.menuLoad(token, menuSender(), SITE)).toMatchObject({ kind: "forms", into: "Braintree" })
+      expect(await forms.menuPick(token, VISA_REF, menuSender())).toEqual({ ok: true })
+      await forms.menuAway(field())
+      expect(await forms.menuMove(field(), BOX)).toBe(false)
+      expect(forms.owns(token)).toBe(true)
+      expect(delivered("db:close-menu")).toEqual([])
+    })
+
+    test("the frame hears when the top page closes it; a top page field's menu has no frame to tell", async () => {
+      const token = await framedMenu()
+      await forms.menuClose(token, pageSender())
+      expect(forms.owns(token)).toBe(false)
+      expect(delivered("db:menu-gone")).toEqual([["bt-number", { type: "db:menu-gone" }]])
+      const own = await menu()
+      await forms.menuClose(own, pageSender())
+      expect(forms.owns(own)).toBe(false)
+      expect(delivered("db:menu-gone").length).toBe(1)
+    })
+  })
+
   test("a fill on its way holds off a reload", async () => {
     await providerFrame(3, "https://js.stripe.com/v3/elements-inner-card.html", "stripe-doc", ["cc-number"])
     const filling = forms.popupFill(1, "card", VISA_REF)
