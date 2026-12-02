@@ -277,11 +277,14 @@ pub fn url_site(url: &str) -> Option<String> {
 }
 
 /// Normalized domain identifiers for `ASCredentialIdentityStore` from a
-/// login's saved URLs, in order without duplicates. Public suffixes, single
-/// labels other than `localhost`, IPv6 addresses and malformed URLs are
-/// skipped.
+/// login's saved URLs, in order without duplicates: each URL's own host,
+/// then the sites that share its credentials ([`shared_sites`]), so a login
+/// saved on `twitter.com` is registered for `x.com` too, as
+/// [`Site::matches_url`] offers it there in the browser. Public suffixes,
+/// single labels other than `localhost`, IPv6 addresses and malformed URLs
+/// are skipped.
 pub fn login_domains<'a>(urls: impl IntoIterator<Item = &'a str>) -> Vec<String> {
-    let mut out = Vec::new();
+    let mut out: Vec<String> = Vec::new();
     for url in urls {
         let Some(host) = url_host(url) else {
             continue;
@@ -289,8 +292,10 @@ pub fn login_domains<'a>(urls: impl IntoIterator<Item = &'a str>) -> Vec<String>
         let Some(host) = bare_site_host(&host) else {
             continue;
         };
-        if !out.iter().any(|d| d == host) {
-            out.push(host.to_string());
+        for domain in std::iter::once(host.to_string()).chain(shared_sites(url)) {
+            if !out.contains(&domain) {
+                out.push(domain);
+            }
         }
     }
     out
@@ -881,6 +886,37 @@ mod tests {
         assert!(shared_sites("http://twitter.com").is_empty());
         assert!(shared_sites("https://example.com").is_empty());
         assert!(shared_sites("not a url").is_empty());
+    }
+
+    /// macOS AutoFill registers a login for the sites that share its
+    /// credentials too, by the same one-way, https-only rule the browser and
+    /// the iOS viewer offer it by: it used to register the saved host alone,
+    /// so a `twitter.com` login never came up on `x.com`.
+    #[test]
+    fn login_domains_include_the_sites_that_share_credentials() {
+        let domains = login_domains(["https://twitter.com/login"]);
+        assert_eq!(domains.first().map(String::as_str), Some("twitter.com"));
+        assert!(domains.contains(&"x.com".to_string()), "{domains:?}");
+        // Every domain registered is one the browser would offer it on.
+        for domain in &domains {
+            let site = Site {
+                domain: domain.clone(),
+            };
+            assert!(site.matches_url("https://twitter.com/login"), "{domain}");
+        }
+        // One way, and https only, as `shared_sites`.
+        assert_eq!(login_domains(["https://x.com/home"]), ["x.com"]);
+        assert_eq!(login_domains(["http://twitter.com"]), ["twitter.com"]);
+        // A subdomain keeps its own host and still shares by its site.
+        let mobile = login_domains(["https://mobile.twitter.com"]);
+        assert_eq!(
+            mobile.first().map(String::as_str),
+            Some("mobile.twitter.com")
+        );
+        assert!(mobile.contains(&"x.com".to_string()), "{mobile:?}");
+        // No duplicates across URLs.
+        let both = login_domains(["https://twitter.com", "https://x.com"]);
+        assert_eq!(both.iter().filter(|d| *d == "x.com").count(), 1);
     }
 
     #[test]

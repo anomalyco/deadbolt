@@ -2,12 +2,17 @@
 //!
 //! - **W3 Open** ([`VaultDir::open`]): the highest `gen-<n>.pack` whose
 //!   trailer verifies (a pack cut short mid-write is skipped and the one below
-//!   used), then `members.log` and **every** `wal-*.log` present, oldest
-//!   first, so no frame is lost across an interrupted compaction. Frames the
-//!   pack already covers come back too; folding them again is a no-op. An
-//!   unfinished pack write from compaction step 1 is skipped like that; a
-//!   pack that was the commit point (its `wal-<n>.log` exists) and no longer
-//!   verifies is [`Error::CorruptPack`], never a quietly empty vault.
+//!   used). An unfinished pack write from compaction step 1 is skipped like
+//!   that; a pack that was the commit point (its `wal-<n>.log` exists) and
+//!   no longer verifies is [`Error::CorruptPack`], never a quietly empty
+//!   vault. The frames are read by a [`VaultReader`]: that pack, then
+//!   `members.log` and **every** `wal-*.log` present, oldest first, so no
+//!   frame is lost across an interrupted compaction. Frames the pack already
+//!   covers come back too; folding them again is a no-op.
+//! - **W4 Torn tails** are cut off the two logs the writer can still append
+//!   to, `members.log` and the generation's WAL, on open, and off an
+//!   activity log before the first append to it. Every other log is closed
+//!   for good (names are never reused), and readers skip a torn tail.
 //! - **W5 Compaction** ([`VaultDir::compact`]): write and sync
 //!   `gen-(n+1).pack`, then create and sync `wal-(n+1).log` holding the
 //!   carried tail, and only then delete every older generation and WAL. A
@@ -22,6 +27,7 @@
 //! no name is created twice.
 
 use std::collections::HashSet;
+use std::sync::{Mutex, PoisonError};
 
 use crate::blocks::{BlockReader, Blocks};
 use crate::crypto::KEY_LEN;
@@ -39,7 +45,10 @@ use crate::pack::{self, PackInput, PackReader, PackSummary};
 /// ceiling on a header that would otherwise leap the counter to `u64::MAX`.
 const GENERATION_JUMP: u64 = 1_000_000;
 
-/// What the writer found on open.
+/// What the writer found on open: which pack is the base. The frames are
+/// not part of it. An open is not charged for reading, checking and copying
+/// the whole history; whoever wants the frames reads them through a
+/// [`VaultReader`].
 pub struct Loaded<R> {
     /// The generation in use, if any pack verified.
     pub generation: Option<u64>,
@@ -47,9 +56,6 @@ pub struct Loaded<R> {
     pub pack_hash: Option<[u8; 32]>,
     /// Newer packs that failed to verify and were passed over.
     pub skipped: Vec<u64>,
-    pub members: Vec<Vec<u8>>,
-    /// Records of every WAL, oldest generation first.
-    pub wal: Vec<Vec<u8>>,
 }
 
 /// The single writer of one vault directory. Holds `LOCK` while it lives.
@@ -58,11 +64,13 @@ pub struct VaultDir<B: Blocks> {
     _lock: B::Lock,
     generation: Option<u64>,
     next_gen: u64,
+    /// Activity logs whose torn tail this writer has already cut (W4).
+    activity_cut: Mutex<HashSet<u64>>,
 }
 
 impl<B: Blocks> VaultDir<B> {
     /// Takes the writer lock and opens the directory (W3), cutting torn tails
-    /// off every log (W4).
+    /// off the logs it can append to (W4).
     pub fn open(blocks: B) -> Result<(Self, Loaded<B::Reader>)> {
         let lock = blocks.try_lock_writer()?;
         let gens = numbered(&blocks, GEN_PREFIX, GEN_SUFFIX)?;
@@ -104,19 +112,6 @@ impl<B: Blocks> VaultDir<B> {
         let next_gen = newest
             .checked_add(1)
             .ok_or(Error::InvalidInput("generation overflow"))?;
-        let members = log::recover(&blocks, MEMBERS_LOG)?;
-        let mut wal = Vec::new();
-        for &n in &wals {
-            wal.extend(log::recover(&blocks, &names::wal_log(n))?);
-        }
-        for k in numbered(&blocks, ACTIVITY_PREFIX, ACTIVITY_SUFFIX)? {
-            // Activity is a convenience log, cut back when it holds a torn
-            // append, and never a reason a device can't unlock: a chunk that
-            // doesn't scan is skipped by its readers (see the CLI's activity).
-            if log::recover(&blocks, &names::activity_log(k)).is_err() {
-                continue;
-            }
-        }
         let (generation, pack, pack_hash) = match chosen {
             Some((n, (reader, hash))) => (Some(n), Some(reader), Some(hash)),
             None => (None, None, None),
@@ -126,7 +121,13 @@ impl<B: Blocks> VaultDir<B> {
             _lock: lock,
             generation,
             next_gen,
+            activity_cut: Mutex::default(),
         };
+        // W4, for the only two logs an append can still reach. An older WAL
+        // is never written again, so its torn tail is left for readers to
+        // skip, and its records are read when someone asks for them.
+        log::cut_torn_tail(&dir.blocks, MEMBERS_LOG)?;
+        log::cut_torn_tail(&dir.blocks, &dir.active_wal())?;
         Ok((
             dir,
             Loaded {
@@ -134,8 +135,6 @@ impl<B: Blocks> VaultDir<B> {
                 pack,
                 pack_hash,
                 skipped,
-                members,
-                wal,
             },
         ))
     }
@@ -331,8 +330,23 @@ impl<B: Blocks> VaultDir<B> {
         objects::list_outbox(&self.blocks)
     }
 
+    /// Appends to activity log `k`, cutting a torn tail off it first (W4)
+    /// the first time this writer appends to it.
+    ///
+    /// Activity is a convenience log, and never a reason a device can't
+    /// unlock or record what happened: a chunk that doesn't scan is appended
+    /// to as it is and skipped by its readers (see the CLI's activity).
     pub fn append_activity(&self, k: u64, sealed: &[u8]) -> Result<u64> {
-        log::append(&self.blocks, &names::activity_log(k), sealed)
+        let name = names::activity_log(k);
+        let first = self
+            .activity_cut
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(k);
+        if first {
+            drop(log::cut_torn_tail(&self.blocks, &name));
+        }
+        log::append(&self.blocks, &name, sealed)
     }
 
     pub fn read_activity(&self, k: u64) -> Result<Vec<Vec<u8>>> {
@@ -381,13 +395,22 @@ fn missing_base(gens: &[u64], wals: &[u64]) -> Option<u64> {
 }
 
 /// How many times [`VaultReader::open`] starts over when a compaction
-/// deletes a file between listing and opening it.
+/// deletes a file between listing and opening it, or moves the WALs under
+/// the handles being taken.
 const READER_ATTEMPTS: usize = 16;
 
 /// A lock-free snapshot of one vault directory (W6): open handles on the
-/// newest verified pack, `members.log` and every WAL, taken WALs first so the
-/// pack is never older than the WALs beside it. A writer may append, compact
-/// and delete underneath; the handles keep reading what they opened.
+/// newest verified pack, `members.log` and every WAL. A writer may append,
+/// compact and delete underneath; the handles keep reading what they opened.
+///
+/// A pack is a whole state only beside the WALs its compaction carried its
+/// tail from, so the handles must be of one moment. The WALs are listed and
+/// opened first, the pack chosen, and the WALs listed again: names are never
+/// reused, so the same listing says no compaction created or deleted a WAL
+/// in between, and the WALs held are the ones the pack's tail is in. A
+/// listing that moved starts the open over. (Opening the WALs first is not
+/// enough alone: two compactions in that window leave a pack whose tail is
+/// in a WAL that was never opened.)
 pub struct VaultReader<R> {
     pack: Option<PackReader<R>>,
     members: Option<R>,
@@ -408,8 +431,9 @@ impl<R: BlockReader> VaultReader<R> {
     }
 
     fn try_open<B: Blocks<Reader = R>>(blocks: &B) -> Result<Self> {
+        let listed = numbered(blocks, WAL_PREFIX, WAL_SUFFIX)?;
         let mut wals = Vec::new();
-        for n in numbered(blocks, WAL_PREFIX, WAL_SUFFIX)? {
+        for &n in &listed {
             wals.push((n, blocks.open_read(&names::wal_log(n))?));
         }
         let members = match blocks.open_read(MEMBERS_LOG) {
@@ -430,11 +454,24 @@ impl<R: BlockReader> VaultReader<R> {
                 Err(err) => return Err(err),
             }
         }
+        // A compaction moved the WALs while the handles were being taken:
+        // the pack may be newer than them, its tail in a WAL not held. Not
+        // found, as a WAL deleted before it was opened is, so `open` starts
+        // over.
+        let now = numbered(blocks, WAL_PREFIX, WAL_SUFFIX)?;
+        if now != listed {
+            let moved = listed
+                .iter()
+                .find(|n| !now.contains(n))
+                .or_else(|| now.iter().find(|n| !listed.contains(n)));
+            return Err(Error::not_found(&names::wal_log(
+                moved.copied().unwrap_or_default(),
+            )));
+        }
         // The same refusal the writer makes: an empty snapshot would hide a
         // pack the compaction committed to behind a WAL that still exists.
-        let wal_generations: Vec<u64> = wals.iter().map(|(n, _)| *n).collect();
         if pack.is_none()
-            && let Some(newest_pack) = missing_base(&generations, &wal_generations)
+            && let Some(newest_pack) = missing_base(&generations, &listed)
         {
             return Err(Error::corrupt_pack(
                 &names::gen_pack(newest_pack),

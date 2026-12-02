@@ -32,9 +32,21 @@ enum Fate {
     Crash(Option<usize>),
 }
 
+/// One file's bytes, shared with every reader that has it open: a reader
+/// sees the file grow, and still has the bytes once the name is deleted.
+type File = Arc<Mutex<Vec<u8>>>;
+
+fn bytes(file: &File) -> MutexGuard<'_, Vec<u8>> {
+    file.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn new_file(data: &[u8]) -> File {
+    Arc::new(Mutex::new(data.to_vec()))
+}
+
 #[derive(Default)]
 struct Inner {
-    files: BTreeMap<String, Arc<Vec<u8>>>,
+    files: BTreeMap<String, File>,
     locked: bool,
     crashed: bool,
     ops: u64,
@@ -100,39 +112,44 @@ impl MemBlocks {
     /// The bytes that survived, as a new instance with no lock held, no
     /// faults planned and fresh counters.
     pub fn reboot(&self) -> MemBlocks {
-        let files = self.lock().files.clone();
+        let files = self
+            .lock()
+            .files
+            .iter()
+            .map(|(name, file)| (name.clone(), new_file(&bytes(file))))
+            .collect();
         let fresh = MemBlocks::new();
         fresh.lock().files = files;
         fresh
     }
 
     pub fn file(&self, name: &str) -> Option<Vec<u8>> {
-        self.lock().files.get(name).map(|bytes| bytes.to_vec())
+        self.lock().files.get(name).map(|file| bytes(file).clone())
     }
 
     pub fn names(&self) -> Vec<String> {
         self.lock().files.keys().cloned().collect()
     }
 
-    /// Replaces a file's bytes outside the W1 rules, to stage damage.
-    pub fn put_raw(&self, name: &str, bytes: &[u8]) {
-        self.lock()
-            .files
-            .insert(name.to_owned(), Arc::new(bytes.to_vec()));
+    /// Replaces a file outside the W1 rules, to stage damage: a new file
+    /// under the name, which a reader of the old one doesn't see.
+    pub fn put_raw(&self, name: &str, data: &[u8]) {
+        self.lock().files.insert(name.to_owned(), new_file(data));
     }
 
     /// Removes a file outside the W1 rules, to stage damage.
     pub fn remove_raw(&self, name: &str) -> Option<Vec<u8>> {
-        self.lock().files.remove(name).map(|bytes| bytes.to_vec())
+        self.lock()
+            .files
+            .remove(name)
+            .map(|file| bytes(&file).clone())
     }
 
     /// Flips one bit of a file in place, to stage damage.
     pub fn flip_bit(&self, name: &str, offset: usize, bit: u8) {
-        let mut inner = self.lock();
-        if let Some(byte) = inner
-            .files
-            .get_mut(name)
-            .and_then(|f| Arc::make_mut(f).get_mut(offset))
+        let inner = self.lock();
+        if let Some(file) = inner.files.get(name)
+            && let Some(byte) = bytes(file).get_mut(offset)
         {
             *byte ^= 1 << (bit & 7);
         }
@@ -148,7 +165,7 @@ impl Blocks for MemBlocks {
     type Reader = MemReader;
     type Lock = MemLock;
 
-    fn create_new(&self, name: &str, bytes: &[u8]) -> Result<()> {
+    fn create_new(&self, name: &str, data: &[u8]) -> Result<()> {
         check_name(name)?;
         let mut inner = self.lock();
         inner.alive()?;
@@ -159,33 +176,33 @@ impl Blocks for MemBlocks {
         }
         match inner.step()? {
             Fate::Whole => {
-                inner
-                    .files
-                    .insert(name.to_owned(), Arc::new(bytes.to_vec()));
+                inner.files.insert(name.to_owned(), new_file(data));
                 Ok(())
             }
             Fate::Crash(keep) => {
                 if let Some(n) = keep {
-                    let landed = bytes[..n.min(bytes.len())].to_vec();
-                    inner.files.insert(name.to_owned(), Arc::new(landed));
+                    let landed = &data[..n.min(data.len())];
+                    inner.files.insert(name.to_owned(), new_file(landed));
                 }
                 Err(Error::Crashed)
             }
         }
     }
 
-    fn append_sync(&self, name: &str, bytes: &[u8]) -> Result<u64> {
+    fn append_sync(&self, name: &str, data: &[u8]) -> Result<u64> {
         check_name(name)?;
         let mut inner = self.lock();
         let fate = inner.step()?;
         let landed = match fate {
-            Fate::Whole => bytes,
+            Fate::Whole => data,
             Fate::Crash(None) => return Err(Error::Crashed),
-            Fate::Crash(Some(n)) => &bytes[..n.min(bytes.len())],
+            Fate::Crash(Some(n)) => &data[..n.min(data.len())],
         };
-        let file = inner.files.entry(name.to_owned()).or_default();
+        // In place, under the readers that have the file open.
+        let mut file = bytes(inner.files.entry(name.to_owned()).or_default());
         let offset = file.len() as u64;
-        Arc::make_mut(file).extend_from_slice(landed);
+        file.extend_from_slice(landed);
+        drop(file);
         match fate {
             Fate::Whole => Ok(offset),
             Fate::Crash(_) => Err(Error::Crashed),
@@ -243,8 +260,8 @@ impl Blocks for MemBlocks {
         let current = inner
             .files
             .get(name)
-            .ok_or_else(|| Error::not_found(name))?
-            .len();
+            .map(|file| bytes(file).len())
+            .ok_or_else(|| Error::not_found(name))?;
         let keep = usize::try_from(len).ok().filter(|&keep| keep <= current);
         let Some(keep) = keep else {
             return Err(Error::InvalidTruncate {
@@ -256,8 +273,8 @@ impl Blocks for MemBlocks {
         if let Fate::Crash(None) = fate {
             return Err(Error::Crashed);
         }
-        if let Some(file) = inner.files.get_mut(name) {
-            Arc::make_mut(file).truncate(keep);
+        if let Some(file) = inner.files.get(name) {
+            bytes(file).truncate(keep);
         }
         match fate {
             Fate::Whole => Ok(()),
@@ -289,11 +306,13 @@ impl Drop for MemLock {
     }
 }
 
-/// A snapshot of one file as it was when opened, like an open handle on an
-/// immutable file. Every read is logged ([`MemBlocks::take_reads`]).
+/// An open handle on one file, as [`super::BlockReader`] says and as a file
+/// system's is: it reads the file as it is now, appends made since it was
+/// opened included, and goes on reading a file deleted since. Every read is
+/// logged ([`MemBlocks::take_reads`]).
 pub struct MemReader {
     name: String,
-    data: Arc<Vec<u8>>,
+    data: File,
     blocks: MemBlocks,
 }
 
@@ -309,17 +328,18 @@ impl MemReader {
 
 impl BlockReader for MemReader {
     fn size(&self) -> Result<u64> {
-        Ok(self.data.len() as u64)
+        Ok(bytes(&self.data).len() as u64)
     }
 
     fn read_range(&self, offset: u64, len: usize) -> Result<Vec<u8>> {
-        let bytes = slice(&self.name, &self.data, offset, len)?.to_vec();
+        let read = slice(&self.name, &bytes(&self.data), offset, len)?.to_vec();
         self.log(offset, len as u64);
-        Ok(bytes)
+        Ok(read)
     }
 
     fn read_all(&self) -> Result<Vec<u8>> {
-        self.log(0, self.data.len() as u64);
-        Ok(self.data.to_vec())
+        let read = bytes(&self.data).clone();
+        self.log(0, read.len() as u64);
+        Ok(read)
     }
 }

@@ -198,8 +198,10 @@ fn a_failed_partial_append_leaves_nothing_behind_for_the_retry() {
     let expected: Vec<Vec<u8>> = [0, 1, 2, 99].into_iter().map(frame).collect();
     let reader = VaultReader::open(&FsBlocks::open(&root).unwrap()).unwrap();
     assert_eq!(reader.wal().unwrap(), expected);
-    let (_, loaded) = VaultDir::open(FsBlocks::open(&root).unwrap()).unwrap();
-    assert_eq!(loaded.wal, expected);
+    // The writer's open leaves them as they are.
+    let (vault, _) = VaultDir::open(FsBlocks::open(&root).unwrap()).unwrap();
+    let reader = VaultReader::open(vault.blocks()).unwrap();
+    assert_eq!(reader.wal().unwrap(), expected);
 }
 
 /// A link where a vault's name belongs is someone else's file: never read,

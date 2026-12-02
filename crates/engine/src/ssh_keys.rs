@@ -16,6 +16,14 @@ use ssh_key::rand_core::UnwrapErr;
 use ssh_key::{Algorithm, EcdsaCurve, HashAlg, LineEnding, Mpint, PrivateKey};
 use zeroize::Zeroizing;
 
+/// Whether `name` is the private half of the SSH key `item`: its private
+/// key, or the passphrase that opens it. Listing an item withholds both, and
+/// a host asks the user before either leaves by any other door
+/// (`docs/touch-id.md`).
+pub fn private(item: &deadbolt_core::Item, name: &str) -> bool {
+    item.kind == "ssh" && matches!(name, "private-key" | "passphrase")
+}
+
 /// Key algorithms Deadbolt generates for new `ssh` items.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyKind {

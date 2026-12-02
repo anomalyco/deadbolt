@@ -58,9 +58,25 @@ fn item(s: &Engine, vault: VaultId, query: &str) -> Result<Item> {
     held.item(id).ok_or_else(missing)
 }
 
+/// A value a reference names, and whether a host must ask the user before
+/// it leaves.
+#[derive(Debug)]
+pub struct Found {
+    pub secret: ResolvedSecret,
+    /// The private half of an SSH key ([`crate::ssh_keys::private`]): the
+    /// same value `ItemGet` withholds without `ssh_private`.
+    pub ssh_private: bool,
+}
+
 /// The value `reference` names at `now`: a one-time password field gives
 /// its current code, never its secret.
 pub fn find(s: &Engine, reference: &Reference, now: Duration) -> Result<ResolvedSecret> {
+    lookup(s, reference, now).map(|found| found.secret)
+}
+
+/// [`find`], saying too whether the value is an SSH key's private half, so
+/// a host that asks before exporting one decides from the very item it read.
+pub fn lookup(s: &Engine, reference: &Reference, now: Duration) -> Result<Found> {
     let vault = s.resolve(reference.vault.as_deref())?;
     let item = item(s, vault, &reference.item)?;
     let title = label(&item);
@@ -95,13 +111,16 @@ pub fn find(s: &Engine, reference: &Reference, now: Duration) -> Result<Resolved
     if value.is_empty() {
         bail!("{title} › {} is empty", reference.field);
     }
-    Ok(ResolvedSecret {
-        vault: s.vault(&vault).name().into(),
-        item: item.id.to_string(),
-        title,
-        field: reference.field.clone(),
-        value: Secret::from(value),
-        file: field.kind == FieldType::File,
+    Ok(Found {
+        ssh_private: crate::ssh_keys::private(&item, &reference.field),
+        secret: ResolvedSecret {
+            vault: s.vault(&vault).name().into(),
+            item: item.id.to_string(),
+            title,
+            field: reference.field.clone(),
+            value: Secret::from(value),
+            file: field.kind == FieldType::File,
+        },
     })
 }
 

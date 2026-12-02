@@ -426,6 +426,82 @@ fn a_set_removes_its_unset_fields_in_the_same_entry() {
     assert_eq!(s.vault(&vault).frames().count(), before + 2);
 }
 
+/// `unset` is the same edit as a `set` that unsets the field: removing an
+/// SSH key's comment re-derives the public key that carried it, where it
+/// used to leave the old comment on the key for good. A field the item
+/// doesn't have is still an error.
+#[test]
+fn unsetting_an_ssh_comment_rederives_the_public_key() {
+    let mut s = loaded();
+    let key = crate::ssh_keys::generate(crate::ssh_keys::KeyKind::Ed25519, None).unwrap();
+    let fields = vec![
+        input("private-key", &key.private_key),
+        input("comment", "me@laptop"),
+    ];
+    let id = create(&mut s, None, "ssh", Some("Deploy".into()), fields)
+        .unwrap()
+        .id;
+    let query = [id];
+    let value = |s: &Engine, name: &str| -> Option<String> {
+        get(s, None, &query, false, false, &[], false)
+            .unwrap()
+            .fields
+            .into_iter()
+            .find(|f| f.name == name)
+            .map(|f| f.value.clone())
+    };
+    let fingerprint = value(&s, "fingerprint").unwrap();
+    assert_eq!(fingerprint, key.fingerprint);
+    assert!(value(&s, "public-key").unwrap().ends_with(" me@laptop"));
+
+    let by_set = {
+        let mut other = loaded();
+        let fields = vec![
+            input("private-key", &key.private_key),
+            input("comment", "me@laptop"),
+        ];
+        let id = create(&mut other, None, "ssh", None, fields).unwrap().id;
+        let query = [id];
+        set(&mut other, None, &query, vec![], None, &["comment".into()]).unwrap();
+        get(&other, None, &query, false, false, &[], false)
+            .unwrap()
+            .fields
+            .into_iter()
+            .find(|f| f.name == "public-key")
+            .map(|f| f.value.clone())
+    };
+
+    unset(&mut s, None, &query, "comment").unwrap();
+    assert_eq!(value(&s, "comment"), None);
+    let public = value(&s, "public-key").unwrap();
+    assert!(!public.contains("me@laptop"), "{public}");
+    assert_eq!(Some(public), by_set, "unset and set agree");
+    assert_eq!(value(&s, "fingerprint"), Some(fingerprint));
+
+    let error = unset(&mut s, None, &query, "comment").unwrap_err();
+    assert!(
+        error.to_string().contains("has no field comment"),
+        "{error}"
+    );
+}
+
+/// Removing a login's password clears when it last changed, as it did
+/// before `unset` shared `set`'s edit.
+#[test]
+fn unsetting_a_password_still_writes_one_entry() {
+    let mut s = loaded();
+    let fields = vec![input("password", "pw-1"), input("notes", "n")];
+    let id = create(&mut s, None, "login", None, fields).unwrap().id;
+    let vault = s.resolve(None).unwrap();
+    let before = s.vault(&vault).frames().count();
+    let query = [id];
+    unset(&mut s, None, &query, "password").unwrap();
+    assert_eq!(s.vault(&vault).frames().count(), before + 1);
+    let item = get(&s, None, &query, false, false, &[], false).unwrap();
+    let names: Vec<&str> = item.fields.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(names, ["notes"]);
+}
+
 /// An edit that empties a field another device already removed still
 /// saves, and only its other changes are written. A name the item could
 /// never have, or a required field, is still refused.

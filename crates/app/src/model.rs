@@ -236,7 +236,8 @@ impl App {
                 }
             }
             Done::Status(Some(status)) => self.on_status(status, tx),
-            Done::Connected(Err(failure)) => self.show(Screen::Failed(failure.message)),
+            // As a daemon that stopped: nothing read from it stays up.
+            Done::Connected(Err(failure)) => self.fail(failure.message, tx),
             Done::Status(None) => self.fail("The daemon stopped.".into(), tx),
             Done::Unlocked(result) => self.on_unlocked(result, tx),
             // DELETABLE(v1-migrate)

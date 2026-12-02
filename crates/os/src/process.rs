@@ -235,13 +235,33 @@ pub fn pids() -> Vec<u32> {
     }
 }
 
+/// Process `pid`, if it is still the one that started at `start`
+/// ([`BsdInfo::start`]) and hasn't already exited. Read just before asking
+/// it to end, so a pid handed to another process since is left alone; the
+/// check narrows that window to the moments between it and the ask, which
+/// nothing here can close.
+fn seen_pid(pid: u32, start: (u64, u64)) -> Option<libc::pid_t> {
+    // Pid 0 is no process to ask: to `kill` it names the caller's own
+    // process group.
+    if pid == 0 {
+        return None;
+    }
+    let info = bsd_info_state(pid).ok()?;
+    if info.start != start || info.status == ZOMBIE {
+        return None;
+    }
+    libc::pid_t::try_from(pid).ok()
+}
+
 /// Asks the app that is process `pid` to quit, as its Quit menu item does
 /// (`-[NSRunningApplication terminate]`): it gets to save, clear what it
-/// copied and say no. Whether the request was sent; `false` for a process
-/// that isn't an app Launch Services knows. That exact process, never
-/// another copy of the app with the same bundle id.
-pub fn request_quit_app(pid: u32) -> bool {
-    let Ok(pid) = libc::pid_t::try_from(pid) else {
+/// copied and say no. Only if it is still the process that started at
+/// `start` ([`BsdInfo::start`]): a pid handed to another app since is never
+/// asked. Whether the request was sent; `false` for a process that isn't an
+/// app Launch Services knows. That exact process, never another copy of the
+/// app with the same bundle id.
+pub fn request_quit_app(pid: u32, start: (u64, u64)) -> bool {
+    let Some(pid) = seen_pid(pid, start) else {
         return false;
     };
     objc2::rc::autoreleasepool(|_| {
@@ -254,15 +274,9 @@ pub fn request_quit_app(pid: u32) -> bool {
 /// at `start` ([`BsdInfo::start`]) and hasn't already exited: a pid handed
 /// to another process since is never signalled. Whether the signal went.
 pub fn terminate_pid(pid: u32, start: (u64, u64)) -> bool {
-    let Ok(info) = bsd_info_state(pid) else {
+    let Some(pid) = seen_pid(pid, start) else {
         return false;
     };
-    let Ok(pid) = libc::pid_t::try_from(pid) else {
-        return false;
-    };
-    if info.start != start || info.status == ZOMBIE {
-        return false;
-    }
     // SAFETY: `kill` takes a pid and a signal's number, and no memory.
     let sent = unsafe { libc::kill(pid, libc::SIGTERM) };
     sent == 0
@@ -436,11 +450,45 @@ mod tests {
             .arg("30")
             .spawn()
             .unwrap();
-        assert!(!request_quit_app(child.id()));
-        assert!(!request_quit_app(u32::MAX));
+        let start = bsd_info(child.id()).unwrap().start;
+        assert!(!request_quit_app(child.id(), start));
+        assert!(!request_quit_app(u32::MAX, start));
         assert_eq!(child.try_wait().unwrap(), None);
         child.kill().unwrap();
         child.wait().unwrap();
+    }
+
+    /// The start-time proof gates both ways of ending a process: a pid whose
+    /// process started at another time, or has exited, is nobody to ask.
+    #[test]
+    fn a_reused_or_exited_pid_is_not_the_process_that_was_seen() {
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let start = bsd_info(pid).unwrap().start;
+        assert_eq!(seen_pid(pid, start), libc::pid_t::try_from(pid).ok());
+        assert_eq!(seen_pid(pid, (start.0 + 1, start.1)), None);
+        assert_eq!(seen_pid(pid, (start.0, start.1 + 1)), None);
+        child.kill().unwrap();
+        // Killed but not yet reaped: a zombie is not a process to ask.
+        for _ in 0..200 {
+            if bsd_info(pid).is_none_or(|info| info.status == ZOMBIE) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(seen_pid(pid, start), None);
+        assert!(!request_quit_app(pid, start));
+        child.wait().unwrap();
+        assert_eq!(seen_pid(pid, start), None);
+        assert_eq!(seen_pid(u32::MAX, start), None);
+        // Pid 0 is never one, whatever start time comes with it: the
+        // kernel's own, where that can be read.
+        let kernel = bsd_info(0).map_or(start, |info| info.start);
+        assert_eq!(seen_pid(0, kernel), None);
+        assert!(!terminate_pid(0, kernel));
     }
 
     #[test]

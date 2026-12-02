@@ -141,23 +141,21 @@ extension DaemonCallError: Error {
         return false
     }
 
-    /// The daemon reported that the user dismissed its biometric prompt.
+    /// The daemon reported that the user dismissed its biometric prompt, or
+    /// left it unanswered: by its code, never by what the message says.
     public var isBiometricCancelled: Bool {
-        guard case let .daemonError(code, message) = self else {
+        guard case let .daemonError(code, _) = self else {
             return false
         }
-        return code == .cancelled || message.localizedCaseInsensitiveContains("cancelled")
+        return code == .cancelled
     }
 
     public var userFacingUnlockMessage: String {
         switch self {
         case let .daemonError(code, message):
-            if code == .rateLimited {
-                return message
-            }
-            if message.localizedCaseInsensitiveContains("passphrase")
-                || message.localizedCaseInsensitiveContains("decrypt")
-            {
+            // By the daemon's code. A message that merely mentions a
+            // passphrase (a back-off, a locked vault) is shown as it is.
+            if code == .wrongPassphrase {
                 return "That passphrase didn't unlock this device."
             }
             return message

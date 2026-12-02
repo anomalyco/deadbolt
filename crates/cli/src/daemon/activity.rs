@@ -258,6 +258,8 @@ impl Daemon {
 
     /// Exporting an SSH private key asks Touch ID each time, when it is on,
     /// for anyone but the app; anything else gets no further check here.
+    /// This is `ItemGet`'s door; `Resolve` names fields, so it asks from
+    /// the fields it found ([`Daemon::resolve`]).
     async fn verify_ssh_export(
         &self,
         caller: &CallerInfo,
@@ -274,7 +276,7 @@ impl Daemon {
         else {
             return Ok(());
         };
-        if !ssh_private || caller.class == CallerClass::App || !self.can_verify() {
+        if !ssh_private || !self.asks_before_ssh_export(caller) {
             return Ok(());
         }
         let Some(title) = self.with(|s| {
@@ -286,6 +288,23 @@ impl Daemon {
         else {
             return Ok(());
         };
+        self.confirm_ssh_export(caller, conv, &title).await
+    }
+
+    /// Whether `caller` is asked each time an SSH key's private half leaves
+    /// for it: anyone but the app, while Touch ID is on (`docs/touch-id.md`).
+    pub(super) fn asks_before_ssh_export(&self, caller: &CallerInfo) -> bool {
+        caller.class != CallerClass::App && self.can_verify()
+    }
+
+    /// The Touch ID prompt for exporting the SSH private key of `title` to
+    /// `caller`: an error unless the user agrees.
+    pub(super) async fn confirm_ssh_export(
+        &self,
+        caller: &CallerInfo,
+        conv: &Conversation,
+        title: &str,
+    ) -> Result<()> {
         let reason = format!(
             "export the SSH private key of {title} ({})",
             clean_label(&caller.label)
