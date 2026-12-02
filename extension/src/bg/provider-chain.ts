@@ -18,6 +18,15 @@ export const PROVIDER_CHAIN_ACTIONS = 8
 const HOP_MS = 20_000
 const MAX_HOPS = 2
 
+/**
+ * How a chain ended: signed in (the only end that links the site to its
+ * provider, see end), or stopped, with what the page's status line says.
+ * Typed, so changing the words shown can't change what a sign-in persists.
+ */
+type ChainEnd = { kind: "signed-in" } | { kind: "stopped"; label: string }
+const SIGNED_IN: ChainEnd = { kind: "signed-in" }
+const STOPPED: ChainEnd = { kind: "stopped", label: "" }
+const stopped = (label: string): ChainEnd => ({ kind: "stopped", label })
 const NEEDS = { consent: "Review access", phone: "Approve on your phone", sms: "Enter your code", "security-key": "Use your security key", captcha: "Complete the verification", unknown: "", choose: "Choose your account" }
 
 interface Chain {
@@ -132,14 +141,15 @@ export class ProviderChain {
     for (const tab of this.generations.keys()) this.generations.set(tab, this.generations.get(tab)! + 1)
     for (const s of this.chains) this.end(s)
   }
-  private end(s: Chain, label = "") {
+  private end(s: Chain, how: ChainEnd = STOPPED) {
+    const label = how.kind === "signed-in" ? "Signed in" : how.label
     if (!this.chains.delete(s)) return
     clearTimeout(s.timer)
     s.stop.abort()
     this.linked.end(s.home.tabId)
     if (s.popup !== undefined) this.linked.end(s.popup)
     // Linked only after a sign-in that went through the provider and came back home from it.
-    if (label === "Signed in" && s.link && s.returnedHome) void this.link(s, s.link).catch(() => {})
+    if (how.kind === "signed-in" && s.link && s.returnedHome) void this.link(s, s.link).catch(() => {})
     for (const tab of new Set([s.home.tabId, s.tab])) void topTarget(tab).then(({ target }) => {
       if (target && this.allowed(s, target.origin)) void sendToFrame(target, { type: "db:provider-status", session: s.id, label, done: true })
     })
@@ -209,7 +219,7 @@ export class ProviderChain {
         if (target.origin !== s.home.origin) return this.end(s)
         await sendToFrame(target, { type: "db:provider-status", session: s.id, label: `Signing in with ${s.provider.name}…` })
         const facts = await sendToFrame<AuthReport>(target, { type: "db:auth-probe", fresh: true })
-        if (facts && authState(facts) === "signed-in" && !facts.challenge && !facts.uncertain) this.end(s, "Signed in")
+        if (facts && authState(facts) === "signed-in" && !facts.challenge && !facts.uncertain) this.end(s, SIGNED_IN)
         else if (facts && (facts.loginForm || facts.challenge || facts.entry)) this.end(s)
         return
       }
@@ -230,8 +240,8 @@ export class ProviderChain {
         s.chose = true
         return void (await sendToFrame(target, { type: "db:provider-status", session: s.id, label: NEEDS.choose, hold: true }))
       }
-      if (!report || report.kind === "stop") return this.end(s, NEEDS[report?.reason ?? "unknown"])
-      if (report.kind === "success") { if (target.origin === s.home.origin) this.end(s, "Signed in"); return }
+      if (!report || report.kind === "stop") return this.end(s, stopped(NEEDS[report?.reason ?? "unknown"]))
+      if (report.kind === "success") { if (target.origin === s.home.origin) this.end(s, SIGNED_IN); return }
       // Email-first, with no provider button at all: a linked chain's
       // account name goes, once, with the automatic session's checks; the
       // next step is asked again. Never for a provider account the site
@@ -444,7 +454,7 @@ export class ProviderChain {
     const s = this.chain(tab)
     if (!s || tab !== s.home.tabId || s.phase !== "return") return
     const { target } = await topTarget(tab)
-    if (target?.origin === s.home.origin && this.live(s)) this.end(s, "Signed in")
+    if (target?.origin === s.home.origin && this.live(s)) this.end(s, SIGNED_IN)
   }
 }
 
