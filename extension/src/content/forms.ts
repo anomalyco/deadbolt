@@ -249,9 +249,10 @@ function resolveParts(found: Candidate[], graph: FormGraph) {
   }
   // Years still to come are never a birthday's: those first, so a month beside one knows it.
   for (const c of found) if (!c.role && kinds.get(c) === "future-year") resolve(c, inCard(c))
-  // Beside a birthday's day or year that has no month yet, a month or year is the birthday's, unless an
-  // expiry's part still without its other is nearer. Not beside one in a group that names the birth
-  // date: its parts are all in the group, and what's outside is something else's.
+  // Right beside a birthday's day or year that still lacks the part this one would be (its month, or
+  // its year), a month or year is the birthday's, unless it's right beside an expiry's part still
+  // without its other. Not beside one in a group that names the birth date: its parts are all in the
+  // group, and what's outside is something else's.
   const birthdayNear = (i: number) => {
     const at = (j: number) => {
       const n = found[j]
@@ -259,15 +260,16 @@ function resolveParts(found: Candidate[], graph: FormGraph) {
     }
     const without = (j: number, role: FormRole, reach: number[]) => !reach.some((d) => at(j + d) === role)
     const near = (want: (j: number, role: FormRole) => boolean) =>
-      [1, 2].find((d) =>
-        [i - d, i + d].some((j) => {
-          const role = at(j)
-          return !!role && want(j, role)
-        }),
-      )
-    const bday = near((j, r) => (r === "bday-day" || r === "bday-year") && without(j, "bday-month", [-2, -1, 1, 2]))
-    const expiry = near((j, r) => (r === "cc-exp-year" && without(j, "cc-exp-month", [-1, 1])) || (r === "cc-exp-month" && without(j, "cc-exp-year", [-1, 1])))
-    return bday !== undefined && (expiry === undefined || expiry >= bday)
+      [i - 1, i + 1].some((j) => {
+        const role = at(j)
+        return !!role && want(j, role)
+      })
+    const text = found[i].display + found[i].code
+    const part = kinds.get(found[i]) !== "month" && !MONTH.test(text) && YEAR.test(text) ? "bday-year" : "bday-month"
+    return (
+      near((j, r) => (r === "bday-day" || r === "bday-year") && without(j, part, [-2, -1, 0, 1, 2])) &&
+      !near((j, r) => (r === "cc-exp-year" && without(j, "cc-exp-month", [-1, 1])) || (r === "cc-exp-month" && without(j, "cc-exp-year", [-1, 1])))
+    )
   }
   found.forEach((c, i) => {
     if (!c.role) resolve(c, inCard(c) && !birthdayNear(i))

@@ -140,8 +140,8 @@ export const fillCheck = (kind: FormKind, ours?: Element | null) => (el: FormCon
  */
 const approveCheck = (kind: FormKind, ours?: Element | null, cardGate = false) => (el: FormControl) => (kind === "identity" ? onScreen(el, ours, true) : fillable(el, ours, true, cardGate))
 
-/** A select with nothing to choose yet: disabled, or only placeholder options (no value). */
-const unloaded = (el: FormControl) => el instanceof HTMLSelectElement && (el.disabled || !Array.from(el.options).some((o) => o.value))
+/** A field the page hasn't opened yet: disabled, or a select with only placeholder options (no value). */
+const unloaded = (el: FormControl) => el.disabled || (el instanceof HTMLSelectElement && !Array.from(el.options).some((o) => o.value))
 
 /**
  * A state select beside a country that doesn't list the identity's region
@@ -237,7 +237,7 @@ async function fillAll(fields: FormField[], given: FormValues, check: (el: FormC
     }
     done.add(f)
     // A field the page has disabled, or a select with nothing to choose yet, waits for the fields before it (its country, its card type) to open it.
-    if (f.el.disabled || unloaded(f.el)) {
+    if (unloaded(f.el)) {
       later.push(f)
       continue
     }
@@ -276,8 +276,8 @@ async function fillAll(fields: FormField[], given: FormValues, check: (el: FormC
   for (const f of filled.length ? later : []) {
     // No country chosen, no list to wait for: a state the select doesn't have is left alone at once.
     if (onCountry.has(f) && !filled.includes("country")) continue
-    while ((f.el.disabled || unloaded(f.el) || valueFor(roleOf(f), f.el, values) === undefined) && Date.now() < until) await sleep(100)
-    if (f.el.disabled || unloaded(f.el)) continue
+    while ((unloaded(f.el) || valueFor(roleOf(f), f.el, values) === undefined) && Date.now() < until) await sleep(100)
+    if (unloaded(f.el)) continue
     const value = valueFor(roleOf(f), f.el, values)
     if (!value || !ok([f])(f.el)) continue
     if (!(f.el instanceof HTMLSelectElement) && (await typedByUser(f.el, f.el.value))) continue
