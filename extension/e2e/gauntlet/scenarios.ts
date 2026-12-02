@@ -148,7 +148,7 @@ export function gauntletScenarios<R extends GauntletRun>(h: Harness<R>): { scena
     const end = Date.now() + timeout
     while (Date.now() < end) {
       const frames = await run.worker
-        .evaluate(({ p, from }) => new Set((globalThis as unknown as { __seen: string[] }).__seen.slice(from).filter((s) => s.startsWith("db:forms-page@") && !s.startsWith("db:forms-page@0:") && s.endsWith(p)).map((s) => s.split(":")[1])).size, { p: path, from })
+        .evaluate(({ p, from }) => new Set((globalThis as unknown as { __seen: string[] }).__seen.slice(from).flatMap((s) => (s.endsWith(p) ? (/^db:forms-page@([1-9]\d*):/.exec(s)?.[1] ?? []) : []))).size, { p: path, from })
         .catch(() => 0)
       if (frames >= count) return true
       await sleep(100)
@@ -786,13 +786,14 @@ export function gauntletScenarios<R extends GauntletRun>(h: Harness<R>): { scena
     "braintree-split-frames": async (c) => {
       const slug = "braintree-split-frames"
       const frameOf = (host: string, field: string) => wait(`the ${field} frame loads`, () => c.page.frames().find((f) => f.url().includes(host) && f.url().includes(`/pci-frame?field=${field}`)))
-      /** The page, loaded afresh: its three hosted fields, reported, and the other site's frame. */
+      /** The page, loaded afresh: its three hosted fields and the other site's frame, all four reported. */
       const load = async () => {
         const from = await seenCount(c.run)
         await c.page.goto(g(slug))
         const [number, expiry, cvv, partner] = await Promise.all([frameOf("braintreegateway.test", "number"), frameOf("braintreegateway.test", "expiry"), frameOf("braintreegateway.test", "cvv"), frameOf("evilpay.test", "number")])
         if (!number || !expiry || !cvv || !partner) return null
-        await framesReported(c.run, "/gauntlet/pci-frame", 3, from)
+        // All four, or the other site's report could stand in for a hosted field's still to come.
+        if (!(await framesReported(c.run, "/gauntlet/pci-frame", 4, from))) return null
         return { number, expiry, cvv, partner }
       }
       const hosted = async (f: { number: Frame; expiry: Frame; cvv: Frame }) => [await value(f.number, "#credit-card-number"), await value(f.expiry, "#expiration"), await value(f.cvv, "#cvv")]
