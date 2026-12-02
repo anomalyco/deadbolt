@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use crate::support::*;
-use deadbolt_net::{Error, NodeConfig, SyncOutcome};
+use deadbolt_net::{Error, NodeConfig, Refusal, SyncOutcome};
 use tokio::sync::Notify;
 
 #[tokio::test(flavor = "multi_thread")]
@@ -332,7 +332,7 @@ async fn inbound_connections_per_peer_are_bounded() {
     let extra = within(b.node.connect(a.node.addr())).await.unwrap();
     let result = within(extra.sync()).await;
     assert!(
-        matches!(&result, Err(Error::Rejected(r)) if r == "too many connections"),
+        matches!(&result, Err(Error::Rejected(Refusal::Busy))),
         "{result:?}"
     );
 
@@ -376,7 +376,7 @@ async fn inbound_connections_in_total_are_bounded() {
     let extra = within(c.node.connect(b.node.addr())).await.unwrap();
     let result = within(extra.sync()).await;
     assert!(
-        matches!(&result, Err(Error::Rejected(r)) if r == "too many connections"),
+        matches!(&result, Err(Error::Rejected(Refusal::Busy))),
         "{result:?}"
     );
 

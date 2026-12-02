@@ -27,7 +27,7 @@ use zeroize::Zeroizing;
 
 use crate::{
     Membership, PAIR_ALPN, PeerId, Rendezvous, SYNC_ALPN,
-    error::{Error, Result, close},
+    error::{Error, PAIRING_USED_REASON, Refusal, Result, close, refuse},
     fmt_id,
     sync::{
         DynSyncHandler, INBOUND_SYNC_TIMEOUT, SyncConnection, SyncHandler, SyncOutcome, serve_sync,
@@ -359,7 +359,7 @@ impl Node {
                 self.inner.gate.check_dial(&peer.id)?;
                 if refused(&err) {
                     // The peer or its QUIC stack refused admission: retry, not unreachable.
-                    return Err(Error::Rejected(BUSY_REASON.into()));
+                    return Err(Error::Rejected(Refusal::Busy));
                 }
                 // The peer closed the dial with a code (`NOT_MEMBER`, a
                 // protocol refusal, a reset): report what it said, as a
@@ -403,9 +403,6 @@ impl Node {
         self.inner.accept_task.0.abort();
     }
 }
-
-/// Why a sync connection over a peer's inbound limits was turned away.
-const BUSY_REASON: &str = "too many connections";
 
 /// The connection error a failed dial carries, if it has one: the peer's
 /// close, a reset, or the transport's own.
@@ -497,13 +494,13 @@ async fn accept_loop(
                     match conn.alpn() {
                         SYNC_ALPN => {
                             let Ok(_permit) = syncs.try_acquire_owned() else {
-                                conn.close(close::BUSY, BUSY_REASON.as_bytes());
+                                refuse(&conn, Refusal::Busy);
                                 return;
                             };
                             let peer = *conn.remote_id().as_bytes();
                             let Some(_slot) = gate.claim_inbound(peer, per_peer) else {
                                 debug!(peer = %fmt_id(&peer), "refusing sync connection: too many open");
-                                conn.close(close::BUSY, BUSY_REASON.as_bytes());
+                                refuse(&conn, Refusal::Busy);
                                 return;
                             };
                             serve_sync(conn, handler, max_frame_len, session_timeout).await;
@@ -514,7 +511,7 @@ async fn accept_loop(
                                     warn!("dropping pairing connection: {err}");
                                     let (mpsc::error::TrySendError::Full(conn)
                                     | mpsc::error::TrySendError::Closed(conn)) = err;
-                                    conn.close(close::PAIRING_UNAVAILABLE, b"busy");
+                                    refuse(&conn, Refusal::PairingBusy);
                                 }
                             }
                             Err((code, reason)) => conn.close(code, reason),
@@ -595,9 +592,9 @@ impl GateState {
         if self.pairing.as_ref().is_some_and(PairingSlot::open) {
             None
         } else if self.used {
-            Some((close::PAIRING_USED, b"code already used"))
+            Some((close::PAIRING_USED, PAIRING_USED_REASON))
         } else {
-            Some((close::PAIRING_UNAVAILABLE, b"not pairing"))
+            Some(Refusal::NotPairing.close())
         }
     }
 }
@@ -761,7 +758,7 @@ impl Gate {
                 .pairing
                 .as_ref()
                 .map(|s| s.tx.clone())
-                .ok_or((close::PAIRING_UNAVAILABLE, &b"not pairing"[..])),
+                .ok_or(Refusal::NotPairing.close()),
             Some(refusal) => Err(refusal),
         }
     }
@@ -864,7 +861,7 @@ pub(crate) mod tests {
             conn.closed().await;
             assert!(matches!(
                 crate::error::from_conn(&conn, Error::Timeout),
-                Error::Rejected(_)
+                Error::Rejected(Refusal::NotPairing)
             ));
         }
     }
@@ -908,7 +905,7 @@ pub(crate) mod tests {
         })
         .await
         .unwrap();
-        assert!(matches!(result, Err(Error::Rejected(r)) if r == BUSY_REASON));
+        assert!(matches!(result, Err(Error::Rejected(Refusal::Busy))));
         server.close().await;
         client.shutdown().await;
     }

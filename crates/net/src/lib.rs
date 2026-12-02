@@ -27,7 +27,8 @@
 //! nothing), and a peer that already dropped the connection answers a later packet
 //! with a stateless reset, which loses the reason entirely. The reader gets
 //! [`Error::Remote`] with the handler's message; a connection the gate itself turned
-//! away is [`Error::MembershipRejected`].
+//! away is [`Error::MembershipRejected`], and one a peer had no room or no pairing for
+//! is [`Error::Rejected`] with the [`Refusal`] its close said.
 
 #[cfg(feature = "application")]
 pub mod application;
@@ -42,7 +43,7 @@ mod rendezvous;
 mod sync;
 
 pub use code::{CODE_WORDS, PairingCode};
-pub use error::{Error, HandlerError, Result};
+pub use error::{Error, HandlerError, Refusal, Result};
 #[cfg(feature = "sim")]
 pub use node::Gate as MembershipGate;
 pub use node::{
