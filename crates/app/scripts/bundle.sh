@@ -21,22 +21,35 @@ case "$version" in
   *) build=$(printf '%s\n' "${version%%-*}" | awk -F. '{ print ($1 * 10000) + ($2 * 100) + $3 }') ;;
 esac
 target=$(cargo +stable metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
+bundle_autofill=false
+if [[ ${DEADBOLT_BUNDLE_AUTOFILL:-} == 1 ]]; then
+  bundle_autofill=true
+elif [[ ${DEADBOLT_BUNDLE_AUTOFILL:-} == 0 ]]; then
+  bundle_autofill=false
+elif [[ -n ${DEADBOLT_AUTOFILL_PROVISION_PROFILE:-} || -z ${DEADBOLT_ENCLAVE_PREBUILT:-} ]]; then
+  bundle_autofill=true
+fi
+
 # Two programs from one build: the app, `deadbolt-ui`, as Contents/MacOS/Deadbolt
 # (signed as anomaly.deadbolt), and the headless CLI and daemon, `deadbolt`, as
 # Contents/Helpers/deadbolt (signed as anomaly.deadbolt.cli, deadbolt-client's
 # DAEMON_ID and the release's DEADBOLT_CLI_ID). The daemon tells the app from
-# the CLI by signature (and, ad hoc, by path). Both pin the same deadbolt-enclave. The same
-# build makes deadbolt-ffi's library, which build-autofill.sh links into
-# DeadboltAutoFill.appex.
+# the CLI by signature (and, ad hoc, by path). Both pin the same deadbolt-enclave. When
+# DeadboltAutoFill.appex is bundled, the same build also makes deadbolt-ffi's
+# library, which build-autofill.sh links into it.
+cargo_targets=(-p deadbolt-cli -p deadbolt-app --bin deadbolt --bin deadbolt-ui)
+if $bundle_autofill; then
+  cargo_targets+=(-p deadbolt-ffi --lib)
+fi
 if $universal; then
   for arch in aarch64 x86_64; do
-    cargo +stable build --release --locked -p deadbolt-cli -p deadbolt-app -p deadbolt-ffi --lib --bin deadbolt --bin deadbolt-ui --target "$arch-apple-darwin" -j 2
+    cargo +stable build --release --locked "${cargo_targets[@]}" --target "$arch-apple-darwin" -j 2
   done
   for bin in deadbolt deadbolt-ui deadbolt-enclave; do
     lipo -create "$target/aarch64-apple-darwin/release/$bin" "$target/x86_64-apple-darwin/release/$bin" -output "$scratch/$bin"
   done
 else
-  cargo +stable build --release --locked -p deadbolt-cli -p deadbolt-app -p deadbolt-ffi --lib --bin deadbolt --bin deadbolt-ui -j 2
+  cargo +stable build --release --locked "${cargo_targets[@]}" -j 2
   cp "$target/release/deadbolt" "$target/release/deadbolt-ui" "$target/release/deadbolt-enclave" "$scratch/"
 fi
 app="$scratch/Deadbolt.app"
@@ -71,14 +84,6 @@ for size in 16 32 128 256 512; do
 done
 iconutil -c icns "$scratch/Deadbolt.iconset" -o "$app/Contents/Resources/Deadbolt.icns"
 
-bundle_autofill=false
-if [[ ${DEADBOLT_BUNDLE_AUTOFILL:-} == 1 ]]; then
-  bundle_autofill=true
-elif [[ ${DEADBOLT_BUNDLE_AUTOFILL:-} == 0 ]]; then
-  bundle_autofill=false
-elif [[ -n ${DEADBOLT_AUTOFILL_PROVISION_PROFILE:-} || -z ${DEADBOLT_ENCLAVE_PREBUILT:-} ]]; then
-  bundle_autofill=true
-fi
 if $bundle_autofill; then
   autofill_flags=(--ffi-target-dir "$target")
   if $universal; then

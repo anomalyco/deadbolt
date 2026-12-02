@@ -85,7 +85,7 @@ for (const [name, scene] of scenes) {
         aggregate: (component: string) => component === "BorderLight" ? "glow" : undefined,
       })
       if (seen.borderLight) svgBorders = true
-      const lights = probe.sample(light, 1, cards)
+      const lights = probe.sample(light, cards)
       return { elements: [...walk.elements, ...lights.elements], channels: [...walk.channels, ...lights.channels] }
     },
   })

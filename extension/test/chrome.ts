@@ -168,26 +168,16 @@ function fakeIndexedDB(fake: FakeChrome) {
   }
   return {
     open(name: string) {
-      let aborted = false
       const req = {
         result: null as unknown,
         error: null as unknown,
         onupgradeneeded: null as null | (() => void),
         onsuccess: null as null | (() => void),
         onerror: null as null | (() => void),
-        // The version change: aborting it rolls a new database back to nothing, as IndexedDB does.
-        transaction: null as null | { abort: () => void },
       }
       queueMicrotask(() => {
         const fresh = !fake.idb[name]
         const stores = (fake.idb[name] ??= {})
-        if (fresh)
-          req.transaction = {
-            abort: () => {
-              aborted = true
-              delete fake.idb[name]
-            },
-          }
         req.result = {
           createObjectStore: (store: string) => (stores[store] ??= {}),
           transaction: (store: string) => ({
@@ -201,14 +191,8 @@ function fakeIndexedDB(fake: FakeChrome) {
               }
             },
           }),
-          close: () => {},
         }
         if (fresh) req.onupgradeneeded?.()
-        req.transaction = null
-        if (aborted) {
-          req.error = new DOMException("The upgrade was aborted.", "AbortError")
-          return req.onerror?.()
-        }
         req.onsuccess?.()
       })
       return req

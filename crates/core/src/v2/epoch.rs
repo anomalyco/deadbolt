@@ -552,7 +552,7 @@ impl EpochGraph {
     /// Epochs `recipient` can unlock, as far as `keyring` can check: direct wraps plus E5
     /// back-links already verified (so a pass over many recipients opens each back-link's
     /// X25519 secret once, and naming a recipient alone never proves delivery).
-    fn reachable_by_with_back(
+    fn reachable_by(
         &self,
         recipient: &DeviceId,
         keyring: &EpochKeyring,
@@ -596,7 +596,7 @@ impl EpochGraph {
 
         let mut per_recipient_reached: BTreeMap<DeviceId, BTreeSet<EpochId>> = eligible
             .iter()
-            .map(|&r| (r, self.reachable_by_with_back(&r, keyring, resolved, &back)))
+            .map(|&r| (r, self.reachable_by(&r, keyring, resolved, &back)))
             .collect();
 
         let mut plan: BTreeMap<EpochId, Vec<DeviceId>> = BTreeMap::new();
