@@ -130,10 +130,22 @@ pub struct Scan {
 /// Parses a whole log (W4).
 pub fn scan(file: &str, bytes: &[u8]) -> Result<Scan> {
     let mut records = Vec::new();
+    let (valid_len, torn) = walk(file, bytes, |payload| records.push(payload.to_vec()))?;
+    Ok(Scan {
+        records,
+        valid_len,
+        torn,
+    })
+}
+
+/// Walks a whole log (W4), handing `each` every complete record's payload.
+/// Returns the bytes up to the end of the last valid record, and whether
+/// what follows them is a torn, unacknowledged append.
+fn walk<'a>(file: &str, bytes: &'a [u8], mut each: impl FnMut(&'a [u8])) -> Result<(u64, bool)> {
     let mut at = 0;
     while at < bytes.len() {
         if let Some(end) = record_at(bytes, at) {
-            records.push(bytes[at + HEADER_LEN..end - CHK].to_vec());
+            each(&bytes[at + HEADER_LEN..end - CHK]);
             at = end;
             continue;
         }
@@ -143,17 +155,9 @@ pub fn scan(file: &str, bytes: &[u8]) -> Result<Scan> {
                 offset: at as u64,
             });
         }
-        return Ok(Scan {
-            records,
-            valid_len: at as u64,
-            torn: true,
-        });
+        return Ok((at as u64, true));
     }
-    Ok(Scan {
-        records,
-        valid_len: at as u64,
-        torn: false,
-    })
+    Ok((at as u64, false))
 }
 
 /// Whether valid records follow the bad record at `at`, which makes it
@@ -260,6 +264,22 @@ pub fn recover<B: Blocks>(blocks: &B, name: &str) -> Result<Vec<Vec<u8>>> {
         blocks.truncate_tail(name, scan.valid_len)?;
     }
     Ok(scan.records)
+}
+
+/// The writer's open of a log it may append to: cuts off a torn tail so the
+/// next append starts on a record boundary (W4), keeping no record. A
+/// missing log stays missing.
+pub fn cut_torn_tail<B: Blocks>(blocks: &B, name: &str) -> Result<()> {
+    let bytes = match blocks.read_all(name) {
+        Ok(bytes) => bytes,
+        Err(err) if err.is_not_found() => return Ok(()),
+        Err(err) => return Err(err),
+    };
+    let (valid_len, torn) = walk(name, &bytes, |_| {})?;
+    if torn {
+        blocks.truncate_tail(name, valid_len)?;
+    }
+    Ok(())
 }
 
 /// A lock-free reader's view (W6): every complete record. A torn tail, which

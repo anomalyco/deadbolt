@@ -8,7 +8,8 @@
 //! - **W2** [`Blocks::create_new`] and [`Blocks::append_sync`] return only
 //!   after the bytes are durable (`sync_all`, `F_FULLFSYNC` on Apple).
 //! - **W6** Reads take no lock. A [`Blocks::Reader`] is an open handle, so a
-//!   reader keeps reading a pack a compacting writer has since deleted.
+//!   reader keeps reading a pack a compacting writer has since deleted, and
+//!   sees a log grow.
 
 use crate::error::{Error, Result};
 
@@ -20,7 +21,11 @@ mod mem;
 pub use fs::{FsBlocks, FsLock, FsReader};
 pub use mem::{MemBlocks, MemLock, MemReader, ReadOp};
 
-/// An open, read-only handle on one file.
+/// An open, read-only handle on one file, not a copy of it: it reads what
+/// the file holds when asked, so it sees what a writer appended after it was
+/// opened, and it keeps reading a file a writer has since deleted. (A file's
+/// bytes never change under it except by growing at the end, and by the
+/// writer cutting a torn tail off a log on open.)
 pub trait BlockReader {
     fn size(&self) -> Result<u64>;
     /// Exactly `len` bytes at `offset`, or [`Error::OutOfRange`].

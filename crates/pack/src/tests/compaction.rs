@@ -1,12 +1,19 @@
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
 use super::{EPOCH_KEY, frame, logical, pack_input};
 use crate::blocks::{MemLock, MemReader};
-use crate::{Blocks, Error, MemBlocks, Result, VaultDir, VaultReader};
+use crate::{Blocks, Error, MemBlocks, Result, VaultDir, VaultReader, log};
 
 fn members() -> Vec<Vec<u8>> {
     vec![b"member-0".to_vec(), b"member-1".to_vec()]
+}
+
+/// Every WAL record on disk, oldest generation first, read the way a
+/// writer that wants the frames reads them: an open hands none back.
+fn wal_of<B: Blocks>(blocks: &B) -> Result<Vec<Vec<u8>>> {
+    VaultReader::open(blocks)?.wal()
 }
 
 /// A directory holding frames 0..9: with `compacted`, gen-1 covers 0..4,
@@ -41,7 +48,7 @@ fn base(compacted: bool) -> (MemBlocks, BTreeSet<Vec<u8>>) {
 /// carried into the new WAL.
 fn compact_all<B: Blocks + Clone>(blocks: &B) -> Result<()> {
     let (mut dir, loaded) = VaultDir::open(blocks.clone())?;
-    let all: Vec<Vec<u8>> = logical(loaded.pack.as_ref(), &loaded.wal)
+    let all: Vec<Vec<u8>> = logical(loaded.pack.as_ref(), &wal_of(blocks)?)
         .into_iter()
         .collect();
     let split = all.len().saturating_sub(2);
@@ -52,9 +59,13 @@ fn compact_all<B: Blocks + Clone>(blocks: &B) -> Result<()> {
 /// W3 opens exactly `expected`, for the writer and for a lock-free reader.
 fn check_open(blocks: &MemBlocks, expected: &BTreeSet<Vec<u8>>, ctx: &str) {
     let (dir, loaded) = VaultDir::open(blocks.clone()).unwrap_or_else(|err| panic!("{ctx}: {err}"));
-    assert_eq!(loaded.members, members(), "{ctx}");
     assert_eq!(
-        &logical(loaded.pack.as_ref(), &loaded.wal),
+        log::read(blocks, "members.log").unwrap(),
+        members(),
+        "{ctx}"
+    );
+    assert_eq!(
+        &logical(loaded.pack.as_ref(), &wal_of(blocks).unwrap()),
         expected,
         "{ctx}"
     );
@@ -242,9 +253,8 @@ fn a_failed_wal_write_does_not_wedge_the_next_compaction() {
     let (base, expected) = base(true);
     let blocks = FullDiskOnce::new(base.reboot(), "wal-2.log");
     let (mut dir, loaded) = VaultDir::open(blocks.clone()).unwrap();
-    let all: Vec<Vec<u8>> = logical(loaded.pack.as_ref(), &loaded.wal)
-        .into_iter()
-        .collect();
+    let wal = wal_of(&blocks).unwrap();
+    let all: Vec<Vec<u8>> = logical(loaded.pack.as_ref(), &wal).into_iter().collect();
     let split = all.len().saturating_sub(2);
     assert!(matches!(
         dir.compact(pack_input(&all[..split]), &EPOCH_KEY, &all[split..]),
@@ -282,18 +292,30 @@ fn a_reader_keeps_its_snapshot_while_the_writer_compacts() {
 }
 
 #[test]
-fn torn_tails_are_cut_on_open_in_every_log() {
+fn torn_tails_are_cut_before_a_log_is_appended_to() {
     let (blocks, expected) = base(true);
+    let whole: Vec<Vec<u8>> = ["members.log", "wal-1.log"]
+        .map(|name| blocks.file(name).unwrap())
+        .into();
     for name in ["members.log", "wal-1.log"] {
         let mut bytes = blocks.file(name).unwrap();
         bytes.extend_from_slice(&[9, 0, 0, 0, 1, 2]);
         blocks.put_raw(name, &bytes);
     }
     blocks.put_raw("activity-7.log", &[3, 0, 0]);
+    // The two logs the writer appends to, on open.
     let (dir, loaded) = VaultDir::open(blocks.clone()).unwrap();
-    assert_eq!(loaded.members, members());
-    assert_eq!(logical(loaded.pack.as_ref(), &loaded.wal), expected);
-    assert_eq!(blocks.file("activity-7.log").unwrap(), b"");
+    assert_eq!(
+        whole,
+        ["members.log", "wal-1.log"].map(|name| blocks.file(name).unwrap())
+    );
+    assert_eq!(log::read(&blocks, "members.log").unwrap(), members());
+    assert_eq!(
+        logical(loaded.pack.as_ref(), &wal_of(&blocks).unwrap()),
+        expected
+    );
+    // An activity log, before the first append to it.
+    assert_eq!(blocks.file("activity-7.log").unwrap(), [3, 0, 0]);
     dir.append_activity(7, b"seen").unwrap();
     assert_eq!(dir.read_activity(7).unwrap(), [b"seen".to_vec()]);
     assert_eq!(dir.activity_logs().unwrap(), [7]);
@@ -315,9 +337,8 @@ fn carrying_a_frame_no_wal_holds_is_refused() {
     let (blocks, expected) = base(true);
     let names = blocks.names();
     let (mut dir, loaded) = VaultDir::open(blocks.clone()).unwrap();
-    let all: Vec<Vec<u8>> = logical(loaded.pack.as_ref(), &loaded.wal)
-        .into_iter()
-        .collect();
+    let wal = wal_of(&blocks).unwrap();
+    let all: Vec<Vec<u8>> = logical(loaded.pack.as_ref(), &wal).into_iter().collect();
     // frame 0 lives only in gen-1.pack; frame 500 nowhere.
     for (carried, count) in [
         (vec![frame(0)], 1),
@@ -344,7 +365,7 @@ fn carrying_a_frame_no_wal_holds_is_refused() {
     // one opened after it both see every frame.
     let before = VaultReader::open(&blocks).unwrap();
     let split = all.len() - 3;
-    assert!(loaded.wal.contains(&all[split]));
+    assert!(wal.contains(&all[split]));
     dir.compact(pack_input(&all[..split]), &EPOCH_KEY, &all[split..])
         .unwrap();
     drop(dir);
@@ -453,9 +474,8 @@ fn a_carried_list_that_is_not_the_wal_tail_is_refused() {
     let (blocks, expected) = base(true);
     let names = blocks.names();
     let (mut dir, loaded) = VaultDir::open(blocks.clone()).unwrap();
-    let all: Vec<Vec<u8>> = logical(loaded.pack.as_ref(), &loaded.wal)
-        .into_iter()
-        .collect();
+    let wal = wal_of(&blocks).unwrap();
+    let all: Vec<Vec<u8>> = logical(loaded.pack.as_ref(), &wal).into_iter().collect();
     // wal-1 holds frames 4..8. A tail that stops before the last record
     // leaves frames behind that the pack has never seen: step 3 would delete
     // their WAL, so the compaction writes nothing and reports it.
@@ -474,4 +494,177 @@ fn a_carried_list_that_is_not_the_wal_tail_is_refused() {
         .unwrap();
     drop(dir);
     check_open(&blocks, &expected, "after a tail carry");
+}
+
+/// A [`Blocks`] that runs `during` once in the middle of a reader's open:
+/// after it has listed and opened the WALs, as it lists the generations.
+struct WriterCutsIn {
+    blocks: MemBlocks,
+    during: RefCell<Option<Box<dyn FnOnce()>>>,
+}
+
+impl Blocks for WriterCutsIn {
+    type Reader = MemReader;
+    type Lock = MemLock;
+
+    fn create_new(&self, name: &str, bytes: &[u8]) -> Result<()> {
+        self.blocks.create_new(name, bytes)
+    }
+
+    fn append_sync(&self, name: &str, bytes: &[u8]) -> Result<u64> {
+        self.blocks.append_sync(name, bytes)
+    }
+
+    fn open_read(&self, name: &str) -> Result<MemReader> {
+        self.blocks.open_read(name)
+    }
+
+    fn list_prefix(&self, prefix: &str) -> Result<Vec<String>> {
+        if prefix == crate::names::GEN_PREFIX
+            && let Some(during) = self.during.borrow_mut().take()
+        {
+            during();
+        }
+        self.blocks.list_prefix(prefix)
+    }
+
+    fn delete(&self, name: &str) -> Result<bool> {
+        self.blocks.delete(name)
+    }
+
+    fn truncate_tail(&self, name: &str, len: u64) -> Result<()> {
+        self.blocks.truncate_tail(name, len)
+    }
+
+    fn try_lock_writer(&self) -> Result<MemLock> {
+        self.blocks.try_lock_writer()
+    }
+}
+
+/// W6 across two compactions. A reader holds `wal-1`, and before it picks
+/// its pack the writer compacts, appends two frames and compacts again:
+/// `gen-3` leaves those two to `wal-3` (and `wal-2`, now gone), neither of
+/// which the reader opened. It used to pair `gen-3` with `wal-1` and hand
+/// back a vault without two frames that were synced before the pack was
+/// written, with no error.
+#[test]
+fn a_reader_never_holds_a_pack_newer_than_its_wals() {
+    let (blocks, mut expected) = base(true);
+    expected.extend([frame(9), frame(10)]);
+    let writer = blocks.clone();
+    let racing = WriterCutsIn {
+        blocks: blocks.clone(),
+        during: RefCell::new(Some(Box::new(move || {
+            compact_all(&writer).unwrap();
+            let (dir, _) = VaultDir::open(writer.clone()).unwrap();
+            dir.append_wal(&frame(9)).unwrap();
+            dir.append_wal(&frame(10)).unwrap();
+            drop(dir);
+            compact_all(&writer).unwrap();
+        }))),
+    };
+    let reader = VaultReader::open(&racing).unwrap();
+    assert!(racing.during.borrow().is_none(), "the writer cut in");
+    assert_eq!(blocks.names(), ["gen-3.pack", "members.log", "wal-3.log"]);
+    assert_eq!(logical(reader.pack(), &reader.wal().unwrap()), expected);
+}
+
+/// The same window with no WAL to hold at all: a reader that listed an
+/// empty directory must not take the pack of the compaction that followed.
+#[test]
+fn a_reader_of_an_empty_directory_never_takes_a_later_pack_alone() {
+    let blocks = MemBlocks::new();
+    let writer = blocks.clone();
+    let frames: Vec<Vec<u8>> = (0..4).map(frame).collect();
+    let appended = frames.clone();
+    let racing = WriterCutsIn {
+        blocks: blocks.clone(),
+        during: RefCell::new(Some(Box::new(move || {
+            let (mut dir, _) = VaultDir::open(writer.clone()).unwrap();
+            for frame in &appended {
+                dir.append_wal(frame).unwrap();
+            }
+            dir.compact(pack_input(&appended[..2]), &EPOCH_KEY, &appended[2..])
+                .unwrap();
+        }))),
+    };
+    let reader = VaultReader::open(&racing).unwrap();
+    assert_eq!(blocks.names(), ["gen-1.pack", "wal-1.log"]);
+    assert_eq!(
+        logical(reader.pack(), &reader.wal().unwrap()),
+        frames.into_iter().collect()
+    );
+}
+
+/// W6 over a log that grows: a reader's handle is the file, not a copy of
+/// it, so frames synced after it opened are there when it reads, and an
+/// append the power cut short is skipped.
+#[test]
+fn a_reader_sees_what_is_appended_after_it_opened() {
+    let (blocks, mut expected) = base(true);
+    let reader = VaultReader::open(&blocks).unwrap();
+    let (dir, _) = VaultDir::open(blocks.clone()).unwrap();
+    dir.append_wal(&frame(9)).unwrap();
+    dir.append_member(b"member-2").unwrap();
+    blocks.crash_at(blocks.ops(), Some(5));
+    assert!(matches!(dir.append_wal(&frame(10)), Err(Error::Crashed)));
+
+    expected.insert(frame(9));
+    assert_eq!(logical(reader.pack(), &reader.wal().unwrap()), expected);
+    let mut all_members = members();
+    all_members.push(b"member-2".to_vec());
+    assert_eq!(reader.members().unwrap(), all_members);
+}
+
+/// An open reads the pack it chooses and the two logs it can append to. It
+/// used to read, checksum and copy every record of every WAL and every
+/// activity log, for callers that dropped them all and read the frames
+/// again through a [`VaultReader`].
+#[test]
+fn an_open_reads_only_the_logs_it_can_append_to() {
+    let (base, expected) = base(true);
+    // gen-2 and wal-2 written, wal-1 not yet deleted: a closed WAL.
+    let crashed = base.reboot();
+    crashed.crash_at(3, None);
+    assert!(compact_all(&crashed).is_err());
+    let blocks = crashed.reboot();
+    assert_eq!(
+        blocks.names(),
+        ["gen-2.pack", "members.log", "wal-1.log", "wal-2.log"]
+    );
+    let torn = [9, 0, 0, 0, 1, 2];
+    let mut closed = blocks.file("wal-1.log").unwrap();
+    closed.extend_from_slice(&torn);
+    blocks.put_raw("wal-1.log", &closed);
+    let mut activity = log::encode(b"one").unwrap();
+    activity.extend_from_slice(&torn);
+    blocks.put_raw("activity-0.log", &activity);
+    blocks.put_raw("activity-1.log", &log::encode(b"later").unwrap());
+
+    blocks.take_reads();
+    let ops = blocks.ops();
+    let (dir, loaded) = VaultDir::open(blocks.clone()).unwrap();
+    let read: BTreeSet<String> = blocks.take_reads().into_iter().map(|r| r.name).collect();
+    assert_eq!(
+        read.into_iter().collect::<Vec<_>>(),
+        ["gen-2.pack", "members.log", "wal-2.log"]
+    );
+    assert_eq!(blocks.ops(), ops, "nothing was torn in a log it appends to");
+    assert_eq!(blocks.file("wal-1.log").unwrap(), closed);
+    assert_eq!(blocks.file("activity-0.log").unwrap(), activity);
+
+    // Nothing is lost by it: the frames are all there for whoever reads
+    // them, the closed WAL's torn tail skipped.
+    assert_eq!(
+        logical(loaded.pack.as_ref(), &wal_of(&blocks).unwrap()),
+        expected
+    );
+    // And the activity log is cut before it is appended to, once.
+    dir.append_activity(0, b"two").unwrap();
+    dir.append_activity(0, b"three").unwrap();
+    assert_eq!(
+        dir.read_activity(0).unwrap(),
+        [b"one".to_vec(), b"two".to_vec(), b"three".to_vec()]
+    );
+    assert_eq!(blocks.ops(), ops + 3, "one cut, two appends");
 }
