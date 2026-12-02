@@ -113,7 +113,8 @@ const LOGIN_WORDS = w(/\b(user ?name|login|password|passwort|account|benutzernam
 /** The role text names, if any: a label first, then the id and name. */
 function fromText(display: string, code: string): FormRole | null {
   for (const text of [display, code]) {
-    if (!text.trim() || NOT_A_FORM_FIELD.test(text) || LOGIN_WORDS.test(text)) continue
+    if (NOT_A_FORM_FIELD.test(text)) return null
+    if (!text.trim() || LOGIN_WORDS.test(text)) continue
     for (const [role, re] of CLUES) {
       if (!re.test(text)) continue
       // "Name" next to "card" is the cardholder; plain "card" words never make an address.

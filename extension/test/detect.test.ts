@@ -627,14 +627,14 @@ describe("identity and payment forms", () => {
   })
 
   test("a box between two street boxes parts them, whether or not it's a field of ours", () => {
-    const fields = (label: string) => {
-      page(`<form><label for="n">Full name</label><input id="n"><label for="a">Address</label><input id="a"><label for="y">${label}</label><input id="y"><label for="b">Address</label><input id="b"><label for="c">City</label><input id="c"></form>`, "/apply")
+    const fields = (label: string, name = "") => {
+      page(`<form><label for="n">Full name</label><input id="n"><label for="a">Address</label><input id="a"><label for="y">${label}</label><input id="y" name="${name}"><label for="b">Address</label><input id="b"><label for="c">City</label><input id="c"></form>`, "/apply")
       return scanForms().map((f) => [f.el.id, f.role])
     }
     const two = [["n", "name"], ["a", "address-line1"], ["b", "address-line1"], ["c", "address-level2"]]
-    // How long somebody has lived there is no line of the address, for all that it says "address".
-    expect(fields("Years at address")).toEqual(two)
-    expect(fields("How long have you lived at this address?")).toEqual(two)
+    // How long somebody has lived there is no line of the address, for all that it says "address", and its name does too.
+    expect(fields("Years at address", "address_years")).toEqual(two)
+    expect(fields("How long have you lived at this address?", "address_duration")).toEqual(two)
     expect(fields("Monthly rent")).toEqual(two)
   })
 
