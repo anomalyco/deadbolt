@@ -54,20 +54,52 @@ pub(super) fn finish<T>(span: &mut Span, result: &Result<T>) {
     }
 }
 
-/// The fixed name for a failure: the code the daemon assigned, else a
-/// biometric failure's kind, else `failed`. Never the message, which can
+/// What a failure is, decided in one place for the reply a client gets, the
+/// span and the log line: by the error's type, never its message, which can
 /// quote what someone typed or read from their vault.
-pub fn error_code(error: &anyhow::Error) -> &'static str {
+enum Failure<'a> {
+    /// The daemon gave it a code, or it is a wrong passphrase.
+    Code(ErrorCode),
+    /// Touch ID's own failure, with no code yet.
+    Biometric(&'a biometric::UnlockError),
+    Other,
+}
+
+fn classify(error: &anyhow::Error) -> Failure<'_> {
     if let Some(code) = crate::client::code(error) {
-        return code.name();
+        return Failure::Code(code);
     }
     if super::wrong_passphrase(error) {
-        return ErrorCode::WrongPassphrase.name();
+        return Failure::Code(ErrorCode::WrongPassphrase);
     }
     error
         .chain()
         .find_map(|cause| cause.downcast_ref::<biometric::UnlockError>())
-        .map_or(ErrorCode::Failed.name(), biometric::UnlockError::kind)
+        .map_or(Failure::Other, Failure::Biometric)
+}
+
+/// The code a failure goes to the client with: the one the daemon assigned,
+/// `wrong-passphrase`, `cancelled` for a Touch ID prompt the user cancelled
+/// or left unanswered, else `failed`.
+pub(super) fn reply_code(error: &anyhow::Error) -> ErrorCode {
+    match classify(error) {
+        Failure::Code(code) => code,
+        Failure::Biometric(
+            biometric::UnlockError::Cancelled | biometric::UnlockError::TimedOut,
+        ) => ErrorCode::Cancelled,
+        Failure::Biometric(_) | Failure::Other => ErrorCode::Failed,
+    }
+}
+
+/// The fixed name for a failure in a span or a log line: [`reply_code`]'s
+/// name, but a biometric failure keeps its finer kind (`timed-out`,
+/// `invalidated`), which the wire has no code for.
+pub fn error_code(error: &anyhow::Error) -> &'static str {
+    match classify(error) {
+        Failure::Code(code) => code.name(),
+        Failure::Biometric(error) => error.kind(),
+        Failure::Other => ErrorCode::Failed.name(),
+    }
 }
 
 impl Daemon {
@@ -562,7 +594,9 @@ impl Daemon {
             Command::RunTaint | Command::RunUntaint { .. } => {
                 bail!("runs are answered with the caller")
             }
-            Command::Resolve { refs, purpose } => self.resolve(ctx.caller, &refs, purpose),
+            Command::Resolve { refs, purpose } => {
+                self.resolve(ctx.caller, ctx.conv, &refs, purpose).await
+            }
             Command::Ask { broker, purpose } => {
                 self.ask(ctx.caller, ctx.conv, broker, purpose).await
             }

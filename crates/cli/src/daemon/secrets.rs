@@ -2,19 +2,49 @@
 //! what form a value may leave ([`deadbolt_engine::secrets`] finds them).
 
 use anyhow::{Result, anyhow, bail};
-use deadbolt_engine::secrets::{find, named, reference_of};
+use deadbolt_engine::secrets::{Found, lookup, named, reference_of};
 
+use super::connection::Conversation;
 use super::{Daemon, ErrorCode, fail};
 use crate::protocol::{CallerClass, CallerInfo, Purpose, Reference, Reply};
 
 /// The most references one `resolve` names.
 const MAX_REFS: usize = 256;
 
+/// The SSH private halves among `found`, as item id and field: what a
+/// Touch ID prompt for exporting them was about.
+fn ssh_exports(found: &[Found]) -> Vec<(&str, &str)> {
+    found
+        .iter()
+        .filter(|f| f.ssh_private)
+        .map(|f| (f.secret.item.as_str(), f.secret.field.as_str()))
+        .collect()
+}
+
+/// The SSH keys among `found` whose private half would leave, as a Touch ID
+/// prompt names them: the one title, or the first and how many more.
+fn ssh_export_title(found: &[Found]) -> String {
+    let mut titles: Vec<&str> = Vec::new();
+    for f in found.iter().filter(|f| f.ssh_private) {
+        if !titles.contains(&f.secret.title.as_str()) {
+            titles.push(&f.secret.title);
+        }
+    }
+    match titles.as_slice() {
+        [] => String::new(),
+        [one] => (*one).to_string(),
+        [first, rest @ ..] => format!("{first} and {} more", rest.len()),
+    }
+}
+
 impl Daemon {
-    /// Answers `resolve`: the values `refs` name, for `purpose`.
-    pub(super) fn resolve(
+    /// Answers `resolve`: the values `refs` name, for `purpose`. An SSH
+    /// key's private key or passphrase leaves as it does through `ItemGet`:
+    /// after Touch ID, each time, when it is on, for anyone but the app.
+    pub(super) async fn resolve(
         &self,
         caller: &CallerInfo,
+        conv: &Conversation,
         refs: &[String],
         purpose: Purpose,
     ) -> Result<Reply> {
@@ -37,33 +67,55 @@ impl Daemon {
                 "this caller doesn't resolve references",
             ));
         }
-        let found = self.with(|s| {
-            let now = crate::config::wall_clock();
-            parsed
-                .iter()
-                .map(|r| find(s, r, now))
-                .collect::<Result<Vec<_>>>()
-        })?;
-        // A file goes only into a file `inject` writes; an environment
-        // variable or a printed value is text.
-        if purpose != Purpose::Inject
-            && let Some(file) = found.iter().find(|f| f.file)
-        {
-            let use_ = if purpose == Purpose::Run {
-                "`deadbolt run` puts values in the environment, which can't hold a file"
-            } else {
-                "`deadbolt read` (and `inject` to stdout) print text"
-            };
-            return Err(fail(
-                ErrorCode::Failed,
-                format!(
-                    "{} is a file: {use_}. Write it out with `deadbolt inject -o FILE` from a template that is only {{{{ {} }}}}, or `deadbolt get -o FILE`",
-                    named(file),
-                    reference_of(file)
-                ),
-            ));
+        let look = || -> Result<Vec<Found>> {
+            let found = self.with(|s| {
+                let now = crate::config::wall_clock();
+                parsed
+                    .iter()
+                    .map(|r| lookup(s, r, now))
+                    .collect::<Result<Vec<_>>>()
+            })?;
+            // A file goes only into a file `inject` writes; an environment
+            // variable or a printed value is text.
+            if purpose != Purpose::Inject
+                && let Some(file) = found.iter().map(|f| &f.secret).find(|f| f.file)
+            {
+                let use_ = if purpose == Purpose::Run {
+                    "`deadbolt run` puts values in the environment, which can't hold a file"
+                } else {
+                    "`deadbolt read` (and `inject` to stdout) print text"
+                };
+                return Err(fail(
+                    ErrorCode::Failed,
+                    format!(
+                        "{} is a file: {use_}. Write it out with `deadbolt inject -o FILE` from a template that is only {{{{ {} }}}}, or `deadbolt get -o FILE`",
+                        named(file),
+                        reference_of(file)
+                    ),
+                ));
+            }
+            Ok(found)
+        };
+        let mut found = look()?;
+        if found.iter().any(|f| f.ssh_private) && self.asks_before_ssh_export(caller) {
+            self.confirm_ssh_export(caller, conv, &ssh_export_title(&found))
+                .await?;
+            // The prompt was up for as long as the user took. Answer with
+            // what the references name now (the store may have locked), and
+            // only if that is still what the prompt was about: a title
+            // moved to another key meanwhile gets no answer.
+            let fresh = look()?;
+            if ssh_exports(&fresh) != ssh_exports(&found) {
+                return Err(fail(
+                    ErrorCode::Cancelled,
+                    "an item changed while waiting for Touch ID; try again",
+                ));
+            }
+            found = fresh;
         }
-        Ok(Reply::Secrets { secrets: found })
+        Ok(Reply::Secrets {
+            secrets: found.into_iter().map(|f| f.secret).collect(),
+        })
     }
 }
 
@@ -74,6 +126,8 @@ mod tests {
     use std::time::Duration;
 
     use deadbolt_core::totp::Totp;
+
+    use deadbolt_engine::secrets::find;
 
     use super::super::caller;
     use super::super::session::Loaded;
@@ -174,6 +228,7 @@ mod tests {
     #[tokio::test]
     async fn any_caller_resolves_while_unlocked() {
         let f = super::super::passkeys::tests::daemon::unlocked().await;
+        let (conv, _closed) = super::super::passkeys::tests::daemon::conversation();
         f.daemon
             .with(|s| {
                 new(s, "login", "GitHub", &[("token", "t0k3n")]);
@@ -191,8 +246,11 @@ mod tests {
         for caller in &callers {
             for purpose in [Purpose::Run, Purpose::Inject, Purpose::Read] {
                 for _ in 0..30 {
-                    let Reply::Secrets { secrets } =
-                        f.daemon.resolve(caller, &refs, purpose).unwrap()
+                    let Reply::Secrets { secrets } = f
+                        .daemon
+                        .resolve(caller, &conv, &refs, purpose)
+                        .await
+                        .unwrap()
                     else {
                         panic!("expected secrets");
                     };
@@ -204,9 +262,187 @@ mod tests {
             let mut caller = CallerInfo::unverified("host");
             caller.identified = true;
             caller.class = class;
-            let error = f.daemon.resolve(&caller, &refs, Purpose::Run).unwrap_err();
+            let error = f
+                .daemon
+                .resolve(&caller, &conv, &refs, Purpose::Run)
+                .await
+                .unwrap_err();
             assert_eq!(code(&error), Some(ErrorCode::Forbidden));
         }
+    }
+
+    /// A reference to an SSH key's private key or passphrase is the same
+    /// export as `get --field private-key`: Touch ID each time while it is
+    /// on, for every purpose, for anyone but the app. Its public fields, and
+    /// a field of that name on an item that is no SSH key, ask nothing.
+    #[tokio::test]
+    async fn resolving_an_ssh_private_key_asks_touch_id_each_time() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use super::super::biometric;
+        use zeroize::Zeroizing;
+
+        let f = super::super::passkeys::tests::daemon::unlocked().await;
+        let (conv, _closed) = super::super::passkeys::tests::daemon::conversation();
+        let key = deadbolt_engine::ssh_keys::generate(
+            deadbolt_engine::ssh_keys::KeyKind::Ed25519,
+            Some("me@laptop"),
+        )
+        .unwrap();
+        f.daemon
+            .with(|s| {
+                new(
+                    s,
+                    "ssh",
+                    "Deploy",
+                    &[
+                        ("private-key", key.private_key.as_str()),
+                        ("passphrase", "opens-it"),
+                    ],
+                );
+                new(s, "login", "Notes", &[("private-key", "not-an-ssh-key")]);
+                Ok(())
+            })
+            .unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (unseal, seen) = (f.key, calls.clone());
+        *f.daemon.biometric_hook.lock().unwrap() = Some(Arc::new(move |_| {
+            seen.fetch_add(1, Ordering::SeqCst);
+            Ok(Zeroizing::new(unseal))
+        }));
+        let caller = CallerInfo {
+            identified: true,
+            ..CallerInfo::unverified("zsh › deadbolt")
+        };
+        let one = |reference: &str| vec![reference.to_string()];
+        let value = |reply: Reply| {
+            let Reply::Secrets { secrets } = reply else {
+                panic!("expected secrets");
+            };
+            secrets[0].value.expose().to_string()
+        };
+
+        // Each purpose, each time: one prompt per resolve.
+        let private = one("deadbolt://Deploy/private-key");
+        for (n, purpose) in [Purpose::Read, Purpose::Run, Purpose::Inject]
+            .into_iter()
+            .enumerate()
+        {
+            let reply = f.daemon.resolve(&caller, &conv, &private, purpose).await;
+            assert_eq!(value(reply.unwrap()), *key.private_key);
+            assert_eq!(calls.load(Ordering::SeqCst), n + 1, "{purpose:?} asks");
+        }
+        let passphrase = one("deadbolt://Deploy/passphrase");
+        let reply = f
+            .daemon
+            .resolve(&caller, &conv, &passphrase, Purpose::Read)
+            .await;
+        assert_eq!(value(reply.unwrap()), "opens-it");
+        assert_eq!(calls.load(Ordering::SeqCst), 4, "the passphrase asks too");
+
+        // What isn't an SSH key's private half asks nothing.
+        for reference in [
+            "deadbolt://Deploy/public-key",
+            "deadbolt://Deploy/fingerprint",
+            "deadbolt://Notes/private-key",
+        ] {
+            let reply = f
+                .daemon
+                .resolve(&caller, &conv, &one(reference), Purpose::Read)
+                .await;
+            assert!(reply.is_ok(), "{reference}");
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 4);
+
+        // One prompt covers a batch, and a cancel answers none of it: not
+        // even the fields that needed no prompt.
+        let batch = vec![
+            "deadbolt://Notes/private-key".to_string(),
+            "deadbolt://Deploy/private-key".to_string(),
+            "deadbolt://Deploy/passphrase".to_string(),
+        ];
+        let reply = f.daemon.resolve(&caller, &conv, &batch, Purpose::Run).await;
+        assert!(reply.is_ok());
+        assert_eq!(calls.load(Ordering::SeqCst), 5);
+        *f.daemon.biometric_hook.lock().unwrap() =
+            Some(Arc::new(|_| Err(biometric::UnlockError::Cancelled)));
+        for refs in [&private, &passphrase, &batch] {
+            let error = f
+                .daemon
+                .resolve(&caller, &conv, refs, Purpose::Read)
+                .await
+                .unwrap_err();
+            assert_eq!(code(&error), Some(ErrorCode::Cancelled), "{error:#}");
+        }
+
+        // The app shows the key in its own window: no prompt for it.
+        *f.daemon.biometric_hook.lock().unwrap() = Some(Arc::new(|_| unreachable!()));
+        let mut app = caller.clone();
+        app.class = CallerClass::App;
+        let reply = f.daemon.resolve(&app, &conv, &private, Purpose::Read).await;
+        assert_eq!(value(reply.unwrap()), *key.private_key);
+        // With Touch ID off there is nothing to ask with, as for `get`.
+        crate::config::set_touch_id(&f.daemon.paths.config, false).unwrap();
+        let reply = f
+            .daemon
+            .resolve(&caller, &conv, &private, Purpose::Read)
+            .await;
+        assert_eq!(value(reply.unwrap()), *key.private_key);
+    }
+
+    /// The prompt names the key it read. A title that names another key by
+    /// the time the user agrees gets no answer: the agreement was for the
+    /// first one.
+    #[tokio::test]
+    async fn an_ssh_key_swapped_under_the_prompt_is_not_exported() {
+        use std::sync::Arc;
+
+        use zeroize::Zeroizing;
+
+        let f = super::super::passkeys::tests::daemon::unlocked().await;
+        let (conv, _closed) = super::super::passkeys::tests::daemon::conversation();
+        let generate = || {
+            deadbolt_engine::ssh_keys::generate(deadbolt_engine::ssh_keys::KeyKind::Ed25519, None)
+                .unwrap()
+        };
+        let (shown, other) = (generate(), generate());
+        let first = f
+            .daemon
+            .with(|s| {
+                Ok(new(
+                    s,
+                    "ssh",
+                    "Deploy",
+                    &[("private-key", shown.private_key.as_str())],
+                ))
+            })
+            .unwrap();
+        // While the sheet is up, "Deploy" comes to name another key.
+        let (daemon, unseal) = (f.daemon.clone(), f.key);
+        let other_key = other.private_key.to_string();
+        *f.daemon.biometric_hook.lock().unwrap() = Some(Arc::new(move |_| {
+            daemon
+                .with(|s| {
+                    super::super::items::remove(s, None, std::slice::from_ref(&first))?;
+                    new(s, "ssh", "Deploy", &[("private-key", other_key.as_str())]);
+                    Ok(())
+                })
+                .unwrap();
+            Ok(Zeroizing::new(unseal))
+        }));
+        let caller = CallerInfo {
+            identified: true,
+            ..CallerInfo::unverified("zsh › deadbolt")
+        };
+        let refs = ["deadbolt://Deploy/private-key".to_string()];
+        let error = f
+            .daemon
+            .resolve(&caller, &conv, &refs, Purpose::Read)
+            .await
+            .unwrap_err();
+        assert_eq!(code(&error), Some(ErrorCode::Cancelled), "{error:#}");
+        assert!(error.to_string().contains("changed"), "{error:#}");
     }
 
     /// The socket identifies the process that connected, not whoever later

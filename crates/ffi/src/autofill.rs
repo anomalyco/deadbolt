@@ -260,6 +260,9 @@ pub enum DaemonErrorCode {
     RateLimited,
     InteractionRequired,
     Cancelled,
+    /// The passphrase an `AutofillCommand::Unlock` sent doesn't open the
+    /// vault. Its own code, so Swift never reads the message to tell.
+    WrongPassphrase,
     Failed,
 }
 
@@ -298,6 +301,28 @@ impl AutofillCommand {
             Self::AutofillIdentities => "autofill-identities",
             Self::AutofillList { .. } => "autofill-list",
             Self::AutofillFill { .. } => "autofill-fill",
+        }
+    }
+
+    /// Whether the request carries or returns something of the client's (a
+    /// passphrase, a login's password, a picker's logins) or unlocks the
+    /// vault, so it goes only to a daemon whose code was checked.
+    ///
+    /// Every request says which it is, with no catch-all: a new one that
+    /// doesn't is a build error here, never a request sent to whatever
+    /// process holds the socket. (`proto::Command::carries_client_secret` is
+    /// the daemon's rule for what a caller sends it; it says nothing of what
+    /// comes back, which is most of what AutoFill asks for.)
+    pub(crate) fn needs_verified_daemon(&self) -> bool {
+        match self {
+            Self::Unlock { .. }
+            | Self::UnlockBiometric
+            | Self::AutofillIdentities
+            | Self::AutofillList { .. }
+            | Self::AutofillFill { .. } => true,
+            // Whether it is set up and locked, and a hash: nothing of the
+            // client's goes out or comes back.
+            Self::AutofillStatus => false,
         }
     }
 
@@ -386,10 +411,8 @@ impl From<proto::ErrorCode> for DaemonErrorCode {
             C::RateLimited => Self::RateLimited,
             C::InteractionRequired => Self::InteractionRequired,
             C::Cancelled => Self::Cancelled,
-            // AutoFill's passkey commands carry no passphrase, so only
-            // `AutofillCommand::Unlock` gets the former: a wrong vault
-            // passphrase is `Failed` there, like any other refusal.
-            C::WrongPassphrase | C::Denied | C::Busy | C::Failed => Self::Failed,
+            C::WrongPassphrase => Self::WrongPassphrase,
+            C::Denied | C::Busy | C::Failed => Self::Failed,
         }
     }
 }

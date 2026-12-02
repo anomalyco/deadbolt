@@ -25,12 +25,6 @@ pub const MAX_AGE_SECS: u64 = crate::protocol::DEFAULT_TOUCH_ID_PASSPHRASE_AFTER
 /// is killed and the dialog dismissed.
 pub const PROMPT_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// A Touch ID prompt nobody answered within [`PROMPT_TIMEOUT`]. Callers take
-/// it as a cancel: the user walked away, and nothing else comes up for them.
-pub fn prompt_timed_out() -> UnlockError {
-    UnlockError::TimedOut
-}
-
 /// Timeout for non-interactive helper probes (`status`, `seal`).
 #[cfg(target_os = "macos")]
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -819,9 +813,7 @@ mod macos {
     use crate::lock;
     use anyhow::{Context, Result, anyhow, bail};
 
-    use super::{
-        BiometricStatus, CancelHandle, PROBE_TIMEOUT, SlotMode, UnlockError, prompt_timed_out,
-    };
+    use super::{BiometricStatus, CancelHandle, PROBE_TIMEOUT, SlotMode, UnlockError};
 
     const EXIT_CANCELLED: i32 = 10;
     const EXIT_UNAVAILABLE: i32 = 11;
@@ -1190,7 +1182,7 @@ mod macos {
             if now >= deadline {
                 guard.kill_and_reap();
                 drop(reader.join());
-                return Err(prompt_timed_out());
+                return Err(UnlockError::TimedOut);
             }
             let wait_for = (deadline - now).min(Duration::from_millis(25));
             let cguard = lock(&cancel.cancelled);

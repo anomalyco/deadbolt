@@ -25,6 +25,7 @@ pub use identities::{identities, identities_hash};
 use picker::{MAX_CREDENTIALS, list_for_picker, resolve_service};
 
 use super::autofill::{self, login_ref, otp, value};
+use super::commands::reply_code;
 use super::items::label;
 use super::passkeys;
 use super::session::{self, Loaded, unhex};
@@ -32,7 +33,7 @@ use super::{Conversation, Daemon, ErrorCode, biometric, fail};
 use crate::browser::host::Bucket;
 use crate::lock;
 use crate::protocol::{
-    CallerClass, CallerInfo, Command, Fill, LoginRef, Reply, Secret, SiteValues, Verify,
+    CallerClass, CallerInfo, Command, Fill, LoginRef, Reply, Secret, SiteValues, Status, Verify,
 };
 use crate::webauthn;
 
@@ -250,26 +251,29 @@ fn map_passkey_error(error: shared_passkeys::Error) -> anyhow::Error {
     }
 }
 
-/// A Touch ID prompt the user cancelled, or left unanswered until it timed
-/// out (see [`biometric::prompt_timed_out`]): either way, `cancelled`.
-/// The daemon's own errors are matched by type; the exact messages are for
-/// the passkey code and the connection select, which build plain errors.
+/// A Touch ID prompt the user cancelled or left unanswered until it timed
+/// out, or a request whose client hung up: `cancelled`, by the daemon's one
+/// classifier ([`reply_code`]). Decided from the error's type, never its
+/// message.
 pub(super) fn is_biometric_cancelled(error: &anyhow::Error) -> bool {
-    if error.chain().any(|cause| {
-        matches!(
-            cause.downcast_ref::<biometric::UnlockError>(),
-            Some(biometric::UnlockError::Cancelled | biometric::UnlockError::TimedOut)
-        )
-    }) {
-        return true;
+    reply_code(error) == ErrorCode::Cancelled
+}
+
+/// The extension's view of the daemon's status.
+///
+/// `touch_id_ready` is older on the wire than "With this Mac": it says a
+/// quick unlock can answer `unlock-biometric`, whichever method that is, as
+/// `ensure_unlocked_for_ceremony` goes by. Reporting Touch ID's readiness
+/// alone left a "With this Mac" vault with the passphrase field only.
+fn status_reply(st: &Status, can_verify: bool, identities_hash: Option<String>) -> Reply {
+    Reply::AutofillStatus {
+        initialized: st.initialized,
+        unlocked: st.unlocked,
+        touch_id_ready: st.quick_unlock_ready,
+        touch_id_reset: st.touch_id_reset,
+        can_verify,
+        identities_hash,
     }
-    // The passkey code and the connection select build plain errors from
-    // these exact strings; nothing else is read for meaning.
-    let error = error.to_string();
-    error == "Touch ID was cancelled"
-        || error == "the request was cancelled"
-        || error == biometric::UnlockError::Cancelled.to_string()
-        || error == biometric::prompt_timed_out().to_string()
 }
 
 impl Daemon {
@@ -352,6 +356,50 @@ impl Daemon {
         }
     }
 
+    /// What both passkey ceremonies do between a request that parsed and
+    /// the signature: unlock, check the request against the vault
+    /// (`precheck`), and verify the user as `verify` asks. The answer is the
+    /// WebAuthn UV flag.
+    ///
+    /// A silent request (`interactive == false`) never puts up a prompt: it
+    /// is answered without user verification where the site allows that, and
+    /// is `interaction-required` where Touch ID would have to ask. An
+    /// interactive one may unlock with a Touch ID prompt of its own, which
+    /// then counts as the verification too.
+    async fn ceremony_user_verification(
+        self: &Arc<Self>,
+        conv: &Conversation,
+        verify: Verify,
+        interactive: bool,
+        unlock_reason: &str,
+        verify_reason: &str,
+        precheck: impl FnOnce(&Loaded) -> Result<()>,
+    ) -> Result<bool> {
+        if !interactive {
+            self.with(|s| precheck(s))?;
+            return match verify {
+                Verify::Discouraged => Ok(false),
+                Verify::Preferred if !self.can_verify() => Ok(false),
+                Verify::Required if !self.can_verify() => bail!(NO_TOUCH_ID_UV),
+                Verify::Preferred | Verify::Required => Err(fail(
+                    ErrorCode::InteractionRequired,
+                    "Touch ID user verification requires interactive presentation",
+                )),
+            };
+        }
+        let unlocked_by_touch_id = self
+            .ensure_unlocked_for_ceremony(conv, true, unlock_reason)
+            .await?;
+        self.with(|s| precheck(s))?;
+        if verify == Verify::Discouraged {
+            Ok(false)
+        } else if unlocked_by_touch_id {
+            Ok(true)
+        } else {
+            self.verify_ceremony(conv, verify, verify_reason).await
+        }
+    }
+
     pub(super) async fn macos_autofill(
         self: Arc<Self>,
         command: Command,
@@ -365,14 +413,8 @@ impl Daemon {
                 } else {
                     None
                 };
-                Ok(Reply::AutofillStatus {
-                    initialized: st.initialized,
-                    unlocked: st.unlocked,
-                    touch_id_ready: st.touch_id_ready,
-                    touch_id_reset: st.touch_id_reset,
-                    can_verify: st.unlocked && self.can_verify(),
-                    identities_hash,
-                })
+                let can_verify = st.unlocked && self.can_verify();
+                Ok(status_reply(&st, can_verify, identities_hash))
             }
             Command::AutofillIdentities => {
                 let snap = self.with(|s| Ok(identities(s)))?;
@@ -489,50 +531,16 @@ impl Daemon {
                 webauthn::client_data_hash(&client_data_hash).map_err(|e| anyhow!("{e}"))?;
                 self.take_autofill_passkey_rate()?;
 
-                if !interactive {
-                    self.with(|s| passkeys::find(s, &passkey, &rp).map(drop))?;
-                    match verify {
-                        Verify::Discouraged => {}
-                        Verify::Preferred if !self.can_verify() => {}
-                        Verify::Required if !self.can_verify() => bail!(NO_TOUCH_ID_UV),
-                        Verify::Preferred | Verify::Required => {
-                            return Err(fail(
-                                ErrorCode::InteractionRequired,
-                                "Touch ID user verification requires interactive presentation",
-                            ));
-                        }
-                    }
-                    let (signed, hash) = self.with(|s| {
-                        let (_, item) = passkeys::find(s, &passkey, &rp)?;
-                        let signed =
-                            shared_passkeys::sign_hash(&item, &rp, &client_data_hash, false)
-                                .map_err(map_passkey_error)?;
-                        Ok((signed, identities_hash(s)))
-                    })?;
-                    return Ok(Reply::AutofillPasskeyAssertion {
-                        credential_id: signed.credential_id,
-                        client_data_hash: signed.client_data_hash,
-                        authenticator_data: signed.authenticator_data,
-                        signature: signed.signature,
-                        user_handle: signed.user_handle,
-                        verified: false,
-                        identities_hash: hash,
-                    });
-                }
-
-                let unlock_reason = format!("unlock Deadbolt and sign in to {rp} with a passkey");
-                let unlocked_by_touch_id = self
-                    .ensure_unlocked_for_ceremony(conv, true, &unlock_reason)
+                let verified = self
+                    .ceremony_user_verification(
+                        conv,
+                        verify,
+                        interactive,
+                        &format!("unlock Deadbolt and sign in to {rp} with a passkey"),
+                        &format!("sign in to {rp} with a passkey"),
+                        |s| passkeys::find(s, &passkey, &rp).map(drop),
+                    )
                     .await?;
-                self.with(|s| passkeys::find(s, &passkey, &rp).map(drop))?;
-                let verified = if verify == Verify::Discouraged {
-                    false
-                } else if unlocked_by_touch_id {
-                    true
-                } else {
-                    let reason = format!("sign in to {rp} with a passkey");
-                    self.verify_ceremony(conv, verify, &reason).await?
-                };
                 let (signed, hash) = self.with(|s| {
                     let (_, item) = passkeys::find(s, &passkey, &rp)?;
                     let signed =
@@ -574,85 +582,26 @@ impl Daemon {
                 new.display_name = shared_passkeys::user_text(&user_display_name);
                 self.take_autofill_passkey_rate()?;
 
-                if !interactive {
-                    self.with(|s| {
-                        let items: Vec<_> = passkeys::passkeys(s, &new.rp_id)
-                            .map(|(_, item)| item)
-                            .collect();
-                        shared_passkeys::check_excluded(&items, &new.rp_id, &new.exclude)
-                            .map_err(map_passkey_error)
-                    })?;
-                    match verify {
-                        Verify::Discouraged => {}
-                        Verify::Preferred if !self.can_verify() => {}
-                        Verify::Required if !self.can_verify() => bail!(NO_TOUCH_ID_UV),
-                        Verify::Preferred | Verify::Required => {
-                            return Err(fail(
-                                ErrorCode::InteractionRequired,
-                                "Touch ID user verification requires interactive presentation",
-                            ));
-                        }
-                    }
-                    let now = i64::try_from(session::now()).unwrap_or(i64::MAX);
-                    let (made, passkey, hash) = self.with(|s| {
-                        let items: Vec<_> = passkeys::passkeys(s, &new.rp_id)
-                            .map(|(_, item)| item)
-                            .collect();
-                        shared_passkeys::check_excluded(&items, &new.rp_id, &new.exclude)
-                            .map_err(map_passkey_error)?;
-                        let created = crate::import::onepassword::date(now);
-                        let made = shared_passkeys::register_hash(&new, false, &created)
-                            .map_err(map_passkey_error)?;
-                        let vault = s.resolve(None)?;
-                        let entry = s.update(vault, |v, author| {
-                            Ok(v.create_items(author, vec![made.create.clone()])?.0)
-                        })?;
-                        let id = entry
-                            .first()
-                            .copied()
-                            .context("the passkey was not created")?;
-                        let passkey = login_ref(&vault, &id);
-                        Ok((made, passkey, identities_hash(s)))
-                    })?;
-                    self.sync_now.notify_one();
-                    return Ok(Reply::AutofillPasskeyCreated {
-                        passkey,
-                        credential_id: made.credential_id,
-                        client_data_hash: made.client_data_hash,
-                        attestation_object: made.attestation_object,
-                        authenticator_data: made.authenticator_data,
-                        public_key: made.public_key,
-                        verified: false,
-                        identities_hash: hash,
-                    });
-                }
-
-                let unlock_reason = format!("unlock Deadbolt and save a passkey for {}", new.rp_id);
-                let unlocked_by_touch_id = self
-                    .ensure_unlocked_for_ceremony(conv, true, &unlock_reason)
-                    .await?;
-                self.with(|s| {
+                let not_excluded = |s: &Loaded| {
                     let items: Vec<_> = passkeys::passkeys(s, &new.rp_id)
                         .map(|(_, item)| item)
                         .collect();
                     shared_passkeys::check_excluded(&items, &new.rp_id, &new.exclude)
                         .map_err(map_passkey_error)
-                })?;
-                let verified = if verify == Verify::Discouraged {
-                    false
-                } else if unlocked_by_touch_id {
-                    true
-                } else {
-                    let reason = format!("save a passkey for {}", new.rp_id);
-                    self.verify_ceremony(conv, verify, &reason).await?
                 };
+                let verified = self
+                    .ceremony_user_verification(
+                        conv,
+                        verify,
+                        interactive,
+                        &format!("unlock Deadbolt and save a passkey for {}", new.rp_id),
+                        &format!("save a passkey for {}", new.rp_id),
+                        |s| not_excluded(s),
+                    )
+                    .await?;
                 let now = i64::try_from(session::now()).unwrap_or(i64::MAX);
                 let (made, passkey, hash) = self.with(|s| {
-                    let items: Vec<_> = passkeys::passkeys(s, &new.rp_id)
-                        .map(|(_, item)| item)
-                        .collect();
-                    shared_passkeys::check_excluded(&items, &new.rp_id, &new.exclude)
-                        .map_err(map_passkey_error)?;
+                    not_excluded(s)?;
                     let created = crate::import::onepassword::date(now);
                     let made = shared_passkeys::register_hash(&new, verified, &created)
                         .map_err(map_passkey_error)?;

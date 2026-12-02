@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use deadbolt_client::{append, peer};
-use deadbolt_proto::daemon::{Command, MAX_AUTOFILL_LINE, Message, PROTOCOL_VERSION, Request};
+use deadbolt_proto::daemon::{MAX_AUTOFILL_LINE, Message, PROTOCOL_VERSION, Request};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
 use zeroize::Zeroizing;
@@ -146,7 +146,7 @@ pub enum CallOutcome {
 /// with, the socket's peer must be that binary's code
 /// ([`peer::check`]) before anything is sent. Without it, only a command
 /// that neither carries nor returns a secret of the client's is sent
-/// ([`needs_checked_daemon`]): an unlock, a fill or a picker's listing is
+/// ([`AutofillCommand::needs_verified_daemon`]): an unlock, a fill or a picker's listing is
 /// refused.
 #[uniffi::export]
 pub fn autofill_call(
@@ -175,6 +175,7 @@ fn send(
     handle: Option<&CallHandle>,
     daemon: Option<&Path>,
 ) -> Result<AutofillReply, DaemonCallError> {
+    let verified_only = command.needs_verified_daemon();
     // The passphrase becomes a buffer wiped on drop before anything below
     // can fail, so no path out of here leaves it behind.
     let command = command.into_proto();
@@ -185,7 +186,7 @@ fn send(
     if len == 0 || len > SUN_PATH_MAX {
         return Err(unavailable("AutoFill socket path exceeds sun_path limit"));
     }
-    if daemon.is_none() && needs_checked_daemon(&command) {
+    if daemon.is_none() && verified_only {
         return Err(DaemonCallError::PeerRejected {
             reason: "refusing to send a secret without verifying Deadbolt's daemon signature"
                 .into(),
@@ -221,26 +222,6 @@ fn send(
     write_all(&stream, &line, deadline, &call)?;
     let reply = read_line(&stream, MAX_AUTOFILL_LINE, deadline, &call)?;
     decode(&reply)
-}
-
-/// Whether `command` carries or returns something of the client's — a
-/// passphrase, a login's password, a picker's logins — or unlocks the vault,
-/// so it goes only to a daemon whose code was checked
-/// ([the policy](Command::carries_client_secret) covers most; an unlock, a
-/// fill and a picker's listing are refused without the client sending any
-/// secret).
-fn needs_checked_daemon(command: &Command) -> bool {
-    command.carries_client_secret()
-        || matches!(
-            command,
-            Command::Unlock { .. }
-                | Command::UnlockBiometric { .. }
-                | Command::AutofillIdentities
-                | Command::AutofillList { .. }
-                | Command::AutofillFill { .. }
-                | Command::AutofillPasskeyGet { .. }
-                | Command::AutofillPasskeyCreate { .. }
-        )
 }
 
 fn unavailable(reason: &str) -> DaemonCallError {
@@ -690,6 +671,57 @@ mod tests {
         ));
         let reply = send(&path, status(), Duration::from_secs(5), None, None);
         assert!(reply.is_ok(), "{reply:?}");
+    }
+
+    /// The rule is the FFI's own, over its own requests, and never looser
+    /// than the daemon's: whatever the wire calls a client's secret goes to
+    /// a checked daemon only. And the daemon's `wrong-passphrase` reaches
+    /// Swift as its own code, not as `failed` with English to match.
+    #[test]
+    fn every_request_says_whether_it_needs_a_checked_daemon() {
+        use crate::autofill::{DaemonErrorCode, LoginRef, Secret};
+        let all = [
+            AutofillCommand::Unlock {
+                passphrase: Secret::new("hunter22".into()),
+            },
+            AutofillCommand::UnlockBiometric,
+            AutofillCommand::AutofillStatus,
+            AutofillCommand::AutofillIdentities,
+            AutofillCommand::AutofillList {
+                services: Vec::new(),
+                rp_id: None,
+                allowed_credentials: Vec::new(),
+                for_otp: false,
+            },
+            AutofillCommand::AutofillFill {
+                service: None,
+                login: LoginRef {
+                    vault: "00".into(),
+                    item: "00".into(),
+                },
+                want: Vec::new(),
+                interactive: false,
+            },
+        ];
+        for command in all {
+            let (name, verified) = (command.name(), command.needs_verified_daemon());
+            assert_eq!(verified, name != "autofill-status", "{name}");
+            if command.into_proto().carries_client_secret() {
+                assert!(verified, "{name} carries a secret");
+            }
+        }
+
+        let (_dir, path, _server) = daemon(Some(
+            "{\"type\":\"error\",\"code\":\"wrong-passphrase\",\"message\":\"wrong passphrase\"}\n",
+        ));
+        let error = send(&path, status(), Duration::from_secs(5), None, None).unwrap_err();
+        assert_eq!(
+            error,
+            DaemonCallError::DaemonError {
+                code: DaemonErrorCode::WrongPassphrase,
+                message: "wrong passphrase".into(),
+            }
+        );
     }
 
     /// Whatever number Swift passes, the deadline neither panics nor waits

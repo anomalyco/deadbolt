@@ -226,6 +226,34 @@ private func testUnitAndWire() async throws {
     )
     try check(biometricCancel.isBiometricCancelled)
     try check(!biometricCancel.isLocalCancelled)
+    // By the daemon's code, never by what a message happens to say.
+    let mentionsCancel = DaemonCallError.daemonError(
+        code: .failed,
+        message: "The sync was cancelled."
+    )
+    try check(!mentionsCancel.isBiometricCancelled)
+
+    // A wrong passphrase is its own code; other refusals keep their words,
+    // even ones that mention a passphrase.
+    let wrongPassphrase = DaemonCallError.daemonError(
+        code: .wrongPassphrase,
+        message: "wrong passphrase"
+    )
+    try check(
+        wrongPassphrase.userFacingUnlockMessage == "That passphrase didn't unlock this device."
+    )
+    let backedOff = DaemonCallError.daemonError(
+        code: .rateLimited,
+        message: "Too many wrong passphrases. Try again in 30 s."
+    )
+    try check(
+        backedOff.userFacingUnlockMessage == "Too many wrong passphrases. Try again in 30 s."
+    )
+    let other = DaemonCallError.daemonError(
+        code: .failed,
+        message: "The passphrase prompt could not be shown."
+    )
+    try check(other.userFacingUnlockMessage == "The passphrase prompt could not be shown.")
 
     // IdentitySyncer hash deduplication & 0600 file permissions.
     let hashFile = tmp.appendingPathComponent("identities.hash")
@@ -443,7 +471,10 @@ private func renderSnapshots(outputDir: URL?) async throws {
                 case .unlockBiometric:
                     throw DaemonCallError.cancelled
                 case .unlock:
-                    throw DaemonCallError.daemonError(code: .failed, message: "wrong passphrase")
+                    throw DaemonCallError.daemonError(
+                        code: .wrongPassphrase,
+                        message: "wrong passphrase"
+                    )
                 default:
                     throw DaemonCallError.daemonError(code: .locked, message: "locked")
                 }

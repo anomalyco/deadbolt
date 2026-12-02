@@ -231,20 +231,16 @@ impl Daemon {
             matches!(&result, Ok(Reply::Unlocked { migrated }) if !migrated.is_empty());
         let message = match result {
             Ok(reply) => Message::Ok { reply },
-            Err(error) => match error.downcast::<DaemonError>() {
-                Ok(error) => Message::Error {
-                    code: error.code,
-                    message: error.message,
-                },
-                Err(error) => Message::Error {
-                    code: if super::wrong_passphrase(&error) {
-                        ErrorCode::WrongPassphrase
-                    } else {
-                        ErrorCode::Failed
-                    },
-                    message: format!("{error:#}"),
-                },
-            },
+            Err(error) => {
+                // The same classifier names the failure in the span and
+                // the log line (`commands::error_code`).
+                let code = super::commands::reply_code(&error);
+                let message = match error.downcast::<DaemonError>() {
+                    Ok(error) => error.message,
+                    Err(error) => format!("{error:#}"),
+                };
+                Message::Error { code, message }
+            }
         };
         let sent = async {
             conversation.send(&message).await?;

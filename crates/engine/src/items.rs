@@ -226,12 +226,7 @@ fn fields_of(item: &Item, with_otp: bool, with_ssh_private: bool) -> Vec<FieldIn
             kind: item.fields[name].kind.to_string(),
             value: match item.fields[name].kind {
                 FieldType::Otp if !with_otp => String::new(),
-                _ if !with_ssh_private
-                    && item.kind == "ssh"
-                    && matches!(name, "private-key" | "passphrase") =>
-                {
-                    String::new()
-                }
+                _ if !with_ssh_private && crate::ssh_keys::private(item, name) => String::new(),
                 FieldType::File => deadbolt_core::item::file_parts(&item.fields[name].value)
                     .0
                     .to_string(),
@@ -731,23 +726,23 @@ pub fn set_with(
     info(s, vault, &item.id)
 }
 
+/// Removes one field the item has; a field it doesn't have is an error
+/// here, where [`set`] skips it. The same edit as a `set` that unsets it, so
+/// an SSH key's `public-key` and `fingerprint` follow a removed `comment`
+/// or `passphrase`.
 pub fn unset(
     s: &mut Engine,
     vault: Option<&str>,
     query: &[String],
     field: &str,
 ) -> Result<ItemInfo> {
-    let vault = s.resolve(vault)?;
-    let item = find_live(s.vault(&vault), query)?;
+    let id = s.resolve(vault)?;
+    let item = find_live(s.vault(&id), query)?;
     if !item.fields.contains_key(field) {
         bail!("{} has no field {field}", label(&item));
     }
-    let mut ops = vec![DataOp::remove(item.id, field)];
-    if deadbolt_core::health::audited_password_field(&item.kind) == Some(field) {
-        ops.push(DataOp::password_changed(item.id, None));
-    }
-    write(s, vault, ops)?;
-    info(s, vault, &item.id)
+    let unset = [field.to_string()];
+    set_with(s, vault, query, Vec::new(), None, &unset, None, &[], &[])
 }
 
 pub fn remove(s: &mut Engine, vault: Option<&str>, query: &[String]) -> Result<ItemInfo> {

@@ -935,15 +935,16 @@ fn open_no_app(_: &Paths) -> std::io::Result<()> {
     Ok(())
 }
 
-/// A set-up, locked daemon's status, whose Touch ID is ready or not.
-fn locked(touch_id_ready: bool) -> Message {
+/// The status of a set-up, locked daemon serving `paths`' store, whose
+/// Touch ID is ready or not.
+fn locked(paths: &Paths, touch_id_ready: bool) -> Message {
     Message::Ok {
         reply: Reply::Status(Box::new(crate::protocol::Status {
             pid: 1,
             version: client::version(),
             protocol: crate::protocol::PROTOCOL_VERSION,
             program: None,
-            home: String::new(),
+            home: paths.data.display().to_string(),
             initialized: true,
             unlocked: false,
             locks_in_secs: None,
@@ -985,7 +986,7 @@ fn locked(touch_id_ready: bool) -> Message {
 async fn hello_says_touch_id_is_ready() {
     let dir = tempfile::tempdir().unwrap();
     let paths = test_paths(dir.path());
-    fake_daemon(&paths, vec![vec![locked(true)]], false);
+    fake_daemon(&paths, vec![vec![locked(&paths, true)]], false);
     let (body, reached) = hello(&paths).await;
     assert!(reached);
     let hello = json(&Envelope { id: None, body });
@@ -1008,7 +1009,7 @@ async fn hello_names_the_registered_extensions_version() {
     let paths = test_paths(dir.path());
     fake_daemon(
         &paths,
-        vec![vec![locked(false)], vec![locked(false)]],
+        vec![vec![locked(&paths, false)], vec![locked(&paths, false)]],
         false,
     );
     let (body, _) = hello(&paths).await;
@@ -1068,19 +1069,25 @@ async fn open_app_brings_the_window_forward() {
 #[tokio::test]
 async fn unlock_prompt_asks_touch_id_else_opens_the_app() {
     let _turn = OPENING.lock().await;
-    let biometric = |outcome: Message| vec![vec![locked(true)], vec![outcome]];
-    let refused = |code: ErrorCode| Message::Error {
-        code,
-        message: "no".into(),
-    };
-    let cases = [
+    fn biometric(paths: &Paths, outcome: Message) -> Vec<Vec<Message>> {
+        vec![vec![locked(paths, true)], vec![outcome]]
+    }
+    fn refused(code: ErrorCode) -> Message {
+        Message::Error {
+            code,
+            message: "no".into(),
+        }
+    }
+    // Each daemon's script, for the store its test directory holds.
+    type Script = fn(&Paths) -> Vec<Vec<Message>>;
+    let cases: [(Script, Value, usize); 5] = [
         (
-            biometric(Message::Ok { reply: Reply::Done }),
+            |paths| biometric(paths, Message::Ok { reply: Reply::Done }),
             serde_json::json!({"id": 1, "type": "unlock-prompt", "app": false}),
             0,
         ),
         (
-            biometric(refused(ErrorCode::Cancelled)),
+            |paths| biometric(paths, refused(ErrorCode::Cancelled)),
             serde_json::json!({"id": 1, "type": "error", "code": "cancelled",
                                "message": "Touch ID was cancelled"}),
             0,
@@ -1088,21 +1095,26 @@ async fn unlock_prompt_asks_touch_id_else_opens_the_app() {
         // Left unanswered for a minute: the daemon calls that a cancel, and
         // nothing comes forward for a user who walked away.
         (
-            biometric(Message::Error {
-                code: ErrorCode::Cancelled,
-                message: crate::daemon::biometric::prompt_timed_out().to_string(),
-            }),
+            |paths| {
+                biometric(
+                    paths,
+                    Message::Error {
+                        code: ErrorCode::Cancelled,
+                        message: crate::daemon::biometric::UnlockError::TimedOut.to_string(),
+                    },
+                )
+            },
             serde_json::json!({"id": 1, "type": "error", "code": "cancelled",
                                "message": "Touch ID was cancelled"}),
             0,
         ),
         (
-            biometric(refused(ErrorCode::Failed)),
+            |paths| biometric(paths, refused(ErrorCode::Failed)),
             serde_json::json!({"id": 1, "type": "unlock-prompt", "app": true}),
             1,
         ),
         (
-            vec![vec![locked(false)]],
+            |paths| vec![vec![locked(paths, false)]],
             serde_json::json!({"id": 1, "type": "unlock-prompt", "app": true}),
             1,
         ),
@@ -1110,7 +1122,7 @@ async fn unlock_prompt_asks_touch_id_else_opens_the_app() {
     for (script, want, opened) in cases {
         let dir = tempfile::tempdir().unwrap();
         let paths = test_paths(dir.path());
-        fake_daemon(&paths, script, false);
+        fake_daemon(&paths, script(&paths), false);
         let mut host = Host::new(paths);
         host.serial.open_app = Some(open_no_app);
         let (frames, _outbox) = mpsc::channel(16);

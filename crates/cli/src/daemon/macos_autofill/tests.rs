@@ -1110,14 +1110,102 @@ async fn activity_records_fills_and_passkeys_without_values_and_skips_lookups() 
 /// A Touch ID prompt left unanswered until it timed out is a cancel, as the
 /// user pressing Cancel is: `unlock-biometric` answers `cancelled`, and the
 /// browser host brings nothing forward (see browser/host/unlock.rs).
+/// The extension offers quick unlock for either method. A vault unlocked
+/// "With this Mac" has no Touch ID slot, and the extension was told nothing
+/// could unlock it but the passphrase.
+#[tokio::test]
+async fn status_offers_quick_unlock_with_this_mac() {
+    let f = unlocked().await;
+    let mut st = f.daemon.status();
+    st.unlocked = false;
+    st.unlock_method = crate::protocol::UnlockMethod::DeviceSession;
+    st.touch_id_ready = false;
+    st.quick_unlock_ready = true;
+    let Reply::AutofillStatus { touch_id_ready, .. } = status_reply(&st, false, None) else {
+        unreachable!()
+    };
+    assert!(touch_id_ready, "With this Mac can answer unlock-biometric");
+
+    st.quick_unlock_ready = false;
+    let Reply::AutofillStatus { touch_id_ready, .. } = status_reply(&st, false, None) else {
+        unreachable!()
+    };
+    assert!(!touch_id_ready);
+}
+
 #[test]
 fn an_unanswered_touch_id_prompt_counts_as_cancelled() {
-    let timed_out = anyhow::anyhow!("{}", biometric::prompt_timed_out());
-    assert!(is_biometric_cancelled(&timed_out));
-    assert!(is_biometric_cancelled(&anyhow::anyhow!(
-        "{}",
-        biometric::UnlockError::Cancelled
+    use biometric::UnlockError;
+    assert!(is_biometric_cancelled(&UnlockError::TimedOut.into()));
+    assert!(is_biometric_cancelled(&UnlockError::Cancelled.into()));
+    // Through a context layer, and by the code the daemon gave it.
+    let wrapped = anyhow::Error::from(UnlockError::Cancelled).context("unlocking");
+    assert!(is_biometric_cancelled(&wrapped));
+    assert!(is_biometric_cancelled(&fail(
+        ErrorCode::Cancelled,
+        "the request was cancelled"
     )));
-    let unavailable = biometric::UnlockError::Unavailable("no finger enrolled".into());
-    assert!(!is_biometric_cancelled(&anyhow::anyhow!("{unavailable}")));
+    let unavailable = UnlockError::Unavailable("no finger enrolled".into());
+    assert!(!is_biometric_cancelled(&unavailable.into()));
+    // By type, never by what the message says: text that merely reads like
+    // a cancel is an ordinary failure.
+    for text in [
+        "Touch ID was cancelled",
+        "the request was cancelled",
+        "Touch ID prompt was cancelled",
+        "Touch ID prompt timed out",
+    ] {
+        assert!(!is_biometric_cancelled(&anyhow::anyhow!(text)), "{text}");
+    }
+}
+
+/// One classifier names a failure for the client, the span and the log. A
+/// biometric failure that reached the reply untyped used to go out as
+/// `failed` while the log line beside it said `cancelled`.
+#[test]
+fn the_reply_and_the_log_name_a_failure_from_one_classifier() {
+    use super::super::commands::{error_code, reply_code};
+    use biometric::UnlockError;
+
+    let cases: [(anyhow::Error, ErrorCode, &str); 7] = [
+        (
+            fail(ErrorCode::Locked, "locked"),
+            ErrorCode::Locked,
+            "locked",
+        ),
+        (
+            crate::disk::Error::WrongPassphrase.into(),
+            ErrorCode::WrongPassphrase,
+            "wrong-passphrase",
+        ),
+        (
+            UnlockError::Cancelled.into(),
+            ErrorCode::Cancelled,
+            "cancelled",
+        ),
+        (
+            UnlockError::TimedOut.into(),
+            ErrorCode::Cancelled,
+            "timed-out",
+        ),
+        (
+            UnlockError::Invalidated("fingers changed".into()).into(),
+            ErrorCode::Failed,
+            "invalidated",
+        ),
+        (
+            UnlockError::NotEnrolled.into(),
+            ErrorCode::Failed,
+            "not-enrolled",
+        ),
+        (
+            anyhow::anyhow!("anything else"),
+            ErrorCode::Failed,
+            "failed",
+        ),
+    ];
+    for (error, code, name) in cases {
+        assert_eq!(reply_code(&error), code, "{error:#}");
+        assert_eq!(error_code(&error), name, "{error:#}");
+    }
 }

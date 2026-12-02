@@ -69,6 +69,16 @@ enum Outcome {
     Cancelled,
 }
 
+/// How an ask ended, with the item targets its card named when it did. The
+/// two travel together to every coalesced waiter: the entry they were kept
+/// in is gone by the time a waiter wakes, and each one's answer is checked
+/// against the card that was approved, whichever waiter resolved it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Settled {
+    outcome: Outcome,
+    targets: Option<Vec<ResolvedTarget>>,
+}
+
 struct ActiveAsk {
     id: String,
     key: AskKey,
@@ -79,9 +89,19 @@ struct ActiveAsk {
     /// after unlock refresh), verified again after approval to stop title
     /// retargeting TOCTOU.
     targets: Option<Vec<ResolvedTarget>>,
-    tx: watch::Sender<Option<Outcome>>,
-    rx: watch::Receiver<Option<Outcome>>,
+    tx: watch::Sender<Option<Settled>>,
+    rx: watch::Receiver<Option<Settled>>,
     waiters: usize,
+}
+
+impl ActiveAsk {
+    /// Ends the ask for every waiter, handing each the card's targets.
+    fn settle(self, outcome: Outcome) {
+        self.tx.send_replace(Some(Settled {
+            outcome,
+            targets: self.targets,
+        }));
+    }
 }
 
 #[derive(Default)]
@@ -115,8 +135,9 @@ impl AskHub {
         let mut state = lock(&self.state);
         state.leases.clear();
         let active = state.active.take()?;
-        active.tx.send_replace(Some(Outcome::Cancelled));
-        Some(active.id)
+        let id = active.id.clone();
+        active.settle(Outcome::Cancelled);
+        Some(id)
     }
 
     /// Wakes any `Ask` waiting on a locked vault so it can re-evaluate with
@@ -129,8 +150,9 @@ impl AskHub {
     pub fn cancel_active(&self) -> Option<String> {
         let mut state = lock(&self.state);
         let active = state.active.take()?;
-        active.tx.send_replace(Some(Outcome::Cancelled));
-        Some(active.id)
+        let id = active.id.clone();
+        active.settle(Outcome::Cancelled);
+        Some(id)
     }
 
     fn is_cooling_down(&self, scope: &str, now: Instant) -> bool {
@@ -180,7 +202,7 @@ impl AskHub {
         key: AskKey,
         locked_start: bool,
         targets: Option<Vec<ResolvedTarget>>,
-    ) -> Result<(String, watch::Receiver<Option<Outcome>>, bool)> {
+    ) -> Result<(String, watch::Receiver<Option<Settled>>, bool)> {
         let mut state = lock(&self.state);
         if let Some(active) = state.active.as_mut() {
             if active.key == key {
@@ -230,19 +252,11 @@ impl AskHub {
             .is_some_and(|a| a.id == id && a.locked_start)
     }
 
-    fn expected_targets(&self, id: &str) -> Option<Vec<ResolvedTarget>> {
-        lock(&self.state)
-            .active
-            .as_ref()
-            .filter(|a| a.id == id)
-            .and_then(|a| a.targets.clone())
-    }
-
     fn decide(&self, id: &str, outcome: Outcome) -> bool {
         let mut state = lock(&self.state);
         if state.active.as_ref().is_some_and(|a| a.id == id) {
             if let Some(active) = state.active.take() {
-                active.tx.send_replace(Some(outcome));
+                active.settle(outcome);
             }
             return true;
         }
@@ -260,7 +274,7 @@ impl AskHub {
         active.waiters = active.waiters.saturating_sub(1);
         if active.waiters == 0 {
             if let Some(done) = state.active.take() {
-                done.tx.send_replace(Some(Outcome::Cancelled));
+                done.settle(Outcome::Cancelled);
             }
             return true;
         }
@@ -520,16 +534,16 @@ impl Daemon {
     }
 
     /// Re-resolves `parsed` after approval and aborts if any item was renamed
-    /// or swapped between prompt time and decision time.
+    /// or swapped between prompt time and decision time. `expected` is what
+    /// the approved card named; an approval of a card that named no items
+    /// (it was never resolved) approves none, and fails the same way.
     fn resolve_verified(
         &self,
         parsed: &[Reference],
         expected: Option<&[ResolvedTarget]>,
     ) -> Result<ResolvedBroker> {
         let fresh = self.inspect_broker_refs(parsed)?;
-        if let Some(expected) = expected
-            && fresh.targets != expected
-        {
+        if expected != Some(fresh.targets.as_slice()) {
             return Err(fail(
                 ErrorCode::Cancelled,
                 "item changed while waiting for approval; ask again",
@@ -704,8 +718,14 @@ impl Daemon {
         let mut expected_targets = initial_targets;
 
         let outcome = loop {
-            if let Some(outcome) = *rx.borrow_and_update() {
-                break outcome;
+            if let Some(settled) = rx.borrow_and_update().clone() {
+                // The card's targets, from whichever waiter resolved it: a
+                // waiter that joined a locked ask has none of its own, and
+                // one that resolved its own checks against the card anyway.
+                if settled.targets.is_some() {
+                    expected_targets = settled.targets;
+                }
+                break settled.outcome;
             }
             // If an unlock already landed (including during wait_for_app),
             // refresh the locked card immediately.
@@ -769,11 +789,6 @@ impl Daemon {
                 }
             }
         };
-
-        // Pick up targets captured by whichever waiter refreshed on unlock.
-        if expected_targets.is_none() {
-            expected_targets = self.ask.expected_targets(&id);
-        }
 
         match outcome {
             Outcome::AutoApproved => {
@@ -1359,6 +1374,87 @@ mod tests {
                 panic!("expected Reply::Asked, got {reply:?}");
             };
             assert_eq!(secrets[0].value.expose(), "sk-coalesce");
+        }
+    }
+
+    /// The card's targets reach every coalesced waiter with the decision.
+    /// Two identical asks join one locked card; the vault unlocks and one of
+    /// them resolves the card; then the title comes to name another item.
+    /// Approving the card answers neither: the waiter that didn't resolve
+    /// it used to find the entry gone, check nothing, and return the new
+    /// item's secret.
+    #[tokio::test]
+    async fn coalesced_waiters_all_refuse_an_item_swapped_under_the_card() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = test_daemon(dir.path());
+        setup_vault_item(&daemon, "work", "OpenAI API", "sk-approved").await;
+        daemon.lock().await;
+        let mut conns = JoinSet::new();
+        let (mut app_lines, _app_w) = watch_app(&daemon, &mut conns).await;
+
+        let ask = |daemon: &Arc<Daemon>| {
+            let daemon = daemon.clone();
+            tokio::spawn(async move {
+                send_cmd(
+                    &daemon,
+                    broker_ask("deadbolt://work/OpenAI API/credential", "api.openai.com/v1"),
+                )
+                .await
+            })
+        };
+        let ask1 = ask(&daemon);
+        let locked_prompt = next_ask(&mut app_lines).await;
+        let ask2 = ask(&daemon);
+        // Both wait on the one locked card before the vault opens.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while lock(&daemon.ask.state).active.as_ref().map(|a| a.waiters) != Some(2) {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        })
+        .await
+        .expect("the second ask never joined the card");
+
+        daemon
+            .unlock(Zeroizing::new("pass".into()), None)
+            .await
+            .unwrap();
+        let updated = next_ask(&mut app_lines).await;
+        assert_eq!(updated.id, locked_prompt.id);
+        assert_eq!(updated.vault, "work");
+
+        // The title now names a different item than the card resolved.
+        daemon
+            .with(|s| {
+                let query = ["OpenAI".to_string(), "API".to_string()];
+                super::super::items::remove(s, Some("work"), &query)?;
+                super::super::items::create(
+                    s,
+                    Some("work"),
+                    "api",
+                    Some("OpenAI API".into()),
+                    vec![FieldInput {
+                        name: "credential".into(),
+                        kind: None,
+                        value: "sk-swapped".into(),
+                    }],
+                )
+            })
+            .unwrap();
+
+        send_cmd(
+            &daemon,
+            Command::AskDecide {
+                id: updated.id,
+                decision: AskDecision::AllowOnce,
+            },
+        )
+        .await;
+        for reply in [ask1.await.unwrap(), ask2.await.unwrap()] {
+            let Message::Error { code, message } = reply else {
+                panic!("a swapped item was answered: {reply:?}");
+            };
+            assert_eq!(code, ErrorCode::Cancelled, "{message}");
+            assert!(message.contains("item changed"), "{message}");
         }
     }
 }
