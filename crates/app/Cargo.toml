@@ -43,5 +43,13 @@ tokio = { workspace = true, features = ["rt", "net", "io-util", "macros", "sync"
 url = { workspace = true }
 zeroize = { workspace = true }
 
+# The quick panel's WindowServer probe (`panel/probe.rs`), in debug builds only.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSPanel", "NSResponder", "NSWindow"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes", "CFData"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGDataProvider", "CGImage", "CGWindow"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray"] }
+
 [dev-dependencies]
 tempfile = { workspace = true }

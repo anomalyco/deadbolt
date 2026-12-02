@@ -74,6 +74,11 @@ pub fn run(argv: Vec<String>) {
     rune::set_app_id(APP_ID);
     let args = rune::tooling::Args::parse_from(argv.clone());
     let (live, headless) = (is_live(&args), args.headless());
+    // A scene run that asks what macOS draws around the panel's real window.
+    #[cfg(all(target_os = "macos", debug_assertions))]
+    if !live && !headless && panel::probe::requested().is_some() {
+        return panel::probe::run(argv);
+    }
     let extra = rune::extra_args();
     let reduced_motion = extra.iter().any(|a| a == "--reduced-motion");
     let panel_first = extra.iter().any(|a| a == panel::window::FLAG);

@@ -42,8 +42,13 @@ pub fn is_shortcut(ev: &KeyEvent) -> bool {
 
 /// Borderless, transparent and non-activating: it takes keys while the app
 /// you were in stays frontmost, and gets them back when it hides.
+///
+/// Without macOS's own window shadow: the window is a transparent margin
+/// around the card, and macOS draws a window's shadow and rim around its
+/// whole frame, a rectangle well outside the card. The card casts its own
+/// (`view::elevate_card`).
 pub fn options() -> ConfiguredWindowOptions {
-    WindowOptions::launcher_panel()
+    WindowOptions::launcher_panel().macos(|m| m.shadow(false))
 }
 
 /// Both windows, so each can reach the other (`App::windows`; in the main

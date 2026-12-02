@@ -137,9 +137,11 @@ retargets springs mid-flight:
 ## Quick panel
 
 `⇧⌘Space` (`Ctrl+Shift+Space` off macOS, saved in `app-shortcut`) toggles a
-borderless, non-activating `680×440` `WindowOptions::launcher_panel` window
-(`crates/app/src/panel/`) centered 160 pt below the top of the pointer's
-display.
+borderless, non-activating `688×448` `WindowOptions::launcher_panel` window
+(`crates/app/src/panel/`, `640×400` card inset `24 pt` with macOS window shadow
+off so WindowServer draws no outer rectangular frame; verified by
+`tests/app/window_server.rs` with `-- --ignored`) centered 160 pt below the top
+of the pointer's display.
 
 - **Flow:** Summon -> type query -> `⏎` copies primary field (`⇧⏎` username,
   `⌥⏎` TOTP), rolls footer into `"Copied, clears in 0:30"` for `1.1 s`, then

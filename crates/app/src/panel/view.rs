@@ -118,11 +118,21 @@ fn screen(s: &App, k: &Kit) -> (El, El) {
     }
 }
 
+/// The card's soft shadow: how far down it's cast, its blur and its spread.
+const AMBIENT: (f32, f32, f32) = (6.0, 12.0, -2.0);
+/// How far below the card that shadow still paints: its offset less what the
+/// spread pulls in, plus the blur's reach (Rune draws a Gaussian of sigma
+/// blur / 2 out to 3 sigma + 1).
+const SHADOW_REACH: f32 = AMBIENT.0 + AMBIENT.2 + (AMBIENT.1 * 0.5 * 3.0 + 1.0);
+// The window's margin holds all of it, so the shadow fades out rather than
+// ending on the window's edge.
+const _: () = assert!(super::MARGIN >= SHADOW_REACH);
+
 fn elevate_card(k: &Kit, card: El) -> El {
     let ambient = Shadow {
-        y: 6.0,
-        blur: 12.0,
-        spread: -2.0,
+        y: AMBIENT.0,
+        blur: AMBIENT.1,
+        spread: AMBIENT.2,
         color: k.dark_a(if k.dark { 0.52 } else { 0.11 }),
         ..Shadow::default()
     };
