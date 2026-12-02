@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::error::RemoteError;
 use crate::path::{validate_name, validate_prefix};
-use crate::store::{ByteRange, ObjStore, PutOutcome};
+use crate::store::{ByteRange, ObjStore, PutOutcome, finish_listing};
 
 /// Every object a [`MemObjStore`] held at one moment, for rolling it back.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -109,7 +109,8 @@ impl MemObjStore {
         if let Some(after) = after {
             validate_prefix(after)?;
         }
-        Ok(list_from(&self.objects(), prefix, after))
+        let names = self.objects().keys().cloned().collect();
+        Ok(finish_listing(names, prefix, after))
     }
 
     pub(crate) fn delete_now(&self, name: &str) -> Result<(), RemoteError> {
@@ -117,24 +118,6 @@ impl MemObjStore {
         self.objects().remove(name);
         Ok(())
     }
-}
-
-pub(crate) fn list_from<V>(
-    objects: &BTreeMap<String, V>,
-    prefix: &str,
-    after: Option<&str>,
-) -> Vec<String> {
-    let start = match after {
-        Some(after) if after >= prefix => after,
-        _ => prefix,
-    };
-    objects
-        .range::<str, _>((std::ops::Bound::Included(start), std::ops::Bound::Unbounded))
-        .map(|(name, _)| name)
-        .skip_while(|name| after.is_some_and(|a| name.as_str() <= a))
-        .take_while(|name| name.starts_with(prefix))
-        .cloned()
-        .collect()
 }
 
 impl ObjStore for MemObjStore {

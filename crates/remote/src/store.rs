@@ -95,8 +95,9 @@ pub trait ObjStore {
 }
 
 /// Sorts, deduplicates and filters a backend's raw listing to the trait's
-/// contract: names under `prefix`, strictly after `after`, ascending.
-#[cfg(feature = "http")]
+/// contract: names under `prefix`, strictly after `after`, ascending. Every
+/// backend's `list` ends here, the in-memory ones included, so the contract
+/// has one definition.
 pub(crate) fn finish_listing(
     mut names: Vec<String>,
     prefix: &str,
