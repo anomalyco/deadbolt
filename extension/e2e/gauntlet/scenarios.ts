@@ -906,7 +906,8 @@ export function gauntletScenarios<R extends GauntletRun>(h: Harness<R>): { scena
       await c.page.fill("#tds-code", SMS_CODE)
       await c.page.click("#approve")
       c.ok(!!(await wait("approved", async () => (await c.page.locator("#result[data-ok]").count()) > 0)), "and the code typed by hand approves the payment")
-    },  }
+    },
+  }
 
   /** The save offer's title, once one shows in the page (null if none within `timeout`). */
   const offerTitle = (c: Ctx, timeout = 15_000) =>

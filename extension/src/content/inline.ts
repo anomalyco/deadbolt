@@ -972,7 +972,8 @@ function onPointerDown(event: PointerEvent) {
   lastPointer = target ?? null
   if (!isTop && getFramedFor() && target !== getFramedFor()) framedGone(true)
   // Clicking a field that already has focus (e.g. autofocus) opens the menu too.
-  if (isControl(target) && target === deepActiveElement() && !host) {
+  // (Not a frame's field the top page's menu is open for: it's open already.)
+  if (isControl(target) && target === deepActiveElement() && !host && getFramedFor() !== target) {
     if (dismissedFor === target) dismissedFor = null
     void maybeOpen(target, "again")
   }

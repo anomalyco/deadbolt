@@ -546,8 +546,9 @@ export class Forms {
     const t = this.tokens.get(token)
     if (!t || sender.tab?.id !== t.owner.tabId || sender.documentId !== t.owner.documentId) return
     this.tokens.delete(token)
-    // A frame's field: its frame hears the menu went (see db:menu-gone).
-    if (t.source.frameId !== 0) await sendToFrame(t.source, { type: "db:menu-gone" })
+    // A frame's field: its frame hears the menu went (see db:menu-gone). Not for a pill, which the frame let go
+    // of when it filled, nor while another menu is open for a field there: that one is the frame's menu now.
+    if (t.source.frameId !== 0 && !t.picked && !this.openFor(t.source).length) await sendToFrame(t.source, { type: "db:menu-gone" })
   }
 
   /**
@@ -589,7 +590,12 @@ export class Forms {
   /** The open menus for a field in the frame `sender` is, a frame below the top page. */
   private framed(sender: chrome.runtime.MessageSender): Array<[string, FormsToken]> {
     if (sender.id !== chrome.runtime.id || !sender.frameId || !sender.documentId || sender.tab?.id === undefined) return []
-    return [...this.tokens].filter(([, t]) => !t.picked && t.source.tabId === sender.tab!.id && t.source.frameId === sender.frameId && t.source.documentId === sender.documentId)
+    return this.openFor({ tabId: sender.tab.id, frameId: sender.frameId, documentId: sender.documentId })
+  }
+
+  /** The menus open (not picked: a pill) for a field in `frame`. */
+  private openFor(frame: Pick<FrameTarget, "tabId" | "frameId" | "documentId">): Array<[string, FormsToken]> {
+    return [...this.tokens].filter(([, t]) => !t.picked && t.source.tabId === frame.tabId && t.source.frameId === frame.frameId && t.source.documentId === frame.documentId)
   }
 
   navigated(d: { tabId: number; frameId: number }) {

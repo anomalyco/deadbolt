@@ -350,6 +350,29 @@ describe("from the popup", () => {
       expect(forms.owns(own)).toBe(false)
       expect(delivered("db:menu-gone").length).toBe(1)
     })
+
+    test("a menu the top page closes late doesn't take the frame's newer one with it", async () => {
+      const first = await framedMenu()
+      // The field asks again (a click on it) before the top page has put the first away.
+      expect(await forms.query(field(), "card", 3, "s0", true, BOX, ["cc-number"])).toEqual({ rows: 1 })
+      const second = String(delivered("db:open-at").at(-1)![1].token)
+      expect(second).not.toBe(first)
+      await forms.menuClose(first, pageSender())
+      expect(forms.owns(first)).toBe(false)
+      expect(delivered("db:menu-gone")).toEqual([])
+      // The newer one is still the frame's to put away, and the frame hears when it goes.
+      await forms.menuClose(second, pageSender())
+      expect(delivered("db:menu-gone")).toEqual([["bt-number", { type: "db:menu-gone" }]])
+    })
+
+    test("a pill's going says nothing to the frame, which let go of it when it filled", async () => {
+      const token = await framedMenu()
+      await forms.menuLoad(token, menuSender(), SITE)
+      expect(await forms.menuPick(token, VISA_REF, menuSender())).toEqual({ ok: true })
+      await forms.menuClose(token, pageSender())
+      expect(forms.owns(token)).toBe(false)
+      expect(delivered("db:menu-gone")).toEqual([])
+    })
   })
 
   test("a fill on its way holds off a reload", async () => {

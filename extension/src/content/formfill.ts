@@ -277,7 +277,8 @@ async function fillAll(fields: FormField[], given: FormValues, check: (el: FormC
     // No country chosen, no list to wait for: a state the select doesn't have is left alone at once.
     if (onCountry.has(f) && !filled.includes("country")) continue
     while ((f.el.disabled || unloaded(f.el) || valueFor(roleOf(f), f.el, values) === undefined) && Date.now() < until) await sleep(100)
-    const value = f.el.disabled || unloaded(f.el) ? undefined : valueFor(roleOf(f), f.el, values)
+    if (f.el.disabled || unloaded(f.el)) continue
+    const value = valueFor(roleOf(f), f.el, values)
     if (!value || !ok([f])(f.el)) continue
     if (!(f.el instanceof HTMLSelectElement) && (await typedByUser(f.el, f.el.value))) continue
     if (writeValue(f, value, ok([f]))) {

@@ -284,6 +284,17 @@ describe("card and identity fields in context", () => {
     expect(formRoles()).toEqual({ n: "cc-number", em: "cc-exp-month", ey: "cc-exp-year", bd: "bday-day", bm: "bday-month", by: "bday-year" })
   })
 
+  test("a birth date's typed Month, Day and Year under its legend in a card's form are the birthday's, not a second expiry", () => {
+    page(`<form><label for="n">Card number</label><input id="n">
+      <label for="xm">Month</label><input id="xm" maxlength="2"><label for="xy">Year</label><input id="xy" maxlength="4">
+      <fieldset><legend>Date of birth</legend><label for="bm">Month</label><input id="bm" maxlength="2"><label for="bd">Day</label><input id="bd" maxlength="2"><label for="by">Year</label><input id="by" maxlength="4"></fieldset></form>`, "/payment")
+    expect(formRoles()).toEqual({ n: "cc-number", xm: "cc-exp-month", xy: "cc-exp-year", bm: "bday-month", bd: "bday-day", by: "bday-year" })
+    // A lone Year in a group so named is never the year of the card's expiry, for the Month outside it to pair with.
+    page(`<form><label for="n">Card number</label><input id="n"><label for="xm">Month</label><input id="xm" maxlength="2">
+      <div role="group" aria-label="Date of birth"><label for="by">Year</label><input id="by" maxlength="4"></div></form>`, "/payment")
+    expect(formRoles()).toEqual({ n: "cc-number" })
+  })
+
   test("a bare Month or Year with no other part of an expiry beside it isn't one", () => {
     // A saved card's code beside a vehicle's year: the code is the card's, the year isn't.
     page(`<form><p>Pay with Visa ending in 4242</p><label for="y">Year</label><input id="y" maxlength="4"><label for="sc">Security code</label><input id="sc" maxlength="4"></form>`, "/pay")

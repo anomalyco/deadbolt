@@ -387,7 +387,7 @@ f.addEventListener("submit",(e)=>{e.preventDefault();const pw=document.getElemen
       return h(
         "Payment",
         `<h1>Payment</h1><p class="lede">GA 204 to Lisbon, 1 adult. Total $412.60.</p><form method="post" action="${url("airline-card-checkout")}">
-          <label for="fop">Card</label><select id="fop" name="fop"><option value="">Select</option><option value="AX">American Express</option><option value="DS">Discover</option><option value="MC">Mastercard</option><option value="VI">Visa</option></select>
+          <label for="fop">Card</label><select id="fop" name="fop"><option value="">Select</option><option>AX</option><option>DS</option><option>MC</option><option>VI</option></select>
           <label for="cc-number">Card number</label><input id="cc-number" name="cc-number" inputmode="numeric" disabled>
           <label id="exp-label">Expiry date</label><div class="row"><select id="pay-month" name="pay-month" aria-label="Month">${mm}</select><select id="pay-year" name="pay-year" aria-label="Year">${yy}</select></div>
           <label for="cc-csc">Security code</label><input id="cc-csc" name="cc-csc" inputmode="numeric" maxlength="4" disabled>

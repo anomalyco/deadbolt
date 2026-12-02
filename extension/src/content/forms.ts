@@ -110,6 +110,9 @@ const YEAR = w(/\b(year|yyyy|yy|jahr|ano|annee|anno)\b/)
 /** Logins' own words: a field that says these isn't a name or address. */
 const LOGIN_WORDS = w(/\b(user ?name|login|password|passwort|account|benutzername)\b/)
 
+/** The part of a birth date a field's text names: the whole date in one box, or its day, month or year. */
+const bdayPart = (text: string): FormRole | null => (FULL_DATE.test(text) ? "bday" : DAY.test(text) ? "bday-day" : MONTH.test(text) ? "bday-month" : YEAR.test(text) ? "bday-year" : null)
+
 /** The role text names, if any: a label first, then the id and name. */
 function fromText(display: string, code: string): FormRole | null {
   for (const text of [display, code]) {
@@ -119,7 +122,7 @@ function fromText(display: string, code: string): FormRole | null {
       if (!re.test(text)) continue
       // "Name" next to "card" is the cardholder; plain "card" words never make an address.
       if (role === "name" && CARD_CONTEXT.test(text)) return "cc-name"
-      if (role === "bday") return FULL_DATE.test(text) ? "bday" : DAY.test(text) ? "bday-day" : MONTH.test(text) ? "bday-month" : YEAR.test(text) ? "bday-year" : "bday"
+      if (role === "bday") return bdayPart(text) ?? "bday"
       return role
     }
   }
@@ -175,9 +178,9 @@ export function optionsKind(el: HTMLSelectElement): "card-brand" | "month" | "da
   return null
 }
 
-/** The role a select's options give it, in a card section or not. */
-function roleFromOptions(el: HTMLSelectElement, card: boolean): FormRole | null {
-  switch (optionsKind(el)) {
+/** The role a select's options give it (what optionsKind made of them), in a card section or not. */
+function roleFromOptions(kind: ReturnType<typeof optionsKind> | undefined, card: boolean): FormRole | null {
+  switch (kind) {
     case "card-brand":
       return "cc-type"
     case "month":
@@ -196,23 +199,6 @@ function roleFromOptions(el: HTMLSelectElement, card: boolean): FormRole | null 
   return null
 }
 
-/**
- * A select labelled only "month" or "year": what kind follows from its
- * section. One whose options are birth years or days of the month is a
- * birthday's wherever it is, a card's form included.
- */
-function roleForDatePart(role: FormRole | null, el: FormControl, display: string, card: boolean): FormRole | null {
-  if (role) return role
-  if (!MONTH.test(display) && !YEAR.test(display)) return null
-  if (el instanceof HTMLSelectElement) {
-    const kind = optionsKind(el)
-    if (kind === "past-year" || kind === "day") return kind === "day" ? "bday-day" : "bday-year"
-  }
-  const month = MONTH.test(display)
-  if (card) return month ? "cc-exp-month" : "cc-exp-year"
-  return el instanceof HTMLSelectElement ? roleFromOptions(el, false) : null
-}
-
 const BDAY = CLUES.find(([role]) => role === "bday")![1]
 
 /** Whether a group a few levels around the field (a fieldset's legend, a labelled group) says it's a birth date's. */
@@ -229,43 +215,43 @@ function bdayGroup(el: Element): boolean {
 }
 
 /**
- * Selects and date parts with no role of their own: their options, or their
- * section, say. A list of card brands is the card's type, and one of birth
- * years or days a birthday's, whatever is around them. A bare "Month" or
- * "Year" is a card's expiry only in a form (or, outside one, a cluster) that
- * has a card field other than a security code, and not when it sits with a
- * birthday's day or year; a guessed expiry part with no other part beside it
- * goes back to nothing. A payment provider's frame holds one part alone.
+ * Selects and date parts with no role of their own: their options, or what's
+ * around them, say. A list of card brands is the card's type, and one of
+ * birth years or days a birthday's, wherever they are; so is any part in a
+ * group that says it's a birth date's, a card's form included. A bare
+ * "Month" or "Year" is a card's expiry only in a cluster that has a card
+ * field other than a security code, and not when it sits with a birthday's
+ * day or year; a guessed expiry part with no other part beside it goes back
+ * to nothing. A payment provider's frame holds one part alone.
  */
 function resolveParts(found: Candidate[], graph: FormGraph) {
-  const scopeOf = (el: Element) => formOf(el) ?? graph.clusterOf(el)
+  const scope = (c: Candidate) => graph.clusterOf(c.el)
   const kinds = new Map<Candidate, ReturnType<typeof optionsKind>>()
   for (const c of found) if (!c.role && c.el instanceof HTMLSelectElement) kinds.set(c, optionsKind(c.el))
-  const branded = new Set<Candidate>()
+  const inBday = new Set(found.filter((c) => !c.role && bdayGroup(c.el)))
   for (const c of found) {
     if (c.role) continue
     const kind = kinds.get(c)
-    if (kind === "card-brand") {
-      c.role = "cc-type"
-      branded.add(c)
-    } else if (kind === "past-year") c.role = "bday-year"
-    else if (kind === "day") c.role = "bday-day"
-    else if (bdayGroup(c.el)) c.role = roleForDatePart(null, c.el, c.display + c.code, false) ?? (c.el instanceof HTMLSelectElement ? roleFromOptions(c.el, false) : null)
+    if (kind === "card-brand" || kind === "past-year" || kind === "day") c.role = roleFromOptions(kind, false)
+    else if (inBday.has(c)) c.role = bdayPart(c.display + c.code) ?? roleFromOptions(kind, false)
   }
-  const cardScopes = new Set(found.filter((c) => c.role && formKindOf(c.role) === "card" && c.role !== "cc-csc").map((c) => scopeOf(c.el)))
+  const cardScopes = new Set(found.filter((c) => c.role && formKindOf(c.role) === "card" && c.role !== "cc-csc").map(scope))
   const payFrame = inPaymentFrame()
-  const inCard = (c: Candidate) => payFrame || cardScopes.has(scopeOf(c.el))
+  const inCard = (c: Candidate) => !inBday.has(c) && (payFrame || cardScopes.has(scope(c)))
   const guessed = new Set<Candidate>()
+  // In a card's cluster, "Month" and "Year" are its expiry's; anywhere, the options say.
   const resolve = (c: Candidate, card: boolean) => {
-    c.role = roleForDatePart(null, c.el, c.display + c.code, card) ?? (c.el instanceof HTMLSelectElement ? roleFromOptions(c.el, card) : null)
+    const text = c.display + c.code
+    const expiry: FormRole | null = !card ? null : MONTH.test(text) ? "cc-exp-month" : YEAR.test(text) ? "cc-exp-year" : null
+    c.role = expiry ?? roleFromOptions(kinds.get(c), card)
     if (c.role) guessed.add(c)
   }
   // Years still to come are never a birthday's: those first, so a month beside one knows it.
   for (const c of found) if (!c.role && kinds.get(c) === "future-year") resolve(c, inCard(c))
-  // Beside a birthday's day or year (and no expiry year nearer), a month is the birthday's.
+  // Beside a birthday's day or year (and no expiry year nearer), a month is the birthday's. Not one in a
+  // group that names the birth date: its parts are all in the group, and what's outside is something else's.
   const birthdayNear = (i: number) => {
-    const scope = scopeOf(found[i].el)
-    const near = (roles: FormRole[]) => [1, 2].find((d) => [found[i - d], found[i + d]].some((n) => n && n.role && roles.includes(n.role) && scopeOf(n.el) === scope))
+    const near = (roles: FormRole[]) => [1, 2].find((d) => [found[i - d], found[i + d]].some((n) => n && n.role && !inBday.has(n) && roles.includes(n.role) && scope(n) === scope(found[i])))
     const bday = near(["bday-day", "bday-year"])
     const expiry = near(["cc-exp-year"])
     return bday !== undefined && (expiry === undefined || expiry >= bday)
@@ -273,13 +259,11 @@ function resolveParts(found: Candidate[], graph: FormGraph) {
   found.forEach((c, i) => {
     if (!c.role) resolve(c, !birthdayNear(i) && inCard(c))
   })
-  const has = (c: Candidate, role: FormRole) => found.some((o) => o !== c && o.role === role && scopeOf(o.el) === scopeOf(c.el))
-  if (!payFrame) {
-    const alone = [...guessed].filter((c) => (c.role === "cc-exp-month" && !has(c, "cc-exp-year")) || (c.role === "cc-exp-year" && !has(c, "cc-exp-month")))
-    for (const c of alone) c.role = null
-  }
+  if (payFrame) return
+  const beside = (c: Candidate, is: (role: FormRole) => boolean) => found.some((o) => o !== c && o.role && is(o.role) && scope(o) === scope(c))
+  for (const c of guessed) if ((c.role === "cc-exp-month" && !beside(c, (r) => r === "cc-exp-year")) || (c.role === "cc-exp-year" && !beside(c, (r) => r === "cc-exp-month"))) c.role = null
   // A list of brands with no other card field around it is a filter or a setting, not a card's type.
-  for (const c of branded) if (!payFrame && !found.some((o) => o !== c && o.role && formKindOf(o.role) === "card" && scopeOf(o.el) === scopeOf(c.el))) c.role = null
+  for (const [c, kind] of kinds) if (kind === "card-brand" && !beside(c, (r) => formKindOf(r) === "card")) c.role = null
 }
 
 // ---- The page ------------------------------------------------------------------
@@ -404,13 +388,13 @@ function outOfContext(found: Candidate[], graph: FormGraph) {
       text ??= plain(graph.context(cluster)) + all.map((c) => c.display + c.code).join(" ")
       return re.test(unless ? text.replace(unless, " ") : text)
     }
+    // A card's own form, or a provider's frame: nothing in it is out of context.
+    const fullCard = cardFrame || all.some((c) => c.role === "cc-number" || c.role === "cc-name" || c.role === "cc-type")
     const card = own.filter((c) => c.role?.startsWith("cc-"))
-    if (card.length && !cardFrame && !all.some((c) => c.role === "cc-number" || c.role === "cc-name" || c.role === "cc-type") && !says(PAYMENT_CONTEXT))
-      for (const c of card) c.role = null
+    if (card.length && !fullCard && !says(PAYMENT_CONTEXT)) for (const c of card) c.role = null
     // A code the cluster says was sent, with no card number, name, type or expiry beside it (a bank's 3-D Secure step), is that code.
     const codes = own.filter((c) => c.role === "cc-csc")
-    if (codes.length && !cardFrame && !all.some((c) => c.role === "cc-number" || c.role === "cc-name" || c.role === "cc-type" || EXPIRY.has(c.role)) && says(SENT_CODE))
-      for (const c of codes) c.role = null
+    if (codes.length && !fullCard && !all.some((c) => EXPIRY.has(c.role)) && says(SENT_CODE)) for (const c of codes) c.role = null
     // "Country/Region" is a country's box, which needs no address beside it.
     const region = own.filter((c) => (c.role === "address-level1" || c.role === "address-level2") && !COUNTRY.test(c.display + c.code))
     if (region.length && !all.some((c) => ADDRESS_ROLES.has(c.role) && !region.includes(c)) && !says(ADDRESS_CONTEXT, EMAIL_ADDRESS))
