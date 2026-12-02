@@ -15,9 +15,7 @@ use tokio::sync::mpsc;
 use tokio::task::AbortHandle;
 use zeroize::Zeroizing;
 
-use super::host::{
-    Body, Bucket, Code, Envelope, Refusal, call, encode, format_ref, parse_ref, unexpected,
-};
+use super::host::{Body, Bucket, Code, Envelope, Refusal, call, encode, parse_ref, unexpected};
 use crate::paths::Paths;
 use crate::protocol::{Command, Reply, Secret};
 
@@ -151,7 +149,7 @@ async fn ceremony(paths: &Paths, command: Command) -> Result<Body, Refusal> {
             public_key,
             verified,
         } => Ok(Body::PasskeyCreated(PasskeyCreated {
-            passkey: format_ref(&passkey),
+            passkey: passkey.to_string(),
             credential_id,
             client_data_json,
             attestation_object,

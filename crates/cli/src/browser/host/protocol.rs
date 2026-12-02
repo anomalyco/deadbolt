@@ -18,7 +18,7 @@ use crate::protocol::{
 use crate::site::Site;
 
 pub(in super::super) use deadbolt_proto::browser::{
-    Body, Envelope, ErrorCode as Code, FieldRules, MAX_REPLY, MAX_REQUEST, Request, format_ref,
+    Body, Envelope, ErrorCode as Code, FieldRules, MAX_REPLY, MAX_REQUEST, Request,
 };
 
 /// The longest item name the vault takes.

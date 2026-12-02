@@ -4,9 +4,9 @@
 use deadbolt_core::site as core_site;
 use serde::Serialize;
 
-use super::super::autofill::{otp, urls, value};
+use super::super::autofill::{login_ref, otp, urls, value};
 use super::super::items::label;
-use super::super::session::{Loaded, hex};
+use super::super::session::Loaded;
 use crate::protocol::{OneTimeCodeIdentity, PasskeyIdentity, PasswordIdentity};
 use crate::webauthn;
 
@@ -39,7 +39,7 @@ pub fn identities(s: &Loaded) -> IdentitySnapshot {
             .iter_items_of_kind("login")
             .chain(vault.iter_items_of_kind("passkey"))
         {
-            let record_id = format!("{}:{}", hex(vault_id.as_bytes()), hex(item.id.as_bytes()));
+            let record_id = login_ref(vault_id, &item.id).to_string();
             let rank =
                 i64::try_from(filled.get(&record_id).copied().unwrap_or(0)).unwrap_or(i64::MAX);
             match item.kind.as_str() {

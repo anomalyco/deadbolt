@@ -23,9 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use ts_rs::TS;
 
-use crate::daemon::{
-    self, Fill, FormKind, LoginRef, Secret, SignIn, SiteField, SiteStatus, SiteValues,
-};
+use crate::daemon::{self, Fill, FormKind, Secret, SignIn, SiteField, SiteStatus, SiteValues};
 
 mod passkeys;
 #[cfg(test)]
@@ -496,7 +494,7 @@ pub struct Account {
 impl From<daemon::SiteLogin> for Account {
     fn from(l: daemon::SiteLogin) -> Self {
         Self {
-            login: format_ref(&l.login),
+            login: l.login.to_string(),
             vault: l.vault,
             title: l.title,
             username: l.username,
@@ -525,7 +523,7 @@ pub struct FormIdentity {
 impl From<daemon::FormIdentity> for FormIdentity {
     fn from(i: daemon::FormIdentity) -> Self {
         Self {
-            item: format_ref(&i.item),
+            item: i.item.to_string(),
             vault: i.vault,
             title: i.title,
             summary: i.summary,
@@ -563,14 +561,14 @@ pub struct FormCard {
 impl From<daemon::FormCard> for FormCard {
     fn from(c: daemon::FormCard) -> Self {
         Self {
-            item: format_ref(&c.item),
+            item: c.item.to_string(),
             vault: c.vault,
             title: c.title,
             brand: c.brand,
             last4: c.last4,
             expiry: c.expiry,
             cardholder: c.cardholder,
-            billing: c.billing.as_ref().map(format_ref),
+            billing: c.billing.as_ref().map(ToString::to_string),
             fields: c.fields,
         }
     }
@@ -605,10 +603,4 @@ impl CardCopyField {
             Self::Cvv => "cvv",
         }
     }
-}
-
-/// A login's ref as the extension holds it: `<vault id>:<item id>`, as
-/// [`LoginRef`] writes itself.
-pub fn format_ref(login: &LoginRef) -> String {
-    login.to_string()
 }

@@ -382,7 +382,7 @@ fn refs_are_a_vault_id_and_an_item_id() {
     let vault = "ab".repeat(32);
     let item = "cd".repeat(16);
     let login = parse_ref(&format!("{vault}:{item}")).ok().unwrap();
-    assert_eq!(format_ref(&login), format!("{vault}:{item}"));
+    assert_eq!(login.to_string(), format!("{vault}:{item}"));
     for bad in [
         "",
         ":",

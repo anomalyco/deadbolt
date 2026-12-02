@@ -671,7 +671,6 @@ fn a_login_ref_is_its_vault_and_item_in_lowercase_hex() {
         }
     );
     assert_eq!(login.to_string(), text);
-    assert_eq!(crate::browser::format_ref(&login), text);
     for bad in [
         String::new(),
         ":".into(),

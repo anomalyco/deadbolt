@@ -85,8 +85,7 @@ pub(super) fn list_for_picker(
                 if !usable_for_picker(&login, for_otp) {
                     continue;
                 }
-                let key = format!("{}:{}", login.login.vault, login.login.item);
-                let used = filled.get(&key).copied().unwrap_or(0);
+                let used = filled.get(&login.login.to_string()).copied().unwrap_or(0);
                 all.push((used, item.favorite, login));
             }
         }
@@ -125,8 +124,7 @@ pub(super) fn list_for_picker(
         for (idx, site, origin) in &resolved {
             for (vault_id, item) in autofill::logins(s, site) {
                 let lref = login_ref(&vault_id, &item.id);
-                let key_str = format!("{}:{}", lref.vault, lref.item);
-                let used = filled.get(&key_str).copied().unwrap_or(0);
+                let used = filled.get(&lref.to_string()).copied().unwrap_or(0);
                 let rank = core_autofill::rank(origin, &item, used);
                 let login = SiteLogin {
                     login: lref.clone(),
