@@ -602,7 +602,7 @@ fn key_hints(s: &App, k: &Kit) -> Vec<El> {
     }
     let mut hints = Vec::new();
     match &s.import.phase {
-        crate::import::Phase::Preview(p) if p.new_items() > 0 => {
+        crate::import::Phase::Preview(p) if p.changes() > 0 => {
             hints.push(h("h-import", &["⏎"], "Import"))
         }
         crate::import::Phase::Preview(_) => hints.push(h("h-done", &["⏎"], "Done")),

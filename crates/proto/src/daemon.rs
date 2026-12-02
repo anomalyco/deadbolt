@@ -71,7 +71,7 @@ pub use items::{
 };
 pub use reference::{Reference, SCHEME};
 pub use remote::{ParkedReason, RemoteInfo, RemoteInput, RemoteReport, VaultState};
-pub use reports::{Code, ImportReport, ImportSource, SignInCounts, Tally};
+pub use reports::{Code, ImportReport, ImportSource, ImportVaultReport, SignInCounts, Tally};
 pub use resolve::{Purpose, ResolvedSecret};
 pub use send::{SendInfo, SendState, SenderInfo};
 pub use site::{
@@ -84,7 +84,9 @@ pub use status::{
     DEFAULT_TOUCH_ID_PASSPHRASE_AFTER_SECS, DEFAULT_UNLOCK_TIMEOUT_SECS, DeviceInfo,
     MAX_SESSION_PASSPHRASE_AFTER_SECS, PeerSync, Status, UnlockMethod, UpdateInfo, VaultInfo,
 };
-pub use wire::{Answer, Change, ErrorCode, Event, Message, MigratedVault, Reply, Secret};
+pub use wire::{
+    Answer, Change, CreatedVault, ErrorCode, Event, Message, MigratedVault, Reply, Secret,
+};
 
 // `tests.rs` reads these through `super::*`.
 #[cfg(test)]

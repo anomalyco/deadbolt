@@ -6,7 +6,8 @@
 //! Everything is mapped and validated before anything is written. Nothing
 //! here prints a field value: JSON is parsed untyped so parse errors cannot
 //! quote it, CSV errors name only a position, and problems are only counted.
-//! Duplicates are left to the daemon, which knows what the vault holds.
+//! Duplicates, and updates to items imported before, are left to the daemon,
+//! which knows what the vault holds.
 
 mod bitwarden;
 mod csv;
@@ -35,6 +36,9 @@ pub struct Imported {
     pub tags: BTreeSet<String>,
     /// Where it came from, for an export that says (1Password's).
     pub source: Option<Source>,
+    /// The name of the export's vault it was in, for an export that has
+    /// vaults (a 1Password `.1pux`).
+    pub source_vault: Option<String>,
     pub sign_in_link: Option<(String, String)>,
     /// UTC date (`YYYY-MM-DD`) the password was last changed in the export, if
     /// known.
@@ -364,6 +368,8 @@ impl Summary {
             warnings: tallies(self.warnings),
             dropped: tallies(self.dropped),
             sign_in: Default::default(),
+            updated: BTreeMap::new(),
+            vaults: Vec::new(),
         }
     }
 }
@@ -728,6 +734,7 @@ impl Builder {
             favorite: false,
             tags: BTreeSet::new(),
             source: None,
+            source_vault: None,
             sign_in_link: None,
             password_changed: None,
         })

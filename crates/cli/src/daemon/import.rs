@@ -1,359 +1,506 @@
-//! Importing a mapped export (`crate::import`) into a vault: duplicates
-//! of items already here are skipped, and sign-in methods are linked to
-//! their accounts.
+//! Importing a mapped export (`crate::import`) into a vault, or with
+//! `by_vault` into the vault named like each item's 1Password vault: items
+//! already here are skipped as duplicates, 1Password items imported before
+//! are brought up to date in place ([`update`]), and sign-in methods are
+//! linked to their accounts.
 
-use std::collections::BTreeMap;
-
-use anyhow::Result;
-use deadbolt_core::{DataOp, Field, FieldType, Item, ItemId, Source};
-use deadbolt_engine::items::host;
-use zeroize::Zeroize;
-
-use super::session::{Loaded, hex};
-use crate::import::onepassword::source_key;
-use crate::import::{Imported, MirrorVersion, digest};
-use crate::protocol::{ImportReport, Tally};
+mod key;
+mod update;
 
 #[cfg(test)]
-#[path = "import_tests.rs"]
 mod tests;
 
-#[cfg(test)]
-mod key_tests {
-    use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-    use deadbolt_core::{Field, FieldType};
+use anyhow::{Result, bail};
+use deadbolt_core::{Author, DataOp, Field, FieldType, Item, ItemId, Source, VaultId, VaultWrite};
+use zeroize::Zeroizing;
 
-    use super::{Key, key};
-
-    fn fields(pairs: &[(&str, &str)]) -> BTreeMap<String, Field> {
-        pairs
-            .iter()
-            .map(|(name, value)| ((*name).into(), Field::new(FieldType::Text, *value)))
-            .collect()
-    }
-
-    /// The whole-item key is a digest and a length, so two items are the
-    /// same only when every field name and value is: no value can shift
-    /// into its neighbour, and a sign-in link is not content.
-    #[test]
-    fn the_whole_key_is_a_digest_of_the_content() {
-        let one = fields(&[("notes", "abcd"), ("pin", "efgh")]);
-        let swapped = fields(&[("notes", "ab"), ("pin", "cdefgh")]);
-        let renamed = fields(&[("notes", "abcd"), ("pin-2", "efgh")]);
-        assert!(key("note", Some("x"), &one) == key("note", Some("x"), &one.clone()));
-        assert!(key("note", Some("x"), &one) != key("note", Some("x"), &swapped));
-        assert!(key("note", Some("x"), &one) != key("note", Some("x"), &renamed));
-        assert!(key("note", Some("x"), &one) != key("note", Some("y"), &one.clone()));
-        let mut linked = one.clone();
-        linked.insert("sign-in-account".into(), Field::new(FieldType::Text, "id"));
-        assert!(key("note", Some("x"), &linked) == key("note", Some("x"), &one));
-        // Not the values themselves: the key only keeps a digest.
-        let Key::Whole { len, .. } = key("note", Some("x"), &one).unwrap() else {
-            panic!("a note is keyed whole");
-        };
-        assert_eq!(len, 8);
-        // A login without a URL is told apart by its content, too.
-        let login = fields(&[("username", "sam")]);
-        assert!(key("login", Some("github"), &login) == key("login", Some("github"), &login));
-        assert!(
-            key("login", Some("github"), &login) != key("login", Some("gitlab"), &login.clone())
-        );
-    }
-}
-
-/// What makes two items the same to an import: a login's URL host,
-/// username and password, a card's number, an SSH key's private key. A
-/// login without a URL host (a database, a Wi-Fi network) is also told
-/// apart by its name. A secure note or an identity is the same only with
-/// the same name and every field the same. Wiped when dropped.
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
-enum Key {
-    Login {
-        host: String,
-        name: String,
-        username: String,
-        password: String,
-    },
-    Card {
-        number: String,
-    },
-    Ssh {
-        private_key: String,
-    },
-    /// Everything the item holds, as a digest of its field names and values
-    /// and their total length: enough to tell two items apart without
-    /// keeping a copy of every value (which would be another plaintext
-    /// secret per imported item).
-    Whole {
-        kind: String,
-        name: String,
-        digest: [u8; 32],
-        len: u64,
-    },
-}
-
-impl Drop for Key {
-    fn drop(&mut self) {
-        match self {
-            Self::Login {
-                host,
-                name,
-                username,
-                password,
-            } => {
-                host.zeroize();
-                name.zeroize();
-                username.zeroize();
-                password.zeroize();
-            }
-            Self::Card { number } => number.zeroize(),
-            Self::Ssh { private_key } => private_key.zeroize(),
-            Self::Whole { kind, name, .. } => {
-                kind.zeroize();
-                name.zeroize();
-            }
-        }
-    }
-}
-
-fn key(kind: &str, name: Option<&str>, fields: &BTreeMap<String, Field>) -> Option<Key> {
-    let value = |field| {
-        fields
-            .get(field)
-            .map_or(String::new(), |f: &Field| f.value.to_string())
-    };
-    // A sign-in link is the import's own doing, not the item's content.
-    let whole = || {
-        // Length-prefixed, so no two different items hash alike: no value
-        // or field name can shift a boundary.
-        let mut hasher = blake3::Hasher::new();
-        let mut len = 0u64;
-        for (field, f) in fields
-            .iter()
-            .filter(|(field, _)| *field != "sign-in-account")
-        {
-            hasher.update(&(field.len() as u64).to_le_bytes());
-            hasher.update(field.as_bytes());
-            hasher.update(&(f.kind.as_str().len() as u64).to_le_bytes());
-            hasher.update(f.kind.as_str().as_bytes());
-            hasher.update(&(f.value.len() as u64).to_le_bytes());
-            hasher.update(f.value.as_bytes());
-            len += f.value.len() as u64;
-        }
-        Key::Whole {
-            kind: kind.into(),
-            name: name.unwrap_or_default().into(),
-            digest: hasher.finalize().into(),
-            len,
-        }
-    };
-    match kind {
-        // A login without a password (a server, an API credential, an SSO
-        // account) is told apart by all of it, not by host and username.
-        "login" if !fields.contains_key("password") => Some(whole()),
-        "login" => {
-            let host = fields
-                .get("url")
-                .filter(|f| f.kind == FieldType::Url)
-                .map(|f| host(&f.value))
-                .unwrap_or_default();
-            let name = if host.is_empty() {
-                name.unwrap_or_default().to_string()
-            } else {
-                String::new()
-            };
-            Some(Key::Login {
-                host,
-                name,
-                username: value("username"),
-                password: value("password"),
-            })
-        }
-        "card" => Some(Key::Card {
-            number: value("number")
-                .chars()
-                .filter(char::is_ascii_digit)
-                .collect(),
-        }),
-        "ssh" => Some(Key::Ssh {
-            private_key: value("private-key").trim().to_string(),
-        }),
-        "note" | "identity" | "api" | "database" | "server" | "wifi" | "license" | "bank"
-        | "document" | "passport" | "driver-license" | "membership" | "crypto" | "id-document" => {
-            Some(whole())
-        }
-        _ => None,
-    }
-}
+use super::session::{Loaded, hex};
+use crate::import::Imported;
+use crate::import::onepassword::source_key;
+use crate::protocol::{ImportReport, ImportSource, ImportVaultReport, Tally};
+use key::{Key, key};
+use update::{Pending, Plan, Reason, SIGN_IN_ACCOUNT};
 
 /// Where an item of an export is, or will be, here.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Target {
     Here(ItemId),
-    /// The export's new item at this index.
-    New(usize),
+    /// The new item at index `at` of group `group`'s creates.
+    New {
+        group: usize,
+        at: usize,
+    },
 }
 
+/// A 1Password item by its vault and item ids.
+type OpKey = (String, String);
+
 /// A sign-in method that links to an account the import cannot find.
-const UNLINKED: (&str, &str) = (
+const UNLINKED: Reason = (
     "sign-in method links to an account not in this export (kept without the link)",
     "sign-in methods link to an account not in this export (kept without the link)",
 );
 
-/// Sign-in links written per entry.
-const LINK_BATCH: usize = 256;
+/// Item ops written per entry.
+const BATCH: usize = 256;
 
-/// The source of an item imported from 1Password, as it records a digest
-/// of the item as written: now with `field` as its `sign-in-account`.
-fn relinked_source(item: Item, field: &Field) -> Option<DataOp> {
-    let source = item.source.as_ref()?;
-    let mut version = MirrorVersion::parse(&source.version)?;
-    let mut fields = item.fields;
-    fields.insert("sign-in-account".into(), field.clone());
-    version.digest = digest(
-        &item.kind,
-        item.name.as_deref(),
-        &fields,
-        item.favorite,
-        &item.tags,
-    );
-    let source = Source {
-        id: source.id.clone(),
-        version: version.to_string(),
-    };
-    Some(DataOp::source(item.id, Some(source)))
+/// A vault the import created, and its recovery kit.
+pub type Created = (VaultId, Zeroizing<String>);
+
+/// Where a share of the export goes: a vault here, or one to create.
+struct Dest {
+    vault: Option<VaultId>,
+    /// The vault's name here.
+    name: String,
+    items: Vec<Imported>,
+}
+
+/// What an import does to one vault.
+struct Group {
+    vault: Option<VaultId>,
+    name: String,
+    creates: Vec<DataOp>,
+    /// New items' links to the logins they sign in with, as 1Password has
+    /// them, then as resolved; and their password dates. By index in
+    /// `creates`.
+    links: Vec<(usize, OpKey)>,
+    linked: Vec<(usize, Target)>,
+    dates: Vec<(usize, String)>,
+    /// Items here to update, and the login each now signs in with if that
+    /// changes.
+    updates: Vec<(Pending, Option<Target>)>,
+    duplicates: usize,
 }
 
 /// Imports a mapped export. Items the vault already has, or the export
-/// repeats, are left out, so importing again changes nothing. With
-/// `apply`, the rest are created, all or none.
+/// repeats, are left out, and a 1Password item imported before is updated
+/// in place when only 1Password changed it ([`update::plan`]), so importing
+/// the same export again changes nothing. With `apply`, a vault's new items
+/// are created and its updates written all or none; `by_vault` creates the
+/// vaults it needs first, returning each with its recovery kit.
 ///
 /// A login that signs in with another ([`Imported::sign_in_link`]) is then
 /// linked to it by `sign-in-account`: to the item created from that
 /// 1Password item, or the one here it duplicates, or one here imported or
-/// mirrored from it before. Item ids come from the entries that create
-/// them, so the links are a second write.
+/// mirrored from it before, in any vault. Item ids come from the entries
+/// that create them, so the links are a second write.
 pub fn import(
     s: &mut Loaded,
     vault: Option<&str>,
     (items, mut report): (Vec<Imported>, ImportReport),
     apply: bool,
-) -> Result<ImportReport> {
-    let vault = s.resolve(vault)?;
-    let mut seen: BTreeMap<Key, Target> = BTreeMap::new();
-    for item in s.vault(&vault).items() {
-        if let Some(key) = key(&item.kind, item.name.as_deref(), &item.fields) {
-            seen.entry(key).or_insert(Target::Here(item.id));
+    by_vault: bool,
+) -> Result<(ImportReport, Vec<Created>)> {
+    let dests = if by_vault {
+        if vault.is_some() {
+            bail!("--by-vault picks each item's vault; leave out --vault");
         }
-    }
-    // 1Password items by vault and item id: this vault's copies first.
-    let mut copies: BTreeMap<(String, String), Target> = BTreeMap::new();
-    let others = s.vaults.iter().filter(|(id, _)| **id != vault);
-    for (_, v) in std::iter::once((&vault, s.vault(&vault))).chain(others) {
-        for item in v.items() {
-            if let Some((_, vault, id)) = item.source.as_ref().and_then(|s| source_key(&s.id)) {
-                copies
-                    .entry((vault.into(), id.into()))
-                    .or_insert(Target::Here(item.id));
-            }
-        }
-    }
-    let mut new = Vec::new();
-    let mut links = Vec::new();
-    let mut dates = Vec::new();
-    for item in items {
-        // The same 1Password item, by vault and id, is the same item here
-        // whatever its fields now say: a copy imported before is never
-        // added twice because it changed meanwhile.
-        let source = item.source.as_ref().and_then(|s| source_key(&s.id));
-        let copy = source
-            .and_then(|(_, vault, id)| copies.get(&(vault.to_string(), id.to_string())).copied());
-        let target = match copy {
-            Some(target) => Some(target),
-            None => match key(item.kind, item.name.as_deref(), &item.fields) {
-                Some(key) => match seen.get(&key) {
-                    Some(target) => Some(*target),
-                    None => {
-                        seen.insert(key, Target::New(new.len()));
-                        None
-                    }
-                },
-                None => None,
-            },
+        destinations(s, items, report.source)?
+    } else {
+        let id = s.resolve(vault)?;
+        let name = s.vault(&id).name().to_string();
+        vec![Dest {
+            vault: Some(id),
+            name,
+            items,
+        }]
+    };
+    let first: Vec<VaultId> = dests.iter().filter_map(|d| d.vault).collect();
+    let copies = copies(s, &first);
+    // Every 1Password item here or in the export, for links: copies here first.
+    let mut targets: BTreeMap<OpKey, Target> = copies
+        .iter()
+        .map(|(op, here)| (op.clone(), Target::Here(here[0].1)))
+        .collect();
+    let mut warnings: BTreeMap<Reason, usize> = BTreeMap::new();
+    let mut planned = BTreeSet::new();
+    let mut groups = Vec::new();
+    for (g, dest) in dests.into_iter().enumerate() {
+        let mut plan = Planner {
+            group: g,
+            copies: &copies,
+            targets: &mut targets,
+            planned: &mut planned,
+            report: &mut report,
+            warnings: &mut warnings,
         };
-        let target = target.unwrap_or(Target::New(new.len()));
-        if let Some((_, vault, id)) = source {
-            copies.entry((vault.into(), id.into())).or_insert(target);
+        groups.push(plan.group(s, dest));
+    }
+    resolve(&mut groups, &targets, &mut report, &mut warnings);
+    report.duplicates = groups.iter().map(|g| g.duplicates).sum();
+    if by_vault {
+        report.vaults = groups
+            .iter()
+            .map(|g| ImportVaultReport {
+                name: g.name.clone(),
+                created: g.vault.is_none() && !g.creates.is_empty(),
+                new: g.creates.len(),
+                updated: g.updates.len(),
+                duplicates: g.duplicates,
+            })
+            .collect();
+    }
+    report
+        .warnings
+        .extend(warnings.into_iter().map(|((one, many), count)| Tally {
+            count,
+            one: one.into(),
+            many: many.into(),
+        }));
+    let created = if apply { write(s, groups)? } else { Vec::new() };
+    Ok((report, created))
+}
+
+/// What --by-vault is for.
+const BY_VAULT_ONLY: &str = "--by-vault needs a 1Password .1pux export, which names each item's vault; import this one into a single vault (--vault)";
+
+/// Each 1Password vault's items, in export order, with the vault here they
+/// go to (see [`find_vault`]), or the name of the one to create.
+fn destinations(s: &Loaded, items: Vec<Imported>, source: ImportSource) -> Result<Vec<Dest>> {
+    if source != ImportSource::OnePassword || items.iter().any(|i| i.source_vault.is_none()) {
+        bail!(BY_VAULT_ONLY);
+    }
+    let mut dests: Vec<Dest> = Vec::new();
+    for item in items {
+        let theirs = item.source_vault.as_deref().unwrap_or_default();
+        let (vault, name) = match find_vault(s, theirs) {
+            Some(id) => (Some(id), s.vault(&id).name().to_string()),
+            None => (None, vault_name(theirs)),
+        };
+        match dests.iter_mut().find(|d| d.name == name) {
+            Some(dest) => dest.items.push(item),
+            None => dests.push(Dest {
+                vault,
+                name,
+                items: vec![item],
+            }),
         }
-        if target != Target::New(new.len()) {
-            report.duplicates += 1;
-            if let Some(n) = report.new.get_mut(item.kind) {
-                *n -= 1;
+    }
+    Ok(dests)
+}
+
+/// The vault here for 1Password's vault `name`: the one named exactly so,
+/// else so but for case, else as [`vault_name`] would name it.
+fn find_vault(s: &Loaded, name: &str) -> Option<VaultId> {
+    let ours = vault_name(name);
+    let named = |matches: &dyn Fn(&str) -> bool| {
+        s.vaults
+            .iter()
+            .find(|(_, v)| matches(v.name()))
+            .map(|(id, _)| *id)
+    };
+    named(&|n| n == name)
+        .or_else(|| named(&|n| n.eq_ignore_ascii_case(name)))
+        .or_else(|| named(&|n| n == ours))
+}
+
+/// Another app's vault name as a valid one here: lowercase ASCII letters,
+/// digits, `-` and `_`, starting with a letter, at most 64 (`Shared Family`
+/// becomes `shared-family`).
+fn vault_name(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.to_lowercase().chars() {
+        if c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' {
+            out.push(c);
+        } else if (c == '-' || c.is_whitespace() || c.is_ascii_punctuation()) && !out.ends_with('-')
+        {
+            out.push('-');
+        }
+    }
+    let out = out.trim_matches('-');
+    let out = match out.chars().next() {
+        None => "vault".to_string(),
+        Some(c) if c.is_ascii_lowercase() => out.to_string(),
+        Some(_) => format!("vault-{out}"),
+    };
+    out[..out.len().min(64)].trim_end_matches('-').to_string()
+}
+
+/// The items here mirrored or imported from 1Password, by 1Password item,
+/// in every vault: `first`'s copies first.
+fn copies(s: &Loaded, first: &[VaultId]) -> BTreeMap<OpKey, Vec<(VaultId, ItemId)>> {
+    let rest = s.vaults.keys().filter(|id| !first.contains(id));
+    let mut copies: BTreeMap<OpKey, Vec<(VaultId, ItemId)>> = BTreeMap::new();
+    for vault in first.iter().chain(rest) {
+        for item in s.vault(vault).iter_items() {
+            if let Some((_, op_vault, op_item)) =
+                item.source.as_ref().and_then(|s| source_key(&s.id))
+            {
+                copies
+                    .entry((op_vault.into(), op_item.into()))
+                    .or_default()
+                    .push((*vault, item.id));
             }
+        }
+    }
+    copies
+}
+
+/// Sorts one vault's share of the export into new items, updates and
+/// duplicates, noting where each 1Password item is or will be.
+struct Planner<'a> {
+    group: usize,
+    copies: &'a BTreeMap<OpKey, Vec<(VaultId, ItemId)>>,
+    targets: &'a mut BTreeMap<OpKey, Target>,
+    /// The 1Password items met so far in the export.
+    planned: &'a mut BTreeSet<OpKey>,
+    report: &'a mut ImportReport,
+    warnings: &'a mut BTreeMap<Reason, usize>,
+}
+
+impl Planner<'_> {
+    fn group(&mut self, s: &Loaded, dest: Dest) -> Group {
+        let existing: BTreeMap<ItemId, Item> = dest
+            .vault
+            .map(|v| s.vault(&v).iter_items().map(|i| (i.id, i)).collect())
+            .unwrap_or_default();
+        let mut seen: BTreeMap<Key, Target> = BTreeMap::new();
+        for item in existing.values() {
+            if let Some(key) = key(&item.kind, item.name.as_deref(), &item.fields) {
+                seen.entry(key).or_insert(Target::Here(item.id));
+            }
+        }
+        let mut group = Group {
+            vault: dest.vault,
+            name: dest.name,
+            creates: Vec::new(),
+            links: Vec::new(),
+            linked: Vec::new(),
+            dates: Vec::new(),
+            updates: Vec::new(),
+            duplicates: 0,
+        };
+        for item in dest.items {
+            let op = item
+                .source
+                .as_ref()
+                .and_then(|s| source_key(&s.id))
+                .map(|(_, vault, id)| (vault.to_string(), id.to_string()));
+            let kind = item.kind;
+            // The export repeats a 1Password item: its first copy counts.
+            if op
+                .as_ref()
+                .is_some_and(|op| !self.planned.insert(op.clone()))
+            {
+                self.not_new(kind);
+                group.duplicates += 1;
+                continue;
+            }
+            // The same 1Password item, by vault and id, is the same item here
+            // whatever its fields now say: never added twice.
+            if let Some(here) = op.as_ref().and_then(|op| self.copies.get(op)) {
+                self.not_new(kind);
+                let copy = here.iter().find(|(v, _)| Some(*v) == group.vault);
+                // A copy in another vault stays where it is.
+                let Some(existing) = copy.and_then(|(_, id)| existing.get(id)) else {
+                    group.duplicates += 1;
+                    continue;
+                };
+                match update::plan(existing, item) {
+                    Plan::Update(pending) => group.updates.push((pending, None)),
+                    Plan::Keep => group.duplicates += 1,
+                    Plan::Warn(reason) => *self.warnings.entry(reason).or_default() += 1,
+                }
+                continue;
+            }
+            let at = Target::New {
+                group: self.group,
+                at: group.creates.len(),
+            };
+            let target = match key(item.kind, item.name.as_deref(), &item.fields) {
+                Some(key) => *seen.entry(key).or_insert(at),
+                None => at,
+            };
+            if let Some(op) = op {
+                self.targets.entry(op).or_insert(target);
+            }
+            if target != at {
+                self.not_new(kind);
+                group.duplicates += 1;
+                continue;
+            }
+            if let Some(provider) = item.fields.get("sign-in-with") {
+                *self
+                    .report
+                    .sign_in
+                    .providers
+                    .entry(provider.value.to_string())
+                    .or_default() += 1;
+                let at = group.creates.len();
+                group.links.extend(item.sign_in_link.map(|link| (at, link)));
+            }
+            if let Some(date) = item.password_changed {
+                group.dates.push((group.creates.len(), date));
+            }
+            group.creates.push(DataOp::Create {
+                kind: item.kind.to_string(),
+                name: item.name,
+                fields: item.fields,
+                source: item.source,
+                favorite: item.favorite,
+                tags: item.tags,
+            });
+        }
+        group
+    }
+
+    /// An item the summary counted as new, found to be here already.
+    fn not_new(&mut self, kind: &str) {
+        if let Some(n) = self.report.new.get_mut(kind) {
+            *n -= 1;
+        }
+    }
+}
+
+/// Resolves the sign-in links once every 1Password item's place is known (a
+/// link may name an item later in the export), and keeps the updates that
+/// change something: the others are duplicates.
+fn resolve(
+    groups: &mut [Group],
+    targets: &BTreeMap<OpKey, Target>,
+    report: &mut ImportReport,
+    warnings: &mut BTreeMap<Reason, usize>,
+) {
+    let mut unlinked = 0;
+    for (g, group) in groups.iter_mut().enumerate() {
+        for (at, link) in std::mem::take(&mut group.links) {
+            let to = targets.get(&link).copied();
+            match to.filter(|to| *to != Target::New { group: g, at }) {
+                Some(to) => group.linked.push((at, to)),
+                None => unlinked += 1,
+            }
+        }
+        report.sign_in.linked += group.linked.len();
+        let mut updates = Vec::new();
+        for (pending, _) in std::mem::take(&mut group.updates) {
+            // A link that resolves anew; an unresolved one keeps the old.
+            let to = pending
+                .link
+                .as_ref()
+                .and_then(|link| targets.get(link))
+                .copied()
+                .filter(|to| match to {
+                    Target::Here(id) => {
+                        *id != pending.id
+                            && pending.linked.as_deref() != Some(hex(id.as_bytes()).as_str())
+                    }
+                    Target::New { .. } => true,
+                });
+            if pending.edits.is_empty() && to.is_none() {
+                group.duplicates += 1;
+                continue;
+            }
+            *report.updated.entry(pending.kind.clone()).or_default() += 1;
+            updates.push((pending, to));
+        }
+        group.updates = updates;
+    }
+    if unlinked > 0 {
+        *warnings.entry(UNLINKED).or_default() += unlinked;
+    }
+}
+
+/// Writes the plan, a vault at a time: creates the vault if it's new, then
+/// its new items; then their links and password dates and the updates;
+/// then the sources of the items those changed, recording them as written.
+/// A link to an item a later vault creates waits for it.
+fn write(s: &mut Loaded, groups: Vec<Group>) -> Result<Vec<Created>> {
+    let mut created = Vec::new();
+    let mut ids: Vec<Vec<ItemId>> = Vec::new();
+    let mut later: Vec<(VaultId, ItemId, Target)> = Vec::new();
+    for group in groups {
+        if group.creates.is_empty() && group.updates.is_empty() {
+            ids.push(Vec::new());
             continue;
         }
-        if let Some(provider) = item.fields.get("sign-in-with") {
-            *report
-                .sign_in
-                .providers
-                .entry(provider.value.to_string())
-                .or_default() += 1;
-            links.extend(item.sign_in_link.map(|link| (new.len(), link)));
-        }
-        if let Some(date) = item.password_changed {
-            dates.push((new.len(), date));
-        }
-        new.push(DataOp::Create {
-            kind: item.kind.to_string(),
-            name: item.name,
-            fields: item.fields,
-            source: item.source,
-            favorite: item.favorite,
-            tags: item.tags,
-        });
-    }
-    let given = links.len();
-    let links: Vec<(usize, Target)> = links
-        .into_iter()
-        .filter_map(|(at, link)| {
-            copies
-                .get(&link)
-                .copied()
-                .filter(|to| *to != Target::New(at))
-                .map(|to| (at, to))
-        })
-        .collect();
-    report.sign_in.linked = links.len();
-    if given > links.len() {
-        report.warnings.push(Tally {
-            count: given - links.len(),
-            one: UNLINKED.0.into(),
-            many: UNLINKED.1.into(),
-        });
-    }
-    if apply && !new.is_empty() {
-        s.update(vault, |v, secret| {
-            let (ids, _) = v.create_items(secret, new)?;
+        let vault = match group.vault {
+            Some(vault) => vault,
+            None => {
+                let (id, kit) = s.create_vault_with_kit(&group.name)?;
+                created.push((id, kit));
+                id
+            }
+        };
+        let g = ids.len();
+        let new = s.update(vault, |v, secret| {
+            let (new, _) = v.create_items(secret, group.creates)?;
+            let id_of = |to: Target| match to {
+                Target::Here(id) => Some(id),
+                Target::New { group: h, at } if h == g => Some(new[at]),
+                Target::New { group: h, at } => ids.get(h).map(|ids| ids[at]),
+            };
             let mut ops = Vec::new();
-            for (at, date) in dates {
-                ops.push(DataOp::password_changed(ids[at], Some(date)));
+            let mut touched: Vec<(ItemId, Option<Source>)> = Vec::new();
+            for (at, date) in group.dates {
+                ops.push(DataOp::password_changed(new[at], Some(date)));
             }
-            for (at, to) in links {
-                let account = match to {
-                    Target::Here(id) => id,
-                    Target::New(i) => ids[i],
+            let mut link = |ops: &mut Vec<DataOp>, id: ItemId, to: Target| match id_of(to) {
+                Some(account) => ops.push(DataOp::set(id, SIGN_IN_ACCOUNT, account_field(account))),
+                None => later.push((vault, id, to)),
+            };
+            for (at, to) in group.linked {
+                link(&mut ops, new[at], to);
+                touched.push((new[at], None));
+            }
+            for (pending, to) in group.updates {
+                ops.extend(pending.edits);
+                if let Some(to) = to {
+                    link(&mut ops, pending.id, to);
+                }
+                touched.push((pending.id, Some(pending.source)));
+            }
+            write_ops(v, secret, ops)?;
+            let sources = sources(v, touched);
+            write_ops(v, secret, sources)?;
+            Ok(new)
+        })?;
+        ids.push(new);
+    }
+    let mut waiting: BTreeMap<VaultId, Vec<(ItemId, Target)>> = BTreeMap::new();
+    for (vault, id, to) in later {
+        waiting.entry(vault).or_default().push((id, to));
+    }
+    for (vault, links) in waiting {
+        s.update(vault, |v, secret| {
+            let mut ops = Vec::new();
+            for (id, to) in &links {
+                let account = match *to {
+                    Target::Here(account) => account,
+                    Target::New { group, at } => ids[group][at],
                 };
-                let id = ids[at];
-                let field = Field::new(FieldType::Text, hex(account.as_bytes()));
-                ops.extend(v.item(&id).and_then(|item| relinked_source(item, &field)));
-                ops.push(DataOp::set(id, "sign-in-account", field));
+                ops.push(DataOp::set(*id, SIGN_IN_ACCOUNT, account_field(account)));
             }
-            for batch in ops.chunks(LINK_BATCH) {
-                v.write(secret, batch.to_vec())?;
-            }
-            Ok(())
+            write_ops(v, secret, ops)?;
+            let sources = sources(v, links.iter().map(|(id, _)| (*id, None)).collect());
+            write_ops(v, secret, sources)
         })?;
     }
-    Ok(report)
+    Ok(created)
+}
+
+/// A sign-in method's link to the login it signs in with.
+fn account_field(account: ItemId) -> Field {
+    Field::new(FieldType::Text, hex(account.as_bytes()))
+}
+
+/// The 1Password sources of the items, as given or their own, recording
+/// each item as it is now written.
+fn sources(v: &VaultWrite<'_>, items: Vec<(ItemId, Option<Source>)>) -> Vec<DataOp> {
+    items
+        .into_iter()
+        .filter_map(|(id, source)| {
+            let item = v.item(&id)?;
+            let source = source.or_else(|| item.source.clone())?;
+            update::written(&item, &source)
+        })
+        .collect()
+}
+
+fn write_ops(v: &mut VaultWrite<'_>, author: &Author, ops: Vec<DataOp>) -> Result<()> {
+    for batch in ops.chunks(BATCH) {
+        v.write(author, batch.to_vec())?;
+    }
+    Ok(())
 }

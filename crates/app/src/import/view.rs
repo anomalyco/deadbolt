@@ -9,7 +9,7 @@
 use rune::{El, col, icon, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, RollingText};
 
-use super::{Phase, Preview, changed, details, import_label, new_items, nothing_new};
+use super::{Phase, Preview, changed, details, import_label, new_items, nothing_new, updates};
 use crate::model::{App, VaultPane};
 use crate::view::theme::{IMPORT, SUBHEADING};
 use crate::view::{replace, status_pill, tnum, vault_name};
@@ -140,15 +140,26 @@ pub fn drop_zone(s: &App, k: &Kit) -> El {
 /// come across; Return imports, Escape cancels.
 fn preview(s: &App, k: &Kit, p: &Preview, importing: bool) -> El {
     let report = &p.report;
-    let n = p.new_items();
+    let n = p.changes();
     let mut counts = col().key("counts").w_full().gap(4.0);
     if n > 0 {
-        counts = counts.child(
-            text(new_items(report))
-                .key("new")
-                .font(tnum(k.ty.body_medium))
-                .color(k.c.text_strong),
-        );
+        if p.new_items() > 0 {
+            counts = counts.child(
+                text(new_items(report))
+                    .key("new")
+                    .font(tnum(k.ty.body_medium))
+                    .color(k.c.text_strong),
+            );
+        }
+        if let Some(line) = updates(report) {
+            // The headline when nothing is new, quieter under new items.
+            let (font, color) = if p.new_items() > 0 {
+                (k.ty.text_small, k.c.text_muted)
+            } else {
+                (k.ty.body_medium, k.c.text_strong)
+            };
+            counts = counts.child(text(line).key("updated").font(tnum(font)).color(color));
+        }
         if report.duplicates > 0 {
             counts = counts.child(
                 text(format!("{} already in Deadbolt", report.duplicates))
@@ -197,7 +208,7 @@ fn preview(s: &App, k: &Kit, p: &Preview, importing: bool) -> El {
         let label = if importing {
             "Importing…".to_owned()
         } else {
-            import_label(n)
+            import_label(p.new_items(), p.updates())
         };
         buttons = buttons
             .child(

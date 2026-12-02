@@ -389,16 +389,27 @@ impl Daemon {
                 export,
                 files,
                 apply,
+                by_vault,
             } => {
                 // Mapping needs no session: it runs before taking the lock.
                 let parsed = crate::import::parse_with(export.expose(), &files)?;
                 drop((export, files));
-                let report =
-                    self.with(|s| super::import::import(s, vault.as_deref(), parsed, apply))?;
+                let (report, created) = self.with(|s| {
+                    let (report, created) =
+                        super::import::import(s, vault.as_deref(), parsed, apply, by_vault)?;
+                    let created = created
+                        .into_iter()
+                        .map(|(id, words)| crate::protocol::CreatedVault {
+                            vault: s.vault_info(&id),
+                            recovery_kit: crate::protocol::Secret::new(words.as_str()),
+                        })
+                        .collect();
+                    Ok((report, created))
+                })?;
                 if apply {
                     self.sync_now.notify_one();
                 }
-                Ok(Reply::Import { report })
+                Ok(Reply::Import { report, created })
             }
             Command::SendCreate {
                 secret,

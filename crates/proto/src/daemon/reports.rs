@@ -35,6 +35,52 @@ pub struct ImportReport {
     /// The new logins' sign-in methods ("Sign in with Google").
     #[serde(default)]
     pub sign_in: SignInCounts,
+    /// Items imported before and changed since in the export's app, updated
+    /// in place, by item type; not counted in `new` or `duplicates`.
+    #[serde(default)]
+    pub updated: BTreeMap<String, usize>,
+    /// With `by_vault`, what each vault here got, in export order.
+    #[serde(default)]
+    pub vaults: Vec<ImportVaultReport>,
+}
+
+/// What one vault got from a `by_vault` import.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportVaultReport {
+    /// The vault's name here.
+    pub name: String,
+    /// The import created it (or, for a preview, would).
+    pub created: bool,
+    pub new: usize,
+    pub updated: usize,
+    /// Items already here, unchanged.
+    pub duplicates: usize,
+}
+
+impl ImportVaultReport {
+    /// `  personal: 12 new, 3 updated, 40 unchanged`, `  anomaly (new vault): 8 new`.
+    fn line(&self, applied: bool) -> String {
+        let created = match (self.created, applied) {
+            (false, _) => "",
+            (true, true) => " (new vault)",
+            (true, false) => " (would create vault)",
+        };
+        let parts: Vec<String> = [
+            (self.new, "new"),
+            (self.updated, "updated"),
+            (self.duplicates, "unchanged"),
+        ]
+        .into_iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, what)| format!("{n} {what}"))
+        .collect();
+        let parts = if parts.is_empty() {
+            "nothing to import".to_string()
+        } else {
+            parts.join(", ")
+        };
+        format!("  {}{created}: {parts}", self.name)
+    }
 }
 
 /// The new logins that sign in with another account.
@@ -98,20 +144,20 @@ impl ImportReport {
         self.new.values().sum()
     }
 
+    /// How many items updated in place in all.
+    pub fn updated_total(&self) -> usize {
+        self.updated.values().sum()
+    }
+
     /// New items by type, in [`KINDS`] order then by identifier, leaving out
     /// types with none: `[("login", 12), ("note", 3)]`.
     pub fn counts(&self) -> Vec<(&str, usize)> {
-        let known = KINDS.iter().map(|(kind, ..)| *kind);
-        let other = self
-            .new
-            .keys()
-            .map(String::as_str)
-            .filter(|k| !KINDS.iter().any(|(kind, ..)| kind == k));
-        known
-            .chain(other)
-            .map(|kind| (kind, self.count(kind)))
-            .filter(|(_, n)| *n > 0)
-            .collect()
+        by_kind(&self.new)
+    }
+
+    /// Items updated in place by type, ordered like [`Self::counts`].
+    pub fn updated_counts(&self) -> Vec<(&str, usize)> {
+        by_kind(&self.updated)
     }
 
     /// The report as lines of text; `applied` is false for a preview.
@@ -139,6 +185,24 @@ impl ImportReport {
             self.source,
             counts.join(", ")
         )];
+        let updated = self.updated_total();
+        if updated > 0 {
+            let counts: Vec<String> = self
+                .updated_counts()
+                .into_iter()
+                .map(|(kind, n)| format!("{} {n}", noun(kind, 2)))
+                .collect();
+            lines.push(format!(
+                "{} {updated} in place ({})",
+                if applied {
+                    "updated"
+                } else {
+                    "dry run: would update"
+                },
+                counts.join(", ")
+            ));
+        }
+        lines.extend(self.vaults.iter().map(|v| v.line(applied)));
         let methods: usize = self.sign_in.providers.values().sum();
         if methods > 0 {
             let mut providers: Vec<(&String, &usize)> = self.sign_in.providers.iter().collect();
@@ -173,4 +237,19 @@ impl ImportReport {
         }
         lines
     }
+}
+
+/// A count by item type, in [`KINDS`] order then by identifier, leaving out
+/// types with none.
+fn by_kind(counts: &BTreeMap<String, usize>) -> Vec<(&str, usize)> {
+    let known = KINDS.iter().map(|(kind, ..)| *kind);
+    let other = counts
+        .keys()
+        .map(String::as_str)
+        .filter(|k| !KINDS.iter().any(|(kind, ..)| kind == k));
+    known
+        .chain(other)
+        .map(|kind| (kind, counts.get(kind).copied().unwrap_or(0)))
+        .filter(|(_, n)| *n > 0)
+        .collect()
 }

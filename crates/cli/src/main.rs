@@ -248,10 +248,21 @@ enum Commands {
     /// licenses, bank accounts, documents, passports, driver's licenses,
     /// memberships, crypto wallets, social security numbers); the others
     /// become secure notes with their fields kept. A .1pux's documents and
-    /// attachments come along, up to 10 MiB each. Other item types, tags,
-    /// folders, favorites and password history are skipped and counted.
-    /// Items already in the vault are skipped, so importing again changes
-    /// nothing. Delete the export file afterwards: it is not encrypted.
+    /// attachments come along, up to 10 MiB each. Favorites and tags (and
+    /// Bitwarden folders) carry over; other item types and password history
+    /// are skipped and counted.
+    ///
+    /// Items already in the vault are skipped, so importing the same export
+    /// again changes nothing. Importing a newer .1pux updates the items it
+    /// imported before in place, when they changed only in 1Password; an
+    /// item edited in Deadbolt too is kept as it is, with a warning.
+    ///
+    /// Everything goes into one vault (--vault, or the default). With
+    /// --by-vault, each 1Password vault's items go into the vault here of
+    /// the same name (Personal goes into personal), which is created, with
+    /// its recovery kit shown once, if there is none.
+    ///
+    /// Delete the export file afterwards: it is not encrypted.
     #[command(verbatim_doc_comment)]
     Import {
         /// The export file; stdin if omitted or `-`.
@@ -260,6 +271,10 @@ enum Commands {
         /// Show what would be imported without writing anything.
         #[arg(long)]
         dry_run: bool,
+        /// Import a .1pux's items into the vaults named like their 1Password
+        /// vaults, creating those missing.
+        #[arg(long, conflicts_with = "vault")]
+        by_vault: bool,
     },
     /// Send files, a secret or vault items through a one-time link: open it
     /// with `deadbolt receive <link>` or in any browser (deadbolt.pw/r, no
@@ -679,7 +694,11 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             client::ensure_running(&paths).await?;
             items::run(&paths, command, vault, from_stdin).await?;
         }
-        Commands::Import { file, dry_run } => {
+        Commands::Import {
+            file,
+            dry_run,
+            by_vault,
+        } => {
             let export = match file.filter(|f| f.as_os_str() != "-") {
                 Some(file) => export::read(&file)?,
                 None => {
@@ -698,10 +717,18 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                 export: export.text.into(),
                 files: export.files,
                 apply: !dry_run,
+                by_vault,
             };
-            let report = request(&paths, command, from_stdin).await?.import()?;
+            let (report, created) = request(&paths, command, from_stdin).await?.import()?;
             for line in report.lines(!dry_run) {
                 println!("{line}");
+            }
+            for created in created {
+                println!("\ncreated vault {}", created.vault.name);
+                print!(
+                    "{}",
+                    recovery::kit_text(&created.vault.id, created.recovery_kit.expose()).as_str()
+                );
             }
         }
         Commands::Daemon => daemon::serve(paths, false).await?,

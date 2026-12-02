@@ -193,6 +193,8 @@ pub async fn serve(paths: Paths, old_name: bool) -> Result<()> {
             }
         }
     }));
+    #[cfg(debug_assertions)]
+    let _test_parent = watch_test_parent(&daemon);
     let mut control_errors = AcceptBackoff::default();
     let mut autofill_errors = AcceptBackoff::default();
     loop {
@@ -322,6 +324,36 @@ pub(super) async fn drain_connections(connections: &mut JoinSet<Result<()>>) {
         warn!("control connections did not finish during shutdown; cancelling them");
         connections.shutdown().await;
     }
+}
+
+/// A debug build's daemon started by a test (`DEADBOLT_TEST_PARENT_PID`, set
+/// by the CLI integration tests) stops once that test's process is gone, by
+/// the same path as `debug daemon stop`, so its `deadbolt-enclave watch`
+/// child goes with it. A test binary killed before its cleanup runs (a
+/// SIGPIPE from piping its output into `head`, a SIGKILL) otherwise leaves
+/// its daemons running under launchd.
+#[cfg(debug_assertions)]
+fn watch_test_parent(daemon: &std::sync::Arc<Daemon>) -> Option<AbortOnDrop> {
+    let parent = crate::config::test_env("DEADBOLT_TEST_PARENT_PID")?
+        .parse::<i32>()
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)?;
+    let daemon = daemon.clone();
+    Some(AbortOnDrop(tokio::spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_millis(500));
+        loop {
+            tick.tick().await;
+            // Only `ESRCH` proves it gone: `EPERM` is a live process.
+            if rustix::process::test_kill_process(parent) == Err(rustix::io::Errno::SRCH) {
+                info!(
+                    parent = parent.as_raw_nonzero().get(),
+                    "test process gone; stopping"
+                );
+                daemon.shutdown.notify_one();
+                return;
+            }
+        }
+    })))
 }
 
 #[cfg(test)]
