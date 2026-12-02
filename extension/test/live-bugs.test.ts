@@ -304,10 +304,14 @@ describe("card and identity fields in context", () => {
     page(`<form><label for="n">Card number</label><input id="n"><select id="ey" aria-label="Year">${expYears}</select><select id="em" aria-label="Month">${expMonths}</select>
       <select id="bd" aria-label="Day">${birthDays}</select><select id="bm" aria-label="Month">${birthMonths}</select><select id="by" aria-label="Year">${birthYears}</select></form>`, "/payment")
     expect(formRoles()).toEqual({ n: "cc-number", ey: "cc-exp-year", em: "cc-exp-month", bd: "bday-day", bm: "bday-month", by: "bday-year" })
-    // A birth date with its year typed, after its month and day: beside the day, that year is never a second expiry's.
+    // A birth date with its year typed, after its month and day: beside the day, that year is the birthday's, never a second expiry's.
     page(`<form><label for="n">Card number</label><input id="n"><select id="em" aria-label="Month">${expMonths}</select><select id="ey" aria-label="Year">${expYears}</select>
       <select id="bm" aria-label="Month">${birthMonths}</select><select id="bd" aria-label="Day">${birthDays}</select><label for="by">Year</label><input id="by" maxlength="4"></form>`, "/payment")
-    expect(formRoles()).toEqual({ n: "cc-number", em: "cc-exp-month", ey: "cc-exp-year", bm: "bday-month", bd: "bday-day" })
+    expect(formRoles()).toEqual({ n: "cc-number", em: "cc-exp-month", ey: "cc-exp-year", bm: "bday-month", bd: "bday-day", by: "bday-year" })
+    // And after its day and month: beside a month that has its day, the same.
+    page(`<form><label for="n">Card number</label><input id="n"><select id="em" aria-label="Month">${expMonths}</select><select id="ey" aria-label="Year">${expYears}</select>
+      <select id="bd" aria-label="Day">${birthDays}</select><select id="bm" aria-label="Month">${birthMonths}</select><label for="by">Year</label><input id="by" maxlength="4"></form>`, "/payment")
+    expect(formRoles()).toEqual({ n: "cc-number", em: "cc-exp-month", ey: "cc-exp-year", bd: "bday-day", bm: "bday-month", by: "bday-year" })
   })
 
   test("a birth date's typed Month, Day and Year under its legend in a card's form are the birthday's, not a second expiry", () => {
