@@ -1107,9 +1107,6 @@ async fn activity_records_fills_and_passkeys_without_values_and_skips_lookups() 
     assert!(!raw.contains(pw), "{raw}");
 }
 
-/// A Touch ID prompt left unanswered until it timed out is a cancel, as the
-/// user pressing Cancel is: `unlock-biometric` answers `cancelled`, and the
-/// browser host brings nothing forward (see browser/host/unlock.rs).
 /// The extension offers quick unlock for either method. A vault unlocked
 /// "With this Mac" has no Touch ID slot, and the extension was told nothing
 /// could unlock it but the passphrase.

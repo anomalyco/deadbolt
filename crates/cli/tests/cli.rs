@@ -1245,11 +1245,18 @@ fn shares_a_daemon_of_another_build() {
 #[test]
 fn replaces_a_daemon_of_an_older_protocol() {
     let a = Device::new();
+    // A daemon this copy can't use is named as soon as it answers, the one
+    // it just started too, and left running.
     let old = a.output(
         a.cmd(&["debug", "whoami"])
             .env("DEADBOLT_TEST_PROTOCOL", "1"),
     );
-    assert!(old.status.success());
+    assert!(!old.status.success());
+    let error = String::from_utf8_lossy(&old.stderr);
+    assert!(
+        error.contains("a Deadbolt daemon of another build is running"),
+        "{error}"
+    );
     let old_pid = a.daemon_pid().unwrap();
 
     a.run(&["debug", "whoami"]);
@@ -1263,11 +1270,18 @@ fn replaces_a_daemon_of_an_older_protocol() {
 #[test]
 fn leaves_a_daemon_of_a_newer_protocol_running() {
     let a = Device::new();
+    // Named by the copy that started it too, as soon as it answers: it used
+    // to be taken for a daemon this copy speaks to.
     let newer = a.output(a.cmd(&["debug", "whoami"]).env(
         "DEADBOLT_TEST_PROTOCOL",
         (deadbolt_proto::daemon::PROTOCOL_VERSION + 1).to_string(),
     ));
-    assert!(newer.status.success());
+    assert!(!newer.status.success());
+    let error = String::from_utf8_lossy(&newer.stderr);
+    assert!(
+        error.contains("a newer Deadbolt daemon is running"),
+        "{error}"
+    );
     let pid = a.daemon_pid().unwrap();
 
     let error = a.fail(&["debug", "whoami"]);

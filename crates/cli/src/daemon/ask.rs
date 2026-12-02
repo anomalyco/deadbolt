@@ -541,6 +541,15 @@ impl Daemon {
         })
     }
 
+    /// Ends ask `id` for every waiter with `outcome`, and takes its card
+    /// down. Only if it is still the open ask: one that already ended had
+    /// its card cleared by whoever ended it, and the id may be nobody's.
+    fn settle_ask(&self, id: &str, outcome: Outcome) {
+        if self.ask.decide(id, outcome) {
+            self.watchers.clear_ask(id.to_owned());
+        }
+    }
+
     /// Re-resolves `parsed` after approval and aborts if any item was renamed
     /// or swapped between prompt time and decision time. `expected` is what
     /// the approved card named; an approval of a card that named no items
@@ -706,9 +715,7 @@ impl Daemon {
                     Ok(()) => Outcome::Decided(AskDecision::AllowOnce),
                     Err(_) => Outcome::Cancelled,
                 };
-                if self.ask.decide(&id, outcome) {
-                    self.watchers.clear_ask(id.clone());
-                }
+                self.settle_ask(&id, outcome);
                 verified?;
             }
         }
@@ -746,11 +753,7 @@ impl Daemon {
                                 None
                             };
                             match allowed {
-                                Some(outcome) => {
-                                    if self.ask.decide(&id, outcome) {
-                                        self.watchers.clear_ask(id.clone());
-                                    }
-                                }
+                                Some(outcome) => self.settle_ask(&id, outcome),
                                 None => {
                                     self.watchers
                                         .send_ask(make_prompt(info.service, info.vault));
@@ -760,8 +763,7 @@ impl Daemon {
                     }
                     Err(error) if crate::client::code(&error) == Some(ErrorCode::Locked) => {}
                     Err(error) => {
-                        self.ask.decide(&id, Outcome::Cancelled);
-                        self.watchers.clear_ask(id.clone());
+                        self.settle_ask(&id, Outcome::Cancelled);
                         return Err(error);
                     }
                 }
@@ -847,9 +849,7 @@ impl Daemon {
             AskDecision::Cancel => Outcome::Cancelled,
             other => Outcome::Decided(other),
         };
-        if self.ask.decide(id, outcome) {
-            self.watchers.clear_ask(id.to_string());
-        }
+        self.settle_ask(id, outcome);
         Ok(Reply::Done)
     }
 }

@@ -1,5 +1,6 @@
 //! Async client for the local Deadbolt daemon over its control socket.
 
+use std::cmp::Ordering;
 use std::fs;
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::process::CommandExt;
@@ -525,17 +526,34 @@ fn serves(status: &Status, paths: &Paths) -> bool {
         || status.home == paths.data.display().to_string()
 }
 
-/// `status`, when the `daemon` that sent it serves `paths`' store
-/// ([`serves`]); [`Error::OtherStore`], naming both, when it serves another.
-fn checked_store(daemon: DaemonId, status: Status, paths: &Paths) -> Result<Status, Error> {
-    if serves(&status, paths) {
-        return Ok(status);
+/// The status of the daemon that answered `probe`, if this client can use
+/// it: it speaks [`PROTOCOL_VERSION`], passed the [`DaemonCheck`], and
+/// serves `paths`' store ([`serves`]). Otherwise the error that names it
+/// and says why not.
+fn accept(probe: Probe, paths: &Paths) -> Result<Status, Error> {
+    let Probe {
+        daemon,
+        status,
+        checked,
+    } = probe;
+    match daemon.protocol.cmp(&PROTOCOL_VERSION) {
+        Ordering::Equal => {
+            checked.map_err(Error::UnverifiedDaemon)?;
+            let Some(status) = status else {
+                return Err(Error::MismatchedDaemon(Box::new(daemon)));
+            };
+            if serves(&status, paths) {
+                return Ok(status);
+            }
+            Err(Error::OtherStore {
+                daemon: Box::new(daemon),
+                serves: status.home,
+                wanted: paths.data.clone(),
+            })
+        }
+        Ordering::Greater => Err(Error::NewerDaemon(Box::new(daemon))),
+        Ordering::Less => Err(Error::MismatchedDaemon(Box::new(daemon))),
     }
-    Err(Error::OtherStore {
-        daemon: Box::new(daemon),
-        serves: status.home,
-        wanted: paths.data.clone(),
-    })
 }
 
 /// Starts the daemon unless one that speaks [`PROTOCOL_VERSION`] is running.
@@ -555,38 +573,21 @@ fn checked_store(daemon: DaemonId, status: Status, paths: &Paths) -> Result<Stat
 /// A rebuilt daemon of the same protocol is only picked up once the running
 /// one stops (`deadbolt debug daemon stop`).
 pub async fn ensure_running(paths: &Paths, launch: &Launch) -> Result<Status, Error> {
-    if let Some(Probe {
-        daemon,
-        status,
-        checked,
-    }) = probe(paths).await
-    {
-        match daemon.protocol.cmp(&PROTOCOL_VERSION) {
-            std::cmp::Ordering::Equal => {
-                checked.map_err(Error::UnverifiedDaemon)?;
-                let Some(status) = status else {
-                    return Err(Error::MismatchedDaemon(Box::new(daemon)));
-                };
-                return checked_store(daemon, status, paths);
-            }
-            std::cmp::Ordering::Greater => return Err(Error::NewerDaemon(Box::new(daemon))),
-            std::cmp::Ordering::Less => {
-                stop(paths).await?;
-            }
+    if let Some(probe) = probe(paths).await {
+        if probe.daemon.protocol < PROTOCOL_VERSION {
+            stop(paths).await?;
+        } else {
+            return accept(probe, paths);
         }
     }
     spawn(paths, launch)?;
     for _ in 0..250 {
         tokio::time::sleep(Duration::from_millis(20)).await;
         // The daemon that answers may be one another client started
-        // meanwhile, for its own store: the same check as one found running.
-        if let Some(Probe {
-            daemon,
-            status: Some(status),
-            checked: Ok(()),
-        }) = probe(paths).await
-        {
-            return checked_store(daemon, status, paths);
+        // meanwhile: it is held to what one found running is, and one this
+        // client can't use is named now, not waited on.
+        if let Some(probe) = probe(paths).await {
+            return accept(probe, paths);
         }
     }
     Err(Error::NotStarted(paths.log.clone()))
@@ -929,6 +930,28 @@ mod tests {
         });
     }
 
+    /// `ensure_running` with no daemon there, where another client's
+    /// daemon of `protocol`, serving `home`, takes the socket once ours has
+    /// been started (its log is there). Ours is a program that starts and
+    /// serves nothing.
+    async fn started_beside(
+        paths: &Paths,
+        protocol: u32,
+        home: &std::path::Path,
+    ) -> Result<Status, Error> {
+        let (theirs, home) = (paths.clone(), home.to_path_buf());
+        tokio::spawn(async move {
+            while !theirs.log.exists() {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            fake_daemon_serving(&theirs, protocol, &home);
+        });
+        let started = Launch {
+            program: "true".into(),
+        };
+        ensure_running(paths, &started).await
+    }
+
     /// The daemon that answers after a start is checked like one found
     /// running: another client can start one for its own store at this
     /// socket in between, and it used to be taken for ours.
@@ -938,25 +961,43 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let paths = paths(dir.path());
             let elsewhere = dir.path().join("another-store");
-            // Nothing runs yet. Once ours has been started (its log is
-            // there), a daemon for another store takes the socket.
-            let (theirs, home) = (paths.clone(), elsewhere.clone());
-            tokio::spawn(async move {
-                while !theirs.log.exists() {
-                    tokio::time::sleep(Duration::from_millis(1)).await;
-                }
-                fake_daemon_serving(&theirs, PROTOCOL_VERSION, &home);
-            });
-            // A program that starts and serves nothing.
-            let started = Launch {
-                program: "true".into(),
-            };
-            let error = ensure_running(&paths, &started).await.unwrap_err();
+            let error = started_beside(&paths, PROTOCOL_VERSION, &elsewhere)
+                .await
+                .unwrap_err();
             let Error::OtherStore { serves, wanted, .. } = &error else {
                 panic!("{error:?}");
             };
             assert_eq!(std::path::Path::new(serves), elsewhere);
             assert_eq!(*wanted, paths.data);
+        });
+    }
+
+    /// A daemon this client can't use that answers after a start is named
+    /// at once, as one found running is. It used to be asked again for five
+    /// seconds, and then reported as a daemon that did not start.
+    #[test]
+    fn a_daemon_that_comes_up_unusable_is_named_at_once() {
+        run(async {
+            for (protocol, newer) in [(PROTOCOL_VERSION + 1, true), (PROTOCOL_VERSION - 1, false)] {
+                let dir = tempfile::tempdir().unwrap();
+                let paths = paths(dir.path());
+                let began = std::time::Instant::now();
+                let error = started_beside(&paths, protocol, &paths.data)
+                    .await
+                    .unwrap_err();
+                match (&error, newer) {
+                    (Error::NewerDaemon(daemon), true)
+                    | (Error::MismatchedDaemon(daemon), false) => {
+                        assert_eq!((daemon.pid, daemon.protocol), (41, protocol));
+                    }
+                    _ => panic!("{error:?}"),
+                }
+                assert!(
+                    began.elapsed() < Duration::from_secs(4),
+                    "{:?}",
+                    began.elapsed()
+                );
+            }
         });
     }
 
