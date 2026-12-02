@@ -41,7 +41,7 @@ threat model.
 | Bucket | Messages | Burst | Refill |
 | --- | --- | --- | --- |
 | `checks` | `check`, `generate-check`, `save-recipe` | 20 | 1 / 1 s |
-| `fills` | `fill`, `generate`, `save`, `fill-form`, `save-form` | 60 | 1 / 250 ms |
+| `fills` | `fill`, `generate`, `save`, `fill-form`, `copy-card`, `save-form` | 60 | 1 / 250 ms |
 | `passkey_lists` | `passkey-list` | 20 | 1 / 250 ms |
 | `ceremonies` | `passkey-create`, `passkey-get` (max 4 in flight) | 10 | 1 / 1 s |
 | `learns` | `learn`, `learn-read` | 100 | 1 / 100 ms |
@@ -65,7 +65,7 @@ daemon.
   "status": "ready", "touchIdReady": false,
   "capabilities": ["list", "fill", "check", "save", "generate", "passkeys",
     "learn", "learn-files", "forms", "save-form", "unlock-prompt",
-    "open-app", "site-recipe"] }
+    "open-app", "site-recipe", "card-copy"] }
 ```
 
 - `status`: `"ready"` | `"locked"` | `"not-set-up"` | `"unavailable"` (with
@@ -189,6 +189,12 @@ Maps to `Command::FormItems`, `Command::FormFill`, and `ItemNew` / `ItemSet`
   requested `IDENTITY_FORM_FIELDS` or `CARD_FORM_FIELDS`. Requesting a card's
   `number` or `cvv` triggers Touch ID when enabled (`verified: true`);
   cancelling or failing Touch ID returns `failed` with no values released.
+- `copy-card` `{ origin, ref, field }` (`number` | `expiry` | `cvv`) ->
+  `copied-card` `{ verified, clearSecs }` (capability `card-copy`): requests
+  that one card field from the daemon (raising Touch ID on `number`/`cvv` when
+  enabled), writes it directly to the system's concealed pasteboard (`expiry`
+  formatted as `MM/YY`) without returning the value to the browser, and clears
+  it after `clipboard_clear_secs` (or host exit) if unchanged.
 - `save-form` `{ origin, kind, ref?, fields }` -> `{ ref, created }`: never
   accepts `cvv`; updates (`ref` set) never change a card's `number`.
 

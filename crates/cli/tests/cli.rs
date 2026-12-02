@@ -2078,7 +2078,8 @@ fn browser_host_lists_and_fills_only_for_the_page_site() {
             "save-form",
             "unlock-prompt",
             "open-app",
-            "site-recipe"
+            "site-recipe",
+            "card-copy"
         ])
     );
 

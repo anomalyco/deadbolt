@@ -1,15 +1,19 @@
 // Toolbar popup: how Deadbolt is doing, an offer to save or update the login
-// just used, and this site's logins with Fill and Copy username. Passwords are
-// never copied: anything on the clipboard can be read by every app, and
-// clipboard managers keep it.
+// just used, this site's logins with Fill and Copy username, and the vault's
+// cards and addresses for a checkout (ui/forms.ts). Passwords are never
+// copied: anything on the clipboard can be read by every app, and clipboard
+// managers keep it. A card's number, expiry and security code can be, for the
+// pages whose fields can't be filled: the host copies those itself, marked as
+// a secret and cleared after a while.
 
-import type { PickReply, PopupReply, Status, StatusChanged } from "./messages"
+import type { PickReply, PopupForms, PopupReply, Status, StatusChanged } from "./messages"
 import type { Account } from "./protocol"
 import { provider } from "./signin"
 import { h, icon, ICONS, monogram, send, svg } from "./ui/dom"
 import { offerCard } from "./ui/offer"
 import { passkeyCard } from "./ui/passkey"
 import { recordControl, savingOffLine } from "./ui/site-notes"
+import { cardRow, identityRow, type FormRowHost } from "./ui/forms"
 import { animateTo, reducedMotion, ROLL_CSS, timing } from "./ui/motion"
 import { appearanceRows } from "./ui/appearance"
 import { signInRow } from "./ui/signin-setting"
@@ -35,7 +39,7 @@ function announce(text: string) {
   live.textContent = ""
   setTimeout(() => (live.textContent = text), 50)
 }
-/** Record: in the header and under it on every web page, whatever Deadbolt's state (see ui/site-notes.ts). */
+/** Record: a row in Settings, and a bar under the header while the tab records or has a recording waiting (see ui/site-notes.ts). */
 const record = recordControl(() => tabId, announce)
 /** A login's tile: its site's icon, dithered in the first time this popup shows it, or its letter (see ui/site-icon.ts). */
 function tileFor(a: Account, index: number): HTMLElement {
@@ -44,7 +48,7 @@ function tileFor(a: Account, index: number): HTMLElement {
   return siteTile(a.title, url, { reveal: true, once: url, delay: Math.min(index, 8) * 28 })
 }
 
-/** The popup's settings: signing in, Appearance, and a way back. */
+/** The popup's settings: signing in, Appearance, Record, and a way back. */
 function settingsBody(): HTMLElement {
   const done = h("button", { class: "btn", type: "button" }, "Done")
   done.addEventListener("click", () => {
@@ -60,6 +64,8 @@ function settingsBody(): HTMLElement {
     h("div", { class: "section-head" }, h("span", { class: "label" }, "Appearance")),
     ...appearanceRows(icons, announce),
     h("p", { class: "hint" }, "Well-known sites' marks come from Simple Icons, bundled; they're their owners' trademarks."),
+    h("div", { class: "section-head" }, h("span", { class: "label" }, "Troubleshooting")),
+    record.row,
     h("div", { class: "buttons" }, done),
   )
 }
@@ -151,17 +157,17 @@ function showOpenHelp() {
   )
 }
 
-function pill(status: Status): HTMLElement {
+/** What's wrong, in the header. Unlocked and working says nothing: the logins say it. */
+function pill(status: Status): HTMLElement | null {
+  if (status.state === "ready" || settingsOpen) return null
   const [label, tone] =
-    status.state === "ready"
-      ? ["Unlocked", "ok"]
-      : status.state === "locked"
-        ? ["Locked", "warn"]
-        : status.state === "connecting"
-          ? ["Connecting", ""]
-          : status.state === "not-set-up"
-            ? ["Not set up", ""]
-            : ["Not connected", "bad"]
+    status.state === "locked"
+      ? ["Locked", "warn"]
+      : status.state === "connecting"
+        ? ["Connecting", ""]
+        : status.state === "not-set-up"
+          ? ["Not set up", ""]
+          : ["Not connected", "bad"]
   return h("span", { class: `pill ${tone}` }, label)
 }
 
@@ -219,8 +225,10 @@ function openButton(primary: boolean): HTMLElement {
   return b
 }
 
-function accountRow(a: Account, first: boolean, index = 0): HTMLElement {
-  const fill = h("button", { class: `btn${first ? " primary" : ""}`, type: "button" }, "Fill")
+function accountRow(a: Account, primary: () => boolean, index = 0): HTMLElement {
+  // One that signs in with another account and has no password has nothing to fill.
+  const fillable = a.hasPassword || !a.signIn
+  const fill = h("button", { class: `btn${fillable && primary() ? " primary" : ""}`, type: "button" }, "Fill")
   const copy = h(
     "button",
     {
@@ -235,8 +243,6 @@ function accountRow(a: Account, first: boolean, index = 0): HTMLElement {
   // "Sign in with Google · alex@gmail.com" for a login that signs in with another account.
   const via = a.signIn ? `Sign in with ${provider(a.signIn.provider).name}${a.signIn.account ? ` · ${a.signIn.account}` : ""}` : ""
   const sub = via && !a.hasPassword ? via : [a.username || "No username", a.hasTotp ? "2FA code" : "", via].filter(Boolean).join(" · ")
-  // One that signs in with another account and has no password has nothing to fill.
-  const fillable = a.hasPassword || !a.signIn
   const row = h(
     "div",
     { class: "account" },
@@ -270,7 +276,44 @@ function showError(message: string) {
   announce(message)
 }
 
-/** With an offer showing, its Save is the one primary button. */
+const formRows: FormRowHost = {
+  tab: () => tabId,
+  announce,
+  error: showError,
+  filled: () => window.close(),
+  copied(text) {
+    const aside = document.getElementById("cards-aside")
+    if (!aside) return
+    const before = aside.dataset.rest ?? ""
+    aside.textContent = text
+    aside.classList.add("copied")
+    clearTimeout(copiedTimer)
+    copiedTimer = setTimeout(() => {
+      aside.textContent = before
+      aside.classList.remove("copied")
+    }, 4000)
+  },
+  write: (text) => writeClipboard(text),
+}
+let copiedTimer: ReturnType<typeof setTimeout> | undefined
+
+/** A named list of rows; `aside`: what its head says on the right (a site, "Into Stripe"). */
+function group(label: string, aside: string, rows: HTMLElement[], asideId?: string): HTMLElement {
+  return h(
+    "div",
+    { class: "group" },
+    h("div", { class: "section-head" }, h("span", { class: "label" }, label), h("span", { class: "mono muted", ...(asideId ? { id: asideId, "data-rest": aside } : {}) }, aside)),
+    h("div", { class: "list" }, ...rows),
+  )
+}
+
+/**
+ * The site's logins, and the vault's cards and addresses. Logins come first
+ * unless the page is a checkout with no login form showing: then what the
+ * page asks for does. Cards list on any page (their copy needs no fields);
+ * addresses only where the page has fields for one. With an offer showing,
+ * its Save is the one primary button; else the first Fill is.
+ */
 function siteBody(reply: PopupReply): HTMLElement {
   if (reply.unfillable === "scheme") return state(icon("keyhole"), "Nothing to fill here", para("Open a website to see its logins."))
   if (reply.unfillable === "insecure")
@@ -279,23 +322,38 @@ function siteBody(reply: PopupReply): HTMLElement {
   error.hidden = !reply.error
   if (reply.error) error.textContent = reply.error
   const site = reply.site || reply.host || ""
-  if (!reply.accounts.length)
-    return h(
-      "section",
-      { class: "site" },
-      h("div", { class: "section-head" }, h("span", { class: "label" }, "Logins"), h("span", { class: "mono muted" }, site)),
-      h("div", { class: "empty" }, `No logins saved for ${site}. Sign in and Deadbolt offers to save it.`),
-      error,
-    )
-  return h(
-    "section",
-    { class: "site" },
-    h("div", { class: "section-head" }, h("span", { class: "label" }, "Logins"), h("span", { class: "mono muted" }, site)),
-    h("div", { class: "list" }, ...reply.accounts.map((a, i) => accountRow(a, i === 0 && !reply.offer, i))),
-    reply.accounts.some((a) => a.recipe) ? resetLearnedButton() : null,
-    error,
-    h("p", { class: "note" }, icon("lock"), h("span", {}, "Deadbolt never copies passwords: any app can read the clipboard. Fill puts them straight into the page.")),
-  )
+  const forms: PopupForms | undefined = reply.forms
+  const cardFill = !!forms?.cardFill && forms.cards.length > 0
+  const identityFill = !!forms?.identityFill && forms.identities.length > 0
+  const checkout = cardFill || identityFill
+  let free = !reply.offer
+  const primary = () => {
+    const mine = free
+    free = false
+    return mine
+  }
+  const logins = () =>
+    reply.accounts.length
+      ? [group("Logins", site, reply.accounts.map((a, i) => accountRow(a, primary, i))), reply.accounts.some((a) => a.recipe) ? resetLearnedButton() : null]
+      : // A checkout's cards say enough: no box about logins a guest never had.
+        checkout
+        ? []
+        : [
+            h(
+              "div",
+              { class: "group" },
+              h("div", { class: "section-head" }, h("span", { class: "label" }, "Logins"), h("span", { class: "mono muted" }, site)),
+              h("div", { class: "empty" }, `No logins saved for ${site}. Sign in and Deadbolt offers to save it.`),
+            ),
+          ]
+  const cards = () =>
+    forms?.cards.length
+      ? [group("Cards", forms.cardFill?.into ? `Into ${forms.cardFill.into}` : "", forms.cards.map((c) => cardRow(formRows, c, { fill: cardFill, primary: cardFill && primary() })), "cards-aside")]
+      : []
+  const addresses = () => (forms && identityFill ? [group("Addresses", "", forms.identities.map((i) => identityRow(formRows, i, { fill: true, primary: primary() })))] : [])
+  // Built in the order shown, so the first Fill down the popup is the primary one.
+  const first = checkout && !forms?.loginForm
+  return h("section", { class: "site" }, ...(first ? [...cards(), ...addresses(), ...logins()] : [...logins(), ...cards(), ...addresses()]), error)
 }
 
 /**
@@ -344,7 +402,7 @@ function paint(reply: PopupReply | null, changed: boolean) {
   // Status pushes re-render; skip it when nothing visible changed. The tab and
   // the page's host count: switching tabs, or a host-only page (no site yet),
   // is another popup's worth of rows.
-  const key = JSON.stringify([tabId, status, reply?.site, reply?.host, reply?.accounts, reply?.unfillable, reply?.error, reply?.offer, reply?.passkey, reply?.savingOff, settingsOpen, icons.menu, icons.vault])
+  const key = JSON.stringify([tabId, status, reply?.site, reply?.host, reply?.accounts, reply?.forms, reply?.unfillable, reply?.error, reply?.offer, reply?.passkey, reply?.savingOff, settingsOpen, icons.menu, icons.vault])
   if (key === rendered && !changed) return
   const first = rendered === ""
   rendered = key
@@ -373,11 +431,13 @@ function paint(reply: PopupReply | null, changed: boolean) {
             reply?.savingOff && !reply.offer ? savingOffLine(reply.savingOff, tabId, () => void render(true)) : null,
           ]),
   )
+  const version = status.state === "ready" ? h("span", { class: "mono faint" }, status.version.split("+")[0]) : null
   root.replaceChildren(
-    h("header", { class: "top" }, h("span", { class: "logo" }, svg(ICONS.deadbolt)), h("h1", { class: "brand" }, "Deadbolt"), record.button, pill(status)),
+    h("header", { class: "top" }, h("span", { class: "logo" }, svg(ICONS.deadbolt)), h("h1", { class: "brand" }, "Deadbolt"), pill(status), settingsButton()),
     record.bar,
     body2,
-    h("footer", { class: "bottom" }, open ?? h("span"), h("span", { class: "bottom-end" }, status.state === "ready" ? h("span", { class: "mono faint" }, status.version.split("+")[0]) : null, settingsButton())),
+    // Nothing to open and no version to name: no bar at all.
+    ...(open || version ? [h("footer", { class: "bottom" }, open ?? h("span"), version)] : []),
   )
   // Keyboard focus stays on the button that repainted the popup, not on the page's body.
   if (refocus) root.querySelector<HTMLElement>(`[data-focus="${refocus}"]`)?.focus({ preventScroll: true })

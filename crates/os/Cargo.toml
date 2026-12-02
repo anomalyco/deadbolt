@@ -37,7 +37,17 @@ zeroize = { workspace = true }
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { workspace = true, features = ["net", "std"] }
 
+# Linux and the BSDs: a digest of what `clipboard` wrote, to clear only that.
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+sha2 = { workspace = true }
+
+# AppKit for the pasteboard (`clipboard`) and asking an app to quit
+# (`process`), with only the features those need: the headless `deadbolt`
+# links this crate, and must never link Metal (scripts/verify-macos-release.sh).
 [target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "NSPasteboard", "NSPasteboardItem", "NSRunningApplication"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSString"] }
 core-foundation = "0.10"
 security-framework = "3.7"
 security-framework-sys = "2.17"

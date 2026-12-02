@@ -6,7 +6,7 @@
 
 import type { LearnSession, LearnStep, TimelineEvent } from "./learn"
 import type { StoredIcon } from "./ui/icon-store"
-import type { Account, CardField, Change, FieldRules, FormCard, FormField as HostField, FormIdentity, FormKind, HostStatus, IdentityField } from "./protocol"
+import type { Account, CardCopyField, CardField, Change, FieldRules, FormCard, FormField as HostField, FormIdentity, FormKind, HostStatus, IdentityField } from "./protocol"
 
 export type FieldRole = "username" | "email" | "phone" | "password" | "new-password" | "otp" | "captcha"
 export type SurfaceKind = "login" | "signup" | "change-password" | "reset" | "mfa"
@@ -84,6 +84,9 @@ export const fieldsFor = (roles: FormRole[]) => [...new Set(roles.flatMap((r) =>
 
 /** Host fields that make the daemon ask for Touch ID. */
 export const VERIFIED_FIELDS: HostField[] = ["number", "cvv"]
+
+/** A card's `YYYY-MM` as the card shows it and a form takes it: `MM/YY`. */
+export const shortExpiry = (expiry: string) => (/^[0-9]{4}-[0-9]{2}$/.test(expiry) ? `${expiry.slice(5, 7)}/${expiry.slice(2, 4)}` : expiry)
 
 /** How the menu names what an identity fills, by role, in the order it lists them. */
 export const FILLS_WORD: Partial<Record<FormRole, string>> = {
@@ -234,6 +237,10 @@ export type ToBackground =
   // popup
   | { type: "db:popup-load"; tabId: number }
   | { type: "db:popup-fill"; tabId: number; ref: string }
+  /** Fill the tab's card or identity fields from the popup's row. Answers with a PickReply. */
+  | { type: "db:popup-form-fill"; tabId: number; kind: FormKind; ref: string }
+  /** Copy one field of a card from the popup's row. Answers with a CopyReply. */
+  | { type: "db:popup-card-copy"; tabId: number; ref: string; field: CardCopyField }
   /** `id`: the offer the popup showed; any other gets nothing. */
   | { type: "db:popup-offer"; tabId: number; id: string; choice: OfferChoice }
   /** Turn saving back on for the tab's site after "Never for this site". */
@@ -517,7 +524,30 @@ export interface PopupReply {
   passkey?: PasskeyPrompt
   /** The tab's site, when the user said "Never for this site". */
   savingOff?: string
+  /** The cards and identities the tab's page can take, when there are any. */
+  forms?: PopupForms
 }
+
+/** Cards and identities for the popup, and what of them the tab's page shows fields for. */
+export interface PopupForms {
+  cards: FormCard[]
+  identities: FormIdentity[]
+  /** Touch ID is asked before a card's number or security code leaves the vault. */
+  canVerify: boolean
+  /** The page has card fields to fill; `into`: they're a payment provider's ("Stripe"), in its own frame. */
+  cardFill?: { into?: string }
+  /** The page has address or contact fields to fill. */
+  identityFill?: boolean
+  /** The page has a login form too. */
+  loginForm?: boolean
+}
+
+/**
+ * A card field's copy. The host puts it on the clipboard itself and says when
+ * it clears it (`clearSecs`); one that can't hands `text` back for the popup
+ * to copy.
+ */
+export type CopyReply = { ok: true; clearSecs?: number; text?: string } | { ok: false; message: string }
 
 /**
  * Record, for the popup (see src/learn.ts): `off` can start, `blocked` is a

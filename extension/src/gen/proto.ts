@@ -104,6 +104,19 @@ export type Entry = {
   signIn?: EntrySignIn
 }
 
+/**
+ * What of a card can be copied. Its number and security code verify the
+ * user first, as filling them does.
+ */
+export type CardCopyField = "number" | "expiry" | "cvv"
+
+/** One field of the card `ref` names, to copy (`copy-card`). */
+export type CopyCard = {
+  origin: string
+  ref: string
+  field: CardCopyField
+}
+
 /** The passkeys saved for the page's relying party. */
 export type PasskeyList = {
   origin: string
@@ -217,6 +230,7 @@ export type RequestBody =
       ref?: string
       fields: Partial<Record<FormField, string>>
     }
+  | { type: "copy-card" } & CopyCard
   | { type: "passkey-list" } & PasskeyList
   | { type: "passkey-create" } & PasskeyCreate
   | { type: "passkey-get" } & PasskeyGet
@@ -427,6 +441,16 @@ export type Body =
       type: "save-form"
       ref: string
       created: boolean
+    }
+  | {
+      type: "copied-card"
+      /** Whether Touch ID verified the user for this copy. */
+      verified: boolean
+      /**
+       * How long until the host clears it, unless something else was
+       * copied meanwhile.
+       */
+      clearSecs: number
     }
   | { type: "passkeys" } & Passkeys
   | { type: "passkey-created" } & PasskeyCreated

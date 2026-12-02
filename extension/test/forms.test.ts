@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, test } from "bun:test"
 import { Forms } from "../src/bg/forms"
 import type { Status } from "../src/messages"
-import { HOME_REF, SITE, fakeHost, installChrome, menuSender, pageSender, type FakeChrome, type FakeHost } from "./chrome"
+import { HostError } from "../src/bg/backend"
+import { CARDS, HOME_REF, IDENTITIES, SITE, VISA_REF, fakeHost, installChrome, menuSender, pageSender, type FakeChrome, type FakeHost } from "./chrome"
 
 let fake: FakeChrome, host: FakeHost, forms: Forms
 
@@ -113,4 +114,183 @@ test("a locked form menu offers one-click unlock and refreshes in place once unl
   expect(fake.sent).toContainEqual({ type: "db:menu-refresh", token })
   expect(fake.delivered.some((d) => d.message.type === "db:menu-resumed" && d.message.token === token)).toBe(true)
   expect(await forms.menuLoad(token, menuSender(), SITE)).toMatchObject({ kind: "forms", form: "identity" })
+})
+
+/**
+ * The toolbar popup's cards and addresses: what it lists, the one party a
+ * Fill goes to, and a card field's copy, which the host makes itself.
+ */
+describe("from the popup", () => {
+  const BOX = { left: 10, top: 20, right: 210, bottom: 50 }
+  const VISA: Record<string, string> = { number: "4242424242424242", expiry: "2028-08", cardholder: "Alex Mercer", cvv: "123" }
+  /** Content scripts by document: `${documentId} ${type}` to the answer, or a function of the message. */
+  let scripts: Record<string, unknown>
+  const delivered = (type: string) => fake.delivered.filter((d) => d.message.type === type).map((d) => [(d.options as { documentId: string }).documentId, d.message] as const)
+  const frame = (frameId: number, url: string, documentId: string) => pageSender({ frameId, url, origin: new URL(url).origin, documentId })
+  /** A payment provider's card frame in the page, shown, with the fields it reports. */
+  async function providerFrame(frameId: number, url: string, documentId: string, roles: string[]) {
+    fake.frames[`1:${frameId}`] = { url, documentId, parentFrameId: 0 }
+    Object.assign(scripts, {
+      [`${documentId} db:forms-approve`]: { approval: `${documentId}-ok`, roles, boxes: [BOX] },
+      [`${documentId} db:forms-approved`]: { boxes: [BOX] },
+      [`${documentId} db:frame-announce`]: true,
+      [`${documentId} db:forms-fill`]: { filled: roles },
+    })
+    await forms.page(frame(frameId, url, documentId), ["card"], frameId)
+  }
+
+  beforeEach(() => {
+    fake.frames["1:0"] = { url: "https://www.example.com/checkout", documentId: "top-doc", parentFrameId: -1 }
+    scripts = { "top-doc db:frame-child": { boxes: [BOX] }, "top-doc db:forms-frames": true }
+    fake.answer = (message, documentId) => {
+      const key = `${documentId} ${message.type}`
+      if (!(key in scripts)) throw new Error("no content script")
+      const a = scripts[key]
+      return typeof a === "function" ? a(message) : a
+    }
+    // The card's values, for the fields asked.
+    const send = host.host.send.bind(host.host)
+    host.host.send = (async (req: { type: string; ref?: string; fields?: string[] }, options?: unknown) => {
+      if (req.type !== "fill-form" || req.ref !== VISA_REF) return send(req as never, options as never)
+      host.requests.push(req as never)
+      return { type: "fill-form", verified: true, values: Object.fromEntries((req.fields ?? []).filter((k) => k in VISA).map((k) => [k, VISA[k]])) }
+    }) as typeof host.host.send
+  })
+
+  test("lists the vault's cards on any page, and says what the page has fields for", async () => {
+    // No form reported: cards still list (their copy needs no fields), with no Fill.
+    expect(await forms.popupState(1, SITE, false)).toEqual({ cards: CARDS, identities: IDENTITIES, canVerify: true })
+    await forms.page(pageSender(), ["identity", "card"], 0)
+    expect(await forms.popupState(1, SITE, true)).toEqual({ cards: CARDS, identities: IDENTITIES, canVerify: true, cardFill: {}, identityFill: true, loginForm: true })
+    // A provider's frame is where the card would go: the popup names it.
+    await providerFrame(3, "https://js.stripe.com/v3/elements-inner-card.html", "stripe-doc", ["cc-number"])
+    expect(await forms.popupState(1, SITE, false)).toMatchObject({ cardFill: { into: "Stripe" } })
+    expect(host.requests.every((r) => r.type !== "forms" || r.origin === SITE)).toBe(true)
+  })
+
+  test("lists nothing for a vault that can't fill forms, or has neither", async () => {
+    host.host.capabilities = ["list", "fill"]
+    expect(await forms.popupState(1, SITE, false)).toBeUndefined()
+    host.host.capabilities = ["forms"]
+    host.host.send = (async () => ({ type: "forms", canVerify: false, identities: [], cards: [] })) as unknown as typeof host.host.send
+    host.setStatus({ state: "ready", version: "0.0.1" } as Status)
+    expect(await forms.popupState(1, SITE, false)).toBeUndefined()
+  })
+
+  test("an identity fills the top page's fields, as a menu pick would", async () => {
+    Object.assign(scripts, { "top-doc db:forms-approve": { approval: "top-ok", roles: ["given-name", "postal-code"] }, "top-doc db:forms-fill": { filled: ["given-name", "postal-code"] } })
+    await forms.page(pageSender(), ["identity"], 4)
+    expect(await forms.popupFill(1, "identity", HOME_REF)).toEqual({ ok: true })
+    expect(host.requests.at(-1)).toEqual({ type: "fill-form", origin: SITE, ref: HOME_REF, fields: ["given-name", "postal-code"] })
+    expect(delivered("db:forms-approve")).toEqual([["top-doc", { type: "db:forms-approve", form: 4, kind: "identity", measure: false }]])
+    expect(delivered("db:forms-fill")).toMatchObject([["top-doc", { form: 4, approval: "top-ok", values: { "given-name": "Alex", "postal-code": "11201" } }]])
+    expect(forms.filledFrom(1)).toMatchObject({ identity: HOME_REF })
+  })
+
+  test("an identity never goes into a provider's frame", async () => {
+    await providerFrame(3, "https://js.stripe.com/v3/elements-inner-card.html", "stripe-doc", ["cc-number"])
+    expect(await forms.popupFill(1, "identity", HOME_REF)).toEqual({ ok: false, message: "No address fields to fill on this page." })
+    expect(delivered("db:forms-approve")).toEqual([])
+  })
+
+  test("a card goes to the provider's frames alone: every one of them, and never the page too", async () => {
+    Object.assign(scripts, { "top-doc db:forms-approve": { approval: "top-ok", roles: ["cc-name"] }, "top-doc db:forms-fill": { filled: ["cc-name"] } })
+    await forms.page(pageSender(), ["card"], 0)
+    // Braintree: a frame a field.
+    await providerFrame(3, "https://assets.braintreegateway.com/web/hosted-fields-frame.html#number", "bt-number", ["cc-number"])
+    await providerFrame(4, "https://assets.braintreegateway.com/web/hosted-fields-frame.html#exp", "bt-exp", ["cc-exp"])
+    expect(await forms.popupFill(1, "card", VISA_REF)).toEqual({ ok: true })
+    expect(host.requests.at(-1)).toEqual({ type: "fill-form", origin: SITE, ref: VISA_REF, fields: ["number", "expiry"] })
+    expect(delivered("db:forms-fill").map(([doc, m]) => [doc, m.values])).toEqual([["bt-number", { number: VISA.number }], ["bt-exp", { expiry: VISA.expiry }]])
+    // Each was measured, and checked again once the values were in hand.
+    expect(delivered("db:forms-approve").map(([doc, m]) => [doc, m.measure])).toEqual([["bt-number", true], ["bt-exp", true]])
+    expect(delivered("db:forms-approved").map(([doc]) => doc)).toEqual(["bt-number", "bt-exp"])
+    expect(forms.filledFrom(1)).toMatchObject({ card: VISA_REF })
+  })
+
+  test("two providers' frames: the card goes to one of them", async () => {
+    await providerFrame(3, "https://js.stripe.com/v3/elements-inner-card.html", "stripe-doc", ["cc-number"])
+    await providerFrame(4, "https://assets.braintreegateway.com/web/hosted-fields-frame.html", "bt-doc", ["cc-number"])
+    expect(await forms.popupFill(1, "card", VISA_REF)).toEqual({ ok: true })
+    expect(delivered("db:forms-fill").map(([doc]) => doc)).toEqual(["stripe-doc"])
+  })
+
+  test("a provider's frame that doesn't show gets nothing: the page's own fields do", async () => {
+    Object.assign(scripts, { "top-doc db:forms-approve": { approval: "top-ok", roles: ["cc-number", "cc-csc"] }, "top-doc db:forms-fill": { filled: ["cc-number", "cc-csc"] } })
+    await forms.page(pageSender(), ["card"], 0)
+    await providerFrame(3, "https://js.stripe.com/v3/elements-inner-card.html", "stripe-doc", ["cc-number"])
+    // The top page doesn't find the frame's element showing.
+    scripts["top-doc db:frame-child"] = null
+    expect(await forms.popupFill(1, "card", VISA_REF)).toEqual({ ok: true })
+    expect(delivered("db:forms-fill").map(([doc, m]) => [doc, m.values])).toEqual([["top-doc", { number: VISA.number, cvv: VISA.cvv }]])
+  })
+
+  test("a frame that stops showing while Touch ID is asked gets nothing", async () => {
+    await providerFrame(3, "https://js.stripe.com/v3/elements-inner-card.html", "stripe-doc", ["cc-number"])
+    scripts["stripe-doc db:forms-approved"] = null
+    expect(await forms.popupFill(1, "card", VISA_REF)).toEqual({ ok: false, message: "That form isn't fully visible. Nothing was filled." })
+    expect(delivered("db:forms-fill")).toEqual([])
+  })
+
+  test("nothing to fill, an item that's gone, and Touch ID turned down each say so", async () => {
+    expect(await forms.popupFill(1, "card", VISA_REF)).toEqual({ ok: false, message: "No card fields to fill on this page." })
+    expect(await forms.popupFill(1, "card", HOME_REF)).toEqual({ ok: false, message: "That isn't here anymore." })
+    await providerFrame(3, "https://js.stripe.com/v3/elements-inner-card.html", "stripe-doc", ["cc-number"])
+    host.host.send = (async (req: { type: string }) => {
+      if (req.type === "fill-form") throw new HostError("failed", "no")
+      return { type: "forms", canVerify: true, identities: IDENTITIES, cards: CARDS }
+    }) as unknown as typeof host.host.send
+    expect(await forms.popupFill(1, "card", VISA_REF)).toEqual({ ok: false, message: "Touch ID didn't confirm it's you. Nothing was filled." })
+    expect(delivered("db:forms-fill")).toEqual([])
+    // A page Deadbolt doesn't fill at all.
+    fake.frames["1:0"] = { url: "http://intranet.example/pay", documentId: "top-doc", parentFrameId: -1 }
+    expect(await forms.popupFill(1, "card", VISA_REF)).toEqual({ ok: false, message: "Deadbolt can't fill this page." })
+  })
+
+  test("a fill on its way holds off a reload", async () => {
+    await providerFrame(3, "https://js.stripe.com/v3/elements-inner-card.html", "stripe-doc", ["cc-number"])
+    const filling = forms.popupFill(1, "card", VISA_REF)
+    expect(forms.busy()).toBe(true)
+    await filling
+    expect(forms.busy()).toBe(false)
+  })
+
+  describe("a card field's copy", () => {
+    test("is the host's: it's asked to copy, and no value comes back", async () => {
+      host.host.capabilities = ["forms", "card-copy"]
+      const send = host.host.send.bind(host.host)
+      host.host.send = (async (req: { type: string }, options?: unknown) => {
+        if (req.type !== "copy-card") return send(req as never, options as never)
+        host.requests.push(req as never)
+        return { type: "copied-card", verified: true, clearSecs: 30 }
+      }) as typeof host.host.send
+      expect(await forms.popupCopyCard(1, VISA_REF, "number")).toEqual({ ok: true, clearSecs: 30 })
+      expect(host.requests.at(-1)).toEqual({ type: "copy-card", origin: SITE, ref: VISA_REF, field: "number" })
+      expect(host.requests.some((r) => r.type === "fill-form")).toBe(false)
+    })
+
+    test("from a host that can't copy, comes back for the popup to copy, the expiry as the card shows it", async () => {
+      expect(await forms.popupCopyCard(1, VISA_REF, "expiry")).toEqual({ ok: true, text: "08/28" })
+      expect(host.requests.at(-1)).toEqual({ type: "fill-form", origin: SITE, ref: VISA_REF, fields: ["expiry"] })
+      expect(await forms.popupCopyCard(1, VISA_REF, "number")).toEqual({ ok: true, text: VISA.number })
+    })
+
+    test("is refused for a field the card lacks, a card that's gone, and anything that isn't one of the three", async () => {
+      // The listed card has no security code.
+      expect(await forms.popupCopyCard(1, VISA_REF, "cvv")).toEqual({ ok: false, message: "That card has no security code." })
+      expect(await forms.popupCopyCard(1, HOME_REF, "number")).toEqual({ ok: false, message: "That card isn't here anymore." })
+      expect(await forms.popupCopyCard(1, VISA_REF, "cardholder" as never)).toEqual({ ok: false, message: "Deadbolt can't copy that here." })
+      expect(host.requests.some((r) => r.type === "fill-form" || (r.type as string) === "copy-card")).toBe(false)
+    })
+
+    test("says when Touch ID turned it down", async () => {
+      host.host.capabilities = ["forms", "card-copy"]
+      const send = host.host.send.bind(host.host)
+      host.host.send = (async (req: { type: string }, options?: unknown) => {
+        if (req.type === "copy-card") throw new HostError("failed", "no")
+        return send(req as never, options as never)
+      }) as typeof host.host.send
+      expect(await forms.popupCopyCard(1, VISA_REF, "number")).toEqual({ ok: false, message: "Touch ID didn't confirm it's you. Nothing was copied." })
+    })
+  })
 })

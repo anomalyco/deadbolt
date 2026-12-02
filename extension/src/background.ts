@@ -5,7 +5,7 @@
 import { Autofill } from "./bg/autofill"
 import { listenFillDoors } from "./bg/doors"
 import { Forms } from "./bg/forms"
-import { fromExtensionPage } from "./bg/frames"
+import { fromExtensionPage, topTarget } from "./bg/frames"
 import { HostError } from "./bg/backend"
 import { Host } from "./bg/host"
 import { Learner } from "./bg/learn"
@@ -19,7 +19,7 @@ import { senderOrigin } from "./bg/site"
 import { ProviderChain } from "./bg/provider-chain"
 import { SiteIcons } from "./bg/site-icons"
 import { UniversalSignIn } from "./bg/universal"
-import type { PopupReply, Status, StatusChanged, ToBackground } from "./messages"
+import type { PopupForms, PopupReply, Status, StatusChanged, ToBackground } from "./messages"
 
 const host = new Host()
 const saver = new Saver(host)
@@ -189,7 +189,14 @@ async function handle(message: ToBackground, sender: chrome.runtime.MessageSende
         : { ok: false, message: "This offer has expired.", gone: true }
     case "db:popup-load": {
       if (!fromExtensionPage(sender, "popup.html")) return null
-      const reply: PopupReply = await autofill.popupLoad(message.tabId)
+      // Its cards and addresses load beside its logins, for the origin the logins did.
+      await host.reconnectNow()
+      const origin = host.status.state === "ready" ? (await topTarget(message.tabId)).target?.origin : undefined
+      const [reply, formItems]: [PopupReply, PopupForms | undefined] = await Promise.all([
+        autofill.popupLoad(message.tabId),
+        origin ? forms.popupState(message.tabId, origin, autofill.showsLogin(message.tabId)) : undefined,
+      ])
+      if (formItems && reply.status.state === "ready" && !reply.unfillable && !reply.error) reply.forms = formItems
       const offer = reply.status.state === "ready" ? saver.pending(message.tabId) : undefined
       const passkey = reply.status.state === "ready" ? passkeys.prompt(message.tabId) : undefined
       const savingOff = reply.status.state === "ready" ? await saver.savingOff(message.tabId) : undefined
@@ -205,6 +212,11 @@ async function handle(message: ToBackground, sender: chrome.runtime.MessageSende
       return learner.recorded(message.tabId, message.action)
     case "db:popup-fill":
       return fromExtensionPage(sender, "popup.html") ? autofill.popupFill(message.tabId, String(message.ref)) : { ok: false, message: "" }
+    case "db:popup-form-fill":
+      if (!fromExtensionPage(sender, "popup.html") || (message.kind !== "card" && message.kind !== "identity")) return { ok: false, message: "" }
+      return forms.popupFill(message.tabId, message.kind, String(message.ref))
+    case "db:popup-card-copy":
+      return fromExtensionPage(sender, "popup.html") ? forms.popupCopyCard(message.tabId, String(message.ref), message.field) : { ok: false, message: "" }
     case "db:popup-offer":
       return fromExtensionPage(sender, "popup.html") && ["save", "later", "never", "new"].includes(message.choice)
         ? saver.choose(message.tabId, String(message.id), message.choice)

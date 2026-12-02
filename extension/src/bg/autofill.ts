@@ -1109,6 +1109,11 @@ export class Autofill {
     void this.flows.forget(tabId)
   }
 
+  /** Whether a frame of the tab last reported a login form: the popup lists its logins first then. */
+  showsLogin(tabId: number): boolean {
+    return [...(this.pages.get(tabId)?.values() ?? [])].some((p) => p.kind && p.kind !== "reset" && p.roles.length > 0)
+  }
+
   async popupLoad(tabId: number): Promise<PopupReply> {
     await this.host.reconnectNow()
     const status = this.host.status
