@@ -2,6 +2,7 @@
 //! same [`deadbolt_send::receive`] the browser page uses. Nothing is looked up
 //! in the vault and no daemon is needed: the link carries everything.
 
+use std::collections::HashMap;
 use std::io::{IsTerminal, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
@@ -144,8 +145,41 @@ impl<'a> Received<'a> {
         Ok(())
     }
 
-    /// Fails before anything is written if one file would land on another.
+    /// Fails before anything is written if one file would land on another:
+    /// on another of the same bundle, which `--force` never excuses, or on a
+    /// file already there, which it does.
+    ///
+    /// `--force` is the receiver agreeing to replace their own files. Two
+    /// entries of one bundle that share a path are the sender's doing: with
+    /// it the second silently replaced the first, and the receiver was told
+    /// both were written.
     fn prepare(&self, force: bool) -> Result<()> {
+        let mut planned: HashMap<String, &File> = HashMap::new();
+        for file in &self.files {
+            if let Some(other) = planned.insert(folded(&file.path), file) {
+                bail!(
+                    "refusing to write {:?} and {:?}: both would be written to {}",
+                    other.name,
+                    file.name,
+                    file.path.display()
+                );
+            }
+        }
+        for file in &self.files {
+            let inside = file
+                .path
+                .ancestors()
+                .skip(1)
+                .find_map(|dir| planned.get(&folded(dir)));
+            if let Some(other) = inside {
+                bail!(
+                    "refusing to write {:?} and {:?}: {} would be both a file and a directory",
+                    other.name,
+                    file.name,
+                    other.path.display()
+                );
+            }
+        }
         if force {
             return Ok(());
         }
@@ -255,6 +289,14 @@ fn has_file(node: &Node) -> bool {
     }
 }
 
+/// A path as a file system that ignores case sees it, so `Key.pem` and
+/// `key.pem` count as one file wherever they are written. (On a file system
+/// that tells them apart this refuses a bundle it could have written, which
+/// loses nothing.)
+fn folded(path: &Path) -> String {
+    path.to_string_lossy().to_lowercase()
+}
+
 /// One plain path component: no separators, no `.` or `..`.
 fn component(name: &str) -> Result<PathBuf> {
     let mut parts = Path::new(name).components();
@@ -342,6 +384,64 @@ mod tests {
         })]);
         let err = plan(&bundle, dir.path()).err().unwrap();
         assert!(err.to_string().contains("isn't a plain file name"), "{err}");
+    }
+
+    /// Two files of one bundle never share a path, with `--force` or
+    /// without, and nothing is written when they would. `--force` used to
+    /// skip the check whole: the second file replaced the first, and both
+    /// were reported written.
+    #[test]
+    fn files_of_one_bundle_never_land_on_each_other() {
+        let group = |name: &str, entries: Vec<Node>| {
+            Node::Group(Group {
+                name: Some(name.into()),
+                entries,
+            })
+        };
+        let colliding = [
+            // The same name twice.
+            vec![file("key.pem"), file("key.pem")],
+            // One file, on a file system that ignores case.
+            vec![file("Key.pem"), file("key.pem")],
+            // The same name in two groups of the same name.
+            vec![
+                group("certs", vec![file("a.pem")]),
+                group("certs", vec![file("a.pem")]),
+            ],
+            // A file where another file's directory goes.
+            vec![file("certs"), group("certs", vec![file("a.pem")])],
+        ];
+        for entries in colliding {
+            for force in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let bundle = bundle(entries.clone());
+                let received = plan(&bundle, dir.path()).unwrap();
+                let err = received.prepare(force).unwrap_err().to_string();
+                assert!(err.contains("refusing to write"), "force={force}: {err}");
+                assert_eq!(
+                    std::fs::read_dir(dir.path()).unwrap().count(),
+                    0,
+                    "nothing is written"
+                );
+            }
+        }
+
+        // The same name in different groups is two files.
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = bundle(vec![
+            file("a.pem"),
+            group("certs", vec![file("a.pem")]),
+            group("keys", vec![file("a.pem")]),
+        ]);
+        let received = plan(&bundle, dir.path()).unwrap();
+        received.prepare(false).unwrap();
+        received.write(false).unwrap();
+        for path in ["a.pem", "certs/a.pem", "keys/a.pem"] {
+            assert!(dir.path().join(path).is_file(), "{path}");
+        }
+        // And --force still replaces what was there before.
+        received.prepare(true).unwrap();
+        received.write(true).unwrap();
     }
 
     #[test]

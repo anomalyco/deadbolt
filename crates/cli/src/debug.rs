@@ -16,7 +16,7 @@ use deadbolt_client::{log, telemetry};
 use crate::client;
 use crate::config::{self, Config};
 use crate::paths::Paths;
-use crate::protocol::Status;
+use crate::protocol::{Status, VaultInfo};
 use crate::{TelemetryCommand, duration_words};
 
 /// How much of a log a tail reads from its end: thousands of lines, never
@@ -102,7 +102,7 @@ pub(crate) async fn daemon_status(paths: &Paths, json: bool) -> Result<ExitCode>
         out,
         "  vaults\t{}{}",
         status.vaults.len(),
-        vault_detail(&status)
+        vault_detail(&status.vaults)
     )?;
     writeln!(
         out,
@@ -152,23 +152,33 @@ fn write_paths(out: &mut String, paths: &Paths, size: Option<u64>) -> std::fmt::
     }
 }
 
-fn vault_detail(status: &Status) -> String {
-    if status.vaults.is_empty() {
+fn vault_detail(vaults: &[VaultInfo]) -> String {
+    if vaults.is_empty() {
         return String::new();
     }
-    let members: usize = status.vaults.iter().map(|vault| vault.members).sum();
-    let removed = status.vaults.iter().filter(|vault| !vault.member).count();
-    let mut line = format!(
-        " ({members} device{}, ",
-        if members == 1 { "" } else { "s" }
-    );
-    if removed == 0 {
-        line.push_str("all members");
-    } else {
-        line.push_str(&format!("{removed} removed"));
+    let members: usize = vaults.iter().map(|vault| vault.members).sum();
+    // A vault whose history didn't load has no membership to report: it is
+    // unavailable, never one this device was removed from.
+    let unavailable = vaults.iter().filter(|vault| vault.error.is_some()).count();
+    let removed = vaults
+        .iter()
+        .filter(|vault| vault.error.is_none() && !vault.member)
+        .count();
+    let mut parts = Vec::new();
+    if removed > 0 {
+        parts.push(format!("{removed} removed"));
     }
-    line.push(')');
-    line
+    if unavailable > 0 {
+        parts.push(format!("{unavailable} unavailable"));
+    }
+    if parts.is_empty() {
+        parts.push("all members".into());
+    }
+    format!(
+        " ({members} device{}, {})",
+        if members == 1 { "" } else { "s" },
+        parts.join(", ")
+    )
 }
 
 fn touch_id(status: &Status) -> &'static str {
@@ -362,6 +372,42 @@ mod tests {
         // A tail longer than the file takes the whole thing.
         std::fs::write(&path, "one\ntwo\n").unwrap();
         assert_eq!(tail(&path, 10).unwrap(), ["one", "two"]);
+    }
+
+    /// A vault that couldn't be loaded is unavailable. Its membership is
+    /// unknown, and it used to be counted as one this device was removed
+    /// from.
+    #[test]
+    fn an_unavailable_vault_is_not_a_removed_one() {
+        let vault = |members, member, error: Option<&str>| VaultInfo {
+            id: String::new(),
+            name: String::new(),
+            default: false,
+            members,
+            member,
+            error: error.map(str::to_owned),
+        };
+        assert_eq!(vault_detail(&[]), "");
+        assert_eq!(
+            vault_detail(&[vault(1, true, None)]),
+            " (1 device, all members)"
+        );
+        assert_eq!(
+            vault_detail(&[vault(2, true, None), vault(1, false, None)]),
+            " (3 devices, 1 removed)"
+        );
+        assert_eq!(
+            vault_detail(&[vault(2, true, None), vault(0, false, Some("corrupt"))]),
+            " (2 devices, 1 unavailable)"
+        );
+        assert_eq!(
+            vault_detail(&[
+                vault(2, true, None),
+                vault(1, false, None),
+                vault(0, false, Some("corrupt")),
+            ]),
+            " (3 devices, 1 removed, 1 unavailable)"
+        );
     }
 
     #[test]

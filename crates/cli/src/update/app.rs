@@ -193,7 +193,7 @@ impl AppLifecycle for System {
     }
 
     fn request_quit(&self, app: &RunningApp) -> bool {
-        deadbolt_os::process::request_quit_app(app.pid)
+        deadbolt_os::process::request_quit_app(app.pid, app.start)
     }
 
     fn alive(&self, app: &RunningApp) -> bool {

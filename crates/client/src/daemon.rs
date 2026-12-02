@@ -3,7 +3,7 @@
 use std::fs;
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command as Process, Stdio};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
@@ -165,6 +165,19 @@ pub enum Error {
         .0.protocol
     )]
     MismatchedDaemon(Box<DaemonId>),
+    /// The daemon at this socket serves another store than the one asked
+    /// for, so nothing more was sent to it.
+    #[error(
+        "the Deadbolt daemon running here (pid {}) serves another store: {}, not {}. Stop it with `deadbolt debug daemon stop` and try again, or set DEADBOLT_HOME to give this store a daemon of its own",
+        .daemon.pid,
+        .serves,
+        .wanted.display()
+    )]
+    OtherStore {
+        daemon: Box<DaemonId>,
+        serves: String,
+        wanted: PathBuf,
+    },
 }
 
 /// The fields every protocol's status reply carries, so a client can tell
@@ -499,6 +512,19 @@ async fn status_line(paths: &Paths) -> Result<(Zeroizing<Vec<u8>>, Result<(), St
     Ok((line, checked))
 }
 
+/// Whether the daemon that sent `status` serves `paths`' store. Its `home`
+/// is its own `Paths::data` as text: the same path, or the same text where
+/// the path isn't UTF-8 and the text is all there is to compare.
+///
+/// A daemon tells a caller it doesn't trust (one running inside
+/// `deadbolt run`) nothing of where its store is, and the same caller
+/// nothing from the store either: an empty `home` is not another store.
+fn serves(status: &Status, paths: &Paths) -> bool {
+    status.home.is_empty()
+        || Path::new(&status.home) == paths.data
+        || status.home == paths.data.display().to_string()
+}
+
 /// Starts the daemon unless one that speaks [`PROTOCOL_VERSION`] is running.
 ///
 /// The app and the CLI share this rule, so two builds never take turns
@@ -507,6 +533,11 @@ async fn status_line(paths: &Paths) -> Result<(Zeroizing<Vec<u8>>, Result<(), St
 /// - same protocol: reuse it, whatever its build
 /// - older protocol: stop it, then start `launch.program`
 /// - newer protocol: [`Error::NewerDaemon`], leaving it running
+///
+/// A daemon is only reused for the store it serves. The socket's name
+/// follows the store (`Paths`), but not when `HOME` alone moved it, and a
+/// client that asked for one store must never unlock, read or write
+/// another: that is [`Error::OtherStore`], leaving the daemon running.
 ///
 /// A rebuilt daemon of the same protocol is only picked up once the running
 /// one stops (`deadbolt debug daemon stop`).
@@ -520,7 +551,17 @@ pub async fn ensure_running(paths: &Paths, launch: &Launch) -> Result<Status, Er
         match daemon.protocol.cmp(&PROTOCOL_VERSION) {
             std::cmp::Ordering::Equal => {
                 checked.map_err(Error::UnverifiedDaemon)?;
-                return status.ok_or_else(|| Error::MismatchedDaemon(Box::new(daemon)));
+                let Some(status) = status else {
+                    return Err(Error::MismatchedDaemon(Box::new(daemon)));
+                };
+                if !serves(&status, paths) {
+                    return Err(Error::OtherStore {
+                        daemon: Box::new(daemon),
+                        serves: status.home,
+                        wanted: paths.data.clone(),
+                    });
+                }
+                return Ok(status);
             }
             std::cmp::Ordering::Greater => return Err(Error::NewerDaemon(Box::new(daemon))),
             std::cmp::Ordering::Less => {
@@ -712,13 +753,13 @@ mod tests {
             .block_on(test);
     }
 
-    fn status_of(protocol: u32) -> Status {
+    fn status_of(protocol: u32, home: &std::path::Path) -> Status {
         Status {
             pid: 41,
             version: "another-build".into(),
             protocol,
             program: Some("/opt/homebrew/bin/deadbolt".into()),
-            home: String::new(),
+            home: home.display().to_string(),
             initialized: true,
             unlocked: false,
             locks_in_secs: None,
@@ -752,6 +793,16 @@ mod tests {
     /// records what it was asked. It goes away on `stop`, like a real one.
     /// Of another protocol, its status has another shape, as a real one's does.
     fn fake_daemon(paths: &Paths, protocol: u32) -> Arc<Mutex<Vec<&'static str>>> {
+        fake_daemon_serving(paths, protocol, &paths.data)
+    }
+
+    /// [`fake_daemon`] at `paths`' socket, serving the store at `home`.
+    fn fake_daemon_serving(
+        paths: &Paths,
+        protocol: u32,
+        home: &std::path::Path,
+    ) -> Arc<Mutex<Vec<&'static str>>> {
+        let home = home.to_path_buf();
         let asked = Arc::new(Mutex::new(Vec::new()));
         let listener = UnixListener::bind(&paths.socket).unwrap();
         let socket = paths.socket.clone();
@@ -764,7 +815,7 @@ mod tests {
                 let request: Request =
                     serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
                 let reply = match request.command {
-                    Command::Status => Reply::Status(Box::new(status_of(protocol))),
+                    Command::Status => Reply::Status(Box::new(status_of(protocol, &home))),
                     Command::Stop => Reply::Done,
                     other => panic!("a daemon of another build was sent {other:?}"),
                 };
@@ -834,6 +885,48 @@ mod tests {
             // A second client of yet another build reuses it too: nobody replaces anybody.
             ensure_running(&paths, &launch(dir.path())).await.unwrap();
             assert_eq!(*asked.lock().unwrap(), ["status", "status"]);
+        });
+    }
+
+    /// A daemon is reused for its own store only. One socket can be reached
+    /// for two stores (`HOME` moved, or a daemon from before the socket
+    /// followed `XDG_DATA_HOME`), and the second store's client used to
+    /// take the first one's daemon, and send it a passphrase.
+    #[test]
+    fn a_daemon_serving_another_store_is_refused_and_left_running() {
+        run(async {
+            let dir = tempfile::tempdir().unwrap();
+            let paths = paths(dir.path());
+            let elsewhere = dir.path().join("another-store");
+            let asked = fake_daemon_serving(&paths, PROTOCOL_VERSION, &elsewhere);
+            let error = ensure_running(&paths, &launch(dir.path()))
+                .await
+                .unwrap_err();
+            let Error::OtherStore { serves, wanted, .. } = &error else {
+                panic!("{error:?}");
+            };
+            assert_eq!(std::path::Path::new(serves), elsewhere);
+            assert_eq!(*wanted, paths.data);
+            let message = error.to_string();
+            for part in ["pid 41", "another-store", "deadbolt debug daemon stop"] {
+                assert!(message.contains(part), "{message}");
+            }
+            // Asked what it is, and nothing else: not stopped, not replaced.
+            assert_eq!(*asked.lock().unwrap(), ["status"]);
+        });
+    }
+
+    /// A daemon withholds its store's path from a caller inside
+    /// `deadbolt run`. That caller still reaches it, to be refused whatever
+    /// it asks for by the daemon itself.
+    #[test]
+    fn a_daemon_that_withholds_its_store_is_still_the_daemon() {
+        run(async {
+            let dir = tempfile::tempdir().unwrap();
+            let paths = paths(dir.path());
+            fake_daemon_serving(&paths, PROTOCOL_VERSION, std::path::Path::new(""));
+            let status = ensure_running(&paths, &launch(dir.path())).await.unwrap();
+            assert_eq!(status.home, "");
         });
     }
 
@@ -922,7 +1015,10 @@ mod tests {
                         std::io::Write::write_all(&mut log, format!("{line}\n").as_bytes())
                             .unwrap();
                         let reply = Message::Ok {
-                            reply: Reply::Status(Box::new(status_of(PROTOCOL_VERSION))),
+                            reply: Reply::Status(Box::new(status_of(
+                                PROTOCOL_VERSION,
+                                std::path::Path::new(""),
+                            ))),
                         };
                         if write
                             .write_all(&encode_line(&reply).unwrap())

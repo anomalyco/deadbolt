@@ -227,6 +227,36 @@ fn leaving_locked_wipes_a_part_typed_passphrase() {
     }
 }
 
+/// A connect that fails ends like a daemon that stopped: what was read
+/// from the vault goes, and nothing stays waiting on a reply. It used to
+/// swap the screen alone, leaving the items, the open item and a pending
+/// unlock behind "Deadbolt couldn't start".
+#[test]
+fn a_failed_connect_drops_what_the_daemon_gave() {
+    let stopped = |done: Done| {
+        let mut rt = vault();
+        assert!(!rt.state.items.is_empty(), "the scene has items");
+        rt.update(|s, tx| {
+            s.unlocking = true;
+            s.touch_id_unlocking = true;
+            s.apply(done, tx);
+        });
+        rt.state
+    };
+    let failed = stopped(Done::Connected(Err(Failure::new("no daemon"))));
+    assert_eq!(failed.screen, Screen::Failed("no daemon".into()));
+    assert!(failed.items.is_empty() && !failed.loaded);
+    assert!(failed.selected.is_none());
+    assert!(!failed.unlocking && !failed.touch_id_unlocking);
+
+    // The same end as the daemon stopping under a running app.
+    let gone = stopped(Done::Status(None));
+    assert_eq!(
+        (failed.generation, failed.items.len(), failed.unlocking),
+        (gone.generation, gone.items.len(), gone.unlocking)
+    );
+}
+
 #[test]
 fn touch_id_auto_prompts_on_launch_and_focus_never_on_background_lock() {
     use crate::daemon::{Daemon, Failure, Job};

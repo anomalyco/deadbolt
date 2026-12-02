@@ -100,11 +100,13 @@ fn answer_list(rt: &mut Runtime<App>, items: &[ItemInfo]) {
     });
 }
 
+/// The default shortcut's chord on this platform.
 fn shortcut() -> KeyEvent {
     KeyEvent {
         key: Key::Text(" ".into()),
         mods: Mods {
-            cmd: true,
+            cmd: cfg!(target_os = "macos"),
+            ctrl: !cfg!(target_os = "macos"),
             shift: true,
             ..Mods::default()
         },
