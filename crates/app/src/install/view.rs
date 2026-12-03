@@ -267,14 +267,15 @@ pub fn offer(s: &App, k: &Kit) -> Option<El> {
 pub fn setting(s: &App, k: &Kit) -> Option<El> {
     let i = s.installer.as_ref()?;
     let label = if i.installed() {
-        "Details…"
+        // It opens a page, and nothing is asked on the way: no ellipsis.
+        "Details"
     } else {
         "Install…"
     };
     Some(
         crate::settings::button(label)
             .on_press(|s: &mut App| {
-                s.focus_row(crate::settings::Row::Command);
+                s.press_setting(crate::settings::Row::Command);
                 s.close_settings();
                 s.show_installer();
             })

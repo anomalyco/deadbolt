@@ -42,17 +42,26 @@ done
 # The quick panel's shortcut, dark and light: Settings at rest, recording, a
 # conflict shown in place (Finder search holds ⌥⌘Space), changed (with a way
 # back to the default), and when it couldn't be registered: the vault's notice
-# and Settings with Try again.
+# and Settings with Try again. Settings is taller than the window, so these
+# are taken in one tall enough to show the shortcut's row.
 for theme in dark light; do
   app --scene settings --theme "$theme" --snap "$out/settings-$theme.png" "$@"
-  app --scene settings --script scripts/settings-shortcut.json --at 1.2 --theme "$theme" --snap "$out/settings-recording-$theme.png" "$@"
-  app --scene settings --script scripts/settings-shortcut.json --theme "$theme" --snap "$out/settings-conflict-$theme.png" "$@"
-  app --scene settings-changed --theme "$theme" --snap "$out/settings-changed-$theme.png" "$@"
+  app --scene settings --size 820x900 --script scripts/settings-shortcut.json --at 1.2 --theme "$theme" --snap "$out/settings-recording-$theme.png" "$@"
+  app --scene settings --size 820x900 --script scripts/settings-shortcut.json --theme "$theme" --snap "$out/settings-conflict-$theme.png" "$@"
+  app --scene settings-changed --size 820x900 --theme "$theme" --snap "$out/settings-changed-$theme.png" "$@"
   app --scene shortcut-conflict --theme "$theme" --snap "$out/shortcut-conflict-$theme.png" "$@"
-  app --scene settings-unavailable --theme "$theme" --snap "$out/settings-unavailable-$theme.png" "$@"
+  app --scene settings-unavailable --size 820x900 --theme "$theme" --snap "$out/settings-unavailable-$theme.png" "$@"
   app --scene settings-touch-id --theme "$theme" --snap "$out/settings-touch-id-$theme.png" "$@"
   app --scene locked-touch-id --theme "$theme" --snap "$out/locked-touch-id-$theme.png" "$@"
   app --scene locked-touch-id-reset --theme "$theme" --snap "$out/locked-touch-id-reset-$theme.png" "$@"
+done
+# Settings whole, in a window tall enough for every card; a choice's menu
+# open; Recent activity shown; and Recently Deleted.
+for theme in dark light; do
+  app --scene settings-page --size 820x1000 --theme "$theme" --snap "$out/settings-whole-$theme.png" "$@"
+  app --scene settings-menu --theme "$theme" --snap "$out/settings-menu-$theme.png" "$@"
+  app --scene settings-activity --size 820x1000 --theme "$theme" --snap "$out/settings-activity-$theme.png" "$@"
+  app --scene trash --theme "$theme" --snap "$out/trash-$theme.png" "$@"
 done
 # Importing, dark and light: the empty vault's drop zone, an export dragged
 # over it, a preview, one with nothing new, a file it can't read, and ⇧⌘I in

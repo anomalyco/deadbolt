@@ -420,7 +420,8 @@ fn command_comma_opens_settings_and_its_rows_take_the_keys() {
     assert_eq!(rt.state.nav.row, 0);
     assert_eq!(rt.state.selected, selected);
 
-    // ←→ and Space step the clear-after time on its row.
+    // ←→ step the clear-after time on its row; Space opens its menu, where
+    // ↓ and ↵ choose the next.
     let clear = rows
         .iter()
         .position(|r| *r == deadbolt_app::settings::Row::Clear)
@@ -433,7 +434,30 @@ fn command_comma_opens_settings_and_its_rows_take_the_keys() {
     tap(&mut rt, Key::Left);
     assert_eq!(rt.state.clear_after, before);
     text(&mut rt, " ");
-    assert_eq!(rt.state.clear_after, after, "Space steps too");
+    assert_eq!(
+        rt.state.nav.menu,
+        Some(deadbolt_app::settings::Row::Clear),
+        "Space opens the menu"
+    );
+    assert_eq!(rt.state.clear_after, before, "and changes nothing yet");
+    settle(&mut rt, 0.3);
+    assert!(rt.find("clear-content").is_some(), "its options show");
+    tap(&mut rt, Key::Down);
+    tap(&mut rt, Key::Enter);
+    settle(&mut rt, 0.3);
+    assert_eq!(rt.state.nav.menu, None, "a choice closes it");
+    assert_eq!(rt.state.clear_after, after, "↓ ↵ chose the next time");
+    assert_eq!(rt.state.nav.row, clear, "and the keys are still on its row");
+
+    // Esc closes an open menu, not Settings.
+    tap(&mut rt, Key::Enter);
+    assert!(rt.state.nav.menu.is_some(), "↵ opens it too");
+    settle(&mut rt, 0.3);
+    tap(&mut rt, Key::Escape);
+    settle(&mut rt, 0.3);
+    assert_eq!(rt.state.nav.menu, None);
+    assert!(rt.state.settings_open(), "Esc closed only the menu");
+    assert_eq!(rt.state.clear_after, after);
 
     // ↵ on the shortcut's row starts recording.
     let shortcut = rows
@@ -459,13 +483,8 @@ fn command_comma_opens_settings_and_its_rows_take_the_keys() {
     tap(&mut rt, Key::Enter);
     assert!(!rt.state.activity.open);
 
-    // The last row opens the ? sheet, and Esc leaves the sheet, not Settings.
-    let keyboard = rows
-        .iter()
-        .position(|r| *r == deadbolt_app::settings::Row::Keyboard)
-        .unwrap();
-    rt.update(move |s, _| s.nav.row = keyboard);
-    tap(&mut rt, Key::Enter);
+    // ? opens the sheet, and Esc leaves the sheet, not Settings.
+    text(&mut rt, "?");
     assert!(rt.state.nav.sheet);
     tap(&mut rt, Key::Escape);
     assert!(!rt.state.nav.sheet);
@@ -480,37 +499,47 @@ fn command_comma_opens_settings_and_its_rows_take_the_keys() {
     assert!(!rt.state.settings_open());
 }
 
-/// The Keyboard row opens the ? sheet by a click, and ? opens it wherever
-/// the keys are in Settings; the row the keys were on stays the keyboard's.
+/// Only the keys draw the row they're on: ⌘, opens Settings with the first
+/// row lit, a press on a row puts the keys there and puts the light out, and
+/// the next key shows where they are before any key changes a thing.
 #[test]
-fn the_keyboard_row_and_question_mark_open_the_sheet() {
+fn a_press_hides_the_keyed_row_and_the_next_key_shows_it_without_acting() {
+    use deadbolt_app::settings::Row;
     let mut rt = scene("vault");
     command(&mut rt, ',');
-    let rows = deadbolt_app::settings::rows(&rt.state);
-    let keyboard = rows
-        .iter()
-        .position(|r| *r == deadbolt_app::settings::Row::Keyboard)
-        .unwrap();
+    assert!(
+        rt.state.nav.keyed,
+        "opened by the keys, the first row shows"
+    );
 
-    // A click on the row itself, wherever it sits in the page.
-    rt.update(|_, tx| tx.scroll_into_view("set-keyboard-row"));
+    rt.update(|_, tx| tx.scroll_into_view("set-lock-on-sleep"));
     settle(&mut rt, 0.2);
-    let (x, y) = rt.find("set-keyboard-row").unwrap();
+    let (x, y) = rt.find("set-lock-on-sleep").unwrap();
+    // The row's words, clear of its switch.
+    rt.pointer_down(x - 120.0, y);
+    rt.pointer_up(x - 120.0, y);
+    settle(&mut rt, 0.1);
+    let rows = deadbolt_app::settings::rows(&rt.state);
+    assert_eq!(rows[rt.state.nav.row], Row::LockOnSleep);
+    assert!(!rt.state.nav.keyed, "a press lights no row");
+
+    let before = rt.state.lock_on_sleep();
+    tap(&mut rt, Key::Enter);
+    assert!(rt.state.nav.keyed, "the first key shows the row");
+    assert_eq!(rt.state.lock_on_sleep(), before, "and changes nothing");
+    tap(&mut rt, Key::Enter);
+    assert_eq!(rt.state.lock_on_sleep(), !before, "the next one acts");
+
+    // Opened with a press on the sidebar's button, no row is lit either.
+    let mut rt = scene("vault");
+    let (x, y) = rt.find("settings-trigger").unwrap();
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
-    settle(&mut rt, 0.1);
-    assert!(rt.state.nav.sheet, "a click on Keyboard opens the ? sheet");
-    assert_eq!(rt.state.nav.row, keyboard, "and the keys are on its row");
-    tap(&mut rt, Key::Escape);
-    assert!(!rt.state.nav.sheet);
-    assert!(rt.state.settings_open(), "Esc left only the sheet");
-
-    // ? anywhere in Settings opens it too.
-    text(&mut rt, "?");
-    assert!(rt.state.nav.sheet, "? opens the sheet");
-    tap(&mut rt, Key::Escape);
-    assert!(!rt.state.nav.sheet);
-    assert!(rt.state.settings_open());
+    settle(&mut rt, 0.3);
+    assert!(rt.state.settings_open() && !rt.state.nav.keyed);
+    tap(&mut rt, Key::Down);
+    assert!(rt.state.nav.keyed);
+    assert_eq!(rt.state.nav.row, 0, "↓ shows the first row before it moves");
 }
 
 /// Auto-lock and Lock on sleep read the daemon's status, step through
@@ -568,10 +597,10 @@ fn quick_unlock_rows_disclose_passphrase_cadence_and_lock_sleep_for_device_sessi
     assert_eq!(rows[0], deadbolt_app::settings::Row::QuickUnlock);
     assert!(
         !rows.contains(&deadbolt_app::settings::Row::PassphraseAfter),
-        "Require passphrase stays hidden when Quick unlock is Off"
+        "Ask for passphrase stays hidden when Quick unlock is Off"
     );
 
-    // Stepping right turns on With this Mac, reveals Require passphrase (8h default),
+    // Stepping right turns on With this Mac, reveals Ask for passphrase (8h default),
     // and enforces Lock on sleep = On.
     rt.update(|s, _| s.nav.row = 0);
     tap(&mut rt, Key::Right);
@@ -584,7 +613,7 @@ fn quick_unlock_rows_disclose_passphrase_cadence_and_lock_sleep_for_device_sessi
     let rows = deadbolt_app::settings::rows(&rt.state);
     assert_eq!(rows[1], deadbolt_app::settings::Row::PassphraseAfter);
 
-    // Step Require passphrase: 8h -> 24h -> Until restart (None).
+    // Step Ask for passphrase: 8h -> 24h -> After a restart (None).
     rt.update(|s, _| s.nav.row = 1);
     tap(&mut rt, Key::Right);
     assert_eq!(rt.state.passphrase_after_secs(), Some(24 * 3600));
@@ -616,7 +645,7 @@ fn a_security_report_failure_is_not_the_breach_switch_problem() {
     assert!(
         rt.elements()
             .iter()
-            .any(|e| e.text.as_deref().is_some_and(|t| t.contains("SHA-1 hash"))),
+            .any(|e| e.text.as_deref().is_some_and(|t| t.contains("hash prefix"))),
         "the description stays above the problem"
     );
 }
@@ -686,12 +715,16 @@ fn clicking_the_shortcut_recorder_syncs_row_selection_and_clears_focus() {
         "Escape cancels recording without closing Settings"
     );
 
-    // Next Down steps from Row::Shortcut (not row 0) and blurs "recorder".
+    // The next Down shows Row::Shortcut (not row 0) and blurs "recorder";
+    // the one after steps from it.
     let before = rt.state.nav.row;
     assert!(
         before > 0,
         "nav.row synced to Row::Shortcut after recorder cancel"
     );
+    tap(&mut rt, Key::Down);
+    assert_eq!(rt.state.nav.row, before);
+    assert!(rt.state.nav.keyed);
     tap(&mut rt, Key::Down);
     assert_eq!(rt.state.nav.row, before + 1);
 }
@@ -758,9 +791,9 @@ fn a_shorter_settings_page_keeps_its_highlight() {
             .map(|e| e.fill.a)
             .unwrap_or(0.0)
     };
-    assert!(lit(&rt, "set-keyboard-row") > 0.0, "the last row is lit");
+    assert!(lit(&rt, "set-activity-row") > 0.0, "the last row is lit");
 
-    // Quick unlock leaves the list (both Quick unlock and Require passphrase):
+    // Quick unlock leaves the list (both Quick unlock and Ask for passphrase):
     // the keys' row is past the end and stays clamped on the last row.
     rt.update(|s, _| {
         if let Some(status) = &mut s.status {
@@ -773,7 +806,7 @@ fn a_shorter_settings_page_keeps_its_highlight() {
     assert!(shorter.len() < rows.len());
     assert!(rt.state.nav.row >= shorter.len(), "the keys' row went");
     assert!(
-        lit(&rt, "set-keyboard-row") > 0.0,
+        lit(&rt, "set-activity-row") > 0.0,
         "the highlight stays on a row that shows"
     );
 }

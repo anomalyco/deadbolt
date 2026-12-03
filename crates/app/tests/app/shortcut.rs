@@ -47,6 +47,10 @@ fn shows(rt: &Runtime<App>, s: &str) -> bool {
 }
 
 fn press(rt: &mut Runtime<App>, key: &str) {
+    // Settings is taller than the window: its controls scroll into view first.
+    let target = key.to_owned();
+    rt.update(move |_, tx| tx.scroll_into_view(target));
+    settle(rt, 0.3);
     let (x, y) = rt.find(key).unwrap_or_else(|| panic!("{key} is on screen"));
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);

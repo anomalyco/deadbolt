@@ -44,7 +44,7 @@ pub(crate) fn fact(item: &ItemInfo) -> String {
 /// over it in `layer`.
 pub fn view(s: &App, k: &Kit, inset: f32, reduced_motion: bool, layer: &mut Vec<El>) -> El {
     let main = match s.pane {
-        VaultPane::Settings => crate::settings::page(s, k),
+        VaultPane::Settings => crate::settings::page(s, k, layer),
         VaultPane::Trash => crate::trash::page(s, k),
         VaultPane::Security => crate::health::view::page(s, k),
         VaultPane::Item | VaultPane::Import | VaultPane::Install => page::pane(s, k, layer),
@@ -452,6 +452,8 @@ fn foot(s: &App, k: &Kit) -> El {
             } else {
                 tx.blur();
                 s.open_settings();
+                // Opened with a press: no row is lit until a key moves.
+                s.nav.keyed = false;
             }
         })
         .build(k)

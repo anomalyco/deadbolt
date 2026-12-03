@@ -5,7 +5,7 @@
 
 use deadbolt_client::Paths;
 use deadbolt_proto::daemon::{ActivityEntry, AppAction, Command, Outcome, Reply};
-use rune::{El, Tx, col, text};
+use rune::{El, Tx, col, row, text};
 use rune_kit::Kit;
 
 use crate::daemon::{Done, Failure, Job};
@@ -133,8 +133,15 @@ pub(crate) async fn report(
     Done::Reported
 }
 
-/// "2m ago  Ghostty › zsh › deadbolt  item-get GitHub (password)".
+/// "2m ago · Ghostty › zsh › deadbolt · item-get GitHub (password)": an
+/// entry in one line, as assistive technology reads its row.
 fn line(entry: &ActivityEntry, now: u64) -> String {
+    let (ago, what) = parts(entry, now);
+    format!("{ago} · {} · {what}", entry.caller.label)
+}
+
+/// How long ago an entry was, and what was asked for.
+fn parts(entry: &ActivityEntry, now: u64) -> (String, String) {
     let age = now.saturating_sub(entry.time);
     let ago = match age {
         0..60 => "now".to_string(),
@@ -160,7 +167,7 @@ fn line(entry: &ActivityEntry, now: u64) -> String {
     if entry.more > 0 {
         what.push_str(&format!(", {} more", entry.more));
     }
-    format!("{ago} · {} · {what}", entry.caller.label)
+    (ago, what)
 }
 
 #[expect(
@@ -179,7 +186,7 @@ pub fn setting(s: &App, k: &Kit) -> (El, Option<El>) {
     let a = &s.activity;
     let button = crate::settings::button(if a.open { "Hide" } else { "Show" })
         .on_press(|s: &mut App| {
-            s.focus_row(crate::settings::Row::Activity);
+            s.press_setting(crate::settings::Row::Activity);
             s.toggle_activity();
         })
         .build(k)
@@ -207,22 +214,55 @@ pub fn setting(s: &App, k: &Kit) -> (El, Option<El>) {
         quiet("activity-empty", empty.into(), k.c.text_muted)
     } else {
         let now = now();
+        // What was asked for over who asked, with when at the row's end.
         crate::view::scroll_col("activity-list")
             .w_full()
             .max_h(220.0)
-            .gap(6.0)
+            .gap(8.0)
             .children(a.entries.iter().map(|entry| {
-                text(line(entry, now))
+                let (ago, what) = parts(entry, now);
+                row()
                     .key(format!("activity-{}", entry.id))
-                    .font(k.ty.small)
-                    .color(k.c.text_base)
-                    .wrap()
+                    .role("group")
+                    .label(line(entry, now))
                     .w_full()
+                    .gap(12.0)
+                    .child(
+                        col()
+                            .key("words")
+                            .w(120.0)
+                            .min_w(120.0)
+                            .grow(1.0)
+                            .a11y_hidden()
+                            .child(
+                                text(what)
+                                    .key("what")
+                                    .font(k.ty.small_medium)
+                                    .color(k.c.text_base)
+                                    .wrap()
+                                    .w_full(),
+                            )
+                            .child(
+                                text(entry.caller.label.clone())
+                                    .key("who")
+                                    .font(k.ty.small)
+                                    .color(k.c.text_muted)
+                                    .wrap()
+                                    .w_full(),
+                            ),
+                    )
+                    .child(
+                        text(ago)
+                            .key("when")
+                            .font(crate::view::tnum(k.ty.small))
+                            .color(k.c.text_faint)
+                            .a11y_hidden(),
+                    )
             }))
     };
     (
         button,
-        Some(col().key("activity").w_full().pb(12.0).child(list)),
+        Some(col().key("activity").w_full().px(14.0).py(12.0).child(list)),
     )
 }
 

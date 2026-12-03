@@ -7,11 +7,12 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+pub mod recorder;
+
 use rune::{AppHandle, El, Shortcut, ShortcutError, Transition, Tx, row, text};
-use rune_kit::{
-    Button, ButtonVariant, ControlSize, Keybind, Kit, ShortcutRecorder, ShortcutRecorderState,
-    shortcut_error_message,
-};
+use rune_kit::{Keybind, Kit, shortcut_error_message};
+
+pub use recorder::Recorder;
 
 use crate::model::{App, Screen};
 use crate::onboarding::view::offer_card;
@@ -83,7 +84,7 @@ pub struct Hotkey {
     pub dismissed: bool,
     /// Holds the chosen shortcut; after a failed registration `start` marks
     /// it unregistered, so recording it again proposes it again.
-    pub recorder: ShortcutRecorderState,
+    pub recorder: Recorder,
     /// Why "Reset" couldn't take the default back.
     pub reset_error: Option<ShortcutError>,
     /// Why a chord recorded from Settings' keys (`App::record_key`) was
@@ -111,7 +112,7 @@ impl Hotkey {
     /// `taken` held by another app.
     pub fn new(shortcut: Option<Shortcut>, taken: Vec<Shortcut>) -> Hotkey {
         Hotkey {
-            recorder: ShortcutRecorderState::new(shortcut.clone()),
+            recorder: Recorder::new(shortcut.clone()),
             shortcut,
             registration: None,
             error: None,
@@ -205,12 +206,12 @@ impl Hotkey {
             Ok(registration) => {
                 self.registration = Some(registration);
                 self.error = None;
-                self.recorder = ShortcutRecorderState::new(Some(shortcut));
+                self.recorder = Recorder::new(Some(shortcut));
             }
             Err(error) => {
                 self.error = Some(error);
                 // Recording the same chord again then tries again.
-                self.recorder = ShortcutRecorderState::new(Some(shortcut));
+                self.recorder = Recorder::new(Some(shortcut));
                 self.recorder.mark_unregistered();
             }
         }
@@ -247,19 +248,9 @@ impl Hotkey {
     pub fn reset(&mut self) {
         let default = default();
         match self.change(Some(&default)) {
-            Ok(()) => self.recorder = ShortcutRecorderState::new(Some(default)),
+            Ok(()) => self.recorder = Recorder::new(Some(default)),
             Err(error) => self.reset_error = Some(error),
         }
-    }
-
-    /// The recorder, for `ShortcutRecorder`. Recording puts away Reset's error.
-    pub fn recorder(&mut self) -> &mut ShortcutRecorderState {
-        if self.recorder.is_recording() {
-            self.reset_error = None;
-        } else {
-            self.refused = None;
-        }
-        &mut self.recorder
     }
 
     /// Saves the choice; the default saves as no file, so it follows the
@@ -365,7 +356,6 @@ impl App {
         }
     }
 
-    /// The recorder's `on_change`.
     /// A key while Settings records a shortcut from its ↵, when the
     /// recorder itself isn't focused (Rune can't move focus to it): Esc
     /// stops, ⌫ clears, and a chord with ⌘, ⌃ or ⌥ is proposed as the
@@ -400,13 +390,34 @@ impl App {
         };
         match self.change_shortcut(next.as_ref()) {
             Ok(()) => {
-                self.hotkey.recorder = ShortcutRecorderState::new(next);
+                self.hotkey.recorder = Recorder::new(next);
                 self.hotkey.refused = None;
             }
             Err(error) => self.hotkey.refused = Some((error, next)),
         }
     }
 
+    /// The physical keyboard while the recorder has focus: a chord it
+    /// proposes registers before the old one lets go, so a refusal keeps the
+    /// old shortcut working and the capture open.
+    pub(crate) fn record_input(&mut self, event: &rune::PhysicalInput, tx: &mut Tx) -> bool {
+        if self.hotkey.recorder.is_recording() {
+            self.focus_row(crate::settings::Row::Shortcut);
+            self.hotkey.reset_error = None;
+        }
+        match self.hotkey.recorder.input(event) {
+            recorder::Step::Pass => false,
+            recorder::Step::Consumed => true,
+            recorder::Step::Propose(next) => {
+                let result = self.change_shortcut(next.as_ref());
+                if result.is_ok() {
+                    tx.blur();
+                }
+                self.hotkey.recorder.finish(next, result);
+                true
+            }
+        }
+    }
     pub fn change_shortcut(&mut self, next: Option<&Shortcut>) -> Result<(), ShortcutError> {
         self.hotkey.change(next)?;
         self.shortcut_changed();
@@ -462,10 +473,7 @@ impl App {
         }
         self.open_settings();
         if self.settings_open() {
-            self.nav.row = crate::settings::rows(self)
-                .iter()
-                .position(|r| *r == crate::settings::Row::Shortcut)
-                .unwrap_or(0);
+            self.focus_row(crate::settings::Row::Shortcut);
         }
     }
 }
@@ -498,17 +506,17 @@ pub fn notice(s: &App, k: &Kit) -> Option<El> {
 }
 
 /// Settings' shortcut: why a chosen or refused chord isn't in use (`refusal`,
-/// under the row's label), and the control: a way to try an unregistered
+/// under what the row says), and the control: a way to try an unregistered
 /// one again, a way back to the default, and the recorder, which keeps the
 /// old shortcut while it shows a refused chord.
 pub fn setting(s: &App, k: &Kit) -> (Vec<El>, El) {
     let h = &s.hotkey;
     let default = default();
     let recording = h.recorder.is_recording();
-    let holders = h.holders.clone();
     let line = |message: String, key: &str| {
         text(message)
             .key(key)
+            .role("alert")
             .font(k.ty.small_medium)
             .color(k.c.danger.fg)
             .wrap()
@@ -519,11 +527,19 @@ pub fn setting(s: &App, k: &Kit) -> (Vec<El>, El) {
         let message = refusal(error, h.shortcut.as_ref(), &h.holders);
         problems.push(line(message, "shortcut-error"));
     }
-    if let Some((error, chord)) = h.refused.as_ref().filter(|_| recording) {
-        problems.push(line(
-            refusal(error, chord.as_ref(), &h.holders),
-            "record-error",
-        ));
+    // A chord refused at the control, or one refused from the row's keys.
+    let refused = h
+        .recorder
+        .error()
+        .map(|error| (error, h.recorder.refused()))
+        .or_else(|| {
+            h.refused
+                .as_ref()
+                .map(|(error, chord)| (error, chord.as_ref()))
+        })
+        .filter(|_| recording);
+    if let Some((error, chord)) = refused {
+        problems.push(line(refusal(error, chord, &h.holders), "record-error"));
     }
     if let Some(error) = h.reset_error.as_ref().filter(|_| !recording) {
         let message = refusal(error, Some(&default), &h.holders);
@@ -532,65 +548,102 @@ pub fn setting(s: &App, k: &Kit) -> (Vec<El>, El) {
     if let Some(error) = h.save_error.as_ref() {
         problems.push(line(error.clone(), "save-error"));
     }
-    // Each draws the key that does the same from the row, so a press isn't
-    // the only way to reach it.
-    let action = |label: String, key: &str, chord: &'static str, press: fn(&mut App)| {
-        let button = Button::new(label)
-            .variant(ButtonVariant::GhostMuted)
-            .control_size(ControlSize::Regular)
-            .shortcut(chord)
+    // T and R do the same from the row (`settings_key`); the page's foot
+    // says so while the keys are on it.
+    let action = |label: &str, name: String, key: &str, press: fn(&mut App)| {
+        crate::settings::button(label)
             .on_press(move |s: &mut App| {
-                s.focus_row(crate::settings::Row::Shortcut);
+                s.press_setting(crate::settings::Row::Shortcut);
                 press(s);
             })
             .build(k)
             .key(key)
+            .label(name)
             .focusable(false)
-            .transition(Transition::opacity());
-        // The label already says what the button does to assistive tech;
-        // this is the key, drawn for the eye.
-        button.child(Keybind::new(&[chord]).build(k).a11y_hidden())
+            .transition(Transition::opacity())
     };
     let (try_again, reset) = s.shortcut_actions();
-    let recorder = ShortcutRecorder::new("recorder", &h.recorder, |s: &mut App| {
-        if s.hotkey.recorder.is_recording() {
-            s.focus_row(crate::settings::Row::Shortcut);
-        }
-        s.hotkey.recorder()
-    })
-    .on_change(|s: &mut App, next, tx: &mut Tx| {
-        s.focus_row(crate::settings::Row::Shortcut);
-        s.change_shortcut(next)?;
-        tx.blur();
-        Ok(())
-    })
-    .error_message(move |error, chord| refusal(error, chord, &holders))
-    .width(150.0)
-    .build(k);
-    // Keep the recorder at the top of the control column and stack any
-    // recovery buttons right-aligned underneath so long shortcut names
-    // (e.g. "Reset to Ctrl+Shift+Space" on Linux) never crush the row's
-    // description or push the recorder out of view.
-    let mut control = rune::col()
-        .key("shortcut")
-        .items_end()
-        .gap(6.0)
-        .child(recorder);
-    if try_again || reset {
-        let mut actions = row().key("shortcut-actions").gap(6.0).center_y();
-        if try_again {
-            actions = actions.child(action(
-                "Try again".into(),
-                "retry",
-                "T",
-                App::retry_shortcut,
-            ));
-        }
-        if reset {
-            let label = format!("Reset to {}", name(&default));
-            actions = actions.child(action(label, "reset", "R", App::reset_shortcut));
-        }
-        control = control.child(actions);
+    let mut control = row().key("shortcut").gap(8.0).center_y();
+    if try_again {
+        control = control.child(action(
+            "Try again",
+            "Try again".into(),
+            "retry",
+            App::retry_shortcut,
+        ));
     }
-    (problems, control)
+    if reset {
+        let name = format!("Reset to {}", name(&default));
+        control = control.child(action("Reset", name, "reset", App::reset_shortcut));
+    }
+    (problems, control.child(recorder(s, k, refused.is_some())))
+}
+
+/// The recorder: the shortcut's keys in a field as wide as they are, the
+/// height of the selects above it. A press (or ↵ on its row) records; Esc
+/// cancels and ⌫ clears.
+fn recorder(s: &App, k: &Kit, refused: bool) -> El {
+    let h = &s.hotkey;
+    let recording = h.recorder.is_recording();
+    let caps = match h.refused.as_ref().filter(|_| recording) {
+        Some((_, Some(chord))) if h.recorder.refused().is_none() => chord.keycaps(),
+        _ => h.recorder.keycaps(),
+    };
+    let placeholder = if recording {
+        "Type shortcut"
+    } else {
+        "Record shortcut"
+    };
+    let value = if caps.is_empty() {
+        placeholder.to_owned()
+    } else {
+        caps.join(" ")
+    };
+    let content = if caps.is_empty() {
+        text(placeholder)
+            .font(k.ty.ui_compact)
+            .color(k.c.text_faint)
+    } else {
+        Keybind::new(&caps).build(k)
+    };
+    let mut field = row()
+        .key("recorder")
+        .role("button")
+        .label("Quick panel shortcut")
+        .a11y_value(value)
+        .h(28.0)
+        .min_w(28.0)
+        .px(8.0)
+        .center()
+        .radius(k.radius.md)
+        .fill(k.c.bg_base)
+        .focusable(true)
+        .no_focus_ring()
+        .child(content.a11y_hidden());
+    if recording {
+        field = field
+            .description("Type a shortcut. Escape cancels; Backspace clears.")
+            // Room for a whole chord, so the field doesn't jump as its
+            // modifiers go down one by one.
+            .min_w(112.0)
+            .outline(
+                1.0,
+                -1.0,
+                if refused {
+                    k.c.danger.fg
+                } else {
+                    k.c.border_focus
+                },
+            );
+    } else {
+        field = k.elevate(field, k.elevation.input()).hover(k.c.hover);
+    }
+    field
+        .on_press(|s: &mut App| {
+            s.press_setting(crate::settings::Row::Shortcut);
+            s.hotkey.refused = None;
+            s.hotkey.reset_error = None;
+            s.hotkey.recorder.begin();
+        })
+        .on_physical_input(|s: &mut App, event, tx| s.record_input(event, tx))
 }

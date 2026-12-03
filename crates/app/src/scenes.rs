@@ -516,7 +516,72 @@ pub(crate) const SCENES: &[Scene] = &[
         settings_touch_id(s);
         s.nav.row = 1;
     }),
+    // Auto-lock's menu open under its field, from ↵ on its row.
+    ("settings-menu", |s| {
+        settings_touch_id(s);
+        s.focus_row(crate::settings::Row::AutoLock);
+        s.nav.menu = Some(crate::settings::Row::AutoLock);
+    }),
+    // Recent activity shown, the keys on its row.
+    ("settings-activity", |s| {
+        settings_touch_id(s);
+        s.focus_row(crate::settings::Row::Activity);
+        s.activity.open = true;
+        s.activity.entries = activity(crate::activity::now());
+    }),
 ];
+
+/// What Settings' Recent activity lists: a terminal's read, the browser's
+/// fill, this app's copy and a refused request, newest first.
+fn activity(now: u64) -> Vec<deadbolt_proto::daemon::ActivityEntry> {
+    use deadbolt_proto::daemon::{ActivityEntry, ActivityItem, CallerInfo, Outcome, Tier};
+    let entry =
+        |id: u64, ago: u64, caller: &str, command: &str, title: &str, field: &str| ActivityEntry {
+            id,
+            time: now.saturating_sub(ago),
+            caller: CallerInfo::unverified(caller),
+            tier: Tier::Read,
+            command: command.into(),
+            items: vec![ActivityItem {
+                vault: None,
+                id: Some(format!("i{id}")),
+                title: title.into(),
+            }],
+            fields: vec![field.into()],
+            outcome: Outcome::Allowed,
+            more: 0,
+        };
+    vec![
+        entry(4, 40, "Deadbolt", "copy", "github.com", "password"),
+        entry(
+            3,
+            130,
+            "Ghostty › zsh › deadbolt",
+            "item-get",
+            "fly.io",
+            "password",
+        ),
+        entry(
+            2,
+            9 * 60,
+            "Brave › Deadbolt extension",
+            "autofill",
+            "Linear",
+            "password",
+        ),
+        ActivityEntry {
+            outcome: Outcome::Refused,
+            ..entry(
+                1,
+                3 * 3600,
+                "Terminal › python3",
+                "item-get",
+                "Hetzner",
+                "password",
+            )
+        },
+    ]
+}
 
 /// The quick panel's states (`--window panel --scene NAME`).
 pub(crate) const PANEL_SCENES: &[Scene] = &[

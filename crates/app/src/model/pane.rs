@@ -67,6 +67,8 @@ impl App {
             }
             VaultPane::Settings => {
                 self.nav.row = 0;
+                self.nav.keyed = false;
+                self.nav.menu = None;
                 self.hotkey.recorder.cancel();
                 self.hotkey.reset_error = None;
                 self.activity.forget();

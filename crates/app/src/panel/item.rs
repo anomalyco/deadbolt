@@ -36,27 +36,8 @@ pub(super) fn field_row(k: &Kit, key: impl Into<String>, name: impl Into<String>
 
 /// An inset rounded group box with a 1px hairline border and row dividers.
 pub(super) fn group_card(k: &Kit, key: &str, rows: Vec<El>) -> El {
-    let border = if k.dark {
-        k.c.border_weak
-    } else {
-        k.dark_a(0.07)
-    };
-    let mut group = col()
-        .key(key)
-        .w_full()
-        .radius(9.0)
-        .continuous_corners()
-        .fill(if k.dark {
-            k.c.layer_01
-        } else {
-            k.dark_a(0.024)
-        })
-        .box_shadow(Shadow {
-            spread: 1.0,
-            color: border,
-            inset: true,
-            ..Shadow::default()
-        });
+    let border = crate::view::theme::card_rule(k);
+    let mut group = crate::view::theme::card(k, key);
     for (idx, r) in rows.into_iter().enumerate() {
         if idx > 0 {
             group = group.child(el().h(1.0).w_full().fill(border));

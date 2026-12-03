@@ -240,8 +240,8 @@ choosing With this Mac sets `lock_on_sleep = true`, which can't be turned off wh
     `--passphrase-stdin`, `DEADBOLT_PASSPHRASE` or `SSH_CONNECTION` is set. On cancel or failure it
     falls back to the passphrase prompt, printing the reason (or the reset message) on a terminal.
 - **App (`crates/app`):**
-  - **Settings:** a **Quick unlock** stepper (Passphrase, Touch ID, With this Mac, offering only
-    what this Mac supports) and, while one is on, a **Require passphrase** stepper for
+  - **Settings:** a **Quick unlock** choice (Off, Touch ID, With this Mac, offering only
+    what this Mac supports) and, while one is on, an **Ask for passphrase** choice for
     `passphrase_after`.
   - **Lock screen:** a **Use Touch ID** or **Unlock with this Mac** button beside **Unlock** when
     `quick_unlock_ready`, with the passphrase field focused as the fallback, and the reset or

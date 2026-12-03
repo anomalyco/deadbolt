@@ -95,7 +95,7 @@ fn touch_id_controls_name_themselves() {
         labels(&settings)
     );
     assert!(
-        has(&settings, "button", "Require passphrase"),
+        has(&settings, "button", "Ask for passphrase"),
         "{:?}",
         labels(&settings)
     );

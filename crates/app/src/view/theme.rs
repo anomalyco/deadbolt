@@ -27,6 +27,39 @@ pub(crate) const PANEL_ITEM_TITLE: TextStyle = TextStyle::new(15.5, 600.0).lh(20
 /// The 11.5/440 second line Seer's rows use.
 pub(crate) const FACT: TextStyle = TextStyle::new(11.5, 440.0).lh(14.0);
 
+/// An inset card's corners (Settings' cards, the quick panel's field card).
+pub(crate) const CARD_RADIUS: f32 = 9.0;
+
+/// An inset card's hairline: its edge, and the rules between its rows.
+pub(crate) fn card_rule(k: &Kit) -> rune::Color {
+    if k.dark {
+        k.c.border_weak
+    } else {
+        k.dark_a(0.07)
+    }
+}
+
+/// An inset rounded card with a hairline edge, empty: Settings' groups and
+/// the quick panel's fields sit in it.
+pub(crate) fn card(k: &Kit, key: &str) -> El {
+    rune::col()
+        .key(key)
+        .w_full()
+        .radius(CARD_RADIUS)
+        .continuous_corners()
+        .fill(if k.dark {
+            k.c.layer_01
+        } else {
+            k.dark_a(0.024)
+        })
+        .box_shadow(rune::Shadow {
+            spread: 1.0,
+            color: card_rule(k),
+            inset: true,
+            ..rune::Shadow::default()
+        })
+}
+
 /// Tabular figures so counts and countdown digits hold one width.
 pub(crate) fn tnum(style: TextStyle) -> TextStyle {
     style.features("'tnum' 1")

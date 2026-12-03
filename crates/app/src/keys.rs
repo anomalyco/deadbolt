@@ -18,11 +18,11 @@ pub const SHORTCUTS: &[(&[&str], &str)] = &[
     (&["⇧", "↵"], "Copy username"),
     (&["⌥", "↵"], "Copy code"),
     (&["O"], "Open the website"),
-    (&["⇥"], "Into the fields"),
+    (&["⇥"], "Move into the fields"),
     (&["Space"], "Show a secret"),
     (&["⌘", "K"], "Actions"),
     (&["⌘", "N"], "New item"),
-    (&["⌃", "⇥"], "Its type, while new"),
+    (&["⌃", "⇥"], "Change a new item's type"),
     (&["⌘", "E"], "Edit"),
     (&["⌘", "D"], "Favorite"),
     (&["⌘", "⌫"], "Delete"),
@@ -32,6 +32,7 @@ pub const SHORTCUTS: &[(&[&str], &str)] = &[
     (&["⌘", "L"], "Lock"),
     (&["⇧", "⌘", "Space"], "Quick panel"),
     (&["⇧", "⌘", "I"], "Import"),
+    (&["⌘", "W"], "Close the window"),
     (&["?"], "Shortcuts"),
 ];
 
@@ -51,6 +52,12 @@ pub struct Nav {
     pub sheet: bool,
     /// The Settings row the keys are on.
     pub row: usize,
+    /// Settings draws that row: the keys opened the page or moved since the
+    /// last press. A press hides it again, so a pointer never leaves a row
+    /// lit behind it.
+    pub keyed: bool,
+    /// The Settings choice whose menu is open.
+    pub menu: Option<crate::settings::Row>,
 }
 
 /// Whether the item page shows this field. A passkey shows its site,
@@ -432,7 +439,10 @@ impl App {
         self.cancel_delete();
         self.import.hover = false;
         self.set_pane(VaultPane::Settings);
-        self.nav = Nav::default();
+        self.nav = Nav {
+            keyed: true,
+            ..Nav::default()
+        };
         self.search.focused = false;
         // The page draws the daemon's settings, and another window or the
         // CLI may have changed them since this one last heard.
@@ -446,6 +456,9 @@ impl App {
         if !self.hotkey.recorder.is_recording() && self.panel_shortcut(ev, tx) {
             return Some(true);
         }
+        if let Some(handled) = self.close_key(ev, tx) {
+            return Some(handled);
+        }
         if let Some(handled) = self.nav_key(ev, tx) {
             return Some(handled);
         }
@@ -456,6 +469,22 @@ impl App {
             return Some(handled);
         }
         self.edit_key(ev, tx)
+    }
+
+    /// ⌘W, before any page, sheet or list can swallow it. The main window's
+    /// is the Window menu's Close, which Rune runs once no key handler takes
+    /// the key: so none here does, whatever is showing. A changed form keeps
+    /// it and asks first, as Esc there does. The quick panel has no title bar
+    /// to close; it goes away as Esc sends it. `None` for any other key, and
+    /// while Settings records a shortcut, which may be ⌘W.
+    pub(crate) fn close_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> Option<bool> {
+        if !chord(ev, 'w') || self.hotkey.recorder.is_recording() {
+            return None;
+        }
+        if self.panel.is_some() {
+            return Some(self.panel_close(tx));
+        }
+        Some(self.editing() && !self.leave_edit())
     }
 
     /// Keys in the search field (the vault's and the panel's), before its

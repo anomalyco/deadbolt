@@ -334,6 +334,10 @@ impl App {
         if self.panel_shortcut(ev, tx) {
             return true;
         }
+        // ⌘W closes the panel whatever is open in it.
+        if let Some(handled) = self.close_key(ev, tx) {
+            return handled;
+        }
         // ⌘K's actions take Esc before it closes the panel.
         if self.nav.palette.is_some() && !self.panel_inert() {
             self.palette_key(ev, tx);
@@ -354,6 +358,12 @@ impl App {
         if self.panel.is_none() || ev.key != Key::Escape {
             return false;
         }
+        self.panel_close(tx)
+    }
+
+    /// Esc's and ⌘W's in the panel: a shown `Ask` is denied, anything else
+    /// closes the panel. Always true: the key was the panel's.
+    pub(crate) fn panel_close(&mut self, tx: &mut Tx) -> bool {
         if self.shown_ask().is_some() && !self.panel_inert() {
             self.decide_ask(deadbolt_proto::daemon::AskDecision::Deny, tx);
         } else {
@@ -366,6 +376,9 @@ impl App {
     pub fn panel_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if self.panel_shortcut(ev, tx) {
             return true;
+        }
+        if let Some(handled) = self.close_key(ev, tx) {
+            return handled;
         }
         if self.ask_key(ev, tx) {
             return true;
