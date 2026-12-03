@@ -2,7 +2,7 @@
 //! the fields and back, O, ⌘K's actions, the ? sheet, ⌘, Settings and the
 //! new item's type, all without a mouse.
 
-use deadbolt_app::daemon::{Daemon, Job};
+use deadbolt_app::daemon::{Daemon, Done, Job};
 use deadbolt_app::model::App;
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
@@ -50,6 +50,15 @@ fn command(rt: &mut Runtime<App>, c: char) {
         ..Mods::default()
     };
     press(rt, Key::Command(c), mods);
+}
+
+/// Where the element keyed `key` is drawn: x, y, width, height.
+fn rect(rt: &Runtime<App>, key: &str) -> [f32; 4] {
+    rt.elements()
+        .into_iter()
+        .rfind(|e| e.key.as_deref() == Some(key))
+        .map(|e| e.rect)
+        .unwrap_or_else(|| panic!("{key} is on screen"))
 }
 
 /// Nothing focused, as after a click on empty space.
@@ -832,4 +841,117 @@ fn control_tab_picks_the_new_items_type() {
     press(&mut rt, Key::Tab, back);
     press(&mut rt, Key::Tab, back);
     assert_eq!(kind(&rt), "membership", "round from the start");
+}
+
+/// An open menu stays inside the page's scroll: it never hangs over the hint
+/// bar under it, and the wheel over the page closes it as the page moves, so
+/// it never floats away from its field.
+#[test]
+fn a_settings_menu_stays_clear_of_the_hint_bar() {
+    let mut rt = scene("settings-menu");
+    settle(&mut rt, 0.4);
+    let menu = rect(&rt, "auto-lock-content");
+    let hints = rect(&rt, "settings-hints");
+    assert!(
+        menu[1] + menu[3] <= hints[1] + 0.5,
+        "the menu {menu:?} ends above the hints {hints:?}"
+    );
+
+    let field = rect(&rt, "auto-lock-trigger");
+    let (x, y) = rt.find("title").expect("the page's title");
+    rt.wheel(x, y, -120.0);
+    settle(&mut rt, 0.4);
+    assert_eq!(rt.state.nav.menu, None, "the wheel closed the menu");
+    assert!(!rt.state.nav.keyed, "as a press would");
+    assert!(
+        rect(&rt, "auto-lock-trigger")[1] < field[1],
+        "and scrolled the page under it"
+    );
+}
+
+/// A menu's row is lit after a choice only when a key made it, and a row the
+/// daemon takes away takes its open menu with it.
+#[test]
+fn a_menu_lights_its_row_only_after_the_keys_chose() {
+    let auto_lock = deadbolt_app::settings::Row::AutoLock;
+    let mut rt = scene("settings-menu");
+    settle(&mut rt, 0.4);
+    assert!(rt.state.nav.keyed, "the scene's keys are on the row");
+    tap(&mut rt, Key::Up);
+    tap(&mut rt, Key::Enter);
+    settle(&mut rt, 0.3);
+    assert_eq!(rt.state.nav.menu, None);
+    assert!(rt.state.nav.keyed, "the keys chose");
+
+    // A press opens it and a press on an option chooses: no row is lit.
+    let (x, y) = rt.find("auto-lock-trigger").expect("the field");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle(&mut rt, 0.4);
+    assert_eq!(rt.state.nav.menu, Some(auto_lock));
+    let option = rt
+        .elements()
+        .into_iter()
+        .rfind(|e| e.text.as_deref() == Some("1 minute") && e.opacity > 0.99)
+        .expect("the menu's first option");
+    let (x, y) = (
+        option.rect[0] + option.rect[2] / 2.0,
+        option.rect[1] + option.rect[3] / 2.0,
+    );
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle(&mut rt, 0.4);
+    assert_eq!(rt.state.nav.menu, None);
+    assert_eq!(rt.state.unlock_timeout_secs(), Some(60));
+    assert!(!rt.state.nav.keyed, "a press chose");
+
+    // Quick unlock turned off from the CLI: "Ask for passphrase" goes, and
+    // the menu that was open on it.
+    let mut rt = scene("settings-touch-id");
+    rt.update(|s, _| s.nav.menu = Some(deadbolt_app::settings::Row::PassphraseAfter));
+    settle(&mut rt, 0.4);
+    assert!(rt.find("passphrase-after-content").is_some(), "its menu");
+    let mut status = rt.state.status.clone().expect("a status");
+    status.unlock_method = deadbolt_proto::daemon::UnlockMethod::Passphrase;
+    status.touch_id_enabled = false;
+    status.passphrase_after_secs = None;
+    rt.update(move |s, tx| s.apply(Done::Status(Some(status)), tx));
+    settle(&mut rt, 0.4);
+    assert_eq!(rt.state.nav.menu, None, "went with the row");
+    assert!(rt.find("passphrase-after-content").is_none());
+}
+
+/// ↵ on the shortcut's row hands the recorder the keys' focus, as a press on
+/// it does, so the chord is read from the physical keyboard; the capture's
+/// end gives the keys back to the row.
+#[test]
+fn enter_on_the_shortcut_row_focuses_the_recorder_until_it_ends() {
+    let mut rt = scene("settings");
+    let shortcut = deadbolt_app::settings::rows(&rt.state)
+        .iter()
+        .position(|r| *r == deadbolt_app::settings::Row::Shortcut)
+        .unwrap();
+    rt.update(move |s, _| s.nav.row = shortcut);
+    assert!(!rt.has_focus());
+    tap(&mut rt, Key::Enter);
+    settle(&mut rt, 0.2);
+    assert!(rt.state.hotkey.recorder.is_recording());
+    assert!(rt.has_focus(), "the recorder has the keys");
+
+    for pressed in [true, false] {
+        rt.physical_input(rune::PhysicalInput::Key {
+            key: rune::PhysicalKeyCode::Escape,
+            mods: Mods::default(),
+            pressed,
+            repeat: false,
+            text: None,
+            consumed_mods: Mods::default(),
+        });
+        rt.frame(FRAME);
+    }
+    settle(&mut rt, 0.2);
+    assert!(!rt.state.hotkey.recorder.is_recording());
+    assert!(!rt.has_focus(), "Esc gave them back to the row");
+    assert!(rt.state.settings_open());
+    assert_eq!(rt.state.nav.row, shortcut);
 }

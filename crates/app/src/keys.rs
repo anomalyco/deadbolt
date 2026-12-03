@@ -473,18 +473,48 @@ impl App {
 
     /// ⌘W, before any page, sheet or list can swallow it. The main window's
     /// is the Window menu's Close, which Rune runs once no key handler takes
-    /// the key: so none here does, whatever is showing. A changed form keeps
-    /// it and asks first, as Esc there does. The quick panel has no title bar
-    /// to close; it goes away as Esc sends it. `None` for any other key, and
-    /// while Settings records a shortcut, which may be ⌘W.
+    /// the key: so none here does, whatever is showing, unless the window
+    /// may not close yet (`may_close`). The quick panel has no title bar to
+    /// close; it goes away as a click outside sends it, which cancels an Ask
+    /// it shows rather than denying it. `None` for any other key, and while
+    /// Settings records a shortcut, which may be ⌘W.
     pub(crate) fn close_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> Option<bool> {
         if !chord(ev, 'w') || self.hotkey.recorder.is_recording() {
             return None;
         }
         if self.panel.is_some() {
-            return Some(self.panel_close(tx));
+            self.dismiss(tx);
+            return Some(true);
         }
-        Some(self.editing() && !self.leave_edit())
+        Some(!self.may_close())
+    }
+
+    /// Whether the main window may close now, by ⌘W, its close button or the
+    /// Window menu alike. Closing quits, and a quit throws away what only
+    /// this window holds: a new vault's recovery words, shown once, and a
+    /// changed form. Either keeps the window and says why.
+    pub(crate) fn may_close(&mut self) -> bool {
+        use crate::onboarding::Step;
+        use crate::view::{Notice, Severity};
+
+        if self.screen == Screen::Onboarding
+            && matches!(
+                self.onboarding.step,
+                Step::Recovery(_) | Step::Done { kit: Some(_), .. }
+            )
+        {
+            // The moment still showing: go to the words it was holding.
+            if matches!(self.onboarding.step, Step::Done { .. }) {
+                self.begin_recovery();
+            }
+            self.onboarding.notice = Some(Notice::new(
+                Severity::Caution,
+                "Save your recovery kit first",
+                "Deadbolt won’t show these 24 words again once this window closes.",
+            ));
+            return false;
+        }
+        !(self.editing() && !self.leave_edit())
     }
 
     /// Keys in the search field (the vault's and the panel's), before its

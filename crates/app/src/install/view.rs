@@ -254,7 +254,7 @@ pub fn offer(s: &App, k: &Kit) -> Option<El> {
         "command-offer",
         head,
         ("about", about),
-        ("open", label, App::show_installer),
+        ("open", label, |s, _| s.show_installer()),
         |s| {
             if let Some(i) = installer(s) {
                 i.dismiss();

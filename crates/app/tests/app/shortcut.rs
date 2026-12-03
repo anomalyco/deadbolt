@@ -376,7 +376,7 @@ fn the_shortcut_rows_ways_back_are_keys() {
     // ⇧⌘Space was taken at launch: T tries it again once it's free.
     let default = shortcut::default();
     let mut rt = main_window(Hotkey::new(Some(default.clone()), vec![default.clone()]));
-    rt.update(|s, _| s.pane = VaultPane::Settings);
+    rt.update(|s, _| s.open_settings());
     settle(&mut rt, 0.5);
     on_shortcut_row(&mut rt);
     assert!(rt.find("retry").is_some());
@@ -391,7 +391,7 @@ fn the_shortcut_rows_ways_back_are_keys() {
     // Another chord is chosen: R brings ⇧⌘Space back.
     let other = parse("ctrl+alt+k");
     let mut rt = main_window(Hotkey::new(Some(other), Vec::new()));
-    rt.update(|s, _| s.pane = VaultPane::Settings);
+    rt.update(|s, _| s.open_settings());
     settle(&mut rt, 0.5);
     on_shortcut_row(&mut rt);
     assert!(rt.find("reset").is_some());

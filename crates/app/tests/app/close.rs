@@ -1,13 +1,17 @@
 //! ⌘W. In the main window it is the Window menu's Close, which Rune runs
 //! once no key handler takes the key: so whatever page, sheet, list or field
 //! has the keys, none of them may, or the window stays open. A changed form
-//! keeps it and asks first. The quick panel has no title bar to close, so it
-//! takes the key and goes away as Esc sends it.
+//! keeps it and asks first, and so do a new vault's unsaved recovery words.
+//! The quick panel has no title bar to close, so it takes the key and goes
+//! away as a click outside sends it.
 
 use std::cell::Cell;
 
+use deadbolt_app::daemon::{Daemon, Job};
 use deadbolt_app::model::App;
+use deadbolt_app::onboarding::Step;
 use deadbolt_app::panel::{self, Phase};
+use deadbolt_proto::daemon::AskDecision;
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
 const FRAME: f64 = 1.0 / 60.0;
@@ -79,6 +83,12 @@ fn closes(rt: &mut Runtime<App>) -> bool {
     rt.key(command('w'));
     rt.frame(FRAME);
     LEFT_ALONE.with(Cell::get) == 1
+}
+
+fn shows(rt: &Runtime<App>, s: &str) -> bool {
+    rt.elements()
+        .iter()
+        .any(|e| e.text.as_deref() == Some(s) && e.opacity > 0.99)
 }
 
 fn closing(rt: &Runtime<App>) -> bool {
@@ -184,4 +194,62 @@ fn command_w_closes_the_quick_panel() {
     rt.key(command('w'));
     rt.frame(FRAME);
     assert!(closing(&rt), "⌘W closes the panel over its actions");
+}
+
+/// A new vault's 24 words exist only in this window, and closing it quits:
+/// ⌘W keeps the window on the words and says why, from the words themselves
+/// and from the moment before them, which still holds them.
+#[test]
+fn command_w_keeps_recovery_words_that_were_not_saved() {
+    let mut rt = main_window("recovery");
+    assert!(matches!(rt.state.onboarding.step, Step::Recovery(_)));
+    assert!(!closes(&mut rt), "the window stays on the words");
+    assert!(matches!(rt.state.onboarding.step, Step::Recovery(_)));
+    let notice = rt.state.onboarding.notice.as_ref().expect("and says why");
+    assert_eq!(notice.title, "Save your recovery kit first");
+    settle(&mut rt, 0.6);
+    assert!(shows(&rt, "Save your recovery kit first"));
+
+    // Created at 1.2 s: the moment shows, the words not yet.
+    let mut rt = main_window("creating");
+    settle(&mut rt, 1.0);
+    assert!(
+        matches!(rt.state.onboarding.step, Step::Done { kit: Some(_), .. }),
+        "the moment holds the words"
+    );
+    assert!(!closes(&mut rt), "the window stays");
+    assert!(
+        matches!(rt.state.onboarding.step, Step::Recovery(_)),
+        "and goes to the words"
+    );
+    assert!(rt.state.onboarding.notice.is_some());
+    assert!(!closes(&mut rt), "however often it's asked");
+}
+
+/// ⌘W closes the panel as a click outside it does: an Ask it shows is
+/// cancelled, which the asker may retry, never denied, which holds it off.
+#[test]
+fn command_w_cancels_an_ask_instead_of_denying_it() {
+    for scene in ["ask-broker", "ask-locked"] {
+        let mut rt = quick_panel(scene);
+        let (daemon, jobs, _replies) = Daemon::scripted();
+        rt.state.daemon = daemon;
+        rt.update(|s, _| s.ask.as_mut().unwrap().id = Some("ask-1".into()));
+        rt.frame(FRAME);
+        rt.key(command('w'));
+        rt.frame(FRAME);
+        assert!(closing(&rt), "⌘W closes the panel from {scene}");
+        let decisions: Vec<_> = jobs
+            .try_iter()
+            .filter_map(|j| match j {
+                Job::AskDecide { id, decision } => Some((id, decision)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            decisions,
+            vec![("ask-1".to_owned(), AskDecision::Cancel)],
+            "{scene}: cancelled, not denied"
+        );
+    }
 }

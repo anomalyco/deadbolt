@@ -36,12 +36,15 @@ impl Activity {
 }
 
 impl App {
-    pub fn toggle_activity(&mut self) {
+    /// Shows or hides the list. It opens under the page's last row, below
+    /// the fold, so the page scrolls to it, and again once its entries land.
+    pub fn toggle_activity(&mut self, tx: &mut Tx) {
         if self.activity.open {
             self.activity.forget();
         } else {
             self.activity.open = true;
             self.load_activity();
+            tx.scroll_into_view("activity");
         }
     }
 
@@ -72,6 +75,12 @@ impl App {
         self.activity.loading = false;
         match result {
             Ok(entries) => {
+                // The first entries make the list taller than the "Loading…"
+                // the page scrolled to. A later refresh leaves the page
+                // where the person has it.
+                if self.activity.entries.is_empty() {
+                    tx.scroll_into_view("activity");
+                }
                 self.activity.entries = entries;
                 self.activity.error = None;
             }
@@ -185,9 +194,9 @@ pub(crate) fn now() -> u64 {
 pub fn setting(s: &App, k: &Kit) -> (El, Option<El>) {
     let a = &s.activity;
     let button = crate::settings::button(if a.open { "Hide" } else { "Show" })
-        .on_press(|s: &mut App| {
+        .on_press_tx(|s: &mut App, tx| {
             s.press_setting(crate::settings::Row::Activity);
-            s.toggle_activity();
+            s.toggle_activity(tx);
         })
         .build(k)
         .key("activity-button")

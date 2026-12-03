@@ -120,7 +120,7 @@ regardless of which control holds focus:
 | `⌘N` / `⌘E` / `⌘⌫` | New item (`⌃⇥`/`⌘T` switch type) / Edit item / Delete item |
 | `⌘S`, `⌘⏎`, `⏎` | Save form (`⏎` inserts newline in multi-line fields); `Esc` cancels |
 | `⇧⌘Space` | Summon Quick Panel globally (configurable in Settings) |
-| `⌘W` | Close the window from any page (a changed form asks first); hides the quick panel |
+| `⌘W` | Close the window from any page (a changed form and a new vault's unsaved recovery words ask first); hides the quick panel, cancelling an Ask it shows |
 | `⌘L` / `⌘Q` | Lock vault / Quit app |
 
 ## Motion

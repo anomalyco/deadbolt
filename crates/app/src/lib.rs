@@ -157,6 +157,14 @@ pub fn run(argv: Vec<String>) {
                 }
                 false
             })
+            // The close button and the Window menu's Close ask what ⌘W asks.
+            .on_close_request(|s, _| {
+                if s.may_close() {
+                    rune::CloseResponse::Close
+                } else {
+                    rune::CloseResponse::Defer
+                }
+            })
             .on_close(|s, tx| s.quit(tx));
         // Registers on the panel's App and sets its menu: Rune attaches every
         // window before any queued update runs.

@@ -358,12 +358,6 @@ impl App {
         if self.panel.is_none() || ev.key != Key::Escape {
             return false;
         }
-        self.panel_close(tx)
-    }
-
-    /// Esc's and ⌘W's in the panel: a shown `Ask` is denied, anything else
-    /// closes the panel. Always true: the key was the panel's.
-    pub(crate) fn panel_close(&mut self, tx: &mut Tx) -> bool {
         if self.shown_ask().is_some() && !self.panel_inert() {
             self.decide_ask(deadbolt_proto::daemon::AskDecision::Deny, tx);
         } else {

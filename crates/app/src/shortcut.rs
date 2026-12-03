@@ -401,22 +401,29 @@ impl App {
     /// proposes registers before the old one lets go, so a refusal keeps the
     /// old shortcut working and the capture open.
     pub(crate) fn record_input(&mut self, event: &rune::PhysicalInput, tx: &mut Tx) -> bool {
-        if self.hotkey.recorder.is_recording() {
+        let was_recording = self.hotkey.recorder.is_recording();
+        if was_recording {
             self.focus_row(crate::settings::Row::Shortcut);
             self.hotkey.reset_error = None;
         }
-        match self.hotkey.recorder.input(event) {
+        let taken = match self.hotkey.recorder.input(event) {
             recorder::Step::Pass => false,
             recorder::Step::Consumed => true,
             recorder::Step::Propose(next) => {
                 let result = self.change_shortcut(next.as_ref());
-                if result.is_ok() {
-                    tx.blur();
-                }
                 self.hotkey.recorder.finish(next, result);
                 true
             }
+        };
+        // However the capture ended (a chord taken, the same one again, Esc),
+        // the keys go back to the row; focus that left already is gone.
+        if was_recording
+            && !self.hotkey.recorder.is_recording()
+            && !matches!(event, rune::PhysicalInput::FocusLost)
+        {
+            tx.blur();
         }
+        taken
     }
     pub fn change_shortcut(&mut self, next: Option<&Shortcut>) -> Result<(), ShortcutError> {
         self.hotkey.change(next)?;
@@ -466,14 +473,16 @@ impl App {
         }
     }
 
-    /// The notice's "Choose another…": Settings, with the recorder.
-    fn choose_shortcut(&mut self) {
+    /// The notice's "Choose another…": Settings, with the recorder, which
+    /// sits below the fold.
+    fn choose_shortcut(&mut self, tx: &mut Tx) {
         if !self.leave_edit() {
             return;
         }
         self.open_settings();
         if self.settings_open() {
             self.focus_row(crate::settings::Row::Shortcut);
+            tx.scroll_into_view("set-shortcut");
         }
     }
 }

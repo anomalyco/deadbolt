@@ -187,13 +187,6 @@ pub fn page(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .w_full()
         .h_full()
         .min_h(0.0)
-        .on_key(|s: &mut App, ev, tx| {
-            if s.hotkey.recorder.is_recording() && tx.focused() == Some("recorder") {
-                false
-            } else {
-                s.on_key(ev, tx)
-            }
-        })
         .child(
             scroll_col("settings-scroll")
                 .w_full()
@@ -302,23 +295,39 @@ fn problem(k: &Kit, key: &str, words: &str) -> El {
 
 /// A choice row's control: the value in a field, and its options in a menu
 /// under it. The field never takes the keys' focus (the row has them); the
-/// open menu does, until a choice or Esc closes it.
+/// open menu does, until a choice or Esc closes it. The menu stays inside
+/// the page's scroll, clear of the hint bar under it, and the wheel over the
+/// page closes it as the page moves, so it never floats away from its field.
 fn choice(s: &App, k: &Kit, layer: &mut Vec<El>, r: Row, label: &str) -> El {
     let method = s.unlock_method();
     let options: Vec<String> = picks(s, r).into_iter().map(|p| p.words(method)).collect();
     let current = picked(s, r).map(|p| p.words(method));
-    Select::new(r.key(), &options)
+    let from = layer.len();
+    let field = Select::new(r.key(), &options)
         .appearance(SelectAppearance::Field)
         .width(SELECT_W)
         .menu_width(SELECT_W)
         .current(current.as_deref())
         .label(label)
-        .open(s.nav.menu == Some(r))
+        .open(s.open_menu() == Some(r))
+        .modal_wheel_outside(true)
         .on_toggle(move |s: &mut App| s.toggle_menu(r))
-        .on_close(|s: &mut App| s.nav.menu = None)
-        .on_choose(move |s: &mut App, chosen, _| s.pick(r, chosen))
+        // A press that closes it leaves no row lit, as any press does.
+        .on_close_tx(|s: &mut App, tx| {
+            s.nav.menu = None;
+            if !tx.by_keys() {
+                s.nav.keyed = false;
+            }
+        })
+        .on_choose(move |s: &mut App, chosen, tx| s.pick(r, chosen, tx.by_keys()))
         .build(k, layer)
-        .focusable(false)
+        .focusable(false);
+    let menu = layer.split_off(from);
+    layer.extend(
+        menu.into_iter()
+            .map(|item| item.anchored_in("settings-scroll")),
+    );
+    field
 }
 
 /// A titled card: its heading on the page's text line, its rows parted by
@@ -405,7 +414,7 @@ fn foot(s: &App, k: &Kit) -> El {
     if s.hotkey.recorder.is_recording() {
         keys.push(hint(k, "h-back", &["esc"], "Cancel"));
         keys.push(hint(k, "h-clear", &["⌫"], "No shortcut"));
-    } else if s.nav.menu.is_some() {
+    } else if s.open_menu().is_some() {
         keys.push(hint(k, "h-move", &["↑", "↓"], "Move"));
         keys.push(hint(k, "h-change", &["⏎"], "Choose"));
         keys.push(hint(k, "h-back", &["esc"], "Close"));
@@ -416,6 +425,8 @@ fn foot(s: &App, k: &Kit) -> El {
                 r if r.is_choice() => Some("Choose"),
                 Row::LockOnSleep if s.unlock_method() == UnlockMethod::DeviceSession => None,
                 Row::LockOnSleep => Some(turn(s.lock_on_sleep())),
+                // Its switch is off limits while a change is on its way.
+                Row::Breaches if s.health.setting_busy => None,
                 Row::Breaches => Some(turn(s.breach_checks_enabled())),
                 Row::Shortcut => Some("Record"),
                 Row::Command => Some("Open"),
@@ -447,8 +458,10 @@ fn foot(s: &App, k: &Kit) -> El {
                 .key("h-keys")
                 .shrink()
                 .min_w(0.0)
+                .pr(16.0)
                 .gap(16.0)
                 .center_y()
+                .clip_fade(0.0, 0.0, 16.0, 0.0)
                 .children(keys),
         )
         .child(spacer())

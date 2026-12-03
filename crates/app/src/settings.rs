@@ -188,7 +188,7 @@ impl App {
         }
         // An open menu has the keys: its options take ↑↓ and ↵, and Rune
         // closes it on Esc.
-        if self.nav.menu.is_some() {
+        if self.open_menu().is_some() {
             return false;
         }
         if tx.focused() == Some("recorder") {
@@ -215,7 +215,19 @@ impl App {
             _ if letter("j") => Some((at + 1).min(last)),
             _ => None,
         };
-        let acts = matches!(ev.key, Key::Left | Key::Right | Key::Enter) && plain || letter(" ");
+        // The shortcut's two ways back sit under a press; T and R are the
+        // same, so neither is mouse-only.
+        let (try_again, reset) = if rows.get(at) == Some(&Row::Shortcut) {
+            self.shortcut_actions()
+        } else {
+            (false, false)
+        };
+        let try_again = try_again && letter("t");
+        let reset = reset && letter("r");
+        let acts = matches!(ev.key, Key::Left | Key::Right | Key::Enter) && plain
+            || letter(" ")
+            || try_again
+            || reset;
         // After a press, the row the keys are on isn't drawn. The first key
         // that would move or change one shows where they are instead.
         if !self.nav.keyed && (step_row.is_some() || acts) {
@@ -235,18 +247,13 @@ impl App {
             }
             return true;
         }
-        // The shortcut's two ways back sit under a press; T and R are the
-        // same, so neither is mouse-only.
-        if rows.get(at) == Some(&Row::Shortcut) {
-            let (try_again, reset) = self.shortcut_actions();
-            if letter("t") && try_again {
-                self.retry_shortcut();
-                return true;
-            }
-            if letter("r") && reset {
-                self.reset_shortcut();
-                return true;
-            }
+        if try_again {
+            self.retry_shortcut();
+            return true;
+        }
+        if reset {
+            self.reset_shortcut();
+            return true;
         }
         match &ev.key {
             Key::Escape => {
@@ -314,15 +321,19 @@ impl App {
             }
             Some(Row::LockOnSleep) => self.toggle_lock_on_sleep(),
             Some(Row::Breaches) => self.toggle_breach_checks(),
+            // The recorder takes the keys' focus, as a press on it does, so
+            // the chord comes from the physical keyboard either way.
             Some(Row::Shortcut) => {
                 self.hotkey.refused = None;
+                self.hotkey.reset_error = None;
                 self.hotkey.recorder.begin();
+                tx.focus("recorder", false);
             }
             Some(Row::Command) => {
                 self.close_settings();
                 self.show_installer();
             }
-            Some(Row::Activity) => self.toggle_activity(),
+            Some(Row::Activity) => self.toggle_activity(tx),
             Some(_) | None => {}
         }
     }
@@ -333,10 +344,18 @@ impl App {
         self.nav.menu = (self.nav.menu != Some(row)).then_some(row);
     }
 
-    /// An option chosen from a row's menu, by the words it shows.
-    pub(crate) fn pick(&mut self, row: Row, chosen: &str) {
+    /// The menu that is open, if its row still shows: the rows change with
+    /// the daemon, and a menu whose row went has nothing to hang from.
+    pub(crate) fn open_menu(&self) -> Option<Row> {
+        self.nav.menu.filter(|r| rows(self).contains(r))
+    }
+
+    /// An option chosen from a row's menu, by the words it shows. The row
+    /// shows the keys are on it when a key chose, and not after a press.
+    pub(crate) fn pick(&mut self, row: Row, chosen: &str, by_keys: bool) {
         self.nav.menu = None;
         self.focus_row(row);
+        self.nav.keyed = by_keys;
         let method = self.unlock_method();
         let Some(pick) = picks(self, row)
             .into_iter()
@@ -578,36 +597,23 @@ fn step_option(steps: &[Option<u64>], current: Option<u64>, by: isize) -> Option
     at.map_or(current, |at| steps[at])
 }
 
-/// "30 seconds", "1 minute", "5 minutes": one unit, so steps read alike.
+/// "30 seconds", "1 minute", "8 hours": the largest unit that says it
+/// exactly, so steps read alike and a hand-edited 90 is "90 seconds", never
+/// a rounded "1 minute".
 fn words(secs: u64) -> String {
-    match secs {
-        s if s < 60 => format!("{s} seconds"),
-        s if s % 60 == 0 && s < 3600 => {
-            let minutes = s / 60;
-            format!("{minutes} minute{}", if minutes == 1 { "" } else { "s" })
-        }
-        s if s % 3600 == 0 => {
-            let hours = s / 3600;
-            format!("{hours} hour{}", if hours == 1 { "" } else { "s" })
-        }
-        s => format!("{s} seconds"),
-    }
+    let (count, unit) = if secs >= 3600 && secs.is_multiple_of(3600) {
+        (secs / 3600, "hour")
+    } else if secs >= 60 && secs.is_multiple_of(60) {
+        (secs / 60, "minute")
+    } else {
+        (secs, "second")
+    };
+    format!("{count} {unit}{}", if count == 1 { "" } else { "s" })
 }
 
 /// An idle timeout as words; None never.
 fn timeout_words(secs: Option<u64>) -> String {
-    match secs {
-        Some(s) if s < 60 => format!("{s} seconds"),
-        Some(s) if s < 3600 => {
-            let minutes = s / 60;
-            format!("{minutes} minute{}", if minutes == 1 { "" } else { "s" })
-        }
-        Some(s) => {
-            let hours = s / 3600;
-            format!("{hours} hour{}", if hours == 1 { "" } else { "s" })
-        }
-        None => "Never".to_owned(),
-    }
+    secs.map_or_else(|| "Never".to_owned(), words)
 }
 
 fn method_words(method: UnlockMethod) -> &'static str {
@@ -674,6 +680,12 @@ mod tests {
         assert_eq!(words(60), "1 minute");
         assert_eq!(words(120), "2 minutes");
         assert_eq!(words(300), "5 minutes");
+        assert_eq!(words(1), "1 second");
+        // A hand-edited value keeps the unit that says it exactly.
+        assert_eq!(words(90), "90 seconds");
+        assert_eq!(words(5400), "90 minutes");
+        assert_eq!(timeout_words(Some(90)), "90 seconds");
+        assert_eq!(timeout_words(Some(5400)), "90 minutes");
         assert_eq!(timeout_words(None), "Never");
         assert_eq!(timeout_words(Some(3600)), "1 hour");
         assert_eq!(timeout_words(Some(8 * 3600)), "8 hours");
