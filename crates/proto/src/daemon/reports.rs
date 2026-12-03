@@ -101,6 +101,8 @@ pub enum ImportSource {
     ApplePasswords,
     /// A CSV with recognizable columns, such as a browser's export.
     Csv,
+    /// A KeePass `.kdbx` database, as Passbolt exports it.
+    Keepass,
 }
 
 impl fmt::Display for ImportSource {
@@ -110,6 +112,7 @@ impl fmt::Display for ImportSource {
             Self::OnePassword => "1Password",
             Self::ApplePasswords => "Apple Passwords",
             Self::Csv => "CSV",
+            Self::Keepass => "KeePass",
         })
     }
 }
