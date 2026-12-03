@@ -30,6 +30,7 @@ clap = { version = "4.6.7", features = ["derive"] }
 data-encoding = { workspace = true }
 getrandom = { workspace = true }
 indexmap = "2.14"
+keepass = { version = "0.18.5", default-features = false }
 deadbolt-client = { path = "../client" }
 deadbolt-core = { path = "../core" }
 deadbolt-proto = { path = "../proto" }
@@ -78,6 +79,8 @@ sigpipe = "0.1.3"
 procwatch = { workspace = true }
 
 [dev-dependencies]
+keepass = { version = "0.18.5", features = ["save_kdbx4"] }
+tempfile = { workspace = true }
 p256 = { workspace = true, features = ["ecdsa", "pkcs8"] }
 deadbolt-core = { path = "../core", features = ["sim"] }
 deadbolt-net = { path = "../net", features = ["sim"] }
