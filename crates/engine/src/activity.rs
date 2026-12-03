@@ -62,6 +62,7 @@ pub fn tier(command: &Command) -> Tier {
         | C::DeviceAdd { .. }
         | C::ItemRemove { .. }
         | C::Import { .. }
+        | C::ImportKeepass { .. }
         | C::BreachChecksSet { .. }
         | C::SettingsSet { .. }
         // Which browsers get vault data at all, like pairing a device.
