@@ -4089,6 +4089,43 @@ async function frameLogins() {
       await Bun.sleep(2500)
       check(!extensionFrame(page, "menu.html"), `${what} gets no menu`)
     }
+
+    // Stop the actual worker, leaving the widget's content script alive.
+    // Popup Fill must rediscover both steps with no in-memory page reports.
+    const fresh = await open()
+    if (fresh) {
+      const cdp = await run.context.newCDPSession(page)
+      let version = ""
+      cdp.on("ServiceWorker.workerVersionUpdated", ({ versions }) => {
+        for (const v of versions) if (v.scriptURL.startsWith(`chrome-extension://${ID}/`) && v.runningStatus === "running") version = v.versionId
+      })
+      await cdp.send("ServiceWorker.enable")
+      for (const step of ["email", "password"]) {
+        if (step === "password") {
+          // A script opens the next step: no trusted submit to authorize an automatic fill.
+          await fresh.evaluate(() => document.getElementById("sign-in")!.click())
+          await fresh.locator("#password_text_field").waitFor({ state: "visible" })
+          await until("the expanded password step is focused", () => fresh.evaluate(() => document.activeElement?.id === "password_text_field"))
+          await page.keyboard.press("Escape")
+          await until("the password menu closes", () => !extensionFrame(page, "menu.html"))
+        }
+        await until("the worker version is known", () => version || null)
+        await run.worker.evaluate(() => { (globalThis as unknown as { __popupWake?: boolean }).__popupWake = true })
+        await cdp.send("ServiceWorker.stopWorker", { versionId: version })
+        const p = await popup(run, `${top}/apple/login`)
+        run.worker = run.context.serviceWorkers().filter((w) => w.url().startsWith(`chrome-extension://${ID}/`)).at(-1)!
+        check(await run.worker.evaluate(() => (globalThis as unknown as { __popupWake?: boolean }).__popupWake !== true), `the ${step} step starts with a fresh worker global`)
+        const fill = p.locator("button", { hasText: "Fill" }).first()
+        await fill.waitFor()
+        await fill.click()
+        await until(`popup Fill answers on the ${step} step after a worker restart`, async () => p.isClosed() || await p.locator("#error").isVisible().catch(() => false))
+        const said = p.isClosed() ? "" : await p.locator("#error").textContent().catch(() => "")
+        check((await fresh.inputValue("#account_name_text_field")) === "alex@acme.test", `popup Fill rediscovers the floating-label iframe's ${step} step after a worker restart (${said || "filled"})`)
+        check((await fresh.inputValue("#password_text_field")) === (step === "email" ? "" : "correct horse"), `popup Fill ${step === "email" ? "leaves the collapsed password empty" : "fills the expanded floating-label password"}`)
+        if (!p.isClosed()) await p.close()
+      }
+      await cdp.detach()
+    }
   } catch (err) {
     check(false, `frameLogins threw: ${(err as Error).message.split("\n")[0]}`)
     await diagnose(run, page, "frameLogins")

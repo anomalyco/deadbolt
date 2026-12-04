@@ -7,7 +7,7 @@
 
 import { cleanRoles, FIELD_ROLES, GENERATE_KINDS, IDENTIFIER_ROLES, MENU_ROLES, phoneLike, type MenuRefresh, type ToContent, type SignInReply, type UnlockReply, type Approved, type Box, type FieldRole, type FillAck, type FillValues, type MenuLoadReply, type MenuPasskey, type PickReply, type PopupReply, type QueryReply, type SurfaceKind } from "../messages"
 import type { Account, FieldRules, ListReply, Want } from "../protocol"
-import { boxesInTop, cleanApproved, cleanBox, LOGIN_FRAME_PLACE, menuFrameOf, newToken, sameSiteTop, sendToFrame, shownInPage, stillShown, targetFor, topTarget, type FrameTarget } from "./frames"
+import { boxesInTop, cleanApproved, cleanBox, LOGIN_FRAME_PLACE, menuFrameOf, newToken, refreshReports, sameSiteTop, sendToFrame, shownInPage, stillShown, targetFor, topTarget, type FrameTarget } from "./frames"
 import { HostError, type VaultBackend } from "./backend"
 import { isAccountPage, isProviderPage, pageAccountOf, provider as providerOf, providerForPage, providerOrigins, savedAtProvider } from "../signin"
 import type { ProviderChain } from "./provider-chain"
@@ -1142,16 +1142,21 @@ export class Autofill {
   }
 
   private async fillFromPopup(tabId: number, ref: string): Promise<PickReply> {
-    // The top page's report may be stale (a page can swap its form for a
-    // frame without navigating): ask for a fresh one first.
-    const top = this.pages.get(tabId)?.get(0) ?? (await topTarget(tabId)).target
-    if (top) await sendToFrame(top, { type: "db:report" })
+    // The worker may have just woken with no reports, or the page changed
+    // steps without navigating. Ask the top page and its same-site frames.
+    if ((await refreshReports(tabId)) === false) return { ok: false, message: "Reload this page to fill with Deadbolt." }
     const forms = [...(this.pages.get(tabId)?.values() ?? [])].filter((p) => p.kind && p.kind !== "reset" && p.roles.length)
     let page = forms.find((p) => p.frameId === 0)
     let framed: Approved | undefined
     if (!page) {
       if (!forms.length) return { ok: false, message: "No login form to fill on this page." }
-      const seen = await Promise.all(forms.map((p) => shownInPage(p, p.form)))
+      const seen = await Promise.all(forms.map(async (p) => {
+        if (!(await sameSiteTop(p))) return null
+        // Floating labels need the frame's visibility reading. If another
+        // field is covered, the original per-field check may still approve
+        // the visible subset; it must pass its own IO reading, labels too.
+        return (await shownInPage(p, p.form, true)) ?? shownInPage(p, p.form)
+      }))
       const visible = forms.flatMap((p, i) => (seen[i] ? [{ page: p, approved: seen[i] }] : []))
       if (visible.length > 1) return { ok: false, message: "There's more than one login form here. Nothing was filled." }
       if (!visible[0]) return { ok: false, message: NOT_SHOWN }

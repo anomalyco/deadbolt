@@ -674,6 +674,9 @@ describe("filling a frame's form", () => {
     fake.frames["1:2"] = { url: "https://www.example.com/shell", documentId: "mid-doc", parentFrameId: 0 }
     fake.frames["1:3"] = { url: "https://www.example.com/embed", documentId: "frame-doc", parentFrameId: 2 }
     scripts = {
+      "top-doc db:report": true,
+      "mid-doc db:report": true,
+      "frame-doc db:report": true,
       "frame-doc db:approve": { approval: "framed", roles: ["email", "password"], boxes: [BOX] },
       "frame-doc db:approved": { boxes: [BOX] },
       "frame-doc db:frame-announce": true,
@@ -714,8 +717,8 @@ describe("filling a frame's form", () => {
     fake.fillAck = () => ({ filled: ["email"] })
     expect(await autofill.popupFill(1, ACCOUNTS[1].ref)).toEqual({ ok: true })
     expect(fills()).toMatchObject([{ want: ["username"] }])
-    expect(asked("frame-doc").filter((m) => m.type === "db:approve")).toEqual([{ type: "db:approve", form: 2, measure: true }])
-    expect(asked("frame-doc").filter((m) => m.type === "db:approved")).toEqual([{ type: "db:approved", approval: "framed" }])
+    expect(asked("frame-doc").filter((m) => m.type === "db:approve")).toEqual([{ type: "db:approve", form: 2, measure: true, sameSite: true }])
+    expect(asked("frame-doc").filter((m) => m.type === "db:approved")).toEqual([{ type: "db:approved", approval: "framed", sameSite: true }])
     expect(delivered("db:fill")).toMatchObject([{ message: { values: { username: "alex@example.com" }, approval: "framed" } }])
     expect(delivered("db:fill")[0].message).not.toHaveProperty("values.password")
   })

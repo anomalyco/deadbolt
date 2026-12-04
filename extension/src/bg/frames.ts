@@ -71,6 +71,42 @@ export async function sendToFrame<T = unknown>(target: FrameTarget, message: ToC
   )
 }
 
+/** Refresh reports after a worker wake, including login widgets below a form-less top page.
+ * These requests discover forms; only page()'s browser-authenticated sender may report one.
+ * Null means there is no fillable top document; false means no content script answered.
+ */
+export async function refreshReports(tabId: number): Promise<boolean | null> {
+  const { target: top, url } = await topTarget(tabId)
+  if (!top || !url) return null
+  const frames = await chrome.webNavigation.getAllFrames({ tabId }).catch(() => null)
+  const targets = [top]
+  for (const frame of frames ?? []) {
+    if (frame.frameId === 0 || !frame.documentId) continue
+    try {
+      const frameUrl = new URL(frame.url)
+      if (!fillableOrigin(frameUrl) || !sameSite(frameUrl, url)) continue
+      targets.push({ tabId, frameId: frame.frameId, documentId: frame.documentId, origin: frameUrl.origin })
+    } catch { /* A non-web frame cannot report a login. */ }
+  }
+  const replies = await Promise.all(targets.map(async (target) => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      return await Promise.race([
+        (async () => {
+          if (target.frameId !== 0 && !(await sameSiteTop(target))) return null
+          return sendToFrame(target, { type: "db:report" })
+        })(),
+        new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), 2000) }),
+      ])
+    } catch {
+      return null
+    } finally {
+      clearTimeout(timer)
+    }
+  }))
+  return replies.some((reply) => reply !== null)
+}
+
 /**
  * The inline menu and the popup are extension pages; content scripts report
  * the web page's URL. The menu loads from the per-session dynamic id
