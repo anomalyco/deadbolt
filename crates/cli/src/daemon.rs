@@ -17,6 +17,7 @@ mod macos_autofill;
 // DELETABLE(v1-migrate): remove once existing v1 users have migrated to v2.
 #[cfg(feature = "v1-migrate")]
 pub(crate) mod migrate_v1;
+mod mobile;
 mod pairing;
 mod passkeys;
 mod recovery;
