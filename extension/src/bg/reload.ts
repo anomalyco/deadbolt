@@ -39,6 +39,7 @@ interface Store {
 export interface ReloadOptions {
   /** Whether a fill menu, save offer, passkey ceremony or recording is open. */
   busy: () => boolean
+  beforeReload?: () => Promise<void>
   /** This build's manifest: its `version`, and the store's `update_url` when Chrome manages it. */
   manifest?: () => { version?: string; update_url?: string }
   /** Reloads the extension (chrome.runtime.reload). */
@@ -62,6 +63,7 @@ export class Reloader {
   private armed: string | undefined
   private working = false
   private timer: ReturnType<typeof setTimeout> | undefined
+  private beforeReload?: () => Promise<void>
   private busy: () => boolean
   private manifest: () => { version?: string; update_url?: string }
   private reload: () => void
@@ -71,6 +73,7 @@ export class Reloader {
 
   constructor(options: ReloadOptions) {
     this.busy = options.busy
+    this.beforeReload = options.beforeReload
     this.manifest = options.manifest ?? (() => chrome.runtime.getManifest())
     this.reload = options.reload ?? (() => chrome.runtime.reload())
     this.store = options.store ?? chrome.storage.local
@@ -167,6 +170,15 @@ export class Reloader {
         this.retry()
         return
       }
+      if (this.beforeReload) {
+        let timeout: ReturnType<typeof setTimeout> | undefined
+        try {
+          await Promise.race([Promise.resolve().then(this.beforeReload), new Promise<void>((resolve) => { timeout = setTimeout(resolve, 500) })])
+        } catch { /* A disconnected surface must not hold an update. */ }
+        finally { clearTimeout(timeout) }
+      }
+      if (this.pending !== target) return
+      if (this.busy()) { this.retry(); return }
       this.pending = undefined
       this.armed = undefined
       this.reload()

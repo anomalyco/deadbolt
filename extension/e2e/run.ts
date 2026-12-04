@@ -965,7 +965,7 @@ const server = Bun.serve({
           <script>document.getElementById("google").addEventListener("click", () => location.assign("http://accounts.google.test:${url.port}/o/oauth2/chooser?return=" + encodeURIComponent(location.origin + "/social/done")))</script>`,
         )
       case "/social/done":
-        return html("Acme", `<h1>Welcome</h1><p>Signed in as <strong>${(url.searchParams.get("as") ?? "").replace(/[<>&"]/g, "")}</strong> with Google.</p>`)
+        return html("Acme", `<h1>Welcome</h1><p>Signed in as <strong>${(url.searchParams.get("as") ?? "").replace(/[<>&"]/g, "")}</strong> with Google.</p><button type="button">Sign out</button>`)
       // Google's password step: a cleaned copy of the real page's <main>
       // (google-pwd-step.html, no <form>). The page itself sets the account:
       // the chip's text (?as; ?nochip takes the chip out) and the hidden
@@ -5969,8 +5969,102 @@ async function a11yStates(scheme: Scheme) {
   }
 }
 
+
+/** Standalone IdP chooser entry, popup Fill, narrow corner placement and manual SSO saving. */
+async function chooserEntry(mode: "offer" | "popup" | "narrow" | "manual") {
+  const run = await launch({ google: true, offerToSignIn: true, scheme: "dark" })
+  const page = await run.context.newPage()
+  const origin = `http://accounts.google.test:${server.port}`
+  const back = `http://www.acme.test:${server.port}/social/done`
+  try {
+    if (mode === "narrow") await page.setViewportSize({ width: 280, height: 640 })
+    await page.goto(`${origin}/o/oauth2/chooser?return=${encodeURIComponent(back)}`)
+    const menu = await until("standalone chooser corner offer", async () => {
+      const f = extensionFrame(page, "menu.html")
+      return f && await f.locator(".universal button.row").count() ? f : null
+    })
+    check(!!menu, `${mode}: a chooser without a form has a corner offer`)
+    if (!menu) return
+    await settled(menu)
+    if (mode === "narrow") {
+      const box = await frameBox(menu)
+      check(box.x >= 4 && box.x + box.width <= 280 && box.width <= 272, "280px chooser offer fits wholly inside the viewport")
+      await shotAround(page, "chooser-narrow", menu)
+      return
+    }
+    if (mode === "manual") {
+      await page.locator('[data-identifier="alex@gmail.com"]').click()
+      await page.waitForURL("**/social/done**")
+      const saved = await until("manual SSO save offer", async () => {
+        const f = extensionFrame(page, "menu.html")
+        return f && await f.getByText("Save sign-in?", { exact: true }).count() ? f : null
+      }, 10_000)
+      check(!!saved, "a manual chooser sign-in offers Save sign-in?")
+      if (!saved) await diagnose(run, page, "manual SSO")
+      if (saved) {
+        await settled(saved)
+        check(!!(await saved.locator(".offer-user").textContent())?.includes("Google · alex@gmail.com"), "the offer names the chosen provider account")
+        await shotAround(page, "manual-sso-save", saved)
+        await page.setViewportSize({ width: 280, height: 640 })
+        await until("save offer reflows after narrowing the viewport", async () => {
+          const box = await frameBox(saved)
+          return box.x >= 4 && box.x + box.width <= 280 && box.width <= 272
+        })
+        const row = (await saved.locator(".offer-row").boundingBox())!
+        await page.mouse.move(row.x + 30, row.y + row.height / 2, { steps: 5 })
+        await page.mouse.move(row.x + 60, row.y + row.height / 2 + 1, { steps: 5 })
+        await until("narrow save offer expands", async () => (await frameBox(saved)).height > 60)
+        await settled(saved)
+        const fits = await saved.evaluate(() => [".offer", ".offer-more", ".offer-user", ".offer-actions"].every((selector) => {
+          const box = document.querySelector(selector)!.getBoundingClientRect()
+          return box.left >= 0 && box.right <= innerWidth + 1
+        }))
+        check(fits, "expanded Save sign-in details and actions fit a 280px viewport")
+        await page.setViewportSize({ width: 900, height: 640 })
+        const widened = await until("save offer widens when viewport widens back", async () =>
+          await saved.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--offer-max").trim() === "360px")
+        )
+        check(!!widened, "expanded Save sign-in restores --offer-max when viewport widens back")
+        await settled(saved)
+        await saved.locator(".offer-row .btn.primary").click()
+        const writes = await until("saved provider link", async () => (await hostLog(run)).filter((r) => r.type === "save").at(-1))
+        check(!!writes?.entry && (writes.entry as { signIn?: { provider?: string } }).signIn?.provider === "google", "Save writes a provider link")
+      }
+    } else if (mode === "popup") {
+      const p = await popup(run, origin)
+      const row = p.locator(".account").filter({ hasText: "alex@gmail.com" })
+      await row.getByRole("button", { name: "Fill", exact: true }).waitFor()
+      // A real toolbar popup leaves its tab visible. Keep that property while
+      // driving the popup document in this headless stand-in.
+      await page.bringToFront()
+      await row.getByRole("button", { name: "Fill", exact: true }).evaluate((el) => (el as HTMLButtonElement).click())
+      await page.waitForURL("**/social/done**")
+      check(new URL(page.url()).searchParams.get("as") === "alex@gmail.com", "popup Fill picks the requested chooser account")
+    } else {
+      // Approach with pointer motion, as a hand does; a synthetic enter after
+      // resize is deliberately ignored by the menu's replay guard.
+      const row = (await menu.locator("button.row").first().boundingBox())!
+      await page.mouse.move(row.x + 40, row.y + row.height / 2, { steps: 4 })
+      await page.mouse.move(row.x + 90, row.y + row.height / 2 + 1, { steps: 6 })
+      await until("chooser account list expands", async () => await menu.locator("button.row").count() === 3)
+      await settled(menu)
+      await menu.locator("button.row").filter({ hasText: "alex@gmail.com" }).click()
+      await page.waitForURL("**/social/done**")
+      check(new URL(page.url()).searchParams.get("as") === "alex@gmail.com", "corner pick selects the exact chooser tile")
+    }
+    check(!(await hostLog(run)).some((r) => r.type === "fill"), "choosing an existing session discloses no password")
+  } catch (err) {
+    check(false, `chooser ${mode} threw: ${(err as Error).message.split("\n")[0]}`)
+    await diagnose(run, page, `chooser-${mode}`)
+  } finally { await close(run) }
+}
+
 const scenarios: Record<string, (scheme: Scheme) => Promise<void>> = { fillAndTotp, savePrompt, savedInPage, generator, signInWith, locked, notInstalled, formsSurface, a11y, a11yStates }
 const once: Record<string, () => Promise<void>> = {
+  chooserSignIn: () => chooserEntry("offer"),
+  chooserPopupFill: () => chooserEntry("popup"),
+  narrowCornerOffer: () => chooserEntry("narrow"),
+  manualSsoSave: () => chooserEntry("manual"),
   film,
   detection,
   coldSave,
@@ -6019,6 +6113,8 @@ const gauntletRun = gauntletScenarios<Run>({ site, port: server.port!, launch, c
 Object.assign(once, gauntletRun.scenarios)
 const groups: Record<string, string[]> = { gauntlet: Object.keys(gauntletRun.scenarios), forms: ["formsSurface", "formsShapes", "formsFrames", "formsTouchId"], security: ["securityPage", "keyboardEntry", "coveredMenu", "menuScale", "menuPosition", "topLayer", "viewportResize", "occlusionSweep", "midFill", "coveredPill", "backForward"] }
 const picked = only?.split(",").flatMap((name) => groups[name] ?? [name])
+const unknown = picked?.filter((name) => !(name in scenarios) && !(name in once)) ?? []
+if (unknown.length) throw new Error(`Unknown E2E scenarios: ${unknown.join(", ")}`)
 
 // `--shard <i>/<n>` runs the i-th of n deterministic slices of the units below
 // (each scenario in each scheme, then each `once` entry), balanced by these
