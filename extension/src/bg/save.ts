@@ -38,6 +38,8 @@
 
 import type { ChooseReply, FieldRole, MenuLoadReply, OfferChoice, PageFacts, SaveOffer, SaveWhat, SurfaceKind } from "../messages"
 import type { CardField, CheckReply, FormCard, FormKind, IdentityField, PasswordValue } from "../protocol"
+import { savedAtProvider, savedForSignInOrigin, type Provider } from "../signin"
+import type { Account } from "../protocol"
 import { IDENTITY_FIELDS } from "../protocol"
 import { cardBrand } from "../payments"
 import { resizeMessage } from "./autofill"
@@ -286,7 +288,7 @@ const IDENTITY_GROUPS: Array<[string, IdentityField[]]> = [
   ["company", ["organization", "job-title"]],
   ["birthday", ["birthday"]],
 ]
-const UPDATED: Record<SaveWhat, string> = { card: "Card updated", address: "Address updated", details: "Details updated" }
+const UPDATED: Record<SaveWhat, string> = { signin: "Sign-in saved", card: "Card updated", address: "Address updated", details: "Details updated" }
 /** The answer to an offer that has gone already: answered, expired, or another tab's. */
 const expired = (): ChooseReply => ({ ok: false, message: "This offer has expired.", gone: true })
 /** Why a save the host turned down for now says, by the host's error code. */
@@ -1166,6 +1168,31 @@ export class Saver {
     } finally {
       this.settling--
     }
+  }
+
+  /** Manual SSO shares password saves' confirmed-only, ten-minute surface budget. */
+  async offerSignInLink(target: FrameTarget, provider: Provider, match: Account | undefined, current: () => boolean, url = target.origin): Promise<boolean> {
+    return this.duringSettle(async () => {
+      const { tabId, origin } = target
+      const site = siteOfUrl(origin)
+      const ticket = this.ticket(tabId)
+      const capture = this.captures.get(tabId)
+      if (!site || target.frameId !== 0 || this.pending(tabId) || capture?.site === site || !current() || !this.fresh(tabId, ticket)) return false
+      if ((await neverSites()).includes(site)) return true
+      const facts = cleanFacts(await sendToFrame(target, { type: "db:probe" }))
+      if (!facts || judge(facts, false, false) !== "confirmed") return false
+      // Spend the turn even if no unique account exists, it is already linked,
+      // or Not now suppresses the offer: none may become a vault oracle.
+      const turn = await this.openTurn(site).catch(() => false)
+      if (!match?.username || !match.urls.some((u) => savedAtProvider(provider, u))) return true
+      const own = (await this.host.send({ type: "list", origin })).accounts
+      if (own.some((a) => a.urls.some((u) => savedForSignInOrigin(u, origin)) && a.signIn?.provider === provider.id && a.signIn.account?.trim().toLowerCase() === match.username!.trim().toLowerCase())) return true
+      const offer = { site, username: `${provider.name} · ${match.username}`, update: false, what: "signin" as const }
+      if (await this.heldBack(site, heldKey(offer)) || !current() || !await this.still(tabId, ticket, site)) return true
+      const entry = { title: site, url: saveUrl(new URL(url)), signIn: { provider: provider.id, account: match.ref } }
+      await this.publish(tabId, ticket, { offer, save: () => this.host.send({ type: "save", origin, entry }) }, turn, target)
+      return true
+    })
   }
 
   /** The offer waiting in this tab, for the popup. */

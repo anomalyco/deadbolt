@@ -236,6 +236,8 @@ export type ToBackground =
   | { type: "db:signin-stop" }
   // popup
   | { type: "db:popup-load"; tabId: number }
+  | { type: "db:popup-signin"; tabId: number; ref: string }
+  | { type: "db:sso-account"; account: string }
   | { type: "db:popup-fill"; tabId: number; ref: string }
   /** Fill the tab's card or identity fields from the popup's row. Answers with a PickReply. */
   | { type: "db:popup-form-fill"; tabId: number; kind: FormKind; ref: string }
@@ -351,7 +353,8 @@ export type ToContent =
   | { type: "db:forms-frames"; on: boolean }
   | { type: "db:signin-offer"; token: string }
   | { type: "db:auth-probe"; fresh?: boolean }
-  | { type: "db:signin-go"; action: string }
+  | { type: "db:signin-go"; action: string; account?: string }
+  | { type: "db:signin-retry" }
   /**
    * `first`: an automatic session's first step, held to a sign-in's own;
    * `account`: the session's username, which the page may show as its
@@ -499,7 +502,7 @@ export type MenuLoadReply =
   /** A pill on a field a sign-in session's step just filled ("Password filled"). */
   | { kind: "notice"; label: string; title: string }
   /** `unlock`: the row unlocks from here ("Unlock Deadbolt", see bg/unlock.ts) rather than only saying it's locked. */
-  | { kind: "status"; status: Status; unlock?: boolean }
+  | { kind: "status"; status: Status; unlock?: boolean; universal?: boolean }
   /**
    * The save offer's surface: what it may show. Never the password, a card's
    * number beyond its last four digits, or its code. `what`: a card or an
@@ -575,7 +578,7 @@ export type RecordedReply = { ok: true; text?: string } | { ok: false; message: 
 export type OfferChoice = "save" | "later" | "never" | "new"
 
 /** What a form save offer keeps: a card, an identity with an address, or one with only contact details. */
-export type SaveWhat = "card" | "address" | "details"
+export type SaveWhat = "signin" | "card" | "address" | "details"
 
 export interface SaveOffer {
   /** Made for each offer; the popup answers by it. */

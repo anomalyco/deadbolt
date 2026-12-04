@@ -13,6 +13,7 @@ import { TopPages } from "./bg/pages"
 import { Passkeys } from "./bg/passkeys"
 import { Recipes } from "./bg/recipes"
 import { Reloader } from "./bg/reload"
+import { ManualSso } from "./bg/sso"
 import { Saver } from "./bg/save"
 import { SignInWith } from "./bg/signinwith"
 import { senderOrigin } from "./bg/site"
@@ -36,6 +37,8 @@ saver.badge = (tabId, text) => learner.badge(tabId, text)
 learner.listen()
 const forms = new Forms(host)
 const siteIcons = new SiteIcons(host)
+const sso = new ManualSso(host, providers, saver)
+autofill.notedFill = (tabId, origin, account) => sso.notedFill(tabId, origin, account)
 const universal = new UniversalSignIn(host, autofill, (tabId) => saver.pending(tabId) !== undefined, providers)
 autofill.signedOut = (target) => universal.signedOutNow(target)
 // An app's own navigation (history.pushState) is a new page without a
@@ -86,6 +89,7 @@ function title(status: Status): string {
 // recording. Each of those asks again when it finishes (see the message
 // handler below), and the reloader's own retry covers the rest.
 const reloader = new Reloader({
+  beforeReload: () => universal.closeAll(),
   busy: () =>
     autofill.busy() ||
     forms.busy() ||
@@ -127,8 +131,12 @@ async function handle(message: ToBackground, sender: chrome.runtime.MessageSende
     case "db:forms-page":
       return forms.page(sender, message.kinds, message.form)
     case "db:settled":
-      return saver.settled(sender)
+      await saver.settled(sender)
+      return sso.settled(sender)
+    case "db:sso-account":
+      return sso.notedAccount(sender, message.account)
     case "db:capture":
+      await sso.notedCapture(sender, message)
       return saver.capture(sender, message)
     case "db:failed":
       return saver.failed(sender, message.submission)
@@ -172,6 +180,7 @@ async function handle(message: ToBackground, sender: chrome.runtime.MessageSende
     case "db:menu-generate":
       return autofill.menuGenerate(message.token, sender)
     case "db:menu-unlock":
+      if (universal.owns(message.token)) return universal.menuUnlock(message.token, sender)
       if (forms.owns(message.token)) return forms.menuUnlock(String(message.token), sender)
       return autofill.menuUnlock(String(message.token), sender)
     case "db:menu-signin":
@@ -200,6 +209,7 @@ async function handle(message: ToBackground, sender: chrome.runtime.MessageSende
         autofill.popupLoad(message.tabId),
         origin ? forms.popupState(message.tabId, origin, autofill.showsLogin(message.tabId)) : undefined,
       ])
+      if (origin && reply.accounts && reply.status.state === "ready") reply.accounts.push(...await universal.popupProviderAccounts(message.tabId, origin, reply.accounts))
       if (formItems && reply.status.state === "ready" && !reply.unfillable && !reply.error) reply.forms = formItems
       const offer = reply.status.state === "ready" ? saver.pending(message.tabId) : undefined
       const passkey = reply.status.state === "ready" ? passkeys.prompt(message.tabId) : undefined
@@ -214,6 +224,8 @@ async function handle(message: ToBackground, sender: chrome.runtime.MessageSende
     case "db:popup-recorded":
       if (!fromExtensionPage(sender, "popup.html") || !["download", "delete", "dismiss"].includes(message.action)) return { ok: false, message: "" }
       return learner.recorded(message.tabId, message.action)
+    case "db:popup-signin":
+      return fromExtensionPage(sender, "popup.html") ? universal.popupSignIn(message.tabId, String(message.ref)) : { ok: false, message: "" }
     case "db:popup-fill":
       return fromExtensionPage(sender, "popup.html") ? autofill.popupFill(message.tabId, String(message.ref)) : { ok: false, message: "" }
     case "db:popup-form-fill":
@@ -275,6 +287,7 @@ chrome.runtime.onMessage.addListener((message: ToBackground, sender, respond) =>
 })
 
 chrome.tabs.onRemoved.addListener((tabId) => {
+  sso.closed(tabId)
   void providers.closed(tabId)
   void universal.closeTab(tabId)
   autofill.forgetTab(tabId)
@@ -288,6 +301,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   void reloader.idle()
 })
 chrome.webNavigation.onCommitted.addListener((d) => {
+  sso.navigated(d)
   providers.navigated(d)
   void autofill.navigated(d)
   forms.navigated(d)
@@ -304,6 +318,7 @@ chrome.webNavigation.onCommitted.addListener((d) => {
 })
 // A sign-in with a provider: its popup follows it, and its pages get told the account to point at.
 chrome.webNavigation.onCreatedNavigationTarget.addListener((d) => {
+  sso.opened(d)
   learner.opened(d)
   if (providers.active(d.sourceTabId)) void providers.opened(d)
   else signInWith.opened(d.sourceTabId, d.tabId)

@@ -228,7 +228,7 @@ function openButton(primary: boolean): HTMLElement {
 function accountRow(a: Account, primary: () => boolean, index = 0): HTMLElement {
   // One that signs in with another account and has no password has nothing to fill.
   const fillable = a.hasPassword || !a.signIn
-  const fill = h("button", { class: `btn${fillable && primary() ? " primary" : ""}`, type: "button" }, "Fill")
+  const fill = h("button", { class: `btn${primary() ? " primary" : ""}`, type: "button" }, fillable ? "Fill" : "Sign in")
   const copy = h(
     "button",
     {
@@ -249,7 +249,7 @@ function accountRow(a: Account, primary: () => boolean, index = 0): HTMLElement 
     tileFor(a, index),
     h("div", { class: "account-text" }, h("div", { class: "account-title" }, a.title), h("div", { class: "account-sub" }, sub)),
     copy,
-    fillable ? fill : null,
+    fill,
   )
   copy.addEventListener("click", async () => {
     if (!a.username) return
@@ -260,7 +260,7 @@ function accountRow(a: Account, primary: () => boolean, index = 0): HTMLElement 
   fill.addEventListener("click", async () => {
     if (tabId === undefined) return
     fill.setAttribute("disabled", "")
-    const reply = await send<PickReply>({ type: "db:popup-fill", tabId, ref: a.ref })
+    const reply = await send<PickReply>({ type: fillable ? "db:popup-fill" : "db:popup-signin", tabId, ref: a.ref })
     if (reply?.ok) return window.close()
     fill.removeAttribute("disabled")
     showError(reply?.message || "Couldn't fill.")
@@ -431,7 +431,9 @@ function paint(reply: PopupReply | null, changed: boolean) {
             reply?.savingOff && !reply.offer ? savingOffLine(reply.savingOff, tabId, () => void render(true)) : null,
           ]),
   )
-  const version = status.state === "ready" ? h("span", { class: "mono faint" }, status.version.split("+")[0]) : null
+  const extVer = chrome.runtime.getManifest().version
+  const hostVer = status.state === "ready" ? status.version.split("+")[0] : ""
+  const version = status.state === "ready" ? h("span", { class: "mono faint" }, extVer && hostVer && extVer !== hostVer ? `${extVer} · host ${hostVer}` : hostVer || extVer) : null
   root.replaceChildren(
     h("header", { class: "top" }, h("span", { class: "logo" }, svg(ICONS.deadbolt)), h("h1", { class: "brand" }, "Deadbolt"), pill(status), settingsButton()),
     record.bar,

@@ -271,7 +271,7 @@ export class ProviderChain {
         if (!roles.length || roles.some((r) => ![...IDENTIFIER_ROLES, "password", "otp"].includes(r)) ||
             roles.some((r) => s.filled.has(r) && (!IDENTIFIER_ROLES.includes(r) || s.filled.has("password")))) return this.end(s)
         const accounts = (await this.host.send({ type: "list", origin: target.origin })).accounts
-        const matches = namedBy(accounts, s.username).filter((a) => (!s.ref || a.ref === s.ref) && a.urls.some((u) => exactSignInOrigin(u, target.origin)))
+        const matches = namedBy(accounts, s.username).filter((a) => (!s.ref || a.ref === s.ref) && a.urls.some((u) => savedAtProvider(s.provider, u)))
         if (matches.length !== 1) return this.end(s)
         const account = matches[0]
         if (roles.includes("password") && !account.hasPassword || roles.includes("otp") && (!account.hasTotp || (await flowFor(siteOf(new URL(target.origin).hostname)!))?.code !== true)) return this.end(s)
