@@ -11,6 +11,7 @@ const frame = () => pageSender({ frameId: 2, documentId: "login-doc", url: `${or
 const boxes = [{ left: 10, top: 10, right: 210, bottom: 60 }]
 const noForm = { ok: false, message: "No login form to fill on this page." }
 const reload = { ok: false, message: "Reload this page to fill with Deadbolt." }
+const notShown = { ok: false, message: "That login form isn't fully visible. Nothing was filled." }
 
 beforeEach(() => {
   fake = installChrome()
@@ -123,4 +124,54 @@ test("a non-fillable top page never gets a reload prompt", async () => {
   fake.frames["1:0"].url = "about:blank"
   fake.answer = () => null
   expect(await autofill.popupFill(1, ACCOUNTS[0].ref)).toEqual(noForm)
+})
+
+test.each(["https://chromewebstore.google.com/detail/x", "https://chrome.google.com/webstore/detail/x"])("an unscriptable store page gets no reload prompt: %s", async (url) => {
+  fake.frames["1:0"].url = url
+  fake.answer = () => { throw new Error("Could not establish connection. Receiving end does not exist.") }
+  expect(await autofill.popupFill(1, ACCOUNTS[0].ref)).toEqual(noForm)
+  expect(fake.delivered).toEqual([])
+})
+
+test("errored top documents and subframes are not asked to report", async () => {
+  fake.frames["1:0"].errorOccurred = true
+  fake.answer = () => { throw new Error("Could not establish connection. Receiving end does not exist.") }
+  expect(await autofill.popupFill(1, ACCOUNTS[0].ref)).toEqual(noForm)
+  expect(fake.delivered).toEqual([])
+  fake.frames["1:0"].errorOccurred = false
+  fake.frames["1:2"].errorOccurred = true
+  fake.answer = () => true
+  expect(await autofill.popupFill(1, ACCOUNTS[0].ref)).toEqual(noForm)
+  expect(fake.delivered.map((d) => d.options)).toEqual([{ documentId: "top-doc" }])
+})
+
+test("a closed port or a document navigating mid-report gets no reload prompt", async () => {
+  fake.answer = () => { throw new Error("The message port closed before a response was received.") }
+  expect(await autofill.popupFill(1, ACCOUNTS[0].ref)).toEqual(noForm)
+  fake.answer = (_, doc) => {
+    const info = Object.values(fake.frames).find((f) => f.documentId === doc)!
+    info.documentId = `${doc}-next`
+    throw new Error("Could not establish connection. Receiving end does not exist.")
+  }
+  expect(await autofill.popupFill(1, ACCOUNTS[0].ref)).toEqual(noForm)
+})
+
+test("report timeouts get no reload prompt", async () => {
+  fake.answer = () => new Promise(() => {})
+  expect(await autofill.popupFill(1, ACCOUNTS[0].ref)).toEqual(noForm)
+})
+
+test("a detached cached iframe is forgotten before choosing a form", async () => {
+  await autofill.page(frame(), "login", ["email", "password"], 7)
+  delete fake.frames["1:2"]
+  expect(await autofill.popupFill(1, ACCOUNTS[0].ref)).toEqual(noForm)
+  expect(host.requests.filter((r) => r.type === "fill")).toEqual([])
+})
+
+test("a blocked visibility hold asks the host for no plaintext credentials", async () => {
+  const answer = fake.answer
+  fake.answer = (m, doc) => m.type === "db:hold" ? false : answer(m, doc)
+  expect(await autofill.popupFill(1, ACCOUNTS[0].ref)).toEqual(notShown)
+  expect(host.requests.filter((r) => r.type === "fill")).toEqual([])
+  expect(fake.delivered.filter((d) => d.message.type === "db:approve")).toEqual([])
 })

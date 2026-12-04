@@ -4111,9 +4111,16 @@ async function frameLogins() {
         }
         await until("the worker version is known", () => version || null)
         await run.worker.evaluate(() => { (globalThis as unknown as { __popupWake?: boolean }).__popupWake = true })
-        await cdp.send("ServiceWorker.stopWorker", { versionId: version })
+        const stopping = version
+        version = ""
+        await cdp.send("ServiceWorker.stopWorker", { versionId: stopping })
         const p = await popup(run, `${top}/apple/login`)
-        run.worker = run.context.serviceWorkers().filter((w) => w.url().startsWith(`chrome-extension://${ID}/`)).at(-1)!
+        const restarted = await until("the restarted worker target is ready", async () => {
+          const worker = run.context.serviceWorkers().filter((w) => w.url().startsWith(`chrome-extension://${ID}/`)).at(-1)
+          return worker && version && await worker.evaluate(() => (globalThis as unknown as { __popupWake?: boolean }).__popupWake !== true).catch(() => false) ? worker : null
+        })
+        if (!restarted) return
+        run.worker = restarted
         check(await run.worker.evaluate(() => (globalThis as unknown as { __popupWake?: boolean }).__popupWake !== true), `the ${step} step starts with a fresh worker global`)
         const fill = p.locator("button", { hasText: "Fill" }).first()
         await fill.waitFor()

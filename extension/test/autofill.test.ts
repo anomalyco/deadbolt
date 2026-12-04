@@ -481,7 +481,7 @@ describe("filling from the popup", () => {
   test("not after the reporting document went away", async () => {
     await autofill.page(pageSender(), "login", ["email", "password"], 4)
     fake.frames["1:0"] = { url: "https://www.example.com/login", documentId: "new-doc" }
-    expect(await autofill.popupFill(1, ACCOUNTS[1].ref)).toEqual({ ok: false, message: "The page changed. Try again." })
+    expect(await autofill.popupFill(1, ACCOUNTS[1].ref)).toEqual({ ok: false, message: "No login form to fill on this page." })
     expect(delivered("db:fill")).toEqual([])
   })
 

@@ -73,38 +73,56 @@ export async function sendToFrame<T = unknown>(target: FrameTarget, message: ToC
 
 /** Refresh reports after a worker wake, including login widgets below a form-less top page.
  * These requests discover forms; only page()'s browser-authenticated sender may report one.
- * Null means there is no fillable top document; false means no content script answered.
+ * Return the top document, null for an unfillable/unscriptable page, or false
+ * only when a current document is missing its content script and none answered.
  */
-export async function refreshReports(tabId: number): Promise<boolean | null> {
+export async function refreshReports(tabId: number, known?: Map<number, { documentId: string }>): Promise<FrameTarget | false | null> {
   const { target: top, url } = await topTarget(tabId)
   if (!top || !url) return null
+  if (url.hostname === "chromewebstore.google.com" || (url.hostname === "chrome.google.com" && url.pathname.startsWith("/webstore"))) return null
   const frames = await chrome.webNavigation.getAllFrames({ tabId }).catch(() => null)
+  if (frames && known) {
+    const live = new Set(frames.flatMap((f) => (f.documentId ? [f.documentId] : [])))
+    for (const [id, p] of known) if (!live.has(p.documentId)) known.delete(id)
+  }
+  if (frames?.find((f) => f.frameId === 0)?.errorOccurred) return null
   const targets = [top]
   for (const frame of frames ?? []) {
-    if (frame.frameId === 0 || !frame.documentId) continue
+    if (frame.frameId === 0 || !frame.documentId || frame.errorOccurred) continue
     try {
       const frameUrl = new URL(frame.url)
       if (!fillableOrigin(frameUrl) || !sameSite(frameUrl, url)) continue
       targets.push({ tabId, frameId: frame.frameId, documentId: frame.documentId, origin: frameUrl.origin })
     } catch { /* A non-web frame cannot report a login. */ }
   }
-  const replies = await Promise.all(targets.map(async (target) => {
+  type State = "answered" | "missing" | "skipped"
+  const states = await Promise.all(targets.map(async (target): Promise<State> => {
     let timer: ReturnType<typeof setTimeout> | undefined
+    const current = async () => {
+      const frame = await chrome.webNavigation.getFrame({ tabId, frameId: target.frameId }).catch(() => null)
+      return frame?.documentId === target.documentId && !frame.errorOccurred && new URL(frame.url).origin === target.origin
+    }
     try {
-      return await Promise.race([
+      return await Promise.race<State>([
         (async () => {
-          if (target.frameId !== 0 && !(await sameSiteTop(target))) return null
-          return sendToFrame(target, { type: "db:report" })
+          if (target.frameId !== 0 && !(await sameSiteTop(target))) return "skipped"
+          if (!(await current())) return "skipped"
+          try {
+            const reply = await chrome.tabs.sendMessage(tabId, { type: "db:report" }, { documentId: target.documentId })
+            return reply != null && (await current()) ? "answered" : "skipped"
+          } catch (err) {
+            return /Receiving end does not exist/i.test(String(err)) && (await current()) ? "missing" : "skipped"
+          }
         })(),
-        new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), 2000) }),
+        new Promise<State>((resolve) => { timer = setTimeout(() => resolve("skipped"), 2000) }),
       ])
     } catch {
-      return null
+      return "skipped"
     } finally {
       clearTimeout(timer)
     }
   }))
-  return replies.some((reply) => reply !== null)
+  return !states.includes("answered") && states.includes("missing") ? false : top
 }
 
 /**

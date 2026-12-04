@@ -1144,19 +1144,20 @@ export class Autofill {
   private async fillFromPopup(tabId: number, ref: string): Promise<PickReply> {
     // The worker may have just woken with no reports, or the page changed
     // steps without navigating. Ask the top page and its same-site frames.
-    if ((await refreshReports(tabId)) === false) return { ok: false, message: "Reload this page to fill with Deadbolt." }
+    const top = await refreshReports(tabId, this.pages.get(tabId))
+    if (top === false) return { ok: false, message: "Reload this page to fill with Deadbolt." }
     const forms = [...(this.pages.get(tabId)?.values() ?? [])].filter((p) => p.kind && p.kind !== "reset" && p.roles.length)
     let page = forms.find((p) => p.frameId === 0)
     let framed: Approved | undefined
     if (!page) {
       if (!forms.length) return { ok: false, message: "No login form to fill on this page." }
-      const seen = await Promise.all(forms.map(async (p) => {
+      const seen = await this.measured(tabId, () => Promise.all(forms.map(async (p) => {
         if (!(await sameSiteTop(p))) return null
         // Floating labels need the frame's visibility reading. If another
         // field is covered, the original per-field check may still approve
         // the visible subset; it must pass its own IO reading, labels too.
         return (await shownInPage(p, p.form, true)) ?? shownInPage(p, p.form)
-      }))
+      })), [])
       const visible = forms.flatMap((p, i) => (seen[i] ? [{ page: p, approved: seen[i] }] : []))
       if (visible.length > 1) return { ok: false, message: "There's more than one login form here. Nothing was filled." }
       if (!visible[0]) return { ok: false, message: NOT_SHOWN }
