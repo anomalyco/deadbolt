@@ -48,7 +48,10 @@ const pages = new TopPages({
   visited: (tabId, url) => saver.navigated(tabId, url),
 })
 providers.submitIdentifier = (target, username, form, signal) => autofill.submitIdentifier(target, username, form, signal)
-providers.onStart = (tabId) => { void autofill.stopAutomatic(tabId) }
+providers.onStart = (tabId) => {
+  sso.forgetTab(tabId)
+  void autofill.stopAutomatic(tabId)
+}
 saver.formFrames = (tabId) => forms.reported(tabId)
 saver.formFilledFrom = (tabId) => forms.filledFrom(tabId)
 saver.signedIn = (tabId, site) => {

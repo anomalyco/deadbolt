@@ -42,6 +42,12 @@ export class Unlocker {
     })
   }
 
+  /** Whether an unlock prompt is still active within its wait window (optionally for one menu token). */
+  waiting(token?: string): boolean {
+    if (this.pending && Date.now() - this.pending.at > UNLOCK_WAIT_MS) this.pending = null
+    return this.pending !== null && (token === undefined || this.pending.token === token)
+  }
+
   /** Asks the host to unlock for the menu `target`, deduplicating concurrent clicks on the same token. */
   async prompt(target: Omit<PendingUnlock, "at">): Promise<UnlockReply> {
     if (!this.host.capabilities.includes("unlock-prompt")) return { ok: false, message: "Unlock Deadbolt in its app, then come back." }

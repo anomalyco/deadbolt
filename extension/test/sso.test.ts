@@ -242,3 +242,29 @@ test.each([1, 2])("a provider chain taking over tab %s revokes an in-flight popu
   expect(saver.pending(1)).toBeUndefined()
   expect(fake.delivered.some((d) => d.message.type === "db:surface")).toBe(false)
 })
+
+test("settling on the provider's own site clears the attempt so a later external link is not misattributed", async () => {
+  sso.navigated({ tabId: 1, frameId: 0, url, transitionType: "link" })
+  const gmail = "https://mail.google.com"
+  fake.frames["1:0"] = { url: `${gmail}/mail/u/0`, documentId: "gmail-doc" }
+  await sso.settled(pageSender({ url: `${gmail}/mail/u/0`, origin: gmail, documentId: "gmail-doc" }))
+  expect(saver.pending(1)).toBeUndefined()
+  // Clicking an ordinary link out of Gmail to an already-signed-in external site must not offer Google SSO.
+  home()
+  await sso.settled(appSender())
+  expect(saver.pending(1)).toBeUndefined()
+  expect(fake.delivered.some((d) => d.message.type === "db:surface")).toBe(false)
+})
+
+test("closing a popup while a provider chain owns the opener does not copy a stale manual attempt", async () => {
+  let chainTab: number | undefined
+  sso = new ManualSso(host.host, { active: (tab) => tab === chainTab }, saver, () => now)
+  sso.opened({ sourceTabId: 1, tabId: 2, url })
+  chainTab = 1
+  sso.closed(2)
+  chainTab = undefined
+  home()
+  await sso.settled(appSender())
+  expect(saver.pending(1)).toBeUndefined()
+  expect(fake.delivered.some((d) => d.message.type === "db:surface")).toBe(false)
+})

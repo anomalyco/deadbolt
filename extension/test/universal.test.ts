@@ -5,6 +5,7 @@ import { Autofill } from "../src/bg/autofill"
 import { Passkeys } from "../src/bg/passkeys"
 import { ProviderChain } from "../src/bg/provider-chain"
 import { SignInWith } from "../src/bg/signinwith"
+import { UNLOCK_WAIT_MS } from "../src/bg/unlock"
 import { UniversalSignIn } from "../src/bg/universal"
 import type { RequestBody } from "../src/protocol"
 import { ACCOUNTS, fakeHost, installChrome, pageSender, menuSender, settle, SITE, type FakeChrome, type FakeHost } from "./chrome"
@@ -272,4 +273,44 @@ test("closing an unprompted locked offer during disconnect preserves its ready r
   host.setStatus({ state: "ready", version: "1" })
   await settle()
   expect(fake.delivered.some((d) => d.message.type === "db:signin-retry")).toBe(true)
+})
+
+test("closing a locked corner offer or letting its unlock prompt expire clears busy()", async () => {
+  host.host.capabilities.push("unlock-prompt")
+  host.setStatus({ state: "locked" })
+  report = { ...SIGNED_OUT, loginRoute: true }
+  await universal.check(pageSender())
+  const token = fake.delivered.find((d) => d.message.type === "db:signin-offer")!.message.token as string
+  await universal.load(token, menuSender(), SITE)
+  expect(await universal.menuUnlock(token, menuSender())).toMatchObject({ ok: true })
+  expect(universal.busy()).toBe(true)
+  // Closing the menu via page Escape/focus clears the pending unlock wait.
+  universal.closed(token, pageSender(), true)
+  expect(universal.unlocker.pending).toBeNull()
+  expect(universal.busy()).toBe(false)
+  // An ignored/expired unlock prompt also drops out of busy() and disconnect protection.
+  host.setStatus({ state: "ready", version: "1" })
+  await settle()
+  host.setStatus({ state: "locked" })
+  fake.session = {}
+  await universal.check(pageSender())
+  const second = fake.delivered.filter((d) => d.message.type === "db:signin-offer").at(-1)!.message.token as string
+  await universal.load(second, menuSender(), SITE)
+  expect(await universal.menuUnlock(second, menuSender())).toMatchObject({ ok: true })
+  universal.unlocker.pending!.at = Date.now() - UNLOCK_WAIT_MS - 1
+  expect(universal.busy()).toBe(false)
+  expect(universal.unlocker.pending).toBeNull()
+})
+
+test("a failed list RPC during locked-offer unlock closes cleanly without flashing empty accounts", async () => {
+  host.host.capabilities.push("unlock-prompt")
+  host.setStatus({ state: "locked" })
+  report = { ...SIGNED_OUT, loginRoute: true }
+  await universal.check(pageSender())
+  const token = fake.delivered.find((d) => d.message.type === "db:signin-offer")!.message.token as string
+  host.host.send = (async () => { throw new HostError("disconnected", "busy") }) as typeof host.host.send
+  host.setStatus({ state: "ready", version: "1" })
+  await settle()
+  expect(universal.owns(token)).toBe(false)
+  expect(await universal.load(token, menuSender(), SITE)).toBeNull()
 })
