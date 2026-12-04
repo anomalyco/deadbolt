@@ -1982,6 +1982,9 @@ async function savedInPage(scheme: Scheme) {
     surface = await saveSurface(page)
     if (surface) {
       await Bun.sleep(500)
+      // The pointer still rests where the last offer's row was, and this one
+      // came in under it: that's no approach (see menu/offer.ts real). Away, then back.
+      await page.mouse.move(40, 400)
       await surface.locator(".offer-row").hover()
       await until("it opens on approach", async () => (await frameBox(surface!)).height > 60)
       await settled(surface)
