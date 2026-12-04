@@ -196,3 +196,49 @@ test("a failed relying-party list leaves the manual save retryable", async () =>
   expect(await saver.offerSignInLink(target, provider("google"), google, () => true)).toBe(false)
   expect(saver.pending(1)).toBeUndefined()
 })
+
+test.each(["provider lookup", "save lookup"])("OAuth popup closing during %s preserves the opener's offer and consumes the attempt", async (phase) => {
+  sso.opened({ sourceTabId: 1, tabId: 2, url })
+  home()
+  let entered!: () => void, release!: () => void
+  const blocked = new Promise<void>((resolve) => { entered = resolve })
+  const wait = new Promise<void>((resolve) => { release = resolve })
+  const send = host.host.send.bind(host.host)
+  let queries = 0
+  host.host.send = (async (req: RequestBody) => {
+    if (req.type === "list") {
+      queries++
+      if ((req.origin === app) === (phase === "save lookup")) { entered(); await wait }
+    }
+    return send(req)
+  }) as typeof host.host.send
+  const settling = sso.settled(appSender())
+  await blocked
+  sso.closed(2)
+  release()
+  await settling
+  expect(saver.pending(1)?.what).toBe("signin")
+  expect(fake.delivered.some((d) => d.tabId === 1 && d.message.type === "db:surface")).toBe(true)
+  const before = queries
+  await sso.settled(appSender())
+  expect(queries).toBe(before)
+})
+
+test.each([1, 2])("a provider chain taking over tab %s revokes an in-flight popup attempt", async (tabId) => {
+  let chainTab: number | undefined
+  sso = new ManualSso(host.host, { active: (tab) => tab === chainTab }, saver, () => now)
+  sso.opened({ sourceTabId: 1, tabId: 2, url })
+  home()
+  let entered!: () => void, release!: () => void
+  const blocked = new Promise<void>((resolve) => { entered = resolve })
+  const wait = new Promise<void>((resolve) => { release = resolve })
+  const send = host.host.send.bind(host.host)
+  host.host.send = (async (req: RequestBody) => { entered(); await wait; return send(req) }) as typeof host.host.send
+  const settling = sso.settled(appSender())
+  await blocked
+  chainTab = tabId
+  release()
+  await settling
+  expect(saver.pending(1)).toBeUndefined()
+  expect(fake.delivered.some((d) => d.message.type === "db:surface")).toBe(false)
+})

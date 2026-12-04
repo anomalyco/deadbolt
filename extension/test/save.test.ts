@@ -1,8 +1,9 @@
 import { beforeEach, describe, expect, spyOn, test } from "bun:test"
 import { HostError } from "../src/bg/backend"
 import { cardPlan, cleanCard, cleanFacts, identityPlan, judge, NEVER_KEY, NOT_NOW_MS, Saver, type Trust } from "../src/bg/save"
+import { provider } from "../src/signin"
 import type { RequestBody } from "../src/protocol"
-import { CARDS, fakeHost, HOME_REF, HOME_VALUES, installChrome, menuSender, NO_FACTS, pageSender, SITE, VISA_REF, type FakeChrome, type FakeHost } from "./chrome"
+import { ACCOUNTS, CARDS, fakeHost, HOME_REF, HOME_VALUES, installChrome, menuSender, NO_FACTS, pageSender, SITE, VISA_REF, type FakeChrome, type FakeHost } from "./chrome"
 
 let fake: FakeChrome
 let host: FakeHost
@@ -1286,3 +1287,19 @@ describe("what a form save offers", () => {
 
 /** Lets timers and promises run for a moment. */
 const settleTimers = () => Bun.sleep(5)
+
+test.each(["https://example.com", "example.com", "https://other.test"])("a provider link at %s suppresses only same-site duplicate sign-in offers", async (savedUrl) => {
+  const origin = "https://app.example.com"
+  const target = { tabId: 1, frameId: 0, documentId: "top-doc", origin }
+  fake.frames["1:0"] = { url: origin, documentId: target.documentId }
+  const account = { ...ACCOUNTS[0], username: "alex@gmail.com", urls: ["https://google.com"] }
+  host.host.send = (async () => ({
+    type: "list", site: "example.com",
+    accounts: [{ ...ACCOUNTS[0], hasPassword: false, urls: [savedUrl], signIn: { provider: "google", account: " ALEX@gmail.com " } }],
+  })) as typeof host.host.send
+  expect(await saver.offerSignInLink(target, provider("google"), account, () => true)).toBe(true)
+  const duplicate = savedUrl !== "https://other.test"
+  expect(saver.pending(1)?.what).toBe(duplicate ? undefined : "signin")
+  expect(fake.delivered.some((d) => d.message.type === "db:surface")).toBe(!duplicate)
+  saver.forgetAll()
+})

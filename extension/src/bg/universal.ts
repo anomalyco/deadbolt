@@ -37,15 +37,26 @@ export class UniversalSignIn {
   private lockedShown = new Set<string>()
   readonly unlocker: Unlocker
   constructor(private host: VaultBackend, private autofill: Autofill, private occupied: (tab: number) => boolean, private providers: ProviderChain) {
-    this.unlocker = new Unlocker(host, (p) => this.resumeUnlock(p, true))
     host.onChange((status) => {
       this.lists.clear()
       this.nothing.clear()
-      if (status.state !== "ready") { void this.closeAll(); return }
+      if (status.state !== "ready") {
+        for (const [token, o] of this.offers) {
+          if (o.locked && (status.state === "locked" || this.unlocker.pending?.token === token)) continue
+          o.cancelled = true
+          this.providers.stop(o.tabId)
+          this.offers.delete(token)
+          void sendToFrame(o, { type: "db:close-menu", token })
+        }
+        return
+      }
+      this.lockedShown.clear()
       for (const target of this.waitingTabs.values()) void sendToFrame(target, { type: "db:signin-retry" })
       this.waitingTabs.clear()
       for (const [token, o] of this.offers) if (o.locked) void this.resumeUnlock({ token, tabId: o.tabId, at: Date.now() })
     })
+    // Refresh the offer before Unlocker resumes the menu that requested focus.
+    this.unlocker = new Unlocker(host, (p) => this.resumeUnlock(p, true))
     chrome.storage.onChanged?.addListener((changes, area) => {
       if (area !== "local" || !(SIGNIN_SETTING in changes)) return
       this.on = undefined
@@ -288,7 +299,10 @@ export class UniversalSignIn {
       this.lockedShown.add(site)
       const token = crypto.randomUUID()
       this.offers.set(token, { ...target, at: Date.now(), accounts: [], providers: cleanProviders(facts.providers), locked: true })
-      if (!await sendToFrame(target, { type: "db:signin-offer", token })) this.offers.delete(token)
+      if (!await sendToFrame(target, { type: "db:signin-offer", token })) {
+        this.offers.delete(token)
+        this.lockedShown.delete(site)
+      }
     } finally { this.checking.delete(target.tabId) }
   }
 
