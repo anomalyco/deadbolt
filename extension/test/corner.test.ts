@@ -7,7 +7,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:tes
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { MENU_CHROME, MENU_ROW, RADIUS, SIGNIN_GUESS } from "../src/content/inline/dom"
-import { CORNER_WIDTH, dismissButton, foldPick, NOT_NOW, type DismissHost, type FoldHost } from "../src/menu/corner"
+import { CORNER_WIDTH, dismissButton, foldPick, LISTED_HEIGHT, NOT_NOW, type DismissHost, type FoldHost } from "../src/menu/corner"
+import { foldInto, onFoldEnd, onFoldPlan } from "../src/menu/fold-view"
 import { createPillController } from "../src/menu/pill"
 import type { PickReply } from "../src/messages"
 
@@ -38,13 +39,20 @@ describe("the shell's sizes", () => {
   test("listed, it's three rows tall whatever the count", () => {
     const list = rule(".universal.expanded .list")
     expect(px(list, "height")).toBe(3 * MENU_ROW + 2 * px(rule(".list"), "padding"))
+    expect(px(list, "height")).toBe(LISTED_HEIGHT)
     expect(list).toContain("max-height: none")
   })
 
-  test("it keeps the shell's band and tray: nothing of them is hidden or restyled", () => {
+  test("it keeps the shell's band and tray: nothing of them is hidden or restyled, only laid out to fill the frame", () => {
     expect(css).not.toMatch(/\.universal \.band \{[^}]*display: none/)
-    expect(css).not.toMatch(/\.universal \{/)
-    for (const part of [".tray", ".list", ".highlight", ".row"]) expect(css).not.toContain(`.universal ${part} {`)
+    for (const part of [".highlight", ".row"]) expect(css).not.toContain(`.universal ${part} {`)
+    // The shell fills its frame as it springs: only how it's laid out changes, never how it looks.
+    const layout = /^\s*(display: flex|flex: [^;]+|flex-direction: column|height: 100%|min-height: 0|max-height: none);$/
+    for (const selector of [".surface.universal", ".surface.universal > .band,\n.surface.universal .foot", ".surface.universal .tray", ".surface.universal .list"]) {
+      const decls = rule(selector).split("\n").filter((l) => l.trim())
+      expect(decls.length).toBeGreaterThan(0)
+      for (const d of decls) expect(d).toMatch(layout)
+    }
   })
 
   test("the × and the chevron under it share one centre line, 23px in from the shell's edge", () => {
@@ -61,8 +69,8 @@ describe("the shell's sizes", () => {
     expect([px(x, "width"), px(x, "height"), px(x, "border-radius")]).toEqual([20, 20, 6])
   })
 
-  test("folding into its pill, the band's end goes at once: the pill's name comes in right there", () => {
-    expect(rule(".universal.folded .band .site,\n.universal.folded .signin-dismiss")).toContain("visibility: hidden")
+  test("folding into its pill, nothing in the band is cut at once: it fades with the shell (menu/fold-view.ts)", () => {
+    expect(css).not.toMatch(/\.universal\.folded[^{]*\{[^}]*visibility: hidden/)
   })
 
   test("the ×'s lit state is the frame's own word, not :hover, and Tab skips it for the list", () => {
@@ -212,44 +220,64 @@ describe("a pick from the corner offer", () => {
   let surface: HTMLElement
   let tile: HTMLElement
   let log: string[] = []
+  /** What the frame told the content script over its channel. */
+  let said: string[] = []
   let answer: (reply: PickReply | null) => void = () => {}
   const sendPick = () => new Promise<PickReply | null>((r) => (answer = r))
-  /** The pill controller itself (menu/pill.ts), with the menu's part of the pick written down. */
+  /** The pill controller itself (menu/pill.ts) and the fold (menu/fold-view.ts), with the menu's part of the pick written down. */
   const host = (): FoldHost => {
     const entries = log
     const note = (what: string) => () => void entries.push(what)
-    const pill = createPillController({ surface, setMode: (mode) => void entries.push(`mode ${mode}`), report: note("report"), done: note("done"), relax: note("relax") })
-    return { ...pill, idle: note("idle"), relax: note("relax"), announce: (t) => void entries.push(`announce ${t}`), say: (t) => void entries.push(`say ${t}`), done: note("done") }
+    const setMode = (mode: string) => void entries.push(`mode ${mode}`)
+    const pill = createPillController({ surface, setMode, report: note("report"), done: note("done"), relax: note("relax") })
+    const port = { postMessage: (m: { type: string }) => void said.push(m.type) } as unknown as MessagePort
+    const view = { surface, stage: document.getElementById("stage")!, setMode, report: note("report"), port: () => port }
+    const row = surface.querySelector<HTMLElement>(".row")!
+    return { ...pill, fold: (t, name) => foldInto(view, row, t, name), idle: note("idle"), relax: note("relax"), announce: (t) => void entries.push(`announce ${t}`), say: (t) => void entries.push(`say ${t}`), done: note("done") }
   }
   const pill = () => document.querySelector<HTMLElement>(".pill")!
   const ring = () => document.querySelector(".ring, .ring-track, .ring-spin, .ring-comet")
+  const box = (left: number, top: number, width: number, height: number) => ({ left, top, width, height })
+  /** The content script's plan: the offer, its pill in the same corner, and the still box round both. */
+  const plan = { menu: box(588, 12, 300, 81), chip: box(818, 12, 70, 26), union: box(564, 0, 336, 117), reduced: false }
 
   beforeEach(() => {
-    document.body.innerHTML = `<main id="surface" class="surface universal"><header class="band"><span class="site">acme.test</span><button class="signin-dismiss"></button></header><div class="tray"><button class="row"><span class="avatar">A</span><span class="title">Sign in as alex</span></button></div></main>`
+    document.body.innerHTML = `<div id="stage"><main id="surface" class="surface universal"><header class="band"><span class="site">acme.test</span><button class="signin-dismiss"></button></header><div class="tray"><button class="row"><span class="avatar">A</span><span class="text"><span class="title">Sign in as alex</span></span></button></div></main></div>`
     surface = document.getElementById("surface")!
     tile = surface.querySelector(".avatar")!
     log = []
+    said = []
   })
 
-  test("folds into a pill of its tile and its name, waits out the fold, then lights its rim and opens its check with no ring", async () => {
+  test("folds into a pill of its tile and its name on one clock, then lights its rim and opens its check with no ring", async () => {
     const picked = foldPick(host(), tile, "Acme", sendPick)
-    expect(surface.classList.contains("folded")).toBe(true)
+    // Nothing is cut at once: the pill waits, unseen, for the content script to hold still for the fold.
+    expect(surface.classList.contains("folded")).toBe(false)
     expect(log).toEqual(["mode pill", "report"])
+    expect(said).toEqual(["db:curtain-lift"])
+    expect(pill().classList.contains("waiting")).toBe(true)
     expect(pill().querySelector(".pill-label")?.textContent).toBe("Acme")
+    // The plan comes: the tile and the name travel, drawn here, and the frame says it's ready.
+    onFoldPlan(plan)
+    expect(said).toContain("db:curtain-ready")
+    expect(tile.parentElement?.className).toBe("fold-travel")
+    expect(document.querySelector(".fold-ground")).not.toBeNull()
+    expect(surface.querySelector<HTMLElement>(".title")?.style.visibility).toBe("hidden")
     expect(ring()).toBeNull()
-    // The frame is on its way to the pill: the tile has travelled into it.
-    await sleep(200)
-    expect(tile.parentElement).toBe(pill())
-    expect(tile.children.length).toBe(0)
-    expect(ring()).toBeNull()
-    expect(pill().classList.contains("ok")).toBe(false)
-    // A fast answer frees the list right away, but waits out the fold before lighting the rim.
+    // A fast answer frees the list right away, but waits for the landing before lighting the rim.
     answer({ ok: true })
     await sleep(20)
     expect(log).toContain("idle")
     expect(surface.querySelector(".pill-glow")).toBeNull()
     expect(pill().classList.contains("ok")).toBe(false)
+    // Landed: the pill is laid out as one, on the folded shell.
+    onFoldEnd()
     await picked
+    expect(tile.parentElement).toBe(pill())
+    expect(tile.style.position).toBe("")
+    expect(pill().classList.contains("waiting")).toBe(false)
+    expect(surface.classList.contains("folded")).toBe(true)
+    expect(document.querySelector(".fold-ground, .fold-travel")).toBeNull()
     // Now the fold has landed: its rim lights and the check comes with the frame's width.
     expect(surface.querySelector(".pill-glow:not(.failed)")).not.toBeNull()
     expect(log).toContain("announce Continuing sign-in")
@@ -260,12 +288,13 @@ describe("a pick from the corner offer", () => {
     expect(log).not.toContain("done")
   })
 
-  test("a fill that didn't land waits out the fold too, then says so in the pill in red", async () => {
+  test("a fill that didn't land waits for the fold too, then says so in the pill in red", async () => {
     const picked = foldPick(host(), tile, "Acme", sendPick)
-    await sleep(200)
+    onFoldPlan(plan)
     answer({ ok: false, message: "The page changed. Nothing was filled." })
     await sleep(20)
     expect(surface.querySelector(".pill-glow")).toBeNull()
+    onFoldEnd()
     await picked
     expect(surface.querySelector(".pill-glow.failed")).not.toBeNull()
     expect(log).toContain("say The page changed. Nothing was filled.")
@@ -298,9 +327,18 @@ describe("a pick from the corner offer", () => {
     expect(log.some((l) => l.startsWith("announce") || l === "done")).toBe(false)
   })
 
+  test("with no plan from the content script it lands by itself, where it rests", async () => {
+    const picked = foldPick(host(), tile, "Acme", sendPick)
+    answer({ ok: true })
+    await picked
+    expect(tile.parentElement).toBe(pill())
+    expect(surface.classList.contains("folded")).toBe(true)
+  })
+
   test("a row with no tile folds into its name alone: no stand-in tile for a ring to turn round", async () => {
     const picked = foldPick(host(), null, "Acme", sendPick)
-    await sleep(200)
+    onFoldPlan(plan)
+    onFoldEnd()
     expect(pill().querySelector(".avatar")).toBeNull()
     expect(pill().querySelector(".pill-label")?.textContent).toBe("Acme")
     answer({ ok: true })

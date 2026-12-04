@@ -6,12 +6,18 @@
 
 import type { PickReply } from "../messages"
 import { h, svg } from "../ui/dom"
-import { MENU_MOTION, reducedMotion, REDUCED_FADE, rollLabel } from "../ui/motion"
+import { rollLabel } from "../ui/motion"
 import { FILLED_STAYS_MS } from "./offer"
 import { FAILED_STAYS_MS } from "./pill"
 
 /** The offer's width (content/inline/dom.ts SIGNIN_GUESS guesses the same before the frame says it). */
 export const CORNER_WIDTH = 300
+/**
+ * The listed accounts' height, whatever their count (three rows and the
+ * list's padding, menu.css .universal.expanded .list): it scrolls inside, so
+ * the frame's size says nothing of how many accounts there are.
+ */
+export const LISTED_HEIGHT = 3 * 46 + 2 * 3
 /** What the band says with the pointer on "Not now": what it does, and for how long. */
 export const NOT_NOW = "Not now · 30 min"
 /** The chevron's own stroke (menu/rows.ts CHEVRON), crossed. */
@@ -54,7 +60,8 @@ export function dismissButton(o: DismissHost): Dismiss {
   let checking = false
   const show = () => {
     el.classList.toggle("over", inside)
-    if (!o.busy() && !checking) rollLabel(o.caption, inside ? NOT_NOW : o.site())
+    // Right-aligned: the caption ends where the × begins, whichever words it says.
+    if (!o.busy() && !checking) rollLabel(o.caption, inside ? NOT_NOW : o.site(), { align: "right" })
   }
   const over = (on: boolean) => {
     if (inside === on) return
@@ -81,7 +88,8 @@ export function dismissButton(o: DismissHost): Dismiss {
 }
 
 export interface FoldHost {
-  fold(tile: HTMLElement | null, name: string): HTMLElement
+  /** Folds the offer into its pill: the pill's label, and when the fold has landed (menu/fold-view.ts). */
+  fold(tile: HTMLElement | null, name: string): { label: HTMLElement; landed: Promise<void> }
   land(ok: boolean): void
   settle(label: HTMLElement, text: string, ok: boolean): void
   /** The pick is answered: the list may load again (menu.ts idle). */
@@ -98,16 +106,14 @@ export interface FoldHost {
  * lights and its check draws in, or it says "Couldn't fill" in red.
  */
 export async function foldPick(o: FoldHost, tile: HTMLElement | null, name: string, sendPick: () => Promise<PickReply | null>) {
-  const foldedAt = performance.now()
-  const label = o.fold(tile, name)
+  const { label, landed } = o.fold(tile, name)
   // After the fold: its size is the content script's to hear before anything else.
   const reply = await sendPick()
   o.idle()
   // Gone under the pick (its page no longer qualifies): it leaves without a word.
   if (!reply || (!reply.ok && !reply.message)) return o.done()
   // Wait out the fold so the rim lights on the landed pill, never round the shell on the way.
-  const wait = foldedAt + (reducedMotion() ? REDUCED_FADE.duration : MENU_MOTION.frameMode * 1000) - performance.now()
-  if (wait > 0) await new Promise((r) => setTimeout(r, wait))
+  await landed
   if (!label.isConnected) return
   if (reply.ok) {
     o.land(true)

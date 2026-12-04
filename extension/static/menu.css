@@ -874,12 +874,56 @@ body[data-offer="dot"] .offer {
   color: var(--text);
 }
 
-/* A pick folds the offer into a pill in this same corner (menu/pill.ts fold):
-   the band's end is where the pill's name comes in, so it goes at once
-   instead of fading under it. */
-.universal.folded .band .site,
-.universal.folded .signin-dismiss {
-  visibility: hidden;
+/* It fills its frame, whatever size the frame is on its way to (menu.ts
+   cornerHeight says the size it needs), so its shell's corners and bottom
+   ride the frame's edge as it springs, never cut off flat by it. */
+html:has(.surface.universal),
+html:has(.surface.universal) body,
+html:has(.surface.universal) .stage {
+  height: 100%;
+}
+
+.surface.universal {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.surface.universal > .band,
+.surface.universal .foot {
+  flex: none;
+}
+
+.surface.universal .tray {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.surface.universal .list {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+}
+
+/* A pick folds it into its pill in this same corner (menu/fold-view.ts): the
+   shell's ground closes onto the pill and what goes into it travels there,
+   each placed frame by frame. */
+.fold-ground,
+.fold-travel {
+  position: fixed;
+  pointer-events: none;
+}
+
+.fold-travel {
+  inset: 0;
+}
+
+.fold-travel > * {
+  position: absolute;
+  margin: 0;
+  white-space: nowrap;
 }
 
 /* Listed, one fixed height whatever the count (three rows; it scrolls

@@ -4380,12 +4380,25 @@ async function signInOffer() {
     await settled(again)
     const fills = await fillCount(run)
     const row = (await again.locator("button.row").first().boundingBox())!
+    // Every state the pill goes through, as it changes: the landed pill may rest only a frame or two before its check opens.
+    await again.evaluate(() => {
+      const w = window as unknown as { __pill: Array<{ pill: string; rings: number }> }
+      w.__pill = []
+      const note = () => {
+        const pill = document.querySelector(".pill")?.className ?? ""
+        const rings = document.querySelectorAll(".ring, .ring-track, .ring-comet").length
+        const last = w.__pill.at(-1)
+        if (!last || last.pill !== pill || last.rings !== rings) w.__pill.push({ pill, rings })
+      }
+      new MutationObserver(note).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["class"] })
+      note()
+    })
     await page.mouse.click(row.x + 120, row.y + row.height / 2)
-    const seen: Array<{ pill: string; rings: number }> = []
+    let seen: Array<{ pill: string; rings: number }> = []
     const end = Date.now() + 5000
     while (Date.now() < end && extensionFrame(page, "menu.html")) {
-      const s = await again.evaluate(() => ({ pill: document.querySelector(".pill")?.className ?? "", rings: document.querySelectorAll(".ring, .ring-track, .ring-comet").length })).catch(() => null)
-      if (s) seen.push(s)
+      const s = await again.evaluate(() => (window as unknown as { __pill: Array<{ pill: string; rings: number }> }).__pill).catch(() => null)
+      if (s) seen = s
       await Bun.sleep(30)
     }
     const firstPlain = seen.findIndex((s) => s.pill === "pill")

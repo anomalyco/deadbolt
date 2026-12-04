@@ -15,15 +15,16 @@ import type { FieldRole, MenuLoadReply, MenuRefresh, PickReply, SignInReply, Sta
 import { provider as providerOf } from "./signin"
 import type { Account } from "./protocol"
 import { avatar, confirmPick, Dwell, Entry, h, icon, send, watchVisibility } from "./ui/dom"
-import type { CurtainPlan } from "./ui/curtain"
-import { animateTo, MENU_MOTION, reducedMotion, ROLL_CSS, spring, Spring, timing } from "./ui/motion"
+import type { CurtainPlan, FoldPlan } from "./ui/curtain"
+import { animateTo, epochNow, MENU_MOTION, reducedMotion, ROLL_CSS, spring, Spring, timing } from "./ui/motion"
 import { iconKey, onIconSettings, type StoredIcon } from "./ui/icon-store"
 import { chipLabelMax, onFold, pillBox, placePill, setPillGeometry } from "./ui/pill-frame"
 import { ring } from "./ui/ring"
 import { siteTile } from "./ui/site-icon"
 import { COLLAPSE_GRACE_MS, FILLED_STAYS_MS, renderOffer, REPLAY_MS, ROW, type OfferState } from "./menu/offer"
 import { badge, lift, onCurtain, onCurtainEnd, type LiftHost } from "./menu/curtain-view"
-import { CORNER_WIDTH, dismissButton, foldPick, type Dismiss } from "./menu/corner"
+import { CORNER_WIDTH, dismissButton, foldPick, LISTED_HEIGHT, type Dismiss } from "./menu/corner"
+import { foldInto, onFoldEnd, onFoldPlan } from "./menu/fold-view"
 import { createPillController, FAILED_STAYS_MS } from "./menu/pill"
 import { cardLine, CHEVRON, matches, notice, pillName, providerMark, type Row } from "./menu/rows"
 
@@ -181,7 +182,7 @@ function report(grow = 0) {
   // Nothing loaded yet: the band alone has a height now, but the page shows
   // the menu only once it has its rows, a notice or a message (see content/inline.ts reveal).
   if (mode === "accounts" && !rowsEl.childElementCount && foot.hidden) return
-  const height = Math.ceil(mode === "pill" ? pillBox.height : mode === "save" ? offerSize().height : surface.offsetHeight || surface.getBoundingClientRect().height)
+  const height = Math.ceil(mode === "pill" ? pillBox.height : mode === "save" ? offerSize().height : universal ? cornerHeight() : surface.offsetHeight || surface.getBoundingClientRect().height)
   const pill = document.querySelector<HTMLElement>(".pill")
   // The pill hugs its content: it is the whole pill, padding included.
   const offer = mode === "save" ? offerSize() : null
@@ -191,6 +192,21 @@ function report(grow = 0) {
   reported = key
   void send({ type: "db:menu-resize", token, height, ...(width ? { width } : {}), ...(mode === "pill" ? { mode } : {}) })
 }
+/**
+ * The corner offer's height: what its parts need, not what it is. It fills
+ * its frame (menu.css), so its shell's corners and bottom ride the frame's
+ * edge as the frame springs to this size, never cut off by it. Listed, the
+ * list is one fixed height; otherwise as tall as its rows still listed.
+ */
+function cornerHeight(): number {
+  const list = rowsEl.parentElement!
+  const box = getComputedStyle(list)
+  const rows = universalExpanded ? LISTED_HEIGHT : rowsEl.offsetHeight + parseFloat(box.paddingTop) + parseFloat(box.paddingBottom)
+  const footStyle = getComputedStyle(foot)
+  const footBlock = foot.hidden ? 0 : foot.offsetHeight + parseFloat(footStyle.marginTop) + parseFloat(footStyle.marginBottom)
+  return band.offsetHeight + rows + footBlock + parseFloat(getComputedStyle(surface).paddingBottom)
+}
+
 // A pill's size is said once per change (fold, settle), from where it will
 // end up: the frame resizing around it mustn't report it mid-animation and
 // pull the frame back.
@@ -570,7 +586,12 @@ async function pick(i: number) {
   // first, so a fast answer can't land on a list that hasn't moved yet.
   const sendPick = () => send<PickReply>("generate" in a ? { type: "db:menu-generate", token } : { type: "db:menu-pick", token, ref })
   // The corner offer folds into its pill; a field's list tucks under its field as the row becomes the chip.
-  if (universal || !rowEl) return foldPick({ fold, land, settle, idle, relax, announce, say, done }, tile, name, sendPick)
+  if (universal || !rowEl) {
+    // The corner offer folds on one clock in this frame (menu/fold-view.ts); a list whose row is gone, as the save offer does.
+    const folds = (t: HTMLElement | null, n: string) =>
+      rowEl ? foldInto(liftHost, rowEl, t, n) : { label: fold(t, n), landed: new Promise<void>((r) => setTimeout(r, reducedMotion() ? 180 : MENU_MOTION.frameMode * 1000)) }
+    return foldPick({ fold: folds, land, settle, idle, relax, announce, say, done }, tile, name, sendPick)
+  }
   const chip = lift(liftHost, rowEl, tile, name)
   // A fill that really waits (Touch ID, a slow host) shows it, once the chip
   // has landed and its values still haven't reached the page: a fast one
@@ -782,10 +803,35 @@ function expandUniversal() {
   if (universalExpanded || mode !== "accounts" || accounts.length < 2) return
   universalExpanded = true
   surface.classList.add("expanded")
-  rowsEl.replaceChildren(...accounts.map(row))
+  clearTimeout(unlisting)
+  // The top account stays where it is, its chevron going; the others come in
+  // under it as the frame grows over them, or come back if they were going.
+  const [top, ...rest] = Array.from(rowsEl.querySelectorAll<HTMLElement>("button.row"))
+  top?.removeAttribute("aria-description")
+  const more = top?.querySelector<HTMLElement>(".more")
+  if (more) animateTo(more, { opacity: "0" }, MENU_MOTION.rowOut, { fill: false })?.finished.then(() => more.remove(), () => {}) ?? more.remove()
+  const back = rest.length === accounts.length - 1
+  const rows = back ? rest : accounts.slice(1).map((a, i) => row(a, i + 1))
+  if (!back) rowsEl.append(...rows)
+  for (const r of rows) {
+    r.classList.remove("leaving")
+    r.style.position = r.style.top = r.style.left = r.style.right = r.style.pointerEvents = ""
+    animateTo(r, { opacity: "1" }, MENU_MOTION.rowIn, back ? {} : { from: { opacity: "0" } })
+  }
   highlight()
   dwell.moved(performance.now())
   report()
+}
+
+/** The rows going as the accounts fold back, till the frame has closed over them. */
+let unlisting: ReturnType<typeof setTimeout> | undefined
+
+/** "More accounts" at the top account's end, coming in where it rests. */
+function moreChevron(fade: boolean): HTMLElement {
+  const more = h("span", { class: "more", "aria-hidden": "true" })
+  more.innerHTML = CHEVRON
+  if (fade) animateTo(more, { opacity: "1" }, MENU_MOTION.rowIn, { from: { opacity: "0" }, fill: false })
+  return more
 }
 
 /** Back to the top account alone: the pointer left the list and nothing was picked. */
@@ -794,7 +840,29 @@ function collapseUniversal() {
   if (!universalExpanded || busy || mode !== "accounts" || (!pointerAway && surface.matches(":hover")) || surface.matches(":focus-within")) return
   universalExpanded = false
   surface.classList.remove("expanded")
-  showUniversal()
+  // The top account stays; the others fade where they are, out of the list's
+  // flow (so the frame's size comes back to one row) while the frame closes over them.
+  const [top, ...rest] = Array.from(rowsEl.querySelectorAll<HTMLElement>("button.row"))
+  for (const r of rest) {
+    const y = r.offsetTop
+    r.classList.add("leaving")
+    Object.assign(r.style, { position: "absolute", top: `${y}px`, left: "0", right: "0", pointerEvents: "none" })
+    animateTo(r, { opacity: "0" }, MENU_MOTION.rowOut)
+  }
+  rowsEl.parentElement?.scrollTo({ top: 0, behavior: reducedMotion() ? "auto" : "smooth" })
+  active = 0
+  highlightEl.hidden = true
+  if (top) {
+    // Its chevron comes back, or turns back if it was still going.
+    const more = top.querySelector<HTMLElement>(".more")
+    if (more) animateTo(more, { opacity: "1" }, MENU_MOTION.rowIn, { fill: false })
+    else top.append(moreChevron(true))
+    top.setAttribute("aria-description", "More accounts: press ↓")
+  }
+  clearTimeout(unlisting)
+  unlisting = setTimeout(() => {
+    for (const r of Array.from(rowsEl.querySelectorAll(".row.leaving"))) r.remove()
+  }, (MENU_MOTION.frameSize + 0.1) * 1000)
   dwell.moved(performance.now())
   report()
 }
@@ -875,9 +943,7 @@ function showUniversal() {
     active = 0
     const top = row(accounts[0], 0)
     if (accounts.length > 1) {
-      const more = h("span", { class: "more", "aria-hidden": "true" })
-      more.innerHTML = CHEVRON
-      top.append(more)
+      top.append(moreChevron(false))
       top.setAttribute("aria-description", "More accounts: press ↓")
       let resting: ReturnType<typeof setTimeout> | undefined
       let inside = false
@@ -1118,17 +1184,19 @@ async function claim(offered: string, origin: string, channel: MessagePort | und
         applyPillGeometry(data as Parameters<typeof setPillGeometry>[0])
         const origin = typeof data.origin === "string" ? data.origin : "top left"
         for (const el of [surface, ...Array.from(document.querySelectorAll<HTMLElement>(".pill"))].filter((e) => e.style.visibility !== "hidden")) {
-          // The surface grows from its corner by the field; a pill keeps its own
-          // (100% 0, menu.css .pill), so it never grows across the field from its far end.
-          if (!corner && el === surface) el.style.transformOrigin = origin
+          // The surface grows from its corner by the field, a corner offer from
+          // its own corner, in place, so nothing of it ever crosses the frame's
+          // edge; a pill keeps its own (100% 0, menu.css .pill), so it never grows
+          // across the field from its far end.
+          if (el === surface) el.style.transformOrigin = corner ? "100% 0" : origin
           if (corner && mode === "save" && getOfferState() === "compact") el.style.borderRadius = `${ROW / 2}px`
           const anim = el.animate(
             reducedMotion()
               ? [{ opacity: 0 }, { opacity: 1 }]
               : corner
                 ? [
-                    { opacity: 0, transform: "translate(17px, -17px)" },
-                    { opacity: 1, transform: "none" },
+                    { opacity: 0, transform: "scale(0.96)", filter: "blur(3px)" },
+                    { opacity: 1, transform: "none", filter: "none" },
                   ]
                 : [
                     { opacity: 0, transform: "scale(0.96)" },
@@ -1136,6 +1204,9 @@ async function claim(offered: string, origin: string, channel: MessagePort | und
                   ],
             timing(corner ? MENU_MOTION.openCorner : MENU_MOTION.open),
           )
+          // In step with the shadow the content script draws round it, from when it started.
+          const at = (data as { at?: unknown }).at
+          if (corner && typeof at === "number") anim.currentTime = Math.max(0, Math.min(epochNow() - at, Number(anim.effect?.getTiming().duration) || 0))
           if (corner && mode === "save") {
             const clear = () => { el.style.borderRadius = "" }
             anim.finished.then(clear, clear)
@@ -1157,7 +1228,11 @@ async function claim(offered: string, origin: string, channel: MessagePort | und
       } else if (data?.type === "db:fold" && mode === "pill") onFold(e.data as Parameters<typeof onFold>[0])
       else if (data?.type === "db:filling") filling = true
       else if (data?.type === "db:curtain" && mode === "pill") onCurtain((e.data as { plan: CurtainPlan }).plan)
-      else if (data?.type === "db:curtain-end") onCurtainEnd()
+      else if (data?.type === "db:fold-plan" && mode === "pill") onFoldPlan((e.data as { plan: FoldPlan }).plan)
+      else if (data?.type === "db:curtain-end") {
+        onCurtainEnd()
+        onFoldEnd()
+      }
       else if (data?.type === "db:filter" && typeof data.query === "string") narrow(data.query)
       // The pointer near the offer pauses its bar, as being on it does.
       else if (data?.type === "db:near") document.body.classList.toggle("near", data.near === true)

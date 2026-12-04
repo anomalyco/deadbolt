@@ -31,13 +31,13 @@ export interface LiftHost {
 
 /** How long a lifted chip waits for the content script's plan before it just lands. */
 const PLAN_WAITS_MS = 300
-/** The shell's shadow while it tucks (as SHADOW in content/inline/dom.ts, faded with the tuck). */
+/** The shell's shadow while it tucks or folds (SHADOW in content/inline/dom.ts, faded by `k`). */
 const dark = () => matchMedia("(prefers-color-scheme: dark)").matches
-function shellShadow(k: number): string {
+export function shellShadow(k: number): string {
   if (k <= 0.001) return "none"
   const a = (v: number) => (v * k).toFixed(3)
   return dark()
-    ? `0 0 0 0.5px rgba(255,255,255,${a(0.16)}), 0 4px 8px rgba(0,0,0,${a(0.3)}), 0 8px 16px rgba(0,0,0,${a(0.3)})`
+    ? `0 0 0 0.5px rgba(255,255,255,${a(0.16)}), 0 -0.5px 0 rgba(255,255,255,${a(0.06)}), 0 4px 8px rgba(0,0,0,${a(0.3)}), 0 8px 16px rgba(0,0,0,${a(0.3)})`
     : `0 0 0 0.5px rgba(0,0,0,${a(0.12)}), 0 4px 8px rgba(0,0,0,${a(0.08)}), 0 8px 16px rgba(0,0,0,${a(0.04)})`
 }
 /** The chip's own shadow while it travels: the floating elevation the frame takes over once it lands. */
