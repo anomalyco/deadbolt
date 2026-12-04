@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test } from "bun:test"
+import { beforeEach, describe, expect, spyOn, test } from "bun:test"
 import { HostError } from "../src/bg/backend"
 import { cardPlan, cleanCard, cleanFacts, identityPlan, judge, NEVER_KEY, NOT_NOW_MS, Saver, type Trust } from "../src/bg/save"
 import type { RequestBody } from "../src/protocol"
@@ -1049,23 +1049,32 @@ describe("cards and identities typed into a form", () => {
   const saveForm = () => requests("save-form") as Array<Extract<RequestBody, { type: "save-form" }>>
 
   test("a card typed on a checkout is offered once the submit went through, as its brand and last four digits only", async () => {
-    // With the security code it was typed with: never kept, never sent.
-    fake.frames["1:0"] = { ...CHECKOUT, parentFrameId: -1 }
-    await saver.formCapture(top(), { card: { ...TYPED, cvv: "737" }, submission: 1 })
-    // Not before the outcome is judged.
-    expect(saver.pending(1)).toBeUndefined()
-    expect(host.requests).toEqual([])
-    await saver.formOutcome(top(), 1, true)
-    expect(saver.pending(1)).toMatchObject({ site: "example.com", username: "Visa •••• 5556", update: false, what: "card" })
-    expect(shown()).toEqual(["page:1"])
-    const token = fake.delivered.find((d) => d.message.type === "db:surface")!.message.token as string
-    expect(await saver.surfaceLoad(token, menuSender(), SITE)).toEqual({ kind: "offer", site: "example.com", username: "Visa •••• 5556", update: false, what: "card" })
-    // Nothing of the number but its last four digits went to a page, the popup or the surface.
-    expect(JSON.stringify([fake.delivered, saver.pending(1)])).not.toContain("4000056655665556")
-    expect(JSON.stringify([fake.delivered, saver.pending(1)])).not.toContain("737")
-    expect(await saver.choose(1, saver.pending(1)!.id, "save")).toEqual({ ok: true, message: "Saved to Deadbolt" })
-    expect(saveForm()).toEqual([{ type: "save-form", origin: "https://www.example.com", kind: "card", fields: { number: "4000056655665556", expiry: "2030-09", cardholder: "Ada Lovelace", brand: "Visa" } }])
-    expect(JSON.stringify(host.requests)).not.toContain("737")
+    // The leak assertion below also examines opaque tokens. Random hex can
+    // contain the synthetic CVV by chance, so keep this test's nonces fixed.
+    let nonce = 0
+    const random = spyOn(crypto, "getRandomValues").mockImplementation(<T extends ArrayBufferView | null>(array: T): T => {
+      if (array) new Uint8Array(array.buffer, array.byteOffset, array.byteLength).fill(++nonce)
+      return array
+    })
+    try {
+      // With the security code it was typed with: never kept, never sent.
+      fake.frames["1:0"] = { ...CHECKOUT, parentFrameId: -1 }
+      await saver.formCapture(top(), { card: { ...TYPED, cvv: "737" }, submission: 1 })
+      // Not before the outcome is judged.
+      expect(saver.pending(1)).toBeUndefined()
+      expect(host.requests).toEqual([])
+      await saver.formOutcome(top(), 1, true)
+      expect(saver.pending(1)).toMatchObject({ site: "example.com", username: "Visa •••• 5556", update: false, what: "card" })
+      expect(shown()).toEqual(["page:1"])
+      const token = fake.delivered.find((d) => d.message.type === "db:surface")!.message.token as string
+      expect(await saver.surfaceLoad(token, menuSender(), SITE)).toEqual({ kind: "offer", site: "example.com", username: "Visa •••• 5556", update: false, what: "card" })
+      // Nothing of the number but its last four digits went to a page, the popup or the surface.
+      expect(JSON.stringify([fake.delivered, saver.pending(1)])).not.toContain("4000056655665556")
+      expect(JSON.stringify([fake.delivered, saver.pending(1)])).not.toContain("737")
+      expect(await saver.choose(1, saver.pending(1)!.id, "save")).toEqual({ ok: true, message: "Saved to Deadbolt" })
+      expect(saveForm()).toEqual([{ type: "save-form", origin: "https://www.example.com", kind: "card", fields: { number: "4000056655665556", expiry: "2030-09", cardholder: "Ada Lovelace", brand: "Visa" } }])
+      expect(JSON.stringify(host.requests)).not.toContain("737")
+    } finally { random.mockRestore() }
   })
 
   test("a card typed in a payment provider's frame joins the name typed in the page, as one offer", async () => {
