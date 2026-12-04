@@ -83,6 +83,7 @@ body {
 
 .brand {
   display: inline-flex;
+  flex-shrink: 0;
   align-items: center;
   gap: 5px;
   font-weight: 600;
@@ -517,6 +518,13 @@ body.held *::after {
   line-height: 16px;
 }
 
+/* The corner offer's pill: a long title ends in an ellipsis inside the
+   corner's width (menu/fold-view.ts sets the room). */
+.pill.corner .pill-label {
+  display: block;
+  text-overflow: ellipsis;
+}
+
 /* The check takes no room until it comes in, then opens with the label's width. */
 .pill-mark {
   display: grid;
@@ -834,9 +842,12 @@ body[data-offer="dot"] .offer {
 }
 
 /* The band's caption says what the × does while the pointer is on it
-   (menu/corner.ts): it rolls, so only its sides are cut. */
+   (menu/corner.ts): it rolls, so only its sides are cut. It takes all the
+   room between the brand and the ×, ending at the ×, so a long hostname
+   ends in an ellipsis rather than pushing either aside. */
 .universal .band .site {
-  margin-left: auto;
+  flex: 1;
+  text-align: right;
   overflow: clip visible;
 }
 

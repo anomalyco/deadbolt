@@ -11,7 +11,8 @@ import type { SurfaceMode } from "../messages"
 import { CHIP, ease, lerp, settled, type Box, type FoldPlan } from "../ui/curtain"
 import { h, icon } from "../ui/dom"
 import { devicePx, epochNow, inFrame, MENU_MOTION } from "../ui/motion"
-import { placePill } from "../ui/pill-frame"
+import { MARK_ROOM, placePill } from "../ui/pill-frame"
+import { CORNER_WIDTH } from "./corner"
 import { shellShadow } from "./curtain-view"
 
 export interface FoldViewHost {
@@ -80,12 +81,18 @@ let folding: Folding | null = null
  * told it, see report) and waits, unseen, for the plan (onFoldPlan).
  */
 export function foldInto(host: FoldViewHost, row: HTMLElement, tile: HTMLElement | null, name: string): { label: HTMLElement; landed: Promise<void> } {
+  // A fold still under way lands first: two never draw at once.
+  if (folding && !folding.done) finish(folding)
   host.setMode("pill")
   const slot = tile ? h("span", { class: "pill-slot" }) : null
   if (slot) slot.style.cssText = `display:inline-block;flex-shrink:0;width:${CHIP.tile}px;height:${CHIP.tile}px`
   const label = h("span", { class: "pill-label" }, name)
   label.dataset.text = name
-  const pill = h("div", { class: "pill waiting" }, ...(slot ? [slot] : []), label, h("span", { class: "pill-mark", "aria-hidden": "true" }, icon("check")))
+  // A long title ends in an ellipsis inside the corner's width, laid out so
+  // before the fold measures where it rests, so it lands where it's drawn.
+  const room = Math.min(CORNER_WIDTH, innerWidth || CORNER_WIDTH) - CHIP.padLeft - CHIP.tile - CHIP.gap - CHIP.padRight - MARK_ROOM
+  label.style.maxWidth = `${Math.max(48, room)}px`
+  const pill = h("div", { class: "pill corner waiting" }, ...(slot ? [slot] : []), label, h("span", { class: "pill-mark", "aria-hidden": "true" }, icon("check")))
   document.body.append(pill)
   let land = () => {}
   const landed = new Promise<void>((resolve) => (land = resolve))
@@ -136,15 +143,17 @@ function takeParts(f: Folding, plan: FoldPlan): Parts {
     const r = f.tile.getBoundingClientRect()
     tileFrom = page(r)
     // A gap of its size stays behind, so the row doesn't reflow as it fades.
-    const gap = h("span", { "aria-hidden": "true" })
-    gap.style.cssText = `display:inline-block;flex-shrink:0;width:${r.width}px;height:${r.height}px`
+    // Reduced motion: a copy of the tile, so the row fades out whole where it is.
+    const gap = plan.reduced ? copyTile(f.tile) : h("span", { "aria-hidden": "true" })
+    if (!plan.reduced) gap.style.cssText = `display:inline-block;flex-shrink:0;width:${r.width}px;height:${r.height}px`
     f.tile.replaceWith(gap)
     travel.append(f.tile)
   }
   const rowTitle = f.row.querySelector<HTMLElement>(".title")
   const titleFrom = rowTitle ? page(rowTitle.getBoundingClientRect()) : null
   let title: HTMLElement | null = null
-  if (rowTitle && titleFrom) {
+  // Reduced motion leaves the title in its row: nothing travels.
+  if (rowTitle && titleFrom && !plan.reduced) {
     title = rowTitle.cloneNode(true) as HTMLElement
     title.style.width = `${titleFrom.width}px`
     rowTitle.style.visibility = "hidden"
@@ -171,6 +180,21 @@ function takeParts(f: Folding, plan: FoldPlan): Parts {
   const dist = (a: Box | null, b: Box | null) => (a && b ? Math.max(Math.abs(a.left - b.left), Math.abs(a.top - b.top), Math.abs(a.width - b.width)) : 0)
   const far = Math.max(dist(plan.menu, plan.chip), Math.abs(plan.menu.height - plan.chip.height), dist(tileFrom, tileTo), dist(titleFrom, nameTo))
   return { ground, rest: restGround, travel, title, name, fading, rim, tileFrom, tileTo, titleFrom, nameTo, far }
+}
+
+/** A still copy of the row's tile, its drawn favicon included (a canvas's bitmap doesn't clone). */
+function copyTile(tile: HTMLElement): HTMLElement {
+  const copy = tile.cloneNode(true) as HTMLElement
+  copy.setAttribute("aria-hidden", "true")
+  const from = tile.querySelectorAll("canvas")
+  copy.querySelectorAll("canvas").forEach((c, i) => {
+    try {
+      if (from[i]?.width && from[i]?.height) c.getContext("2d")?.drawImage(from[i], 0, 0)
+    } catch {
+      // A canvas that can't be read back: the copy keeps the monogram under it.
+    }
+  })
+  return copy
 }
 
 function loop(f: Folding) {
@@ -249,7 +273,7 @@ function paint(surface: HTMLElement, plan: FoldPlan, parts: Parts, at: Box, ms: 
     Object.assign(el.style, {
       borderRadius: px(r),
       background: `color-mix(in srgb, var(--shell), var(--chip) ${Math.round(k * 1000) / 10}%)`,
-      boxShadow: `${parts.rim === "none" ? "" : `${parts.rim}, `}${shellShadow(1)}`,
+      boxShadow: `${parts.rim && parts.rim !== "none" ? `${parts.rim}, ` : ""}${shellShadow(1)}`,
       opacity: String(opacity),
     })
   }

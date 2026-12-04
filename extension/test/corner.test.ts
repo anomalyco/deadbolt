@@ -8,9 +8,12 @@ import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { MENU_CHROME, MENU_ROW, RADIUS, SIGNIN_GUESS } from "../src/content/inline/dom"
 import { CORNER_WIDTH, dismissButton, foldPick, LISTED_HEIGHT, NOT_NOW, type DismissHost, type FoldHost } from "../src/menu/corner"
-import { foldInto, onFoldEnd, onFoldPlan } from "../src/menu/fold-view"
+import { foldInto, onFoldEnd, onFoldPlan, type FoldViewHost } from "../src/menu/fold-view"
 import { createPillController } from "../src/menu/pill"
 import type { PickReply } from "../src/messages"
+import { CHIP } from "../src/ui/curtain"
+import { ROLL_CSS, rollLabel } from "../src/ui/motion"
+import { MARK_ROOM } from "../src/ui/pill-frame"
 
 const trusted = <T extends Event>(event: T): T => (Object.defineProperty(event, "isTrusted", { value: true }), event)
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -82,6 +85,69 @@ describe("the shell's sizes", () => {
   test("the band's site caption stays a block box so long hostnames ellipsis", () => {
     expect(rule(".band .site")).toContain("text-overflow: ellipsis")
     expect(rule(".universal .band .site")).not.toContain("display: inline-flex")
+  })
+
+  test("the caption fills the band between the brand and the ×, ending at the ×: a long hostname is cut, never the brand", () => {
+    const site = rule(".universal .band .site")
+    expect(site).toContain("flex: 1")
+    expect(site).toContain("text-align: right")
+    expect(site).not.toContain("margin-left")
+    expect(rule(".brand")).toContain("flex-shrink: 0")
+    expect(rule(".signin-dismiss")).toContain("flex: none")
+  })
+
+  test("a long title in the corner's pill ends in an ellipsis", () => {
+    const label = rule(".pill.corner .pill-label")
+    expect(label).toContain("display: block")
+    expect(label).toContain("text-overflow: ellipsis")
+  })
+})
+
+describe("the band's caption rolling right-aligned", () => {
+  test("each word keeps its ellipsis mid-roll, and once rolled the caption is plain text again", async () => {
+    document.body.innerHTML = `<span class="site">a-rather-long-hostname.example.test</span>`
+    const el = document.querySelector<HTMLElement>(".site")!
+    Object.defineProperty(el, "clientWidth", { value: 120 })
+    const held = Element.prototype.animate
+    let end = () => {}
+    const finished = new Promise<void>((r) => (end = r))
+    Element.prototype.animate = (() => ({ finished, cancel() {}, finish() {} })) as unknown as typeof held
+    try {
+      rollLabel(el, NOT_NOW, { align: "right" })
+      expect(el.classList.contains("roll-right")).toBe(true)
+      // The old word, wider than the new, is cut at the slot's width, not the new word's.
+      expect(el.querySelector<HTMLElement>(".roll-out")?.style.maxWidth).toBe("120px")
+      expect(ROLL_CSS).toContain(".roll-right .roll-window{max-width:100%}")
+      expect(ROLL_CSS).toContain(".roll-right .roll-in,.roll-right .roll-out{max-width:100%;overflow:clip visible;text-overflow:ellipsis")
+      expect(el.style.overflow).toBe("")
+      end()
+      await sleep(0)
+      expect(el.children.length).toBe(0)
+      expect(el.textContent).toBe(NOT_NOW)
+      expect(el.dataset.text).toBe(NOT_NOW)
+    } finally {
+      Element.prototype.animate = held
+    }
+  })
+
+  test("a roll cut short by the next one leaves the label to it", async () => {
+    document.body.innerHTML = `<span class="site">acme.test</span>`
+    const el = document.querySelector<HTMLElement>(".site")!
+    const held = Element.prototype.animate
+    let fail = () => {}
+    const first = new Promise<void>((_, r) => (fail = () => r(new Error("cancelled"))))
+    first.catch(() => {})
+    let calls = 0
+    Element.prototype.animate = (() => ({ finished: calls++ < 2 ? first : new Promise(() => {}), cancel() {}, finish() {} })) as unknown as typeof held
+    try {
+      rollLabel(el, NOT_NOW, { align: "right" })
+      rollLabel(el, "acme.test", { align: "right" })
+      fail()
+      await sleep(0)
+      expect(el.querySelector(".roll-text")?.textContent).toBe("acme.test")
+    } finally {
+      Element.prototype.animate = held
+    }
   })
 })
 
@@ -343,5 +409,51 @@ describe("a pick from the corner offer", () => {
     expect(pill().querySelector(".pill-label")?.textContent).toBe("Acme")
     answer({ ok: true })
     await picked
+  })
+
+  /** The fold's own host (menu/fold-view.ts), with what it tells the content script written down. */
+  const view = (): FoldViewHost => ({
+    surface,
+    stage: document.getElementById("stage")!,
+    setMode: () => {},
+    report: () => {},
+    port: () => ({ postMessage: (m: { type: string }) => void said.push(m.type) }) as unknown as MessagePort,
+  })
+  const row = () => surface.querySelector<HTMLElement>(".row")!
+
+  test("a long title is capped to the corner's width before the fold measures where it rests", () => {
+    const { label } = foldInto(view(), row(), tile, "A very long account name that would never fit in the corner's pill")
+    const room = Math.min(CORNER_WIDTH, innerWidth) - CHIP.padLeft - CHIP.tile - CHIP.gap - CHIP.padRight - MARK_ROOM
+    expect(label.style.maxWidth).toBe(`${Math.max(48, room)}px`)
+    expect(Math.max(48, room) + CHIP.padLeft + CHIP.tile + CHIP.gap + CHIP.padRight + MARK_ROOM).toBeLessThanOrEqual(CORNER_WIDTH)
+    expect(pill().classList.contains("corner")).toBe(true)
+    onFoldEnd()
+  })
+
+  test("a second pick while one still folds lands the first, and only the second draws", async () => {
+    const first = foldInto(view(), row(), tile, "Acme")
+    const firstPill = pill()
+    const second = foldInto(view(), row(), null, "Other")
+    await first.landed
+    expect(firstPill.classList.contains("waiting")).toBe(false)
+    onFoldPlan(plan)
+    expect(said.filter((m) => m === "db:curtain-ready").length).toBe(1)
+    expect(document.querySelectorAll(".fold-travel").length).toBe(1)
+    onFoldEnd()
+    await second.landed
+  })
+
+  test("with reduced motion the picked row fades out whole where it is, while its tile and the pill's name fade in where they rest", () => {
+    foldInto(view(), row(), tile, "Acme")
+    onFoldPlan({ ...plan, reduced: true })
+    const travel = document.querySelector<HTMLElement>(".fold-travel")!
+    // The row keeps its title and a copy of its tile: nothing of it is taken away mid-fade.
+    expect(row().querySelector<HTMLElement>(".title")?.style.visibility).toBe("")
+    expect(row().querySelector(".avatar")?.textContent).toBe("A")
+    expect(row().querySelector(".avatar")).not.toBe(tile)
+    expect(travel.querySelector(".title")).toBeNull()
+    expect(tile.parentElement).toBe(travel)
+    onFoldEnd()
+    expect(tile.parentElement).toBe(pill())
   })
 })

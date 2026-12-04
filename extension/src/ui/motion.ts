@@ -271,11 +271,12 @@ export const SHRINK_WAITS_MS = 120
  * roll. `el` holds the label and nothing else. Returns how much wider the
  * label ends up, for a container that sizes itself around it.
  *
- * `align: "right"` is for a label whose right end stays put while nothing
- * beside it moves (the corner offer's band caption, pushed to the right by
- * open space): its width isn't sprung or clipped at all, both words keep
- * their right ends where the label ends, and whole words roll, so neither is
- * ever cut short mid-roll or snaps to its full width at the end.
+ * `align: "right"` is for a label that fills its slot and ends at its right
+ * edge (the corner offer's band caption, between the brand and the ×): its
+ * width isn't sprung, both words keep their right ends where the label ends,
+ * and whole words roll. Each is cut with an ellipsis at the slot's left end,
+ * before, during and after the roll, and once it's over the label is plain
+ * text again.
  */
 export function rollLabel(el: HTMLElement, text: string, { blur = true, align = "left" }: { blur?: boolean; align?: "left" | "right" } = {}): number {
   const current = el.dataset.text ?? el.textContent ?? ""
@@ -319,17 +320,16 @@ export function rollLabel(el: HTMLElement, text: string, { blur = true, align = 
   const out = el.querySelector<HTMLElement>(".roll-out")
   const into = el.querySelector<HTMLElement>(".roll-in")
   const soft = (px: number) => (blur ? { filter: `blur(${px}px)` } : {})
+  // The old word, longer, keeps its ellipsis at the label's left end while it goes.
+  if (right && out && el.clientWidth) out.style.maxWidth = `${el.clientWidth}px`
   out?.animate([{ transform: "translateY(0)", opacity: 1, ...soft(0) }, { transform: "translateY(-45%)", opacity: 0, ...soft(2) }], { ...roll, fill: "both" }).finished.then(() => out.remove(), () => {})
   const rolling = into?.animate([{ transform: "translateY(45%)", opacity: 0, ...soft(2) }, { transform: "translateY(0)", opacity: 1, ...soft(0) }], { ...roll, fill: "backwards" })
   if (right) {
-    // The old word, longer, reaches past the label's new left end while it
-    // goes: nothing cuts it there. Its clip (and ellipsis) comes back once
-    // no roll is under way.
-    el.style.overflow = "visible"
+    // Rolled, it's plain text again, cut with an ellipsis like any caption.
     const done = () => {
-      if (!(el.getAnimations?.({ subtree: true }) ?? []).some((a) => a.playState === "running")) el.style.overflow = ""
+      if (!(el.getAnimations?.({ subtree: true }) ?? []).some((a) => a.playState === "running")) el.textContent = el.dataset.text ?? ""
     }
-    rolling?.finished.then(done, done)
+    rolling?.finished.then(done, () => {})
   }
   return after - before
 }
@@ -359,4 +359,4 @@ function rollParts(text: string, old: string, fresh: string, same = text.length 
 }
 
 /** The styles rollLabel needs, for pages that use it. */
-export const ROLL_CSS = `.roll-text{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}.roll-still{white-space:pre}.roll-window{position:relative;display:inline-block;height:1lh;vertical-align:bottom;white-space:pre}.roll-in{display:inline-block}.roll-out{position:absolute;left:0;top:0}.roll-right .roll-out{left:auto;right:0}`
+export const ROLL_CSS = `.roll-text{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}.roll-still{white-space:pre}.roll-window{position:relative;display:inline-block;height:1lh;vertical-align:bottom;white-space:pre}.roll-in{display:inline-block}.roll-out{position:absolute;left:0;top:0}.roll-right .roll-out{left:auto;right:0}.roll-right .roll-window{max-width:100%}.roll-right .roll-in,.roll-right .roll-out{max-width:100%;overflow:clip visible;text-overflow:ellipsis;vertical-align:bottom}`

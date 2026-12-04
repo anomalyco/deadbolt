@@ -739,7 +739,9 @@ document.addEventListener("keydown", (e) => {
 })
 
 function show(reply: MenuLoadReply) {
-  // A fresh list starts collapsed: the last one's expansion isn't this one's.
+  // A fresh list starts collapsed: the last one's expansion isn't this one's,
+  // nor are the rows it was still taking away.
+  clearTimeout(unlisting)
   universalExpanded = false
   surface.classList.remove("expanded")
   if (reply.kind === "offer") return showOffer(reply)
@@ -809,7 +811,7 @@ function expandUniversal() {
   const [top, ...rest] = Array.from(rowsEl.querySelectorAll<HTMLElement>("button.row"))
   top?.removeAttribute("aria-description")
   const more = top?.querySelector<HTMLElement>(".more")
-  if (more) animateTo(more, { opacity: "0" }, MENU_MOTION.rowOut, { fill: false })?.finished.then(() => more.remove(), () => {}) ?? more.remove()
+  if (more) animateTo(more, { opacity: "0" }, MENU_MOTION.rowOut)?.finished.then(() => more.remove(), () => {}) ?? more.remove()
   const back = rest.length === accounts.length - 1
   const rows = back ? rest : accounts.slice(1).map((a, i) => row(a, i + 1))
   if (!back) rowsEl.append(...rows)
@@ -830,7 +832,7 @@ let unlisting: ReturnType<typeof setTimeout> | undefined
 function moreChevron(fade: boolean): HTMLElement {
   const more = h("span", { class: "more", "aria-hidden": "true" })
   more.innerHTML = CHEVRON
-  if (fade) animateTo(more, { opacity: "1" }, MENU_MOTION.rowIn, { from: { opacity: "0" }, fill: false })
+  if (fade) animateTo(more, { opacity: "1" }, MENU_MOTION.rowIn, { from: { opacity: "0" } })
   return more
 }
 
@@ -855,7 +857,7 @@ function collapseUniversal() {
   if (top) {
     // Its chevron comes back, or turns back if it was still going.
     const more = top.querySelector<HTMLElement>(".more")
-    if (more) animateTo(more, { opacity: "1" }, MENU_MOTION.rowIn, { fill: false })
+    if (more) animateTo(more, { opacity: "1" }, MENU_MOTION.rowIn)
     else top.append(moreChevron(true))
     top.setAttribute("aria-description", "More accounts: press ↓")
   }

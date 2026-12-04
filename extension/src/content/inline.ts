@@ -192,7 +192,8 @@ const fillHost = {
   state: () => state,
   mode: () => mode,
   isTop,
-  host: () => host,
+  // A surface on its way out is no one's to fill through: a new one opens over it.
+  host: () => (closing ? null : host),
   closeMenu: () => closeMenu(),
   clearGesture: () => { lastGestureAt = 0 },
   pillSettled,
@@ -245,6 +246,8 @@ function raise() {
 
 /** Where the surface goes in its mode, in the viewport. */
 function targetRect(): Rect | null {
+  // A surface on its way out holds the box it had, mid-fold or not (see leave).
+  if (closing) return lastTarget
   // The corner offer's fold holds still where it is.
   if (curtain && !curtain.at) return curtain.on ? curtain.plan.union : curtain.plan.menu
   // The corner offers, each at its own guess until its frame says its size.
@@ -629,13 +632,30 @@ function endCurtain() {
  */
 function leave(travel = false, dismissed = false) {
   if (closing) return
-  if (!host || !frame) return closeMenu(false, dismissed)
+  // Nothing of it showed yet: nothing to fade.
+  if (!host || !frame || reveal) return closeMenu(false, dismissed)
   closing = true
+  // Its session ends now, not when the fade does: the background and the
+  // frame hear nothing more of it, and nothing the frame says lands.
+  if (token) void send({ type: "db:menu-close", token, dismissed })
+  token = null
+  port?.close()
+  port = null
+  guard.reset()
   // Left mid-tuck: the tuck's timer mustn't land a surface that's going.
   clearTimeout(curtain?.timer)
   curtain = null
   revealAnim?.cancel()
+  // It fades in the box it was last drawn in, mid-spring or mid-fold, with
+  // nothing moving (see targetRect)...
+  lastTarget = written ?? lastTarget
+  for (const s of Object.values(offset)) s.jump(0)
+  // ...and lets clicks through before this returns: the next press, an
+  // elementFromPoint or Esc reaches the page, not a surface that's going.
+  cancelAnimationFrame(raf)
+  position()
   const f = frame
+  if (!f) return
   const done = () => {
     if (frame === f) closeMenu(false, dismissed)
   }
@@ -777,7 +797,7 @@ export function openSaveSurface(t: string) {
 /** Never replaces a menu, a save, or the person's typing; never focuses. */
 function openSignInSurface(t: string) {
   const active = deepActiveElement()
-  if (!isTop || document.hidden || host || learning() || (active instanceof HTMLInputElement && active.value)) return false
+  if (!isTop || document.hidden || (host && !closing) || learning() || (active instanceof HTMLInputElement && active.value)) return false
   // It stays until it's answered, dismissed or the page moves on: past its
   // minute the background renews it on use while the page still qualifies,
   // or takes it away (bg/universal.ts token).
@@ -1000,7 +1020,7 @@ function onPointerDown(event: PointerEvent) {
   if (!isTop && getFramedFor() && target !== getFramedFor()) framedGone(true)
   // Clicking a field that already has focus (e.g. autofocus) opens the menu too.
   // (Not a frame's field the top page's menu is open for: it's open already.)
-  if (isControl(target) && target === deepActiveElement() && !host && getFramedFor() !== target) {
+  if (isControl(target) && target === deepActiveElement() && (!host || closing) && getFramedFor() !== target) {
     if (dismissedFor === target) dismissedFor = null
     void maybeOpen(target, "again")
   }
@@ -1036,7 +1056,7 @@ function onKeyDown(event: KeyboardEvent) {
   // Enter in the field goes on with the form (Continue, sign in): the list
   // isn't what the user is answering, and the next step may open under it.
   if (!isTop && event.key === "Enter" && !event.isComposing && getFramedFor() && target === getFramedFor()) return framedGone(true)
-  if (!host) {
+  if (!host || closing) {
     // ↓ in a field that has no menu (dismissed, or focused from script) asks for one.
     if (event.key === "ArrowDown" && target instanceof HTMLInputElement && (targetFor(target) || state.formFields().some((f) => f.el === target))) {
       dismissedFor = null
@@ -1249,7 +1269,11 @@ export function initMenu(page: PageState) {
       case "db:hold":
         // Only the surface the asker owns. Asked about another, it says
         // whether nothing of Deadbolt's shows, which the measuring needs.
-        if (message.token !== token) return void respond(!host)
+        if (message.token !== token) {
+          // One fading out is still in the top layer: it goes now, so the measuring sees nothing of Deadbolt's.
+          if (closing) closeMenu()
+          return void respond(!host)
+        }
         if (!message.hold) return void respond(hold(false))
         pillSettled(900).then(() => {
           const ok = hold(true)
@@ -1309,7 +1333,7 @@ export function initMenu(page: PageState) {
  * "pill", see Autofill.fill). Top page only.
  */
 function openAt(t: string, rows: number, box: Box, as: "accounts" | "pill"): boolean {
-  if (!isTop || document.hidden || (host && (mode === "save" || as === "pill"))) return false
+  if (!isTop || document.hidden || (host && !closing && (mode === "save" || as === "pill"))) return false
   if (as === "accounts" && !(Number.isFinite(rows) && rows >= 1)) return false
   if (!box || ![box.left, box.top, box.right, box.bottom].every(Number.isFinite)) return false
   openMenu(null, t, as === "pill" ? 0 : rows, as, box)
@@ -1404,6 +1428,6 @@ let stopResume = () => {}
 
 /** Called after each page scan: offer the menu on an already-focused field (scanned just now, so not again). */
 export function refreshMenu(focused: HTMLInputElement) {
-  if (!host) void maybeOpen(focused, "focus", true)
+  if (!host || closing) void maybeOpen(focused, "focus", true)
 }
 

@@ -28,7 +28,7 @@ import { hasPhrase, words } from "./clues"
 import { BUSY, CAPTCHA, controlText, deliveredCode, findAccountTile, findProviderButton, inPlace, isVisible, sole, type Field } from "./detect"
 import { clippedBox, fillable, fillFields, fits, hiddenByStyle } from "./fill"
 import { newId } from "./id"
-import { send, type PageState } from "./inline"
+import { closeMenu, send, type PageState } from "./inline"
 import { important } from "./inline/dom"
 import { deepActiveElement, deepQueryAll, markOwnHost, openRoots } from "./shadow"
 import { holdNativeSubmit, scriptHandled, searchLike, SUBMIT_LABEL } from "./signin-submit"
@@ -599,6 +599,8 @@ function showPill(text: string, done: boolean) {
   clearTimeout(fadeTimer)
   if (!host || !host.isConnected || fading) {
     removePill()
+    // The same corner: Deadbolt's own surface (a corner offer fading out, say) goes, never left over this pill.
+    closeMenu()
     host = document.createElement("div")
     host.style.cssText = important({ all: "initial", position: "fixed", inset: "0", "pointer-events": "none", "z-index": "2147483647", display: "block" })
     markOwnHost(host)
