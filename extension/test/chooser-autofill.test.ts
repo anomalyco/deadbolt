@@ -1,7 +1,9 @@
 import { beforeEach, expect, test } from "bun:test"
+import { HostError } from "../src/bg/backend"
+import { SignInWith } from "../src/bg/signinwith"
 import { Autofill } from "../src/bg/autofill"
 import { SIGNIN_SETTING, type AuthReport } from "../src/auth-state"
-import { ACCOUNTS, fakeHost, installChrome, type FakeChrome, type FakeHost } from "./chrome"
+import { ACCOUNTS, fakeHost, installChrome, settle, type FakeChrome, type FakeHost } from "./chrome"
 import type { RequestBody } from "../src/protocol"
 
 let fake: FakeChrome, host: FakeHost, autofill: Autofill
@@ -62,4 +64,62 @@ test("popup Sign in takes the provider route; Fill still rejects passwordless li
   expect((await autofill.popupSignIn(1, linked)).ok).toBe(true)
   expect(starts).toHaveLength(1)
   expect(fake.delivered.some((d) => d.message.type === "db:point")).toBe(true)
+})
+
+test.each([true, false])("popup linked sign-in falls back to a guided provider button; exact origin=%s", async (exact) => {
+  const site = "https://app.test"
+  fake.frames["1:0"] = { url: site + "/login", documentId: "top-doc" }
+  const linked = { ...ACCOUNTS[0], hasPassword: false, urls: [exact ? site : "https://www.app.test"], signIn: { provider: "google", account: "alex@gmail.com" } }
+  const guided = new SignInWith(host.host)
+  let starts = 0
+  autofill = new Autofill(host.host, undefined, undefined, guided, {
+    active: () => false,
+    start: async () => { starts++; return { ok: false, message: "No automatic route" } },
+  })
+  try {
+    expect(await autofill.popupSignIn(1, linked)).toEqual({ ok: true })
+    expect(starts).toBe(exact ? 1 : 0)
+    expect(guided.accountFor(1, origin)).toBe("alex@gmail.com")
+    expect(fake.delivered.find((d) => d.message.type === "db:point")?.message).toEqual({ type: "db:point", provider: "google" })
+  } finally { guided.end(1) }
+})
+
+test("popup Fill reports a host failure instead of rejecting", async () => {
+  host.host.send = (async () => { throw new HostError("locked", "Vault locked") }) as typeof host.host.send
+  expect(await autofill.popupFill(1, ACCOUNTS[0].ref)).toEqual({ ok: false, message: "Vault locked" })
+})
+
+test("locking while a chooser click is pending cannot re-arm its automatic flow", async () => {
+  let release!: () => void, entered!: () => void
+  const clicked = new Promise<void>((resolve) => { entered = resolve })
+  const wait = new Promise<void>((resolve) => { release = resolve })
+  fake.answer = async (m) => {
+    if (m.type === "db:auth-probe") return report
+    if (m.type === "db:signin-go") { entered(); await wait; return "tile" }
+    return true
+  }
+  const filling = autofill.popupFill(1, ACCOUNTS[0].ref)
+  await clicked
+  host.setStatus({ state: "locked" })
+  release()
+  await filling
+  expect(fake.session["session:1"]).toBeUndefined()
+})
+
+test("navigation cancellation is serialized after an in-flight chooser flow write", async () => {
+  let release!: () => void, entered!: () => void
+  const writing = new Promise<void>((resolve) => { entered = resolve })
+  const wait = new Promise<void>((resolve) => { release = resolve })
+  const set = chrome.storage.session.set.bind(chrome.storage.session)
+  chrome.storage.session.set = (async (items: Record<string, unknown>) => {
+    if ((items["session:1"] as { filled?: string[] } | undefined)?.filled?.includes("username")) { entered(); await wait }
+    await set(items)
+  }) as typeof chrome.storage.session.set
+  const filling = autofill.popupFill(1, ACCOUNTS[0].ref)
+  await writing
+  const cancelling = autofill.navigated({ tabId: 1, frameId: 0, url: "https://elsewhere.test", transitionType: "typed" })
+  await settle()
+  release()
+  await Promise.all([filling, cancelling])
+  expect(fake.session["session:1"]).toBeUndefined()
 })

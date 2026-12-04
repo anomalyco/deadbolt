@@ -81,6 +81,8 @@ export function signInSignal(state: PageState, provider: boolean, roots: Array<D
   if (state.kind()) parts.push(`${state.kind()}:${state.form()}`)
   if (LOGIN_URL.test(location.pathname)) parts.push("path")
   if (provider) parts.push("provider")
+  const cp = providerForPage(location.href)
+  if (!parts.length && cp && isChooserPage(cp, location.href) && isSignInPage(cp, location.href) && hasChooserTile(roots, shown)) parts.push("chooser")
   if (!parts.length) {
     const deadline = performance.now() + 10
     for (const el of deepQueryAll("a, button, [role=button]", roots).slice(0, 800)) {
@@ -97,8 +99,6 @@ export function signInSignal(state: PageState, provider: boolean, roots: Array<D
       }
     }
   }
-  const cp = providerForPage(location.href)
-  if (!parts.length && cp && isChooserPage(cp, location.href) && isSignInPage(cp, location.href) && hasChooserTile(roots, shown)) parts.push("chooser")
   return parts.length ? `${location.href}|${parts.join(",")}` : ""
 }
 
@@ -130,7 +130,7 @@ export function authReport(state: PageState, fresh = false): AuthReport {
   if (signals.loginForm || entry || signals.entry) {
     const id = newId()
     if (actions.size >= 8) actions.delete(actions.keys().next().value!)
-    actions.set(id, { ...(signals.loginForm ? {} : { element: entry, chooser: entry ? undefined : chooser }), form: state.form(), url: location.href, at: Date.now() })
+    actions.set(id, { ...(signals.loginForm ? {} : chooser ? { chooser } : { element: entry }), form: state.form(), url: location.href, at: Date.now() })
     result.action = id
   }
   return result

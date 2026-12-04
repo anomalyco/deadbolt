@@ -1175,6 +1175,7 @@ export class Saver {
     return this.duringSettle(async () => {
       const { tabId, origin } = target
       const site = siteOfUrl(origin)
+      if (site && !this.sites.has(tabId)) this.sites.set(tabId, site)
       const ticket = this.ticket(tabId)
       const capture = this.captures.get(tabId)
       if (!site || target.frameId !== 0 || this.pending(tabId) || capture?.site === site || !current() || !this.fresh(tabId, ticket)) return false
@@ -1185,7 +1186,9 @@ export class Saver {
       // or Not now suppresses the offer: none may become a vault oracle.
       const turn = await this.openTurn(site).catch(() => false)
       if (!match?.username || !match.urls.some((u) => savedAtProvider(provider, u))) return true
-      const own = (await this.host.send({ type: "list", origin })).accounts
+      const listed = await this.host.send({ type: "list", origin }).catch(() => null)
+      if (!listed) return false
+      const own = listed.accounts
       if (own.some((a) => a.urls.some((u) => savedForSignInOrigin(u, origin)) && a.signIn?.provider === provider.id && a.signIn.account?.trim().toLowerCase() === match.username!.trim().toLowerCase())) return true
       const offer = { site, username: `${provider.name} · ${match.username}`, update: false, what: "signin" as const }
       if (await this.heldBack(site, heldKey(offer)) || !current() || !await this.still(tabId, ticket, site)) return true

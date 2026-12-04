@@ -830,12 +830,13 @@ export class Autofill {
     const p = providerForPage(target.origin)
     const chooser = p && isChooserPage(p, target.origin)
     const started = await sendToFrame(target, { type: "db:signin-go", action, ...(chooser ? { account: account.username } : {}) })
-    if (started === "tile" && generation === this.generation(target.tabId)) {
+    if (started === "tile") await this.serial(target.tabId, async () => {
+      if (generation !== this.generation(target.tabId) || this.host.status.state !== "ready") return
       this.notedFill?.(target.tabId, target.origin, account)
+      this.flows.noteSubmit(target.tabId, target.documentId, now)
       await this.flows.set(target.tabId, { ref: account.ref, site, origin: target.origin, documentId: target.documentId,
         filled: ["username"], filledAt: now, startedAt: now, until: now + SESSION_TTL_MS + SESSION_GRACE_MS, automatic: true, automaticSubmits: 0 })
-      await this.flows.noteSubmit(target.tabId, target.documentId, now)
-    }
+    })
     if (!started) await this.cancel(target.tabId)
     return started ? { ok: true } : { ok: false, message: "The page changed. Try again." }
   }
@@ -1156,13 +1157,16 @@ export class Autofill {
     return this.duringFill(async () => {
       const top = (await topTarget(tabId)).target
       if (!top || this.host.status.state !== "ready" || !account.signIn || account.hasPassword) return { ok: false, message: "This sign-in isn't available here." }
-      if (!unlinked && !account.urls.some((u) => exactSignInOrigin(u, top.origin))) return { ok: false, message: "This sign-in isn't available here." }
       const p = providerOf(account.signIn.provider)
       const facts = await sendToFrame<AuthReport>(top, { type: "db:auth-probe", fresh: true })
-      if (this.providers && await signInEnabled() && facts?.action && authState(facts) === "signed-out" && p.hosts.length && account.signIn.account)
-        return this.providers.start(top, account, unlinked)
+      if (this.providers && (unlinked || account.urls.some((u) => exactSignInOrigin(u, top.origin))) && await signInEnabled() && facts?.action && authState(facts) === "signed-out" && p.hosts.length && account.signIn.account) {
+        await this.cancel(tabId)
+        await this.providers.start(top, account, unlinked)
+        if (this.providers.active(tabId)) return { ok: true }
+      }
       const site = siteOf(new URL(top.origin).hostname)
       if (site) this.signInWith?.start(tabId, account.signIn, site)
+      await this.cancel(tabId)
       const found = await sendToFrame(top, { type: "db:point", provider: p.id })
       return found ? { ok: true } : { ok: false, message: "Open the site's provider sign-in to continue." }
     })
@@ -1178,7 +1182,9 @@ export class Autofill {
     let framed: Approved | undefined
     if (!page) {
       if (!forms.length) {
-        const account = top && (await this.list(top.origin, true)).accounts.find((a) => a.ref === ref)
+        const reply = top && await this.list(top.origin, true).catch((err: HostError) => err)
+        if (reply instanceof Error) return { ok: false, message: fillError(reply) }
+        const account = reply?.accounts.find((a) => a.ref === ref)
         if (account?.signIn && !account.hasPassword) return { ok: false, message: "This login signs in with another account." }
         if (top && account && await this.signInAllowed(top, account, true)) {
           const facts = await sendToFrame<AuthReport>(top, { type: "db:auth-probe", fresh: true })

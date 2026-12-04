@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
-import { authReport, takeSignInAction } from "../src/content/auth-state"
+import { authReport, signInSignal, takeSignInAction } from "../src/content/auth-state"
 import { emailTileId, findAccountTile, findAnotherAccountControl, hasChooserTile } from "../src/content/chooser"
 import { corner } from "../src/content/inline/dom"
 import type { PageState } from "../src/content/inline"
@@ -62,4 +62,11 @@ test("280px viewport fits a corner offer independent of scrollbar width", () => 
   Object.defineProperty(globalThis, "innerWidth", { value: 280, configurable: true })
   expect(corner(360, 120)).toEqual({ left: 4, top: 12, width: 272, height: 120 })
   expect(corner(28, 28).width).toBe(28)
+})
+
+test("a chooser's tile takes precedence over a generic Sign in link", () => {
+  document.body.insertAdjacentHTML("afterbegin", '<a href="/ServiceLogin">Sign in</a>')
+  expect(signInSignal(state, false, [document])).toEndWith("|path")
+  const report = authReport(state, true)
+  expect(takeSignInAction(report.action!, state, "alex@gmail.com")?.kind).toBe("tile")
 })

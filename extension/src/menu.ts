@@ -1150,7 +1150,10 @@ async function claim(offered: string, origin: string, channel: MessagePort | und
         const was = geometry
         const now = data.geometry
         geometry = now
-        if (Number.isFinite(now.vw)) document.documentElement.style.setProperty("--offer-max", `${Math.max(28, now.vw - 8)}px`)
+        if (Number.isFinite(now.vw)) {
+          document.documentElement.style.setProperty("--offer-max", `${Math.max(28, now.vw - 8)}px`)
+          if (ready && mode === "save") report()
+        }
         // Only "visible" coming back isn't a move: the parent restarted the
         // wait (a new version) when it changed, not again on recovery.
         const back = !!was && now.visible && !was.visible && was.width === now.width && was.height === now.height && was.dpr === now.dpr && was.version === now.version
