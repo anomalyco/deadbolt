@@ -4404,7 +4404,7 @@ async function signInOffer() {
       if (s) seen = s
       await Bun.sleep(30)
     }
-    const firstPlain = seen.findIndex((s) => s.pill === "pill")
+    const firstPlain = seen.findIndex((s) => s.pill === "pill" || s.pill === "pill corner")
     const firstOk = seen.findIndex((s) => /^pill\b.*\bok\b/.test(s.pill))
     // Even a fast answer waits out the fold: the pill lands first, then opens its check.
     check(firstPlain !== -1 && firstOk > firstPlain, `the pick folds into a pill before its check opens (${[...new Set(seen.map((s) => s.pill || "none yet"))].join(" → ")})`)

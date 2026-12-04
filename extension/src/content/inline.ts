@@ -235,7 +235,7 @@ function show(el: HTMLElement) {
  * MAX_RAISES the page is fighting for the top, and the menu closes.
  */
 function raise() {
-  if (!host) return
+  if (!host || closing) return
   // Checked again next frame, resting or not.
   coveredAt = -Infinity
   if (++raises > MAX_RAISES) return closeMenu()
@@ -861,7 +861,7 @@ async function maybeOpen(el: FormControl, how: Asked = "focus", scanned = false)
   // The save offer stays until it's answered or its time runs out, and a
   // menu already open on the field stays as it is: in a frame, the one the
   // background opened in the top page for it (a rescan mustn't open it again).
-  if (host && (mode === "save" || anchor === el)) return
+  if (host && !closing && (mode === "save" || anchor === el)) return
   const explicit = how !== "focus"
   if (!explicit && ((emptyUntil.get(el) ?? 0) > Date.now() || quiet.has(el) || getFramedFor() === el)) return
   // The form as it is now, not as the last scan (up to 750 ms ago) saw it:
@@ -1024,7 +1024,7 @@ function onPointerDown(event: PointerEvent) {
     if (dismissedFor === target) dismissedFor = null
     void maybeOpen(target, "again")
   }
-  if (!host) return
+  if (!host || closing) return
   // A click in the page while the offer shows: the user is getting on with
   // it. The offer shrinks to a dot in the corner (as when its time runs
   // out), still there to reopen for a while.
@@ -1041,7 +1041,7 @@ function onPointerDown(event: PointerEvent) {
 function onKeyDown(event: KeyboardEvent) {
   if (!event.isTrusted) return
   // It goes as it came, in place: clicks pass straight through to the page meanwhile (see position).
-  if (mode === "signin" && event.key === "Escape") return leave(false, true)
+  if (host && !closing && mode === "signin" && event.key === "Escape") return leave(false, true)
   lastGestureAt = Date.now()
   lastPointer = null
   const target = eventTarget(event)

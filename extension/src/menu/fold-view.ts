@@ -83,6 +83,9 @@ let folding: Folding | null = null
 export function foldInto(host: FoldViewHost, row: HTMLElement, tile: HTMLElement | null, name: string): { label: HTMLElement; landed: Promise<void> } {
   // A fold still under way lands first: two never draw at once.
   if (folding && !folding.done) finish(folding)
+  for (const old of Array.from(document.querySelectorAll(".pill"))) old.remove()
+  host.surface.classList.remove("folded")
+  for (const el of Array.from(host.surface.children) as HTMLElement[]) el.style.opacity = ""
   host.setMode("pill")
   const slot = tile ? h("span", { class: "pill-slot" }) : null
   if (slot) slot.style.cssText = `display:inline-block;flex-shrink:0;width:${CHIP.tile}px;height:${CHIP.tile}px`
