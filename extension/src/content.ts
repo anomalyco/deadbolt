@@ -150,6 +150,7 @@ let retryTimer: ReturnType<typeof setTimeout> | undefined
  * background answers "retry" when it couldn't decide yet (locked, busy).
  */
 function askAboutSignIn() {
+  if (!isTop || !offerSignIn || document.hidden || !document.body) return
   const chain = chainActive()
   if (chain) void send({ type: "db:provider-check" })
   const signal = signInSignal(state, provider, scannedRoots)
@@ -295,7 +296,7 @@ chrome.runtime.onMessage.addListener((message: ToContent, _sender, respond) => {
     if (action) setTimeout(() => {
       if (action.kind === "form") void report(true)
       else {
-        if (action.kind === "tile") markSubmitted()
+        if (action.kind === "tile") markSubmitted(true)
         action.element.click()
       }
     }, 0)
@@ -376,6 +377,7 @@ function start() {
   window.setInterval(() => {
     if (location.href !== lastUrl) scheduleScan()
   }, 1000)
+  window.addEventListener("pagehide", () => clearTimeout(retryTimer))
   document.addEventListener("visibilitychange", scheduleScan)
   // A frame can be scanned before the page above has given it its size: its
   // fields aren't drawn yet, and nothing in it changes when they are.

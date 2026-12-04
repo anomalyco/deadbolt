@@ -6076,6 +6076,21 @@ async function chooserEntry(mode: "offer" | "popup" | "narrow" | "manual") {
         await settled(saved)
         check(!!(await saved.locator(".offer-user").textContent())?.includes("Google · alex@gmail.com"), "the offer names the chosen provider account")
         await shotAround(page, "manual-sso-save", saved)
+        await page.setViewportSize({ width: 280, height: 640 })
+        await until("save offer reflows after narrowing the viewport", async () => {
+          const box = await frameBox(saved)
+          return box.x >= 4 && box.x + box.width <= 280 && box.width <= 272
+        })
+        const row = (await saved.locator(".offer-row").boundingBox())!
+        await page.mouse.move(row.x + 30, row.y + row.height / 2, { steps: 5 })
+        await page.mouse.move(row.x + 60, row.y + row.height / 2 + 1, { steps: 5 })
+        await until("narrow save offer expands", async () => (await frameBox(saved)).height > 60)
+        await settled(saved)
+        const fits = await saved.evaluate(() => [".offer", ".offer-more", ".offer-user", ".offer-actions"].every((selector) => {
+          const box = document.querySelector(selector)!.getBoundingClientRect()
+          return box.left >= 0 && box.right <= innerWidth + 1
+        }))
+        check(fits, "expanded Save sign-in details and actions fit a 280px viewport")
         await saved.locator(".offer-row .btn.primary").click()
         const writes = await until("saved provider link", async () => (await hostLog(run)).filter((r) => r.type === "save").at(-1))
         check(!!writes?.entry && (writes.entry as { signIn?: { provider?: string } }).signIn?.provider === "google", "Save writes a provider link")
@@ -6111,10 +6126,10 @@ async function chooserEntry(mode: "offer" | "popup" | "narrow" | "manual") {
 
 const scenarios: Record<string, (scheme: Scheme) => Promise<void>> = { fillAndTotp, savePrompt, savedInPage, generator, signInWith, locked, notInstalled, formsSurface, a11y, a11yStates }
 const once: Record<string, () => Promise<void>> = {
-  chooserOffer: () => chooserEntry("offer"),
-  chooserPopup: () => chooserEntry("popup"),
-  chooserNarrow: () => chooserEntry("narrow"),
-  manualSso: () => chooserEntry("manual"),
+  chooserSignIn: () => chooserEntry("offer"),
+  chooserPopupFill: () => chooserEntry("popup"),
+  narrowCornerOffer: () => chooserEntry("narrow"),
+  manualSsoSave: () => chooserEntry("manual"),
   film,
   detection,
   coldSave,

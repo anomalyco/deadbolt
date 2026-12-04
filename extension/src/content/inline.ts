@@ -1398,7 +1398,7 @@ function onContextMenu(event: MouseEvent) {
  * user's next Enter picks its first login rather than submitting the form.
  */
 function resumed(t: string): boolean {
-  if (!host || t !== token || mode !== "accounts" || closing) return false
+  if (!host || t !== token || (mode !== "accounts" && mode !== "signin") || closing) return false
   const enter = () => {
     port?.postMessage({ type: "db:menu-enter" })
     frame?.focus()
@@ -1413,7 +1413,7 @@ function resumed(t: string): boolean {
   const back = (event: FocusEvent) => {
     if (event.target instanceof Node) return
     stopResume()
-    if (host && token === t && mode === "accounts" && !closing) enter()
+    if (host && token === t && (mode === "accounts" || mode === "signin") && !closing) enter()
   }
   window.addEventListener("focus", back)
   stopResume = () => {

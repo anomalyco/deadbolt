@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, test } from "bun:test"
 import { SIGNIN_SETTING, type AuthReport } from "../src/auth-state"
+import { HostError } from "../src/bg/backend"
 import { Autofill } from "../src/bg/autofill"
 import { Passkeys } from "../src/bg/passkeys"
 import { ProviderChain } from "../src/bg/provider-chain"
@@ -385,4 +386,77 @@ test("a passive locked offer remains unlockable after the ready-account renewal 
     expect(await universal.load(token, menuSender(), SITE)).toMatchObject({ kind: "status", unlock: true })
     expect((await universal.menuUnlock(token, menuSender())).ok).toBe(true)
   } finally { Date.now = now }
+})
+
+test("an empty provider signal cannot spend the allowance before /login shows its SSO button", async () => {
+  await universal.check(pageSender(), "home")
+  await universal.closeTab(1)
+  report = { ...SIGNED_OUT, providers: ["google"] }
+  const queried: string[] = []
+  host.host.send = (async (req: RequestBody) => {
+    if (req.type !== "list") throw new Error("unexpected")
+    queried.push(req.origin)
+    return { type: "list", site: "app.test", accounts: [] }
+  }) as typeof host.host.send
+  await universal.check(pageSender(), "login", true)
+  expect(queried).toContain("https://accounts.google.com")
+})
+
+test("popup provider enumeration is disabled with Offer to sign in", async () => {
+  fake.local[SIGNIN_SETTING] = false
+  report = { ...SIGNED_OUT, providers: ["google"] }
+  expect(await universal.popupProviderAccounts(1, SITE, [])).toEqual([])
+  expect(fake.delivered.some((d) => d.message.type === "db:auth-probe")).toBe(false)
+})
+
+test.each([false, true])("unlock waits for fresh rows without an empty flash; explicit=%s", async (explicit) => {
+  host.host.capabilities.push("unlock-prompt")
+  host.setStatus({ state: "locked" })
+  report = { ...SIGNED_OUT, loginRoute: true, providers: ["google"] }
+  await universal.check(pageSender())
+  const token = fake.delivered.find((d) => d.message.type === "db:signin-offer")!.message.token as string
+  await universal.load(token, menuSender(), SITE)
+  if (explicit) await universal.menuUnlock(token, menuSender())
+  let release!: () => void, entered!: () => void
+  const blocked = new Promise<void>((resolve) => { release = resolve })
+  const listing = new Promise<void>((resolve) => { entered = resolve })
+  const queries: string[] = []
+  // The button changed while locked: only the freshly observed provider may be enumerated.
+  report = { ...SIGNED_OUT, loginRoute: true, providers: ["github"] }
+  host.host.send = (async (req: RequestBody) => {
+    if (req.type !== "list") throw new Error("unexpected")
+    queries.push(req.origin)
+    if (req.origin === SITE) { entered(); await blocked }
+    return { type: "list", site: "app.test", accounts: req.origin === SITE ? [{ ...ACCOUNTS[0], urls: [SITE] }] : [] }
+  }) as typeof host.host.send
+  host.setStatus({ state: "ready", version: "1" })
+  await listing
+  let answered = false
+  const loading = universal.load(token, menuSender(), SITE).then((reply) => { answered = true; return reply })
+  await settle()
+  expect(answered).toBe(false)
+  release()
+  expect(await loading).toMatchObject({ kind: "accounts", accounts: [{ ref: ACCOUNTS[0].ref }] })
+  await settle()
+  expect(queries).toContain("https://github.com")
+  expect(queries).not.toContain("https://accounts.google.com")
+  expect(fake.delivered.filter((d) => d.message.type === "db:menu-resumed")).toHaveLength(explicit ? 1 : 0)
+})
+
+test("popup Sign in uses saved site rows without probing provider accounts", async () => {
+  const linked = { ...ACCOUNTS[0], hasPassword: false, urls: [SITE], signIn: { provider: "google", account: "alex@gmail.com" } }
+  const queried: string[] = []
+  host.host.send = (async (req: RequestBody) => {
+    if (req.type !== "list") throw new Error("unexpected")
+    queried.push(req.origin)
+    return { type: "list", site: "example.com", accounts: [linked] }
+  }) as typeof host.host.send
+  report = { ...SIGNED_OUT, providers: ["google"] }
+  expect((await universal.popupSignIn(1, linked.ref)).ok).toBe(true)
+  expect(queried).toEqual([SITE])
+})
+
+test("popup Sign in reports a failed fresh list", async () => {
+  host.host.send = (async () => { throw new HostError("locked", "Vault locked") }) as typeof host.host.send
+  expect(await universal.popupSignIn(1, ACCOUNTS[0].ref)).toEqual({ ok: false, message: "Vault locked" })
 })

@@ -6,13 +6,13 @@ import type { VaultBackend } from "./backend"
 import { targetFor } from "./frames"
 import type { ProviderChain } from "./provider-chain"
 import type { Saver } from "./save"
-import { userNavigation } from "./flow"
+import { siteOfUrl, userNavigation } from "./flow"
+import { siteOf } from "./site"
 
 export const SSO_TTL_MS = 3 * 60_000
 interface SsoAttempt {
   provider: Provider
   providerVisitedAt: number
-  lastProviderUrl: string
   account?: string
 }
 
@@ -33,9 +33,9 @@ export class ManualSso {
     const p = providerForPage(d.url)
     if (!p || !isSignInPage(p, d.url)) return
     const previous = this.current(d.tabId)
-    if (previous?.provider.id === p.id) { previous.lastProviderUrl = d.url; return }
+    if (previous?.provider.id === p.id) return
     if (this.attempts.size >= 100) this.attempts.delete(this.attempts.keys().next().value!)
-    this.attempts.set(d.tabId, { provider: p, providerVisitedAt: this.now(), lastProviderUrl: d.url })
+    this.attempts.set(d.tabId, { provider: p, providerVisitedAt: this.now() })
   }
 
   opened(d: { sourceTabId: number; tabId: number; url: string }) {
@@ -72,11 +72,15 @@ export class ManualSso {
 
   async settled(sender: chrome.runtime.MessageSender) {
     const target = await targetFor(sender)
-    if (!target || target.frameId !== 0 || !secure(new URL(target.origin)) || providerForPage(target.origin) || this.host.status.state !== "ready") return
+    if (!target || target.frameId !== 0 || !secure(new URL(target.origin)) || this.host.status.state !== "ready") return
+    const pageProvider = sender.url && providerForPage(sender.url)
+    if (pageProvider && isSignInPage(pageProvider, sender.url!)) return
     const source = this.current(target.tabId) ? target.tabId : [...this.openers].find(([child, opener]) => opener === target.tabId && this.current(child))?.[0]
     if (source === undefined || this.providers.active(source)) return
     const a = this.current(source)
     if (!a) return
+    const site = siteOfUrl(target.origin)
+    if (!site || savedAtProvider(a.provider, target.origin) || [...a.provider.hosts, ...(a.provider.savedHosts ?? []), ...providerOrigins(a.provider)].some((h) => (siteOfUrl(h) ?? siteOf(h)) === site)) return
     const found = new Map<string, Account>()
     for (const origin of providerOrigins(a.provider)) {
       const list = await this.host.send({ type: "list", origin }).catch(() => null)

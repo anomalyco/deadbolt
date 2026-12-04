@@ -147,3 +147,52 @@ test("locking during provider lookup revokes publication even after unlocking ag
   expect(saver.pending(1)).toBeUndefined()
   expect(fake.delivered.some((d) => d.message.type === "db:surface")).toBe(false)
 })
+
+test.each(["https://mail.google.com/mail/u/0", "https://calendar.google.com/calendar", "https://sites.google.com/view/app"])("Google's own destination %s never offers a Google SSO link", async (destination) => {
+  enter()
+  const origin = new URL(destination).origin
+  fake.frames["1:0"] = { url: destination, documentId: "top-doc" }
+  await sso.settled(pageSender({ url: destination, origin }))
+  expect(saver.pending(1)).toBeUndefined()
+  expect(fake.delivered.some((d) => d.message.type === "db:probe")).toBe(false)
+})
+
+test.each(["https://discord.com/channels/@me", "https://gitlab.com/dashboard/projects"])("Google sign-in into %s is a relying-party sign-in", async (destination) => {
+  enter()
+  const origin = new URL(destination).origin
+  fake.frames["1:0"] = { url: destination, documentId: "top-doc" }
+  await sso.settled(pageSender({ url: destination, origin }))
+  expect(saver.pending(1)?.what).toBe("signin")
+})
+
+test("another provider's active login page never counts as a completed relying-party sign-in", async () => {
+  enter()
+  const destination = "https://gitlab.com/users/sign_in"
+  fake.frames["1:0"] = { url: destination, documentId: "top-doc" }
+  await sso.settled(pageSender({ url: destination, origin: "https://gitlab.com" }))
+  expect(saver.pending(1)).toBeUndefined()
+})
+
+test.each([false, true])("same-site pushState preserves an in-flight SSO save; cross-site=%s", async (crossSite) => {
+  // No earlier password capture/page report populated Saver's site map.
+  fake.frames["1:0"] = { url: app, documentId: "top-doc" }
+  let started!: () => void, release!: () => void
+  const atLookup = new Promise<void>((resolve) => { started = resolve })
+  const blocked = new Promise<void>((resolve) => { release = resolve })
+  host.host.send = (async () => { started(); await blocked; return { type: "list", site: "app.test", accounts: [] } }) as typeof host.host.send
+  const saving = saver.offerSignInLink(target, provider("google"), google, () => true)
+  await atLookup
+  const next = crossSite ? "https://other.test/home" : app + "/home"
+  fake.frames["1:0"].url = next
+  saver.navigated(1, next)
+  release()
+  await saving
+  expect(saver.pending(1)?.what).toBe(crossSite ? undefined : "signin")
+})
+
+test("a failed relying-party list leaves the manual save retryable", async () => {
+  home()
+  host.host.send = (async () => { throw new Error("unavailable") }) as typeof host.host.send
+  expect(await saver.offerSignInLink(target, provider("google"), google, () => true)).toBe(false)
+  expect(saver.pending(1)).toBeUndefined()
+})

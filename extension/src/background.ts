@@ -209,7 +209,7 @@ async function handle(message: ToBackground, sender: chrome.runtime.MessageSende
         autofill.popupLoad(message.tabId),
         origin ? forms.popupState(message.tabId, origin, autofill.showsLogin(message.tabId)) : undefined,
       ])
-      if (origin && reply.accounts && reply.status.state === "ready") reply.accounts.push(...await universal.popupProviderAccounts(message.tabId, origin, reply.accounts))
+      if (origin && reply.accounts && reply.status.state === "ready") reply.accounts = [...reply.accounts, ...(await universal.popupProviderAccounts(message.tabId, origin, reply.accounts))]
       if (formItems && reply.status.state === "ready" && !reply.unfillable && !reply.error) reply.forms = formItems
       const offer = reply.status.state === "ready" ? saver.pending(message.tabId) : undefined
       const passkey = reply.status.state === "ready" ? passkeys.prompt(message.tabId) : undefined

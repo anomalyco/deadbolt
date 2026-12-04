@@ -4,8 +4,8 @@ import { Unlocker, type PendingUnlock } from "./unlock"
 import type { ProviderChain } from "./provider-chain"
 import type { MenuLoadReply, PickReply, SignInReply, UnlockReply } from "../messages"
 import type { Account } from "../protocol"
-import { Autofill, oneRowEach, resizeMessage } from "./autofill"
-import type { VaultBackend } from "./backend"
+import { Autofill, fillError, oneRowEach, resizeMessage } from "./autofill"
+import { HostError, type VaultBackend } from "./backend"
 import { menuFrameOf, sendToFrame, targetFor, topTarget, type FrameTarget } from "./frames"
 import { pageOf } from "./pages"
 import { hostHash } from "./site-icons"
@@ -57,7 +57,7 @@ export class UniversalSignIn {
   private lockedShown = new Set<string>()
   readonly unlocker: Unlocker
   constructor(private host: VaultBackend, private autofill: Autofill, private occupied: (tab: number) => boolean, private providers: ProviderChain) {
-    this.unlocker = new Unlocker(host, (p) => this.resumeUnlock(p))
+    this.unlocker = new Unlocker(host, (p) => this.resumeUnlock(p, true))
     host.onChange((status) => {
       this.lists.clear()
       this.nothing.clear()
@@ -348,7 +348,7 @@ export class UniversalSignIn {
   }
 
   async popupProviderAccounts(tabId: number, origin: string, own: Account[]): Promise<Account[]> {
-    if (this.host.status.state !== "ready") return []
+    if (this.host.status.state !== "ready" || !(await this.enabled())) return []
     const target = (await topTarget(tabId)).target
     if (!target || target.origin !== origin) return []
     const facts = await this.probe(target, true)
@@ -359,8 +359,10 @@ export class UniversalSignIn {
   async popupSignIn(tabId: number, ref: string): Promise<PickReply> {
     const target = (await topTarget(tabId)).target
     if (!target) return { ok: false, message: "This sign-in isn't available here." }
-    const own = await this.accounts(target.origin, true)
-    const extra = await this.popupProviderAccounts(tabId, target.origin, own)
+    const listed = await this.autofill.list(target.origin, true).catch((err: HostError) => err)
+    if (listed instanceof Error) return { ok: false, message: fillError(listed) }
+    const own = listed.accounts
+    const extra = own.some((a) => a.ref === ref) ? [] : await this.popupProviderAccounts(tabId, target.origin, own)
     const account = [...own, ...extra].find((a) => a.ref === ref)
     return account ? this.autofill.popupSignIn(tabId, account, !own.some((a) => a.ref === ref)) : { ok: false, message: "That login isn't here anymore." }
   }
@@ -387,22 +389,24 @@ export class UniversalSignIn {
     if (!o?.locked || o.picked) return { ok: false, message: "This menu has expired." }
     o.at = Date.now()
     if (this.host.status.state !== "ready") return this.unlocker.prompt({ tabId: o.tabId, token })
-    await this.resumeUnlock({ tabId: o.tabId, token, at: Date.now() })
+    await this.resumeUnlock({ tabId: o.tabId, token, at: Date.now() }, true)
     return { ok: true, app: false }
   }
 
-  private async resumeUnlock(p: PendingUnlock): Promise<void> {
+  private async resumeUnlock(p: PendingUnlock, focus = false): Promise<void> {
     const o = this.offers.get(p.token)
     if (!o?.locked || o.cancelled || o.tabId !== p.tabId) return
-    if (o.resuming) return o.resuming
-    o.resuming = (async () => {
+    if (!o.resuming) o.resuming = (async () => {
       if (!await this.renew(o)) { await this.closeTab(o.tabId); return }
       if (this.offers.get(p.token) !== o || o.cancelled || this.host.status.state !== "ready") return
       o.locked = false
       await chrome.runtime.sendMessage({ type: "db:menu-refresh", token: p.token }).catch(() => {})
-      await sendToFrame(o, { type: "db:menu-resumed", token: p.token })
     })()
-    try { await o.resuming } finally { o.resuming = undefined }
+    try {
+      await o.resuming
+      if (focus && this.offers.get(p.token) === o && !o.locked && !o.cancelled && this.host.status.state === "ready")
+        await sendToFrame(o, { type: "db:menu-resumed", token: p.token })
+    } finally { o.resuming = undefined }
   }
 
   owns(token: string) { return this.offers.has(token) }
@@ -429,7 +433,7 @@ export class UniversalSignIn {
     const memory = await this.memory(o.origin)
     if (!facts?.action || authState(facts, Date.now() - (memory.signedIn ?? 0) < SIGNED_IN_MS) !== "signed-out") return false
     const own = await this.accounts(o.origin, true)
-    if (o.locked) o.providers = await this.allowedProviders(o.origin, o.providers)
+    if (o.locked) o.providers = await this.allowedProviders(o.origin, facts.providers)
     const accounts = [...oneRowEach(own, o.origin), ...(await this.providerAccounts(o.providers, own, o.origin, true))].slice(0, 50)
     if (!accounts.length || o.cancelled || this.host.status.state !== "ready") return false
     o.accounts = accounts
@@ -437,7 +441,11 @@ export class UniversalSignIn {
     return true
   }
   async load(token: string, sender: chrome.runtime.MessageSender, parent: string): Promise<MenuLoadReply | null> {
-    const o = await this.token(token, sender, parent)
+    let o = await this.token(token, sender, parent)
+    if (o?.resuming) {
+      await o.resuming
+      o = this.offers.get(token) ?? null
+    }
     if (o?.locked && !o.picked && await this.enabled() && this.host.status.state === "locked")
       return { kind: "status", status: this.host.status, unlock: true, universal: true }
     return o && !o.picked && await this.enabled() && this.host.status.state === "ready"
