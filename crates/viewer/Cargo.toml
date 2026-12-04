@@ -21,6 +21,8 @@ default = ["ffi"]
 ffi = ["dep:uniffi"]
 
 [dependencies]
+blake3 = { workspace = true }
+data-encoding = { workspace = true }
 # No `health`: zxcvbn has no place in an extension.
 deadbolt-core = { path = "../core", default-features = false }
 deadbolt-pack = { path = "../pack" }

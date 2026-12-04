@@ -13,6 +13,7 @@ mod deps;
 mod eligibility;
 mod outbox;
 mod reader;
+mod transfer;
 
 pub(crate) const VAULT: [u8; 32] = [1; 32];
 const AUTHOR: [u8; 32] = [2; 32];
