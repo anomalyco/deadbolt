@@ -476,11 +476,6 @@ body.held *::after {
   overflow: visible;
 }
 
-/* A pick from a row with no tile: only its ring shows. */
-.pill .avatar.bare {
-  background: none;
-}
-
 .pill .avatar > svg {
   width: 13px;
   height: 13px;
@@ -824,17 +819,89 @@ body[data-offer="dot"] .offer {
     transform: none;
   }
 }
-/* The proactive offer uses the existing surface, pinned to the corner by
-   inline.ts. Its top account's row; the others list below it on hover. */
-.universal { border-radius: 18px; padding: 0 26px 0 0; background: var(--bg); box-shadow: none; }
-.universal .band { display: none; }
-.universal .tray { border-radius: 0; background: none; box-shadow: none; }
-.universal .list { padding: 6px; }
-.universal .highlight { left: 6px; right: 6px; border-radius: var(--radius-lg); }
-.universal .row { padding: 0 10px; border-radius: var(--radius-lg); }
-/* Listed, one fixed height whatever the count (it scrolls inside), so the
-   frame's size says nothing of how many accounts there are. */
-.universal.expanded .list { height: 150px; max-height: none; }
-.universal .row .more { display: grid; place-items: center; margin-left: auto; flex: none; color: var(--text-faint); }
-.universal .signin-dismiss { position: absolute; right: 4px; top: 4px; width: 28px; height: 28px; border: 0; border-radius: 50%; background: transparent; color: inherit; font-size: 20px; cursor: pointer; }
-.universal .signin-dismiss:hover { background: light-dark(#00000012, #ffffff18); }
+
+/* ---- The corner sign-in offer ---- */
+
+/* The corner sign-in offer: the list's own shell, pinned to the corner by
+   inline.ts, 300px wide. Its band says Deadbolt and the site, and ends in
+   "Not now"; the tray under it holds the top account's row, and the others
+   list below it on hover. */
+
+/* The keyhole's ink sits over the tiles' left edge, and the × over the chevron under it. */
+.universal .band {
+  gap: 6px;
+  padding: 0 10px 0 5px;
+}
+
+/* The band's caption says what the × does while the pointer is on it
+   (menu/corner.ts): it rolls, so only its sides are cut. */
+.universal .band .site {
+  display: inline-flex;
+  margin-left: auto;
+  overflow: clip visible;
+}
+
+/* "Not now": the chevron's stroke, in the band's ink. */
+.signin-dismiss {
+  all: unset;
+  box-sizing: border-box;
+  position: relative;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  color: var(--band-site);
+  cursor: pointer;
+}
+
+/* Easier to hit than it looks, out to the shell's edge. */
+.signin-dismiss::before {
+  content: "";
+  position: absolute;
+  inset: -3px -13px -3px -6px;
+}
+
+/* The pointer on it, as the frame knows it (menu/corner.ts): `:hover` goes
+   stale once the pointer leaves the frame for the page. */
+.signin-dismiss.over {
+  background: var(--hover);
+  color: var(--band-text);
+}
+
+.signin-dismiss.pressed {
+  background: var(--pressed);
+  color: var(--text);
+}
+
+.signin-dismiss:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+/* A pick folds the offer into a pill in this same corner (menu/pill.ts fold):
+   the band's end is where the pill's name comes in, so it goes at once
+   instead of fading under it. */
+.universal.folded .band .site,
+.universal.folded .signin-dismiss {
+  visibility: hidden;
+}
+
+/* Listed, one fixed height whatever the count (three rows; it scrolls
+   inside), so the frame's size says nothing of how many accounts there are. */
+.universal.expanded .list {
+  height: 144px;
+  max-height: none;
+}
+
+/* More accounts: a quiet chevron at the top row's end, its centre under the ×'s. */
+.universal .row .more {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  margin: 0 -4px 0 auto;
+  color: var(--text-faint);
+}

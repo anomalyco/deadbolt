@@ -515,6 +515,19 @@ describe("a corner surface at rest", () => {
     writes.disconnect()
   })
 
+  test("the sign-in offer comes in as the list's shell, at its own size and the list's corners; the save offer as its compact pill", async () => {
+    expect(await toContent({ type: "db:signin-offer", token: "signin-2" })).toBe(true)
+    // Before its frame says anything: one row in the shell, 12 px in from the top right.
+    const shell = menuHost()!.style
+    expect([px(shell.width), px(shell.height), px(shell.top), innerWidth - px(shell.left) - px(shell.width)]).toEqual([300, 81, 12, 12])
+    expect(menuFrame().style.borderRadius).toBe("12px")
+    closeMenu()
+    expect(await toContent({ type: "db:surface", token: "save-2" })).toBe(true)
+    const pill = menuHost()!.style
+    expect([px(pill.width), px(pill.height)]).toEqual([220, 36])
+    expect(menuFrame().style.borderRadius).toBe("18px")
+  })
+
   test("the sign-in offer: a frame the page asks for while it rests runs after Deadbolt's", async () => {
     await landed("db:signin-offer", "signin-1")
     step(6)

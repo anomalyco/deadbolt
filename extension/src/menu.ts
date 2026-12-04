@@ -23,7 +23,8 @@ import { ring } from "./ui/ring"
 import { siteTile } from "./ui/site-icon"
 import { COLLAPSE_GRACE_MS, FILLED_STAYS_MS, renderOffer, REPLAY_MS, ROW, type OfferState } from "./menu/offer"
 import { badge, lift, onCurtain, onCurtainEnd, type LiftHost } from "./menu/curtain-view"
-import { createPillController } from "./menu/pill"
+import { CORNER_WIDTH, dismissButton, foldPick, type Dismiss } from "./menu/corner"
+import { createPillController, FAILED_STAYS_MS } from "./menu/pill"
 import { cardLine, CHEVRON, matches, notice, pillName, providerMark, type Row } from "./menu/rows"
 
 // Set once the background accepts a token from the parent window.
@@ -34,6 +35,8 @@ let port: MessagePort | undefined
 const surface = document.getElementById("surface")!
 const rowsEl = document.getElementById("rows")!
 const highlightEl = document.getElementById("highlight")!
+/** The shell's band: Deadbolt, the site, and on the corner offer "Not now". */
+const band = document.getElementById("band")!
 /** A quiet line under the list, only when there's something to say ("Pick again in a moment."). */
 const foot = document.getElementById("foot")!
 /** The band's right end: where a pick goes ("On shop.com"), or the site the logins are for. */
@@ -150,7 +153,6 @@ const entry = new Entry()
 const COVERED = "This menu is covered. Nothing was filled."
 /** The pointer moving onto the corner offer's top account this long lists the others: passing over it doesn't. */
 const EXPAND_AFTER_MS = 150
-const FAILED_STAYS_MS = 1800
 /** A filled chip rests this long with its check before it goes. */
 const FILLED_RESTS_MS = 700
 /** A fill not answered this long after its chip landed shows that it's waiting. */
@@ -183,7 +185,7 @@ function report(grow = 0) {
   const pill = document.querySelector<HTMLElement>(".pill")
   // The pill hugs its content: it is the whole pill, padding included.
   const offer = mode === "save" ? offerSize() : null
-  const width = mode === "pill" && pill ? Math.ceil(pill.getBoundingClientRect().width + grow) : offer ? offer.width : universal ? 320 : undefined
+  const width = mode === "pill" && pill ? Math.ceil(pill.getBoundingClientRect().width + grow) : offer ? offer.width : universal ? CORNER_WIDTH : undefined
   const key = `${mode}:${height}:${width}`
   if (key === reported) return
   reported = key
@@ -346,8 +348,14 @@ function say(text: string) {
 }
 
 /** The band's right end: the site the list is for, or where a pick goes. */
+let site = ""
 function setSite(text: string) {
+  site = text
+  // Whole again, whatever was rolling in it (the corner offer's caption, see menu/corner.ts).
+  for (const a of siteEl.getAnimations?.({ subtree: true }) ?? []) a.cancel()
+  siteEl.style.width = ""
   siteEl.textContent = text
+  siteEl.dataset.text = text
 }
 
 /**
@@ -561,7 +569,7 @@ async function pick(i: number) {
   // first, so a fast answer can't land on a list that hasn't moved yet.
   const sendPick = () => send<PickReply>("generate" in a ? { type: "db:menu-generate", token } : { type: "db:menu-pick", token, ref })
   // The corner offer folds into its pill; a field's list tucks under its field as the row becomes the chip.
-  if (universal || !rowEl) return foldPick(tile, name, sendPick)
+  if (universal || !rowEl) return foldPick({ fold, land, settle, idle, relax, announce, say, done }, tile, name, sendPick)
   const chip = lift(liftHost, rowEl, tile, name)
   // A fill that really waits (Touch ID, a slow host) shows it, once the chip
   // has landed and its values still haven't reached the page: a fast one
@@ -598,36 +606,6 @@ async function pick(i: number) {
   settle(chip.label, "Couldn't fill", false)
   setTimeout(() => done(), FAILED_STAYS_MS)
 }
-
-/** A pick from the corner offer: it folds into its pill, a ring turning round the tile while the fill is on its way. */
-async function foldPick(tile: HTMLElement | null, name: string, sendPick: () => Promise<PickReply | null>) {
-  // A row without a tile gets a bare one in the pill, for the ring to turn round.
-  const t = tile ?? h("span", { class: "avatar bare", "aria-hidden": "true" })
-  const label = fold(t, name)
-  const turning = ring(t)
-  // After the fold: its size is the content script's to hear before anything else.
-  const reply = await sendPick()
-  idle()
-  if (reply?.ok) {
-    turning.close(() => {
-      if (!label.parentElement) return
-      land(true)
-      settle(label, name, true)
-    })
-    relax()
-    announce("Continuing sign-in")
-    return void setTimeout(() => done(), FILLED_STAYS_MS + 450)
-  }
-  // Gone under the pick (its page no longer qualifies): it leaves without a word.
-  if (!reply?.message) return done()
-  say(reply.message)
-  announce(`Couldn't fill. ${reply.message}`)
-  label.title = reply.message
-  turning.stop(() => land(false))
-  settle(label, "Couldn't fill", false)
-  setTimeout(() => done(), FAILED_STAYS_MS)
-}
-
 
 /**
  * "Unlock Deadbolt" picked: Touch ID comes up, or Deadbolt's window, and the
@@ -745,7 +723,8 @@ function show(reply: MenuLoadReply) {
   if (reply.kind === "offer") return showOffer(reply)
   if (reply.kind === "notice") return showNotice(reply)
   if (mode !== "accounts") return
-  surface.querySelector(".signin-dismiss")?.remove()
+  dismiss?.el.remove()
+  dismiss = null
   if (reply.kind === "status") return showStatus(reply.status, reply.unlock === true)
   if (reply.kind === "forms") return showForms(reply)
   universal = reply.kind === "accounts" && reply.universal === true
@@ -810,7 +789,8 @@ function expandUniversal() {
 
 /** Back to the top account alone: the pointer left the list and nothing was picked. */
 function collapseUniversal() {
-  if (!universalExpanded || busy || mode !== "accounts" || surface.matches(":hover, :focus-within")) return
+  // The frame's own idea of the pointer (:hover) is stale once the pointer has left for the page (see cornerAway).
+  if (!universalExpanded || busy || mode !== "accounts" || (!pointerAway && surface.matches(":hover")) || surface.matches(":focus-within")) return
   universalExpanded = false
   surface.classList.remove("expanded")
   showUniversal()
@@ -819,13 +799,48 @@ function collapseUniversal() {
 }
 
 let collapsing: ReturnType<typeof setTimeout> | undefined
-// Leaving the listed accounts folds them back after a moment's grace; coming back keeps them.
-surface.addEventListener("pointerleave", (e) => {
-  if (!e.isTrusted || !universal || !universalExpanded) return
+/** The listed accounts fold back after a moment's grace, unless the pointer comes back. */
+function collapseSoon() {
+  if (!universal || !universalExpanded || collapsing !== undefined) return
+  collapsing = setTimeout(() => {
+    collapsing = undefined
+    collapseUniversal()
+  }, COLLAPSE_GRACE_MS)
+}
+function stayListed() {
   clearTimeout(collapsing)
-  collapsing = setTimeout(collapseUniversal, COLLAPSE_GRACE_MS)
+  collapsing = undefined
+}
+// Leaving the listed accounts folds them back after a moment's grace; coming back keeps them.
+surface.addEventListener("pointerleave", (e) => e.isTrusted && collapseSoon())
+surface.addEventListener("pointerenter", stayListed)
+surface.addEventListener("pointermove", (e) => {
+  if (!universal || !moving(e)) return
+  pointerAway = false
+  stayListed()
 })
-surface.addEventListener("pointerenter", () => clearTimeout(collapsing))
+
+/** The corner offer's "Not now", while it shows (menu/corner.ts). */
+let dismiss: Dismiss | null = null
+
+/**
+ * The pointer is in the page, not on the corner offer (db:away). The frame
+ * hears nothing when the pointer leaves it that way, so its own idea of
+ * where the pointer is goes stale: the band's caption names the site again,
+ * the top account's row goes quiet, and the listed accounts fold back.
+ */
+function cornerAway() {
+  pointerAway = true
+  dismiss?.away()
+  quietTop()
+  collapseSoon()
+}
+
+/** The pointer isn't on the top account (it's in the page, or on the band): alone, its row goes quiet again. */
+function quietTop() {
+  if (universal && !universalExpanded) highlightEl.hidden = true
+}
+band.addEventListener("pointermove", (e) => moving(e) && quietTop())
 // Keyboard focus coming into the list (Tab) lists the accounts too; a press takes none (see the mousedown handler).
 rowsEl.addEventListener("focus", (e) => e.isTrusted && universal && expandUniversal())
 
@@ -838,10 +853,11 @@ const moving = (e: PointerEvent) => e.isTrusted && (e.movementX !== 0 || e.movem
 
 
 /**
- * The corner offer, collapsed: its top account's own row (the site's first
- * login, else the first provider account), which one click picks with every
- * check a pick has. With more accounts a quiet chevron says so, and the
- * pointer moving onto the row for a moment, focus or ↓ lists them.
+ * The corner offer, collapsed: the list's own shell, with its top account's
+ * row (the site's first login, else the first provider account), which one
+ * click picks with every check a pick has. With more accounts a quiet
+ * chevron says so, and the pointer moving onto the row for a moment, focus
+ * or ↓ lists them. Its band ends in "Not now" (menu/corner.ts).
  */
 function showUniversal() {
   if (!universalExpanded && accounts.length) {
@@ -872,13 +888,23 @@ function showUniversal() {
     // Quiet until the pointer is on it (the row's own pointermove lights it).
     highlightEl.hidden = true
   }
-  surface.querySelector(".signin-dismiss")?.remove()
-  const dismiss = h("button", { class: "signin-dismiss", type: "button", title: "Not now for this site (30 minutes)", "aria-label": "Not now for this site" }, "×")
-  dismiss.addEventListener("click", async (e) => {
-    if (!e.isTrusted || (e.detail === 0 && !entry.entered) || busy || !pressedScale || !dwell.settled(pressedAt)) return
-    if (await confirmScale(pressedAt)) await send({ type: "db:menu-dismiss", token })
+  // "Not now" stays where it is while the accounts list and fold back: the pointer may be on it.
+  if (dismiss) return
+  dismiss = dismissButton({
+    caption: siteEl,
+    site: () => site,
+    busy: () => busy,
+    real: moving,
+    press,
+    // As a pick: the person's own press, on an offer that had been fully visible and still, and still is.
+    async dismiss(e) {
+      if (!e.isTrusted || (e.detail === 0 && !entry.entered) || busy || !pressedScale || !dwell.settled(pressedAt)) return false
+      if (!(await confirmScale(pressedAt))) return false
+      await send({ type: "db:menu-dismiss", token })
+      return true
+    },
   })
-  surface.append(dismiss)
+  band.append(dismiss.el)
 }
 
 // ---- Addresses and cards ------------------------------------------------------------
@@ -1112,7 +1138,7 @@ async function claim(offered: string, origin: string, channel: MessagePort | und
       // The pointer near the offer pauses its bar, as being on it does.
       else if (data?.type === "db:near") document.body.classList.toggle("near", data.near === true)
       else if (data?.type === "db:tuck") tuck()
-      else if (data?.type === "db:away") away()
+      else if (data?.type === "db:away") universal && mode === "accounts" ? cornerAway() : away()
     }
   }
   if (pillReady) await Promise.race([pillReady, new Promise((r) => setTimeout(r, 16))])

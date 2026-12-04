@@ -45,7 +45,7 @@ import { deepActiveElement, eventTarget, markOwnHost } from "./shadow"
 import {
   boxNow, corner, covered, formOf, frameAround, frameStyle, GESTURE_WINDOW_MS, hostTag, important, isControl,
   labelTop, MAX_RAISES, MENU_CHROME, MENU_MARGIN, MENU_MIN_WIDTH, MENU_ROW, menuGap, menuPlace, modalAround, pageAccount, PILL_MAX,
-  RADIUS, REVEAL_LATEST_MS, SAVE_CAP_MS, SAVE_GUESS, SAVE_LOAD_MS, send, SHADOW, unzoom, within,
+  RADIUS, REVEAL_LATEST_MS, SAVE_CAP_MS, SAVE_GUESS, SAVE_LOAD_MS, send, SHADOW, SIGNIN_GUESS, unzoom, within,
   type AnchorBox, type MenuSide, type Rect,
 } from "./inline/dom"
 import {
@@ -243,7 +243,11 @@ function raise() {
 
 /** Where the surface goes in its mode, in the viewport. */
 function targetRect(): Rect | null {
-  if (mode === "save" || mode === "signin") return corner(wanted.width || SAVE_GUESS.width, wanted.height || SAVE_GUESS.height)
+  // The corner offers, each at its own guess until its frame says its size.
+  if (mode === "save" || mode === "signin") {
+    const guess = mode === "save" ? SAVE_GUESS : SIGNIN_GUESS
+    return corner(wanted.width || guess.width, wanted.height || guess.height)
+  }
   // The saved pill stays in the same corner. A pill for a frame's field sits
   // on where the field shows (anchorBox), out of sight while the frame's
   // fields are checked (see hold).
@@ -418,7 +422,9 @@ function openMenu(el: FormControl | null, t: string, rows: number, as: SurfaceMo
   position()
   guard.startScaleObserver(box)
   const cornerOffer = as === "save" || as === "signin"
-  if (cornerOffer) frame.style.borderRadius = `${SAVE_GUESS.height / 2}px`
+  // The save offer comes in as its compact pill; the sign-in offer is the list's shell, with the list's corners.
+  const radius = as === "save" ? SAVE_GUESS.height / 2 : RADIUS
+  frame.style.borderRadius = `${radius}px`
   // Shown once its frame first says its size (see reveal): until then it's
   // blank, and an early entry played on an empty or guessed box.
   const f = frame
@@ -445,7 +451,6 @@ function openMenu(el: FormControl | null, t: string, rows: number, as: SurfaceMo
     const r = anchor ? anchor.getBoundingClientRect() : boxNow(anchorBox)
     const origin = !r || (lastTarget?.top ?? r.bottom) >= r.bottom ? "top left" : "bottom left"
     port?.postMessage(cornerOffer ? { type: "db:reveal", corner: true } : { type: "db:reveal", origin, ...pillGeometry() })
-    const radius = cornerOffer ? SAVE_GUESS.height / 2 : RADIUS
     const shadow = document.createElement("div")
     shadow.style.cssText = `all:initial;position:absolute;inset:0;border-radius:${radius}px;box-shadow:${SHADOW()};pointer-events:none;${cornerOffer ? "" : `transform-origin:${origin};`}`
     root.insertBefore(shadow, f)
@@ -944,16 +949,18 @@ function onInput(event: Event) {
 let awaySaidAt = 0
 
 /**
- * The pointer moving in the page: it isn't over the offer (the page gets no
- * events over the frame), which the offer needs to know to close again (see
- * menu.ts). Coming near pauses its bar, as being on it does.
+ * The pointer moving in the page: it isn't over the corner offer (the page
+ * gets no events over the frame, and the frame none as the pointer leaves
+ * it), which the offer needs to know to close again (see menu.ts). Coming
+ * near the save offer pauses its bar, as being on it does.
  */
 function onPointerMove(event: PointerEvent) {
-  if (!host || mode !== "save" || !lastTarget || !event.isTrusted) return
+  if (!host || (mode !== "save" && mode !== "signin") || !lastTarget || !event.isTrusted) return
   if (event.timeStamp - awaySaidAt > 120) {
     awaySaidAt = event.timeStamp
     port?.postMessage({ type: "db:away" })
   }
+  if (mode !== "save") return
   const r = lastTarget
   const dx = Math.max(r.left - event.clientX, 0, event.clientX - (r.left + r.width))
   const dy = Math.max(r.top - event.clientY, 0, event.clientY - (r.top + r.height))

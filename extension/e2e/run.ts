@@ -1295,8 +1295,8 @@ interface LaunchOptions {
   scale?: number
   /** The browser prefers reduced motion. */
   reducedMotion?: boolean
-  /** Give the first fake account an exact origin for universal sign-in. */
-  universal?: boolean
+  /** Give the first fake account an exact origin for universal sign-in; "both": the second too, so the corner offer has accounts to list. */
+  universal?: boolean | "both"
   /** The first Acme login's only saved URL instead (a bare domain, as an import saves). */
   saved?: string
   /**
@@ -1357,6 +1357,7 @@ async function launch(options: LaunchOptions = {}): Promise<Run> {
       DEADBOLT_FAKE_FILL_DELAY: String(options.fillDelay ?? 0),
       DEADBOLT_FAKE_LIST_DELAY: String(options.listDelay ?? 0),
       DEADBOLT_FAKE_ORIGIN: options.saved ?? (options.universal ? site : ""),
+      DEADBOLT_FAKE_ORIGIN_BOTH: options.universal === "both" ? "1" : "",
       DEADBOLT_FAKE_SIGNIN: options.signIn ? "1" : "",
       DEADBOLT_FAKE_GOOGLE: options.google ? "1" : "",
       DEADBOLT_FAKE_KEYLOGIN: options.keyLogin ? "1" : "",
@@ -4277,6 +4278,128 @@ async function corner() {
 }
 
 /**
+ * The corner sign-in offer is the account list's own shell in the top right
+ * corner: the band (Deadbolt, the site, and "Not now" on the chevron's centre
+ * line) over the tray with the top login's row. The band says what "Not now"
+ * does while the pointer is on it. The pointer leaving for the page, which
+ * the frame itself never hears of, puts the caption back and folds the
+ * listed accounts away. "Not now" waits out the dwell as a pick does, then
+ * keeps the site quiet; a pick folds into a pill with no ring.
+ */
+async function signInOffer() {
+  const run = await launch({ universal: "both", offerToSignIn: true })
+  const page = await run.context.newPage()
+  const offer = () => until("the corner sign-in offer", async () => {
+    const f = extensionFrame(page, "menu.html")
+    return f && (await f.locator(".universal button.row").count()) ? f : null
+  })
+  const caption = (f: Frame) => f.evaluate(() => document.querySelector<HTMLElement>("#site")?.dataset.text ?? "")
+  const centreX = async (f: Frame, selector: string) => {
+    const b = await f.locator(selector).boundingBox()
+    return b ? b.x + b.width / 2 : NaN
+  }
+  /** Onto the top row from beside it, as a hand would: the others list. */
+  const list = async (f: Frame) => {
+    const row = (await f.locator("button.row").first().boundingBox())!
+    await page.mouse.move(row.x + 40, row.y + row.height / 2, { steps: 4 })
+    await page.mouse.move(row.x + 90, row.y + row.height / 2 + 1, { steps: 6 })
+    return until("the pointer moving onto the row lists the accounts", async () => (await f.locator("button.row").count()) > 1, 4000)
+  }
+  try {
+    // The host connects on first use, and a page asks about its sign-in once: let the host
+    // connect first, so that one check isn't answered "retry" (see content.ts askAboutSignIn).
+    await page.goto(`${site}/login`)
+    await until("the host connects", async () => (await hostLog(run)).some((r) => r.type === "hello"), 10_000)
+    await Bun.sleep(500)
+    await forgetSignIns(run)
+    await page.goto(`${site}/login`)
+    const menu = await offer()
+    if (!menu) return void (await diagnose(run, page, "sign-in offer"))
+    await settled(menu)
+    const view = page.viewportSize() ?? { width: 900, height: 640 }
+    const inCorner = (b: { x: number; y: number; width: number }) => Math.abs(b.x + b.width - (view.width - 12)) <= 1.5 && Math.abs(b.y - 12) <= 1.5
+    const rest = await frameBox(menu)
+    check(inCorner(rest) && rest.width === 300 && rest.height === 81, `at rest it's the list's shell round one row, in the top right corner (${JSON.stringify(rest)})`)
+    check((await (await menu.frameElement()).evaluate((el) => getComputedStyle(el as Element).borderRadius)) === "12px", "with the list's corners")
+    check((await menu.locator(".band .brand").innerText()).trim() === "Deadbolt" && (await caption(menu)) === "localhost", "its band says Deadbolt and names the site")
+    const x = menu.locator(".band .signin-dismiss")
+    check((await x.count()) === 1 && (await x.locator("svg").count()) === 1 && (await x.innerText()).trim() === "", "\"Not now\" is a drawn × in the band")
+    const [cross, chevron] = [await centreX(menu, ".signin-dismiss"), await centreX(menu, ".row .more")]
+    check(Math.abs(cross - chevron) < 0.5 && Math.abs(rest.x + rest.width - cross - 23) < 0.5, `on the chevron's centre line, 23 px in (${cross} and ${chevron})`)
+    await shotAround(page, "signin-offer-rest", menu)
+
+    // The band captions the ×, without the frame moving.
+    const at = (await x.boundingBox())!
+    await page.mouse.move(at.x - 60, at.y + 70)
+    await page.mouse.move(at.x - 40, at.y + 45, { steps: 3 })
+    check(!!(await until("the row lights", () => menu.locator("#highlight").isVisible(), 2000)), "the pointer crossing the row lights it")
+    await page.mouse.move(at.x + at.width / 2, at.y + at.height / 2, { steps: 5 })
+    check(!!(await until("the caption rolls", async () => (await caption(menu)) === "Not now · 30 min", 3000)) && (await menu.locator(".signin-dismiss.over").count()) === 1, "with the pointer on it the band says Not now · 30 min")
+    await Bun.sleep(700)
+    check(JSON.stringify(await frameBox(menu)) === JSON.stringify(rest), "and the frame doesn't move")
+    check(await menu.locator("#highlight").isHidden(), "the row the pointer crossed on its way goes quiet again")
+    await shotAround(page, "signin-offer-not-now", menu)
+    // Straight out into the page: the frame hears nothing of it.
+    await page.mouse.move(80, 520, { steps: 2 })
+    check(!!(await until("the caption names the site again", async () => (await caption(menu)) === "localhost", 3000)) && (await menu.locator(".signin-dismiss.over").count()) === 0, "the pointer leaving for the page puts the site's name back")
+
+    // Listed: one fixed height, the band and its × where they were.
+    check(!!(await list(menu)), "the pointer moving onto the row lists the accounts")
+    const listed = await until("the frame has grown", async () => {
+      const b = await frameBox(menu)
+      return b.height === 173 ? b : null
+    }, 3000)
+    check(!!listed && inCorner(listed) && listed.width === 300 && (await menu.locator(".more").count()) === 0 && Math.abs((await centreX(menu, ".signin-dismiss")) - cross) < 0.5, `listed it's three rows tall, from the same corner (${JSON.stringify(listed)})`)
+    await shotAround(page, "signin-offer-listed", menu)
+    // "Not now" right as the list grew is refused, as a pick is.
+    await page.mouse.move(at.x + at.width / 2, at.y + at.height / 2, { steps: 3 })
+    await page.mouse.down()
+    await page.mouse.up()
+    await Bun.sleep(900)
+    check(!!extensionFrame(page, "menu.html") && (await caption(menu)) === "Not now · 30 min", "\"Not now\" right as the list grew is refused: the offer stays")
+    await page.mouse.move(80, 520, { steps: 2 })
+    check(!!(await until("leaving folds the accounts away", async () => (await frameBox(menu)).height === 81 && (await menu.locator("button.row").count()) === 1, 4000)), "the pointer leaving for the page folds the accounts away")
+    check((await caption(menu)) === "localhost" && (await menu.locator(".band .signin-dismiss").count()) === 1, "with the band as it was")
+
+    // After the dwell, "Not now" puts it away and keeps the site quiet.
+    await settled(menu)
+    await page.mouse.move(at.x + at.width / 2, at.y + at.height / 2, { steps: 5 })
+    await Bun.sleep(150)
+    await page.mouse.down()
+    await page.mouse.up()
+    check(!!(await until("Not now puts the offer away", () => !extensionFrame(page, "menu.html"), 5000)), "after the dwell, \"Not now\" puts the offer away, even right after the caption rolled")
+    await page.reload()
+    await Bun.sleep(2500)
+    check(!extensionFrame(page, "menu.html"), "and the site stays quiet")
+
+    // A pick folds into a pill: its tile and name, then its check. No ring.
+    await forgetSignIns(run)
+    await page.goto(`${site}/login`)
+    const again = await offer()
+    if (!again) return void (await diagnose(run, page, "sign-in offer again"))
+    await settled(again)
+    const fills = await fillCount(run)
+    const row = (await again.locator("button.row").first().boundingBox())!
+    await page.mouse.click(row.x + 120, row.y + row.height / 2)
+    const seen: Array<{ pill: string; rings: number }> = []
+    const end = Date.now() + 5000
+    while (Date.now() < end && extensionFrame(page, "menu.html")) {
+      const s = await again.evaluate(() => ({ pill: document.querySelector(".pill")?.className ?? "", rings: document.querySelectorAll(".ring, .ring-track, .ring-comet").length })).catch(() => null)
+      if (s) seen.push(s)
+      await Bun.sleep(30)
+    }
+    // A fast answer lands before the pill is first seen: its check is what shows it went.
+    check(seen.some((s) => /^pill\b.*\bok\b/.test(s.pill)), `the pick folds into a pill that shows its check (${[...new Set(seen.map((s) => s.pill || "none yet"))].join(" → ")})`)
+    check(seen.length > 0 && seen.every((s) => s.rings === 0), "with no ring at any point")
+    check(!!(await until("the pick fills", async () => (await fillCount(run)) > fills, 5000)), "and the pick goes ahead")
+  } catch (err) {
+    check(false, `sign-in offer threw: ${(err as Error).message.split("\n")[0]}`)
+    await diagnose(run, page, "sign-in offer")
+  } finally {
+    await close(run)
+  }
+}
+/**
  * The pill is an element of the page: a page that restyles it (with
  * !important) to cover the form while a fill is on its way gets nothing
  * written; the pill counts as Deadbolt's own only where Deadbolt put it.
@@ -5854,6 +5977,7 @@ const once: Record<string, () => Promise<void>> = {
   narrowing,
   googleAccount,
   corner,
+  signInOffer,
   signInSessions,
   pickSignsIn,
   googleSignIn,
@@ -5901,7 +6025,7 @@ const picked = only?.split(",").flatMap((name) => groups[name] ?? [name])
 // prints the units and their shards.
 const cost: Record<string, number> = {
   detection: 111, occlusionSweep: 55, signInSessions: 53, pickSignsIn: 65, googleSignIn: 30, quietPages: 50, signUpStep: 19, frameLogins: 34, frameMoves: 2, conditionalHeld: 10, savedInPage: 46, securityPage: 164, coveredMenu: 56, generator: 43, signInOutcomes: 39,
-  signInShapes: 34, savePrompt: 20, topLayer: 18, keyboardEntry: 14, corner: 13, passkeys: 11, rateLimited: 12, signInWith: 8, fillAndTotp: 7,
+  signInShapes: 34, savePrompt: 20, topLayer: 18, keyboardEntry: 14, corner: 13, passkeys: 11, rateLimited: 12, signInWith: 8, fillAndTotp: 7, signInOffer: 25,
   coldSave: 8, backForward: 7, narrowing: 6, googleAccount: 8, midFill: 6, coveredPill: 5, viewportResize: 15, locked: 2, notInstalled: 1,
   formsSurface: 50, formsShapes: 50, formsFrames: 28, formsTouchId: 9, learnAndNever: 35, a11y: 18, a11yStates: 4,
   menuReveal: 2, menuScale: 115, menuPosition: 169, menuPositionDpr: 247,
