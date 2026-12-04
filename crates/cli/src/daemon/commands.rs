@@ -291,6 +291,7 @@ impl Daemon {
             | Command::VaultConfirmReinstated { .. }
             | Command::VaultStatus { .. }
             | Command::RecoveryRotate { .. }) => self.recovery_command(command),
+            command @ Command::MobileExport { .. } => self.mobile_command(command),
             command @ (Command::RemoteSet { .. }
             | Command::RemoteShow { .. }
             | Command::RemoteSync { .. }

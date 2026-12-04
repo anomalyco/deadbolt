@@ -9,15 +9,18 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use deadbolt_core::ItemId;
-use deadbolt_pack::FsBlocks;
+use deadbolt_core::v2::KemSecret;
 use deadbolt_pack::blocks::FsReader;
+use deadbolt_pack::names::{self, hex};
+use deadbolt_pack::{Blocks, FsBlocks};
 use zeroize::Zeroizing;
 
 use crate::bundle::ViewerKeyBundle;
-use crate::error::Result;
+use crate::error::{Result, ViewerError};
 use crate::item::{ViewerHit, ViewerSecret};
 use crate::outbox::{OutboxMutation, queue_save};
 use crate::reader::PackViewer;
+use crate::transfer::{open_export, phone_key_fingerprint, phone_key_text};
 
 /// A login the user chose to save from the extension. Swift's copy of the
 /// password is its own; the viewer moves it into wiped memory at once.
@@ -65,6 +68,15 @@ impl ViewerHandle {
 
     pub fn item_count(&self) -> u64 {
         self.viewer.item_count() as u64
+    }
+
+    pub fn expires_unix(&self) -> u64 {
+        self.viewer.expires_unix()
+    }
+
+    /// Every login and passkey, by title: the app's list.
+    pub fn list(&self) -> Result<Vec<ViewerHit>> {
+        self.viewer.list()
     }
 
     /// Logins and passkeys on the site of a URL, host or domain.
@@ -155,6 +167,122 @@ impl ViewerSecret {
     pub fn passkey_private_key(&self) -> Option<String> {
         self.passkey.as_ref().map(|p| p.private_key.to_string())
     }
+}
+
+/// The phone's own X25519 key, which desktop exports are sealed to. The
+/// secret goes straight into the Keychain; the text is what the desktop's
+/// `deadbolt mobile export --to` takes.
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PhoneKey {
+    pub secret: Vec<u8>,
+    pub text: String,
+    pub fingerprint: String,
+}
+
+impl std::fmt::Debug for PhoneKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PhoneKey")
+            .field("fingerprint", &self.fingerprint)
+            .finish_non_exhaustive()
+    }
+}
+
+fn phone_key_of(secret: &KemSecret) -> PhoneKey {
+    let public = secret.public_key();
+    PhoneKey {
+        secret: secret.to_bytes().to_vec(),
+        text: phone_key_text(&public),
+        fingerprint: phone_key_fingerprint(&public),
+    }
+}
+
+fn phone_secret(bytes: &[u8]) -> Result<KemSecret> {
+    let bytes: Zeroizing<[u8; 32]> = Zeroizing::new(
+        bytes
+            .try_into()
+            .map_err(|_| ViewerError::invalid("a phone key secret is 32 bytes"))?,
+    );
+    Ok(KemSecret::from_bytes(&bytes))
+}
+
+/// A fresh phone key.
+#[uniffi::export]
+pub fn phone_key_new() -> Result<PhoneKey> {
+    Ok(phone_key_of(&KemSecret::generate()?))
+}
+
+/// The phone key whose secret the Keychain holds.
+#[uniffi::export]
+pub fn phone_key_restore(secret: Vec<u8>) -> Result<PhoneKey> {
+    let secret = Zeroizing::new(secret);
+    Ok(phone_key_of(&phone_secret(&secret)?))
+}
+
+/// A desktop export, opened and installed.
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ImportedVault {
+    /// 64 hex digits: the directory under the vaults directory.
+    pub vault_id: String,
+    pub generation: u64,
+    pub item_count: u64,
+    pub expires_unix: u64,
+    /// The key bundle, for the Keychain.
+    pub bundle: Vec<u8>,
+}
+
+impl std::fmt::Debug for ImportedVault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ImportedVault")
+            .field("vault_id", &self.vault_id)
+            .field("generation", &self.generation)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Opens a desktop export with the phone key's secret, writes its pack to
+/// `<vaults_dir>/<vault id>/gen-<n>.pack` (create-new, then deleting every
+/// other generation there), and checks the bundle opens it. The bundle
+/// itself is returned for the Keychain, never written to disk.
+#[uniffi::export]
+pub fn import_export(
+    vaults_dir: String,
+    export: Vec<u8>,
+    phone_secret_bytes: Vec<u8>,
+    now_unix: u64,
+) -> Result<ImportedVault> {
+    let secret = phone_secret(&Zeroizing::new(phone_secret_bytes))?;
+    let opened = open_export(&secret, &export)?;
+    if opened.bundle.is_expired(now_unix) {
+        return Err(ViewerError::Expired {
+            expires_unix: opened.bundle.expires_unix,
+        });
+    }
+    let vault_id = hex(&opened.bundle.vault);
+    let dir = PathBuf::from(vaults_dir).join(&vault_id);
+    let blocks = FsBlocks::open(&dir)?;
+    let name = names::gen_pack(opened.header.generation);
+    match blocks.read_all(&name) {
+        Ok(bytes) if bytes == opened.pack => {}
+        Ok(_) => {
+            blocks.delete(&name)?;
+            blocks.create_new(&name, opened.pack)?;
+        }
+        Err(err) if err.is_not_found() => blocks.create_new(&name, opened.pack)?,
+        Err(err) => return Err(err.into()),
+    }
+    let viewer = PackViewer::open(&blocks, &opened.bundle, now_unix)?;
+    for old in blocks.list_prefix(names::GEN_PREFIX)? {
+        if old != name {
+            blocks.delete(&old)?;
+        }
+    }
+    Ok(ImportedVault {
+        vault_id,
+        generation: viewer.generation(),
+        item_count: viewer.item_count() as u64,
+        expires_unix: opened.bundle.expires_unix,
+        bundle: opened.bundle.encode().to_vec(),
+    })
 }
 
 /// Whether the Keychain bundle's bytes are malformed or past their expiry,

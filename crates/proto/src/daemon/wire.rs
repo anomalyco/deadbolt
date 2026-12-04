@@ -295,6 +295,15 @@ pub enum Reply {
         vault: VaultInfo,
         recovery_kit: Secret,
     },
+    /// `mobile-export`: the export file, base64, for the phone whose key's
+    /// fingerprint it names.
+    MobileExport {
+        vault: VaultInfo,
+        export: String,
+        generation: u64,
+        expires_unix: u64,
+        fingerprint: String,
+    },
     /// A vault's remote, redacted; `None` once removed or never set.
     Remote {
         remote: Option<RemoteInfo>,

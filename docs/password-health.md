@@ -127,7 +127,7 @@ Refreshed by `scripts/sync-health-data.ts` (verifying upstream PGP signatures):
 
 ## Daemon memo, Security UI, CLI, and synced ignores
 
-- **Protocol (`crates/proto/src/daemon/health.rs`, `DAEMON_PROTOCOL_VERSION = 38`):**
+- **Protocol (`crates/proto/src/daemon/health.rs`, `DAEMON_PROTOCOL_VERSION = 39`):**
   `Health`, `HealthIgnore`, `BreachChecksSet`, `Generate { url }`, and
   `Change::Health` on `watch`. Health commands do not extend `unlock_timeout`.
   Unlock runs a cold scan on `spawn_blocking`, then recomputes incrementally per

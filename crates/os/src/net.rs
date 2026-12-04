@@ -236,8 +236,10 @@ fn walk(root: u32, mut stop: impl FnMut(u32) -> bool) -> Option<u32> {
 }
 
 /// `127.0.0.1` as `in_addr`'s bytes.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 const LOOPBACK: [u8; 4] = [127, 0, 0, 1];
 /// `::ffff:127.0.0.1`, a dual-stack socket's view of it.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 const MAPPED_LOOPBACK: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 127, 0, 0, 1];
 
 #[cfg(target_os = "macos")]

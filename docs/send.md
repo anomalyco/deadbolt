@@ -84,7 +84,7 @@ deadbolt receive <LINK|#FRAGMENT> [--output DIR] [--force] [--json]
   values as `name<TAB>value`, or writes files safely under `--output` (refusing
   path traversal or overwrites without `--force`).
 - Daemon control commands (`crates/proto/src/daemon/command.rs`,
-  `DAEMON_PROTOCOL_VERSION = 38` in `crates/proto/src/lib.rs`): `send-create`,
+  `DAEMON_PROTOCOL_VERSION = 39` in `crates/proto/src/lib.rs`): `send-create`,
   `send-list`, `send-show`, `send-revoke`, `send-wait`.
 
 ## Building the receive page
