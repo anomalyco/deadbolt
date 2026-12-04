@@ -79,7 +79,7 @@ let pressedAt = -Infinity
 const dwell = new Dwell(500)
 watchVisibility(dwell)
 /** The intended viewport and the parent's post-layout scale verdict, over its private channel. */
-let geometry: { width: number; height: number; dpr: number; visible: boolean; version: number } | null = null
+let geometry: { vw: number; width: number; height: number; dpr: number; visible: boolean; version: number } | null = null
 let pressedScale = false
 
 // A page's ResizeObserver on a deeper element can change the host after
@@ -507,7 +507,9 @@ function narrow(text: string) {
   port?.postMessage({ type: "db:matches", count: left.length })
 }
 
-function showStatus(status: Status, unlock = false) {
+function showStatus(status: Status, unlock = false, corner = false) {
+  universal = corner
+  surface.classList.toggle("universal", universal)
   universalExpanded = false
   surface.classList.remove("expanded")
   // Locked, with a host that unlocks from here: one row that does it, a pick like any other.
@@ -519,7 +521,9 @@ function showStatus(status: Status, unlock = false) {
     rowsEl.replaceChildren(...accounts.map(row))
     setSite("")
     say("")
-    return highlight()
+    highlight()
+    if (universal) showUniversal()
+    return
   }
   accounts = []
   listbox(null)
@@ -746,7 +750,7 @@ function show(reply: MenuLoadReply) {
   if (mode !== "accounts") return
   dismiss?.el.remove()
   dismiss = null
-  if (reply.kind === "status") return showStatus(reply.status, reply.unlock === true)
+  if (reply.kind === "status") return showStatus(reply.status, reply.unlock === true, reply.universal === true)
   if (reply.kind === "forms") return showForms(reply)
   universal = reply.kind === "accounts" && reply.universal === true
   signsIn = new Set(reply.kind === "accounts" ? (reply.signsIn ?? []) : [])
@@ -1214,6 +1218,7 @@ async function claim(offered: string, origin: string, channel: MessagePort | und
         const was = geometry
         const now = data.geometry
         geometry = now
+        if (Number.isFinite(now.vw)) document.documentElement.style.setProperty("--offer-max", `${Math.max(28, now.vw - 8)}px`)
         // Only "visible" coming back isn't a move: the parent restarted the
         // wait (a new version) when it changed, not again on recovery.
         const back = !!was && now.visible && !was.visible && was.width === now.width && was.height === now.height && was.dpr === now.dpr && was.version === now.version

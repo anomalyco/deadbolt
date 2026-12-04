@@ -7,6 +7,7 @@ import { reducedMotion, rollLabel, timing } from "./motion"
 
 /** The words for each kind of form offer: the title's noun, and what its one line names. */
 const FORM_WORDS: Record<SaveWhat, { noun: string; line: string }> = {
+  signin: { noun: "sign-in", line: "Sign in" },
   card: { noun: "card", line: "Card" },
   address: { noun: "address", line: "Address" },
   details: { noun: "details", line: "Details" },
@@ -76,6 +77,7 @@ export function offerCard(offer: SaveOffer, tabId: number | undefined, render: (
 /** "Save card for shop.com?", "Update phone for Alex Mercer?", "Update Visa •••• 4242?": a form offer's heading in the popup. */
 function formHeading(offer: SaveOffer): string | null {
   if (!offer.what) return null
+  if (offer.what === "signin") return "Save sign-in?"
   if (!offer.update) return `Save ${FORM_WORDS[offer.what].noun} for ${offer.site}?`
   return offer.what === "card" ? `Update ${offer.username}?` : `Update ${offer.changes || FORM_WORDS[offer.what].noun} for ${offer.username}?`
 }
@@ -85,6 +87,8 @@ export function offerTitle(offer: { update: boolean; what?: SaveWhat; changes?: 
   // An identity's update names what changes: "Update phone?".
   if (offer.update && offer.changes && offer.what !== "card") return `Update ${offer.changes}?`
   switch (offer.what) {
+    case "signin":
+      return "Save sign-in?"
     case "card":
       return offer.update ? "Update card?" : "Save card?"
     case "address":

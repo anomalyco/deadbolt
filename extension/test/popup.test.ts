@@ -122,7 +122,7 @@ describe("the popup's chrome", () => {
     // Settings is the header's one control; nothing unexplained beside it.
     expect([...root.querySelectorAll(".top button")].map((b) => b.getAttribute("aria-label"))).toEqual(["Settings"])
     expect(root.textContent).not.toContain("never copies passwords")
-    expect(texts(".bottom .mono")).toEqual(["0.4.0"])
+    expect(texts(".bottom .mono")).toEqual(["1.0.0 · host 0.4.0"])
     for (const [status, said] of [[{ state: "locked", detail: "Unlock Deadbolt" }, "Locked"], [{ state: "not-installed" }, "Not connected"], [{ state: "not-set-up" }, "Not set up"]] as const) {
       reply = loaded({ status })
       await push()
@@ -285,4 +285,17 @@ describe("cards and addresses", () => {
     expect(sentOf("db:popup-load").length).toBe(loads + 1)
     expect(root.querySelector(".card-row .btn.primary")?.getAttribute("aria-label")).toBe("Fill Visa •••• 4242")
   })
+})
+
+test("a passwordless provider row offers Sign in through its dedicated message", async () => {
+  fake.tabs = { 1: { active: true, windowId: 7 } }
+  reply = loaded({ site: "app.test", accounts: [{ ...ACCOUNTS[0], hasPassword: false, signIn: { provider: "google", account: "alex@gmail.com" } }] })
+  answers["db:popup-signin"] = { ok: false, message: "Open the provider." }
+  await push()
+  const buttons = [...root.querySelectorAll<HTMLButtonElement>(".account button")]
+  expect(buttons.some((b) => b.textContent === "Fill")).toBe(false)
+  const signIn = buttons.find((b) => b.textContent === "Sign in")!
+  expect(!!signIn).toBe(true)
+  await click(signIn)
+  expect(fake.sent.some((m) => (m as { type: string }).type === "db:popup-signin")).toBe(true)
 })

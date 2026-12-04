@@ -189,3 +189,22 @@ describe("reloading after an update", () => {
     expect(fake.reloads).toBe(1)
   })
 })
+
+test("reload closes passive surfaces first, even when teardown rejects or never settles", async () => {
+  for (const kind of ["ok", "reject", "hang"]) {
+    fake = installChrome()
+    let closed = false
+    const r = new Reloader({
+      busy: () => false,
+      beforeReload: async () => {
+        closed = true
+        expect(fake.reloads).toBe(0)
+        if (kind === "reject") throw new Error("gone")
+        if (kind === "hang") await new Promise(() => {})
+      },
+    })
+    await r.hello("2.0.0")
+    expect(closed).toBe(true)
+    expect(fake.reloads).toBe(1)
+  }
+})

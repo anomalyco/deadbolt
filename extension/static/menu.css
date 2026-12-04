@@ -611,6 +611,7 @@ body.save .surface:not(.folded) {
 }
 
 .offer {
+  max-width: var(--offer-max, 360px);
   position: absolute;
   top: 0;
   right: 0;
@@ -700,6 +701,7 @@ body.save .surface:not(.folded) {
 }
 
 .offer-actions {
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   gap: 10px;

@@ -9,15 +9,15 @@ import { cleanRoles, FIELD_ROLES, GENERATE_KINDS, IDENTIFIER_ROLES, MENU_ROLES, 
 import type { Account, FieldRules, ListReply, Want } from "../protocol"
 import { boxesInTop, cleanApproved, cleanBox, LOGIN_FRAME_PLACE, menuFrameOf, newToken, refreshReports, sameSiteTop, sendToFrame, shownInPage, stillShown, targetFor, topTarget, type FrameTarget } from "./frames"
 import { HostError, type VaultBackend } from "./backend"
-import { isAccountPage, isProviderPage, pageAccountOf, provider as providerOf, providerForPage, providerOrigins, savedAtProvider } from "../signin"
+import { isAccountPage, isChooserPage, isProviderPage, pageAccountOf, provider as providerOf, providerForPage, providerOrigins, savedAtProvider, savedForSignInOrigin } from "../signin"
 import type { ProviderChain } from "./provider-chain"
 import type { SignInWith } from "./signinwith"
 import { siteOf } from "./site"
 import { iconKey, iconSettings, storedIcon, type StoredIcon } from "../ui/icon-store"
 import { hostHash } from "./site-icons"
-import { exactSignInOrigin, SIGNIN_SETTING, signInEnabled, signInOn, type AuthReport } from "../auth-state"
+import { authState, exactSignInOrigin, SIGNIN_SETTING, signInEnabled, signInOn, type AuthReport } from "../auth-state"
 import { Unlocker, type PendingUnlock } from "./unlock"
-import { AUTOMATIC_ENTRY_MS, AUTOMATIC_STEP_MS, AuthFlows, FlowLearner, flowFor, MAX_AUTOMATIC_SUBMITS, sessionStep, signsIn, siteOfUrl, stepLabel, stepRoles, transition, userNavigation, type AuthFlow, type FlowStart } from "./flow"
+import { AUTOMATIC_ENTRY_MS, AUTOMATIC_STEP_MS, AuthFlows, FlowLearner, flowFor, MAX_AUTOMATIC_SUBMITS, sessionStep, SESSION_TTL_MS, SESSION_GRACE_MS, signsIn, siteOfUrl, stepLabel, stepRoles, transition, userNavigation, type AuthFlow, type FlowStart } from "./flow"
 
 // provider-chain.ts reads the learned site flows through here.
 export { flowFor }
@@ -143,6 +143,7 @@ export class Autofill {
   private lastState: string
   /** A picked login was filled in `tabId` on `site` (bg/site-icons.ts reads the site's icon then). */
   filled?: (tabId: number, site: string) => void
+  notedFill?: (tabId: number, origin: string, account: Account) => void
   /** A pick in a teaching menu filled form `form` in `target` with login `ref`: the form taught there is kept on it (bg/recipes.ts). */
   taught?: (target: FrameTarget, ref: string, form: number) => void
   /** Whether `target` may be taught a form now: the browser just raised a fill door there (bg/recipes.ts). Unset, nothing teaches. */
@@ -727,6 +728,7 @@ export class Autofill {
       return { reply: { ok: false, message: fillError(err) } }
     }
     if (!filled.length) return { reply: { ok: false, message: "The page changed. Try again." } }
+    if (target.frameId === 0) this.notedFill?.(target.tabId, target.origin, account)
     if (target.frameId !== 0 && !(await sameSiteTop(target))) return { reply: { ok: true } }
     const site = siteOf(new URL(target.origin).hostname)
     if (!site) return { reply: { ok: true }, next: null }
@@ -783,7 +785,7 @@ export class Autofill {
    * origin.
    */
   private async signInAllowed(target: FrameTarget, account: Account, provider = false): Promise<boolean> {
-    return this.host.status.state === "ready" && target.frameId === 0 && account.urls.some((u) => (provider ? exactSignInOrigin(u, target.origin) : signInHost(u, target.origin))) && (await signInEnabled())
+    return this.host.status.state === "ready" && target.frameId === 0 && account.urls.some((u) => (provider ? account.signIn ? exactSignInOrigin(u, target.origin) : savedForSignInOrigin(u, target.origin) : signInHost(u, target.origin))) && (await signInEnabled())
   }
 
   /**
@@ -825,7 +827,15 @@ export class Autofill {
       await this.cancel(target.tabId)
       return { ok: false, message: "Sign-in stopped." }
     }
-    const started = await sendToFrame(target, { type: "db:signin-go", action })
+    const p = providerForPage(target.origin)
+    const chooser = p && isChooserPage(p, target.origin)
+    const started = await sendToFrame(target, { type: "db:signin-go", action, ...(chooser ? { account: account.username } : {}) })
+    if (started === "tile" && generation === this.generation(target.tabId)) {
+      this.notedFill?.(target.tabId, target.origin, account)
+      await this.flows.set(target.tabId, { ref: account.ref, site, origin: target.origin, documentId: target.documentId,
+        filled: ["username"], filledAt: now, startedAt: now, until: now + SESSION_TTL_MS + SESSION_GRACE_MS, automatic: true, automaticSubmits: 0 })
+      await this.flows.noteSubmit(target.tabId, target.documentId, now)
+    }
     if (!started) await this.cancel(target.tabId)
     return started ? { ok: true } : { ok: false, message: "The page changed. Try again." }
   }
@@ -1141,6 +1151,23 @@ export class Autofill {
     return this.duringFill(() => this.fillFromPopup(tabId, ref))
   }
 
+  /** Popup provider rows use a dedicated action, never the password Fill path. */
+  async popupSignIn(tabId: number, account: Account, unlinked = false): Promise<PickReply> {
+    return this.duringFill(async () => {
+      const top = (await topTarget(tabId)).target
+      if (!top || this.host.status.state !== "ready" || !account.signIn || account.hasPassword) return { ok: false, message: "This sign-in isn't available here." }
+      if (!unlinked && !account.urls.some((u) => exactSignInOrigin(u, top.origin))) return { ok: false, message: "This sign-in isn't available here." }
+      const p = providerOf(account.signIn.provider)
+      const facts = await sendToFrame<AuthReport>(top, { type: "db:auth-probe", fresh: true })
+      if (this.providers && await signInEnabled() && facts?.action && authState(facts) === "signed-out" && p.hosts.length && account.signIn.account)
+        return this.providers.start(top, account, unlinked)
+      const site = siteOf(new URL(top.origin).hostname)
+      if (site) this.signInWith?.start(tabId, account.signIn, site)
+      const found = await sendToFrame(top, { type: "db:point", provider: p.id })
+      return found ? { ok: true } : { ok: false, message: "Open the site's provider sign-in to continue." }
+    })
+  }
+
   private async fillFromPopup(tabId: number, ref: string): Promise<PickReply> {
     // The worker may have just woken with no reports, or the page changed
     // steps without navigating. Ask the top page and its same-site frames.
@@ -1150,7 +1177,15 @@ export class Autofill {
     let page = forms.find((p) => p.frameId === 0)
     let framed: Approved | undefined
     if (!page) {
-      if (!forms.length) return { ok: false, message: "No login form to fill on this page." }
+      if (!forms.length) {
+        const account = top && (await this.list(top.origin, true)).accounts.find((a) => a.ref === ref)
+        if (account?.signIn && !account.hasPassword) return { ok: false, message: "This login signs in with another account." }
+        if (top && account && await this.signInAllowed(top, account, true)) {
+          const facts = await sendToFrame<AuthReport>(top, { type: "db:auth-probe", fresh: true })
+          if (facts?.action && authState(facts) === "signed-out") return this.startAutomatic(top, account, facts.action)
+        }
+        return { ok: false, message: "No login form to fill on this page." }
+      }
       const seen = await this.measured(tabId, () => Promise.all(forms.map(async (p) => {
         if (!(await sameSiteTop(p))) return null
         // Floating labels need the frame's visibility reading. If another
@@ -1163,7 +1198,7 @@ export class Autofill {
       if (!visible[0]) return { ok: false, message: NOT_SHOWN }
       ;({ page, approved: framed } = visible[0])
     }
-    const reply = await this.list(page.origin).catch((err: HostError) => err)
+    const reply = await this.list(page.origin, true).catch((err: HostError) => err)
     if (reply instanceof Error) return { ok: false, message: fillError(reply) }
     const account = reply.accounts.find((a) => a.ref === ref)
     if (!account) return { ok: false, message: "That login isn't here anymore." }

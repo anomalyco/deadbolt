@@ -220,7 +220,8 @@ export function covered(el: HTMLElement): boolean {
  * It grows from there, down and to the left, as it opens.
  */
 export function corner(width: number, height: number): Rect {
-  return { left: Math.max(4, innerWidth - width - SAVE_INSET), top: SAVE_INSET, width, height }
+  const fit = Math.min(width, Math.max(28, innerWidth - 8))
+  return { left: Math.max(4, innerWidth - fit - SAVE_INSET), top: SAVE_INSET, width: fit, height }
 }
 
 /**

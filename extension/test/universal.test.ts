@@ -6,7 +6,7 @@ import { ProviderChain } from "../src/bg/provider-chain"
 import { SignInWith } from "../src/bg/signinwith"
 import { UniversalSignIn } from "../src/bg/universal"
 import type { Account, RequestBody } from "../src/protocol"
-import { ACCOUNTS, fakeHost, installChrome, menuSender, pageSender, SITE, type FakeChrome, type FakeHost } from "./chrome"
+import { ACCOUNTS, fakeHost, installChrome, menuSender, pageSender, settle, SITE, type FakeChrome, type FakeHost } from "./chrome"
 
 let fake: FakeChrome, host: FakeHost, universal: UniversalSignIn
 let report: AuthReport
@@ -38,11 +38,11 @@ beforeEach(() => {
 })
 
 describe("what a reload waits for", () => {
-  test("an open offer is busy, and taking it down clears that", async () => {
+  test("a passive offer never blocks reload", async () => {
     expect(universal.busy()).toBe(false)
     expect(await universal.check(pageSender())).toBeUndefined()
     expect(fake.delivered.some((d) => d.message.type === "db:signin-offer")).toBe(true)
-    expect(universal.busy()).toBe(true)
+    expect(universal.busy()).toBe(false)
     await universal.closeTab(1)
     expect(universal.busy()).toBe(false)
   })
@@ -296,4 +296,93 @@ describe("a site's provider buttons", () => {
     expect(offers().length).toBe(2)
     expect(await rows("https://www.other.test")).toEqual(["GitHub"])
   })
+})
+
+test("display and navigation do not quiet a later offer, but Escape does", async () => {
+  await universal.check(pageSender())
+  await universal.closeTab(1)
+  await universal.check(pageSender())
+  expect(fake.delivered.filter((d) => d.message.type === "db:signin-offer")).toHaveLength(2)
+  const token = fake.delivered.filter((d) => d.message.type === "db:signin-offer").at(-1)!.message.token as string
+  universal.closed(token, pageSender(), true)
+  await settle()
+  await universal.check(pageSender())
+  expect(fake.delivered.filter((d) => d.message.type === "db:signin-offer")).toHaveLength(2)
+})
+
+test("locked login offers unlock once, reserves reload while prompting, then swaps in place", async () => {
+  host.host.capabilities.push("unlock-prompt")
+  host.setStatus({ state: "locked" })
+  report = { ...SIGNED_OUT, loginRoute: true }
+  await universal.check(pageSender())
+  const token = fake.delivered.find((d) => d.message.type === "db:signin-offer")!.message.token as string
+  // Bind the extension frame to the owning page origin.
+  expect(await universal.load(token, menuSender(), SITE)).toMatchObject({ kind: "status", universal: true, unlock: true })
+  expect(universal.busy()).toBe(false)
+  await universal.menuUnlock(token, menuSender())
+  expect(universal.busy()).toBe(true)
+  host.setStatus({ state: "ready", version: "1" })
+  await settle()
+  expect(universal.busy()).toBe(false)
+  expect(fake.delivered.filter((d) => d.message.type === "db:menu-resumed")).toHaveLength(1)
+  expect(await universal.load(token, menuSender(), SITE)).toMatchObject({ kind: "accounts", universal: true })
+})
+
+test("a locked ambiguous page stays quiet but gets a retry after unlock", async () => {
+  host.host.capabilities.push("unlock-prompt")
+  host.setStatus({ state: "locked" })
+  report = { ...SIGNED_OUT, loginRoute: false }
+  await universal.check(pageSender())
+  expect(fake.delivered.some((d) => d.message.type === "db:signin-offer")).toBe(false)
+  host.setStatus({ state: "ready", version: "1" })
+  await settle()
+  expect(fake.delivered.some((d) => d.message.type === "db:signin-retry")).toBe(true)
+})
+
+test("provider-button rotation cannot probe a second provider during the turn", async () => {
+  const listed: string[] = []
+  host.host.send = (async (req: RequestBody) => {
+    if (req.type !== "list") throw new Error("unexpected")
+    listed.push(req.origin)
+    return { type: "list", site: "app.test", accounts: [] }
+  }) as typeof host.host.send
+  report = { ...SIGNED_OUT, loginForm: false, entry: true, providers: ["google"] }
+  await universal.check(pageSender(), "first", true)
+  report = { ...report, providers: ["github"] }
+  await universal.check(pageSender(), "second", true)
+  expect(listed).toContain("https://accounts.google.com")
+  expect(listed).not.toContain("https://github.com")
+})
+
+test("concurrent tabs cannot establish different provider enumeration turns", async () => {
+  const listed: string[] = []
+  host.host.send = (async (req: RequestBody) => {
+    if (req.type !== "list") throw new Error("unexpected")
+    listed.push(req.origin)
+    return { type: "list", site: "app.test", accounts: [] }
+  }) as typeof host.host.send
+  fake.frames["2:0"] = { url: SITE, documentId: "other-doc" }
+  fake.answer = (m, target) => m.type === "db:auth-probe"
+    ? { ...SIGNED_OUT, loginForm: false, entry: true, providers: [target === "top-doc" ? "google" : "github"] }
+    : true
+  await Promise.all([
+    universal.check(pageSender(), "first", true),
+    universal.check(pageSender({ tab: { ...pageSender().tab!, id: 2 }, documentId: "other-doc" }), "second", true),
+  ])
+  expect(listed.includes("https://accounts.google.com") && listed.includes("https://github.com")).toBe(false)
+})
+
+test("a passive locked offer remains unlockable after the ready-account renewal window", async () => {
+  host.host.capabilities.push("unlock-prompt")
+  host.setStatus({ state: "locked" })
+  report = { ...SIGNED_OUT, loginRoute: true }
+  await universal.check(pageSender())
+  const token = fake.delivered.find((d) => d.message.type === "db:signin-offer")!.message.token as string
+  const now = Date.now
+  const at = now()
+  Date.now = () => at + 61_000
+  try {
+    expect(await universal.load(token, menuSender(), SITE)).toMatchObject({ kind: "status", unlock: true })
+    expect((await universal.menuUnlock(token, menuSender())).ok).toBe(true)
+  } finally { Date.now = now }
 })

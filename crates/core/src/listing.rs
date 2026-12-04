@@ -70,11 +70,67 @@ pub const SIGN_IN_HOSTS: [(&str, &[&str]); 11] = [
     ("gitlab", &["gitlab.com"]),
 ];
 
+/// First-party account storage hosts, mirrored in `extension/src/signin.ts`.
+pub const SIGN_IN_SAVED_HOSTS: [(&str, &[&str]); 11] = [
+    (
+        "google",
+        &[
+            "accounts.google.com",
+            "google.com",
+            "www.google.com",
+            "mail.google.com",
+        ],
+    ),
+    (
+        "apple",
+        &[
+            "appleid.apple.com",
+            "idmsa.apple.com",
+            "apple.com",
+            "www.apple.com",
+        ],
+    ),
+    ("github", &["github.com", "www.github.com"]),
+    (
+        "microsoft",
+        &[
+            "login.microsoftonline.com",
+            "login.live.com",
+            "microsoftonline.com",
+            "live.com",
+            "www.live.com",
+            "outlook.live.com",
+        ],
+    ),
+    (
+        "facebook",
+        &["www.facebook.com", "m.facebook.com", "facebook.com"],
+    ),
+    (
+        "x",
+        &[
+            "x.com",
+            "twitter.com",
+            "api.twitter.com",
+            "www.x.com",
+            "www.twitter.com",
+        ],
+    ),
+    ("amazon", &["www.amazon.com", "amazon.com"]),
+    (
+        "discord",
+        &["discord.com", "www.discord.com", "discordapp.com"],
+    ),
+    ("slack", &["slack.com", "www.slack.com"]),
+    ("linkedin", &["www.linkedin.com", "linkedin.com"]),
+    ("gitlab", &["gitlab.com", "www.gitlab.com"]),
+];
+
 /// Whether `url` is on one of `provider`'s own sign-in hosts exactly: https,
 /// no port. With `test_hosts` (end-to-end tests only), also their `.test`
 /// stand-ins for `.com` over http, as the extension's e2e build reads them.
 pub fn saved_at_provider(provider: &str, url: &str, test_hosts: bool) -> bool {
-    let Some((_, hosts)) = SIGN_IN_HOSTS.iter().find(|(id, _)| *id == provider) else {
+    let Some((_, hosts)) = SIGN_IN_SAVED_HOSTS.iter().find(|(id, _)| *id == provider) else {
         return false;
     };
     let raw = url.trim();
@@ -403,4 +459,44 @@ pub fn input_field(
     let field = Field::new(field, value);
     check_new_value(name, &field)?;
     Ok(field)
+}
+
+#[cfg(test)]
+mod provider_hosts_tests {
+    use super::{SIGN_IN_HOSTS, SIGN_IN_SAVED_HOSTS, saved_at_provider};
+
+    #[test]
+    fn every_sign_in_host_is_a_saved_host() {
+        for (id, hosts) in SIGN_IN_HOSTS {
+            for host in hosts {
+                assert!(saved_at_provider(id, &format!("https://{host}"), false));
+            }
+        }
+        for (id, hosts) in SIGN_IN_SAVED_HOSTS {
+            for host in hosts {
+                assert!(saved_at_provider(id, host, false));
+                assert!(!saved_at_provider(id, &format!("http://{host}"), false));
+                assert!(!saved_at_provider(
+                    id,
+                    &format!("https://{host}:8443"),
+                    false
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn saved_provider_hosts_exclude_user_content_and_lookalikes() {
+        for host in [
+            "sites.google.com",
+            "promo.google.com",
+            "google.com.evil.test",
+        ] {
+            assert!(!saved_at_provider("google", host, false));
+        }
+        assert!(!saved_at_provider("github", "gist.github.com", false));
+        assert!(!saved_at_provider("okta", "app.test", false));
+        assert!(!saved_at_provider("google", "http://google.test", false));
+        assert!(saved_at_provider("google", "http://google.test", true));
+    }
 }
