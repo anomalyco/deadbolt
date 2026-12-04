@@ -80,7 +80,12 @@ export class ManualSso {
     const a = this.current(source)
     if (!a) return
     const site = siteOfUrl(target.origin)
-    if (!site || savedAtProvider(a.provider, target.origin) || [...a.provider.hosts, ...(a.provider.savedHosts ?? []), ...providerOrigins(a.provider)].some((h) => (siteOfUrl(h) ?? siteOf(h)) === site)) return
+    if (!site) return
+    if (savedAtProvider(a.provider, target.origin) || [...a.provider.hosts, ...(a.provider.savedHosts ?? []), ...providerOrigins(a.provider)].some((h) => (siteOfUrl(h) ?? siteOf(h)) === site)) {
+      if (this.current(source) === a) this.attempts.delete(source)
+      if (this.current(target.tabId) === a) this.attempts.delete(target.tabId)
+      return
+    }
     const active = () => (this.current(source) === a || this.current(target.tabId) === a) && !this.providers.active(source) && !this.providers.active(target.tabId)
     const found = new Map<string, Account>()
     for (const origin of providerOrigins(a.provider)) {
@@ -112,7 +117,7 @@ export class ManualSso {
   closed(tabId: number) {
     const opener = this.openers.get(tabId)
     const a = this.current(tabId)
-    if (opener !== undefined && a) this.attempts.set(opener, a)
+    if (opener !== undefined && a && !this.providers.active(tabId) && !this.providers.active(opener)) this.attempts.set(opener, a)
     this.forgetTab(tabId)
   }
 }

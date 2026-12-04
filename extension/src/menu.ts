@@ -80,6 +80,7 @@ const dwell = new Dwell(500)
 watchVisibility(dwell)
 /** The intended viewport and the parent's post-layout scale verdict, over its private channel. */
 let geometry: { vw: number; width: number; height: number; dpr: number; visible: boolean; version: number } | null = null
+let lastOfferMax = "360px"
 let pressedScale = false
 
 // A page's ResizeObserver on a deeper element can change the host after
@@ -1219,8 +1220,12 @@ async function claim(offered: string, origin: string, channel: MessagePort | und
         const now = data.geometry
         geometry = now
         if (Number.isFinite(now.vw)) {
-          document.documentElement.style.setProperty("--offer-max", `${Math.max(28, now.vw - 8)}px`)
-          if (ready && mode === "save") report()
+          const next = `${Math.max(28, Math.min(360, now.vw - 8))}px`
+          if (next !== lastOfferMax) {
+            lastOfferMax = next
+            document.documentElement.style.setProperty("--offer-max", next)
+            if (ready && mode === "save" && now.visible) report()
+          }
         }
         // Only "visible" coming back isn't a move: the parent restarted the
         // wait (a new version) when it changed, not again on recovery.

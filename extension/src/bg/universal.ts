@@ -62,7 +62,7 @@ export class UniversalSignIn {
       this.nothing.clear()
       if (status.state !== "ready") {
         for (const [token, o] of this.offers) {
-          if (o.locked && (status.state === "locked" || this.unlocker.pending?.token === token)) continue
+          if (o.locked && (status.state === "locked" || this.unlocker.waiting(token))) continue
           o.cancelled = true
           this.providers.stop(o.tabId)
           this.offers.delete(token)
@@ -214,7 +214,7 @@ export class UniversalSignIn {
   /** Picks on their way (a fresh probe, a chain or a sign-in started): a reload waits for them (bg/reload.ts). */
   private picking = 0
   /** Only a pick or unlock prompt holds reload; passive offers close before it. */
-  busy(): boolean { return this.picking > 0 || this.unlocker.pending !== null }
+  busy(): boolean { return this.picking > 0 || this.unlocker.waiting() }
   /** Runs `work` counted as a pick on its way. */
   private async duringPick<T>(work: () => Promise<T>): Promise<T> {
     this.picking++
@@ -442,17 +442,21 @@ export class UniversalSignIn {
   }
   /** An open offer past its time: the page still signed out (a fresh probe) with accounts to offer, so it lives on with them. */
   private async renew(o: Offer): Promise<boolean> {
-    if (o.cancelled || !await this.enabled() || this.host.status.state !== "ready") return false
-    const facts = await this.probe(o, true)
-    const memory = await this.memory(o.origin)
-    if (!facts?.action || authState(facts, Date.now() - (memory.signedIn ?? 0) < SIGNED_IN_MS) !== "signed-out") return false
-    const own = await this.accounts(o.origin, true)
-    if (o.locked) o.providers = await this.allowedProviders(o.origin, facts.providers)
-    const accounts = [...oneRowEach(own, o.origin), ...(await this.providerAccounts(o.providers, own, o.origin, true))].slice(0, 50)
-    if (!accounts.length || o.cancelled || this.host.status.state !== "ready") return false
-    o.accounts = accounts
-    o.at = Date.now()
-    return true
+    try {
+      if (o.cancelled || !await this.enabled() || this.host.status.state !== "ready") return false
+      const facts = await this.probe(o, true)
+      const memory = await this.memory(o.origin)
+      if (!facts?.action || authState(facts, Date.now() - (memory.signedIn ?? 0) < SIGNED_IN_MS) !== "signed-out") return false
+      const own = await this.accounts(o.origin, true)
+      if (o.locked) o.providers = await this.allowedProviders(o.origin, facts.providers)
+      const accounts = [...oneRowEach(own, o.origin), ...(await this.providerAccounts(o.providers, own, o.origin, true))].slice(0, 50)
+      if (!accounts.length || o.cancelled || this.host.status.state !== "ready") return false
+      o.accounts = accounts
+      o.at = Date.now()
+      return true
+    } catch {
+      return false
+    }
   }
   async load(token: string, sender: chrome.runtime.MessageSender, parent: string): Promise<MenuLoadReply | null> {
     let o = await this.token(token, sender, parent)
@@ -462,7 +466,7 @@ export class UniversalSignIn {
     }
     if (o?.locked && !o.picked && await this.enabled() && this.host.status.state === "locked")
       return { kind: "status", status: this.host.status, unlock: true, universal: true }
-    return o && !o.picked && await this.enabled() && this.host.status.state === "ready"
+    return o && !o.locked && !o.picked && await this.enabled() && this.host.status.state === "ready"
       ? { kind: "accounts", site: new URL(o.origin).hostname, accounts: o.accounts, focused: "username", universal: true }
       : null
   }
@@ -544,6 +548,7 @@ export class UniversalSignIn {
         this.providers.stop(o.tabId)
         void this.autofill.stopAutomatic(o.tabId)
       }
+      if (this.unlocker.pending?.token === token) this.unlocker.pending = null
       this.offers.delete(token)
     }
   }
