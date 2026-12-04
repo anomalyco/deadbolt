@@ -104,7 +104,21 @@ AutoFill extension (`crates/ffi/bindgen`), and generates the Xcode project from
 project is generated and ignored. In the Simulator, enrol Face ID (Features →
 Face ID → Enrolled) before unlocking.
 
-Bundle ids are `anomaly.deadbolt.ios` and `anomaly.deadbolt.ios.autofill`, with
-the App Group `group.anomaly.deadbolt.ios` and the Keychain group
-`$(AppIdentifierPrefix)anomaly.deadbolt.ios.shared`. Set `DEVELOPMENT_TEAM` to
-run on a phone.
+Every identifier derives from the `DEADBOLT_BUNDLE_ID` build setting
+(default `anomaly.deadbolt.ios`): the extension is `<id>.autofill`, the App
+Group `group.<id>` and the Keychain group `$(AppIdentifierPrefix)<id>.shared`.
+
+To install on your own iPhone, use an id of your own, so a personal team
+doesn't claim the project's:
+
+```sh
+DEADBOLT_IOS_TEAM=<team id> DEADBOLT_IOS_BUNDLE_ID=com.example.deadbolt \
+  ios/scripts/build.sh --device
+```
+
+This signs as the Apple ID in Xcode, or with an App Store Connect API key
+(`DEADBOLT_IOS_ASC_KEY`, `DEADBOLT_IOS_ASC_KEY_ID`, `DEADBOLT_IOS_ASC_ISSUER`).
+It registers both App IDs with the AutoFill capability, then installs with
+`devicectl`. Neither way can attach the App Group: once, at
+developer.apple.com → Identifiers, configure App Groups on both App IDs with
+`group.<id>` and Save.
