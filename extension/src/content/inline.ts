@@ -408,23 +408,23 @@ function openMenu(el: FormControl | null, t: string, rows: number, as: SurfaceMo
   const sheet = new CSSStyleSheet()
   sheet.replaceSync(":host(:not(:popover-open)) { display: none !important }")
   root.adoptedStyleSheets = [sheet]
+  const cornerOffer = as === "save" || as === "signin"
+  // The save offer comes in as its compact pill; the sign-in offer is the list's shell, with the list's corners.
+  const radius = as === "save" ? SAVE_GUESS.height / 2 : RADIUS
   frame = document.createElement("iframe")
+  frame.addEventListener("pointerenter", clearAway)
   // No token in the URL: the menu asks for it (see onMenuReady).
   frame.src = chrome.runtime.getURL("menu.html")
   frame.setAttribute("allow", "")
   // A screen reader names the frame by this; it's all the page side says (nothing of the vault).
   frame.title = "Deadbolt"
-  frame.style.cssText = frameStyle(RADIUS)
+  frame.style.cssText = frameStyle(radius)
   root.append(frame)
   ;((el && modalAround(el)) ?? document.documentElement).append(box)
   show(box)
   guard.startPlacementObserver()
   position()
   guard.startScaleObserver(box)
-  const cornerOffer = as === "save" || as === "signin"
-  // The save offer comes in as its compact pill; the sign-in offer is the list's shell, with the list's corners.
-  const radius = as === "save" ? SAVE_GUESS.height / 2 : RADIUS
-  frame.style.borderRadius = `${radius}px`
   // Shown once its frame first says its size (see reveal): until then it's
   // blank, and an early entry played on an empty or guessed box.
   const f = frame
@@ -730,6 +730,8 @@ export function closeMenu(refocus = false, dismissed = false) {
   lastTarget = null
   written = null
   near = false
+  clearAway()
+  awaySaidAt = -Infinity
   for (const t of saveTimers) clearTimeout(t)
   saveTimers = []
   menuOrigin = ""
@@ -946,7 +948,13 @@ function onInput(event: Event) {
 }
 
 /** When the offer was last told the pointer is in the page, not over it. */
-let awaySaidAt = 0
+let awaySaidAt = -Infinity
+let awayTimer: ReturnType<typeof setTimeout> | undefined
+
+function clearAway() {
+  clearTimeout(awayTimer)
+  awayTimer = undefined
+}
 
 /**
  * The pointer moving in the page: it isn't over the corner offer (the page
@@ -956,9 +964,18 @@ let awaySaidAt = 0
  */
 function onPointerMove(event: PointerEvent) {
   if (!host || (mode !== "save" && mode !== "signin") || !lastTarget || !event.isTrusted) return
-  if (event.timeStamp - awaySaidAt > 120) {
+  const since = event.timeStamp - awaySaidAt
+  if (since > 120) {
+    clearAway()
     awaySaidAt = event.timeStamp
     port?.postMessage({ type: "db:away" })
+  } else if (awayTimer === undefined) {
+    awayTimer = setTimeout(() => {
+      awayTimer = undefined
+      if (!host || (mode !== "save" && mode !== "signin") || !lastTarget) return
+      awaySaidAt = performance.now()
+      port?.postMessage({ type: "db:away" })
+    }, Math.min(120, Math.max(0, 120 - since)))
   }
   if (mode !== "save") return
   const r = lastTarget

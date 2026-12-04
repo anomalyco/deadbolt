@@ -406,6 +406,7 @@ function press(el: HTMLElement) {
   // Nothing in the frame animates while the press is checked: running
   // animations pause the visibility readings the check relies on.
   for (const a of surface.getAnimations()) a.cancel()
+  for (const a of siteEl.getAnimations?.({ subtree: true }) ?? []) a.finish()
   document.body.classList.add("held")
   el.classList.add("pressed")
   if (el.classList.contains("row")) highlightEl.classList.add("pressing")
@@ -898,8 +899,18 @@ function showUniversal() {
     press,
     // As a pick: the person's own press, on an offer that had been fully visible and still, and still is.
     async dismiss(e) {
-      if (!e.isTrusted || (e.detail === 0 && !entry.entered) || busy || !pressedScale || !dwell.settled(pressedAt)) return false
-      if (!(await confirmScale(pressedAt))) return false
+      if (busy) return false
+      if (!e.isTrusted || (e.detail === 0 && !entry.entered) || !pressedScale || !dwell.settled(pressedAt)) {
+        relax()
+        return false
+      }
+      busy = true
+      if (!(await confirmScale(pressedAt))) {
+        idle()
+        relax()
+        if (pointerAway) collapseSoon()
+        return false
+      }
       await send({ type: "db:menu-dismiss", token })
       return true
     },

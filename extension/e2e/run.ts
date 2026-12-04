@@ -4388,8 +4388,10 @@ async function signInOffer() {
       if (s) seen.push(s)
       await Bun.sleep(30)
     }
-    // A fast answer lands before the pill is first seen: its check is what shows it went.
-    check(seen.some((s) => /^pill\b.*\bok\b/.test(s.pill)), `the pick folds into a pill that shows its check (${[...new Set(seen.map((s) => s.pill || "none yet"))].join(" → ")})`)
+    const firstPlain = seen.findIndex((s) => s.pill === "pill")
+    const firstOk = seen.findIndex((s) => /^pill\b.*\bok\b/.test(s.pill))
+    // Even a fast answer waits out the fold: the pill lands first, then opens its check.
+    check(firstPlain !== -1 && firstOk > firstPlain, `the pick folds into a pill before its check opens (${[...new Set(seen.map((s) => s.pill || "none yet"))].join(" → ")})`)
     check(seen.length > 0 && seen.every((s) => s.rings === 0), "with no ring at any point")
     check(!!(await until("the pick fills", async () => (await fillCount(run)) > fills, 5000)), "and the pick goes ahead")
   } catch (err) {

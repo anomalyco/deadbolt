@@ -65,9 +65,15 @@ describe("the shell's sizes", () => {
     expect(rule(".universal.folded .band .site,\n.universal.folded .signin-dismiss")).toContain("visibility: hidden")
   })
 
-  test("the ×'s lit state is the frame's own word, not :hover, which goes stale once the pointer leaves for the page", () => {
+  test("the ×'s lit state is the frame's own word, not :hover, and Tab skips it for the list", () => {
     expect(css).not.toContain(".signin-dismiss:hover")
+    expect(css).not.toContain(".signin-dismiss:focus-visible")
     expect(rule(".signin-dismiss.over")).toContain("background: var(--hover)")
+  })
+
+  test("the band's site caption stays a block box so long hostnames ellipsis", () => {
+    expect(rule(".band .site")).toContain("text-overflow: ellipsis")
+    expect(rule(".universal .band .site")).not.toContain("display: inline-flex")
   })
 })
 
@@ -103,10 +109,11 @@ describe("\"Not now\" in the band", () => {
     dismissals = []
   })
 
-  test("is a drawn ×, never the letter, and says what it does to a screen reader", () => {
+  test("is a drawn ×, out of the Tab order, and says what it does to a screen reader", () => {
     const { el } = mount()
     expect(el.className).toBe("signin-dismiss")
     expect(el.textContent).toBe("")
+    expect(el.getAttribute("tabindex")).toBe("-1")
     expect(el.querySelector("svg path")?.getAttribute("d")).toBe("M4.5 4.5l7 7M11.5 4.5l-7 7")
     expect(el.getAttribute("aria-label")).toBe("Not now for this site (30 minutes)")
     expect(el.parentElement?.className).toBe("band")
@@ -209,9 +216,10 @@ describe("a pick from the corner offer", () => {
   const sendPick = () => new Promise<PickReply | null>((r) => (answer = r))
   /** The pill controller itself (menu/pill.ts), with the menu's part of the pick written down. */
   const host = (): FoldHost => {
-    const note = (what: string) => () => void log.push(what)
-    const pill = createPillController({ surface, setMode: (mode) => void log.push(`mode ${mode}`), report: note("report"), done: note("done"), relax: note("relax") })
-    return { ...pill, idle: note("idle"), relax: note("relax"), announce: (t) => void log.push(`announce ${t}`), say: (t) => void log.push(`say ${t}`), done: note("done") }
+    const entries = log
+    const note = (what: string) => () => void entries.push(what)
+    const pill = createPillController({ surface, setMode: (mode) => void entries.push(`mode ${mode}`), report: note("report"), done: note("done"), relax: note("relax") })
+    return { ...pill, idle: note("idle"), relax: note("relax"), announce: (t) => void entries.push(`announce ${t}`), say: (t) => void entries.push(`say ${t}`), done: note("done") }
   }
   const pill = () => document.querySelector<HTMLElement>(".pill")!
   const ring = () => document.querySelector(".ring, .ring-track, .ring-spin, .ring-comet")
@@ -223,7 +231,7 @@ describe("a pick from the corner offer", () => {
     log = []
   })
 
-  test("folds into a pill of its tile and its name, with no ring while it waits or as it lands", async () => {
+  test("folds into a pill of its tile and its name, waits out the fold, then lights its rim and opens its check with no ring", async () => {
     const picked = foldPick(host(), tile, "Acme", sendPick)
     expect(surface.classList.contains("folded")).toBe(true)
     expect(log).toEqual(["mode pill", "report"])
@@ -235,11 +243,15 @@ describe("a pick from the corner offer", () => {
     expect(tile.children.length).toBe(0)
     expect(ring()).toBeNull()
     expect(pill().classList.contains("ok")).toBe(false)
+    // A fast answer frees the list right away, but waits out the fold before lighting the rim.
     answer({ ok: true })
-    await picked
-    // Its rim lights at once, and the check comes with the frame's width.
-    expect(surface.querySelector(".pill-glow:not(.failed)")).not.toBeNull()
+    await sleep(20)
     expect(log).toContain("idle")
+    expect(surface.querySelector(".pill-glow")).toBeNull()
+    expect(pill().classList.contains("ok")).toBe(false)
+    await picked
+    // Now the fold has landed: its rim lights and the check comes with the frame's width.
+    expect(surface.querySelector(".pill-glow:not(.failed)")).not.toBeNull()
     expect(log).toContain("announce Continuing sign-in")
     await sleep(250)
     expect(pill().classList.contains("ok")).toBe(true)
@@ -248,10 +260,12 @@ describe("a pick from the corner offer", () => {
     expect(log).not.toContain("done")
   })
 
-  test("a fill that didn't land says so in the pill, in red, and why below", async () => {
+  test("a fill that didn't land waits out the fold too, then says so in the pill in red", async () => {
     const picked = foldPick(host(), tile, "Acme", sendPick)
     await sleep(200)
     answer({ ok: false, message: "The page changed. Nothing was filled." })
+    await sleep(20)
+    expect(surface.querySelector(".pill-glow")).toBeNull()
     await picked
     expect(surface.querySelector(".pill-glow.failed")).not.toBeNull()
     expect(log).toContain("say The page changed. Nothing was filled.")
@@ -264,13 +278,24 @@ describe("a pick from the corner offer", () => {
     expect(ring()).toBeNull()
   })
 
-  test("an offer that went under the pick leaves without a word", async () => {
+  test("an offer that went under the pick leaves at once without waiting out the fold", async () => {
+    const started = performance.now()
     const picked = foldPick(host(), tile, "Acme", sendPick)
     answer({ ok: false, message: "" })
     await picked
+    expect(performance.now() - started).toBeLessThan(150)
     expect(log.filter((l) => l === "done").length).toBe(1)
     expect(surface.querySelector(".pill-glow")).toBeNull()
     expect(log.some((l) => l.startsWith("say") || l.startsWith("announce"))).toBe(false)
+  })
+
+  test("bails if the pill was removed while waiting out the fold", async () => {
+    const picked = foldPick(host(), tile, "Acme", sendPick)
+    answer({ ok: true })
+    pill().remove()
+    await picked
+    expect(surface.querySelector(".pill-glow")).toBeNull()
+    expect(log.some((l) => l.startsWith("announce") || l === "done")).toBe(false)
   })
 
   test("a row with no tile folds into its name alone: no stand-in tile for a ring to turn round", async () => {

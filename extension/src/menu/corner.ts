@@ -6,7 +6,7 @@
 
 import type { PickReply } from "../messages"
 import { h, svg } from "../ui/dom"
-import { rollLabel } from "../ui/motion"
+import { MENU_MOTION, reducedMotion, REDUCED_FADE, rollLabel } from "../ui/motion"
 import { FILLED_STAYS_MS } from "./offer"
 import { FAILED_STAYS_MS } from "./pill"
 
@@ -48,7 +48,7 @@ export interface Dismiss {
  * content script says so instead (`away`; see menu/offer.ts).
  */
 export function dismissButton(o: DismissHost): Dismiss {
-  const el = h("button", { class: "signin-dismiss", type: "button", "aria-label": "Not now for this site (30 minutes)" }, svg(CLOSE))
+  const el = h("button", { class: "signin-dismiss", type: "button", tabindex: "-1", "aria-label": "Not now for this site (30 minutes)" }, svg(CLOSE))
   let inside = false
   /** A click's check is under way: nothing rolls until it's over. */
   let checking = false
@@ -67,8 +67,6 @@ export function dismissButton(o: DismissHost): Dismiss {
   el.addEventListener("pointerleave", () => over(false))
   el.addEventListener("pointerdown", (e) => {
     if (!e.isTrusted || e.button !== 0 || o.busy()) return
-    // Nothing in the frame animates while a press is checked (see menu.ts press): the roll lands at once.
-    for (const a of o.caption.getAnimations?.({ subtree: true }) ?? []) a.finish()
     o.press(el)
   })
   el.addEventListener("click", async (e) => {
@@ -100,21 +98,24 @@ export interface FoldHost {
  * lights and its check draws in, or it says "Couldn't fill" in red.
  */
 export async function foldPick(o: FoldHost, tile: HTMLElement | null, name: string, sendPick: () => Promise<PickReply | null>) {
+  const foldedAt = performance.now()
   const label = o.fold(tile, name)
   // After the fold: its size is the content script's to hear before anything else.
   const reply = await sendPick()
   o.idle()
-  if (reply?.ok) {
-    if (label.parentElement) {
-      o.land(true)
-      o.settle(label, name, true)
-    }
+  // Gone under the pick (its page no longer qualifies): it leaves without a word.
+  if (!reply || (!reply.ok && !reply.message)) return o.done()
+  // Wait out the fold so the rim lights on the landed pill, never round the shell on the way.
+  const wait = foldedAt + (reducedMotion() ? REDUCED_FADE.duration : MENU_MOTION.frameMode * 1000) - performance.now()
+  if (wait > 0) await new Promise((r) => setTimeout(r, wait))
+  if (!label.isConnected) return
+  if (reply.ok) {
+    o.land(true)
+    o.settle(label, name, true)
     o.relax()
     o.announce("Continuing sign-in")
     return void setTimeout(() => o.done(), FILLED_STAYS_MS + 450)
   }
-  // Gone under the pick (its page no longer qualifies): it leaves without a word.
-  if (!reply?.message) return o.done()
   o.say(reply.message)
   o.announce(`Couldn't fill. ${reply.message}`)
   label.title = reply.message

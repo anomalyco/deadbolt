@@ -538,4 +538,44 @@ describe("a corner surface at rest", () => {
     step()
     expect(ran).toEqual(["deadbolt", "page"])
   })
+
+  test("a quick skim across the corner offer still sends a trailing db:away at the end of the 120 ms window, and closeMenu clears it", async () => {
+    await landed("db:signin-offer", "signin-away")
+    const frame = menuFrame()
+    let port: MessagePort | null = null
+    const win = { postMessage: (_m: unknown, _o: string, ports?: MessagePort[]) => void (port = ports?.[0] ?? null) }
+    Object.defineProperty(frame, "contentWindow", { value: win, configurable: true })
+    window.dispatchEvent(new MessageEvent("message", { data: { type: "db:menu-ready" }, origin: new URL(frame.src).origin, source: win as unknown as Window }))
+    const away: number[] = []
+    port!.onmessage = (e) => {
+      if (e.data?.type === "db:away") away.push(clock)
+    }
+    const move = (at: number) => {
+      clock = at
+      const e = new PointerEvent("pointermove", { bubbles: true })
+      Object.defineProperty(e, "isTrusted", { value: true })
+      Object.defineProperty(e, "timeStamp", { value: at })
+      window.dispatchEvent(e)
+    }
+    // First page move sends db:away immediately; a skim back out 50 ms later queues a trailing db:away for the end of the 120 ms window.
+    move(10_000)
+    await Bun.sleep(5)
+    expect(away).toEqual([10_000])
+    move(10_050)
+    await Bun.sleep(20)
+    expect(away).toEqual([10_000])
+    clock = 10_120
+    await Bun.sleep(80)
+    expect(away).toEqual([10_000, 10_120])
+    // Re-entering the frame while a trailing db:away is queued cancels it so resting inside never looks away.
+    move(10_160)
+    frame.dispatchEvent(new PointerEvent("pointerenter"))
+    await Bun.sleep(100)
+    expect(away).toEqual([10_000, 10_120])
+    // Closing while a trailing db:away is queued cancels it too, and resets awaySaidAt.
+    move(10_200)
+    closeMenu()
+    await Bun.sleep(100)
+    expect(away).toEqual([10_000, 10_120])
+  })
 })

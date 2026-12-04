@@ -836,7 +836,6 @@ body[data-offer="dot"] .offer {
 /* The band's caption says what the × does while the pointer is on it
    (menu/corner.ts): it rolls, so only its sides are cut. */
 .universal .band .site {
-  display: inline-flex;
   margin-left: auto;
   overflow: clip visible;
 }
@@ -873,11 +872,6 @@ body[data-offer="dot"] .offer {
 .signin-dismiss.pressed {
   background: var(--pressed);
   color: var(--text);
-}
-
-.signin-dismiss:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 1px;
 }
 
 /* A pick folds the offer into a pill in this same corner (menu/pill.ts fold):
