@@ -6020,6 +6020,12 @@ async function chooserEntry(mode: "offer" | "popup" | "narrow" | "manual") {
           return box.left >= 0 && box.right <= innerWidth + 1
         }))
         check(fits, "expanded Save sign-in details and actions fit a 280px viewport")
+        await page.setViewportSize({ width: 900, height: 640 })
+        const widened = await until("save offer widens when viewport widens back", async () =>
+          await saved.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--offer-max").trim() === "360px")
+        )
+        check(!!widened, "expanded Save sign-in restores --offer-max when viewport widens back")
+        await settled(saved)
         await saved.locator(".offer-row .btn.primary").click()
         const writes = await until("saved provider link", async () => (await hostLog(run)).filter((r) => r.type === "save").at(-1))
         check(!!writes?.entry && (writes.entry as { signIn?: { provider?: string } }).signIn?.provider === "google", "Save writes a provider link")
