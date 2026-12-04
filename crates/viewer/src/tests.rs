@@ -128,6 +128,7 @@ pub(crate) fn head(i: usize) -> ViewerHit {
         },
         passkey_rp_id: passkey.then(|| format!("site-{i}.com")),
         passkey_credential_id: passkey.then(|| format!("cred-{i}")),
+        passkey_user_handle: passkey.then(|| format!("handle-{i}")),
         has_password: !passkey,
         has_totp: i.is_multiple_of(3),
     }

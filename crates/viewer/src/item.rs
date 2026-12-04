@@ -39,6 +39,10 @@ pub struct ViewerHit {
     /// Base64url, as WebAuthn gives it.
     #[serde(default)]
     pub passkey_credential_id: Option<String>,
+    /// Base64url: what iOS's credential identity store names a passkey's
+    /// user by.
+    #[serde(default)]
+    pub passkey_user_handle: Option<String>,
     #[serde(default)]
     pub has_password: bool,
     #[serde(default)]
@@ -88,6 +92,15 @@ impl ViewerSecret {
         };
         let totp = Totp::parse(secret).map_err(|err| ViewerError::corrupt(err.to_string()))?;
         Ok(Some(totp.code(now_unix)))
+    }
+
+    /// The TOTP's period in seconds, if the item has a TOTP secret.
+    pub fn totp_period(&self) -> Result<Option<u64>> {
+        let Some(secret) = &self.totp else {
+            return Ok(None);
+        };
+        let totp = Totp::parse(secret).map_err(|err| ViewerError::corrupt(err.to_string()))?;
+        Ok(Some(totp.period()))
     }
 }
 
@@ -178,6 +191,7 @@ impl ViewerHit {
             },
             passkey_rp_id: passkey.then(|| text("rp-id")).flatten(),
             passkey_credential_id: passkey.then(|| text("credential-id")).flatten(),
+            passkey_user_handle: passkey.then(|| text("user-handle")).flatten(),
             has_password: head
                 .secret_fields
                 .get("password")
