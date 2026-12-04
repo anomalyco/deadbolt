@@ -29,7 +29,10 @@ struct OpenVault: Sendable {
 /// Where the app and the AutoFill extension find vaults, and the one way
 /// either opens them.
 enum VaultLibrary {
-    static let appGroup = "group.anomaly.deadbolt.ios"
+    /// From Info.plist (`DeadboltAppGroup`, `group.$(DEADBOLT_BUNDLE_ID)`).
+    static var appGroup: String {
+        Bundle.main.object(forInfoDictionaryKey: "DeadboltAppGroup") as? String ?? "group.anomaly.deadbolt.ios"
+    }
 
     /// The App Group container, which the extension shares; the app's own
     /// Application Support when the group isn't provisioned (a build signed

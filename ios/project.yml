@@ -21,7 +21,12 @@ settings:
     DEAD_CODE_STRIPPING: YES
     # The Rust static library has no bitcode and its own Swift-free C ABI.
     OTHER_LDFLAGS: "-ObjC"
-    DEADBOLT_KEYCHAIN_GROUP: "$(AppIdentifierPrefix)anomaly.deadbolt.ios.shared"
+    # Every identifier derives from this, so a personal build can register
+    # its own (ios/scripts/build.sh --device sets it from
+    # DEADBOLT_IOS_BUNDLE_ID) without claiming anomaly.deadbolt.ios.
+    DEADBOLT_BUNDLE_ID: anomaly.deadbolt.ios
+    DEADBOLT_APP_GROUP: "group.$(DEADBOLT_BUNDLE_ID)"
+    DEADBOLT_KEYCHAIN_GROUP: "$(AppIdentifierPrefix)$(DEADBOLT_BUNDLE_ID).shared"
 
 targets:
   Deadbolt:
@@ -44,9 +49,9 @@ targets:
       properties:
         com.apple.developer.authentication-services.autofill-credential-provider: true
         com.apple.security.application-groups:
-          - group.anomaly.deadbolt.ios
+          - "$(DEADBOLT_APP_GROUP)"
         keychain-access-groups:
-          - "$(AppIdentifierPrefix)anomaly.deadbolt.ios.shared"
+          - "$(DEADBOLT_KEYCHAIN_GROUP)"
     info:
       path: Deadbolt/Info.plist
       properties:
@@ -54,6 +59,7 @@ targets:
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         DeadboltKeychainGroup: "$(DEADBOLT_KEYCHAIN_GROUP)"
+        DeadboltAppGroup: "$(DEADBOLT_APP_GROUP)"
         NSFaceIDUsageDescription: Deadbolt uses Face ID to unlock your vaults.
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
@@ -79,7 +85,7 @@ targets:
             LSItemContentTypes: [anomaly.deadbolt.mobile-export]
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: anomaly.deadbolt.ios
+        PRODUCT_BUNDLE_IDENTIFIER: "$(DEADBOLT_BUNDLE_ID)"
         PRODUCT_NAME: Deadbolt
         TARGETED_DEVICE_FAMILY: "1"
         ASSETCATALOG_COMPILER_APPICON_NAME: ""
@@ -101,9 +107,9 @@ targets:
       properties:
         com.apple.developer.authentication-services.autofill-credential-provider: true
         com.apple.security.application-groups:
-          - group.anomaly.deadbolt.ios
+          - "$(DEADBOLT_APP_GROUP)"
         keychain-access-groups:
-          - "$(AppIdentifierPrefix)anomaly.deadbolt.ios.shared"
+          - "$(DEADBOLT_KEYCHAIN_GROUP)"
     info:
       path: AutoFill/Info.plist
       properties:
@@ -111,6 +117,7 @@ targets:
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         DeadboltKeychainGroup: "$(DEADBOLT_KEYCHAIN_GROUP)"
+        DeadboltAppGroup: "$(DEADBOLT_APP_GROUP)"
         NSFaceIDUsageDescription: Deadbolt uses Face ID before it fills a password or passkey.
         NSExtension:
           NSExtensionPointIdentifier: com.apple.authentication-services-credential-provider-ui
@@ -122,7 +129,7 @@ targets:
               ProvidesPasskeys: true
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: anomaly.deadbolt.ios.autofill
+        PRODUCT_BUNDLE_IDENTIFIER: "$(DEADBOLT_BUNDLE_ID).autofill"
         PRODUCT_NAME: DeadboltAutoFill
         TARGETED_DEVICE_FAMILY: "1"
         APPLICATION_EXTENSION_API_ONLY: YES
@@ -136,7 +143,7 @@ targets:
       - target: Deadbolt
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: anomaly.deadbolt.ios.tests
+        PRODUCT_BUNDLE_IDENTIFIER: "$(DEADBOLT_BUNDLE_ID).tests"
         TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Deadbolt.app/Deadbolt"
         BUNDLE_LOADER: "$(TEST_HOST)"
         GENERATE_INFOPLIST_FILE: YES

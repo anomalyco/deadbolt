@@ -28,7 +28,7 @@ enum Keychain {
     }
 
     /// The shared access group, from Info.plist (`DeadboltKeychainGroup`,
-    /// `$(AppIdentifierPrefix)anomaly.deadbolt.ios.shared`).
+    /// `$(AppIdentifierPrefix)$(DEADBOLT_BUNDLE_ID).shared`).
     static var accessGroup: String? {
         Bundle.main.object(forInfoDictionaryKey: "DeadboltKeychainGroup") as? String
     }
