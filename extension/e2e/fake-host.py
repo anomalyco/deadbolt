@@ -84,8 +84,12 @@ if os.environ.get("DEADBOLT_FAKE_KEYLOGIN"):
     ACCOUNTS.append({"ref": REF5, "vault": "Work", "title": "Acme API key", "hasPassword": True, "hasTotp": False, "urls": []})
     VALUES[REF5] = {"password": "acme api key"}
 # Universal sign-in needs the fixture's exact origin, including its port.
+# DEADBOLT_FAKE_ORIGIN_BOTH=1 saves the second login for it too, so the
+# corner offer has accounts to list.
 if os.environ.get("DEADBOLT_FAKE_ORIGIN"):
     ACCOUNTS[0]["urls"] = [os.environ["DEADBOLT_FAKE_ORIGIN"]]
+    if os.environ.get("DEADBOLT_FAKE_ORIGIN_BOTH"):
+        ACCOUNTS[1]["urls"] = [os.environ["DEADBOLT_FAKE_ORIGIN"]]
 # DEADBOLT_FAKE_SIGNIN=1 adds a "Sign in with Google" login for the site, and
 # the Google account's own login it signs in with.
 if os.environ.get("DEADBOLT_FAKE_SIGNIN"):

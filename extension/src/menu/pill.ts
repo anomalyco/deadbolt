@@ -9,6 +9,8 @@ import { folding, host, MARK_ROOM, pillBox, placePill, riding, whenWide } from "
 
 /** A pill's rim lighting as its fill lands, or fails: up quickly, then cooling. */
 const PILL_FLASH_MS = 1100
+/** A pill that says a fill failed stays this long, to be read. */
+export const FAILED_STAYS_MS = 1800
 /** How far the frame's width leads a pill's label roll. */
 const WIDTH_LEAD_MS = 80
 
@@ -41,7 +43,7 @@ export function createPillController(p: PillHost) {
    * travel into it, everything else fades where it is, and the frame
    * contracts from where it is onto the pill, which is laid out at its final
    * size and place from the start. Returns the pill's label. Without `check`,
-   * the pill has no check of its own to open when it's done (a pick's ring says so).
+   * the pill has no check of its own to open when it's done.
    */
   function fold(
     persist: HTMLElement | null,

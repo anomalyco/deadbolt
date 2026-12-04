@@ -515,6 +515,19 @@ describe("a corner surface at rest", () => {
     writes.disconnect()
   })
 
+  test("the sign-in offer comes in as the list's shell, at its own size and the list's corners; the save offer as its compact pill", async () => {
+    expect(await toContent({ type: "db:signin-offer", token: "signin-2" })).toBe(true)
+    // Before its frame says anything: one row in the shell, 12 px in from the top right.
+    const shell = menuHost()!.style
+    expect([px(shell.width), px(shell.height), px(shell.top), innerWidth - px(shell.left) - px(shell.width)]).toEqual([300, 81, 12, 12])
+    expect(menuFrame().style.borderRadius).toBe("12px")
+    closeMenu()
+    expect(await toContent({ type: "db:surface", token: "save-2" })).toBe(true)
+    const pill = menuHost()!.style
+    expect([px(pill.width), px(pill.height)]).toEqual([220, 36])
+    expect(menuFrame().style.borderRadius).toBe("18px")
+  })
+
   test("the sign-in offer: a frame the page asks for while it rests runs after Deadbolt's", async () => {
     await landed("db:signin-offer", "signin-1")
     step(6)
@@ -524,5 +537,48 @@ describe("a corner surface at rest", () => {
     requestAnimationFrame(page)
     step()
     expect(ran).toEqual(["deadbolt", "page"])
+  })
+
+  test("a quick skim across the corner offer still sends a trailing db:away at the end of the 120 ms window, and closeMenu clears it", async () => {
+    await landed("db:signin-offer", "signin-away")
+    const frame = menuFrame()
+    let port: MessagePort | null = null
+    const win = { postMessage: (_m: unknown, _o: string, ports?: MessagePort[]) => void (port = ports?.[0] ?? null) }
+    Object.defineProperty(frame, "contentWindow", { value: win, configurable: true })
+    window.dispatchEvent(new MessageEvent("message", { data: { type: "db:menu-ready" }, origin: new URL(frame.src).origin, source: win as unknown as Window }))
+    const away: number[] = []
+    port!.onmessage = (e) => {
+      if (e.data?.type === "db:away") away.push(clock)
+    }
+    const move = (at: number) => {
+      clock = at
+      const e = new PointerEvent("pointermove", { bubbles: true })
+      Object.defineProperty(e, "isTrusted", { value: true })
+      Object.defineProperty(e, "timeStamp", { value: at })
+      window.dispatchEvent(e)
+    }
+    // First page move sends db:away immediately; a skim back out 50 ms later queues a trailing db:away for the end of the 120 ms window.
+    move(10_000)
+    await Bun.sleep(5)
+    expect(away).toEqual([10_000])
+    move(10_050)
+    await Bun.sleep(20)
+    expect(away).toEqual([10_000])
+    clock = 10_120
+    await Bun.sleep(80)
+    expect(away).toEqual([10_000, 10_120])
+    // Entering the OOPIF (db:here) cancels a queued trailing db:away from the approach and lets the next exit send at once.
+    move(10_160)
+    port!.postMessage({ type: "db:here" })
+    await Bun.sleep(100)
+    expect(away).toEqual([10_000, 10_120])
+    move(10_200)
+    await Bun.sleep(5)
+    expect(away).toEqual([10_000, 10_120, 10_200])
+    // Closing while a trailing db:away is queued cancels it too, and resets awaySaidAt.
+    move(10_240)
+    closeMenu()
+    await Bun.sleep(100)
+    expect(away).toEqual([10_000, 10_120, 10_200])
   })
 })
