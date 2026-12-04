@@ -145,7 +145,9 @@ mobile AutoFill extensions using pack-scoped keys (`K_pack`, `K_ix`, never
 `K_e` or `D_sign`), and seals offline saves to the host app's `D_kem` into
 `outbox/`. `crates/viewer/src/tests/deps.rs` enforces that `argon2`, `tokio`,
 `iroh`, `reqwest`, `hyper`, `redb`, `rune`, `wgpu`, and `deadbolt-net` never
-enter its dependency graph.
+enter its dependency graph. The iOS app (`ios/`, [`docs/ios.md`](ios.md)) gets
+a pack and its keys from `deadbolt mobile export`, which seals the bundle to
+the phone's own X25519 key.
 
 ## Items, favorites, and tags
 

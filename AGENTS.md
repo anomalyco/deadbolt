@@ -19,6 +19,7 @@ internal APIs directly and update their callers.
 - `crates/viewer`: zero-KDF, read-only `gen-<n>.pack` reader for mobile AutoFill extensions using pack-scoped keys (never `K_e` or `D_sign`) and sealing offline saves to `outbox/` (no `argon2`, `tokio`, `iroh` or network).
 - `crates/app`: the Rune desktop app, its own binary `deadbolt-ui` (`src/main.rs`; Deadbolt.app's `Contents/MacOS/Deadbolt`). `deadbolt` is always headless and never links it; `deadbolt app` finds and opens `deadbolt-ui`, `deadbolt ui` runs it with Rune's flags (docs/app.md).
 - `crates/cli`: commands, background daemon (`src/daemon/`: the engine's host, `deadbolt-pack` storage in `src/disk/`, socket, taint/capability enforcement, sync, pairing, Touch ID and breach checks), `deadbolt broker` (docs/broker.md), `deadbolt mcp`, deterministic simulator and `deadbolt update` (`src/update.rs`, docs/releasing.md "Updater").
+- `ios/`: the iOS app and its AutoFill extension (SwiftUI), reading vaults through `deadbolt-viewer`'s UniFFI bindings; `ios/scripts/build.sh` builds the XCFramework and generates the Xcode project from `ios/project.yml` (docs/ios.md). Vaults arrive by `deadbolt mobile export`.
 - `extension/`: the Chromium MV3 extension (TypeScript, `bun build`), talking to `deadbolt browser-host`.
 - `docs/`: design and simulation reference. `site/`: project site.
 
