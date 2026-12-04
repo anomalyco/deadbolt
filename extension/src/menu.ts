@@ -79,8 +79,9 @@ let pressedAt = -Infinity
 const dwell = new Dwell(500)
 watchVisibility(dwell)
 /** The intended viewport and the parent's post-layout scale verdict, over its private channel. */
-let geometry: { vw: number; width: number; height: number; dpr: number; visible: boolean; version: number } | null = null
-let lastOfferMax = "360px"
+let geometry: { offerMax: number; width: number; height: number; dpr: number; visible: boolean; version: number } | null = null
+let offerMax = "360px"
+let reportedOfferMax = "360px"
 let pressedScale = false
 
 // A page's ResizeObserver on a deeper element can change the host after
@@ -1219,17 +1220,20 @@ async function claim(offered: string, origin: string, channel: MessagePort | und
         const was = geometry
         const now = data.geometry
         geometry = now
-        if (Number.isFinite(now.vw)) {
-          const next = `${Math.max(28, Math.min(360, now.vw - 8))}px`
-          if (next !== lastOfferMax) {
-            lastOfferMax = next
+        if (Number.isFinite(now.offerMax)) {
+          const next = `${now.offerMax}px`
+          if (next !== offerMax) {
+            offerMax = next
             document.documentElement.style.setProperty("--offer-max", next)
-            if (ready && mode === "save" && now.visible) report()
+          }
+          if (ready && mode === "save" && now.visible && reportedOfferMax !== offerMax) {
+            reportedOfferMax = offerMax
+            report()
           }
         }
         // Only "visible" coming back isn't a move: the parent restarted the
         // wait (a new version) when it changed, not again on recovery.
-        const back = !!was && now.visible && !was.visible && was.width === now.width && was.height === now.height && was.dpr === now.dpr && was.version === now.version
+        const back = !!was && now.visible && !was.visible && was.offerMax === now.offerMax && was.width === now.width && was.height === now.height && was.dpr === now.dpr && was.version === now.version
         if (!back) dwell.moved(performance.now())
       } else if (data?.type === "db:pill-geometry") {
         applyPillGeometry(data as Parameters<typeof setPillGeometry>[0])
@@ -1258,6 +1262,7 @@ async function claim(offered: string, origin: string, channel: MessagePort | und
   // Keep the frame exactly as big as the content (fonts load late and change
   // sizes): the visibility guard only trusts a fully visible surface.
   ready = true
+  if (innerWidth > 0) reportedOfferMax = offerMax
   report()
 }
 

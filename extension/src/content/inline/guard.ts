@@ -51,7 +51,7 @@ export function createPlacementGuard(h: GuardHost) {
     if (!port || !written) return
     // Keep fractional width: rounding it before multiplying by DPR would
     // inflate the physical-pixel tolerance on high-density displays.
-    const geometry = { vw: innerWidth, width: written.width, height: Math.round(written.height), dpr: devicePixelRatio, visible: scaleVisible && placementSafe() && paintSeen, version: placementVersion }
+    const geometry = { offerMax: Math.max(28, Math.min(360, innerWidth - 8)), width: written.width, height: Math.round(written.height), dpr: devicePixelRatio, visible: scaleVisible && placementSafe() && paintSeen, version: placementVersion }
     const key = JSON.stringify(geometry)
     if (key === lastGeometry) return
     lastGeometry = key
@@ -266,6 +266,7 @@ export function createPlacementGuard(h: GuardHost) {
         if (lastRect && !followedResize(lastRect, now)) h.tellMoved()
         lastRect = now
       }
+      if (resized?.dw) tellGeometry()
       resized = null
     }
     return ours
