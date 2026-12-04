@@ -334,6 +334,10 @@ impl App {
         if self.panel_shortcut(ev, tx) {
             return true;
         }
+        // ⌘W closes the panel whatever is open in it.
+        if let Some(handled) = self.close_key(ev, tx) {
+            return handled;
+        }
         // ⌘K's actions take Esc before it closes the panel.
         if self.nav.palette.is_some() && !self.panel_inert() {
             self.palette_key(ev, tx);
@@ -366,6 +370,9 @@ impl App {
     pub fn panel_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if self.panel_shortcut(ev, tx) {
             return true;
+        }
+        if let Some(handled) = self.close_key(ev, tx) {
+            return handled;
         }
         if self.ask_key(ev, tx) {
             return true;

@@ -493,6 +493,11 @@ impl App {
         };
         let was = self.screen.clone();
         self.status = Some(status);
+        // A row the new status took away (quick unlock turned off from the
+        // CLI) takes its open menu with it.
+        if self.open_menu().is_none() {
+            self.nav.menu = None;
+        }
         if was == Screen::Onboarding && self.onboarding.busy() {
             // Recovery words never outlive a lock, nor does the moment that
             // shows the kit after creating a vault.

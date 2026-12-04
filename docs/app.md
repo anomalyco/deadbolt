@@ -87,11 +87,13 @@ Deadbolt's desktop UI (`crates/app`, binary `deadbolt-ui`), built in
   **Check breaches**, and per-finding `Fix` (`↵`), `Open site` (`O`), and
   `Ignore` (`I`).
 - **Settings (`crates/app/src/settings.rs`):** `⌘,` edits `config.toml`
-  settings via `Command::SettingsSet` (Quick unlock: Passphrase / Touch ID /
-  With this Mac, Require passphrase interval, Auto-lock, Lock on sleep, Clear
-  copied secrets, HIBP breach checks, Quick panel shortcut recorder) and shows
-  Devices, Updates,
-  Activity (`crates/app/src/activity.rs`), and Keyboard shortcuts.
+  settings via `Command::SettingsSet`, in titled cards (`settings/view.rs`):
+  Locking (Quick unlock: Off / Touch ID / With this Mac, Ask for passphrase,
+  Auto-lock, Lock on sleep), Privacy (Clear copied secrets, HIBP breach
+  checks), Quick access (the quick panel's shortcut recorder,
+  `shortcut/recorder.rs`, and the `deadbolt` command), Devices, Updates and
+  Activity (`crates/app/src/activity.rs`). A choice is a field with a menu
+  (`↵` opens it, `←→` step it closed); only the keys draw the row they're on.
 - **Recently Deleted (`crates/app/src/trash.rs`):** `⇧⌘⌫` lists soft-deleted
   items newest first, opens them read-only, and restores with `⌘R` across all
   synced devices.
@@ -118,6 +120,7 @@ regardless of which control holds focus:
 | `⌘N` / `⌘E` / `⌘⌫` | New item (`⌃⇥`/`⌘T` switch type) / Edit item / Delete item |
 | `⌘S`, `⌘⏎`, `⏎` | Save form (`⏎` inserts newline in multi-line fields); `Esc` cancels |
 | `⇧⌘Space` | Summon Quick Panel globally (configurable in Settings) |
+| `⌘W` | Close the window from any page (a changed form and a new vault's unsaved recovery words ask first); hides the quick panel, cancelling an Ask it shows |
 | `⌘L` / `⌘Q` | Lock vault / Quit app |
 
 ## Motion

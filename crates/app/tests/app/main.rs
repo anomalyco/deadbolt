@@ -16,6 +16,7 @@ mod deadbolt;
 #[cfg(all(debug_assertions, target_os = "macos"))]
 mod autofill;
 mod budget;
+mod close;
 mod codes;
 mod daemon;
 mod edit;

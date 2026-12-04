@@ -1,20 +1,24 @@
-//! ⌘, Settings: a page in the item's place, as Seer's, while the sidebar
-//! stays. Rows are a label over a faint line with the control at the end,
-//! grouped with room between groups; ↑↓, J K or ⇥ move between rows, ↵, Space or
-//! ←→ change one, Esc leaves. The daemon's config.toml is the one source of
-//! truth for every setting here: each change is a settings-set request, and
-//! the status it answers with is what these rows draw.
+//! ⌘, Settings: a page in the item's place, while the sidebar stays. Its
+//! rows sit in titled cards (`view`): a label over what the setting does now,
+//! with its control at the end. ↑↓, J K or ⇥ move between rows, ↵ or Space
+//! changes one (a switch flips, a choice opens its menu, a button presses),
+//! ←→ step a choice without opening it, and Esc leaves. The daemon's
+//! config.toml is the one source of truth for every setting here: each change
+//! is a settings-set request, and the status it answers with is what these
+//! rows draw.
+
+pub mod view;
 
 use deadbolt_proto::daemon::{
     DEFAULT_CLIPBOARD_CLEAR_SECS, DEFAULT_SESSION_PASSPHRASE_AFTER_SECS,
     DEFAULT_TOUCH_ID_PASSPHRASE_AFTER_SECS, UnlockMethod,
 };
-use rune::{Color, El, Key, KeyEvent, Transition, Tx, col, row, spacer, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Keybind, Kit, Switch};
+use rune::{Key, KeyEvent, Tx};
+use rune_kit::{Button, ButtonVariant, ControlSize};
 
 use crate::model::App;
-use crate::view::theme::{FACT, PAGE_W, TITLE};
-use crate::view::{LIST_EDGE, device_name, hint, scroll_col, tnum};
+
+pub use view::page;
 
 /// The app menu's ⌘, item.
 pub const SETTINGS: &str = "Settings…";
@@ -39,11 +43,11 @@ pub const UNLOCK_STEPS: [Option<u64>; 8] = [
 pub const TOUCH_ID_CADENCE_STEPS: [Option<u64>; 4] =
     [Some(7 * 86_400), Some(14 * 86_400), Some(30 * 86_400), None];
 
-/// Passphrase check-in cadence options for `With this Mac` (None = Until restart).
+/// Passphrase check-in cadence options for `With this Mac` (None = after a restart).
 pub const SESSION_CADENCE_STEPS: [Option<u64>; 4] =
     [Some(4 * 3600), Some(8 * 3600), Some(24 * 3600), None];
 
-/// Quick-unlock methods supported by this machine, in stepper order.
+/// Quick-unlock methods supported by this machine, in menu order.
 pub fn available_methods(s: &App) -> Vec<UnlockMethod> {
     let mut methods = vec![UnlockMethod::Passphrase];
     if s.touch_id_available() {
@@ -69,11 +73,10 @@ pub enum Row {
     Shortcut,
     Command,
     Activity,
-    Keyboard,
 }
 
 impl Row {
-    fn key(self) -> &'static str {
+    pub(crate) fn key(self) -> &'static str {
         match self {
             Row::QuickUnlock => "quick-unlock",
             Row::PassphraseAfter => "passphrase-after",
@@ -84,8 +87,15 @@ impl Row {
             Row::Shortcut => "shortcut",
             Row::Command => "command",
             Row::Activity => "activity-row",
-            Row::Keyboard => "keyboard-row",
         }
+    }
+
+    /// Whether the row picks one of several values from a menu.
+    pub(crate) fn is_choice(self) -> bool {
+        matches!(
+            self,
+            Row::QuickUnlock | Row::PassphraseAfter | Row::AutoLock | Row::Clear
+        )
     }
 }
 
@@ -107,8 +117,63 @@ pub fn rows(s: &App) -> Vec<Row> {
         rows.push(Row::Command);
     }
     rows.push(Row::Activity);
-    rows.push(Row::Keyboard);
     rows
+}
+
+/// One value a choice row's menu offers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Pick {
+    Method(UnlockMethod),
+    Cadence(Option<u64>),
+    Timeout(Option<u64>),
+    Clear(u64),
+}
+
+impl Pick {
+    /// The value as the menu and the row's control say it.
+    pub(crate) fn words(self, method: UnlockMethod) -> String {
+        match self {
+            Pick::Method(m) => method_words(m).to_owned(),
+            Pick::Cadence(secs) => cadence_words(method, secs),
+            Pick::Timeout(secs) => timeout_words(secs),
+            Pick::Clear(secs) => words(secs),
+        }
+    }
+}
+
+/// What a choice row's menu offers, in order; empty for any other row.
+pub(crate) fn picks(s: &App, row: Row) -> Vec<Pick> {
+    match row {
+        Row::QuickUnlock => available_methods(s).into_iter().map(Pick::Method).collect(),
+        Row::PassphraseAfter => cadence_steps(s.unlock_method())
+            .iter()
+            .copied()
+            .map(Pick::Cadence)
+            .collect(),
+        Row::AutoLock => UNLOCK_STEPS.into_iter().map(Pick::Timeout).collect(),
+        Row::Clear => CLEAR_STEPS.into_iter().map(Pick::Clear).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The value a choice row has now. A hand-edited config.toml can hold one
+/// its menu doesn't offer; the row still says it.
+pub(crate) fn picked(s: &App, row: Row) -> Option<Pick> {
+    match row {
+        Row::QuickUnlock => Some(Pick::Method(s.unlock_method())),
+        Row::PassphraseAfter => Some(Pick::Cadence(s.passphrase_after_secs())),
+        Row::AutoLock => Some(Pick::Timeout(s.unlock_timeout_secs())),
+        Row::Clear => Some(Pick::Clear(s.clipboard_clear_secs())),
+        _ => None,
+    }
+}
+
+fn cadence_steps(method: UnlockMethod) -> &'static [Option<u64>] {
+    match method {
+        UnlockMethod::TouchId => &TOUCH_ID_CADENCE_STEPS,
+        UnlockMethod::DeviceSession => &SESSION_CADENCE_STEPS,
+        UnlockMethod::Passphrase => &[],
+    }
 }
 
 impl App {
@@ -121,6 +186,11 @@ impl App {
             self.record_key(ev, tx);
             return true;
         }
+        // An open menu has the keys: its options take ↑↓ and ↵, and Rune
+        // closes it on Esc.
+        if self.open_menu().is_some() {
+            return false;
+        }
         if tx.focused() == Some("recorder") {
             self.focus_row(Row::Shortcut);
             tx.blur();
@@ -128,7 +198,7 @@ impl App {
         let rows = rows(self);
         let last = rows.len().saturating_sub(1);
         let at = self.nav.row.min(last);
-        let plain = !ev.mods.cmd && !ev.mods.shift && !ev.mods.alt && !ev.mods.ctrl;
+        let plain = crate::keys::plain(ev);
         let letter = |c: &str| plain && matches!(&ev.key, Key::Text(t) if t == c);
         // ⇥ stays inside Settings, as ↑↓ do: no widget behind these rows can
         // take focus, so Space always changes the row and never a focused
@@ -145,25 +215,45 @@ impl App {
             _ if letter("j") => Some((at + 1).min(last)),
             _ => None,
         };
+        // The shortcut's two ways back sit under a press; T and R are the
+        // same, so neither is mouse-only.
+        let (try_again, reset) = if rows.get(at) == Some(&Row::Shortcut) {
+            self.shortcut_actions()
+        } else {
+            (false, false)
+        };
+        let try_again = try_again && letter("t");
+        let reset = reset && letter("r");
+        let acts = matches!(ev.key, Key::Left | Key::Right | Key::Enter) && plain
+            || letter(" ")
+            || try_again
+            || reset;
+        // After a press, the row the keys are on isn't drawn. The first key
+        // that would move or change one shows where they are instead.
+        if !self.nav.keyed && (step_row.is_some() || acts) {
+            tx.instant();
+            self.nav.keyed = true;
+            self.nav.row = at;
+            if let Some(r) = rows.get(at) {
+                tx.scroll_into_view(format!("set-{}", r.key()));
+            }
+            return true;
+        }
         if let Some(next) = step_row {
+            tx.instant();
             self.nav.row = next;
             if let Some(r) = rows.get(next) {
                 tx.scroll_into_view(format!("set-{}", r.key()));
             }
             return true;
         }
-        // The shortcut's two ways back sit under a press; T and R are the
-        // same, so neither is mouse-only.
-        if rows.get(at) == Some(&Row::Shortcut) {
-            let (try_again, reset) = self.shortcut_actions();
-            if letter("t") && try_again {
-                self.retry_shortcut();
-                return true;
-            }
-            if letter("r") && reset {
-                self.reset_shortcut();
-                return true;
-            }
+        if try_again {
+            self.retry_shortcut();
+            return true;
+        }
+        if reset {
+            self.reset_shortcut();
+            return true;
         }
         match &ev.key {
             Key::Escape => {
@@ -181,11 +271,34 @@ impl App {
         true
     }
 
-    /// Puts the keys on Settings row row, as a press anywhere on it does, so
-    /// a control never takes Rune's focus and never disagrees with the
-    /// highlighted row.
+    /// Puts the keys on Settings row `row`, as a press anywhere on it does,
+    /// so a control never takes Rune's focus and never disagrees with the
+    /// row the keys act on.
     pub(crate) fn focus_row(&mut self, row: Row) {
         self.nav.row = rows(self).iter().position(|r| *r == row).unwrap_or(0);
+    }
+
+    /// A press on `row` or its control: the keys go there, and the row
+    /// stops showing where they are until a key moves them again.
+    pub(crate) fn press_setting(&mut self, row: Row) {
+        self.focus_row(row);
+        self.nav.keyed = false;
+    }
+
+    /// The row the keys are on, when the page should show it.
+    pub(crate) fn keyed_row(&self) -> Option<Row> {
+        if self.hotkey.recorder.is_recording() {
+            return Some(Row::Shortcut);
+        }
+        if !self.nav.keyed {
+            return None;
+        }
+        // The rows change with the daemon (Touch ID, the installer): clamp
+        // the keys' row as key handling does, so a row that went can't leave
+        // the highlight on nothing.
+        let rows = rows(self);
+        rows.get(self.nav.row.min(rows.len().saturating_sub(1)))
+            .copied()
     }
 
     /// ← and → on a row that steps through values.
@@ -200,35 +313,75 @@ impl App {
     }
 
     /// ↵ or Space on a row.
-    fn act(&mut self, row: Option<Row>, _: &mut Tx) {
+    fn act(&mut self, row: Option<Row>, tx: &mut Tx) {
         match row {
-            Some(Row::QuickUnlock) => self.step_unlock_method(1),
-            Some(Row::PassphraseAfter) => self.step_passphrase_after(1),
-            Some(Row::AutoLock) => self.step_unlock_timeout(1),
+            Some(row) if row.is_choice() => {
+                tx.instant();
+                self.nav.menu = Some(row);
+            }
             Some(Row::LockOnSleep) => self.toggle_lock_on_sleep(),
-            Some(Row::Clear) => self.step_clear_after(1),
             Some(Row::Breaches) => self.toggle_breach_checks(),
+            // The recorder takes the keys' focus, as a press on it does, so
+            // the chord comes from the physical keyboard either way.
             Some(Row::Shortcut) => {
                 self.hotkey.refused = None;
+                self.hotkey.reset_error = None;
                 self.hotkey.recorder.begin();
+                tx.focus("recorder", false);
             }
             Some(Row::Command) => {
                 self.close_settings();
                 self.show_installer();
             }
-            Some(Row::Activity) => self.toggle_activity(),
-            Some(Row::Keyboard) => self.nav.sheet = true,
-            None => {}
+            Some(Row::Activity) => self.toggle_activity(tx),
+            Some(_) | None => {}
+        }
+    }
+
+    /// A choice row's control pressed: its menu opens, or closes again.
+    pub(crate) fn toggle_menu(&mut self, row: Row) {
+        self.press_setting(row);
+        self.nav.menu = (self.nav.menu != Some(row)).then_some(row);
+    }
+
+    /// The menu that is open, if its row still shows: the rows change with
+    /// the daemon, and a menu whose row went has nothing to hang from.
+    pub(crate) fn open_menu(&self) -> Option<Row> {
+        self.nav.menu.filter(|r| rows(self).contains(r))
+    }
+
+    /// An option chosen from a row's menu, by the words it shows. The row
+    /// shows the keys are on it when a key chose, and not after a press.
+    pub(crate) fn pick(&mut self, row: Row, chosen: &str, by_keys: bool) {
+        self.nav.menu = None;
+        self.focus_row(row);
+        self.nav.keyed = by_keys;
+        let method = self.unlock_method();
+        let Some(pick) = picks(self, row)
+            .into_iter()
+            .find(|p| p.words(method) == chosen)
+        else {
+            return;
+        };
+        match pick {
+            Pick::Method(next) => self.set_unlock_method(next),
+            Pick::Cadence(next) => self.set_passphrase_after(next),
+            Pick::Timeout(next) => self.set_unlock_timeout(next),
+            Pick::Clear(next) => self.set_clear_after(next),
         }
     }
 
     /// The next or previous time a copy stays on the clipboard, clamped at
-    /// either end. Saved through the daemon, so both windows and the CLI
-    /// clear at the same time.
+    /// either end.
     pub fn step_clear_after(&mut self, by: isize) {
-        let current = self.clipboard_clear_secs();
-        let next = step_value(&CLEAR_STEPS, current, by);
-        if next == current {
+        let next = step_value(&CLEAR_STEPS, self.clipboard_clear_secs(), by);
+        self.set_clear_after(next);
+    }
+
+    /// How long a copy stays on the clipboard. Saved through the daemon, so
+    /// both windows and the CLI clear at the same time.
+    fn set_clear_after(&mut self, next: u64) {
+        if next == self.clipboard_clear_secs() {
             return;
         }
         self.clear_after = next as f64;
@@ -254,9 +407,13 @@ impl App {
         }
         let current = self.unlock_method();
         let at = methods.iter().position(|m| *m == current).unwrap_or(0);
-        let next_idx = (at as isize + by).clamp(0, methods.len() as isize - 1) as usize;
-        let next = methods[next_idx];
-        if next == current {
+        let next = (at as isize + by).clamp(0, methods.len() as isize - 1) as usize;
+        self.set_unlock_method(methods[next]);
+    }
+
+    /// Quick unlock by `next`, one of this Mac's methods.
+    fn set_unlock_method(&mut self, next: UnlockMethod) {
+        if next == self.unlock_method() || !available_methods(self).contains(&next) {
             return;
         }
         if let Some(status) = &mut self.status {
@@ -284,14 +441,17 @@ impl App {
 
     /// Steps through passphrase confirmation cadences for the active method.
     pub fn step_passphrase_after(&mut self, by: isize) {
-        let steps: &[Option<u64>] = match self.unlock_method() {
-            UnlockMethod::TouchId => &TOUCH_ID_CADENCE_STEPS,
-            UnlockMethod::DeviceSession => &SESSION_CADENCE_STEPS,
-            UnlockMethod::Passphrase => return,
-        };
-        let current = self.passphrase_after_secs();
-        let next = step_option(steps, current, by);
-        if next == current {
+        let steps = cadence_steps(self.unlock_method());
+        if steps.is_empty() {
+            return;
+        }
+        let next = step_option(steps, self.passphrase_after_secs(), by);
+        self.set_passphrase_after(next);
+    }
+
+    /// How often quick unlock asks for the passphrase anyway.
+    fn set_passphrase_after(&mut self, next: Option<u64>) {
+        if next == self.passphrase_after_secs() || !self.quick_unlock_enabled() {
             return;
         }
         if let Some(status) = &mut self.status {
@@ -309,11 +469,15 @@ impl App {
     }
 
     /// The next or previous idle timeout, clamped at either end; the last is
-    /// never locking. Applied by the daemon to the open vault at once.
+    /// never locking.
     pub fn step_unlock_timeout(&mut self, by: isize) {
-        let current = self.unlock_timeout_secs();
-        let next = step_option(&UNLOCK_STEPS, current, by);
-        if next == current {
+        let next = step_option(&UNLOCK_STEPS, self.unlock_timeout_secs(), by);
+        self.set_unlock_timeout(next);
+    }
+
+    /// The idle timeout. Applied by the daemon to the open vault at once.
+    fn set_unlock_timeout(&mut self, next: Option<u64>) {
+        if next == self.unlock_timeout_secs() {
             return;
         }
         if let Some(status) = &mut self.status {
@@ -433,484 +597,23 @@ fn step_option(steps: &[Option<u64>], current: Option<u64>, by: isize) -> Option
     at.map_or(current, |at| steps[at])
 }
 
-/// "30 seconds", "1 minute", "5 minutes": one unit, so steps read alike.
+/// "30 seconds", "1 minute", "8 hours": the largest unit that says it
+/// exactly, so steps read alike and a hand-edited 90 is "90 seconds", never
+/// a rounded "1 minute".
 fn words(secs: u64) -> String {
-    match secs {
-        s if s < 60 => format!("{s} seconds"),
-        s if s % 60 == 0 && s < 3600 => {
-            let minutes = s / 60;
-            format!("{minutes} minute{}", if minutes == 1 { "" } else { "s" })
-        }
-        s if s % 3600 == 0 => {
-            let hours = s / 3600;
-            format!("{hours} hour{}", if hours == 1 { "" } else { "s" })
-        }
-        s => format!("{s} seconds"),
-    }
+    let (count, unit) = if secs >= 3600 && secs.is_multiple_of(3600) {
+        (secs / 3600, "hour")
+    } else if secs >= 60 && secs.is_multiple_of(60) {
+        (secs / 60, "minute")
+    } else {
+        (secs, "second")
+    };
+    format!("{count} {unit}{}", if count == 1 { "" } else { "s" })
 }
 
 /// An idle timeout as words; None never.
 fn timeout_words(secs: Option<u64>) -> String {
-    match secs {
-        Some(s) if s < 60 => format!("{s} seconds"),
-        Some(s) if s < 3600 => {
-            let minutes = s / 60;
-            format!("{minutes} minute{}", if minutes == 1 { "" } else { "s" })
-        }
-        Some(s) => {
-            let hours = s / 3600;
-            format!("{hours} hour{}", if hours == 1 { "" } else { "s" })
-        }
-        None => "Never".to_owned(),
-    }
-}
-
-pub fn page(s: &App, k: &Kit) -> El {
-    let rows = rows(s);
-    // The rows change with the daemon (Touch ID, the installer): clamp the
-    // keys' row as key handling does, so a row that went can't leave the
-    // highlight on nothing.
-    let at = s.nav.row.min(rows.len().saturating_sub(1));
-    let active = if s.hotkey.recorder.is_recording() {
-        Some(Row::Shortcut)
-    } else {
-        rows.get(at).copied()
-    };
-    let on = |r: Row| active == Some(r);
-    let index = |r: Row| rows.iter().position(|row| *row == r).unwrap_or(0);
-    let row_el = |r: Row, label: &str, desc: El, control: El| {
-        setting(k, r, index(r), on(r), label, desc, control)
-    };
-    // A row's own failure sits under what the setting does, keeping the
-    // description visible above it.
-    let described = |r: Row, about: El| {
-        let error = s
-            .settings_error
-            .as_ref()
-            .filter(|(key, _)| *key == r.key())
-            .map(|(_, message)| problem(k, "setting-error", message));
-        col()
-            .key("words")
-            .gap(2.0)
-            .grow(1.0)
-            .shrink()
-            .min_w(0.0)
-            .child(about)
-            .children(error)
-    };
-    let mut security = Vec::new();
-    let methods = available_methods(s);
-    if methods.len() > 1 {
-        let method = s.unlock_method();
-        let method_idx = methods.iter().position(|m| *m == method).unwrap_or(0);
-        let method_desc = match method {
-            UnlockMethod::Passphrase => "Always ask for your vault passphrase.",
-            UnlockMethod::TouchId => {
-                "Use your fingerprint on this Mac. Resets if enrolled fingers change."
-            }
-            UnlockMethod::DeviceSession => {
-                "Unlock automatically while this Mac is unlocked. Anyone who unlocks this Mac can open Deadbolt."
-            }
-        };
-        security.push(row_el(
-            Row::QuickUnlock,
-            "Quick unlock",
-            described(Row::QuickUnlock, about(k, method_desc)),
-            stepper(
-                k,
-                "quick-unlock",
-                method_words(method),
-                on(Row::QuickUnlock),
-                method_idx > 0,
-                method_idx + 1 < methods.len(),
-                step_method,
-            ),
-        ));
-        if s.quick_unlock_enabled() {
-            let steps: &[Option<u64>] = match method {
-                UnlockMethod::TouchId => &TOUCH_ID_CADENCE_STEPS,
-                UnlockMethod::DeviceSession => &SESSION_CADENCE_STEPS,
-                UnlockMethod::Passphrase => &[],
-            };
-            let cadence = s.passphrase_after_secs();
-            let cadence_desc = match (method, cadence) {
-                (UnlockMethod::TouchId, None) => {
-                    "Touch ID won't expire on a timer; keep your 24-word recovery kit safe."
-                }
-                (UnlockMethod::TouchId, Some(_)) => {
-                    "So you remember your passphrase; resets Touch ID when due."
-                }
-                (UnlockMethod::DeviceSession, None) => {
-                    "Ask for your passphrase again when this Mac restarts."
-                }
-                (UnlockMethod::DeviceSession, Some(_)) => {
-                    "Ask for your passphrase again after this long, or when this Mac restarts."
-                }
-                (UnlockMethod::Passphrase, _) => "",
-            };
-            security.push(row_el(
-                Row::PassphraseAfter,
-                "Require passphrase",
-                described(Row::PassphraseAfter, about(k, cadence_desc)),
-                stepper(
-                    k,
-                    "passphrase-after",
-                    &cadence_words(method, cadence),
-                    on(Row::PassphraseAfter),
-                    can_step_option(steps, cadence, -1),
-                    can_step_option(steps, cadence, 1),
-                    step_cadence,
-                ),
-            ));
-        }
-    }
-    let timeout = s.unlock_timeout_secs();
-    security.push(row_el(
-        Row::AutoLock,
-        "Auto-lock",
-        // The timeout, not a countdown: a "locks in 7h 58m" frozen at the
-        // last status would be wrong the minute after it was drawn.
-        described(
-            Row::AutoLock,
-            about(k, "Locks the vaults after this long without activity."),
-        ),
-        stepper(
-            k,
-            "auto-lock",
-            &timeout_words(timeout),
-            on(Row::AutoLock),
-            can_step_option(&UNLOCK_STEPS, timeout, -1),
-            can_step_option(&UNLOCK_STEPS, timeout, 1),
-            step_unlock,
-        ),
-    ));
-    let session_locked_sleep = s.unlock_method() == UnlockMethod::DeviceSession;
-    let sleep_switch = Switch::new(s.lock_on_sleep())
-        .label("Lock on sleep")
-        .hide_label()
-        .disabled(session_locked_sleep)
-        .on_toggle(|s: &mut App| {
-            s.focus_row(Row::LockOnSleep);
-            s.toggle_lock_on_sleep();
-        })
-        .build(k)
-        .key("lock-on-sleep-switch")
-        .focusable(false);
-    let sleep_desc = if session_locked_sleep {
-        "Vault keys clear from memory while locked, then unlock when you return."
-    } else {
-        "Lock when this Mac sleeps or its screen locks."
-    };
-    security.push(row_el(
-        Row::LockOnSleep,
-        "Lock on sleep",
-        described(Row::LockOnSleep, about(k, sleep_desc)),
-        sleep_switch,
-    ));
-    let clear = s.clipboard_clear_secs();
-    security.push(row_el(
-        Row::Clear,
-        "Clear copied secrets",
-        described(
-            Row::Clear,
-            about(k, "How long a copied secret stays on the clipboard."),
-        ),
-        stepper(
-            k,
-            "clear",
-            &words(clear),
-            on(Row::Clear),
-            can_step(&CLEAR_STEPS, clear, -1),
-            can_step(&CLEAR_STEPS, clear, 1),
-            step_clear,
-        ),
-    ));
-    let breach_error = s
-        .health
-        .setting_error
-        .as_ref()
-        .map(|error| problem(k, "breach-error", error));
-    let breach_desc = col()
-        .key("words")
-        .gap(2.0)
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0)
-        .child(about(
-            k,
-            "Send the first five characters of each password's SHA-1 hash to Have I Been Pwned.",
-        ))
-        .children(breach_error);
-    let breach_switch = Switch::new(s.breach_checks_enabled())
-        .label("Check for breached passwords")
-        .hide_label()
-        .disabled(s.health.setting_busy)
-        .on_toggle(|s: &mut App| {
-            s.focus_row(Row::Breaches);
-            s.toggle_breach_checks();
-        })
-        .build(k)
-        .key("breaches-switch")
-        .focusable(false);
-    security.push(row_el(
-        Row::Breaches,
-        "Check for breached passwords",
-        breach_desc,
-        breach_switch,
-    ));
-    let (problems, recorder) = crate::shortcut::setting(s, k);
-    // What the setting does stays above why the last choice failed.
-    let shortcut_about = col()
-        .key("about")
-        .w_full()
-        .gap(2.0)
-        .child(about(
-            k,
-            "Search and copy from any app. The panel stays inside Deadbolt without it.",
-        ))
-        .children(problems);
-    let mut getting = vec![row_el(
-        Row::Shortcut,
-        "Quick panel",
-        shortcut_about,
-        recorder,
-    )];
-    if let Some(button) = crate::install::setting(s, k) {
-        let installed = s
-            .installer
-            .as_ref()
-            .is_some_and(crate::install::Installer::installed);
-        getting.push(row_el(
-            Row::Command,
-            "deadbolt command",
-            about(
-                k,
-                if installed {
-                    "Installed: use your vault from Terminal and scripts."
-                } else {
-                    "Use your vault from Terminal and scripts."
-                },
-            ),
-            button,
-        ));
-    }
-    let (show, entries) = crate::activity::setting(s, k);
-    let mut activity = vec![row_el(
-        Row::Activity,
-        "Recent activity",
-        about(k, "What apps and commands asked the daemon for."),
-        show,
-    )];
-    activity.extend(entries);
-    let keyboard = row_el(
-        Row::Keyboard,
-        "Keyboard",
-        about(k, "Every shortcut, in the ? sheet."),
-        row()
-            .key("keyboard-control")
-            .center_y()
-            .on_press(|s: &mut App| {
-                s.focus_row(Row::Keyboard);
-                s.nav.sheet = true;
-            })
-            .focusable(false)
-            .child(Keybind::new(&["?"]).build(k)),
-    );
-    let body = col()
-        .key("settings-col")
-        .w_full()
-        .max_w(PAGE_W)
-        .child(
-            text("Settings")
-                .key("title")
-                .font(TITLE)
-                .color(k.c.text_strong)
-                .pb(20.0),
-        )
-        .child(group(k, "Security", security))
-        .child(group(k, "Getting to it", getting))
-        .children(devices(s, k).map(|row| group(k, "Devices", vec![row])))
-        .children(update(s, k).map(|row| group(k, "Updates", vec![row])))
-        .child(group(k, "Activity", activity))
-        .child(group(k, "Keyboard", vec![keyboard]));
-    col()
-        .key("settings")
-        .w_full()
-        .h_full()
-        .min_h(0.0)
-        .on_key(|s: &mut App, ev, tx| {
-            if s.hotkey.recorder.is_recording() && tx.focused() == Some("recorder") {
-                false
-            } else {
-                s.on_key(ev, tx)
-            }
-        })
-        .child(
-            scroll_col("settings-scroll")
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .scroll_margin(LIST_EDGE)
-                .child(
-                    col()
-                        .key("settings-page")
-                        .w_full()
-                        .items_center()
-                        .px(40.0)
-                        .pt(4.0)
-                        .pb(32.0)
-                        .child(body),
-                ),
-        )
-        .child(foot(k))
-}
-
-/// Whether a step from current lands somewhere new.
-fn can_step(steps: &[u64], current: u64, by: isize) -> bool {
-    step_value(steps, current, by) != current
-}
-
-fn can_step_option(steps: &[Option<u64>], current: Option<u64>, by: isize) -> bool {
-    step_option(steps, current, by) != current
-}
-
-fn group(k: &Kit, title: &str, rows: Vec<El>) -> El {
-    col()
-        .key(format!("group-{}", title.to_lowercase().replace(' ', "-")))
-        .role("group")
-        .label(title.to_owned())
-        .w_full()
-        .pb(24.0)
-        .child(
-            text(title.to_owned())
-                .font(k.ty.small_medium)
-                .color(k.c.text_faint)
-                .pb(4.0),
-        )
-        .children(rows)
-}
-
-fn about(k: &Kit, words: &str) -> El {
-    text(words.to_owned())
-        .key("about")
-        .font(FACT.lh(16.0))
-        .color(k.c.text_faint)
-        .wrap()
-        .w_full()
-}
-
-fn problem(k: &Kit, key: &str, words: &str) -> El {
-    text(words.to_owned())
-        .key(key.to_owned())
-        .font(k.ty.small_medium)
-        .color(k.c.danger.fg)
-        .wrap()
-        .w_full()
-        .transition(Transition::opacity())
-}
-
-/// A row: its label over what it does, the control at its end. The row the
-/// keys are on fills, and a press anywhere on it puts the keys there.
-fn setting(k: &Kit, r: Row, index: usize, on: bool, label: &str, about: El, control: El) -> El {
-    row()
-        .key(format!("set-{}", r.key()))
-        .role("group")
-        .label(label.to_owned())
-        .w_full()
-        .min_h(56.0)
-        .ml(-14.0)
-        .mr(-14.0)
-        .px(14.0)
-        .py(10.0)
-        .gap(16.0)
-        .radius(10.0)
-        .continuous_corners()
-        .center_y()
-        .fill(if on { k.c.layer_02 } else { Color::TRANSPARENT })
-        .on_press_tx(move |s: &mut App, tx| {
-            tx.instant();
-            s.nav.row = index;
-            if r == Row::Keyboard {
-                s.nav.sheet = true;
-            }
-        })
-        .child(
-            col()
-                .key("words")
-                .gap(2.0)
-                .grow(1.0)
-                .shrink()
-                .min_w(0.0)
-                .child(
-                    text(label.to_owned())
-                        .key("label")
-                        .font(k.ty.ui_medium)
-                        .color(k.c.text_strong),
-                )
-                .child(about),
-        )
-        .child(control)
-}
-
-/// This device and how many others share the vault: information, with no
-/// control, so the keys skip it as they skip the update row.
-fn devices(s: &App, k: &Kit) -> Option<El> {
-    let device = device_name(s)?;
-    let peers = s.status.as_ref().map_or(0, |st| st.peers);
-    let online = s.status.as_ref().map_or(0, |st| st.peers_online);
-    let shares = match peers {
-        0 => {
-            "No other devices yet. Run deadbolt join on the new device, then deadbolt approve in Terminal."
-                .to_owned()
-        }
-        1 => format!("Shares with 1 other device, {online} online."),
-        n => format!("Shares with {n} other devices, {online} online."),
-    };
-    Some(info(k, "devices", device, &shares))
-}
-
-/// A newer Deadbolt the daemon's background check found, quietly: nothing
-/// installs until deadbolt update runs.
-fn update(s: &App, k: &Kit) -> Option<El> {
-    let update = s.status.as_ref()?.update.as_ref()?;
-    let label = format!("Deadbolt {} is out", update.version);
-    Some(info(
-        k,
-        "update",
-        &label,
-        "Run deadbolt update in Terminal to install it.",
-    ))
-}
-
-/// A compact information row: a label over its line, and no control.
-fn info(k: &Kit, key: &str, label: &str, detail: &str) -> El {
-    row()
-        .key(format!("info-{key}"))
-        .role("group")
-        .label(label.to_owned())
-        .w_full()
-        .min_h(48.0)
-        .ml(-14.0)
-        .mr(-14.0)
-        .px(14.0)
-        .py(8.0)
-        .gap(16.0)
-        .center_y()
-        .child(
-            col()
-                .key("words")
-                .gap(2.0)
-                .grow(1.0)
-                .shrink()
-                .min_w(0.0)
-                .child(
-                    text(label.to_owned())
-                        .key("label")
-                        .font(k.ty.ui_medium)
-                        .color(k.c.text_strong),
-                )
-                .child(about(k, detail)),
-        )
+    secs.map_or_else(|| "Never".to_owned(), words)
 }
 
 fn method_words(method: UnlockMethod) -> &'static str {
@@ -921,121 +624,21 @@ fn method_words(method: UnlockMethod) -> &'static str {
     }
 }
 
+/// How often quick unlock asks for the passphrase, read after the row's
+/// "Ask for passphrase": "Every 14 days", "Never", "After a restart".
 fn cadence_words(method: UnlockMethod, secs: Option<u64>) -> String {
     match (method, secs) {
-        (UnlockMethod::DeviceSession, None) => "Until restart".to_owned(),
+        (UnlockMethod::DeviceSession, None) => "After a restart".to_owned(),
         (_, None) => "Never".to_owned(),
-        (_, Some(s)) if s >= 86_400 && s % 86_400 == 0 => {
-            let days = s / 86_400;
-            format!("{days} day{}", if days == 1 { "" } else { "s" })
-        }
-        (_, Some(s)) => timeout_words(Some(s)),
+        (_, Some(s)) if s >= 86_400 && s % 86_400 == 0 => match s / 86_400 {
+            1 => "Every day".to_owned(),
+            days => format!("Every {days} days"),
+        },
+        (_, Some(s)) => match timeout_words(Some(s)) {
+            one if one.starts_with("1 ") => format!("Every {}", &one[2..]),
+            many => format!("Every {many}"),
+        },
     }
-}
-
-/// ← and → on Quick unlock: the keys stay on its row while it steps.
-fn step_method(s: &mut App, by: isize) {
-    s.focus_row(Row::QuickUnlock);
-    s.step_unlock_method(by);
-}
-
-/// ← and → on Require passphrase: the keys stay on its row while it steps.
-fn step_cadence(s: &mut App, by: isize) {
-    s.focus_row(Row::PassphraseAfter);
-    s.step_passphrase_after(by);
-}
-
-/// ← and → on Auto-lock: the keys stay on its row while it steps.
-fn step_unlock(s: &mut App, by: isize) {
-    s.focus_row(Row::AutoLock);
-    s.step_unlock_timeout(by);
-}
-
-/// ← and → on Clear copied secrets, as Auto-lock's.
-fn step_clear(s: &mut App, by: isize) {
-    s.focus_row(Row::Clear);
-    s.step_clear_after(by);
-}
-
-/// A value ←→ steps through, with both arrows always visible: a dimmed one
-/// at either end means there's nowhere further to go.
-fn stepper(
-    k: &Kit,
-    key: &str,
-    value: &str,
-    on: bool,
-    less: bool,
-    more: bool,
-    step: fn(&mut App, isize),
-) -> El {
-    let arrow = |key: &str, glyph: &str, enabled: bool, by: isize| {
-        let ink = if enabled {
-            if on { k.c.text_base } else { k.c.text_muted }
-        } else {
-            k.c.text_faint
-        };
-        let arrow = text(glyph.to_owned())
-            .key(key.to_owned())
-            .font(k.ty.ui_medium)
-            .color(ink)
-            .size(20.0, 20.0)
-            .center();
-        if enabled {
-            arrow.on_press(move |s: &mut App| step(s, by))
-        } else {
-            arrow
-        }
-    };
-    row()
-        .key(format!("stepper-{key}"))
-        .gap(2.0)
-        .px(4.0)
-        .py(2.0)
-        .radius(8.0)
-        .continuous_corners()
-        .center_y()
-        .fill(k.c.layer_02)
-        .child(arrow("less", "←", less, -1))
-        .child(
-            text(value.to_owned())
-                .key("value")
-                .font(tnum(k.ty.small))
-                .color(if on { k.c.text_strong } else { k.c.text_base })
-                .min_w(74.0)
-                .center()
-                .px(6.0),
-        )
-        .child(arrow("more", "→", more, 1))
-}
-
-/// The page's keys along its foot, as the vault's pages say theirs.
-fn foot(k: &Kit) -> El {
-    row()
-        .key("settings-hints")
-        .w_full()
-        .h(36.0)
-        .px(20.0)
-        .gap(16.0)
-        .center_y()
-        .child(
-            row()
-                .key("h-keys")
-                .shrink()
-                .min_w(0.0)
-                .gap(16.0)
-                .center_y()
-                .child(hint(k, "h-move", &["↑", "↓"], "Move"))
-                .child(hint(k, "h-change", &["⏎"], "Change"))
-                .child(hint(k, "h-adjust", &["←", "→"], "Adjust"))
-                .child(hint(k, "h-back", &["esc"], "Back")),
-        )
-        .child(spacer())
-        .child(
-            row()
-                .key("h-help")
-                .label("Shortcuts")
-                .child(Keybind::new(&["?"]).build(k)),
-        )
 }
 
 /// A button for a row.
@@ -1063,19 +666,6 @@ mod tests {
         assert_eq!(step_option(&UNLOCK_STEPS, Some(60), -1), Some(60));
         assert_eq!(step_option(&UNLOCK_STEPS, Some(300), -1), Some(60));
         assert_eq!(step_option(&UNLOCK_STEPS, Some(300), 1), Some(600));
-        assert_eq!(
-            cadence_words(UnlockMethod::TouchId, Some(14 * 86_400)),
-            "14 days"
-        );
-        assert_eq!(cadence_words(UnlockMethod::TouchId, None), "Never");
-        assert_eq!(
-            cadence_words(UnlockMethod::DeviceSession, Some(8 * 3600)),
-            "8 hours"
-        );
-        assert_eq!(
-            cadence_words(UnlockMethod::DeviceSession, None),
-            "Until restart"
-        );
         assert_eq!(step_option(&UNLOCK_STEPS, Some(3600), 1), Some(8 * 3600));
         assert_eq!(
             step_option(&UNLOCK_STEPS, Some(4 * 3600), 1),
@@ -1090,8 +680,42 @@ mod tests {
         assert_eq!(words(60), "1 minute");
         assert_eq!(words(120), "2 minutes");
         assert_eq!(words(300), "5 minutes");
+        assert_eq!(words(1), "1 second");
+        // A hand-edited value keeps the unit that says it exactly.
+        assert_eq!(words(90), "90 seconds");
+        assert_eq!(words(5400), "90 minutes");
+        assert_eq!(timeout_words(Some(90)), "90 seconds");
+        assert_eq!(timeout_words(Some(5400)), "90 minutes");
         assert_eq!(timeout_words(None), "Never");
         assert_eq!(timeout_words(Some(3600)), "1 hour");
         assert_eq!(timeout_words(Some(8 * 3600)), "8 hours");
+    }
+
+    #[test]
+    fn a_cadence_reads_after_its_label() {
+        let touch = UnlockMethod::TouchId;
+        let session = UnlockMethod::DeviceSession;
+        assert_eq!(cadence_words(touch, Some(14 * 86_400)), "Every 14 days");
+        assert_eq!(cadence_words(touch, Some(86_400)), "Every day");
+        assert_eq!(cadence_words(touch, None), "Never");
+        assert_eq!(cadence_words(session, Some(8 * 3600)), "Every 8 hours");
+        assert_eq!(cadence_words(session, Some(3600)), "Every hour");
+        assert_eq!(cadence_words(session, None), "After a restart");
+    }
+
+    /// Each menu's options are told apart by their words, which is how a
+    /// chosen one finds its value again.
+    #[test]
+    fn a_menus_options_read_differently() {
+        for method in [UnlockMethod::TouchId, UnlockMethod::DeviceSession] {
+            let mut seen = std::collections::BTreeSet::new();
+            for secs in cadence_steps(method) {
+                assert!(seen.insert(cadence_words(method, *secs)), "{secs:?}");
+            }
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for secs in UNLOCK_STEPS {
+            assert!(seen.insert(timeout_words(secs)), "{secs:?}");
+        }
     }
 }

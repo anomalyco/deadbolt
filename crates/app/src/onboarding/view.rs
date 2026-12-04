@@ -8,8 +8,8 @@
 //! fades (Rune's runtime).
 
 use rune::{
-    Color, Cursor, El, Icon, ScrollSpec, Shadow, TextEdit, TextStyle, Transition, col, el, icon,
-    row, text,
+    Color, Cursor, El, Icon, ScrollSpec, Shadow, TextEdit, TextStyle, Transition, Tx, col, el,
+    icon, row, text,
 };
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, TextInput};
 
@@ -104,7 +104,7 @@ pub(crate) fn offer_card(
     key: &str,
     head: impl Into<String>,
     (body_key, body): (&str, impl Into<String>),
-    (action_key, action_label, on_action): (&str, &str, fn(&mut App)),
+    (action_key, action_label, on_action): (&str, &str, fn(&mut App, &mut Tx)),
     on_dismiss: fn(&mut App),
 ) -> El {
     let card = crate::view::status_pill(k, key, col().gap(10.0));
@@ -130,7 +130,7 @@ pub(crate) fn offer_card(
                 Button::new(action_label)
                     .variant(ButtonVariant::Neutral)
                     .control_size(ControlSize::Large)
-                    .on_press(on_action)
+                    .on_press_tx(on_action)
                     .build(k)
                     .key(action_key),
             )

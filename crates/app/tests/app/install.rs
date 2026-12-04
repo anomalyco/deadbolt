@@ -156,6 +156,13 @@ fn settings_takes_keys_before_the_focused_search() {
     assert!(rt.state.copy.is_none(), "Enter didn't copy");
     assert_eq!(rt.state.search.text, "", "typing didn't search");
 
+    // ↓ showed the first row and ↵ opened its menu: Escape closes that, and
+    // the next one Settings.
+    assert!(rt.state.nav.menu.is_some(), "Enter was the row's");
+    settle(&mut rt, 0.3);
+    rt.key(key(Key::Escape));
+    settle(&mut rt, 0.3);
+    assert!(rt.state.nav.menu.is_none() && rt.state.settings_open());
     rt.key(key(Key::Escape));
     settle(&mut rt, 0.3);
     assert!(!rt.state.settings_open(), "Escape closed Settings");
@@ -175,7 +182,8 @@ fn settings_takes_keys_before_the_focused_search() {
         .iter()
         .position(|row| *row == deadbolt_app::settings::Row::Command)
         .expect("Settings offers the deadbolt command");
-    for _ in 0..command {
+    // Opened with a press, no row is lit: the first ↓ shows the first row.
+    for _ in 0..=command {
         rt.key(key(Key::Down));
     }
     settle(&mut rt, 0.2);

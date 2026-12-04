@@ -547,13 +547,13 @@ fn import_passwords_leaves_the_install_page_and_settings() {
     assert!(rt.state.installer.as_ref().unwrap().offering());
 
     let mut rt = scene("settings");
-    rt.state.hotkey.recorder().begin();
+    rt.state.hotkey.recorder.begin();
     import_passwords(&mut rt);
     assert!(
         rt.state.settings_open() && !(rt.state.pane == VaultPane::Import),
         "recording it"
     );
-    rt.state.hotkey.recorder().cancel();
+    rt.state.hotkey.recorder.cancel();
     import_passwords(&mut rt);
     assert!(!rt.state.settings_open() && (rt.state.pane == VaultPane::Import));
 
