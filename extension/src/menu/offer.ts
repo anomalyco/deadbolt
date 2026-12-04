@@ -126,12 +126,13 @@ export function renderOffer(o: OfferHost, offer: Extract<MenuLoadReply, { kind: 
   section.inert = offerState === "dot"
   dot.inert = offerState !== "dot"
 
-  // The compact pill: the top row, from the mark (with the row's padding) to the corner.
-  const compactWidth = () => Math.ceil(section.getBoundingClientRect().right - mark.getBoundingClientRect().left + 12)
+  // The compact pill: the top row's own layout width (offsetWidth ignores
+  // surface reveal transforms like scale(0.96), preventing resize feedback).
+  const compactWidth = () => row.offsetWidth || Math.ceil(section.getBoundingClientRect().right - mark.getBoundingClientRect().left + 12)
   offerSize = () => {
     if (offerState === "dot") return { width: DOT, height: DOT }
     const box = section.getBoundingClientRect()
-    if (offerState === "open") return { width: Math.ceil(box.width), height: Math.ceil(box.height) }
+    if (offerState === "open") return { width: section.offsetWidth || Math.ceil(box.width), height: section.offsetHeight || Math.ceil(box.height) }
     const width = compactWidth()
     bar.style.width = `${width}px`
     return { width, height: ROW }
