@@ -812,12 +812,22 @@ function stayListed() {
   clearTimeout(collapsing)
   collapsing = undefined
 }
+/** The pointer is inside the frame: cancel any trailing db:away queued as it approached across the page. */
+function pointerHere() {
+  if (!pointerAway) return
+  pointerAway = false
+  port?.postMessage({ type: "db:here" })
+}
+
 // Leaving the listed accounts folds them back after a moment's grace; coming back keeps them.
 surface.addEventListener("pointerleave", (e) => e.isTrusted && collapseSoon())
-surface.addEventListener("pointerenter", stayListed)
+surface.addEventListener("pointerenter", (e) => {
+  stayListed()
+  if (e.isTrusted && (universal || mode === "save") && e.timeStamp - resizedAt > REPLAY_MS) port?.postMessage({ type: "db:here" })
+})
 surface.addEventListener("pointermove", (e) => {
   if (!universal || !moving(e)) return
-  pointerAway = false
+  pointerHere()
   stayListed()
 })
 
@@ -850,7 +860,7 @@ rowsEl.addEventListener("focus", (e) => e.isTrusted && universal && expandUniver
  * after the frame changed size, nor a pointer resting where the offer came
  * in (see the save offer's real()).
  */
-const moving = (e: PointerEvent) => e.isTrusted && (e.movementX !== 0 || e.movementY !== 0) && e.timeStamp - resizedAt > REPLAY_MS
+const moving = (e: PointerEvent) => e.isTrusted && (e.movementX !== 0 || e.movementY !== 0) && (!pointerAway || e.timeStamp - resizedAt > REPLAY_MS)
 
 
 /**
@@ -1025,7 +1035,10 @@ function showOffer(offer: Extract<MenuLoadReply, { kind: "offer" }>) {
       isPressedScale: () => pressedScale,
       getPressedAt: () => pressedAt,
       isPointerAway: () => pointerAway,
-      setPointerAway: (value) => { pointerAway = value },
+      setPointerAway: (value) => {
+        if (!value) pointerHere()
+        else pointerAway = true
+      },
       getResizedAt: () => resizedAt,
     },
     offer,

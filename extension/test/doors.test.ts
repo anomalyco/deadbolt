@@ -567,15 +567,18 @@ describe("a corner surface at rest", () => {
     clock = 10_120
     await Bun.sleep(80)
     expect(away).toEqual([10_000, 10_120])
-    // Re-entering the frame while a trailing db:away is queued cancels it so resting inside never looks away.
+    // Entering the OOPIF (db:here) cancels a queued trailing db:away from the approach and lets the next exit send at once.
     move(10_160)
-    frame.dispatchEvent(new PointerEvent("pointerenter"))
+    port!.postMessage({ type: "db:here" })
     await Bun.sleep(100)
     expect(away).toEqual([10_000, 10_120])
-    // Closing while a trailing db:away is queued cancels it too, and resets awaySaidAt.
     move(10_200)
+    await Bun.sleep(5)
+    expect(away).toEqual([10_000, 10_120, 10_200])
+    // Closing while a trailing db:away is queued cancels it too, and resets awaySaidAt.
+    move(10_240)
     closeMenu()
     await Bun.sleep(100)
-    expect(away).toEqual([10_000, 10_120])
+    expect(away).toEqual([10_000, 10_120, 10_200])
   })
 })

@@ -412,7 +412,6 @@ function openMenu(el: FormControl | null, t: string, rows: number, as: SurfaceMo
   // The save offer comes in as its compact pill; the sign-in offer is the list's shell, with the list's corners.
   const radius = as === "save" ? SAVE_GUESS.height / 2 : RADIUS
   frame = document.createElement("iframe")
-  frame.addEventListener("pointerenter", clearAway)
   // No token in the URL: the menu asks for it (see onMenuReady).
   frame.src = chrome.runtime.getURL("menu.html")
   frame.setAttribute("allow", "")
@@ -1089,6 +1088,11 @@ let typedSinceOpen = false
 
 /** The frame, over the private channel: its pill or offer is done, or how many rows match what was typed. */
 function onPortMessage(e: MessageEvent<{ type?: unknown; travel?: unknown; count?: unknown; radius?: unknown; version?: unknown; check?: unknown }>) {
+  if (e.data?.type === "db:here") {
+    clearAway()
+    awaySaidAt = -Infinity
+    return
+  }
   if (e.data?.type === "db:menu-check") {
     const ok = guard.checkPlacement(e.data.version)
     port?.postMessage({ type: "db:menu-checked", check: e.data.check, ok })
