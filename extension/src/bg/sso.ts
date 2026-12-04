@@ -81,6 +81,7 @@ export class ManualSso {
     if (!a) return
     const site = siteOfUrl(target.origin)
     if (!site || savedAtProvider(a.provider, target.origin) || [...a.provider.hosts, ...(a.provider.savedHosts ?? []), ...providerOrigins(a.provider)].some((h) => (siteOfUrl(h) ?? siteOf(h)) === site)) return
+    const active = () => (this.current(source) === a || this.current(target.tabId) === a) && !this.providers.active(source) && !this.providers.active(target.tabId)
     const found = new Map<string, Account>()
     for (const origin of providerOrigins(a.provider)) {
       const list = await this.host.send({ type: "list", origin }).catch(() => null)
@@ -88,11 +89,14 @@ export class ManualSso {
         if (account.hasPassword && !account.signIn && account.username && account.urls.some((u) => savedAtProvider(a.provider, u))) found.set(account.ref, account)
       }
     }
-    if (this.current(source) !== a) return
+    if (!active()) return
     const matches = [...found.values()].filter((account) => !a.account || account.username?.trim().toLowerCase() === a.account.trim().toLowerCase())
     const match = matches.length === 1 ? matches[0] : undefined
-    const done = await this.saver.offerSignInLink(target, a.provider, match, () => this.current(source) === a, sender.url)
-    if (done && this.current(source) === a) this.attempts.delete(source)
+    const done = await this.saver.offerSignInLink(target, a.provider, match, active, sender.url)
+    if (done) {
+      if (this.current(source) === a) this.attempts.delete(source)
+      if (this.current(target.tabId) === a) this.attempts.delete(target.tabId)
+    }
   }
 
   forgetTab(tabId: number) {

@@ -460,3 +460,72 @@ test("popup Sign in reports a failed fresh list", async () => {
   host.host.send = (async () => { throw new HostError("locked", "Vault locked") }) as typeof host.host.send
   expect(await universal.popupSignIn(1, ACCOUNTS[0].ref)).toEqual({ ok: false, message: "Vault locked" })
 })
+
+test("a locked offer survives locked/started notifications and reconnecting during its unlock", async () => {
+  host.host.capabilities.push("unlock-prompt")
+  host.setStatus({ state: "locked" })
+  report = { ...SIGNED_OUT, loginRoute: true }
+  await universal.check(pageSender())
+  const token = fake.delivered.find((d) => d.message.type === "db:signin-offer")!.message.token as string
+  await universal.load(token, menuSender(), SITE)
+  // A started notification's hello can still report locked before unlock finishes.
+  host.setStatus({ state: "locked" })
+  expect(universal.owns(token)).toBe(true)
+  expect(await universal.menuUnlock(token, menuSender())).toMatchObject({ ok: true })
+  for (const state of ["connecting", "locked"] as const) {
+    host.setStatus({ state })
+    expect(universal.owns(token)).toBe(true)
+    expect(universal.unlocker.pending?.token).toBe(token)
+  }
+  expect(fake.delivered.some((d) => d.message.type === "db:close-menu" && d.message.token === token)).toBe(false)
+  host.setStatus({ state: "ready", version: "1" })
+  expect(await universal.load(token, menuSender(), SITE)).toMatchObject({ kind: "accounts", universal: true })
+  await settle()
+  expect(fake.delivered.filter((d) => d.message.type === "db:menu-resumed")).toHaveLength(1)
+})
+
+test("a new lock episode can offer unlock on the same site again", async () => {
+  host.host.capabilities.push("unlock-prompt")
+  host.setStatus({ state: "locked" })
+  report = { ...SIGNED_OUT, loginRoute: true }
+  await universal.check(pageSender())
+  const first = fake.delivered.find((d) => d.message.type === "db:signin-offer")!.message.token as string
+  host.setStatus({ state: "ready", version: "1" })
+  await settle()
+  host.setStatus({ state: "locked" })
+  await settle()
+  expect(universal.owns(first)).toBe(false)
+  await universal.check(pageSender())
+  const offers = fake.delivered.filter((d) => d.message.type === "db:signin-offer")
+  expect(offers).toHaveLength(2)
+  expect(await universal.load(offers[1].message.token as string, menuSender(), SITE)).toMatchObject({ kind: "status", unlock: true })
+})
+
+test("a failed locked offer delivery does not spend the site's offer", async () => {
+  host.host.capabilities.push("unlock-prompt")
+  host.setStatus({ state: "locked" })
+  report = { ...SIGNED_OUT, loginRoute: true }
+  fake.answer = (m) => m.type === "db:auth-probe" ? report : false
+  await universal.check(pageSender())
+  const first = fake.delivered.find((d) => d.message.type === "db:signin-offer")!.message.token as string
+  expect(universal.owns(first)).toBe(false)
+  fake.answer = (m) => m.type === "db:auth-probe" ? report : true
+  await universal.check(pageSender())
+  const offers = fake.delivered.filter((d) => d.message.type === "db:signin-offer")
+  expect(offers).toHaveLength(2)
+  expect(universal.owns(offers[1].message.token as string)).toBe(true)
+})
+
+test("closing an unprompted locked offer during disconnect preserves its ready retry", async () => {
+  host.host.capabilities.push("unlock-prompt")
+  host.setStatus({ state: "locked" })
+  report = { ...SIGNED_OUT, loginRoute: true }
+  await universal.check(pageSender())
+  const token = fake.delivered.find((d) => d.message.type === "db:signin-offer")!.message.token as string
+  host.setStatus({ state: "connecting" })
+  await settle()
+  expect(universal.owns(token)).toBe(false)
+  host.setStatus({ state: "ready", version: "1" })
+  await settle()
+  expect(fake.delivered.some((d) => d.message.type === "db:signin-retry")).toBe(true)
+})

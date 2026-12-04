@@ -38,7 +38,7 @@
 
 import type { ChooseReply, FieldRole, MenuLoadReply, OfferChoice, PageFacts, SaveOffer, SaveWhat, SurfaceKind } from "../messages"
 import type { CardField, CheckReply, FormCard, FormKind, IdentityField, PasswordValue } from "../protocol"
-import { savedAtProvider, savedForSignInOrigin, type Provider } from "../signin"
+import { savedAtProvider, type Provider } from "../signin"
 import type { Account } from "../protocol"
 import { IDENTITY_FIELDS } from "../protocol"
 import { cardBrand } from "../payments"
@@ -1189,7 +1189,7 @@ export class Saver {
       const listed = await this.host.send({ type: "list", origin }).catch(() => null)
       if (!listed) return false
       const own = listed.accounts
-      if (own.some((a) => a.urls.some((u) => savedForSignInOrigin(u, origin)) && a.signIn?.provider === provider.id && a.signIn.account?.trim().toLowerCase() === match.username!.trim().toLowerCase())) return true
+      if (own.some((a) => a.urls.some((u) => siteOfUrl(u.includes("://") ? u : `https://${u}`) === site) && a.signIn?.provider === provider.id && a.signIn.account?.trim().toLowerCase() === match.username!.trim().toLowerCase())) return true
       const offer = { site, username: `${provider.name} · ${match.username}`, update: false, what: "signin" as const }
       if (await this.heldBack(site, heldKey(offer)) || !current() || !await this.still(tabId, ticket, site)) return true
       const entry = { title: site, url: saveUrl(new URL(url)), signIn: { provider: provider.id, account: match.ref } }
