@@ -1,146 +1,231 @@
-// The ring round a picked avatar while its fill is on the way: a comet, a
-// bright head with a tail that fades behind it, turning round a faint track.
-// It never appears or goes in one frame. When the fill lands it turns green
-// as its head slows to rest on its tail, filling the ring in whole, a light
-// runs once round it, and the tile's ground flashes green with it. When the
-// fill doesn't land, it fades and shrinks away.
+// The ring round a picked tile while its fill is on the way: a comet with a
+// bright round head and a tail that thins and fades behind it, gliding round
+// a faint track at one speed. It follows the tile's own shape: a rounded
+// rect concentric with it, a hairline gap out, each corner's radius the
+// tile's plus how far out it is.
 //
-// While it turns, everything is rotate, scale and opacity, which the
-// compositor runs, so it stays smooth while the menu's thread folds the
-// frame. Green is a second comet that crossfades in. Only the closing, once
-// the fold is over, draws its gradient anew each frame.
+// When the fill lands, the head eases on round to meet its tail, the tail
+// fills in and the ring turns green: a whole green frame, which lights once
+// as the check pops onto the tile's corner (its cutout knocks the frame out
+// under it) and the tile's ground warms, then breathes out, leaving the
+// check alone, as a fill that never waited rests. When the fill doesn't
+// land, the tail draws back into the head as it fades.
+//
+// The path runs round the tile twice and the comet always sits inside it,
+// so it never crosses the path's ends: no seam where a lap starts again. One
+// loop on one clock draws it, once the pick has landed and the frame has
+// nothing else to draw.
 
-import { MENU_MOTION, reducedMotion, timing } from "./motion"
+import { MENU_MOTION, reducedMotion } from "./motion"
 
-const span = (cls: string) => {
-  const s = document.createElement("span")
-  s.className = cls
-  return s
-}
-
-/** One turn of the comet, in seconds. */
-const TURN = 0.65
-/** How much of the circle the comet's tail covers, in turns. */
-const TAIL = 0.4
+const SVG = "http://www.w3.org/2000/svg"
+/** The clear gap between the tile and the stroke, and the stroke's width (CSS px). */
+const GAP = 1
+const STROKE = 1.5
+/** The stroke thins to this at the tail's end. */
+const TAIL_STROKE = 0.9
+/** One lap of the comet, in seconds. */
+const LAP = 0.8
+/** How much of a lap the tail covers. */
+const TAIL = 0.42
+/** The layers the comet is drawn in: the shortest is the head, the longest reaches the tail's end. */
+const LAYERS = 14
+/** How long the head takes to meet its tail once the fill lands (ms). */
+const CLOSE_MS = 520
+/** The whole green frame lighting as the check comes, then breathing out (ms). */
+const LIGHT_MS = 420
+const FADE_AFTER_MS = 180
+const FADE_MS = 340
+/** A fill not answered this long after its pill landed shows that it's waiting. */
+const WAITS_MS = 80
 
 export interface Ring {
-  /** The fill landed: the comet turns green and closes into a whole ring, and the tile flashes green. `then` runs as it starts. */
+  /** The fill landed: the comet closes into a green frame, and `then` runs as it's whole (the check comes then). */
   close(then?: () => void): void
-  /** It didn't: the ring fades and shrinks away. `then` runs as it starts going. */
-  stop(then?: () => void): void
+  /** It didn't: the tail draws back into the head as the ring fades. */
+  stop(): void
 }
 
-/** Starts the ring on `avatar` (which must be positioned). */
-export function ring(avatar: HTMLElement): Ring {
-  const reduced = reducedMotion()
-  // wrap: comes and goes. spin: turns steadily. Two comets, crossfaded.
-  const wrap = span("ring")
-  wrap.setAttribute("aria-hidden", "true")
-  const track = span("ring-track")
-  const spin = span("ring-spin")
-  const comet = span("ring-comet")
-  const lit = span("ring-comet lit")
-  for (const c of [comet, lit]) c.style.setProperty("--tail", `${TAIL}turn`)
-  lit.style.opacity = "0"
-  spin.append(comet, lit)
-  wrap.append(track, spin)
-  avatar.append(wrap)
+/**
+ * Rings `tile` once it has `landed`, if the answer hasn't come a beat later
+ * (and `filled` doesn't say the values are already in): a fast fill never
+ * shows a ring at all. Call what it returns as the answer comes: it gives
+ * the ring, if one started.
+ */
+export function ringIfSlow(tile: HTMLElement, landed: Promise<void>, filled = () => false): () => Ring | null {
+  let answered = false
+  let turning: Ring | null = null
+  void landed.then(() => setTimeout(() => !answered && !filled() && tile.isConnected && (turning = ring(tile)), WAITS_MS))
+  return () => {
+    answered = true
+    return turning
+  }
+}
 
-  const turn = reduced ? null : spin.animate([{ rotate: "0turn" }, { rotate: "1turn" }], { duration: TURN * 1000, iterations: Infinity })
-  wrap.animate(reduced ? [{ opacity: 0 }, { opacity: 1 }] : [{ opacity: 0, scale: "0.9" }, { opacity: 1, scale: "1" }], timing(MENU_MOTION.ringIn))
+const svgEl = <K extends keyof SVGElementTagNameMap>(tag: K, attrs: Record<string, string | number>) => {
+  const e = document.createElementNS(SVG, tag)
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, String(v))
+  return e
+}
+
+/** Twice round a rounded rect, clockwise from the middle of its top edge. */
+function twiceRound(x0: number, y0: number, x1: number, y1: number, r: number): string {
+  const a = `A${r} ${r} 0 0 1`
+  const lap = `H${x1 - r}${a} ${x1} ${y0 + r}V${y1 - r}${a} ${x1 - r} ${y1}H${x0 + r}${a} ${x0} ${y1 - r}V${y0 + r}${a} ${x0 + r} ${y0}H${(x0 + x1) / 2}`
+  return `M${(x0 + x1) / 2} ${y0}${lap}${lap}`
+}
+
+/**
+ * How opaque each layer is (head first). Where layers j…n−1 overlap, the
+ * comet is 1 − Π(1 − aᵢ) bright; these make that `shape(j / n)`, from 1 at
+ * the head down to nothing past the tail's end.
+ */
+function layerAlphas(n: number, shape: (x: number) => number): number[] {
+  const c = (j: number) => (j >= n ? 0 : shape(j / n))
+  return Array.from({ length: n }, (_, j) => (j === 0 ? 1 : Math.min(1, Math.max(0, 1 - (1 - c(j)) / (1 - c(j + 1))))))
+}
+const ALPHAS = layerAlphas(LAYERS, (x) => (1 - x) ** 1.25)
+
+/** From speed `k` (distance per duration) to rest, covering 0 → 1 (a cubic Hermite). */
+const glide = (u: number, k: number) => (u ** 3 - 2 * u ** 2 + u) * k + (3 * u ** 2 - 2 * u ** 3)
+const easeOut = (u: number) => 1 - (1 - u) ** 3
+
+/** Where the comet is: its head (in laps), its length, and how far its tail has filled in. */
+type Comet = { head: number; length: number; fill: number }
+
+/** Starts the ring on `tile` (which must be positioned). */
+export function ring(tile: HTMLElement): Ring {
+  const reduced = reducedMotion()
+  const w = tile.offsetWidth
+  const h = tile.offsetHeight
+  const r = Number.parseFloat(getComputedStyle(tile).borderTopLeftRadius) || 0
+  // The stroke's centre line: out by the gap and half the stroke, its corners' radius grown by as much.
+  const out = GAP + STROKE / 2
+  const pad = GAP + STROKE
+  const wrap = document.createElement("span")
+  wrap.className = "ring"
+  wrap.setAttribute("aria-hidden", "true")
+  const svg = svgEl("svg", { viewBox: `0 0 ${w + 2 * pad} ${h + 2 * pad}`, fill: "none", stroke: "currentColor" })
+  // Sized here: the tile's own `svg` rules would size it otherwise. And on
+  // the screen's pixel grid, so the stroke's edges are crisp: a pill's width
+  // is its text's, which can leave the tile a fraction of a pixel off it.
+  const drawn = tile.getBoundingClientRect()
+  const k = drawn.width / w || 1
+  const snap = (v: number) => (Math.round(v * devicePixelRatio) - v * devicePixelRatio) / devicePixelRatio / k
+  const left = -pad + snap(drawn.left - pad * k)
+  const top = -pad + snap(drawn.top - pad * k)
+  svg.style.cssText = `position:absolute;left:${left}px;top:${top}px;width:${w + 2 * pad}px;height:${h + 2 * pad}px;overflow:visible`
+  const box = { x: pad - out, y: pad - out, width: w + 2 * out, height: h + 2 * out, rx: r + out, "stroke-width": STROKE }
+  const d = twiceRound(box.x, box.y, box.x + box.width, box.y + box.height, box.rx)
+  const track = svgEl("rect", { ...box, class: "ring-track" })
+  const comet = svgEl("g", { class: "ring-comet" })
+  const layers = ALPHAS.map((a, i) =>
+    svgEl("path", { d, pathLength: 2, "stroke-opacity": a, "stroke-width": STROKE - ((STROKE - TAIL_STROKE) * i) / (LAYERS - 1), "stroke-linecap": i === 0 ? "round" : "butt" }),
+  )
+  // Over the comet, as long and solid: fills its tail in as it closes.
+  const solid = svgEl("path", { d, pathLength: 2, "stroke-width": STROKE, "stroke-opacity": 0, "stroke-linecap": "round" })
+  const light = svgEl("rect", { ...box, class: "ring-light", opacity: 0 })
+  comet.append(...layers, solid)
+  svg.append(track, comet, light)
+  wrap.append(svg)
+  tile.append(wrap)
+
+  const born = performance.now()
+  const speed = 1 / (LAP * 1000)
+  const growMs = MENU_MOTION.ringIn * 1000
+  let at = (t: number): Comet =>
+    reduced ? { head: 1, length: 1, fill: 1 } : { head: (t - born) * speed, length: TAIL * easeOut(Math.min(1, (t - born) / growMs)), fill: 0 }
+  const dash = (p: SVGElement, length: number, head: number) => {
+    p.setAttribute("stroke-dasharray", `${length.toFixed(5)} 3`)
+    p.setAttribute("stroke-dashoffset", (length - head).toFixed(5))
+  }
+  const draw = (t: number) => {
+    const c = at(t)
+    // Whole laps back, so the tail's end is on the first lap and the head on the path (length ≤ 1).
+    const head = c.head - Math.floor(c.head - c.length)
+    layers.forEach((p, i) => dash(p, (c.length * (i + 1)) / LAYERS, head))
+    dash(solid, c.length, head)
+    solid.setAttribute("stroke-opacity", c.fill.toFixed(3))
+  }
+  let raf = 0
+  const loop = (t: number) => {
+    draw(t)
+    raf = requestAnimationFrame(loop)
+  }
+  draw(born)
+  if (reduced) comet.animate([{ opacity: 0.35 }, { opacity: 0.8 }], { duration: 900, direction: "alternate", iterations: Infinity, easing: "ease-in-out" })
+  else raf = requestAnimationFrame(loop)
+  wrap.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 180, easing: "ease-out" })
 
   // A fill that lands at once still lets the comet come in first, so the
   // ring reads as a beat of its own instead of flashing straight to its end.
-  const born = performance.now()
   const after = (go: () => void) => {
-    const wait = born + MENU_MOTION.ringIn * 1000 - performance.now()
+    const wait = born + growMs - performance.now()
     if (wait > 0) setTimeout(go, wait)
     else go()
   }
   let ended = false
-  const end = (go: () => void, then?: () => void) => {
+  const end = (go: (then?: () => void) => void, then?: () => void) => {
     if (ended) return
     ended = true
-    after(() => {
-      go()
-      then?.()
-    })
+    after(() => go(then))
   }
-  return { close: (then) => end(closeNow, then), stop: (then) => end(stopNow, then) }
+  const remove = () => {
+    cancelAnimationFrame(raf)
+    wrap.remove()
+  }
+  return { close: (then) => end(closeNow, then), stop: () => end(stopNow) }
 
   /**
-   * The head catches its tail. The turning stops where it is and, from that
-   * frame, the head and the tail are drawn by one animation on one thread: the
-   * tail's end holds still while the head eases to rest on it, and what it
-   * leaves behind fills in. Its length growing on the main thread while the
-   * compositor turned it is what made it close unevenly and jitter.
+   * The head carries on at its speed and eases to rest on its tail's end,
+   * which holds still; the tail fills in behind it as it all turns green.
+   * Whole, the frame lights as the check comes, and goes.
    */
-  function closeNow() {
+  function closeNow(then?: () => void) {
     wrap.classList.add("ok")
-    const period = TURN * 1000
-    const at = turn ? (Number(turn.currentTime ?? 0) % period) / period : 0
-    turn?.cancel()
-    spin.style.rotate = `${at}turn`
-    const gap = 1 - TAIL
-    // At its own pace the head covers the gap in gap × period; easing to rest from that pace takes twice as long.
-    const close = { duration: Math.round(gap * period * 2), easing: "cubic-bezier(.333,.667,.667,1)" }
-    const arcs = [comet, lit]
-    for (const c of arcs) {
-      c.style.setProperty("--head", `${gap}turn`)
-      c.style.setProperty("--tail", "1turn")
-      c.style.setProperty("--solid", "1")
+    const t0 = performance.now()
+    const from = at(t0)
+    const gap = 1 - from.length
+    const ms = reduced ? 180 : CLOSE_MS
+    const k = reduced ? 0 : (speed * ms) / gap
+    at = (t) => {
+      const u = Math.min(1, (t - t0) / ms)
+      const s = glide(u, k)
+      return { head: from.head + gap * s, length: from.length + gap * s, fill: easeOut(u) }
     }
-    const swap = { duration: reduced ? 180 : close.duration * 0.7, easing: "ease-out", fill: "forwards" } as const
-    lit.animate([{ opacity: 0 }, { opacity: 1 }], swap)
-    comet.animate([{ opacity: 1 }, { opacity: 0 }], swap)
-    track.animate([{ opacity: 1 }, { opacity: 0 }], { duration: reduced ? 180 : close.duration, fill: "forwards" })
-    if (!reduced) {
-      for (const c of arcs)
-        c.animate(
-          [
-            { "--head": "0turn", "--tail": `${TAIL}turn`, "--solid": 0 },
-            { "--head": `${gap}turn`, "--tail": "1turn", "--solid": 1 },
-          ],
-          close,
-        )
-      glint(close.duration)
-    }
-    flashTile()
+    if (reduced) for (const a of comet.getAnimations()) a.cancel()
+    track.animate([{ opacity: 1 }, { opacity: 0 }], { duration: ms, easing: "ease-out", fill: "forwards" })
+    setTimeout(() => {
+      cancelAnimationFrame(raf)
+      at = () => ({ head: from.head + gap, length: 1, fill: 1 })
+      draw(t0 + ms)
+      then?.()
+      flashTile()
+      if (!reduced) light.animate([{ opacity: 0 }, { opacity: 1, offset: 0.3 }, { opacity: 0 }], { duration: LIGHT_MS, easing: "ease-out" })
+      wrap.animate([{ opacity: 1 }, { opacity: 0 }], { duration: reduced ? 180 : FADE_MS, delay: reduced ? 300 : FADE_AFTER_MS, easing: "ease-in-out", fill: "forwards" }).finished.then(remove, () => {})
+    }, ms)
   }
 
-  /** The tile's ground flashes green and cools; it keeps its logo. */
+  /** The tile's ground warms green and cools; it keeps its logo. */
   function flashTile() {
-    const ground = getComputedStyle(avatar).backgroundColor
-    avatar.animate(
-      [{ backgroundColor: ground }, { backgroundColor: "color-mix(in srgb, var(--text-success) 32%, transparent)", offset: 0.3 }, { backgroundColor: ground }],
+    const ground = getComputedStyle(tile).backgroundColor
+    tile.animate(
+      [{ backgroundColor: ground }, { backgroundColor: "color-mix(in srgb, var(--text-success) 30%, transparent)", offset: 0.25 }, { backgroundColor: ground }],
       { duration: MENU_MOTION.ringFlash * 1000, easing: "ease-out" },
     )
   }
 
-  /** A short light runs once round the closed ring, and goes. */
-  function glint(delay: number) {
-    const light = span("ring-comet glint")
-    light.style.setProperty("--tail", "0.22turn")
-    light.style.opacity = "0"
-    wrap.append(light)
-    light
-      .animate(
-        [
-          { rotate: "0turn", opacity: 0 },
-          { opacity: 1, offset: 0.2 },
-          { opacity: 1, offset: 0.65 },
-          { rotate: "1turn", opacity: 0 },
-        ],
-        { duration: 750, delay, easing: "cubic-bezier(.45,0,.25,1)" },
-      )
-      .finished.then(() => light.remove(), () => light.remove())
-  }
-
+  /** The tail draws back into the head, which slows to a stop, as the ring fades. */
   function stopNow() {
-    const out = wrap.animate(reduced ? [{ opacity: 1 }, { opacity: 0 }] : [{ opacity: 1, scale: "1" }, { opacity: 0, scale: "0.9" }], { ...timing(MENU_MOTION.ringOut), fill: "forwards" })
-    out.finished.then(() => {
-      turn?.cancel()
-      wrap.remove()
-    }, () => {})
+    const t0 = performance.now()
+    const from = at(t0)
+    const ms = MENU_MOTION.ringOut * 1000
+    // At its speed, easing out (a cubic's starting slope is 3), it goes a third as far as it would have.
+    const travel = reduced ? 0 : (speed * ms) / 3
+    at = (t) => {
+      const u = easeOut(Math.min(1, (t - t0) / ms))
+      return { head: from.head + travel * u, length: from.length * (1 - u), fill: from.fill }
+    }
+    wrap.animate([{ opacity: 1 }, { opacity: 0 }], { duration: reduced ? 180 : ms, easing: "ease-out", fill: "forwards" }).finished.then(remove, () => {})
   }
 }

@@ -237,74 +237,39 @@ body {
   height: 16px;
 }
 
-/* The ring round a picked avatar while it fills (ui/ring.ts). It comes only
+/* The ring round a picked tile while it fills (ui/ring.ts): a rounded rect
+   concentric with the tile, drawn in an SVG the script sizes. It comes only
    once the pick goes ahead: nothing in the frame may animate while a press
    is checked, or the browser's visibility readings, which the check relies
-   on, pause. Its selectors outrank the tile's own `svg` rules. */
+   on, pause. */
 .ring {
   position: absolute;
-  inset: -4px;
-  pointer-events: none;
-}
-
-/* The track and the comet are both a 1.75px band: a disc masked to its rim. */
-.ring-track,
-.ring-spin,
-.ring-comet {
-  position: absolute;
   inset: 0;
-  border-radius: 50%;
+  pointer-events: none;
+  color: var(--text);
+  transition: color 240ms ease-out;
 }
 
-/* Registered so the green comet's closing can animate them (ui/ring.ts closeNow). */
-@property --tail {
-  syntax: "<angle>";
-  inherits: false;
-  initial-value: 0turn;
+.ring.ok {
+  color: var(--text-success);
 }
 
-/* Where the head is, once the turning stops and the closing draws it (ui/ring.ts closeNow). */
-@property --head {
-  syntax: "<angle>";
-  inherits: false;
-  initial-value: 0turn;
-}
-
-@property --solid {
-  syntax: "<number>";
-  inherits: false;
-  initial-value: 0;
-}
-
-.ring-track,
 .ring-comet {
-  mask: radial-gradient(farthest-side, transparent calc(100% - 2.25px), #000 calc(100% - 1.75px), #000 calc(100% - 0.5px), transparent 100%);
+  opacity: 0.8;
+  transition: opacity 240ms ease-out;
+}
+
+.ring.ok .ring-comet {
+  opacity: 1;
 }
 
 .ring-track {
-  background: color-mix(in srgb, var(--text) 10%, transparent);
+  stroke: color-mix(in srgb, var(--text) 10%, transparent);
 }
 
-/* The head at the top, bright; the tail fading out behind it, the way it came.
-   Its own layer, so turning it never repaints the gradient. */
-.ring-spin,
-.ring-comet {
-  will-change: transform, opacity;
-}
-
-.ring-comet {
-  --ring-color: color-mix(in srgb, var(--text) 80%, transparent);
-  /* Behind the tail is clear while it turns; `--solid` fills it in as the ring closes. */
-  background: conic-gradient(from var(--head), color-mix(in srgb, var(--ring-color) calc(var(--solid) * 100%), transparent) calc(1turn - var(--tail)), var(--ring-color) 1turn);
-}
-
-.ring-comet.lit {
-  --ring-color: var(--text-success);
-}
-
-/* The light that runs round a closed ring. */
-.ring-comet.glint {
-  --ring-color: color-mix(in srgb, white 85%, var(--text-success));
+/* The whole green frame lighting once, as the check comes. */
+.ring-light {
+  stroke: color-mix(in srgb, white 65%, var(--text-success));
 }
 
 /* While a press is checked, nothing transitions either. */
@@ -500,8 +465,10 @@ body.held *::after {
   will-change: opacity;
 }
 
-/* A failed fill keeps its red edge while it says why. */
+/* A failed fill keeps its red edge while it says why. It fades in: only
+   here, as a travelling chip's own shadow must go the moment it lands. */
 .pill.failed {
+  transition: background-color 300ms var(--settle), color 300ms var(--settle), box-shadow 300ms var(--settle);
   border-radius: 6px;
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--danger) 80%, transparent);
 }

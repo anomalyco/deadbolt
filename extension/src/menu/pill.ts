@@ -11,8 +11,6 @@ import { folding, host, MARK_ROOM, pillBox, placePill, whenWide } from "../ui/pi
 const PILL_FLASH_MS = 1100
 /** A pill that says a fill failed stays this long, to be read. */
 export const FAILED_STAYS_MS = 1800
-/** How far the frame's width leads a pill's label roll. */
-const WIDTH_LEAD_MS = 80
 
 export interface PillHost {
   surface: HTMLElement
@@ -165,9 +163,11 @@ export function createPillController(p: PillHost) {
       return void setTimeout(() => p.report(grow), SHRINK_WAITS_MS)
     }
     p.report(grow)
-    // The frame's width springs over .37 s from when the content script hears of
-    // it; the label rolls over .45 s, a beat later, so the width stays ahead.
-    whenWide(width, () => setTimeout(say, WIDTH_LEAD_MS))
+    // The frame's width springs over .37 s from when the content script hears
+    // of it, and the label's width on the same spring from then: the pill's
+    // edge stays on the frame's (a beat behind, the frame's own rim showed
+    // past it). The words roll a beat after the width (rollLabel).
+    whenWide(width, say)
   }
 
   return { land, fold, settle }

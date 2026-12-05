@@ -295,9 +295,10 @@ export function rollLabel(el: HTMLElement, text: string, { blur = true }: { blur
   // shrinking one waits a beat, so the old word lifts and fades before its
   // end is cut at the side. Widths are measured as drawn, and a chip on a
   // short field is drawn scaled: the animation sets layout px, so it scales
-  // them back before it writes them.
+  // them back before it writes them, by the new text's drawn width over its
+  // laid-out one (the old text's over the new one's grew a label twice as far).
   if (Math.abs(after - before) > 0.5) {
-    const k = el.offsetWidth ? before / el.offsetWidth : 1
+    const k = after / Number.parseFloat(getComputedStyle(el).width) || 1
     const anim = el.animate([{ width: `${before / k}px` }, { width: `${after / k}px` }], { ...spring(0.37), delay: after < before ? SHRINK_WAITS_MS : 0, fill: "backwards" })
     anim.finished.then(() => anim.cancel(), () => {})
   }

@@ -19,7 +19,7 @@ import type { CurtainPlan, FoldPlan } from "./ui/curtain"
 import { animateTo, epochNow, MENU_MOTION, reducedMotion, ROLL_CSS, spring, Spring, timing } from "./ui/motion"
 import { iconKey, onIconSettings, type StoredIcon } from "./ui/icon-store"
 import { chipLabelMax, onFold, pillBox, placePill, setPillGeometry } from "./ui/pill-frame"
-import { ring } from "./ui/ring"
+import { ringIfSlow } from "./ui/ring"
 import { siteTile } from "./ui/site-icon"
 import { COLLAPSE_GRACE_MS, FILLED_STAYS_MS, renderOffer, REPLAY_MS, ROW, type OfferState } from "./menu/offer"
 import { badge, lift, onCurtain, onCurtainEnd, type LiftHost } from "./menu/curtain-view"
@@ -158,8 +158,6 @@ const COVERED = "This menu is covered. Nothing was filled."
 const EXPAND_AFTER_MS = 150
 /** A filled chip rests this long with its check before it goes. */
 const FILLED_RESTS_MS = 700
-/** A fill not answered this long after its chip landed shows that it's waiting. */
-const WAITS_AFTER_MS = 80
 /** How long narrowing's row animations run: the dwell starts again after. */
 const NARROW_SETTLES_MS = 480
 
@@ -593,7 +591,8 @@ async function pick(i: number) {
       const label = fold(own, n, { check: false })
       return { pill: label.parentElement!, label, tile: own, landed: new Promise<void>((r) => setTimeout(r, reducedMotion() ? 180 : MENU_MOTION.frameMode * 1000)) }
     }
-    return foldPick({ fold: folds, land, settle, badge, idle, relax, announce, say, done }, tile, name, sendPick)
+    const waits = (t: HTMLElement, landed: Promise<void>) => ringIfSlow(t, landed, () => filling)
+    return foldPick({ fold: folds, land, settle, badge, ringIfSlow: waits, idle, relax, announce, say, done }, tile, name, sendPick)
   }
   const chip = lift(liftHost, rowEl, tile, name)
   // A fill that really waits (Touch ID, a slow host) shows it, once the chip
@@ -602,32 +601,30 @@ async function pick(i: number) {
   // landed, see content/inline.ts pillSettled, so the answer itself always
   // comes after the landing.)
   const asked = sendPick()
-  let answered = false
-  let turning: ReturnType<typeof ring> | null = null
-  void chip.landed.then(() => setTimeout(() => !answered && !filling && chip.tile.isConnected && (turning = ring(chip.tile)), WAITS_AFTER_MS))
+  const answered = ringIfSlow(chip.tile, chip.landed, () => filling)
   const reply = await asked
-  answered = true
+  const ringed = answered()
   idle()
   await chip.landed
   if (reply?.ok) {
     // A passkey's sign-in closes the surface from the background once it's through.
     if (passkey) return
+    // The check comes as a ring closes, or at once: either way it rests as long.
     const ok = () => {
       chip.pill.classList.add("ok")
       badge(chip.tile)
+      setTimeout(() => done(), FILLED_RESTS_MS)
     }
-    const ringed = turning as ReturnType<typeof ring> | null
     if (ringed) ringed.close(ok)
     else ok()
     relax()
-    announce(reply.submitted === true ? "Continuing sign-in" : "Filled")
-    return void setTimeout(() => done(), FILLED_RESTS_MS + (ringed ? 450 : 0))
+    return announce(reply.submitted === true ? "Continuing sign-in" : "Filled")
   }
   const message = reply?.message || "Couldn't fill. Try again."
   say(message)
   announce(`Couldn't fill. ${message}`)
   chip.label.title = message
-  ;(turning as ReturnType<typeof ring> | null)?.stop(() => {})
+  ringed?.stop()
   settle(chip.label, "Couldn't fill", false)
   setTimeout(() => done(), FAILED_STAYS_MS)
 }
