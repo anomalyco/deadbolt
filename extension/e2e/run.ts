@@ -4282,12 +4282,13 @@ async function corner() {
 
 /**
  * The corner sign-in offer is the account list's own shell in the top right
- * corner: the band (Deadbolt, the site, and "Not now" on the chevron's centre
- * line) over the tray with the top login's row. The band says what "Not now"
- * does while the pointer is on it. The pointer leaving for the page, which
- * the frame itself never hears of, puts the caption back and folds the
- * listed accounts away. "Not now" waits out the dwell as a pick does, then
- * keeps the site quiet; a pick folds into a pill with no ring.
+ * corner: the band (Deadbolt, the site, and a × on the chevron's centre
+ * line) over the tray with the top login's row. The × lights with the
+ * pointer on it while the band keeps naming the site. The pointer leaving
+ * for the page, which the frame itself never hears of, puts the × out and
+ * folds the listed accounts away. The × waits out the dwell as a pick does,
+ * then puts the offer away for this page load; a reload brings it back. A
+ * pick folds into a pill with no ring, and its check pops onto the tile.
  */
 async function signInOffer() {
   const run = await launch({ universal: "both", offerToSignIn: true })
@@ -4296,7 +4297,7 @@ async function signInOffer() {
     const f = extensionFrame(page, "menu.html")
     return f && (await f.locator(".universal button.row").count()) ? f : null
   })
-  const caption = (f: Frame) => f.evaluate(() => document.querySelector<HTMLElement>("#site")?.dataset.text ?? "")
+  const caption = async (f: Frame) => (await f.locator("#site").textContent())?.trim() ?? ""
   const centreX = async (f: Frame, selector: string) => {
     const b = await f.locator(selector).boundingBox()
     return b ? b.x + b.width / 2 : NaN
@@ -4326,25 +4327,25 @@ async function signInOffer() {
     check((await (await menu.frameElement()).evaluate((el) => getComputedStyle(el as Element).borderRadius)) === "12px", "with the list's corners")
     check((await menu.locator(".band .brand").innerText()).trim() === "Deadbolt" && (await caption(menu)) === "localhost", "its band says Deadbolt and names the site")
     const x = menu.locator(".band .signin-dismiss")
-    check((await x.count()) === 1 && (await x.locator("svg").count()) === 1 && (await x.innerText()).trim() === "", "\"Not now\" is a drawn × in the band")
+    check((await x.count()) === 1 && (await x.locator("svg").count()) === 1 && (await x.innerText()).trim() === "" && (await x.getAttribute("aria-label")) === "Dismiss", "the band ends in a drawn ×, named Dismiss")
     const [cross, chevron] = [await centreX(menu, ".signin-dismiss"), await centreX(menu, ".row .more")]
     check(Math.abs(cross - chevron) < 0.5 && Math.abs(rest.x + rest.width - cross - 23) < 0.5, `on the chevron's centre line, 23 px in (${cross} and ${chevron})`)
     await shotAround(page, "signin-offer-rest", menu)
 
-    // The band captions the ×, without the frame moving.
+    // The × lights, and nothing else moves: the band still names the site.
     const at = (await x.boundingBox())!
     await page.mouse.move(at.x - 60, at.y + 70)
     await page.mouse.move(at.x - 40, at.y + 45, { steps: 3 })
     check(!!(await until("the row lights", () => menu.locator("#highlight").isVisible(), 2000)), "the pointer crossing the row lights it")
     await page.mouse.move(at.x + at.width / 2, at.y + at.height / 2, { steps: 5 })
-    check(!!(await until("the caption rolls", async () => (await caption(menu)) === "Not now · 30 min", 3000)) && (await menu.locator(".signin-dismiss.over").count()) === 1, "with the pointer on it the band says Not now · 30 min")
+    check(!!(await until("the × lights", async () => (await menu.locator(".signin-dismiss.over").count()) === 1, 3000)) && (await caption(menu)) === "localhost", "with the pointer on it the × lights, and the band still names the site")
     await Bun.sleep(700)
     check(JSON.stringify(await frameBox(menu)) === JSON.stringify(rest), "and the frame doesn't move")
     check(await menu.locator("#highlight").isHidden(), "the row the pointer crossed on its way goes quiet again")
-    await shotAround(page, "signin-offer-not-now", menu)
+    await shotAround(page, "signin-offer-dismiss-over", menu)
     // Straight out into the page: the frame hears nothing of it.
     await page.mouse.move(80, 520, { steps: 2 })
-    check(!!(await until("the caption names the site again", async () => (await caption(menu)) === "localhost", 3000)) && (await menu.locator(".signin-dismiss.over").count()) === 0, "the pointer leaving for the page puts the site's name back")
+    check(!!(await until("the × goes out", async () => (await menu.locator(".signin-dismiss.over").count()) === 0, 3000)) && (await caption(menu)) === "localhost", "the pointer leaving for the page puts the × out")
 
     // Listed: one fixed height, the band and its × where they were.
     check(!!(await list(menu)), "the pointer moving onto the row lists the accounts")
@@ -4354,28 +4355,29 @@ async function signInOffer() {
     }, 3000)
     check(!!listed && inCorner(listed) && listed.width === 300 && (await menu.locator(".more").count()) === 0 && Math.abs((await centreX(menu, ".signin-dismiss")) - cross) < 0.5, `listed it's three rows tall, from the same corner (${JSON.stringify(listed)})`)
     await shotAround(page, "signin-offer-listed", menu)
-    // "Not now" right as the list grew is refused, as a pick is.
+    // The × right as the list grew is refused, as a pick is.
     await page.mouse.move(at.x + at.width / 2, at.y + at.height / 2, { steps: 3 })
     await page.mouse.down()
     await page.mouse.up()
     await Bun.sleep(900)
-    check(!!extensionFrame(page, "menu.html") && (await caption(menu)) === "Not now · 30 min", "\"Not now\" right as the list grew is refused: the offer stays")
+    check(!!extensionFrame(page, "menu.html") && (await caption(menu)) === "localhost", "the × right as the list grew is refused: the offer stays")
     await page.mouse.move(80, 520, { steps: 2 })
     check(!!(await until("leaving folds the accounts away", async () => (await frameBox(menu)).height === 81 && (await menu.locator("button.row").count()) === 1, 4000)), "the pointer leaving for the page folds the accounts away")
     check((await caption(menu)) === "localhost" && (await menu.locator(".band .signin-dismiss").count()) === 1, "with the band as it was")
 
-    // After the dwell, "Not now" puts it away and keeps the site quiet.
+    // After the dwell, the × puts it away for this page load.
     await settled(menu)
     await page.mouse.move(at.x + at.width / 2, at.y + at.height / 2, { steps: 5 })
     await Bun.sleep(150)
     await page.mouse.down()
     await page.mouse.up()
-    check(!!(await until("Not now puts the offer away", () => !extensionFrame(page, "menu.html"), 5000)), "after the dwell, \"Not now\" puts the offer away, even right after the caption rolled")
+    check(!!(await until("the × puts the offer away", () => !extensionFrame(page, "menu.html"), 5000)), "after the dwell, the × puts the offer away, even right after it lit")
+    // No cooldown: reloading the page brings it back.
     await page.reload()
-    await Bun.sleep(2500)
-    check(!extensionFrame(page, "menu.html"), "and the site stays quiet")
+    const back = await offer()
+    check(!!back && (await caption(back)) === "localhost", "and reloading the page brings it back")
 
-    // A pick folds into a pill: its tile and name, then its check. No ring.
+    // A pick folds into a pill: its tile and name, then the check on its tile. No ring.
     await forgetSignIns(run)
     await page.goto(`${site}/login`)
     const again = await offer()
@@ -4383,31 +4385,40 @@ async function signInOffer() {
     await settled(again)
     const fills = await fillCount(run)
     const row = (await again.locator("button.row").first().boundingBox())!
-    // Every state the pill goes through, as it changes: the landed pill may rest only a frame or two before its check opens.
+    // Every state the pill goes through, as it changes: the landed pill may rest only a frame or two before its check pops on.
+    type PillState = { pill: string; rings: number; badges: number; marks: number; width: number }
     await again.evaluate(() => {
-      const w = window as unknown as { __pill: Array<{ pill: string; rings: number }> }
+      const w = window as unknown as { __pill: PillState[] }
       w.__pill = []
       const note = () => {
-        const pill = document.querySelector(".pill")?.className ?? ""
+        const el = document.querySelector<HTMLElement>(".pill")
+        const pill = el?.className ?? ""
         const rings = document.querySelectorAll(".ring, .ring-track, .ring-comet").length
+        const badges = document.querySelectorAll(".pill .avatar .pill-badge").length
+        const marks = document.querySelectorAll(".pill-mark").length
+        const width = el && !el.classList.contains("waiting") ? Math.round(el.getBoundingClientRect().width) : 0
         const last = w.__pill.at(-1)
-        if (!last || last.pill !== pill || last.rings !== rings) w.__pill.push({ pill, rings })
+        if (!last || last.pill !== pill || last.rings !== rings || last.badges !== badges || last.marks !== marks || last.width !== width) w.__pill.push({ pill, rings, badges, marks, width })
       }
       new MutationObserver(note).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["class"] })
       note()
     })
     await page.mouse.click(row.x + 120, row.y + row.height / 2)
-    let seen: Array<{ pill: string; rings: number }> = []
+    let seen: PillState[] = []
     const end = Date.now() + 5000
     while (Date.now() < end && extensionFrame(page, "menu.html")) {
-      const s = await again.evaluate(() => (window as unknown as { __pill: Array<{ pill: string; rings: number }> }).__pill).catch(() => null)
+      const s = await again.evaluate(() => (window as unknown as { __pill: PillState[] }).__pill).catch(() => null)
       if (s) seen = s
       await Bun.sleep(30)
     }
     const firstPlain = seen.findIndex((s) => s.pill === "pill" || s.pill === "pill corner")
     const firstOk = seen.findIndex((s) => /^pill\b.*\bok\b/.test(s.pill))
-    // Even a fast answer waits out the fold: the pill lands first, then opens its check.
-    check(firstPlain !== -1 && firstOk > firstPlain, `the pick folds into a pill before its check opens (${[...new Set(seen.map((s) => s.pill || "none yet"))].join(" → ")})`)
+    // Even a fast answer waits out the fold: the pill lands first, then its check pops onto the tile.
+    check(firstPlain !== -1 && firstOk > firstPlain, `the pick folds into a pill before its check comes (${[...new Set(seen.map((s) => s.pill || "none yet"))].join(" → ")})`)
+    check(firstOk !== -1 && seen.slice(firstOk).some((s) => s.badges > 0) && seen.every((s) => s.marks === 0), "its check is a badge on the tile, with no check at the pill's end")
+    // The pill never changes size once landed: the frame holds still under the check.
+    const widths = [...new Set(seen.slice(firstPlain).map((s) => s.width).filter((w) => w > 0))]
+    check(widths.length === 1, `and the pill keeps its width as the check comes (${widths.join(", ")} px)`)
     check(seen.length > 0 && seen.every((s) => s.rings === 0), "with no ring at any point")
     check(!!(await until("the pick fills", async () => (await fillCount(run)) > fills, 5000)), "and the pick goes ahead")
   } catch (err) {

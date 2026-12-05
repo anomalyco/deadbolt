@@ -1,4 +1,4 @@
-import { authState, exactSignInOrigin, SIGNED_IN_MS, SIGNIN_QUIET_MS, SIGNIN_SETTING, signInOn, type AuthReport } from "../auth-state"
+import { authState, exactSignInOrigin, SIGNED_IN_MS, SIGNIN_SETTING, signInOn, type AuthReport } from "../auth-state"
 import { provider as providerOf, providerOrigins, savedAtProvider } from "../signin"
 import type { ProviderChain } from "./provider-chain"
 import type { MenuLoadReply, PickReply, SignInReply } from "../messages"
@@ -18,7 +18,7 @@ interface Offer extends FrameTarget {
   picked?: boolean
   cancelled?: boolean
 }
-interface Memory { signedIn?: number; quietUntil?: number }
+interface Memory { signedIn?: number }
 /** An offer's authority lasts this long between renewals (see UniversalSignIn.token). */
 const OFFER_MS = 60_000
 
@@ -29,6 +29,12 @@ export class UniversalSignIn {
   private lists = new Map<string, { at: number; accounts: Account[] }>()
   /** Pages (by what of a sign-in they show, URL included, see content.ts) that got no offer: not probed again until the vault changes, or ten minutes. */
   private nothing = new Map<string, number>()
+  /**
+   * The documents (page loads) that have had an offer: one each, however it
+   * went (put away, picked, or closed). A reload, or another page, is a new
+   * document and may get one again.
+   */
+  private offered = new Set<string>()
   private on?: Promise<boolean>
   constructor(private host: VaultBackend, private autofill: Autofill, private occupied: (tab: number) => boolean, private providers: ProviderChain) {
     host.onChange((status) => { this.lists.clear(); this.nothing.clear(); if (status.state !== "ready") void this.closeAll() })
@@ -66,8 +72,8 @@ export class UniversalSignIn {
     await chrome.storage.session.set({ [key]: { ...await this.memory(origin), ...change } })
     const all = await chrome.storage.session.get(null)
     const entries = Object.entries(all).filter(([k]) => k.startsWith("signin-memory:")) as Array<[string, Memory]>
-    entries.sort((a, b) => Math.max(b[1].signedIn ?? 0, b[1].quietUntil ?? 0) - Math.max(a[1].signedIn ?? 0, a[1].quietUntil ?? 0))
-    const old = entries.filter(([, v], i) => i >= 100 || Math.max((v.signedIn ?? 0) + SIGNED_IN_MS, v.quietUntil ?? 0) < Date.now()).map(([k]) => k)
+    entries.sort((a, b) => (b[1].signedIn ?? 0) - (a[1].signedIn ?? 0))
+    const old = entries.filter(([, v], i) => i >= 100 || (v.signedIn ?? 0) + SIGNED_IN_MS < Date.now()).map(([k]) => k)
     if (old.length) await chrome.storage.session.remove(old)
   }
 
@@ -160,9 +166,9 @@ export class UniversalSignIn {
       this.picking--
     }
   }
-  /** A fresh sign-in or a recent offer/dismissal on this origin: don't probe at all. */
+  /** A fresh sign-in on this origin: don't probe at all. */
   private quiet(memory: Memory) {
-    return Date.now() - (memory.signedIn ?? 0) < SIGNED_IN_MS || Date.now() < (memory.quietUntil ?? 0)
+    return Date.now() - (memory.signedIn ?? 0) < SIGNED_IN_MS
   }
 
   /**
@@ -176,8 +182,8 @@ export class UniversalSignIn {
     const shown = typeof signal === "string" && signal.length <= 4096 ? signal : undefined
     if (shown && (this.nothing.get(shown) ?? 0) > Date.now()) return
     // Cheapest first. An open offer stays until navigation, pick, dismissal,
-    // lock or the setting going off; it is never re-probed.
-    if (!target || target.frameId !== 0 || this.open(target.tabId)) return
+    // lock or the setting going off; it is never re-probed, and its page load gets no other.
+    if (!target || target.frameId !== 0 || this.open(target.tabId) || this.offered.has(target.documentId)) return
     if (this.checking.has(target.tabId) || this.host.status.state !== "ready" || this.occupied(target.tabId) || this.providers.active(target.tabId)) return "retry"
     this.checking.add(target.tabId)
     try {
@@ -198,13 +204,14 @@ export class UniversalSignIn {
       // A provider account the site isn't linked to never stands in for one of the site's logins: both rows show.
       const accounts = [...oneRowEach(own, target.origin), ...(await this.providerAccounts(providers, own, target.origin))].slice(0, 50)
       if (!accounts.length) return none()
-      if (this.open(target.tabId)) return
+      if (this.open(target.tabId) || this.offered.has(target.documentId)) return
       if (!await this.enabled() || this.host.status.state !== "ready" || this.quiet(await this.memory(target.origin))) return
       const token = crypto.randomUUID()
       this.offers.set(token, { ...target, at: Date.now(), accounts, providers })
-      if (await sendToFrame(target, { type: "db:signin-offer", token }))
-        await this.remember(target.origin, { quietUntil: Date.now() + SIGNIN_QUIET_MS })
-      else this.offers.delete(token)
+      if (await sendToFrame(target, { type: "db:signin-offer", token })) {
+        if (this.offered.size >= 200) this.offered.delete(this.offered.values().next().value!)
+        this.offered.add(target.documentId)
+      } else this.offers.delete(token)
     } finally { this.checking.delete(target.tabId) }
   }
 
@@ -309,7 +316,6 @@ export class UniversalSignIn {
     o.cancelled = true
     this.providers.stop(o.tabId)
     if (o.picked) await this.autofill.stopAutomatic(o.tabId)
-    await this.remember(o.origin, { quietUntil: Date.now() + SIGNIN_QUIET_MS })
     await this.closeTab(o.tabId)
   }
   closed(token: string, sender: chrome.runtime.MessageSender, dismissed = false) {

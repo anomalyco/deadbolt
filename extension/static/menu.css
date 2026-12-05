@@ -841,17 +841,15 @@ body[data-offer="dot"] .offer {
   padding: 0 10px 0 5px;
 }
 
-/* The band's caption says what the × does while the pointer is on it
-   (menu/corner.ts): it rolls, so only its sides are cut. It takes all the
-   room between the brand and the ×, ending at the ×, so a long hostname
-   ends in an ellipsis rather than pushing either aside. */
+/* The band's caption takes all the room between the brand and the ×,
+   ending at the ×, so a long hostname ends in an ellipsis rather than
+   pushing either aside. */
 .universal .band .site {
   flex: 1;
   text-align: right;
-  overflow: clip visible;
 }
 
-/* "Not now": the chevron's stroke, in the band's ink. */
+/* The ×, which puts the offer away for this page load: the chevron's stroke, in the band's ink. */
 .signin-dismiss {
   all: unset;
   box-sizing: border-box;

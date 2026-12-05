@@ -6,7 +6,7 @@ import { ProviderChain } from "../src/bg/provider-chain"
 import { SignInWith } from "../src/bg/signinwith"
 import { UniversalSignIn } from "../src/bg/universal"
 import type { RequestBody } from "../src/protocol"
-import { ACCOUNTS, fakeHost, installChrome, pageSender, SITE, type FakeChrome, type FakeHost } from "./chrome"
+import { ACCOUNTS, fakeHost, installChrome, menuSender, pageSender, SITE, type FakeChrome, type FakeHost } from "./chrome"
 
 let fake: FakeChrome, host: FakeHost, universal: UniversalSignIn
 let report: AuthReport
@@ -39,5 +39,37 @@ describe("what a reload waits for", () => {
     expect(universal.busy()).toBe(true)
     await universal.closeTab(1)
     expect(universal.busy()).toBe(false)
+  })
+})
+
+describe("the × on the offer", () => {
+  const offers = () => fake.delivered.filter((d) => d.message.type === "db:signin-offer")
+
+  test("puts it away for this page load only: the same page gets no other, a reload gets one again", async () => {
+    await universal.check(pageSender())
+    const token = offers()[0]?.message.token as string
+    expect(token).toBeString()
+    // The offer's frame loads it, and its × puts it away.
+    expect(await universal.load(token, menuSender(), "https://www.example.com")).not.toBeNull()
+    await universal.dismiss(token, menuSender())
+    expect(fake.delivered.some((d) => d.message.type === "db:close-menu" && d.message.token === token)).toBe(true)
+    expect(universal.busy()).toBe(false)
+    // The same page load asking again (its sign-in changed in place): nothing.
+    await universal.check(pageSender(), "changed")
+    expect(offers().length).toBe(1)
+    // Nothing is remembered for the site: no cooldown outlives the page.
+    const all = await chrome.storage.session.get(null)
+    expect(Object.values(all).some((v) => typeof v === "object" && v && "quietUntil" in v)).toBe(false)
+    // Reloaded: a new document, offered again at once.
+    fake.frames["1:0"].documentId = "top-doc-2"
+    await universal.check(pageSender({ documentId: "top-doc-2" }))
+    expect(offers().length).toBe(2)
+  })
+
+  test("an offer closed some other way still leaves its page load quiet", async () => {
+    await universal.check(pageSender())
+    await universal.closeTab(1)
+    await universal.check(pageSender(), "again")
+    expect(offers().length).toBe(1)
   })
 })

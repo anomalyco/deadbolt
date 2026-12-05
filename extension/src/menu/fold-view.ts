@@ -9,10 +9,10 @@
 
 import type { SurfaceMode } from "../messages"
 import { CHIP, ease, lerp, settled, type Box, type FoldPlan } from "../ui/curtain"
-import { h, icon } from "../ui/dom"
+import { avatar, h } from "../ui/dom"
 import { devicePx, epochNow, inFrame, MENU_MOTION } from "../ui/motion"
-import { MARK_ROOM, placePill } from "../ui/pill-frame"
-import { CORNER_WIDTH } from "./corner"
+import { placePill } from "../ui/pill-frame"
+import { CORNER_WIDTH, type Folded } from "./corner"
 import { shellShadow } from "./curtain-view"
 
 export interface FoldViewHost {
@@ -48,8 +48,8 @@ interface Parts {
   fading: HTMLElement[]
   /** The shell's own rim, which the pill keeps. */
   rim: string
-  tileFrom: Box | null
-  tileTo: Box | null
+  tileFrom: Box
+  tileTo: Box
   titleFrom: Box | null
   nameTo: Box
   /** The longest way anything goes, in pixels. */
@@ -60,8 +60,8 @@ interface Folding {
   host: FoldViewHost
   pill: HTMLElement
   label: HTMLElement
-  slot: HTMLElement | null
-  tile: HTMLElement | null
+  slot: HTMLElement
+  tile: HTMLElement
   row: HTMLElement
   plan: FoldPlan | null
   parts: Parts | null
@@ -78,28 +78,31 @@ let folding: Folding | null = null
 
 /**
  * The pick folds: the pill is laid out at its size (the content script is
- * told it, see report) and waits, unseen, for the plan (onFoldPlan).
+ * told it, see report) and waits, unseen, for the plan (onFoldPlan). It is
+ * laid out at its final size: how the pick went never changes it (menu/corner.ts foldPick).
  */
-export function foldInto(host: FoldViewHost, row: HTMLElement, tile: HTMLElement | null, name: string): { label: HTMLElement; landed: Promise<void> } {
+export function foldInto(host: FoldViewHost, row: HTMLElement, tile: HTMLElement | null, name: string): Folded {
   // A fold still under way lands first: two never draw at once.
   if (folding && !folding.done) finish(folding)
   for (const old of Array.from(document.querySelectorAll(".pill"))) old.remove()
   host.surface.classList.remove("folded")
   for (const el of Array.from(host.surface.children) as HTMLElement[]) el.style.opacity = ""
   host.setMode("pill")
-  const slot = tile ? h("span", { class: "pill-slot" }) : null
-  if (slot) slot.style.cssText = `display:inline-block;flex-shrink:0;width:${CHIP.tile}px;height:${CHIP.tile}px`
+  // A row without a tile (site icons off) gets the login's letter on its pill, for the check to sit on.
+  const t = tile ?? avatar(name)
+  const slot = h("span", { class: "pill-slot" })
+  slot.style.cssText = `display:inline-block;flex-shrink:0;width:${CHIP.tile}px;height:${CHIP.tile}px`
   const label = h("span", { class: "pill-label" }, name)
   label.dataset.text = name
   // A long title ends in an ellipsis inside the corner's width, laid out so
   // before the fold measures where it rests, so it lands where it's drawn.
-  const room = Math.min(CORNER_WIDTH, innerWidth || CORNER_WIDTH) - CHIP.padLeft - CHIP.tile - CHIP.gap - CHIP.padRight - MARK_ROOM
+  const room = Math.min(CORNER_WIDTH, innerWidth || CORNER_WIDTH) - CHIP.padLeft - CHIP.tile - CHIP.gap - CHIP.padRight
   label.style.maxWidth = `${Math.max(48, room)}px`
-  const pill = h("div", { class: "pill corner waiting" }, ...(slot ? [slot] : []), label, h("span", { class: "pill-mark", "aria-hidden": "true" }, icon("check")))
+  const pill = h("div", { class: "pill corner waiting" }, slot, label)
   document.body.append(pill)
   let land = () => {}
   const landed = new Promise<void>((resolve) => (land = resolve))
-  const f: Folding = { host, pill, label, slot, tile, row, plan: null, parts: null, born: epochNow(), start: null, raf: 0, said: false, done: false, land }
+  const f: Folding = { host, pill, label, slot, tile: t, row, plan: null, parts: null, born: epochNow(), start: null, raf: 0, said: false, done: false, land }
   folding = f
   // Said before the size, so the content script holds still for the fold instead of springing the frame.
   host.port()?.postMessage({ type: "db:curtain-lift" })
@@ -107,7 +110,7 @@ export function foldInto(host: FoldViewHost, row: HTMLElement, tile: HTMLElement
   setTimeout(() => {
     if (folding === f && !f.plan) finish(f)
   }, PLAN_WAITS_MS)
-  return { label, landed }
+  return { pill, label, tile: t, landed }
 }
 
 /** The content script's plan (db:fold-plan): take the parts out, say ready, and draw. */
@@ -131,18 +134,18 @@ const onResize = () => folding && draw(folding)
 function takeParts(f: Folding, plan: FoldPlan): Parts {
   const { surface, stage } = f.host
   // Measured in the offer's own box, which is where the host still is: on the page, that's plan.menu.
-  const page = (r: DOMRect): Box => ({ left: r.left + plan.menu.left, top: r.top + plan.menu.top, width: r.width, height: r.height })
+  const page = (r: Box): Box => ({ left: r.left + plan.menu.left, top: r.top + plan.menu.top, width: r.width, height: r.height })
   const pillAt = f.pill.getBoundingClientRect()
   // Where the pill's parts rest on the page: their place in the pill, from the pill's own corner.
   const rest = (el: HTMLElement): Box => {
     const r = el.getBoundingClientRect()
     return { left: plan.chip.left + r.left - pillAt.left, top: plan.chip.top + r.top - pillAt.top, width: r.width, height: r.height }
   }
-  const tileTo = f.slot ? rest(f.slot) : null
+  const tileTo = rest(f.slot)
   const nameTo = rest(f.label)
   const travel = h("div", { class: "fold-travel", "aria-hidden": "true" })
-  let tileFrom: Box | null = null
-  if (f.tile?.isConnected) {
+  let tileFrom: Box
+  if (f.tile.isConnected) {
     const r = f.tile.getBoundingClientRect()
     tileFrom = page(r)
     // A gap of its size stays behind, so the row doesn't reflow as it fades.
@@ -150,8 +153,12 @@ function takeParts(f: Folding, plan: FoldPlan): Parts {
     const gap = plan.reduced ? copyTile(f.tile) : h("span", { "aria-hidden": "true" })
     if (!plan.reduced) gap.style.cssText = `display:inline-block;flex-shrink:0;width:${r.width}px;height:${r.height}px`
     f.tile.replaceWith(gap)
-    travel.append(f.tile)
+  } else {
+    // The login's letter, made for the pill: it travels from where the row's tile would be.
+    const r = f.row.getBoundingClientRect()
+    tileFrom = page({ left: r.left + 12, top: r.top + (r.height - CHIP.tile) / 2, width: CHIP.tile, height: CHIP.tile })
   }
+  travel.append(f.tile)
   const rowTitle = f.row.querySelector<HTMLElement>(".title")
   const titleFrom = rowTitle ? page(rowTitle.getBoundingClientRect()) : null
   let title: HTMLElement | null = null
@@ -285,10 +292,9 @@ function paint(surface: HTMLElement, plan: FoldPlan, parts: Parts, at: Box, ms: 
   // What travels stays inside the card, whose edge never passes it.
   parts.travel.style.clipPath = reduced ? "none" : inset(card, at, radius)
   const tile = parts.travel.querySelector<HTMLElement>(".avatar")
-  if (tile && parts.tileTo) {
-    const from = parts.tileFrom ?? parts.tileTo
+  if (tile) {
     const k = reduced ? 1 : p
-    place(tile, between(from, parts.tileTo, k), at)
+    place(tile, between(parts.tileFrom, parts.tileTo, k), at)
     Object.assign(tile.style, {
       position: "absolute",
       borderRadius: px(lerp(ROW_TILE_RADIUS, CHIP.tileRadius, k)),
@@ -317,10 +323,8 @@ function finish(f: Folding) {
     f.parts.rest?.remove()
     f.parts.travel.remove()
   }
-  if (f.tile && f.slot) {
-    for (const k of ["position", "left", "top", "width", "height", "borderRadius", "fontSize", "opacity"] as const) f.tile.style[k] = ""
-    f.slot.replaceWith(f.tile)
-  }
+  for (const k of ["position", "left", "top", "width", "height", "borderRadius", "fontSize", "opacity"] as const) f.tile.style[k] = ""
+  f.slot.replaceWith(f.tile)
   for (const el of Array.from(surface.children) as HTMLElement[]) {
     el.style.opacity = "0"
     el.setAttribute("aria-hidden", "true")

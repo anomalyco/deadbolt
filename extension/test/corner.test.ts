@@ -1,19 +1,17 @@
-// The corner sign-in offer's own parts (src/menu/corner.ts): "Not now" in the
-// shell's band, whose caption the band rolls, and a pick folding into its
-// pill with no ring. And the shell's sizes, which the content script guesses
+// The corner sign-in offer's own parts (src/menu/corner.ts): the × in the
+// shell's band, and a pick folding into its pill with no ring. And the shell's sizes, which the content script guesses
 // (content/inline/dom.ts) before the frame says them.
 
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { MENU_CHROME, MENU_ROW, RADIUS, SIGNIN_GUESS } from "../src/content/inline/dom"
-import { CORNER_WIDTH, dismissButton, foldPick, LISTED_HEIGHT, NOT_NOW, type DismissHost, type FoldHost } from "../src/menu/corner"
+import { CORNER_WIDTH, dismissButton, foldPick, LISTED_HEIGHT, type DismissHost, type FoldHost } from "../src/menu/corner"
+import { badge } from "../src/menu/curtain-view"
 import { foldInto, onFoldEnd, onFoldPlan, type FoldViewHost } from "../src/menu/fold-view"
 import { createPillController } from "../src/menu/pill"
 import type { PickReply } from "../src/messages"
 import { CHIP } from "../src/ui/curtain"
-import { ROLL_CSS, rollLabel } from "../src/ui/motion"
-import { MARK_ROOM } from "../src/ui/pill-frame"
 
 const trusted = <T extends Event>(event: T): T => (Object.defineProperty(event, "isTrusted", { value: true }), event)
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -103,55 +101,7 @@ describe("the shell's sizes", () => {
   })
 })
 
-describe("the band's caption rolling right-aligned", () => {
-  test("each word keeps its ellipsis mid-roll, and once rolled the caption is plain text again", async () => {
-    document.body.innerHTML = `<span class="site">a-rather-long-hostname.example.test</span>`
-    const el = document.querySelector<HTMLElement>(".site")!
-    Object.defineProperty(el, "clientWidth", { value: 120 })
-    const held = Element.prototype.animate
-    let end = () => {}
-    const finished = new Promise<void>((r) => (end = r))
-    Element.prototype.animate = (() => ({ finished, cancel() {}, finish() {} })) as unknown as typeof held
-    try {
-      rollLabel(el, NOT_NOW, { align: "right" })
-      expect(el.classList.contains("roll-right")).toBe(true)
-      // The old word, wider than the new, is cut at the slot's width, not the new word's.
-      expect(el.querySelector<HTMLElement>(".roll-out")?.style.maxWidth).toBe("120px")
-      expect(ROLL_CSS).toContain(".roll-right .roll-window{max-width:100%}")
-      expect(ROLL_CSS).toContain(".roll-right .roll-in,.roll-right .roll-out{max-width:100%;overflow:clip visible;text-overflow:ellipsis")
-      expect(el.style.overflow).toBe("")
-      end()
-      await sleep(0)
-      expect(el.children.length).toBe(0)
-      expect(el.textContent).toBe(NOT_NOW)
-      expect(el.dataset.text).toBe(NOT_NOW)
-    } finally {
-      Element.prototype.animate = held
-    }
-  })
-
-  test("a roll cut short by the next one leaves the label to it", async () => {
-    document.body.innerHTML = `<span class="site">acme.test</span>`
-    const el = document.querySelector<HTMLElement>(".site")!
-    const held = Element.prototype.animate
-    let fail = () => {}
-    const first = new Promise<void>((_, r) => (fail = () => r(new Error("cancelled"))))
-    first.catch(() => {})
-    let calls = 0
-    Element.prototype.animate = (() => ({ finished: calls++ < 2 ? first : new Promise(() => {}), cancel() {}, finish() {} })) as unknown as typeof held
-    try {
-      rollLabel(el, NOT_NOW, { align: "right" })
-      rollLabel(el, "acme.test", { align: "right" })
-      fail()
-      await sleep(0)
-      expect(el.querySelector(".roll-text")?.textContent).toBe("acme.test")
-    } finally {
-      Element.prototype.animate = held
-    }
-  })
-})
-
-describe("\"Not now\" in the band", () => {
+describe("the × in the band", () => {
   let caption: HTMLElement
   let busy = false
   /** Whether the pointer events to come are the person's own movement (menu.ts moving). */
@@ -160,8 +110,6 @@ describe("\"Not now\" in the band", () => {
   let dismissals: MouseEvent[] = []
   let answer: (gone: boolean) => void = () => {}
   const host = (): DismissHost => ({
-    caption,
-    site: () => "acme.test",
     busy: () => busy,
     real: () => real,
     press: (el) => void pressed.push(el),
@@ -172,70 +120,63 @@ describe("\"Not now\" in the band", () => {
     caption.after(dismiss.el)
     return dismiss
   }
+  /** The band's caption says the site's name and nothing else, whatever the × is doing. */
+  const calm = () => {
+    expect(caption.textContent).toBe("acme.test")
+    expect(caption.children.length).toBe(0)
+  }
 
   beforeEach(() => {
     document.body.innerHTML = `<header class="band"><span class="brand">Deadbolt</span><span id="site" class="site">acme.test</span></header>`
     caption = document.getElementById("site")!
-    caption.dataset.text = "acme.test"
     busy = false
     real = true
     pressed = []
     dismissals = []
   })
 
-  test("is a drawn ×, out of the Tab order, and says what it does to a screen reader", () => {
+  test("is a drawn ×, out of the Tab order, named Dismiss for a screen reader", () => {
     const { el } = mount()
     expect(el.className).toBe("signin-dismiss")
     expect(el.textContent).toBe("")
     expect(el.getAttribute("tabindex")).toBe("-1")
     expect(el.querySelector("svg path")?.getAttribute("d")).toBe("M4.5 4.5l7 7M11.5 4.5l-7 7")
-    expect(el.getAttribute("aria-label")).toBe("Not now for this site (30 minutes)")
+    expect(el.getAttribute("aria-label")).toBe("Dismiss")
     expect(el.parentElement?.className).toBe("band")
   })
 
-  test("the band's caption rolls to what it does while the pointer is on it, and back to the site as it leaves", () => {
+  test("it lights while the pointer is on it, and the band's caption stays the site's name", () => {
     const { el } = mount()
     el.dispatchEvent(new PointerEvent("pointerenter"))
-    expect(caption.dataset.text).toBe(NOT_NOW)
-    expect(caption.querySelector(".roll-text")?.textContent).toBe("Not now · 30 min")
     expect(el.classList.contains("over")).toBe(true)
+    calm()
     el.dispatchEvent(new PointerEvent("pointerleave"))
-    expect(caption.dataset.text).toBe("acme.test")
-    expect(caption.querySelector(".roll-text")?.textContent).toBe("acme.test")
     expect(el.classList.contains("over")).toBe(false)
+    calm()
   })
 
   test("the pointer leaving the frame for the page, which the frame never hears of, is the content script's to say", () => {
     const dismiss = mount()
     dismiss.el.dispatchEvent(new PointerEvent("pointermove"))
-    expect(caption.dataset.text).toBe(NOT_NOW)
+    expect(dismiss.el.classList.contains("over")).toBe(true)
     dismiss.away()
-    expect(caption.dataset.text).toBe("acme.test")
     expect(dismiss.el.classList.contains("over")).toBe(false)
     // Said again while the pointer stays in the page: nothing more to do.
     dismiss.away()
-    expect(caption.dataset.text).toBe("acme.test")
+    expect(dismiss.el.classList.contains("over")).toBe(false)
+    calm()
   })
 
-  test("a pointer the browser replays where it last was, or one resting where the offer came in, rolls nothing", () => {
+  test("a pointer the browser replays where it last was, or one resting where the offer came in, lights nothing", () => {
     const { el } = mount()
     real = false
     el.dispatchEvent(new PointerEvent("pointerenter"))
     el.dispatchEvent(new PointerEvent("pointermove"))
-    expect(caption.dataset.text).toBe("acme.test")
     expect(el.classList.contains("over")).toBe(false)
     // Its first real movement there does.
     real = true
     el.dispatchEvent(new PointerEvent("pointermove"))
-    expect(caption.dataset.text).toBe(NOT_NOW)
-  })
-
-  test("nothing rolls under a pick", () => {
-    const { el } = mount()
-    busy = true
-    el.dispatchEvent(new PointerEvent("pointerenter"))
-    expect(caption.dataset.text).toBe("acme.test")
-    expect(caption.textContent).toBe("acme.test")
+    expect(el.classList.contains("over")).toBe(true)
   })
 
   test("only the person's own main-button press shows as one", () => {
@@ -250,36 +191,21 @@ describe("\"Not now\" in the band", () => {
     expect(pressed).toEqual([el])
   })
 
-  test("a click is the host's to check; while it's checked nothing rolls, and refused, the band says where the pointer is by then", async () => {
+  test("a click is the host's to check, and a second click while it's checked asks nothing more", async () => {
     const { el } = mount()
     el.dispatchEvent(new PointerEvent("pointerenter"))
     const click = new MouseEvent("click", { detail: 1 })
     el.dispatchEvent(click)
-    // A second click while the first is checked asks nothing more.
     el.dispatchEvent(new MouseEvent("click", { detail: 1 }))
     expect(dismissals).toEqual([click])
-    el.dispatchEvent(new PointerEvent("pointerleave"))
-    expect(caption.dataset.text).toBe(NOT_NOW)
+    // Refused: free again, and the next click is checked too.
     answer(false)
     await sleep(0)
-    expect(caption.dataset.text).toBe("acme.test")
-    // Free again: the next click is checked too, and refused with the pointer still on it, the caption stays.
-    el.dispatchEvent(new PointerEvent("pointerenter"))
     el.dispatchEvent(new MouseEvent("click", { detail: 1 }))
     expect(dismissals.length).toBe(2)
-    answer(false)
-    await sleep(0)
-    expect(caption.dataset.text).toBe(NOT_NOW)
-  })
-
-  test("dismissed, the caption stays: the offer is on its way out", async () => {
-    const { el } = mount()
-    el.dispatchEvent(new PointerEvent("pointerenter"))
-    el.dispatchEvent(new MouseEvent("click", { detail: 1 }))
-    el.dispatchEvent(new PointerEvent("pointerleave"))
     answer(true)
     await sleep(0)
-    expect(caption.dataset.text).toBe(NOT_NOW)
+    calm()
   })
 })
 describe("a pick from the corner offer", () => {
@@ -299,7 +225,7 @@ describe("a pick from the corner offer", () => {
     const port = { postMessage: (m: { type: string }) => void said.push(m.type) } as unknown as MessagePort
     const view = { surface, stage: document.getElementById("stage")!, setMode, report: note("report"), port: () => port }
     const row = surface.querySelector<HTMLElement>(".row")!
-    return { ...pill, fold: (t, name) => foldInto(view, row, t, name), idle: note("idle"), relax: note("relax"), announce: (t) => void entries.push(`announce ${t}`), say: (t) => void entries.push(`say ${t}`), done: note("done") }
+    return { ...pill, fold: (t, name) => foldInto(view, row, t, name), badge, idle: note("idle"), relax: note("relax"), announce: (t) => void entries.push(`announce ${t}`), say: (t) => void entries.push(`say ${t}`), done: note("done") }
   }
   const pill = () => document.querySelector<HTMLElement>(".pill")!
   const ring = () => document.querySelector(".ring, .ring-track, .ring-spin, .ring-comet")
@@ -315,7 +241,7 @@ describe("a pick from the corner offer", () => {
     said = []
   })
 
-  test("folds into a pill of its tile and its name on one clock, then lights its rim and opens its check with no ring", async () => {
+  test("folds into a pill of its tile and its name on one clock, then lights its rim and pops a check onto its tile with no ring", async () => {
     const picked = foldPick(host(), tile, "Acme", sendPick)
     // Nothing is cut at once: the pill waits, unseen, for the content script to hold still for the fold.
     expect(surface.classList.contains("folded")).toBe(false)
@@ -344,11 +270,16 @@ describe("a pick from the corner offer", () => {
     expect(pill().classList.contains("waiting")).toBe(false)
     expect(surface.classList.contains("folded")).toBe(true)
     expect(document.querySelector(".fold-ground, .fold-travel")).toBeNull()
-    // Now the fold has landed: its rim lights and the check comes with the frame's width.
+    // Now the fold has landed: its rim lights and a check pops onto the tile's corner, as on a field's chip.
     expect(surface.querySelector(".pill-glow:not(.failed)")).not.toBeNull()
-    expect(log).toContain("announce Continuing sign-in")
-    await sleep(250)
     expect(pill().classList.contains("ok")).toBe(true)
+    expect(tile.querySelector(".pill-badge svg")).not.toBeNull()
+    expect(log).toContain("announce Continuing sign-in")
+    // The pill keeps its size: no check of its own to open, and nothing more said of its width.
+    const reports = log.filter((l) => l === "report").length
+    await sleep(250)
+    expect(pill().querySelector(".pill-mark")).toBeNull()
+    expect(log.filter((l) => l === "report").length).toBe(reports)
     expect(pill().querySelector(".pill-label")?.textContent).toBe("Acme")
     expect(ring()).toBeNull()
     expect(log).not.toContain("done")
@@ -370,6 +301,7 @@ describe("a pick from the corner offer", () => {
     expect(label.title).toBe("The page changed. Nothing was filled.")
     expect(pill().classList.contains("failed")).toBe(true)
     expect(pill().classList.contains("ok")).toBe(false)
+    expect(document.querySelector(".pill-badge")).toBeNull()
     expect(ring()).toBeNull()
   })
 
@@ -401,14 +333,17 @@ describe("a pick from the corner offer", () => {
     expect(surface.classList.contains("folded")).toBe(true)
   })
 
-  test("a row with no tile folds into its name alone: no stand-in tile for a ring to turn round", async () => {
+  test("a row with no tile gets the login's letter on its pill, for the check to sit on", async () => {
     const picked = foldPick(host(), null, "Acme", sendPick)
     onFoldPlan(plan)
     onFoldEnd()
-    expect(pill().querySelector(".avatar")).toBeNull()
+    const letter = pill().querySelector<HTMLElement>(".avatar")
+    expect(letter?.textContent).toBe("A")
+    expect(letter).not.toBe(tile)
     expect(pill().querySelector(".pill-label")?.textContent).toBe("Acme")
     answer({ ok: true })
     await picked
+    expect(letter?.querySelector(".pill-badge")).not.toBeNull()
   })
 
   /** The fold's own host (menu/fold-view.ts), with what it tells the content script written down. */
@@ -423,10 +358,12 @@ describe("a pick from the corner offer", () => {
 
   test("a long title is capped to the corner's width before the fold measures where it rests", () => {
     const { label } = foldInto(view(), row(), tile, "A very long account name that would never fit in the corner's pill")
-    const room = Math.min(CORNER_WIDTH, innerWidth) - CHIP.padLeft - CHIP.tile - CHIP.gap - CHIP.padRight - MARK_ROOM
+    // No room kept for a check at its end: the check sits on the tile.
+    const room = Math.min(CORNER_WIDTH, innerWidth) - CHIP.padLeft - CHIP.tile - CHIP.gap - CHIP.padRight
     expect(label.style.maxWidth).toBe(`${Math.max(48, room)}px`)
-    expect(Math.max(48, room) + CHIP.padLeft + CHIP.tile + CHIP.gap + CHIP.padRight + MARK_ROOM).toBeLessThanOrEqual(CORNER_WIDTH)
+    expect(Math.max(48, room) + CHIP.padLeft + CHIP.tile + CHIP.gap + CHIP.padRight).toBe(CORNER_WIDTH)
     expect(pill().classList.contains("corner")).toBe(true)
+    expect(pill().querySelector(".pill-mark")).toBeNull()
     onFoldEnd()
   })
 

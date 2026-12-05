@@ -36,7 +36,7 @@ let port: MessagePort | undefined
 const surface = document.getElementById("surface")!
 const rowsEl = document.getElementById("rows")!
 const highlightEl = document.getElementById("highlight")!
-/** The shell's band: Deadbolt, the site, and on the corner offer "Not now". */
+/** The shell's band: Deadbolt, the site, and on the corner offer its ×. */
 const band = document.getElementById("band")!
 /** A quiet line under the list, only when there's something to say ("Pick again in a moment."). */
 const foot = document.getElementById("foot")!
@@ -364,14 +364,8 @@ function say(text: string) {
 }
 
 /** The band's right end: the site the list is for, or where a pick goes. */
-let site = ""
 function setSite(text: string) {
-  site = text
-  // Whole again, whatever was rolling in it (the corner offer's caption, see menu/corner.ts).
-  for (const a of siteEl.getAnimations?.({ subtree: true }) ?? []) a.cancel()
-  siteEl.style.width = ""
   siteEl.textContent = text
-  siteEl.dataset.text = text
 }
 
 /**
@@ -588,9 +582,13 @@ async function pick(i: number) {
   // The corner offer folds into its pill; a field's list tucks under its field as the row becomes the chip.
   if (universal || !rowEl) {
     // The corner offer folds on one clock in this frame (menu/fold-view.ts); a list whose row is gone, as the save offer does.
-    const folds = (t: HTMLElement | null, n: string) =>
-      rowEl ? foldInto(liftHost, rowEl, t, n) : { label: fold(t, n), landed: new Promise<void>((r) => setTimeout(r, reducedMotion() ? 180 : MENU_MOTION.frameMode * 1000)) }
-    return foldPick({ fold: folds, land, settle, idle, relax, announce, say, done }, tile, name, sendPick)
+    const folds = (t: HTMLElement | null, n: string) => {
+      if (rowEl) return foldInto(liftHost, rowEl, t, n)
+      const own = t ?? avatar(n)
+      const label = fold(own, n, { check: false })
+      return { pill: label.parentElement!, label, tile: own, landed: new Promise<void>((r) => setTimeout(r, reducedMotion() ? 180 : MENU_MOTION.frameMode * 1000)) }
+    }
+    return foldPick({ fold: folds, land, settle, badge, idle, relax, announce, say, done }, tile, name, sendPick)
   }
   const chip = lift(liftHost, rowEl, tile, name)
   // A fill that really waits (Touch ID, a slow host) shows it, once the chip
@@ -901,14 +899,14 @@ surface.addEventListener("pointermove", (e) => {
   stayListed()
 })
 
-/** The corner offer's "Not now", while it shows (menu/corner.ts). */
+/** The corner offer's ×, while it shows (menu/corner.ts). */
 let dismiss: Dismiss | null = null
 
 /**
  * The pointer is in the page, not on the corner offer (db:away). The frame
  * hears nothing when the pointer leaves it that way, so its own idea of
- * where the pointer is goes stale: the band's caption names the site again,
- * the top account's row goes quiet, and the listed accounts fold back.
+ * where the pointer is goes stale: the × and the top account's row go
+ * quiet, and the listed accounts fold back.
  */
 function cornerAway() {
   pointerAway = true
@@ -938,7 +936,7 @@ const moving = (e: PointerEvent) => e.isTrusted && (e.movementX !== 0 || e.movem
  * row (the site's first login, else the first provider account), which one
  * click picks with every check a pick has. With more accounts a quiet
  * chevron says so, and the pointer moving onto the row for a moment, focus
- * or ↓ lists them. Its band ends in "Not now" (menu/corner.ts).
+ * or ↓ lists them. Its band ends in a × that puts it away for this page load (menu/corner.ts).
  */
 function showUniversal() {
   if (!universalExpanded && accounts.length) {
@@ -967,11 +965,9 @@ function showUniversal() {
     // Quiet until the pointer is on it (the row's own pointermove lights it).
     highlightEl.hidden = true
   }
-  // "Not now" stays where it is while the accounts list and fold back: the pointer may be on it.
+  // The × stays where it is while the accounts list and fold back: the pointer may be on it.
   if (dismiss) return
   dismiss = dismissButton({
-    caption: siteEl,
-    site: () => site,
     busy: () => busy,
     real: moving,
     press,
