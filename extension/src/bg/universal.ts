@@ -95,10 +95,13 @@ export class UniversalSignIn {
     const key = await this.key(origin)
     await chrome.storage.session.set({ [key]: { ...await this.memory(origin), ...change } })
     const all = await chrome.storage.session.get(null)
+    const now = Date.now()
     const entries = Object.entries(all).filter(([k]) => k.startsWith("signin-memory:")) as Array<[string, Memory]>
-    const lasts = (v: Memory) => Math.max((v.signedIn ?? 0) + SIGNED_IN_MS, v.probedProviders?.until ?? 0)
-    entries.sort((a, b) => lasts(b[1]) - lasts(a[1]))
-    const old = entries.filter(([, v], i) => i >= 100 || lasts(v) < Date.now()).map(([k]) => k)
+    const lasts = (v: Memory) => Math.max(v.signedIn ? v.signedIn + SIGNED_IN_MS : 0, v.probedProviders?.until ?? 0)
+    // The newest hundred of each kind, apart: sign-ins on a site's many subdomains never evict its provider pin.
+    const stale = (list: Array<[string, Memory]>) =>
+      list.sort((a, b) => lasts(b[1]) - lasts(a[1])).filter(([, v], i) => i >= 100 || lasts(v) < now).map(([k]) => k)
+    const old = [...stale(entries.filter(([, v]) => !v.probedProviders)), ...stale(entries.filter(([, v]) => !!v.probedProviders))]
     if (old.length) await chrome.storage.session.remove(old)
   }
 
@@ -209,8 +212,6 @@ export class UniversalSignIn {
    */
   async check(sender: chrome.runtime.MessageSender, signal?: unknown, provider = false): Promise<"retry" | undefined> {
     const target = await targetFor(sender)
-    const shown = typeof signal === "string" && signal.length <= 4096 ? signal : undefined
-    if (shown && (this.nothing.get(shown) ?? 0) > Date.now()) return
     if (!target || target.frameId !== 0) return
     const page = pageOf(sender.url ?? target.origin)
     const key = offerKey(target.documentId, page)
@@ -224,6 +225,9 @@ export class UniversalSignIn {
       else if ((await chrome.webNavigation.getFrame({ tabId: target.tabId, frameId: 0 }).catch(() => null))?.documentId === target.documentId) await this.navigated(target.tabId)
       else return
     }
+    // A page as it is that got no offer before isn't probed again (see nothing).
+    const shown = typeof signal === "string" && signal.length <= 4096 ? signal : undefined
+    if (shown && (this.nothing.get(shown) ?? 0) > Date.now()) return
     // Cheapest first. An open offer stays until navigation, pick, dismissal,
     // lock or the setting going off; it is never re-probed, and its page load gets no other.
     if (this.open(target.tabId) || this.offered.get(target.tabId) === key) return
@@ -250,18 +254,27 @@ export class UniversalSignIn {
       if (this.open(target.tabId) || this.offered.get(target.tabId) === key) return
       if (!await this.enabled() || this.host.status.state !== "ready" || this.quiet(await this.memory(target.origin))) return
       const token = crypto.randomUUID()
+      // Listed and remembered before it's sent, so a lock, a move or a closed tab meanwhile finds it.
       this.offers.set(token, { ...target, page, at: Date.now(), accounts, providers })
-      if (await sendToFrame(target, { type: "db:signin-offer", token })) this.remembered(target.tabId, key)
-      else this.offers.delete(token)
+      this.remembered(target.tabId, key)
+      if (!await sendToFrame(target, { type: "db:signin-offer", token })) {
+        this.offers.delete(token)
+        if (this.offered.get(target.tabId) === key) this.offered.delete(target.tabId)
+      } else if (!this.offers.has(token)) {
+        // Put away while it was on its way: the page takes it down again.
+        await sendToFrame(target, { type: "db:close-menu", token })
+      }
     } finally { this.checking.delete(target.tabId) }
   }
 
   /**
-   * The most of a site's provider buttons it may ask about: those its pages
-   * first showed, for ten minutes, across every origin of the site. A page
-   * that rotated its buttons (or its subdomains) through every provider could
-   * otherwise learn, from whether an offer came, which ones the vault holds
-   * an account at. Concurrent checks for one site share one turn.
+   * The provider buttons a site may ask about: those its pages first showed,
+   * pinned for ten minutes across every origin of the site, and only while a
+   * page still shows every one of them. A page that rotated its buttons, or
+   * its subdomains, through the providers, or showed them all and then one at
+   * a time, could otherwise learn from whether an offer came which ones the
+   * vault holds an account at; one that leaves out any of the first-shown
+   * buttons gets none. Concurrent checks for one site share one turn.
    */
   private providerTurns = new Map<string, Promise<string[]>>()
   private async allowedProviders(origin: string, raw: unknown): Promise<string[]> {
@@ -280,7 +293,7 @@ export class UniversalSignIn {
     }
     try {
       const allowed = await turn
-      return ids.filter((id) => allowed.includes(id))
+      return allowed.every((id) => ids.includes(id)) ? ids.filter((id) => allowed.includes(id)) : []
     } finally {
       if (this.providerTurns.get(site) === turn) this.providerTurns.delete(site)
     }
@@ -435,13 +448,16 @@ export class UniversalSignIn {
     }
   }
   private async closeAll() {
-    for (const o of this.offers.values()) {
+    // Taken down at once: nothing opened or closed meanwhile is missed or closed twice.
+    const open = [...this.offers.entries()]
+    this.offers.clear()
+    for (const [, o] of open) {
       // Put away under the person, not by them: its page load may be offered again.
       if (!o.picked && !o.cancelled) this.offered.delete(o.tabId)
       o.cancelled = true
       this.providers.stop(o.tabId)
-      await this.closeTab(o.tabId)
     }
+    await Promise.all(open.map(([token, o]) => sendToFrame(o, { type: "db:close-menu", token })))
   }
 }
 

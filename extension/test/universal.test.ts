@@ -161,15 +161,44 @@ describe("one offer per page load", () => {
     expect(offers().length).toBe(2)
   })
 
-  test("put away by the setting going off, the page load is offered again once it's back on", async () => {
+  test("locked while the offer was on its way, it's taken down again as it arrives, and offered once unlocked", async () => {
+    const answer = fake.answer
+    fake.answer = (message, doc) => {
+      // The vault locks between the offer leaving and the page taking it.
+      if (message.type === "db:signin-offer") host.setStatus({ ...host.host.status, state: "locked" } as typeof host.host.status)
+      return answer(message, doc)
+    }
     await universal.check(at(SITE + "/login"))
-    await dismissLast()
-    fake.local[SIGNIN_SETTING] = false
-    for (const l of storageChanged) l({ [SIGNIN_SETTING]: { newValue: false } }, "local")
-    fake.local[SIGNIN_SETTING] = true
-    for (const l of storageChanged) l({ [SIGNIN_SETTING]: { newValue: true } }, "local")
+    const token = lastToken()
+    expect(closedMenus()).toContain(token)
+    expect(universal.busy()).toBe(false)
+    fake.answer = answer
+    host.setStatus({ ...host.host.status, state: "ready" } as typeof host.host.status)
+    await universal.check(at(SITE + "/login"), "unlocked")
+    expect(offers().length).toBe(2)
+  })
+
+  test("put away by the setting going off, the page load is offered again once it's back on", async () => {
+    const setting = (on: boolean) => {
+      fake.local[SIGNIN_SETTING] = on
+      for (const l of storageChanged) l({ [SIGNIN_SETTING]: { newValue: on } }, "local")
+    }
+    // An offer still open when the setting goes off: closed, and given back.
+    await universal.check(at(SITE + "/login"))
+    const open = lastToken()
+    setting(false)
+    await Bun.sleep(0)
+    expect(closedMenus()).toContain(open)
+    expect(universal.busy()).toBe(false)
+    setting(true)
     await universal.check(at(SITE + "/login"), "on again")
     expect(offers().length).toBe(2)
+    // One the person had already put away: the setting's going off forgets that too.
+    await dismissLast()
+    setting(false)
+    setting(true)
+    await universal.check(at(SITE + "/login"), "on once more")
+    expect(offers().length).toBe(3)
   })
 })
 
@@ -201,6 +230,60 @@ describe("a site's provider buttons", () => {
     await universal.check(at("https://login.example.com/", "top-doc-3"), undefined, true)
     expect(offers().length).toBe(2)
     expect(await rows("https://login.example.com")).toEqual(["Google"])
+  })
+
+  test("a page that leaves out any of the buttons first shown gets none: it can't narrow them down one at a time", async () => {
+    report = { ...SIGNED_OUT, providers: ["google", "github"] }
+    await universal.check(at(SITE + "/login"), undefined, true)
+    expect(await rows()).toEqual(["Google", "GitHub"])
+    // The vault changed meanwhile: nothing listed before is cached.
+    host.setStatus({ ...host.host.status })
+    const githubLists = () => host.requests.filter((r) => r.type === "list" && r.origin === "https://github.com").length
+    const before = githubLists()
+    // Reloaded with only GitHub's button: nothing is asked about, and nothing is offered.
+    await universal.navigated(1)
+    report = { ...SIGNED_OUT, providers: ["github"] }
+    await universal.check(at(SITE + "/login", "top-doc-2"), undefined, true)
+    expect(githubLists()).toBe(before)
+    expect(offers().length).toBe(1)
+    // An app's move to another route showing only Google's: the same.
+    report = { ...SIGNED_OUT, providers: ["google"] }
+    await universal.check(at(SITE + "/signin", "top-doc-2"), undefined, true)
+    expect(offers().length).toBe(1)
+    // Both again: offered as before.
+    await universal.navigated(1)
+    report = { ...SIGNED_OUT, providers: ["google", "github"] }
+    await universal.check(at(SITE + "/login", "top-doc-3"), undefined, true)
+    expect(offers().length).toBe(2)
+    expect(await rows()).toEqual(["Google", "GitHub"])
+  })
+
+  test("sign-ins remembered on a hundred subdomains never evict the site's pin", async () => {
+    const real = Date.now
+    let now = real()
+    Date.now = () => now
+    try {
+      report = { ...SIGNED_OUT, providers: ["google"] }
+      await universal.check(at(SITE + "/login"), undefined, true)
+      expect(offers().length).toBe(1)
+      // Six minutes on, the pin has four left; each subdomain's sign-in outlasts it.
+      now += 6 * 60_000
+      report = { ...SIGNED_OUT, signOut: true, providers: ["google"] }
+      for (let i = 0; i < 105; i++) {
+        await universal.navigated(1)
+        await universal.check(at(`https://s${i}.example.com/`, `sub-${i}`), undefined, true)
+      }
+      expect(offers().length).toBe(1)
+      const all = await chrome.storage.session.get(null)
+      expect(Object.keys(all).filter((k) => k.startsWith("signin-memory:")).length).toBe(101)
+      // Still pinned: a page showing only GitHub's button gets nothing.
+      await universal.navigated(1)
+      report = { ...SIGNED_OUT, providers: ["github"] }
+      await universal.check(at(SITE + "/login", "top-doc-2"), undefined, true)
+      expect(offers().length).toBe(1)
+    } finally {
+      Date.now = real
+    }
   })
 
   test("another site has a pin of its own", async () => {
