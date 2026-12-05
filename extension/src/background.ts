@@ -41,7 +41,7 @@ autofill.signedOut = (target) => universal.signedOutNow(target)
 // An app's own navigation (history.pushState) is a new page without a
 // document load: the corner offer and the capture belong to the one before it.
 const pages = new TopPages({
-  offer: (tabId) => void universal.closeTab(tabId),
+  offer: (tabId, url) => void universal.navigated(tabId, url),
   visited: (tabId, url) => saver.navigated(tabId, url),
 })
 providers.submitIdentifier = (target, username, form, signal) => autofill.submitIdentifier(target, username, form, signal)
@@ -276,7 +276,7 @@ chrome.runtime.onMessage.addListener((message: ToBackground, sender, respond) =>
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   void providers.closed(tabId)
-  void universal.closeTab(tabId)
+  universal.forgetTab(tabId)
   autofill.forgetTab(tabId)
   recipes.forgetTab(tabId)
   forms.forgetTab(tabId)
@@ -297,7 +297,7 @@ chrome.webNavigation.onCommitted.addListener((d) => {
   if (d.frameId === 0) {
     pages.committed(d.tabId, d.url)
     recipes.forgetTab(d.tabId)
-    void universal.closeTab(d.tabId)
+    void universal.navigated(d.tabId)
     saver.navigated(d.tabId, d.url, d.transitionType)
     signInWith.navigated(d.tabId, d.url)
   }

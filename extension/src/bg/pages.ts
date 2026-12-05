@@ -7,10 +7,23 @@
 // An update that only replaced the same URL (a re-render's
 // history.replaceState) is no navigation at all.
 
+/**
+ * A page as the corner offer counts them: its URL less any #fragment, so an
+ * in-page jump is the same page, and another path or query is not.
+ */
+export function pageOf(url: string): string {
+  try {
+    const u = new URL(url)
+    return u.origin + u.pathname + u.search
+  } catch {
+    return url
+  }
+}
+
 /** What moving the top page to another URL ends in the background. */
 export interface PageVisit {
-  /** The corner offer in the tab goes (bg/universal.ts). */
-  offer(tabId: number): void
+  /** The corner offer in the tab goes, unless it is for `url`'s page (bg/universal.ts navigated). */
+  offer(tabId: number, url: string): void
   /** The tab's top page is now at `url` (bg/save.ts, Saver.navigated). */
   visited(tabId: number, url: string): void
 }
@@ -43,7 +56,7 @@ export class TopPages {
   moved(d: { tabId: number; frameId: number; url: string }): boolean {
     if (d.frameId !== 0 || this.urls.get(d.tabId) === d.url) return false
     this.urls.set(d.tabId, d.url)
-    this.visit.offer(d.tabId)
+    this.visit.offer(d.tabId, d.url)
     this.visit.visited(d.tabId, d.url)
     return true
   }

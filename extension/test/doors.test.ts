@@ -528,6 +528,36 @@ describe("a corner surface at rest", () => {
     expect(menuFrame().style.borderRadius).toBe("18px")
   })
 
+  test("Esc on the sign-in offer ends its session and lets clicks through before it returns, fading in the box it had", async () => {
+    const host = await landed("db:signin-offer", "signin-esc")
+    const box = () => ["left", "top", "width", "height"].map((k) => host.style.getPropertyValue(k))
+    const was = box()
+    const animate = Element.prototype.animate
+    // A fade that never ends by itself: the surface stays, fading, for the test to see.
+    Element.prototype.animate = (() => ({ finished: new Promise(() => {}), cancel() {} })) as unknown as typeof animate
+    try {
+      fake.sent.length = 0
+      const esc = new KeyboardEvent("keydown", { key: "Escape", bubbles: true })
+      Object.defineProperty(esc, "isTrusted", { value: true })
+      document.body.dispatchEvent(esc)
+      // No frame has run since: it's all done by the time Esc's handler returns.
+      expect(host.style.getPropertyValue("pointer-events")).toBe("none")
+      expect(fake.sent).toContainEqual({ type: "db:menu-close", token: "signin-esc", dismissed: true })
+      expect(menuHost()).toBe(host)
+      step(3)
+      expect(box()).toEqual(was)
+      // Its token is gone: nothing more is said about it.
+      expect(await toContent({ type: "db:resize-menu", token: "signin-esc", height: 200, width: 300 })).toBe(true)
+      step()
+      expect(box()).toEqual(was)
+      // Asked whether anything of Deadbolt's shows, it takes the fading surface out of the top layer first.
+      expect(await toContent({ type: "db:hold", token: "other", hold: true })).toBe(true)
+      expect(menuHost()).toBeNull()
+    } finally {
+      Element.prototype.animate = animate
+    }
+  })
+
   test("the sign-in offer: a frame the page asks for while it rests runs after Deadbolt's", async () => {
     await landed("db:signin-offer", "signin-1")
     step(6)

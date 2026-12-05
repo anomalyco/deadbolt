@@ -1,11 +1,11 @@
-// Folding the save offer (and the corner offer's pick) into its status pill, and settling it.
+// Folding the save offer into its status pill, and settling it.
 // A pick from a field's list goes by the curtain tuck instead (menu/curtain-view.ts).
 
 import type { SurfaceMode } from "../messages"
 import { CHIP } from "../ui/curtain"
 import { h, icon } from "../ui/dom"
 import { animateTo, MENU_MOTION, reducedMotion, REDUCED_FADE, rollLabel, SHRINK_WAITS_MS, spring, timing } from "../ui/motion"
-import { folding, host, MARK_ROOM, pillBox, placePill, riding, whenWide } from "../ui/pill-frame"
+import { folding, host, MARK_ROOM, pillBox, placePill, whenWide } from "../ui/pill-frame"
 
 /** A pill's rim lighting as its fill lands, or fails: up quickly, then cooling. */
 const PILL_FLASH_MS = 1100
@@ -149,18 +149,6 @@ export function createPillController(p: PillHost) {
     // In the frame's pixels: both widths are measured in the pill, a short field's scale and all.
     const grow = widthOf(label, text) - label.getBoundingClientRect().width + (mark ? MARK_ROOM * pillBox.k : 0)
     const width = Math.ceil(pill.getBoundingClientRect().width + grow)
-    // Only the check comes, the words staying: it opens with the frame itself, from the moment the frame starts toward it.
-    if (mark && (label.dataset.text ?? label.textContent) === text && grow > 0) {
-      p.report(grow)
-      return whenWide(width, () => {
-        mark.style.transition = "opacity 200ms ease-out 120ms"
-        if (!reducedMotion()) riding.opening = mark
-        p.relax()
-        pill.classList.remove("failed")
-        pill.classList.add("ok")
-        placePill()
-      })
-    }
     const say = () => {
       const mark = pill.querySelector<HTMLElement>(".pill-mark")
       if (mark && !reducedMotion()) {

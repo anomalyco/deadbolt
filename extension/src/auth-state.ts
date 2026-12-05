@@ -12,7 +12,6 @@ export async function signInEnabled(): Promise<boolean> {
   return signInOn((await chrome.storage.local.get(SIGNIN_SETTING))[SIGNIN_SETTING])
 }
 export const SIGNED_IN_MS = 5 * 60_000
-export const SIGNIN_QUIET_MS = 30 * 60_000
 
 export interface AuthSignals {
   loginForm: boolean
