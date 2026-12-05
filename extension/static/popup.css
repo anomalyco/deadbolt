@@ -612,7 +612,7 @@ main {
   margin-right: auto;
 }
 
-.roll-label {
+.morph-label {
   display: inline-flex;
   overflow: clip visible;
   white-space: nowrap;

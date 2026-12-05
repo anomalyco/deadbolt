@@ -362,7 +362,7 @@ body.held *::after {
 }
 
 /* Its title ends in an ellipsis on a narrow field (curtain-view.ts sets the room). Only the side is cut:
-   the roll's own parts travel under half a line and their descenders mustn't be sliced. */
+   descenders stay whole. */
 .pill.chip .pill-label {
   display: block;
   overflow: clip visible;
@@ -486,7 +486,7 @@ body.held *::after {
 
 .pill-label {
   display: inline-flex;
-  /* Clipped across while its width springs, never up or down: the roll travels there. */
+  /* Clipped across, never up or down: descenders stay whole. A morph lifts the clip while it runs (ui/motion.ts). */
   overflow: clip visible;
   white-space: nowrap;
   line-height: 16px;
@@ -499,14 +499,16 @@ body.held *::after {
   text-overflow: ellipsis;
 }
 
-/* The check takes no room until it comes in, then opens with the label's width. */
+/* The check takes no room until it comes in, then opens with the label's
+   width. It is drawn at the pill's end from the start, so it draws itself in
+   where it rests instead of sliding as its room opens. */
 .pill-mark {
   display: grid;
-  place-items: center;
+  place-items: center end;
   width: 0;
   height: 14px;
-  margin-left: -8px;
-  overflow: hidden;
+  /* Closed, it takes back the pill's gap: the label keeps the pill's full right padding. */
+  margin-left: -6px;
   opacity: 0;
   color: var(--text-success);
   transition:
@@ -532,30 +534,33 @@ body.held *::after {
 }
 
 /* Only the new words turn: the old ones keep their colour as they go. */
-.pill.failed .pill-label .roll-out {
+.pill.failed .pill-label .morph-out {
   color: var(--text);
 }
 
-/* It draws itself in as it opens. */
+/* It draws itself in as it opens. The path is 19.8 long: one dash covers it
+   and the gap after is longer, so no second dash shows at its tip, and the
+   dash starts a unit before the path, so its round cap isn't a dot there. */
 @media (prefers-reduced-motion: no-preference) {
   .pill.ok .pill-mark path {
-    stroke-dasharray: 18;
+    stroke-dasharray: 20 40;
     animation: draw-check 320ms cubic-bezier(.3,0,.2,1) 140ms backwards;
   }
 }
 
 @keyframes draw-check {
   from {
-    stroke-dashoffset: 18;
+    stroke-dashoffset: 21;
   }
   to {
     stroke-dashoffset: 0;
   }
 }
 
+/* Its room opens at once: it fades in once the label's old letters have gone (ui/motion.ts morphLabel). */
 @media (prefers-reduced-motion: reduce) {
   .pill-mark {
-    transition: opacity 180ms ease-out;
+    transition: opacity 180ms ease-out 90ms;
   }
 }
 
@@ -720,7 +725,7 @@ body.save .surface:not(.folded) {
   color: var(--text);
 }
 
-.roll-label {
+.morph-label {
   display: inline-flex;
   overflow: clip visible;
   white-space: nowrap;

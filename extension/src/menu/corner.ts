@@ -78,7 +78,7 @@ export interface FoldHost {
   /** Folds the offer into its pill: the pill, its label and tile, and when the fold has landed (menu/fold-view.ts). */
   fold(tile: HTMLElement | null, name: string): Folded
   land(ok: boolean): void
-  /** Only a failure: the label rolls to what went wrong. */
+  /** Only a failure: the label morphs to what went wrong. */
   settle(label: HTMLElement, text: string, ok: boolean): void
   /** The green check onto the tile's corner (menu/curtain-view.ts). */
   badge(tile: HTMLElement): void

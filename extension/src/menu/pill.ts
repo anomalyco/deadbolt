@@ -4,7 +4,7 @@
 import type { SurfaceMode } from "../messages"
 import { CHIP } from "../ui/curtain"
 import { h, icon } from "../ui/dom"
-import { animateTo, MENU_MOTION, reducedMotion, REDUCED_FADE, rollLabel, SHRINK_WAITS_MS, spring, timing } from "../ui/motion"
+import { animateTo, endMorph, MENU_MOTION, morphLabel, reducedMotion, REDUCED_FADE, SHRINK_WAITS_MS, spring, timing } from "../ui/motion"
 import { folding, host, MARK_ROOM, pillBox, placePill, whenWide } from "../ui/pill-frame"
 
 /** A pill's rim lighting as its fill lands, or fails: up quickly, then cooling. */
@@ -49,6 +49,8 @@ export function createPillController(p: PillHost) {
     { persistIsLabel = false, lead, check = true }: { persistIsLabel?: boolean; lead?: HTMLElement; check?: boolean } = {},
   ): HTMLElement {
     p.setMode("pill")
+    // "Saving…" may still be settling in the button: the label that travels is its plain text.
+    if (persistIsLabel && persist) endMorph(persist)
     const pill = h("div", { class: "pill waiting" })
     const label = persistIsLabel && persist ? h("span", { class: "pill-label" }) : h("span", { class: "pill-label" }, text)
     label.dataset.text = persistIsLabel && persist ? (persist.dataset.text ?? text) : text
@@ -137,7 +139,7 @@ export function createPillController(p: PillHost) {
   /**
    * The pill says how it went. The frame always holds the pill: growing, its
    * width leads (the new width goes to the content script first, and the label
-   * rolls, and the check comes in, once the frame has started toward it);
+   * morphs, and the check comes in, once the frame has started toward it);
    * shrinking, the label goes first and the frame follows on the same spring.
    */
   function settle(label: HTMLElement, text: string, ok: boolean) {
@@ -149,11 +151,13 @@ export function createPillController(p: PillHost) {
     const width = Math.ceil(pill.getBoundingClientRect().width + grow)
     const say = () => {
       const mark = pill.querySelector<HTMLElement>(".pill-mark")
+      // The check opens on the label's own width spring: the one narrows as
+      // the other opens, so the pill's width goes one way only.
       if (mark && !reducedMotion()) {
-        const { easing, duration } = spring(0.45)
+        const { easing, duration } = spring(MENU_MOTION.frameSize)
         mark.style.transition = `width ${duration}ms ${easing}, margin-left ${duration}ms ${easing}, opacity 200ms ease-out 120ms`
       }
-      rollLabel(label, text, { blur: false })
+      morphLabel(label, text)
       p.relax()
       pill.classList.toggle("ok", ok)
       pill.classList.toggle("failed", !ok)
@@ -166,7 +170,7 @@ export function createPillController(p: PillHost) {
     // The frame's width springs over .37 s from when the content script hears
     // of it, and the label's width on the same spring from then: the pill's
     // edge stays on the frame's (a beat behind, the frame's own rim showed
-    // past it). The words roll a beat after the width (rollLabel).
+    // past it). The words morph as the label's width starts (morphLabel).
     whenWide(width, say)
   }
 

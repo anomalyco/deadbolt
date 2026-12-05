@@ -7,7 +7,7 @@
 // One object: the frame never swaps for another. Its parent (content/inline.ts)
 // springs the frame to the size each mode asks for; inside, only the
 // surface's clip and radius change, what stays travels, what goes fades, and
-// labels roll. Every pick and button waits for the visibility guard and the
+// labels morph. Every pick and button waits for the visibility guard and the
 // dwell (see ui/dom.ts) before it does anything.
 
 
@@ -16,7 +16,7 @@ import { provider as providerOf } from "./signin"
 import type { Account } from "./protocol"
 import { avatar, confirmPick, Dwell, Entry, h, icon, send, watchVisibility } from "./ui/dom"
 import type { CurtainPlan, FoldPlan } from "./ui/curtain"
-import { animateTo, epochNow, MENU_MOTION, reducedMotion, ROLL_CSS, spring, Spring, timing } from "./ui/motion"
+import { animateTo, epochNow, MENU_MOTION, MORPH_CSS, reducedMotion, spring, Spring, timing } from "./ui/motion"
 import { iconKey, onIconSettings, type StoredIcon } from "./ui/icon-store"
 import { chipLabelMax, onFold, pillBox, placePill, setPillGeometry } from "./ui/pill-frame"
 import { ringIfSlow } from "./ui/ring"
@@ -161,7 +161,7 @@ const FILLED_RESTS_MS = 700
 /** How long narrowing's row animations run: the dwell starts again after. */
 const NARROW_SETTLES_MS = 480
 
-document.head.append(h("style", {}, ROLL_CSS))
+document.head.append(h("style", {}, MORPH_CSS))
 
 /** The surface is done: the content script fades it out (or, `travel`, sends it to the toolbar button). */
 const done = (travel = false) => port?.postMessage({ type: "db:surface-done", travel })

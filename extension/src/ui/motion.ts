@@ -34,8 +34,8 @@ export function spring(duration: number, bounce = 0): { easing: string; duration
 
 /**
  * The inline menu's springs, in seconds (bounce 0), by what moves: the list
- * (menu.ts) and the frame around it (content/inline.ts). Labels roll as
- * everywhere else (rollLabel). What the user moves, the highlight under a key
+ * (menu.ts) and the frame around it (content/inline.ts). Labels morph as
+ * everywhere else (morphLabel). What the user moves, the highlight under a key
  * or the pointer, moves at once and isn't here.
  */
 export const MENU_MOTION = {
@@ -262,83 +262,253 @@ export class Spring {
   }
 }
 
-/** How long a shrinking label's width waits for its old word to start going (rollLabel). */
-export const SHRINK_WAITS_MS = 120
+/** A label's text morph, in seconds: what goes is gone in its first quarter, before anything new shows. */
+const MORPH = 0.38
+const MORPH_OUT_MS = 95
+/** A growing label's old letters take a little longer, so its width is most of the way there before new ones show. */
+const MORPH_OUT_GROWING_MS = 133
+/** How long a shrinking pill's frame waits for its label: the old letters are gone by then, so the frame's edge never cuts one. */
+export const SHRINK_WAITS_MS = MORPH_OUT_MS
+/** How far past a growing label's edge new letters show, fading: its width catches up under them. */
+const FEATHER = 6
 
-/**
- * Rolls a label to new text: the letters both words start with stay still
- * and only the rest rolls up, while the label's width springs ahead of the
- * roll. `el` holds the label and nothing else. Returns how much wider the
- * label ends up, for a container that sizes itself around it.
- */
-export function rollLabel(el: HTMLElement, text: string, { blur = true }: { blur?: boolean } = {}): number {
-  const current = el.dataset.text ?? el.textContent ?? ""
-  if (current === text) return 0
-  el.dataset.text = text
-  if (reducedMotion() || typeof el.animate !== "function" || !el.isConnected) {
-    el.replaceChildren(rollParts(text, "", ""))
-    if (el.isConnected && typeof el.animate === "function") el.animate([{ opacity: 0.2 }, { opacity: 1 }], REDUCED_FADE)
-    return 0
-  }
-  let same = 0
-  while (same < current.length && same < text.length && current[same] === text[same]) same++
-  // Roll whole words when they share only a letter or two.
-  if (same < 3) same = 0
-  const before = el.getBoundingClientRect().width
-  // A roll still under way: carry on from its current width, measured above.
-  for (const a of el.getAnimations()) a.cancel()
-  el.style.width = ""
-  const old = current.slice(same)
-  el.replaceChildren(rollParts(text, old, text.slice(same), same))
-  const after = el.getBoundingClientRect().width
-  // Width leads a growing label: a slightly shorter spring than the roll. A
-  // shrinking one waits a beat, so the old word lifts and fades before its
-  // end is cut at the side. Widths are measured as drawn, and a chip on a
-  // short field is drawn scaled: the animation sets layout px, so it scales
-  // them back before it writes them, by the new text's drawn width over its
-  // laid-out one (the old text's over the new one's grew a label twice as far).
-  if (Math.abs(after - before) > 0.5) {
-    const k = after / Number.parseFloat(getComputedStyle(el).width) || 1
-    const anim = el.animate([{ width: `${before / k}px` }, { width: `${after / k}px` }], { ...spring(0.37), delay: after < before ? SHRINK_WAITS_MS : 0, fill: "backwards" })
-    anim.finished.then(() => anim.cancel(), () => {})
-  }
-  // A growing label lets its width get a head start, so the new word is
-  // never readable while it's still cut off at the side.
-  // No window clips the roll: a hard edge slices the letters mid-move and
-  // cuts descenders off the moment it starts. Each part travels under half a
-  // line and fades (blurring too, outside the in-page pill) out of the way instead.
-  const roll = { ...spring(0.45), delay: after > before + 0.5 ? 100 : 0 }
-  const out = el.querySelector<HTMLElement>(".roll-out")
-  const into = el.querySelector<HTMLElement>(".roll-in")
-  const soft = (px: number) => (blur ? { filter: `blur(${px}px)` } : {})
-  out?.animate([{ transform: "translateY(0)", opacity: 1, ...soft(0) }, { transform: "translateY(-45%)", opacity: 0, ...soft(2) }], { ...roll, fill: "both" }).finished.then(() => out.remove(), () => {})
-  into?.animate([{ transform: "translateY(45%)", opacity: 0, ...soft(2) }, { transform: "translateY(0)", opacity: 1, ...soft(0) }], { ...roll, fill: "backwards" })
-  return after - before
+const graphemes = (s: string): string[] =>
+  typeof Intl.Segmenter === "function" ? Array.from(new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(s), (g) => g.segment) : Array.from(s)
+
+/** A stretch of a morph: letters that stay (`keep`), come (`in`) or go (`out`), by index into the old and new letters. */
+export interface MorphRun {
+  kind: "keep" | "in" | "out"
+  from: number
+  to: number
+  n: number
 }
 
-function rollParts(text: string, old: string, fresh: string, same = text.length - fresh.length): DocumentFragment {
-  const f = document.createDocumentFragment()
+/**
+ * How one text becomes another: the longest run of letters both share stay,
+ * each gap between them goes and comes. Lone shared letters don't count
+ * (they'd fly across the word), and words that share less than three, or
+ * swap six letters or more at once, change whole.
+ */
+export function morphPlan(a: string[], b: string[]): { whole: boolean; runs: MorphRun[] } {
+  const n = a.length
+  const m = b.length
+  const lcs = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1))
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) lcs[i]![j] = a[i] === b[j] ? lcs[i + 1]![j + 1]! + 1 : Math.max(lcs[i + 1]![j]!, lcs[i]![j + 1]!)
+  const kept: MorphRun[] = []
+  for (let i = 0, j = 0; i < n && j < m; ) {
+    if (a[i] === b[j]) {
+      const last = kept.at(-1)
+      if (last && last.from + last.n === i && last.to + last.n === j) last.n++
+      else kept.push({ kind: "keep", from: i, to: j, n: 1 })
+      i++
+      j++
+    } else if (lcs[i + 1]![j]! >= lcs[i]![j + 1]!) i++
+    else j++
+  }
+  const keep = kept.filter((r) => r.n >= 2)
+  const runs: MorphRun[] = []
+  let i = 0
+  let j = 0
+  for (const k of [...keep, { kind: "keep" as const, from: n, to: m, n: 0 }]) {
+    if (k.from > i) runs.push({ kind: "out", from: i, to: j, n: k.from - i })
+    if (k.to > j) runs.push({ kind: "in", from: k.from, to: j, n: k.to - j })
+    if (k.n) runs.push(k)
+    i = k.from + k.n
+    j = k.to + k.n
+  }
+  const same = keep.reduce((t, r) => t + r.n, 0)
+  const whole = same < 3 || runs.some((r) => r.kind !== "keep" && r.n >= 6)
+  if (!whole) return { whole, runs }
+  return { whole, runs: [...(n ? [{ kind: "out" as const, from: 0, to: 0, n }] : []), ...(m ? [{ kind: "in" as const, from: 0, to: 0, n: m }] : [])] }
+}
+
+/** Letters as drawn: where each starts, in the label's layout px, and how they show. */
+interface Piece {
+  span: HTMLElement | null
+  from: number
+  n: number
+  /** Each letter's left edge, and the last one's right. */
+  xs: number[]
+  opacity: number
+  scale: number
+}
+
+interface Morph {
+  pieces: Piece[]
+  exits: Set<HTMLElement>
+}
+
+const morphs = new WeakMap<HTMLElement, Morph>()
+
+/** Each letter's left edge in `node`, and the last one's right, from `box`'s left in layout px; and whether they wrap. */
+function measure(node: Text, gs: string[], box: DOMRect, k: number): { xs: number[]; wraps: boolean } {
+  const range = document.createRange()
+  const xs: number[] = []
+  let off = 0
+  let top: number | null = null
+  let wraps = false
+  let right = 0
+  for (const g of gs) {
+    range.setStart(node, off)
+    range.setEnd(node, off + g.length)
+    const r = range.getBoundingClientRect()
+    xs.push((r.left - box.left) / k)
+    right = (r.right - box.left) / k
+    top ??= r.top
+    if (Math.abs(r.top - top) > 2) wraps = true
+    off += g.length
+  }
+  xs.push(right)
+  return { xs, wraps }
+}
+
+/** The morph under way, if any, ends where it was going: the label is its text again. */
+export function endMorph(el: HTMLElement) {
+  if (morphs.has(el)) rest(el, el.dataset.text ?? el.textContent ?? "")
+}
+
+function rest(el: HTMLElement, text: string) {
+  morphs.delete(el)
+  delete el.dataset.morph
+  el.textContent = text
+}
+
+/**
+ * Morphs a label to new text, after Torph: letters both texts share stay
+ * and glide to their new place, letters that go fade and shrink a little in
+ * the first quarter of the morph, and only then do new ones fade and grow
+ * in, so old and new never show in the same place at once. Nothing slides
+ * up or down and no edge cuts a letter: old letters are gone before a
+ * shrinking label's width moves, and new ones past a growing label's edge
+ * fade there. At rest the label is its plain text; while it moves, a
+ * transparent copy of the new text lays it out and is what a screen reader
+ * reads. `el` holds the label and nothing else.
+ */
+export function morphLabel(el: HTMLElement, text: string) {
+  const current = el.dataset.text ?? el.textContent ?? ""
+  if (current === text) return
+  el.dataset.text = text
+  if (typeof el.animate !== "function" || !el.isConnected || typeof document.createRange !== "function") return rest(el, text)
+  const reduced = reducedMotion()
+  const a = graphemes(current)
+  const b = graphemes(text)
+  const box = el.getBoundingClientRect()
+  // Drawn px per layout px: a chip on a short field is drawn scaled.
+  const k = box.width / el.offsetWidth || 1
+  const was = morphs.get(el)
+  // Where the old letters are now: mid-morph, as they're drawn this frame.
+  let pieces: Piece[]
+  let whole = false
+  if (was) {
+    pieces = was.pieces.map((p) => {
+      const r = p.span!.getBoundingClientRect()
+      const scale = r.width / (p.span!.offsetWidth * k) || 1
+      const x = (r.left - box.left) / k
+      return { span: null, from: p.from, n: p.n, xs: p.xs.map((o) => x + (o - p.xs[0]!) * scale), opacity: Number(getComputedStyle(p.span!).opacity), scale }
+    })
+    for (const p of was.pieces) for (const anim of p.span!.getAnimations()) anim.cancel()
+  } else {
+    if (!(el.childNodes.length === 1 && el.firstChild instanceof Text)) el.textContent = current
+    const old = el.firstChild instanceof Text ? measure(el.firstChild, a, box, k) : { xs: [0], wraps: false }
+    whole = old.wraps || old.xs.at(-1)! > el.clientWidth + 0.5
+    pieces = [{ span: null, from: 0, n: a.length, xs: old.xs, opacity: 1, scale: 1 }]
+  }
+  const oldWidth = box.width / k
+  for (const anim of el.getAnimations()) anim.cancel()
+  el.style.width = ""
+  const { whiteSpace } = getComputedStyle(el)
   const span = (cls: string, t: string) => {
     const s = document.createElement("span")
     s.className = cls
     s.textContent = t
+    s.setAttribute("aria-hidden", "true")
     return s
   }
-  if (!old && !fresh) {
-    f.append(span("roll-still", text))
-    return f
+  const ghost = span("morph-ghost", text)
+  ghost.removeAttribute("aria-hidden")
+  const layer = span("morph-layer", "")
+  const exits = new Set([...(was?.exits ?? [])].filter((x) => x.isConnected))
+  el.dataset.morph = ""
+  el.replaceChildren(ghost, layer, ...exits)
+  const after = el.getBoundingClientRect()
+  const fresh = measure(ghost.firstChild as Text, b, after, k)
+  const newWidth = after.width / k
+  // A label that wraps or ends in an ellipsis, before or after, changes whole.
+  if (fresh.wraps || fresh.xs.at(-1)! > newWidth + 0.5) whole = true
+  const plan = morphPlan(whole ? [] : a, whole ? [] : b)
+  whole ||= plan.whole
+  const runs: MorphRun[] = whole
+    ? [...(a.length ? [{ kind: "out" as const, from: 0, to: 0, n: a.length }] : []), ...(b.length ? [{ kind: "in" as const, from: 0, to: 0, n: b.length }] : [])]
+    : plan.runs
+  // A whole word lays out as the label does: its width, wrap and ellipsis.
+  const asLabel = (s: HTMLElement, width: number) => {
+    Object.assign(s.style, { width: `${width}px`, whiteSpace: whiteSpace })
+    if (s.scrollWidth > width + 1) Object.assign(s.style, { overflow: "clip visible", textOverflow: "ellipsis" })
   }
-  // The rolling parts are only seen; a screen reader reads the label whole
-  // from a copy of its own (split around the window, it would read "Delet e").
-  const still = span("roll-still", text.slice(0, same))
-  const win = span("roll-window", "")
-  win.append(span("roll-in", fresh))
-  if (old) win.append(span("roll-out", old))
-  still.setAttribute("aria-hidden", "true")
-  win.setAttribute("aria-hidden", "true")
-  f.append(still, win, span("roll-text", text))
-  return f
+  // An old stretch cut where the pieces it was drawn in meet.
+  const cut = (from: number, n: number) =>
+    pieces.flatMap((p) => {
+      const lo = Math.max(from, p.from)
+      const hi = Math.min(from + n, p.from + p.n)
+      return hi > lo ? [{ p, lo, hi }] : []
+    })
+  const out = reduced ? REDUCED_FADE.duration / 2 : newWidth > oldWidth + 0.5 ? MORPH_OUT_GROWING_MS : MORPH_OUT_MS
+  const glide = reduced ? REDUCED_FADE : spring(MORPH)
+  const anims: Animation[] = []
+  const next: Piece[] = []
+  // Scaled about its centre, a span's drawn left is this far right of its layout left.
+  const inset = (s: HTMLElement, scale: number) => (s.offsetWidth * (1 - scale)) / 2
+  for (const run of runs) {
+    if (run.kind === "out") {
+      for (const { p, lo, hi } of cut(run.from, run.n)) {
+        const s = span("morph-out", a.slice(lo, hi).join(""))
+        el.append(s)
+        if (whole && !was) asLabel(s, oldWidth)
+        s.style.left = `${p.xs[lo - p.from]! - inset(s, p.scale)}px`
+        const shrink = reduced ? {} : { scale: String(p.scale * (whole ? 0.92 : 0.94)) }
+        const anim = s.animate([{ opacity: p.opacity, ...(reduced ? {} : { scale: String(p.scale) }) }, { opacity: 0, ...shrink }], { duration: out, easing: "linear", fill: "forwards" })
+        anim.finished.then(() => (s.remove(), exits.delete(s)), () => {})
+        exits.add(s)
+        anims.push(anim)
+      }
+    } else if (run.kind === "keep") {
+      let j = run.to
+      for (const { p, lo, hi } of cut(run.from, run.n)) {
+        const n = hi - lo
+        const s = span("morph-run", b.slice(j, j + n).join(""))
+        layer.append(s)
+        s.style.left = `${fresh.xs[j]}px`
+        const dx = p.xs[lo - p.from]! - fresh.xs[j]! - inset(s, p.scale)
+        if (Math.abs(dx) > 0.01 || p.opacity < 1 || p.scale !== 1) {
+          const from = reduced ? { opacity: p.opacity } : { translate: `${dx}px 0`, opacity: p.opacity, scale: String(p.scale) }
+          const to = reduced ? { opacity: 1 } : { translate: "0px 0", opacity: 1, scale: "1" }
+          anims.push(s.animate([from, to], glide))
+        }
+        next.push({ span: s, from: j, n, xs: fresh.xs.slice(j, j + n + 1), opacity: 1, scale: 1 })
+        j += n
+      }
+    } else {
+      const s = span("morph-run", b.slice(run.to, run.to + run.n).join(""))
+      layer.append(s)
+      if (whole) asLabel(s, newWidth)
+      s.style.left = `${whole ? 0 : fresh.xs[run.to]}px`
+      anims.push(s.animate([{ opacity: 0 }, { opacity: 1 }], { duration: reduced ? REDUCED_FADE.duration : MORPH * 1000 * 0.45, delay: out, easing: "linear", fill: "backwards" }))
+      if (!reduced) anims.push(s.animate([{ scale: whole ? "0.95" : "0.94" }, { scale: "1" }], { ...glide, delay: out, fill: "backwards" }))
+      next.push({ span: s, from: run.to, n: run.n, xs: fresh.xs.slice(run.to, run.to + run.n + 1), opacity: 1, scale: 1 })
+    }
+  }
+  // The label's width springs from the old text's to the new, at once
+  // either way: going letters stay where they were drawn, outside its box
+  // and unclipped. The animation sets layout px: drawn widths are scaled back by k.
+  if (!reduced && Math.abs(newWidth - oldWidth) > 0.5) {
+    const anim = el.animate([{ width: `${oldWidth}px` }, { width: `${newWidth}px` }], spring(0.37))
+    anim.finished.then(() => anim.cancel(), () => {})
+    anims.push(anim)
+  }
+  const morph = { pieces: next, exits }
+  morphs.set(el, morph)
+  Promise.all(anims.map((x) => x.finished)).then(() => morphs.get(el) === morph && rest(el, text), () => {})
 }
 
-/** The styles rollLabel needs, for pages that use it. */
-export const ROLL_CSS = `.roll-text{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}.roll-still{white-space:pre}.roll-window{position:relative;display:inline-block;height:1lh;vertical-align:bottom;white-space:pre}.roll-in{display:inline-block}.roll-out{position:absolute;left:0;top:0}`
+/** The styles morphLabel needs, for pages that use it. */
+export const MORPH_CSS = `[data-morph]{position:relative;overflow:visible!important}.morph-ghost{color:transparent}.morph-layer{position:absolute;left:0;top:0;bottom:0;width:calc(100% + ${FEATHER}px);pointer-events:none;mask-image:linear-gradient(to right,#000 calc(100% - ${FEATHER}px),#0000)}.morph-run,.morph-out{position:absolute;top:0;white-space:pre;pointer-events:none}`

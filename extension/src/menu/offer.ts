@@ -2,7 +2,7 @@
 
 import type { ChooseReply, MenuLoadReply, OfferChoice, SurfaceMode, ToBackground } from "../messages"
 import { h, ICONS, svg, type Dwell, type Entry } from "../ui/dom"
-import { rollLabel } from "../ui/motion"
+import { morphLabel } from "../ui/motion"
 import { offerTitle } from "../ui/offer"
 
 /** How long the save offer stays in the page before it leaves the offer to the toolbar. */
@@ -96,7 +96,7 @@ export function renderOffer(o: OfferHost, offer: Extract<MenuLoadReply, { kind: 
   const status = h("p", { class: "offer-status" })
   // An update says so on its button.
   const primary = offer.update ? "Update" : "Save"
-  const saveLabel = h("span", { class: "roll-label" }, primary)
+  const saveLabel = h("span", { class: "morph-label" }, primary)
   saveLabel.dataset.text = primary
   const save = h("button", { class: "btn primary", type: "button" }, saveLabel)
   const later = h("button", { class: "btn", type: "button" }, "Not now")
@@ -255,7 +255,7 @@ export function renderOffer(o: OfferHost, offer: Extract<MenuLoadReply, { kind: 
 
   const say = (text: string) => {
     status.hidden = !text
-    if (text) rollLabel(status, text)
+    if (text) morphLabel(status, text)
     o.announce(text)
   }
   say("")
@@ -281,19 +281,19 @@ export function renderOffer(o: OfferHost, offer: Extract<MenuLoadReply, { kind: 
       return say("This offer is covered. Nothing was saved.")
     }
     document.body.classList.remove("held")
-    // "Saving…" rolls in the button itself, and stays long enough to read.
+    // "Saving…" morphs in the button itself, and stays long enough to read.
     const shownAt = performance.now()
     const saving = choice === "save" || choice === "new"
     if (saving) {
       document.body.classList.add("busy")
-      rollLabel(saveLabel, "Saving…")
+      morphLabel(saveLabel, "Saving…")
     }
     const reply = await o.send<ChooseReply>({ type: "db:surface-choose", token: o.token(), choice })
     if (!saving) return o.leaveLikeSave()
     if (reply?.ok) {
       await new Promise((r) => setTimeout(r, Math.max(0, SAVING_READS_MS - (performance.now() - shownAt))))
       const label = o.fold(saveLabel, "Saving…", { persistIsLabel: true, lead: mark })
-      // Once the pill has its place, its label rolls on to the result: "Saved"
+      // Once the pill has its place, its label morphs on to the result: "Saved"
       // for a new login and an update alike, so the pill is the same either way.
       return void setTimeout(() => {
         o.settle(label, "Saved", true)
@@ -306,7 +306,7 @@ export function renderOffer(o: OfferHost, offer: Extract<MenuLoadReply, { kind: 
     o.setBusy(false)
     o.relax()
     document.body.classList.remove("busy")
-    rollLabel(saveLabel, primary)
+    morphLabel(saveLabel, primary)
     shape("open")
     say(reply.message)
     rearm()
