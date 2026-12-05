@@ -400,6 +400,9 @@ pub async fn status(
             "locked"
         }
     );
+    if !status.relays.is_empty() {
+        println!("relays: {}", status.relays.join(", "));
+    }
     for state in &states {
         println!("{}", state_line(state));
         for reason in &state.parked {

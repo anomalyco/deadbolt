@@ -976,6 +976,7 @@ fn locked(paths: &Paths, touch_id_ready: bool) -> Message {
             update: None,
             telemetry_endpoint: None,
             telemetry_dropped: 0,
+            relays: Vec::new(),
         })),
     }
 }

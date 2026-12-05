@@ -7,6 +7,7 @@ use crate::lock;
 use crate::protocol::FieldInput;
 use crate::protocol::PROTOCOL_VERSION;
 use crate::protocol::Request;
+use deadbolt_net::NodeConfig;
 use tokio::io::{AsyncReadExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::task::JoinSet;

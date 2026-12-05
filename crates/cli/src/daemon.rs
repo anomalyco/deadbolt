@@ -49,7 +49,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use deadbolt_client::telemetry;
 use deadbolt_core::DeviceId;
 use deadbolt_engine::{autofill, fail, generate, items};
-use deadbolt_net::{Membership, Node, NodeConfig, PeerId};
+use deadbolt_net::{Membership, Node, PeerId};
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
@@ -243,6 +243,7 @@ type BiometricUnsealHook = Arc<
 pub struct Daemon {
     paths: Paths,
     local_net: bool,
+    relays: deadbolt_net::Relays,
     kdf: crate::disk::KdfParams,
     session: Mutex<Option<Session>>,
     /// Hands each opened session its own epoch, never reused, so an event
@@ -309,7 +310,17 @@ pub struct Daemon {
 }
 
 impl Daemon {
+    #[cfg(test)]
     fn new(paths: Paths, local_net: bool, kdf: crate::disk::KdfParams) -> Arc<Daemon> {
+        Self::with_relays(paths, local_net, deadbolt_net::Relays::N0, kdf)
+    }
+
+    fn with_relays(
+        paths: Paths,
+        local_net: bool,
+        relays: deadbolt_net::Relays,
+        kdf: crate::disk::KdfParams,
+    ) -> Arc<Daemon> {
         let initial_slot = biometric::read_token_meta(&paths.data);
         let reset = biometric::was_reset(&paths.touch_id_reset());
         if initial_slot.is_some() && reset {
@@ -320,6 +331,7 @@ impl Daemon {
         Arc::new(Daemon {
             paths,
             local_net,
+            relays,
             kdf,
             session: Mutex::default(),
             session_epochs: AtomicU64::new(0),
@@ -1274,11 +1286,7 @@ impl Daemon {
         loaded.ensure_usable()?;
         let timeout = self.requested_timeout(timeout_secs)?;
         let secret = loaded.node_key();
-        let config = if self.local_net {
-            NodeConfig::local_only(secret)
-        } else {
-            NodeConfig::new(secret)
-        };
+        let config = crate::config::build_node_config(secret, self.local_net, &self.relays);
         let members = self.members.clone();
         let gate: Arc<dyn Membership> = Arc::new(move |id: &[u8; 32]| {
             members

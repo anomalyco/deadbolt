@@ -257,6 +257,10 @@ impl Daemon {
             update: lock(&self.update).clone(),
             telemetry_endpoint: telemetry::active_endpoint().map(|to| to.to_string()),
             telemetry_dropped: telemetry::dropped(),
+            relays: match &self.relays {
+                deadbolt_net::Relays::Custom(urls) => urls.clone(),
+                deadbolt_net::Relays::N0 | deadbolt_net::Relays::Disabled => Vec::new(),
+            },
         }
     }
 
