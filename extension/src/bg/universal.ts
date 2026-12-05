@@ -6,6 +6,7 @@ import type { Account } from "../protocol"
 import { Autofill, oneRowEach, resizeMessage } from "./autofill"
 import type { VaultBackend } from "./backend"
 import { menuFrameOf, sendToFrame, targetFor, topTarget, type FrameTarget } from "./frames"
+import { pageOf } from "./pages"
 import { hostHash } from "./site-icons"
 import { siteOf } from "./site"
 
@@ -14,13 +15,23 @@ interface Offer extends FrameTarget {
   accounts: Account[]
   /** The known providers whose buttons the page showed (see providerAccounts). */
   providers: string[]
+  /** The page it was offered on: its URL less any #fragment (see pageOf). */
+  page: string
   menuDocumentId?: string
   picked?: boolean
   cancelled?: boolean
 }
-interface Memory { signedIn?: number }
+interface Memory {
+  signedIn?: number
+  /** A site's provider buttons as first probed (see allowedProviders). */
+  probedProviders?: { ids: string[]; until: number }
+}
 /** An offer's authority lasts this long between renewals (see UniversalSignIn.token). */
 const OFFER_MS = 60_000
+/** How long a site's first set of provider buttons is the most it may ask about (see allowedProviders). */
+const PROVIDERS_PINNED_MS = 10 * 60_000
+/** At most this many tabs' page loads are remembered as offered. */
+const MAX_OFFERED = 500
 
 /** The corner offer, with "Offer to sign in" on. */
 export class UniversalSignIn {
@@ -30,18 +41,24 @@ export class UniversalSignIn {
   /** Pages (by what of a sign-in they show, URL included, see content.ts) that got no offer: not probed again until the vault changes, or ten minutes. */
   private nothing = new Map<string, number>()
   /**
-   * The documents (page loads) that have had an offer: one each, however it
-   * went (put away, picked, or closed). A reload, or another page, is a new
-   * document and may get one again.
+   * Each tab's page load that has had an offer (offerKey): one each, however
+   * it went (put away, picked, or closed by the page). A reload, a page back
+   * from the back/forward cache (navigated), or an app's move to another path
+   * or query is a new page load and may get one again; a #fragment or a
+   * re-render of the same URL is not. An offer closed under the person (lock,
+   * the setting going off) gives its page load back (closeAll).
    */
-  private offered = new Set<string>()
+  private offered = new Map<number, string>()
   private on?: Promise<boolean>
   constructor(private host: VaultBackend, private autofill: Autofill, private occupied: (tab: number) => boolean, private providers: ProviderChain) {
     host.onChange((status) => { this.lists.clear(); this.nothing.clear(); if (status.state !== "ready") void this.closeAll() })
     chrome.storage.onChanged?.addListener((changes, area) => {
       if (area !== "local" || !(SIGNIN_SETTING in changes)) return
       this.on = undefined
-      if (!signInOn(changes[SIGNIN_SETTING].newValue)) void this.closeAll()
+      if (!signInOn(changes[SIGNIN_SETTING].newValue)) {
+        this.offered.clear()
+        void this.closeAll()
+      }
     })
   }
 
@@ -67,13 +84,21 @@ export class UniversalSignIn {
     const key = await this.key(origin)
     return (await chrome.storage.session.get(key))[key] ?? {}
   }
-  private async remember(origin: string, change: Memory) {
+  /** Writes one at a time: two read-modify-writes of the same entry never lose either change. */
+  private memoryWrites = Promise.resolve()
+  private remember(origin: string, change: Memory) {
+    const write = this.memoryWrites.then(() => this.writeMemory(origin, change))
+    this.memoryWrites = write.catch(() => {})
+    return write
+  }
+  private async writeMemory(origin: string, change: Memory) {
     const key = await this.key(origin)
     await chrome.storage.session.set({ [key]: { ...await this.memory(origin), ...change } })
     const all = await chrome.storage.session.get(null)
     const entries = Object.entries(all).filter(([k]) => k.startsWith("signin-memory:")) as Array<[string, Memory]>
-    entries.sort((a, b) => (b[1].signedIn ?? 0) - (a[1].signedIn ?? 0))
-    const old = entries.filter(([, v], i) => i >= 100 || (v.signedIn ?? 0) + SIGNED_IN_MS < Date.now()).map(([k]) => k)
+    const lasts = (v: Memory) => Math.max((v.signedIn ?? 0) + SIGNED_IN_MS, v.probedProviders?.until ?? 0)
+    entries.sort((a, b) => lasts(b[1]) - lasts(a[1]))
+    const old = entries.filter(([, v], i) => i >= 100 || lasts(v) < Date.now()).map(([k]) => k)
     if (old.length) await chrome.storage.session.remove(old)
   }
 
@@ -153,6 +178,11 @@ export class UniversalSignIn {
     this.nothing.set(signal, Date.now() + 10 * 60_000)
   }
   private open(tabId: number) { return [...this.offers.values()].some((o) => o.tabId === tabId) }
+  private remembered(tabId: number, key: string) {
+    this.offered.delete(tabId)
+    if (this.offered.size >= MAX_OFFERED) this.offered.delete(this.offered.keys().next().value!)
+    this.offered.set(tabId, key)
+  }
   /** Picks on their way (a fresh probe, a chain or a sign-in started): a reload waits for them (bg/reload.ts). */
   private picking = 0
   /** Whether an offer waits on the user, or a pick is in flight: a reload waits for it (bg/reload.ts). */
@@ -181,9 +211,22 @@ export class UniversalSignIn {
     const target = await targetFor(sender)
     const shown = typeof signal === "string" && signal.length <= 4096 ? signal : undefined
     if (shown && (this.nothing.get(shown) ?? 0) > Date.now()) return
+    if (!target || target.frameId !== 0) return
+    const page = pageOf(sender.url ?? target.origin)
+    const key = offerKey(target.documentId, page)
+    // A page load the browser hasn't told of yet (an app's move can be
+    // reported after its own first check, see navigated): the one before it
+    // is done. Another document counts only if it is the tab's current one,
+    // so a late word from one unloading never ends its successor's offer.
+    const before = this.offered.get(target.tabId)
+    if (before !== undefined && before !== key) {
+      if (before.startsWith(`${target.documentId}\n`)) await this.navigated(target.tabId, page)
+      else if ((await chrome.webNavigation.getFrame({ tabId: target.tabId, frameId: 0 }).catch(() => null))?.documentId === target.documentId) await this.navigated(target.tabId)
+      else return
+    }
     // Cheapest first. An open offer stays until navigation, pick, dismissal,
     // lock or the setting going off; it is never re-probed, and its page load gets no other.
-    if (!target || target.frameId !== 0 || this.open(target.tabId) || this.offered.has(target.documentId)) return
+    if (this.open(target.tabId) || this.offered.get(target.tabId) === key) return
     if (this.checking.has(target.tabId) || this.host.status.state !== "ready" || this.occupied(target.tabId) || this.providers.active(target.tabId)) return "retry"
     this.checking.add(target.tabId)
     try {
@@ -200,19 +243,75 @@ export class UniversalSignIn {
       if (authState(facts) !== "signed-out" || !facts.action) return none()
       if (this.open(target.tabId)) return
       // The site's own logins first, then the person's provider accounts for its provider buttons; at most 50.
-      const providers = cleanProviders(facts.providers)
+      const providers = await this.allowedProviders(target.origin, facts.providers)
       // A provider account the site isn't linked to never stands in for one of the site's logins: both rows show.
       const accounts = [...oneRowEach(own, target.origin), ...(await this.providerAccounts(providers, own, target.origin))].slice(0, 50)
       if (!accounts.length) return none()
-      if (this.open(target.tabId) || this.offered.has(target.documentId)) return
+      if (this.open(target.tabId) || this.offered.get(target.tabId) === key) return
       if (!await this.enabled() || this.host.status.state !== "ready" || this.quiet(await this.memory(target.origin))) return
       const token = crypto.randomUUID()
-      this.offers.set(token, { ...target, at: Date.now(), accounts, providers })
-      if (await sendToFrame(target, { type: "db:signin-offer", token })) {
-        if (this.offered.size >= 200) this.offered.delete(this.offered.values().next().value!)
-        this.offered.add(target.documentId)
-      } else this.offers.delete(token)
+      this.offers.set(token, { ...target, page, at: Date.now(), accounts, providers })
+      if (await sendToFrame(target, { type: "db:signin-offer", token })) this.remembered(target.tabId, key)
+      else this.offers.delete(token)
     } finally { this.checking.delete(target.tabId) }
+  }
+
+  /**
+   * The most of a site's provider buttons it may ask about: those its pages
+   * first showed, for ten minutes, across every origin of the site. A page
+   * that rotated its buttons (or its subdomains) through every provider could
+   * otherwise learn, from whether an offer came, which ones the vault holds
+   * an account at. Concurrent checks for one site share one turn.
+   */
+  private providerTurns = new Map<string, Promise<string[]>>()
+  private async allowedProviders(origin: string, raw: unknown): Promise<string[]> {
+    const ids = cleanProviders(raw)
+    if (!ids.length) return ids
+    const site = `providers:${siteOf(new URL(origin).hostname) ?? origin}`
+    let turn = this.providerTurns.get(site)
+    if (!turn) {
+      turn = (async () => {
+        const prior = (await this.memory(site)).probedProviders
+        if (prior && prior.until > Date.now()) return prior.ids
+        await this.remember(site, { probedProviders: { ids, until: Date.now() + PROVIDERS_PINNED_MS } })
+        return ids
+      })()
+      this.providerTurns.set(site, turn)
+    }
+    try {
+      const allowed = await turn
+      return ids.filter((id) => allowed.includes(id))
+    } finally {
+      if (this.providerTurns.get(site) === turn) this.providerTurns.delete(site)
+    }
+  }
+
+  /**
+   * The tab's top page moved. With no `url`, a document committed (a load,
+   * a reload, or a page back from the back/forward cache, which keeps its
+   * document): whatever was offered is done, and the page may be offered
+   * again. With `url`, an app moved without loading (history.pushState):
+   * only a move to another path or query is a new page, and an offer a
+   * quicker check already opened for that page stays.
+   */
+  async navigated(tabId: number, url?: string) {
+    if (url === undefined) {
+      this.offered.delete(tabId)
+      return this.closeTab(tabId)
+    }
+    const page = pageOf(url)
+    const offered = this.offered.get(tabId)
+    if (offered !== undefined && offered.slice(offered.indexOf("\n") + 1) !== page) this.offered.delete(tabId)
+    for (const [token, o] of this.offers) if (o.tabId === tabId && o.page !== page) {
+      this.offers.delete(token)
+      await sendToFrame(o, { type: "db:close-menu", token })
+    }
+  }
+
+  /** The tab closed: nothing of it is kept. */
+  forgetTab(tabId: number) {
+    this.offered.delete(tabId)
+    void this.closeTab(tabId)
   }
 
   owns(token: string) { return this.offers.has(token) }
@@ -337,12 +436,17 @@ export class UniversalSignIn {
   }
   private async closeAll() {
     for (const o of this.offers.values()) {
+      // Put away under the person, not by them: its page load may be offered again.
+      if (!o.picked && !o.cancelled) this.offered.delete(o.tabId)
       o.cancelled = true
       this.providers.stop(o.tabId)
       await this.closeTab(o.tabId)
     }
   }
 }
+
+/** A tab's page load, as offered: its document, and its URL less any #fragment. */
+const offerKey = (documentId: string, page: string) => `${documentId}\n${page}`
 
 /** A content script's provider ids, kept to known providers with sign-in hosts. */
 function cleanProviders(raw: unknown): string[] {

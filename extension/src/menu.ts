@@ -416,7 +416,6 @@ function press(el: HTMLElement) {
   // Nothing in the frame animates while the press is checked: running
   // animations pause the visibility readings the check relies on.
   for (const a of surface.getAnimations()) a.cancel()
-  for (const a of siteEl.getAnimations?.({ subtree: true }) ?? []) a.finish()
   document.body.classList.add("held")
   el.classList.add("pressed")
   if (el.classList.contains("row")) highlightEl.classList.add("pressing")

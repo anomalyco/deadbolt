@@ -5,24 +5,30 @@ import { Passkeys } from "../src/bg/passkeys"
 import { ProviderChain } from "../src/bg/provider-chain"
 import { SignInWith } from "../src/bg/signinwith"
 import { UniversalSignIn } from "../src/bg/universal"
-import type { RequestBody } from "../src/protocol"
+import type { Account, RequestBody } from "../src/protocol"
 import { ACCOUNTS, fakeHost, installChrome, menuSender, pageSender, SITE, type FakeChrome, type FakeHost } from "./chrome"
 
 let fake: FakeChrome, host: FakeHost, universal: UniversalSignIn
 let report: AuthReport
+/** The background's storage listeners (the setting going off and on). */
+let storageChanged: Array<(changes: Record<string, { newValue?: unknown }>, area: string) => void> = []
+/** What the vault lists for each origin; the page's own site has one login unless a test says otherwise. */
+let lists: Record<string, Account[]> = {}
 
 /** A signed-out page with a login form, and a handed-out entry: the corner offer opens. */
 const SIGNED_OUT: AuthReport = { loginForm: true, loginRoute: false, entry: false, signOut: false, accountMenu: false, appShell: false, challenge: false, uncertain: false, action: "login" }
 
 beforeEach(() => {
   fake = installChrome()
-  Object.assign(chrome.storage, { onChanged: { addListener: () => {} } })
+  storageChanged = []
+  Object.assign(chrome.storage, { onChanged: { addListener: (l: (typeof storageChanged)[number]) => void storageChanged.push(l) } })
+  lists = {}
   fake.local[SIGNIN_SETTING] = true
   host = fakeHost()
   const send = host.host.send.bind(host.host)
   // One login saved for the page exactly: the corner offer has something to show.
   host.host.send = (async (req: RequestBody) =>
-    req.type === "list" ? { type: "list", site: "example.com", accounts: [{ ...ACCOUNTS[0], urls: [SITE] }] } : send(req)) as typeof host.host.send
+    req.type === "list" ? { type: "list", site: "example.com", accounts: lists[req.origin] ?? [{ ...ACCOUNTS[0], urls: [SITE] }] } : send(req)) as typeof host.host.send
   report = SIGNED_OUT
   fake.answer = (message) => (message.type === "db:auth-probe" ? report : true)
   const keys = new Passkeys(host.host)
@@ -42,34 +48,169 @@ describe("what a reload waits for", () => {
   })
 })
 
-describe("the × on the offer", () => {
-  const offers = () => fake.delivered.filter((d) => d.message.type === "db:signin-offer")
+/** Each corner offer delivered so far. */
+const offers = () => fake.delivered.filter((d) => d.message.type === "db:signin-offer")
+const lastToken = () => offers().at(-1)?.message.token as string
+const closedMenus = () => fake.delivered.filter((d) => d.message.type === "db:close-menu").map((d) => d.message.token)
+/** The top page at `url`, in document `doc`. */
+const at = (url: string, doc = "top-doc") => {
+  fake.frames["1:0"] = { ...fake.frames["1:0"], url, documentId: doc }
+  return pageSender({ url, origin: new URL(url).origin, documentId: doc })
+}
+/** The offer's frame loads it, and its × puts it away. */
+async function dismissLast() {
+  const token = lastToken()
+  expect(await universal.load(token, menuSender(), "https://www.example.com")).not.toBeNull()
+  await universal.dismiss(token, menuSender())
+  expect(closedMenus()).toContain(token)
+}
 
-  test("puts it away for this page load only: the same page gets no other, a reload gets one again", async () => {
-    await universal.check(pageSender())
-    const token = offers()[0]?.message.token as string
-    expect(token).toBeString()
-    // The offer's frame loads it, and its × puts it away.
-    expect(await universal.load(token, menuSender(), "https://www.example.com")).not.toBeNull()
-    await universal.dismiss(token, menuSender())
-    expect(fake.delivered.some((d) => d.message.type === "db:close-menu" && d.message.token === token)).toBe(true)
+describe("one offer per page load", () => {
+  test("the × puts it away for this page load only, with no cooldown kept for the site", async () => {
+    await universal.check(at(SITE + "/login"))
+    expect(offers().length).toBe(1)
+    await dismissLast()
     expect(universal.busy()).toBe(false)
     // The same page load asking again (its sign-in changed in place): nothing.
-    await universal.check(pageSender(), "changed")
+    await universal.check(at(SITE + "/login"), "changed")
     expect(offers().length).toBe(1)
-    // Nothing is remembered for the site: no cooldown outlives the page.
     const all = await chrome.storage.session.get(null)
     expect(Object.values(all).some((v) => typeof v === "object" && v && "quietUntil" in v)).toBe(false)
-    // Reloaded: a new document, offered again at once.
-    fake.frames["1:0"].documentId = "top-doc-2"
-    await universal.check(pageSender({ documentId: "top-doc-2" }))
+    // Reloaded: the browser says so, and the new document is offered again at once.
+    await universal.navigated(1)
+    await universal.check(at(SITE + "/login", "top-doc-2"))
     expect(offers().length).toBe(2)
   })
 
-  test("an offer closed some other way still leaves its page load quiet", async () => {
-    await universal.check(pageSender())
-    await universal.closeTab(1)
-    await universal.check(pageSender(), "again")
+  test("an app's move to another path or query is a new page; a #fragment or the same URL is not", async () => {
+    await universal.check(at(SITE + "/login"))
+    await dismissLast()
+    // An in-page jump, reported or not: the same page.
+    await universal.navigated(1, SITE + "/login#help")
+    await universal.check(at(SITE + "/login#help"), "hash")
+    await universal.check(at(SITE + "/login"), "same")
     expect(offers().length).toBe(1)
+    // Another path, with no document loading: offered again.
+    await universal.navigated(1, SITE + "/signin")
+    await universal.check(at(SITE + "/signin"), "path")
+    expect(offers().length).toBe(2)
+    await dismissLast()
+    // Another query, asked before the browser reports the move.
+    await universal.check(at(SITE + "/signin?next=%2Fbilling"), "query")
+    expect(offers().length).toBe(3)
+  })
+
+  test("a check that beats the browser's word of an app's move ends the page before it, and the move then leaves the new offer be", async () => {
+    await universal.check(at(SITE + "/login"))
+    const first = lastToken()
+    await universal.check(at(SITE + "/signin"), "moved")
+    expect(closedMenus()).toEqual([first])
+    const second = lastToken()
+    expect(second).not.toBe(first)
+    await universal.navigated(1, SITE + "/signin")
+    expect(closedMenus()).toEqual([first])
+    expect(universal.owns(second)).toBe(true)
+  })
+
+  test("a page back from the back/forward cache keeps its document, and is offered again", async () => {
+    await universal.check(at(SITE + "/login"))
+    await dismissLast()
+    await universal.check(at(SITE + "/login"), "again")
+    expect(offers().length).toBe(1)
+    // Back, then Forward: the browser commits the same document.
+    await universal.navigated(1)
+    await universal.check(at(SITE + "/login"), "restored")
+    expect(offers().length).toBe(2)
+  })
+
+  test("a word from a document the tab no longer shows ends nothing", async () => {
+    await universal.check(at(SITE + "/login", "top-doc-2"))
+    const open = lastToken()
+    fake.frames["1:0"].documentId = "top-doc-2"
+    await universal.check(pageSender({ url: SITE + "/login", documentId: "old-doc" }), "late")
+    expect(universal.owns(open)).toBe(true)
+    expect(offers().length).toBe(1)
+  })
+
+  test("a closed tab keeps nothing", async () => {
+    await universal.check(at(SITE + "/login"))
+    const token = lastToken()
+    universal.forgetTab(1)
+    await Bun.sleep(0)
+    expect(closedMenus()).toContain(token)
+    expect(universal.busy()).toBe(false)
+    // A tab with that id again starts afresh.
+    await universal.check(at(SITE + "/login"))
+    expect(offers().length).toBe(2)
+  })
+
+  test("closed in the page itself, its page load stays offered", async () => {
+    await universal.check(at(SITE + "/login"))
+    await universal.closeTab(1)
+    await universal.check(at(SITE + "/login"), "again")
+    expect(offers().length).toBe(1)
+  })
+
+  test("put away by a lock, the page load is offered again once unlocked", async () => {
+    await universal.check(at(SITE + "/login"))
+    host.setStatus({ ...host.host.status, state: "locked" } as typeof host.host.status)
+    await Bun.sleep(0)
+    expect(universal.busy()).toBe(false)
+    host.setStatus({ ...host.host.status, state: "ready" } as typeof host.host.status)
+    await universal.check(at(SITE + "/login"), "unlocked")
+    expect(offers().length).toBe(2)
+  })
+
+  test("put away by the setting going off, the page load is offered again once it's back on", async () => {
+    await universal.check(at(SITE + "/login"))
+    await dismissLast()
+    fake.local[SIGNIN_SETTING] = false
+    for (const l of storageChanged) l({ [SIGNIN_SETTING]: { newValue: false } }, "local")
+    fake.local[SIGNIN_SETTING] = true
+    for (const l of storageChanged) l({ [SIGNIN_SETTING]: { newValue: true } }, "local")
+    await universal.check(at(SITE + "/login"), "on again")
+    expect(offers().length).toBe(2)
+  })
+})
+
+describe("a site's provider buttons", () => {
+  const google: Account = { ...ACCOUNTS[0], ref: `${"b".repeat(64)}:${"1".repeat(32)}`, title: "Google", username: "alex@gmail.com", urls: ["https://accounts.google.com/signin/"] }
+  const github: Account = { ...ACCOUNTS[0], ref: `${"b".repeat(64)}:${"2".repeat(32)}`, title: "GitHub", username: "alex-gh", urls: ["https://github.com/login"] }
+  /** The titles the last offer lists. */
+  const rows = async (origin = "https://www.example.com") => ((await universal.load(lastToken(), menuSender(), origin)) as { accounts: Account[] } | null)?.accounts.map((a) => a.title) ?? []
+
+  beforeEach(() => {
+    // Nothing saved for the site itself: only the person's provider accounts could be offered.
+    lists = { "https://www.example.com": [], "https://login.example.com": [], "https://accounts.google.com": [google], "https://github.com": [github] }
+  })
+
+  test("are pinned for the site as first shown: a reload or a subdomain can't rotate through others", async () => {
+    report = { ...SIGNED_OUT, providers: ["google"] }
+    await universal.check(at(SITE + "/login"), undefined, true)
+    expect(offers().length).toBe(1)
+    expect(await rows()).toEqual(["Google"])
+    // Reloaded, the page shows only GitHub's button: nothing is asked about it.
+    await universal.navigated(1)
+    report = { ...SIGNED_OUT, providers: ["github"] }
+    await universal.check(at(SITE + "/login", "top-doc-2"), undefined, true)
+    expect(offers().length).toBe(1)
+    expect(host.requests.some((r) => r.type === "list" && r.origin === "https://github.com")).toBe(false)
+    // Another subdomain of the same site, showing both: only the pinned one.
+    await universal.navigated(1)
+    report = { ...SIGNED_OUT, providers: ["github", "google"] }
+    await universal.check(at("https://login.example.com/", "top-doc-3"), undefined, true)
+    expect(offers().length).toBe(2)
+    expect(await rows("https://login.example.com")).toEqual(["Google"])
+  })
+
+  test("another site has a pin of its own", async () => {
+    report = { ...SIGNED_OUT, providers: ["google"] }
+    await universal.check(at(SITE + "/login"), undefined, true)
+    await universal.navigated(1)
+    lists["https://www.other.test"] = []
+    report = { ...SIGNED_OUT, providers: ["github"] }
+    await universal.check(at("https://www.other.test/login", "top-doc-2"), undefined, true)
+    expect(offers().length).toBe(2)
+    expect(await rows("https://www.other.test")).toEqual(["GitHub"])
   })
 })

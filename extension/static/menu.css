@@ -832,7 +832,7 @@ body[data-offer="dot"] .offer {
 
 /* The corner sign-in offer: the list's own shell, pinned to the corner by
    inline.ts, 300px wide. Its band says Deadbolt and the site, and ends in
-   "Not now"; the tray under it holds the top account's row, and the others
+   a ×; the tray under it holds the top account's row, and the others
    list below it on hover. */
 
 /* The keyhole's ink sits over the tiles' left edge, and the × over the chevron under it. */
