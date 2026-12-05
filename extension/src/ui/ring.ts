@@ -2,7 +2,9 @@
 // bright round head and a tail that thins and fades behind it, gliding round
 // a faint track at one speed. It follows the tile's own shape: a rounded
 // rect concentric with it, a hairline gap out, each corner's radius the
-// tile's plus how far out it is.
+// tile's plus how far out it is. The pill round both is concentric too
+// (menu.css .pill: 9px, the tile's 5 plus its 4px inset), so the air on
+// either side of the stroke is even round every corner.
 //
 // When the fill lands, the head eases on round to meet its tail, the tail
 // fills in and the ring turns green: a whole green frame, which lights once

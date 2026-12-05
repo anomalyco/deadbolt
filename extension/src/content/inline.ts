@@ -538,7 +538,7 @@ function resize(height: number, width: number | undefined, next: SurfaceMode | u
   }
 }
 
-/** The pill's corner: 6px, scaled down with it on a short field (see chipHeight). */
+/** The pill's corner (CHIP.radius), scaled down with it on a short field (see chipHeight). */
 const pillRadius = () => (CHIP.radius * (targetRect()?.height ?? CHIP.height)) / CHIP.height
 
 /** The chip's place on the field, for the frame to size and tint its pill by (db:reveal). */

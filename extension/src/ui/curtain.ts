@@ -48,8 +48,13 @@ export const SHADOW_ROOM = 24
 /** When the host jumps onto the chip: the travel spring is within a fraction of a pixel by then. */
 export const CURTAIN_MS = 420
 export const REDUCED_CURTAIN_MS = 230
-/** The chip at rest in design pixels, before it is scaled to a short field. */
-export const CHIP = { height: 26, radius: 6, tile: 18, tileRadius: 5, padLeft: 4, padRight: 10, gap: 6 }
+/**
+ * The chip at rest in design pixels, before it is scaled to a short field.
+ * Its corners are concentric with its tile's (5 + the 4px inset), and with
+ * the ring between them (ui/ring.ts). Its right padding is 10px plus what
+ * a 9px corner takes from the text's end, optically (r(1 − π/4)·r/13).
+ */
+export const CHIP = { height: 26, radius: 9, tile: 18, tileRadius: 5, padLeft: 4, padRight: 11, gap: 6 }
 
 /** How far a critically damped spring settling in `duration` seconds has gone after `ms`, 0 to 1. */
 export function settled(ms: number, duration: number): number {

@@ -59,8 +59,10 @@ body {
   position: fixed;
   inset: 0;
   padding: 0;
-  border-radius: 6px;
+  border-radius: 9px;
   background: var(--chip);
+  /* A pill's only edge is the frame's hairline: no shell rim inside it (menu/fold-view.ts fades it as it folds). */
+  box-shadow: none;
 }
 
 /* ---- The band: Deadbolt, and the site a pick goes to ---- */
@@ -323,8 +325,9 @@ body.held *::after {
 
 /* ---- The pill ---- */
 
-/* The whole pill, a chip on the end of its field: 26px tall, 6px round
-   (concentric with the field's corner), or scaled down from its top right
+/* The whole pill, a chip on the end of its field: 26px tall, 9px round
+   (concentric with its 18px tile, 5px round at a 4px inset, and with the
+   fill ring between them: ui/ring.ts), or scaled down from its top right
    corner on a short field (pill-frame.ts pillBox). The frame contracts onto
    it and, at rest, is exactly its size. It keeps its place on the page while
    the frame moves (pill-frame.ts placePill sets right and top). */
@@ -337,9 +340,13 @@ body.held *::after {
   align-items: center;
   gap: 6px;
   height: 26px;
+  /* Whole pixels, as the frame is (menu.ts report rounds up): the pill fills
+     it, its tile 4px from the frame's left edge as from the top and bottom,
+     never the fraction more a text's width leaves. */
   width: max-content;
-  padding: 0 10px 0 4px;
-  border-radius: 6px;
+  width: calc-size(max-content, round(up, size, 1px));
+  padding: 0 11px 0 4px;
+  border-radius: 9px;
   transform-origin: 100% 0;
   white-space: nowrap;
   font-size: 12.5px;
@@ -459,7 +466,7 @@ body.held *::after {
   inset: 0;
   opacity: 0;
   --glow: var(--text-success);
-  border-radius: 6px;
+  border-radius: 9px;
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--glow) 70%, transparent);
   pointer-events: none;
   will-change: opacity;
@@ -469,7 +476,7 @@ body.held *::after {
    here, as a travelling chip's own shadow must go the moment it lands. */
 .pill.failed {
   transition: background-color 300ms var(--settle), color 300ms var(--settle), box-shadow 300ms var(--settle);
-  border-radius: 6px;
+  border-radius: 9px;
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--danger) 80%, transparent);
 }
 
@@ -569,7 +576,7 @@ body.save .surface {
 
 /* The offer draws itself (its own ground, hairline and shadow): the surface
    behind it is only the frame, never a card of its own. Folded into a pill
-   it is the chip again, and keeps .surface.folded's radius and rim (above). */
+   it is the chip again, with .surface.folded's radius and no rim (above). */
 body.save .surface:not(.folded) {
   padding: 0;
   background: var(--bg);
