@@ -119,6 +119,10 @@ pub struct Status {
     /// couldn't be reached.
     #[serde(default)]
     pub telemetry_dropped: u64,
+    /// Custom iroh relay URLs configured for this daemon (empty when using
+    /// n0's default public relays).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub relays: Vec<String>,
 }
 
 /// A newer Deadbolt the daemon's background check found (docs/releasing.md,

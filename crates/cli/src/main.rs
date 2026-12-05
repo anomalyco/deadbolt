@@ -178,11 +178,19 @@ enum Commands {
     },
     /// Run Deadbolt's background daemon in the foreground. Clients start it.
     #[command(hide = true)]
-    Daemon,
+    Daemon {
+        /// Custom iroh relay URL(s) to use instead of n0's public relays (repeatable).
+        #[arg(long = "relay", value_name = "URL")]
+        relay: Vec<String>,
+    },
     /// The daemon under its old name, as an update from an older build
     /// starts it.
     #[command(name = "agent", hide = true)]
-    OldDaemon,
+    OldDaemon {
+        /// Custom iroh relay URL(s) to use instead of n0's public relays (repeatable).
+        #[arg(long = "relay", value_name = "URL")]
+        relay: Vec<String>,
+    },
     /// Enable, disable or check Touch ID unlock on macOS.
     #[command(name = "touchid", visible_alias = "touch-id")]
     TouchId {
@@ -584,7 +592,10 @@ fn run_main() -> ExitCode {
     }
     let json = args.iter().any(|a| a == "--json");
     let cli = Cli::parse_from(args);
-    let daemon = matches!(cli.command, Commands::Daemon | Commands::OldDaemon);
+    let daemon = matches!(
+        cli.command,
+        Commands::Daemon { .. } | Commands::OldDaemon { .. }
+    );
     // The daemon's update notice: only to a person at a terminal.
     let notice = !json && notices_updates(&cli.command) && prompt::interactive();
     // Commands die quietly when piped into `head`. The daemon and the browser
@@ -655,8 +666,8 @@ fn takes_vault(command: &Commands) -> bool {
 fn notices_updates(command: &Commands) -> bool {
     !matches!(
         command,
-        Commands::Daemon
-            | Commands::OldDaemon
+        Commands::Daemon { .. }
+            | Commands::OldDaemon { .. }
             | Commands::BrowserHost { .. }
             | Commands::Update(_)
             | Commands::Debug(DebugCommand::Watch)
@@ -731,8 +742,8 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                 );
             }
         }
-        Commands::Daemon => daemon::serve(paths, false).await?,
-        Commands::OldDaemon => daemon::serve(paths, true).await?,
+        Commands::Daemon { relay } => daemon::serve(paths, false, relay).await?,
+        Commands::OldDaemon { relay } => daemon::serve(paths, true, relay).await?,
         Commands::Run(args) => return secrets::run(&paths, args, from_stdin).await,
         Commands::Ask(args) => return ask::run(&paths, args, vault, from_stdin).await,
         Commands::Inject(args) => secrets::inject(&paths, args, from_stdin).await?,

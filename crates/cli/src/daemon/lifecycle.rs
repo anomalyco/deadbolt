@@ -104,9 +104,19 @@ fn check_socket_path(path: &Path) -> Result<()> {
 /// Runs the daemon until it's stopped. `old_name`: an older build's update
 /// started it as `deadbolt agent` and waits for it at the old socket
 /// ([`legacy`]).
-pub async fn serve(paths: Paths, old_name: bool) -> Result<()> {
+pub async fn serve(paths: Paths, old_name: bool, cli_relays: Vec<String>) -> Result<()> {
     harden();
     check_socket_path(&paths.socket)?;
+    let env = crate::config::Environment::load();
+    let local_net = env.local_net;
+    let file_cfg = crate::config::Config::load(&paths.config)?;
+    let env_relays = match crate::config::env("DEADBOLT_RELAYS") {
+        Ok(value) => Some(value),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(error) => return Err(error).context("reading DEADBOLT_RELAYS"),
+    };
+    let relays = crate::config::resolve_relays(&cli_relays, env_relays.as_deref(), &file_cfg)?;
+    let kdf_cost = env.kdf.m_cost_kib;
     let runtime = paths.socket.parent().context("socket has no parent")?;
     fs::DirBuilder::new()
         .recursive(true)
@@ -138,9 +148,6 @@ pub async fn serve(paths: Paths, old_name: bool) -> Result<()> {
     fs::set_permissions(&paths.socket, fs::Permissions::from_mode(0o600))?;
     let old_link = if old_name { legacy::link(&paths) } else { None };
 
-    let env = crate::config::Environment::load();
-    let local_net = env.local_net;
-    let kdf_cost = env.kdf.m_cost_kib;
     let socket = paths.socket.clone();
     let log = paths.log.clone();
     drop(
@@ -151,7 +158,7 @@ pub async fn serve(paths: Paths, old_name: bool) -> Result<()> {
         .await,
     );
     ssh_cleanup::run(&paths);
-    let daemon = Daemon::new(paths, local_net, env.kdf);
+    let daemon = Daemon::with_relays(paths, local_net, relays, env.kdf);
     // Its own memory and CPU, with a line in the log when either runs away.
     procwatch::watch(if cfg!(debug_assertions) {
         procwatch::Config::dev("deadbolt daemon")

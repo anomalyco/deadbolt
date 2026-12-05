@@ -183,8 +183,22 @@ pub struct Config {
     /// values; still logged in Activity). Example: `["Agent"]`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub auto_approve_vaults: Vec<String>,
+    /// Top-level custom iroh relay URLs (`relays = ["https://relay.example.com"]`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relays: Option<Vec<String>>,
+    /// `[network]` table (`[network]\nrelays = ["https://relay.example.com"]`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<NetworkConfig>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extensions: Vec<ExtensionDir>,
+}
+
+/// `[network]` section in `config.toml`.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct NetworkConfig {
+    /// Custom iroh relay URLs; when set, replaces n0's public relays.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relays: Option<Vec<String>>,
 }
 
 /// An unpacked extension `deadbolt update` keeps current.
@@ -243,7 +257,21 @@ impl Config {
             ensure_unlock_timeout(timeout.as_secs())?;
         }
         let _ = self.passphrase_after()?;
+        if let Some(relays) = self.network.as_ref().and_then(|n| n.relays.as_deref()) {
+            validate_relay_urls(relays, "config.toml")?;
+        }
+        if let Some(relays) = self.relays.as_deref() {
+            validate_relay_urls(relays, "config.toml")?;
+        }
         Ok(())
+    }
+
+    /// Returns the raw custom relay list from `[network] relays` (preferred) or top-level `relays`.
+    pub fn configured_relays(&self) -> Option<&[String]> {
+        self.network
+            .as_ref()
+            .and_then(|n| n.relays.as_deref())
+            .or(self.relays.as_deref())
     }
 
     /// The registered extension directory `dir` (absolute, as registered).
@@ -329,6 +357,77 @@ pub fn telemetry_endpoint(config: &Config, setting: Option<&str>) -> Option<Sock
         Some(setting) => telemetry::endpoint(setting),
         None if config.telemetry() => telemetry::endpoint(telemetry::LOOPBACK_DEFAULT),
         None => None,
+    }
+}
+
+/// Strictly validates custom iroh relay URLs: must be non-empty and every entry must be
+/// a valid `https://` URL with a host. Never silently falls back to public n0 relays.
+pub fn validate_relay_urls(raw: &[String], source: &str) -> Result<Vec<String>> {
+    let mut out = Vec::new();
+    for entry in raw {
+        let trimmed = entry.trim();
+        if trimmed.is_empty() {
+            bail!("{source}: relay URL must not be empty");
+        }
+        let parsed = url::Url::parse(trimmed)
+            .with_context(|| format!("{source}: invalid relay URL '{trimmed}'"))?;
+        if parsed.scheme() != "https" || parsed.host_str().is_none_or(str::is_empty) {
+            bail!("{source}: relay URL '{trimmed}' must be a valid https:// URL with a host");
+        }
+        if !parsed.username().is_empty() || parsed.password().is_some() {
+            bail!("{source}: relay URL '{trimmed}' must not contain credentials");
+        }
+        let normalized = trimmed.to_owned();
+        if !out.contains(&normalized) {
+            out.push(normalized);
+        }
+    }
+    if out.is_empty() {
+        bail!("{source}: custom relays list must not be empty");
+    }
+    Ok(out)
+}
+
+/// Resolves the active relay configuration with strict precedence:
+/// `CLI --relay <url>` > `DEADBOLT_RELAYS` env var > `config.toml` > default `Relays::N0`.
+/// Never silently falls back to `Relays::N0` if a custom source is configured but empty/invalid.
+pub fn resolve_relays(
+    cli_relays: &[String],
+    env_relays: Option<&str>,
+    config: &Config,
+) -> Result<deadbolt_net::Relays> {
+    if !cli_relays.is_empty() {
+        let urls = validate_relay_urls(cli_relays, "--relay")?;
+        return Ok(deadbolt_net::Relays::Custom(urls));
+    }
+    if let Some(raw_env) = env_relays {
+        let entries: Vec<String> = raw_env
+            .split(',')
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let urls = validate_relay_urls(&entries, "DEADBOLT_RELAYS")?;
+        return Ok(deadbolt_net::Relays::Custom(urls));
+    }
+    if let Some(cfg_relays) = config.configured_relays() {
+        let urls = validate_relay_urls(cfg_relays, "config.toml")?;
+        return Ok(deadbolt_net::Relays::Custom(urls));
+    }
+    Ok(deadbolt_net::Relays::N0)
+}
+
+/// Constructs a [`deadbolt_net::NodeConfig`] applying `local_net` or the resolved relays.
+pub fn build_node_config(
+    secret_key: [u8; 32],
+    local_net: bool,
+    relays: &deadbolt_net::Relays,
+) -> deadbolt_net::NodeConfig {
+    if local_net {
+        deadbolt_net::NodeConfig::local_only(secret_key)
+    } else {
+        let mut cfg = deadbolt_net::NodeConfig::new(secret_key);
+        cfg.relays = relays.clone();
+        cfg
     }
 }
 
@@ -1000,5 +1099,78 @@ mod tests {
         let cfg = Config::load(&path).unwrap();
         assert_eq!(cfg.passphrase_after.as_deref(), Some("never"));
         assert_eq!(cfg.passphrase_after().unwrap(), None);
+    }
+
+    #[test]
+    fn custom_relays_precedence_validation_and_node_config() {
+        // Default is Relays::N0.
+        let default_cfg = Config::default();
+        assert_eq!(
+            resolve_relays(&[], None, &default_cfg).unwrap(),
+            deadbolt_net::Relays::N0
+        );
+
+        // [network] relays in config.toml.
+        let net_cfg = Config::parse(
+            "[network]\nrelays = [\"https://relay-a.example.com\", \"https://relay-b.example.com\"]\n",
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_relays(&[], None, &net_cfg).unwrap(),
+            deadbolt_net::Relays::Custom(vec![
+                "https://relay-a.example.com".into(),
+                "https://relay-b.example.com".into(),
+            ])
+        );
+
+        // Top-level relays in config.toml also works.
+        let top_cfg = Config::parse("relays = [\"https://top.example.com\"]\n").unwrap();
+        assert_eq!(
+            resolve_relays(&[], None, &top_cfg).unwrap(),
+            deadbolt_net::Relays::Custom(vec!["https://top.example.com".into()])
+        );
+
+        // DEADBOLT_RELAYS overrides config.toml.
+        assert_eq!(
+            resolve_relays(&[], Some("https://env.example.com"), &net_cfg).unwrap(),
+            deadbolt_net::Relays::Custom(vec!["https://env.example.com".into()])
+        );
+
+        // CLI --relay overrides DEADBOLT_RELAYS and config.toml.
+        assert_eq!(
+            resolve_relays(
+                &["https://cli.example.com".into()],
+                Some("https://env.example.com"),
+                &net_cfg,
+            )
+            .unwrap(),
+            deadbolt_net::Relays::Custom(vec!["https://cli.example.com".into()])
+        );
+
+        // Strict validation: never silently fall back to N0 on malformed/empty custom lists.
+        assert!(Config::parse("[network]\nrelays = []\n").is_err());
+        assert!(Config::parse("[network]\nrelays = [\"http://insecure.example.com\"]\n").is_err());
+        assert!(Config::parse("[network]\nrelays = [\"not-a-url\"]\n").is_err());
+        assert!(
+            Config::parse("[network]\nrelays = [\"https://user:pass@relay.example.com\"]\n")
+                .is_err()
+        );
+        assert!(
+            Config::parse(
+                "relays = [\"http://bad.example.com\"]\n[network]\nrelays = [\"https://good.example.com\"]\n"
+            )
+            .is_err()
+        );
+        assert!(resolve_relays(&[], Some(""), &default_cfg).is_err());
+        assert!(resolve_relays(&[], Some(" , "), &default_cfg).is_err());
+        assert!(resolve_relays(&["http://plain.example.com".into()], None, &default_cfg).is_err());
+
+        // build_node_config applies Relays::Custom cleanly.
+        let relays = deadbolt_net::Relays::Custom(vec!["https://private.example.com".into()]);
+        let node_cfg = build_node_config([7u8; 32], false, &relays);
+        assert_eq!(node_cfg.relays, relays);
+
+        let local_cfg = build_node_config([7u8; 32], true, &relays);
+        assert_eq!(local_cfg.relays, deadbolt_net::Relays::Disabled);
     }
 }

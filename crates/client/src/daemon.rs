@@ -800,6 +800,7 @@ mod tests {
             update: None,
             telemetry_endpoint: None,
             telemetry_dropped: 0,
+            relays: Vec::new(),
         }
     }
 
