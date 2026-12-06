@@ -28,7 +28,10 @@ mod verify;
 pub use anchor::SyncAnchor;
 pub use index::{RemoteIndex, Spellings};
 pub use probe::confirm_missing;
-pub use pull::{Judged, PullPlan, Regressions, check_regressions, plan_pull};
+pub use pull::{
+    Judged, OwnAhead, PullPlan, Regressions, check_regressions, collected_behind, own_frames_ahead,
+    plan_pull,
+};
 pub use push::{
     Outbox, PushPlan, PushReport, PushStep, SelfRollback, check_self_rollback, plan_push, push,
 };

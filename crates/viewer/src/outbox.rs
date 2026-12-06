@@ -143,7 +143,8 @@ pub fn queue_save<B: Blocks>(
     let aad = aad(vault, &id);
     let key = EpochKey::generate()?;
     let wrap = wrap_epoch_key(SUITE_X25519_WRAP, device_kem, &aad, &aad, &key)?;
-    let (nonce, sealed) = aead_seal(key.as_bytes(), &aad, &padme_pad(&json)?)?;
+    let padded = Zeroizing::new(padme_pad(&json)?);
+    let (nonce, sealed) = aead_seal(key.as_bytes(), &aad, &padded)?;
     let mut entry = Vec::with_capacity(BODY_OFF + sealed.len());
     entry.extend_from_slice(MAGIC);
     entry.extend_from_slice(&[VERSION, SUITE_X25519_WRAP]);
@@ -193,7 +194,7 @@ pub fn open_entry(
         .map_err(|_| ViewerError::corrupt("outbox entry size"))?;
     let aad = aad(vault, &id);
     let key = unwrap_epoch_key(suite, device_kem, &aad, &aad, wrap)?;
-    let padded = aead_open(key.as_bytes(), nonce, &aad, sealed)?;
+    let padded = Zeroizing::new(aead_open(key.as_bytes(), nonce, &aad, sealed)?);
     let json = padme_unpad(&padded)?;
     serde_json::from_slice(json).map_err(|err| ViewerError::corrupt(err.to_string()))
 }
