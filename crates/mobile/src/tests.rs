@@ -49,3 +49,19 @@ pub(crate) fn faulty_remote(label: &str) -> (FaultyObjStore, MobileRemoteConfig)
         },
     )
 }
+
+pub(crate) fn slow_remote(
+    label: &str,
+    delay: std::time::Duration,
+) -> (FaultyObjStore, MobileRemoteConfig) {
+    let store = FaultyObjStore::new();
+    let url = crate::remote::register_slow_store(label, store.clone(), delay);
+    (
+        store,
+        MobileRemoteConfig::Webdav {
+            url,
+            username: None,
+            password: None,
+        },
+    )
+}

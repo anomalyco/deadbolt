@@ -391,24 +391,15 @@ async fn desktop_pre_put_lost_offer_response_cleans_up_and_deadline_inside_lock_
     });
 
     let join_bg = std::thread::spawn(move || phone.accept_qr_invite(qr_uri, now_u));
-    let mut lan_srv = lan_srv;
+    let mut transport = ActiveTransport::Lan(lan_srv);
     let res = run_inviter_exchange(
-        &daemon,
-        &conv,
-        Some(&lan_srv),
-        None,
-        &invite,
-        vault_id,
-        "personal",
-        inviter_id,
-        None,
-        false,
-        started,
-        now_u,
-        deadline,
+        &daemon, &conv, &transport, &invite, vault_id, "personal", inviter_id, None, false,
+        started, now_u, deadline,
     )
     .await;
-    lan_srv.shutdown().await;
+    if let ActiveTransport::Lan(ref mut srv) = transport {
+        srv.shutdown().await;
+    }
     confirm_and_hold_lock.await.unwrap();
     drop(join_bg.join());
 

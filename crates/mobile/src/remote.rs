@@ -1,70 +1,88 @@
 //! Blind-store remote backends (`deadbolt-remote`), strict LAN URL validation,
 //! and saved sync metadata for `deadbolt-mobile`.
 
-mod recover;
-mod sync;
+pub(crate) mod recover;
+pub(crate) mod sync;
 
+#[cfg(test)]
 use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::OnceLock;
+#[cfg(test)]
+use std::sync::{Mutex, PoisonError};
+#[cfg(test)]
+use std::time::Duration;
 
 use deadbolt_core::VaultId;
 use deadbolt_engine::VaultStore;
 use deadbolt_engine::store::{get_json, set_json};
 use deadbolt_remote::sigv4::Credentials;
 use deadbolt_remote::{
-    Addressing, ByteRange, DavAuth, FaultyObjStore, MemObjStore, ObjStore, PutOutcome,
-    RemoteAnomaly, RemoteError, S3Config, S3ObjStore, SyncAnchor, WebDavConfig, WebDavObjStore,
+    Addressing, ByteRange, DavAuth, ObjStore, PutOutcome, RemoteAnomaly, RemoteError, S3Config,
+    S3ObjStore, SyncAnchor, WebDavConfig, WebDavObjStore,
 };
+#[cfg(test)]
+use deadbolt_remote::{FaultyObjStore, MemObjStore};
 use serde::{Deserialize, Serialize};
 use url::Url;
 use zeroize::Zeroizing;
 
-pub(crate) use recover::recover_from_remote;
-pub(crate) use sync::{pull_vault, push_and_collect_vault};
-
 use crate::types::{MobileError, MobileRemoteConfig, MobileRemoteInfo, Result};
 
-const TEST_MEM_PREFIX: &str = "https://mem.deadbolt.test/";
+#[cfg(test)]
+mod test_registry {
+    use super::*;
 
-static MEM_STORES: OnceLock<Mutex<BTreeMap<String, FaultyObjStore>>> = OnceLock::new();
+    const TEST_MEM_PREFIX: &str = "https://mem.deadbolt.test/";
 
-fn mem_registry() -> &'static Mutex<BTreeMap<String, FaultyObjStore>> {
-    MEM_STORES.get_or_init(|| Mutex::new(BTreeMap::new()))
-}
-
-/// Registers an in-memory `MemObjStore` at `https://mem.deadbolt.test/<name>/`
-/// for deterministic offline sync, pairing, and approval integration tests.
-#[doc(hidden)]
-pub fn register_mem_store(name: &str, store: MemObjStore) -> String {
-    register_faulty_store(name, FaultyObjStore::wrap(store))
-}
-
-#[doc(hidden)]
-pub fn register_faulty_store(name: &str, store: FaultyObjStore) -> String {
-    let url = format!("{TEST_MEM_PREFIX}{}/", name.trim_matches('/'));
-    mem_registry()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .insert(url.clone(), store);
-    url
-}
-
-fn lookup_mem_store(url: &str) -> Option<FaultyObjStore> {
-    if !url.starts_with(TEST_MEM_PREFIX) {
-        return None;
+    #[derive(Clone)]
+    pub(super) struct TestStoreEntry {
+        pub(super) store: FaultyObjStore,
+        pub(super) delay: Duration,
     }
-    let normalized = if url.ends_with('/') {
-        url.to_owned()
-    } else {
-        format!("{url}/")
-    };
-    mem_registry()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .get(&normalized)
-        .cloned()
+
+    static MEM_STORES: OnceLock<Mutex<BTreeMap<String, TestStoreEntry>>> = OnceLock::new();
+
+    fn mem_registry() -> &'static Mutex<BTreeMap<String, TestStoreEntry>> {
+        MEM_STORES.get_or_init(|| Mutex::new(BTreeMap::new()))
+    }
+
+    pub fn register_mem_store(name: &str, store: MemObjStore) -> String {
+        register_faulty_store(name, FaultyObjStore::wrap(store))
+    }
+
+    pub fn register_faulty_store(name: &str, store: FaultyObjStore) -> String {
+        register_slow_store(name, store, Duration::ZERO)
+    }
+
+    pub fn register_slow_store(name: &str, store: FaultyObjStore, delay: Duration) -> String {
+        let url = format!("{TEST_MEM_PREFIX}{}/", name.trim_matches('/'));
+        mem_registry()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(url.clone(), TestStoreEntry { store, delay });
+        url
+    }
+
+    pub(super) fn lookup(url: &str) -> Option<TestStoreEntry> {
+        if !url.starts_with(TEST_MEM_PREFIX) {
+            return None;
+        }
+        let normalized = if url.ends_with('/') {
+            url.to_owned()
+        } else {
+            format!("{url}/")
+        };
+        mem_registry()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&normalized)
+            .cloned()
+    }
 }
+
+#[cfg(test)]
+pub(crate) use test_registry::{register_faulty_store, register_mem_store, register_slow_store};
 
 /// Runs an async future on a shared Tokio runtime from a fresh OS thread so
 /// synchronous UniFFI calls never panic even when invoked inside `#[tokio::test]`.
@@ -108,11 +126,6 @@ pub(crate) fn remote_err(err: RemoteError) -> MobileError {
 /// Whether `ip` is permitted for local/LAN QR pairing: ONLY explicit loopback
 /// (`127.0.0.0/8`, `::1`), RFC 1918 private LAN (`10.0.0.0/8`, `172.16.0.0/12`,
 /// `192.168.0.0/16`), or IPv6 ULA (`fc00::/7`).
-///
-/// Link-local (`169.254.0.0/16`, `fe80::/10` — cloud metadata `169.254.169.254`),
-/// CGNAT (`100.64.0.0/10`), IPv4-mapped/compatible IPv6 (`::ffff:...`),
-/// unspecified (`0.0.0.0`, `::`), multicast, broadcast, and public IPs are all
-/// rejected.
 pub fn is_allowed_lan_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
@@ -130,7 +143,6 @@ pub fn is_allowed_lan_ip(ip: IpAddr) -> bool {
             {
                 return false;
             }
-            // Reject deprecated IPv4-compatible IPv6 (`::a.b.c.d`, except `::1`).
             if v6.segments()[..6] == [0, 0, 0, 0, 0, 0] && !v6.is_loopback() {
                 return false;
             }
@@ -140,9 +152,7 @@ pub fn is_allowed_lan_ip(ip: IpAddr) -> bool {
 }
 
 /// Checks that a LAN pairing HTTP URL targets a canonical literal loopback or
-/// RFC 1918 / ULA IP with an explicit port — rejecting DNS names, alternate IP
-/// encodings (octal/hex/integer), IPv4-mapped IPv6, link-local metadata IPs,
-/// credentials, queries, and path traversal.
+/// RFC 1918 / ULA IP with an explicit port.
 pub fn validate_lan_pair_url(raw: &str) -> Result<Url> {
     let trimmed = raw.trim();
     let rest = trimmed
@@ -235,7 +245,11 @@ pub fn validate_lan_pair_url(raw: &str) -> Result<Url> {
 pub enum RemoteBackend {
     S3(S3ObjStore),
     Dav(WebDavObjStore),
-    Mem(FaultyObjStore),
+    #[cfg(test)]
+    Mem {
+        store: FaultyObjStore,
+        delay: Duration,
+    },
 }
 
 impl RemoteBackend {
@@ -274,8 +288,12 @@ impl RemoteBackend {
                 username,
                 password,
             } => {
-                if let Some(mem) = lookup_mem_store(url) {
-                    return Ok(Self::Mem(mem));
+                #[cfg(test)]
+                if let Some(entry) = test_registry::lookup(url) {
+                    return Ok(Self::Mem {
+                        store: entry.store,
+                        delay: entry.delay,
+                    });
                 }
                 let auth = match (username, password) {
                     (Some(u), Some(p)) => DavAuth::Basic {
@@ -302,12 +320,16 @@ impl RemoteBackend {
     }
 
     pub fn open_lan_pair(url: &str) -> Result<Self> {
-        if let Some(mem) = lookup_mem_store(url) {
-            return Ok(Self::Mem(mem));
-        }
         validate_lan_pair_url(url)?;
         let cfg = WebDavConfig::new(url, DavAuth::None).map_err(remote_err)?;
         Ok(Self::Dav(WebDavObjStore::new(cfg).map_err(remote_err)?))
+    }
+}
+
+#[cfg(test)]
+async fn sleep_delay(delay: Duration) {
+    if !delay.is_zero() {
+        tokio::time::sleep(delay).await;
     }
 }
 
@@ -321,7 +343,11 @@ impl ObjStore for RemoteBackend {
         match self {
             Self::S3(s) => s.put(name, bytes, create_only).await,
             Self::Dav(s) => s.put(name, bytes, create_only).await,
-            Self::Mem(s) => s.put(name, bytes, create_only).await,
+            #[cfg(test)]
+            Self::Mem { store, delay } => {
+                sleep_delay(*delay).await;
+                store.put(name, bytes, create_only).await
+            }
         }
     }
 
@@ -333,7 +359,11 @@ impl ObjStore for RemoteBackend {
         match self {
             Self::S3(s) => s.get(name, range).await,
             Self::Dav(s) => s.get(name, range).await,
-            Self::Mem(s) => s.get(name, range).await,
+            #[cfg(test)]
+            Self::Mem { store, delay } => {
+                sleep_delay(*delay).await;
+                store.get(name, range).await
+            }
         }
     }
 
@@ -345,7 +375,11 @@ impl ObjStore for RemoteBackend {
         match self {
             Self::S3(s) => s.list(prefix, after).await,
             Self::Dav(s) => s.list(prefix, after).await,
-            Self::Mem(s) => s.list(prefix, after).await,
+            #[cfg(test)]
+            Self::Mem { store, delay } => {
+                sleep_delay(*delay).await;
+                store.list(prefix, after).await
+            }
         }
     }
 
@@ -353,12 +387,16 @@ impl ObjStore for RemoteBackend {
         match self {
             Self::S3(s) => s.delete(name).await,
             Self::Dav(s) => s.delete(name).await,
-            Self::Mem(s) => s.delete(name).await,
+            #[cfg(test)]
+            Self::Mem { store, delay } => {
+                sleep_delay(*delay).await;
+                store.delete(name).await
+            }
         }
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct SavedRemote {
     pub remote: MobileRemoteConfig,
     #[serde(default)]
@@ -442,41 +480,47 @@ pub(crate) fn build_remote_info(
     saved: &SavedRemote,
     anchor: &SyncAnchor,
 ) -> MobileRemoteInfo {
-    match &saved.remote {
+    let (kind, url, bucket, region, prefix, username, has_credentials) = match &saved.remote {
         MobileRemoteConfig::S3 {
             endpoint,
             bucket,
             region,
             prefix,
             ..
-        } => MobileRemoteInfo {
-            vault_id: vault.to_string(),
-            kind: "s3".into(),
-            url: endpoint.clone(),
-            bucket: Some(bucket.clone()),
-            region: Some(region.clone()),
-            prefix: prefix.clone(),
-            username: None,
-            has_credentials: true,
-            anchored_streams: anchor.seen.len() as u32,
-            last_sync: saved.last_sync,
-        },
+        } => (
+            "s3",
+            endpoint.clone(),
+            Some(bucket.clone()),
+            Some(region.clone()),
+            prefix.clone(),
+            None,
+            true,
+        ),
         MobileRemoteConfig::Webdav {
             url,
             username,
             password,
-        } => MobileRemoteInfo {
-            vault_id: vault.to_string(),
-            kind: "webdav".into(),
-            url: url.clone(),
-            bucket: None,
-            region: None,
-            prefix: String::new(),
-            username: username.clone(),
-            has_credentials: password.is_some(),
-            anchored_streams: anchor.seen.len() as u32,
-            last_sync: saved.last_sync,
-        },
+        } => (
+            "webdav",
+            url.clone(),
+            None,
+            None,
+            String::new(),
+            username.clone(),
+            password.is_some(),
+        ),
+    };
+    MobileRemoteInfo {
+        vault_id: vault.to_string(),
+        kind: kind.into(),
+        url,
+        bucket,
+        region,
+        prefix,
+        username,
+        has_credentials,
+        anchored_streams: anchor.seen.len() as u32,
+        last_sync: saved.last_sync,
     }
 }
 

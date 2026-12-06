@@ -6,9 +6,10 @@
 
 mod join;
 
+pub use self::join::inspect_invite;
 #[cfg(test)]
 pub(crate) use self::join::set_post_verify_pause_ms_for_test;
-pub use self::join::{accept_invite, inspect_invite};
+pub(crate) use self::join::{commit_accepted_invite, prepare_accept_invite};
 use std::time::Duration;
 
 use data_encoding::BASE64URL_NOPAD;
@@ -95,9 +96,7 @@ impl QrInvite {
         now_unix: u64,
         ttl_secs: u64,
     ) -> Result<Self> {
-        if let PairTransport::LanHttp { url } = &transport
-            && !url.starts_with("https://mem.deadbolt.test/")
-        {
+        if let PairTransport::LanHttp { url } = &transport {
             validate_lan_pair_url(url)?;
         }
         let invite_id = new_request_id(now_unix.saturating_mul(1000)).map_err(|e| {
@@ -184,9 +183,7 @@ impl QrInvite {
                 .map_err(|_| MobileError::InvalidInput {
                     message: "invite key must be 32 bytes".into(),
                 })?;
-        if let PairTransport::LanHttp { url } = &wire.t
-            && !url.starts_with("https://mem.deadbolt.test/")
-        {
+        if let PairTransport::LanHttp { url } = &wire.t {
             validate_lan_pair_url(url)?;
         }
         Ok(Self {
@@ -267,27 +264,19 @@ impl PairJoin {
         let dev = DeviceId::from_hex(&self.device).ok_or_else(|| MobileError::InvalidInput {
             message: "invalid joiner device id".into(),
         })?;
-        let kem = KemPublic::from_bytes(deadbolt_engine::unhex(&self.kem).map_err(|_| {
-            MobileError::InvalidInput {
-                message: "invalid joiner KEM public key".into(),
-            }
-        })?);
-        let net = NetPublic::from_bytes(deadbolt_engine::unhex(&self.net).map_err(|_| {
-            MobileError::InvalidInput {
-                message: "invalid joiner net public key".into(),
-            }
-        })?);
+        fn hex_bytes<const N: usize>(s: &str, label: &str) -> Result<[u8; N]> {
+            deadbolt_engine::unhex(s).map_err(|_| MobileError::InvalidInput {
+                message: format!("invalid {label}"),
+            })
+        }
+        let kem = KemPublic::from_bytes(hex_bytes(&self.kem, "joiner KEM public key")?);
+        let net = NetPublic::from_bytes(hex_bytes(&self.net, "joiner net public key")?);
         let consent = JoinConsent {
             net,
-            consent: Signature::from_bytes(deadbolt_engine::unhex(&self.consent).map_err(
-                |_| MobileError::InvalidInput {
-                    message: "invalid join consent signature".into(),
-                },
-            )?),
-            net_proof: Signature::from_bytes(deadbolt_engine::unhex(&self.net_proof).map_err(
-                |_| MobileError::InvalidInput {
-                    message: "invalid join net_proof signature".into(),
-                },
+            consent: Signature::from_bytes(hex_bytes(&self.consent, "join consent signature")?),
+            net_proof: Signature::from_bytes(hex_bytes(
+                &self.net_proof,
+                "join net_proof signature",
             )?),
         };
         let label = sanitize_untrusted_text(&self.device_name, 64);
@@ -425,22 +414,37 @@ pub(super) fn verify_offer_lineage(
     Ok(inviter)
 }
 
+async fn put_sealed_once<T: Serialize>(
+    store: &impl ObjStore,
+    tag: &[u8],
+    path: &str,
+    invite: &QrInvite,
+    val: &T,
+    conflict_msg: &'static str,
+) -> Result<()> {
+    let sealed = seal_envelope(tag, invite, val)?;
+    match store.put(path, &sealed, true).await.map_err(remote_err)? {
+        PutOutcome::Created => Ok(()),
+        PutOutcome::AlreadyExists => Err(MobileError::Conflict {
+            message: conflict_msg.into(),
+        }),
+    }
+}
+
 pub async fn publish_offer(
     store: &impl ObjStore,
     invite: &QrInvite,
     offer: &PairOffer,
 ) -> Result<()> {
-    let sealed = seal_envelope(OFFER_TAG, invite, offer)?;
-    match store
-        .put(&invite.offer_path(), &sealed, true)
-        .await
-        .map_err(remote_err)?
-    {
-        PutOutcome::Created => Ok(()),
-        PutOutcome::AlreadyExists => Err(MobileError::Conflict {
-            message: "pairing offer id collided".into(),
-        }),
-    }
+    put_sealed_once(
+        store,
+        OFFER_TAG,
+        &invite.offer_path(),
+        invite,
+        offer,
+        "pairing offer id collided",
+    )
+    .await
 }
 
 pub async fn fetch_join(store: &impl ObjStore, invite: &QrInvite) -> Result<Option<PairJoin>> {
@@ -459,17 +463,15 @@ pub async fn publish_welcome(
     invite: &QrInvite,
     welcome: &PairWelcome,
 ) -> Result<()> {
-    let sealed = seal_envelope(WELCOME_TAG, invite, welcome)?;
-    match store
-        .put(&invite.welcome_path(), &sealed, true)
-        .await
-        .map_err(remote_err)?
-    {
-        PutOutcome::Created => Ok(()),
-        PutOutcome::AlreadyExists => Err(MobileError::Conflict {
-            message: "pairing welcome already written".into(),
-        }),
-    }
+    put_sealed_once(
+        store,
+        WELCOME_TAG,
+        &invite.welcome_path(),
+        invite,
+        welcome,
+        "pairing welcome already written",
+    )
+    .await
 }
 
 pub async fn cleanup_invite(store: &impl ObjStore, invite: &QrInvite) {

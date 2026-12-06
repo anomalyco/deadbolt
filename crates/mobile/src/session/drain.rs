@@ -59,6 +59,26 @@ fn derive_outbox_item_id(kind: &str, vault: &VaultId, entry_id: &[u8; 16]) -> It
     ItemId::from_bytes(bytes)
 }
 
+fn delete_outbox_file(blocks: &FsBlocks, name: &str) -> Result<()> {
+    match blocks.delete(name) {
+        Ok(_) => Ok(()),
+        Err(e) if e.is_not_found() => Ok(()),
+        Err(e) => Err(crate::store::pack_err(e)),
+    }
+}
+
+fn clean_outbox_title(title: Option<String>) -> Option<String> {
+    title
+        .map(|t| {
+            passkeys::user_text(&t)
+                .chars()
+                .take(128)
+                .collect::<String>()
+        })
+        .map(|t| t.trim().to_owned())
+        .filter(|t| !t.is_empty())
+}
+
 fn valid_core_create(kind: &str, name: Option<&str>, fields: &[(String, Field)]) -> bool {
     let mut field_map = BTreeMap::new();
     for (k, v) in fields {
@@ -79,7 +99,7 @@ fn valid_core_create(kind: &str, name: Option<&str>, fields: &[(String, Field)])
 ///   subsequent valid entries.
 /// - Storage or I/O failures immediately stop the drain and retain the
 ///   unapplied `.wrap` entry on disk.
-pub(super) fn drain_vault_outbox(
+pub(crate) fn drain_vault_outbox(
     s: &mut SessionInner,
     vault: VaultId,
     now_unix: u64,
@@ -120,11 +140,8 @@ pub(super) fn drain_vault_outbox(
         };
 
         if applied_ids.iter().any(|id| id == hex_id) {
-            match blocks.delete(&name) {
-                Ok(_) => continue,
-                Err(e) if e.is_not_found() => continue,
-                Err(e) => return Err(crate::store::pack_err(e)),
-            }
+            delete_outbox_file(&blocks, &name)?;
+            continue;
         }
 
         if quarantined.contains(hex_id) {
@@ -157,11 +174,7 @@ pub(super) fn drain_vault_outbox(
                 }
                 set_json(s.engine.store(), &applied_key, &applied_ids)
                     .map_err(MobileError::from_anyhow)?;
-                match blocks.delete(&name) {
-                    Ok(_) => {}
-                    Err(e) if e.is_not_found() => {}
-                    Err(e) => return Err(crate::store::pack_err(e)),
-                }
+                delete_outbox_file(&blocks, &name)?;
                 drained_count += 1;
             }
             ApplyOutcome::SemanticInvalid => {
@@ -226,15 +239,7 @@ fn apply_validated_mutation(
                 "password-changed".into(),
                 Field::new(FieldType::Date, today.to_owned()),
             ));
-            let clean_title = title
-                .map(|t| {
-                    passkeys::user_text(&t)
-                        .chars()
-                        .take(128)
-                        .collect::<String>()
-                })
-                .map(|t| t.trim().to_owned())
-                .filter(|t| !t.is_empty());
+            let clean_title = clean_outbox_title(title);
             if !valid_core_create("login", clean_title.as_deref(), &fields) {
                 return Ok(ApplyOutcome::SemanticInvalid);
             }
@@ -333,6 +338,7 @@ fn apply_validated_mutation(
                     "created".into(),
                     Field::new(FieldType::Date, today.to_owned()),
                 ),
+                ("unconfirmed".into(), Field::new(FieldType::Text, "1")),
             ];
             let clean_user = passkeys::user_text(&user_name);
             if !clean_user.is_empty() {
@@ -344,15 +350,7 @@ fn apply_validated_mutation(
             {
                 fields.push(("display-name".into(), Field::new(FieldType::Text, dn)));
             }
-            let clean_title = title
-                .map(|t| {
-                    passkeys::user_text(&t)
-                        .chars()
-                        .take(128)
-                        .collect::<String>()
-                })
-                .map(|t| t.trim().to_owned())
-                .filter(|t| !t.is_empty());
+            let clean_title = clean_outbox_title(title);
             if !valid_core_create("passkey", clean_title.as_deref(), &fields) {
                 return Ok(ApplyOutcome::SemanticInvalid);
             }
@@ -369,13 +367,27 @@ fn apply_validated_mutation(
             {
                 return Ok(ApplyOutcome::SemanticInvalid);
             }
-            let valid_item = s
+            let Some(item) = s
                 .engine
                 .vault(&vault)
                 .item_without_files(&parsed)
-                .is_some_and(|i| !i.deleted && matches!(i.kind.as_str(), "login" | "passkey"));
-            if !valid_item {
+                .filter(|i| !i.deleted && matches!(i.kind.as_str(), "login" | "passkey"))
+            else {
                 return Ok(ApplyOutcome::SemanticInvalid);
+            };
+            if item.kind == "passkey" {
+                let clear_ops: Vec<DataOp> = ["unconfirmed", "rp-unknown"]
+                    .into_iter()
+                    .filter(|&k| item.fields.contains_key(k))
+                    .map(|k| DataOp::remove(parsed, k))
+                    .collect();
+                if !clear_ops.is_empty() {
+                    s.engine
+                        .update(vault, |v, a| Ok(v.write(a, clear_ops)?))
+                        .map_err(|e| MobileError::Io {
+                            message: format!("confirming passkey failed: {e:#}"),
+                        })?;
+                }
             }
             let login_ref = LoginRef {
                 vault: vhex.to_owned(),

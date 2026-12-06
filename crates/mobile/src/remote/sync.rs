@@ -1,7 +1,9 @@
 //! Blind-store pull, push, checkpoint anti-withholding gate (`collected_behind`),
-//! self-rollback preflight, and garbage collection for `deadbolt-mobile`.
+//! self-rollback detection, and garbage collection for `MobileSession`,
+//! structured so network I/O NEVER holds `MobileSession`'s mutex.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Duration, Instant};
 
 use deadbolt_core::v2::{
     Frame, FrameId, FrameKind, FraudProof, GcCheckpoint, GcFrame, LogKind, PackCommitment, plan_gc,
@@ -14,39 +16,301 @@ use deadbolt_remote::{
     check_self_rollback, collected_behind, own_frames_ahead, plan_pull, plan_push, push, withheld,
 };
 
-use super::{RemoteBackend, remote_err, save_anchor};
+use super::{RemoteBackend, SavedRemote, describe_anomaly, remote_err, save_anchor, save_saved};
+use crate::session::MobileSession;
+use crate::session::drain::drain_vault_outbox;
+use crate::session::outbox::{empty_sync_report, repack_vault};
 use crate::store::open_sealed_pack;
-use crate::types::{MobileError, Result};
+use crate::types::{MobileError, MobileSyncReport, Result};
 
-pub(crate) struct PullStep {
-    pub pulled: u32,
-    pub checkpoints: u32,
-    pub rolled_back: bool,
-    pub missing: BTreeSet<String>,
-    pub anomalies: Vec<RemoteAnomaly>,
+const SYNC_PASS_BUDGET: Duration = Duration::from_secs(60);
+
+type OwnStreamMap = BTreeMap<(LogKind, u64), FrameId>;
+
+impl MobileSession {
+    pub(crate) fn sync_vault_remote(
+        &self,
+        g: u64,
+        vault: VaultId,
+        mut saved_remote: SavedRemote,
+        remote: RemoteBackend,
+        mut anchor: SyncAnchor,
+        now_unix: u64,
+    ) -> Result<MobileSyncReport> {
+        let deadline = Instant::now() + SYNC_PASS_BUDGET;
+        let (me, own) = {
+            let s = self.commit_gen(g)?;
+            let me = s.engine.id;
+            let own: OwnStreamMap = s
+                .engine
+                .held_vault(&vault)
+                .map_err(MobileError::from_anyhow)?
+                .frames()
+                .filter(|f| f.header().author == me)
+                .map(|f| ((f.header().kind.log_kind(), f.header().seq), f.id()))
+                .collect();
+            (me, own)
+        };
+
+        let (plan, judged, rolled_back, missing, mut anomalies) = self.run_net_until(
+            g,
+            deadline,
+            fetch_pull_network(&remote, vault, me, &own, &anchor),
+        )?;
+
+        let (pulled, mut checkpoints, needed_packs, durable_proofs) = {
+            let mut s = self.commit_gen(g)?;
+            apply_pulled_frames(
+                &mut s.engine,
+                vault,
+                &mut anchor,
+                &plan.index,
+                &judged.frames,
+                &judged.proofs,
+                rolled_back,
+                &mut anomalies,
+            )?
+        };
+
+        if !needed_packs.is_empty() {
+            let fetched_bytes = self.run_net_until(g, deadline, async {
+                let mut out = Vec::with_capacity(needed_packs.len());
+                for (_, _, name, _) in &needed_packs {
+                    out.push(remote.get(name, None).await.map_err(remote_err)?);
+                }
+                Ok(out)
+            })?;
+            let mut s = self.commit_gen(g)?;
+            let res: Result<u32> = (|| {
+                let mut added = 0u32;
+                for ((id, frontier, name, site), maybe_sealed) in
+                    needed_packs.into_iter().zip(fetched_bytes)
+                {
+                    let Some(sealed) = maybe_sealed else {
+                        anomalies.push(RemoteAnomaly::Mismatched {
+                            name,
+                            reason: "a checkpoint's pack is missing",
+                        });
+                        continue;
+                    };
+                    let v = s
+                        .engine
+                        .held_vault(&vault)
+                        .map_err(MobileError::from_anyhow)?;
+                    let Ok(pack) = open_sealed_pack(&sealed, vault, &|e| v.epoch_key(e).cloned())
+                    else {
+                        anomalies.push(RemoteAnomaly::Mismatched {
+                            name,
+                            reason: "a pack could not be opened",
+                        });
+                        continue;
+                    };
+                    if !v.verify_base(&id, &pack, &sealed) {
+                        anomalies.push(RemoteAnomaly::Mismatched {
+                            name,
+                            reason: "a pack its checkpoint does not commit to",
+                        });
+                        continue;
+                    }
+                    s.engine
+                        .adopt_pack(vault, id, pack, &sealed, &site)
+                        .map_err(MobileError::from_anyhow)?;
+                    match anchor.adopt_checkpoint(&frontier) {
+                        Ok(()) => added += 1,
+                        Err(a) => anomalies.push(a),
+                    }
+                }
+                Ok(added)
+            })();
+            match res {
+                Ok(added) => checkpoints += added,
+                Err(err) => {
+                    save_progress_best_effort(
+                        &s.engine,
+                        vault,
+                        &judged.frames,
+                        &judged.proofs,
+                        &mut anchor,
+                    );
+                    return Err(err);
+                }
+            }
+        }
+
+        {
+            let s = self.commit_gen(g)?;
+            let proofs_slice = if durable_proofs {
+                judged.proofs.as_slice()
+            } else {
+                &[]
+            };
+            observe_held_progress(
+                &s.engine,
+                vault,
+                &judged.frames,
+                proofs_slice,
+                &mut anchor,
+                &mut anomalies,
+            )?;
+            anomalies.extend(plan.confirm_deferred(&anchor));
+            anomalies.extend(judged.confirm_deferred(&anchor));
+            save_anchor(s.engine.store(), &vault, &anchor)?;
+        }
+
+        if rolled_back {
+            return Ok(MobileSyncReport {
+                pulled,
+                checkpoints,
+                anomalies: anomalies.iter().map(describe_anomaly).collect(),
+                ..empty_sync_report(vault)
+            });
+        }
+
+        let listed_packs: BTreeSet<String> = self
+            .run_net_until(g, deadline, async {
+                remote
+                    .list(&area_prefix(&vault, Area::Pack), None)
+                    .await
+                    .map_err(remote_err)
+            })?
+            .into_iter()
+            .collect();
+
+        let (drained_outbox, rejected_outbox, repack, outbox, mut pushed_frames, frauds) = {
+            let mut s = self.commit_gen(g)?;
+            let (drained, rejected) = drain_vault_outbox(&mut s, vault, now_unix)?;
+            let repack = repack_vault(&mut s, vault, now_unix).ok();
+            let (outbox, pf, fr) =
+                prepare_push_outbox(&mut s.engine, vault, &anchor, &listed_packs)?;
+            (drained, rejected, repack, outbox, pf, fr)
+        };
+
+        let (push_report, post_lists) = self.run_net_until(g, deadline, async {
+            let push_plan = plan_push(&vault, outbox).map_err(remote_err)?;
+            let res = push(&remote, &push_plan).await.map_err(remote_err)?;
+            if res.stopped.is_some() {
+                return Ok((res, Ok((Vec::new(), Vec::new()))));
+            }
+            let lists = async {
+                let d = remote
+                    .list(&area_prefix(&vault, Area::Data), None)
+                    .await
+                    .map_err(remote_err)?;
+                let p = remote
+                    .list(&area_prefix(&vault, Area::Pack), None)
+                    .await
+                    .map_err(remote_err)?;
+                Ok((d, p))
+            }
+            .await;
+            Ok((res, lists))
+        })?;
+
+        let (pushed, gc_names) = {
+            let s = self.commit_gen(g)?;
+            let pushed = (push_report.created + push_report.repaired) as u32;
+            if let Some(stop) = push_report.stopped {
+                anomalies.push(stop);
+                save_anchor(s.engine.store(), &vault, &anchor)?;
+                (pushed, Vec::new())
+            } else {
+                pushed_frames.sort_by_key(|f| {
+                    let h = f.header();
+                    (h.kind.log_kind(), h.author, h.seq)
+                });
+                for frame in &pushed_frames {
+                    if let Err(a) = anchor.observe(frame) {
+                        anomalies.push(a);
+                    }
+                }
+                for hash in frauds {
+                    anchor.note_fraud(hash);
+                }
+                let (data_names, pack_names) = match post_lists {
+                    Ok(lists) => lists,
+                    Err(err) => {
+                        drop(save_anchor(s.engine.store(), &vault, &anchor));
+                        return Err(err);
+                    }
+                };
+                let names: Vec<String> = data_names
+                    .into_iter()
+                    .filter(|n| !missing.contains(n))
+                    .collect();
+                let index = RemoteIndex::from_names(&vault, &names);
+                let v = s
+                    .engine
+                    .held_vault(&vault)
+                    .map_err(MobileError::from_anyhow)?;
+                anomalies.extend(withheld(
+                    v.member_clocks().values(),
+                    &index,
+                    &anchor.compacted,
+                ));
+                let gc_names = plan_vault_gc(
+                    v,
+                    vault,
+                    &mut anchor,
+                    &index,
+                    &pack_names,
+                    now_unix.saturating_mul(1000),
+                );
+                save_anchor(s.engine.store(), &vault, &anchor)?;
+                (pushed, gc_names)
+            }
+        };
+
+        let collected = self.run_net_until(g, deadline, async {
+            for name in &gc_names {
+                remote.delete(name).await.map_err(remote_err)?;
+            }
+            let now_ms = now_unix.saturating_mul(1000);
+            drop(
+                deadbolt_remote::approve::gc_expired(
+                    &remote,
+                    vault,
+                    now_ms,
+                    deadbolt_remote::approve::DEFAULT_GC_TTL_MS,
+                )
+                .await,
+            );
+            crate::pair::gc_expired_invites(&remote, vault, now_ms).await;
+            Ok(gc_names.len() as u32)
+        })?;
+
+        {
+            let s = self.commit_gen(g)?;
+            saved_remote.last_sync = Some(now_unix);
+            save_saved(s.engine.store(), &vault, Some(&saved_remote))?;
+        }
+
+        Ok(MobileSyncReport {
+            drained_outbox,
+            rejected_outbox,
+            pulled,
+            pushed,
+            checkpoints,
+            collected,
+            anomalies: anomalies.iter().map(describe_anomaly).collect(),
+            repack,
+            ..empty_sync_report(vault)
+        })
+    }
 }
 
-fn own_stream_map(engine: &Engine, vault: &VaultId) -> Result<BTreeMap<(LogKind, u64), FrameId>> {
-    let me = engine.id;
-    Ok(engine
-        .held_vault(vault)
-        .map_err(MobileError::from_anyhow)?
-        .frames()
-        .filter(|f| f.header().author == me)
-        .map(|f| ((f.header().kind.log_kind(), f.header().seq), f.id()))
-        .collect())
-}
-
-/// Runs the self-rollback check BEFORE any local outbox drain or checkpoint
-/// signing so a backup-restored / cloned device refuses to author new frames.
-async fn preflight_self_rollback(
-    engine: &Engine,
+async fn fetch_pull_network(
     remote: &RemoteBackend,
     vault: VaultId,
+    me: DeviceId,
+    own: &OwnStreamMap,
     anchor: &SyncAnchor,
-) -> Result<(bool, Vec<RemoteAnomaly>)> {
-    let me = engine.id;
-    let own = own_stream_map(engine, &vault)?;
+) -> Result<(
+    deadbolt_remote::PullPlan,
+    deadbolt_remote::Judged,
+    bool,
+    BTreeSet<String>,
+    Vec<RemoteAnomaly>,
+)> {
     let mut anomalies = Vec::new();
     let mut rolled_back = false;
     for anomaly in check_self_rollback(remote, &vault, &me, anchor)
@@ -56,7 +320,7 @@ async fn preflight_self_rollback(
         if let RemoteAnomaly::SelfRollback(r) = &anomaly
             && r.conflicting.is_none()
         {
-            match own_frames_ahead(remote, anchor, &me, &own, &r.remote_ahead)
+            match own_frames_ahead(remote, anchor, &me, own, &r.remote_ahead)
                 .await
                 .map_err(remote_err)?
             {
@@ -71,46 +335,6 @@ async fn preflight_self_rollback(
         rolled_back |= matches!(anomaly, RemoteAnomaly::SelfRollback(_));
         anomalies.push(anomaly);
     }
-    Ok((rolled_back, anomalies))
-}
-
-fn observe_held_progress(
-    engine: &Engine,
-    vault: VaultId,
-    frames: &[Frame],
-    proofs: &[FraudProof],
-    anchor: &mut SyncAnchor,
-    anomalies: &mut Vec<RemoteAnomaly>,
-) -> Result<()> {
-    let held: BTreeSet<FrameId> = engine
-        .held_vault(&vault)
-        .map_err(MobileError::from_anyhow)?
-        .frames()
-        .map(Frame::id)
-        .collect();
-    for frame in frames.iter().filter(|f| held.contains(&f.id())) {
-        if let Err(a) = anchor.observe(frame) {
-            anomalies.push(a);
-        }
-    }
-    for proof in proofs {
-        anchor.note_fraud(proof.proof_hash());
-    }
-    Ok(())
-}
-
-/// Executes the pull half of blind-store sync (`check_self_rollback` -> `plan_pull` ->
-/// `judge` -> `apply_fetched` -> `collected_behind`-gated checkpoint adoption).
-pub(crate) async fn pull_vault(
-    engine: &mut Engine,
-    remote: &RemoteBackend,
-    vault: VaultId,
-    anchor: &mut SyncAnchor,
-) -> Result<PullStep> {
-    let me = engine.id;
-    let own = own_stream_map(engine, &vault)?;
-    let (mut rolled_back, mut anomalies) =
-        preflight_self_rollback(engine, remote, vault, anchor).await?;
 
     let mut plan = plan_pull(remote, &vault, anchor, None)
         .await
@@ -136,7 +360,6 @@ pub(crate) async fn pull_vault(
         missing.insert(path.to_name());
         plan.index.remove(path);
     }
-
     let local = |log, seq| own.get(&(log, seq)).copied();
     let judged = plan.judge(&vault, anchor, &me, local, &fetched);
     rolled_back |= judged
@@ -148,47 +371,63 @@ pub(crate) async fn pull_vault(
             anomalies.push(a.clone());
         }
     }
+    Ok((plan, judged, rolled_back, missing, anomalies))
+}
 
-    let checkpoints: Vec<FrameId> = judged
-        .frames
+type PendingPackTuple = (
+    FrameId,
+    BTreeMap<DeviceId, (u64, FrameId)>,
+    String,
+    PackSite,
+);
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal locked pull-commit helper"
+)]
+fn apply_pulled_frames(
+    engine: &mut Engine,
+    vault: VaultId,
+    anchor: &mut SyncAnchor,
+    remote_index: &RemoteIndex,
+    frames: &[Frame],
+    proofs: &[FraudProof],
+    rolled_back: bool,
+    anomalies: &mut Vec<RemoteAnomaly>,
+) -> Result<(u32, u32, Vec<PendingPackTuple>, bool)> {
+    let me = engine.id;
+    let checkpoints: Vec<FrameId> = frames
         .iter()
         .filter(|f| f.header().kind == FrameKind::Checkpoint)
         .map(Frame::id)
         .collect();
-    let before = judged.frames.len();
     let pre_pull_anchor = anchor.clone();
 
-    // R2 Finding #1: When self-rollback is detected, ingest fetched frames
-    // passively (ingest_fetched) and skip judge_checkpoints + checkpoint
-    // adoption so this replica NEVER signs Checkpoint or Dispute frames.
     let applied = if rolled_back {
-        engine.ingest_fetched(vault, judged.frames.clone(), judged.proofs.clone())
+        engine.ingest_fetched(vault, frames.to_vec(), proofs.to_vec())
     } else {
-        engine.apply_fetched(vault, judged.frames.clone(), judged.proofs.clone())
+        engine.apply_fetched(vault, frames.to_vec(), proofs.to_vec())
     }
     .map_err(MobileError::from_anyhow)?;
-    let pulled = applied.min(before) as u32;
+    let pulled = applied.min(frames.len()) as u32;
 
-    // R2 Finding #2: Once ingest_fetched/apply_fetched durably commits
-    // accepted frames to disk, EVERY subsequent exit path (save_proofs,
-    // judge_checkpoints, pack download, adopt_pack) MUST advance anchor
-    // for durably held frames while collected_behind still reads pre_pull_anchor.
-    let mut proofs_durable = judged.proofs.is_empty();
-    let post_apply: Result<u32> = async {
-        if !judged.proofs.is_empty() {
+    let mut proofs_durable = proofs.is_empty();
+    let step_res: Result<(u32, Vec<PendingPackTuple>)> = (|| {
+        if !proofs.is_empty() {
             engine
                 .save_proofs(&vault)
                 .map_err(MobileError::from_anyhow)?;
             proofs_durable = true;
         }
         if rolled_back {
-            return Ok(0);
+            return Ok((0, Vec::new()));
         }
         engine
             .judge_checkpoints(vault)
             .map_err(MobileError::from_anyhow)?;
 
         let mut ckpt_count = 0u32;
+        let mut needed_packs = Vec::new();
         for id in checkpoints {
             let found = {
                 let v = engine
@@ -203,7 +442,7 @@ pub(crate) async fn pull_vault(
                         }
                         let needs_pack = !v.holds_frontier(&frontier);
                         let collected = !needs_pack
-                            || collected_behind(v, &plan.index, &pre_pull_anchor, f, payload, me);
+                            || collected_behind(v, remote_index, &pre_pull_anchor, f, payload, me);
                         let key = v.epoch_key(&f.epoch)?.clone();
                         let site = PackSite {
                             vault,
@@ -231,104 +470,94 @@ pub(crate) async fn pull_vault(
                     });
                     continue;
                 }
-                let sealed = remote.get(&name, None).await.map_err(remote_err)?;
-                let Some(sealed) = sealed else {
-                    anomalies.push(RemoteAnomaly::Mismatched {
-                        name,
-                        reason: "a checkpoint's pack is missing",
-                    });
-                    continue;
-                };
-                let v = engine
-                    .held_vault(&vault)
-                    .map_err(MobileError::from_anyhow)?;
-                let Ok(pack) = open_sealed_pack(&sealed, vault, &|e| v.epoch_key(e).cloned())
-                else {
-                    anomalies.push(RemoteAnomaly::Mismatched {
-                        name,
-                        reason: "a pack could not be opened",
-                    });
-                    continue;
-                };
-                if !v.verify_base(&id, &pack, &sealed) {
-                    anomalies.push(RemoteAnomaly::Mismatched {
-                        name,
-                        reason: "a pack its checkpoint does not commit to",
-                    });
-                    continue;
-                };
-                engine
-                    .adopt_pack(vault, id, pack, &sealed, &site)
-                    .map_err(MobileError::from_anyhow)?;
-            }
-            match anchor.adopt_checkpoint(&frontier) {
-                Ok(()) => ckpt_count += 1,
-                Err(a) => anomalies.push(a),
+                needed_packs.push((id, frontier, name, site));
+            } else {
+                match anchor.adopt_checkpoint(&frontier) {
+                    Ok(()) => ckpt_count += 1,
+                    Err(a) => anomalies.push(a),
+                }
             }
         }
-        Ok(ckpt_count)
-    }
-    .await;
+        Ok((ckpt_count, needed_packs))
+    })();
 
-    let durable_proofs = if proofs_durable {
-        judged.proofs.as_slice()
-    } else {
-        &[]
-    };
-    let ckpt_count = match post_apply {
-        Ok(count) => {
-            observe_held_progress(
-                engine,
-                vault,
-                &judged.frames,
-                durable_proofs,
-                anchor,
-                &mut anomalies,
-            )?;
-            count
+    let durable_slice = if proofs_durable { proofs } else { &[] };
+    match step_res {
+        Ok((ckpt_count, needed_packs)) => {
+            if !needed_packs.is_empty() {
+                let mut partial = anchor.clone();
+                let mut discarded = Vec::new();
+                observe_held_progress(
+                    engine,
+                    vault,
+                    frames,
+                    durable_slice,
+                    &mut partial,
+                    &mut discarded,
+                )?;
+                save_anchor(engine.store(), &vault, &partial)?;
+            }
+            Ok((pulled, ckpt_count, needed_packs, proofs_durable))
         }
         Err(err) => {
-            let mut discarded = Vec::new();
-            drop(observe_held_progress(
-                engine,
-                vault,
-                &judged.frames,
-                durable_proofs,
-                anchor,
-                &mut discarded,
-            ));
-            return Err(err);
+            save_progress_best_effort(engine, vault, frames, durable_slice, anchor);
+            Err(err)
         }
-    };
-    anomalies.extend(plan.confirm_deferred(anchor));
-    anomalies.extend(judged.confirm_deferred(anchor));
-
-    Ok(PullStep {
-        pulled,
-        checkpoints: ckpt_count,
-        rolled_back,
-        missing,
-        anomalies,
-    })
+    }
 }
 
-/// Executes the push + GC half of blind-store sync, including `approve::gc_expired`.
-pub(crate) async fn push_and_collect_vault(
-    engine: &mut Engine,
-    remote: &RemoteBackend,
+fn save_progress_best_effort(
+    engine: &Engine,
     vault: VaultId,
+    frames: &[Frame],
+    proofs: &[FraudProof],
     anchor: &mut SyncAnchor,
-    missing: &BTreeSet<String>,
-    now_unix: u64,
+) {
+    let mut discarded = Vec::new();
+    drop(observe_held_progress(
+        engine,
+        vault,
+        frames,
+        proofs,
+        anchor,
+        &mut discarded,
+    ));
+    drop(save_anchor(engine.store(), &vault, anchor));
+}
+
+fn observe_held_progress(
+    engine: &Engine,
+    vault: VaultId,
+    frames: &[Frame],
+    proofs: &[FraudProof],
+    anchor: &mut SyncAnchor,
     anomalies: &mut Vec<RemoteAnomaly>,
-) -> Result<(u32, u32)> {
-    let listed: BTreeSet<String> = remote
-        .list(&area_prefix(&vault, Area::Pack), None)
-        .await
-        .map_err(remote_err)?
-        .into_iter()
+) -> Result<()> {
+    let held: BTreeSet<FrameId> = engine
+        .held_vault(&vault)
+        .map_err(MobileError::from_anyhow)?
+        .frames()
+        .map(Frame::id)
         .collect();
-    let pack_listed = |hash: [u8; 32]| listed.contains(&RemotePath::Pack { vault, hash }.to_name());
+    for frame in frames.iter().filter(|f| held.contains(&f.id())) {
+        if let Err(a) = anchor.observe(frame) {
+            anomalies.push(a);
+        }
+    }
+    for proof in proofs {
+        anchor.note_fraud(proof.proof_hash());
+    }
+    Ok(())
+}
+
+fn prepare_push_outbox(
+    engine: &mut Engine,
+    vault: VaultId,
+    anchor: &SyncAnchor,
+    listed_packs: &BTreeSet<String>,
+) -> Result<(Outbox, Vec<Frame>, Vec<[u8; 32]>)> {
+    let pack_listed =
+        |hash: [u8; 32]| listed_packs.contains(&RemotePath::Pack { vault, hash }.to_name());
     let base_hash = |v: &Vault| {
         let id = v.base_checkpoint()?;
         v.checkpoints()
@@ -350,199 +579,126 @@ pub(crate) async fn push_and_collect_vault(
             }
         }
     }
-
-    let outbox = {
-        let v = engine
-            .held_vault(&vault)
-            .map_err(MobileError::from_anyhow)?;
-        let local = engine
-            .store()
-            .packs()
-            .map(|p| p.load_pack(vault))
-            .transpose()
-            .map_err(MobileError::from_anyhow)?
-            .flatten();
-        let local_hash = local.as_ref().map(|b| PackCommitment::of(b).hash);
-        // Every uncollected frame above `anchor` must be pushed so this device's
-        // remote stream stays contiguous from seq 0 even across multiple offline
-        // AutoFill repacks; superseded packs themselves need not be uploaded.
-        let frames: Vec<Frame> = v
-            .frames()
-            .filter(|f| {
-                let h = f.header();
-                let log = h.kind.log_kind();
-                let collected = log == LogKind::Data
-                    && anchor.compacted.get(&h.author).is_some_and(|c| h.seq <= *c);
-                !collected
-                    && anchor
-                        .tip(log, &h.author)
-                        .is_none_or(|(seq, _)| h.seq > seq)
-            })
-            .cloned()
-            .collect();
-        let mut wanted: BTreeSet<[u8; 32]> = v
-            .checkpoints()
-            .filter(|(f, _)| frames.iter().any(|x| x.id() == f.id))
-            .map(|(_, p)| p.pack_hash)
-            .collect();
-        wanted.extend(base_hash(v).filter(|h| !pack_listed(*h)));
-        let mut packs = Vec::new();
-        if let (Some(sealed), Some(hash)) = (local, local_hash)
-            && wanted.contains(&hash)
-        {
-            packs.push((hash, sealed));
-        }
-        let frauds = v
-            .proofs()
-            .iter()
-            .filter(|p| !anchor.frauds.contains(&p.proof_hash()))
-            .cloned()
-            .collect();
+    let v = engine
+        .held_vault(&vault)
+        .map_err(MobileError::from_anyhow)?;
+    let local = engine
+        .store()
+        .packs()
+        .map(|p| p.load_pack(vault))
+        .transpose()
+        .map_err(MobileError::from_anyhow)?
+        .flatten();
+    let local_hash = local.as_ref().map(|b| PackCommitment::of(b).hash);
+    let frames: Vec<Frame> = v
+        .frames()
+        .filter(|f| {
+            let h = f.header();
+            let log = h.kind.log_kind();
+            let collected = log == LogKind::Data
+                && anchor.compacted.get(&h.author).is_some_and(|c| h.seq <= *c);
+            !collected
+                && anchor
+                    .tip(log, &h.author)
+                    .is_none_or(|(seq, _)| h.seq > seq)
+        })
+        .cloned()
+        .collect();
+    let mut wanted: BTreeSet<[u8; 32]> = v
+        .checkpoints()
+        .filter(|(f, _)| frames.iter().any(|x| x.id() == f.id))
+        .map(|(_, p)| p.pack_hash)
+        .collect();
+    wanted.extend(base_hash(v).filter(|h| !pack_listed(*h)));
+    let mut packs = Vec::new();
+    if let (Some(sealed), Some(hash)) = (local, local_hash)
+        && wanted.contains(&hash)
+    {
+        packs.push((hash, sealed));
+    }
+    let frauds: Vec<FraudProof> = v
+        .proofs()
+        .iter()
+        .filter(|p| !anchor.frauds.contains(&p.proof_hash()))
+        .cloned()
+        .collect();
+    let fraud_hashes = frauds.iter().map(FraudProof::proof_hash).collect();
+    let pushed_frames = frames.clone();
+    Ok((
         Outbox {
             blobs: Vec::new(),
             packs,
             frauds,
             frames,
-        }
-    };
-
-    let mut pushed_frames = outbox.frames.clone();
-    let frauds: Vec<[u8; 32]> = outbox.frauds.iter().map(FraudProof::proof_hash).collect();
-    let plan = plan_push(&vault, outbox).map_err(remote_err)?;
-    let res = push(remote, &plan).await.map_err(remote_err)?;
-    let pushed = (res.created + res.repaired) as u32;
-    if let Some(stop) = res.stopped {
-        anomalies.push(stop);
-        return Ok((pushed, 0));
-    }
-    pushed_frames.sort_by_key(|f| {
-        let h = f.header();
-        (h.kind.log_kind(), h.author, h.seq)
-    });
-    for frame in &pushed_frames {
-        if let Err(a) = anchor.observe(frame) {
-            anomalies.push(a);
-        }
-    }
-    for hash in frauds {
-        anchor.note_fraud(hash);
-    }
-
-    let names: Vec<String> = remote
-        .list(&area_prefix(&vault, Area::Data), None)
-        .await
-        .map_err(remote_err)?
-        .into_iter()
-        .filter(|n| !missing.contains(n))
-        .collect();
-    let index = RemoteIndex::from_names(&vault, &names);
-    {
-        let v = engine
-            .held_vault(&vault)
-            .map_err(MobileError::from_anyhow)?;
-        anomalies.extend(withheld(
-            v.member_clocks().values(),
-            &index,
-            &anchor.compacted,
-        ));
-    }
-
-    let now_ms = now_unix.saturating_mul(1000);
-    let collected = collect_gc(engine, remote, vault, anchor, &index, now_ms).await?;
-    drop(
-        deadbolt_remote::approve::gc_expired(
-            remote,
-            vault,
-            now_ms,
-            deadbolt_remote::approve::DEFAULT_GC_TTL_MS,
-        )
-        .await,
-    );
-    crate::pair::gc_expired_invites(remote, vault, now_ms).await;
-    Ok((pushed, collected))
+        },
+        pushed_frames,
+        fraud_hashes,
+    ))
 }
 
-async fn collect_gc(
-    engine: &Engine,
-    remote: &RemoteBackend,
+fn plan_vault_gc(
+    v: &Vault,
     vault: VaultId,
     anchor: &mut SyncAnchor,
     index: &RemoteIndex,
+    packs: &[String],
     now_ms: u64,
-) -> Result<u32> {
-    let packs = remote
-        .list(&area_prefix(&vault, Area::Pack), None)
-        .await
-        .map_err(remote_err)?;
-    let gc = {
-        let v = engine
-            .held_vault(&vault)
-            .map_err(MobileError::from_anyhow)?;
-        let (Some(base), Some(base_id)) = (v.base(), v.base_checkpoint()) else {
-            return Ok(0);
-        };
-        let stored = |hash: [u8; 32]| packs.contains(&RemotePath::Pack { vault, hash }.to_name());
-        let checkpoints: Vec<GcCheckpoint> = v
-            .checkpoints()
-            .filter(|(f, p)| f.id == base_id && !v.is_disputed(&f.id) && stored(p.pack_hash))
-            .filter(|(_, p)| p.frontier_map() == base.meta.frontier)
-            .map(|(f, _)| GcCheckpoint {
-                id: f.id,
-                author: f.author,
-                seq: f.seq,
-                first_seen_ms: now_ms,
-                meta: base.meta.clone(),
-            })
-            .collect();
-        let listed = |author: &DeviceId, seq: u64| {
-            index
-                .streams
-                .get(&(LogKind::Data, *author))
-                .is_some_and(|s| s.contains_key(&seq))
-        };
-        let frames: Vec<(GcFrame, FrameKind)> = v
-            .frames()
-            .filter(|f| f.header().kind.log_kind() == LogKind::Data)
-            .filter(|f| listed(&f.header().author, f.header().seq))
-            .map(|f| {
-                let h = f.header();
-                (
-                    GcFrame {
-                        id: f.id(),
-                        author: h.author,
-                        seq: h.seq,
-                    },
-                    h.kind,
-                )
-            })
-            .collect();
-        let gc_frames: Vec<GcFrame> = frames.iter().map(|(f, _)| *f).collect();
-        let plan = plan_gc(
-            now_ms,
-            v.membership(),
-            &v.member_clocks(),
-            &checkpoints,
-            v.disputes(),
-            &gc_frames,
-            &anchor.compacted,
-        );
-        if plan.base.is_none() {
-            return Ok(0);
-        }
-        let del: BTreeSet<FrameId> = plan.delete_frames.into_iter().collect();
-        let names: Vec<String> = frames
-            .iter()
-            .filter(|(f, _)| del.contains(&f.id))
-            .map(|(f, kind)| RemotePath::frame(vault, *kind, f.author, f.seq).to_name())
-            .collect();
-        (base.meta.frontier.clone(), names)
+) -> Vec<String> {
+    let (Some(base), Some(base_id)) = (v.base(), v.base_checkpoint()) else {
+        return Vec::new();
     };
-    if anchor.adopt_checkpoint(&gc.0).is_err() {
-        return Ok(0);
+    let stored = |hash: [u8; 32]| packs.contains(&RemotePath::Pack { vault, hash }.to_name());
+    let checkpoints: Vec<GcCheckpoint> = v
+        .checkpoints()
+        .filter(|(f, p)| f.id == base_id && !v.is_disputed(&f.id) && stored(p.pack_hash))
+        .filter(|(_, p)| p.frontier_map() == base.meta.frontier)
+        .map(|(f, _)| GcCheckpoint {
+            id: f.id,
+            author: f.author,
+            seq: f.seq,
+            first_seen_ms: now_ms,
+            meta: base.meta.clone(),
+        })
+        .collect();
+    let listed = |author: &DeviceId, seq: u64| {
+        index
+            .streams
+            .get(&(LogKind::Data, *author))
+            .is_some_and(|s| s.contains_key(&seq))
+    };
+    let frames: Vec<(GcFrame, FrameKind)> = v
+        .frames()
+        .filter(|f| f.header().kind.log_kind() == LogKind::Data)
+        .filter(|f| listed(&f.header().author, f.header().seq))
+        .map(|f| {
+            let h = f.header();
+            (
+                GcFrame {
+                    id: f.id(),
+                    author: h.author,
+                    seq: h.seq,
+                },
+                h.kind,
+            )
+        })
+        .collect();
+    let gc_frames: Vec<GcFrame> = frames.iter().map(|(f, _)| *f).collect();
+    let plan = plan_gc(
+        now_ms,
+        v.membership(),
+        &v.member_clocks(),
+        &checkpoints,
+        v.disputes(),
+        &gc_frames,
+        &anchor.compacted,
+    );
+    if plan.base.is_none() || anchor.adopt_checkpoint(&base.meta.frontier).is_err() {
+        return Vec::new();
     }
-    save_anchor(engine.store(), &vault, anchor)?;
-    for name in &gc.1 {
-        remote.delete(name).await.map_err(remote_err)?;
-    }
-    Ok(gc.1.len() as u32)
+    let del: BTreeSet<FrameId> = plan.delete_frames.into_iter().collect();
+    frames
+        .iter()
+        .filter(|(f, _)| del.contains(&f.id))
+        .map(|(f, kind)| RemotePath::frame(vault, *kind, f.author, f.seq).to_name())
+        .collect()
 }

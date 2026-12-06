@@ -20,7 +20,7 @@ use deadbolt_core::VaultId;
 use deadbolt_core::approve::sanitize_untrusted_text;
 use deadbolt_core::v2::FrameKind;
 use deadbolt_mobile::pair::{
-    INVITE_TTL_SECS, INVITE_VERSION, PairOffer, PairTransport, PairWelcome, QrInvite,
+    INVITE_TTL_SECS, INVITE_VERSION, PairJoin, PairOffer, PairTransport, PairWelcome, QrInvite,
     cleanup_invite, fetch_join, publish_offer, publish_welcome,
 };
 use deadbolt_mobile::remote::is_allowed_lan_ip;
@@ -65,22 +65,71 @@ impl PairMode {
         let rest = code
             .strip_prefix(WIRE_PREFIX)
             .ok_or_else(|| anyhow!("not a QR pairing request"))?;
-        if rest == "auto" {
-            return Ok(Self::Auto);
-        }
-        if rest == "lan" {
-            return Ok(Self::Lan);
-        }
-        if let Some(addr_str) = rest.strip_prefix("local:") {
-            let addr: SocketAddr = addr_str.parse().with_context(|| {
-                format!("invalid --local address {addr_str:?} (use IP:PORT, e.g. 127.0.0.1:0)")
-            })?;
-            if !addr.ip().is_unspecified() && !is_allowed_lan_ip(addr.ip()) {
-                bail!("--local address must be loopback or RFC 1918 / ULA private LAN IP");
+        match rest {
+            "auto" => Ok(Self::Auto),
+            "lan" => Ok(Self::Lan),
+            _ => {
+                let addr_str = rest
+                    .strip_prefix("local:")
+                    .ok_or_else(|| anyhow!("unsupported QR pairing mode"))?;
+                Ok(Self::Local(parse_local_addr(addr_str)?))
             }
-            return Ok(Self::Local(addr));
         }
-        bail!("unsupported QR pairing mode")
+    }
+}
+
+fn parse_local_addr(addr_str: &str) -> Result<SocketAddr> {
+    let addr: SocketAddr = addr_str.parse().with_context(|| {
+        format!("invalid --local address {addr_str:?} (expected IP:PORT, e.g. 127.0.0.1:0)")
+    })?;
+    if !addr.ip().is_unspecified() && !is_allowed_lan_ip(addr.ip()) {
+        bail!("--local address must be loopback or RFC 1918 / ULA private LAN IP");
+    }
+    Ok(addr)
+}
+
+enum ActiveTransport {
+    Lan(LanPairServer),
+    Remote(Box<Remote>),
+}
+
+impl ActiveTransport {
+    async fn spawn_auto_lan(
+        vault_id: VaultId,
+        now_unix: u64,
+        ttl_secs: u64,
+    ) -> Result<(Self, QrInvite)> {
+        let (srv, inv) = spawn_lan_server_with_invite(
+            SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)),
+            Some(detect_lan_ip()?),
+            vault_id,
+            now_unix,
+            ttl_secs,
+        )
+        .await?;
+        Ok((Self::Lan(srv), inv))
+    }
+
+    async fn publish_offer(
+        &self,
+        invite: &QrInvite,
+        offer: &PairOffer,
+    ) -> std::result::Result<(), MobileError> {
+        match self {
+            Self::Lan(srv) => publish_offer(&srv.state.store, invite, offer).await,
+            Self::Remote(rem) => publish_offer(&**rem, invite, offer).await,
+        }
+    }
+
+    async fn publish_welcome(
+        &self,
+        invite: &QrInvite,
+        welcome: &PairWelcome,
+    ) -> std::result::Result<(), MobileError> {
+        match self {
+            Self::Lan(srv) => publish_welcome(&srv.state.store, invite, welcome).await,
+            Self::Remote(rem) => publish_welcome(&**rem, invite, welcome).await,
+        }
     }
 }
 
@@ -118,8 +167,6 @@ pub async fn run(
     local: Option<String>,
     from_stdin: bool,
 ) -> Result<()> {
-    // Finding #3 & #4: Require an interactive terminal before generating or
-    // streaming any secret-bearing `dbjoin1:` QR payload.
     let stdin_ok = std::io::stdin().is_terminal() || (from_stdin && prompt::tty().is_ok());
     ensure_interactive_qr_terminal(
         std::io::stdout().is_terminal(),
@@ -128,15 +175,7 @@ pub async fn run(
     )?;
 
     let mode = match (lan, local) {
-        (false, Some(addr_str)) => {
-            let addr: SocketAddr = addr_str.parse().with_context(|| {
-                format!("invalid --local address {addr_str:?} (expected IP:PORT, e.g. 127.0.0.1:0)")
-            })?;
-            if !addr.ip().is_unspecified() && !is_allowed_lan_ip(addr.ip()) {
-                bail!("--local address must be loopback or RFC 1918 / ULA private LAN IP");
-            }
-            PairMode::Local(addr)
-        }
+        (false, Some(addr_str)) => PairMode::Local(parse_local_addr(&addr_str)?),
         (true, None) => PairMode::Lan,
         (false, None) => PairMode::Auto,
         (true, Some(_)) => bail!("--lan and --local cannot be combined"),
@@ -181,7 +220,6 @@ pub async fn run(
                 }));
             }
 
-            // Never print the raw `dbjoin1:` URI on redirected stdout!
             if !std::io::stdout().is_terminal() {
                 bail!(
                     "refusing to print pairing QR secret to non-terminal stdout; run `deadbolt pair --qr` in an interactive terminal"
@@ -301,10 +339,7 @@ pub async fn daemon_pair(
 
     let vault_mobile_remote = saved_remote.as_ref().map(|sv| to_mobile_remote(&sv.remote));
 
-    let mut lan_server: Option<LanPairServer> = None;
-    let mut remote_store: Option<Remote> = None;
-
-    let invite = match (&mode, &saved_remote, &vault_mobile_remote) {
+    let (transport, invite) = match (&mode, &saved_remote, &vault_mobile_remote) {
         (PairMode::Auto, Some(sv), Some(m_cfg)) => {
             let candidate = QrInvite::generate(
                 vault_id,
@@ -317,38 +352,21 @@ pub async fn daemon_pair(
             .map_err(|e| anyhow!(e.to_string()))?;
             let encoded = candidate.encode().map_err(|e| anyhow!(e.to_string()))?;
             if encoded.len() <= MAX_QR_REMOTE_URI_LEN {
-                remote_store = Some(Remote::open(&sv.remote)?);
-                candidate
-            } else {
-                let (srv, inv) = spawn_lan_server_with_invite(
-                    SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)),
-                    Some(detect_lan_ip()?),
-                    vault_id,
-                    now_unix,
-                    ttl_secs,
+                (
+                    ActiveTransport::Remote(Box::new(Remote::open(&sv.remote)?)),
+                    candidate,
                 )
-                .await?;
-                lan_server = Some(srv);
-                inv
+            } else {
+                ActiveTransport::spawn_auto_lan(vault_id, now_unix, ttl_secs).await?
             }
         }
         (PairMode::Local(addr), _, _) => {
             let (srv, inv) =
                 spawn_lan_server_with_invite(*addr, None, vault_id, now_unix, ttl_secs).await?;
-            lan_server = Some(srv);
-            inv
+            (ActiveTransport::Lan(srv), inv)
         }
         (PairMode::Lan | PairMode::Auto, _, _) => {
-            let (srv, inv) = spawn_lan_server_with_invite(
-                SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)),
-                Some(detect_lan_ip()?),
-                vault_id,
-                now_unix,
-                ttl_secs,
-            )
-            .await?;
-            lan_server = Some(srv);
-            inv
+            ActiveTransport::spawn_auto_lan(vault_id, now_unix, ttl_secs).await?
         }
     };
 
@@ -357,53 +375,34 @@ pub async fn daemon_pair(
         vault: vault_id.to_string(),
         vault_name: vault_name.clone(),
         inviter: inviter_id.to_string(),
-        inviter_name: inviter_name.clone(),
+        inviter_name,
         issued_unix: now_unix,
         expires_unix: invite.expires_unix,
         member_frames,
     };
 
-    // R2 Finding #8: Enter cleanup guard BEFORE attempting the initial `.o` PUT so
-    // ambiguous failures (timeouts / dropped responses after server stored `.o`)
-    // still clean up remote objects & shut down LAN tasks, while skipping remote
-    // deletion on explicit `AlreadyExists` (`MobileError::Conflict`).
     let mut offer_already_existed = false;
     let exchange_res: Result<Reply> = async {
         let offer_rem = deadline.saturating_duration_since(Instant::now());
         if offer_rem.is_zero() {
             bail!("the pairing QR code expired before offer could be published");
         }
-        if let Some(srv) = &lan_server {
-            match tokio::time::timeout(offer_rem, publish_offer(&srv.state.store, &invite, &offer))
-                .await
-                .map_err(|_| anyhow!("timed out publishing pairing offer"))?
-            {
-                Ok(()) => {}
-                Err(err @ MobileError::Conflict { .. }) => {
-                    offer_already_existed = true;
-                    bail!("{err}");
-                }
-                Err(err) => bail!("{err}"),
+        match tokio::time::timeout(offer_rem, transport.publish_offer(&invite, &offer))
+            .await
+            .map_err(|_| anyhow!("timed out publishing pairing offer"))?
+        {
+            Ok(()) => {}
+            Err(err @ MobileError::Conflict { .. }) => {
+                offer_already_existed = true;
+                bail!("{err}");
             }
-        } else if let Some(rem) = &remote_store {
-            match tokio::time::timeout(offer_rem, publish_offer(rem, &invite, &offer))
-                .await
-                .map_err(|_| anyhow!("timed out publishing pairing offer"))?
-            {
-                Ok(()) => {}
-                Err(err @ MobileError::Conflict { .. }) => {
-                    offer_already_existed = true;
-                    bail!("{err}");
-                }
-                Err(err) => bail!("{err}"),
-            }
+            Err(err) => bail!("{err}"),
         }
 
         run_inviter_exchange(
             daemon,
             conv,
-            lan_server.as_ref(),
-            remote_store.as_ref(),
+            &transport,
             &invite,
             vault_id,
             &vault_name,
@@ -418,11 +417,9 @@ pub async fn daemon_pair(
     }
     .await;
 
-    if let Some(mut srv) = lan_server {
-        srv.shutdown().await;
-    }
-    if let Some(rem) = remote_store {
-        match &exchange_res {
+    match transport {
+        ActiveTransport::Lan(mut srv) => srv.shutdown().await,
+        ActiveTransport::Remote(rem) => match &exchange_res {
             Ok(_) => {
                 let invite_bg = invite.clone();
                 tokio::spawn(async move {
@@ -430,7 +427,7 @@ pub async fn daemon_pair(
                     drop(
                         tokio::time::timeout(
                             REMOTE_CLEANUP_TIMEOUT,
-                            cleanup_invite(&rem, &invite_bg),
+                            cleanup_invite(&*rem, &invite_bg),
                         )
                         .await,
                     );
@@ -438,12 +435,12 @@ pub async fn daemon_pair(
             }
             Err(_) if !offer_already_existed => {
                 drop(
-                    tokio::time::timeout(REMOTE_CLEANUP_TIMEOUT, cleanup_invite(&rem, &invite))
+                    tokio::time::timeout(REMOTE_CLEANUP_TIMEOUT, cleanup_invite(&*rem, &invite))
                         .await,
                 );
             }
             Err(_) => {}
-        }
+        },
     }
 
     exchange_res
@@ -456,8 +453,7 @@ pub async fn daemon_pair(
 async fn run_inviter_exchange(
     daemon: &Arc<Daemon>,
     conv: &Conversation,
-    lan_server: Option<&LanPairServer>,
-    remote_store: Option<&Remote>,
+    transport: &ActiveTransport,
     invite: &QrInvite,
     vault_id: VaultId,
     vault_name: &str,
@@ -475,7 +471,6 @@ async fn run_inviter_exchange(
     };
 
     let qr_uri = invite.encode().map_err(|e| anyhow!(e.to_string()))?;
-    // R2 Finding #7: Bound initial `conv.event` under the single absolute `deadline`.
     let ev_rem = deadline.saturating_duration_since(Instant::now());
     if ev_rem.is_zero() || live_now() >= invite.expires_unix {
         bail!("the pairing QR code expired before it could be displayed");
@@ -489,9 +484,9 @@ async fn run_inviter_exchange(
     .await
     .map_err(|_| anyhow!("the pairing QR code expired while sending code to CLI"))??;
 
-    let join = wait_for_join(lan_server, remote_store, invite, conv, &live_now, deadline).await?;
+    let join = wait_for_join(transport, invite, conv, &live_now, deadline).await?;
 
-    if let Some(rem) = remote_store {
+    if let ActiveTransport::Remote(rem) = transport {
         for p in [invite.offer_path(), invite.join_path()] {
             drop(tokio::time::timeout(REMOTE_CLEANUP_TIMEOUT, rem.delete(&p)).await);
         }
@@ -536,8 +531,6 @@ async fn run_inviter_exchange(
     }
 
     let (welcome, added_device) = daemon.with_data(|s| {
-        // R2 Finding #7: Recheck absolute deadline & invite expiry INSIDE the
-        // locked `with_data` closure immediately before committing `Add(device)`!
         if Instant::now() >= deadline || live_now() >= invite.expires_unix {
             bail!("the pairing QR code expired before admission could commit");
         }
@@ -612,15 +605,16 @@ async fn run_inviter_exchange(
         }
     }
 
-    if let Some(srv) = lan_server {
-        let rem_put = deadline.saturating_duration_since(Instant::now());
-        if rem_put.is_zero() || live_now() >= invite.expires_unix {
-            bail!("the pairing QR code expired before welcome could be published");
-        }
-        tokio::time::timeout(rem_put, publish_welcome(&srv.state.store, invite, &welcome))
-            .await
-            .map_err(|_| anyhow!("timed out publishing pairing welcome"))?
-            .map_err(|e| anyhow!(e.to_string()))?;
+    let rem_put = deadline.saturating_duration_since(Instant::now());
+    if rem_put.is_zero() || live_now() >= invite.expires_unix {
+        bail!("the pairing QR code expired before welcome could be published");
+    }
+    tokio::time::timeout(rem_put, transport.publish_welcome(invite, &welcome))
+        .await
+        .map_err(|_| anyhow!("timed out publishing pairing welcome"))?
+        .map_err(|e| anyhow!(e.to_string()))?;
+
+    if let ActiveTransport::Lan(srv) = transport {
         let wait_welcome = deadline
             .saturating_duration_since(Instant::now())
             .min(Duration::from_secs(15));
@@ -640,16 +634,6 @@ async fn run_inviter_exchange(
                 _ = conv.closed() => {}
             }
         }
-    } else if let Some(rem) = remote_store {
-        // R2 Finding #7: Never extend past an expired `deadline` (no `.max(2s)`).
-        let rem_put = deadline.saturating_duration_since(Instant::now());
-        if rem_put.is_zero() || live_now() >= invite.expires_unix {
-            bail!("the pairing QR code expired before welcome could be published");
-        }
-        tokio::time::timeout(rem_put, publish_welcome(rem, invite, &welcome))
-            .await
-            .map_err(|_| anyhow!("timed out publishing pairing welcome"))?
-            .map_err(|e| anyhow!(e.to_string()))?;
     }
 
     let vault_info = daemon.with(|s| Ok(s.vault_info(&vault_id)))?;
@@ -664,72 +648,63 @@ async fn run_inviter_exchange(
         device: added_device,
     })
 }
+
 async fn wait_for_join(
-    lan_server: Option<&LanPairServer>,
-    remote_store: Option<&Remote>,
+    transport: &ActiveTransport,
     invite: &QrInvite,
     conv: &Conversation,
     live_now: &(dyn Fn() -> u64 + Sync),
     deadline: Instant,
-) -> Result<deadbolt_mobile::pair::PairJoin> {
+) -> Result<PairJoin> {
     let expired_msg =
         "the pairing QR code expired (codes work for 5 minutes); run `deadbolt pair --qr` again";
     loop {
-        if Instant::now() >= deadline || live_now() >= invite.expires_unix {
+        let rem_get = deadline.saturating_duration_since(Instant::now());
+        if rem_get.is_zero() || live_now() >= invite.expires_unix {
             bail!("{expired_msg}");
         }
-        if let Some(srv) = lan_server {
-            match fetch_join(&srv.state.store, invite).await {
-                Ok(Some(join)) => {
-                    if Instant::now() >= deadline || live_now() >= invite.expires_unix {
-                        bail!("{expired_msg}");
-                    }
-                    return Ok(join);
+        let fetched = match transport {
+            ActiveTransport::Lan(srv) => fetch_join(&srv.state.store, invite).await,
+            ActiveTransport::Remote(rem) => {
+                tokio::time::timeout(rem_get, fetch_join(&**rem, invite))
+                    .await
+                    .map_err(|_| anyhow!("{expired_msg}"))?
+            }
+        };
+        match fetched {
+            Ok(Some(join)) => {
+                if Instant::now() >= deadline || live_now() >= invite.expires_unix {
+                    bail!("{expired_msg}");
                 }
-                Ok(None) => {
-                    if srv.state.join_burned.load(Ordering::SeqCst) {
-                        bail!("pairing failed (invite burned)");
-                    }
+                return Ok(join);
+            }
+            Ok(None) => {
+                if let ActiveTransport::Lan(srv) = transport
+                    && srv.state.join_burned.load(Ordering::SeqCst)
+                {
+                    bail!("pairing failed (invite burned)");
                 }
-                Err(err) => bail!("pairing failed (invite burned): {err}"),
             }
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() || live_now() >= invite.expires_unix {
-                bail!("{expired_msg}");
-            }
-            tokio::select! {
-                () = srv.state.join_arrived.notified() => {}
-                () = tokio::time::sleep(remaining.min(Duration::from_millis(200))) => {}
-                _ = conv.closed() => bail!("cancelled"),
-            }
-        } else if let Some(rem) = remote_store {
-            let rem_get = deadline.saturating_duration_since(Instant::now());
-            if rem_get.is_zero() {
-                bail!("{expired_msg}");
-            }
-            let fetched = tokio::time::timeout(rem_get, fetch_join(rem, invite))
-                .await
-                .map_err(|_| anyhow!("{expired_msg}"))?;
-            match fetched {
-                Ok(Some(join)) => {
-                    if Instant::now() >= deadline || live_now() >= invite.expires_unix {
-                        bail!("{expired_msg}");
-                    }
-                    return Ok(join);
+            Err(err) => bail!("pairing failed (invite burned): {err}"),
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() || live_now() >= invite.expires_unix {
+            bail!("{expired_msg}");
+        }
+        match transport {
+            ActiveTransport::Lan(srv) => {
+                tokio::select! {
+                    () = srv.state.join_arrived.notified() => {}
+                    () = tokio::time::sleep(remaining.min(Duration::from_millis(200))) => {}
+                    _ = conv.closed() => bail!("cancelled"),
                 }
-                Ok(None) => {}
-                Err(err) => bail!("pairing failed (invite burned): {err}"),
             }
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() || live_now() >= invite.expires_unix {
-                bail!("{expired_msg}");
+            ActiveTransport::Remote(_) => {
+                tokio::select! {
+                    () = tokio::time::sleep(remaining.min(Duration::from_millis(250))) => {}
+                    _ = conv.closed() => bail!("cancelled"),
+                }
             }
-            tokio::select! {
-                () = tokio::time::sleep(remaining.min(Duration::from_millis(250))) => {}
-                _ = conv.closed() => bail!("cancelled"),
-            }
-        } else {
-            bail!("no pairing transport initialized");
         }
     }
 }

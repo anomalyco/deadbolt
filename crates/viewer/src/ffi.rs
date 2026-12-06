@@ -7,7 +7,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use deadbolt_core::{ItemId, webauthn};
+use deadbolt_core::ItemId;
 use deadbolt_pack::FsBlocks;
 use deadbolt_pack::blocks::FsReader;
 use zeroize::Zeroizing;
@@ -218,26 +218,6 @@ impl ViewerSecret {
 
     pub fn password(&self) -> Option<String> {
         self.password.as_ref().map(|p| p.to_string())
-    }
-
-    pub fn has_passkey(&self) -> bool {
-        self.passkey.is_some()
-    }
-
-    pub fn passkey_credential_id(&self) -> Option<Vec<u8>> {
-        self.passkey
-            .as_ref()
-            .and_then(|p| webauthn::unb64(&p.credential_id).ok())
-    }
-
-    pub fn passkey_user_handle(&self) -> Option<Vec<u8>> {
-        self.passkey.as_ref().and_then(|p| {
-            if p.user_handle.is_empty() {
-                Some(Vec::new())
-            } else {
-                webauthn::unb64(&p.user_handle).ok()
-            }
-        })
     }
 }
 

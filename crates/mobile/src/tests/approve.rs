@@ -501,3 +501,281 @@ fn cross_device_approvals_enforce_uv_irreversible_invalidation_eviction_and_fuzz
         Err(MobileError::Conflict { .. })
     ));
 }
+
+#[test]
+fn lock_cancels_in_flight_poll_and_sync_in_under_one_second() {
+    use std::time::{Duration, Instant};
+
+    // 1. `poll_pending_approvals` against a 10 s-sleeping remote is aborted immediately by `lock()`.
+    let dir1 = tempfile::tempdir().unwrap();
+    let phone1 = test_session(dir1.path(), "Sam's iPhone");
+    phone1.create_vault("work".into()).unwrap();
+    let (_, slow_cfg) = super::slow_remote("slow-poll-10s", Duration::from_secs(10));
+    phone1.set_remote(None, slow_cfg.clone()).unwrap();
+
+    let bg_phone1 = phone1.clone();
+    let poll_handle = std::thread::spawn(move || bg_phone1.poll_pending_approvals(NOW));
+    std::thread::sleep(Duration::from_millis(80));
+
+    let lock_started = Instant::now();
+    phone1.lock();
+    let lock_elapsed = lock_started.elapsed();
+    assert!(
+        lock_elapsed < Duration::from_secs(1),
+        "lock() blocked for {lock_elapsed:?}"
+    );
+    assert!(phone1.is_locked());
+
+    let poll_join_started = Instant::now();
+    let poll_res = poll_handle.join().unwrap();
+    assert!(
+        poll_join_started.elapsed() < Duration::from_secs(1),
+        "in-flight poll did not cancel promptly"
+    );
+    assert!(matches!(poll_res, Err(MobileError::Locked)));
+    assert!(matches!(
+        phone1.poll_pending_approvals(NOW + 1),
+        Err(MobileError::Locked)
+    ));
+    assert!(matches!(phone1.list_vaults(), Err(MobileError::Locked)));
+
+    // 2. `sync_and_repack` against the same 10 s-sleeping remote is also aborted immediately by `lock()`.
+    let dir2 = tempfile::tempdir().unwrap();
+    let phone2 = test_session(dir2.path(), "Sam's iPhone");
+    phone2.create_vault("work".into()).unwrap();
+    phone2.set_remote(None, slow_cfg).unwrap();
+
+    let bg_phone2 = phone2.clone();
+    let sync_handle = std::thread::spawn(move || bg_phone2.sync_and_repack(None, NOW));
+    std::thread::sleep(Duration::from_millis(80));
+
+    let lock2_started = Instant::now();
+    phone2.lock();
+    assert!(lock2_started.elapsed() < Duration::from_secs(1));
+    let sync_res = sync_handle.join().unwrap();
+    assert!(matches!(sync_res, Err(MobileError::Locked)));
+    assert!(matches!(
+        phone2.sync_and_repack(None, NOW + 1),
+        Err(MobileError::Locked)
+    ));
+}
+
+#[test]
+fn poll_pending_approvals_uses_single_list_throttles_gc_and_isolates_vault_errors() {
+    use deadbolt_remote::Call;
+
+    let (broken_store, broken_cfg) = super::faulty_remote("poll-isolated-broken");
+    let (healthy_store, healthy_cfg) = super::faulty_remote("poll-isolated-healthy");
+
+    let mac_keys = DeviceKeys::from_seed(&[0x81; 32]);
+    let mac = Author::new(DeviceKeys::from_seed(&[0x81; 32]), NOW * 1000);
+    let mac_id = mac.id();
+    let root = RecoverySecret::from_bytes([0x82; 32]);
+    let (mut mac_vault, _) = Vault::create(&root, &mac, "healthy", "Work Mac").unwrap();
+    mac_vault
+        .transact(
+            |w| {
+                w.create_item(
+                    &mac,
+                    "api",
+                    Some("Prod Token".into()),
+                    vec![(
+                        "credential".into(),
+                        Field::new(FieldType::Secret, "tok-live-777"),
+                    )],
+                )
+            },
+            |_, _| Ok::<_, Error>(()),
+        )
+        .unwrap();
+
+    let phone_dir = tempfile::tempdir().unwrap();
+    let phone = test_session(phone_dir.path(), "Sam's iPhone");
+
+    // Vault A ("broken"): local vault whose remote fails every HTTP call.
+    let broken_vault = phone.create_vault("broken".into()).unwrap();
+    phone
+        .set_remote(Some(broken_vault.vault.id.clone()), broken_cfg)
+        .unwrap();
+    broken_store.fail_next(100);
+
+    // Pair Vault B ("healthy") with Work Mac over `healthy_store`.
+    let invite = QrInvite::generate(
+        mac_vault.id(),
+        PairTransport::Remote {
+            config: healthy_cfg.clone(),
+        },
+        NOW,
+        INVITE_TTL_SECS,
+    )
+    .unwrap();
+    let offer = PairOffer {
+        v: INVITE_VERSION,
+        vault: mac_vault.id().to_string(),
+        vault_name: "healthy".into(),
+        inviter: mac_id.to_string(),
+        inviter_name: "Work Mac".into(),
+        issued_unix: NOW,
+        expires_unix: NOW + INVITE_TTL_SECS,
+        member_frames: mac_vault
+            .frames()
+            .filter(|f| f.header().kind == deadbolt_core::v2::FrameKind::Member)
+            .map(Frame::encode)
+            .collect(),
+    };
+    crate::remote::run_async(publish_offer(&healthy_store, &invite, &offer)).unwrap();
+    let store_bg = healthy_store.clone();
+    let invite_bg = invite.clone();
+    let cfg_bg = healthy_cfg.clone();
+    let (tx_v, rx_v) = std::sync::mpsc::channel();
+    let joiner = std::thread::spawn(move || {
+        crate::remote::run_async(async move {
+            let j = loop {
+                if let Some(j) = fetch_join(&store_bg, &invite_bg).await? {
+                    break j;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            };
+            let (dev, label, kem, net, consent) = j.parse()?;
+            mac_vault
+                .transact(
+                    |w| {
+                        w.add(&mac, dev, kem, consent)?;
+                        w.card(&mac, dev, net, &label)?;
+                        Ok::<_, Error>(())
+                    },
+                    |_, _| Ok(()),
+                )
+                .unwrap();
+            let welcome = PairWelcome {
+                v: INVITE_VERSION,
+                vault: mac_vault.id().to_string(),
+                vault_name: "healthy".into(),
+                inviter: mac_id.to_string(),
+                inviter_name: "Work Mac".into(),
+                frames: mac_vault.frames().map(Frame::encode).collect(),
+                proofs: Vec::new(),
+                base_pack: None,
+                remote: Some(cfg_bg),
+            };
+            publish_welcome(&store_bg, &invite_bg, &welcome).await?;
+            tx_v.send(mac_vault).unwrap();
+            Ok(())
+        })
+    });
+    phone
+        .accept_qr_invite(invite.encode().unwrap().to_string(), NOW + 2)
+        .unwrap();
+    joiner.join().unwrap().unwrap();
+    let mac_vault = rx_v.recv().unwrap();
+    let epoch_key = mailbox_epoch_key(&mac_vault).unwrap();
+    let approve_prefix = format!("{}/a/", mac_vault.id());
+
+    // Plant an expired approval request (NOW - 1000) + a live request (NOW + 5) in `healthy_store`.
+    let old_id = new_request_id((NOW - 1_000) * 1000).unwrap();
+    let old_path = deadbolt_remote::RemotePath::ApprovalRequest {
+        vault: mac_vault.id(),
+        req_id: old_id,
+    }
+    .to_name();
+    let req_kem = KemSecret::from_bytes(&[0x83; 32]);
+    let live_req = ApprovalRequest {
+        version: VERSION,
+        req_id: new_request_id((NOW + 5) * 1000).unwrap(),
+        vault_hint: Some(mac_vault.id()),
+        specs: vec![AskTargetSpec::Exact {
+            vault: Some("healthy".into()),
+            item: "Prod Token".into(),
+            field: "credential".into(),
+        }],
+        destination: "https://api.example.com/v1".into(),
+        carried: "Authorization: Bearer".into(),
+        command: "curl https://api.example.com/v1".into(),
+        caller: "opencode".into(),
+        purpose: "verify healthy vault isolation".into(),
+        origin_device: mac_id,
+        req_kem_pk: *req_kem.public_key().as_bytes(),
+        issued_unix: NOW + 5,
+        expires_unix: NOW + 120,
+    };
+    let live_hex = deadbolt_core::hex(&live_req.req_id);
+    let signed_live = live_req.sign(mac_keys.sign_key()).unwrap();
+    crate::remote::run_async(async {
+        healthy_store.put(&old_path, b"stale", true).await.unwrap();
+        mailbox::put_request(
+            &healthy_store,
+            mac_vault.id(),
+            &epoch_key,
+            &signed_live,
+            NOW + 5,
+        )
+        .await
+        .unwrap();
+        Ok(())
+    })
+    .unwrap();
+    healthy_store.clear_calls();
+
+    // Poll #1 at `NOW + 10`: Vault A fails LIST, Vault B still returns `live_req`,
+    // issues ONLY 1 full `vault/a/` LIST (no second LIST for GC!), and GCs `old_path`.
+    let p1 = phone.poll_pending_approvals(NOW + 10).unwrap();
+    assert_eq!(p1.len(), 1);
+    assert_eq!(p1[0].req_id, live_hex);
+    let calls1 = healthy_store.calls();
+    let root_lists1 = calls1
+        .iter()
+        .filter(|c| matches!(c, Call::List { prefix, .. } if *prefix == approve_prefix))
+        .count();
+    assert_eq!(
+        root_lists1, 1,
+        "expected exactly 1 mailbox LIST per poll, got {calls1:?}"
+    );
+    assert!(
+        calls1
+            .iter()
+            .any(|c| matches!(c, Call::Delete { name } if *name == old_path)),
+        "initial poll must GC expired object"
+    );
+
+    // Plant a second expired object and poll 15 s later (`NOW + 25` < `NOW + 10 + 60`):
+    // GC must be throttled (zero DELETE calls, still 1 mailbox LIST).
+    let old_id2 = new_request_id((NOW - 900) * 1000).unwrap();
+    let old_path2 = deadbolt_remote::RemotePath::ApprovalRequest {
+        vault: mac_vault.id(),
+        req_id: old_id2,
+    }
+    .to_name();
+    crate::remote::run_async(async {
+        healthy_store
+            .put(&old_path2, b"stale2", true)
+            .await
+            .unwrap();
+        Ok(())
+    })
+    .unwrap();
+    healthy_store.clear_calls();
+
+    let p2 = phone.poll_pending_approvals(NOW + 25).unwrap();
+    assert_eq!(p2.len(), 1);
+    let calls2 = healthy_store.calls();
+    let root_lists2 = calls2
+        .iter()
+        .filter(|c| matches!(c, Call::List { prefix, .. } if *prefix == approve_prefix))
+        .count();
+    assert_eq!(root_lists2, 1);
+    assert!(
+        !calls2.iter().any(|c| matches!(c, Call::Delete { .. })),
+        "GC must be throttled within 60 s window: {calls2:?}"
+    );
+
+    // Poll at `NOW + 71` (>= 60 s since `NOW + 10`): `old_path2` is now GC-deleted!
+    healthy_store.clear_calls();
+    let _ = phone.poll_pending_approvals(NOW + 71).unwrap();
+    let calls3 = healthy_store.calls();
+    assert!(
+        calls3
+            .iter()
+            .any(|c| matches!(c, Call::Delete { name } if *name == old_path2)),
+        "GC must run again once 60 s throttle window elapses"
+    );
+}

@@ -185,14 +185,16 @@ pub fn is_initialized(dir: &Path) -> bool {
             .is_ok_and(|blocks| !matches!(local::peek_slots(&blocks), Ok(None)))
 }
 
+fn biometric_token_in(blocks: &FsBlocks) -> Result<Option<Vec<u8>>> {
+    Ok(read_newest_biometric_slot(blocks)?
+        .and_then(|file| split_committed_biometric(&file).map(|(t, _)| t.to_vec())))
+}
+
 pub fn biometric_token_at(dir: &Path) -> Result<Option<Vec<u8>>> {
     if !is_initialized(dir) {
         return Err(MobileError::NotInitialized);
     }
-    match read_newest_biometric_slot(&device_blocks(dir)?)? {
-        Some(file) => Ok(split_committed_biometric(&file).map(|(t, _)| t.to_vec())),
-        None => Ok(None),
-    }
+    biometric_token_in(&device_blocks(dir)?)
 }
 
 pub fn clear_biometric_at(dir: &Path) -> Result<bool> {
@@ -454,10 +456,7 @@ impl MobileStore {
     }
 
     pub fn biometric_token(&self) -> Result<Option<Vec<u8>>> {
-        match read_newest_biometric_slot(lock(&self.inner).device.blocks())? {
-            Some(file) => Ok(split_committed_biometric(&file).map(|(t, _)| t.to_vec())),
-            None => Ok(None),
-        }
+        biometric_token_in(lock(&self.inner).device.blocks())
     }
     pub fn clear_biometric(&self) -> Result<bool> {
         clear_all_biometric_slots(lock(&self.inner).device.blocks())
@@ -496,19 +495,8 @@ impl MobileStore {
             })
     }
 
-    fn record_anchor(
-        &self,
-        inner: &mut StoreInner,
-        vault: &VaultId,
-        anchor: &VaultAnchor,
-    ) -> Result<()> {
-        let Some(token) = anchor.stored.get() else {
-            return Ok(());
-        };
-        let name = anchor_name(vault);
-        let prev = inner
-            .meta
-            .insert(name.clone(), Zeroizing::new(token.to_bytes().to_vec()));
+    fn put_device_meta(&self, inner: &mut StoreInner, name: String, val: Vec<u8>) -> Result<()> {
+        let prev = inner.meta.insert(name.clone(), Zeroizing::new(val));
         let slots = inner.local.slots.clone();
         if let Err(err) = self.commit_device(inner, &slots) {
             match prev {
@@ -518,6 +506,18 @@ impl MobileStore {
             return Err(err);
         }
         Ok(())
+    }
+
+    fn record_anchor(
+        &self,
+        inner: &mut StoreInner,
+        vault: &VaultId,
+        anchor: &VaultAnchor,
+    ) -> Result<()> {
+        let Some(token) = anchor.stored.get() else {
+            return Ok(());
+        };
+        self.put_device_meta(inner, anchor_name(vault), token.to_bytes().to_vec())
     }
 
     fn commit_device(&self, inner: &mut StoreInner, slots: &[u8]) -> Result<()> {
@@ -655,19 +655,7 @@ impl VaultStore for MobileStore {
                     held.local = Some(state);
                 }
             }
-            None => {
-                let prev = inner
-                    .meta
-                    .insert(name.into(), Zeroizing::new(value.to_vec()));
-                let slots = inner.local.slots.clone();
-                if let Err(err) = self.commit_device(&mut inner, &slots) {
-                    match prev {
-                        Some(v) => drop(inner.meta.insert(name.into(), v)),
-                        None => drop(inner.meta.remove(name)),
-                    }
-                    return Err(err.into());
-                }
-            }
+            None => self.put_device_meta(&mut inner, name.into(), value.to_vec())?,
         }
         Ok(())
     }

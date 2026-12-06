@@ -217,6 +217,8 @@ pub struct MobileAutofillIdentity {
     pub user_handle: Option<Vec<u8>>,
     #[cfg_attr(feature = "ffi", uniffi(default = true))]
     pub has_password: bool,
+    #[cfg_attr(feature = "ffi", uniffi(default = []))]
+    pub domains: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

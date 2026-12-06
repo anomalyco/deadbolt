@@ -443,3 +443,178 @@ fn passkey_private_key_never_crosses_get_item_and_autofill_identities_filter_dea
     assert!(!pk_id.has_totp);
     assert_eq!(pk_id.rp_id.as_deref(), Some("acme.example.com"));
 }
+
+#[test]
+fn passkey_outbox_unconfirmed_contract_touch_used_confirmation_and_identity_domains() {
+    use std::path::Path;
+
+    use deadbolt_viewer::{OutboxMutation, PackViewer, ViewerKeyBundle, queue_save};
+    use zeroize::Zeroizing;
+
+    let dir = tempfile::tempdir().unwrap();
+    let session = test_session(dir.path(), "Sam's iPhone");
+    let created = session.create_vault("personal".into()).unwrap();
+    let vault_path = Path::new(&created.vault.vault_dir);
+
+    // Login on twitter.com populates `domains` via `deadbolt_core::site::login_domains` (including shared `x.com`).
+    let social_login = session
+        .create_item(
+            None,
+            "login".into(),
+            Some("Social".into()),
+            vec![
+                field("username", "sam"),
+                field("password", "strong-social-pass-1!"),
+                field("url", "https://twitter.com/login"),
+            ],
+            false,
+            Vec::new(),
+        )
+        .unwrap();
+
+    // Passkey with only `display-name` (no `username`) and passkey with neither (`""` fallback).
+    let gen_dn = webauthn::generate().unwrap();
+    let dn_pk = session
+        .create_item(
+            None,
+            "passkey".into(),
+            Some("Display Only Passkey".into()),
+            vec![
+                field("rp-id", "linear.app"),
+                field("display-name", "Sam Ops"),
+                field("credential-id", &webauthn::b64(&gen_dn.credential_id)),
+                field("user-handle", &webauthn::b64(b"u-dn")),
+                MobileFieldInput {
+                    name: "private-key".into(),
+                    value: webauthn::b64(&gen_dn.private_key),
+                    kind: Some("secret".into()),
+                },
+            ],
+            false,
+            Vec::new(),
+        )
+        .unwrap();
+
+    let gen_anon = webauthn::generate().unwrap();
+    let anon_pk = session
+        .create_item(
+            None,
+            "passkey".into(),
+            Some("Nameless Passkey".into()),
+            vec![
+                field("rp-id", "example.org"),
+                field("credential-id", &webauthn::b64(&gen_anon.credential_id)),
+                field("user-handle", &webauthn::b64(b"u-anon")),
+                MobileFieldInput {
+                    name: "private-key".into(),
+                    value: webauthn::b64(&gen_anon.private_key),
+                    kind: Some("secret".into()),
+                },
+                field("rp-unknown", "1"),
+                field("unconfirmed", "1"),
+            ],
+            false,
+            Vec::new(),
+        )
+        .unwrap();
+
+    // Queue `SavePasskey` in outbox -> drained passkey starts with `unconfirmed == true`.
+    let repack1 = session.repack_for_autofill(None, NOW).unwrap();
+    let bundle1 = ViewerKeyBundle::decode(&repack1.bundle).unwrap();
+    let viewer = PackViewer::open_dir(vault_path, &bundle1, NOW).unwrap();
+    let blocks = FsBlocks::open(vault_path).unwrap();
+    let kem = deadbolt_core::v2::KemPublic::from_bytes(*viewer.device_kem());
+
+    let gen_outbox = webauthn::generate().unwrap();
+    let outbox_pk_id = "fedcba9876543210fedcba9876543210".to_owned();
+    queue_save(
+        &blocks,
+        viewer.vault(),
+        &kem,
+        &OutboxMutation::SavePasskey {
+            item_id: Some(outbox_pk_id.clone()),
+            rp_id: "acme.example.com".into(),
+            user_name: "sam@example.com".into(),
+            display_name: Some("Sam".into()),
+            user_handle: webauthn::b64(b"u-outbox"),
+            credential_id: webauthn::b64(&gen_outbox.credential_id),
+            private_key: Zeroizing::new(webauthn::b64(&gen_outbox.private_key)),
+            title: None,
+        },
+        NOW * 1000 + 1,
+    )
+    .unwrap();
+
+    session.repack_for_autofill(None, NOW + 5).unwrap();
+    let sums1 = session
+        .list_items(
+            None,
+            Vec::new(),
+            Some("passkey".into()),
+            Vec::new(),
+            false,
+            false,
+        )
+        .unwrap();
+    let outbox_sum1 = sums1.iter().find(|s| s.id == outbox_pk_id).unwrap();
+    assert!(
+        outbox_sum1.unconfirmed,
+        "newly drained SavePasskey must set unconfirmed=1"
+    );
+    assert!(!outbox_sum1.rp_unknown);
+
+    // Queue `TouchUsed` on both `outbox_pk_id` (`unconfirmed=1`) and `anon_pk` (`unconfirmed=1`, `rp-unknown=1`).
+    queue_save(
+        &blocks,
+        viewer.vault(),
+        &kem,
+        &OutboxMutation::TouchUsed {
+            item_id: outbox_pk_id.clone(),
+            used_unix: NOW + 10,
+        },
+        NOW * 1000 + 10,
+    )
+    .unwrap();
+    queue_save(
+        &blocks,
+        viewer.vault(),
+        &kem,
+        &OutboxMutation::TouchUsed {
+            item_id: anon_pk.id.clone(),
+            used_unix: NOW + 11,
+        },
+        NOW * 1000 + 11,
+    )
+    .unwrap();
+
+    session.repack_for_autofill(None, NOW + 15).unwrap();
+    let sums2 = session
+        .list_items(
+            None,
+            Vec::new(),
+            Some("passkey".into()),
+            Vec::new(),
+            false,
+            false,
+        )
+        .unwrap();
+    for id in [&outbox_pk_id, &anon_pk.id] {
+        let s = sums2.iter().find(|x| &x.id == id).unwrap();
+        assert!(!s.unconfirmed, "TouchUsed must clear unconfirmed on {id}");
+        assert!(!s.rp_unknown, "TouchUsed must clear rp-unknown on {id}");
+    }
+
+    // Verify `list_autofill_identities`: `domains` on login + `username -> display-name -> ""` on passkeys.
+    let ids = session.list_autofill_identities().unwrap();
+    let social_id = ids.iter().find(|i| i.item_id == social_login.id).unwrap();
+    assert!(social_id.domains.contains(&"twitter.com".to_owned()));
+    assert!(social_id.domains.contains(&"x.com".to_owned()));
+
+    let dn_id = ids.iter().find(|i| i.item_id == dn_pk.id).unwrap();
+    assert_eq!(dn_id.username.as_deref(), Some("Sam Ops"));
+    assert!(dn_id.domains.is_empty());
+
+    let anon_id = ids.iter().find(|i| i.item_id == anon_pk.id).unwrap();
+    assert_eq!(anon_id.username.as_deref(), Some(""));
+    assert!(anon_id.domains.is_empty());
+}

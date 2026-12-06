@@ -1,194 +1,243 @@
-//! Vault, device, recovery-kit, and remote configuration helpers for `MobileSession`.
+//! Vault, device, recovery-kit, and remote configuration methods on `MobileSession`.
 
 use std::collections::HashSet;
+use std::time::Duration;
 
 use deadbolt_core::v2::RecoverySecret;
 use deadbolt_core::{DeviceId, VaultId};
 use deadbolt_engine::Engine;
+use zeroize::Zeroizing;
 
-use super::SessionInner;
+use super::{MobileSession, SessionInner};
+use crate::remote::recover::{commit_recovered, prepare_recover};
 use crate::remote::{
-    RemoteBackend, SavedRemote, build_remote_info, load_anchor, load_saved, recover_from_remote,
-    remote_target_key, run_async, save_anchor, save_saved,
+    RemoteBackend, SavedRemote, build_remote_info, load_anchor, load_saved, remote_target_key,
+    save_anchor, save_saved,
 };
 use crate::types::*;
 
-pub(super) fn list_vaults(s: &mut SessionInner) -> Result<Vec<MobileVaultInfo>> {
-    let mut out = Vec::new();
-    for info in s.engine.vault_infos() {
-        out.push(vault_info_of(s, info)?);
+const RECOVER_PASS_BUDGET: Duration = Duration::from_secs(60);
+
+#[cfg_attr(feature = "ffi", uniffi::export)]
+impl MobileSession {
+    pub fn list_vaults(&self) -> Result<Vec<MobileVaultInfo>> {
+        let s = self.lock_inner()?;
+        s.engine
+            .vault_infos()
+            .into_iter()
+            .map(|info| vault_info_of(&s, info))
+            .collect()
     }
-    Ok(out)
-}
 
-pub(super) fn create_vault(s: &mut SessionInner, name: &str) -> Result<MobileVaultCreated> {
-    let (id, words) = s
-        .engine
-        .create_vault_with_kit(name)
-        .map_err(MobileError::from_anyhow)?;
-    let vault = vault_info_of(s, s.engine.vault_info(&id))?;
-    Ok(MobileVaultCreated {
-        vault,
-        recovery_kit: words.to_string(),
-    })
-}
-
-pub(super) fn rename_vault(
-    s: &mut SessionInner,
-    vault: &str,
-    new_name: &str,
-) -> Result<MobileVaultInfo> {
-    let id = s
-        .engine
-        .resolve(Some(vault))
-        .map_err(MobileError::from_anyhow)?;
-    if s.engine.name_taken(new_name, Some(id)) {
-        return Err(MobileError::Conflict {
-            message: format!("a vault named {new_name} already exists"),
-        });
-    }
-    s.engine
-        .update(id, |v, a| Ok(v.rename(a, new_name.to_owned())?))
-        .map_err(MobileError::from_anyhow)?;
-    vault_info_of(s, s.engine.vault_info(&id))
-}
-
-pub(super) fn set_default_vault(s: &mut SessionInner, vault: &str) -> Result<MobileVaultInfo> {
-    let id = s
-        .engine
-        .resolve(Some(vault))
-        .map_err(MobileError::from_anyhow)?;
-    s.engine.meta.default_vault = Some(id);
-    s.engine.save_meta().map_err(MobileError::from_anyhow)?;
-    vault_info_of(s, s.engine.vault_info(&id))
-}
-
-pub(super) fn list_devices(
-    s: &mut SessionInner,
-    vault: Option<&str>,
-) -> Result<Vec<MobileDeviceInfo>> {
-    let id = s.engine.resolve(vault).map_err(MobileError::from_anyhow)?;
-    let connected = HashSet::new();
-    let mut devs: Vec<MobileDeviceInfo> = s
-        .engine
-        .vault(&id)
-        .members()
-        .map(|m| {
-            let d = s.engine.device_info(&m, &connected);
-            MobileDeviceInfo {
-                id: d.id,
-                name: d.name,
-                is_this_device: d.this,
-                last_seen: d.last_seen,
-            }
+    pub fn create_vault(&self, name: String) -> Result<MobileVaultCreated> {
+        let mut s = self.lock_inner()?;
+        let (id, words) = s
+            .engine
+            .create_vault_with_kit(&name)
+            .map_err(MobileError::from_anyhow)?;
+        let vault = vault_info_of(&s, s.engine.vault_info(&id))?;
+        Ok(MobileVaultCreated {
+            vault,
+            recovery_kit: words.to_string(),
         })
-        .collect();
-    devs.sort_by(|a, b| {
-        (!a.is_this_device, &a.name, &a.id).cmp(&(!b.is_this_device, &b.name, &b.id))
-    });
-    Ok(devs)
-}
+    }
 
-pub(super) fn remove_device(
-    s: &mut SessionInner,
-    vault: Option<&str>,
-    device: &str,
-    stolen: bool,
-    since_unix: Option<u64>,
-) -> Result<()> {
-    let vid = s.engine.resolve(vault).map_err(MobileError::from_anyhow)?;
-    let target = s
-        .engine
-        .resolve_device(&vid, device)
-        .map_err(MobileError::from_anyhow)?;
-    if target == s.engine.id {
-        return Err(MobileError::InvalidInput {
-            message: "cannot remove this device from itself".into(),
+    pub fn rename_vault(&self, vault: String, new_name: String) -> Result<MobileVaultInfo> {
+        let mut s = self.lock_inner()?;
+        let id = s
+            .engine
+            .resolve(Some(&vault))
+            .map_err(MobileError::from_anyhow)?;
+        if s.engine.name_taken(&new_name, Some(id)) {
+            return Err(MobileError::Conflict {
+                message: format!("a vault named {new_name} already exists"),
+            });
+        }
+        s.engine
+            .update(id, |v, a| Ok(v.rename(a, new_name)?))
+            .map_err(MobileError::from_anyhow)?;
+        vault_info_of(&s, s.engine.vault_info(&id))
+    }
+
+    pub fn set_default_vault(&self, vault: String) -> Result<MobileVaultInfo> {
+        let mut s = self.lock_inner()?;
+        let id = s
+            .engine
+            .resolve(Some(&vault))
+            .map_err(MobileError::from_anyhow)?;
+        s.engine.meta.default_vault = Some(id);
+        s.engine.save_meta().map_err(MobileError::from_anyhow)?;
+        vault_info_of(&s, s.engine.vault_info(&id))
+    }
+
+    pub fn list_devices(&self, vault: Option<String>) -> Result<Vec<MobileDeviceInfo>> {
+        let s = self.lock_inner()?;
+        let id = s
+            .engine
+            .resolve(vault.as_deref())
+            .map_err(MobileError::from_anyhow)?;
+        let connected = HashSet::new();
+        let mut devs: Vec<MobileDeviceInfo> = s
+            .engine
+            .vault(&id)
+            .members()
+            .map(|m| {
+                let d = s.engine.device_info(&m, &connected);
+                MobileDeviceInfo {
+                    id: d.id,
+                    name: d.name,
+                    is_this_device: d.this,
+                    last_seen: d.last_seen,
+                }
+            })
+            .collect();
+        devs.sort_by(|a, b| {
+            (!a.is_this_device, &a.name, &a.id).cmp(&(!b.is_this_device, &b.name, &b.id))
         });
+        Ok(devs)
     }
-    if stolen {
-        s.engine
-            .remove_stolen(vid, target, since_unix.map(|t| t.saturating_mul(1000)))
+
+    pub fn remove_device(
+        &self,
+        vault: Option<String>,
+        device: String,
+        stolen: bool,
+        since_unix: Option<u64>,
+    ) -> Result<()> {
+        let mut s = self.lock_inner()?;
+        let vid = s
+            .engine
+            .resolve(vault.as_deref())
             .map_err(MobileError::from_anyhow)?;
-    } else {
-        s.engine
-            .update(vid, |v, a| Ok(v.remove(a, target)?))
+        let target = s
+            .engine
+            .resolve_device(&vid, &device)
             .map_err(MobileError::from_anyhow)?;
+        if target == s.engine.id {
+            return Err(MobileError::InvalidInput {
+                message: "cannot remove this device from itself".into(),
+            });
+        }
+        if stolen {
+            s.engine
+                .remove_stolen(vid, target, since_unix.map(|t| t.saturating_mul(1000)))
+                .map_err(MobileError::from_anyhow)?;
+        } else {
+            s.engine
+                .update(vid, |v, a| Ok(v.remove(a, target)?))
+                .map_err(MobileError::from_anyhow)?;
+        }
+        Ok(())
     }
-    Ok(())
-}
 
-pub(super) fn confirm_reinstated_device(
-    s: &mut SessionInner,
-    vault: Option<&str>,
-    device: &str,
-) -> Result<()> {
-    let vid = s.engine.resolve(vault).map_err(MobileError::from_anyhow)?;
-    let target = device_id_from_query(&s.engine, &vid, device)?;
-    s.engine
-        .confirm_reinstated(vid, target)
-        .map_err(MobileError::from_anyhow)
-}
-
-pub(super) fn rotate_recovery_kit(
-    s: &mut SessionInner,
-    vault: Option<&str>,
-    current_words: &str,
-) -> Result<String> {
-    let vid = s.engine.resolve(vault).map_err(MobileError::from_anyhow)?;
-    let next = RecoverySecret::generate().map_err(|e| MobileError::Io {
-        message: e.to_string(),
-    })?;
-    let encoded = s
-        .engine
-        .rotate_recovery(vid, current_words, &next)
-        .map_err(MobileError::from_anyhow)?;
-    Ok(encoded.to_string())
-}
-
-pub(super) fn get_remote(
-    s: &mut SessionInner,
-    vault: Option<&str>,
-) -> Result<Option<MobileRemoteInfo>> {
-    let vid = s.engine.resolve(vault).map_err(MobileError::from_anyhow)?;
-    let anchor = load_anchor(s.engine.store(), &vid)?;
-    Ok(load_saved(s.engine.store(), &vid)?.map(|saved| build_remote_info(&vid, &saved, &anchor)))
-}
-
-pub(super) fn set_remote(
-    s: &mut SessionInner,
-    vault: Option<&str>,
-    config: MobileRemoteConfig,
-) -> Result<MobileRemoteInfo> {
-    RemoteBackend::open(&config)?;
-    let vid = s.engine.resolve(vault).map_err(MobileError::from_anyhow)?;
-    let prev = load_saved(s.engine.store(), &vid)?.map(|old| remote_target_key(&old.remote));
-    if prev.as_ref() != Some(&remote_target_key(&config)) {
-        save_anchor(s.engine.store(), &vid, &Default::default())?;
+    pub fn confirm_reinstated_device(&self, vault: Option<String>, device: String) -> Result<()> {
+        let mut s = self.lock_inner()?;
+        let vid = s
+            .engine
+            .resolve(vault.as_deref())
+            .map_err(MobileError::from_anyhow)?;
+        let target = device_id_from_query(&s.engine, &vid, &device)?;
+        s.engine
+            .confirm_reinstated(vid, target)
+            .map_err(MobileError::from_anyhow)
     }
-    let saved = SavedRemote {
-        remote: config,
-        last_sync: None,
-    };
-    save_saved(s.engine.store(), &vid, Some(&saved))?;
-    let anchor = load_anchor(s.engine.store(), &vid)?;
-    Ok(build_remote_info(&vid, &saved, &anchor))
-}
 
-pub(super) fn remove_remote(s: &mut SessionInner, vault: Option<&str>) -> Result<()> {
-    let vid = s.engine.resolve(vault).map_err(MobileError::from_anyhow)?;
-    save_saved(s.engine.store(), &vid, None)?;
-    save_anchor(s.engine.store(), &vid, &Default::default())
-}
+    pub fn rotate_recovery_kit(
+        &self,
+        vault: Option<String>,
+        current_words: String,
+    ) -> Result<String> {
+        let words = Zeroizing::new(current_words);
+        let mut s = self.lock_inner()?;
+        let vid = s
+            .engine
+            .resolve(vault.as_deref())
+            .map_err(MobileError::from_anyhow)?;
+        let next = RecoverySecret::generate().map_err(|e| MobileError::Io {
+            message: e.to_string(),
+        })?;
+        s.engine
+            .rotate_recovery(vid, &words, &next)
+            .map(|enc| enc.to_string())
+            .map_err(MobileError::from_anyhow)
+    }
 
-pub(super) fn recover_vault(
-    s: &mut SessionInner,
-    vault_id: &str,
-    words: &str,
-    config: MobileRemoteConfig,
-) -> Result<MobileVaultInfo> {
-    let vid = run_async(recover_from_remote(&mut s.engine, vault_id, words, config))?;
-    vault_info_of(s, s.engine.vault_info(&vid))
+    pub fn get_remote(&self, vault: Option<String>) -> Result<Option<MobileRemoteInfo>> {
+        let s = self.lock_inner()?;
+        let vid = s
+            .engine
+            .resolve(vault.as_deref())
+            .map_err(MobileError::from_anyhow)?;
+        let anchor = load_anchor(s.engine.store(), &vid)?;
+        Ok(load_saved(s.engine.store(), &vid)?
+            .map(|saved| build_remote_info(&vid, &saved, &anchor)))
+    }
+
+    pub fn set_remote(
+        &self,
+        vault: Option<String>,
+        config: MobileRemoteConfig,
+    ) -> Result<MobileRemoteInfo> {
+        let s = self.lock_inner()?;
+        RemoteBackend::open(&config)?;
+        let vid = s
+            .engine
+            .resolve(vault.as_deref())
+            .map_err(MobileError::from_anyhow)?;
+        let prev = load_saved(s.engine.store(), &vid)?.map(|old| remote_target_key(&old.remote));
+        if prev.as_ref() != Some(&remote_target_key(&config)) {
+            save_anchor(s.engine.store(), &vid, &Default::default())?;
+        }
+        let saved = SavedRemote {
+            remote: config,
+            last_sync: None,
+        };
+        save_saved(s.engine.store(), &vid, Some(&saved))?;
+        let anchor = load_anchor(s.engine.store(), &vid)?;
+        Ok(build_remote_info(&vid, &saved, &anchor))
+    }
+
+    pub fn remove_remote(&self, vault: Option<String>) -> Result<()> {
+        let s = self.lock_inner()?;
+        let vid = s
+            .engine
+            .resolve(vault.as_deref())
+            .map_err(MobileError::from_anyhow)?;
+        save_saved(s.engine.store(), &vid, None)?;
+        save_anchor(s.engine.store(), &vid, &Default::default())
+    }
+
+    pub fn recover_vault(
+        &self,
+        vault_id: String,
+        words: String,
+        config: MobileRemoteConfig,
+    ) -> Result<MobileVaultInfo> {
+        let words = Zeroizing::new(words);
+        let vid = VaultId::from_hex(&vault_id.trim().to_ascii_lowercase()).ok_or_else(|| {
+            MobileError::InvalidInput {
+                message: "vault_id must be 32 hex digits".into(),
+            }
+        })?;
+        let (g, author) = {
+            let (s, g) = self.lock_gen()?;
+            s.engine.available(vid).map_err(MobileError::from_anyhow)?;
+            if s.engine.contains_vault(&vid) {
+                return Err(MobileError::Conflict {
+                    message: "this device already holds that vault".into(),
+                });
+            }
+            (g, s.engine.author())
+        };
+        let prepared = self.run_net(
+            g,
+            RECOVER_PASS_BUDGET,
+            prepare_recover(vid, &words, config, author),
+        )?;
+        let mut s = self.commit_gen(g)?;
+        let adopted = commit_recovered(&mut s.engine, prepared)?;
+        vault_info_of(&s, s.engine.vault_info(&adopted))
+    }
 }
 
 fn device_id_from_query(engine: &Engine, vault: &VaultId, query: &str) -> Result<DeviceId> {

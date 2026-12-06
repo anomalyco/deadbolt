@@ -1,5 +1,5 @@
-//! `gen-<n>.pack` compaction, `ViewerKeyBundle` minting, and `sync_and_repack`
-//! orchestration for `MobileSession`.
+//! `gen-<n>.pack` compaction, `ViewerKeyBundle` minting, and AutoFill repack
+//! methods on `MobileSession`.
 
 use deadbolt_core::VaultId;
 use deadbolt_core::v2::{EpochId, LogKind};
@@ -7,125 +7,79 @@ use deadbolt_pack::PackHeader;
 use deadbolt_viewer::ViewerKeyBundle;
 
 use super::drain::drain_vault_outbox;
-use super::{SessionInner, VIEWER_BUNDLE_TTL_SECS};
-use crate::remote::{
-    RemoteBackend, describe_anomaly, load_anchor, load_saved, pull_vault, push_and_collect_vault,
-    run_async, save_anchor, save_saved,
-};
+use super::{MobileSession, SessionInner, VIEWER_BUNDLE_TTL_SECS, resolve_now};
+use crate::remote::{RemoteBackend, load_anchor, load_saved};
 use crate::types::*;
 
-pub(super) fn repack_for_autofill(
-    s: &mut SessionInner,
-    vault: Option<&str>,
-    now_unix: u64,
-) -> Result<MobileRepackResult> {
-    let vid = s.engine.resolve(vault).map_err(MobileError::from_anyhow)?;
-    ensure_autofill_eligible(s, vid)?;
-    let _ = drain_vault_outbox(s, vid, now_unix)?;
-    repack_vault(s, vid, now_unix)
-}
-
-pub(super) fn sync_and_repack(
-    s: &mut SessionInner,
-    vault: Option<&str>,
-    now_unix: u64,
-) -> Result<MobileSyncReport> {
-    let vid = s.engine.resolve(vault).map_err(MobileError::from_anyhow)?;
-    let saved = load_saved(s.engine.store(), &vid)?;
-
-    if let Some(mut saved_remote) = saved {
-        let remote = RemoteBackend::open(&saved_remote.remote)?;
-        let mut anchor = load_anchor(s.engine.store(), &vid)?;
-
-        // Finish full pull + self-rollback detection BEFORE draining local outbox
-        // or repacking, and always persist durably accepted SyncAnchor progress
-        // even if a post-acceptance step errors.
-        let pull_res = run_async(pull_vault(&mut s.engine, &remote, vid, &mut anchor));
-        let anchor_save = save_anchor(s.engine.store(), &vid, &anchor);
-        let pull = match pull_res {
-            Ok(p) => {
-                anchor_save?;
-                p
-            }
-            Err(err) => {
-                drop(anchor_save);
-                return Err(err);
-            }
-        };
-
-        let pulled = pull.pulled;
-        let checkpoints = pull.checkpoints;
-        let mut raw_anomalies = pull.anomalies;
-
-        if pull.rolled_back {
-            let anomalies = raw_anomalies.iter().map(describe_anomaly).collect();
-            return Ok(MobileSyncReport {
-                vault_id: vid.to_string(),
-                drained_outbox: 0,
-                rejected_outbox: 0,
-                pulled,
-                pushed: 0,
-                checkpoints,
-                collected: 0,
-                anomalies,
-                repack: None,
-            });
-        }
-
-        let (drained_outbox, rejected_outbox) = drain_vault_outbox(s, vid, now_unix)?;
-        let repack = repack_vault(s, vid, now_unix).ok();
-
-        let push_res = run_async(push_and_collect_vault(
-            &mut s.engine,
-            &remote,
-            vid,
-            &mut anchor,
-            &pull.missing,
-            now_unix,
-            &mut raw_anomalies,
-        ));
-        let anchor_save = save_anchor(s.engine.store(), &vid, &anchor);
-        let (pushed, collected) = match push_res {
-            Ok(pair) => {
-                anchor_save?;
-                pair
-            }
-            Err(err) => {
-                drop(anchor_save);
-                return Err(err);
-            }
-        };
-
-        saved_remote.last_sync = Some(now_unix);
-        save_saved(s.engine.store(), &vid, Some(&saved_remote))?;
-        let anomalies = raw_anomalies.iter().map(describe_anomaly).collect();
-
-        return Ok(MobileSyncReport {
-            vault_id: vid.to_string(),
-            drained_outbox,
-            rejected_outbox,
-            pulled,
-            pushed,
-            checkpoints,
-            collected,
-            anomalies,
-            repack,
-        });
-    }
-
-    let (drained_outbox, rejected_outbox) = drain_vault_outbox(s, vid, now_unix)?;
-    let repack = repack_vault(s, vid, now_unix).ok();
-    Ok(MobileSyncReport {
-        vault_id: vid.to_string(),
-        drained_outbox,
-        rejected_outbox,
+pub(crate) fn empty_sync_report(vault_id: VaultId) -> MobileSyncReport {
+    MobileSyncReport {
+        vault_id: vault_id.to_string(),
+        drained_outbox: 0,
+        rejected_outbox: 0,
         pulled: 0,
         pushed: 0,
         checkpoints: 0,
         collected: 0,
         anomalies: Vec::new(),
-        repack,
-    })
+        repack: None,
+    }
+}
+
+#[cfg_attr(feature = "ffi", uniffi::export)]
+impl MobileSession {
+    pub fn repack_for_autofill(
+        &self,
+        vault: Option<String>,
+        now_unix: u64,
+    ) -> Result<MobileRepackResult> {
+        let now = resolve_now(now_unix);
+        let mut s = self.lock_inner()?;
+        let vid = s
+            .engine
+            .resolve(vault.as_deref())
+            .map_err(MobileError::from_anyhow)?;
+        ensure_autofill_eligible(&s, vid)?;
+        let _ = drain_vault_outbox(&mut s, vid, now)?;
+        repack_vault(&mut s, vid, now)
+    }
+
+    pub fn sync_and_repack(
+        &self,
+        vault: Option<String>,
+        now_unix: u64,
+    ) -> Result<MobileSyncReport> {
+        let now = resolve_now(now_unix);
+        let init = {
+            let (mut s, g) = self.lock_gen()?;
+            let vid = s
+                .engine
+                .resolve(vault.as_deref())
+                .map_err(MobileError::from_anyhow)?;
+            match load_saved(s.engine.store(), &vid)? {
+                Some(saved_remote) => {
+                    let remote = RemoteBackend::open(&saved_remote.remote)?;
+                    let anchor = load_anchor(s.engine.store(), &vid)?;
+                    Ok((g, vid, saved_remote, remote, anchor))
+                }
+                None => {
+                    let (drained_outbox, rejected_outbox) = drain_vault_outbox(&mut s, vid, now)?;
+                    let repack = repack_vault(&mut s, vid, now).ok();
+                    Err(MobileSyncReport {
+                        drained_outbox,
+                        rejected_outbox,
+                        repack,
+                        ..empty_sync_report(vid)
+                    })
+                }
+            }
+        };
+        match init {
+            Ok((g, vid, saved_remote, remote, anchor)) => {
+                self.sync_vault_remote(g, vid, saved_remote, remote, anchor, now)
+            }
+            Err(offline_report) => Ok(offline_report),
+        }
+    }
 }
 
 fn ensure_autofill_eligible(s: &SessionInner, vault: VaultId) -> Result<()> {
@@ -146,7 +100,7 @@ fn ensure_autofill_eligible(s: &SessionInner, vault: VaultId) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn repack_vault(
+pub(crate) fn repack_vault(
     s: &mut SessionInner,
     vault: VaultId,
     now_unix: u64,

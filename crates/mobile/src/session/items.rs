@@ -1,5 +1,5 @@
 //! Item CRUD, TOTP generation, secret-free AutoFill identities, and password
-//! health evaluation for `MobileSession`.
+//! health evaluation methods on `MobileSession`.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -10,57 +10,253 @@ use deadbolt_engine::items;
 use deadbolt_proto::daemon::FieldInput;
 use zeroize::Zeroizing;
 
-use super::SessionInner;
+use super::{MobileSession, SessionInner};
 use crate::types::*;
 
-pub(super) fn list_items(
-    s: &SessionInner,
-    vault: Option<&str>,
-    query: &[String],
-    kind: Option<&str>,
-    tags: &[String],
-    favorites_only: bool,
-    deleted: bool,
-) -> Result<Vec<MobileItemSummary>> {
-    let vid = s.engine.resolve(vault).map_err(MobileError::from_anyhow)?;
-    let vhex = vid.to_string();
-    let v = s.engine.vault(&vid);
-    let deleted_map: BTreeMap<ItemId, Item> = if deleted {
-        v.deleted_without_files()
-            .into_iter()
-            .map(|d| (d.item.id, d.item))
-            .collect()
-    } else {
-        BTreeMap::new()
-    };
-    let list = items::list_filtered(
-        &s.engine,
-        Some(&vhex),
-        query,
-        kind,
-        deleted,
-        tags,
-        favorites_only,
-    )
-    .map_err(MobileError::from_anyhow)?;
-    Ok(list
+fn to_field_inputs(fields: Vec<MobileFieldInput>) -> Vec<FieldInput> {
+    fields
         .into_iter()
-        .map(|i| {
-            let raw = ItemId::from_hex(&i.id).and_then(|iid| {
-                if deleted {
-                    deleted_map.get(&iid).cloned()
-                } else {
-                    v.item_without_files(&iid)
-                }
-            });
-            summary_of(&vhex, i, raw.as_ref())
+        .map(|f| FieldInput {
+            name: f.name,
+            value: f.value,
+            kind: f.kind,
         })
-        .collect())
+        .collect()
 }
 
-/// Returns public-only AutoFill identities across all active, unparked vaults
-/// without materializing passwords, TOTP secrets, or passkey private keys in Swift.
-pub(super) fn list_autofill_identities(s: &SessionInner) -> Vec<MobileAutofillIdentity> {
+#[cfg_attr(feature = "ffi", uniffi::export)]
+impl MobileSession {
+    pub fn list_items(
+        &self,
+        vault: Option<String>,
+        query: Vec<String>,
+        kind: Option<String>,
+        tags: Vec<String>,
+        favorites_only: bool,
+        deleted: bool,
+    ) -> Result<Vec<MobileItemSummary>> {
+        let s = self.lock_inner()?;
+        let vid = s
+            .engine
+            .resolve(vault.as_deref())
+            .map_err(MobileError::from_anyhow)?;
+        let vhex = vid.to_string();
+        let v = s.engine.vault(&vid);
+        let deleted_map: BTreeMap<ItemId, Item> = if deleted {
+            v.deleted_without_files()
+                .into_iter()
+                .map(|d| (d.item.id, d.item))
+                .collect()
+        } else {
+            BTreeMap::new()
+        };
+        let list = items::list_filtered(
+            &s.engine,
+            Some(&vhex),
+            &query,
+            kind.as_deref(),
+            deleted,
+            &tags,
+            favorites_only,
+        )
+        .map_err(MobileError::from_anyhow)?;
+        Ok(list
+            .into_iter()
+            .map(|i| {
+                let raw = ItemId::from_hex(&i.id).and_then(|iid| {
+                    if deleted {
+                        deleted_map.get(&iid).cloned()
+                    } else {
+                        v.item_without_files(&iid)
+                    }
+                });
+                summary_of(&vhex, i, raw.as_ref())
+            })
+            .collect())
+    }
+
+    pub fn list_autofill_identities(&self) -> Result<Vec<MobileAutofillIdentity>> {
+        let s = self.lock_inner()?;
+        Ok(collect_autofill_identities(&s))
+    }
+
+    pub fn list_tags(&self, vault: Option<String>) -> Result<Vec<MobileTagCount>> {
+        let s = self.lock_inner()?;
+        let counts = items::tags(&s.engine, vault.as_deref()).map_err(MobileError::from_anyhow)?;
+        Ok(counts
+            .into_iter()
+            .map(|t| MobileTagCount {
+                tag: t.tag,
+                count: t.count as u32,
+            })
+            .collect())
+    }
+
+    pub fn get_item(
+        &self,
+        vault: Option<String>,
+        item_id_or_query: String,
+        deleted: bool,
+    ) -> Result<MobileItemDetail> {
+        let s = self.lock_inner()?;
+        detail_of(&s, vault.as_deref(), &item_id_or_query, deleted)
+    }
+
+    pub fn item_totp(
+        &self,
+        vault: Option<String>,
+        item_id_or_query: String,
+        now_unix_ms: u64,
+    ) -> Result<MobileTotp> {
+        let s = self.lock_inner()?;
+        let now = if now_unix_ms > 0 {
+            Duration::from_millis(now_unix_ms)
+        } else {
+            s.engine.wall_clock()
+        };
+        let code = items::code(
+            &s.engine,
+            vault.as_deref(),
+            std::slice::from_ref(&item_id_or_query),
+            now,
+        )
+        .map_err(MobileError::from_anyhow)?;
+        Ok(MobileTotp {
+            code: code.code.expose().to_owned(),
+            period: u32::try_from(code.period).unwrap_or(30),
+            valid_until: code.valid_until,
+            remaining_ms: code.remaining_ms,
+        })
+    }
+
+    pub fn create_item(
+        &self,
+        vault: Option<String>,
+        kind: String,
+        name: Option<String>,
+        fields: Vec<MobileFieldInput>,
+        favorite: bool,
+        tags: Vec<String>,
+    ) -> Result<MobileItemDetail> {
+        let mut s = self.lock_inner()?;
+        let vid = s
+            .engine
+            .resolve(vault.as_deref())
+            .map_err(MobileError::from_anyhow)?;
+        let vhex = vid.to_string();
+        let created = items::create_with(
+            &mut s.engine,
+            Some(&vhex),
+            &kind,
+            name,
+            to_field_inputs(fields),
+            favorite,
+            tags,
+        )
+        .map_err(MobileError::from_anyhow)?;
+        detail_of(&s, Some(&vhex), &created.id, false)
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "atomic item update mirrors Engine::set_with"
+    )]
+    pub fn update_item(
+        &self,
+        vault: Option<String>,
+        item_id: String,
+        name: Option<String>,
+        set_fields: Vec<MobileFieldInput>,
+        unset_fields: Vec<String>,
+        favorite: Option<bool>,
+        add_tags: Vec<String>,
+        remove_tags: Vec<String>,
+    ) -> Result<MobileItemDetail> {
+        let mut s = self.lock_inner()?;
+        let vid = s
+            .engine
+            .resolve(vault.as_deref())
+            .map_err(MobileError::from_anyhow)?;
+        let vhex = vid.to_string();
+        let updated = items::set_with(
+            &mut s.engine,
+            Some(&vhex),
+            std::slice::from_ref(&item_id),
+            to_field_inputs(set_fields),
+            name,
+            &unset_fields,
+            favorite,
+            &add_tags,
+            &remove_tags,
+        )
+        .map_err(MobileError::from_anyhow)?;
+        detail_of(&s, Some(&vhex), &updated.id, false)
+    }
+
+    pub fn delete_item(&self, vault: Option<String>, item_id: String) -> Result<MobileItemSummary> {
+        let mut s = self.lock_inner()?;
+        let vid = s
+            .engine
+            .resolve(vault.as_deref())
+            .map_err(MobileError::from_anyhow)?;
+        let vhex = vid.to_string();
+        let pre = items::find_live(s.engine.vault(&vid), std::slice::from_ref(&item_id)).ok();
+        let removed = items::remove(&mut s.engine, Some(&vhex), std::slice::from_ref(&item_id))
+            .map_err(MobileError::from_anyhow)?;
+        Ok(summary_of(&vhex, removed, pre.as_ref()))
+    }
+
+    pub fn restore_item(&self, vault: Option<String>, item_id: String) -> Result<MobileItemDetail> {
+        let mut s = self.lock_inner()?;
+        let vid = s
+            .engine
+            .resolve(vault.as_deref())
+            .map_err(MobileError::from_anyhow)?;
+        let vhex = vid.to_string();
+        let restored = items::restore(&mut s.engine, Some(&vhex), std::slice::from_ref(&item_id))
+            .map_err(MobileError::from_anyhow)?;
+        detail_of(&s, Some(&vhex), &restored.id, false)
+    }
+
+    pub fn health_report(&self, vault: Option<String>) -> Result<MobileHealthReport> {
+        let s = self.lock_inner()?;
+        compute_health(&s, vault.as_deref())
+    }
+
+    pub fn ignore_health_finding(
+        &self,
+        vault: Option<String>,
+        item_id: String,
+        finding_kind: String,
+        ignored: bool,
+    ) -> Result<MobileHealthReport> {
+        let mut s = self.lock_inner()?;
+        let kind = FindingKind::parse(&finding_kind).ok_or_else(|| MobileError::InvalidInput {
+            message: format!("unknown health finding kind {finding_kind:?}"),
+        })?;
+        let vid = s
+            .engine
+            .resolve(vault.as_deref())
+            .map_err(MobileError::from_anyhow)?;
+        let item = items::find_live(s.engine.vault(&vid), std::slice::from_ref(&item_id))
+            .map_err(MobileError::from_anyhow)?;
+        let at = ignored.then(|| {
+            if kind.binds_to_password() {
+                item.password_entry.unwrap_or(IGNORE_ALWAYS)
+            } else {
+                IGNORE_ALWAYS
+            }
+        });
+        s.engine
+            .update(vid, |v, a| {
+                Ok(v.write(a, vec![DataOp::ignore(item.id, kind.as_str(), at)])?)
+            })
+            .map_err(MobileError::from_anyhow)?;
+        compute_health(&s, vault.as_deref())
+    }
+}
+
+fn collect_autofill_identities(s: &SessionInner) -> Vec<MobileAutofillIdentity> {
     let mut out = Vec::new();
     for (&vid, vault) in &s.engine.vaults {
         if !vault.is_member(&s.engine.id) || !vault.parked().is_empty() {
@@ -91,20 +287,33 @@ pub(super) fn list_autofill_identities(s: &SessionInner) -> Vec<MobileAutofillId
             if !is_passkey && !has_password && !has_totp {
                 continue;
             }
-            let title = deadbolt_core::listing::label(&item);
-            let username = item
-                .fields
-                .get("username")
-                .filter(|f| f.kind != FieldType::Secret && !f.value.is_empty())
-                .map(|f| f.value.to_string());
-            let urls = if !is_passkey {
+            let text_field = |name: &str| {
                 item.fields
+                    .get(name)
+                    .filter(|f| f.kind != FieldType::Secret && !f.value.is_empty())
+                    .map(|f| f.value.to_string())
+            };
+            let title = deadbolt_core::listing::label(&item);
+            let username = if is_passkey {
+                Some(
+                    text_field("username")
+                        .or_else(|| text_field("display-name"))
+                        .unwrap_or_default(),
+                )
+            } else {
+                text_field("username")
+            };
+            let (urls, domains) = if !is_passkey {
+                let urls: Vec<String> = item
+                    .fields
                     .values()
                     .filter(|f| f.kind == FieldType::Url && !f.value.is_empty())
                     .map(|f| f.value.to_string())
-                    .collect()
+                    .collect();
+                let domains = site::login_domains(urls.iter().map(String::as_str));
+                (urls, domains)
             } else {
-                Vec::new()
+                (Vec::new(), Vec::new())
             };
             let rp_id = is_passkey
                 .then(|| item.fields.get("rp-id"))
@@ -129,11 +338,12 @@ pub(super) fn list_autofill_identities(s: &SessionInner) -> Vec<MobileAutofillId
                 title,
                 username,
                 urls,
-                has_password,
                 has_totp,
                 rp_id,
                 credential_id,
                 user_handle,
+                has_password,
+                domains,
             });
         }
     }
@@ -147,170 +357,6 @@ pub(super) fn list_autofill_identities(s: &SessionInner) -> Vec<MobileAutofillId
     out
 }
 
-pub(super) fn list_tags(s: &SessionInner, vault: Option<&str>) -> Result<Vec<MobileTagCount>> {
-    let counts = items::tags(&s.engine, vault).map_err(MobileError::from_anyhow)?;
-    Ok(counts
-        .into_iter()
-        .map(|t| MobileTagCount {
-            tag: t.tag,
-            count: t.count as u32,
-        })
-        .collect())
-}
-
-pub(super) fn item_totp(
-    s: &SessionInner,
-    vault: Option<&str>,
-    item_id_or_query: &str,
-    now_unix_ms: u64,
-) -> Result<MobileTotp> {
-    let now = if now_unix_ms > 0 {
-        Duration::from_millis(now_unix_ms)
-    } else {
-        s.engine.wall_clock()
-    };
-    let q = item_id_or_query.to_owned();
-    let code = items::code(&s.engine, vault, std::slice::from_ref(&q), now)
-        .map_err(MobileError::from_anyhow)?;
-    Ok(MobileTotp {
-        code: code.code.expose().to_owned(),
-        period: u32::try_from(code.period).unwrap_or(30),
-        valid_until: code.valid_until,
-        remaining_ms: code.remaining_ms,
-    })
-}
-
-pub(super) fn create_item(
-    s: &mut SessionInner,
-    vault: Option<&str>,
-    kind: &str,
-    name: Option<String>,
-    fields: Vec<MobileFieldInput>,
-    favorite: bool,
-    tags: Vec<String>,
-) -> Result<MobileItemDetail> {
-    let vid = s.engine.resolve(vault).map_err(MobileError::from_anyhow)?;
-    let vhex = vid.to_string();
-    let inputs = fields
-        .into_iter()
-        .map(|f| FieldInput {
-            name: f.name,
-            value: f.value,
-            kind: f.kind,
-        })
-        .collect();
-    let created = items::create_with(
-        &mut s.engine,
-        Some(&vhex),
-        kind,
-        name,
-        inputs,
-        favorite,
-        tags,
-    )
-    .map_err(MobileError::from_anyhow)?;
-    detail_of(s, Some(&vhex), &created.id, false)
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "atomic item update mirrors Engine::set_with"
-)]
-pub(super) fn update_item(
-    s: &mut SessionInner,
-    vault: Option<&str>,
-    item_id: &str,
-    name: Option<String>,
-    set_fields: Vec<MobileFieldInput>,
-    unset_fields: &[String],
-    favorite: Option<bool>,
-    add_tags: &[String],
-    remove_tags: &[String],
-) -> Result<MobileItemDetail> {
-    let vid = s.engine.resolve(vault).map_err(MobileError::from_anyhow)?;
-    let vhex = vid.to_string();
-    let inputs = set_fields
-        .into_iter()
-        .map(|f| FieldInput {
-            name: f.name,
-            value: f.value,
-            kind: f.kind,
-        })
-        .collect();
-    let q = item_id.to_owned();
-    let updated = items::set_with(
-        &mut s.engine,
-        Some(&vhex),
-        std::slice::from_ref(&q),
-        inputs,
-        name,
-        unset_fields,
-        favorite,
-        add_tags,
-        remove_tags,
-    )
-    .map_err(MobileError::from_anyhow)?;
-    detail_of(s, Some(&vhex), &updated.id, false)
-}
-
-pub(super) fn delete_item(
-    s: &mut SessionInner,
-    vault: Option<&str>,
-    item_id: &str,
-) -> Result<MobileItemSummary> {
-    let vid = s.engine.resolve(vault).map_err(MobileError::from_anyhow)?;
-    let vhex = vid.to_string();
-    let q = item_id.to_owned();
-    let pre = items::find_live(s.engine.vault(&vid), std::slice::from_ref(&q)).ok();
-    let removed = items::remove(&mut s.engine, Some(&vhex), std::slice::from_ref(&q))
-        .map_err(MobileError::from_anyhow)?;
-    Ok(summary_of(&vhex, removed, pre.as_ref()))
-}
-
-pub(super) fn restore_item(
-    s: &mut SessionInner,
-    vault: Option<&str>,
-    item_id: &str,
-) -> Result<MobileItemDetail> {
-    let vid = s.engine.resolve(vault).map_err(MobileError::from_anyhow)?;
-    let vhex = vid.to_string();
-    let q = item_id.to_owned();
-    let restored = items::restore(&mut s.engine, Some(&vhex), std::slice::from_ref(&q))
-        .map_err(MobileError::from_anyhow)?;
-    detail_of(s, Some(&vhex), &restored.id, false)
-}
-
-pub(super) fn ignore_health_finding(
-    s: &mut SessionInner,
-    vault: Option<&str>,
-    item_id: &str,
-    finding_kind: &str,
-    ignored: bool,
-) -> Result<MobileHealthReport> {
-    let kind = FindingKind::parse(finding_kind).ok_or_else(|| MobileError::InvalidInput {
-        message: format!("unknown health finding kind {finding_kind:?}"),
-    })?;
-    let vid = s.engine.resolve(vault).map_err(MobileError::from_anyhow)?;
-    let q = item_id.to_owned();
-    let item = items::find_live(s.engine.vault(&vid), std::slice::from_ref(&q))
-        .map_err(MobileError::from_anyhow)?;
-    let at = if ignored {
-        if kind.binds_to_password() {
-            Some(item.password_entry.unwrap_or(IGNORE_ALWAYS))
-        } else {
-            Some(IGNORE_ALWAYS)
-        }
-    } else {
-        None
-    };
-    s.engine
-        .update(vid, |v, a| {
-            Ok(v.write(a, vec![DataOp::ignore(item.id, kind.as_str(), at)])?)
-        })
-        .map_err(MobileError::from_anyhow)?;
-    compute_health(s, vault)
-}
-
 fn summary_flags(item: Option<&Item>) -> (bool, bool, bool) {
     let Some(item) = item else {
         return (false, false, false);
@@ -320,17 +366,14 @@ fn summary_flags(item: Option<&Item>) -> (bool, bool, bool) {
         .values()
         .any(|f| f.kind == FieldType::Otp && !f.value.is_empty());
     let is_passkey = item.kind == "passkey";
-    let unconfirmed = is_passkey
-        && item
-            .fields
-            .get("unconfirmed")
-            .is_some_and(|f| f.kind != FieldType::Secret && f.value.as_str() == "1");
-    let rp_unknown = is_passkey
-        && item
-            .fields
-            .get("rp-unknown")
-            .is_some_and(|f| f.kind != FieldType::Secret && f.value.as_str() == "1");
-    (has_totp, unconfirmed, rp_unknown)
+    let flag = |name: &str| {
+        is_passkey
+            && item
+                .fields
+                .get(name)
+                .is_some_and(|f| f.kind != FieldType::Secret && f.value.as_str() == "1")
+    };
+    (has_totp, flag("unconfirmed"), flag("rp-unknown"))
 }
 
 fn summary_of(
@@ -355,7 +398,7 @@ fn summary_of(
     }
 }
 
-pub(super) fn detail_of(
+fn detail_of(
     s: &SessionInner,
     vault: Option<&str>,
     query: &str,
@@ -392,8 +435,6 @@ pub(super) fn detail_of(
         .fields
         .iter()
         .any(|f| f.kind == "otp" && !f.value.is_empty());
-    // Bonus Win #1: Defense-in-depth guarantee that passkey `private-key` never
-    // crosses UniFFI into Swift memory in `Deadbolt.app` either!
     let fields: Vec<MobileField> = info
         .fields
         .iter()
@@ -421,24 +462,16 @@ pub(super) fn detail_of(
     })
 }
 
-pub(super) fn compute_health(
-    s: &SessionInner,
-    vault_query: Option<&str>,
-) -> Result<MobileHealthReport> {
+fn compute_health(s: &SessionInner, vault_query: Option<&str>) -> Result<MobileHealthReport> {
     let target = match vault_query {
-        Some("*") | None if vault_query == Some("*") => None,
-        other => {
-            if s.engine.vaults.is_empty() {
-                None
-            } else {
-                Some(
-                    s.engine
-                        .resolve(other)
-                        .map_err(MobileError::from_anyhow)?
-                        .to_string(),
-                )
-            }
-        }
+        Some("*") => None,
+        _ if s.engine.vaults.is_empty() => None,
+        other => Some(
+            s.engine
+                .resolve(other)
+                .map_err(MobileError::from_anyhow)?
+                .to_string(),
+        ),
     };
     let reuse_key = Zeroizing::new(blake3::derive_key(
         "deadbolt mobile health reuse v1",

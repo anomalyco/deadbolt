@@ -1,9 +1,9 @@
-//! 24-word disaster recovery from a blind remote (`recover_from_remote`).
+//! 24-word disaster recovery from a blind remote (`prepare_recover` + `commit_recovered`).
 
 use std::collections::BTreeMap;
 
 use deadbolt_core::v2::{Frame, FrameId, FraudProof, Pack, RecoverySecret};
-use deadbolt_core::{DeviceId, PackSite, Vault, VaultId, recovery};
+use deadbolt_core::{Author, DeviceId, PackSite, Vault, VaultId, recovery};
 use deadbolt_engine::Engine;
 use deadbolt_remote::path::area_prefix;
 use deadbolt_remote::{
@@ -23,25 +23,23 @@ struct RecoveredBase {
     site: PackSite,
 }
 
-/// Disaster recovery from 24-word recovery kit + blind remote (`recover`):
-/// adds this device under `R_sign` and revokes lost devices (`Remove + Rotate`).
-pub(crate) async fn recover_from_remote(
-    engine: &mut Engine,
-    vault_hex: &str,
+pub(crate) struct PreparedRecovery {
+    pub vault: VaultId,
+    pub config: MobileRemoteConfig,
+    pub anchor: SyncAnchor,
+    pub all_frames: Vec<Frame>,
+    pub base_tuple: Option<(FrameId, Pack, Vec<u8>, PackSite)>,
+    pub proofs: Vec<FraudProof>,
+}
+
+/// Runs the network + cryptographic recovery bootstrap and root admission push
+/// without holding `MobileSession`'s mutex.
+pub(crate) async fn prepare_recover(
+    vault: VaultId,
     words: &str,
     config: MobileRemoteConfig,
-) -> Result<VaultId> {
-    let vault = VaultId::from_hex(&vault_hex.trim().to_ascii_lowercase()).ok_or_else(|| {
-        MobileError::InvalidInput {
-            message: "vault id must be 64 hex digits".into(),
-        }
-    })?;
-    engine.available(vault).map_err(MobileError::from_anyhow)?;
-    if engine.contains_vault(&vault) {
-        return Err(MobileError::Conflict {
-            message: "this device already holds that vault".into(),
-        });
-    }
+    author: Author,
+) -> Result<PreparedRecovery> {
     let root = recovery::decode(words).map_err(|e| MobileError::InvalidInput {
         message: format!("invalid recovery kit: {e}"),
     })?;
@@ -66,7 +64,6 @@ pub(crate) async fn recover_from_remote(
         });
     }
 
-    let author = engine.author();
     let me = author.id();
     let kem = author.keys().kem_public();
     let consent = author.join_consent(&vault, &root.recovery_id());
@@ -126,19 +123,39 @@ pub(crate) async fn recover_from_remote(
         anchor.note_fraud(p.proof_hash());
     }
 
+    let all_frames: Vec<Frame> = v.frames().cloned().collect();
+    let base_tuple = base.map(|b| (b.checkpoint, b.pack, b.sealed, b.site));
+    Ok(PreparedRecovery {
+        vault,
+        config,
+        anchor,
+        all_frames,
+        base_tuple,
+        proofs,
+    })
+}
+
+/// Commits a `PreparedRecovery` into `engine` under a short critical section.
+pub(crate) fn commit_recovered(engine: &mut Engine, p: PreparedRecovery) -> Result<VaultId> {
+    engine
+        .available(p.vault)
+        .map_err(MobileError::from_anyhow)?;
+    if engine.contains_vault(&p.vault) {
+        return Err(MobileError::Conflict {
+            message: "this device already holds that vault".into(),
+        });
+    }
     save_saved(
         engine.store(),
-        &vault,
+        &p.vault,
         Some(&SavedRemote {
-            remote: config,
+            remote: p.config,
             last_sync: None,
         }),
     )?;
-    save_anchor(engine.store(), &vault, &anchor)?;
-    let all_frames: Vec<Frame> = v.frames().cloned().collect();
-    let base_tuple = base.map(|b| (b.checkpoint, b.pack, b.sealed, b.site));
+    save_anchor(engine.store(), &p.vault, &p.anchor)?;
     engine
-        .adopt_recovered(all_frames, base_tuple, proofs)
+        .adopt_recovered(p.all_frames, p.base_tuple, p.proofs)
         .map_err(MobileError::from_anyhow)
 }
 
