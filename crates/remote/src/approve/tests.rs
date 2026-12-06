@@ -243,3 +243,37 @@ async fn vault_hint_none_roundtrips_and_wrong_vault_hint_fails() {
         DecisionPayload::Deny
     ));
 }
+
+#[tokio::test]
+async fn one_listing_splits_pending_requests_from_expired_objects() {
+    let store = MemObjStore::new();
+    let (old, _) = request(1000);
+    let (new, _) = request(1300);
+    let vault = old.request.vault_hint.unwrap();
+    let epoch = v2::EpochKey::from_bytes([6; 32]);
+    put_request(&store, vault, &epoch, &old, 1000)
+        .await
+        .unwrap();
+    put_request(&store, vault, &epoch, &new, 1300)
+        .await
+        .unwrap();
+    let now_ms = 1_000_000 + DEFAULT_GC_TTL_MS + 1;
+    let listing = list_mailbox(&store, vault, now_ms).await.unwrap();
+    assert_eq!(listing.pending, vec![new.request.req_id]);
+    assert_eq!(
+        listing.expired,
+        vec![
+            RemotePath::ApprovalRequest {
+                vault,
+                req_id: old.request.req_id,
+            }
+            .to_name()
+        ]
+    );
+    assert_eq!(delete_expired(&store, listing.expired).await.deleted, 1);
+    assert_eq!(
+        list_pending_requests(&store, vault, now_ms).await.unwrap(),
+        vec![new.request.req_id]
+    );
+    assert_eq!(store.len(), 1);
+}

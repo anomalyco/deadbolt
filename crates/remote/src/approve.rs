@@ -60,30 +60,60 @@ pub async fn put_request(
     create(store, &request_path(vault, req.req_id), &sealed).await
 }
 
-/// Returns canonical, unexpired *names*, not trusted requests. Call `get_request`
-/// and check current membership before displaying any object from this listing.
+/// One `LIST` of a vault's mailbox: canonical unexpired request ids (names,
+/// not trusted requests) and the object names past `DEFAULT_GC_TTL_MS`, so a
+/// poll and its GC share a single list operation.
+#[derive(Debug, Default)]
+pub struct MailboxListing {
+    pub pending: Vec<[u8; 16]>,
+    pub expired: Vec<String>,
+}
+
+/// Call `get_request` and check current membership before displaying any
+/// request named in `pending`; pass `expired` to `delete_expired`.
+pub async fn list_mailbox(
+    store: &impl ObjStore,
+    vault: VaultId,
+    now_unix_ms: u64,
+) -> Result<MailboxListing, MailboxError> {
+    let mut out = MailboxListing::default();
+    for name in store
+        .list(&area_prefix(&vault, Area::Approve), None)
+        .await?
+    {
+        let (req_id, is_request) = match RemotePath::parse(&name) {
+            Ok(RemotePath::ApprovalRequest { vault: v, req_id }) if v == vault => (req_id, true),
+            Ok(RemotePath::ApprovalResponse {
+                vault: v, req_id, ..
+            }) if v == vault => (req_id, false),
+            _ => continue,
+        };
+        let req_ms = request_unix_ms(&req_id);
+        let age = now_unix_ms.saturating_sub(req_ms);
+        if age > DEFAULT_GC_TTL_MS {
+            out.expired.push(name);
+        } else if is_request
+            && req_ms <= now_unix_ms.saturating_add(CLOCK_SKEW_MS)
+            && age < DEFAULT_GC_TTL_MS
+        {
+            out.pending.push(req_id);
+        }
+    }
+    Ok(out)
+}
+
+/// Returns canonical, unexpired request ids. See `list_mailbox`.
 pub async fn list_pending_requests(
     store: &impl ObjStore,
     vault: VaultId,
     now_unix_ms: u64,
 ) -> Result<Vec<[u8; 16]>, MailboxError> {
-    Ok(store
-        .list(&area_prefix(&vault, Area::Approve), None)
-        .await?
-        .iter()
-        .filter_map(|name| match RemotePath::parse(name).ok()? {
-            RemotePath::ApprovalRequest { vault: v, req_id }
-                if v == vault && {
-                    let req_ms = request_unix_ms(&req_id);
-                    req_ms <= now_unix_ms.saturating_add(CLOCK_SKEW_MS)
-                        && now_unix_ms.saturating_sub(req_ms) < DEFAULT_GC_TTL_MS
-                } =>
-            {
-                Some(req_id)
-            }
-            _ => None,
-        })
-        .collect())
+    Ok(list_mailbox(store, vault, now_unix_ms).await?.pending)
+}
+
+/// Deletes names `list_mailbox` reported expired.
+pub async fn delete_expired(store: &impl ObjStore, expired: Vec<String>) -> CleanupReport {
+    delete_all(store, expired).await
 }
 
 pub async fn get_request(
