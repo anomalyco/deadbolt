@@ -1,4 +1,5 @@
 import { exactSignInOrigin } from "./auth-state"
+import type { Account } from "./protocol"
 
 // "Sign in with Google" and the like: the providers Deadbolt knows by id
 // (crates/client `sign_in_provider`), their names, the hosts their own
@@ -70,8 +71,22 @@ const SIGN_IN_PATHS: Record<string, RegExp> = {
 }
 /** Re-authentication, sudo and settings pages: never a sign-in step, even under an allowed prefix. */
 const DENIED_PATH = /\/(?:settings|sudo|reauth|re-auth|confirm[-_]?access|security|myaccount|tokens?|personal_access_tokens|billing|password[-_]?(?:reset|change))(?:[/.]|$)/i
+/** Federated / OAuth / dedicated-IdP entry paths; bare product-host login walls (/login, /i/flow/login) need an explicit return target or nested OAuth path. */
+const FEDERATED_PATHS: Record<string, RegExp> = {
+  google: SIGN_IN_PATHS.google,
+  apple: SIGN_IN_PATHS.apple,
+  microsoft: SIGN_IN_PATHS.microsoft,
+  github: /^\/login\/oauth\/authorize\/?$/,
+  facebook: /^\/(?:v\d+\.\d+\/)?dialog\/oauth\/?$/,
+  x: /^\/(?:i\/oauth2\/authorize|oauth\/(?:authorize|authenticate))\/?$/,
+  amazon: /^\/ap\/oa\/?$/,
+  discord: /^\/oauth2\/authorize\/?$/,
+  slack: /^\/(?:oauth\/(?:v2\/)?authorize|openid\/connect\/authorize)\/?$/,
+  linkedin: /^\/oauth\/v2\/authorization\/?$/,
+  gitlab: /^\/oauth\/authorize\/?$/,
+}
 /** Query parameters that name where a provider sends the person back, compared without case. */
-const RETURN_PARAMS = new Set(["redirect_uri", "redirect_url", "return_to", "returnto", "return_url", "returnurl", "continue", "followup", "next", "session_redirect", "openid.return_to"])
+const RETURN_PARAMS = new Set(["redirect_uri", "redirect_url", "return_to", "returnto", "return_url", "returnurl", "continue", "followup", "next", "session_redirect", "openid.return_to", "redirect_after_login"])
 /** OAuth's space-separated scopes are often URLs (Google's), never a place to go. */
 const NOT_RETURN = new Set(["scope"])
 
@@ -81,6 +96,36 @@ export function isSignInPage(p: Provider, url: string): boolean {
   if (!paths || !isProviderPage(p, url)) return false
   const path = new URL(url).pathname
   return paths.test(path) && !DENIED_PATH.test(path)
+}
+
+function isFederatedSignInPage(p: Provider, url: string, depth = 0): boolean {
+  if (!isSignInPage(p, url)) return false
+  const u = new URL(url)
+  if (FEDERATED_PATHS[p.id]?.test(u.pathname)) return true
+  if (depth >= 3) return false
+  for (const [name, value] of u.searchParams) {
+    const key = name.toLowerCase()
+    if (NOT_RETURN.has(key)) continue
+    const named = RETURN_PARAMS.has(key)
+    const unnamed = named ? null : urlLike(value)
+    if (!named && unnamed === null) continue
+    try {
+      const back = new URL(named ? value : unnamed!, u)
+      if (isFederatedSignInPage(p, back.href, depth + 1)) return true
+    } catch {}
+  }
+  return false
+}
+
+/** Whether `url` can represent a relying-party SSO step for `site`: never a foreign return target or bare product login wall. */
+export function initiatesSso(p: Provider, url: string, site?: string): boolean {
+  if (!isSignInPage(p, url)) return false
+  if (site) {
+    const back = returnsTo(p, url, site)
+    if (back === "foreign") return false
+    if (back === "home") return true
+  }
+  return isFederatedSignInPage(p, url)
 }
 
 /**
@@ -199,9 +244,12 @@ export function pageAccountOf(raw: unknown): string | undefined {
  * (isProviderPage: https, no port): a login saved there is an account at
  * the provider itself, which a site's "Sign in with …" can use.
  */
+/** Every first-party host a provider's own logins may be saved at. */
+export const providerHosts = (p: Provider): string[] => [...p.hosts, ...(p.savedHosts ?? [])]
+
 export function savedAtProvider(p: Provider, saved: string): boolean {
   try {
-    return isProviderPage({ ...p, hosts: [...p.hosts, ...p.savedHosts ?? []] }, new URL(saved.includes("://") ? saved : `https://${saved}`).href)
+    return isProviderPage({ ...p, hosts: providerHosts(p) }, new URL(saved.includes("://") ? saved : `https://${saved}`).href)
   } catch {
     return false
   }
@@ -211,6 +259,22 @@ export function savedAtProvider(p: Provider, saved: string): boolean {
 export function providerOrigins(p: Provider): string[] {
   const e2e = typeof DEADBOLT_E2E !== "undefined" && DEADBOLT_E2E === true
   return p.hosts.flatMap((h) => [`https://${h}`, ...(e2e && h.endsWith(".com") ? [`http://${h.slice(0, -4)}.test`] : [])])
+}
+
+/** Deduplicated first-party accounts saved at `p` across its sign-in origins. */
+export async function listAtProvider(
+  p: Provider,
+  listOrigin: (origin: string) => Promise<Account[]>,
+  { password = true }: { password?: boolean } = {},
+): Promise<Account[]> {
+  const found = new Map<string, Account>()
+  for (const origin of providerOrigins(p)) {
+    for (const a of await listOrigin(origin)) {
+      if (!a.signIn && a.username?.trim() && (!password || a.hasPassword) && a.urls.some((u) => savedAtProvider(p, u)) && !found.has(a.ref))
+        found.set(a.ref, a)
+    }
+  }
+  return [...found.values()]
 }
 
 /** Ordinary sites keep exact origins; provider accounts use only explicit first-party saved hosts. */

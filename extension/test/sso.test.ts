@@ -278,3 +278,41 @@ test("closing a popup while a provider chain owns the opener does not copy a sta
   expect(saver.pending(1)).toBeUndefined()
   expect(fake.delivered.some((d) => d.message.type === "db:surface")).toBe(false)
 })
+
+test.each([
+  ["gated X post redirect", "https://x.com/someone/status/456", "https://x.com/i/flow/login?redirect_after_login=%2Fsomeone%2Fstatus%2F456", "https://x.com"],
+  ["private GitHub repo redirect", "https://github.com/org/private-repo", "https://github.com/login?return_to=https%3A%2F%2Fgithub.com%2Forg%2Fprivate-repo", "https://github.com"],
+  ["direct X login wall", "https://x.com/i/flow/login?redirect_after_login=%2Fsomeone%2Fstatus%2F456", undefined, "https://x.com"],
+  ["direct GitHub login wall", "https://github.com/login?return_to=%2Forg%2Fprivate-repo", undefined, "https://github.com"],
+  ["bare GitHub login link", "https://github.com/login", undefined, "https://github.com"],
+])("closing a target=_blank login wall (%s) never offers Save sign-in on an already-signed-in opener", async (_label, initial, redirected, saved) => {
+  const hn = "https://news.ycombinator.com"
+  accounts = [{ ...google, username: "alex", urls: [saved] }]
+  fake.frames["1:0"] = { url: `${hn}/item?id=1`, documentId: "hn-doc" }
+  sso.navigated({ tabId: 1, frameId: 0, url: `${hn}/item?id=1` })
+  saver.navigated(1, `${hn}/item?id=1`)
+  sso.opened({ sourceTabId: 1, tabId: 2, url: initial })
+  if (redirected) sso.navigated({ tabId: 2, frameId: 0, url: redirected, transitionQualifiers: ["server_redirect"] })
+  // Neither while open nor after closing may the login wall leak onto the opener tab.
+  await sso.settled(pageSender({ url: `${hn}/item?id=1`, origin: hn, documentId: "hn-doc" }))
+  expect(saver.pending(1)).toBeUndefined()
+  sso.closed(2)
+  fake.frames["1:0"] = { url: `${hn}/item?id=2`, documentId: "hn-doc-2" }
+  sso.navigated({ tabId: 1, frameId: 0, url: `${hn}/item?id=2`, transitionType: "link" })
+  saver.navigated(1, `${hn}/item?id=2`)
+  await sso.settled(pageSender({ url: `${hn}/item?id=2`, origin: hn, documentId: "hn-doc-2" }))
+  expect(saver.pending(1)).toBeUndefined()
+  expect(fake.delivered.some((d) => d.message.type === "db:probe")).toBe(false)
+})
+
+test("real GitHub OAuth popup via same-site handler offers Save sign-in on the opener", async () => {
+  accounts = [{ ...google, username: "alex", urls: ["https://github.com"] }]
+  fake.frames["1:0"] = { url: app, documentId: "top-doc" }
+  sso.navigated({ tabId: 1, frameId: 0, url: app })
+  saver.navigated(1, app)
+  sso.opened({ sourceTabId: 1, tabId: 2, url: `${app}/auth/github` })
+  sso.navigated({ tabId: 2, frameId: 0, url: "https://github.com/login?return_to=%2Flogin%2Foauth%2Fauthorize%3Fclient_id%3DIv1", transitionQualifiers: ["server_redirect"] })
+  sso.closed(2)
+  await sso.settled(appSender())
+  expect(saver.pending(1)?.username).toBe("GitHub · alex")
+})

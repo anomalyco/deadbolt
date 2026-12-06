@@ -35,7 +35,7 @@ export interface CurtainPlan {
 
 /**
  * What the content script hands the frame as a pick from the corner offer
- * folds (db:fold-plan, menu/fold-view.ts): the offer, the pill's place in
+ * folds (db:curtain, menu/fold-view.ts): the offer, the pill's place in
  * the same corner, and the still box round both the host holds meanwhile.
  */
 export type FoldPlan = Pick<CurtainPlan, "menu" | "chip" | "union" | "reduced">

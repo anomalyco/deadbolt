@@ -33,7 +33,7 @@ let offerSignIn = false
 if (isTop) {
   void chrome.storage.local.get(SIGNIN_SETTING).then((s) => { offerSignIn = signInOn(s[SIGNIN_SETTING]); if (offerSignIn) scheduleScan() })
   chrome.storage.onChanged.addListener((changes, area) => {
-    if (area === "local" && SIGNIN_SETTING in changes) { offerSignIn = signInOn(changes[SIGNIN_SETTING].newValue); signalSent = ""; scheduleScan() }
+    if (area === "local" && SIGNIN_SETTING in changes) { offerSignIn = signInOn(changes[SIGNIN_SETTING].newValue); signalSent = ""; retriedSignal = ""; scheduleScan() }
   })
 }
 const SCAN_INTERVAL_MS = 750
@@ -140,29 +140,39 @@ let scannedRoots: Array<Document | ShadowRoot> = [document]
 /** The sign-in signal the background last heard of here, and when it may hear the same one again (it asked to). */
 let signalSent = ""
 let signalRetryAt = Infinity
+let retriedSignal = ""
 let retryTimer: ReturnType<typeof setTimeout> | undefined
 
 /**
  * Asks the background about a corner offer and a provider chain's next step
  * only when the page shows something of a sign-in (see signInSignal), and
  * only when that changes: a busy page that shows none keeps the service
- * worker asleep. A chain serving this document is asked each scan. The
- * background answers "retry" when it couldn't decide yet (locked, busy).
+ * worker asleep. A chain serving this document is asked each scan. A
+ * transient busy "retry" schedules at most one timer retry per signal; locked
+ * and disconnected tabs wake via db:signin-retry push instead.
  */
 function askAboutSignIn() {
   if (!isTop || !offerSignIn || document.hidden || !document.body) return
   const chain = chainActive()
   if (chain) void send({ type: "db:provider-check" })
   const signal = signInSignal(state, provider, scannedRoots)
-  if (!signal) return void (signalSent = "")
+  if (!signal) {
+    signalSent = ""
+    retriedSignal = ""
+    return
+  }
   if (signal === signalSent && Date.now() < signalRetryAt) return
+  if (signal !== signalSent) retriedSignal = ""
   signalSent = signal
   signalRetryAt = Infinity
   void send<string>({ type: "db:signin-check", signal, ...(provider ? { provider: true } : {}) }).then((reply) => {
     if (reply === "retry" && signalSent === signal) {
       signalRetryAt = Date.now() + RETRY_SIGNAL_MS
-      clearTimeout(retryTimer)
-      retryTimer = setTimeout(askAboutSignIn, RETRY_SIGNAL_MS)
+      if (retriedSignal !== signal) {
+        retriedSignal = signal
+        clearTimeout(retryTimer)
+        retryTimer = setTimeout(askAboutSignIn, RETRY_SIGNAL_MS)
+      }
     }
   })
   if (!chain) void send({ type: "db:provider-check" })
@@ -395,6 +405,7 @@ function start() {
     lastSignature = ""
     formsReported = ""
     signalSent = ""
+    retriedSignal = ""
     scheduleScan()
   })
 }

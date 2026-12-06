@@ -4189,6 +4189,8 @@ async function frameLogins() {
           // A script opens the next step: no trusted submit to authorize an automatic fill.
           await fresh.evaluate(() => document.getElementById("sign-in")!.click())
           await fresh.locator("#password_text_field").waitFor({ state: "visible" })
+          // Let the 300ms height transition finish before popup() opens another tab and throttles this frame.
+          await until("the expanded password wrapper finishes opening", () => fresh.evaluate(() => (document.querySelector(".password .form-cell-wrapper")?.getBoundingClientRect().height ?? 0) >= 59))
           await until("the expanded password step is focused", () => fresh.evaluate(() => document.activeElement?.id === "password_text_field"))
           await page.keyboard.press("Escape")
           await until("the password menu closes", () => !extensionFrame(page, "menu.html"))
