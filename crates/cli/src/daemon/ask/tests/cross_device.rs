@@ -551,3 +551,302 @@ async fn self_approval_and_revoked_member_responses_are_rejected() {
     origin.lock().await;
     approver.lock().await;
 }
+
+/// R3 Fix #1: A rotating `mailbox_cursor` advances across multi-vault passes so
+/// two stalled mailboxes preceding a healthy third never permanently starve it.
+#[tokio::test]
+async fn rotating_mailbox_cursor_prevents_stalled_vaults_from_starving_healthy_vault() {
+    use deadbolt_proto::daemon::{RemoteInput, Secret};
+    use tokio::net::TcpListener;
+
+    // Pair `origin` and `approver` on a shared vault whose VaultId > two solo vaults
+    // (retry if random shared_vault happens to be near 0x00.. so we easily get 2 smaller VaultIds).
+    let (origin, approver, shared_vault, _da, _db) = loop {
+        let tuple = pair_daemons("r3-healthy").await;
+        if tuple.2.as_bytes()[0] >= 0x10 {
+            break tuple;
+        }
+        tuple.0.lock().await;
+        tuple.1.lock().await;
+    };
+
+    // Stop background pollers on `approver` so we step passes deterministically.
+    lock(&approver.ask.bg_tasks).clear();
+
+    origin
+        .with(|s| {
+            super::super::super::items::create(
+                s,
+                Some(&shared_vault.to_string()),
+                "api",
+                Some("HealthyMailboxKey".into()),
+                vec![FieldInput {
+                    name: "credential".into(),
+                    kind: None,
+                    value: "sk-healthy-third-777".into(),
+                }],
+            )
+        })
+        .unwrap();
+    super::super::super::sync::sync_all(&origin, Some(shared_vault))
+        .await
+        .unwrap();
+
+    // Create 2 solo vaults on `approver` with `VaultId < shared_vault` so sorted
+    // `approval_mailboxes` always puts `[stalled_0, stalled_1, shared_vault]`.
+    let mut stalled_vaults = Vec::new();
+    let mut seq = 0usize;
+    while stalled_vaults.len() < 2 {
+        let name = format!("r3-stalled-{seq}");
+        seq += 1;
+        let vid = approver.with(|s| s.create_vault(&name)).unwrap();
+        if vid < shared_vault {
+            stalled_vaults.push(vid);
+        }
+    }
+
+    let blackhole = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let bh_port = blackhole.local_addr().unwrap().port();
+    let _bh_task = AbortOnDrop(tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((stream, _)) = blackhole.accept().await {
+            held.push(stream);
+        }
+    }));
+
+    let healthy_url = "http://mem.test/r3-healthy-third-box/".to_string();
+    origin
+        .with(|s| {
+            super::super::super::remote::save(
+                s,
+                &shared_vault,
+                Some(&super::super::super::remote::Saved {
+                    remote: RemoteInput::Webdav {
+                        url: healthy_url.clone(),
+                        username: None,
+                        password: None,
+                    },
+                    last_sync: None,
+                }),
+            )
+        })
+        .unwrap();
+    approver
+        .with(|s| {
+            for sv in &stalled_vaults {
+                super::super::super::remote::save(
+                    s,
+                    sv,
+                    Some(&super::super::super::remote::Saved {
+                        remote: RemoteInput::Webdav {
+                            url: format!("https://127.0.0.1:{bh_port}/dav/"),
+                            username: Some("u".into()),
+                            password: Some(Secret::new("p")),
+                        },
+                        last_sync: None,
+                    }),
+                )?;
+            }
+            super::super::super::remote::save(
+                s,
+                &shared_vault,
+                Some(&super::super::super::remote::Saved {
+                    remote: RemoteInput::Webdav {
+                        url: healthy_url,
+                        username: None,
+                        password: None,
+                    },
+                    last_sync: None,
+                }),
+            )
+        })
+        .unwrap();
+
+    let boxes_order: Vec<VaultId> = approver
+        .approval_mailboxes(None)
+        .unwrap()
+        .into_iter()
+        .map(|b| b.vault)
+        .collect();
+    assert_eq!(boxes_order.len(), 3);
+    assert_eq!(boxes_order[2], shared_vault, "healthy vault is 3rd");
+
+    // Publish a real encrypted `.q` into `shared_vault`'s mailbox from `origin`.
+    let signed_q = origin
+        .with(|s| {
+            let kem = v2::KemSecret::generate()?;
+            let now_ms = s.wall_clock().as_millis() as u64;
+            let issued = now_ms / 1000;
+            Ok::<_, anyhow::Error>(
+                ApprovalRequest {
+                    version: VERSION,
+                    req_id: new_request_id(now_ms)?,
+                    vault_hint: Some(shared_vault),
+                    specs: vec![AskTargetSpec::Exact {
+                        vault: Some("r3-healthy".into()),
+                        item: "HealthyMailboxKey".into(),
+                        field: "credential".into(),
+                    }],
+                    destination: "api.openai.com/v1".into(),
+                    carried: "Bearer header".into(),
+                    command: "curl".into(),
+                    caller: "agent".into(),
+                    purpose: "".into(),
+                    origin_device: s.id,
+                    req_kem_pk: *kem.public_key().as_bytes(),
+                    issued_unix: issued,
+                    expires_unix: issued + DEFAULT_TTL_SECS,
+                }
+                .sign(s.keys().sign_key())?,
+            )
+        })
+        .unwrap();
+    origin
+        .approval_mailboxes(Some(shared_vault))
+        .unwrap()
+        .pop()
+        .unwrap()
+        .publish(&signed_q)
+        .await
+        .unwrap();
+
+    let mut conns = JoinSet::new();
+    let (mut approver_lines, _aw) = watch_app(&approver, &mut conns).await;
+
+    // Pass 1: 80ms step cap, 150ms pass cap -> `stalled_0` + `stalled_1` exhaust the
+    // pass budget before `shared_vault`, advancing `mailbox_cursor` to index 2!
+    approver
+        .poll_approval_mailboxes_bounded(Duration::from_millis(80), Duration::from_millis(150))
+        .await;
+    assert!(!approver.ask.has_active());
+    assert_eq!(approver.ask.mailbox_cursor.load(Ordering::Relaxed), 2);
+
+    // Pass 2: starts at index 2 (`shared_vault`) and delivers the `.q` prompt immediately!
+    approver
+        .poll_approval_mailboxes_bounded(Duration::from_millis(80), Duration::from_millis(150))
+        .await;
+    let prompt = next_ask(&mut approver_lines).await;
+    assert_eq!(prompt.service, "HealthyMailboxKey");
+    assert!(approver.ask.has_active());
+
+    origin.lock().await;
+    approver.lock().await;
+}
+
+/// R3 Fix #2: Exact target deduplication keys on `(vault_id, item_id, field)`
+/// rather than display title, so distinct items with identical titles OR titles
+/// colliding past 80 characters each appear as distinct disambiguated rows!
+#[tokio::test]
+async fn duplicate_titles_and_long_truncation_collisions_keep_distinct_prompt_items() {
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = test_daemon(dir.path());
+    setup_vault_item(&daemon, "dup-vault", "Anchor", "sk-anchor").await;
+
+    let long_prefix = "P".repeat(86);
+    let long_a = format!("{long_prefix}-alpha");
+    let long_b = format!("{long_prefix}-bravo");
+
+    let (dup1_id, dup2_id, long1_id, long2_id) = daemon
+        .with(|s| {
+            let vid = s.resolve(Some("dup-vault"))?.to_string();
+            let mk = |s: &mut super::super::super::session::Session, title: &str, val: &str| {
+                let item = super::super::super::items::create(
+                    s,
+                    Some(&vid),
+                    "api",
+                    Some(title.into()),
+                    vec![FieldInput {
+                        name: "credential".into(),
+                        kind: None,
+                        value: val.into(),
+                    }],
+                )?;
+                Ok::<_, anyhow::Error>(item.id)
+            };
+            let d1 = mk(s, "Deploy Token", "sk-dup-1")?;
+            let d2 = mk(s, "Deploy Token", "sk-dup-2")?;
+            let l1 = mk(s, &long_a, "sk-long-1")?;
+            let l2 = mk(s, &long_b, "sk-long-2")?;
+            Ok::<_, anyhow::Error>((d1, d2, l1, l2))
+        })
+        .unwrap();
+
+    let mut conns = JoinSet::new();
+    let (mut app_lines, _aw) = watch_app(&daemon, &mut conns).await;
+
+    let refs = vec![
+        format!("deadbolt://dup-vault/{dup1_id}/credential"),
+        format!("deadbolt://dup-vault/{dup2_id}/credential"),
+        format!("deadbolt://dup-vault/{long1_id}/credential"),
+        format!("deadbolt://dup-vault/{long2_id}/credential"),
+        // Repeated exact target at the end MUST still deduplicate to 4 rows, not 5!
+        format!("deadbolt://dup-vault/{dup1_id}/credential"),
+    ];
+    let d_clone = daemon.clone();
+    let ask_task = tokio::spawn(async move {
+        send_cmd(
+            &d_clone,
+            Command::Ask {
+                broker: AskBroker {
+                    refs,
+                    matches: vec![],
+                    vault: None,
+                    destination: "api.openai.com/v1".into(),
+                    carried: "Bearer header".into(),
+                    command: "python deploy.py".into(),
+                },
+                purpose: String::new(),
+            },
+        )
+        .await
+    });
+
+    let prompt = next_ask(&mut app_lines).await;
+    assert_eq!(
+        prompt.items.len(),
+        4,
+        "all 4 distinct items shown: {:?}",
+        prompt.items
+    );
+    assert!(
+        prompt.service.ends_with("(4 items)"),
+        "service={}",
+        prompt.service
+    );
+
+    let unique_titles: HashSet<String> = prompt.items.iter().map(|i| i.title.clone()).collect();
+    assert_eq!(
+        unique_titles.len(),
+        4,
+        "colliding and >80-char titles are disambiguated: {:?}",
+        prompt.items
+    );
+    for it in &prompt.items {
+        assert!(
+            it.title.chars().count() <= 80,
+            "disambiguated title fits within 80-char UI cap: {:?}",
+            it.title
+        );
+    }
+
+    send_cmd(
+        &daemon,
+        Command::AskDecide {
+            id: prompt.id,
+            decision: AskDecision::AllowOnce,
+            chosen: vec![],
+        },
+    )
+    .await;
+    let Message::Ok {
+        reply: Reply::Asked { secrets, .. },
+    } = ask_task.await.unwrap()
+    else {
+        panic!("expected Asked");
+    };
+    let values: Vec<&str> = secrets.iter().map(|s| s.value.expose()).collect();
+    assert_eq!(
+        values,
+        vec!["sk-dup-1", "sk-dup-2", "sk-long-1", "sk-long-2", "sk-dup-1"]
+    );
+}

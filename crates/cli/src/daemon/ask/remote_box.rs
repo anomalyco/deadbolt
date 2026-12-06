@@ -48,6 +48,7 @@ impl Daemon {
                 key,
             });
         }
+        boxes.sort_by_key(|b| b.vault);
         Ok(boxes)
     }
 
@@ -73,22 +74,35 @@ impl Daemon {
     }
 
     pub(super) async fn poll_approval_mailboxes(self: &Arc<Self>) {
+        self.poll_approval_mailboxes_bounded(MAX_MAILBOX_STEP, MAX_MAILBOX_PASS)
+            .await;
+    }
+
+    pub(super) async fn poll_approval_mailboxes_bounded(
+        self: &Arc<Self>,
+        step_cap: Duration,
+        pass_cap: Duration,
+    ) {
         let Ok(boxes) = self.approval_mailboxes(None) else {
             return;
         };
-        if boxes.is_empty() {
+        let len = boxes.len();
+        if len == 0 {
             return;
         }
-        let pass_deadline = Instant::now() + MAX_MAILBOX_PASS;
+        let start = self.ask.mailbox_cursor.load(Ordering::Relaxed) % len;
+        let pass_deadline = Instant::now() + pass_cap;
         let next_budget = |cap: Instant| -> Option<Duration> {
             let rem = cap
                 .min(pass_deadline)
                 .saturating_duration_since(Instant::now());
-            (!rem.is_zero()).then(|| rem.min(MAX_MAILBOX_STEP))
+            (!rem.is_zero()).then(|| rem.min(step_cap))
         };
 
         if let Some(meta) = self.ask.active_flight_meta() {
-            for m in &boxes {
+            let mut visited = 0usize;
+            for offset in 0..len {
+                let m = &boxes[(start + offset) % len];
                 if meta.cancel.is_cancelled() {
                     break;
                 }
@@ -98,11 +112,13 @@ impl Daemon {
                     .vault_hint
                     .is_some_and(|vh| vh != m.vault)
                 {
+                    visited += 1;
                     continue;
                 }
                 let Some(step_budget) = next_budget(meta.expires_at) else {
                     break;
                 };
+                visited += 1;
                 let fetched = tokio::select! {
                     () = meta.cancel.cancelled() => break,
                     res = tokio::time::timeout(step_budget, m.responses(&meta.signed)) => res,
@@ -115,6 +131,11 @@ impl Daemon {
                         }
                     }
                 }
+            }
+            if visited > 0 {
+                self.ask
+                    .mailbox_cursor
+                    .store((start + visited) % len, Ordering::Relaxed);
             }
             return;
         }
@@ -134,10 +155,13 @@ impl Daemon {
         }
 
         if !self.ask.has_active() {
-            for m in &boxes {
+            let mut visited = 0usize;
+            for offset in 0..len {
+                let m = &boxes[(start + offset) % len];
                 let Some(step_budget) = next_budget(pass_deadline) else {
                     break;
                 };
+                visited += 1;
                 if let Ok(Ok(requests)) = tokio::time::timeout(step_budget, m.requests()).await {
                     for req in requests {
                         self.on_incoming_request(req, Some(m.vault)).await;
@@ -149,6 +173,11 @@ impl Daemon {
                 if self.ask.has_active() {
                     break;
                 }
+            }
+            if visited > 0 {
+                self.ask
+                    .mailbox_cursor
+                    .store((start + visited) % len, Ordering::Relaxed);
             }
         }
     }

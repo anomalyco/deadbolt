@@ -293,6 +293,7 @@ impl AskHub {
     }
 
     pub(super) fn take_for_lock(&self) -> Option<(String, Option<OutFlightMeta>)> {
+        self.mailbox_cursor.store(0, Ordering::Relaxed);
         lock(&self.bg_tasks).clear();
         let mut state = lock(&self.state);
         state.leases.clear();
@@ -521,9 +522,12 @@ impl Daemon {
         let mut all_auto = true;
         let mut vault_names = Vec::new();
         let mut vault_ids = Vec::new();
-        let mut titles = Vec::new();
         let mut fields = Vec::new();
-        let mut items = Vec::new();
+        let mut seen_targets = HashSet::new();
+        let mut seen_items = HashSet::new();
+        let mut distinct_item_titles: Vec<String> = Vec::new();
+        let mut title_counts: HashMap<String, usize> = HashMap::new();
+        let mut unique_rows: Vec<(ResolvedTarget, String, String)> = Vec::new();
 
         for r in parsed {
             let found = find(s, r, now).map_err(scrub_pre_approval_error)?;
@@ -546,34 +550,64 @@ impl Daemon {
             if !vault_names.contains(&found.vault) {
                 vault_names.push(found.vault.clone());
             }
-            if !titles.contains(&found.title) {
-                titles.push(found.title.clone());
-            }
             if !fields.contains(&found.field) {
                 fields.push(found.field.clone());
             }
-            let prompt_item = AskPromptItem {
-                title: clean_text(&found.title, 80, "credential"),
-                field: clean_text(&found.field, 64, "credential"),
-            };
-            if !items.contains(&prompt_item) && items.len() < MAX_SPECS {
-                items.push(prompt_item);
+            let clean80 = clean_text(&found.title, 80, "credential");
+            if seen_items.insert((vid, found.item.clone())) {
+                distinct_item_titles.push(clean80.clone());
+                *title_counts.entry(clean80).or_insert(0) += 1;
             }
-            pairs.push((
-                r.clone(),
-                ResolvedTarget {
-                    vault: vid,
-                    item_id: found.item.clone(),
-                    field: found.field.clone(),
-                },
-            ));
+            let target = ResolvedTarget {
+                vault: vid,
+                item_id: found.item.clone(),
+                field: found.field.clone(),
+            };
+            if seen_targets.insert(target.clone()) && unique_rows.len() < MAX_SPECS {
+                unique_rows.push((target.clone(), found.vault.clone(), found.title.clone()));
+            }
+            pairs.push((r.clone(), target));
             secrets.push(found);
         }
 
-        let raw_service = if titles.len() == 1 {
-            titles[0].clone()
-        } else {
-            format!("{} ({} items)", titles[0], titles.len())
+        let multi_vault = vault_ids.len() > 1;
+        let items: Vec<AskPromptItem> = unique_rows
+            .into_iter()
+            .map(|(target, vault_name, raw_title)| {
+                let clean80 = clean_text(&raw_title, 80, "credential");
+                let collides = title_counts.get(&clean80).copied().unwrap_or(0) > 1;
+                let short = &target.item_id[..target.item_id.len().min(6)];
+                let title = match (multi_vault, collides) {
+                    (true, true) => format!(
+                        "{} · {} #{short}",
+                        clean_text(&raw_title, 48, "credential"),
+                        clean_text(&vault_name, 18, "vault")
+                    ),
+                    (false, true) => {
+                        format!("{} #{short}", clean_text(&raw_title, 70, "credential"))
+                    }
+                    (true, false) => format!(
+                        "{} · {}",
+                        clean_text(&raw_title, 54, "credential"),
+                        clean_text(&vault_name, 22, "vault")
+                    ),
+                    (false, false) => clean80,
+                };
+                AskPromptItem {
+                    title,
+                    field: clean_text(&target.field, 64, "credential"),
+                }
+            })
+            .collect();
+
+        let raw_service = match distinct_item_titles.as_slice() {
+            [] => "credential".to_string(),
+            [one] => one.clone(),
+            [first, ..] => format!(
+                "{} ({} items)",
+                clean_text(first, 60, "credential"),
+                distinct_item_titles.len()
+            ),
         };
         let canonical_targets = sorted_unique_targets(pairs.iter().map(|(_, t)| t.clone()));
         Ok(ResolvedBroker {

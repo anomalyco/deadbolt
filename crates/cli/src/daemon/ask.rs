@@ -28,6 +28,7 @@ mod tests;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -229,6 +230,7 @@ pub(super) struct AskHub {
     state: Mutex<AskState>,
     unlocked: watch::Sender<u64>,
     mailbox_wake: Notify,
+    pub(super) mailbox_cursor: AtomicUsize,
     bg_tasks: Mutex<Vec<AbortOnDrop>>,
 }
 
@@ -238,6 +240,7 @@ impl Default for AskHub {
             state: Mutex::default(),
             unlocked: watch::channel(0).0,
             mailbox_wake: Notify::new(),
+            mailbox_cursor: AtomicUsize::new(0),
             bg_tasks: Mutex::default(),
         }
     }
@@ -403,27 +406,41 @@ pub(super) fn clean_text(raw: &str, max_chars: usize, fallback: &str) -> String 
 pub(super) fn locked_service_label(
     parsed: &[Reference],
 ) -> (String, Vec<String>, Vec<AskPromptItem>) {
-    let mut names: Vec<String> = Vec::new();
+    let mut seen_items = HashSet::new();
+    let mut seen_targets = HashSet::new();
+    let mut raw_names: Vec<String> = Vec::new();
     let mut fields: Vec<String> = Vec::new();
     let mut items: Vec<AskPromptItem> = Vec::new();
     for r in parsed {
-        let name = clean_text(&r.item, 80, "credential");
-        if !names.contains(&name) {
-            names.push(name.clone());
+        if seen_items.insert((r.vault.as_deref(), r.item.as_str())) {
+            raw_names.push(clean_text(&r.item, 80, "credential"));
         }
         let field = clean_text(&r.field, 64, "credential");
         if !fields.contains(&field) {
             fields.push(field.clone());
         }
-        let entry = AskPromptItem { title: name, field };
-        if !items.contains(&entry) && items.len() < MAX_SPECS {
-            items.push(entry);
+        if seen_targets.insert((r.vault.as_deref(), r.item.as_str(), r.field.as_str()))
+            && items.len() < MAX_SPECS
+        {
+            let title = match &r.vault {
+                Some(v) => format!(
+                    "{} · {}",
+                    clean_text(&r.item, 54, "credential"),
+                    clean_text(v, 20, "vault")
+                ),
+                None => clean_text(&r.item, 80, "credential"),
+            };
+            items.push(AskPromptItem { title, field });
         }
     }
-    let label = match names.as_slice() {
+    let label = match raw_names.as_slice() {
         [] => "credential".into(),
         [one] => one.clone(),
-        [first, ..] => format!("{first} ({} items)", names.len()),
+        [first, ..] => format!(
+            "{} ({} items)",
+            clean_text(first, 60, "credential"),
+            raw_names.len()
+        ),
     };
     (label, fields, items)
 }
