@@ -77,10 +77,12 @@ function ask(op: "get" | "create" | "capabilities" | "signal", payload: unknown,
       settle(v)
     }
     waiting.set(id, { resolve: settled(resolve), reject: settled(reject) })
+    // A worker that doesn't wake in time leaves these to the browser: no
+    // capabilities of Deadbolt's, and a signal the browser's own.
     if (op === "capabilities" || op === "signal") timer = setTimeout(() => {
       const pending = waiting.get(id)
       waiting.delete(id)
-      pending?.reject(new DOMException("The extension did not answer.", "NotAllowedError"))
+      pending?.resolve({ unanswered: true })
     }, 2000)
     port!.postMessage({ id, op, payload })
     signal?.addEventListener("abort", abort)
@@ -206,10 +208,8 @@ if (proto && !proto[marker]) {
             kind === "accepted" ? { userId: options.userId, allAcceptedCredentialIds: accepted } :
               { userId: options.userId, name: options.name, displayName: options.displayName }) }
         const r = await ask("signal", payload)
-        if (r?.fallback) {
-          if (typeof native === "function") return native.call(PKC, payload)
-          throw new DOMException("This relying party ID isn't this site's.", "SecurityError")
-        }
+        // Only the browser can judge an rpId Deadbolt didn't vouch for.
+        if (r?.fallback && typeof native !== "function") throw new DOMException("This relying party ID isn't this site's.", "SecurityError")
         if (typeof native === "function") await native.call(PKC, payload)
       } })
     }

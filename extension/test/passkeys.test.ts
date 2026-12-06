@@ -7,7 +7,7 @@ import "../src/passkey-hook"
 import { serializeCreate, serializeGet } from "../src/passkey-options"
 import type { HookReply, PasskeyChoice, PasskeyPrompt, ToBackground } from "../src/messages"
 import { parseHostMessage, PROTOCOL, type RequestBody as Request } from "../src/protocol"
-import { passkeyCard } from "../src/ui/passkey"
+import { passkeyCard, passkeyFocus } from "../src/ui/passkey"
 import { ID, installChrome, menuSender, pageSender, POPUP_URL, settle, type FakeChrome } from "./chrome"
 
 const REF = `${"a".repeat(64)}:${"7".repeat(32)}`
@@ -971,6 +971,18 @@ describe("the popup's passphrase prompt", () => {
     card.remove()
   })
 
+  test("keyboard focus lands on the passphrase, then the default action, never another device first", () => {
+    const focus = (p: PasskeyPrompt) => {
+      const card = passkeyCard(p, undefined, { authorize: async () => true, answer: async () => null, chosen() {}, ended() {} })
+      const el = passkeyFocus(card)
+      return el instanceof HTMLInputElement ? "passphrase" : el?.textContent
+    }
+    expect(focus(prompt)).toBe("passphrase")
+    expect(focus({ ...prompt, passphrase: false })).toBe("Save")
+    expect(focus({ ...prompt, passphrase: false, registered: true } as PasskeyPrompt)).toBe("OK")
+    expect(focus({ ...prompt, passphrase: false, kind: "get", passkeys: [{ ref: REF, vault: "Personal" }] } as PasskeyPrompt)).toBe("Sign in")
+  })
+
   test("a request that truly ended says so instead of pretending", async () => {
     fake.runtimeAnswer = () => ({ ok: false })
     const card = passkeyCard({ ...prompt, kind: "get", passkeys: [{ ref: REF, vault: "Personal" }] } as PasskeyPrompt, 1, { chosen: () => {}, ended: () => {} })
@@ -1143,14 +1155,17 @@ describe("L3 capabilities and signals", () => {
     h.host.send = () => new Promise(() => {})
     expect(await passkeys.handle({ type: "pk:signal", options: signal }, pageSender())).toEqual({})
     expect(await passkeys.handle({ type: "pk:signal", options: { ...signal, rpId: "example.net" } }, pageSender())).toMatchObject({ error: { name: "SecurityError" } })
-    for (const credentialId of ["", "Y3JlZA==", "Y3JlZB", "a".repeat(1400)]) {
+    for (const credentialId of ["", "Y3JlZA==", "Y3JlZB", "Y3JlZA!"]) {
       expect(await passkeys.handle({ type: "pk:signal", options: { ...signal, credentialId } }, pageSender())).toMatchObject({ error: { name: "TypeError" } })
     }
   })
 
   test("Signal RP failures preserve incognito and native related-origin fallback", async () => {
     const signal = { kind: "unknown", rpId: "other.com", credentialId: "Y3JlZA" }
-    expect(await passkeys.handle({ type: "pk:signal", options: signal }, pageSender({ tab: { id: 1, incognito: true } as chrome.tabs.Tab }))).toEqual({ fallback: true })
+    const incognito = pageSender({ tab: { id: 1, incognito: true } as chrome.tabs.Tab })
+    expect(await passkeys.handle({ type: "pk:signal", options: signal }, incognito)).toEqual({ fallback: true })
+    // The page's own rpId resolves without a native signal to vouch for it, and Deadbolt keeps nothing.
+    expect(await passkeys.handle({ type: "pk:signal", options: { ...signal, rpId: "example.com" } }, incognito)).toEqual({})
     expect(await passkeys.handle({ type: "pk:signal", options: signal }, pageSender({ origin: "null" }))).toMatchObject({ error: { name: "SecurityError" } })
     expect(await passkeys.handle({ type: "pk:signal", options: { ...signal, rpId: "a".repeat(254) } }, pageSender())).toMatchObject({ error: { name: "SecurityError" } })
     h.host.status = { state: "locked" }
@@ -1163,10 +1178,24 @@ describe("L3 capabilities and signals", () => {
 
   test("Signal detail limits count UTF-8 bytes, not JavaScript characters", async () => {
     const signal = { kind: "details", rpId: "example.com", userId: "YQ", name: "é".repeat(512), displayName: "" }
+    const signals = () => h.requests.filter((r) => r.type === "passkey-signal").length
     expect(await passkeys.handle({ type: "pk:signal", options: signal }, pageSender())).toEqual({})
+    expect(signals()).toBe(1)
     for (const field of ["name", "displayName"]) {
-      expect(await passkeys.handle({ type: "pk:signal", options: { ...signal, [field]: "é".repeat(513) } }, pageSender())).toMatchObject({ error: { name: "TypeError" } })
+      expect(await passkeys.handle({ type: "pk:signal", options: { ...signal, [field]: "é".repeat(513) } }, pageSender())).toEqual({})
     }
+    expect(signals()).toBe(1)
+  })
+
+  test("valid signals past what Deadbolt stores are the browser's alone, never a TypeError", async () => {
+    const unknown = { kind: "unknown", rpId: "example.com", credentialId: "a".repeat(1400) }
+    const accepted = { kind: "accepted", rpId: "example.com", userId: "YQ", allAcceptedCredentialIds: Array(65).fill("Y3JlZA") }
+    const longUser = { kind: "accepted", rpId: "example.com", userId: "a".repeat(88), allAcceptedCredentialIds: [] }
+    for (const options of [unknown, accepted, longUser])
+      expect(await passkeys.handle({ type: "pk:signal", options }, pageSender())).toEqual({})
+    expect(h.requests).toEqual([])
+    // Another site's rpId is still refused.
+    expect(await passkeys.handle({ type: "pk:signal", options: { ...unknown, rpId: "example.net" } }, pageSender())).toMatchObject({ error: { name: "SecurityError" } })
   })
 
   test("direct and enterprise attestation fall back without listing or saving", async () => {

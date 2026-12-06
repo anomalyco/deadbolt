@@ -38,6 +38,9 @@ const MAX_CHALLENGE: usize = 1366;
 /// Base64url of 64 bytes.
 const MAX_USER_ID: usize = (deadbolt_core::webauthn::MAX_USER_HANDLE * 4).div_ceil(3);
 use deadbolt_core::passkeys::MAX_USER_NAME;
+/// A user's name or display name, in UTF-8 bytes: up to four per character
+/// of the vault's limit, as the extension allows.
+const MAX_USER_NAME_BYTES: usize = MAX_USER_NAME * 4;
 /// Base64url of 1023 bytes, WebAuthn's longest credential id.
 const MAX_CREDENTIAL_ID: usize = 1364;
 const MAX_EXCLUDE: usize = 64;
@@ -97,15 +100,10 @@ pub async fn list(paths: &Paths, list: PasskeyList) -> Result<Body, Refusal> {
     }))
 }
 
-/// Signals are advisory. Keep rejected credentials, including previously used
-/// ones, and mark them for inspection instead of deleting on a site's say-so.
-pub async fn signal(
-    paths: &Paths,
-    origin: &str,
-    signal: deadbolt_proto::browser::CredentialSignal,
-) -> Result<Body, Refusal> {
+/// A signal's shape, checked before anything reaches the daemon: its rpId.
+fn check_signal(signal: &CredentialSignal) -> Result<&str, Refusal> {
     use deadbolt_core::webauthn;
-    let rp = match &signal {
+    Ok(match signal {
         CredentialSignal::Unknown {
             rp_id,
             credential_id,
@@ -136,12 +134,22 @@ pub async fn signal(
             display_name,
         } => {
             webauthn::user_handle(user_id).map_err(|_| Refusal::bad("invalid userId"))?;
-            if name.len() > MAX_USER_NAME || display_name.len() > MAX_USER_NAME {
+            if name.len() > MAX_USER_NAME_BYTES || display_name.len() > MAX_USER_NAME_BYTES {
                 return Err(Refusal::bad("user details are too long"));
             }
             rp_id
         }
-    };
+    })
+}
+
+/// Signals are advisory. Keep rejected credentials, including previously used
+/// ones, and mark them for inspection instead of deleting on a site's say-so.
+pub async fn signal(
+    paths: &Paths,
+    origin: &str,
+    signal: CredentialSignal,
+) -> Result<Body, Refusal> {
+    let rp = check_signal(&signal)?;
     check_page(origin, Some(rp))?;
     let rp = deadbolt_core::passkeys::rp_id(origin, Some(rp))
         .map_err(|_| Refusal::bad("this relying party ID isn't this site's"))?;
@@ -288,10 +296,10 @@ pub fn create_command(create: PasskeyCreate) -> Result<Command, Refusal> {
     check_page(&create.origin, create.rp_id.as_deref())?;
     at_most("challenge", &create.challenge, MAX_CHALLENGE)?;
     at_most("user.id", &create.user.id, MAX_USER_ID)?;
-    if create.user.name.len() > MAX_USER_NAME * 4 {
+    if create.user.name.len() > MAX_USER_NAME_BYTES {
         return Err(Refusal::bad("user.name is too long"));
     }
-    if create.user.display_name.len() > MAX_USER_NAME * 4 {
+    if create.user.display_name.len() > MAX_USER_NAME_BYTES {
         return Err(Refusal::bad("user.displayName is too long"));
     }
     if create.exclude.len() > MAX_EXCLUDE {
@@ -511,26 +519,24 @@ mod tests {
         assert_eq!(unset, ["username", "display-name"]);
     }
 
-    #[tokio::test]
-    async fn signal_detail_limits_are_utf8_bytes_for_both_names() {
-        let dir = tempfile::tempdir().unwrap();
-        let paths = Paths::from_vars(|_| Some(dir.path().as_os_str().to_owned()));
-        for (name, display_name) in [
-            ("é".repeat(MAX_USER_NAME / 2 + 1), String::new()),
-            (String::new(), "é".repeat(MAX_USER_NAME / 2 + 1)),
+    #[test]
+    fn signal_detail_limits_are_utf8_bytes_for_both_names() {
+        let details = |name: String, display_name: String| CredentialSignal::Details {
+            rp_id: "example.com".into(),
+            user_id: "YQ".into(),
+            name,
+            display_name,
+        };
+        // 1024 bytes, as the extension and a registration allow.
+        let most = "é".repeat(512);
+        assert_eq!(most.len(), MAX_USER_NAME_BYTES);
+        assert!(check_signal(&details(most.clone(), most.clone())).is_ok());
+        let over = format!("{most}a");
+        for signal in [
+            details(over.clone(), String::new()),
+            details(String::new(), over.clone()),
         ] {
-            let result = signal(
-                &paths,
-                "https://example.com",
-                CredentialSignal::Details {
-                    rp_id: "example.com".into(),
-                    user_id: "YQ".into(),
-                    name,
-                    display_name,
-                },
-            )
-            .await;
-            let Err(error) = result else {
+            let Err(error) = check_signal(&signal) else {
                 panic!("oversized user details must be refused");
             };
             assert!(matches!(

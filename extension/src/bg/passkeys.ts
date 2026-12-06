@@ -37,6 +37,7 @@ const MAX_LISTED = 64
 /** The vault passphrase a prompt typed here; the host refuses more. */
 const MAX_PASSPHRASE = 1024
 const BADGE = "#f02e29"
+const UTF8 = new TextEncoder()
 
 const NOT_ALLOWED = "The operation either timed out or was not allowed."
 const fail = (name: string, message = NOT_ALLOWED): HookReply => ({ error: { name, message } })
@@ -156,31 +157,46 @@ export function parseOptions(kind: "get" | "create", raw: unknown): GetOptions |
     return allow && { kind, ...common, allow, mediation: optional(o.mediation) }
   }
   const user = o.user ?? {}
-  if (!isB64url(user.id, MAX_USER_ID) || typeof user.name !== "string" || new TextEncoder().encode(user.name).length > MAX_USER_NAME) return null
+  if (!isB64url(user.id, MAX_USER_ID) || typeof user.name !== "string" || UTF8.encode(user.name).length > MAX_USER_NAME) return null
   // Every algorithm the site lists, or none (the default, ES256 among them).
   const algorithms = Array.isArray(o.algorithms) && o.algorithms.length <= MAX_LISTED && o.algorithms.every((a: unknown) => typeof a === "number") ? (o.algorithms as number[]) : null
   const exclude = ids(o.exclude)
   return exclude && algorithms && { kind, ...common, user: { id: user.id, name: user.name }, algorithms, exclude, attachment: optional(o.attachment), attestation: optional(o.attestation) }
 }
 
-/** Bounded, canonical base64url and a complete L3 signal dictionary. */
-export function signalOptions(raw: unknown): CredentialSignal | null {
+/** Canonical base64url of any length, as WebAuthn's signal methods decode it. */
+const canonicalB64url = (v: unknown): v is string => {
+  if (!isB64url(v, Infinity)) return false
+  try { return btoa(atob(v.replace(/-/g, "+").replace(/_/g, "/"))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "") === v } catch { return false }
+}
+
+/**
+ * A complete L3 signal dictionary of canonical base64url, or null: the
+ * page's TypeError. `fits` is whether it's within what Deadbolt stores; one
+ * that isn't is still a valid signal, left to the browser alone.
+ */
+export function signalOptions(raw: unknown): { signal: CredentialSignal; fits: boolean } | null {
   if (!raw || typeof raw !== "object") return null
   const o = raw as Record<string, unknown>
-  if (typeof o.rpId !== "string" || o.rpId.length > 4096) return null
-  const encoded = (v: unknown, max: number) => {
-    if (!isB64url(v, max)) return false
-    try { return btoa(atob(v.replace(/-/g, "+").replace(/_/g, "/"))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "") === v } catch { return false }
+  if (typeof o.rpId !== "string") return null
+  if (o.kind === "unknown")
+    return canonicalB64url(o.credentialId) ? { signal: { kind: o.kind, rpId: o.rpId, credentialId: o.credentialId }, fits: o.credentialId.length <= MAX_CREDENTIAL_ID } : null
+  if (!canonicalB64url(o.userId)) return null
+  const user = o.userId.length <= MAX_USER_ID
+  if (o.kind === "accepted" && Array.isArray(o.allAcceptedCredentialIds) && o.allAcceptedCredentialIds.every(canonicalB64url)) {
+    const ids = o.allAcceptedCredentialIds as string[]
+    return { signal: { kind: o.kind, rpId: o.rpId, userId: o.userId, allAcceptedCredentialIds: ids }, fits: user && ids.length <= MAX_LISTED && ids.every((id) => id.length <= MAX_CREDENTIAL_ID) }
   }
-  if (o.kind === "unknown" && encoded(o.credentialId, MAX_CREDENTIAL_ID))
-    return { kind: o.kind, rpId: o.rpId, credentialId: o.credentialId as string }
-  if (!encoded(o.userId, MAX_USER_ID)) return null
-  if (o.kind === "accepted" && Array.isArray(o.allAcceptedCredentialIds) && o.allAcceptedCredentialIds.length <= MAX_LISTED && o.allAcceptedCredentialIds.every(v => encoded(v, MAX_CREDENTIAL_ID)))
-    return { kind: o.kind, rpId: o.rpId, userId: o.userId as string, allAcceptedCredentialIds: o.allAcceptedCredentialIds }
-  if (o.kind === "details" && typeof o.name === "string" && typeof o.displayName === "string" && new TextEncoder().encode(o.name).length <= MAX_USER_NAME && new TextEncoder().encode(o.displayName).length <= MAX_USER_NAME)
-    return { kind: o.kind, rpId: o.rpId, userId: o.userId as string, name: o.name, displayName: o.displayName }
+  if (o.kind === "details" && typeof o.name === "string" && typeof o.displayName === "string")
+    return { signal: { kind: o.kind, rpId: o.rpId, userId: o.userId, name: o.name, displayName: o.displayName }, fits: user && UTF8.encode(o.name).length <= MAX_USER_NAME && UTF8.encode(o.displayName).length <= MAX_USER_NAME }
   return null
 }
+
+/** Whether `rpId` is plainly the page's own: its relying party, or its host where Deadbolt names none. */
+function ownRpId(page: URL, rpId: string): boolean {
+  return !!rpIdFor(page, rpId) || (noRpId(page.hostname) && namesHost(page.hostname, rpId))
+}
+
 export interface PasskeyOptions {
   /** Opens the toolbar popup over the tab while `current` holds. */
   openPopup?: (tabId: number, current: () => boolean) => Promise<void>
@@ -242,20 +258,29 @@ export class Passkeys {
         return { ready: this.host.status.state === "ready" && this.host.capabilities.includes("passkeys") }
       }
       case "pk:signal": {
+        const parsed = signalOptions(message.options)
+        if (!parsed) return fail("TypeError", "Invalid credential signal options.")
+        const { signal, fits } = parsed
         const frame = this.frameOf(sender)
-        const signal = signalOptions(message.options)
-        if (!signal) return fail("TypeError", "Invalid credential signal options.")
-        if (!("tabId" in frame)) return "error" in frame ? fail("SecurityError", "This relying party ID isn't this site's.") : FALLBACK
+        if ("error" in frame) return fail("SecurityError", "This relying party ID isn't this site's.")
+        // `{}` resolves the page's call after the browser's own signal, if it
+        // has one; a fallback leaves the rpId to the browser to judge.
+        if (!("tabId" in frame)) {
+          // Incognito, say, where Deadbolt keeps nothing: the page's own rpId needs no browser to vouch for it.
+          const page = sender.id === chrome.runtime.id ? senderOrigin(sender) : null
+          return page && fillableOrigin(page) && ownRpId(page, signal.rpId) ? {} : FALLBACK
+        }
         if (!await this.sameOrigin(frame)) return fail("SecurityError", "This relying party ID isn't this site's.")
         const page = new URL(frame.origin)
         if (!rpIdFor(page, signal.rpId)) {
-          if (this.host.status.state !== "ready" || !this.host.capabilities.includes("passkeys") ||
-              noRpId(page.hostname) && namesHost(page.hostname, signal.rpId)) return FALLBACK
+          if (ownRpId(page, signal.rpId)) return {}
+          if (this.host.status.state !== "ready" || !this.host.capabilities.includes("passkeys")) return FALLBACK
           return fail("SecurityError", "This relying party ID isn't this site's.")
         }
         // Resolve after validation, not after vault work: credential presence
         // must not be observable through success, errors, or response timing.
-        void this.host.send({ type: "passkey-signal", origin: frame.origin, signal }).catch(() => {})
+        // A signal past what Deadbolt stores is the browser's alone.
+        if (fits) void this.host.send({ type: "passkey-signal", origin: frame.origin, signal }).catch(() => {})
         return {}
       }
       case "pk:get":
@@ -827,7 +852,7 @@ function cleanChoice(choice: unknown): PasskeyChoice | null {
   if (typeof choice !== "object" || choice === null) return null
   const c = choice as { action?: unknown; ref?: unknown; passphrase?: unknown }
   // The host measures the passphrase in UTF-8 bytes: refuse here before it must.
-  const bytes = typeof c.passphrase === "string" ? new TextEncoder().encode(c.passphrase).length : 0
+  const bytes = typeof c.passphrase === "string" ? UTF8.encode(c.passphrase).length : 0
   const passphrase = c.passphrase === undefined ? undefined : typeof c.passphrase === "string" && bytes <= MAX_PASSPHRASE ? c.passphrase : null
   if (passphrase === null) return null
   const typed = passphrase ? { passphrase } : {}

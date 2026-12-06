@@ -65,11 +65,12 @@ fn login(item: &Value, summary: &mut Summary) -> Option<Imported> {
         summary,
     );
     b.custom_fields(item, summary);
-    let name = item_name(text(item, "name"));
-    if !array(login, "fido2Credentials").is_empty() && b.fields.is_empty() && name.is_none() {
+    // A passkey-only item becomes its passkeys, which carry the item's name:
+    // no empty login beside them.
+    if !array(login, "fido2Credentials").is_empty() && b.fields.is_empty() {
         return None;
     }
-    let mut mapped = b.finish("login", name, summary)?;
+    let mut mapped = b.finish("login", item_name(text(item, "name")), summary)?;
     if mapped.fields.contains_key("password") {
         mapped.password_changed = text(login, "passwordRevisionDate")
             .or_else(|| text(item, "revisionDate"))
@@ -82,22 +83,21 @@ fn login(item: &Value, summary: &mut Summary) -> Option<Imported> {
 /// Bitwarden exports UUID credential IDs or `b64.`-prefixed base64url.
 fn credential_id(raw: &str) -> Option<String> {
     use deadbolt_core::webauthn::{b64, unb64};
-    if let Some(encoded) = raw.strip_prefix("b64.") {
-        let bytes = unb64(encoded).ok()?;
-        return (!bytes.is_empty() && bytes.len() <= 1023).then(|| b64(&bytes));
-    }
-    if raw.len() == 36 && [8, 13, 18, 23].iter().all(|&i| raw.as_bytes()[i] == b'-') {
-        let hex = raw.replace('-', "");
-        if hex.len() != 32 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return None;
+    let uuid = raw.len() == 36 && [8, 13, 18, 23].iter().all(|&i| raw.as_bytes()[i] == b'-');
+    let bytes = match raw.strip_prefix("b64.") {
+        None if uuid => {
+            let hex = raw.replace('-', "");
+            if hex.len() != 32 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return None;
+            }
+            (0..hex.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).ok())
+                .collect::<Option<Vec<_>>>()?
         }
-        let bytes = (0..hex.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).ok())
-            .collect::<Option<Vec<_>>>()?;
-        return (bytes.len() == 16).then(|| b64(&bytes));
-    }
-    let bytes = unb64(raw).ok()?;
+        encoded => unb64(encoded.unwrap_or(raw)).ok()?,
+    };
+    // WebAuthn's longest credential id is 1023 bytes.
     (!bytes.is_empty() && bytes.len() <= 1023).then(|| b64(&bytes))
 }
 
@@ -387,6 +387,24 @@ mod tests {
         assert_eq!(items[0].fields["private-key"].value.as_str(), canonical);
         assert!(!lines(&report).join("\n").contains("empty item"));
     }
+
+    #[test]
+    fn named_passkey_only_items_import_as_one_named_passkey() {
+        use deadbolt_core::webauthn;
+        let generated = webauthn::generate().unwrap();
+        let export = serde_json::json!({"encrypted": false, "items": [{
+            "type": 1, "name": "Example", "login": {"fido2Credentials": [{
+                "keyType": "public-key", "keyAlgorithm": "ECDSA", "keyCurve": "P-256",
+                "credentialId": "b64.YWJj", "rpId": "example.com", "userHandle": "YQ",
+                "keyValue": webauthn::b64(&generated.private_key)
+            }]}
+        }]});
+        let (items, _) = bitwarden(&export.to_string()).unwrap();
+        assert_eq!(items.len(), 1, "no empty login beside the passkey");
+        assert_eq!(items[0].kind, "passkey");
+        assert_eq!(items[0].name.as_deref(), Some("Example"));
+    }
+
     fn bitwarden(text: &str) -> Result<(Vec<Imported>, ImportReport)> {
         let (items, report) = parse(text)?;
         assert_eq!(report.source, ImportSource::Bitwarden);

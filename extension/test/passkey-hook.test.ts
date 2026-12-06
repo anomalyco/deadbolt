@@ -1,6 +1,6 @@
 // The page-world hook over a fake navigator.credentials: what the extension
 // and the browser's own flow each get from the page's options.
-import { afterEach, expect, test } from "bun:test"
+import { afterEach, expect, jest, test } from "bun:test"
 
 const CHALLENGE = new Uint8Array(16)
 const id = (n: number) => new Uint8Array([n, n >> 8, 7])
@@ -291,6 +291,42 @@ test("Signal sequences reject primitives without asking either provider; fallbac
     expect(error.name).toBe("SecurityError")
     port.close()
   } finally {
+    g.PublicKeyCredential = old
+  }
+})
+
+test("Signals Deadbolt vouches for, or never answers, resolve without a native signal, and reach one that exists", async () => {
+  const g = globalThis as any
+  const old = g.PublicKeyCredential
+  const native: unknown[] = []
+  // An older browser: no native signalUnknownCredential, a native signalCurrentUserDetails.
+  class PKC {
+    static async signalCurrentUserDetails(o: unknown) { native.push(o) }
+  }
+  g.PublicKeyCredential = PKC
+  jest.useFakeTimers()
+  try {
+    const { offer } = await hooked()
+    const port = offer()
+    let answer: unknown = {}
+    port.onmessage = (e) => {
+      if (e.data.op === "ack" || answer === undefined) return
+      port.postMessage({ id: e.data.id, ok: true, result: answer })
+    }
+    const unknown = { rpId: "example.com", credentialId: "YQ" }
+    const details = { rpId: "example.com", userId: "YQ", name: "alex", displayName: "Alex" }
+    // Deadbolt vouched for the rpId (an incognito page's own, a signal past its limits).
+    expect(await (PKC as any).signalUnknownCredential(unknown)).toBeUndefined()
+    // The worker never wakes: no NotAllowedError, the browser's own signal instead.
+    answer = undefined
+    for (const call of [(PKC as any).signalUnknownCredential(unknown), (PKC as any).signalCurrentUserDetails(details)]) {
+      jest.advanceTimersByTime(2001)
+      expect(await call).toBeUndefined()
+    }
+    expect(native).toEqual([{ kind: "details", ...details }])
+    port.close()
+  } finally {
+    jest.useRealTimers()
     g.PublicKeyCredential = old
   }
 })

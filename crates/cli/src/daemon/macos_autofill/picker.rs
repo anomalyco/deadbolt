@@ -112,7 +112,9 @@ pub(super) fn list_for_picker(
                 }
             }
         }
-        if resolved.is_empty() {
+        // A passkey request names its relying party on its own: services
+        // with no web domain only mean no logins to list beside its passkeys.
+        if resolved.is_empty() && rp_id.is_none() {
             return Err(first_err.unwrap_or_else(|| {
                 fail(ErrorCode::DomainMismatch, "no valid service identifier")
             }));

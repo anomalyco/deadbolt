@@ -24,7 +24,6 @@ export function passkeyCard(prompt: PasskeyPrompt, tabId: number | undefined, ho
   /** Every button, disabled while the daemon checks an answer. */
   const buttons: HTMLButtonElement[] = []
   /** The default action, which Enter in the passphrase box submits. */
-  let primary: HTMLButtonElement | undefined
   let primaryChoice: PasskeyChoice | undefined
   /** The passphrase, typed here and nowhere else: it's read when a choice goes, and never kept. */
   const passphrase =
@@ -56,6 +55,7 @@ export function passkeyCard(prompt: PasskeyPrompt, tabId: number | undefined, ho
       passphrase.focus({ preventScroll: true })
     }
   }
+  const answer = hooks.answer ?? ((choice: PasskeyChoice) => send<PasskeyReply>({ type: "pk:popup-choose", tabId: tabId!, id: prompt.id, choice }))
   let choosing = false
   const choose = async (choice: PasskeyChoice, event: Event) => {
     if (choosing) return
@@ -71,7 +71,7 @@ export function passkeyCard(prompt: PasskeyPrompt, tabId: number | undefined, ho
       if (passphrase) passphrase.value = ""
       status.hidden = true
       busy(true)
-      const reply = await (hooks.answer ? hooks.answer(choice) : send<PasskeyReply>({ type: "pk:popup-choose", tabId: tabId!, id: prompt.id, choice }))
+      const reply = await answer(choice)
       if (reply?.ok) return hooks.chosen(choice)
       // A wrong passphrase, or the guess backoff: the prompt is still waiting.
       if (reply?.retry && passphrase) return retry(reply.message ?? "That passphrase didn't work. Try again.")
@@ -86,7 +86,7 @@ export function passkeyCard(prompt: PasskeyPrompt, tabId: number | undefined, ho
     const b = h("button", { class: `btn${isPrimary ? " primary" : ""}`, type: "button" }, label)
     b.addEventListener("click", (event) => void choose(choice, event))
     buttons.push(b)
-    if (isPrimary) { primary = b; primaryChoice = choice }
+    if (isPrimary) primaryChoice = choice
     return b
   }
   /** The passphrase box, above the choices it goes with. */
@@ -95,7 +95,7 @@ export function passkeyCard(prompt: PasskeyPrompt, tabId: number | undefined, ho
     passphrase.addEventListener("keydown", (event) => {
       if (event.key !== "Enter") return
       event.preventDefault()
-      if (primary && primaryChoice) void choose(primaryChoice, event)
+      if (primaryChoice) void choose(primaryChoice, event)
     })
   }
   const next = prompt.verify ? "Deadbolt asks for Touch ID next." : ""
@@ -147,4 +147,12 @@ export function passkeyCard(prompt: PasskeyPrompt, tabId: number | undefined, ho
   // The popup may focus the field; in-page prompts require guarded keyboard entry.
   if (passphrase && !hooks.authorize) requestAnimationFrame(() => passphrase.isConnected && passphrase.focus({ preventScroll: true }))
   return card
+}
+
+/**
+ * Where keyboard focus lands in a prompt: the passphrase it needs, else its
+ * default action, else its first button, never "Use another device" first.
+ */
+export function passkeyFocus(root: ParentNode): HTMLElement | null {
+  return root.querySelector<HTMLElement>("input.passphrase") ?? root.querySelector<HTMLElement>("button.primary") ?? root.querySelector<HTMLElement>("button")
 }

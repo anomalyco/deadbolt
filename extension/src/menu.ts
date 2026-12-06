@@ -11,9 +11,8 @@
 // dwell (see ui/dom.ts) before it does anything.
 
 
-import { passkeyCard } from "./ui/passkey"
-import type { PasskeyReply } from "./messages"
-import type { FieldRole, MenuLoadReply, MenuRefresh, PickReply, SignInReply, Status, StatusChanged, SurfaceMode, UnlockReply } from "./messages"
+import { passkeyCard, passkeyFocus } from "./ui/passkey"
+import type { FieldRole, MenuLoadReply, MenuRefresh, PasskeyReply, PickReply, SignInReply, Status, StatusChanged, SurfaceMode, UnlockReply } from "./messages"
 import { provider as providerOf } from "./signin"
 import type { Account } from "./protocol"
 import { avatar, confirmPick, Dwell, Entry, h, icon, send, watchVisibility } from "./ui/dom"
@@ -704,7 +703,7 @@ addEventListener("focus", (e) => {
   // focus in (see the mousedown handler above).
   setTimeout(() => {
     if (document.hasFocus() && document.activeElement === document.body && rowsEl.getAttribute("role") === "listbox" && mode === "accounts") rowsEl.focus({ preventScroll: true })
-    else if (document.hasFocus() && mode === "passkey" && entry.entered) surface.querySelector<HTMLElement>("button")?.focus({ preventScroll: true })
+    else if (document.hasFocus() && mode === "passkey" && entry.entered) passkeyFocus(surface)?.focus({ preventScroll: true })
   }, 0)
 })
 addEventListener("blur", (e) => {
@@ -765,7 +764,6 @@ function show(reply: MenuLoadReply) {
   if (reply.kind === "passkey") {
     mode = "passkey"
     document.body.dataset.mode = mode
-    foot.hidden = true
     surface.replaceChildren(passkeyCard(reply.prompt, undefined, {
       authorize: async (event) => {
         if (!event.isTrusted || (event instanceof KeyboardEvent || (event instanceof MouseEvent && event.detail === 0)) && !entry.entered) return false

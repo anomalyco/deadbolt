@@ -790,7 +790,7 @@ private actor CredentialScenarioClient: AutofillDaemonClient {
     var errors: [DaemonCallError]
     var calls: [AutofillCommand] = []
 
-    init(expected: AutofillCommand, reply: AutofillReply, unlocked: Bool, errors: [DaemonCallError]) {
+    init(expected: AutofillCommand, reply: AutofillReply, unlocked: Bool = true, errors: [DaemonCallError] = []) {
         self.expected = expected
         self.reply = reply
         self.unlocked = unlocked
@@ -804,21 +804,8 @@ private actor CredentialScenarioClient: AutofillDaemonClient {
         if case .autofillStatus = command {
             return .autofillStatus(AutofillStatusReply(initialized: true, unlocked: unlocked, touchIdReady: true))
         }
-        try check(command == expected, "a credential must unlock and verify in one daemon call")
+        try check(command == expected, "a credential must unlock and verify in one daemon call, unchanged at the Swift boundary")
         if !errors.isEmpty { throw errors.removeFirst() }
-        return reply
-    }
-}
-private struct CredentialMockClient: AutofillDaemonClient {
-    let expected: AutofillCommand
-    let reply: AutofillReply
-    let locked: Bool
-    func send(_ command: AutofillCommand, timeout: TimeInterval, handle: CallHandle?) async throws -> AutofillReply {
-        if case .autofillStatus = command {
-            return .autofillStatus(AutofillStatusReply(initialized: true, unlocked: true, touchIdReady: false))
-        }
-        try check(command == expected, "credential request changed at the Swift boundary")
-        if locked { throw DaemonCallError.daemonError(code: .locked, message: "locked") }
         return reply
     }
 }
@@ -838,10 +825,11 @@ private func testPasskeysAndOTP() async throws {
         clientDataHash: hash, verify: .required, interactive: false)
     let completer = RecordingCompleter()
     await AutoFillControllerModel.performSilentCredential(get, rpId: "example.com",
-        client: CredentialMockClient(expected: get, reply: assertion, locked: false), completer: completer)
+        client: CredentialScenarioClient(expected: get, reply: assertion), completer: completer)
     try check(completer.deliveredCredentials == [assertion])
     await AutoFillControllerModel.performSilentCredential(get, rpId: "example.com",
-        client: CredentialMockClient(expected: get, reply: assertion, locked: true), completer: completer)
+        client: CredentialScenarioClient(expected: get, reply: assertion,
+            errors: [.daemonError(code: .locked, message: "locked")]), completer: completer)
     try check(completer.cancelledCodes.last == .userInteractionRequired)
 
     let create = AutofillCommand.autofillPasskeyCreate(rpId: "example.com", clientDataHash: hash,
@@ -852,7 +840,7 @@ private func testPasskeysAndOTP() async throws {
         attestationObject: "YQ", authenticatorData: "YQ", publicKey: "YQ",
         verified: true, identitiesHash: "h"))
     let model = AutoFillControllerModel(
-        client: CredentialMockClient(expected: create, reply: made, locked: false),
+        client: CredentialScenarioClient(expected: create, reply: made),
         launcher: NoopLauncher(), identitySyncer: nil, completer: completer)
     model.beginCredential(create, rpId: "example.com")
     try await waitUntil("passkey registration") { completer.deliveredCredentials.count == 2 }
@@ -864,7 +852,7 @@ private func testPasskeysAndOTP() async throws {
     let filled = AutofillReply.autofillFill(AutofillFillReply(
         values: SiteValues(username: nil, password: nil, totp: "123456"), identitiesHash: "h"))
     await AutoFillControllerModel.performSilentCredential(otp, rpId: "example.com",
-        client: CredentialMockClient(expected: otp, reply: filled, locked: false), completer: completer)
+        client: CredentialScenarioClient(expected: otp, reply: filled), completer: completer)
     try check(completer.deliveredCredentials.last == filled)
 
     // A cancelled biometric ceremony returns to the passphrase screen. Retrying
@@ -930,6 +918,23 @@ private func testPasskeysAndOTP() async throws {
     try check(cancelledCompleter.deliveredCredentials.isEmpty)
     let cancelledCalls = await cancelledClient.commands()
     try check(cancelledCalls.filter { $0 == create }.count == 1, "cancelled UV must not retry the ceremony")
+
+    // The same for a password fill: Touch ID cancelled on an unlocked vault
+    // ends the request instead of filling (and prompting) again.
+    let service = AutofillService(identifier: "example.com", kind: .domain)
+    let fill = AutofillCommand.autofillFill(service: service, login: ref,
+        want: [.username, .password], interactive: true)
+    let fillCompleter = RecordingCompleter()
+    let fillClient = CredentialScenarioClient(expected: fill, reply: filled,
+        errors: [.daemonError(code: .cancelled, message: "cancelled")])
+    let fillModel = AutoFillControllerModel(client: fillClient, launcher: NoopLauncher(),
+        identitySyncer: nil, completer: fillCompleter)
+    fillModel.beginDirectPasswordFill(recordIdentifier: ref.recordIdentifier,
+        fallbackUsername: "alex", service: service)
+    try await waitUntil("unlocked fill cancellation ends the request") { !fillCompleter.cancelledCodes.isEmpty }
+    try check(fillCompleter.cancelledCodes == [.userCanceled])
+    let fillCalls = await fillClient.commands()
+    try check(fillCalls.filter { $0 == fill }.count == 1, "cancelled Touch ID must not retry the fill")
 
     let failedCompleter = RecordingCompleter()
     let failure = DaemonCallError.daemonError(code: .failed, message: "credential failed")
