@@ -85,17 +85,11 @@ pub enum ProofError {
     Late(Error),
 }
 
-impl ProofError {
-    pub fn into_inner(self) -> Error {
-        match self {
-            Self::Early(error) | Self::Late(error) => error,
-        }
-    }
-}
-
 impl From<ProofError> for Error {
     fn from(error: ProofError) -> Self {
-        error.into_inner()
+        match error {
+            ProofError::Early(error) | ProofError::Late(error) => error,
+        }
     }
 }
 

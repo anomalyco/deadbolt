@@ -1,6 +1,6 @@
 //! Shared typography, geometry, motion presets and icons across views.
 
-use rune::{Chrome, El, Icon, TextStyle, Transition, icon, row};
+use rune::{Chrome, Color, El, Icon, TextStyle, Transition, icon, row};
 use rune_kit::Kit;
 
 use crate::model::BAR_W;
@@ -277,8 +277,8 @@ pub(crate) fn kind_name(kind: &str) -> &'static str {
     }
 }
 
-/// A tile with the item's kind glyph: quiet, one tone, as Seer's glyphs.
-pub(crate) fn glyph_tile(k: &Kit, kind: &str, size: f32, radius: f32) -> El {
+/// A `size` tile with `glyph` at half `size` in `color` on `layer_02`.
+pub(crate) fn icon_tile(k: &Kit, glyph: &'static Icon, color: Color, size: f32, radius: f32) -> El {
     row()
         .key("tile")
         .size(size, size)
@@ -286,5 +286,10 @@ pub(crate) fn glyph_tile(k: &Kit, kind: &str, size: f32, radius: f32) -> El {
         .radius(radius)
         .continuous_corners()
         .fill(k.c.layer_02)
-        .child(icon(kind_icon(kind), (size * 0.5).round()).color(k.c.icon_base))
+        .child(icon(glyph, (size * 0.5).round()).color(color))
+}
+
+/// A tile with the item's kind glyph: quiet, one tone, as Seer's glyphs.
+pub(crate) fn glyph_tile(k: &Kit, kind: &str, size: f32, radius: f32) -> El {
+    icon_tile(k, kind_icon(kind), k.c.icon_base, size, radius)
 }

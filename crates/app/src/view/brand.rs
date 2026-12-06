@@ -9,11 +9,12 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock, PoisonError};
 
+use deadbolt_core::listing::host;
 use deadbolt_proto::daemon::{FieldInfo, ItemInfo};
-use rune::{Color, El, Icon, icon, row};
+use rune::{Color, El, Icon};
 use rune_kit::Kit;
 
-use super::theme::glyph_tile;
+use super::theme::{glyph_tile, icon_tile};
 
 const SIMPLE_ICONS: &str =
     include_str!("../../../../extension/static/site-icons/simple-icons.json");
@@ -76,24 +77,6 @@ fn parse(json: &str) -> Option<Subset> {
     })
 }
 
-/// The host a URL or bare domain names, lower-cased and without `www.`.
-fn host(text: &str) -> Option<String> {
-    let text = text.trim();
-    if text.is_empty() || text.contains(char::is_whitespace) || !text.contains('.') {
-        return None;
-    }
-    let with_scheme = if text.contains("://") {
-        text.to_owned()
-    } else {
-        format!("https://{text}")
-    };
-    let host = url::Url::parse(&with_scheme)
-        .ok()?
-        .host_str()?
-        .to_lowercase();
-    Some(host.strip_prefix("www.").unwrap_or(&host).to_owned())
-}
-
 impl Subset {
     /// The slug for `host` or its nearest parent domain.
     fn by_host(&self, host: &str) -> Option<&str> {
@@ -107,7 +90,7 @@ impl Subset {
     /// title it is, whole or before a dash or a parenthesis ("Bandcamp —
     /// label", "Google (work)").
     fn by_name(&self, name: &str) -> Option<&str> {
-        if let Some(slug) = host(name).and_then(|h| self.by_host(&h)) {
+        if let Some(slug) = self.by_host(&host(name)) {
             return Some(slug);
         }
         let name = name.trim();
@@ -144,8 +127,7 @@ impl Subset {
 pub(crate) fn for_item(name: &str, url: Option<&str>) -> Option<&'static Brand> {
     let subset = subset()?;
     let slug = url
-        .and_then(host)
-        .and_then(|h| subset.by_host(&h))
+        .and_then(|u| subset.by_host(&host(u)))
         .or_else(|| subset.by_name(name))?;
     subset.brand(slug)
 }
@@ -186,18 +168,13 @@ pub(crate) fn item_tile(k: &Kit, item: &ItemInfo, size: f32, radius: f32) -> El 
 /// A `size` tile with `brand`'s mark: the kind glyph tile's surface, the
 /// mark in its colour at the glyph's size.
 fn tile(k: &Kit, brand: &Brand, size: f32, radius: f32) -> El {
-    row()
-        .key("tile")
-        .size(size, size)
-        .center()
-        .radius(radius)
-        .continuous_corners()
-        .fill(k.c.layer_02)
-        .child(icon(brand.icon, (size * 0.5).round()).color(ink(
-            brand,
-            k.c.layer_02,
-            k.c.icon_base,
-        )))
+    icon_tile(
+        k,
+        brand.icon,
+        ink(brand, k.c.layer_02, k.c.icon_base),
+        size,
+        radius,
+    )
 }
 
 #[cfg(test)]

@@ -51,7 +51,7 @@ pub fn view(s: &App, k: &Kit, inset: f32, reduced_motion: bool, layer: &mut Vec<
     let mut toolbar = Toolbar::new();
     // Settings is titled in the toolbar, as a Mac's settings are, centred
     // over its centred cards.
-    if matches!(s.pane, VaultPane::Settings) {
+    if s.settings_open() {
         toolbar = toolbar.title("Settings");
     }
     if !s.pane.replaces_item() {

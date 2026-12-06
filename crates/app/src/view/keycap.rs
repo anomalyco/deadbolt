@@ -11,7 +11,7 @@ use rune::{Direction, El, TextStyle, row, text};
 use rune_kit::Kit;
 
 /// A cap's side, and a wide cap's height.
-pub(crate) const SIDE: f32 = 18.0;
+const SIDE: f32 = 18.0;
 const PAD_X: f32 = 5.0;
 const RADIUS: f32 = 4.0;
 const GAP: f32 = 3.0;

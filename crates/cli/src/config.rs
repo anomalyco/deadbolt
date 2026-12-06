@@ -53,6 +53,7 @@
 //! the one source of truth for the CLI, the app's windows and the daemon: no
 //! client keeps its own copy.
 
+use std::env::VarError;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -259,7 +260,16 @@ impl Config {
     /// The relays the daemon's nodes use: `DEADBOLT_RELAYS` over `relays`, and n0's
     /// public ones when neither names any.
     pub fn relays(&self) -> Result<Relays> {
-        relays_from(env(RELAYS_ENV).ok().as_deref(), &self.relays)
+        self.relays_with(env(RELAYS_ENV))
+    }
+
+    fn relays_with(&self, var: Result<String, VarError>) -> Result<Relays> {
+        let var = match var {
+            Ok(v) => Some(v),
+            Err(VarError::NotPresent) => None,
+            Err(VarError::NotUnicode(_)) => bail!("{RELAYS_ENV} is not valid UTF-8"),
+        };
+        relays_from(var.as_deref(), &self.relays)
     }
 
     /// The registered extension directory `dir` (absolute, as registered).
@@ -659,18 +669,21 @@ pub const RELAYS_ENV: &str = "DEADBOLT_RELAYS";
 
 /// [`Config::relays`] given `DEADBOLT_RELAYS`'s value, if set.
 fn relays_from(var: Option<&str>, configured: &[String]) -> Result<Relays> {
-    let urls: Vec<String> = match var.map(str::trim) {
-        Some("") => Vec::new(),
-        Some(var) => {
-            let urls: Vec<String> = var.split(',').map(|url| url.trim().to_string()).collect();
-            check_relays(RELAYS_ENV, &urls)?;
-            urls
-        }
-        None => configured
-            .iter()
-            .map(|url| url.trim().to_string())
-            .collect(),
+    let (source, urls): (&str, Vec<String>) = match var.map(str::trim) {
+        Some("") => (RELAYS_ENV, Vec::new()),
+        Some(var) => (
+            RELAYS_ENV,
+            var.split(',').map(|url| url.trim().to_string()).collect(),
+        ),
+        None => (
+            "relays",
+            configured
+                .iter()
+                .map(|url| url.trim().to_string())
+                .collect(),
+        ),
     };
+    check_relays(source, &urls)?;
     Ok(if urls.is_empty() {
         Relays::N0
     } else {
@@ -859,6 +872,24 @@ mod tests {
         // An empty entry between commas, or a trailing comma.
         assert!(relays_from(Some("https://a.example.com,,https://b.example.com"), &[]).is_err());
         assert!(relays_from(Some("https://a.example.com,"), &[]).is_err());
+    }
+
+    #[test]
+    fn non_utf8_relays_env_is_refused_without_echoing_it() {
+        let file = Config::parse("relays = [\"https://relay.example.com\"]").unwrap();
+        assert_eq!(
+            file.relays_with(Err(VarError::NotPresent)).unwrap(),
+            Relays::Custom(vec!["https://relay.example.com".to_owned()])
+        );
+        assert_eq!(file.relays_with(Ok(String::new())).unwrap(), Relays::N0);
+        let bad = std::ffi::OsString::from("https://user:secret@relay.example.com");
+        let error = format!(
+            "{:#}",
+            file.relays_with(Err(VarError::NotUnicode(bad)))
+                .unwrap_err()
+        );
+        assert_eq!(error, "DEADBOLT_RELAYS is not valid UTF-8");
+        assert!(!error.contains("secret"), "{error}");
     }
 
     #[test]
