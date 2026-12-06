@@ -11,7 +11,8 @@
 // dwell (see ui/dom.ts) before it does anything.
 
 
-import type { FieldRole, MenuLoadReply, MenuRefresh, PickReply, SignInReply, Status, StatusChanged, SurfaceMode, UnlockReply } from "./messages"
+import { passkeyCard, passkeyFocus } from "./ui/passkey"
+import type { FieldRole, MenuLoadReply, MenuRefresh, PasskeyReply, PickReply, SignInReply, Status, StatusChanged, SurfaceMode, UnlockReply } from "./messages"
 import { provider as providerOf } from "./signin"
 import type { Account } from "./protocol"
 import { avatar, confirmPick, Dwell, Entry, h, icon, send, watchVisibility } from "./ui/dom"
@@ -143,7 +144,7 @@ function confirmPlacement(version: number): Promise<boolean> {
 async function confirmScale(at: number): Promise<boolean> {
   const version = geometry?.version
   if (version === undefined || !pressedScale || !scaleMatches()) return false
-  for (const a of surface.getAnimations()) a.cancel()
+  for (const a of surface.getAnimations({ subtree: true })) a.cancel()
   if (!(await confirmPick(dwell, at))) return false
   return (await confirmPlacement(version)) && geometry?.version === version && scaleMatches() && dwell.settled(at)
 }
@@ -625,11 +626,15 @@ async function signInWith(i: number, account: Account) {
 
 // ---- Keys and presses ----------------------------------------------------------
 
+let passphrasePress: { input: HTMLInputElement; press: number } | undefined
 addEventListener("pointerdown", (e) => {
   if (!e.isTrusted) return
   // Any press ends what the keyboard was allowed; only the main button's can earn it back.
   const press = entry.pressed()
+  passphrasePress = undefined
   if ((e as PointerEvent).button !== 0) return
+  if (mode === "passkey" && e.target instanceof HTMLInputElement && e.target.matches("input.passphrase"))
+    passphrasePress = { input: e.target, press }
   pressedAt = e.timeStamp
   pressedScale = scaleMatches()
   // The keyboard may pick after a press only if the press itself would have,
@@ -644,7 +649,7 @@ addEventListener("pointerdown", (e) => {
 // box changes width): the field moves at the very press, the menu with it,
 // and the move cancels the pick (see Dwell). Tab and the user's ↓ in the
 // field still bring focus in.
-addEventListener("mousedown", (e) => void (e.isTrusted && e.preventDefault()), true)
+addEventListener("mousedown", (e) => void (e.isTrusted && mode !== "passkey" && e.preventDefault()), true)
 addEventListener("focus", (e) => {
   if (e.target !== window) return
   if (e.isTrusted) entry.focused(performance.now())
@@ -653,15 +658,27 @@ addEventListener("focus", (e) => {
   // focus in (see the mousedown handler above).
   setTimeout(() => {
     if (document.hasFocus() && document.activeElement === document.body && rowsEl.getAttribute("role") === "listbox" && mode === "accounts") rowsEl.focus({ preventScroll: true })
+    else if (document.hasFocus() && mode === "passkey" && entry.entered) passkeyFocus(surface)?.focus({ preventScroll: true })
   }, 0)
 })
-addEventListener("blur", (e) => void (e.target === window && entry.blurred()))
+addEventListener("blur", (e) => {
+  if (e.target !== window) return
+  passphrasePress = undefined
+  entry.blurred()
+})
+// Typing after an early, genuine click may enter once the surface has settled.
+// Focus alone (including a page's frame.focus()) grants no keyboard authority.
+addEventListener("input", (e) => {
+  if (e.isTrusted && mode === "passkey" && passphrasePress?.input === e.target &&
+      document.hasFocus() && dwell.settled(e.timeStamp)) entry.confirmed(passphrasePress.press)
+})
 
 document.addEventListener("keydown", (e) => {
   if (e.isTrusted) {
     pressedAt = e.timeStamp
     pressedScale = scaleMatches()
   }
+  if (mode === "passkey" && e.key !== "Escape") return
   if (e.key === "Escape") {
     e.preventDefault()
     return void send({ type: "db:menu-dismiss", token })
@@ -699,6 +716,21 @@ function show(reply: MenuLoadReply) {
   clearTimeout(unlisting)
   universalExpanded = false
   surface.classList.remove("expanded")
+  if (reply.kind === "passkey") {
+    mode = "passkey"
+    document.body.dataset.mode = mode
+    surface.replaceChildren(passkeyCard(reply.prompt, undefined, {
+      authorize: async (event) => {
+        if (!event.isTrusted || (event instanceof KeyboardEvent || (event instanceof MouseEvent && event.detail === 0)) && !entry.entered) return false
+        if (event instanceof KeyboardEvent) { pressedAt = event.timeStamp; pressedScale = scaleMatches() }
+        return confirmScale(pressedAt)
+      },
+      answer: (choice) => send<PasskeyReply>({ type: "pk:surface-choose", token, choice }),
+      chosen: () => done(),
+      ended: () => done(),
+    }))
+    return
+  }
   if (reply.kind === "offer") return showOffer(reply)
   if (reply.kind === "notice") return showNotice(reply)
   if (mode !== "accounts") return

@@ -679,6 +679,12 @@ impl Serial {
                 }
                 passkeys::list(&self.paths, list).await
             }
+            Request::PasskeySignal { origin, signal } => {
+                if !self.passkey_lists.take(Instant::now()) {
+                    return Err(Refusal::slow_down());
+                }
+                passkeys::signal(&self.paths, &origin, signal).await
+            }
             Request::PasskeyCreate(_) | Request::PasskeyGet(_) | Request::PasskeyCancel(_) => {
                 Err(unexpected("passkey-list"))
             }

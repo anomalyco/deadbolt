@@ -56,6 +56,7 @@ export interface ReplyFor {
   "passkey-create": PasskeyCreatedReply
   "passkey-get": PasskeyAssertionReply
   "passkey-cancel": PasskeyCancelledReply
+  "passkey-signal": ReplyOf<"passkey-signal">
   learn: LearnedReply
   "learn-read": LearnTextReply
   "learn-delete": LearnDeletedReply
@@ -83,6 +84,7 @@ export const REPLY_TYPE: { [K in keyof ReplyFor]: ReplyFor[K]["type"] } = {
   "passkey-create": "passkey-created",
   "passkey-get": "passkey-assertion",
   "passkey-cancel": "passkey-cancelled",
+  "passkey-signal": "passkey-signal",
   learn: "learned",
   "learn-read": "learn-text",
   "learn-delete": "learn-deleted",
@@ -260,6 +262,7 @@ export function parseReply(raw: Record<string, unknown>): Reply | null {
       return password && generated ? { type: "generate", password, generated } : null
     }
     case "generate-check":
+    case "passkey-signal":
     case "generate-keep":
     case "generate-drop":
       return { type: raw.type }

@@ -150,6 +150,10 @@ pub(in super::super) struct Refusal {
 }
 
 impl Refusal {
+    pub(in super::super) fn is_not_found(&self) -> bool {
+        matches!(self.code, Code::NotFound)
+    }
+
     pub(in super::super) fn body(self) -> Body {
         Body::Error {
             code: self.code,

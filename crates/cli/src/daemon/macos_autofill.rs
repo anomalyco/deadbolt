@@ -525,13 +525,17 @@ impl Daemon {
                         |s| passkeys::find(s, &passkey, &rp).map(drop),
                     )
                     .await?;
-                let (signed, hash) = self.with(|s| {
+                let (signed, hash, confirmed) = self.with(|s| {
                     let (_, item) = passkeys::find(s, &passkey, &rp)?;
                     let signed =
                         shared_passkeys::sign_hash(&item, &rp, &client_data_hash, verified)
                             .map_err(map_passkey_error)?;
-                    Ok((signed, identities_hash(s)))
+                    let confirmed = passkeys::confirm(s, &passkey, &rp)?;
+                    Ok((signed, identities_hash(s), confirmed))
                 })?;
+                if confirmed {
+                    self.sync_now.notify_one();
+                }
                 Ok(Reply::AutofillPasskeyAssertion {
                     credential_id: signed.credential_id,
                     client_data_hash: signed.client_data_hash,

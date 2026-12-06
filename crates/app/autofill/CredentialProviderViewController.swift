@@ -34,6 +34,32 @@ private final class SystemExtensionCompleter: ExtensionContextCompleting {
         }
     }
 
+    func completeCredential(_ reply: AutofillReply, rpId: String) {
+        switch reply {
+        case let .autofillPasskeyAssertion(r):
+            guard let handle = Data(base64URL: r.userHandle), let signature = Data(base64URL: r.signature),
+                  let hash = Data(base64URL: r.clientDataHash), hash.count == 32,
+                  let auth = Data(base64URL: r.authenticatorData), let id = Data(base64URL: r.credentialId)
+            else { cancelRequest(code: .failed); return }
+            let credential = ASPasskeyAssertionCredential(userHandle: handle, relyingParty: rpId,
+                signature: signature, clientDataHash: hash, authenticatorData: auth, credentialID: id)
+            extensionContext.completeAssertionRequest(using: credential, completionHandler: nil)
+        case let .autofillPasskeyCreated(r):
+            guard let hash = Data(base64URL: r.clientDataHash), hash.count == 32,
+                  let id = Data(base64URL: r.credentialId), let attestation = Data(base64URL: r.attestationObject)
+            else { cancelRequest(code: .failed); return }
+            let credential = ASPasskeyRegistrationCredential(relyingParty: rpId,
+                clientDataHash: hash, credentialID: id, attestationObject: attestation)
+            extensionContext.completeRegistrationRequest(using: credential, completionHandler: nil)
+        case let .autofillFill(r):
+            guard #available(macOS 15.0, *), let code = r.values.totp, !code.isEmpty else {
+                cancelRequest(code: .credentialIdentityNotFound); return
+            }
+            extensionContext.completeOneTimeCodeRequest(using: ASOneTimeCodeCredential(code: code), completionHandler: nil)
+        default:
+            cancelRequest(code: .failed)
+        }
+    }
     func completeExtensionConfiguration() {
         extensionContext.completeExtensionConfigurationRequest()
     }
@@ -76,11 +102,69 @@ public final class CredentialProviderViewController: ASCredentialProviderViewCon
         model.handleViewDisappearing()
     }
 
+    private func otherCredential(_ request: any ASCredentialRequest, interactive: Bool) -> (AutofillCommand, String)? {
+        if let request = request as? ASPasskeyCredentialRequest,
+           let identity = request.credentialIdentity as? ASPasskeyCredentialIdentity,
+           let record = identity.recordIdentifier, let ref = LoginRef.fromRecordIdentifier(record) {
+            return (.autofillPasskeyGet(rpId: identity.relyingPartyIdentifier, passkey: ref,
+                clientDataHash: request.clientDataHash.base64URL,
+                verify: .from(request.userVerificationPreference), interactive: interactive), identity.relyingPartyIdentifier)
+        }
+        if #available(macOS 15.0, *), let request = request as? ASOneTimeCodeCredentialRequest,
+           let identity = request.credentialIdentity as? ASOneTimeCodeCredentialIdentity,
+           let record = identity.recordIdentifier, let ref = LoginRef.fromRecordIdentifier(record) {
+            let service = AutofillService.from(identity.serviceIdentifier)
+            guard service.kind != .app || interactive else { return nil }
+            return (.autofillFill(service: service.kind == .app ? nil : service, login: ref, want: [.totp], interactive: interactive), service.displayHost)
+        }
+        return nil
+    }
+
+    override public func prepareInterface(forPasskeyRegistration registrationRequest: any ASCredentialRequest) {
+        _ = view
+        guard let request = registrationRequest as? ASPasskeyCredentialRequest,
+              let identity = request.credentialIdentity as? ASPasskeyCredentialIdentity,
+              (request.supportedAlgorithms.isEmpty || request.supportedAlgorithms.contains(.ES256)) else {
+            completer.cancelRequest(code: .failed); return
+        }
+        var exclude: [String] = []
+        if #available(macOS 15.0, *) {
+            exclude = (request.excludedCredentials ?? []).map { $0.credentialID.base64URL }
+        }
+        model.beginCredential(.autofillPasskeyCreate(rpId: identity.relyingPartyIdentifier,
+            clientDataHash: request.clientDataHash.base64URL, userId: identity.userHandle.base64URL,
+            userName: identity.userName, userDisplayName: identity.userName, exclude: exclude,
+            verify: .from(request.userVerificationPreference), interactive: true), rpId: identity.relyingPartyIdentifier)
+    }
+
+    override public func prepareCredentialList(
+        for serviceIdentifiers: [ASCredentialServiceIdentifier],
+        requestParameters: ASPasskeyCredentialRequestParameters
+    ) {
+        _ = view
+        model.beginCredentialList(services: serviceIdentifiers.map(AutofillService.from),
+            passkey: PasskeyRequest(rpId: requestParameters.relyingPartyIdentifier,
+                clientDataHash: requestParameters.clientDataHash.base64URL,
+                verify: .from(requestParameters.userVerificationPreference),
+                allowed: requestParameters.allowedCredentials.map(\.base64URL)))
+    }
+
+    @available(macOS 15.0, *)
+    override public func prepareOneTimeCodeCredentialList(for serviceIdentifiers: [ASCredentialServiceIdentifier]) {
+        _ = view
+        model.beginCredentialList(services: serviceIdentifiers.map(AutofillService.from), forOTP: true)
+    }
     // MARK: - Silent AutoFill (`provideCredentialWithoutUserInteraction`)
 
     override public func provideCredentialWithoutUserInteraction(
         for credentialRequest: any ASCredentialRequest
     ) {
+        if let (command, rpId) = otherCredential(credentialRequest, interactive: false) {
+            Task { @MainActor [client, completer] in
+                await AutoFillControllerModel.performSilentCredential(command, rpId: rpId, client: client, completer: completer)
+            }
+            return
+        }
         guard credentialRequest.type == .password,
               let passwordReq = credentialRequest as? ASPasswordCredentialRequest,
               let identity = passwordReq.credentialIdentity as? ASPasswordCredentialIdentity
@@ -112,6 +196,10 @@ public final class CredentialProviderViewController: ASCredentialProviderViewCon
         for credentialRequest: any ASCredentialRequest
     ) {
         _ = view
+        if let (command, rpId) = otherCredential(credentialRequest, interactive: true) {
+            model.beginCredential(command, rpId: rpId)
+            return
+        }
         guard credentialRequest.type == .password,
               let passwordReq = credentialRequest as? ASPasswordCredentialRequest,
               let identity = passwordReq.credentialIdentity as? ASPasswordCredentialIdentity
