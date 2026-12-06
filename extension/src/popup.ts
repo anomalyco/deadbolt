@@ -14,14 +14,14 @@ import { offerCard } from "./ui/offer"
 import { passkeyCard } from "./ui/passkey"
 import { recordControl, savingOffLine } from "./ui/site-notes"
 import { cardRow, identityRow, type FormRowHost } from "./ui/forms"
-import { animateTo, reducedMotion, ROLL_CSS, timing } from "./ui/motion"
+import { animateTo, MORPH_CSS, reducedMotion, timing } from "./ui/motion"
 import { appearanceRows } from "./ui/appearance"
 import { signInRow } from "./ui/signin-setting"
 import { iconSettings, onIconSettings, type IconSettings } from "./ui/icon-store"
 import { siteTile } from "./ui/site-icon"
 
 const root = document.getElementById("app")!
-document.head.append(h("style", {}, ROLL_CSS))
+document.head.append(h("style", {}, MORPH_CSS))
 let tabId: number | undefined
 let rendered = ""
 /** Where rows show site icons; the popup's settings change them. */

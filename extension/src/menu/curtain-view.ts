@@ -29,6 +29,8 @@ export interface LiftHost {
   port(): MessagePort | undefined
 }
 
+/** The row's highlight's corners (menu.css .highlight): the chip's at the pick, before they turn into the pill's. */
+const ROW_RADIUS = 6
 /** How long a lifted chip waits for the content script's plan before it just lands. */
 const PLAN_WAITS_MS = 300
 /** The shell's shadow while it tucks or folds (SHADOW in content/inline/dom.ts, faded by `k`). */
@@ -221,6 +223,8 @@ function drawChip(l: Lifting, plan: CurtainPlan, s: CurtainState, at: Box) {
     height: px(c.height / z),
     scale: z === 1 ? "" : String(z),
     transformOrigin: "0 0",
+    // Drawn scaled by z: the row's corners at the pick, the pill's (scaled to the field) as it lands.
+    borderRadius: plan.reduced ? "" : px(lerp(ROW_RADIUS, CHIP.radius * (plan.chip.height / CHIP.height), s.lw) / z),
     opacity: String(s.chipOpacity),
     boxShadow: chipShadow(),
   })
@@ -256,7 +260,7 @@ function finish(l: Lifting) {
   if (!l.plan) takeParts(l)
   const { pill, label, tile } = l.chip
   pill.classList.remove("lifting", "waiting")
-  for (const k of ["left", "top", "right", "width", "height", "scale", "transformOrigin", "opacity", "boxShadow"] as const) pill.style[k] = ""
+  for (const k of ["left", "top", "right", "width", "height", "scale", "transformOrigin", "opacity", "boxShadow", "borderRadius"] as const) pill.style[k] = ""
   for (const k of ["left", "top", "width", "height", "borderRadius", "fontSize"] as const) tile.style[k] = ""
   for (const k of ["left", "top", "fontSize", "fontWeight"] as const) label.style[k] = ""
   l.hl.remove()

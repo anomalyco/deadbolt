@@ -6,6 +6,7 @@
 
 import type { PickReply } from "../messages"
 import { h, svg } from "../ui/dom"
+import type { Ring } from "../ui/ring"
 import { FILLED_STAYS_MS } from "./offer"
 import { FAILED_STAYS_MS } from "./pill"
 
@@ -77,10 +78,12 @@ export interface FoldHost {
   /** Folds the offer into its pill: the pill, its label and tile, and when the fold has landed (menu/fold-view.ts). */
   fold(tile: HTMLElement | null, name: string): Folded
   land(ok: boolean): void
-  /** Only a failure: the label rolls to what went wrong. */
+  /** Only a failure: the label morphs to what went wrong. */
   settle(label: HTMLElement, text: string, ok: boolean): void
   /** The green check onto the tile's corner (menu/curtain-view.ts). */
   badge(tile: HTMLElement): void
+  /** Rings the tile once it has landed if the answer is slow; call the result as it comes (ui/ring.ts ringIfSlow). */
+  ringIfSlow(tile: HTMLElement, landed: Promise<void>): () => Ring | null
   /** The pick is answered: the list may load again (menu.ts idle). */
   idle(): void
   relax(): void
@@ -99,28 +102,40 @@ export interface Folded {
 
 /**
  * A pick from the corner offer: it folds into its pill, the picked row's
- * tile and its name, and waits there. The answer is the pill's own, as a
- * field's chip says it: its rim lights and a check pops onto the tile, the
- * pill keeping its size; or it says "Couldn't fill" in red.
+ * tile and its name, and waits there, its tile ringed as a field's chip's
+ * is when the answer is slow. The answer is the pill's own, as a field's
+ * chip says it: its rim lights (or its ring closes) and a check pops onto
+ * the tile, the pill keeping its size; or it says "Couldn't fill" in red.
  */
 export async function foldPick(o: FoldHost, tile: HTMLElement | null, name: string, sendPick: () => Promise<PickReply | null>) {
   const { pill, label, tile: landedTile, landed } = o.fold(tile, name)
+  const answered = o.ringIfSlow(landedTile, landed)
   // After the fold: its size is the content script's to hear before anything else.
   const reply = await sendPick()
+  const ringed = answered()
   o.idle()
   // Gone under the pick (its page no longer qualifies): it leaves without a word.
-  if (!reply || (!reply.ok && !reply.message)) return o.done()
+  if (!reply || (!reply.ok && !reply.message)) {
+    ringed?.stop()
+    return o.done()
+  }
   // Wait out the fold so the rim lights on the landed pill, never round the shell on the way.
   await landed
-  if (!label.isConnected) return
+  if (!label.isConnected) return void ringed?.stop()
   if (reply.ok) {
-    o.land(true)
-    pill.classList.add("ok")
-    o.badge(landedTile)
+    const ok = () => {
+      pill.classList.add("ok")
+      o.badge(landedTile)
+      setTimeout(() => o.done(), FILLED_STAYS_MS + 450)
+    }
     o.relax()
     o.announce("Continuing sign-in")
-    return void setTimeout(() => o.done(), FILLED_STAYS_MS + 450)
+    // A ring closing green is the tile's own rim: the pill's would be a second line just outside it.
+    if (ringed) return ringed.close(ok)
+    o.land(true)
+    return ok()
   }
+  ringed?.stop()
   o.say(reply.message)
   o.announce(`Couldn't fill. ${reply.message}`)
   label.title = reply.message

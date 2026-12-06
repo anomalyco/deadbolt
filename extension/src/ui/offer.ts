@@ -3,7 +3,7 @@
 
 import type { ChooseReply, OfferChoice, SaveOffer, SaveWhat } from "../messages"
 import { h, icon, send } from "./dom"
-import { reducedMotion, rollLabel, timing } from "./motion"
+import { morphLabel, reducedMotion, timing } from "./motion"
 
 /** The words for each kind of form offer: the title's noun, and what its one line names. */
 const FORM_WORDS: Record<SaveWhat, { noun: string; line: string }> = {
@@ -40,11 +40,11 @@ export function offerCard(offer: SaveOffer, tabId: number | undefined, render: (
     if (tabId === undefined) return
     card.classList.add("busy")
     button.setAttribute("disabled", "")
-    if (choice === "save") rollLabel(saveLabel, "Saving…")
+    if (choice === "save") morphLabel(saveLabel, "Saving…")
     const reply = await send<ChooseReply>({ type: "db:popup-offer", tabId, id: offer.id, choice })
     card.classList.remove("busy")
     button.removeAttribute("disabled")
-    if (choice === "save" && !reply?.ok) rollLabel(saveLabel, primary)
+    if (choice === "save" && !reply?.ok) morphLabel(saveLabel, primary)
     // Another offer took this one's place: show that one instead.
     if (reply && !reply.ok && reply.gone) return void render(true)
     if (!reply?.ok) {
@@ -62,7 +62,7 @@ export function offerCard(offer: SaveOffer, tabId: number | undefined, render: (
   const later = h("button", { class: "btn", type: "button" }, "Not now")
   // An update says so on its button, and may be kept as a new item instead.
   const primary = offer.update ? "Update" : "Save"
-  const saveLabel = h("span", { class: "roll-label" }, primary)
+  const saveLabel = h("span", { class: "morph-label" }, primary)
   saveLabel.dataset.text = primary
   const save = h("button", { class: "btn primary", type: "button" }, saveLabel)
   const asNew = offer.saveNew ? h("button", { class: "btn new", type: "button" }, "Save as new") : null

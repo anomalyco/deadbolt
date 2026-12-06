@@ -84,8 +84,8 @@ export function chipLabelMax(hasMark = false): string {
   return `${Math.max(24, pillBox.maxWidth / pillBox.k - CHIP.padLeft - CHIP.tile - CHIP.gap - CHIP.padRight - (hasMark ? MARK_ROOM : 0))}px`
 }
 
-/** The room the check (menu.css .pill-mark) takes open: its 14px, the gap, less its pull-in. */
-export const MARK_ROOM = 20
+/** The room the check (menu.css .pill-mark) takes open: its 14px and the gap, less its 2px pull-in. Closed, it takes none. */
+export const MARK_ROOM = 18
 
 export function placePill() {
   const pill = document.querySelector<HTMLElement>(".pill")

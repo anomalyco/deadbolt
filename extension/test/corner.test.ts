@@ -1,5 +1,5 @@
 // The corner sign-in offer's own parts (src/menu/corner.ts): the × in the
-// shell's band, and a pick folding into its pill with no ring. And the shell's sizes, which the content script guesses
+// shell's band, and a pick folding into its pill, ringed only while a slow answer waits. And the shell's sizes, which the content script guesses
 // (content/inline/dom.ts) before the frame says them.
 
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test"
@@ -12,6 +12,7 @@ import { foldInto, onFoldEnd, onFoldPlan, type FoldViewHost } from "../src/menu/
 import { createPillController } from "../src/menu/pill"
 import type { PickReply } from "../src/messages"
 import { CHIP } from "../src/ui/curtain"
+import { ringIfSlow } from "../src/ui/ring"
 
 const trusted = <T extends Event>(event: T): T => (Object.defineProperty(event, "isTrusted", { value: true }), event)
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -225,10 +226,10 @@ describe("a pick from the corner offer", () => {
     const port = { postMessage: (m: { type: string }) => void said.push(m.type) } as unknown as MessagePort
     const view = { surface, stage: document.getElementById("stage")!, setMode, report: note("report"), port: () => port }
     const row = surface.querySelector<HTMLElement>(".row")!
-    return { ...pill, fold: (t, name) => foldInto(view, row, t, name), badge, idle: note("idle"), relax: note("relax"), announce: (t) => void entries.push(`announce ${t}`), say: (t) => void entries.push(`say ${t}`), done: note("done") }
+    return { ...pill, fold: (t, name) => foldInto(view, row, t, name), badge, ringIfSlow, idle: note("idle"), relax: note("relax"), announce: (t) => void entries.push(`announce ${t}`), say: (t) => void entries.push(`say ${t}`), done: note("done") }
   }
   const pill = () => document.querySelector<HTMLElement>(".pill")!
-  const ring = () => document.querySelector(".ring, .ring-track, .ring-spin, .ring-comet")
+  const ring = () => document.querySelector(".ring, .ring-track, .ring-comet")
   const box = (left: number, top: number, width: number, height: number) => ({ left, top, width, height })
   /** The content script's plan: the offer, its pill in the same corner, and the still box round both. */
   const plan = { menu: box(588, 12, 300, 81), chip: box(818, 12, 70, 26), union: box(564, 0, 336, 117), reduced: false }
@@ -283,6 +284,40 @@ describe("a pick from the corner offer", () => {
     expect(pill().querySelector(".pill-label")?.textContent).toBe("Acme")
     expect(ring()).toBeNull()
     expect(log).not.toContain("done")
+  })
+
+  test("a slow answer rings the landed tile as a field's chip does; it closes green, then the check comes, with no rim of the pill's own", async () => {
+    const picked = foldPick(host(), tile, "Acme", sendPick)
+    onFoldPlan(plan)
+    onFoldEnd()
+    // Landed, and no answer a beat later: the tile is ringed, a rounded rect round it.
+    await sleep(120)
+    expect(tile.querySelector(".ring:not(.ok) rect.ring-track")).not.toBeNull()
+    answer({ ok: true })
+    await picked
+    // The ring comes in whole, then closes: no check, no rim, until it's closed.
+    expect(tile.querySelector(".pill-badge")).toBeNull()
+    await sleep(500)
+    expect(tile.querySelector(".ring.ok")).not.toBeNull()
+    expect(tile.querySelector(".pill-badge")).toBeNull()
+    await sleep(600)
+    expect(tile.querySelector(".pill-badge svg")).not.toBeNull()
+    expect(pill().classList.contains("ok")).toBe(true)
+    expect(surface.querySelector(".pill-glow")).toBeNull()
+  })
+
+  test("a pick its page no longer wants stops its ring as the pill goes", async () => {
+    const picked = foldPick(host(), tile, "Acme", sendPick)
+    onFoldPlan(plan)
+    onFoldEnd()
+    await sleep(120)
+    expect(tile.querySelector(".ring")).not.toBeNull()
+    answer(null)
+    await picked
+    expect(log).toContain("done")
+    // Once it has come in whole, it draws back and fades: nothing left drawing after the pill.
+    await sleep(900)
+    expect(tile.querySelector(".ring")).toBeNull()
   })
 
   test("a fill that didn't land waits for the fold too, then says so in the pill in red", async () => {

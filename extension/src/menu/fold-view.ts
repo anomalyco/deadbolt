@@ -46,7 +46,7 @@ interface Parts {
   name: HTMLElement
   /** What fades where it is: the band and the tray. */
   fading: HTMLElement[]
-  /** The shell's own rim, which the pill keeps. */
+  /** The shell's own rim, which fades as the card becomes the pill: a pill's only edge is the frame's hairline, so its 9px corner stays even round the ring inside it. */
   rim: string
   tileFrom: Box
   tileTo: Box
@@ -252,6 +252,13 @@ function place(el: HTMLElement, b: Box, at: Box) {
   Object.assign(el.style, { left: px(b.left - at.left), top: px(b.top - at.top), width: px(b.width), height: px(b.height) })
 }
 
+/** A computed box-shadow with each colour's alpha scaled by `k`. */
+const fadeShadow = (shadow: string, k: number) => shadow.replace(/rgba?\(([^)]+)\)/g, (_, c: string) => {
+  // Comma or space/slash syntax: rgb(0, 0, 0, 0.07) or rgb(0 0 0 / 0.07).
+  const [r, g, b, a = "1"] = c.trim().split(/[\s,/]+/)
+  return `rgba(${r}, ${g}, ${b}, ${(Number(a) * k).toFixed(4)})`
+})
+
 /** The card's shape as an inset of `box`, for clip-path. */
 function inset(card: Box, box: Box, radius: number): string {
   const r = box.left + box.width - (card.left + card.width)
@@ -280,10 +287,11 @@ function paint(surface: HTMLElement, plan: FoldPlan, parts: Parts, at: Box, ms: 
   for (const el of parts.fading) el.style.opacity = String(away)
   const ground = (el: HTMLElement, box: Box, r: number, k: number, opacity: number) => {
     place(el, box, at)
+    const rim = parts.rim && parts.rim !== "none" && k < 1 ? `${fadeShadow(parts.rim, 1 - k)}, ` : ""
     Object.assign(el.style, {
       borderRadius: px(r),
       background: `color-mix(in srgb, var(--shell), var(--chip) ${Math.round(k * 1000) / 10}%)`,
-      boxShadow: `${parts.rim && parts.rim !== "none" ? `${parts.rim}, ` : ""}${shellShadow(1)}`,
+      boxShadow: `${rim}${shellShadow(1)}`,
       opacity: String(opacity),
     })
   }

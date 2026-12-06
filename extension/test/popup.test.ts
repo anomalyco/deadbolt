@@ -1,12 +1,13 @@
 // The toolbar popup's own page: what it shows for the tab in front, and what
 // a repaint is owed to.
-import { describe, expect, test } from "bun:test"
+import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import type { PopupForms, PopupReply } from "../src/messages"
 import { ACCOUNTS, CARDS, IDENTITIES, VISA_REF, installChrome, settle, type FakeChrome } from "./chrome"
 
 // happy-dom's own animations reject their `finished` promise when the next
 // paint cancels them, which a browser's popup ignores: land them at once.
-Element.prototype.animate = (() => ({ finished: Promise.resolve(), cancel() {}, commitStyles() {}, play() {}, pause() {} })) as unknown as Element["animate"]
+const animate = Element.prototype.animate
+const instantAnimate = (() => ({ finished: Promise.resolve(), cancel() {}, commitStyles() {}, play() {}, pause() {} })) as unknown as Element["animate"]
 
 const root = document.createElement("div")
 root.id = "app"
@@ -33,8 +34,19 @@ fake.runtimeAnswer = (message) => {
 const clipboard: string[] = []
 Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (text: string) => void clipboard.push(text) } })
 // The popup reads #app and paints as it loads.
-await import("../src/popup")
-await settle()
+Element.prototype.animate = instantAnimate
+try {
+  await import("../src/popup")
+  await settle()
+} finally {
+  Element.prototype.animate = animate
+}
+beforeAll(() => {
+  Element.prototype.animate = instantAnimate
+})
+afterAll(() => {
+  Element.prototype.animate = animate
+})
 
 /** The background's status push, which repaints the popup. */
 async function push() {
