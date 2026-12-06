@@ -91,7 +91,10 @@ export function loginFrameChain(chain: URL[]): boolean {
   if (chain.length < 2 || !trustedAuthEmbed(chain[0], chain[chain.length - 1])) return false
   // In the cross-site exception, every frame is one of the exact HTTPS
   // origins, even an intermediate frame on apple.com or icloud.com.
-  return chain.every((url) => url.protocol === "https:" && (url.origin === chain[0].origin || trustedAuthEmbed(chain[0], url)))
+  // Going outward, an iCloud ancestor can never return to the auth origin.
+  const firstParent = chain.findIndex((url) => url.origin !== chain[0].origin)
+  return firstParent >= 1 && chain.slice(0, firstParent).every((url) => url.protocol === "https:") &&
+    chain.slice(firstParent).every((url) => trustedAuthEmbed(chain[0], url))
 }
 
 function trustedAuthEmbed(frame: URL, top: URL): boolean {

@@ -46,8 +46,18 @@ describe("targetFor", () => {
   })
 
   test("a same-site subframe", async () => {
+    frames["1:3"] = { url: "https://auth.example.com/embed", documentId: "f", parentFrameId: 0 }
     const t = await targetFor(sender({ frameId: 3, url: "https://auth.example.com/embed", origin: "https://auth.example.com", documentId: "f" }))
     expect(t?.origin).toBe("https://auth.example.com")
+  })
+
+  test("same-site endpoints cannot hide an untrusted intermediate ancestor", async () => {
+    frames = {
+      "1:0": { url: "https://appstoreconnect.apple.com", documentId: "top-doc" },
+      "1:2": { url: "https://evil.com", documentId: "evil-doc", parentFrameId: 0 },
+      "1:3": { url: "https://idmsa.apple.com", documentId: "apple-doc", parentFrameId: 2 },
+    }
+    expect(await targetFor(sender({ frameId: 3, url: "https://idmsa.apple.com", origin: "https://idmsa.apple.com", documentId: "apple-doc" }))).toBeNull()
   })
 
   test("a cross-site subframe gets nothing", async () => {

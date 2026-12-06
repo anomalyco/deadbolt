@@ -83,6 +83,12 @@ unpacked in `chrome://extensions`.
   use the login frame's origin and exact document. Visibility is checked through
   every iframe before requesting values and again before delivery. The widget's
   username-to-password flow follows the user's Continue; it never auto-submits.
+  Submitted credentials keep the widget's credential site and origin for
+  checks, saves, username narrowing and learned flows, separately from the
+  verified top-page site for navigation, Never, save offers and rate limiting.
+  Thus an Apple widget can settle and offer a save on iCloud without granting
+  it permission to update an iCloud-only login: the engine's `find_owned`
+  check still requires ownership by the credential site.
 - **Taught forms (`save-recipe`).** Invoking `⌘⇧L` (`Ctrl+Shift+L`) or the
   context menu's "Fill with Deadbolt" and picking a login saves a value-free
   `autofill-recipe` (`<= 512` bytes) on that login for its exact origin and path

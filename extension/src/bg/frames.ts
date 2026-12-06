@@ -4,7 +4,7 @@
 
 import { toHex } from "../hex"
 import { cleanRoles, FIELD_ROLES, type Approved, type Box, type FieldRole, type FrameBoxes, type ToContent } from "../messages"
-import { fillableOrigin, loginFrame, loginFrameChain, sameSite, sameSiteChain, senderOrigin } from "./site"
+import { fillableOrigin, loginFrame, loginFrameChain, sameSiteChain, senderOrigin } from "./site"
 
 export interface FrameTarget {
   tabId: number
@@ -27,15 +27,8 @@ export async function targetFor(sender: chrome.runtime.MessageSender): Promise<F
   const frameId = sender.frameId ?? 0
   if (!sender.documentId) return null
   const target = { tabId, frameId, documentId: sender.documentId, origin: url.origin }
-  // The cross-site auth exception checks the entire ancestry even for
-  // callers that only report a form or capture a submitted value.
-  if (frameId !== 0) {
-    const top = await chrome.webNavigation.getFrame({ tabId, frameId: 0 }).catch(() => null)
-    if (!top?.url) return null
-    try {
-      if (!sameSite(url, new URL(top.url)) && !(await loginFrameTop(target))) return null
-    } catch { return null }
-  }
+  // Same-site endpoints cannot bless a third-party frame between them.
+  if (frameId !== 0 && !(await loginFrameTop(target))) return null
   return target
 }
 

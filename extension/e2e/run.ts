@@ -3902,12 +3902,12 @@ async function icloudLogins() {
   const auth = "https://idmsa.apple.com"
   // Fulfill locally at the real origins: exercise production trust predicates
   // without a .test alias, real Apple traffic, credentials or submissions.
-  await run.context.route(/^https?:\/\/(www\.icloud\.com|idmsa\.apple\.com|evil\.com)\//, async (route) => {
+  await run.context.route(/^https:\/\/(www\.icloud\.com|sub\.icloud\.com|idmsa\.apple\.com|evil\.example)\//, async (route) => {
     const url = new URL(route.request().url())
     if (url.origin === auth) return route.fulfill({ contentType: "text/html", body: APPLE_WIDGET.replace('autocomplete="off"', 'autocomplete="username webauthn"') })
     const mode = url.searchParams.get("mode")
     const widget = `${auth}/appleauth/auth/authorize/signin`
-    const src = mode === "middle" ? "https://evil.com/shell" : widget
+    const src = mode === "middle" ? "https://evil.example/shell" : widget
     const sandbox = mode === "sandbox" ? ' sandbox="allow-scripts allow-forms allow-same-origin"' : mode === "opaque" ? ' sandbox="allow-scripts allow-forms"' : ""
     const body = `<h1>iCloud</h1><iframe name="aid-auth-widget" src="${src}"${sandbox} style="width:640px;height:350px;border:0"></iframe>${mode === "cover" ? '<div style="position:fixed;inset:0;background:white;pointer-events:none"></div>' : ""}`
     await route.fulfill({ contentType: "text/html", body: `<!doctype html><body style="margin:40px;background:white">${body}</body>` })
@@ -3923,7 +3923,10 @@ async function icloudLogins() {
     const inner = await open()
     if (!inner) return
     await inner.click("#account_name_text_field")
-    const menu = await until("iCloud's inline menu opens", () => extensionFrame(page, "menu.html"), 15_000)
+    const menu = await until("iCloud's inline menu opens", async () => {
+      const f = extensionFrame(page, "menu.html")
+      return f && (await f.locator("button.row").count()) > 0 ? f : null
+    }, 15_000)
     if (!menu) return
     check(menu.parentFrame() === page.mainFrame(), "iCloud owns the Apple widget's inline menu")
     await settled(menu)
@@ -3942,16 +3945,25 @@ async function icloudLogins() {
     check((await fresh.inputValue("#password_text_field")) === "", "popup Fill skips iCloud's collapsed password")
     if (!p.isClosed()) await p.close()
 
-    for (const url of [`${top}/?mode=middle`, `${top}/?mode=sandbox`, `${top}/?mode=opaque`, `${top}/?mode=cover`, "https://evil.com/", "http://www.icloud.com/"]) {
+    // HTTP rejection is unit-tested: Chromium's static HSTS preload upgrades
+    // icloud.com, so an HTTP popup tab lookup would test no tab at all.
+    for (const url of [`${top}/?mode=middle`, `${top}/?mode=sandbox`, `${top}/?mode=opaque`, `${top}/?mode=cover`, "https://evil.example/", "https://sub.icloud.com/"]) {
       const denied = await open(url)
       if (!denied) continue
+      check(page.url() === url, `the denied frame test is on its intended top page: ${url}`)
+      // Coverage is checked at pick time; an untrusted or sandboxed ancestry
+      // must not open a menu at all, even on a real field click.
+      if (!url.includes("mode=cover")) {
+        await denied.click("#account_name_text_field")
+        await Bun.sleep(800)
+        check(!extensionFrame(page, "menu.html"), `untrusted widget opens no inline menu: ${url}`)
+      }
       const before = (await wants()).length
       const p = await popup(run, new URL(url).origin)
       const fill = p.locator("button", { hasText: "Fill" }).first()
-      if (await fill.isVisible()) {
-        await fill.click()
-        await until("the unsafe frame's popup Fill is refused", async () => p.isClosed() || await p.locator("#error").isVisible())
-      }
+      await fill.waitFor()
+      await fill.click()
+      await until("the unsafe frame's popup Fill is refused", async () => p.isClosed() || await p.locator("#error").isVisible())
       check((await wants()).length === before && (await denied.inputValue("#account_name_text_field")) === "", `iCloud widget refused: ${url}`)
       if (!p.isClosed()) await p.close()
     }

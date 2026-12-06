@@ -759,8 +759,10 @@ export class Autofill {
     if (next) {
       const top = await chrome.webNavigation.getFrame({ tabId, frameId: 0 }).catch(() => null)
       if (!top?.url || generation !== this.generation(tabId)) return
-      const page = new URL(top.url)
-      if (!fillableOrigin(page) || !loginFrame(new URL(next.origin), page)) return
+      try {
+        const page = new URL(top.url)
+        if (!fillableOrigin(page) || !loginFrame(new URL(next.origin), page)) return
+      } catch { return }
     }
     await this.flows.set(tabId, next ?? undefined)
   }

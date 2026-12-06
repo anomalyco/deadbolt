@@ -88,6 +88,7 @@ test.each([
   [AUTH, "http://shell.apple.com", TOP], [AUTH, "data:text/html,opaque", TOP],
   [AUTH, "https://shell.apple.com", TOP], [AUTH, "https://shell.icloud.com", TOP],
   [AUTH, TOP, "https://appstoreconnect.apple.com"],
+  [AUTH, TOP, AUTH, TOP],
   ["blob:https://idmsa.apple.com/widget", TOP], [AUTH, "blob:https://www.icloud.com/shell"],
   [AUTH, "blob:https://idmsa.apple.com/shell", TOP],
   ["https://envato.com", "https://themeforest.net"], ["https://twitter.com", "https://x.com"],

@@ -47,7 +47,7 @@ import { formsTargetFor, type FormsReport } from "./forms"
 import { menuFrameOf, newToken, sendToFrame, targetFor, topTarget, type FrameTarget } from "./frames"
 import { saltedKey } from "./salted-key"
 import { HostError, type VaultBackend } from "./backend"
-import { saveTitle, saveUrl, senderOrigin, siteOf, siteOfUrl } from "./site"
+import { fillableOrigin, loginFrame, saveTitle, saveUrl, senderOrigin, siteOf, siteOfUrl } from "./site"
 
 /** How long a submitted password is kept while the sign-in finishes. */
 export const CAPTURE_TTL_MS = 3 * 60_000
@@ -80,7 +80,10 @@ const MAX_USERNAME = 500
 const BADGE = "#f02e29"
 
 interface Capture {
+  /** Credential site: used for checks, saves, username narrowing and learned flows. */
   site: string
+  /** Verified top-page site: navigation, Never, offer UI and rate limiting. */
+  tabSite: string
   /**
    * Where the passwords were submitted, which a check and save go to: a
    * generated one is the daemon's for this origin only. Until one is, where
@@ -135,6 +138,8 @@ interface Ticket {
 
 interface Offer {
   offer: SaveOffer
+  /** A login offer keeps its credential origin to recheck the top-page relationship before saving. */
+  origin?: string
   ticket: Ticket
   save: () => Promise<{ created: boolean }>
   /** An update's other choice: the same as a new item ("Save as new"), and what's offered if the vault says it's another card. */
@@ -146,7 +151,16 @@ interface Offer {
   saving: boolean
 }
 
-type Pending = { offer: Omit<SaveOffer, "id">; save: Offer["save"]; fallback?: Pending; abort?: AbortController }
+type Pending = { offer: Omit<SaveOffer, "id">; origin?: string; save: Offer["save"]; fallback?: Pending; abort?: AbortController }
+
+/** The current top page still hosts this save; credential sharing alone never permits an embed. */
+function onSavePage(site: string, url: string | undefined, origin?: string): boolean {
+  if (!url) return false
+  try {
+    const top = new URL(url)
+    return fillableOrigin(top) && siteOf(top.hostname) === site && (!origin || loginFrame(new URL(origin), top))
+  } catch { return false }
+}
 
 /** What a check found to offer; `asked` says whether the host was asked at all. */
 type Decision = { asked: boolean; pending?: Pending }
@@ -482,7 +496,7 @@ export class Saver {
    * its capture would have been kept: nothing of it is offered, but the next
    * try's menu still narrows to it (see username).
    */
-  private failedNames = new Map<number, { site: string; username: string; until: number }>()
+  private failedNames = new Map<number, { site: string; tabSite: string; origin: string; username: string; until: number }>()
   /** Bumped by each settled page in a tab; a second look for an older one is dropped. */
   private rounds = new Map<number, number>()
 
@@ -525,9 +539,10 @@ export class Saver {
   }
 
   /** Nothing has moved the tab on since `t`, Deadbolt is unlocked, and the tab's top page is still on `site`. */
-  private async still(tabId: number, t: Ticket, site: string): Promise<boolean> {
+  private async still(tabId: number, t: Ticket, site: string, origin?: string): Promise<boolean> {
     if (!this.fresh(tabId, t)) return false
-    return (await this.topSite(tabId)) === site && this.fresh(tabId, t)
+    const frame = await chrome.webNavigation.getFrame({ tabId, frameId: 0 }).catch(() => null)
+    return onSavePage(site, frame?.url, origin) && this.fresh(tabId, t)
   }
 
   async capture(
@@ -536,25 +551,20 @@ export class Saver {
   ) {
     const tabId = sender.tab?.id
     if (tabId === undefined) return
-    // A worker that just woke for this capture has no record of the tab's page:
-    // take this one, so the same site's next move (an app's pushState) isn't
-    // taken for leaving it, and doesn't end the sign-in. Only the top page's
-    // own origin is the tab's page: a frame's says nothing of the page around
-    // it, and an unvalidated one could plant another site there for the page's
-    // own sign-in, so a frame's is taken below, once targetFor has checked it.
-    const initial = (sender.frameId ?? 0) === 0 ? senderOrigin(sender) : null
-    if (initial && !this.sites.has(tabId)) this.sites.set(tabId, siteOf(initial.hostname))
     const ticket = this.ticket(tabId)
     const target = await targetFor(sender)
     const page = senderOrigin(sender)
     if (!target || !page || !this.fresh(tabId, ticket)) return
     const site = siteOfUrl(target.origin)
-    if (!site) return
-    // A frame Deadbolt may fill is on the same site as the page around it
-    // (targetFor's sameSite) there: the tab is on that site.
-    if (!this.sites.has(tabId)) this.sites.set(tabId, site)
-    // Never for this site: what was typed isn't even kept.
-    if ((await neverSites()).includes(site) || !this.fresh(tabId, ticket)) return
+    const { target: top, url: topUrl } = await topTarget(tabId)
+    const tabSite = topUrl ? siteOf(topUrl.hostname) : null
+    if (!site || !top || !tabSite || !onSavePage(tabSite, topUrl?.href, target.origin) || !this.fresh(tabId, ticket)) return
+    // A worker woken by the widget seeds the tab from the verified top page,
+    // not from the credential site; iCloud's pushState must not end Apple's capture.
+    if (!this.sites.has(tabId)) this.sites.set(tabId, tabSite)
+    const never = await neverSites()
+    if (!this.fresh(tabId, ticket)) return
+    if (never.includes(site) || never.includes(tabSite)) return this.dropCapture(tabId)
     const username = typeof raw.username === "string" && raw.username.length <= MAX_USERNAME ? raw.username.trim() || undefined : undefined
     const password = clip(raw.password, MAX_PASSWORD)
     const generated = clip(raw.generated, 64)
@@ -562,7 +572,7 @@ export class Saver {
     const fresh = newPassword || generated ? { newPassword, generated } : undefined
     const now = this.now()
     const prev = this.captures.get(tabId)
-    const same = prev && prev.site === site && prev.until > now ? prev : undefined
+    const same = prev && prev.site === site && prev.tabSite === tabSite && prev.until > now ? prev : undefined
     const held = same && (same.password || newSecret(same)) ? same : undefined
     const kind = typeof raw.kind === "string" ? (raw.kind as SurfaceKind) : undefined
     const here = { origin: target.origin, title: saveTitle(raw.title, site), url: saveUrl(page) }
@@ -574,7 +584,7 @@ export class Saver {
       secrets: Array.isArray(raw.roles) ? SECRET_ROLES.filter((r) => (raw.roles as unknown[]).includes(r)) : [],
     }
     const usernameFrom = { usernameOrigin: target.origin, usernameStep: sender.frameId === 0 && (kind === "login" || kind === "signup") }
-    const base = { site, ...here, since: now, until: now + this.ttl.capture, failed: false, ...submitted }
+    const base = { site, tabSite, ...here, since: now, until: now + this.ttl.capture, failed: false, ...submitted }
     if (!password && !fresh) {
       if (!username) return
       // A username on its own. With a password held, it joins only one from
@@ -644,7 +654,7 @@ export class Saver {
   /** The sign-in `c` failed: nothing of it is offered; only its username is kept, for the menu. */
   private dropFailed(tabId: number, c: Capture) {
     this.dropCapture(tabId)
-    if (c.username) this.failedNames.set(tabId, { site: c.site, username: c.username, until: c.until })
+    if (c.username) this.failedNames.set(tabId, { site: c.site, tabSite: c.tabSite, origin: c.origin, username: c.username, until: c.until })
   }
 
   /** A code step or captcha: keep the capture a while longer, up to the held cap. */
@@ -697,7 +707,10 @@ export class Saver {
     this.rounds.set(tabId, round)
     const target = await targetFor(sender)
     const c = this.captures.get(tabId)
-    if (!target || !c || !this.fresh(tabId, ticket) || siteOfUrl(target.origin) !== c.site) return
+    if (!target || !c || !this.fresh(tabId, ticket) || !onSavePage(c.tabSite, target.origin, c.origin)) return
+    const never = await neverSites()
+    if (this.captures.get(tabId) !== c || !this.fresh(tabId, ticket)) return
+    if (never.includes(c.site) || never.includes(c.tabSite)) return this.dropCapture(tabId)
     // A username on its own is the first step of a sign-in, not its end:
     // nothing to judge (and no "failed" to keep) until a password comes.
     if (!c.password && !newSecret(c)) return
@@ -714,15 +727,16 @@ export class Saver {
     this.signedIn?.(tabId, c.site)
     this.dropCapture(tabId)
     if (c.until <= this.now()) return
-    if ((await neverSites()).includes(c.site)) return
-    if (c.username && !newSecret(c) && (await this.heldBack(c.site, c.username))) return
+    const neverNow = await neverSites()
+    if (neverNow.includes(c.site) || neverNow.includes(c.tabSite)) return
+    if (c.username && !newSecret(c) && (await this.heldBack(c.tabSite, c.username))) return
     const decided = await this.decide(c).catch((): Decision => ({ asked: true }))
     // The page may be watching for the popup: a finished check uses up the
     // site's turn whether or not there's anything to offer. Only a confirmed
     // sign-in may open the popup, so only its check takes the turn.
-    const turn = decided.asked && outcome === "confirmed" ? await this.openTurn(c.site).catch(() => false) : false
-    if (!decided.pending || !(await this.still(tabId, ticket, c.site))) return
-    if (await this.heldBack(c.site, decided.pending.offer.username)) return
+    const turn = decided.asked && outcome === "confirmed" ? await this.openTurn(c.tabSite).catch(() => false) : false
+    if (!decided.pending || !(await this.still(tabId, ticket, c.tabSite, c.origin))) return
+    if (await this.heldBack(c.tabSite, decided.pending.offer.username)) return
     await this.publish(tabId, ticket, decided.pending, turn, target)
   }
 
@@ -967,7 +981,7 @@ export class Saver {
     if (check.status === "same") return undefined
     const ref = check.status === "update" ? check.matches[0] : undefined
     const entry = { title: c.title, url: c.url, username, ...secret }
-    return { offer: { site: c.site, username, update: !!ref }, save: () => this.host.send({ type: "save", origin: c.origin, ref, entry }) }
+    return { offer: { site: c.tabSite, username, update: !!ref }, origin: c.origin, save: () => this.host.send({ type: "save", origin: c.origin, ref, entry }) }
   }
 
   /**
@@ -997,7 +1011,7 @@ export class Saver {
     if (!target) return undefined
     const { ref, username } = target
     const entry = { title: c.title, url: c.url, username, ...next }
-    return { offer: { site: c.site, username: username || c.site, update: true }, save: () => this.host.send({ type: "save", origin: c.origin, ref, entry }) }
+    return { offer: { site: c.tabSite, username: username || c.site, update: true }, origin: c.origin, save: () => this.host.send({ type: "save", origin: c.origin, ref, entry }) }
   }
 
   /**
@@ -1009,7 +1023,7 @@ export class Saver {
     this.dropOffer(tabId)
     const id = newToken()
     const timer = setTimeout(() => this.dropOffer(tabId, id), this.ttl.offer)
-    this.offers.set(tabId, { offer: { ...pending.offer, id }, ticket, save: pending.save, fallback: pending.fallback, abort: pending.abort, timer, saving: false })
+    this.offers.set(tabId, { offer: { ...pending.offer, id }, origin: pending.origin, ticket, save: pending.save, fallback: pending.fallback, abort: pending.abort, timer, saving: false })
     this.badge(tabId, "1")
     if (!turn) return
     const current = () => this.offers.get(tabId)?.offer.id === id
@@ -1223,7 +1237,7 @@ export class Saver {
     const asNew = choice === "new"
     if (asNew && !o.fallback) return expired()
     o.saving = true
-    if (!(await this.still(tabId, o.ticket, o.offer.site)) || this.offers.get(tabId) !== o) {
+    if (!(await this.still(tabId, o.ticket, o.offer.site, o.origin)) || this.offers.get(tabId) !== o) {
       this.dropOffer(tabId, id)
       return expired()
     }
@@ -1277,10 +1291,13 @@ export class Saver {
     const byHand = !!transition && BY_HAND.has(transition)
     if (this.sites.get(tabId) !== site || byHand) this.moveOn(tabId)
     this.sites.set(tabId, site)
-    if (this.captures.get(tabId)?.site !== site || byHand) this.dropCapture(tabId)
+    const capture = this.captures.get(tabId)
+    if (capture && (byHand || !onSavePage(capture.tabSite, url, capture.origin))) this.dropCapture(tabId)
     if (this.formCaptures.get(tabId)?.site !== site || byHand) this.dropFormCapture(tabId)
-    if (this.failedNames.get(tabId)?.site !== site || byHand) this.failedNames.delete(tabId)
-    if (this.offers.get(tabId)?.offer.site !== site || byHand) this.dropOffer(tabId)
+    const failed = this.failedNames.get(tabId)
+    if (failed && (byHand || !onSavePage(failed.tabSite, url, failed.origin))) this.failedNames.delete(tabId)
+    const offer = this.offers.get(tabId)
+    if (offer && (byHand || !onSavePage(offer.offer.site, url, offer.origin))) this.dropOffer(tabId)
   }
 
   forgetTab(tabId: number) {

@@ -25,6 +25,127 @@ const signIn = async (username: string, password: string) => {
 
 const requests = (type: string) => host.requests.filter((r) => r.type === type)
 
+describe("iCloud embedded Apple saves", () => {
+  const top = "https://www.icloud.com"
+  const auth = "https://idmsa.apple.com"
+  const apple = () => pageSender({ frameId: 3, url: `${auth}/signin`, origin: auth, documentId: "apple-doc" })
+  const cloud = () => pageSender({ url: `${top}/`, origin: top })
+  const capture = () => saver.capture(apple(), { username: "new@example.com", password: "new-password", kind: "login", submission: 1 })
+  beforeEach(() => {
+    fake.frames = {
+      "1:0": { url: `${top}/`, documentId: "top-doc", parentFrameId: -1 },
+      "1:3": { url: `${auth}/signin`, documentId: "apple-doc", parentFrameId: 0 },
+    }
+  })
+
+  test("a cold capture survives iCloud pushState, settles as Apple, and saves on its credential origin", async () => {
+    const signedIn: unknown[] = []
+    saver.signedIn = (tab, site) => { signedIn.push([tab, site]) }
+    await capture()
+    saver.navigated(1, `${top}/home`)
+    expect(saver.username(1, "apple.com")).toBe("new@example.com")
+    expect(saver.username(1, "icloud.com")).toBeUndefined()
+    const held = hold("check")
+    const settling = saver.settled(cloud())
+    await waitFor(() => held.length === 1)
+    saver.navigated(1, `${top}/mail`)
+    held.shift()!()
+    await settling
+    expect(signedIn).toEqual([[1, "apple.com"]])
+    expect(saver.username(1, "apple.com")).toBeUndefined()
+    expect(requests("check")).toMatchObject([{ origin: auth }])
+    expect(saver.pending(1)).toMatchObject({ site: "icloud.com", username: "new@example.com" })
+    expect(fake.session["opened:icloud.com"]).toBeNumber()
+    expect(fake.session["opened:apple.com"]).toBeUndefined()
+    expect(await saver.choose(1, saver.pending(1)!.id, "save")).toMatchObject({ ok: true })
+    expect(requests("save")).toMatchObject([{ origin: auth, entry: { url: `${auth}/signin`, password: "new-password" } }])
+    expect(saver.busy()).toBe(false)
+  })
+
+  test("an already-saved password settles and immediately stops blocking reloads", async () => {
+    await saver.capture(apple(), { username: "admin", password: "hunter2" })
+    expect(saver.busy()).toBe(true)
+    await saver.settled(cloud())
+    expect(saver.pending(1)).toBeUndefined()
+    expect(saver.busy()).toBe(false)
+  })
+
+  test.each(["icloud.com", "apple.com"])("Never for %s prevents capturing and offering", async (site) => {
+    fake.local[NEVER_KEY] = [site]
+    await capture()
+    expect(saver.busy()).toBe(false)
+    await saver.settled(cloud())
+    expect(host.requests).toEqual([])
+    expect(saver.pending(1)).toBeUndefined()
+  })
+
+  test.each(["icloud.com", "apple.com"])("Never for %s set after capture drops the password on settle", async (site) => {
+    await capture()
+    fake.local[NEVER_KEY] = [site]
+    await saver.settled(cloud())
+    expect(saver.busy()).toBe(false)
+    expect(host.requests).toEqual([])
+  })
+
+  test("Never on the offer applies to the top site's popup setting", async () => {
+    await capture()
+    await saver.settled(cloud())
+    expect(await saver.choose(1, saver.pending(1)!.id, "never")).toMatchObject({ ok: true })
+    expect(await saver.savingOff(1)).toBe("icloud.com")
+    expect(fake.local[NEVER_KEY]).toEqual(["icloud.com"])
+    expect(saver.busy()).toBe(false)
+  })
+
+  test.each(["https://sub.icloud.com", "http://www.icloud.com", "https://evil.example"])("navigation to %s drops the capture and its username", async (url) => {
+    await capture()
+    saver.navigated(1, url)
+    expect(saver.busy()).toBe(false)
+    expect(saver.username(1, "apple.com")).toBeUndefined()
+  })
+
+  test("a pending offer checks the top page's trust again before saving", async () => {
+    await capture()
+    await saver.settled(cloud())
+    const id = saver.pending(1)!.id
+    fake.frames["1:0"].url = "https://sub.icloud.com"
+    expect(await saver.choose(1, id, "save")).toMatchObject({ ok: false, gone: true })
+    expect(requests("save")).toEqual([])
+    expect(saver.busy()).toBe(false)
+  })
+
+  test("a failed username survives iCloud pushState but not an untrusted iCloud host", async () => {
+    await capture()
+    saver.failed(apple(), 1)
+    saver.navigated(1, `${top}/home`)
+    expect(saver.username(1, "apple.com")).toBe("new@example.com")
+    saver.navigated(1, "https://sub.icloud.com/")
+    expect(saver.username(1, "apple.com")).toBeUndefined()
+    expect(saver.busy()).toBe(false)
+  })
+
+  test("an in-flight check cannot publish after the top page leaves the trusted hosts", async () => {
+    const held = hold("check")
+    await capture()
+    const settling = saver.settled(cloud())
+    await waitFor(() => held.length === 1)
+    fake.frames["1:0"].url = "https://sub.icloud.com/"
+    saver.navigated(1, "https://sub.icloud.com/")
+    held.shift()!()
+    await settling
+    expect(saver.pending(1)).toBeUndefined()
+    expect(saver.busy()).toBe(false)
+  })
+
+  test("same-site Apple endpoints around a hostile ancestor cannot capture a password", async () => {
+    fake.frames["1:0"].url = "https://appstoreconnect.apple.com/"
+    fake.frames["1:2"] = { url: "https://evil.example/", documentId: "evil-doc", parentFrameId: 0 }
+    fake.frames["1:3"].parentFrameId = 2
+    await capture()
+    expect(saver.busy()).toBe(false)
+    expect(saver.username(1, "apple.com")).toBeUndefined()
+  })
+})
+
 /** Where offers showed by themselves: the save surface in a tab's page, or the popup over a window. */
 const shown = () => [...fake.delivered.filter((d) => d.message.type === "db:surface").map((d) => `page:${d.tabId}`), ...fake.popups.map((w) => `popup:${w}`)]
 
@@ -422,6 +543,7 @@ describe("new passwords", () => {
     for (const [sender, step] of steps) {
       host.requests.length = 0
       fake.frames["1:0"] = { url: "https://www.example.com/", documentId: "top" }
+      fake.frames["1:2"] = { url: "https://id.example.com/frame", documentId: "f", parentFrameId: 0 }
       await saver.capture(sender, step)
       await saver.capture(on("https://accounts.example.com/signup", "a"), { generated: "g7", title: "Sign up", kind: "signup", roles: ["new-password"], submission: 1 })
       fake.frames["1:0"] = HOME
@@ -431,6 +553,7 @@ describe("new passwords", () => {
     // Nor to a password in a frame.
     fake.frames["1:0"] = { url: "https://id.example.com/start", documentId: "id-doc" }
     await saver.capture(on("https://id.example.com/start", "id-doc"), { username: "new@example.com", title: "", kind: "login", roles: ["email"], submission: 1 })
+    fake.frames["1:2"] = { url: "https://accounts.example.com/pw", documentId: "f2", parentFrameId: 0 }
     await saver.capture(pageSender({ url: "https://accounts.example.com/pw", origin: "https://accounts.example.com", documentId: "f2", frameId: 2 }), { password: "framed", title: "", kind: "login", roles: ["password"], submission: 1 })
     fake.frames["1:0"] = HOME
     await saver.settled(pageSender(HOME))
