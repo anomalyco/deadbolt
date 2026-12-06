@@ -192,7 +192,7 @@ fn page(s: &App, k: &Kit, item: &ItemInfo, full: Option<&ItemInfo>) -> Vec<El> {
         .gap(14.0)
         .items_start()
         .pb(24.0)
-        .child(crate::vault::glyph_tile(k, &item.kind, 44.0, 11.0).mt(2.0))
+        .child(crate::view::brand::item_tile(k, full.unwrap_or(item), 44.0, 11.0).mt(2.0))
         .child(titles);
     let mut out = vec![head];
     if let Some(delete) = s.edit.delete.as_ref().filter(|d| d.id == item.id) {

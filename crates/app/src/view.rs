@@ -7,6 +7,7 @@
 //! a click) replaces the item's title and fields at once. Nothing animates on
 //! first paint, and reduced motion keeps only fades (Rune's runtime does both).
 
+pub(crate) mod brand;
 pub(crate) mod keycap;
 mod notice;
 pub(crate) mod theme;

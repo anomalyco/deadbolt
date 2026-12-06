@@ -303,7 +303,20 @@ fn empty(k: &Kit, key: &str, title: &str, body: &str) -> El {
         )
 }
 
-/// Row `i`: the kind's glyph, the label over the detail, and ⌘1–⌘9 on the
+/// A row's 16 pt icon: the mark of the site its name gives, else its kind's
+/// glyph. Rows carry no fields, so only the name can say (`github.com`,
+/// `GitHub`).
+fn row_icon(k: &Kit, item: &ItemInfo, on: bool) -> El {
+    let ink = if on { k.c.icon_base } else { k.c.icon_muted };
+    match crate::view::brand::for_item(&item.label, None) {
+        Some(brand) => icon(brand.icon, 16.0)
+            .key("icon")
+            .color(crate::view::brand::ink(brand, k.c.bg_base, ink)),
+        None => icon(kind_icon(&item.kind), 16.0).key("icon").color(ink),
+    }
+}
+
+/// Row `i`: the kind's glyph (or its site's mark), the label over the detail, and ⌘1–⌘9 on the
 /// selected one of the first nine. Rows take no focus: the keys stay with
 /// the search, and a press selects while the search keeps focus.
 fn list_row(
@@ -371,11 +384,7 @@ fn list_row(
                 .fill(k.c.pressed)
                 .transition(instant())
         }))
-        .child(icon(kind_icon(&item.kind), 16.0).key("icon").color(if on {
-            k.c.icon_base
-        } else {
-            k.c.icon_muted
-        }))
+        .child(row_icon(k, item, on))
         .child(lines)
         .children(crate::health::view::row_dot(k, risk))
         .children((i < 9 && on).then(|| {
