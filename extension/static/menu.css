@@ -611,11 +611,11 @@ body.save .surface:not(.folded) {
 }
 
 .offer {
+  max-width: var(--offer-max, 360px);
   position: absolute;
   top: 0;
   right: 0;
   width: max-content;
-  max-width: 360px;
   display: flex;
   flex-direction: column;
   align-items: flex-end;
@@ -660,6 +660,7 @@ body.save .surface:not(.folded) {
 }
 
 .offer-more {
+  max-width: 100%;
   display: flex;
   flex-direction: column;
   align-items: flex-end;
@@ -668,7 +669,7 @@ body.save .surface:not(.folded) {
 }
 
 .offer-user {
-  max-width: 320px;
+  max-width: min(320px, 100%);
   font-size: 11.5px;
   line-height: 14px;
   color: var(--text-faint);
@@ -678,7 +679,7 @@ body.save .surface:not(.folded) {
 }
 
 .offer-change {
-  max-width: 320px;
+  max-width: min(320px, 100%);
   font-size: 11.5px;
   line-height: 14px;
   color: var(--muted);
@@ -700,6 +701,8 @@ body.save .surface:not(.folded) {
 }
 
 .offer-actions {
+  justify-content: flex-end;
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   gap: 10px;

@@ -1,3 +1,5 @@
+import { emailTileId, chooserHit } from "./content/chooser"
+import { isChooserPage, isSignInPage, providerForPage } from "./signin"
 // Content script, in every frame of http(s) pages: finds login forms, opens
 // the inline menu on their fields, applies fills, and hands what the user
 // submitted to the background so it can offer to save it. Scheduling and
@@ -138,6 +140,7 @@ let scannedRoots: Array<Document | ShadowRoot> = [document]
 /** The sign-in signal the background last heard of here, and when it may hear the same one again (it asked to). */
 let signalSent = ""
 let signalRetryAt = Infinity
+let retryTimer: ReturnType<typeof setTimeout> | undefined
 
 /**
  * Asks the background about a corner offer and a provider chain's next step
@@ -147,6 +150,7 @@ let signalRetryAt = Infinity
  * background answers "retry" when it couldn't decide yet (locked, busy).
  */
 function askAboutSignIn() {
+  if (!isTop || !offerSignIn || document.hidden || !document.body) return
   const chain = chainActive()
   if (chain) void send({ type: "db:provider-check" })
   const signal = signInSignal(state, provider, scannedRoots)
@@ -155,7 +159,11 @@ function askAboutSignIn() {
   signalSent = signal
   signalRetryAt = Infinity
   void send<string>({ type: "db:signin-check", signal, ...(provider ? { provider: true } : {}) }).then((reply) => {
-    if (reply === "retry" && signalSent === signal) signalRetryAt = Date.now() + RETRY_SIGNAL_MS
+    if (reply === "retry" && signalSent === signal) {
+      signalRetryAt = Date.now() + RETRY_SIGNAL_MS
+      clearTimeout(retryTimer)
+      retryTimer = setTimeout(askAboutSignIn, RETRY_SIGNAL_MS)
+    }
   })
   if (!chain) void send({ type: "db:provider-check" })
 }
@@ -275,11 +283,23 @@ chrome.runtime.onMessage.addListener((message: ToContent, _sender, respond) => {
     if (!isTop || !offerSignIn) return void respond(null)
     return void respond(authReport(state, message.fresh === true))
   }
+  if (message?.type === "db:signin-retry") {
+    clearTimeout(retryTimer)
+    signalRetryAt = 0
+    askAboutSignIn()
+    return void respond(true)
+  }
   if (message?.type === "db:signin-go") {
-    const action = isTop && offerSignIn ? takeSignInAction(message.action, state) : null
-    respond(!!action)
+    const action = isTop && offerSignIn ? takeSignInAction(message.action, state, message.account) : null
+    respond(action ? action.kind : false)
     // Answer before a navigation unloads the asking document.
-    if (action) setTimeout(() => "element" in action ? action.element.click() : void report(true), 0)
+    if (action) setTimeout(() => {
+      if (action.kind === "form") void report(true)
+      else {
+        if (action.kind === "tile") markSubmitted(true)
+        action.element.click()
+      }
+    }, 0)
     return
   }
   if (message?.type === "db:signin-submit") {
@@ -357,6 +377,7 @@ function start() {
   window.setInterval(() => {
     if (location.href !== lastUrl) scheduleScan()
   }, 1000)
+  window.addEventListener("pagehide", () => clearTimeout(retryTimer))
   document.addEventListener("visibilitychange", scheduleScan)
   // A frame can be scanned before the page above has given it its size: its
   // fields aren't drawn yet, and nothing in it changes when they are.
@@ -622,6 +643,12 @@ const SUBMITS = 'button:not([type]), button[type="submit"], input[type="submit"]
 function onClick(event: MouseEvent) {
   if (!event.isTrusted) return
   let node = realTarget(event) as Element | null
+  const p = isTop && providerForPage(location.href)
+  if (p && isChooserPage(p, location.href) && isSignInPage(p, location.href)) {
+    const tile = node?.closest('[data-identifier], [data-email], [data-test-id*="@"]')
+    const account = tile && emailTileId(tile)
+    if (tile && account && chooserHit(tile)) void send({ type: "db:sso-account", account })
+  }
   if (formFields.length || (isTop && cardFrames)) {
     const click = formsSubmitClick(node)
     if (click) formsSubmitted(click.form, click.control)

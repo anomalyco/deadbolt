@@ -30,12 +30,14 @@ export interface FillHost {
 /** The fields the last fill in this document wrote, and whether the user submitted since. */
 let lastFilled: HTMLInputElement[] = []
 let submittedSinceFill = false
+let chooserSubmitted = false
 /** When the user last clicked a submit control or pressed Enter in a field themselves (content.ts). */
 let submitGestureAt = -Infinity
 
 export function resetFillState() {
   lastFilled = []
   submittedSinceFill = false
+  chooserSubmitted = false
 }
 
 export function formsStateOf(state: PageState): FormsState {
@@ -79,6 +81,7 @@ export async function applyFill(h: FillHost, message: Extract<ToContent, { type:
   if (filled.includes("new-password") && message.values.newPassword && typeof message.generated === "string")
     rememberGenerated(message.generated, message.values.newPassword)
   if (filled.length) {
+    chooserSubmitted = false
     lastFilled = written
     submittedSinceFill = false
     // A pick's (or the popup's) fill lights the fields it wrote, once.
@@ -121,7 +124,8 @@ export async function applyFormsFill(h: FillHost, message: Extract<ToContent, { 
   return { filled }
 }
 
-export function markSubmitted() {
+export function markSubmitted(chooser = false) {
+  if (chooser) chooserSubmitted = true
   if (lastFilled.length) submittedSinceFill = true
 }
 
@@ -137,6 +141,7 @@ export function noteSubmitGesture() {
  * document.
  */
 export function stepped(state: PageState): boolean {
+  if (chooserSubmitted) return true
   if (!lastFilled.length) return false
   if (submittedSinceFill) return true
   // The filled fields going away counts only right after the user's own

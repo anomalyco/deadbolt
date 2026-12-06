@@ -1,10 +1,11 @@
-import { authState, exactSignInOrigin, SIGNED_IN_MS, SIGNIN_SETTING, signInOn, type AuthReport } from "../auth-state"
-import { provider as providerOf, providerOrigins, savedAtProvider } from "../signin"
+import { authState, SIGNED_IN_MS, SIGNIN_SETTING, signInOn, type AuthReport } from "../auth-state"
+import { provider as providerOf, providerOrigins, providerForPage, savedAtProvider, savedForSignInOrigin } from "../signin"
+import { Unlocker, type PendingUnlock } from "./unlock"
 import type { ProviderChain } from "./provider-chain"
-import type { MenuLoadReply, PickReply, SignInReply } from "../messages"
+import type { MenuLoadReply, PickReply, SignInReply, UnlockReply } from "../messages"
 import type { Account } from "../protocol"
-import { Autofill, oneRowEach, resizeMessage } from "./autofill"
-import type { VaultBackend } from "./backend"
+import { Autofill, fillError, oneRowEach, resizeMessage } from "./autofill"
+import { HostError, type VaultBackend } from "./backend"
 import { menuFrameOf, sendToFrame, targetFor, topTarget, type FrameTarget } from "./frames"
 import { pageOf } from "./pages"
 import { hostHash } from "./site-icons"
@@ -20,6 +21,8 @@ interface Offer extends FrameTarget {
   menuDocumentId?: string
   picked?: boolean
   cancelled?: boolean
+  locked?: boolean
+  resuming?: Promise<void>
 }
 interface Memory {
   signedIn?: number
@@ -50,13 +53,40 @@ export class UniversalSignIn {
    */
   private offered = new Map<number, string>()
   private on?: Promise<boolean>
+  private waitingTabs = new Map<number, FrameTarget>()
+  private lockedShown = new Set<string>()
+  readonly unlocker: Unlocker
   constructor(private host: VaultBackend, private autofill: Autofill, private occupied: (tab: number) => boolean, private providers: ProviderChain) {
-    host.onChange((status) => { this.lists.clear(); this.nothing.clear(); if (status.state !== "ready") void this.closeAll() })
+    host.onChange((status) => {
+      this.lists.clear()
+      this.nothing.clear()
+      if (status.state !== "ready") {
+        for (const [token, o] of this.offers) {
+          if (o.locked && (status.state === "locked" || this.unlocker.waiting(token))) continue
+          if (!o.picked && !o.cancelled) {
+            this.offered.delete(o.tabId)
+            if (o.locked) this.lockedShown.delete(siteOf(new URL(o.origin).hostname)!)
+          }
+          o.cancelled = true
+          this.providers.stop(o.tabId)
+          this.offers.delete(token)
+          void sendToFrame(o, { type: "db:close-menu", token })
+        }
+        return
+      }
+      this.lockedShown.clear()
+      for (const target of this.waitingTabs.values()) void sendToFrame(target, { type: "db:signin-retry" })
+      this.waitingTabs.clear()
+      for (const [token, o] of this.offers) if (o.locked) void this.resumeUnlock({ token, tabId: o.tabId, at: Date.now() })
+    })
+    // Refresh the offer before Unlocker resumes the menu that requested focus.
+    this.unlocker = new Unlocker(host, (p) => this.resumeUnlock(p, true))
     chrome.storage.onChanged?.addListener((changes, area) => {
       if (area !== "local" || !(SIGNIN_SETTING in changes)) return
       this.on = undefined
       if (!signInOn(changes[SIGNIN_SETTING].newValue)) {
         this.offered.clear()
+        this.lockedShown.clear()
         void this.closeAll()
       }
     })
@@ -134,7 +164,7 @@ export class UniversalSignIn {
     const cached = this.lists.get(origin)
     if (!fresh && cached && (!cached.accounts.length || Date.now() - cached.at < 5000)) return cached.accounts
     const list = await this.host.send({ type: "list", origin })
-    const accounts = list.accounts.filter((a) => (a.hasPassword || a.signIn) && a.urls.some((u) => exactSignInOrigin(u, origin)))
+    const accounts = list.accounts.filter((a) => (a.hasPassword || a.signIn) && a.urls.some((u) => savedForSignInOrigin(u, origin)))
     if (this.lists.size >= 100) this.lists.delete(this.lists.keys().next().value!)
     this.lists.set(origin, { at: Date.now(), accounts })
     return accounts
@@ -188,8 +218,8 @@ export class UniversalSignIn {
   }
   /** Picks on their way (a fresh probe, a chain or a sign-in started): a reload waits for them (bg/reload.ts). */
   private picking = 0
-  /** Whether an offer waits on the user, or a pick is in flight: a reload waits for it (bg/reload.ts). */
-  busy(): boolean { return this.offers.size > 0 || this.picking > 0 }
+  /** Only a pick or unlock prompt holds reload; passive offers close before it. */
+  busy(): boolean { return this.picking > 0 || this.unlocker.waiting() }
   /** Runs `work` counted as a pick on its way. */
   private async duringPick<T>(work: () => Promise<T>): Promise<T> {
     this.picking++
@@ -231,7 +261,13 @@ export class UniversalSignIn {
     // Cheapest first. An open offer stays until navigation, pick, dismissal,
     // lock or the setting going off; it is never re-probed, and its page load gets no other.
     if (this.open(target.tabId) || this.offered.get(target.tabId) === key) return
-    if (this.checking.has(target.tabId) || this.host.status.state !== "ready" || this.occupied(target.tabId) || this.providers.active(target.tabId)) return "retry"
+    if (this.checking.has(target.tabId) || this.occupied(target.tabId) || this.providers.active(target.tabId)) return "retry"
+    if (this.host.status.state !== "ready") {
+      if (this.waitingTabs.size >= 100) this.waitingTabs.delete(this.waitingTabs.keys().next().value!)
+      this.waitingTabs.set(target.tabId, target)
+      await this.offerLocked(target, page)
+      return "retry"
+    }
     this.checking.add(target.tabId)
     try {
       if (!await this.enabled() || this.quiet(await this.memory(target.origin))) return
@@ -327,6 +363,76 @@ export class UniversalSignIn {
     void this.closeTab(tabId)
   }
 
+  async popupProviderAccounts(tabId: number, origin: string, own: Account[]): Promise<Account[]> {
+    if (this.host.status.state !== "ready" || !(await this.enabled())) return []
+    const target = (await topTarget(tabId)).target
+    if (!target || target.origin !== origin) return []
+    const facts = await this.probe(target, true)
+    if (!facts || authState(facts) !== "signed-out") return []
+    return this.providerAccounts(await this.allowedProviders(origin, facts.providers), own, origin, true)
+  }
+
+  async popupSignIn(tabId: number, ref: string): Promise<PickReply> {
+    const target = (await topTarget(tabId)).target
+    if (!target) return { ok: false, message: "This sign-in isn't available here." }
+    const listed = await this.autofill.list(target.origin, true).catch((err: HostError) => err)
+    if (listed instanceof Error) return { ok: false, message: fillError(listed) }
+    const own = listed.accounts
+    const extra = own.some((a) => a.ref === ref) ? [] : await this.popupProviderAccounts(tabId, target.origin, own)
+    const account = [...own, ...extra].find((a) => a.ref === ref)
+    return account ? this.autofill.popupSignIn(tabId, account, !own.some((a) => a.ref === ref)) : { ok: false, message: "That login isn't here anymore." }
+  }
+
+  private async offerLocked(target: FrameTarget, page: string) {
+    const site = siteOf(new URL(target.origin).hostname)
+    if (!site || this.lockedShown.has(site) || this.host.status.state !== "locked" || !this.host.capabilities.includes("unlock-prompt") || !await this.enabled() || this.quiet(await this.memory(target.origin))) return
+    this.checking.add(target.tabId)
+    try {
+      const facts = await this.probe(target)
+      const provider = !!providerForPage(target.origin)
+      if (!facts?.action || authState(facts) !== "signed-out" || !(facts.loginRoute || provider) || !(facts.loginForm || facts.providers?.length || provider)) return
+      if (this.host.status.state !== "locked" || !await this.enabled() || this.open(target.tabId) || this.lockedShown.has(site)) return
+      if (this.lockedShown.size >= 100) this.lockedShown.delete(this.lockedShown.values().next().value!)
+      this.lockedShown.add(site)
+      const token = crypto.randomUUID()
+      const key = offerKey(target.documentId, page)
+      this.offers.set(token, { ...target, page, at: Date.now(), accounts: [], providers: cleanProviders(facts.providers), locked: true })
+      this.remembered(target.tabId, key)
+      if (!await sendToFrame(target, { type: "db:signin-offer", token })) {
+        this.offers.delete(token)
+        if (this.offered.get(target.tabId) === key) this.offered.delete(target.tabId)
+        this.lockedShown.delete(site)
+      } else if (!this.offers.has(token)) {
+        await sendToFrame(target, { type: "db:close-menu", token })
+      }
+    } finally { this.checking.delete(target.tabId) }
+  }
+
+  async menuUnlock(token: string, sender: chrome.runtime.MessageSender): Promise<UnlockReply> {
+    const o = await this.token(token, sender)
+    if (!o?.locked || o.picked) return { ok: false, message: "This menu has expired." }
+    o.at = Date.now()
+    if (this.host.status.state !== "ready") return this.unlocker.prompt({ tabId: o.tabId, token })
+    await this.resumeUnlock({ tabId: o.tabId, token, at: Date.now() }, true)
+    return { ok: true, app: false }
+  }
+
+  private async resumeUnlock(p: PendingUnlock, focus = false): Promise<void> {
+    const o = this.offers.get(p.token)
+    if (!o?.locked || o.cancelled || o.tabId !== p.tabId) return
+    if (!o.resuming) o.resuming = (async () => {
+      if (!await this.renew(o)) { await this.closeTab(o.tabId); return }
+      if (this.offers.get(p.token) !== o || o.cancelled || this.host.status.state !== "ready") return
+      o.locked = false
+      await chrome.runtime.sendMessage({ type: "db:menu-refresh", token: p.token }).catch(() => {})
+    })()
+    try {
+      await o.resuming
+      if (focus && this.offers.get(p.token) === o && !o.locked && !o.cancelled && this.host.status.state === "ready")
+        await sendToFrame(o, { type: "db:menu-resumed", token: p.token })
+    } finally { o.resuming = undefined }
+  }
+
   owns(token: string) { return this.offers.has(token) }
   private async token(token: string, sender: chrome.runtime.MessageSender, parent?: string) {
     const o = this.offers.get(token)
@@ -338,7 +444,7 @@ export class UniversalSignIn {
     if (o.menuDocumentId !== sender.documentId) return null
     // Out of time and not yet picked: renewed quietly while the page still
     // qualifies, else the offer goes. It never says it expired.
-    if (Date.now() - o.at > OFFER_MS && !o.picked && !(await this.renew(o))) {
+    if (Date.now() - o.at > OFFER_MS && !o.picked && !o.locked && !(await this.renew(o))) {
       await this.closeTab(o.tabId)
       return null
     }
@@ -346,20 +452,31 @@ export class UniversalSignIn {
   }
   /** An open offer past its time: the page still signed out (a fresh probe) with accounts to offer, so it lives on with them. */
   private async renew(o: Offer): Promise<boolean> {
-    if (o.cancelled || !await this.enabled() || this.host.status.state !== "ready") return false
-    const facts = await this.probe(o, true)
-    const memory = await this.memory(o.origin)
-    if (!facts?.action || authState(facts, Date.now() - (memory.signedIn ?? 0) < SIGNED_IN_MS) !== "signed-out") return false
-    const own = await this.accounts(o.origin, true)
-    const accounts = [...oneRowEach(own, o.origin), ...(await this.providerAccounts(o.providers, own, o.origin, true))].slice(0, 50)
-    if (!accounts.length || o.cancelled) return false
-    o.accounts = accounts
-    o.at = Date.now()
-    return true
+    try {
+      if (o.cancelled || !await this.enabled() || this.host.status.state !== "ready") return false
+      const facts = await this.probe(o, true)
+      const memory = await this.memory(o.origin)
+      if (!facts?.action || authState(facts, Date.now() - (memory.signedIn ?? 0) < SIGNED_IN_MS) !== "signed-out") return false
+      const own = await this.accounts(o.origin, true)
+      if (o.locked) o.providers = await this.allowedProviders(o.origin, facts.providers)
+      const accounts = [...oneRowEach(own, o.origin), ...(await this.providerAccounts(o.providers, own, o.origin, true))].slice(0, 50)
+      if (!accounts.length || o.cancelled || this.host.status.state !== "ready") return false
+      o.accounts = accounts
+      o.at = Date.now()
+      return true
+    } catch {
+      return false
+    }
   }
   async load(token: string, sender: chrome.runtime.MessageSender, parent: string): Promise<MenuLoadReply | null> {
-    const o = await this.token(token, sender, parent)
-    return o && !o.picked && await this.enabled() && this.host.status.state === "ready"
+    let o = await this.token(token, sender, parent)
+    if (o?.resuming) {
+      await o.resuming
+      o = this.offers.get(token) ?? null
+    }
+    if (o?.locked && !o.picked && await this.enabled() && this.host.status.state === "locked")
+      return { kind: "status", status: this.host.status, unlock: true, universal: true }
+    return o && !o.locked && !o.picked && await this.enabled() && this.host.status.state === "ready"
       ? { kind: "accounts", site: new URL(o.origin).hostname, accounts: o.accounts, focused: "username", universal: true }
       : null
   }
@@ -438,22 +555,29 @@ export class UniversalSignIn {
         this.providers.stop(o.tabId)
         void this.autofill.stopAutomatic(o.tabId)
       }
+      if (this.unlocker.pending?.token === token) this.unlocker.pending = null
       this.offers.delete(token)
     }
   }
   async closeTab(tabId: number) {
+    this.waitingTabs.delete(tabId)
+    if (this.unlocker.pending?.tabId === tabId) this.unlocker.pending = null
     for (const [token, o] of this.offers) if (o.tabId === tabId) {
       this.offers.delete(token)
       await sendToFrame(o, { type: "db:close-menu", token })
     }
   }
-  private async closeAll() {
+  async closeAll() {
     // Taken down at once: nothing opened or closed meanwhile is missed or closed twice.
     const open = [...this.offers.entries()]
     this.offers.clear()
+    this.unlocker.pending = null
     for (const [, o] of open) {
       // Put away under the person, not by them: its page load may be offered again.
-      if (!o.picked && !o.cancelled) this.offered.delete(o.tabId)
+      if (!o.picked && !o.cancelled) {
+        this.offered.delete(o.tabId)
+        if (o.locked) this.lockedShown.delete(siteOf(new URL(o.origin).hostname)!)
+      }
       o.cancelled = true
       this.providers.stop(o.tabId)
     }

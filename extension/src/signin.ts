@@ -1,3 +1,5 @@
+import { exactSignInOrigin } from "./auth-state"
+
 // "Sign in with Google" and the like: the providers Deadbolt knows by id
 // (crates/client `sign_in_provider`), their names, the hosts their own
 // sign-in pages are on, and the words a site's button for them uses. A
@@ -11,6 +13,7 @@ export interface Provider {
   name: string
   /** Hosts of the provider's own sign-in pages: the menu there narrows to the linked login. */
   hosts: string[]
+  savedHosts?: string[]
   /**
    * The provider's account chooser has a reliable pattern (tiles carrying the
    * account in an attribute), on hosts that are only its own sign-in pages:
@@ -28,18 +31,18 @@ export interface Provider {
 }
 
 const KNOWN: Record<string, Omit<Provider, "id">> = {
-  google: { name: "Google", hosts: ["accounts.google.com"], words: ["google"], chooser: true, pageAccount: true },
-  apple: { name: "Apple", hosts: ["appleid.apple.com", "idmsa.apple.com"], words: ["apple", "apple id"], chooser: false, pageAccount: true },
-  github: { name: "GitHub", hosts: ["github.com"], words: ["github"], chooser: false },
-  microsoft: { name: "Microsoft", hosts: ["login.microsoftonline.com", "login.live.com"], words: ["microsoft", "outlook"], chooser: false },
-  facebook: { name: "Facebook", hosts: ["www.facebook.com", "m.facebook.com"], words: ["facebook"], chooser: false },
-  x: { name: "X", hosts: ["x.com", "twitter.com", "api.twitter.com"], words: ["x", "twitter"], chooser: false },
-  amazon: { name: "Amazon", hosts: ["www.amazon.com"], words: ["amazon"], chooser: false },
-  discord: { name: "Discord", hosts: ["discord.com"], words: ["discord"], chooser: false },
-  slack: { name: "Slack", hosts: ["slack.com"], words: ["slack"], chooser: false },
+  google: { name: "Google", hosts: ["accounts.google.com"], savedHosts: ["google.com", "www.google.com", "mail.google.com"], words: ["google"], chooser: true, pageAccount: true },
+  apple: { name: "Apple", hosts: ["appleid.apple.com", "idmsa.apple.com"], savedHosts: ["apple.com", "www.apple.com"], words: ["apple", "apple id"], chooser: false, pageAccount: true },
+  github: { name: "GitHub", hosts: ["github.com"], savedHosts: ["www.github.com"], words: ["github"], chooser: false },
+  microsoft: { name: "Microsoft", hosts: ["login.microsoftonline.com", "login.live.com"], savedHosts: ["microsoftonline.com", "live.com", "www.live.com", "outlook.live.com"], words: ["microsoft", "outlook"], chooser: true, pageAccount: true },
+  facebook: { name: "Facebook", hosts: ["www.facebook.com", "m.facebook.com"], savedHosts: ["facebook.com"], words: ["facebook"], chooser: false },
+  x: { name: "X", hosts: ["x.com", "twitter.com", "api.twitter.com"], savedHosts: ["www.x.com", "www.twitter.com"], words: ["x", "twitter"], chooser: false },
+  amazon: { name: "Amazon", hosts: ["www.amazon.com"], savedHosts: ["amazon.com"], words: ["amazon"], chooser: false },
+  discord: { name: "Discord", hosts: ["discord.com"], savedHosts: ["www.discord.com", "discordapp.com"], words: ["discord"], chooser: false },
+  slack: { name: "Slack", hosts: ["slack.com"], savedHosts: ["www.slack.com"], words: ["slack"], chooser: false },
   okta: { name: "Okta", hosts: [], words: ["okta"], chooser: false },
-  linkedin: { name: "LinkedIn", hosts: ["www.linkedin.com"], words: ["linkedin"], chooser: false },
-  gitlab: { name: "GitLab", hosts: ["gitlab.com"], words: ["gitlab"], chooser: false },
+  linkedin: { name: "LinkedIn", hosts: ["www.linkedin.com"], savedHosts: ["linkedin.com"], words: ["linkedin"], chooser: false },
+  gitlab: { name: "GitLab", hosts: ["gitlab.com"], savedHosts: ["www.gitlab.com"], words: ["gitlab"], chooser: false },
 }
 
 export function providerForPage(url: string): Provider | undefined {
@@ -53,10 +56,10 @@ export function providerForPage(url: string): Provider | undefined {
  * its product) is not a sign-in step, and stops the chain untouched.
  */
 const SIGN_IN_PATHS: Record<string, RegExp> = {
-  google: /^\/(?:o\/oauth2\/|signin\/|v3\/signin\/|ServiceLogin\/?$|AccountChooser\/?$)/,
+  google: /^\/(?:o\/(?:oauth2|saml2)\/|signin\/|v3\/signin\/|ServiceLogin\/?$|AccountChooser\/?$)/,
   apple: /^\/(?:auth\/(?:authorize|oauth2\/)|appleauth\/auth\/(?:signin|authorize|verify\/))/,
   github: /^\/(?:login|session|login\/oauth\/authorize|sessions\/two-factor(?:\/(?:app|webauthn|sms))?)\/?$/,
-  microsoft: /^\/(?:(?:common|consumers|organizations|[\w.-]+)\/oauth2\/(?:v2\.0\/)?authorize|login\.srf|oauth20_authorize\.srf|ppsecure\/post\.srf)\/?$/,
+  microsoft: /^\/(?:(?:common|consumers|organizations|[\w.-]+)\/(?:oauth2\/(?:v2\.0\/)?authorize|saml2)|login\.srf|oauth20_authorize\.srf|ppsecure\/post\.srf)\/?$/,
   facebook: /^\/(?:login(?:\.php)?|(?:v\d+\.\d+\/)?dialog\/oauth)\/?$/,
   x: /^\/(?:i\/oauth2\/authorize|oauth\/(?:authorize|authenticate)|i\/flow\/login|login)\/?$/,
   amazon: /^\/ap\/(?:signin|oa|mfa)\/?$/,
@@ -100,6 +103,8 @@ export function returnsTo(p: Provider, url: string, site: string, origins?: read
     return "foreign"
   }
   let found = false
+  let anyHome = false
+  let anyNone = false
   for (const [name, value] of u.searchParams) {
     const key = name.toLowerCase()
     if (NOT_RETURN.has(key)) continue
@@ -114,11 +119,17 @@ export function returnsTo(p: Provider, url: string, site: string, origins?: read
       return "foreign"
     }
     const at = back.hostname.toLowerCase()
-    if (site && secure(back) && (origins ? origins.some((o) => back.origin === o.toLowerCase()) : at === site || at.endsWith(`.${site}`))) continue
-    if (depth < 3 && isSignInPage(p, back.href) && returnsTo(p, back.href, site, origins, depth + 1) === "home") continue
+    if (site && secure(back) && (origins ? origins.some((o) => back.origin === o.toLowerCase()) : at === site || at.endsWith(`.${site}`))) { anyHome = true; continue }
+    if (depth < 3 && isSignInPage(p, back.href)) {
+      const inner = returnsTo(p, back.href, site, origins, depth + 1)
+      if (inner === "foreign") return "foreign"
+      anyHome ||= inner === "home"
+      anyNone ||= inner === "none"
+      continue
+    }
     return "foreign"
   }
-  return found ? "home" : "none"
+  return !found || anyNone ? "none" : anyHome ? "home" : "none"
 }
 
 /** A parameter value that is a URL to somewhere (absolute or `//host`), as is or URL-decoded once, `\` read as `/`: that URL, else null. */
@@ -190,7 +201,7 @@ export function pageAccountOf(raw: unknown): string | undefined {
  */
 export function savedAtProvider(p: Provider, saved: string): boolean {
   try {
-    return isProviderPage(p, new URL(saved.includes("://") ? saved : `https://${saved}`).href)
+    return isProviderPage({ ...p, hosts: [...p.hosts, ...p.savedHosts ?? []] }, new URL(saved.includes("://") ? saved : `https://${saved}`).href)
   } catch {
     return false
   }
@@ -200,4 +211,10 @@ export function savedAtProvider(p: Provider, saved: string): boolean {
 export function providerOrigins(p: Provider): string[] {
   const e2e = typeof DEADBOLT_E2E !== "undefined" && DEADBOLT_E2E === true
   return p.hosts.flatMap((h) => [`https://${h}`, ...(e2e && h.endsWith(".com") ? [`http://${h.slice(0, -4)}.test`] : [])])
+}
+
+/** Ordinary sites keep exact origins; provider accounts use only explicit first-party saved hosts. */
+export function savedForSignInOrigin(saved: string, origin: string): boolean {
+  const p = providerForPage(origin)
+  return exactSignInOrigin(saved, origin) || !!p && savedAtProvider(p, saved)
 }
