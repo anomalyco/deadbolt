@@ -272,8 +272,10 @@ export const SHRINK_WAITS_MS = MORPH_OUT_MS
 /** How far past a growing label's edge new letters show, fading: its width catches up under them. */
 const FEATHER = 6
 
-const graphemes = (s: string): string[] =>
-  typeof Intl.Segmenter === "function" ? Array.from(new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(s), (g) => g.segment) : Array.from(s)
+const segmenter = typeof Intl.Segmenter === "function" ? new Intl.Segmenter(undefined, { granularity: "grapheme" }) : null
+const graphemes = (s: string): string[] => (segmenter ? Array.from(segmenter.segment(s), (g) => g.segment) : Array.from(s))
+/** Hebrew, Arabic, Syriac, Thaana, N'Ko and their presentation forms: right to left, and joined letters reshape when split. */
+const RTL_OR_JOINED = /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]/
 
 /** A stretch of a morph: letters that stay (`keep`), come (`in`) or go (`out`), by index into the old and new letters. */
 export interface MorphRun {
@@ -336,30 +338,41 @@ interface Piece {
 interface Morph {
   pieces: Piece[]
   exits: Set<HTMLElement>
+  /** It changes whole: an interruption carries on that way. */
+  whole: boolean
 }
 
 const morphs = new WeakMap<HTMLElement, Morph>()
 
-/** Each letter's left edge in `node`, and the last one's right, from `box`'s left in layout px; and whether they wrap. */
-function measure(node: Text, gs: string[], box: DOMRect, k: number): { xs: number[]; wraps: boolean } {
+/**
+ * Each letter's left edge in `node`, and the last one's right, from `box`'s
+ * left in layout px; the rightmost edge any letter reaches; and whether the
+ * text can only change whole: it wraps, runs right to left anywhere, or has
+ * letters that join (split into spans, they'd lose their joined shapes).
+ */
+function measure(node: Text, gs: string[], box: DOMRect, k: number): { xs: number[]; right: number; whole: boolean } {
   const range = document.createRange()
   const xs: number[] = []
   let off = 0
   let top: number | null = null
-  let wraps = false
+  let whole = RTL_OR_JOINED.test(node.data)
+  let last = 0
   let right = 0
   for (const g of gs) {
     range.setStart(node, off)
     range.setEnd(node, off + g.length)
     const r = range.getBoundingClientRect()
-    xs.push((r.left - box.left) / k)
-    right = (r.right - box.left) / k
+    const x = (r.left - box.left) / k
+    if (xs.length && x < xs.at(-1)! - 0.5) whole = true
+    xs.push(x)
+    last = (r.right - box.left) / k
+    right = Math.max(right, last)
     top ??= r.top
-    if (Math.abs(r.top - top) > 2) wraps = true
+    if (Math.abs(r.top - top) > 2) whole = true
     off += g.length
   }
-  xs.push(right)
-  return { xs, wraps }
+  xs.push(last)
+  return { xs, right, whole }
 }
 
 /** The morph under way, if any, ends where it was going: the label is its text again. */
@@ -368,6 +381,9 @@ export function endMorph(el: HTMLElement) {
 }
 
 function rest(el: HTMLElement, text: string) {
+  // Its width animation too: ended early, the label is its new text's own width.
+  if (typeof el.getAnimations === "function") for (const a of el.getAnimations()) a.cancel()
+  el.style.width = ""
   morphs.delete(el)
   delete el.dataset.morph
   el.textContent = text
@@ -398,7 +414,7 @@ export function morphLabel(el: HTMLElement, text: string) {
   const was = morphs.get(el)
   // Where the old letters are now: mid-morph, as they're drawn this frame.
   let pieces: Piece[]
-  let whole = false
+  let whole = was?.whole ?? false
   if (was) {
     pieces = was.pieces.map((p) => {
       const r = p.span!.getBoundingClientRect()
@@ -409,8 +425,8 @@ export function morphLabel(el: HTMLElement, text: string) {
     for (const p of was.pieces) for (const anim of p.span!.getAnimations()) anim.cancel()
   } else {
     if (!(el.childNodes.length === 1 && el.firstChild instanceof Text)) el.textContent = current
-    const old = el.firstChild instanceof Text ? measure(el.firstChild, a, box, k) : { xs: [0], wraps: false }
-    whole = old.wraps || old.xs.at(-1)! > el.clientWidth + 0.5
+    const old = el.firstChild instanceof Text ? measure(el.firstChild, a, box, k) : { xs: [0], right: 0, whole: false }
+    whole = old.whole || old.right > el.clientWidth + 0.5
     pieces = [{ span: null, from: 0, n: a.length, xs: old.xs, opacity: 1, scale: 1 }]
   }
   const oldWidth = box.width / k
@@ -433,8 +449,8 @@ export function morphLabel(el: HTMLElement, text: string) {
   const after = el.getBoundingClientRect()
   const fresh = measure(ghost.firstChild as Text, b, after, k)
   const newWidth = after.width / k
-  // A label that wraps or ends in an ellipsis, before or after, changes whole.
-  if (fresh.wraps || fresh.xs.at(-1)! > newWidth + 0.5) whole = true
+  // A label that wraps, runs right to left, joins its letters or ends in an ellipsis, before or after, changes whole.
+  if (fresh.whole || fresh.right > newWidth + 0.5) whole = true
   const plan = morphPlan(whole ? [] : a, whole ? [] : b)
   whole ||= plan.whole
   const runs: MorphRun[] = whole
@@ -464,7 +480,8 @@ export function morphLabel(el: HTMLElement, text: string) {
         const s = span("morph-out", a.slice(lo, hi).join(""))
         el.append(s)
         if (whole && !was) asLabel(s, oldWidth)
-        s.style.left = `${p.xs[lo - p.from]! - inset(s, p.scale)}px`
+        // A whole word laid out as the label was starts at its left edge, whichever way it runs.
+        s.style.left = `${(whole && !was ? 0 : p.xs[lo - p.from]!) - inset(s, p.scale)}px`
         const shrink = reduced ? {} : { scale: String(p.scale * (whole ? 0.92 : 0.94)) }
         const anim = s.animate([{ opacity: p.opacity, ...(reduced ? {} : { scale: String(p.scale) }) }, { opacity: 0, ...shrink }], { duration: out, easing: "linear", fill: "forwards" })
         anim.finished.then(() => (s.remove(), exits.delete(s)), () => {})
@@ -505,7 +522,7 @@ export function morphLabel(el: HTMLElement, text: string) {
     anim.finished.then(() => anim.cancel(), () => {})
     anims.push(anim)
   }
-  const morph = { pieces: next, exits }
+  const morph = { pieces: next, exits, whole }
   morphs.set(el, morph)
   Promise.all(anims.map((x) => x.finished)).then(() => morphs.get(el) === morph && rest(el, text), () => {})
 }

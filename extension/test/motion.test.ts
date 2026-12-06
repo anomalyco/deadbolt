@@ -75,6 +75,40 @@ describe("a label's text morph", () => {
     el.remove()
   })
 
+  /** A label laid out 8px a letter, so its width changes with its text (happy-dom does no layout). */
+  const laidOut = (text: string) => {
+    const el = document.createElement("span")
+    el.textContent = text
+    el.dataset.text = text
+    const width = () => 8 * Array.from(el.querySelector(".morph-ghost")?.textContent ?? el.textContent ?? "").length
+    el.getBoundingClientRect = () => ({ x: 0, y: 0, left: 0, top: 0, right: width(), bottom: 16, width: width(), height: 16, toJSON() {} }) as DOMRect
+    Object.defineProperty(el, "offsetWidth", { get: width })
+    document.body.append(el)
+    return el
+  }
+
+  test("ended early, a morph stops its width too: the label is its new text's own width at once", () => {
+    const el = laidOut("Save")
+    morphLabel(el, "Saving…")
+    expect(el.getAnimations().length).toBeGreaterThan(0)
+    endMorph(el)
+    expect(el.getAnimations()).toEqual([])
+    expect(el.style.width).toBe("")
+    expect(el.textContent).toBe("Saving…")
+    el.remove()
+  })
+
+  test("right-to-left or joined letters change whole: split, they'd lose their shapes", () => {
+    // Shared letters a morph would otherwise keep: حفظ → حفظ الآن.
+    expect(plan("حفظ", "حفظ الآن").whole).toBe(false)
+    const el = laidOut("حفظ")
+    morphLabel(el, "حفظ الآن")
+    expect(Array.from(el.querySelectorAll(".morph-out"), (s) => s.textContent)).toEqual(["حفظ"])
+    expect(Array.from(el.querySelectorAll(".morph-run"), (s) => s.textContent)).toEqual(["حفظ الآن"])
+    endMorph(el)
+    el.remove()
+  })
+
   test("off the page it just changes", () => {
     const el = document.createElement("span")
     el.textContent = "Saving…"

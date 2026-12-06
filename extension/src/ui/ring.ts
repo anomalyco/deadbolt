@@ -108,15 +108,10 @@ export function ring(tile: HTMLElement): Ring {
   wrap.className = "ring"
   wrap.setAttribute("aria-hidden", "true")
   const svg = svgEl("svg", { viewBox: `0 0 ${w + 2 * pad} ${h + 2 * pad}`, fill: "none", stroke: "currentColor" })
-  // Sized here: the tile's own `svg` rules would size it otherwise. And on
-  // the screen's pixel grid, so the stroke's edges are crisp: a pill's width
-  // is its text's, which can leave the tile a fraction of a pixel off it.
-  const drawn = tile.getBoundingClientRect()
-  const k = drawn.width / w || 1
-  const snap = (v: number) => (Math.round(v * devicePixelRatio) - v * devicePixelRatio) / devicePixelRatio / k
-  const left = -pad + snap(drawn.left - pad * k)
-  const top = -pad + snap(drawn.top - pad * k)
-  svg.style.cssText = `position:absolute;left:${left}px;top:${top}px;width:${w + 2 * pad}px;height:${h + 2 * pad}px;overflow:visible`
+  // Sized here (the tile's own `svg` rules would size it otherwise) and
+  // placed in the tile's own layout px, so it stays concentric with it at any
+  // pixel ratio and on a pill drawn scaled on a short field.
+  svg.style.cssText = `position:absolute;left:${-pad}px;top:${-pad}px;width:${w + 2 * pad}px;height:${h + 2 * pad}px;overflow:visible`
   const box = { x: pad - out, y: pad - out, width: w + 2 * out, height: h + 2 * out, rx: r + out, "stroke-width": STROKE }
   const d = twiceRound(box.x, box.y, box.x + box.width, box.y + box.height, box.rx)
   const track = svgEl("rect", { ...box, class: "ring-track" })
@@ -151,6 +146,8 @@ export function ring(tile: HTMLElement): Ring {
   }
   let raf = 0
   const loop = (t: number) => {
+    // Taken off the page with its tile (a pill gone, a menu closed): nothing left to draw.
+    if (!wrap.isConnected) return
     draw(t)
     raf = requestAnimationFrame(loop)
   }
@@ -172,7 +169,10 @@ export function ring(tile: HTMLElement): Ring {
     ended = true
     after(() => go(then))
   }
+  let fallback: ReturnType<typeof setTimeout> | undefined
+  /** Idempotent: an animation's end, its cancel and the fallback timer may all call it. */
   const remove = () => {
+    clearTimeout(fallback)
     cancelAnimationFrame(raf)
     wrap.remove()
   }
@@ -204,7 +204,7 @@ export function ring(tile: HTMLElement): Ring {
       then?.()
       flashTile()
       if (!reduced) light.animate([{ opacity: 0 }, { opacity: 1, offset: 0.3 }, { opacity: 0 }], { duration: LIGHT_MS, easing: "ease-out" })
-      wrap.animate([{ opacity: 1 }, { opacity: 0 }], { duration: reduced ? 180 : FADE_MS, delay: reduced ? 300 : FADE_AFTER_MS, easing: "ease-in-out", fill: "forwards" }).finished.then(remove, () => {})
+      wrap.animate([{ opacity: 1 }, { opacity: 0 }], { duration: reduced ? 180 : FADE_MS, delay: reduced ? 300 : FADE_AFTER_MS, easing: "ease-in-out", fill: "forwards" }).finished.then(remove, remove)
     }, ms)
   }
 
@@ -228,6 +228,10 @@ export function ring(tile: HTMLElement): Ring {
       const u = easeOut(Math.min(1, (t - t0) / ms))
       return { head: from.head + travel * u, length: from.length * (1 - u), fill: from.fill }
     }
-    wrap.animate([{ opacity: 1 }, { opacity: 0 }], { duration: reduced ? 180 : ms, easing: "ease-out", fill: "forwards" }).finished.then(remove, () => {})
+    if (reduced) for (const a of comet.getAnimations()) a.cancel()
+    const fade = reduced ? 180 : ms
+    wrap.animate([{ opacity: 1 }, { opacity: 0 }], { duration: fade, easing: "ease-out", fill: "forwards" }).finished.then(remove, remove)
+    // A document that never runs the fade to its end (hidden, or its animations paused) still loses the ring.
+    fallback = setTimeout(remove, fade + 50)
   }
 }

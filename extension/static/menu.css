@@ -204,16 +204,6 @@ body {
   cursor: default;
 }
 
-/* The locked row (ui/unlock.ts): its line rolls while the toolbar panel is
-   up, so it clips only sideways, and nothing leaves the row. */
-.row.unlock {
-  overflow: hidden;
-}
-
-.row.unlock .sub {
-  overflow: clip visible;
-}
-
 .row[hidden] {
   display: none;
 }
@@ -476,7 +466,6 @@ body.held *::after {
    here, as a travelling chip's own shadow must go the moment it lands. */
 .pill.failed {
   transition: background-color 300ms var(--settle), color 300ms var(--settle), box-shadow 300ms var(--settle);
-  border-radius: 9px;
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--danger) 80%, transparent);
 }
 
@@ -504,7 +493,8 @@ body.held *::after {
    where it rests instead of sliding as its room opens. */
 .pill-mark {
   display: grid;
-  place-items: center end;
+  /* Its 14px track pinned to its right edge as it opens: the check doesn't slide. */
+  place-content: center end;
   width: 0;
   height: 14px;
   /* Closed, it takes back the pill's gap: the label keeps the pill's full right padding. */

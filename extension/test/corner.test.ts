@@ -306,6 +306,20 @@ describe("a pick from the corner offer", () => {
     expect(surface.querySelector(".pill-glow")).toBeNull()
   })
 
+  test("a pick its page no longer wants stops its ring as the pill goes", async () => {
+    const picked = foldPick(host(), tile, "Acme", sendPick)
+    onFoldPlan(plan)
+    onFoldEnd()
+    await sleep(120)
+    expect(tile.querySelector(".ring")).not.toBeNull()
+    answer(null)
+    await picked
+    expect(log).toContain("done")
+    // Once it has come in whole, it draws back and fades: nothing left drawing after the pill.
+    await sleep(900)
+    expect(tile.querySelector(".ring")).toBeNull()
+  })
+
   test("a fill that didn't land waits for the fold too, then says so in the pill in red", async () => {
     const picked = foldPick(host(), tile, "Acme", sendPick)
     onFoldPlan(plan)

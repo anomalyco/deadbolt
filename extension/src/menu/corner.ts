@@ -115,10 +115,13 @@ export async function foldPick(o: FoldHost, tile: HTMLElement | null, name: stri
   const ringed = answered()
   o.idle()
   // Gone under the pick (its page no longer qualifies): it leaves without a word.
-  if (!reply || (!reply.ok && !reply.message)) return o.done()
+  if (!reply || (!reply.ok && !reply.message)) {
+    ringed?.stop()
+    return o.done()
+  }
   // Wait out the fold so the rim lights on the landed pill, never round the shell on the way.
   await landed
-  if (!label.isConnected) return
+  if (!label.isConnected) return void ringed?.stop()
   if (reply.ok) {
     const ok = () => {
       pill.classList.add("ok")

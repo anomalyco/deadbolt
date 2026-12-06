@@ -254,7 +254,8 @@ function place(el: HTMLElement, b: Box, at: Box) {
 
 /** A computed box-shadow with each colour's alpha scaled by `k`. */
 const fadeShadow = (shadow: string, k: number) => shadow.replace(/rgba?\(([^)]+)\)/g, (_, c: string) => {
-  const [r, g, b, a = "1"] = c.split(",").map((s) => s.trim())
+  // Comma or space/slash syntax: rgb(0, 0, 0, 0.07) or rgb(0 0 0 / 0.07).
+  const [r, g, b, a = "1"] = c.trim().split(/[\s,/]+/)
   return `rgba(${r}, ${g}, ${b}, ${(Number(a) * k).toFixed(4)})`
 })
 
