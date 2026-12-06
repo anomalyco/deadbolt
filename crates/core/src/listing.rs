@@ -50,27 +50,9 @@ pub fn sign_in_provider(text: &str) -> Option<String> {
     (!line.is_empty()).then(|| line.to_string())
 }
 
-/// The hosts of each known provider's own sign-in pages, as the browser
-/// extension knows them (`extension/src/signin.ts`). A provider with none
-/// (Okta) is a company's own sign-in, never a provider account to link.
-pub const SIGN_IN_HOSTS: [(&str, &[&str]); 11] = [
-    ("google", &["accounts.google.com"]),
-    ("apple", &["appleid.apple.com", "idmsa.apple.com"]),
-    ("github", &["github.com"]),
-    (
-        "microsoft",
-        &["login.microsoftonline.com", "login.live.com"],
-    ),
-    ("facebook", &["www.facebook.com", "m.facebook.com"]),
-    ("x", &["x.com", "twitter.com", "api.twitter.com"]),
-    ("amazon", &["www.amazon.com"]),
-    ("discord", &["discord.com"]),
-    ("slack", &["slack.com"]),
-    ("linkedin", &["www.linkedin.com"]),
-    ("gitlab", &["gitlab.com"]),
-];
-
-/// First-party account storage hosts, mirrored in `extension/src/signin.ts`.
+/// First-party account storage hosts for each linkable provider, mirrored in
+/// `extension/src/signin.ts`. A provider with none (Okta) is a company's own
+/// sign-in, never a provider account to link.
 pub const SIGN_IN_SAVED_HOSTS: [(&str, &[&str]); 11] = [
     (
         "google",
@@ -465,31 +447,28 @@ pub fn input_field(
 
 #[cfg(test)]
 mod provider_hosts_tests {
-    use super::{SIGN_IN_HOSTS, SIGN_IN_SAVED_HOSTS, saved_at_provider};
+    use super::{SIGN_IN_PROVIDERS, SIGN_IN_SAVED_HOSTS, saved_at_provider};
 
     #[test]
-    fn icloud_stores_apple_accounts_but_is_not_a_sign_in_host() {
-        let (_, hosts) = SIGN_IN_HOSTS.iter().find(|(id, _)| *id == "apple").unwrap();
+    fn saved_hosts_cover_every_linkable_provider_over_https_default_port() {
+        let linkable: Vec<&str> = SIGN_IN_PROVIDERS
+            .iter()
+            .map(|(id, ..)| *id)
+            .filter(|id| *id != "okta")
+            .collect();
+        let have: Vec<&str> = SIGN_IN_SAVED_HOSTS.iter().map(|(id, _)| *id).collect();
+        assert_eq!(have, linkable);
         for host in ["icloud.com", "www.icloud.com"] {
             assert!(saved_at_provider(
                 "apple",
                 &format!("https://{host}"),
                 false
             ));
-            assert!(!hosts.contains(&host));
-        }
-    }
-
-    #[test]
-    fn every_sign_in_host_is_a_saved_host() {
-        for (id, hosts) in SIGN_IN_HOSTS {
-            for host in hosts {
-                assert!(saved_at_provider(id, &format!("https://{host}"), false));
-            }
         }
         for (id, hosts) in SIGN_IN_SAVED_HOSTS {
             for host in hosts {
                 assert!(saved_at_provider(id, host, false));
+                assert!(saved_at_provider(id, &format!("https://{host}"), false));
                 assert!(!saved_at_provider(id, &format!("http://{host}"), false));
                 assert!(!saved_at_provider(
                     id,

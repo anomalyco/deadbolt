@@ -647,11 +647,7 @@ impl Engine {
     /// Creates a vault under a new recovery root, returning its id and the
     /// root's 24-word recovery kit. The kit is shown once and never stored.
     pub fn create_vault_with_kit(&mut self, name: &str) -> Result<(VaultId, Zeroizing<String>)> {
-        if !valid_name(name) {
-            bail!(
-                "invalid vault name {name:?}: use 1-64 lowercase letters, digits, - or _, starting with a letter"
-            );
-        }
+        check_vault_name(name)?;
         if self.name_taken(name, None) {
             bail!("a vault named {name} already exists");
         }
@@ -751,6 +747,17 @@ impl Engine {
             _ => bail!("{query} matches several devices; use the device id"),
         }
     }
+}
+
+/// Refuses a name a new vault can't take. Hosts check it before work a bad name
+/// would leave half done, like setting up the device for a first vault.
+pub fn check_vault_name(name: &str) -> Result<()> {
+    if !valid_name(name) {
+        bail!(
+            "invalid vault name {name:?}: use 1-64 lowercase letters, digits, - or _, starting with a letter"
+        );
+    }
+    Ok(())
 }
 
 fn save_meta(store: &dyn VaultStore, meta: &Meta) -> Result<()> {

@@ -6,13 +6,13 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:tes
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { MENU_CHROME, MENU_ROW, RADIUS, SIGNIN_GUESS } from "../src/content/inline/dom"
-import { CORNER_WIDTH, dismissButton, foldPick, LISTED_HEIGHT, type DismissHost, type FoldHost } from "../src/menu/corner"
-import { badge } from "../src/menu/curtain-view"
-import { foldInto, onFoldEnd, onFoldPlan, type FoldViewHost } from "../src/menu/fold-view"
+import { CORNER_WIDTH, dismissButton, LISTED_HEIGHT, type DismissHost } from "../src/menu/corner"
+import { onCurtain, onCurtainEnd } from "../src/menu/curtain-view"
+import { foldInto, type FoldViewHost } from "../src/menu/fold-view"
 import { createPillController } from "../src/menu/pill"
 import type { PickReply } from "../src/messages"
 import { CHIP } from "../src/ui/curtain"
-import { ringIfSlow } from "../src/ui/ring"
+import { ring as mountRing } from "../src/ui/ring"
 
 const trusted = <T extends Event>(event: T): T => (Object.defineProperty(event, "isTrusted", { value: true }), event)
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -217,16 +217,25 @@ describe("a pick from the corner offer", () => {
   let said: string[] = []
   let answer: (reply: PickReply | null) => void = () => {}
   const sendPick = () => new Promise<PickReply | null>((r) => (answer = r))
-  /** The pill controller itself (menu/pill.ts) and the fold (menu/fold-view.ts), with the menu's part of the pick written down. */
-  const host = (): FoldHost => {
+  /** The pill controller (menu/pill.ts) and the fold (menu/fold-view.ts), with the menu's part of the pick written down. */
+  const pickCorner = (t: HTMLElement | null, name: string, send = sendPick) => {
     const entries = log
     const note = (what: string) => () => void entries.push(what)
     const setMode = (mode: string) => void entries.push(`mode ${mode}`)
-    const pill = createPillController({ surface, setMode, report: note("report"), done: note("done"), relax: note("relax") })
+    const controller = createPillController({
+      surface,
+      setMode,
+      report: note("report"),
+      done: note("done"),
+      relax: note("relax"),
+      idle: note("idle"),
+      announce: (msg) => void entries.push(`announce ${msg}`),
+      say: (msg) => void entries.push(`say ${msg}`),
+    })
     const port = { postMessage: (m: { type: string }) => void said.push(m.type) } as unknown as MessagePort
     const view = { surface, stage: document.getElementById("stage")!, setMode, report: note("report"), port: () => port }
     const row = surface.querySelector<HTMLElement>(".row")!
-    return { ...pill, fold: (t, name) => foldInto(view, row, t, name), badge, ringIfSlow, idle: note("idle"), relax: note("relax"), announce: (t) => void entries.push(`announce ${t}`), say: (t) => void entries.push(`say ${t}`), done: note("done") }
+    return controller.settlePick(foldInto(view, row, t, name), send, { corner: true })
   }
   const pill = () => document.querySelector<HTMLElement>(".pill")!
   const ring = () => document.querySelector(".ring, .ring-track, .ring-comet")
@@ -243,7 +252,7 @@ describe("a pick from the corner offer", () => {
   })
 
   test("folds into a pill of its tile and its name on one clock, then lights its rim and pops a check onto its tile with no ring", async () => {
-    const picked = foldPick(host(), tile, "Acme", sendPick)
+    const picked = pickCorner(tile, "Acme", sendPick)
     // Nothing is cut at once: the pill waits, unseen, for the content script to hold still for the fold.
     expect(surface.classList.contains("folded")).toBe(false)
     expect(log).toEqual(["mode pill", "report"])
@@ -251,7 +260,7 @@ describe("a pick from the corner offer", () => {
     expect(pill().classList.contains("waiting")).toBe(true)
     expect(pill().querySelector(".pill-label")?.textContent).toBe("Acme")
     // The plan comes: the tile and the name travel, drawn here, and the frame says it's ready.
-    onFoldPlan(plan)
+    onCurtain(plan)
     expect(said).toContain("db:curtain-ready")
     expect(tile.parentElement?.className).toBe("fold-travel")
     expect(document.querySelector(".fold-ground")).not.toBeNull()
@@ -264,7 +273,7 @@ describe("a pick from the corner offer", () => {
     expect(surface.querySelector(".pill-glow")).toBeNull()
     expect(pill().classList.contains("ok")).toBe(false)
     // Landed: the pill is laid out as one, on the folded shell.
-    onFoldEnd()
+    onCurtainEnd()
     await picked
     expect(tile.parentElement).toBe(pill())
     expect(tile.style.position).toBe("")
@@ -287,9 +296,9 @@ describe("a pick from the corner offer", () => {
   })
 
   test("a slow answer rings the landed tile as a field's chip does; it closes green, then the check comes, with no rim of the pill's own", async () => {
-    const picked = foldPick(host(), tile, "Acme", sendPick)
-    onFoldPlan(plan)
-    onFoldEnd()
+    const picked = pickCorner(tile, "Acme", sendPick)
+    onCurtain(plan)
+    onCurtainEnd()
     // Landed, and no answer a beat later: the tile is ringed, a rounded rect round it.
     await sleep(120)
     expect(tile.querySelector(".ring:not(.ok) rect.ring-track")).not.toBeNull()
@@ -307,9 +316,9 @@ describe("a pick from the corner offer", () => {
   })
 
   test("a pick its page no longer wants stops its ring as the pill goes", async () => {
-    const picked = foldPick(host(), tile, "Acme", sendPick)
-    onFoldPlan(plan)
-    onFoldEnd()
+    const picked = pickCorner(tile, "Acme", sendPick)
+    onCurtain(plan)
+    onCurtainEnd()
     await sleep(120)
     expect(tile.querySelector(".ring")).not.toBeNull()
     answer(null)
@@ -321,12 +330,12 @@ describe("a pick from the corner offer", () => {
   })
 
   test("a fill that didn't land waits for the fold too, then says so in the pill in red", async () => {
-    const picked = foldPick(host(), tile, "Acme", sendPick)
-    onFoldPlan(plan)
+    const picked = pickCorner(tile, "Acme", sendPick)
+    onCurtain(plan)
     answer({ ok: false, message: "The page changed. Nothing was filled." })
     await sleep(20)
     expect(surface.querySelector(".pill-glow")).toBeNull()
-    onFoldEnd()
+    onCurtainEnd()
     await picked
     expect(surface.querySelector(".pill-glow.failed")).not.toBeNull()
     expect(log).toContain("say The page changed. Nothing was filled.")
@@ -342,7 +351,7 @@ describe("a pick from the corner offer", () => {
 
   test("an offer that went under the pick leaves at once without waiting out the fold", async () => {
     const started = performance.now()
-    const picked = foldPick(host(), tile, "Acme", sendPick)
+    const picked = pickCorner(tile, "Acme", sendPick)
     answer({ ok: false, message: "" })
     await picked
     expect(performance.now() - started).toBeLessThan(150)
@@ -352,7 +361,7 @@ describe("a pick from the corner offer", () => {
   })
 
   test("bails if the pill was removed while waiting out the fold", async () => {
-    const picked = foldPick(host(), tile, "Acme", sendPick)
+    const picked = pickCorner(tile, "Acme", sendPick)
     answer({ ok: true })
     pill().remove()
     await picked
@@ -361,7 +370,7 @@ describe("a pick from the corner offer", () => {
   })
 
   test("with no plan from the content script it lands by itself, where it rests", async () => {
-    const picked = foldPick(host(), tile, "Acme", sendPick)
+    const picked = pickCorner(tile, "Acme", sendPick)
     answer({ ok: true })
     await picked
     expect(tile.parentElement).toBe(pill())
@@ -369,9 +378,9 @@ describe("a pick from the corner offer", () => {
   })
 
   test("a row with no tile gets the login's letter on its pill, for the check to sit on", async () => {
-    const picked = foldPick(host(), null, "Acme", sendPick)
-    onFoldPlan(plan)
-    onFoldEnd()
+    const picked = pickCorner(null, "Acme", sendPick)
+    onCurtain(plan)
+    onCurtainEnd()
     const letter = pill().querySelector<HTMLElement>(".avatar")
     expect(letter?.textContent).toBe("A")
     expect(letter).not.toBe(tile)
@@ -399,7 +408,7 @@ describe("a pick from the corner offer", () => {
     expect(Math.max(48, room) + CHIP.padLeft + CHIP.tile + CHIP.gap + CHIP.padRight).toBe(CORNER_WIDTH)
     expect(pill().classList.contains("corner")).toBe(true)
     expect(pill().querySelector(".pill-mark")).toBeNull()
-    onFoldEnd()
+    onCurtainEnd()
   })
 
   test("a second pick while one still folds lands the first, and only the second draws", async () => {
@@ -408,16 +417,16 @@ describe("a pick from the corner offer", () => {
     const second = foldInto(view(), row(), null, "Other")
     await first.landed
     expect(firstPill.classList.contains("waiting")).toBe(false)
-    onFoldPlan(plan)
+    onCurtain(plan)
     expect(said.filter((m) => m === "db:curtain-ready").length).toBe(1)
     expect(document.querySelectorAll(".fold-travel").length).toBe(1)
-    onFoldEnd()
+    onCurtainEnd()
     await second.landed
   })
 
   test("with reduced motion the picked row fades out whole where it is, while its tile and the pill's name fade in where they rest", () => {
     foldInto(view(), row(), tile, "Acme")
-    onFoldPlan({ ...plan, reduced: true })
+    onCurtain({ ...plan, reduced: true })
     const travel = document.querySelector<HTMLElement>(".fold-travel")!
     // The row keeps its title and a copy of its tile: nothing of it is taken away mid-fade.
     expect(row().querySelector<HTMLElement>(".title")?.style.visibility).toBe("")
@@ -425,7 +434,26 @@ describe("a pick from the corner offer", () => {
     expect(row().querySelector(".avatar")).not.toBe(tile)
     expect(travel.querySelector(".title")).toBeNull()
     expect(tile.parentElement).toBe(travel)
-    onFoldEnd()
+    onCurtainEnd()
     expect(tile.parentElement).toBe(pill())
+  })
+
+  test("ring.close skips callbacks when detached and removes via fallback timer when animations stall", async () => {
+    const detached = document.createElement("span")
+    document.body.append(detached)
+    const r1 = mountRing(detached)
+    detached.remove()
+    let called = false
+    r1.close(() => { called = true })
+    await sleep(600)
+    expect(called).toBe(false)
+    expect(detached.querySelector(".ring")).toBeNull()
+
+    const r2 = mountRing(tile)
+    let closed = false
+    r2.close(() => { closed = true })
+    await sleep(1650)
+    expect(closed).toBe(true)
+    expect(tile.querySelector(".ring")).toBeNull()
   })
 })

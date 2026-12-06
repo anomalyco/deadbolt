@@ -816,6 +816,8 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             if status.v1_store {
                 bail!(daemon::migrate_v1::FOUND_V1);
             }
+            // Refuse a bad name before setting up the device or asking to unlock it.
+            deadbolt_engine::state::check_vault_name(&name)?;
             if !status.initialized {
                 setup(&paths, device_name, from_stdin).await?;
             }

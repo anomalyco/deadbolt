@@ -45,11 +45,15 @@ struct Raw {
 
 static GROUPS: LazyLock<Vec<Group>> = LazyLock::new(|| {
     let mut groups = parse_entries(load_table(include_str!("../../data/health/shared.json")));
-    // Apple's published list omits its own Apple Account domains. Keep this
-    // supplement here: sync-quirks.ts reproduces the upstream JSON verbatim,
-    // and both autofill and password health consume groups(). This is account
-    // equivalence, never permission for one site to embed another's login.
+    // Apple's published list omits Apple Account and Microsoft sign-in domains.
+    // Keep this supplement here: sync-quirks.ts reproduces the upstream JSON
+    // verbatim, and both autofill and password health consume groups(). This is
+    // account equivalence, never permission for one site to embed another's login.
     groups.push(Group::Shared(vec!["apple.com".into(), "icloud.com".into()]));
+    groups.push(Group::Shared(vec![
+        "live.com".into(),
+        "microsoftonline.com".into(),
+    ]));
     groups
 });
 
@@ -185,6 +189,26 @@ mod tests {
         assert_eq!(
             crate::health::directory::canonical_account_site("https://www.icloud.com"),
             crate::health::directory::canonical_account_site("https://idmsa.apple.com")
+        );
+    }
+
+    #[test]
+    fn microsoft_account_supplement_is_mutual_and_tight() {
+        assert!(offered("live.com", "microsoftonline.com"));
+        assert!(offered("microsoftonline.com", "live.com"));
+        assert!(offered_on("live.com").contains("microsoftonline.com"));
+        assert!(offered_on("microsoftonline.com").contains("live.com"));
+        for other in [
+            "evil.com",
+            "live.com.evil.com",
+            "microsoftonline.com.evil.com",
+        ] {
+            assert!(!offered("live.com", other));
+            assert!(!offered("microsoftonline.com", other));
+        }
+        assert_eq!(
+            crate::health::directory::canonical_account_site("https://outlook.live.com"),
+            crate::health::directory::canonical_account_site("https://login.microsoftonline.com")
         );
     }
 

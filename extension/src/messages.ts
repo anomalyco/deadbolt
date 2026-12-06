@@ -1,3 +1,5 @@
+export type { CredentialSignal } from "./protocol"
+
 // Messages inside the extension: content scripts, the inline menu and the
 // popup all talk to the background worker, which alone talks to the native
 // host. Secrets appear only in FillValues, sent by the background to the one
@@ -11,7 +13,7 @@ import type { Account, CardCopyField, CardField, Change, FieldRules, FormCard, F
 export type FieldRole = "username" | "email" | "phone" | "password" | "new-password" | "otp" | "captcha"
 export type SurfaceKind = "login" | "signup" | "change-password" | "reset" | "mfa"
 /** What Deadbolt's in-page surface shows: the account list, a pill on a field or at the top right, or the save offer. */
-export type SurfaceMode = "accounts" | "pill" | "save" | "signin"
+export type SurfaceMode = "accounts" | "pill" | "save" | "signin" | "passkey"
 
 /** Roles the inline menu opens on; on a new-password box, only in sign-up and change-password forms. */
 export const MENU_ROLES: FieldRole[] = ["username", "email", "phone", "password", "otp", "new-password"]
@@ -263,10 +265,14 @@ export type ToBackground =
   /** `request`: the hook's id for the call; `options`: the page's options, checked in the background. */
   | { type: "pk:get" | "pk:create"; request: number; options: unknown; allowed: boolean }
   | { type: "pk:cancel"; request: number }
+  | { type: "pk:surface-choose"; token: string; choice: PasskeyChoice }
+  | { type: "pk:capabilities" }
+  | { type: "pk:signal"; options: unknown }
   /** The popup's answer to the passkey prompt `id`. */
   | { type: "pk:popup-choose"; tabId: number; id: string; choice: PasskeyChoice }
 
 export type ToContent =
+  | { type: "db:passkey-surface"; token: string }
   /** `home`: a chain from a provider account on an unlinked site, held to these origins of its home's site (see ProviderChain). */
   | { type: "db:provider-probe"; session: string; provider: string; site: string; account?: string; entry?: boolean; home?: string[] }
   | { type: "db:provider-act"; session: string; action: string; values?: FillValues }
@@ -479,6 +485,7 @@ export interface QueryReply {
 }
 
 export type MenuLoadReply =
+  | { kind: "passkey"; prompt: PasskeyPrompt }
   /** `passkeys`: for a sign-in waiting on a passkey pick (conditional mediation). */
   /** `continueAs`: the site signs in identifier first and has one login: say "Continue as …". */
   /** `signsIn`: the logins a pick here signs in with ("Offer to sign in", see Autofill.startAutomatic), not only fills. */

@@ -7,6 +7,8 @@
 //! a click) replaces the item's title and fields at once. Nothing animates on
 //! first paint, and reduced motion keeps only fades (Rune's runtime does both).
 
+pub(crate) mod brand;
+pub(crate) mod keycap;
 mod notice;
 pub(crate) mod theme;
 
@@ -14,8 +16,7 @@ use deadbolt_proto::daemon::{FieldInfo, ItemInfo, code_field};
 use rune::{Cx, Edge, El, Icon, ScrollSpec, Transition, col, el, icon, row, text};
 use rune_kit::shell::Page;
 use rune_kit::{
-    Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Keybind, Kit, RollingText,
-    TextInput,
+    Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, RollingText, TextInput,
 };
 
 use crate::keys::shown;
@@ -425,7 +426,7 @@ pub(crate) fn hint(k: &Kit, key: &str, keys: &[&str], label: &str) -> El {
         .key(key)
         .gap(6.0)
         .center_y()
-        .child(Keybind::new(keys).build(k))
+        .child(keycap::keys(k, keys))
         .child(
             text(label.to_owned())
                 .font(k.ty.small)
@@ -471,10 +472,7 @@ pub(crate) fn copy_line(k: &Kit, key: &str, copy: Option<&Copy>, does: &str, wra
     };
     let (lead, label, ink) = match copy {
         None => (
-            Keybind::new(&["⏎"])
-                .build(k)
-                .key("enter")
-                .transition(replace()),
+            keycap::keys(k, &["⏎"]).key("enter").transition(replace()),
             does.to_owned(),
             k.c.text_base,
         ),

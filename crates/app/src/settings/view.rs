@@ -1,14 +1,16 @@
-//! Settings' page: titled cards of rows over the page's own hint bar. The
-//! title, each card's heading and every row's words start on one line down
-//! the page; the cards hang outward from it by the rows' padding.
+//! Settings' page: titled cards of rows under the window's toolbar, which
+//! titles the page (`crate::vault::view`) and holds still above a hairline
+//! while the cards scroll, over the page's own hint bar. Each card's heading
+//! and every row's words start on one line down the page; the cards hang
+//! outward from it by the rows' padding.
 
 use deadbolt_proto::daemon::UnlockMethod;
 use rune::{Color, El, TextStyle, Transition, col, el, row, spacer, text};
-use rune_kit::{Keybind, Kit, Select, SelectAppearance, Switch};
+use rune_kit::{Kit, Select, SelectAppearance, Switch};
 
 use super::{Row, picked, picks};
 use crate::model::App;
-use crate::view::theme::{PAGE_W, TITLE, card, card_rule};
+use crate::view::theme::{PAGE_W, card, card_rule};
 use crate::view::{LIST_EDGE, device_name, hint, scroll_col};
 
 /// A row's padding either side, and how far the cards hang out from the
@@ -169,13 +171,6 @@ pub fn page(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .w_full()
         .max_w(PAGE_W)
         .gap(22.0)
-        .child(
-            text("Settings")
-                .key("title")
-                .font(TITLE)
-                .color(k.c.text_strong)
-                .px(ROW_PX),
-        )
         .children(update(s, k).map(|row| group(k, "Updates", vec![row])))
         .child(group(k, "Locking", locking))
         .child(group(k, "Privacy", vec![clear, breaches]))
@@ -188,6 +183,12 @@ pub fn page(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .h_full()
         .min_h(0.0)
         .child(
+            el().key("toolbar-rule")
+                .h(1.0)
+                .w_full()
+                .fill(k.c.border_weak),
+        )
+        .child(
             scroll_col("settings-scroll")
                 .w_full()
                 .grow(1.0)
@@ -199,7 +200,7 @@ pub fn page(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
                         .w_full()
                         .items_center()
                         .px(40.0 - ROW_PX)
-                        .pt(4.0)
+                        .pt(20.0)
                         .pb(32.0)
                         .child(body),
                 ),
@@ -469,7 +470,7 @@ fn foot(s: &App, k: &Kit) -> El {
             row()
                 .key("h-help")
                 .label("Shortcuts")
-                .child(Keybind::new(&["?"]).build(k)),
+                .child(crate::view::keycap::keys(k, &["?"])),
         )
 }
 

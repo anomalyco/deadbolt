@@ -550,6 +550,47 @@ mod shared_sites {
     use super::*;
 
     #[test]
+    fn microsoft_account_lists_and_fills_across_live_and_microsoftonline() {
+        for saved in [
+            "https://live.com",
+            "https://outlook.live.com",
+            "https://login.live.com",
+            "https://login.microsoftonline.com",
+        ] {
+            let mut s = loaded();
+            let account = login(
+                &mut s,
+                &[
+                    ("url", saved),
+                    ("username", "alex@outlook.com"),
+                    ("password", "ms-pw"),
+                ],
+            );
+            for origin in [
+                "https://outlook.live.com",
+                "https://login.live.com",
+                "https://login.microsoftonline.com",
+            ] {
+                assert_eq!(
+                    list(&s, origin).unwrap().1[0].login,
+                    account,
+                    "{saved} on {origin}"
+                );
+                let values = fill(
+                    &s,
+                    origin,
+                    &account,
+                    &[Fill::Username, Fill::Password],
+                    Duration::ZERO,
+                )
+                .unwrap();
+                assert_eq!(values.username.as_deref(), Some("alex@outlook.com"));
+                assert_eq!(values.password.as_ref().map(Secret::expose), Some("ms-pw"));
+            }
+        }
+    }
+
+    #[test]
     fn apple_account_lists_and_fills_on_icloud_and_the_auth_widget() {
         for saved in [
             "https://apple.com",

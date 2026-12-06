@@ -43,8 +43,8 @@ import { fieldRules, keptGenerated } from "./generate"
 import { learning } from "./learn"
 import { deepActiveElement, eventTarget, markOwnHost } from "./shadow"
 import {
-  boxNow, corner, covered, formOf, frameAround, frameStyle, GESTURE_WINDOW_MS, hostTag, important, isControl,
-  labelTop, MAX_RAISES, MENU_CHROME, MENU_MARGIN, MENU_MIN_WIDTH, MENU_ROW, menuGap, menuPlace, modalAround, pageAccount, PILL_MAX,
+  boxNow, canOpenPasskeySurface, corner, covered, formOf, frameAround, frameStyle, GESTURE_WINDOW_MS, hostTag, important, isControl,
+  labelTop, MAX_RAISES, MENU_CHROME, MENU_MARGIN, MENU_MIN_WIDTH, MENU_ROW, menuGap, menuPlace, modalAround, pageAccount, passkeyRect, PILL_MAX,
   RADIUS, REVEAL_LATEST_MS, SAVE_CAP_MS, SAVE_GUESS, SAVE_LOAD_MS, send, SHADOW, SIGNIN_GUESS, unzoom, within,
   type AnchorBox, type MenuSide, type Rect,
 } from "./inline/dom"
@@ -235,6 +235,7 @@ function show(el: HTMLElement) {
  * MAX_RAISES the page is fighting for the top, and the menu closes.
  */
 function raise() {
+  if (mode === "passkey") return closeMenu()
   if (!host || closing) return
   // Checked again next frame, resting or not.
   coveredAt = -Infinity
@@ -246,6 +247,7 @@ function raise() {
 
 /** Where the surface goes in its mode, in the viewport. */
 function targetRect(): Rect | null {
+  if (mode === "passkey" && !closing) return passkeyRect(wanted)
   // A surface on its way out holds the box it had, mid-fold or not (see leave).
   if (closing) return lastTarget
   // The corner offer's fold holds still where it is.
@@ -314,6 +316,7 @@ function retarget(duration: number) {
 }
 
 function position() {
+  if (mode === "passkey" && (document.hidden || document.fullscreenElement || document.querySelector("dialog:modal"))) return closeMenu()
   if (!host) return
   // A pill's field re-rendered by the page as it filled: the pill moves to the box now in its place.
   if (anchor instanceof HTMLInputElement && !anchor.isConnected && mode === "pill" && anchorOwner) anchor = successor({ el: anchor, owner: anchorOwner }) ?? anchor
@@ -567,15 +570,9 @@ function startCurtain(): boolean {
   const menu = { ...written }
   const fold: FoldPlan = { menu, chip, union: union(menu, chip, { width: innerWidth, height: innerHeight }), reduced: reducedMotion() }
   for (const s of Object.values(offset)) s.jump(0)
-  if (r) {
-    const plan: CurtainPlan = { ...fold, field: { left: r.left, top: r.top, width: r.width, height: r.height }, side: side ?? "below" }
-    curtain = { plan, on: false, at: { left: r.left, top: r.top } }
-    port.postMessage({ type: "db:curtain", plan })
-  } else {
-    // The corner offer: no field, it folds into its pill in its own corner (menu/fold-view.ts).
-    curtain = { plan: fold, on: false, at: null }
-    port.postMessage({ type: "db:fold-plan", plan: fold })
-  }
+  const plan: FoldPlan | CurtainPlan = r ? { ...fold, field: { left: r.left, top: r.top, width: r.width, height: r.height }, side: side ?? "below" } : fold
+  curtain = { plan, on: false, at: r ? { left: r.left, top: r.top } : null }
+  port.postMessage({ type: "db:curtain", plan })
   lastTarget = targetRect()
   // A frame that never answers lands anyway.
   curtain.timer = setTimeout(endCurtain, 400)
@@ -861,7 +858,7 @@ async function maybeOpen(el: FormControl, how: Asked = "focus", scanned = false)
   // The save offer stays until it's answered or its time runs out, and a
   // menu already open on the field stays as it is: in a frame, the one the
   // background opened in the top page for it (a rescan mustn't open it again).
-  if (host && !closing && (mode === "save" || anchor === el)) return
+  if (host && !closing && (mode === "save" || mode === "passkey" || anchor === el)) return
   const explicit = how !== "focus"
   if (!explicit && ((emptyUntil.get(el) ?? 0) > Date.now() || quiet.has(el) || getFramedFor() === el)) return
   // The form as it is now, not as the last scan (up to 750 ms ago) saw it:
@@ -1039,8 +1036,19 @@ function onPointerDown(event: PointerEvent) {
 }
 
 function onKeyDown(event: KeyboardEvent) {
+  if (mode === "passkey" && event.isTrusted && event.key === "ArrowDown" && frame) {
+    event.preventDefault()
+    port?.postMessage({ type: "db:menu-enter" })
+    frame.focus({ preventScroll: true })
+    return
+  }
   if (!event.isTrusted) return
   // It goes as it came, in place: clicks pass straight through to the page meanwhile (see position).
+  if (host && !closing && mode === "passkey" && event.key === "Escape") {
+    event.preventDefault()
+    event.stopPropagation()
+    return closeMenu(false, true)
+  }
   if (host && !closing && mode === "signin" && event.key === "Escape") return leave(false, true)
   lastGestureAt = Date.now()
   lastPointer = null
@@ -1298,6 +1306,14 @@ export function initMenu(page: PageState) {
       case "db:resize-menu":
         if (message.token === token) resize(message.height, message.width, message.mode)
         return void respond(true)
+      case "db:passkey-surface": {
+        if (!isTop || !canOpenPasskeySurface()) return void respond(false)
+        const t = String(message.token)
+        openMenu(null, t, 0, "passkey")
+        if (token !== t) return void respond(false)
+        saveTimers = [setTimeout(() => token === t && wanted.height === 0 && closeMenu(), SAVE_LOAD_MS)]
+        return void respond(true)
+      }
       case "db:surface":
         return void respond(openSaveSurface(String(message.token)))
       case "db:signin-offer":
@@ -1333,7 +1349,7 @@ export function initMenu(page: PageState) {
  * "pill", see Autofill.fill). Top page only.
  */
 function openAt(t: string, rows: number, box: Box, as: "accounts" | "pill"): boolean {
-  if (!isTop || document.hidden || (host && !closing && (mode === "save" || as === "pill"))) return false
+  if (!isTop || document.hidden || (host && !closing && (mode === "save" || mode === "passkey" || as === "pill"))) return false
   if (as === "accounts" && !(Number.isFinite(rows) && rows >= 1)) return false
   if (!box || ![box.left, box.top, box.right, box.bottom].every(Number.isFinite)) return false
   openMenu(null, t, as === "pill" ? 0 : rows, as, box)

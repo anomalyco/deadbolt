@@ -14,7 +14,9 @@ use std::time::Duration;
 use anyhow::{Result, anyhow};
 use deadbolt_core::autofill::{self, Status, item_name};
 pub use deadbolt_core::autofill::{otp, urls, value};
-use deadbolt_core::listing::{SIGN_IN_HOSTS, saved_at_provider, sign_in_name, sign_in_provider};
+use deadbolt_core::listing::{
+    SIGN_IN_SAVED_HOSTS, saved_at_provider, sign_in_name, sign_in_provider,
+};
 use deadbolt_core::site::recipe::{RECIPE_FIELD, SiteRecipe, canonical_origin};
 use deadbolt_core::site::{Site, page_url};
 use deadbolt_core::totp::Totp;
@@ -365,7 +367,7 @@ pub fn link(s: &mut Engine, link: Link) -> Result<(LoginRef, bool)> {
     }
     // Only a provider Deadbolt knows the sign-in hosts of, by its id.
     let provider = sign_in_provider(link.provider)
-        .filter(|p| SIGN_IN_HOSTS.iter().any(|(id, _)| id == p))
+        .filter(|p| SIGN_IN_SAVED_HOSTS.iter().any(|(id, _)| id == p))
         .ok_or_else(|| anyhow!("{} isn't a provider Deadbolt links", link.provider.trim()))?;
     let (_, account) = resolve(s, link.account, &["login"], "no such login")?;
     // The account must be the provider's own login, saved at its sign-in host.

@@ -612,3 +612,33 @@ describe("a corner surface at rest", () => {
     expect(away).toEqual([10_000, 10_120, 10_200])
   })
 })
+
+describe("passkey surface input ownership", () => {
+  test("focusin and another frame's open request cannot replace an active ceremony", async () => {
+    document.body.innerHTML = `<form><input id="email" autocomplete="username"><input id="pw" type="password"></form>`
+    state.rescan()
+    const email = document.getElementById("email")!
+    email.dispatchEvent(trusted(new PointerEvent("pointerdown", { bubbles: true, button: 0 })))
+    expect(await toContent({ type: "db:passkey-surface", token: "passkey-focus" })).toBe(true)
+    const host = menuHost()
+    email.dispatchEvent(trusted(new FocusEvent("focusin", { bubbles: true })))
+    await settle()
+    expect(menuHost()).toBe(host)
+    expect(queries()).toEqual([])
+    expect(await toContent({ type: "db:open-at", token: "competing", rows: 1, box: { left: 10, top: 10, right: 250, bottom: 42 } } as ToContent)).toBe(false)
+    expect(menuHost()).toBe(host)
+  })
+
+  test("Escape cancels and is consumed before the page's handlers", async () => {
+    expect(await toContent({ type: "db:passkey-surface", token: "passkey-escape" })).toBe(true)
+    let leaked = 0
+    const listener = () => leaked++
+    document.body.addEventListener("keydown", listener)
+    const esc = trusted(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))
+    document.body.dispatchEvent(esc)
+    document.body.removeEventListener("keydown", listener)
+    expect(esc.defaultPrevented).toBe(true)
+    expect(leaked).toBe(0)
+    expect(fake.sent).toContainEqual({ type: "db:menu-close", token: "passkey-escape", dismissed: true })
+  })
+})

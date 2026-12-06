@@ -3,13 +3,13 @@
 import { authState, exactSignInOrigin, SIGNIN_SETTING, signInEnabled, signInOn, type AuthReport } from "../auth-state"
 import { IDENTIFIER_ROLES, type FillValues, type PickReply, type ProviderReport } from "../messages"
 import type { Account, Passkey } from "../protocol"
-import { isProviderPage, isSignInPage, pageAccountOf, provider, providerOrigins, returnsTo, savedAtProvider, secure, type Provider } from "../signin"
+import { isProviderPage, isSignInPage, listAtProvider, pageAccountOf, provider, returnsTo, savedAtProvider, secure, type Provider } from "../signin"
 import { namedBy, wantFor } from "./autofill"
 import { flowFor, userNavigation } from "./flow"
 import type { VaultBackend } from "./backend"
 import { sendToFrame, targetFor, topTarget, type FrameTarget } from "./frames"
 import type { Passkeys } from "./passkeys"
-import { siteOf } from "./site"
+import { ownsProviderSite, siteOf, siteOfSaved } from "./site"
 import type { SignInWith } from "./signinwith"
 
 export const PROVIDER_CHAIN_TTL_MS = 120_000
@@ -174,7 +174,7 @@ export class ProviderChain {
     const site = siteOf(new URL(target.origin).hostname)
     const saved = unlinked ? !!p && account.urls.some((u) => savedAtProvider(p, u)) : account.urls.some((u) => exactSignInOrigin(u, target.origin))
     // A provider account never signs in to a site of the provider's own (gist.github.com, sites.google.com): those pages are the provider's.
-    const ownSite = unlinked && !!p && [...p.hosts, ...(p.savedHosts ?? [])].some((h) => siteOf(h) === site)
+    const ownSite = unlinked && !!p && ownsProviderSite(p, site)
     if (!p?.hosts.length || !username || !site || target.frameId !== 0 || !saved || ownSite ||
         this.host.status.state !== "ready" || !(await signInEnabled())) return { ok: true }
     if (generation !== this.generations.get(target.tabId) || this.host.status.state !== "ready") return { ok: true }
@@ -326,13 +326,9 @@ export class ProviderChain {
    * a title, which a linked login's account falls back to.
    */
   private async accountName(s: Chain): Promise<string | undefined> {
-    const found = new Map<string, string>()
-    for (const origin of providerOrigins(s.provider)) {
-      const listed = (await this.host.send({ type: "list", origin }).catch(() => null))?.accounts ?? []
-      for (const a of listed)
-        if (!a.signIn && a.username && this.sameAccount(a.username, s.username) && a.urls.some((u) => savedAtProvider(s.provider, u))) found.set(a.ref, a.username)
-    }
-    return found.size === 1 ? pageAccountOf([...found.values()][0]) : undefined
+    const found = (await listAtProvider(s.provider, async (origin) => (await this.host.send({ type: "list", origin }).catch(() => null))?.accounts ?? [], { password: false }))
+      .filter((a) => this.sameAccount(a.username, s.username))
+    return found.length === 1 ? pageAccountOf(found[0].username) : undefined
   }
   private async passkey(target: FrameTarget, keys: Passkey[], optional = false) {
     const s = this.chain(target.tabId)
@@ -458,11 +454,4 @@ export class ProviderChain {
   }
 }
 
-/** The site of a saved URL, read as https without a scheme. */
-function siteOfSaved(url: string): string | null {
-  try {
-    return siteOf(new URL(url.includes("://") ? url : `https://${url}`).hostname)
-  } catch {
-    return null
-  }
-}
+

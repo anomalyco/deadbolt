@@ -3,7 +3,7 @@
 
 use deadbolt_proto::daemon::{Finding, FindingKind, RiskLevel};
 use rune::{Anim, Color, El, Shadow, Transition, col, el, icon, row, spacer, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Keybind, Kit};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 
 use super::Tab;
 use crate::model::App;
@@ -418,7 +418,7 @@ fn foot(s: &App, k: &Kit) -> El {
                     row()
                         .key("h-help")
                         .label("Shortcuts")
-                        .child(Keybind::new(&["?"]).build(k)),
+                        .child(crate::view::keycap::keys(k, &["?"])),
                 ),
         )
 }

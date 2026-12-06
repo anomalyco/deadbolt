@@ -36,6 +36,11 @@
 //! # off this computer (default false). `deadbolt debug telemetry on` sets it.
 //! telemetry = true
 //!
+//! # iroh relays for pairing and sync in place of n0's public ones (default:
+//! # n0's). https:// URLs only. `DEADBOLT_RELAYS` (comma-separated) overrides
+//! # this for the daemon it's set for.
+//! relays = ["https://relay.example.com"]
+//!
 //! # Unpacked copies of the browser extension that `deadbolt update` keeps
 //! # current (`deadbolt browser install --extension-dir <dir>` adds one,
 //! # `deadbolt browser uninstall --extension-dir <dir>` removes it).
@@ -48,12 +53,14 @@
 //! the one source of truth for the CLI, the app's windows and the daemon: no
 //! client keeps its own copy.
 
+use std::env::VarError;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use deadbolt_client::telemetry;
+use deadbolt_net::Relays;
 use deadbolt_proto::daemon::{
     DEFAULT_SESSION_PASSPHRASE_AFTER_SECS, DEFAULT_TOUCH_ID_PASSPHRASE_AFTER_SECS,
     DEFAULT_UNLOCK_TIMEOUT_SECS, MAX_SESSION_PASSPHRASE_AFTER_SECS, UnlockMethod,
@@ -183,6 +190,9 @@ pub struct Config {
     /// values; still logged in Activity). Example: `["Agent"]`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub auto_approve_vaults: Vec<String>,
+    /// iroh relays to use in place of n0's public ones: `https://` URLs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub relays: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extensions: Vec<ExtensionDir>,
 }
@@ -243,7 +253,23 @@ impl Config {
             ensure_unlock_timeout(timeout.as_secs())?;
         }
         let _ = self.passphrase_after()?;
+        check_relays("relays", &self.relays)?;
         Ok(())
+    }
+
+    /// The relays the daemon's nodes use: `DEADBOLT_RELAYS` over `relays`, and n0's
+    /// public ones when neither names any.
+    pub fn relays(&self) -> Result<Relays> {
+        self.relays_with(env(RELAYS_ENV))
+    }
+
+    fn relays_with(&self, var: Result<String, VarError>) -> Result<Relays> {
+        let var = match var {
+            Ok(v) => Some(v),
+            Err(VarError::NotPresent) => None,
+            Err(VarError::NotUnicode(_)) => bail!("{RELAYS_ENV} is not valid UTF-8"),
+        };
+        relays_from(var.as_deref(), &self.relays)
     }
 
     /// The registered extension directory `dir` (absolute, as registered).
@@ -637,6 +663,65 @@ pub fn parse_timeout(text: &str) -> Result<Option<Duration>> {
     Ok(Some(Duration::from_secs(secs)))
 }
 
+/// Overrides `relays` in `config.toml` for the daemon it's set for: comma-separated
+/// `https://` URLs.
+pub const RELAYS_ENV: &str = "DEADBOLT_RELAYS";
+
+/// [`Config::relays`] given `DEADBOLT_RELAYS`'s value, if set.
+fn relays_from(var: Option<&str>, configured: &[String]) -> Result<Relays> {
+    let (source, urls): (&str, Vec<String>) = match var.map(str::trim) {
+        Some("") => (RELAYS_ENV, Vec::new()),
+        Some(var) => (
+            RELAYS_ENV,
+            var.split(',').map(|url| url.trim().to_string()).collect(),
+        ),
+        None => (
+            "relays",
+            configured
+                .iter()
+                .map(|url| url.trim().to_string())
+                .collect(),
+        ),
+    };
+    check_relays(source, &urls)?;
+    Ok(if urls.is_empty() {
+        Relays::N0
+    } else {
+        Relays::Custom(urls)
+    })
+}
+
+/// Refuses a relay that isn't a plain `https://` URL. Errors name the entry by
+/// position, never echo it: a mistyped URL may hold a password.
+fn check_relays(source: &str, urls: &[String]) -> Result<()> {
+    for (index, text) in urls.iter().enumerate() {
+        let entry = index + 1;
+        let text = text.trim();
+        if text.is_empty() {
+            bail!("{source}: relay {entry} is empty");
+        }
+        if text.chars().any(char::is_whitespace) {
+            bail!("{source}: relay {entry} isn't a URL");
+        }
+        let Ok(url) = url::Url::parse(text) else {
+            bail!("{source}: relay {entry} isn't a URL");
+        };
+        if url.scheme() != "https" {
+            bail!("{source}: relay {entry} must be an https:// URL");
+        }
+        if url.host_str().is_none_or(str::is_empty) {
+            bail!("{source}: relay {entry} has no host");
+        }
+        if !url.username().is_empty() || url.password().is_some() {
+            bail!("{source}: relay {entry} must not carry a user name or password");
+        }
+        if url.query().is_some() || url.fragment().is_some() {
+            bail!("{source}: relay {entry} must not carry a query or fragment");
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -735,6 +820,76 @@ mod tests {
         assert!(Config::load(&path).unwrap().telemetry());
         set_telemetry(&path, false).unwrap();
         assert!(!Config::load(&path).unwrap().telemetry());
+    }
+
+    /// `relays` takes https URLs only, and `DEADBOLT_RELAYS` overrides it; with
+    /// neither, the node uses n0's relays.
+    #[test]
+    fn relays_come_from_the_environment_over_the_file() {
+        let custom = |urls: &[&str]| Relays::Custom(urls.iter().map(|u| u.to_string()).collect());
+        let file = Config::parse("relays = [\"https://relay.example.com\"]").unwrap();
+        assert_eq!(
+            relays_from(None, &file.relays).unwrap(),
+            custom(&["https://relay.example.com"])
+        );
+        assert_eq!(relays_from(None, &[]).unwrap(), Relays::N0);
+        assert_eq!(relays_from(Some(""), &file.relays).unwrap(), Relays::N0);
+        assert_eq!(relays_from(Some("  "), &file.relays).unwrap(), Relays::N0);
+        assert_eq!(
+            relays_from(None, &[" https://relay.example.com ".to_string()]).unwrap(),
+            custom(&["https://relay.example.com"])
+        );
+        assert_eq!(
+            relays_from(
+                Some("https://a.example.com, https://b.example.com:8443/"),
+                &file.relays
+            )
+            .unwrap(),
+            custom(&["https://a.example.com", "https://b.example.com:8443/"])
+        );
+        assert!(Config::parse("relays = []").unwrap().relays.is_empty());
+    }
+
+    #[test]
+    fn a_relay_that_isnt_a_plain_https_url_is_refused() {
+        for bad in [
+            "http://relay.example.com",
+            "relay.example.com",
+            "not a url",
+            "",
+            "https://user:secret@relay.example.com",
+            "https://relay.example.com/?token=secret",
+            "https://a.example.com/ https://user:secret@b.example.com",
+            "ftp://relay.example.com",
+        ] {
+            let error = Config::parse(&format!("relays = [{bad:?}]")).unwrap_err();
+            assert!(!format!("{error:#}").contains("secret"), "{error:#}");
+            let error = relays_from(Some(&format!("https://ok.example.com,{bad}")), &[]);
+            let error = format!("{:#}", error.unwrap_err());
+            assert!(error.contains("relay 2"), "{bad:?}: {error}");
+            assert!(!error.contains("secret"), "{error}");
+        }
+        // An empty entry between commas, or a trailing comma.
+        assert!(relays_from(Some("https://a.example.com,,https://b.example.com"), &[]).is_err());
+        assert!(relays_from(Some("https://a.example.com,"), &[]).is_err());
+    }
+
+    #[test]
+    fn non_utf8_relays_env_is_refused_without_echoing_it() {
+        let file = Config::parse("relays = [\"https://relay.example.com\"]").unwrap();
+        assert_eq!(
+            file.relays_with(Err(VarError::NotPresent)).unwrap(),
+            Relays::Custom(vec!["https://relay.example.com".to_owned()])
+        );
+        assert_eq!(file.relays_with(Ok(String::new())).unwrap(), Relays::N0);
+        let bad = std::ffi::OsString::from("https://user:secret@relay.example.com");
+        let error = format!(
+            "{:#}",
+            file.relays_with(Err(VarError::NotUnicode(bad)))
+                .unwrap_err()
+        );
+        assert_eq!(error, "DEADBOLT_RELAYS is not valid UTF-8");
+        assert!(!error.contains("secret"), "{error}");
     }
 
     #[test]

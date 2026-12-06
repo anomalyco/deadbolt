@@ -22,7 +22,7 @@ type Reply = { id: number; ok: boolean; result?: any; error?: { name?: string; m
 
 const marker = Symbol.for("deadbolt.passkeys")
 const proto = (globalThis as any).CredentialsContainer?.prototype
-const ERRORS = new Set(["NotAllowedError", "SecurityError", "InvalidStateError", "AbortError", "NotSupportedError"])
+const ERRORS = new Set(["NotAllowedError", "SecurityError", "InvalidStateError", "AbortError", "NotSupportedError", "TypeError"])
 
 let port: MessagePort | null = null
 let seq = 0
@@ -41,6 +41,7 @@ window.addEventListener(
       waiting.delete(m.data.id)
       if (m.data.ok) return w.resolve(m.data.result)
       const name = m.data.error?.name && ERRORS.has(m.data.error.name) ? m.data.error.name : "NotAllowedError"
+      if (name === "TypeError") return w.reject(new TypeError(m.data.error?.message))
       w.reject(new DOMException(m.data.error?.message || "The operation either timed out or was not allowed.", name))
     }
     port.postMessage({ op: "ack" })
@@ -57,22 +58,32 @@ function asksCredProps(options: any): boolean {
   }
 }
 
-function ask(op: "get" | "create", payload: unknown, signal?: AbortSignal): Promise<any> {
+function ask(op: "get" | "create" | "capabilities" | "signal", payload: unknown, signal?: AbortSignal): Promise<any> {
   const id = ++seq
   return new Promise((resolve, reject) => {
     // The page's signal is heard only while the call runs: a listener left on
     // it after the answer would pile up on a page that reuses one signal.
+    let timer: ReturnType<typeof setTimeout> | undefined
     const abort = () => {
+      clearTimeout(timer)
       signal?.removeEventListener("abort", abort)
       if (!waiting.delete(id)) return
       port?.postMessage({ id, op: "cancel" })
       reject(signal?.reason ?? new DOMException("The operation was aborted.", "AbortError"))
     }
     const settled = <T>(settle: (v: T) => void) => (v: T) => {
+      clearTimeout(timer)
       signal?.removeEventListener("abort", abort)
       settle(v)
     }
     waiting.set(id, { resolve: settled(resolve), reject: settled(reject) })
+    // A worker that doesn't wake in time leaves these to the browser: no
+    // capabilities of Deadbolt's, and a signal the browser's own.
+    if (op === "capabilities" || op === "signal") timer = setTimeout(() => {
+      const pending = waiting.get(id)
+      waiting.delete(id)
+      pending?.resolve({ unanswered: true })
+    }, 2000)
     port!.postMessage({ id, op, payload })
     signal?.addEventListener("abort", abort)
   })
@@ -90,7 +101,7 @@ function fromB64url(s: string): ArrayBuffer {
 // ---- Credential objects ---------------------------------------------------------
 
 const define = (target: object, props: Record<string, unknown>) => {
-  for (const [key, value] of Object.entries(props)) Object.defineProperty(target, key, { value, enumerable: true, configurable: true })
+  for (const [key, value] of Object.entries(props)) Object.defineProperty(target, key, { value, writable: typeof value === "function", enumerable: false, configurable: true })
   return target
 }
 
@@ -158,6 +169,51 @@ function credential(kind: "create" | "get", r: any, credProps: boolean): PublicK
 
 if (proto && !proto[marker]) {
   proto[marker] = true
+  const PKC = (globalThis as any).PublicKeyCredential
+  if (PKC) {
+    const ready = async () => {
+      if (!port || !window.isSecureContext) return false
+      return await ask("capabilities", null).then(value => value?.ready === true, () => false)
+    }
+    for (const name of ["isUserVerifyingPlatformAuthenticatorAvailable", "isConditionalMediationAvailable"]) {
+      const native = PKC[name]
+      define(PKC, { [name]: async () => await ready() || (typeof native === "function" ? await native.call(PKC) : false) })
+    }
+    const capabilities = PKC.getClientCapabilities
+    define(PKC, { getClientCapabilities: async () => {
+      const native = typeof capabilities === "function" ? await capabilities.call(PKC) : {}
+      if (!await ready()) return native
+      return { ...native, conditionalGet: true, passkeyPlatformAuthenticator: true,
+        userVerifyingPlatformAuthenticator: true, signalUnknownCredential: true,
+        signalAllAcceptedCredentials: true, signalCurrentUserDetails: true,
+        relatedOrigins: false }
+    } })
+    for (const [name, kind] of [["signalUnknownCredential", "unknown"], ["signalAllAcceptedCredentials", "accepted"], ["signalCurrentUserDetails", "details"]]) {
+      const native = PKC[name!]
+      define(PKC, { [name!]: async (options: any) => {
+        if (!port || !window.isSecureContext) {
+          if (typeof native === "function") return native.call(PKC, options)
+          throw new DOMException("No passkey provider is available.", "NotSupportedError")
+        }
+        // Materialize only the dictionary's own members, once, before IPC.
+        let accepted: unknown[] | undefined
+        if (kind === "accepted") {
+          const ids = options.allAcceptedCredentialIds
+          if ((typeof ids !== "object" && typeof ids !== "function") || ids === null)
+            throw new TypeError("allAcceptedCredentialIds must be a sequence.")
+          accepted = Array.from(ids)
+        }
+        const payload = { kind, rpId: options.rpId,
+          ...(kind === "unknown" ? { credentialId: options.credentialId } :
+            kind === "accepted" ? { userId: options.userId, allAcceptedCredentialIds: accepted } :
+              { userId: options.userId, name: options.name, displayName: options.displayName }) }
+        const r = await ask("signal", payload)
+        // Only the browser can judge an rpId Deadbolt didn't vouch for.
+        if (r?.fallback && typeof native !== "function") throw new DOMException("This relying party ID isn't this site's.", "SecurityError")
+        if (typeof native === "function") await native.call(PKC, payload)
+      } })
+    }
+  }
   const originalGet = proto.get
   const originalCreate = proto.create
 

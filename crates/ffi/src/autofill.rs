@@ -155,9 +155,66 @@ impl std::fmt::Debug for SiteValues {
     }
 }
 
+/// The platform's UV preference; only the daemon can establish verification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum PasskeyVerification {
+    Required,
+    Preferred,
+    Discouraged,
+}
+
+impl From<PasskeyVerification> for proto::Verify {
+    fn from(value: PasskeyVerification) -> Self {
+        match value {
+            PasskeyVerification::Required => Self::Required,
+            PasskeyVerification::Preferred => Self::Preferred,
+            PasskeyVerification::Discouraged => Self::Discouraged,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AutofillPasskeyCreatedReply {
+    pub passkey: LoginRef,
+    pub credential_id: String,
+    pub client_data_hash: String,
+    pub attestation_object: String,
+    pub authenticator_data: String,
+    pub public_key: String,
+    pub verified: bool,
+    pub identities_hash: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AutofillPasskeyAssertionReply {
+    pub credential_id: String,
+    pub client_data_hash: String,
+    pub authenticator_data: String,
+    pub signature: String,
+    pub user_handle: String,
+    pub verified: bool,
+    pub identities_hash: String,
+}
 /// A request the extension sends.
 #[derive(Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum AutofillCommand {
+    AutofillPasskeyGet {
+        rp_id: String,
+        passkey: LoginRef,
+        client_data_hash: String,
+        verify: PasskeyVerification,
+        interactive: bool,
+    },
+    AutofillPasskeyCreate {
+        rp_id: String,
+        client_data_hash: String,
+        user_id: String,
+        user_name: String,
+        user_display_name: String,
+        exclude: Vec<String>,
+        verify: PasskeyVerification,
+        interactive: bool,
+    },
     /// Unlocks with the passphrase. Sent only to a daemon whose code
     /// checked out.
     Unlock { passphrase: Secret },
@@ -244,6 +301,8 @@ pub enum AutofillReply {
     AutofillIdentities(AutofillIdentitiesReply),
     AutofillList(AutofillListReply),
     AutofillFill(AutofillFillReply),
+    AutofillPasskeyCreated(AutofillPasskeyCreatedReply),
+    AutofillPasskeyAssertion(AutofillPasskeyAssertionReply),
 }
 
 /// Why the daemon refused a request ([`proto::ErrorCode`]).
@@ -295,6 +354,8 @@ impl AutofillCommand {
     /// so it never carries what the request does.
     pub(crate) fn name(&self) -> &'static str {
         match self {
+            Self::AutofillPasskeyGet { .. } => "autofill-passkey-get",
+            Self::AutofillPasskeyCreate { .. } => "autofill-passkey-create",
             Self::Unlock { .. } => "unlock",
             Self::UnlockBiometric => "unlock-biometric",
             Self::AutofillStatus => "autofill-status",
@@ -319,7 +380,9 @@ impl AutofillCommand {
             | Self::UnlockBiometric
             | Self::AutofillIdentities
             | Self::AutofillList { .. }
-            | Self::AutofillFill { .. } => true,
+            | Self::AutofillFill { .. }
+            | Self::AutofillPasskeyGet { .. }
+            | Self::AutofillPasskeyCreate { .. } => true,
             // Whether it is set up and locked, and a hash: nothing of the
             // client's goes out or comes back.
             Self::AutofillStatus => false,
@@ -328,6 +391,38 @@ impl AutofillCommand {
 
     pub(crate) fn into_proto(self) -> proto::Command {
         match self {
+            Self::AutofillPasskeyGet {
+                rp_id,
+                passkey,
+                client_data_hash,
+                verify,
+                interactive,
+            } => proto::Command::AutofillPasskeyGet {
+                rp_id,
+                passkey: passkey.into(),
+                client_data_hash,
+                verify: verify.into(),
+                interactive,
+            },
+            Self::AutofillPasskeyCreate {
+                rp_id,
+                client_data_hash,
+                user_id,
+                user_name,
+                user_display_name,
+                exclude,
+                verify,
+                interactive,
+            } => proto::Command::AutofillPasskeyCreate {
+                rp_id,
+                client_data_hash,
+                user_id,
+                user_name,
+                user_display_name,
+                exclude,
+                verify: verify.into(),
+                interactive,
+            },
             Self::Unlock { passphrase } => proto::Command::Unlock {
                 passphrase: passphrase.into_inner().into(),
                 timeout_secs: None,
@@ -526,6 +621,42 @@ fn site_values(values: proto::SiteValues) -> SiteValues {
 /// request gets.
 pub(crate) fn reply(reply: proto::Reply) -> Option<AutofillReply> {
     Some(match reply {
+        proto::Reply::AutofillPasskeyCreated {
+            passkey,
+            credential_id,
+            client_data_hash,
+            attestation_object,
+            authenticator_data,
+            public_key,
+            verified,
+            identities_hash,
+        } => AutofillReply::AutofillPasskeyCreated(AutofillPasskeyCreatedReply {
+            passkey: passkey.into(),
+            credential_id,
+            client_data_hash,
+            attestation_object,
+            authenticator_data,
+            public_key,
+            verified,
+            identities_hash,
+        }),
+        proto::Reply::AutofillPasskeyAssertion {
+            credential_id,
+            client_data_hash,
+            authenticator_data,
+            signature,
+            user_handle,
+            verified,
+            identities_hash,
+        } => AutofillReply::AutofillPasskeyAssertion(AutofillPasskeyAssertionReply {
+            credential_id,
+            client_data_hash,
+            authenticator_data,
+            signature,
+            user_handle,
+            verified,
+            identities_hash,
+        }),
         proto::Reply::Done => AutofillReply::Done,
         proto::Reply::AutofillStatus {
             initialized,
@@ -674,6 +805,43 @@ mod tests {
         );
     }
 
+    #[test]
+    fn passkey_commands_keep_rp_hash_uv_and_exclusions_at_the_ffi_boundary() {
+        let reference = LoginRef {
+            vault: "a".repeat(64),
+            item: "b".repeat(32),
+        };
+        let get = AutofillCommand::AutofillPasskeyGet {
+            rp_id: "example.com".into(),
+            passkey: reference,
+            client_data_hash: "hash".into(),
+            verify: PasskeyVerification::Required,
+            interactive: false,
+        };
+        assert!(get.needs_verified_daemon());
+        let json = serde_json::to_value(get.into_proto()).unwrap();
+        assert_eq!(json["cmd"], "autofill-passkey-get");
+        assert_eq!(json["rp_id"], "example.com");
+        assert_eq!(json["client_data_hash"], "hash");
+        assert_eq!(json["verify"], "required");
+        assert_eq!(json["interactive"], false);
+        let create = AutofillCommand::AutofillPasskeyCreate {
+            rp_id: "example.com".into(),
+            client_data_hash: "hash".into(),
+            user_id: "dXNlcg".into(),
+            user_name: "alex".into(),
+            user_display_name: "Alex".into(),
+            exclude: vec!["Y3JlZA".into()],
+            verify: PasskeyVerification::Preferred,
+            interactive: true,
+        };
+        assert!(create.needs_verified_daemon());
+        let json = serde_json::to_value(create.into_proto()).unwrap();
+        assert_eq!(json["cmd"], "autofill-passkey-create");
+        assert_eq!(json["exclude"], serde_json::json!(["Y3JlZA"]));
+        assert_eq!(json["verify"], "preferred");
+        assert_eq!(json["interactive"], true);
+    }
     #[test]
     fn fills_carry_their_values_but_never_print_them() {
         let message: proto::Message = serde_json::from_str(

@@ -4,7 +4,7 @@
 // them, on one clock with the frame and on its pixel grid.
 
 import { CHIP } from "./curtain"
-import { devicePx, inFrame, MENU_MOTION, Spring, timing, type SpringState } from "./motion"
+import { devicePx, inFrame, Spring, type SpringState } from "./motion"
 
 /**
  * The host's springs as the content script last handed them over (see
@@ -18,14 +18,12 @@ export const host = { springs: null as Record<Edge, Spring> | null, width: 0, ra
 /**
  * What the fold moves on the host's springs, so it keeps one clock with the
  * frame. What fades stays where it was across the page while the frame closes
- * over it, riding only its rise; what travels into the pill
- * goes the same share of its way as the frame has, so the frame's edge never
- * passes it; and the label fades in once the frame's edges are clear of it.
+ * over it, riding only its rise; what travels into the pill goes the same
+ * share of its way as the frame has, so the frame's edge never passes it.
  */
 export const folding = {
   fading: [] as HTMLElement[],
   travellers: [] as Array<{ el: HTMLElement; dx: number; dy: number; scale: number }>,
-  label: null as HTMLElement | null,
   /** The frame's offsets when what fades was last pinned, and how far it had been moved back by then (across: up, it rides the frame). */
   pin: null as { left: number; x: number } | null,
   /** The frame's longest way still to go when the travel last began. */
@@ -50,15 +48,6 @@ function stepFold(s: Record<Edge, Spring>, moving: boolean) {
   const rest = moving ? 1 - foldProgress(s) : 0
   for (const t of folding.travellers) t.el.style.transform = rest > 0 ? `translate(${t.dx * rest}px, ${t.dy * rest}px) scale(${1 + (t.scale - 1) * rest})` : ""
   if (!moving) folding.travellers = []
-  // Fit before fading: the label comes in once the frame's edges are clear of it.
-  const label = folding.label
-  if (!label) return
-  const r = label.getBoundingClientRect()
-  const fits = r.left >= -1 && r.top >= -1 && r.right <= innerWidth + 1 && r.bottom <= innerHeight + 1
-  if (moving && !fits) return void (label.style.opacity = "0")
-  folding.label = null
-  label.style.opacity = ""
-  label.animate([{ opacity: 0, transform: "scale(0.96)" }, { opacity: 1, transform: "none" }], timing(MENU_MOTION.pillLabel))
 }
 
 /**

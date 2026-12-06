@@ -8,6 +8,7 @@
 // the login-frame policy (same-site or an explicit first-party auth embed).
 
 import { getDomain } from "tldts"
+import { providerHosts, providerOrigins, type Provider } from "../signin"
 
 /**
  * The sender's real origin. Sandboxed frames report the site's URL but have an
@@ -120,6 +121,13 @@ export function siteOfUrl(url: string | undefined): string | null {
     return null
   }
 }
+
+/** The registrable site of a saved URL, read as https when stored without a scheme. */
+export const siteOfSaved = (url: string): string | null => siteOfUrl(url.includes("://") ? url : `https://${url}`)
+
+/** Whether registrable domain `site` belongs to one of `p`'s own sign-in or saved hosts. */
+export const ownsProviderSite = (p: Provider, site: string | null): boolean =>
+  !!site && (providerHosts(p).some((h) => siteOf(h) === site) || providerOrigins(p).some((o) => siteOfUrl(o) === site))
 
 export function sameSiteChain(chain: URL[]): boolean {
   if (chain.length < 2) return false

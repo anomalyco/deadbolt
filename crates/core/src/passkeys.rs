@@ -154,6 +154,7 @@ fn passkey_create_op(
             Field::new(FieldType::Secret, private_key),
         ),
         ("created".into(), Field::new(FieldType::Date, created)),
+        ("unconfirmed".into(), Field::new(FieldType::Text, "1")),
     ]);
     for (name, text) in [("username", user_name), ("display-name", display_name)] {
         if !text.is_empty() {

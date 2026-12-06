@@ -448,6 +448,18 @@ fn init_vaults_and_locking() {
     );
 }
 
+/// A bad first vault name is refused before the device is set up, so the
+/// corrected `init` still sets it up, under the name given that time.
+#[test]
+fn a_bad_first_vault_name_leaves_the_device_unset() {
+    let a = Device::new();
+    let error = a.fail(&["init", "Bad Name", "--device-name", "first"]);
+    assert!(error.contains("invalid vault name"), "{error}");
+    assert_eq!(a.state(), "not set up");
+    a.run(&["init", "good", "--device-name", "second"]);
+    assert_eq!(a.devices(), ["second"]);
+}
+
 /// `init --json` prints the vault and its kit as one object and nothing else.
 #[test]
 fn init_json_prints_the_kit_as_one_object() {
@@ -2076,7 +2088,7 @@ fn browser_host_lists_and_fills_only_for_the_page_site() {
     let hello = host.ask(serde_json::json!({"type": "hello"}));
     assert_eq!(hello["type"], "hello", "{hello}");
     assert_eq!(hello["status"], "ready");
-    assert_eq!(hello["protocol"], 3);
+    assert_eq!(hello["protocol"], deadbolt_proto::BROWSER_PROTOCOL_VERSION);
     assert_eq!(
         hello["capabilities"],
         serde_json::json!([

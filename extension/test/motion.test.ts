@@ -109,6 +109,43 @@ describe("a label's text morph", () => {
     el.remove()
   })
 
+  test("interrupting an already-whole ellipsized morph preserves ellipsis clamping during fade-out", () => {
+    const el = document.createElement("span")
+    el.textContent = "Short"
+    el.dataset.text = "Short"
+    el.style.whiteSpace = "nowrap"
+    el.getBoundingClientRect = () => ({ x: 0, y: 0, left: 0, top: 0, right: 64, bottom: 16, width: 64, height: 16, toJSON() {} }) as DOMRect
+    Object.defineProperty(el, "offsetWidth", { configurable: true, get: () => 64 })
+    Object.defineProperty(el, "clientWidth", { configurable: true, get: () => 64 })
+    document.body.append(el)
+    const scrollDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollWidth")
+    Object.defineProperty(HTMLElement.prototype, "scrollWidth", {
+      configurable: true,
+      get(this: HTMLElement) { return 8 * (this.textContent?.length ?? 0) },
+    })
+    try {
+      // First morph overflows 64px (whole = true), laying out .morph-run with ellipsis at 64px.
+      morphLabel(el, "A very long account title that overflows")
+      const runSpan = el.querySelector<HTMLElement>(".morph-run")!
+      Object.defineProperty(runSpan, "offsetWidth", { get: () => 64 })
+      runSpan.getBoundingClientRect = () => ({ x: 0, y: 0, left: 0, top: 0, right: 64, bottom: 16, width: 64, height: 16, toJSON() {} }) as DOMRect
+      expect(runSpan.style.textOverflow).toBe("ellipsis")
+      // Interrupting mid-morph must keep .morph-out clamped with ellipsis instead of unclamping.
+      morphLabel(el, "Couldn't fill")
+      const outSpan = Array.from(el.querySelectorAll<HTMLElement>(".morph-out")).at(-1)!
+      expect(outSpan.textContent).toBe("A very long account title that overflows")
+      expect(outSpan.style.width).toBe("64px")
+      expect(outSpan.style.textOverflow).toBe("ellipsis")
+      expect(outSpan.style.overflow).toBe("clip visible")
+      expect(outSpan.style.left).toBe("0px")
+      endMorph(el)
+    } finally {
+      if (scrollDescriptor) Object.defineProperty(HTMLElement.prototype, "scrollWidth", scrollDescriptor)
+      else delete (HTMLElement.prototype as { scrollWidth?: unknown }).scrollWidth
+      el.remove()
+    }
+  })
+
   test("off the page it just changes", () => {
     const el = document.createElement("span")
     el.textContent = "Saving…"

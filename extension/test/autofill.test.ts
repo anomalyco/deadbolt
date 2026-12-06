@@ -191,9 +191,16 @@ describe("automatic sign-in session", () => {
       account.urls = [SITE]
     }
   })
-  test("signInHost: this host or its www twin, or a provider's sign-in host on the saved site; no other host of the site", () => {
+  test("signInHost: this host or its www twin, or a provider's explicit first-party saved hosts; never user-content or sibling subdomains", () => {
     expect(signInHost("google.com", "https://accounts.google.com")).toBe(true)
     expect(signInHost("https://mail.google.com/", "https://accounts.google.com")).toBe(true)
+    expect(signInHost("https://sites.google.com", "https://accounts.google.com")).toBe(false)
+    expect(signInHost("https://promo.google.com", "https://accounts.google.com")).toBe(false)
+    expect(signInHost("https://gist.github.com", "https://github.com")).toBe(false)
+    expect(signInHost("https://icloud.com", "https://idmsa.apple.com")).toBe(true)
+    expect(signInHost("https://www.icloud.com", "https://appleid.apple.com")).toBe(true)
+    expect(signInHost("https://outlook.live.com", "https://login.microsoftonline.com")).toBe(true)
+    expect(signInHost("https://live.com", "https://login.microsoftonline.com")).toBe(true)
     expect(signInHost("google.com", "https://promo.google.com")).toBe(false)
     expect(signInHost("example.com", "https://promo.example.com")).toBe(false)
     expect(signInHost("https://www.example.com/a", "https://example.com")).toBe(true)

@@ -81,6 +81,7 @@ export type FormField = IdentityField | CardField
     types.add::<PasskeyCreate>();
     types.add::<PasskeyGet>();
     types.add::<PasskeyCancel>();
+    types.add::<browser::CredentialSignal>();
     types.add::<Request>();
     types.add::<Account>();
     types.add::<SiteValues>();

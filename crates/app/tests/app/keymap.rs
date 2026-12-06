@@ -858,7 +858,7 @@ fn a_settings_menu_stays_clear_of_the_hint_bar() {
     );
 
     let field = rect(&rt, "auto-lock-trigger");
-    let (x, y) = rt.find("title").expect("the page's title");
+    let (x, y) = rt.find("group-locking").expect("the Locking card");
     rt.wheel(x, y, -120.0);
     settle(&mut rt, 0.4);
     assert_eq!(rt.state.nav.menu, None, "the wheel closed the menu");

@@ -440,6 +440,47 @@ async fn identities_are_deterministic_and_never_contain_secrets() {
 }
 
 #[tokio::test]
+async fn a_passkey_picker_lists_passkeys_when_no_service_resolves() {
+    let f = unlocked().await;
+    let services = [AutofillService {
+        identifier: "not a domain".into(),
+        kind: AutofillServiceKind::Domain,
+    }];
+    f.daemon
+        .with(|s| {
+            let new = passkeys::check_create(
+                s,
+                "https://github.com",
+                Some("github.com"),
+                &webauthn::b64(&[7; 32]),
+                &webauthn::b64(b"octocat"),
+                "octocat",
+                &[],
+            )
+            .unwrap();
+            passkeys::create_passkey(s, &new, false, 1_798_000_000).unwrap();
+            // Without a passkey request, nothing names a site: still refused.
+            let err = list_for_picker(s, &services, None, &[], false, false).unwrap_err();
+            assert!(format!("{err:#}").contains("not a domain"), "{err:#}");
+            let Reply::AutofillList {
+                logins,
+                passkeys,
+                unassociated,
+                ..
+            } = list_for_picker(s, &services, Some("github.com"), &[], false, false)?
+            else {
+                panic!("expected an AutoFill list");
+            };
+            assert!(logins.is_empty());
+            assert!(!unassociated);
+            assert_eq!(passkeys.len(), 1);
+            assert_eq!(passkeys[0].username.as_deref(), Some("octocat"));
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[tokio::test]
 async fn password_and_otp_fills_check_domains_unlock_with_touch_id_and_gate_unassociated_apps() {
     let f = unlocked().await;
     let (sub_login, apex_login) = f

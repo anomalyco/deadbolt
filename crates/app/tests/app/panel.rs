@@ -596,6 +596,51 @@ fn it_opens_under_the_pointer_near_the_top() {
     assert!(margin + panel::SIZE.1 <= 900.0);
 }
 
+/// With every hint showing (a login with a username and a code), each one,
+/// `esc Close` last, sits whole inside the footer, at the panel's size and
+/// in a card too narrow for everything: what ⏎ does gives up its room, and
+/// no key is cut at the card's edge.
+#[test]
+fn the_footer_hints_fit_inside_the_card() {
+    for (width, dark) in [(panel::SIZE.0, true), (panel::SIZE.0, false), (520.0, true)] {
+        let app = rune::tooling::initial_state(&panel::spec(), Some("empty"));
+        let mut rt = Runtime::new(
+            app,
+            panel::view::panel,
+            (width, panel::SIZE.1),
+            Env {
+                system_dark: dark,
+                scale: 1.0,
+            },
+        );
+        rt.frame(0.0);
+        frames(&mut rt, 10);
+        let card = find(&rt, "card").expect("the card").0;
+        let right = card[0] + card[2] - 16.0;
+        let lead = find(&rt, "footer-lead").expect("what ⏎ does").0;
+        let mut left = lead[0] + lead[2];
+        for key in ["h-user", "h-code", "h-actions", "h-close"] {
+            let rect = find(&rt, key).unwrap_or_else(|| panic!("{key} shows")).0;
+            assert!(
+                rect[0] >= left,
+                "{key} at {rect:?} overlaps what's before it ({left})"
+            );
+            assert!(
+                rect[0] + rect[2] <= right + 0.5,
+                "{key} at {rect:?} runs past the footer's edge ({right})"
+            );
+            left = rect[0] + rect[2];
+        }
+        let close = rt
+            .elements()
+            .into_iter()
+            .rfind(|e| e.text.as_deref() == Some("Close"))
+            .expect("Close")
+            .rect;
+        assert!(close[0] + close[2] <= right + 0.5, "Close at {close:?}");
+    }
+}
+
 #[test]
 fn a_copy_confirms_then_closes_and_reopens_clean() {
     let mut rt = runtime("empty", true);

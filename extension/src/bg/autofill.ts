@@ -9,10 +9,10 @@ import { cleanRoles, FIELD_ROLES, GENERATE_KINDS, IDENTIFIER_ROLES, MENU_ROLES, 
 import type { Account, FieldRules, ListReply, Want } from "../protocol"
 import { boxesInTop, cleanApproved, cleanBox, LOGIN_FRAME_PLACE, menuFrameOf, newToken, refreshReports, loginFrameTop, sendToFrame, shownInPage, stillShown, targetFor, topTarget, type FrameTarget } from "./frames"
 import { HostError, type VaultBackend } from "./backend"
-import { isAccountPage, isChooserPage, isProviderPage, pageAccountOf, provider as providerOf, providerForPage, providerOrigins, savedAtProvider, savedForSignInOrigin } from "../signin"
+import { isAccountPage, isChooserPage, isProviderPage, listAtProvider, pageAccountOf, provider as providerOf, providerForPage, savedForSignInOrigin } from "../signin"
 import type { ProviderChain } from "./provider-chain"
 import type { SignInWith } from "./signinwith"
-import { fillableOrigin, loginFrame, siteOf } from "./site"
+import { fillableOrigin, loginFrame, ownsProviderSite, siteOf } from "./site"
 import { iconKey, iconSettings, storedIcon, type StoredIcon } from "../ui/icon-store"
 import { hostHash } from "./site-icons"
 import { authState, exactSignInOrigin, SIGNIN_SETTING, signInEnabled, signInOn, type AuthReport } from "../auth-state"
@@ -920,7 +920,7 @@ export class Autofill {
    */
   async submitted(sender: chrome.runtime.MessageSender) {
     const target = await targetFor(sender)
-    if (!target || !(target.frameId === 0 || (await loginFrameTop(target)))) return
+    if (!target) return
     const at = Date.now()
     this.flows.noteSubmit(target.tabId, target.documentId, at)
     await this.serial(target.tabId, async () => {
@@ -968,7 +968,7 @@ export class Autofill {
     if (ids.length !== 1 || facts?.signOut || generation !== this.generation(target.tabId)) return
     const p = providerOf(ids[0])
     // Never a site of the provider's own (see ProviderChain.start).
-    if ([...p.hosts, ...(p.savedHosts ?? [])].some((h) => siteOf(h) === s.site)) return
+    if (ownsProviderSite(p, s.site)) return
     const reply = await this.list(target.origin, true).catch(() => null)
     const picked = reply?.accounts.find((a) => a.ref === s.ref)
     const username = picked?.username?.trim().toLowerCase()
@@ -982,11 +982,7 @@ export class Autofill {
       const linked = (reply?.accounts ?? []).filter((a) => a.signIn?.provider === p.id && same(a.signIn.account) && a.urls.some((u) => exactSignInOrigin(u, target.origin)))
       if (linked.length === 1) account = linked[0]
       else {
-        const own: Account[] = []
-        for (const origin of providerOrigins(p)) {
-          const at = (await this.host.send({ type: "list", origin }).catch(() => null))?.accounts ?? []
-          for (const a of at) if (!a.signIn && a.hasPassword && same(a.username) && a.urls.some((u) => savedAtProvider(p, u)) && !own.some((o) => o.ref === a.ref)) own.push(a)
-        }
+        const own = (await listAtProvider(p, async (origin) => (await this.host.send({ type: "list", origin }).catch(() => null))?.accounts ?? [])).filter((a) => same(a.username))
         if (own.length === 1) {
           account = { ...own[0], title: p.name, hasPassword: false, hasTotp: false, signIn: { provider: p.id, account: own[0].username! } }
           unlinked = true
@@ -1028,9 +1024,7 @@ export class Autofill {
       if (target.frameId === 0) await this.serial(target.tabId, () => this.ssoStep(target, generation))
       return
     }
-    // Only frames that may have the inline menu go on with a session (see loginFrameTop).
     const framed = target.frameId !== 0
-    if (framed && !(await loginFrameTop(target))) return
     this.learner.track(target, clean)
 
     await this.serial(target.tabId, async () => {
@@ -1241,9 +1235,10 @@ export function resizeMessage(token: string, height: number, width?: unknown, mo
 
 /**
  * Whether a login saved at `saved` may sign in on `origin`: the same host
- * over the same scheme and port, whatever the path; its `www.` twin; or a
- * known provider's own sign-in host on the saved site (`google.com` on
- * accounts.google.com). Never another host of the site.
+ * over the same scheme and port, whatever the path; its `www.` twin; or an
+ * explicit first-party saved host of a provider's sign-in page (`google.com`
+ * on accounts.google.com, `icloud.com` on idmsa.apple.com). Never a
+ * user-content or sibling subdomain.
  */
 export function signInHost(saved: string, origin: string): boolean {
   try {
@@ -1251,8 +1246,7 @@ export function signInHost(saved: string, origin: string): boolean {
     const o = new URL(origin)
     const bare = (host: string) => host.toLowerCase().replace(/^www\./, "")
     if (s.protocol === o.protocol && s.port === o.port && bare(s.hostname) === bare(o.hostname)) return true
-    const site = siteOf(o.hostname)
-    return !!site && site === siteOf(s.hostname) && !!providerForPage(o.href)
+    return savedForSignInOrigin(saved, origin)
   } catch {
     return false
   }

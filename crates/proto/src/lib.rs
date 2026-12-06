@@ -29,4 +29,4 @@ pub const DAEMON_PROTOCOL_VERSION: u32 = 39;
 /// the host's `hello` reply and checked by the extension (`PROTOCOL` in
 /// `extension/src/gen/proto.ts`). Bump it on a change to [`browser`]'s
 /// messages that an extension of the old version would misread.
-pub const BROWSER_PROTOCOL_VERSION: u32 = 3;
+pub const BROWSER_PROTOCOL_VERSION: u32 = 4;
