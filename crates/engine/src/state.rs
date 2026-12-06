@@ -7,7 +7,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, bail};
 use deadbolt_core::v2::{DeviceKeys, Frame, NetPublic, RecoverySecret};
 use deadbolt_core::{Author, DeviceId, Vault, VaultId, VaultWrite, recovery, valid_name};
-use deadbolt_proto::daemon::{DeviceInfo, ErrorCode, LoginRef, VaultInfo};
+use deadbolt_proto::daemon::{DeviceInfo, ErrorCode, VaultInfo};
 use deadbolt_proto::peer::{Addr, Hint, clean_name};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
@@ -22,13 +22,10 @@ use crate::store::{VaultStore, get_json, set_json};
 const META_DEVICE_NAME: &str = "cli/device-name";
 const META_DEFAULT_VAULT: &str = "cli/default-vault";
 const META_PEERS: &str = "cli/peers";
-const META_FILLED: &str = "cli/autofill-filled";
 /// Per vault: devices this device has seen removed (the parking rule's memory).
 fn meta_removed(vault: &VaultId) -> String {
     format!("vault/{vault}/removed")
 }
-/// The most logins whose last fill is remembered; the longest unused go first.
-const MAX_FILLED: usize = 1000;
 
 /// A device counts as online if it synced this recently.
 pub const ONLINE_WINDOW_SECS: u64 = 90;
@@ -374,32 +371,6 @@ impl Engine {
 
     pub fn save_peers(&self) -> Result<()> {
         set_json(self.store(), META_PEERS, &self.meta.peers)
-    }
-
-    /// When each login was last filled into a web page, in Unix seconds, by
-    /// its ref's text ([`LoginRef`]'s `vault:item`). Kept on this device only,
-    /// to rank a site's logins.
-    pub fn filled(&self) -> BTreeMap<String, u64> {
-        get_json(self.store(), META_FILLED)
-            .ok()
-            .flatten()
-            .unwrap_or_default()
-    }
-
-    pub fn set_filled(&self, login: &LoginRef, at: u64) -> Result<()> {
-        let mut filled = self.filled();
-        filled.insert(login.to_string(), at);
-        while filled.len() > MAX_FILLED {
-            let Some(oldest) = filled
-                .iter()
-                .min_by_key(|(_, at)| **at)
-                .map(|(k, _)| k.clone())
-            else {
-                break;
-            };
-            filled.remove(&oldest);
-        }
-        set_json(self.store(), META_FILLED, &filled)
     }
 
     /// Every other device that is a member of a vault this device holds.

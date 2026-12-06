@@ -508,3 +508,171 @@ fn ambiguous_join_put_cleans_up_while_already_exists_preserves_burned_object_and
     })
     .unwrap();
 }
+
+#[test]
+fn qr_pairing_cleans_up_join_object_on_lock_cancellation_and_outer_budget_expiry() {
+    use deadbolt_remote::Call;
+    use std::time::{Duration, Instant};
+
+    struct ResetPairBudget;
+    impl Drop for ResetPairBudget {
+        fn drop(&mut self) {
+            crate::session::set_pair_pass_budget_ms_for_test(60_000);
+        }
+    }
+    let _reset = ResetPairBudget;
+
+    let mac = Author::new(DeviceKeys::from_seed(&[0x91; 32]), NOW * 1000);
+    let root = RecoverySecret::from_bytes([0x92; 32]);
+    let (vault, _) = Vault::create(&root, &mac, "team", "Work Mac").unwrap();
+
+    // (a) `lock()` cancels `accept_qr_invite` AFTER the store accepted `.j`:
+    // `lock()` completes in `< 1s` and `.j` is deleted from the remote store.
+    let (store1, cfg1) = faulty_remote("qr-pair-lock-cleanup");
+    let invite1 = QrInvite::generate(
+        vault.id(),
+        PairTransport::Remote { config: cfg1 },
+        NOW,
+        INVITE_TTL_SECS,
+    )
+    .unwrap();
+    let make_offer = |expires_unix: u64| PairOffer {
+        v: INVITE_VERSION,
+        vault: vault.id().to_string(),
+        vault_name: "team".into(),
+        inviter: mac.id().to_string(),
+        inviter_name: "Work Mac".into(),
+        issued_unix: NOW,
+        expires_unix,
+        member_frames: vault
+            .frames()
+            .filter(|f| f.header().kind == FrameKind::Member)
+            .map(|f| f.encode())
+            .collect(),
+    };
+    let offer1 = make_offer(invite1.expires_unix);
+    crate::remote::run_async(publish_offer(&store1, &invite1, &offer1)).unwrap();
+
+    let dir1 = tempfile::tempdir().unwrap();
+    let phone1 = test_session(dir1.path(), "Phone 1");
+    let p1_bg = phone1.clone();
+    let qr1 = invite1.encode().unwrap().to_string();
+    let join_thread = std::thread::spawn(move || p1_bg.accept_qr_invite(qr1, NOW));
+
+    // Wait until `.j` has been accepted by `store1` while phone1 awaits `.w`.
+    crate::remote::run_async(async {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            if store1
+                .get(&invite1.join_path(), None)
+                .await
+                .unwrap()
+                .is_some()
+            {
+                break;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for .j PUT");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        Ok(())
+    })
+    .unwrap();
+
+    let lock_start = Instant::now();
+    phone1.lock();
+    assert!(lock_start.elapsed() < Duration::from_secs(1));
+    let err1 = join_thread.join().unwrap().unwrap_err();
+    assert!(matches!(err1, MobileError::Locked), "got {err1:?}");
+    crate::remote::run_async(async {
+        assert!(
+            store1
+                .get(&invite1.join_path(), None)
+                .await
+                .unwrap()
+                .is_none(),
+            "stranded `.j` must be deleted when `lock()` cancels `accept_qr_invite`"
+        );
+        Ok(())
+    })
+    .unwrap();
+
+    // (b) Outer pass budget (`pair_pass_budget`) expires AFTER `.j` was accepted:
+    // returns `MobileError::Network` and still deletes `.j`.
+    crate::session::set_pair_pass_budget_ms_for_test(180);
+    let (store2, cfg2) = faulty_remote("qr-pair-budget-cleanup");
+    let invite2 = QrInvite::generate(
+        vault.id(),
+        PairTransport::Remote { config: cfg2 },
+        NOW,
+        INVITE_TTL_SECS,
+    )
+    .unwrap();
+    let offer2 = make_offer(invite2.expires_unix);
+    crate::remote::run_async(publish_offer(&store2, &invite2, &offer2)).unwrap();
+
+    let dir2 = tempfile::tempdir().unwrap();
+    let phone2 = test_session(dir2.path(), "Phone 2");
+    let err2 = phone2
+        .accept_qr_invite(invite2.encode().unwrap().to_string(), NOW)
+        .unwrap_err();
+    assert!(
+        matches!(err2, MobileError::Network { .. }),
+        "expected Network timeout from outer pair budget, got {err2:?}"
+    );
+    let join_name2 = invite2.join_path();
+    let calls2 = store2.calls();
+    assert!(
+        calls2
+            .iter()
+            .any(|c| matches!(c, Call::Put { name, create_only: true } if *name == join_name2)),
+        "phone2 must have PUT .j before outer budget expired: {calls2:?}"
+    );
+    crate::remote::run_async(async {
+        assert!(
+            store2.get(&join_name2, None).await.unwrap().is_none(),
+            "stranded `.j` must be deleted when outer pair budget expires"
+        );
+        Ok(())
+    })
+    .unwrap();
+
+    // (c) Explicit `AlreadyExists` on `.j` must NEVER delete the legitimate joiner's `.j`.
+    crate::session::set_pair_pass_budget_ms_for_test(60_000);
+    let (store3, cfg3) = faulty_remote("qr-pair-already-exists-preserved");
+    let invite3 = QrInvite::generate(
+        vault.id(),
+        PairTransport::Remote { config: cfg3 },
+        NOW,
+        INVITE_TTL_SECS,
+    )
+    .unwrap();
+    crate::remote::run_async(async {
+        publish_offer(&store3, &invite3, &make_offer(invite3.expires_unix)).await?;
+        store3
+            .put(&invite3.join_path(), b"first-joiner-j", true)
+            .await
+            .unwrap();
+        Ok(())
+    })
+    .unwrap();
+
+    let dir3 = tempfile::tempdir().unwrap();
+    let phone3 = test_session(dir3.path(), "Phone 3");
+    let err3 = phone3
+        .accept_qr_invite(invite3.encode().unwrap().to_string(), NOW)
+        .unwrap_err();
+    assert!(matches!(err3, MobileError::Conflict { .. }), "got {err3:?}");
+    crate::remote::run_async(async {
+        assert_eq!(
+            store3
+                .get(&invite3.join_path(), None)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some(b"first-joiner-j".as_slice()),
+            "AlreadyExists must never delete another joiner's `.j`"
+        );
+        Ok(())
+    })
+    .unwrap();
+}

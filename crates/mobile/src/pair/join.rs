@@ -1,6 +1,9 @@
 use std::future::Future;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 #[cfg(test)]
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use deadbolt_core::approve::sanitize_untrusted_text;
@@ -13,11 +16,11 @@ use deadbolt_engine::Engine;
 use deadbolt_remote::{ByteRange, ObjStore, PutOutcome, SyncAnchor};
 
 use super::{
-    INVITE_VERSION, JOIN_TAG, MAX_JOINER_EXCHANGE_SECS, MAX_OFFER_BYTES, MAX_WELCOME_BYTES,
-    OFFER_TAG, PairJoin, PairOffer, PairTransport, PairWelcome, QrInvite, WELCOME_TAG,
-    cleanup_joiner_objects, open_envelope, seal_envelope, verify_offer_lineage,
+    CLEANUP_BUDGET, INVITE_VERSION, JOIN_TAG, MAX_JOINER_EXCHANGE_SECS, MAX_OFFER_BYTES,
+    MAX_WELCOME_BYTES, OFFER_TAG, PairJoin, PairOffer, PairTransport, PairWelcome, QrInvite,
+    WELCOME_TAG, open_envelope, seal_envelope, verify_offer_lineage,
 };
-use crate::remote::{RemoteBackend, SavedRemote, remote_err, save_anchor, save_saved};
+use crate::remote::{RemoteBackend, SavedRemote, remote_err, run_async, save_anchor, save_saved};
 use crate::store::open_sealed_pack;
 use crate::types::{MobileError, MobilePairPreview, MobileRemoteConfig, Result};
 
@@ -27,6 +30,78 @@ static POST_VERIFY_PAUSE_MS: AtomicU64 = AtomicU64::new(0);
 #[cfg(test)]
 pub(crate) fn set_post_verify_pause_ms_for_test(ms: u64) {
     POST_VERIFY_PAUSE_MS.store(ms, Ordering::SeqCst);
+}
+
+/// Key-free cleanup tracker hoisted outside `prepare_accept_invite` so outer
+/// cancellation (`MobileSession::lock()`) or budget expiry still deletes
+/// stranded `.j` objects unless `PUT` explicitly returned `AlreadyExists`.
+pub(crate) struct JoinCleanupState {
+    transport: PairTransport,
+    paths: Vec<String>,
+    put_started: AtomicBool,
+    already_existed: AtomicBool,
+    cleaned: AtomicBool,
+}
+
+impl JoinCleanupState {
+    pub(crate) fn from_invite(invite: &QrInvite) -> Self {
+        let paths = if invite.transport.is_lan() {
+            vec![invite.welcome_path()]
+        } else {
+            vec![
+                invite.join_path(),
+                invite.offer_path(),
+                invite.welcome_path(),
+            ]
+        };
+        Self {
+            transport: invite.transport.clone(),
+            paths,
+            put_started: AtomicBool::new(false),
+            already_existed: AtomicBool::new(false),
+            cleaned: AtomicBool::new(false),
+        }
+    }
+
+    fn claim(&self) -> bool {
+        self.put_started.load(Ordering::SeqCst)
+            && !self.already_existed.load(Ordering::SeqCst)
+            && !self.cleaned.swap(true, Ordering::SeqCst)
+    }
+
+    async fn delete_paths(&self, store: &RemoteBackend, per_op: Duration) {
+        for path in &self.paths {
+            drop(tokio::time::timeout(per_op, store.delete(path)).await);
+        }
+    }
+
+    /// Runs bounded best-effort cleanup when an outer cancellation or timeout
+    /// dropped `prepare_accept_invite` mid-flight.
+    pub(crate) fn run_if_needed(self: &Arc<Self>) {
+        if !self.claim() {
+            return;
+        }
+        let state = self.clone();
+        drop(run_async(async move {
+            let Ok(store) = state.transport.open_store() else {
+                return Ok(());
+            };
+            let handle = tokio::spawn(async move {
+                drop(
+                    tokio::time::timeout(
+                        Duration::from_secs(2),
+                        state.delete_paths(&store, Duration::from_secs(1)),
+                    )
+                    .await,
+                );
+            });
+            // Wait briefly so responsive stores finish deleting `.j` before
+            // `accept_qr_invite` returns, while blackholed endpoints detach
+            // after 250 ms (`< 1 s`) and finish under the 2 s task cap.
+            drop(tokio::time::timeout(Duration::from_millis(250), handle).await);
+            Ok(())
+        }));
+    }
 }
 
 pub(crate) struct PreparedJoin {
@@ -145,6 +220,7 @@ pub(crate) async fn prepare_accept_invite(
     keys: DeviceKeys,
     device_name: String,
     now_unix: u64,
+    cleanup: Arc<JoinCleanupState>,
 ) -> Result<PreparedJoin> {
     let started = Instant::now();
     invite.check_live(now_unix)?;
@@ -187,19 +263,22 @@ pub(crate) async fn prepare_accept_invite(
     };
     let sealed_join = seal_envelope(JOIN_TAG, &invite, &join)?;
 
-    let mut join_already_existed = false;
+    cleanup.put_started.store(true, Ordering::SeqCst);
     let outcome: Result<PreparedJoin> = async {
         match within_deadline(deadline, async {
-            store
+            let res = store
                 .put(&invite.join_path(), &sealed_join, true)
                 .await
-                .map_err(remote_err)
+                .map_err(remote_err);
+            if matches!(res, Ok(PutOutcome::AlreadyExists)) {
+                cleanup.already_existed.store(true, Ordering::SeqCst);
+            }
+            res
         })
         .await?
         {
             PutOutcome::Created => {}
             PutOutcome::AlreadyExists => {
-                join_already_existed = true;
                 return Err(MobileError::Conflict {
                     message:
                         "this pairing QR code was already used; run `deadbolt pair --qr` again"
@@ -222,8 +301,8 @@ pub(crate) async fn prepare_accept_invite(
     }
     .await;
 
-    if !join_already_existed {
-        cleanup_joiner_objects(&store, &invite).await;
+    if cleanup.claim() {
+        cleanup.delete_paths(&store, CLEANUP_BUDGET).await;
     }
     outcome
 }

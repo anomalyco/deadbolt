@@ -178,12 +178,13 @@ impl MobileSession {
         vault: Option<String>,
         config: MobileRemoteConfig,
     ) -> Result<MobileRemoteInfo> {
-        let s = self.lock_inner()?;
+        let mut s = self.lock_inner()?;
         RemoteBackend::open(&config)?;
         let vid = s
             .engine
             .resolve(vault.as_deref())
             .map_err(MobileError::from_anyhow)?;
+        s.bump_remote_rev(vid);
         let prev = load_saved(s.engine.store(), &vid)?.map(|old| remote_target_key(&old.remote));
         if prev.as_ref() != Some(&remote_target_key(&config)) {
             save_anchor(s.engine.store(), &vid, &Default::default())?;
@@ -198,11 +199,12 @@ impl MobileSession {
     }
 
     pub fn remove_remote(&self, vault: Option<String>) -> Result<()> {
-        let s = self.lock_inner()?;
+        let mut s = self.lock_inner()?;
         let vid = s
             .engine
             .resolve(vault.as_deref())
             .map_err(MobileError::from_anyhow)?;
+        s.bump_remote_rev(vid);
         save_saved(s.engine.store(), &vid, None)?;
         save_anchor(s.engine.store(), &vid, &Default::default())
     }

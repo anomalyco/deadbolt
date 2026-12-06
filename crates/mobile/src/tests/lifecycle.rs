@@ -618,3 +618,182 @@ fn passkey_outbox_unconfirmed_contract_touch_used_confirmation_and_identity_doma
     assert_eq!(anon_id.username.as_deref(), Some(""));
     assert!(anon_id.domains.is_empty());
 }
+
+#[test]
+fn biometric_parent_dir_fsync_failure_propagates_and_preserves_previous_slot() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().display().to_string();
+    let session = test_session(dir.path(), "iPhone");
+    session.create_vault("personal".into()).unwrap();
+
+    let enroll1 = session.enroll_biometric(b"tok-gen-1".to_vec()).unwrap();
+    assert_eq!(
+        session.biometric_token().unwrap(),
+        Some(b"tok-gen-1".to_vec())
+    );
+    assert!(dir.path().join("device/biometric-1.slot").exists());
+
+    // Inject parent-directory fsync failure before older slots are unlinked.
+    session.set_fail_dir_sync_for_test(true);
+    let err = session.enroll_biometric(b"tok-gen-2".to_vec()).unwrap_err();
+    session.set_fail_dir_sync_for_test(false);
+    assert!(
+        matches!(err, MobileError::Io { .. }),
+        "expected Io error from directory fsync barrier, got {err:?}"
+    );
+
+    // `biometric-1.slot` must remain intact and usable with `enroll1.wrapping_key`.
+    assert!(dir.path().join("device/biometric-1.slot").exists());
+    assert_eq!(
+        session.biometric_token().unwrap(),
+        Some(b"tok-gen-1".to_vec())
+    );
+    session.lock();
+
+    let reopened = MobileSession::unlock_biometric(path, enroll1.wrapping_key).unwrap();
+    assert_eq!(reopened.list_vaults().unwrap().len(), 1);
+}
+
+#[test]
+fn touch_used_transient_filled_read_failure_retains_wrap_and_preserves_newer_timestamp() {
+    use deadbolt_core::v2::KemPublic;
+    use deadbolt_viewer::{OutboxMutation, PackViewer, ViewerKeyBundle, queue_save};
+    use zeroize::Zeroizing;
+
+    let dir = tempfile::tempdir().unwrap();
+    let session = test_session(dir.path(), "iPhone");
+    let created = session.create_vault("personal".into()).unwrap();
+    let vid = &created.vault.id;
+
+    let login_a = session
+        .create_item(
+            None,
+            "login".into(),
+            Some("Alpha".into()),
+            vec![
+                field("username", "alice"),
+                field("password", "pw-alpha-123!"),
+                field("url", "https://example.com"),
+            ],
+            false,
+            Vec::new(),
+        )
+        .unwrap();
+    let login_b = session
+        .create_item(
+            None,
+            "login".into(),
+            Some("Beta".into()),
+            vec![
+                field("username", "bob"),
+                field("password", "pw-beta-456!"),
+                field("url", "https://example.com"),
+            ],
+            false,
+            Vec::new(),
+        )
+        .unwrap();
+
+    let r0 = session.repack_for_autofill(None, NOW).unwrap();
+    let viewer0 = PackViewer::open_dir(
+        std::path::Path::new(&r0.vault_dir),
+        &ViewerKeyBundle::decode(&Zeroizing::new(r0.bundle)).unwrap(),
+        NOW,
+    )
+    .unwrap();
+    let kem = KemPublic::from_bytes(*viewer0.device_kem());
+    let blocks = FsBlocks::open(&r0.vault_dir).unwrap();
+
+    // Seed `login_a` with newer timestamp `NOW + 50` and `login_b` with `NOW + 40`.
+    queue_save(
+        &blocks,
+        viewer0.vault(),
+        &kem,
+        &OutboxMutation::TouchUsed {
+            item_id: login_a.id.clone(),
+            used_unix: NOW + 50,
+        },
+        NOW * 1000 + 1,
+    )
+    .unwrap();
+    queue_save(
+        &blocks,
+        viewer0.vault(),
+        &kem,
+        &OutboxMutation::TouchUsed {
+            item_id: login_b.id.clone(),
+            used_unix: NOW + 40,
+        },
+        NOW * 1000 + 2,
+    )
+    .unwrap();
+    session.repack_for_autofill(None, NOW + 60).unwrap();
+
+    let key_a = format!("{vid}:{}", login_a.id);
+    let key_b = format!("{vid}:{}", login_b.id);
+
+    // (1) Queue an older `TouchUsed` (`NOW + 10` < `NOW + 50`) for `login_a` under
+    // transient `cli/autofill-filled` read failure: drain must fail and retain `.wrap`.
+    let wrap_stale = queue_save(
+        &blocks,
+        viewer0.vault(),
+        &kem,
+        &OutboxMutation::TouchUsed {
+            item_id: login_a.id.clone(),
+            used_unix: NOW + 10,
+        },
+        NOW * 1000 + 3,
+    )
+    .unwrap();
+    session.set_fail_meta_get_substr_for_test(Some("cli/autofill-filled"));
+    let err1 = session.repack_for_autofill(None, NOW + 70).unwrap_err();
+    session.set_fail_meta_get_substr_for_test(None);
+    assert!(
+        matches!(err1, MobileError::Io { .. }),
+        "transient cli/autofill-filled read failure must abort drain, got {err1:?}"
+    );
+    assert!(blocks.list_prefix("outbox/").unwrap().contains(&wrap_stale));
+    {
+        let g = session.inner.lock().unwrap();
+        let filled = g.as_ref().unwrap().engine.filled();
+        assert_eq!(filled.get(&key_a), Some(&(NOW + 50)));
+        assert_eq!(filled.get(&key_b), Some(&(NOW + 40)));
+    }
+
+    // Once transient error clears, draining `wrap_stale` (`NOW + 10`) preserves `NOW + 50`.
+    session.repack_for_autofill(None, NOW + 75).unwrap();
+    assert!(blocks.list_prefix("outbox/").unwrap().is_empty());
+    {
+        let g = session.inner.lock().unwrap();
+        let filled = g.as_ref().unwrap().engine.filled();
+        assert_eq!(filled.get(&key_a), Some(&(NOW + 50)));
+        assert_eq!(filled.get(&key_b), Some(&(NOW + 40)));
+    }
+
+    // (2) Queue a newer `TouchUsed` (`NOW + 90` > `NOW + 50`) under transient read failure:
+    // fails without clobbering `login_b`, retains `.wrap`, and advances on retry.
+    let wrap_newer = queue_save(
+        &blocks,
+        viewer0.vault(),
+        &kem,
+        &OutboxMutation::TouchUsed {
+            item_id: login_a.id.clone(),
+            used_unix: NOW + 90,
+        },
+        NOW * 1000 + 4,
+    )
+    .unwrap();
+    session.set_fail_meta_get_substr_for_test(Some("cli/autofill-filled"));
+    assert!(session.repack_for_autofill(None, NOW + 95).is_err());
+    session.set_fail_meta_get_substr_for_test(None);
+    assert!(blocks.list_prefix("outbox/").unwrap().contains(&wrap_newer));
+
+    session.repack_for_autofill(None, NOW + 95).unwrap();
+    assert!(blocks.list_prefix("outbox/").unwrap().is_empty());
+    {
+        let g = session.inner.lock().unwrap();
+        let filled = g.as_ref().unwrap().engine.filled();
+        assert_eq!(filled.get(&key_a), Some(&(NOW + 90)));
+        assert_eq!(filled.get(&key_b), Some(&(NOW + 40)));
+    }
+}

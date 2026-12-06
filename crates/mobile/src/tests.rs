@@ -7,6 +7,7 @@ use deadbolt_remote::{FaultyObjStore, MemObjStore};
 mod approve;
 mod lifecycle;
 mod pair;
+mod remote_durability;
 mod sync;
 
 pub(crate) const NOW: u64 = 1_800_000_000;

@@ -1,6 +1,8 @@
 //! `gen-<n>.pack` compaction, `ViewerKeyBundle` minting, and AutoFill repack
 //! methods on `MobileSession`.
 
+use std::time::Instant;
+
 use deadbolt_core::VaultId;
 use deadbolt_core::v2::{EpochId, LogKind};
 use deadbolt_pack::PackHeader;
@@ -8,6 +10,7 @@ use deadbolt_viewer::ViewerKeyBundle;
 
 use super::drain::drain_vault_outbox;
 use super::{MobileSession, SessionInner, VIEWER_BUNDLE_TTL_SECS, resolve_now};
+use crate::remote::sync::SYNC_PASS_BUDGET;
 use crate::remote::{RemoteBackend, load_anchor, load_saved};
 use crate::types::*;
 
@@ -49,17 +52,33 @@ impl MobileSession {
         now_unix: u64,
     ) -> Result<MobileSyncReport> {
         let now = resolve_now(now_unix);
-        let init = {
-            let (mut s, g) = self.lock_gen()?;
+        let deadline = Instant::now() + SYNC_PASS_BUDGET;
+        let (g, vid) = {
+            let (s, g) = self.lock_gen()?;
             let vid = s
                 .engine
                 .resolve(vault.as_deref())
                 .map_err(MobileError::from_anyhow)?;
+            (g, vid)
+        };
+        // Serialize concurrent `sync_and_repack` calls per vault WITHOUT holding
+        // `self.inner`, so `lock()`, `set_remote`, and other vaults never block.
+        let vault_mutex = self.vault_sync_mutex(vid);
+        let _vault_sync_guard =
+            self.run_net_until(
+                g,
+                deadline,
+                async move { Ok(vault_mutex.lock_owned().await) },
+            )?;
+
+        let init = {
+            let mut s = self.commit_gen(g)?;
             match load_saved(s.engine.store(), &vid)? {
                 Some(saved_remote) => {
                     let remote = RemoteBackend::open(&saved_remote.remote)?;
                     let anchor = load_anchor(s.engine.store(), &vid)?;
-                    Ok((g, vid, saved_remote, remote, anchor))
+                    let (start_rev, rev_rx) = s.subscribe_remote_rev(vid);
+                    Ok((saved_remote, remote, anchor, start_rev, rev_rx))
                 }
                 None => {
                     let (drained_outbox, rejected_outbox) = drain_vault_outbox(&mut s, vid, now)?;
@@ -74,9 +93,17 @@ impl MobileSession {
             }
         };
         match init {
-            Ok((g, vid, saved_remote, remote, anchor)) => {
-                self.sync_vault_remote(g, vid, saved_remote, remote, anchor, now)
-            }
+            Ok((saved_remote, remote, anchor, start_rev, rev_rx)) => self.sync_vault_remote(
+                g,
+                vid,
+                start_rev,
+                rev_rx,
+                deadline,
+                saved_remote,
+                remote,
+                anchor,
+                now,
+            ),
             Err(offline_report) => Ok(offline_report),
         }
     }

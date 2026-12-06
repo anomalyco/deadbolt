@@ -431,3 +431,45 @@ fn learned_addresses_reject_unknown_senders_and_future_overwrites() {
         engine.now()
     );
 }
+
+#[test]
+fn bump_filled_advances_monotonically_and_propagates_corrupt_metadata() {
+    use crate::autofill::META_FILLED;
+    use deadbolt_proto::daemon::LoginRef;
+    let engine = testing::engine();
+    let a = LoginRef {
+        vault: "11".repeat(16),
+        item: "22".repeat(16),
+    };
+    let b = LoginRef {
+        vault: "11".repeat(16),
+        item: "33".repeat(16),
+    };
+    assert!(engine.bump_filled(&a, 100).unwrap());
+    assert!(engine.bump_filled(&b, 250).unwrap());
+    assert!(!engine.bump_filled(&a, 100).unwrap());
+    assert!(!engine.bump_filled(&a, 50).unwrap());
+    assert_eq!(engine.filled().get(&a.to_string()), Some(&100));
+    assert_eq!(engine.filled().get(&b.to_string()), Some(&250));
+
+    assert!(engine.bump_filled(&a, 175).unwrap());
+    assert_eq!(engine.filled().get(&a.to_string()), Some(&175));
+    assert_eq!(engine.filled().get(&b.to_string()), Some(&250));
+
+    // Corrupt `autofill/filled`: `bump_filled` must fail rather than defaulting
+    // to an empty map and clobbering existing usage records.
+    engine
+        .store()
+        .meta_set(META_FILLED, b"{not-valid-json")
+        .unwrap();
+    assert!(engine.bump_filled(&a, 999).is_err());
+    assert_eq!(
+        engine
+            .store()
+            .meta_get(META_FILLED)
+            .unwrap()
+            .as_deref()
+            .map(Vec::as_slice),
+        Some(b"{not-valid-json".as_slice())
+    );
+}

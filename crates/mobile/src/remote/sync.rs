@@ -3,6 +3,8 @@
 //! structured so network I/O NEVER holds `MobileSession`'s mutex.
 
 use std::collections::{BTreeMap, BTreeSet};
+#[cfg(test)]
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use deadbolt_core::v2::{
@@ -12,9 +14,11 @@ use deadbolt_core::{DeviceId, PackSite, Vault, VaultId};
 use deadbolt_engine::Engine;
 use deadbolt_remote::path::area_prefix;
 use deadbolt_remote::{
-    Area, ObjStore, Outbox, OwnAhead, RemoteAnomaly, RemoteIndex, RemotePath, SyncAnchor,
-    check_self_rollback, collected_behind, own_frames_ahead, plan_pull, plan_push, push, withheld,
+    Area, Judged, ObjStore, Outbox, OwnAhead, PullPlan, RemoteAnomaly, RemoteIndex, RemotePath,
+    SyncAnchor, check_self_rollback, collected_behind, own_frames_ahead, plan_pull, plan_push,
+    push, withheld,
 };
+use tokio::sync::watch;
 
 use super::{RemoteBackend, SavedRemote, describe_anomaly, remote_err, save_anchor, save_saved};
 use crate::session::MobileSession;
@@ -23,23 +27,53 @@ use crate::session::outbox::{empty_sync_report, repack_vault};
 use crate::store::open_sealed_pack;
 use crate::types::{MobileError, MobileSyncReport, Result};
 
-const SYNC_PASS_BUDGET: Duration = Duration::from_secs(60);
+pub(crate) const SYNC_PASS_BUDGET: Duration = Duration::from_secs(60);
 
 type OwnStreamMap = BTreeMap<(LogKind, u64), FrameId>;
 
+#[cfg(test)]
+type PostPullHook = Box<dyn FnOnce() + Send>;
+
+#[cfg(test)]
+static POST_PULL_HOOK: Mutex<Option<PostPullHook>> = Mutex::new(None);
+
+#[cfg(test)]
+pub(crate) fn set_post_pull_hook_for_test(hook: Option<PostPullHook>) {
+    *POST_PULL_HOOK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = hook;
+}
+
+#[cfg(test)]
+fn fire_post_pull_hook() {
+    if let Some(hook) = POST_PULL_HOOK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()
+    {
+        hook();
+    }
+}
+
 impl MobileSession {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "serialized per-vault sync state across lock-free HTTP phases"
+    )]
     pub(crate) fn sync_vault_remote(
         &self,
         g: u64,
         vault: VaultId,
+        start_rev: u64,
+        mut rev_rx: watch::Receiver<u64>,
+        deadline: Instant,
         mut saved_remote: SavedRemote,
         remote: RemoteBackend,
         mut anchor: SyncAnchor,
         now_unix: u64,
     ) -> Result<MobileSyncReport> {
-        let deadline = Instant::now() + SYNC_PASS_BUDGET;
         let (me, own) = {
-            let s = self.commit_gen(g)?;
+            let s = self.commit_vault_sync(g, vault, start_rev)?;
             let me = s.engine.id;
             let own: OwnStreamMap = s
                 .engine
@@ -52,35 +86,45 @@ impl MobileSession {
             (me, own)
         };
 
-        let (plan, judged, rolled_back, missing, mut anomalies) = self.run_net_until(
+        let (plan, judged, rolled_back, missing, mut anomalies) = self.run_vault_net_until(
             g,
+            &mut rev_rx,
+            start_rev,
             deadline,
             fetch_pull_network(&remote, vault, me, &own, &anchor),
         )?;
 
         let (pulled, mut checkpoints, needed_packs, durable_proofs) = {
-            let mut s = self.commit_gen(g)?;
+            let mut s = self.commit_vault_sync(g, vault, start_rev)?;
             apply_pulled_frames(
                 &mut s.engine,
                 vault,
                 &mut anchor,
-                &plan.index,
-                &judged.frames,
-                &judged.proofs,
+                &plan,
+                &judged,
                 rolled_back,
                 &mut anomalies,
             )?
         };
 
+        #[cfg(test)]
+        fire_post_pull_hook();
+
         if !needed_packs.is_empty() {
-            let fetched_bytes = self.run_net_until(g, deadline, async {
-                let mut out = Vec::with_capacity(needed_packs.len());
-                for (_, _, name, _) in &needed_packs {
-                    out.push(remote.get(name, None).await.map_err(remote_err)?);
-                }
-                Ok(out)
-            })?;
-            let mut s = self.commit_gen(g)?;
+            let fetched_bytes =
+                self.run_vault_net_until(g, &mut rev_rx, start_rev, deadline, async {
+                    let mut out = Vec::with_capacity(needed_packs.len());
+                    for (_, _, name, _) in &needed_packs {
+                        out.push(remote.get(name, None).await.map_err(remote_err)?);
+                    }
+                    Ok(out)
+                })?;
+            let mut s = self.commit_vault_sync(g, vault, start_rev)?;
+            let proofs_slice = if durable_proofs {
+                judged.proofs.as_slice()
+            } else {
+                &[]
+            };
             let res: Result<u32> = (|| {
                 let mut added = 0u32;
                 for ((id, frontier, name, site), maybe_sealed) in
@@ -123,38 +167,31 @@ impl MobileSession {
                 Ok(added)
             })();
             match res {
-                Ok(added) => checkpoints += added,
+                Ok(added) => {
+                    checkpoints += added;
+                    observe_held_progress(
+                        &s.engine,
+                        vault,
+                        &judged.frames,
+                        proofs_slice,
+                        &mut anchor,
+                        &mut anomalies,
+                    )?;
+                    anomalies.extend(plan.confirm_deferred(&anchor));
+                    anomalies.extend(judged.confirm_deferred(&anchor));
+                    save_anchor(s.engine.store(), &vault, &anchor)?;
+                }
                 Err(err) => {
                     save_progress_best_effort(
                         &s.engine,
                         vault,
                         &judged.frames,
-                        &judged.proofs,
+                        proofs_slice,
                         &mut anchor,
                     );
                     return Err(err);
                 }
             }
-        }
-
-        {
-            let s = self.commit_gen(g)?;
-            let proofs_slice = if durable_proofs {
-                judged.proofs.as_slice()
-            } else {
-                &[]
-            };
-            observe_held_progress(
-                &s.engine,
-                vault,
-                &judged.frames,
-                proofs_slice,
-                &mut anchor,
-                &mut anomalies,
-            )?;
-            anomalies.extend(plan.confirm_deferred(&anchor));
-            anomalies.extend(judged.confirm_deferred(&anchor));
-            save_anchor(s.engine.store(), &vault, &anchor)?;
         }
 
         if rolled_back {
@@ -167,7 +204,7 @@ impl MobileSession {
         }
 
         let listed_packs: BTreeSet<String> = self
-            .run_net_until(g, deadline, async {
+            .run_vault_net_until(g, &mut rev_rx, start_rev, deadline, async {
                 remote
                     .list(&area_prefix(&vault, Area::Pack), None)
                     .await
@@ -177,7 +214,7 @@ impl MobileSession {
             .collect();
 
         let (drained_outbox, rejected_outbox, repack, outbox, mut pushed_frames, frauds) = {
-            let mut s = self.commit_gen(g)?;
+            let mut s = self.commit_vault_sync(g, vault, start_rev)?;
             let (drained, rejected) = drain_vault_outbox(&mut s, vault, now_unix)?;
             let repack = repack_vault(&mut s, vault, now_unix).ok();
             let (outbox, pf, fr) =
@@ -185,29 +222,30 @@ impl MobileSession {
             (drained, rejected, repack, outbox, pf, fr)
         };
 
-        let (push_report, post_lists) = self.run_net_until(g, deadline, async {
-            let push_plan = plan_push(&vault, outbox).map_err(remote_err)?;
-            let res = push(&remote, &push_plan).await.map_err(remote_err)?;
-            if res.stopped.is_some() {
-                return Ok((res, Ok((Vec::new(), Vec::new()))));
-            }
-            let lists = async {
-                let d = remote
-                    .list(&area_prefix(&vault, Area::Data), None)
-                    .await
-                    .map_err(remote_err)?;
-                let p = remote
-                    .list(&area_prefix(&vault, Area::Pack), None)
-                    .await
-                    .map_err(remote_err)?;
-                Ok((d, p))
-            }
-            .await;
-            Ok((res, lists))
-        })?;
+        let (push_report, post_lists) =
+            self.run_vault_net_until(g, &mut rev_rx, start_rev, deadline, async {
+                let push_plan = plan_push(&vault, outbox).map_err(remote_err)?;
+                let res = push(&remote, &push_plan).await.map_err(remote_err)?;
+                if res.stopped.is_some() {
+                    return Ok((res, Ok((Vec::new(), Vec::new()))));
+                }
+                let lists = async {
+                    let d = remote
+                        .list(&area_prefix(&vault, Area::Data), None)
+                        .await
+                        .map_err(remote_err)?;
+                    let p = remote
+                        .list(&area_prefix(&vault, Area::Pack), None)
+                        .await
+                        .map_err(remote_err)?;
+                    Ok((d, p))
+                }
+                .await;
+                Ok((res, lists))
+            })?;
 
         let (pushed, gc_names) = {
-            let s = self.commit_gen(g)?;
+            let s = self.commit_vault_sync(g, vault, start_rev)?;
             let pushed = (push_report.created + push_report.repaired) as u32;
             if let Some(stop) = push_report.stopped {
                 anomalies.push(stop);
@@ -260,7 +298,7 @@ impl MobileSession {
             }
         };
 
-        let collected = self.run_net_until(g, deadline, async {
+        let collected = self.run_vault_net_until(g, &mut rev_rx, start_rev, deadline, async {
             for name in &gc_names {
                 remote.delete(name).await.map_err(remote_err)?;
             }
@@ -279,7 +317,7 @@ impl MobileSession {
         })?;
 
         {
-            let s = self.commit_gen(g)?;
+            let s = self.commit_vault_sync(g, vault, start_rev)?;
             saved_remote.last_sync = Some(now_unix);
             save_saved(s.engine.store(), &vault, Some(&saved_remote))?;
         }
@@ -304,13 +342,7 @@ async fn fetch_pull_network(
     me: DeviceId,
     own: &OwnStreamMap,
     anchor: &SyncAnchor,
-) -> Result<(
-    deadbolt_remote::PullPlan,
-    deadbolt_remote::Judged,
-    bool,
-    BTreeSet<String>,
-    Vec<RemoteAnomaly>,
-)> {
+) -> Result<(PullPlan, Judged, bool, BTreeSet<String>, Vec<RemoteAnomaly>)> {
     let mut anomalies = Vec::new();
     let mut rolled_back = false;
     for anomaly in check_self_rollback(remote, &vault, &me, anchor)
@@ -381,34 +413,46 @@ type PendingPackTuple = (
     PackSite,
 );
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "internal locked pull-commit helper"
-)]
+/// Applies `judged` into `engine` AND persists `SyncAnchor` progress on ALL exits
+/// (including `ingest_fetched` / `apply_fetched` post-commit metadata errors such
+/// as `save_removed`, AND on every successful return BEFORE releasing the session mutex).
 fn apply_pulled_frames(
     engine: &mut Engine,
     vault: VaultId,
     anchor: &mut SyncAnchor,
-    remote_index: &RemoteIndex,
-    frames: &[Frame],
-    proofs: &[FraudProof],
+    plan: &PullPlan,
+    judged: &Judged,
     rolled_back: bool,
     anomalies: &mut Vec<RemoteAnomaly>,
 ) -> Result<(u32, u32, Vec<PendingPackTuple>, bool)> {
     let me = engine.id;
+    let frames = &judged.frames;
+    let proofs = &judged.proofs;
     let checkpoints: Vec<FrameId> = frames
         .iter()
         .filter(|f| f.header().kind == FrameKind::Checkpoint)
         .map(Frame::id)
         .collect();
+    // Keep pre-pull anchor snapshot strictly for `collected_behind` anti-withholding checks!
     let pre_pull_anchor = anchor.clone();
 
-    let applied = if rolled_back {
-        engine.ingest_fetched(vault, frames.to_vec(), proofs.to_vec())
+    let ingest_res = if rolled_back {
+        engine.ingest_fetched(vault, frames.clone(), proofs.clone())
     } else {
-        engine.apply_fetched(vault, frames.to_vec(), proofs.to_vec())
+        engine.apply_fetched(vault, frames.clone(), proofs.clone())
     }
-    .map_err(MobileError::from_anyhow)?;
+    .map_err(MobileError::from_anyhow);
+    let applied = match ingest_res {
+        Ok(n) => n,
+        Err(err) => {
+            // `commit_tx` may have durably appended frames before failing in a
+            // post-append step such as `save_removed` (`engine/src/state.rs:344-350`).
+            // Record any frames now held by `vault` into `anchor` (`proofs` excluded
+            // because `save_proofs` has not run yet).
+            save_progress_best_effort(engine, vault, frames, &[], anchor);
+            return Err(err);
+        }
+    };
     let pulled = applied.min(frames.len()) as u32;
 
     let mut proofs_durable = proofs.is_empty();
@@ -442,7 +486,7 @@ fn apply_pulled_frames(
                         }
                         let needs_pack = !v.holds_frontier(&frontier);
                         let collected = !needs_pack
-                            || collected_behind(v, remote_index, &pre_pull_anchor, f, payload, me);
+                            || collected_behind(v, &plan.index, &pre_pull_anchor, f, payload, me);
                         let key = v.epoch_key(&f.epoch)?.clone();
                         let site = PackSite {
                             vault,
@@ -481,16 +525,49 @@ fn apply_pulled_frames(
         Ok((ckpt_count, needed_packs))
     })();
 
-    let durable_slice = if proofs_durable { proofs } else { &[] };
+    let durable_slice = if proofs_durable {
+        proofs.as_slice()
+    } else {
+        &[]
+    };
     match step_res {
         Ok((ckpt_count, needed_packs)) => {
-            if !needed_packs.is_empty() {
+            if needed_packs.is_empty() {
+                // Persist full accepted `SyncAnchor` progress INSIDE this critical
+                // section BEFORE releasing the session mutex!
+                observe_held_progress(engine, vault, frames, durable_slice, anchor, anomalies)?;
+                anomalies.extend(plan.confirm_deferred(anchor));
+                anomalies.extend(judged.confirm_deferred(anchor));
+                save_anchor(engine.store(), &vault, anchor)?;
+            } else {
+                // Persist contiguous accepted frame/proof progress BEFORE releasing
+                // the mutex to download checkpoint packs over HTTP (holding back
+                // data frames at or above an un-adopted checkpoint's seq until its
+                // pack is verified).
+                let pending_floors: BTreeMap<DeviceId, u64> =
+                    needed_packs
+                        .iter()
+                        .fold(BTreeMap::new(), |mut acc, (_, _, _, site)| {
+                            acc.entry(site.author)
+                                .and_modify(|s| *s = (*s).min(site.seq))
+                                .or_insert(site.seq);
+                            acc
+                        });
+                let pre_ckpt: Vec<Frame> = frames
+                    .iter()
+                    .filter(|f| {
+                        let h = f.header();
+                        h.kind.log_kind() != LogKind::Data
+                            || pending_floors.get(&h.author).is_none_or(|&fl| h.seq < fl)
+                    })
+                    .cloned()
+                    .collect();
                 let mut partial = anchor.clone();
                 let mut discarded = Vec::new();
                 observe_held_progress(
                     engine,
                     vault,
-                    frames,
+                    &pre_ckpt,
                     durable_slice,
                     &mut partial,
                     &mut discarded,

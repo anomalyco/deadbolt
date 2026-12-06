@@ -9,7 +9,7 @@ mod join;
 pub use self::join::inspect_invite;
 #[cfg(test)]
 pub(crate) use self::join::set_post_verify_pause_ms_for_test;
-pub(crate) use self::join::{commit_accepted_invite, prepare_accept_invite};
+pub(crate) use self::join::{JoinCleanupState, commit_accepted_invite, prepare_accept_invite};
 use std::time::Duration;
 
 use data_encoding::BASE64URL_NOPAD;
@@ -32,7 +32,7 @@ pub const INVITE_VERSION: u8 = 1;
 pub const INVITE_TTL_SECS: u64 = 300;
 const INVITE_GC_TTL_MS: u64 = 600_000;
 pub(super) const MAX_JOINER_EXCHANGE_SECS: u64 = 60;
-const CLEANUP_BUDGET: Duration = Duration::from_secs(3);
+pub(super) const CLEANUP_BUDGET: Duration = Duration::from_secs(3);
 pub(super) const OFFER_TAG: &[u8] = b"deadbolt/v2 qr pair offer\0";
 pub(super) const JOIN_TAG: &[u8] = b"deadbolt/v2 qr pair join\0";
 pub(super) const WELCOME_TAG: &[u8] = b"deadbolt/v2 qr pair welcome\0";
@@ -481,22 +481,6 @@ pub async fn cleanup_invite(store: &impl ObjStore, invite: &QrInvite) {
         invite.welcome_path(),
     ] {
         drop(tokio::time::timeout(CLEANUP_BUDGET, store.delete(&path)).await);
-    }
-}
-
-pub(super) async fn cleanup_joiner_objects(store: &impl ObjStore, invite: &QrInvite) {
-    let paths: &[String] = if invite.transport.is_lan() {
-        // LAN HTTP server only exposes `DELETE` on `.w` and permanently burns `.j` in memory.
-        &[invite.welcome_path()]
-    } else {
-        &[
-            invite.offer_path(),
-            invite.join_path(),
-            invite.welcome_path(),
-        ]
-    };
-    for path in paths {
-        drop(tokio::time::timeout(CLEANUP_BUDGET, store.delete(path)).await);
     }
 }
 

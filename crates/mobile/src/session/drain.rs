@@ -393,21 +393,11 @@ fn apply_validated_mutation(
                 vault: vhex.to_owned(),
                 item: item_id,
             };
-            // R2 Finding #4b: Monotonic `filled_at` (`max(existing, used_unix)`) so
-            // replaying an older `.wrap` after ledger eviction never moves usage backward.
-            let prev_used = s
-                .engine
-                .filled()
-                .get(&login_ref.to_string())
-                .copied()
-                .unwrap_or(0);
-            if used_unix > prev_used {
-                s.engine
-                    .set_filled(&login_ref, used_unix)
-                    .map_err(|e| MobileError::Io {
-                        message: format!("persisting autofill timestamp failed: {e:#}"),
-                    })?;
-            }
+            s.engine
+                .bump_filled(&login_ref, used_unix)
+                .map_err(|e| MobileError::Io {
+                    message: format!("persisting autofill timestamp failed: {e:#}"),
+                })?;
             Ok(ApplyOutcome::Applied)
         }
     }

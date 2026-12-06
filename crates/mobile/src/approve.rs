@@ -5,7 +5,10 @@
 mod candidates;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::time::Instant;
+#[cfg(test)]
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+use tokio::task::JoinSet;
 
 use self::candidates::{
     non_empty_title, rank_fuzzy_in_shared, resolve_exact_specs, secret_for_field, shared_vaults_for,
@@ -27,6 +30,26 @@ use crate::types::{
 pub(crate) const MAX_CACHED_APPROVALS: usize = 256;
 pub(crate) const MAX_INVALIDATED_APPROVALS: usize = 4096;
 const POLL_GC_THROTTLE_SECS: u64 = 60;
+const DEFAULT_VAULT_POLL_TIMEOUT_MS: u64 = 8_000;
+
+#[cfg(test)]
+static VAULT_POLL_TIMEOUT_MS: AtomicU64 = AtomicU64::new(DEFAULT_VAULT_POLL_TIMEOUT_MS);
+
+#[cfg(test)]
+pub(crate) fn set_vault_poll_timeout_ms_for_test(ms: u64) {
+    VAULT_POLL_TIMEOUT_MS.store(ms, Ordering::SeqCst);
+}
+
+fn vault_poll_timeout() -> Duration {
+    #[cfg(test)]
+    {
+        Duration::from_millis(VAULT_POLL_TIMEOUT_MS.load(Ordering::SeqCst).max(1))
+    }
+    #[cfg(not(test))]
+    {
+        Duration::from_millis(DEFAULT_VAULT_POLL_TIMEOUT_MS)
+    }
+}
 
 pub(crate) type ApprovalCacheKey = (VaultId, [u8; 16]);
 
@@ -383,6 +406,11 @@ impl MobileSession {
                         .last_gc_unix
                         .get(&vid)
                         .is_none_or(|&last| now.saturating_sub(last) >= POLL_GC_THROTTLE_SECS);
+                    if due_gc {
+                        // Reserve GC slot upfront before releasing the mutex so concurrent
+                        // polls cannot both observe `due_gc == true` for the same vault.
+                        s.approvals.last_gc_unix.insert(vid, now);
+                    }
                     let inv: HashSet<[u8; 16]> = s
                         .approvals
                         .invalidated
@@ -395,35 +423,50 @@ impl MobileSession {
             (g, me, targets)
         };
 
+        let per_vault_budget = vault_poll_timeout();
         let fetched = self.run_net(g, POLL_PASS_BUDGET, async move {
             let now_ms = now.saturating_mul(1000);
-            let mut out = Vec::with_capacity(targets.len());
+            let mut set = JoinSet::new();
             for (vid, epoch_key, remote, due_gc, inv) in targets {
-                let Ok(listing) = mailbox::list_mailbox(&remote, vid, now_ms).await else {
-                    continue;
-                };
-                if due_gc && !listing.expired.is_empty() {
-                    drop(mailbox::delete_expired(&remote, listing.expired).await);
-                }
-                let mut reqs = Vec::new();
-                for req_id in listing.pending.into_iter().take(16) {
-                    if inv.contains(&req_id) {
-                        continue;
-                    }
-                    let Ok(Some(signed)) =
-                        mailbox::get_request(&remote, vid, &epoch_key, req_id, now).await
-                    else {
-                        continue;
-                    };
-                    if signed.verify(now).is_ok_and(|r| r.origin_device != me) {
-                        let responded = mailbox::list_responses(&remote, vid, req_id)
-                            .await
-                            .is_ok_and(|r| r.contains(&me));
-                        reqs.push((req_id, signed, responded));
-                    }
-                }
-                out.push((vid, due_gc, reqs));
+                set.spawn(async move {
+                    tokio::time::timeout(per_vault_budget, async move {
+                        // 1 full-prefix LIST on `<vault>/a/` per vault (plus `<req_id>.r.`
+                        // response LISTs only when live pending requests exist).
+                        let listing = mailbox::list_mailbox(&remote, vid, now_ms).await.ok()?;
+                        if due_gc && !listing.expired.is_empty() {
+                            drop(mailbox::delete_expired(&remote, listing.expired).await);
+                        }
+                        let mut reqs = Vec::new();
+                        for req_id in listing.pending.into_iter().take(16) {
+                            if inv.contains(&req_id) {
+                                continue;
+                            }
+                            let Ok(Some(signed)) =
+                                mailbox::get_request(&remote, vid, &epoch_key, req_id, now).await
+                            else {
+                                continue;
+                            };
+                            if signed.verify(now).is_ok_and(|r| r.origin_device != me) {
+                                let responded = mailbox::list_responses(&remote, vid, req_id)
+                                    .await
+                                    .is_ok_and(|r| r.contains(&me));
+                                reqs.push((req_id, signed, responded));
+                            }
+                        }
+                        Some((vid, reqs))
+                    })
+                    .await
+                    .ok()
+                    .flatten()
+                });
             }
+            let mut out = Vec::new();
+            while let Some(joined) = set.join_next().await {
+                if let Ok(Some(res)) = joined {
+                    out.push(res);
+                }
+            }
+            out.sort_by_key(|(vid, _)| *vid);
             Ok(out)
         })?;
 
@@ -431,10 +474,7 @@ impl MobileSession {
         let s = &mut *s;
         s.approvals.prune(now);
         let mut pending = Vec::new();
-        for (vid, gc_ran, reqs) in fetched {
-            if gc_ran {
-                s.approvals.last_gc_unix.insert(vid, now);
-            }
+        for (vid, reqs) in fetched {
             let Some(vault) = s.engine.held(&vid).filter(|v| v.is_member(&me)) else {
                 continue;
             };

@@ -15,6 +15,8 @@ use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use deadbolt_core::VaultId;
@@ -277,6 +279,10 @@ pub struct MobileStore {
     pub(super) inner: Mutex<StoreInner>,
     #[cfg(test)]
     fail_meta_substr: Mutex<Option<String>>,
+    #[cfg(test)]
+    fail_meta_get_substr: Mutex<Option<String>>,
+    #[cfg(test)]
+    fail_dir_sync: AtomicBool,
 }
 
 impl MobileStore {
@@ -395,6 +401,10 @@ impl MobileStore {
             }),
             #[cfg(test)]
             fail_meta_substr: Mutex::new(None),
+            #[cfg(test)]
+            fail_meta_get_substr: Mutex::new(None),
+            #[cfg(test)]
+            fail_dir_sync: AtomicBool::new(false),
         }
     }
 
@@ -415,6 +425,31 @@ impl MobileStore {
     #[cfg(test)]
     pub(crate) fn set_fail_meta_substr_for_test(&self, substr: Option<&str>) {
         *lock(&self.fail_meta_substr) = substr.map(str::to_owned);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_fail_meta_get_substr_for_test(&self, substr: Option<&str>) {
+        *lock(&self.fail_meta_get_substr) = substr.map(str::to_owned);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_fail_dir_sync_for_test(&self, fail: bool) {
+        self.fail_dir_sync.store(fail, Ordering::SeqCst);
+    }
+
+    fn sync_dir(&self, dir: &Path) -> Result<()> {
+        #[cfg(test)]
+        if self.fail_dir_sync.load(Ordering::SeqCst) {
+            return Err(MobileError::Io {
+                message: "simulated parent directory fsync failure".into(),
+            });
+        }
+        let dir_handle = fs::File::open(dir).map_err(|e| MobileError::Io {
+            message: format!("opening directory {} for fsync failed: {e}", dir.display()),
+        })?;
+        dir_handle.sync_all().map_err(|e| MobileError::Io {
+            message: format!("fsyncing directory {} failed: {e}", dir.display()),
+        })
     }
 
     pub fn enroll_biometric(&self, token: &[u8]) -> Result<SecretKey> {
@@ -438,8 +473,11 @@ impl MobileStore {
                 message: e.to_string(),
             }
         })?;
-        if let Ok(dir_handle) = fs::File::open(&dev_dir) {
-            drop(dir_handle.sync_all());
+        if let Err(err) = self.sync_dir(&dev_dir) {
+            // Retain `prev_slots` untouched until rename durability is confirmed;
+            // remove the unreturned candidate slot so older Keychain keys keep working.
+            drop(blocks.delete(&next_name));
+            return Err(err);
         }
         for (_, old_name) in prev_slots {
             drop(blocks.delete(&old_name));
@@ -606,6 +644,12 @@ impl VaultStore for MobileStore {
     }
 
     fn meta_get(&self, name: &str) -> anyhow::Result<Option<Zeroizing<Vec<u8>>>> {
+        #[cfg(test)]
+        if let Some(sub) = lock(&self.fail_meta_get_substr).as_deref()
+            && name.contains(sub)
+        {
+            anyhow::bail!("simulated meta_get failure on {name}");
+        }
         let mut inner = lock(&self.inner);
         let meta = match vault_meta_key(name)? {
             Some((vault, rest)) => self.held(&mut inner, vault)?.meta.get(rest),
