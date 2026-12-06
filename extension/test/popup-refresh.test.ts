@@ -175,3 +175,55 @@ test("a blocked visibility hold asks the host for no plaintext credentials", asy
   expect(host.requests.filter((r) => r.type === "fill")).toEqual([])
   expect(fake.delivered.filter((d) => d.message.type === "db:approve")).toEqual([])
 })
+
+// The top page's content script with a surface of Deadbolt's own showing, as content/inline.ts answers db:hold.
+function showing(surface: "accounts" | "signin" | "save" | "passkey" | null) {
+  const answer = fake.answer
+  fake.answer = (m, doc) => {
+    if (m.type !== "db:hold" || doc !== "top-doc") return answer(m, doc)
+    if (m.token === "" && m.clear && (surface === "accounts" || surface === "signin" || (surface === "save" && m.clear === "all"))) surface = null
+    return surface === null
+  }
+  return () => surface
+}
+const fillsSent = () => fake.delivered.filter((d) => d.message.type === "db:fill")
+
+test.each(["accounts", "signin", "save"] as const)("popup Fill into a login frame closes Deadbolt's own %s surface instead of refusing its own fill", async (surface) => {
+  const left = showing(surface)
+  expect(await autofill.popupFill(1, ACCOUNTS[0].ref)).toEqual({ ok: true })
+  expect(left()).toBeNull()
+  expect(fake.delivered.filter((d) => d.message.type === "db:hold")[0]).toMatchObject({ options: { documentId: "top-doc" }, message: { token: "", hold: true, clear: "all" } })
+  expect(fillsSent()).toMatchObject([{ options: { documentId: "login-doc" }, message: { form: 7 } }])
+})
+
+test("popup Fill after a worker restart closes a menu the old worker opened", async () => {
+  // The old worker opened the menu and knew the frame's form; this one knows neither.
+  await autofill.page(frame(), "login", ["email", "password"], 7)
+  const left = showing("accounts")
+  autofill = new Autofill(host.host)
+  expect(await autofill.popupFill(1, ACCOUNTS[0].ref)).toEqual({ ok: true })
+  expect(left()).toBeNull()
+  expect(fillsSent()).toHaveLength(1)
+})
+
+test("popup Fill never closes a passkey prompt: nothing is measured, asked for or filled", async () => {
+  const left = showing("passkey")
+  expect(await autofill.popupFill(1, ACCOUNTS[0].ref)).toEqual(notShown)
+  expect(left()).toBe("passkey")
+  expect(host.requests.filter((r) => r.type === "fill")).toEqual([])
+  expect(fake.delivered.filter((d) => d.message.type === "db:approve")).toEqual([])
+})
+
+test.each([["signin", null, 2], ["save", "save", 1]] as const)("a session's step in the frame closes a menu or sign-in offer, never a save offer (%s)", async (surface, after, fills) => {
+  // The email step, filled from the popup: the session waits for the password step.
+  const answer = fake.answer
+  fake.answer = (m, doc) => m.type === "db:approve" ? { approval: "email", roles: ["email"], boxes } : answer(m, doc)
+  fake.fillAck = () => ({ filled: ["email"] })
+  expect(await autofill.popupFill(1, ACCOUNTS[0].ref)).toEqual({ ok: true })
+  fake.answer = (m, doc) => m.type === "db:approve" ? { approval: "password", roles: ["password"], boxes } : answer(m, doc)
+  fake.fillAck = () => ({ filled: ["password"] })
+  const left = showing(surface)
+  await autofill.page(frame(), "login", ["password"], 8, true)
+  expect(left()).toBe(after)
+  expect(fillsSent()).toHaveLength(fills)
+})

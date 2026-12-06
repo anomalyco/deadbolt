@@ -80,7 +80,9 @@ export function sameSite(frame: URL, top: URL): boolean {
  * A login frame's relationship to the page around it. Cross-site permission
  * is directional and exact-origin: only Apple's auth widget in iCloud, on
  * HTTPS's default port. Credential sharing (including moved domains) never
- * grants embedding permission. Passkeys and identity/card forms don't use it.
+ * grants embedding permission. Identity/card forms don't use it, and no
+ * passkey is offered through it (an autofill sign-in there is held for its
+ * logins alone, see Passkeys.conditional).
  */
 export function loginFrame(frame: URL, top: URL): boolean {
   return sameSite(frame, top) || trustedAuthEmbed(frame, top)

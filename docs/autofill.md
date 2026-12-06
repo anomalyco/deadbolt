@@ -161,7 +161,23 @@ cross into browser JavaScript or Swift (`crates/core/src/webauthn.rs`, `crates/e
   KDF backoff.
 - **Conditional mediation:** where Deadbolt has logins or passkeys for a site,
   it holds `mediation: "conditional"` requests so passkeys appear alongside
-  logins in Deadbolt's inline menu without browser dropdown overlap.
+  logins in Deadbolt's inline menu without browser dropdown overlap. The
+  browser draws its dropdown (other providers' passkeys) in its own window,
+  above anything a page or extension can show, so holding the request is the
+  only way to keep it off the menu. A login frame on another origin (same
+  site, or Apple's sign-in embed in iCloud) and a request asking for
+  extension outputs Deadbolt doesn't make are held for the logins alone, with
+  no Deadbolt passkey offered.
+- **Locked, then unlocked:** while Deadbolt is locked or not running it has no
+  menu, so a conditional request goes to the browser and its dropdown works
+  as if Deadbolt weren't installed. The page hook keeps that browser request
+  on an `AbortSignal` of its own (following the page's). At the unlock the
+  background tells the documents it lent from (remembered in session storage,
+  past a worker restart); each hook ends the browser's request and asks the
+  extension again, which now holds it or hands it straight back. The page's
+  promise never settles in between. Nothing is taken back while Deadbolt
+  stays locked, and a held request whose worker stopped is asked again rather
+  than dropped to the browser.
 
 ### Browser prompts and WebAuthn Level 3
 

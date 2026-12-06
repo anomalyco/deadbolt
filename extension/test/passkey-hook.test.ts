@@ -25,10 +25,11 @@ afterEach(() => {
   for (const offer of copiesListening.splice(0)) offer().close()
 })
 /** A fresh copy of the hook, as a page gets it, over a fake CredentialsContainer. */
-async function hooked() {
+async function hooked(nativeGet?: (o: any) => Promise<unknown>) {
   const native: Seen[] = []
   class CredentialsContainer {
     async get(o: any) {
+      if (nativeGet) return nativeGet(o)
       native.push({ kind: "get", allow: read(o.publicKey.allowCredentials), signal: o.signal })
       return "native"
     }
@@ -329,4 +330,73 @@ test("Signals Deadbolt vouches for, or never answers, resolve without a native s
     jest.useRealTimers()
     g.PublicKeyCredential = old
   }
+})
+
+test("an autofill sign-in the browser got while Deadbolt was locked is taken back at the unlock, and the page's promise never notices", async () => {
+  // The browser's conditional get: pending until its signal aborts or the test answers it.
+  const calls: Array<{ signal: AbortSignal; mediation: unknown; resolve: (v: unknown) => void }> = []
+  const { credentials, offer } = await hooked((o) => new Promise((resolve, reject) => {
+    calls.push({ signal: o.signal, mediation: o.mediation, resolve })
+    o.signal.addEventListener("abort", () => reject(o.signal.reason))
+  }))
+  const port = offer()
+  const asked: string[] = []
+  let answer: unknown = { fallback: true, later: true }
+  port.onmessage = (e) => {
+    if (e.data.op === "ack") return
+    asked.push(e.data.op)
+    if (e.data.op === "get" && answer) port.postMessage({ id: e.data.id, ok: true, result: answer })
+  }
+  const page = new AbortController()
+  let settled: unknown = "pending"
+  credentials.get({ mediation: "conditional", publicKey: { challenge: CHALLENGE }, signal: page.signal }).then((v) => (settled = v), (e) => (settled = e))
+  await Bun.sleep(5)
+  // Locked: the browser has it, with the page's options, on a signal of the hook's own.
+  expect(calls.map((c) => c.mediation)).toEqual(["conditional"])
+  expect(calls[0].signal).not.toBe(page.signal)
+  // Still locked at a retry: the browser's call ends and the next one is the browser's again.
+  port.postMessage({ op: "retry" })
+  await Bun.sleep(5)
+  expect([calls[0].signal.aborted, calls.length, settled]).toEqual([true, 2, "pending"])
+  // Unlocked: Deadbolt holds the call (no answer), and the browser has none.
+  answer = undefined
+  port.postMessage({ op: "retry" })
+  await Bun.sleep(5)
+  expect(calls[1].signal.aborted).toBe(true)
+  expect(asked).toEqual(["get", "get", "get"])
+  expect([calls.length, settled]).toEqual([2, "pending"])
+  // The page's own abort still ends it, as any held call.
+  page.abort()
+  await Bun.sleep(5)
+  expect((settled as Error).name).toBe("AbortError")
+  expect(asked.at(-1)).toBe("cancel")
+  port.close()
+})
+
+test("left locked, a lent autofill sign-in is the browser's to the end: its answer, or the page's abort with the page's reason", async () => {
+  const calls: Array<{ signal: AbortSignal; resolve: (v: unknown) => void }> = []
+  const { credentials, offer } = await hooked((o) => new Promise((resolve, reject) => {
+    calls.push({ signal: o.signal, resolve })
+    o.signal.addEventListener("abort", () => reject(o.signal.reason))
+  }))
+  const port = offer()
+  port.onmessage = (e) => {
+    if (e.data.op === "get") port.postMessage({ id: e.data.id, ok: true, result: { fallback: true, later: true } })
+  }
+  const answered = credentials.get({ mediation: "conditional", publicKey: { challenge: CHALLENGE } })
+  await Bun.sleep(5)
+  calls[0].resolve("apple-passwords")
+  expect(await answered).toBe("apple-passwords")
+  // Nothing is left to take back.
+  port.postMessage({ op: "retry" })
+  await Bun.sleep(5)
+  expect(calls).toHaveLength(1)
+  const page = new AbortController()
+  const aborted = credentials.get({ mediation: "conditional", publicKey: { challenge: CHALLENGE }, signal: page.signal }).catch((e: unknown) => e)
+  await Bun.sleep(5)
+  const why = new Error("the page moved on")
+  page.abort(why)
+  expect(await aborted).toBe(why)
+  expect(calls[1].signal.aborted).toBe(true)
+  port.close()
 })

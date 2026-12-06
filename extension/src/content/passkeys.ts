@@ -10,9 +10,12 @@
 // script, takes it and stops it reaching the page. Only an ack on that port
 // opens the channel, and nothing else is ever offered.
 
-import type { HookReply, ToBackground } from "../messages"
+import type { HookReply, ToBackground, ToContent } from "../messages"
 
 type HookMessage = { id?: unknown; op?: unknown; payload?: unknown }
+
+/** An unanswered call was held at least this long: its worker stopped, it didn't refuse. */
+const HELD_MS = 5000
 
 /**
  * Whether this frame's Permissions Policy lets it make the call. Read here,
@@ -35,13 +38,21 @@ export function initPasskeyChannel(send: <T>(message: ToBackground) => Promise<T
   const channel = new MessageChannel()
   const port = channel.port1
   let acked = false
+  /** Calls the background hasn't answered and the page hasn't aborted. */
+  const open = new Set<number>()
+  // The unlock: the hook takes back the autofill sign-in it lent the browser (see passkey-hook.ts).
+  chrome.runtime?.onMessage?.addListener((message: ToContent, _sender, respond) => {
+    if (message?.type !== "db:passkey-retry") return
+    port.postMessage({ op: "retry" })
+    respond(true)
+  })
   port.onmessage = (event: MessageEvent<HookMessage>) => {
     const message = event.data
     if (!message || typeof message.op !== "string") return
     if (message.op === "ack") return void (acked = true)
     if (!acked || typeof message.id !== "number" || !Number.isSafeInteger(message.id)) return
     const id = message.id
-    if (message.op === "cancel") return void send({ type: "pk:cancel", request: id })
+    if (message.op === "cancel") return void (open.delete(id), send({ type: "pk:cancel", request: id }))
     if (message.op === "capabilities" || message.op === "signal") {
       void send<any>(message.op === "capabilities" ? { type: "pk:capabilities" } : { type: "pk:signal", options: message.payload }).then((reply) => {
         if (reply?.error) port.postMessage({ id, ok: false, error: reply.error })
@@ -51,12 +62,23 @@ export function initPasskeyChannel(send: <T>(message: ToBackground) => Promise<T
     }
     if (message.op !== "get" && message.op !== "create") return
     const op = message.op
-    void send<HookReply>({ type: op === "get" ? "pk:get" : "pk:create", request: id, options: message.payload, allowed: allows(op) }).then((reply) => {
-      // No answer (the extension reloaded, or the worker went away): the browser's own flow.
-      if (!reply) return port.postMessage({ id, ok: true, result: { fallback: true } })
-      if ("error" in reply) return port.postMessage({ id, ok: false, error: reply.error })
-      port.postMessage({ id, ok: true, result: "fallback" in reply ? { fallback: true } : reply.credential })
-    })
+    const conditional = op === "get" && (message.payload as { mediation?: unknown } | null)?.mediation === "conditional"
+    open.add(id)
+    const ask = () => {
+      const at = Date.now()
+      void send<HookReply>({ type: op === "get" ? "pk:get" : "pk:create", request: id, options: message.payload, allowed: allows(op) }).then((reply) => {
+        if (!open.has(id)) return
+        // A held autofill sign-in whose worker stopped is the next worker's
+        // to hold: handed to the browser, its dropdown would cover the menu.
+        if (!reply && conditional && Date.now() - at >= HELD_MS) return ask()
+        open.delete(id)
+        // No answer (the extension reloaded, or the worker went away): the browser's own flow.
+        if (!reply) return port.postMessage({ id, ok: true, result: { fallback: true } })
+        if ("error" in reply) return port.postMessage({ id, ok: false, error: reply.error })
+        port.postMessage({ id, ok: true, result: "fallback" in reply ? { fallback: true, ...(reply.later ? { later: true } : {}) } : reply.credential })
+      })
+    }
+    ask()
   }
   window.postMessage({ deadbolt: "passkey-port" }, "*", [channel.port2])
 }

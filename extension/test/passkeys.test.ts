@@ -674,7 +674,8 @@ describe("autofill sign-in (conditional mediation)", () => {
       if (has.locked) (h.host as { status: { state: string } }).status = { state: "locked", version: "0.0.0" } as never
       const seen = watch(sender)
       await settle()
-      expect(seen.reply).toEqual(expected === "held" ? null : { fallback: true })
+      // Locked, the browser's call is one the unlock takes back (see Passkeys.later).
+      expect(seen.reply).toEqual(expected === "held" ? null : has.locked ? { fallback: true, later: true } : { fallback: true })
       expect(passkeys.prompt(1)).toBeUndefined()
       // Only a frame on one origin all the way up lists passkeys: elsewhere the daemon's client data wouldn't be true.
       if (sender.origin !== "https://www.example.com") expect(kinds()).not.toContain("passkey-list")
@@ -735,6 +736,69 @@ describe("autofill sign-in (conditional mediation)", () => {
     expect(seen.reply).toEqual({ error: { name: "AbortError", message: expect.any(String) } })
   })
 
+  test("a call asking for client extension outputs is held for the logins alone, without Deadbolt's passkeys", async () => {
+    const prf = get({ mediation: "conditional", hasUnsupportedExtensions: true })
+    // No logins: the browser's, as before, and no passkey was listed for it.
+    const seen: { none: HookReply | null; logins: HookReply | null } = { none: null, logins: null }
+    void call("get", pageSender(), 5, prf).then((r) => (seen.none = r))
+    await settle()
+    expect(seen.none).toEqual({ fallback: true })
+    // Logins: held, so the browser's dropdown can't cover the menu, with no passkey rows.
+    h.answers.logins = 1
+    void call("get", pageSender(), 6, prf).then((r) => (seen.logins = r))
+    await settle()
+    expect(seen.logins).toBeNull()
+    expect(passkeys.menuPasskeys(target, "username")).toEqual([])
+    expect(kinds()).not.toContain("passkey-list")
+    // A modal call is still the browser's sheet at once.
+    expect(await call("get", pageSender(), 7, get({ hasUnsupportedExtensions: true }))).toEqual({ fallback: true })
+  })
+
+  test("a trusted sign-in embed on another site is held for its logins; any other cross-site frame is the browser's", async () => {
+    const AUTH = { frameId: 9, url: "https://idmsa.apple.com/appleauth/auth/signin", origin: "https://idmsa.apple.com", documentId: "auth-doc" }
+    fake.frames["1:0"] = { url: "https://www.icloud.com/", documentId: "top-doc", parentFrameId: -1 }
+    fake.frames["1:9"] = { url: AUTH.url, documentId: AUTH.documentId, parentFrameId: 0 }
+    h.answers.logins = 1
+    const held = watch(pageSender(AUTH), 5)
+    await settle()
+    expect(held.reply).toBeNull()
+    expect(kinds()).toEqual(["list"])
+    expect(passkeys.menuPasskeys({ tabId: 1, frameId: 9, documentId: "auth-doc", origin: AUTH.origin }, "username")).toEqual([])
+    // The same frame under any other site's page.
+    fake.frames["1:0"] = { url: "https://www.example.net/", documentId: "top-doc", parentFrameId: -1 }
+    const other = watch(pageSender(AUTH), 6)
+    await settle()
+    expect(other.reply).toEqual({ fallback: true })
+    // The held call ends once its top page is no longer the trusted one.
+    expect(held.reply).toBeNull()
+    passkeys.navigated({ tabId: 1, frameId: 0, documentId: "elsewhere-doc" })
+    await settle()
+    expect(held.reply).toMatchObject({ error: { name: "NotAllowedError" } })
+  })
+
+  test("locked: the browser gets the call, marked to be asked again, and the unlock tells that document's hook", async () => {
+    const lock = (state: string) => void ((h.host as { status: { state: string } }).status = { state, version: "0.0.0" } as never)
+    h.answers.logins = 1
+    lock("locked")
+    expect(await call("get", pageSender(), 5, conditional)).toEqual({ fallback: true, later: true })
+    expect(await call("get", pageSender(LOGIN_FRAME), 6, conditional)).toEqual({ fallback: true, later: true })
+    // A modal call is never taken back: the browser's sheet is the user's own choice.
+    expect(await call("get", pageSender(), 7, get())).toEqual({ fallback: true })
+    expect(kinds()).toEqual([])
+    // Left locked, nothing more happens. A worker restart forgets nothing.
+    passkeys = new Passkeys(h.host, { openPopup: async () => {} })
+    expect(fake.delivered).toEqual([])
+    lock("ready")
+    await passkeys.unlocked()
+    expect(fake.delivered.map((d) => [d.message.type, (d.options as { documentId: string }).documentId])).toEqual([["db:passkey-retry", "top-doc"], ["db:passkey-retry", "idmsa-doc"]])
+    // Told once: the next unlock has nothing to take back.
+    await passkeys.unlocked()
+    expect(fake.delivered).toHaveLength(2)
+    // The hook asks again, and now Deadbolt holds the call.
+    const again = watch(pageSender(), 8)
+    await settle()
+    expect(again.reply).toBeNull()
+  })
   test("modal sign-in is unchanged: with logins but no passkeys, the browser's sheet", async () => {
     h.answers.logins = 1
     h.answers.passkeys = false
@@ -1049,6 +1113,55 @@ describe("the page channel", () => {
     port.close()
   })
 
+  test("a locked fallback is marked for the hook, the unlock reaches it, and a held autofill call whose worker stopped is asked again", async () => {
+    const posted: MessagePort[] = []
+    const original = window.postMessage
+    window.postMessage = ((data: unknown, _origin: string, transfer?: Transferable[]) => {
+      if ((data as { deadbolt?: string })?.deadbolt === "passkey-port") posted.push(transfer![0] as MessagePort)
+    }) as typeof window.postMessage
+    const sent: ToBackground[] = []
+    // What the background answers each ask, in turn: null is a worker that went away.
+    const answers: Array<HookReply | null> = []
+    const now = Date.now
+    let clock = now()
+    Date.now = () => clock
+    try {
+      initPasskeyChannel(async <T,>(m: ToBackground) => {
+        sent.push(m)
+        // Each ask is held a while before its answer.
+        if (m.type === "pk:get") clock += 60_000
+        return (m.type === "pk:get" ? answers.shift() ?? null : null) as T
+      })
+      const port = posted[0]
+      const replies: unknown[] = []
+      port.onmessage = (e) => replies.push(e.data)
+      port.postMessage({ op: "ack" })
+      answers.push({ fallback: true, later: true })
+      port.postMessage({ id: 1, op: "get", payload: get({ mediation: "conditional" }) })
+      await Bun.sleep(5)
+      expect(replies).toEqual([{ id: 1, ok: true, result: { fallback: true, later: true } }])
+      // The unlock, from the background to this document.
+      for (const l of fake.listeners) l({ type: "db:passkey-retry" }, { id: ID }, () => {})
+      await Bun.sleep(5)
+      expect(replies.at(-1)).toEqual({ op: "retry" })
+      // Held, then the worker stopped: the next worker is asked, and its answer is the call's.
+      answers.push(null, { fallback: true })
+      port.postMessage({ id: 2, op: "get", payload: get({ mediation: "conditional" }) })
+      await Bun.sleep(5)
+      expect(sent.filter((m) => m.type === "pk:get" && m.request === 2)).toHaveLength(2)
+      expect(replies.at(-1)).toEqual({ id: 2, ok: true, result: { fallback: true } })
+      // A modal call, or one the page aborted meanwhile, is never asked twice.
+      answers.push(null)
+      port.postMessage({ id: 3, op: "get", payload: get() })
+      await Bun.sleep(5)
+      expect(sent.filter((m) => m.type === "pk:get" && m.request === 3)).toHaveLength(1)
+      expect(replies.at(-1)).toEqual({ id: 3, ok: true, result: { fallback: true } })
+      port.close()
+    } finally {
+      window.postMessage = original
+      Date.now = now
+    }
+  })
   test("the content script reads the frame's Permissions Policy, per call", async () => {
     const posted: MessagePort[] = []
     const original = window.postMessage

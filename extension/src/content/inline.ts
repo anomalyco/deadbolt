@@ -1279,8 +1279,14 @@ export function initMenu(page: PageState) {
         // whether nothing of Deadbolt's shows, which the measuring needs.
         if (message.token !== token) {
           // One fading out is still in the top layer: it goes now, so the measuring sees nothing of Deadbolt's.
-          if (closing) closeMenu()
-          return void respond(!host)
+          // Told to clear, so does a menu or offer of Deadbolt's own (one a restarted worker forgot too).
+          const clear = !!message.clear && !!host && (mode === "accounts" || mode === "signin" || (mode === "save" && message.clear === "all"))
+          if (!closing && !clear) return void respond(!host)
+          if (!closing && mode === "accounts") dismissedFor = anchor
+          closeMenu()
+          if (!message.clear || document.hidden) return void respond(true)
+          requestAnimationFrame(() => requestAnimationFrame(() => respond(!host)))
+          return true
         }
         if (!message.hold) return void respond(hold(false))
         pillSettled(900).then(() => {
