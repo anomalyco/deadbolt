@@ -295,3 +295,15 @@ fn destination_parsing_rejects_userinfo_prose_and_scheme_confusion() {
     }];
     assert!(signed.request.validate().is_err());
 }
+
+#[test]
+fn truncate_utf8_cuts_on_char_boundaries() {
+    let crabs = "🦀".repeat(70);
+    let cut = truncate_utf8(&crabs, MAX_CALLER_BYTES);
+    assert_eq!(cut.len(), 256);
+    assert_eq!(cut.chars().count(), 64);
+    assert_eq!(truncate_utf8("é", 1), "");
+    assert_eq!(truncate_utf8("abc", 8), "abc");
+    assert!(valid_text(cut, MAX_CALLER_BYTES, false));
+    assert!(!valid_text(&crabs, MAX_CALLER_BYTES, false));
+}

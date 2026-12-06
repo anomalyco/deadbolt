@@ -27,8 +27,23 @@ pub const MAX_CLOCK_SKEW_SECS: u64 = 30;
 pub const MAX_SPECS: usize = 32;
 pub const MAX_REQUEST_BYTES: usize = 16 * 1024;
 /// Every decision, including denial, occupies this same plaintext bucket.
-pub const DECISION_JSON_BYTES: usize = 64 * 1024 - 4;
+pub const DECISION_JSON_BYTES: usize = 64 * 1024;
 pub const SEALED_DECISION_BYTES: usize = 80 + 24 + 64 * 1024 + 16;
+
+/// UTF-8 byte caps on request text fields. Hosts truncate on char boundaries
+/// with [`truncate_utf8`] before signing so non-ASCII text never fails validation.
+pub const MAX_DESTINATION_BYTES: usize = 2048;
+pub const MAX_CARRIED_BYTES: usize = 256;
+pub const MAX_COMMAND_BYTES: usize = 4096;
+pub const MAX_CALLER_BYTES: usize = 256;
+pub const MAX_PURPOSE_BYTES: usize = 1024;
+/// Caps on reference components (`vault`, `item`) and field names.
+pub const MAX_NAME_BYTES: usize = 256;
+pub const MAX_FIELD_BYTES: usize = 128;
+pub const MAX_QUERY_BYTES: usize = 512;
+pub const MAX_KIND_BYTES: usize = 64;
+/// Cap on an approved grant's display title.
+pub const MAX_TITLE_BYTES: usize = 256;
 
 pub const REQUEST_TAG: &[u8] = b"deadbolt/v2 approve request\0";
 pub const RESPONSE_TAG: &[u8] = b"deadbolt/v2 approve response\0";
@@ -70,11 +85,15 @@ pub enum AskTargetSpec {
 }
 
 impl AskTargetSpec {
-    fn valid(&self) -> bool {
-        let optional = |v: &Option<String>, n| v.as_ref().is_none_or(|s| text(s, n, false));
-        match self {
+    /// Checks every component is non-blank, within its byte cap and free of
+    /// control/format characters.
+    pub fn validate(&self) -> Result<(), ApprovalError> {
+        let optional = |v: &Option<String>, n| v.as_ref().is_none_or(|s| valid_text(s, n, false));
+        let ok = match self {
             Self::Exact { vault, item, field } => {
-                optional(vault, 256) && text(item, 256, false) && text(field, 128, false)
+                optional(vault, MAX_NAME_BYTES)
+                    && valid_text(item, MAX_NAME_BYTES, false)
+                    && valid_text(field, MAX_FIELD_BYTES, false)
             }
             Self::Fuzzy {
                 query,
@@ -82,12 +101,13 @@ impl AskTargetSpec {
                 kind_hint,
                 field_hint,
             } => {
-                text(query, 512, false)
-                    && text(destination_host, 253, false)
-                    && optional(kind_hint, 64)
-                    && optional(field_hint, 128)
+                valid_text(query, MAX_QUERY_BYTES, false)
+                    && valid_text(destination_host, 253, false)
+                    && optional(kind_hint, MAX_KIND_BYTES)
+                    && optional(field_hint, MAX_FIELD_BYTES)
             }
-        }
+        };
+        ok.then_some(()).ok_or(ApprovalError::Invalid)
     }
 }
 
@@ -118,12 +138,12 @@ impl ApprovalRequest {
         if self.version != VERSION
             || self.specs.is_empty()
             || self.specs.len() > MAX_SPECS
-            || !self.specs.iter().all(AskTargetSpec::valid)
-            || !text(&self.destination, 2048, false)
-            || !text(&self.carried, 256, true)
-            || !text(&self.command, 4096, true)
-            || !text(&self.caller, 256, false)
-            || !text(&self.purpose, 1024, true)
+            || self.specs.iter().any(|s| s.validate().is_err())
+            || !valid_text(&self.destination, MAX_DESTINATION_BYTES, false)
+            || !valid_text(&self.carried, MAX_CARRIED_BYTES, true)
+            || !valid_text(&self.command, MAX_COMMAND_BYTES, true)
+            || !valid_text(&self.caller, MAX_CALLER_BYTES, false)
+            || !valid_text(&self.purpose, MAX_PURPOSE_BYTES, true)
             || self.req_kem_pk == [0; 32]
             || request_unix_ms(&self.req_id) / 1000 != self.issued_unix
             || self.expires_unix <= self.issued_unix
@@ -263,8 +283,8 @@ impl DecisionPayload {
         if let Self::Allow { grants, .. } = self {
             if grants.len() != request.specs.len()
                 || grants.iter().any(|g| {
-                    !text(&g.field, 128, false)
-                        || !text(&g.title, 256, false)
+                    !valid_text(&g.field, MAX_FIELD_BYTES, false)
+                        || !valid_text(&g.title, MAX_TITLE_BYTES, false)
                         || g.secret.is_empty()
                         || g.secret.len() > 4096
                         || request.vault_hint.is_some_and(|v| v != g.vault)
@@ -325,14 +345,14 @@ impl SignedResponse {
         let req_hash = request.request_hash();
         let approver_device = signer.device_id();
         let aad = decision_aad(&req_hash, &approver_device);
-        // Whitespace is legal trailing JSON. Fix its size BEFORE canonical Padmé
-        // so both decisions (and every supported secret length) share one bucket.
+        // Trailing whitespace is legal JSON. Space-filling every decision to one
+        // fixed bucket makes Allow and Deny (and every secret length) seal to the
+        // same ciphertext size, so no further length padding is needed.
         let mut json = Zeroizing::new(serde_json::to_vec(decision)?);
         if json.len() > DECISION_JSON_BYTES {
             return Err(ApprovalError::TooLarge);
         }
         json.resize(DECISION_JSON_BYTES, b' ');
-        let padded = Zeroizing::new(v2::padme_pad(&json)?);
         let key = v2::EpochKey::generate()?;
         let wrapped = v2::wrap_epoch_key(
             v2::SUITE_X25519_WRAP,
@@ -341,7 +361,7 @@ impl SignedResponse {
             &aad,
             &key,
         )?;
-        let (nonce, ciphertext) = v2::aead_seal(key.as_bytes(), &aad, &padded)?;
+        let (nonce, ciphertext) = v2::aead_seal(key.as_bytes(), &aad, &json)?;
         let mut sealed_decision = Vec::with_capacity(SEALED_DECISION_BYTES);
         sealed_decision.extend_from_slice(&wrapped);
         sealed_decision.extend_from_slice(&nonce);
@@ -406,17 +426,16 @@ impl SignedResponse {
             &aad,
             wrapped,
         )?;
-        let plain = Zeroizing::new(v2::aead_open(
+        let json = Zeroizing::new(v2::aead_open(
             key.as_bytes(),
             nonce,
             &aad,
             &r.sealed_decision[104..],
         )?);
-        let json = v2::padme_unpad(&plain)?;
         if json.len() != DECISION_JSON_BYTES {
             return Err(ApprovalError::Invalid);
         }
-        let decision: DecisionPayload = serde_json::from_slice(json)?;
+        let decision: DecisionPayload = serde_json::from_slice(&json)?;
         decision.validate(request)?;
         Ok(decision)
     }
@@ -534,10 +553,24 @@ pub fn request_unix_ms(id: &[u8; 16]) -> u64 {
     u64::from_be_bytes(bytes)
 }
 
-fn text(s: &str, max_bytes: usize, empty: bool) -> bool {
+/// True when `s` fits `max_bytes` of UTF-8, has no control/format characters,
+/// and is non-blank unless `empty` allows it.
+pub fn valid_text(s: &str, max_bytes: usize, empty: bool) -> bool {
     (empty || !s.trim().is_empty())
         && s.len() <= max_bytes
         && !s.chars().any(is_unsafe_display_char)
+}
+
+/// The longest prefix of `s` within `max_bytes` that ends on a char boundary.
+pub fn truncate_utf8(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
 }
 
 fn message(tag: &[u8], bytes: &[u8]) -> Vec<u8> {
