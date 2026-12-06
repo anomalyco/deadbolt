@@ -183,7 +183,7 @@ export class UniversalSignIn {
     for (const id of ids) {
       const p = providerOf(id)
       // Never on a site of the provider's own (gist.github.com, sites.google.com).
-      if (p.hosts.some((h) => siteOf(h) === homeSite)) continue
+      if ([...p.hosts, ...(p.savedHosts ?? [])].some((h) => siteOf(h) === homeSite)) continue
       for (const origin of providerOrigins(p)) {
         // Kept apart from the site lists (see accounts), which are filtered.
         // Until the vault changes (see the constructor), not per check.

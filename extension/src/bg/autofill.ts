@@ -968,7 +968,7 @@ export class Autofill {
     if (ids.length !== 1 || facts?.signOut || generation !== this.generation(target.tabId)) return
     const p = providerOf(ids[0])
     // Never a site of the provider's own (see ProviderChain.start).
-    if (p.hosts.some((h) => siteOf(h) === s.site)) return
+    if ([...p.hosts, ...(p.savedHosts ?? [])].some((h) => siteOf(h) === s.site)) return
     const reply = await this.list(target.origin, true).catch(() => null)
     const picked = reply?.accounts.find((a) => a.ref === s.ref)
     const username = picked?.username?.trim().toLowerCase()

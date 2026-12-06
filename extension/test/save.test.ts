@@ -70,6 +70,65 @@ describe("iCloud embedded Apple saves", () => {
     expect(saver.busy()).toBe(false)
   })
 
+  test("an Apple widget capture blocks a competing manual SSO offer on iCloud", async () => {
+    await capture()
+    const target = { tabId: 1, frameId: 0, documentId: "top-doc", origin: top }
+    const account = { ...ACCOUNTS[0], urls: [auth] }
+    expect(await saver.offerSignInLink(target, provider("apple"), account, () => true)).toBe(false)
+    expect(saver.pending(1)).toBeUndefined()
+    expect(fake.delivered.some((d) => d.message.type === "db:probe")).toBe(false)
+  })
+
+  test("a completed settle leaves no Apple origin guard on later top-page captures", async () => {
+    await saver.capture(apple(), { username: "admin", password: "hunter2" })
+    await saver.settled(cloud())
+    expect(saver.busy()).toBe(false)
+    const capturing = saver.capture(cloud(), { username: "cloud@example.com" })
+    saver.navigated(1, "https://sub.icloud.com/")
+    await capturing
+    expect(saver.username(1, "icloud.com")).toBe("cloud@example.com")
+    saver.forgetAll()
+  })
+
+  test.each(["https://sub.icloud.com/", "http://www.icloud.com/"])("leaving for %s and returning during capture revokes its ticket", async (url) => {
+    saver.navigated(1, top)
+    let release!: () => void, started!: () => void
+    const waiting = new Promise<void>((resolve) => { release = resolve })
+    const atStorage = new Promise<void>((resolve) => { started = resolve })
+    const get = spyOn(chrome.storage.local, "get").mockImplementation((async () => {
+      started()
+      await waiting
+      return { [NEVER_KEY]: [] }
+    }) as typeof chrome.storage.local.get)
+    const capturing = capture()
+    try {
+      await atStorage
+      fake.frames["1:0"].url = url
+      saver.navigated(1, url)
+      fake.frames["1:0"].url = top
+      saver.navigated(1, top)
+      release()
+      await capturing
+      expect(saver.username(1, "apple.com")).toBeUndefined()
+      expect(saver.busy()).toBe(false)
+    } finally { release(); get.mockRestore(); await capturing }
+  })
+
+  test.each(["https://sub.icloud.com/", "http://www.icloud.com/"])("leaving for %s and returning during settle cannot resurrect the offer", async (url) => {
+    const held = hold("check")
+    await capture()
+    const settling = saver.settled(cloud())
+    await waitFor(() => held.length === 1)
+    fake.frames["1:0"].url = url
+    saver.navigated(1, url)
+    fake.frames["1:0"].url = top
+    saver.navigated(1, top)
+    held.shift()!()
+    await settling
+    expect(saver.pending(1)).toBeUndefined()
+    expect(saver.busy()).toBe(false)
+  })
+
   test.each(["icloud.com", "apple.com"])("Never for %s prevents capturing and offering", async (site) => {
     fake.local[NEVER_KEY] = [site]
     await capture()
@@ -166,6 +225,14 @@ async function waitFor(ok: () => boolean) {
 }
 
 describe("offers", () => {
+  test("a cold top-frame capture survives immediate same-site pushState before its first await", async () => {
+    const capturing = saver.capture(pageSender(), { username: "new@example.com", password: "new-password" })
+    saver.navigated(1, HOME.url)
+    await capturing
+    expect(saver.username(1, "example.com")).toBe("new@example.com")
+    saver.forgetAll()
+  })
+
   test("a new login is offered in the toolbar, and in the page as Deadbolt's own surface", async () => {
     await signIn("new@example.com", "a new password")
     expect(saver.pending(1)).toMatchObject({ site: "example.com", username: "new@example.com", update: false })

@@ -88,6 +88,8 @@ pub const SIGN_IN_SAVED_HOSTS: [(&str, &[&str]); 11] = [
             "idmsa.apple.com",
             "apple.com",
             "www.apple.com",
+            "icloud.com",
+            "www.icloud.com",
         ],
     ),
     ("github", &["github.com", "www.github.com"]),
@@ -464,6 +466,19 @@ pub fn input_field(
 #[cfg(test)]
 mod provider_hosts_tests {
     use super::{SIGN_IN_HOSTS, SIGN_IN_SAVED_HOSTS, saved_at_provider};
+
+    #[test]
+    fn icloud_stores_apple_accounts_but_is_not_a_sign_in_host() {
+        let (_, hosts) = SIGN_IN_HOSTS.iter().find(|(id, _)| *id == "apple").unwrap();
+        for host in ["icloud.com", "www.icloud.com"] {
+            assert!(saved_at_provider(
+                "apple",
+                &format!("https://{host}"),
+                false
+            ));
+            assert!(!hosts.contains(&host));
+        }
+    }
 
     #[test]
     fn every_sign_in_host_is_a_saved_host() {

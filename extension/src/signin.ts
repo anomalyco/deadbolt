@@ -32,7 +32,7 @@ export interface Provider {
 
 const KNOWN: Record<string, Omit<Provider, "id">> = {
   google: { name: "Google", hosts: ["accounts.google.com"], savedHosts: ["google.com", "www.google.com", "mail.google.com"], words: ["google"], chooser: true, pageAccount: true },
-  apple: { name: "Apple", hosts: ["appleid.apple.com", "idmsa.apple.com"], savedHosts: ["apple.com", "www.apple.com"], words: ["apple", "apple id"], chooser: false, pageAccount: true },
+  apple: { name: "Apple", hosts: ["appleid.apple.com", "idmsa.apple.com"], savedHosts: ["apple.com", "www.apple.com", "icloud.com", "www.icloud.com"], words: ["apple", "apple id"], chooser: false, pageAccount: true },
   github: { name: "GitHub", hosts: ["github.com"], savedHosts: ["www.github.com"], words: ["github"], chooser: false },
   microsoft: { name: "Microsoft", hosts: ["login.microsoftonline.com", "login.live.com"], savedHosts: ["microsoftonline.com", "live.com", "www.live.com", "outlook.live.com"], words: ["microsoft", "outlook"], chooser: true, pageAccount: true },
   facebook: { name: "Facebook", hosts: ["www.facebook.com", "m.facebook.com"], savedHosts: ["facebook.com"], words: ["facebook"], chooser: false },
