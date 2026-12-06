@@ -26,8 +26,8 @@ use deadbolt_core::{DeviceId, VaultId};
 use deadbolt_net::application;
 pub(super) use deadbolt_net::application::{Offer, Welcomed};
 use deadbolt_net::{
-    Blob, HandlerError, Inviter, Joiner, Node, NodeConfig, PairingCode, PairingContext,
-    PairingOptions, PeerId, SyncHandler,
+    Blob, HandlerError, Inviter, Joiner, Node, PairingCode, PairingContext, PairingOptions, PeerId,
+    SyncHandler,
 };
 use tracing::info;
 use zeroize::Zeroizing;
@@ -342,12 +342,7 @@ fn explain_pair(error: deadbolt_net::Error) -> anyhow::Error {
 }
 
 async fn fresh_node(daemon: &Daemon, seed: &[u8; 32]) -> Result<Node> {
-    let key = super::session::node_key(seed);
-    let config = if daemon.local_net {
-        NodeConfig::local_only(key)
-    } else {
-        NodeConfig::new(key)
-    };
+    let config = daemon.node_config(super::session::node_key(seed))?;
     Ok(Node::spawn(config, Arc::new(|_: &PeerId| false), NoSync).await?)
 }
 
@@ -576,7 +571,7 @@ pub async fn pair(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use deadbolt_net::{Error as NetError, PairingStream};
+    use deadbolt_net::{Error as NetError, NodeConfig, PairingStream};
     use tokio::sync::{mpsc, watch};
 
     const KDF: KdfParams = KdfParams {

@@ -2,7 +2,7 @@
 //! Settings shows it from its Keyboard row.
 
 use rune::{El, col, row, text};
-use rune_kit::{Keybind, Kit};
+use rune_kit::Kit;
 
 use crate::keys::SHORTCUTS;
 use crate::model::App;
@@ -36,7 +36,7 @@ pub fn columns(s: &App, k: &Kit) -> El {
                                 .color(k.c.text_muted)
                                 .grow(1.0),
                         )
-                        .child(Keybind::new(&caps).build(k)),
+                        .child(crate::view::keycap::keys(k, &caps)),
                 )
             })
     };
@@ -75,7 +75,7 @@ pub fn view(s: &App, k: &Kit) -> Option<El> {
                         .color(k.c.text_strong)
                         .grow(1.0),
                 )
-                .child(Keybind::new(&["esc"]).build(k)),
+                .child(crate::view::keycap::keys(k, &["esc"])),
         )
         .child(columns(s, k));
     Some(k.elevate(card, &k.elevation.overlay))

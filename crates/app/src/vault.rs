@@ -18,9 +18,7 @@ use std::rc::Rc;
 use deadbolt_proto::daemon::{ItemInfo, noun};
 use rune::{El, GrowthSpec, Transition, col, el, icon, row, text};
 use rune_kit::shell::{SplitView, Toolbar};
-use rune_kit::{
-    Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Keybind, Kit, TextInput,
-};
+use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, TextInput};
 
 use crate::model::{App, VaultPane};
 use crate::view::theme::{SLIDERS, STAR_FILL, TRASH, kind_icon};
@@ -51,6 +49,11 @@ pub fn view(s: &App, k: &Kit, inset: f32, reduced_motion: bool, layer: &mut Vec<
     }
     .transition(instant());
     let mut toolbar = Toolbar::new();
+    // Settings is titled in the toolbar, as a Mac's settings are, centred
+    // over its centred cards.
+    if matches!(s.pane, VaultPane::Settings) {
+        toolbar = toolbar.title("Settings");
+    }
     if !s.pane.replaces_item() {
         toolbar = toolbar.trailing(page::toolbar(s, k).transition(instant()));
     }
@@ -158,7 +161,7 @@ fn search(s: &App, k: &Kit) -> El {
         .on_key(|s: &mut App, ev, tx| s.search_key(ev, tx))
         .on_change(|s: &mut App, _| s.search_changed());
     if s.search.text.is_empty() && !s.search.focused {
-        input = input.trailing(Keybind::new(&["⌘", "F"]).build(k));
+        input = input.trailing(crate::view::keycap::keys(k, &["⌘", "F"]));
     }
     let mut box_el = el()
         .key("search-box")
@@ -305,7 +308,20 @@ fn empty(k: &Kit, key: &str, title: &str, body: &str) -> El {
         )
 }
 
-/// Row `i`: the kind's glyph, the label over the detail, and ⌘1–⌘9 on the
+/// A row's 16 pt icon: the mark of the site its name gives, else its kind's
+/// glyph. Rows carry no fields, so only the name can say (`github.com`,
+/// `GitHub`).
+fn row_icon(k: &Kit, item: &ItemInfo, on: bool) -> El {
+    let ink = if on { k.c.icon_base } else { k.c.icon_muted };
+    match crate::view::brand::for_item(&item.label, None) {
+        Some(brand) => icon(brand.icon, 16.0)
+            .key("icon")
+            .color(crate::view::brand::ink(brand, k.c.bg_base, ink)),
+        None => icon(kind_icon(&item.kind), 16.0).key("icon").color(ink),
+    }
+}
+
+/// Row `i`: the kind's glyph (or its site's mark), the label over the detail, and ⌘1–⌘9 on the
 /// selected one of the first nine. Rows take no focus: the keys stay with
 /// the search, and a press selects while the search keeps focus.
 fn list_row(
@@ -373,11 +389,7 @@ fn list_row(
                 .fill(k.c.pressed)
                 .transition(instant())
         }))
-        .child(icon(kind_icon(&item.kind), 16.0).key("icon").color(if on {
-            k.c.icon_base
-        } else {
-            k.c.icon_muted
-        }))
+        .child(row_icon(k, item, on))
         .child(lines)
         .children(crate::health::view::row_dot(k, risk))
         .children((i < 9 && on).then(|| {

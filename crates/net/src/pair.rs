@@ -25,9 +25,13 @@
 //!
 //! The rendezvous key in the first frame names the code the dialer resolved. A dialer
 //! holding an older code of this device is refused as `used` without spending the
-//! current one. The first dialer whose confirmation fails ends the code ("burns" it):
-//! the legitimate dialer never fails it, because one that typed a wrong code finds no
-//! device at all, so a failed confirmation means someone is guessing.
+//! current one, and so is one that sends junk or goes quiet before naming this code
+//! ([`ProofError::Early`]), so a stranger can't spend a code it doesn't know about. The
+//! first dialer that names this code and then fails the proof in any way (a wrong or
+//! malformed confirmation, a cut stream, a timeout: [`ProofError::Late`]) ends the code
+//! ("burns" it): it has had its one guess. The legitimate dialer never fails it, because
+//! one that typed a wrong code finds no device at all, so a failed proof means someone
+//! is guessing.
 
 use std::{convert::Infallible, fmt, sync::Arc, time::Duration};
 
@@ -69,6 +73,31 @@ const DIALER_LABEL: &[u8] = b"dialer-confirm";
 const LISTENER_LABEL: &[u8] = b"listener-confirm";
 /// A frame carrying the rendezvous key and a SPAKE2 message.
 const MAX_PAKE_FRAME: usize = 128;
+
+/// Why the new device's proof of a dialer failed, and whether it cost the code.
+#[derive(Debug)]
+pub enum ProofError {
+    /// Before the dialer named this code: junk, another code, a cut or a timeout. The
+    /// code stays open for the legitimate dialer.
+    Early(Error),
+    /// After the dialer named this code and the PAKE started: it had its guess, so the
+    /// code is spent however the proof failed.
+    Late(Error),
+}
+
+impl ProofError {
+    pub fn into_inner(self) -> Error {
+        match self {
+            Self::Early(error) | Self::Late(error) => error,
+        }
+    }
+}
+
+impl From<ProofError> for Error {
+    fn from(error: ProofError) -> Self {
+        error.into_inner()
+    }
+}
 
 /// What both sides know once the code was confirmed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -313,13 +342,22 @@ impl PairingStream {
 
     /// Runs the PAKE as the listener and checks the dialer's confirmation. No
     /// application callback runs and nothing about the vault is sent until this
-    /// succeeds. [`Error::PairingCodeUsed`] means the dialer named another code;
-    /// [`Error::PairingCodeMismatch`] that it doesn't hold this one.
+    /// succeeds. `Early(`[`Error::PairingCodeUsed`]`)` means the dialer named another
+    /// code; `Late(`[`Error::PairingCodeMismatch`]`)` that it doesn't hold this one.
     pub async fn prove(
         self,
         send: &mut (impl AsyncWrite + Unpin),
         recv: &mut (impl AsyncRead + Unpin),
-    ) -> Result<ProvenPairing> {
+    ) -> Result<ProvenPairing, ProofError> {
+        let message = self.named(recv).await.map_err(ProofError::Early)?;
+        self.confirm(send, recv, &message)
+            .await
+            .map_err(ProofError::Late)
+    }
+
+    /// Reads the dialer's first frame and checks it names this code: the dialer's SPAKE2
+    /// message. Nothing before this point spends the code.
+    async fn named(&self, recv: &mut (impl AsyncRead + Unpin)) -> Result<Zeroizing<Vec<u8>>> {
         let first = frame::expect_or_refuse(recv, tag::PAKE, MAX_PAKE_FRAME).await?;
         if first.len() < 32 {
             return Err(Error::Protocol("short pake frame".into()));
@@ -328,6 +366,17 @@ impl PairingStream {
         if lookup != self.lookup {
             return Err(Error::PairingCodeUsed);
         }
+        Ok(Zeroizing::new(message.to_vec()))
+    }
+
+    /// Answers the dialer's SPAKE2 `message` and checks its confirmation. Any failure
+    /// here spends the code.
+    async fn confirm(
+        self,
+        send: &mut (impl AsyncWrite + Unpin),
+        recv: &mut (impl AsyncRead + Unpin),
+        message: &[u8],
+    ) -> Result<ProvenPairing> {
         let (spake, reply) = self.start();
         frame::write(send, tag::PAKE, &reply).await?;
         let key = session_key(spake, message, &self.transcript)?;
@@ -431,6 +480,12 @@ impl ProvenPairing {
 }
 
 impl PairingListener {
+    /// Ends the code as used: later dialers hear it was spent.
+    fn spend(&mut self) {
+        self.node.inner.gate.close_pairing(self.slot, true);
+        self.publication.finish(Record::Used);
+    }
+
     pub fn code(&self) -> &PairingCode {
         &self.code
     }
@@ -440,9 +495,10 @@ impl PairingListener {
     }
 
     /// Waits for an existing device to dial with the code and runs the pairing. Dialers
-    /// naming another code, or failing before the PAKE, are dropped without spending
-    /// the code. The first one that completes the PAKE ends it: with a pairing if its
-    /// confirmation holds, with [`Error::PairingCodeMismatch`] if not.
+    /// naming another code, or failing before they name this one, are dropped without
+    /// spending the code. The first one that names it ends it: with a pairing if its
+    /// confirmation holds, with [`Error::PairingCodeMismatch`] however else its proof
+    /// fails (the cause is logged).
     pub async fn complete(mut self, joiner: &impl Joiner) -> Result<PairingOutcome> {
         let local = self.node.id();
         let mut proving = JoinSet::new();
@@ -464,19 +520,20 @@ impl PairingListener {
                         refuse(&proven.conn, Refusal::PairingExpired);
                         return Err(Error::PairingExpired);
                     }
-                    Ok(Err(Error::PairingCodeMismatch)) => {
-                        self.node.inner.gate.close_pairing(self.slot, true);
-                        self.publication.finish(Record::Used);
+                    Ok(Err(ProofError::Late(err))) => {
+                        if !matches!(err, Error::PairingCodeMismatch) {
+                            warn!("pairing proof failed after the PAKE: {err}");
+                        }
+                        self.spend();
                         return Err(Error::PairingCodeMismatch);
                     }
-                    Ok(Err(err)) => warn!("pairing attempt failed: {err}"),
+                    Ok(Err(ProofError::Early(err))) => warn!("pairing attempt failed: {err}"),
                     Err(err) => warn!("pairing attempt panicked: {err}"),
                 },
             }
         };
         // Single use: nobody else can reach the pairing protocol from here on.
-        self.node.inner.gate.close_pairing(self.slot, true);
-        self.publication.finish(Record::Used);
+        self.spend();
         drop(proving);
 
         let Proven {
@@ -503,23 +560,25 @@ impl PairingListener {
     }
 }
 
+/// Proves one pairing connection within [`PROOF_TIMEOUT`]. Running out of time counts
+/// against the code only once the dialer has named it.
 async fn listener_prove(
     conn: Connection,
     local: PeerId,
     password: Zeroizing<String>,
     lookup: PeerId,
-) -> Result<Proven> {
+) -> Result<Proven, ProofError> {
+    let deadline = Instant::now() + PROOF_TIMEOUT;
     let remote = *conn.remote_id().as_bytes();
-    let (mut send, mut recv) = match n0_future::time::timeout(PROOF_TIMEOUT, conn.accept_bi()).await
-    {
-        Ok(Ok(streams)) => streams,
-        Ok(Err(e)) => return Err(close_with(&conn, Error::Closed(e.to_string())).await),
-        Err(_) => {
-            conn.close(close::PROTOCOL, b"timeout");
-            return Err(Error::Timeout);
+    let (mut send, mut recv) = match until(deadline, conn.accept_bi()).await {
+        Some(Ok(streams)) => streams,
+        Some(Err(e)) => {
+            let err = close_with(&conn, Error::Closed(e.to_string())).await;
+            return Err(ProofError::Early(err));
         }
+        None => return Err(ProofError::Early(time_out(&conn))),
     };
-    let attempt = async {
+    let named = async {
         let stream = PairingStream {
             local,
             remote,
@@ -529,21 +588,37 @@ async fn listener_prove(
             transcript: transcript(&conn, &local, &remote)?,
             seed: random_seed()?,
         };
-        stream.prove(&mut send, &mut recv).await
+        let message = stream.named(&mut recv).await?;
+        Ok::<_, Error>((stream, message))
     };
-    match n0_future::time::timeout(PROOF_TIMEOUT, attempt).await {
-        Ok(Ok(pairing)) => Ok(Proven {
+    let (stream, message) = match until(deadline, named).await {
+        Some(Ok(named)) => named,
+        Some(Err(err)) => return Err(ProofError::Early(close_with(&conn, err).await)),
+        None => return Err(ProofError::Early(time_out(&conn))),
+    };
+    let confirm = stream.confirm(&mut send, &mut recv, &message);
+    match until(deadline, confirm).await {
+        Some(Ok(pairing)) => Ok(Proven {
             conn,
             send,
             recv,
             pairing,
         }),
-        Ok(Err(err)) => Err(close_with(&conn, err).await),
-        Err(_) => {
-            conn.close(close::PROTOCOL, b"timeout");
-            Err(Error::Timeout)
-        }
+        Some(Err(err)) => Err(ProofError::Late(close_with(&conn, err).await)),
+        None => Err(ProofError::Late(time_out(&conn))),
     }
+}
+
+/// `fut`'s output, or `None` if `deadline` passes first.
+async fn until<F: Future>(deadline: Instant, fut: F) -> Option<F::Output> {
+    n0_future::time::timeout(deadline.saturating_duration_since(Instant::now()), fut)
+        .await
+        .ok()
+}
+
+fn time_out(conn: &Connection) -> Error {
+    conn.close(close::PROTOCOL, b"timeout");
+    Error::Timeout
 }
 
 impl Node {
@@ -940,6 +1015,76 @@ mod tests {
         assert_ne!(a.start().1, b.start().1);
     }
 
+    /// The listener's proof over an in-memory stream, against a dialer that sends
+    /// `first` as its PAKE frame and then `confirm` (or hangs up when `None`).
+    async fn prove_against(first: Vec<u8>, confirm: Option<Vec<u8>>) -> ProofError {
+        let (dialer, listener) = tokio::io::duplex(64 * 1024);
+        let (mut dr, mut dw) = tokio::io::split(dialer);
+        let (mut lr, mut lw) = tokio::io::split(listener);
+        let proof = stream(&code(), [9; 32], true);
+        let dial = async move {
+            frame::write(&mut dw, tag::PAKE, &first).await.unwrap();
+            if let Some(confirm) = confirm {
+                frame::write(&mut dw, tag::CONFIRM, &confirm).await.unwrap();
+            }
+            dw.shutdown().await.unwrap();
+            // Keep reading so the listener's reply never blocks.
+            #[expect(clippy::let_underscore_must_use, reason = "draining only")]
+            let _ = tokio::io::copy(&mut dr, &mut tokio::io::sink()).await;
+        };
+        // Owns the listener's halves, so the dialer's drain ends once it's done.
+        let listen = async move { proof.prove(&mut lw, &mut lr).await };
+        let (proved, ()) = tokio::join!(listen, dial);
+        match proved {
+            Ok(_) => panic!("the proof held"),
+            Err(error) => error,
+        }
+    }
+
+    /// A PAKE frame naming this test's code: its lookup and a SPAKE2 message for `code`.
+    fn naming(code: &PairingCode) -> Vec<u8> {
+        let mut first = [5; 32].to_vec();
+        first.extend_from_slice(&stream(code, [9; 32], false).start().1);
+        first
+    }
+
+    /// Junk, another code's lookup or a hang-up before naming the code leaves it open;
+    /// anything going wrong once the dialer named it spends it.
+    #[tokio::test]
+    async fn only_failures_after_naming_the_code_are_late() {
+        let early = [
+            prove_against(b"short".to_vec(), None).await,
+            prove_against([6; 64].to_vec(), None).await,
+        ];
+        assert!(
+            matches!(&early[0], ProofError::Early(Error::Protocol(_))),
+            "{early:?}"
+        );
+        assert!(
+            matches!(&early[1], ProofError::Early(Error::PairingCodeUsed)),
+            "{early:?}"
+        );
+
+        let wrong: PairingCode = "violin-garden-tiger-lady-zoo".parse().unwrap();
+        let late = [
+            // Wrong code, well-formed confirmation.
+            prove_against(naming(&wrong), Some([0; 32].to_vec())).await,
+            // Right lookup, then a hang-up instead of a confirmation.
+            prove_against(naming(&code()), None).await,
+            // Right lookup, then an oversized confirmation.
+            prove_against(naming(&code()), Some([0; 65].to_vec())).await,
+            // Right lookup, then a truncated one.
+            prove_against(naming(&code()), Some([0; 3].to_vec())).await,
+        ];
+        assert!(
+            matches!(&late[0], ProofError::Late(Error::PairingCodeMismatch)),
+            "{late:?}"
+        );
+        for error in &late[1..] {
+            assert!(matches!(error, ProofError::Late(_)), "{late:?}");
+        }
+    }
+
     struct Joins;
 
     impl WelcomeSink for () {
@@ -1069,6 +1214,108 @@ mod tests {
         );
         let late = within(existing.pair(&code, PairingOptions::default(), &Invites)).await;
         assert!(matches!(late, Err(Error::PairingCodeUsed)), "{late:?}");
+    }
+
+    /// Dials `new`'s pairing endpoint from `dialer` and opens the pairing stream.
+    async fn dial(dialer: &Node, new: &Node) -> (Connection, SendStream, RecvStream) {
+        let addr = new.addr().to_endpoint_addr().unwrap();
+        let conn = within(dialer.inner.endpoint.connect(addr, PAIR_ALPN))
+            .await
+            .unwrap();
+        let (send, recv) = within(conn.open_bi()).await.unwrap();
+        (conn, send, recv)
+    }
+
+    /// A dialer that knows the code's lookup, runs the PAKE and then sends a
+    /// confirmation too large to read, or hangs up, spends the code all the same: the
+    /// real existing device hears it was used.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn any_failure_after_the_pake_burns_the_code() {
+        for hang_up in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let new = spawn(dir.path()).await;
+            let attacker = spawn(dir.path()).await;
+            let existing = spawn(dir.path()).await;
+            let code = PairingCode::generate().unwrap();
+            let lookup = Lookup::derive(&code, current_bucket()).unwrap().public;
+            let listener = new
+                .start_pairing(&code, PairingOptions::default())
+                .await
+                .unwrap();
+            let waiting = tokio::spawn(async move { listener.complete(&Joins).await });
+
+            let (conn, mut send, mut recv) = dial(&attacker, &new).await;
+            let pake = PairingStream {
+                local: attacker.id(),
+                remote: new.id(),
+                listener: false,
+                password: PairingCode::generate().unwrap().text(),
+                lookup,
+                transcript: transcript(&conn, &new.id(), &attacker.id()).unwrap(),
+                seed: random_seed().unwrap(),
+            };
+            let mut first = lookup.to_vec();
+            first.extend_from_slice(&pake.start().1);
+            frame::write(&mut send, tag::PAKE, &first).await.unwrap();
+            within(frame::expect_or_refuse(
+                &mut recv,
+                tag::PAKE,
+                MAX_PAKE_FRAME,
+            ))
+            .await
+            .unwrap();
+            if hang_up {
+                conn.close(close::ABORTED, b"bye");
+            } else {
+                frame::write(&mut send, tag::CONFIRM, &[0; 65])
+                    .await
+                    .unwrap();
+            }
+
+            let joined = within(waiting).await.unwrap();
+            assert!(
+                matches!(joined, Err(Error::PairingCodeMismatch)),
+                "hang up {hang_up}: {joined:?}"
+            );
+            let late = within(existing.pair(&code, PairingOptions::default(), &Invites)).await;
+            assert!(
+                matches!(late, Err(Error::PairingCodeUsed)),
+                "hang up {hang_up}: {late:?}"
+            );
+        }
+    }
+
+    /// Junk before the PAKE, or a dialer that connects and hangs up, spends nothing:
+    /// a stranger can't deny a pairing it doesn't know the code of.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn junk_before_the_pake_keeps_the_code() {
+        let dir = tempfile::tempdir().unwrap();
+        let new = spawn(dir.path()).await;
+        let stranger = spawn(dir.path()).await;
+        let existing = spawn(dir.path()).await;
+        let code = PairingCode::generate().unwrap();
+        let listener = new
+            .start_pairing(&code, PairingOptions::default())
+            .await
+            .unwrap();
+        let waiting = tokio::spawn(async move { listener.complete(&Joins).await });
+
+        // A PAKE frame too short to name a code, and a frame of the wrong kind.
+        for (kind, body) in [(tag::PAKE, &b"junk"[..]), (tag::CONFIRM, &[0; 32][..])] {
+            let (conn, mut send, _recv) = dial(&stranger, &new).await;
+            frame::write(&mut send, kind, body).await.unwrap();
+            within(conn.closed()).await;
+        }
+        // A dialer that connects and hangs up.
+        let addr = new.addr().to_endpoint_addr().unwrap();
+        let conn = within(stranger.inner.endpoint.connect(addr, PAIR_ALPN))
+            .await
+            .unwrap();
+        conn.close(close::ABORTED, b"bye");
+
+        let paired = within(existing.pair(&code, PairingOptions::default(), &Invites)).await;
+        assert_eq!(paired.unwrap().peer, new.id());
+        assert_eq!(within(waiting).await.unwrap().unwrap().peer, existing.id());
     }
 
     /// A dialer naming another code (an old one of this device) is refused without

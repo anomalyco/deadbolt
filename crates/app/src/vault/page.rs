@@ -5,7 +5,7 @@
 
 use deadbolt_proto::daemon::{FieldInfo, ItemInfo};
 use rune::{Anim, Color, Edge, El, TextStyle, Transition, col, el, row, spacer, text};
-use rune_kit::{IconButton, IconButtonVariant, Keybind, Kit, RollingText};
+use rune_kit::{IconButton, IconButtonVariant, Kit, RollingText};
 
 use crate::model::{App, BAR_W, CODE_BAR, Otp, field_words, group_code, is_secret, title_case};
 use crate::view::theme::{PAGE_W, TITLE};
@@ -192,7 +192,7 @@ fn page(s: &App, k: &Kit, item: &ItemInfo, full: Option<&ItemInfo>) -> Vec<El> {
         .gap(14.0)
         .items_start()
         .pb(24.0)
-        .child(crate::vault::glyph_tile(k, &item.kind, 44.0, 11.0).mt(2.0))
+        .child(crate::view::brand::item_tile(k, full.unwrap_or(item), 44.0, 11.0).mt(2.0))
         .child(titles);
     let mut out = vec![head];
     if let Some(delete) = s.edit.delete.as_ref().filter(|d| d.id == item.id) {
@@ -552,7 +552,7 @@ fn foot(s: &App, k: &Kit) -> El {
             row()
                 .key("h-help")
                 .label("Shortcuts")
-                .child(Keybind::new(&["?"]).build(k))
+                .child(crate::view::keycap::keys(k, &["?"]))
         }))
 }
 

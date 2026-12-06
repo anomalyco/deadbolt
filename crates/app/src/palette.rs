@@ -5,7 +5,7 @@
 pub mod tags;
 
 use rune::{Color, El, Key, KeyEvent, Tx, col, el, row, text};
-use rune_kit::{Keybind, Kit};
+use rune_kit::Kit;
 
 use crate::keys::{chord, is_letter, plain, step};
 use crate::model::{App, VaultPane, copy_label, has_code, is_secret};
@@ -340,7 +340,7 @@ pub fn view(s: &App, k: &Kit) -> Option<El> {
                         .grow(1.0)
                         .truncate(),
                 )
-                .children((!a.keys().is_empty()).then(|| Keybind::new(a.keys()).build(k))),
+                .children((!a.keys().is_empty()).then(|| crate::view::keycap::keys(k, a.keys()))),
         );
     }
     let card = col()

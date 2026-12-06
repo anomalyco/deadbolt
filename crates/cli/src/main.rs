@@ -817,6 +817,8 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                 bail!(daemon::migrate_v1::FOUND_V1);
             }
             if !status.initialized {
+                // A bad first name must not leave the device set up with no vault.
+                deadbolt_engine::state::check_vault_name(&name)?;
                 setup(&paths, device_name, from_stdin).await?;
             }
             let (vault, recovery_kit) = request(&paths, Command::VaultCreate { name }, from_stdin)
