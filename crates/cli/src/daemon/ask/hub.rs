@@ -733,6 +733,51 @@ pub(super) fn format_prompt_items(
         } else if vault_hex_len < 32 {
             vault_hex_len = (vault_hex_len + 8).min(32);
         } else {
+            // Guaranteed-unique terminal fallback for full-prefix collisions (e.g. shared 16-byte VaultId prefix).
+            let mut key_ord: HashMap<(VaultId, &str), usize> = HashMap::new();
+            let mut next_ord = 1usize;
+            let snapshot = labels.clone();
+            let mut used: HashSet<String> = HashSet::new();
+            for (idx, (target, _, raw_title)) in rows.iter().enumerate() {
+                let is_dup = rows.iter().enumerate().any(|(other, (ot, _, _))| {
+                    other != idx
+                        && snapshot[other] == snapshot[idx]
+                        && (ot.vault, ot.item_id.as_str())
+                            != (target.vault, target.item_id.as_str())
+                });
+                if !is_dup && !used.contains(&labels[idx]) {
+                    used.insert(labels[idx].clone());
+                    continue;
+                }
+                let mut ord = *key_ord
+                    .entry((target.vault, target.item_id.as_str()))
+                    .or_insert_with(|| {
+                        let o = next_ord;
+                        next_ord += 1;
+                        o
+                    });
+                let vid = target.vault.to_string();
+                let vtail = &vid[vid.len().saturating_sub(8)..];
+                let ishort: String = target.item_id.chars().take(8).collect();
+                let candidate = loop {
+                    let suffix = format!(" #{vtail}:{ishort} ({ord})");
+                    let tcap = 80usize.saturating_sub(suffix.chars().count()).max(4);
+                    let cand = format!("{}{suffix}", clean_text(raw_title, tcap, "credential"));
+                    let taken_by_other =
+                        rows.iter().take(idx).enumerate().any(|(j, (ot, _, _))| {
+                            labels[j] == cand
+                                && (ot.vault, ot.item_id.as_str())
+                                    != (target.vault, target.item_id.as_str())
+                        });
+                    if !taken_by_other {
+                        break cand;
+                    }
+                    ord = next_ord;
+                    next_ord += 1;
+                };
+                used.insert(candidate.clone());
+                labels[idx] = candidate;
+            }
             break;
         }
     }

@@ -897,4 +897,36 @@ async fn duplicate_titles_and_long_truncation_collisions_keep_distinct_prompt_it
             "disambiguated multi-vault title exceeds 80 chars: {it:?}"
         );
     }
+
+    // Shared 16-byte (32-hex) VaultId prefix with identical item ID and title still produces unique labels <= 80 chars.
+    let mut vp1 = [0xaa; 32];
+    let mut vp2 = [0xaa; 32];
+    vp1[31] = 0x01;
+    vp2[31] = 0x02;
+    let shared_prefix_rows = vec![
+        (
+            ResolvedTarget {
+                vault: deadbolt_core::VaultId::from_bytes(vp1),
+                item_id: "deadbeef".repeat(4),
+                field: "credential".into(),
+            },
+            "Shared Vault".into(),
+            "Same Token".into(),
+        ),
+        (
+            ResolvedTarget {
+                vault: deadbolt_core::VaultId::from_bytes(vp2),
+                item_id: "deadbeef".repeat(4),
+                field: "credential".into(),
+            },
+            "Shared Vault".into(),
+            "Same Token".into(),
+        ),
+    ];
+    let sp = super::super::hub::format_prompt_items(&shared_prefix_rows, true);
+    assert_ne!(
+        sp[0].title, sp[1].title,
+        "shared 32-hex VaultId prefix must disambiguate: {sp:?}"
+    );
+    assert!(sp.iter().all(|i| i.title.chars().count() <= 80), "{sp:?}");
 }
