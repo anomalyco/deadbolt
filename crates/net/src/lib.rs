@@ -33,6 +33,7 @@
 #[cfg(feature = "application")]
 pub mod application;
 
+pub mod approve;
 mod code;
 mod error;
 mod frame;
@@ -63,6 +64,8 @@ pub use sync::run_sync_session;
 pub use sync::{INBOUND_SYNC_TIMEOUT, SyncConnection, SyncHandler, SyncOutcome};
 
 /// ALPN of the sync protocol. Membership-gated.
+pub const APPROVE_ALPN: &[u8] = b"deadbolt/approve/1";
+
 pub const SYNC_ALPN: &[u8] = b"deadbolt/sync/1";
 
 /// The one pairing version literal, which every pairing label takes.

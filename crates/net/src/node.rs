@@ -26,7 +26,7 @@ use tracing::{debug, warn};
 use zeroize::Zeroizing;
 
 use crate::{
-    Membership, PAIR_ALPN, PeerId, Rendezvous, SYNC_ALPN,
+    APPROVE_ALPN, Membership, PAIR_ALPN, PeerId, Rendezvous, SYNC_ALPN,
     error::{Error, PAIRING_USED_REASON, Refusal, Result, close, refuse},
     fmt_id,
     sync::{
@@ -208,6 +208,7 @@ pub(crate) struct Inner {
     pub(crate) max_frame_len: usize,
     pub(crate) relays_enabled: bool,
     pub(crate) rendezvous: Rendezvous,
+    pub(crate) approvals: Arc<crate::approve::Inbox>,
     accept_task: AbortOnDrop,
 }
 
@@ -254,7 +255,11 @@ impl Node {
         };
         let mut builder = Endpoint::builder(presets::Minimal)
             .secret_key(SecretKey::from_bytes(&config.secret_key))
-            .alpns(vec![SYNC_ALPN.to_vec(), PAIR_ALPN.to_vec()])
+            .alpns(vec![
+                SYNC_ALPN.to_vec(),
+                PAIR_ALPN.to_vec(),
+                APPROVE_ALPN.to_vec(),
+            ])
             .relay_mode(relay_mode)
             .hooks(GateHook(gate.clone()));
         #[cfg(all(
@@ -303,10 +308,12 @@ impl Node {
             .map_err(|e| Error::Bind(e.to_string()))?;
 
         let handler: Arc<dyn DynSyncHandler> = Arc::new(handler);
+        let approvals = Arc::new(crate::approve::Inbox::default());
         let accept_task = AbortOnDrop(n0_future::task::spawn(accept_loop(
             endpoint.clone(),
             gate.clone(),
             handler.clone(),
+            approvals.clone(),
             Limits {
                 max_frame_len: config.max_frame_len,
                 session_timeout: config.inbound_sync_timeout,
@@ -322,6 +329,7 @@ impl Node {
                 max_frame_len: config.max_frame_len,
                 relays_enabled,
                 rendezvous: config.rendezvous,
+                approvals,
                 accept_task,
             }),
         })
@@ -442,6 +450,7 @@ async fn accept_loop(
     endpoint: Endpoint,
     gate: Arc<Gate>,
     handler: Arc<dyn DynSyncHandler>,
+    approvals: Arc<crate::approve::Inbox>,
     limits: Limits,
 ) {
     let Limits {
@@ -476,6 +485,7 @@ async fn accept_loop(
                 };
                 let gate = gate.clone();
                 let handler = handler.clone();
+                let approvals = approvals.clone();
                 let syncs = syncs.clone();
                 tasks.spawn(async move {
                     // The gate hook runs inside this await; a rejected peer never gets here.
@@ -504,6 +514,18 @@ async fn accept_loop(
                                 return;
                             };
                             serve_sync(conn, handler, max_frame_len, session_timeout).await;
+                        }
+                        APPROVE_ALPN => {
+                            let Ok(_permit) = syncs.try_acquire_owned() else {
+                                refuse(&conn, Refusal::Busy);
+                                return;
+                            };
+                            let peer = *conn.remote_id().as_bytes();
+                            let Some(_slot) = gate.claim_inbound(peer, per_peer) else {
+                                refuse(&conn, Refusal::Busy);
+                                return;
+                            };
+                            crate::approve::serve(conn, approvals).await;
                         }
                         PAIR_ALPN => match gate.route_pairing() {
                             Ok(tx) => {
@@ -546,6 +568,7 @@ impl Drop for InboundSlot {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum ConnKind {
     Sync,
+    Approve,
     Pair,
 }
 
@@ -632,7 +655,7 @@ impl Gate {
 
     fn allow_dial(&self, peer: &PeerId, alpn: &[u8]) -> bool {
         match alpn {
-            SYNC_ALPN => self.check_dial(peer).is_ok(),
+            SYNC_ALPN | APPROVE_ALPN => self.check_dial(peer).is_ok(),
             PAIR_ALPN => true,
             _ => false,
         }
@@ -648,11 +671,15 @@ impl Gate {
         let peer = *conn.remote_id().as_bytes();
         let mut st = self.lock();
         let kind = match conn.alpn() {
-            SYNC_ALPN => {
+            SYNC_ALPN | APPROVE_ALPN => {
                 if !self.membership.is_member(&peer) {
                     return Err((close::NOT_MEMBER, b"not a member"));
                 }
-                ConnKind::Sync
+                if conn.alpn() == APPROVE_ALPN {
+                    ConnKind::Approve
+                } else {
+                    ConnKind::Sync
+                }
             }
             PAIR_ALPN => {
                 if conn.side() == Side::Server {
@@ -681,7 +708,7 @@ impl Gate {
                 continue;
             }
             list.retain(|t| {
-                if t.kind != ConnKind::Sync {
+                if !matches!(t.kind, ConnKind::Sync | ConnKind::Approve) {
                     return true;
                 }
                 if let Some(conn) = t.live() {

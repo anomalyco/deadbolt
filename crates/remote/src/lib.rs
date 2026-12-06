@@ -24,6 +24,7 @@
 //!
 //! Without the `http` feature the crate builds for `wasm32-unknown-unknown`.
 
+pub mod approve;
 mod error;
 mod faulty;
 #[cfg(feature = "http")]
