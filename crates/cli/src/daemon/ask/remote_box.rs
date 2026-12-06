@@ -69,7 +69,9 @@ impl Planes {
         let boxes = self.each_mailbox(|m| {
             let signed = signed.clone();
             async move {
-                if let Err(error) = m.publish(&signed).await {
+                let now = super::super::session::now();
+                let put = mailbox::put_request(&m.remote, m.vault, &m.key, &signed, now);
+                if let Err(error) = put.await {
                     tracing::debug!(%error, "mailbox approval publish failed");
                 }
             }
@@ -82,9 +84,11 @@ impl Planes {
         let message = ApprovalMessage::Response(response.clone());
         let p2p = self.node.broadcast_approval(&self.peers, &message);
         let boxes = self.each_mailbox(|m| {
-            let (signed, response) = (signed.clone(), response.clone());
+            let (request, response) = (signed.request.clone(), response.clone());
             async move {
-                if let Err(error) = m.respond(&signed, &response).await {
+                let now = super::super::session::now();
+                let put = mailbox::put_response(&m.remote, m.vault, &request, &response, now);
+                if let Err(error) = put.await {
                     tracing::debug!(%error, "mailbox approval response failed");
                 }
             }
@@ -260,30 +264,6 @@ impl Daemon {
 }
 
 impl Mailbox {
-    pub async fn publish(&self, request: &SignedRequest) -> Result<()> {
-        mailbox::put_request(
-            &self.remote,
-            self.vault,
-            &self.key,
-            request,
-            super::super::session::now(),
-        )
-        .await?;
-        Ok(())
-    }
-
-    pub async fn respond(&self, request: &SignedRequest, response: &SignedResponse) -> Result<()> {
-        mailbox::put_response(
-            &self.remote,
-            self.vault,
-            &request.request,
-            response,
-            super::super::session::now(),
-        )
-        .await?;
-        Ok(())
-    }
-
     pub async fn cleanup(&self, id: [u8; 16]) {
         match mailbox::cleanup_request(&self.remote, self.vault, id).await {
             Ok(report) if report.failed.is_empty() => {}

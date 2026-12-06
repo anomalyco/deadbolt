@@ -27,35 +27,28 @@ impl Daemon {
                     continue;
                 }
                 for item in v.items_without_files().into_iter().filter(|i| !i.deleted) {
-                    let fields: Vec<_> = item
-                        .fields
-                        .iter()
-                        .filter(|(n, f)| {
-                            !deadbolt_engine::passkeys::private(&item, n)
-                                && matches!(
-                                    f.kind,
-                                    FieldType::Secret | FieldType::Text | FieldType::Otp
-                                )
-                                && !f.value.is_empty()
-                        })
-                        .filter(|(_, f)| item.kind != "login" || f.kind != FieldType::Text)
-                        .map(|(n, _)| n.clone())
-                        .collect();
-                    let secret_fields: Vec<_> = item
-                        .fields
-                        .iter()
-                        .filter(|(n, f)| {
-                            !deadbolt_engine::passkeys::private(&item, n)
-                                && f.kind == FieldType::Secret
-                                && !f.value.is_empty()
-                        })
-                        .map(|(n, _)| n.clone())
-                        .collect();
-                    let offered_fields = if secret_fields.is_empty() {
-                        fields
-                    } else {
-                        secret_fields
+                    // Secret fields when the item has any, else its usable text and OTPs.
+                    let offer = |secret_only: bool| -> Vec<String> {
+                        let wanted = |kind: &FieldType| match kind {
+                            FieldType::Secret => true,
+                            FieldType::Otp => !secret_only,
+                            FieldType::Text => !secret_only && item.kind != "login",
+                            _ => false,
+                        };
+                        item.fields
+                            .iter()
+                            .filter(|(n, f)| {
+                                wanted(&f.kind)
+                                    && !f.value.is_empty()
+                                    && !deadbolt_engine::passkeys::private(&item, n)
+                            })
+                            .map(|(n, _)| n.clone())
+                            .collect()
                     };
+                    let mut offered_fields = offer(true);
+                    if offered_fields.is_empty() {
+                        offered_fields = offer(false);
+                    }
                     if offered_fields.is_empty() {
                         continue;
                     }

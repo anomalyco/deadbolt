@@ -52,8 +52,9 @@ use super::{Daemon, ErrorCode, fail};
 use crate::config::Config;
 use crate::lock;
 use crate::protocol::{
-    AskBroker, AskCandidate, AskDecision, AskPrompt, AskPromptItem, AskTargetSpec, CallerClass,
-    CallerInfo, Check, ChosenTarget, Reference, Reply, ResolvedSecret, Verify,
+    ActivityEntry, ActivityItem, AskBroker, AskCandidate, AskDecision, AskPrompt, AskPromptItem,
+    AskTargetSpec, CallerClass, CallerInfo, Check, ChosenTarget, Outcome as ActivityOutcome,
+    Reference, Reply, ResolvedSecret, Tier, Verify,
 };
 
 use hub::*;
@@ -511,6 +512,49 @@ pub(super) fn wire_text(raw: &str, max_bytes: usize, fallback: &str) -> String {
         truncate_utf8(fallback, max_bytes).to_owned()
     } else {
         cut.to_owned()
+    }
+}
+
+/// The Activity entry for a cross-device answer: one row per item used, titled
+/// with its destination, or the destination alone when none was.
+fn remote_activity<'a>(
+    caller: &str,
+    time: u64,
+    destination: &str,
+    used: impl IntoIterator<Item = &'a ResolvedSecret>,
+    outcome: ActivityOutcome,
+) -> ActivityEntry {
+    let mut fields = Vec::new();
+    let mut items: Vec<ActivityItem> = used
+        .into_iter()
+        .map(|sec| {
+            if !fields.contains(&sec.field) {
+                fields.push(sec.field.clone());
+            }
+            ActivityItem {
+                vault: Some(sec.vault.clone()),
+                id: Some(sec.item.clone()),
+                title: format!("{} · {destination}", sec.title),
+            }
+        })
+        .collect();
+    if items.is_empty() {
+        items.push(ActivityItem {
+            vault: None,
+            id: None,
+            title: destination.to_owned(),
+        });
+    }
+    ActivityEntry {
+        id: 0,
+        time,
+        caller: CallerInfo::unverified(caller),
+        tier: Tier::Use,
+        command: "ask".into(),
+        items,
+        fields,
+        outcome,
+        more: 0,
     }
 }
 

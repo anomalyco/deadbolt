@@ -87,7 +87,7 @@ impl Daemon {
             }
             Err(error)
                 if crate::client::code(&error) == Some(ErrorCode::NotFound)
-                    && self.has_cross_device_peers(None) =>
+                    && self.has_cross_device_peers() =>
             {
                 None
             }

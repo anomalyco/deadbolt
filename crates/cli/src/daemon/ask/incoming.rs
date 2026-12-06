@@ -12,7 +12,6 @@ use deadbolt_core::{
 use super::remote_box::Planes;
 use super::*;
 use crate::daemon::short_id;
-use crate::protocol::{ActivityEntry, ActivityItem, Outcome as ActivityOutcome, Tier};
 
 impl Daemon {
     pub(super) async fn on_incoming_request(
@@ -31,11 +30,7 @@ impl Daemon {
                 bail!("self request");
             }
             let dests = parse_destinations(&req.destination)?;
-            let canonical_dest = dests
-                .iter()
-                .map(|d| d.canonical.as_str())
-                .collect::<Vec<_>>()
-                .join(", ");
+            let canonical_dest: Vec<&str> = dests.iter().map(|d| d.canonical.as_str()).collect();
             let shared_vaults: Vec<VaultId> = s
                 .vaults
                 .values()
@@ -50,22 +45,11 @@ impl Daemon {
             if shared_vaults.is_empty() {
                 bail!("origin is not an active member of any shared vault");
             }
-            let info = s.device_info(&req.origin_device, &HashSet::new());
-            let origin_name = clean_text(
-                info.name.as_deref().unwrap_or(""),
-                48,
-                &short_id(req.origin_device),
-            );
-            let origin_peer = s.addr_of(&req.origin_device);
-            let expires_secs = req
-                .expires_unix
-                .saturating_sub(now)
-                .clamp(1, ASK_TIMEOUT.as_secs()) as u32;
-            let is_fuzzy = req
+            let resolved = if req
                 .specs
                 .iter()
-                .all(|sp| matches!(sp, AskTargetSpec::Fuzzy { .. }));
-            let resolved_exact = if is_fuzzy {
+                .all(|sp| matches!(sp, AskTargetSpec::Fuzzy { .. }))
+            {
                 None
             } else {
                 Some(Self::resolve_exact_in_shared_session(
@@ -75,74 +59,60 @@ impl Daemon {
                     &shared_vaults,
                 )?)
             };
-            Ok((
-                shared_vaults,
+            let info = s.device_info(&req.origin_device, &HashSet::new());
+            let origin_name = clean_text(
+                info.name.as_deref().unwrap_or(""),
+                48,
+                &short_id(req.origin_device),
+            );
+            let mut card = Card::new(
+                &deadbolt_core::hex(&req.req_id),
+                &clean_text(&req.caller, 64, "Remote agent"),
+                &req.purpose,
+                &canonical_dest.join(", "),
+                &req.carried,
+                &req.command,
+            );
+            card.origin_device = Some(origin_name.clone());
+            card.expires_secs = req
+                .expires_unix
+                .saturating_sub(now)
+                .clamp(1, ASK_TIMEOUT.as_secs()) as u32;
+            let remote = IncomingRemote {
+                signed: signed.clone(),
+                req_hash: req.request_hash(),
+                origin_peer: s.addr_of(&req.origin_device),
                 origin_name,
-                origin_peer,
-                expires_secs,
-                canonical_dest,
-                resolved_exact,
-            ))
+                shared_vaults,
+                source_mailbox,
+                expected_targets: resolved.as_ref().map(|r| r.pairs.clone()),
+            };
+            Ok((remote, card, resolved))
         });
-        let Ok((
-            shared_vaults,
-            origin_name,
-            origin_peer,
-            expires_secs,
-            canonical_dest,
-            resolved_exact,
-        )) = prepared
-        else {
+        let Ok((remote, card, resolved)) = prepared else {
             return;
         };
-
-        let req = &signed.request;
-        let id = deadbolt_core::hex(&req.req_id);
-        let mut card = Card::new(
-            &id,
-            &clean_text(&req.caller, 64, "Remote agent"),
-            &req.purpose,
-            &canonical_dest,
-            &req.carried,
-            &req.command,
-        );
-        card.origin_device = Some(origin_name.clone());
-        card.expires_secs = expires_secs;
-        let (expected_targets, candidates, prompt) = match resolved_exact {
-            Some(resolved) => {
-                let prompt = card.exact(&resolved);
-                (Some(resolved.pairs), Vec::new(), prompt)
-            }
-            None => {
-                let Ok(cands) = self.candidates_in(&req.specs, Some(&shared_vaults)) else {
-                    return;
-                };
-                if cands.is_empty() {
-                    return;
-                }
-                (None, cands.clone(), card.choose(cands))
-            }
+        let (candidates, prompt) = match &resolved {
+            Some(resolved) => (Vec::new(), card.exact(resolved)),
+            None => match self
+                .candidates_in(&remote.signed.request.specs, Some(&remote.shared_vaults))
+            {
+                Ok(cands) if !cands.is_empty() => (cands.clone(), card.choose(cands)),
+                _ => return,
+            },
         };
 
         // Daemon-owned expiry timer ensures an unanswered remote prompt never wedges `AskHub`.
-        let req_hash = req.request_hash();
+        let (id, req_hash) = (card.id.clone(), remote.req_hash);
         let timer_daemon = self.clone();
         let timer_id = id.clone();
+        let expires = Duration::from_secs(u64::from(card.expires_secs));
         let expiry = AbortOnDrop(tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_secs(u64::from(expires_secs))).await;
+            tokio::time::sleep(expires).await;
             if timer_daemon.ask.settle_incoming(&timer_id, Some(&req_hash)) {
                 timer_daemon.watchers.clear_ask(timer_id);
             }
         }));
-        let remote = IncomingRemote {
-            signed,
-            req_hash,
-            origin_peer,
-            origin_name,
-            shared_vaults,
-            source_mailbox,
-            expected_targets,
-        };
         if !self
             .ask
             .enter_remote(id.clone(), remote, candidates, expiry)
@@ -289,17 +259,8 @@ impl Daemon {
             }
 
             let dev_name = clean_text(&s.meta.device_name, 48, &short_id(s.id));
-            let (payload, act_items, act_fields, act_outcome) = if decision == AskDecision::Deny {
-                (
-                    DecisionPayload::Deny,
-                    vec![ActivityItem {
-                        vault: None,
-                        id: None,
-                        title: req.destination.clone(),
-                    }],
-                    Vec::new(),
-                    ActivityOutcome::Refused,
-                )
+            let (payload, used, outcome) = if decision == AskDecision::Deny {
+                (DecisionPayload::Deny, Vec::new(), ActivityOutcome::Refused)
             } else {
                 let resolved = if !chosen.is_empty() {
                     Self::resolve_chosen_in_session(s, &config, chosen, Some(&still_shared))?
@@ -319,8 +280,6 @@ impl Daemon {
                     fresh
                 };
                 let mut grants = Vec::with_capacity(resolved.secrets.len());
-                let mut act_items = Vec::new();
-                let mut act_fields = Vec::new();
                 for sec in &resolved.secrets {
                     let vid = s.resolve(Some(&sec.vault))?;
                     let v = s.held_vault(&vid)?;
@@ -339,54 +298,25 @@ impl Daemon {
                         title: wire_text(&sec.title, MAX_TITLE_BYTES, "credential"),
                         secret: zeroize::Zeroizing::new(sec.value.expose().to_string()),
                     });
-                    act_items.push(ActivityItem {
-                        vault: Some(sec.vault.clone()),
-                        id: Some(sec.item.clone()),
-                        title: format!("{} · {}", sec.title, req.destination),
-                    });
-                    if !act_fields.contains(&sec.field) {
-                        act_fields.push(sec.field.clone());
-                    }
                 }
-                (
-                    DecisionPayload::Allow {
-                        lease: decision == AskDecision::AllowSession,
-                        grants,
-                    },
-                    act_items,
-                    act_fields,
-                    ActivityOutcome::Allowed,
-                )
+                let lease = decision == AskDecision::AllowSession;
+                let payload = DecisionPayload::Allow { lease, grants };
+                (payload, resolved.secrets, ActivityOutcome::Allowed)
             };
 
             let response = SignedResponse::seal(req, &payload, s.keys().sign_key(), now)?;
             if !self.ask.settle_incoming(id, Some(&remote.req_hash)) {
                 return Err(withdrawn());
             }
-            let planes = Planes::in_session(
-                s,
-                remote.origin_peer.iter().cloned().collect(),
-                req.vault_hint,
-            );
+            let peers = remote.origin_peer.iter().cloned().collect();
+            let planes = Planes::in_session(s, peers, req.vault_hint);
             let verb = if decision == AskDecision::Deny {
                 "denied"
             } else {
                 "approved"
             };
-            let entry = ActivityEntry {
-                id: 0,
-                time: now,
-                caller: CallerInfo::unverified(&format!(
-                    "{verb} on {dev_name} for {}",
-                    remote.origin_name
-                )),
-                tier: Tier::Use,
-                command: "ask".into(),
-                items: act_items,
-                fields: act_fields,
-                outcome: act_outcome,
-                more: 0,
-            };
+            let caller = format!("{verb} on {dev_name} for {}", remote.origin_name);
+            let entry = remote_activity(&caller, now, &req.destination, &used, outcome);
             Ok((planes, response, entry))
         })
     }

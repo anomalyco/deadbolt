@@ -699,12 +699,13 @@ async fn concurrent_mailbox_poll_keeps_stalled_vaults_from_starving_healthy_vaul
             )
         })
         .unwrap();
-    origin
+    let m = origin
         .approval_mailboxes(Some(shared_vault))
         .unwrap()
         .pop()
-        .unwrap()
-        .publish(&signed_q)
+        .unwrap();
+    let now = super::super::super::session::now();
+    deadbolt_remote::approve::put_request(&m.remote, m.vault, &m.key, &signed_q, now)
         .await
         .unwrap();
 

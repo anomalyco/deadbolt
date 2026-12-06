@@ -14,27 +14,19 @@ use subtle::ConstantTimeEq;
 use super::remote_box::Planes;
 use super::*;
 use crate::daemon::short_id;
-use crate::protocol::{ActivityEntry, ActivityItem, Outcome as ActivityOutcome, Secret, Tier};
+use crate::protocol::Secret;
 
 const RETIRE_CLEANUP_TIMEOUT: Duration = Duration::from_secs(2);
 
 type Session = super::super::session::Session;
 
 impl Daemon {
-    pub(super) fn has_cross_device_peers(&self, only: Option<VaultId>) -> bool {
-        let has_p2p = self
-            .with(|s| {
-                Ok(match only {
-                    Some(vid) => s
-                        .held_vault(&vid)
-                        .is_ok_and(|v| v.is_member(&s.id) && v.members().any(|m| m != s.id)),
-                    None => !s.active_approval_nets().is_empty(),
-                })
-            })
-            .unwrap_or(false);
-        has_p2p
+    /// Whether any other active member could answer an ask, over P2P or a mailbox.
+    pub(super) fn has_cross_device_peers(&self) -> bool {
+        self.with(|s| Ok(!s.active_approval_nets().is_empty()))
+            .unwrap_or(false)
             || self
-                .approval_mailboxes(only)
+                .approval_mailboxes(None)
                 .is_ok_and(|boxes| !boxes.is_empty())
     }
 
@@ -76,11 +68,7 @@ impl Daemon {
                 vault_hint,
                 specs: fanout.specs.clone(),
                 destination: fanout.destination.clone(),
-                carried: wire_text(
-                    &fanout.carried,
-                    deadbolt_core::approve::MAX_CARRIED_BYTES,
-                    "",
-                ),
+                carried: wire_text(&fanout.carried, MAX_CARRIED_BYTES, ""),
                 command: wire_text(&fanout.command, MAX_COMMAND_BYTES, ""),
                 caller: wire_text(&fanout.caller, MAX_CALLER_BYTES, "agent"),
                 purpose: wire_text(&fanout.purpose, MAX_PURPOSE_BYTES, ""),
@@ -246,19 +234,20 @@ impl Daemon {
                                 } else {
                                     AskDecision::AllowOnce
                                 });
-                                let log: Vec<ResolvedSecret> =
-                                    items.iter().map(|i| i.secret.clone()).collect();
+                                let activity = remote_activity(
+                                    &format!("approved on {approver_name}"),
+                                    super::super::session::now(),
+                                    &req.destination,
+                                    items.iter().map(|i| &i.secret),
+                                    ActivityOutcome::Allowed,
+                                );
                                 let granted = RemoteGranted {
                                     approver,
                                     items,
                                     session_epoch: s.epoch,
                                     lease,
                                 };
-                                Ok((
-                                    outcome,
-                                    Some(granted),
-                                    Some((approver_name, req.destination.clone(), log)),
-                                ))
+                                Ok((outcome, Some(granted), Some(activity)))
                             }
                         }
                     }))
@@ -266,37 +255,13 @@ impl Daemon {
             .ok()
             .flatten();
 
-        let Some((id, retired_meta, maybe_log)) = settled else {
+        let Some((id, retired_meta, activity)) = settled else {
             return;
         };
         self.watchers.clear_ask(id);
         self.retire_flight(retired_meta, WithdrawReason::Settled);
-        if let Some((approver_name, dest, secrets)) = maybe_log {
-            let mut fields = Vec::new();
-            let items = secrets
-                .iter()
-                .map(|sec| {
-                    if !fields.contains(&sec.field) {
-                        fields.push(sec.field.clone());
-                    }
-                    ActivityItem {
-                        vault: Some(sec.vault.clone()),
-                        id: Some(sec.item.clone()),
-                        title: format!("{} · {dest}", sec.title),
-                    }
-                })
-                .collect();
-            self.record(ActivityEntry {
-                id: 0,
-                time: super::super::session::now(),
-                caller: CallerInfo::unverified(&format!("approved on {approver_name}")),
-                tier: Tier::Use,
-                command: "ask".into(),
-                items,
-                fields,
-                outcome: ActivityOutcome::Allowed,
-                more: 0,
-            });
+        if let Some(activity) = activity {
+            self.record(activity);
         }
     }
 }
