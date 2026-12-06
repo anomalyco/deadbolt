@@ -1639,6 +1639,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "deadbolt-mobile"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "argon2",
+ "blake3",
+ "data-encoding",
+ "deadbolt-core",
+ "deadbolt-engine",
+ "deadbolt-pack",
+ "deadbolt-proto",
+ "deadbolt-remote",
+ "deadbolt-viewer",
+ "getrandom 0.4.3",
+ "p256",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "uniffi",
+ "url",
+ "zeroize",
+]
+
+[[package]]
 name = "deadbolt-net"
 version = "0.0.0"
 dependencies = [

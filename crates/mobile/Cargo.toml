@@ -1,0 +1,45 @@
+[package]
+name = "deadbolt-mobile"
+description = "Deadbolt v2 full-member mobile core for Deadbolt.app on iOS: unlocked vault session, Argon2id + Face ID key slots, blind remote sync, DBOX AutoFill outbox draining + gen-<n>.pack repacking, AEAD QR pairing, and Face ID-gated cross-device approvals."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[lints]
+workspace = true
+
+[features]
+default = ["ffi"]
+# UniFFI Swift bindings for Deadbolt.app (disabled when deadbolt-cli links deadbolt-mobile).
+ffi = ["dep:uniffi"]
+
+[dependencies]
+anyhow = { workspace = true }
+argon2 = { version = "0.6", default-features = false, features = ["zeroize"] }
+blake3 = { workspace = true, features = ["zeroize"] }
+data-encoding = { workspace = true }
+deadbolt-core = { path = "../core" }
+deadbolt-engine = { path = "../engine" }
+deadbolt-pack = { path = "../pack" }
+deadbolt-proto = { path = "../proto" }
+deadbolt-remote = { path = "../remote" }
+# Linked with default-features = false so ViewerHandle's UniFFI symbols never collide.
+deadbolt-viewer = { path = "../viewer", default-features = false }
+getrandom = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "time", "sync"] }
+uniffi = { version = "=0.32.2", optional = true }
+url = { workspace = true }
+zeroize = { workspace = true, features = ["serde"] }
+
+[dev-dependencies]
+p256 = { workspace = true, features = ["ecdsa", "pkcs8"] }
+sha2 = { workspace = true }
+tempfile = { workspace = true }
