@@ -28,7 +28,6 @@ mod tests;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -36,7 +35,9 @@ use anyhow::{Result, anyhow, bail};
 use deadbolt_core::{
     DeviceId, VaultId,
     approve::{
-        MAX_SPECS, SignedRequest, WithdrawReason, is_unsafe_display_char, parse_destinations,
+        MAX_CARRIED_BYTES, MAX_COMMAND_BYTES, MAX_DESTINATION_BYTES, MAX_NAME_BYTES,
+        MAX_PURPOSE_BYTES, MAX_SPECS, SignedRequest, WithdrawReason, is_unsafe_display_char,
+        parse_destinations, truncate_utf8, valid_text,
     },
     v2,
 };
@@ -167,15 +168,15 @@ pub(super) struct OutFlightMeta {
     pub publish_task: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
 }
 
-/// Single-owner outbound cross-device approval state held ONLY inside `ActiveAsk`.
-/// Dropping `ActiveAsk` zeroizes `kem_sk` immediately in place.
+/// Single-owner outbound cross-device approval state held ONLY inside `LocalAsk`.
+/// Dropping it zeroizes `kem_sk` immediately in place.
 struct OutFlight {
     meta: OutFlightMeta,
     origin_epoch: u64,
     kem_sk: v2::KemSecret,
 }
 
-/// Incoming cross-device approval prompt waiting on local user decision.
+/// What an incoming cross-device request carries into its decision.
 #[derive(Clone)]
 struct IncomingRemote {
     signed: SignedRequest,
@@ -185,44 +186,62 @@ struct IncomingRemote {
     shared_vaults: Vec<VaultId>,
     source_mailbox: Option<VaultId>,
     expected_targets: Option<Vec<(Reference, ResolvedTarget)>>,
-    deciding: bool,
-    _expiry_timer: Arc<AbortOnDrop>,
 }
 
-struct ActiveAsk {
+/// An ask a local agent or script is waiting on, possibly fanned out to peers.
+struct LocalAsk {
     id: String,
     key: AskKey,
     locked_start: bool,
     expected: Option<Vec<(Reference, ResolvedTarget)>>,
     tx: watch::Sender<Option<Settled>>,
-    rx: watch::Receiver<Option<Settled>>,
     waiters: usize,
     candidates: Vec<AskCandidate>,
     chosen: Vec<ChosenTarget>,
-    out_flight: Option<OutFlight>,
-    incoming_remote: Option<IncomingRemote>,
+    flight: Option<OutFlight>,
 }
 
-impl ActiveAsk {
-    fn settle(self, outcome: Outcome, remote_granted: Option<RemoteGranted>) {
-        if let Some(flight) = &self.out_flight {
+impl LocalAsk {
+    /// Settles every waiter and hands back the cancelled flight's public
+    /// metadata; its `KemSecret` drops (and zeroizes) here.
+    fn settle(mut self, outcome: Outcome, granted: Option<RemoteGranted>) -> Option<OutFlightMeta> {
+        let meta = self.flight.take().map(|flight| {
             flight.meta.cancel.cancel();
-        }
+            flight.meta
+        });
         self.tx.send_replace(Some(Settled {
             outcome,
             expected: self.expected,
             chosen: self.chosen,
-            remote_granted,
+            remote_granted: granted,
         }));
+        meta
     }
+}
+
+/// Another member's request, shown here for a local decision.
+struct IncomingAsk {
+    id: String,
+    remote: IncomingRemote,
+    candidates: Vec<AskCandidate>,
+    deciding: bool,
+    _expiry: AbortOnDrop,
+}
+
+/// The one prompt this device has open.
+enum Active {
+    Local(LocalAsk),
+    Incoming(IncomingAsk),
 }
 
 #[derive(Default)]
 struct AskState {
-    active: Option<ActiveAsk>,
+    active: Option<Active>,
     denied_until: HashMap<String, Instant>,
     leases: HashMap<AskKey, LeaseEntry>,
-    seen_remote: HashSet<[u8; 32]>,
+    /// Answered incoming request hashes and their `expires_unix`, so a replay
+    /// is never shown twice while it could still verify.
+    seen_remote: HashMap<[u8; 32], u64>,
 }
 
 /// Coordinates pending `Ask` prompts, deny cooldowns, 15m leases, and remote fan-out.
@@ -230,7 +249,8 @@ pub(super) struct AskHub {
     state: Mutex<AskState>,
     unlocked: watch::Sender<u64>,
     mailbox_wake: Notify,
-    pub(super) mailbox_cursor: AtomicUsize,
+    /// Earliest time the mailbox poller may next delete expired objects.
+    gc_after: Mutex<Instant>,
     bg_tasks: Mutex<Vec<AbortOnDrop>>,
 }
 
@@ -240,9 +260,95 @@ impl Default for AskHub {
             state: Mutex::default(),
             unlocked: watch::channel(0).0,
             mailbox_wake: Notify::new(),
-            mailbox_cursor: AtomicUsize::new(0),
+            gc_after: Mutex::new(Instant::now()),
             bg_tasks: Mutex::default(),
         }
+    }
+}
+
+/// The request fields an outbound cross-device ask signs.
+struct Fanout {
+    specs: Vec<AskTargetSpec>,
+    destination: String,
+    carried: String,
+    command: String,
+    caller: String,
+    purpose: String,
+}
+
+/// The cleaned display fields every card for one ask shares.
+struct Card {
+    id: String,
+    origin_device: Option<String>,
+    caller: String,
+    purpose: String,
+    destination: String,
+    carried: String,
+    command: String,
+    expires_secs: u32,
+}
+
+impl Card {
+    fn new(
+        id: &str,
+        caller: &str,
+        purpose: &str,
+        destination: &str,
+        carried: &str,
+        command: &str,
+    ) -> Self {
+        Self {
+            id: id.to_owned(),
+            origin_device: None,
+            caller: clean_text(caller, 80, "Local process"),
+            purpose: clean_text(purpose, MAX_PURPOSE_CHARS, ""),
+            destination: clean_text(destination, 160, "api"),
+            carried: clean_text(carried, 64, "Bearer header"),
+            command: clean_text(command, 160, "command"),
+            expires_secs: ASK_TIMEOUT.as_secs() as u32,
+        }
+    }
+
+    fn prompt(
+        &self,
+        service: String,
+        items: Vec<AskPromptItem>,
+        vault: String,
+        candidates: Vec<AskCandidate>,
+    ) -> AskPrompt {
+        AskPrompt {
+            id: self.id.clone(),
+            origin_device: self.origin_device.clone(),
+            remote: self.origin_device.is_some(),
+            candidates,
+            caller: self.caller.clone(),
+            purpose: self.purpose.clone(),
+            service,
+            items,
+            vault,
+            destination: self.destination.clone(),
+            carried: self.carried.clone(),
+            command: self.command.clone(),
+            expires_secs: self.expires_secs,
+        }
+    }
+
+    fn exact(&self, info: &ResolvedBroker) -> AskPrompt {
+        self.prompt(
+            info.service.clone(),
+            info.items.clone(),
+            info.vault.clone(),
+            Vec::new(),
+        )
+    }
+
+    fn choose(&self, candidates: Vec<AskCandidate>) -> AskPrompt {
+        self.prompt(
+            "Choose credential".into(),
+            Vec::new(),
+            String::new(),
+            candidates,
+        )
     }
 }
 
@@ -339,31 +445,16 @@ pub(super) fn validate_broker_input(
     purpose: &str,
     vault: Option<&str>,
 ) -> Result<(Vec<deadbolt_core::approve::CanonicalDestination>, String)> {
-    if destination.len() > 2048
-        || carried.len() > 256
-        || command.len() > 4096
-        || purpose.len() > 1024
-        || vault.is_some_and(|v| v.len() > 256 || v.trim().is_empty())
+    if destination.len() > MAX_DESTINATION_BYTES
+        || command.len() > MAX_COMMAND_BYTES
+        || purpose.len() > MAX_PURPOSE_BYTES
+        || !valid_text(carried, MAX_CARRIED_BYTES, true)
+        || vault.is_some_and(|v| !valid_text(v, MAX_NAME_BYTES, false))
     {
-        bail!("broker request field exceeds size limit");
+        bail!("broker request field is invalid or exceeds size limit");
     }
-    if carried.chars().any(is_unsafe_display_char)
-        || vault.is_some_and(|v| v.chars().any(is_unsafe_display_char))
-    {
-        bail!("broker request field contains invalid characters");
-    }
-    for r in refs {
-        if r.vault.as_deref().is_some_and(|v| {
-            v.trim().is_empty() || v.len() > 256 || v.chars().any(is_unsafe_display_char)
-        }) || r.item.trim().is_empty()
-            || r.item.len() > 256
-            || r.item.chars().any(is_unsafe_display_char)
-            || r.field.trim().is_empty()
-            || r.field.len() > 128
-            || r.field.chars().any(is_unsafe_display_char)
-        {
-            bail!("broker reference component is invalid or exceeds size limit");
-        }
+    if refs.iter().any(|r| exact_spec(r).validate().is_err()) {
+        bail!("broker reference component is invalid or exceeds size limit");
     }
     let dests =
         parse_destinations(destination).map_err(|_| anyhow!("invalid broker destination"))?;
@@ -373,6 +464,14 @@ pub(super) fn validate_broker_input(
         .collect::<Vec<_>>()
         .join(", ");
     Ok((dests, canonical_dest))
+}
+
+fn exact_spec(r: &Reference) -> AskTargetSpec {
+    AskTargetSpec::Exact {
+        vault: r.vault.clone(),
+        item: r.item.clone(),
+        field: r.field.clone(),
+    }
 }
 
 pub(super) fn canonical_scope(parsed: &[Reference], destination: &str, carried: &str) -> String {
@@ -403,21 +502,40 @@ pub(super) fn clean_text(raw: &str, max_chars: usize, fallback: &str) -> String 
     trimmed.chars().take(max_chars).collect()
 }
 
-pub(super) fn locked_service_label(
-    parsed: &[Reference],
-) -> (String, Vec<String>, Vec<AskPromptItem>) {
+/// `clean_text` bounded by UTF-8 bytes on a char boundary, for signed wire
+/// fields whose caps `deadbolt_core::approve` counts in bytes.
+pub(super) fn wire_text(raw: &str, max_bytes: usize, fallback: &str) -> String {
+    let cleaned = clean_text(raw, usize::MAX, fallback);
+    let cut = truncate_utf8(&cleaned, max_bytes).trim_end();
+    if cut.is_empty() {
+        truncate_utf8(fallback, max_bytes).to_owned()
+    } else {
+        cut.to_owned()
+    }
+}
+
+/// `"Title"` for one distinct item, `"First (n items)"` for several.
+fn service_label(titles: &[String]) -> String {
+    match titles {
+        [] => "credential".into(),
+        [one] => clean_text(one, 80, "credential"),
+        [first, ..] => format!(
+            "{} ({} items)",
+            clean_text(first, 60, "credential"),
+            titles.len()
+        ),
+    }
+}
+
+/// The card a locked ask shows from its references alone.
+pub(super) fn locked_service_label(parsed: &[Reference]) -> (String, Vec<AskPromptItem>) {
     let mut seen_items = HashSet::new();
     let mut seen_targets = HashSet::new();
-    let mut raw_names: Vec<String> = Vec::new();
-    let mut fields: Vec<String> = Vec::new();
-    let mut items: Vec<AskPromptItem> = Vec::new();
+    let mut names = Vec::new();
+    let mut items = Vec::new();
     for r in parsed {
         if seen_items.insert((r.vault.as_deref(), r.item.as_str())) {
-            raw_names.push(clean_text(&r.item, 80, "credential"));
-        }
-        let field = clean_text(&r.field, 64, "credential");
-        if !fields.contains(&field) {
-            fields.push(field.clone());
+            names.push(r.item.clone());
         }
         if seen_targets.insert((r.vault.as_deref(), r.item.as_str(), r.field.as_str()))
             && items.len() < MAX_SPECS
@@ -430,19 +548,11 @@ pub(super) fn locked_service_label(
                 ),
                 None => clean_text(&r.item, 80, "credential"),
             };
+            let field = clean_text(&r.field, 64, "credential");
             items.push(AskPromptItem { title, field });
         }
     }
-    let label = match raw_names.as_slice() {
-        [] => "credential".into(),
-        [one] => one.clone(),
-        [first, ..] => format!(
-            "{} ({} items)",
-            clean_text(first, 60, "credential"),
-            raw_names.len()
-        ),
-    };
-    (label, fields, items)
+    (service_label(&names), items)
 }
 
 pub(super) fn dedup_refs(parsed: &[Reference]) -> Vec<Reference> {

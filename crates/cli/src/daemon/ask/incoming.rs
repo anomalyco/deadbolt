@@ -3,10 +3,13 @@
 //! remote `Deny` responses.
 use deadbolt_core::{
     ItemId,
-    approve::{ApprovedGrant, DecisionPayload, SignedRequest, SignedResponse, parse_destinations},
+    approve::{
+        ApprovedGrant, DecisionPayload, MAX_TITLE_BYTES, SignedRequest, SignedResponse,
+        parse_destinations,
+    },
 };
 
-use super::remote_box::Mailbox;
+use super::remote_box::Planes;
 use super::*;
 use crate::daemon::short_id;
 use crate::protocol::{ActivityEntry, ActivityItem, Outcome as ActivityOutcome, Tier};
@@ -94,64 +97,43 @@ impl Daemon {
         };
 
         let req = &signed.request;
-        let (expected_targets, candidates, service, fields, items, vault_label) =
-            match resolved_exact {
-                Some(resolved) => (
-                    Some(resolved.pairs),
-                    Vec::new(),
-                    resolved.service,
-                    resolved.fields,
-                    resolved.items,
-                    resolved.vault,
-                ),
-                None => {
-                    let Ok(cands) = self.candidates_in(&req.specs, Some(&shared_vaults)) else {
-                        return;
-                    };
-                    if cands.is_empty() {
-                        return;
-                    }
-                    (
-                        None,
-                        cands,
-                        "Choose credential".to_string(),
-                        Vec::new(),
-                        Vec::new(),
-                        String::new(),
-                    )
-                }
-            };
-
         let id = deadbolt_core::hex(&req.req_id);
-        let req_hash = req.request_hash();
-        let prompt = AskPrompt {
-            id: id.clone(),
-            origin_device: Some(origin_name.clone()),
-            remote: true,
-            candidates: candidates.clone(),
-            requires_uv: true,
-            caller: clean_text(&req.caller, 64, "Remote agent"),
-            purpose: clean_text(&req.purpose, MAX_PURPOSE_CHARS, ""),
-            service,
-            fields,
-            items,
-            vault: vault_label,
-            destination: clean_text(&canonical_dest, 160, "api"),
-            carried: clean_text(&req.carried, 64, "Bearer header"),
-            command: clean_text(&req.command, 160, "command"),
-            expires_secs,
+        let mut card = Card::new(
+            &id,
+            &clean_text(&req.caller, 64, "Remote agent"),
+            &req.purpose,
+            &canonical_dest,
+            &req.carried,
+            &req.command,
+        );
+        card.origin_device = Some(origin_name.clone());
+        card.expires_secs = expires_secs;
+        let (expected_targets, candidates, prompt) = match resolved_exact {
+            Some(resolved) => {
+                let prompt = card.exact(&resolved);
+                (Some(resolved.pairs), Vec::new(), prompt)
+            }
+            None => {
+                let Ok(cands) = self.candidates_in(&req.specs, Some(&shared_vaults)) else {
+                    return;
+                };
+                if cands.is_empty() {
+                    return;
+                }
+                (None, cands.clone(), card.choose(cands))
+            }
         };
 
         // Daemon-owned expiry timer ensures an unanswered remote prompt never wedges `AskHub`.
+        let req_hash = req.request_hash();
         let timer_daemon = self.clone();
         let timer_id = id.clone();
-        let expiry_timer = Arc::new(AbortOnDrop(tokio::spawn(async move {
+        let expiry = AbortOnDrop(tokio::spawn(async move {
             tokio::time::sleep(Duration::from_secs(u64::from(expires_secs))).await;
-            if timer_daemon.ask.expire_remote(&timer_id, &req_hash) {
+            if timer_daemon.ask.settle_incoming(&timer_id, Some(&req_hash)) {
                 timer_daemon.watchers.clear_ask(timer_id);
             }
-        })));
-
+        }));
         let remote = IncomingRemote {
             signed,
             req_hash,
@@ -160,22 +142,16 @@ impl Daemon {
             shared_vaults,
             source_mailbox,
             expected_targets,
-            deciding: false,
-            _expiry_timer: expiry_timer,
         };
-        if !self.ask.enter_remote(id.clone(), remote, candidates) {
+        if !self
+            .ask
+            .enter_remote(id.clone(), remote, candidates, expiry)
+        {
             return;
         }
-        let mut delivered = self.watchers.send_ask(prompt.clone());
-        if !delivered && !cfg!(test) {
-            if self.watchers.try_reserve_app_start() {
-                crate::app::spawn_ask_host();
-            }
-            if self.watchers.wait_for_app(APP_ATTACH_WAIT).await {
-                delivered = self.watchers.send_ask(prompt);
-            }
-        }
-        if !delivered && self.ask.expire_remote(&id, &req_hash) {
+        if !self.deliver_prompt_to_app(prompt).await
+            && self.ask.settle_incoming(&id, Some(&req_hash))
+        {
             self.watchers.clear_ask(id);
         }
     }
@@ -236,11 +212,7 @@ impl Daemon {
         decision: AskDecision,
         chosen: &[ChosenTarget],
     ) -> Result<Option<Reply>> {
-        let is_remote = lock(&self.ask.state)
-            .active
-            .as_ref()
-            .is_some_and(|a| a.id == id && a.incoming_remote.is_some());
-        if !is_remote {
+        if !self.ask.is_incoming(id, None) {
             return Ok(None);
         }
         let Some((remote, chosen_targets)) = self.ask.begin_remote_decide(id, decision, chosen)?
@@ -249,69 +221,40 @@ impl Daemon {
             return Ok(Some(Reply::Done));
         };
 
-        let is_allow = matches!(decision, AskDecision::AllowOnce | AskDecision::AllowSession);
-        if is_allow {
+        if matches!(decision, AskDecision::AllowOnce | AskDecision::AllowSession) {
             // Mandatory Touch ID user verification before signing an Allow response!
             let reason = format!(
                 "approve credential request from {} for {}",
                 remote.origin_name, remote.signed.request.destination
             );
-            match self
+            let verified = self
                 .verify_user(conv, Verify::Required, &reason, None)
-                .await
-            {
-                Ok(true) => {}
-                Ok(false) => {
-                    if !self.ask.abort_remote_decide(id, &remote.req_hash) {
-                        return Err(fail(
-                            ErrorCode::Cancelled,
-                            "request was withdrawn before approval completed",
-                        ));
-                    }
-                    return Err(fail(
+                .await;
+            if !matches!(verified, Ok(true)) {
+                if !self.ask.abort_remote_decide(id, &remote.req_hash) {
+                    return Err(withdrawn());
+                }
+                return Err(verified.err().unwrap_or_else(|| {
+                    fail(
                         ErrorCode::Forbidden,
                         "user verification is required to approve a cross-device request",
-                    ));
-                }
-                Err(error) => {
-                    if !self.ask.abort_remote_decide(id, &remote.req_hash) {
-                        return Err(fail(
-                            ErrorCode::Cancelled,
-                            "request was withdrawn before approval completed",
-                        ));
-                    }
-                    return Err(error);
-                }
+                    )
+                }));
             }
         }
 
         let sealed = self.seal_and_finish_remote_decision(id, &remote, decision, &chosen_targets);
-        let (node, response, mailboxes, activity) = match sealed {
-            Ok(tuple) => tuple,
+        self.watchers.clear_ask(id.to_owned());
+        let (planes, response, activity) = match sealed {
+            Ok(sealed) => sealed,
             Err(error) => {
-                let _ = self.ask.expire_remote(id, &remote.req_hash);
-                self.watchers.clear_ask(id.to_owned());
+                self.ask.settle_incoming(id, Some(&remote.req_hash));
                 return Err(error);
             }
         };
-
-        self.watchers.clear_ask(id.to_owned());
         self.record(activity);
-
-        let origin_peer = remote.origin_peer;
         let signed_req = remote.signed;
-        tokio::spawn(async move {
-            if let Some(peer) = origin_peer
-                && let Err(error) = node.send_approval_response(peer, &response).await
-            {
-                tracing::debug!(%error, "p2p approval response failed");
-            }
-            for m in &mailboxes {
-                if let Err(error) = m.respond(&signed_req, &response).await {
-                    tracing::debug!(%error, "mailbox approval response failed");
-                }
-            }
-        });
+        tokio::spawn(async move { planes.respond(&signed_req, &response).await });
         Ok(Some(Reply::Done))
     }
 
@@ -321,17 +264,9 @@ impl Daemon {
         remote: &IncomingRemote,
         decision: AskDecision,
         chosen: &[ChosenTarget],
-    ) -> Result<(
-        deadbolt_net::Node,
-        SignedResponse,
-        Vec<Mailbox>,
-        ActivityEntry,
-    )> {
-        if !self.ask.is_incoming_live(id, &remote.req_hash) {
-            return Err(fail(
-                ErrorCode::Cancelled,
-                "request was withdrawn before approval completed",
-            ));
+    ) -> Result<(Planes, SignedResponse, ActivityEntry)> {
+        if !self.ask.is_incoming(id, Some(&remote.req_hash)) {
+            return Err(withdrawn());
         }
         let config = Config::load(&self.paths.config).unwrap_or_default();
         self.with(|s| {
@@ -401,7 +336,7 @@ impl Daemon {
                         vault: vid,
                         item: item_id,
                         field: sec.field.clone(),
-                        title: clean_text(&sec.title, 256, "credential"),
+                        title: wire_text(&sec.title, MAX_TITLE_BYTES, "credential"),
                         secret: zeroize::Zeroizing::new(sec.value.expose().to_string()),
                     });
                     act_items.push(ActivityItem {
@@ -425,16 +360,14 @@ impl Daemon {
             };
 
             let response = SignedResponse::seal(req, &payload, s.keys().sign_key(), now)?;
-            if !self
-                .ask
-                .finish_remote_decide(id, &remote.req_hash, decision)
-            {
-                return Err(fail(
-                    ErrorCode::Cancelled,
-                    "request was withdrawn before approval completed",
-                ));
+            if !self.ask.settle_incoming(id, Some(&remote.req_hash)) {
+                return Err(withdrawn());
             }
-            let mailboxes = Self::approval_mailboxes_in(s, req.vault_hint).unwrap_or_default();
+            let planes = Planes::in_session(
+                s,
+                remote.origin_peer.iter().cloned().collect(),
+                req.vault_hint,
+            );
             let verb = if decision == AskDecision::Deny {
                 "denied"
             } else {
@@ -454,7 +387,7 @@ impl Daemon {
                 outcome: act_outcome,
                 more: 0,
             };
-            Ok((s.node.clone(), response, mailboxes, entry))
+            Ok((planes, response, entry))
         })
     }
 }

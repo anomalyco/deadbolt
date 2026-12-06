@@ -3,7 +3,7 @@
 use super::*;
 use deadbolt_core::{
     FieldType, VaultId,
-    approve::{CandidateSummary, is_unsafe_display_char, rank_candidates},
+    approve::{CandidateSummary, rank_candidates},
 };
 
 impl Daemon {
@@ -82,10 +82,7 @@ impl Daemon {
                 }
             }
 
-            let AskTargetSpec::Fuzzy {
-                query, field_hint, ..
-            } = &specs[0]
-            else {
+            let AskTargetSpec::Fuzzy { field_hint, .. } = &specs[0] else {
                 bail!("expected fuzzy target spec");
             };
             let mut out = Vec::new();
@@ -110,14 +107,12 @@ impl Daemon {
                 };
                 out.push(AskCandidate {
                     target: ChosenTarget {
-                        spec: 0,
                         vault: c.vault.to_string(),
                         item_id: c.item.to_string(),
                         field,
                     },
                     title: clean_text(&c.title, 80, "credential"),
                     vault_name: clean_text(s.vault(&c.vault).name(), 80, ""),
-                    query: clean_text(query, 140, ""),
                 });
             }
             Ok(out)
@@ -205,30 +200,18 @@ impl Daemon {
         else {
             bail!("matches requires a fuzzy target");
         };
-        let trimmed_query = query.trim().to_string();
-        if trimmed_query.is_empty()
-            || trimmed_query.len() > 512
-            || trimmed_query.chars().any(is_unsafe_display_char)
-        {
-            bail!("invalid or oversized fuzzy match query");
-        }
         if destination_host != &dests[0].host {
             bail!("fuzzy destination host does not match the broker route");
         }
-        if kind_hint.as_ref().is_some_and(|k| {
-            k.trim().is_empty() || k.len() > 64 || k.chars().any(is_unsafe_display_char)
-        }) || field_hint.as_ref().is_some_and(|f| {
-            f.trim().is_empty() || f.len() > 128 || f.chars().any(is_unsafe_display_char)
-        }) {
-            bail!("invalid fuzzy hint");
-        }
-
         let spec = AskTargetSpec::Fuzzy {
-            query: trimmed_query,
+            query: query.trim().to_string(),
             destination_host: dests[0].host.clone(),
             kind_hint: kind_hint.clone(),
             field_hint: field_hint.clone(),
         };
+        if spec.validate().is_err() {
+            bail!("invalid or oversized fuzzy match");
+        }
         let specs = vec![spec];
 
         // Hash the FULL untruncated validated inputs so distinct queries or
@@ -249,28 +232,20 @@ impl Daemon {
             caller: caller_session_key(caller),
             scope: scope.clone(),
         };
-
+        self.ask.ensure_not_cooling(&scope)?;
         let now = Instant::now();
-        if self.ask.is_cooling_down(&scope, now) {
-            return Err(fail(
-                ErrorCode::Denied,
-                "denied recently; wait a minute before asking again",
-            ));
-        }
         if let Ok(epoch) = self.with(|s| Ok(s.epoch))
             && let Some(leased) = self.ask.leased_targets(&key, epoch, now)
         {
             let pairs: Vec<(Reference, ResolvedTarget)> = leased
                 .iter()
                 .map(|t| {
-                    (
-                        Reference {
-                            vault: Some(t.vault.to_string()),
-                            item: t.item_id.clone(),
-                            field: t.field.clone(),
-                        },
-                        t.clone(),
-                    )
+                    let r = Reference {
+                        vault: Some(t.vault.to_string()),
+                        item: t.item_id.clone(),
+                        field: t.field.clone(),
+                    };
+                    (r, t.clone())
                 })
                 .collect();
             let refs: Vec<Reference> = pairs.iter().map(|(r, _)| r.clone()).collect();
@@ -303,49 +278,35 @@ impl Daemon {
             id: id.clone(),
         };
         let caller_name = caller_display(caller);
+        let card = Card::new(
+            &id,
+            &caller_name,
+            &purpose,
+            &canonical_dest,
+            &broker.carried,
+            &broker.command,
+        );
+        let fanout = Fanout {
+            specs,
+            destination: canonical_dest,
+            carried: broker.carried,
+            command: broker.command,
+            caller: caller_name,
+            purpose,
+        };
 
         if leader {
-            let fanned_out = self
-                .fanout_ask(
-                    &id,
-                    vault_hint,
-                    specs.clone(),
-                    &canonical_dest,
-                    &broker.carried,
-                    &broker.command,
-                    &caller_name,
-                    &purpose,
-                )
-                .await;
-
-            let local_candidates = candidates.unwrap_or_default();
-            if local_candidates.is_empty() && !fanned_out {
+            let fanned_out = self.fanout_ask(&id, vault_hint, &fanout).await;
+            let local = candidates.unwrap_or_default();
+            if local.is_empty() && !fanned_out {
                 return Err(fail(
                     ErrorCode::InteractionRequired,
                     "no matching credential approved; check Deadbolt and try again",
                 ));
             }
-            if !local_candidates.is_empty() {
-                self.ask.offer_candidates(&id, local_candidates.clone());
-                let prompt = AskPrompt {
-                    id: id.clone(),
-                    origin_device: None,
-                    remote: false,
-                    candidates: local_candidates,
-                    requires_uv: false,
-                    caller: caller_name,
-                    purpose: clean_text(&purpose, MAX_PURPOSE_CHARS, ""),
-                    service: "Choose credential".into(),
-                    fields: Vec::new(),
-                    items: Vec::new(),
-                    vault: String::new(),
-                    destination: clean_text(&canonical_dest, 160, "api"),
-                    carried: clean_text(&broker.carried, 64, "Bearer header"),
-                    command: clean_text(&broker.command, 160, "command"),
-                    expires_secs: ASK_TIMEOUT.as_secs() as u32,
-                };
-                let delivered = self.deliver_prompt_to_app(prompt).await;
-                if !delivered && !fanned_out {
+            if !local.is_empty() {
+                self.ask.offer_candidates(&id, local.clone());
+                if !self.deliver_prompt_to_app(card.choose(local)).await && !fanned_out {
                     return Err(fail(
                         ErrorCode::InteractionRequired,
                         "Deadbolt's desktop app isn't running to select a credential; open Deadbolt and retry",
@@ -354,40 +315,12 @@ impl Daemon {
             }
         }
 
-        type NoUnlockFn = fn(
-            &ResolvedBroker,
-        ) -> (
-            AskPrompt,
-            Option<VaultId>,
-            Vec<AskTargetSpec>,
-            String,
-            String,
-            String,
-            String,
-            String,
-        );
-        let settled = self
-            .wait_for_settlement::<NoUnlockFn>(conv, &id, &mut rx, None)
-            .await?;
-
-        if let Some(reply) = self.finish_remote_or_denied(&settled, &key, &scope, None)? {
-            return Ok(reply);
-        }
-        if settled.chosen.len() != 1 {
-            return Err(fail(ErrorCode::Cancelled, "no credential selected"));
-        }
-        let info = self.resolve_chosen(&settled.chosen, allowed.as_deref())?;
-        if settled.outcome == Outcome::Decided(AskDecision::AllowSession) {
-            self.ask.grant_lease(
-                key,
-                info.session_epoch,
-                info.canonical_targets,
-                Instant::now(),
-            );
-        }
-        Ok(Reply::Asked {
-            secrets: info.secrets,
-            auto_approved: false,
+        let settled = self.wait_for_settlement(conv, &id, &mut rx, None).await?;
+        self.finish_local(&settled, key, &scope, None, |s| {
+            if s.chosen.len() != 1 {
+                return Err(fail(ErrorCode::Cancelled, "no credential selected"));
+            }
+            self.resolve_chosen(&s.chosen, allowed.as_deref())
         })
     }
 }

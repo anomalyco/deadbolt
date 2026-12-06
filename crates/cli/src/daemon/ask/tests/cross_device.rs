@@ -215,7 +215,6 @@ async fn fuzzy_ask_ranks_candidates_enforces_offered_choice_and_never_leaks_titl
             id: prompt.id.clone(),
             decision: AskDecision::AllowOnce,
             chosen: vec![ChosenTarget {
-                spec: 0,
                 vault: prompt.candidates[0].target.vault.clone(),
                 item_id: "00000000000000000000000000000000".into(),
                 field: "password".into(),
@@ -282,7 +281,6 @@ async fn p2p_remote_approval_requires_touch_id_logs_activity_and_delivers_secret
 
     let prompt = next_ask(&mut app_lines).await;
     assert!(prompt.remote);
-    assert!(prompt.requires_uv);
     assert_eq!(prompt.origin_device.as_deref(), Some("workstation"));
     assert_eq!(prompt.candidates.len(), 1);
     assert_eq!(prompt.candidates[0].title, "Anthropic Prod");
@@ -552,10 +550,10 @@ async fn self_approval_and_revoked_member_responses_are_rejected() {
     approver.lock().await;
 }
 
-/// R3 Fix #1: A rotating `mailbox_cursor` advances across multi-vault passes so
-/// two stalled mailboxes preceding a healthy third never permanently starve it.
+/// Mailboxes poll concurrently under one shared deadline, so two stalled
+/// mailboxes sorted ahead of a healthy third never starve it.
 #[tokio::test]
-async fn rotating_mailbox_cursor_prevents_stalled_vaults_from_starving_healthy_vault() {
+async fn concurrent_mailbox_poll_keeps_stalled_vaults_from_starving_healthy_vault() {
     use deadbolt_proto::daemon::{RemoteInput, Secret};
     use tokio::net::TcpListener;
 
@@ -713,17 +711,10 @@ async fn rotating_mailbox_cursor_prevents_stalled_vaults_from_starving_healthy_v
     let mut conns = JoinSet::new();
     let (mut approver_lines, _aw) = watch_app(&approver, &mut conns).await;
 
-    // Pass 1: 80ms step cap, 150ms pass cap -> `stalled_0` + `stalled_1` exhaust the
-    // pass budget before `shared_vault`, advancing `mailbox_cursor` to index 2!
+    // One 150ms pass: `stalled_0` and `stalled_1` hang until the shared
+    // deadline while `shared_vault` answers and delivers its `.q` prompt.
     approver
-        .poll_approval_mailboxes_bounded(Duration::from_millis(80), Duration::from_millis(150))
-        .await;
-    assert!(!approver.ask.has_active());
-    assert_eq!(approver.ask.mailbox_cursor.load(Ordering::Relaxed), 2);
-
-    // Pass 2: starts at index 2 (`shared_vault`) and delivers the `.q` prompt immediately!
-    approver
-        .poll_approval_mailboxes_bounded(Duration::from_millis(80), Duration::from_millis(150))
+        .poll_approval_mailboxes(Duration::from_millis(150))
         .await;
     let prompt = next_ask(&mut approver_lines).await;
     assert_eq!(prompt.service, "HealthyMailboxKey");

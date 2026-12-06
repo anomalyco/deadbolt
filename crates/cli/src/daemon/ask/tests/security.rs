@@ -7,6 +7,7 @@ use deadbolt_core::approve::{
     new_request_id,
 };
 use deadbolt_core::{ItemId, v2};
+use deadbolt_net::approve::ApprovalMessage;
 
 use super::cross_device::{enable_mock_touch_id_with_key, fuzzy_ask, pair_daemons};
 use super::*;
@@ -86,7 +87,7 @@ async fn evicted_peer_keeps_sync_repair_admission_while_blocked_from_approve_alp
 
     assert!(
         evicted_node
-            .push_approval_request(origin_addr, &signed)
+            .send_approval(origin_addr, &ApprovalMessage::Request(signed))
             .await
             .is_err(),
         "evicted peer must be rejected at APPROVE_ALPN handshake"
@@ -528,7 +529,8 @@ async fn remote_deny_cooldown_stalled_mailbox_isolation_and_daemon_expiry() {
 
     let remote_prompt = next_ask(&mut approver_lines).await;
     assert_eq!(remote_prompt.service, "Resilience Key");
-    assert_eq!(remote_prompt.fields, vec!["credential".to_string()]);
+    assert_eq!(remote_prompt.items.len(), 1);
+    assert_eq!(remote_prompt.items[0].field, "credential");
 
     let deny_res = send_cmd(
         &approver,
@@ -839,7 +841,7 @@ async fn mailbox_withdrawal_during_touch_id_aborts_decision_and_remote_grant_use
     assert_eq!(mb_id, prompt.id);
     assert_eq!(mb_vault, vault);
 
-    assert!(approver.ask.expire_remote(&mb_id, &mb_hash));
+    assert!(approver.ask.settle_incoming(&mb_id, Some(&mb_hash)));
     release.lock().unwrap().take().unwrap().send(()).unwrap();
 
     let decide_msg = decide_task.await.unwrap();
@@ -847,7 +849,7 @@ async fn mailbox_withdrawal_during_touch_id_aborts_decision_and_remote_grant_use
         matches!(
             decide_msg,
             Message::Error {
-                code: ErrorCode::Cancelled,
+                code: ErrorCode::Withdrawn,
                 ..
             }
         ),
@@ -907,6 +909,68 @@ async fn mailbox_withdrawal_during_touch_id_aborts_decision_and_remote_grant_use
     };
     assert_eq!(secrets[0].value.expose(), "sk-after-rename-ok");
 
+    origin.lock().await;
+    approver.lock().await;
+}
+
+/// Answered-request hashes expire with their request, and at the cap the
+/// soonest-to-expire is evicted instead of the whole replay set being cleared.
+#[test]
+fn seen_remote_prunes_expired_hashes_and_evicts_soonest_at_cap() {
+    let mut state = AskState::default();
+    let now = super::super::super::session::now();
+    let hash = |i: u32| {
+        let mut h = [9u8; 32];
+        h[..4].copy_from_slice(&i.to_le_bytes());
+        h
+    };
+    state.remember_seen([1; 32], now.saturating_sub(1));
+    state.remember_seen([2; 32], now + 100);
+    assert!(!state.was_seen(&[1; 32]));
+    assert!(state.was_seen(&[2; 32]));
+    for i in 0..1500 {
+        state.remember_seen(hash(i), now + 1000 + u64::from(i));
+    }
+    assert_eq!(state.seen_remote.len(), 1024);
+    assert!(
+        !state.seen_remote.contains_key(&[1; 32]),
+        "expired hash pruned"
+    );
+    assert!(!state.was_seen(&[2; 32]), "soonest-expiring evicted first");
+    assert!(state.was_seen(&hash(1499)));
+    assert!(state.was_seen(&hash(1499 - 1023)));
+    assert!(!state.was_seen(&hash(1499 - 1024)));
+}
+
+/// Callers named in multi-byte UTF-8 still sign a request: each wire text field
+/// is cut to its byte cap on a char boundary instead of failing validation.
+#[tokio::test]
+async fn multi_byte_caller_purpose_and_command_fit_wire_byte_caps() {
+    let (origin, approver, _vault, _da, _db) = pair_daemons("utf8-caps").await;
+    let key = AskKey {
+        caller: "test".into(),
+        scope: "utf8".into(),
+    };
+    let (id, _rx, _) = origin.ask.enter(key, false, None).unwrap();
+    let fanout = Fanout {
+        specs: vec![AskTargetSpec::Exact {
+            vault: None,
+            item: "Item".into(),
+            field: "credential".into(),
+        }],
+        destination: "api.openai.com/v1".into(),
+        carried: "Bearer header".into(),
+        command: "漢".repeat(2000),
+        caller: format!("{} · unverified", "🦀".repeat(64)),
+        purpose: "字".repeat(400),
+    };
+    assert!(origin.fanout_ask(&id, None, &fanout).await);
+    let meta = origin.ask.active_flight_meta().unwrap();
+    let req = &meta.signed.request;
+    assert_eq!(req.caller, "🦀".repeat(64));
+    assert!(req.command.len() <= 4096 && req.command.starts_with('漢'));
+    assert!(req.purpose.len() <= 1024 && req.purpose.starts_with('字'));
+    origin.retire_asks_for_shutdown().await;
     origin.lock().await;
     approver.lock().await;
 }

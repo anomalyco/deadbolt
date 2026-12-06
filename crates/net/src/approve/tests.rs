@@ -49,7 +49,9 @@ async fn live_request_signed_response_withdraw_and_revocation() {
     .sign(&origin)
     .unwrap();
     tokio::time::timeout(Duration::from_secs(20), async {
-        a.push_approval_request(b.addr(), &request).await.unwrap();
+        a.send_approval(b.addr(), &ApprovalMessage::Request(request.clone()))
+            .await
+            .unwrap();
         let incoming = bi.recv().await.unwrap();
         assert_eq!(incoming.peer, a.id());
         let ApprovalMessage::Request(received) = incoming.message else {
@@ -71,8 +73,8 @@ async fn live_request_signed_response_withdraw_and_revocation() {
         ));
         let withdraw =
             SignedWithdraw::sign(&request.request, WithdrawReason::Settled, &origin).unwrap();
-        let results = a.broadcast_approval_withdraw(&[b.addr()], &withdraw).await;
-        assert!(results[0].1.is_ok());
+        a.broadcast_approval(&[b.addr()], &ApprovalMessage::Withdraw(withdraw))
+            .await;
         let ApprovalMessage::Withdraw(received) = bi.recv().await.unwrap().message else {
             panic!("withdraw");
         };
@@ -88,7 +90,11 @@ async fn live_request_signed_response_withdraw_and_revocation() {
         active.store(false, Ordering::SeqCst);
         assert!(a.enforce_membership() >= 1);
         conn.closed().await;
-        assert!(a.push_approval_request(b.addr(), &request).await.is_err());
+        assert!(
+            a.send_approval(b.addr(), &ApprovalMessage::Request(request.clone()))
+                .await
+                .is_err()
+        );
     })
     .await
     .unwrap();
@@ -164,9 +170,14 @@ async fn sync_repair_peer_cannot_open_approval_stream() {
     .sign(&origin)
     .unwrap();
 
-    assert!(b.push_approval_request(a.addr(), &req).await.is_err());
+    assert!(
+        b.send_approval(a.addr(), &ApprovalMessage::Request(req.clone()))
+            .await
+            .is_err()
+    );
     assert!(matches!(
-        a.push_approval_request(b.addr(), &req).await,
+        a.send_approval(b.addr(), &ApprovalMessage::Request(req.clone()))
+            .await,
         Err(Error::NotAMember(_))
     ));
 

@@ -99,48 +99,21 @@ impl Node {
         .map_err(|_| Error::Timeout)?
     }
 
-    pub async fn push_approval_request(
-        &self,
-        peer: impl Into<PeerAddr>,
-        request: &SignedRequest,
-    ) -> Result<()> {
-        self.send_approval(peer, &ApprovalMessage::Request(request.clone()))
-            .await
-    }
-
-    pub async fn send_approval_response(
-        &self,
-        peer: impl Into<PeerAddr>,
-        response: &SignedResponse,
-    ) -> Result<()> {
-        self.send_approval(peer, &ApprovalMessage::Response(response.clone()))
-            .await
-    }
-
-    /// Fans withdrawal out concurrently; unreachable peers do not delay reachable
-    /// ones. Hosts run this alongside mailbox cleanup after settlement.
-    pub async fn broadcast_approval_withdraw(
-        &self,
-        peers: &[PeerAddr],
-        withdraw: &SignedWithdraw,
-    ) -> Vec<(PeerId, Result<()>)> {
-        let msg = Arc::new(ApprovalMessage::Withdraw(withdraw.clone()));
+    /// Sends `message` to every peer concurrently; unreachable peers do not
+    /// delay reachable ones. Delivery is best-effort: failures are only logged.
+    pub async fn broadcast_approval(&self, peers: &[PeerAddr], message: &ApprovalMessage) {
+        let msg = Arc::new(message.clone());
         let mut tasks = n0_future::task::JoinSet::new();
         for peer in peers.iter().cloned() {
             let node = self.clone();
             let msg = msg.clone();
             tasks.spawn(async move {
-                let id = peer.id;
-                (id, node.send_approval(peer, &msg).await)
+                if let Err(error) = node.send_approval(peer, &msg).await {
+                    tracing::debug!(%error, "approval message not delivered");
+                }
             });
         }
-        let mut out = Vec::with_capacity(peers.len());
-        while let Some(res) = tasks.join_next().await {
-            if let Ok(pair) = res {
-                out.push(pair);
-            }
-        }
-        out
+        while tasks.join_next().await.is_some() {}
     }
 }
 

@@ -2,9 +2,10 @@
 //! confirmation card: one scoped brokered credential use that the person allows
 //! once (`⏎`), allows for 15 minutes in memory (`⌘⏎` / `⌃⏎`), or denies (`esc`).
 //! Incoming cross-device requests build their headline strictly from verified
-//! member/vault metadata, show resolved exact item titles & fields, isolate
-//! untrusted strings in code/quote boxes, offer candidate selection for fuzzy
-//! `--match` asks, and keep the card actionable across Touch ID retries.
+//! member/vault metadata, show resolved exact item titles & fields, keep every
+//! caller-supplied string in a separate "not verified" section, offer candidate
+//! selection for fuzzy `--match` asks, and keep the card actionable across
+//! Touch ID retries.
 
 mod view;
 
@@ -30,10 +31,9 @@ pub struct Ask {
     pub id: Option<String>,
     /// Verified device name when incoming from another vault member (`None` for local).
     pub origin_device: Option<String>,
-    /// True when answering signs a cross-device `ApprovalResponse`.
+    /// True when answering signs a cross-device `ApprovalResponse`, whose
+    /// `Allow` requires interactive Touch ID verification.
     pub remote: bool,
-    /// True when `Allow` requires interactive Touch ID verification.
-    pub requires_uv: bool,
     /// In-flight interactive UV decision (`AllowOnce` / `AllowSession`) awaiting daemon reply.
     pub deciding: Option<AskDecision>,
     /// Error from the last Touch ID / decision attempt so the person can retry or deny.
@@ -48,8 +48,6 @@ pub struct Ask {
     pub purpose: String,
     /// Item title (or cleaned item name from reference while locked).
     pub service: String,
-    /// Requested field name(s) on exact prompts (`credential`, `access`, …).
-    pub fields: Vec<String>,
     /// Exact `(item title, field)` entries (up to `MAX_SPECS = 32`).
     pub items: Vec<AskPromptItem>,
     /// Vault name (empty while locked).
@@ -73,20 +71,9 @@ impl Ask {
             .candidates
             .into_iter()
             .take(MAX_SHOWN_CANDIDATES)
-            .map(|mut c| {
-                c.query = sanitize_untrusted_text(&c.query, 140);
-                c
-            })
-            .collect();
-        let fields: Vec<String> = prompt
-            .fields
-            .into_iter()
-            .take(MAX_PROMPT_SPECS)
-            .map(|f| sanitize_untrusted_text(&f, 64))
-            .filter(|f| !f.is_empty())
             .collect();
         let service = sanitize_untrusted_text(&prompt.service, 80);
-        let mut items: Vec<AskPromptItem> = prompt
+        let items: Vec<AskPromptItem> = prompt
             .items
             .into_iter()
             .take(MAX_PROMPT_SPECS)
@@ -96,19 +83,12 @@ impl Ask {
                 (!title.is_empty() && !field.is_empty()).then_some(AskPromptItem { title, field })
             })
             .collect();
-        if items.is_empty() && candidates.is_empty() && !service.is_empty() && !fields.is_empty() {
-            items.push(AskPromptItem {
-                title: service.clone(),
-                field: fields.join(", "),
-            });
-        }
         Ask {
             id: Some(prompt.id),
             origin_device: prompt
                 .origin_device
                 .map(|d| sanitize_untrusted_text(&d, 48)),
             remote: prompt.remote,
-            requires_uv: prompt.requires_uv || prompt.remote,
             deciding: None,
             error: None,
             candidates,
@@ -116,7 +96,6 @@ impl Ask {
             caller: sanitize_untrusted_text(&prompt.caller, 64),
             purpose: sanitize_untrusted_text(&prompt.purpose, 140),
             service,
-            fields,
             items,
             vault: sanitize_untrusted_text(&prompt.vault, 80),
             destination: sanitize_untrusted_text(&prompt.destination, 160),
@@ -144,12 +123,9 @@ impl Ask {
     /// Trusted headline constructed strictly from verified device/vault metadata
     /// and local unlocked item titles (never untrusted caller strings).
     pub(super) fn title(&self, locked: bool) -> String {
+        // Incoming requests only reach an unlocked device.
         if let Some(device) = self.origin_device.as_deref().filter(|_| self.remote) {
-            return if locked {
-                format!("Unlock to approve from {device}")
-            } else {
-                format!("Approve from {device}")
-            };
+            return format!("Approve from {device}");
         }
         let item_label = self
             .active_candidate()
@@ -175,7 +151,6 @@ impl Ask {
             id: None,
             origin_device: None,
             remote: false,
-            requires_uv: false,
             deciding: None,
             error: None,
             candidates: Vec::new(),
@@ -183,7 +158,6 @@ impl Ask {
             caller: "OpenCode".into(),
             purpose: "Run changelog eval".into(),
             service: "OpenAI API".into(),
-            fields: vec!["credential".into()],
             items: vec![AskPromptItem {
                 title: "OpenAI API".into(),
                 field: "credential".into(),
@@ -204,7 +178,6 @@ impl Ask {
             id: None,
             origin_device: Some("workstation".into()),
             remote: true,
-            requires_uv: true,
             deciding: None,
             error: None,
             candidates: Vec::new(),
@@ -212,7 +185,6 @@ impl Ask {
             caller: "OpenCode".into(),
             purpose: "Run nightly benchmark".into(),
             service: "OpenAI Production".into(),
-            fields: vec!["credential".into()],
             items: vec![AskPromptItem {
                 title: "OpenAI Production".into(),
                 field: "credential".into(),
@@ -231,20 +203,17 @@ impl Ask {
     pub(crate) fn fixture_remote_fuzzy() -> Ask {
         let cand = |idx: usize, title: &str, vault: &str, field: &str| AskCandidate {
             target: ChosenTarget {
-                spec: 0,
                 vault: format!("v-{vault}"),
                 item_id: format!("item-{idx}"),
                 field: field.into(),
             },
             title: title.into(),
             vault_name: vault.into(),
-            query: "openai prod key".into(),
         };
         Ask {
             id: None,
             origin_device: Some("devbox".into()),
             remote: true,
-            requires_uv: true,
             deciding: None,
             error: None,
             candidates: vec![
@@ -256,7 +225,6 @@ impl Ask {
             caller: "OpenCode".into(),
             purpose: "Deploy edge worker".into(),
             service: "Choose credential".into(),
-            fields: Vec::new(),
             items: Vec::new(),
             vault: "AI".into(),
             destination: "api.openai.com/v1".into(),
@@ -386,7 +354,7 @@ impl App {
             && self
                 .ask
                 .as_ref()
-                .is_some_and(|a| a.requires_uv && a.id.is_some());
+                .is_some_and(|a| a.remote && a.id.is_some());
         if needs_uv_wait {
             let Some(ask) = &mut self.ask else { return };
             if ask.deciding.is_some() {
@@ -443,10 +411,7 @@ impl App {
                 self.dismiss(tx);
             }
             Err(failure) => {
-                let gone = failure.code == Some(ErrorCode::Cancelled)
-                    && (failure.message.contains("no longer pending")
-                        || failure.message.contains("withdrawn"));
-                if gone {
+                if failure.code == Some(ErrorCode::Withdrawn) {
                     if let Some(ask) = &mut self.ask {
                         ask.deciding = None;
                         ask.id = None;

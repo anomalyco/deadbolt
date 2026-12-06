@@ -1,5 +1,15 @@
 use super::*;
 
+/// What a locked-start ask needs to re-plan itself once the vault unlocks.
+pub(super) struct Relock<'a> {
+    pub unlocked: watch::Receiver<u64>,
+    pub seen: u64,
+    pub refs: &'a [Reference],
+    pub key: &'a AskKey,
+    pub card: &'a Card,
+    pub fanout: &'a Fanout,
+}
+
 impl Daemon {
     pub(in crate::daemon) async fn ask(
         self: Arc<Self>,
@@ -45,35 +55,28 @@ impl Daemon {
             caller: caller_session_key(caller),
             scope: scope.clone(),
         };
-        let now = Instant::now();
-        if self.ask.is_cooling_down(&scope, now) {
-            return Err(fail(
-                ErrorCode::Denied,
-                "denied recently; wait a minute before asking again",
-            ));
-        }
+        self.ask.ensure_not_cooling(&scope)?;
 
         let unique_refs = dedup_refs(&parsed);
-        let mut unlocked_rx = self.ask.unlocked.subscribe();
-        let mut seen_unlock = *unlocked_rx.borrow_and_update();
+        let mut unlocked = self.ask.unlocked.subscribe();
+        let seen = *unlocked.borrow_and_update();
 
         // Fast path while unlocked: vault-as-profile or live 15m RAM lease.
+        // An item missing here may only lag sync: other devices may still hold it
+        // (`remote_exact_grants_enforce_full_id_when_unsynced_and_reject_private_keys`).
         let mut locked_start = false;
         let initial = match self.inspect_broker_refs(&parsed) {
             Ok(info) => {
-                if info.auto_approved {
+                let leased = self.ask.has_live_lease(
+                    &key,
+                    info.session_epoch,
+                    &info.canonical_targets,
+                    Instant::now(),
+                );
+                if info.auto_approved || leased {
                     return Ok(Reply::Asked {
                         secrets: info.secrets,
-                        auto_approved: true,
-                    });
-                }
-                if self
-                    .ask
-                    .has_live_lease(&key, info.session_epoch, &info.canonical_targets, now)
-                {
-                    return Ok(Reply::Asked {
-                        secrets: info.secrets,
-                        auto_approved: false,
+                        auto_approved: info.auto_approved,
                     });
                 }
                 Some(info)
@@ -90,6 +93,7 @@ impl Daemon {
             }
             Err(error) => return Err(error),
         };
+        let missing_here = initial.is_none() && !locked_start;
 
         let leader_expected = initial.as_ref().map(|info| {
             unique_refs
@@ -102,100 +106,41 @@ impl Daemon {
             daemon: &self,
             id: id.clone(),
         };
-
-        let exact_specs: Vec<AskTargetSpec> = unique_refs
-            .iter()
-            .map(|r| AskTargetSpec::Exact {
-                vault: r.vault.clone(),
-                item: r.item.clone(),
-                field: r.field.clone(),
-            })
-            .collect();
-
-        let display_dest = clean_text(&canonical_dest, 160, "api");
-        let display_carried = clean_text(&broker.carried, 64, "Bearer header");
-        let display_command = clean_text(&broker.command, 160, "command");
-        let display_purpose = clean_text(&purpose, MAX_PURPOSE_CHARS, "");
-
-        let make_prompt =
-            |service: String, fields: Vec<String>, items: Vec<AskPromptItem>, vault: String| {
-                AskPrompt {
-                    origin_device: None,
-                    remote: false,
-                    candidates: vec![],
-                    requires_uv: false,
-                    id: id.clone(),
-                    caller: caller_name.clone(),
-                    purpose: display_purpose.clone(),
-                    service,
-                    fields,
-                    items,
-                    vault,
-                    destination: display_dest.clone(),
-                    carried: display_carried.clone(),
-                    command: display_command.clone(),
-                    expires_secs: ASK_TIMEOUT.as_secs() as u32,
-                }
-            };
+        let card = Card::new(
+            &id,
+            &caller_name,
+            &purpose,
+            &canonical_dest,
+            &broker.carried,
+            &broker.command,
+        );
+        let fanout = Fanout {
+            specs: unique_refs.iter().map(exact_spec).collect(),
+            destination: canonical_dest,
+            carried: broker.carried,
+            command: broker.command,
+            caller: caller_name,
+            purpose,
+        };
 
         if is_leader {
-            let fanned_out = if !locked_start {
-                self.fanout_ask(
-                    &id,
-                    initial.as_ref().and_then(|i| i.vault_hint),
-                    exact_specs.clone(),
-                    &canonical_dest,
-                    &broker.carried,
-                    &broker.command,
-                    &caller_name,
-                    &purpose,
-                )
-                .await
-            } else {
-                false
+            let fanned_out = !locked_start
+                && self
+                    .fanout_ask(&id, initial.as_ref().and_then(|i| i.vault_hint), &fanout)
+                    .await;
+            let delivered = match &initial {
+                Some(info) => self.deliver_prompt_to_app(card.exact(info)).await,
+                None if locked_start => {
+                    let (service, items) = locked_service_label(&unique_refs);
+                    let prompt = card.prompt(service, items, String::new(), Vec::new());
+                    self.deliver_prompt_to_app(prompt).await
+                }
+                None => false,
             };
-
-            let delivered = if initial.is_some() || locked_start {
-                let prompt = match &initial {
-                    Some(info) => make_prompt(
-                        info.service.clone(),
-                        info.fields.clone(),
-                        info.items.clone(),
-                        info.vault.clone(),
-                    ),
-                    None => {
-                        let (label, fields, items) = locked_service_label(&unique_refs);
-                        make_prompt(label, fields, items, String::new())
-                    }
-                };
-                self.deliver_prompt_to_app(prompt).await
-            } else {
-                false
-            };
-
             if !delivered && !fanned_out {
-                let verified = match &initial {
-                    Some(info) if self.biometric_status().is_available() => {
-                        let reason = format!(
-                            "allow {caller_name} to broker {} for {display_dest}",
-                            info.service
-                        );
-                        match self
-                            .verify_user(conv, Verify::Required, &reason, None)
-                            .await
-                        {
-                            Ok(true) => Ok(()),
-                            Ok(false) => {
-                                Err(fail(ErrorCode::Cancelled, "verification did not complete"))
-                            }
-                            Err(error) => Err(error),
-                        }
-                    }
-                    _ => Err(fail(
-                        ErrorCode::InteractionRequired,
-                        "Deadbolt's desktop app isn't running to approve this request; start Deadbolt or configure auto_approve_vaults in config.toml",
-                    )),
-                };
+                let verified = self
+                    .verify_headless(conv, &card, initial.as_ref(), missing_here)
+                    .await;
                 let outcome = match &verified {
                     Ok(()) => Outcome::Decided(AskDecision::AllowOnce),
                     Err(_) => Outcome::Cancelled,
@@ -205,54 +150,60 @@ impl Daemon {
             }
         }
 
+        let relock = Relock {
+            unlocked,
+            seen,
+            refs: &unique_refs,
+            key: &key,
+            card: &card,
+            fanout: &fanout,
+        };
         let settled = self
-            .wait_for_settlement(
-                conv,
-                &id,
-                &mut rx,
-                Some((
-                    &mut unlocked_rx,
-                    &mut seen_unlock,
-                    &unique_refs,
-                    &key,
-                    |info: &ResolvedBroker| {
-                        (
-                            make_prompt(
-                                info.service.clone(),
-                                info.fields.clone(),
-                                info.items.clone(),
-                                info.vault.clone(),
-                            ),
-                            info.vault_hint,
-                            exact_specs.clone(),
-                            canonical_dest.clone(),
-                            broker.carried.clone(),
-                            broker.command.clone(),
-                            caller_name.clone(),
-                            purpose.clone(),
-                        )
-                    },
-                )),
-            )
+            .wait_for_settlement(conv, &id, &mut rx, Some(relock))
             .await?;
-
-        if let Some(reply) = self.finish_remote_or_denied(&settled, &key, &scope, Some(&parsed))? {
-            return Ok(reply);
+        if missing_here && settled.outcome == Outcome::Cancelled {
+            return Err(fail(
+                ErrorCode::NotFound,
+                "requested credential isn't on this device and no other device approved it",
+            ));
         }
-
-        let fresh = self.resolve_verified(&parsed, settled.expected.as_deref())?;
-        if settled.outcome == Outcome::Decided(AskDecision::AllowSession) {
-            self.ask.grant_lease(
-                key,
-                fresh.session_epoch,
-                fresh.canonical_targets,
-                Instant::now(),
-            );
-        }
-        Ok(Reply::Asked {
-            secrets: fresh.secrets,
-            auto_approved: settled.outcome == Outcome::AutoApproved,
+        self.finish_local(&settled, key, &scope, Some(&parsed), |s| {
+            self.resolve_verified(&parsed, s.expected.as_deref())
         })
+    }
+
+    /// With no app and no other device to ask, Touch ID alone may approve.
+    async fn verify_headless(
+        &self,
+        conv: &Conversation,
+        card: &Card,
+        initial: Option<&ResolvedBroker>,
+        missing_here: bool,
+    ) -> Result<()> {
+        let Some(info) = initial.filter(|_| self.biometric_status().is_available()) else {
+            return Err(if missing_here {
+                fail(
+                    ErrorCode::NotFound,
+                    "requested credential or field was not found",
+                )
+            } else {
+                fail(
+                    ErrorCode::InteractionRequired,
+                    "Deadbolt's desktop app isn't running to approve this request; start Deadbolt or configure auto_approve_vaults in config.toml",
+                )
+            });
+        };
+        let reason = format!(
+            "allow {} to broker {} for {}",
+            card.caller, info.service, card.destination
+        );
+        match self
+            .verify_user(conv, Verify::Required, &reason, None)
+            .await?
+        {
+            true => Ok(()),
+            false => Err(fail(ErrorCode::Cancelled, "verification did not complete")),
+        }
     }
 
     pub(super) async fn deliver_prompt_to_app(&self, prompt: AskPrompt) -> bool {
@@ -270,88 +221,30 @@ impl Daemon {
         sent
     }
 
-    #[expect(
-        clippy::type_complexity,
-        reason = "optional unlock-refresh closure carries outbound fan-out parameters for locked-start asks"
-    )]
-    pub(super) async fn wait_for_settlement<F>(
+    /// Waits for the ask to settle, re-planning a locked-start ask (lease,
+    /// auto-approve, card and fan-out) once the vault unlocks.
+    pub(super) async fn wait_for_settlement(
         self: &Arc<Self>,
         conv: &Conversation,
         id: &str,
         rx: &mut watch::Receiver<Option<Settled>>,
-        mut unlock_ctx: Option<(
-            &mut watch::Receiver<u64>,
-            &mut u64,
-            &[Reference],
-            &AskKey,
-            F,
-        )>,
-    ) -> Result<Settled>
-    where
-        F: Fn(
-            &ResolvedBroker,
-        ) -> (
-            AskPrompt,
-            Option<VaultId>,
-            Vec<AskTargetSpec>,
-            String,
-            String,
-            String,
-            String,
-            String,
-        ),
-    {
+        mut relock: Option<Relock<'_>>,
+    ) -> Result<Settled> {
         let deadline = Instant::now() + ASK_TIMEOUT;
         let mut stopping = self.stopping.subscribe();
         loop {
             if let Some(settled) = rx.borrow_and_update().clone() {
                 return Ok(settled);
             }
-            if let Some((unlocked_rx, seen_unlock, unique_refs, key, build_fanout)) =
-                unlock_ctx.as_mut()
-            {
-                let current_unlock = *unlocked_rx.borrow_and_update();
-                if self.ask.is_locked_start(id) && current_unlock != **seen_unlock {
-                    **seen_unlock = current_unlock;
-                    match self.inspect_broker_refs(unique_refs) {
-                        Ok(info) => {
-                            if self.ask.take_unlock_refresh(id, Some(info.pairs.clone())) {
-                                let allowed = if info.auto_approved {
-                                    Some(Outcome::AutoApproved)
-                                } else if self.ask.has_live_lease(
-                                    key,
-                                    info.session_epoch,
-                                    &info.canonical_targets,
-                                    Instant::now(),
-                                ) {
-                                    Some(Outcome::Decided(AskDecision::AllowOnce))
-                                } else {
-                                    None
-                                };
-                                match allowed {
-                                    Some(outcome) => self.settle_ask(id, outcome),
-                                    None => {
-                                        let (p, vh, sp, dst, car, cmd, cal, pur) =
-                                            build_fanout(&info);
-                                        self.watchers.send_ask(p);
-                                        let _ = self
-                                            .fanout_ask(id, vh, sp, &dst, &car, &cmd, &cal, &pur)
-                                            .await;
-                                    }
-                                }
-                            }
-                        }
-                        Err(e) if crate::client::code(&e) == Some(ErrorCode::Locked) => {}
-                        Err(e) => {
-                            self.settle_ask(id, Outcome::Cancelled);
-                            return Err(e);
-                        }
-                    }
+            let waiting_unlock = relock.is_some() && self.ask.is_locked_start(id);
+            if waiting_unlock && let Some(r) = relock.as_mut() {
+                let current = *r.unlocked.borrow_and_update();
+                if current != r.seen {
+                    r.seen = current;
+                    self.replan_unlocked(id, r).await?;
                     continue;
                 }
             }
-
-            let check_unlock = unlock_ctx.is_some() && self.ask.is_locked_start(id);
             tokio::select! {
                 res = rx.changed() => {
                     if res.is_err() {
@@ -359,11 +252,11 @@ impl Daemon {
                     }
                 }
                 res = async {
-                    match unlock_ctx.as_mut() {
-                        Some((u, _, _, _, _)) => u.changed().await,
+                    match relock.as_mut() {
+                        Some(r) => r.unlocked.changed().await,
                         None => std::future::pending().await,
                     }
-                }, if check_unlock => {
+                }, if waiting_unlock => {
                     if res.is_err() {
                         return Ok(Settled::CANCELLED);
                     }
@@ -381,46 +274,89 @@ impl Daemon {
         }
     }
 
-    /// Shared post-wait handler for remote grants (re-verifying session epoch &
-    /// active membership before delivery and remapping exact waiter ref order),
-    /// explicit `Deny` cooldowns, and cancellations.
-    pub(super) fn finish_remote_or_denied(
+    /// The vault unlocked under a locked-start ask: settle it from a lease or
+    /// auto-approve vault, or show the resolved card and fan it out.
+    async fn replan_unlocked(self: &Arc<Self>, id: &str, r: &Relock<'_>) -> Result<()> {
+        let info = match self.inspect_broker_refs(r.refs) {
+            Ok(info) => info,
+            Err(e) if crate::client::code(&e) == Some(ErrorCode::Locked) => return Ok(()),
+            Err(e) => {
+                self.settle_ask(id, Outcome::Cancelled);
+                return Err(e);
+            }
+        };
+        if !self.ask.take_unlock_refresh(id, Some(info.pairs.clone())) {
+            return Ok(());
+        }
+        if info.auto_approved {
+            self.settle_ask(id, Outcome::AutoApproved);
+        } else if self.ask.has_live_lease(
+            r.key,
+            info.session_epoch,
+            &info.canonical_targets,
+            Instant::now(),
+        ) {
+            self.settle_ask(id, Outcome::Decided(AskDecision::AllowOnce));
+        } else {
+            self.watchers.send_ask(r.card.exact(&info));
+            self.fanout_ask(id, info.vault_hint, r.fanout).await;
+        }
+        Ok(())
+    }
+
+    /// Ends a local ask: delivers a remote grant (re-verifying session epoch and
+    /// active membership, in the waiter's exact ref order), applies an explicit
+    /// `Deny`'s cooldown, or resolves the locally approved targets with
+    /// `resolve` and records a 15m lease.
+    pub(super) fn finish_local(
         &self,
         settled: &Settled,
-        key: &AskKey,
+        key: AskKey,
         scope: &str,
         ordered_refs: Option<&[Reference]>,
-    ) -> Result<Option<Reply>> {
+        resolve: impl FnOnce(&Settled) -> Result<ResolvedBroker>,
+    ) -> Result<Reply> {
         if let Some(remote) = &settled.remote_granted {
             let (secrets, lease_targets) = self.deliver_remote_grant(remote, ordered_refs)?;
             if remote.lease && !lease_targets.is_empty() {
-                self.ask.grant_lease(
-                    key.clone(),
-                    remote.session_epoch,
-                    lease_targets,
-                    Instant::now(),
-                );
+                self.ask
+                    .grant_lease(key, remote.session_epoch, lease_targets, Instant::now());
             }
-            return Ok(Some(Reply::Asked {
+            return Ok(Reply::Asked {
                 secrets,
                 auto_approved: false,
-            }));
+            });
         }
         match settled.outcome {
             Outcome::Decided(AskDecision::Deny) => {
                 self.ask.note_denied(scope, Instant::now());
-                Err(fail(
+                return Err(fail(
                     ErrorCode::Denied,
                     "request denied (won't re-prompt for this route for 60s)",
-                ))
+                ));
             }
-            Outcome::Decided(AskDecision::Cancel) | Outcome::Cancelled => Err(fail(
-                ErrorCode::Cancelled,
-                "approval cancelled or timed out",
-            )),
+            Outcome::Decided(AskDecision::Cancel) | Outcome::Cancelled => {
+                return Err(fail(
+                    ErrorCode::Cancelled,
+                    "approval cancelled or timed out",
+                ));
+            }
             Outcome::AutoApproved
-            | Outcome::Decided(AskDecision::AllowOnce | AskDecision::AllowSession) => Ok(None),
+            | Outcome::Decided(AskDecision::AllowOnce | AskDecision::AllowSession) => {}
         }
+        let fresh = resolve(settled)?;
+        if settled.outcome == Outcome::Decided(AskDecision::AllowSession) {
+            self.ask.grant_lease(
+                key,
+                fresh.session_epoch,
+                fresh.canonical_targets,
+                Instant::now(),
+            );
+        }
+        Ok(Reply::Asked {
+            secrets: fresh.secrets,
+            auto_approved: settled.outcome == Outcome::AutoApproved,
+        })
     }
 
     fn deliver_remote_grant(

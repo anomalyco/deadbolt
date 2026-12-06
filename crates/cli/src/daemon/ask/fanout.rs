@@ -1,33 +1,35 @@
 //! Cross-device approval fan-out (`deadbolt/approve/1` P2P + `<vault>/a/...`
-//! blind mailbox), incoming remote request handling with mandatory Touch ID UV
-//! on `Allow`, signed remote `Deny`, ordered cancellation before cleanup, and
-//! atomic active-membership verification.
+//! blind mailbox), signed withdrawal on settle, and verification of incoming
+//! responses against active membership and this device's copy of each item.
 use deadbolt_core::{
     DeviceId, ItemId,
     approve::{
-        ApprovalRequest, DEFAULT_TTL_SECS, DecisionPayload, SignedResponse, SignedWithdraw,
-        VERSION, WithdrawReason, new_request_id, sanitize_untrusted_text,
+        ApprovalRequest, ApprovedGrant, DEFAULT_TTL_SECS, DecisionPayload, MAX_CALLER_BYTES,
+        SignedResponse, SignedWithdraw, VERSION, WithdrawReason, new_request_id,
     },
 };
 use deadbolt_net::approve::{ApprovalMessage, IncomingApproval};
+use subtle::ConstantTimeEq;
 
+use super::remote_box::Planes;
 use super::*;
 use crate::daemon::short_id;
 use crate::protocol::{ActivityEntry, ActivityItem, Outcome as ActivityOutcome, Secret, Tier};
 
 const RETIRE_CLEANUP_TIMEOUT: Duration = Duration::from_secs(2);
 
+type Session = super::super::session::Session;
+
 impl Daemon {
     pub(super) fn has_cross_device_peers(&self, only: Option<VaultId>) -> bool {
         let has_p2p = self
             .with(|s| {
-                let peers_exist = match only {
+                Ok(match only {
                     Some(vid) => s
                         .held_vault(&vid)
                         .is_ok_and(|v| v.is_member(&s.id) && v.members().any(|m| m != s.id)),
                     None => !s.active_approval_nets().is_empty(),
-                };
-                Ok(peers_exist)
+                })
             })
             .unwrap_or(false);
         has_p2p
@@ -36,26 +38,20 @@ impl Daemon {
                 .is_ok_and(|boxes| !boxes.is_empty())
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "outbound request binds vault hint, target specs and canonical display fields"
-    )]
+    /// Signs `fanout` as a request to every other active member (scoped to
+    /// `vault_hint` when set) and publishes it on both planes. False when there
+    /// is nobody to ask or the ask `id` is gone.
     pub(super) async fn fanout_ask(
         self: &Arc<Self>,
         id: &str,
         vault_hint: Option<VaultId>,
-        specs: Vec<AskTargetSpec>,
-        destination: &str,
-        carried: &str,
-        command: &str,
-        caller: &str,
-        purpose: &str,
+        fanout: &Fanout,
     ) -> bool {
-        if specs.is_empty() || specs.len() > MAX_SPECS {
+        if fanout.specs.is_empty() || fanout.specs.len() > MAX_SPECS {
             return false;
         }
-        let Ok((node, signed, kem_sk, peers, origin_epoch)) = self.with(|s| {
-            let member_ids: Vec<DeviceId> = match vault_hint {
+        let Ok((planes, signed, kem_sk, origin_epoch)) = self.with(|s| {
+            let member_ids: HashSet<DeviceId> = match vault_hint {
                 Some(vid) => {
                     let v = s.held_vault(&vid)?;
                     if !v.is_member(&s.id) {
@@ -68,249 +64,126 @@ impl Daemon {
                     .values()
                     .filter(|v| v.is_member(&s.id))
                     .flat_map(|v| v.members().filter(|m| *m != s.id))
-                    .collect::<HashSet<_>>()
-                    .into_iter()
                     .collect(),
             };
-            let peers: Vec<PeerAddr> = member_ids.iter().filter_map(|id| s.addr_of(id)).collect();
+            let peers = member_ids.iter().filter_map(|id| s.addr_of(id)).collect();
             let kem_sk = v2::KemSecret::generate()?;
             let now_ms = s.wall_clock().as_millis() as u64;
-            let req_id = new_request_id(now_ms)?;
             let issued_unix = now_ms / 1000;
             let request = ApprovalRequest {
                 version: VERSION,
-                req_id,
+                req_id: new_request_id(now_ms)?,
                 vault_hint,
-                specs,
-                destination: destination.to_string(),
-                carried: sanitize_untrusted_text(carried, 256),
-                command: sanitize_untrusted_text(command, 4096),
-                caller: clean_text(caller, 256, "agent"),
-                purpose: sanitize_untrusted_text(purpose, 1024),
+                specs: fanout.specs.clone(),
+                destination: fanout.destination.clone(),
+                carried: wire_text(
+                    &fanout.carried,
+                    deadbolt_core::approve::MAX_CARRIED_BYTES,
+                    "",
+                ),
+                command: wire_text(&fanout.command, MAX_COMMAND_BYTES, ""),
+                caller: wire_text(&fanout.caller, MAX_CALLER_BYTES, "agent"),
+                purpose: wire_text(&fanout.purpose, MAX_PURPOSE_BYTES, ""),
                 origin_device: s.id,
                 req_kem_pk: *kem_sk.public_key().as_bytes(),
                 issued_unix,
                 expires_unix: issued_unix + DEFAULT_TTL_SECS,
             };
-            let signed = request.sign(s.keys().sign_key())?;
-            Ok::<_, anyhow::Error>((s.node.clone(), signed, kem_sk, peers, s.epoch))
+            let signed = request.sign(s.keys().sign_key()).inspect_err(|error| {
+                tracing::warn!(%error, "could not sign a cross-device approval request");
+            })?;
+            Ok::<_, anyhow::Error>((
+                Planes::in_session(s, peers, vault_hint),
+                signed,
+                kem_sk,
+                s.epoch,
+            ))
         }) else {
             return false;
         };
-        let mailboxes = self.approval_mailboxes(vault_hint).unwrap_or_default();
-        if peers.is_empty() && mailboxes.is_empty() {
+        if planes.is_empty() {
             return false;
         }
 
         let req_hash = signed.request.request_hash();
         let cancel = CancelSignal::new();
+        let peers = planes.peers().to_vec();
+        // The task waits for `start` so nothing is published unless the flight
+        // attaches; cancelling drops the publish future, aborting in-flight writes.
         let (start_tx, start_rx) = tokio::sync::oneshot::channel::<()>();
         let task_cancel = cancel.clone();
         let task_signed = signed.clone();
-        let task_peers = peers.clone();
         let handle = tokio::spawn(async move {
             tokio::select! {
+                biased;
                 () = task_cancel.cancelled() => return,
-                res = start_rx => {
-                    if res.is_err() || task_cancel.is_cancelled() {
-                        return;
-                    }
-                }
+                res = start_rx => if res.is_err() { return },
             }
-            let mut tasks = tokio::task::JoinSet::new();
-            for peer in task_peers {
-                if task_cancel.is_cancelled() {
-                    break;
-                }
-                let node = node.clone();
-                let signed = task_signed.clone();
-                let child_cancel = task_cancel.clone();
-                tasks.spawn(async move {
-                    if child_cancel.is_cancelled() {
-                        return;
-                    }
-                    tokio::select! {
-                        () = child_cancel.cancelled() => {}
-                        res = node.push_approval_request(peer, &signed) => {
-                            if let Err(error) = res {
-                                tracing::debug!(%error, "p2p approval push failed");
-                            }
-                        }
-                    }
-                });
-            }
-            for m in mailboxes {
-                if task_cancel.is_cancelled() {
-                    break;
-                }
-                let signed = task_signed.clone();
-                let child_cancel = task_cancel.clone();
-                tasks.spawn(async move {
-                    if child_cancel.is_cancelled() {
-                        return;
-                    }
-                    tokio::select! {
-                        () = child_cancel.cancelled() => {}
-                        res = m.publish(&signed) => {
-                            if let Err(error) = res {
-                                tracing::debug!(%error, "mailbox approval publish failed");
-                            }
-                        }
-                    }
-                });
-            }
-            loop {
-                tokio::select! {
-                    () = task_cancel.cancelled() => {
-                        tasks.abort_all();
-                        while tasks.join_next().await.is_some() {}
-                        break;
-                    }
-                    next = tasks.join_next() => {
-                        if next.is_none() {
-                            break;
-                        }
-                    }
-                }
+            tokio::select! {
+                biased;
+                () = task_cancel.cancelled() => {}
+                () = planes.publish(&task_signed) => {}
             }
         });
-
-        let publish_task = Arc::new(Mutex::new(Some(handle)));
         let meta = OutFlightMeta {
             signed,
             req_hash,
             peers,
             expires_at: Instant::now() + ASK_TIMEOUT,
             cancel: cancel.clone(),
-            publish_task,
+            publish_task: Arc::new(Mutex::new(Some(handle))),
         };
-        let cancel_drain = meta.clone();
-        if !self.ask.attach_flight(
-            id,
-            OutFlight {
-                meta,
-                origin_epoch,
-                kem_sk,
-            },
-        ) {
-            cancel.cancel();
+        let drain = meta.clone();
+        let flight = OutFlight {
+            meta,
+            origin_epoch,
+            kem_sk,
+        };
+        if !self.ask.attach_flight(id, flight) {
             drop(start_tx);
-            abort_and_drain_publish(&cancel_drain).await;
+            abort_and_drain_publish(&drain).await;
             return false;
         }
         start_tx.send(()).ok();
         true
     }
 
-    pub(super) fn retire_flight(self: &Arc<Self>, meta: OutFlightMeta, reason: WithdrawReason) {
+    /// Cancels a settled flight's publishing, then withdraws it on both planes
+    /// in the background.
+    pub(super) fn retire_flight(&self, meta: OutFlightMeta, reason: WithdrawReason) {
         meta.cancel.cancel();
         let prepared = self
-            .with(|s| {
-                let w = SignedWithdraw::sign(&meta.signed.request, reason, s.keys().sign_key())?;
-                let boxes = Self::approval_mailboxes_in(s, meta.signed.request.vault_hint)
-                    .unwrap_or_default();
-                Ok::<_, anyhow::Error>((s.node.clone(), w, boxes))
-            })
-            .ok();
-        tokio::spawn(async move {
-            abort_and_drain_publish(&meta).await;
-            if let Some((node, withdraw, mailboxes)) = prepared {
-                let req_id = meta.signed.request.req_id;
-                drop(
-                    node.broadcast_approval_withdraw(&meta.peers, &withdraw)
-                        .await,
-                );
-                for m in &mailboxes {
-                    m.cleanup(req_id).await;
-                }
-            }
-        });
+            .with(|s| Ok(withdrawal_in(s, &meta, reason)))
+            .ok()
+            .flatten();
+        tokio::spawn(retire(meta, prepared, None));
     }
 
     /// Retires active prompts during lock BEFORE `session.node.shutdown()` so
     /// in-flight `.q` writes are aborted first and peers/mailboxes get withdrawn.
-    pub(in crate::daemon) async fn retire_asks_on_lock(
-        &self,
-        session: Option<&super::super::session::Session>,
-    ) {
-        let Some((id, maybe_meta)) = self.ask.take_for_lock() else {
+    pub(in crate::daemon) async fn retire_asks_on_lock(&self, session: Option<&Session>) {
+        let Some((id, meta)) = self.ask.take_all(true) else {
             return;
         };
         self.watchers.clear_ask(id);
-        if let Some(meta) = maybe_meta {
-            self.retire_flight_inline(session, meta).await;
+        if let Some(meta) = meta {
+            let prepared = session.and_then(|s| withdrawal_in(s, &meta, WithdrawReason::Cancelled));
+            retire(meta, prepared, Some(RETIRE_CLEANUP_TIMEOUT)).await;
         }
     }
 
     pub(in crate::daemon) async fn retire_asks_for_shutdown(&self) {
-        let Some((id, maybe_meta)) = self.ask.take_for_shutdown() else {
+        let Some((id, meta)) = self.ask.take_all(false) else {
             return;
         };
         self.watchers.clear_ask(id);
-        if let Some(meta) = maybe_meta {
-            meta.cancel.cancel();
+        if let Some(meta) = meta {
             let prepared = self
-                .with(|s| {
-                    let w = SignedWithdraw::sign(
-                        &meta.signed.request,
-                        WithdrawReason::Cancelled,
-                        s.keys().sign_key(),
-                    )?;
-                    let boxes = Self::approval_mailboxes_in(s, meta.signed.request.vault_hint)
-                        .unwrap_or_default();
-                    Ok::<_, anyhow::Error>((s.node.clone(), w, boxes))
-                })
-                .ok();
-            abort_and_drain_publish(&meta).await;
-            if let Some((node, withdraw, boxes)) = prepared {
-                let req_id = meta.signed.request.req_id;
-                drop(
-                    tokio::time::timeout(RETIRE_CLEANUP_TIMEOUT, async {
-                        drop(
-                            node.broadcast_approval_withdraw(&meta.peers, &withdraw)
-                                .await,
-                        );
-                        for m in &boxes {
-                            m.cleanup(req_id).await;
-                        }
-                    })
-                    .await,
-                );
-            }
+                .with(|s| Ok(withdrawal_in(s, &meta, WithdrawReason::Cancelled)))
+                .ok()
+                .flatten();
+            retire(meta, prepared, Some(RETIRE_CLEANUP_TIMEOUT)).await;
         }
-    }
-
-    async fn retire_flight_inline(
-        &self,
-        session: Option<&super::super::session::Session>,
-        meta: OutFlightMeta,
-    ) {
-        meta.cancel.cancel();
-        abort_and_drain_publish(&meta).await;
-        let Some(s) = session else { return };
-        let Ok(withdraw) = SignedWithdraw::sign(
-            &meta.signed.request,
-            WithdrawReason::Cancelled,
-            s.keys().sign_key(),
-        ) else {
-            return;
-        };
-        let boxes =
-            Self::approval_mailboxes_in(s, meta.signed.request.vault_hint).unwrap_or_default();
-        let node = s.node.clone();
-        let req_id = meta.signed.request.req_id;
-        drop(
-            tokio::time::timeout(RETIRE_CLEANUP_TIMEOUT, async move {
-                drop(
-                    node.broadcast_approval_withdraw(&meta.peers, &withdraw)
-                        .await,
-                );
-                for m in &boxes {
-                    m.cleanup(req_id).await;
-                }
-            })
-            .await,
-        );
     }
 
     pub(super) async fn handle_net_approval(self: &Arc<Self>, incoming: IncomingApproval) {
@@ -338,181 +211,57 @@ impl Daemon {
         let settled = self
             .with(|s| {
                 let now = s.now();
-                let wall = crate::config::wall_clock();
                 let approver = response.response.approver_device;
                 if approver == s.id {
                     bail!("self-approval rejected");
                 }
                 let info = s.device_info(&approver, &HashSet::new());
-                let approver_name = clean_text(
-                    info.name.as_deref().unwrap_or(""),
-                    48,
-                    &short_id(approver),
-                );
-
-                Ok(self.ask.try_settle_flight(s.epoch, &req_hash, |meta, kem_sk, expected| {
-                    let req = &meta.signed.request;
-                    let payload = response.open(req, kem_sk, now)?;
-                    match payload {
-                        DecisionPayload::Deny => {
-                            let is_member = s.vaults.values().any(|v| {
-                                v.is_member(&s.id)
-                                    && v.is_member(&approver)
-                                    && req.vault_hint.is_none_or(|vh| vh == v.id())
-                            });
-                            if !is_member {
-                                bail!("approver is not an active vault member");
-                            }
-                            Ok((Outcome::Decided(AskDecision::Deny), None, None))
-                        }
-                        DecisionPayload::Allow { lease, grants } => {
-                            let mut items = Vec::with_capacity(grants.len());
-                            for (idx, (spec, grant)) in req.specs.iter().zip(grants).enumerate() {
-                                let v = s.held_vault(&grant.vault)?;
-                                if !v.is_member(&s.id) || !v.is_member(&approver) {
-                                    bail!("approver is not an active member of granted vault");
-                                }
-                                if grant.secret.is_empty() || grant.field == "private-key" {
-                                    bail!("forbidden or empty granted field");
-                                }
-                                let local_present =
-                                    v.item_without_files(&grant.item).is_some() || expected.is_some();
-                                let (spec_ref, secret, target) = match spec {
-                                    AskTargetSpec::Exact { vault, item, field } => {
-                                        let orig_ref = Reference {
-                                            vault: vault.clone(),
-                                            item: item.clone(),
-                                            field: field.clone(),
-                                        };
-                                        if &grant.field != field {
-                                            bail!("granted field mismatch");
-                                        }
-                                        if let Some(vs) = vault
-                                            && s.resolve(Some(vs))? != grant.vault
-                                        {
-                                            bail!("granted vault mismatch");
-                                        }
-                                        if local_present {
-                                            let found = find(s, &orig_ref, wall)?;
-                                            if found.file
-                                                || s.resolve(Some(&found.vault))? != grant.vault
-                                                || found.item != grant.item.to_string()
-                                                || found.field != grant.field
-                                                || found.value.expose() != grant.secret.as_str()
-                                            {
-                                                bail!("local exact item mismatch or file field");
-                                            }
-                                            let tgt = ResolvedTarget {
-                                                vault: grant.vault,
-                                                item_id: found.item.clone(),
-                                                field: found.field.clone(),
-                                            };
-                                            if let Some(exp) = expected {
-                                                let Some((er, et)) = exp.get(idx) else {
-                                                    bail!("expected target count mismatch");
-                                                };
-                                                if er != &orig_ref || et != &tgt {
-                                                    bail!("item changed while waiting for approval");
-                                                }
-                                            }
-                                            (Some(orig_ref), found, tgt)
-                                        } else {
-                                            // Unsynced exact item: fail closed unless the exact spec
-                                            // carried a full verifiable ItemId matching grant.item!
-                                            if ItemId::from_hex(item) != Some(grant.item) {
-                                                bail!("unverifiable remote item title; full item id required when unsynced");
-                                            }
-                                            let vault_name = v.name().to_string();
-                                            let item_str = grant.item.to_string();
-                                            let title = clean_text(&grant.title, 80, "credential");
-                                            let tgt = ResolvedTarget {
-                                                vault: grant.vault,
-                                                item_id: item_str.clone(),
-                                                field: grant.field.clone(),
-                                            };
-                                            let sec = ResolvedSecret {
-                                                vault: vault_name,
-                                                item: item_str,
-                                                title,
-                                                field: grant.field,
-                                                value: Secret::from(grant.secret),
-                                                file: false,
-                                            };
-                                            (Some(orig_ref), sec, tgt)
-                                        }
-                                    }
-                                    AskTargetSpec::Fuzzy { field_hint, .. } => {
-                                        if let Some(fh) = field_hint
-                                            && !grant.field.eq_ignore_ascii_case(fh)
-                                        {
-                                            bail!("fuzzy field hint mismatch");
-                                        }
-                                        if v.item_without_files(&grant.item).is_some() {
-                                            let id_ref = Reference {
-                                                vault: Some(grant.vault.to_string()),
-                                                item: grant.item.to_string(),
-                                                field: grant.field.clone(),
-                                            };
-                                            let found = find(s, &id_ref, wall)?;
-                                            if found.file
-                                                || found.value.expose() != grant.secret.as_str()
-                                            {
-                                                bail!("local fuzzy item invalid or file");
-                                            }
-                                            let tgt = ResolvedTarget {
-                                                vault: grant.vault,
-                                                item_id: found.item.clone(),
-                                                field: found.field.clone(),
-                                            };
-                                            (None, found, tgt)
-                                        } else {
-                                            let vault_name = v.name().to_string();
-                                            let item_str = grant.item.to_string();
-                                            let title = clean_text(&grant.title, 80, "credential");
-                                            let tgt = ResolvedTarget {
-                                                vault: grant.vault,
-                                                item_id: item_str.clone(),
-                                                field: grant.field.clone(),
-                                            };
-                                            let sec = ResolvedSecret {
-                                                vault: vault_name,
-                                                item: item_str,
-                                                title,
-                                                field: grant.field,
-                                                value: Secret::from(grant.secret),
-                                                file: false,
-                                            };
-                                            (None, sec, tgt)
-                                        }
-                                    }
-                                };
-                                items.push(RemoteGrantItem {
-                                    vault_id: grant.vault,
-                                    spec_ref,
-                                    secret,
-                                    target,
+                let approver_name =
+                    clean_text(info.name.as_deref().unwrap_or(""), 48, &short_id(approver));
+                Ok(self
+                    .ask
+                    .try_settle_flight(s.epoch, &req_hash, |meta, kem_sk, expected| {
+                        let req = &meta.signed.request;
+                        match response.open(req, kem_sk, now)? {
+                            DecisionPayload::Deny => {
+                                let is_member = s.vaults.values().any(|v| {
+                                    v.is_member(&s.id)
+                                        && v.is_member(&approver)
+                                        && req.vault_hint.is_none_or(|vh| vh == v.id())
                                 });
+                                if !is_member {
+                                    bail!("approver is not an active vault member");
+                                }
+                                Ok((Outcome::Decided(AskDecision::Deny), None, None))
                             }
-                            let outcome = if lease {
-                                Outcome::Decided(AskDecision::AllowSession)
-                            } else {
-                                Outcome::Decided(AskDecision::AllowOnce)
-                            };
-                            let log_summary: Vec<ResolvedSecret> =
-                                items.iter().map(|i| i.secret.clone()).collect();
-                            Ok((
-                                outcome,
-                                Some(RemoteGranted {
+                            DecisionPayload::Allow { lease, grants } => {
+                                let mut items = Vec::with_capacity(grants.len());
+                                for (idx, (spec, grant)) in req.specs.iter().zip(grants).enumerate()
+                                {
+                                    let exp = expected.map(|e| e.get(idx));
+                                    items.push(open_grant(s, approver, spec, grant, exp)?);
+                                }
+                                let outcome = Outcome::Decided(if lease {
+                                    AskDecision::AllowSession
+                                } else {
+                                    AskDecision::AllowOnce
+                                });
+                                let log: Vec<ResolvedSecret> =
+                                    items.iter().map(|i| i.secret.clone()).collect();
+                                let granted = RemoteGranted {
                                     approver,
                                     items,
                                     session_epoch: s.epoch,
                                     lease,
-                                }),
-                                Some((approver_name, req.destination.clone(), log_summary)),
-                            ))
+                                };
+                                Ok((
+                                    outcome,
+                                    Some(granted),
+                                    Some((approver_name, req.destination.clone(), log)),
+                                ))
+                            }
                         }
-                    }
-                }))
+                    }))
             })
             .ok()
             .flatten();
@@ -523,18 +272,20 @@ impl Daemon {
         self.watchers.clear_ask(id);
         self.retire_flight(retired_meta, WithdrawReason::Settled);
         if let Some((approver_name, dest, secrets)) = maybe_log {
-            let mut items = Vec::new();
             let mut fields = Vec::new();
-            for sec in &secrets {
-                items.push(ActivityItem {
-                    vault: Some(sec.vault.clone()),
-                    id: Some(sec.item.clone()),
-                    title: format!("{} · {dest}", sec.title),
-                });
-                if !fields.contains(&sec.field) {
-                    fields.push(sec.field.clone());
-                }
-            }
+            let items = secrets
+                .iter()
+                .map(|sec| {
+                    if !fields.contains(&sec.field) {
+                        fields.push(sec.field.clone());
+                    }
+                    ActivityItem {
+                        vault: Some(sec.vault.clone()),
+                        id: Some(sec.item.clone()),
+                        title: format!("{} · {dest}", sec.title),
+                    }
+                })
+                .collect();
             self.record(ActivityEntry {
                 id: 0,
                 time: super::super::session::now(),
@@ -547,6 +298,161 @@ impl Daemon {
                 more: 0,
             });
         }
+    }
+}
+
+/// Checks one grant against its spec, active membership of both devices, and
+/// this device's copy of the item when it has one. `expected` is `Some` for
+/// an exact ask whose card named targets (`Some(None)` is a count mismatch).
+fn open_grant(
+    s: &Session,
+    approver: DeviceId,
+    spec: &AskTargetSpec,
+    grant: ApprovedGrant,
+    expected: Option<Option<&(Reference, ResolvedTarget)>>,
+) -> Result<RemoteGrantItem> {
+    let v = s.held_vault(&grant.vault)?;
+    if !v.is_member(&s.id) || !v.is_member(&approver) {
+        bail!("approver is not an active member of granted vault");
+    }
+    if grant.secret.is_empty() || grant.field == "private-key" {
+        bail!("forbidden or empty granted field");
+    }
+    let synced = v.item_without_files(&grant.item).is_some();
+    // The local lookup to compare against, if any, and the waiter's reference.
+    let (lookup, spec_ref) = match spec {
+        AskTargetSpec::Exact { vault, item, field } => {
+            if &grant.field != field {
+                bail!("granted field mismatch");
+            }
+            if let Some(vs) = vault
+                && s.resolve(Some(vs))? != grant.vault
+            {
+                bail!("granted vault mismatch");
+            }
+            let r = Reference {
+                vault: vault.clone(),
+                item: item.clone(),
+                field: field.clone(),
+            };
+            // Unsynced exact item: fail closed unless the spec named the full ItemId.
+            if !synced && expected.is_none() && ItemId::from_hex(item) != Some(grant.item) {
+                bail!("unverifiable remote item title; full item id required when unsynced");
+            }
+            ((synced || expected.is_some()).then(|| r.clone()), Some(r))
+        }
+        AskTargetSpec::Fuzzy { field_hint, .. } => {
+            if let Some(fh) = field_hint
+                && !grant.field.eq_ignore_ascii_case(fh)
+            {
+                bail!("fuzzy field hint mismatch");
+            }
+            let r = Reference {
+                vault: Some(grant.vault.to_string()),
+                item: grant.item.to_string(),
+                field: grant.field.clone(),
+            };
+            (synced.then_some(r), None)
+        }
+    };
+    let Some(lookup) = lookup else {
+        let (secret, target) = unsynced_secret(v.name(), grant);
+        return Ok(RemoteGrantItem {
+            vault_id: target.vault,
+            spec_ref,
+            secret,
+            target,
+        });
+    };
+    let found = find(s, &lookup, crate::config::wall_clock())?;
+    if found.file
+        || s.resolve(Some(&found.vault))? != grant.vault
+        || found.item != grant.item.to_string()
+        || found.field != grant.field
+    {
+        bail!("local item mismatch or file field");
+    }
+    if !bool::from(
+        found
+            .value
+            .expose()
+            .as_bytes()
+            .ct_eq(grant.secret.as_bytes()),
+    ) {
+        tracing::warn!(
+            item = %short_id_str(&found.item),
+            "approved secret differs from this device's copy; refusing it until the vault syncs"
+        );
+        bail!("approved secret differs from the local copy");
+    }
+    let target = ResolvedTarget {
+        vault: grant.vault,
+        item_id: found.item.clone(),
+        field: found.field.clone(),
+    };
+    if let (Some(exp), Some(r)) = (expected, &spec_ref) {
+        let Some((er, et)) = exp else {
+            bail!("expected target count mismatch");
+        };
+        if er != r || et != &target {
+            bail!("item changed while waiting for approval");
+        }
+    }
+    Ok(RemoteGrantItem {
+        vault_id: grant.vault,
+        spec_ref,
+        secret: found,
+        target,
+    })
+}
+
+/// A grant for an item this device hasn't synced: trusted as far as the
+/// approver's signature and active membership, which the caller checked.
+fn unsynced_secret(vault_name: &str, grant: ApprovedGrant) -> (ResolvedSecret, ResolvedTarget) {
+    let item = grant.item.to_string();
+    let target = ResolvedTarget {
+        vault: grant.vault,
+        item_id: item.clone(),
+        field: grant.field.clone(),
+    };
+    let secret = ResolvedSecret {
+        vault: vault_name.to_string(),
+        item,
+        title: clean_text(&grant.title, 80, "credential"),
+        field: grant.field,
+        value: Secret::from(grant.secret),
+        file: false,
+    };
+    (secret, target)
+}
+
+fn short_id_str(item: &str) -> &str {
+    &item[..item.len().min(8)]
+}
+
+/// The planes and signed withdrawal that retire `meta`'s request.
+fn withdrawal_in(
+    s: &Session,
+    meta: &OutFlightMeta,
+    reason: WithdrawReason,
+) -> Option<(Planes, SignedWithdraw)> {
+    let request = &meta.signed.request;
+    let withdraw = SignedWithdraw::sign(request, reason, s.keys().sign_key()).ok()?;
+    let planes = Planes::in_session(s, meta.peers.clone(), request.vault_hint);
+    Some((planes, withdraw))
+}
+
+/// Stops publishing, then withdraws on both planes (bounded by `cap`).
+async fn retire(
+    meta: OutFlightMeta,
+    prepared: Option<(Planes, SignedWithdraw)>,
+    cap: Option<Duration>,
+) {
+    abort_and_drain_publish(&meta).await;
+    if let Some((planes, withdraw)) = prepared {
+        planes
+            .withdraw(&withdraw, meta.signed.request.req_id, cap)
+            .await;
     }
 }
 

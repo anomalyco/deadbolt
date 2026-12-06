@@ -15,6 +15,14 @@ fn test_daemon(dir: &Path) -> Arc<Daemon> {
     Daemon::new(super::super::tests::test_paths(dir), true, KDF)
 }
 
+/// How many callers wait on the open local ask, if one is open.
+fn waiters(daemon: &Arc<Daemon>) -> Option<usize> {
+    match lock(&daemon.ask.state).active.as_ref()? {
+        Active::Local(a) => Some(a.waiters),
+        Active::Incoming(_) => None,
+    }
+}
+
 fn wire(command: Command) -> Vec<u8> {
     let mut line = serde_json::to_vec(&Request {
         v: PROTOCOL_VERSION,
@@ -555,7 +563,7 @@ async fn coalesced_waiters_all_refuse_an_item_swapped_under_the_card() {
     let ask2 = ask(&daemon);
     // Both wait on the one locked card before the vault opens.
     tokio::time::timeout(Duration::from_secs(5), async {
-        while lock(&daemon.ask.state).active.as_ref().map(|a| a.waiters) != Some(2) {
+        while waiters(&daemon) != Some(2) {
             tokio::time::sleep(Duration::from_millis(2)).await;
         }
     })
@@ -658,9 +666,7 @@ async fn a_headless_touch_id_answer_settles_every_waiter() {
     };
     let (ask1, ask2) = (ask(), ask());
     tokio::time::timeout(Duration::from_secs(5), async {
-        while !up.load(Ordering::SeqCst)
-            || lock(&daemon.ask.state).active.as_ref().map(|a| a.waiters) != Some(2)
-        {
+        while !up.load(Ordering::SeqCst) || waiters(&daemon) != Some(2) {
             tokio::time::sleep(Duration::from_millis(2)).await;
         }
     })

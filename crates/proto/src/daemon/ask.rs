@@ -41,15 +41,13 @@ pub struct AskPrompt {
     /// Verified device name when incoming from another vault member (`None` for local).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin_device: Option<String>,
-    /// True when answering signs a cross-device `ApprovalResponse`.
+    /// True when answering signs a cross-device `ApprovalResponse`; `Allow`
+    /// then requires interactive Touch ID / user verification.
     #[serde(default)]
     pub remote: bool,
     /// Ranked candidate items for fuzzy prompts (displayed strictly in approval UI).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub candidates: Vec<AskCandidate>,
-    /// True when answering `Allow` requires interactive Touch ID / user verification.
-    #[serde(default)]
-    pub requires_uv: bool,
     /// Best-effort caller breadcrumb from kernel process ancestry (or remote envelope).
     pub caller: String,
     /// Untrusted short purpose string, displayed quoted when non-empty.
@@ -57,10 +55,7 @@ pub struct AskPrompt {
     /// Item title(s) when unlocked, or cleaned item name(s) from the reference
     /// while locked.
     pub service: String,
-    /// Exact field name(s) requested on the item(s), when known.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub fields: Vec<String>,
-    /// Resolved `(item title, field)` entries for exact prompts (up to `MAX_SPECS = 32`).
+    /// Every exact `(item title, field)` the prompt names (up to `MAX_SPECS = 32`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub items: Vec<AskPromptItem>,
     /// Vault name(s), empty while locked.
@@ -94,8 +89,6 @@ pub enum AskDecision {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChosenTarget {
-    /// Index in `AskBroker.matches`.
-    pub spec: usize,
     pub vault: String,
     pub item_id: String,
     pub field: String,
@@ -114,5 +107,4 @@ pub struct AskCandidate {
     pub target: ChosenTarget,
     pub title: String,
     pub vault_name: String,
-    pub query: String,
 }

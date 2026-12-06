@@ -1,11 +1,13 @@
 use super::*;
 
+/// Most answered incoming request hashes remembered for replay refusal.
+const MAX_SEEN_REMOTE: usize = 1024;
+
 pub(super) struct ResolvedBroker {
     pub(super) secrets: Vec<ResolvedSecret>,
     pub(super) pairs: Vec<(Reference, ResolvedTarget)>,
     pub(super) canonical_targets: Vec<ResolvedTarget>,
     pub(super) service: String,
-    pub(super) fields: Vec<String>,
     pub(super) items: Vec<AskPromptItem>,
     pub(super) vault: String,
     pub(super) vault_hint: Option<VaultId>,
@@ -13,89 +15,136 @@ pub(super) struct ResolvedBroker {
     pub(super) session_epoch: u64,
 }
 
-fn take_flight_meta(active: &mut ActiveAsk) -> Option<OutFlightMeta> {
-    let flight = active.out_flight.take()?;
-    flight.meta.cancel.cancel();
-    let meta = flight.meta.clone();
-    drop(flight);
-    Some(meta)
+/// The ask being answered is gone: settled elsewhere, withdrawn, or expired.
+pub(super) fn withdrawn() -> anyhow::Error {
+    fail(ErrorCode::Withdrawn, "approval is no longer pending")
+}
+
+/// A selection must name one of the candidates shown (or nothing, when none were).
+fn check_choice(candidates: &[AskCandidate], chosen: &[ChosenTarget]) -> Result<()> {
+    let ok = match chosen {
+        [] => candidates.is_empty(),
+        [one] => candidates.iter().any(|c| &c.target == one),
+        _ => false,
+    };
+    if !ok {
+        bail!("select a displayed credential");
+    }
+    Ok(())
+}
+
+impl AskState {
+    fn local_mut(&mut self, id: &str) -> Option<&mut LocalAsk> {
+        match self.active.as_mut()? {
+            Active::Local(a) if a.id == id => Some(a),
+            _ => None,
+        }
+    }
+
+    fn incoming_mut(&mut self, id: &str, hash: Option<&[u8; 32]>) -> Option<&mut IncomingAsk> {
+        match self.active.as_mut()? {
+            Active::Incoming(a) if a.id == id && hash.is_none_or(|h| *h == a.remote.req_hash) => {
+                Some(a)
+            }
+            _ => None,
+        }
+    }
+
+    fn take_local(&mut self, id: &str) -> Option<LocalAsk> {
+        self.local_mut(id)?;
+        match self.active.take() {
+            Some(Active::Local(a)) => Some(a),
+            _ => None,
+        }
+    }
+
+    /// Closes the incoming ask, remembering its hash so a replay never reopens it.
+    fn settle_incoming(&mut self, id: &str, hash: Option<&[u8; 32]>) -> bool {
+        if self.incoming_mut(id, hash).is_none() {
+            return false;
+        }
+        let Some(Active::Incoming(a)) = self.active.take() else {
+            return false;
+        };
+        self.remember_seen(a.remote.req_hash, a.remote.signed.request.expires_unix);
+        true
+    }
+
+    /// Drops hashes whose request can no longer verify; at the cap, forgets the
+    /// soonest to expire rather than everything.
+    pub(super) fn remember_seen(&mut self, hash: [u8; 32], expires_unix: u64) {
+        let now = super::super::session::now();
+        self.seen_remote.retain(|_, exp| *exp > now);
+        while self.seen_remote.len() >= MAX_SEEN_REMOTE {
+            let Some(oldest) = self
+                .seen_remote
+                .iter()
+                .min_by_key(|(_, e)| **e)
+                .map(|(h, _)| *h)
+            else {
+                break;
+            };
+            self.seen_remote.remove(&oldest);
+        }
+        self.seen_remote.insert(hash, expires_unix);
+    }
+
+    pub(super) fn was_seen(&self, hash: &[u8; 32]) -> bool {
+        let now = super::super::session::now();
+        self.seen_remote.get(hash).is_some_and(|exp| *exp > now)
+    }
 }
 
 impl AskHub {
     pub(super) fn offer_candidates(&self, id: &str, candidates: Vec<AskCandidate>) {
-        if let Some(active) = lock(&self.state).active.as_mut().filter(|a| a.id == id) {
-            active.candidates = candidates;
+        if let Some(a) = lock(&self.state).local_mut(id) {
+            a.candidates = candidates;
         }
     }
 
     pub(super) fn choose(&self, id: &str, chosen: &[ChosenTarget]) -> Result<()> {
         let mut state = lock(&self.state);
-        let active = state
-            .active
-            .as_mut()
-            .filter(|a| a.id == id)
-            .ok_or_else(|| fail(ErrorCode::Cancelled, "approval is no longer pending"))?;
-        if active.candidates.is_empty() {
-            if !chosen.is_empty() {
-                bail!("unexpected selection");
-            }
-        } else {
-            let spec_count = active
-                .candidates
-                .iter()
-                .map(|c| c.target.spec + 1)
-                .max()
-                .unwrap_or(1);
-            if chosen.len() != spec_count
-                || chosen.iter().enumerate().any(|(i, c)| {
-                    c.spec != i || !active.candidates.iter().any(|cand| &cand.target == c)
-                })
-            {
-                bail!("select a displayed credential");
-            }
-        }
-        active.chosen = chosen.to_vec();
+        let a = state.local_mut(id).ok_or_else(withdrawn)?;
+        check_choice(&a.candidates, chosen)?;
+        a.chosen = chosen.to_vec();
         Ok(())
     }
 
     pub(super) fn attach_flight(&self, id: &str, flight: OutFlight) -> bool {
         let mut state = lock(&self.state);
-        if let Some(active) = state.active.as_mut().filter(|a| a.id == id) {
-            active.out_flight = Some(flight);
-            drop(state);
-            self.mailbox_wake.notify_waiters();
-            return true;
-        }
-        false
+        let Some(a) = state.local_mut(id) else {
+            return false;
+        };
+        a.flight = Some(flight);
+        drop(state);
+        self.mailbox_wake.notify_waiters();
+        true
     }
 
-    /// Public metadata only — never exposes `KemSecret` outside `ActiveAsk`.
+    /// Public metadata only — never exposes `KemSecret` outside `LocalAsk`.
     pub(super) fn active_flight_meta(&self) -> Option<OutFlightMeta> {
-        let state = lock(&self.state);
-        Some(state.active.as_ref()?.out_flight.as_ref()?.meta.clone())
+        match lock(&self.state).active.as_ref()? {
+            Active::Local(a) => Some(a.flight.as_ref()?.meta.clone()),
+            Active::Incoming(_) => None,
+        }
     }
 
     pub(super) fn active_incoming_mailbox(
         &self,
     ) -> Option<(String, [u8; 32], VaultId, SignedRequest)> {
-        let state = lock(&self.state);
-        let active = state.active.as_ref()?;
-        let rem = active.incoming_remote.as_ref()?;
-        Some((
-            active.id.clone(),
-            rem.req_hash,
-            rem.source_mailbox?,
-            rem.signed.clone(),
-        ))
+        match lock(&self.state).active.as_ref()? {
+            Active::Incoming(a) => Some((
+                a.id.clone(),
+                a.remote.req_hash,
+                a.remote.source_mailbox?,
+                a.remote.signed.clone(),
+            )),
+            Active::Local(_) => None,
+        }
     }
 
-    pub(super) fn is_incoming_live(&self, id: &str, req_hash: &[u8; 32]) -> bool {
-        lock(&self.state).active.as_ref().is_some_and(|a| {
-            a.id == id
-                && a.incoming_remote
-                    .as_ref()
-                    .is_some_and(|r| &r.req_hash == req_hash)
-        })
+    pub(super) fn is_incoming(&self, id: &str, hash: Option<&[u8; 32]>) -> bool {
+        lock(&self.state).incoming_mut(id, hash).is_some()
     }
 
     pub(super) fn has_active(&self) -> bool {
@@ -107,54 +156,31 @@ impl AskHub {
         id: String,
         remote: IncomingRemote,
         candidates: Vec<AskCandidate>,
+        expiry: AbortOnDrop,
     ) -> bool {
         let mut state = lock(&self.state);
-        if state.active.is_some() || state.seen_remote.contains(&remote.req_hash) {
+        if state.active.is_some() || state.was_seen(&remote.req_hash) {
             return false;
         }
-        if state.seen_remote.len() >= 1024 {
-            state.seen_remote.clear();
-        }
-        let (tx, rx) = watch::channel(None);
-        state.active = Some(ActiveAsk {
+        state.active = Some(Active::Incoming(IncomingAsk {
             id,
-            key: AskKey {
-                caller: "remote".into(),
-                scope: deadbolt_core::hex(&remote.req_hash),
-            },
-            locked_start: false,
-            expected: remote.expected_targets.clone(),
-            tx,
-            rx,
-            waiters: 1,
+            remote,
             candidates,
-            chosen: Vec::new(),
-            out_flight: None,
-            incoming_remote: Some(remote),
-        });
+            deciding: false,
+            _expiry: expiry,
+        }));
         drop(state);
         self.mailbox_wake.notify_waiters();
         true
     }
 
-    pub(super) fn expire_remote(&self, id: &str, req_hash: &[u8; 32]) -> bool {
-        let mut state = lock(&self.state);
-        let should_clear = state.active.as_ref().is_some_and(|a| {
-            a.id == id
-                && a.incoming_remote
-                    .as_ref()
-                    .is_some_and(|r| &r.req_hash == req_hash)
-        });
-        if should_clear && let Some(active) = state.active.take() {
-            state.seen_remote.insert(*req_hash);
-            active.settle(Outcome::Cancelled, None);
-            return true;
-        }
-        false
+    /// Closes the incoming ask `id` (expired, withdrawn, dismissed or answered).
+    pub(super) fn settle_incoming(&self, id: &str, hash: Option<&[u8; 32]>) -> bool {
+        lock(&self.state).settle_incoming(id, hash)
     }
 
-    /// Marks an incoming remote prompt as deciding (`Allow*` / `Deny`) or locally
-    /// dismisses it on `Cancel` (leaving other devices free to answer).
+    /// Marks an incoming remote prompt as deciding (`Allow*` / `Deny`), or
+    /// dismisses it locally on `Cancel` (leaving other devices free to answer).
     pub(super) fn begin_remote_decide(
         &self,
         id: &str,
@@ -162,90 +188,34 @@ impl AskHub {
         chosen: &[ChosenTarget],
     ) -> Result<Option<(IncomingRemote, Vec<ChosenTarget>)>> {
         let mut state = lock(&self.state);
-        let Some(is_remote) = state
-            .active
-            .as_ref()
-            .filter(|a| a.id == id)
-            .map(|a| a.incoming_remote.is_some())
-        else {
-            return Ok(None);
-        };
-        if !is_remote {
-            return Ok(None);
-        }
         if decision == AskDecision::Cancel {
-            if let Some(active) = state.active.take() {
-                if let Some(rem) = &active.incoming_remote {
-                    state.seen_remote.insert(rem.req_hash);
-                }
-                active.settle(Outcome::Cancelled, None);
-            }
+            state.settle_incoming(id, None);
             return Ok(None);
         }
-        let is_allow = matches!(decision, AskDecision::AllowOnce | AskDecision::AllowSession);
-        drop(state);
-        if is_allow {
-            self.choose(id, chosen)?;
-        }
-        let mut state = lock(&self.state);
-        let active = state
-            .active
-            .as_mut()
-            .filter(|a| a.id == id)
-            .ok_or_else(|| fail(ErrorCode::Cancelled, "approval is no longer pending"))?;
-        let chosen_copy = if is_allow {
-            active.chosen.clone()
-        } else {
-            Vec::new()
-        };
-        let rem = active
-            .incoming_remote
-            .as_mut()
-            .ok_or_else(|| fail(ErrorCode::Cancelled, "approval is no longer pending"))?;
-        if rem.deciding {
+        let a = state.incoming_mut(id, None).ok_or_else(withdrawn)?;
+        if a.deciding {
             return Err(fail(
                 ErrorCode::Busy,
                 "Touch ID verification already in progress",
             ));
         }
-        rem.deciding = true;
-        Ok(Some((rem.clone(), chosen_copy)))
+        let chosen = if matches!(decision, AskDecision::AllowOnce | AskDecision::AllowSession) {
+            check_choice(&a.candidates, chosen)?;
+            chosen.to_vec()
+        } else {
+            Vec::new()
+        };
+        a.deciding = true;
+        Ok(Some((a.remote.clone(), chosen)))
     }
 
     pub(super) fn abort_remote_decide(&self, id: &str, req_hash: &[u8; 32]) -> bool {
         let mut state = lock(&self.state);
-        if let Some(rem) = state
-            .active
-            .as_mut()
-            .filter(|a| a.id == id)
-            .and_then(|a| a.incoming_remote.as_mut())
-            .filter(|r| &r.req_hash == req_hash)
-        {
-            rem.deciding = false;
-            return true;
-        }
-        false
-    }
-
-    pub(super) fn finish_remote_decide(
-        &self,
-        id: &str,
-        req_hash: &[u8; 32],
-        decision: AskDecision,
-    ) -> bool {
-        let mut state = lock(&self.state);
-        if state.active.as_ref().is_some_and(|a| {
-            a.id == id
-                && a.incoming_remote
-                    .as_ref()
-                    .is_some_and(|r| &r.req_hash == req_hash)
-        }) && let Some(active) = state.active.take()
-        {
-            state.seen_remote.insert(*req_hash);
-            active.settle(Outcome::Decided(decision), None);
-            return true;
-        }
-        false
+        let Some(a) = state.incoming_mut(id, Some(req_hash)) else {
+            return false;
+        };
+        a.deciding = false;
+        true
     }
 
     pub(super) fn withdraw_remote(
@@ -253,19 +223,16 @@ impl AskHub {
         withdraw: &deadbolt_core::approve::SignedWithdraw,
     ) -> Option<String> {
         let mut state = lock(&self.state);
-        let matches = state.active.as_ref().and_then(|a| {
-            let rem = a.incoming_remote.as_ref()?;
-            withdraw.verify(&rem.signed.request).ok()?;
-            Some((a.id.clone(), rem.req_hash))
-        })?;
-        let active = state.active.take()?;
-        state.seen_remote.insert(matches.1);
-        active.settle(Outcome::Cancelled, None);
-        Some(matches.0)
+        let Some(Active::Incoming(a)) = state.active.as_ref() else {
+            return None;
+        };
+        withdraw.verify(&a.remote.signed.request).ok()?;
+        let id = a.id.clone();
+        state.settle_incoming(&id, None).then_some(id)
     }
 
     /// Evaluates `f` against the active `OutFlight` (borrowing `&v2::KemSecret`
-    /// in place) and atomically settles + drops `OutFlight` on `Ok(Some(...))`.
+    /// in place) and atomically settles + drops `OutFlight` on `Ok(...)`.
     /// Callers MUST already hold `Daemon::session` (`session -> ask.state` order).
     pub(super) fn try_settle_flight<T>(
         &self,
@@ -278,51 +245,67 @@ impl AskHub {
         ) -> Result<(Outcome, Option<RemoteGranted>, T)>,
     ) -> Option<(String, OutFlightMeta, T)> {
         let mut state = lock(&self.state);
-        let active = state.active.as_ref()?;
-        let flight = active.out_flight.as_ref()?;
+        let Some(Active::Local(a)) = state.active.as_ref() else {
+            return None;
+        };
+        let flight = a.flight.as_ref()?;
         if flight.origin_epoch != session_epoch || &flight.meta.req_hash != req_hash {
             return None;
         }
-        let (outcome, granted, extra) =
-            f(&flight.meta, &flight.kem_sk, active.expected.as_deref()).ok()?;
-        let mut active = state.active.take()?;
-        let id = active.id.clone();
-        let meta = take_flight_meta(&mut active)?;
-        active.settle(outcome, granted);
+        let (outcome, granted, extra) = match f(&flight.meta, &flight.kem_sk, a.expected.as_deref())
+        {
+            Ok(settled) => settled,
+            Err(error) => {
+                tracing::warn!(%error, "rejected a cross-device approval response");
+                return None;
+            }
+        };
+        let id = a.id.clone();
+        let meta = state.take_local(&id)?.settle(outcome, granted)?;
         Some((id, meta, extra))
     }
 
-    pub(super) fn take_for_lock(&self) -> Option<(String, Option<OutFlightMeta>)> {
-        self.mailbox_cursor.store(0, Ordering::Relaxed);
+    /// Ends whatever prompt is open, for lock (`locking`, which also forgets
+    /// leases and replay hashes) or shutdown. Returns its id and any flight.
+    pub(super) fn take_all(&self, locking: bool) -> Option<(String, Option<OutFlightMeta>)> {
         lock(&self.bg_tasks).clear();
         let mut state = lock(&self.state);
-        state.leases.clear();
-        state.seen_remote.clear();
-        let mut active = state.active.take()?;
-        let id = active.id.clone();
-        let meta = take_flight_meta(&mut active);
-        active.settle(Outcome::Cancelled, None);
-        Some((id, meta))
+        if locking {
+            state.leases.clear();
+            state.seen_remote.clear();
+        }
+        match state.active.take()? {
+            Active::Local(a) => Some((a.id.clone(), a.settle(Outcome::Cancelled, None))),
+            Active::Incoming(a) => Some((a.id, None)),
+        }
     }
 
-    pub(super) fn take_for_shutdown(&self) -> Option<(String, Option<OutFlightMeta>)> {
-        lock(&self.bg_tasks).clear();
-        let mut state = lock(&self.state);
-        let mut active = state.active.take()?;
-        let id = active.id.clone();
-        let meta = take_flight_meta(&mut active);
-        active.settle(Outcome::Cancelled, None);
-        Some((id, meta))
+    /// True once every `MAILBOX_GC_EVERY`: whether this poll may delete expired objects.
+    pub(super) fn take_gc_turn(&self, every: Duration) -> bool {
+        let now = Instant::now();
+        let mut after = lock(&self.gc_after);
+        if now < *after {
+            return false;
+        }
+        *after = now + every;
+        true
     }
 
     pub fn on_unlocked(&self) {
         self.unlocked.send_modify(|n| *n = n.wrapping_add(1));
     }
 
-    pub(super) fn is_cooling_down(&self, scope: &str, now: Instant) -> bool {
+    pub(super) fn ensure_not_cooling(&self, scope: &str) -> Result<()> {
+        let now = Instant::now();
         let mut state = lock(&self.state);
         state.denied_until.retain(|_, until| *until > now);
-        state.denied_until.contains_key(scope)
+        if state.denied_until.contains_key(scope) {
+            return Err(fail(
+                ErrorCode::Denied,
+                "denied recently; wait a minute before asking again",
+            ));
+        }
+        Ok(())
     }
 
     pub(super) fn note_denied(&self, scope: &str, now: Instant) {
@@ -383,33 +366,34 @@ impl AskHub {
         expected: Option<Vec<(Reference, ResolvedTarget)>>,
     ) -> Result<(String, watch::Receiver<Option<Settled>>, bool)> {
         let mut state = lock(&self.state);
-        if let Some(active) = state.active.as_mut() {
-            if active.incoming_remote.is_none() && active.key == key {
-                active.waiters += 1;
-                return Ok((active.id.clone(), active.rx.clone(), false));
+        match state.active.as_mut() {
+            Some(Active::Local(a)) if a.key == key => {
+                a.waiters += 1;
+                return Ok((a.id.clone(), a.tx.subscribe(), false));
             }
-            return Err(fail(
-                ErrorCode::Busy,
-                "another approval prompt is already open; wait up to a minute and retry",
-            ));
+            Some(_) => {
+                return Err(fail(
+                    ErrorCode::Busy,
+                    "another approval prompt is already open; wait up to a minute and retry",
+                ));
+            }
+            None => {}
         }
         let mut bytes = [0u8; 16];
         getrandom::fill(&mut bytes).map_err(|e| anyhow!("generating ask id: {e}"))?;
         let id = deadbolt_engine::hex(&bytes);
         let (tx, rx) = watch::channel(None);
-        state.active = Some(ActiveAsk {
+        state.active = Some(Active::Local(LocalAsk {
             id: id.clone(),
             key,
             locked_start,
             expected,
             tx,
-            rx: rx.clone(),
             waiters: 1,
             candidates: Vec::new(),
             chosen: Vec::new(),
-            out_flight: None,
-            incoming_remote: None,
-        });
+            flight: None,
+        }));
         Ok((id, rx, true))
     }
 
@@ -419,56 +403,40 @@ impl AskHub {
         expected: Option<Vec<(Reference, ResolvedTarget)>>,
     ) -> bool {
         let mut state = lock(&self.state);
-        let Some(active) = state.active.as_mut() else {
+        let Some(a) = state.local_mut(id).filter(|a| a.locked_start) else {
             return false;
         };
-        if active.id != id || !active.locked_start {
-            return false;
-        }
-        active.locked_start = false;
-        active.expected = expected;
+        a.locked_start = false;
+        a.expected = expected;
         true
     }
 
     pub(super) fn is_locked_start(&self, id: &str) -> bool {
         lock(&self.state)
-            .active
-            .as_ref()
-            .is_some_and(|a| a.id == id && a.locked_start)
+            .local_mut(id)
+            .is_some_and(|a| a.locked_start)
     }
 
     pub(super) fn decide(&self, id: &str, outcome: Outcome) -> (bool, Option<OutFlightMeta>) {
-        let mut state = lock(&self.state);
-        if state
-            .active
-            .as_ref()
-            .is_some_and(|a| a.id == id && a.incoming_remote.is_none())
-            && let Some(mut active) = state.active.take()
-        {
-            let meta = take_flight_meta(&mut active);
-            active.settle(outcome, None);
-            return (true, meta);
+        match lock(&self.state).take_local(id) {
+            Some(a) => (true, a.settle(outcome, None)),
+            None => (false, None),
         }
-        (false, None)
     }
 
     pub(super) fn leave(&self, id: &str) -> (bool, Option<OutFlightMeta>) {
         let mut state = lock(&self.state);
-        let Some(active) = state.active.as_mut() else {
+        let Some(a) = state.local_mut(id) else {
             return (false, None);
         };
-        if active.id != id || active.incoming_remote.is_some() {
+        a.waiters = a.waiters.saturating_sub(1);
+        if a.waiters > 0 {
             return (false, None);
         }
-        active.waiters = active.waiters.saturating_sub(1);
-        if active.waiters == 0
-            && let Some(mut done) = state.active.take()
-        {
-            let meta = take_flight_meta(&mut done);
-            done.settle(Outcome::Cancelled, None);
-            return (true, meta);
+        match state.take_local(id) {
+            Some(a) => (true, a.settle(Outcome::Cancelled, None)),
+            None => (false, None),
         }
-        (false, None)
     }
 }
 
@@ -516,18 +484,14 @@ impl Daemon {
         parsed: &[Reference],
     ) -> Result<ResolvedBroker> {
         let now = crate::config::wall_clock();
-        let session_epoch = s.epoch;
         let mut secrets = Vec::with_capacity(parsed.len());
         let mut pairs = Vec::with_capacity(parsed.len());
         let mut all_auto = true;
         let mut vault_names = Vec::new();
         let mut vault_ids = Vec::new();
-        let mut fields = Vec::new();
-        let mut seen_targets = HashSet::new();
         let mut seen_items = HashSet::new();
-        let mut distinct_item_titles: Vec<String> = Vec::new();
-        let mut unique_rows: Vec<(ResolvedTarget, String, String)> = Vec::new();
-
+        let mut titles = Vec::new();
+        let mut rows: Vec<(ResolvedTarget, String, String)> = Vec::new();
         for r in parsed {
             let found = find(s, r, now).map_err(scrub_pre_approval_error)?;
             if found.file {
@@ -539,59 +503,38 @@ impl Daemon {
             let vid = s
                 .resolve(Some(&found.vault))
                 .map_err(scrub_pre_approval_error)?;
-            let vault_id_str = vid.to_string();
             if !vault_ids.contains(&vid) {
                 vault_ids.push(vid);
             }
-            if !config.is_auto_approve_vault(&vault_id_str, &found.vault) {
-                all_auto = false;
-            }
+            all_auto &= config.is_auto_approve_vault(&vid.to_string(), &found.vault);
             if !vault_names.contains(&found.vault) {
                 vault_names.push(found.vault.clone());
             }
-            if !fields.contains(&found.field) {
-                fields.push(found.field.clone());
-            }
-            let clean80 = clean_text(&found.title, 80, "credential");
             if seen_items.insert((vid, found.item.clone())) {
-                distinct_item_titles.push(clean80);
+                titles.push(found.title.clone());
             }
             let target = ResolvedTarget {
                 vault: vid,
                 item_id: found.item.clone(),
                 field: found.field.clone(),
             };
-            if seen_targets.insert(target.clone()) && unique_rows.len() < MAX_SPECS {
-                unique_rows.push((target.clone(), found.vault.clone(), found.title.clone()));
+            if rows.len() < MAX_SPECS && !rows.iter().any(|(t, _, _)| t == &target) {
+                rows.push((target.clone(), found.vault.clone(), found.title.clone()));
             }
             pairs.push((r.clone(), target));
             secrets.push(found);
         }
-
-        let multi_vault = vault_ids.len() > 1;
-        let items = format_prompt_items(&unique_rows, multi_vault);
-
-        let raw_service = match distinct_item_titles.as_slice() {
-            [] => "credential".to_string(),
-            [one] => one.clone(),
-            [first, ..] => format!(
-                "{} ({} items)",
-                clean_text(first, 60, "credential"),
-                distinct_item_titles.len()
-            ),
-        };
         let canonical_targets = sorted_unique_targets(pairs.iter().map(|(_, t)| t.clone()));
         Ok(ResolvedBroker {
             secrets,
             pairs,
             canonical_targets,
-            service: clean_text(&raw_service, 80, "credential"),
-            fields,
-            items,
+            service: service_label(&titles),
+            items: format_prompt_items(&rows, vault_ids.len() > 1),
             vault: clean_text(&vault_names.join(", "), 80, ""),
             vault_hint: (vault_ids.len() == 1).then(|| vault_ids[0]),
             auto_approved: all_auto,
-            session_epoch,
+            session_epoch: s.epoch,
         })
     }
 
@@ -644,149 +587,59 @@ impl Daemon {
     }
 }
 
-/// Formats resolved exact-target rows into display items whose rendered labels
-/// uniquely identify every distinct `(VaultId, item_id)` within the 80-char cap.
+/// Formats resolved exact-target rows into display labels that are unique per
+/// distinct `(VaultId, item_id)` (so two fields of one item share a label)
+/// and at most 80 chars. Colliding items gain a short item-id tag, then an
+/// ordinal no other label uses.
 pub(super) fn format_prompt_items(
     rows: &[(ResolvedTarget, String, String)],
     multi_vault: bool,
 ) -> Vec<AskPromptItem> {
-    let base_label = |vault_name: &str, raw_title: &str| -> String {
-        if multi_vault {
-            format!(
-                "{} · {}",
-                clean_text(raw_title, 54, "credential"),
-                clean_text(vault_name, 22, "vault")
-            )
-        } else {
-            clean_text(raw_title, 80, "credential")
+    let label = |(_, vault_name, title): &(ResolvedTarget, String, String), tag: &str| {
+        let room = 80 - tag.chars().count();
+        if !multi_vault {
+            return format!("{}{tag}", clean_text(title, room, "credential"));
         }
+        let vault = clean_text(vault_name, 22.min(room / 3), "vault");
+        let title = clean_text(title, room - vault.chars().count() - 3, "credential");
+        format!("{title} · {vault}{tag}")
     };
-    let disambiguated_label = |target: &ResolvedTarget,
-                               vault_name: &str,
-                               raw_title: &str,
-                               id_len: usize,
-                               vault_hex_len: usize|
-     -> String {
-        let item_short: String = target.item_id.chars().take(id_len).collect();
-        let suffix = if vault_hex_len > 0 {
-            let vid = target.vault.to_string();
-            let vshort: String = vid.chars().take(vault_hex_len).collect();
-            format!(" #{vshort}:{item_short}")
-        } else {
-            format!(" #{item_short}")
-        };
-        let suffix_chars = suffix.chars().count();
-        if multi_vault && vault_hex_len == 0 {
-            let vcap = 16usize.min(80usize.saturating_sub(suffix_chars + 11));
-            let vtext = clean_text(vault_name, vcap.max(4), "vault");
-            let vchars = vtext.chars().count();
-            let tcap = 80usize.saturating_sub(suffix_chars + vchars + 3).max(4);
-            format!(
-                "{} · {vtext}{suffix}",
-                clean_text(raw_title, tcap, "credential")
-            )
-        } else {
-            let tcap = 80usize.saturating_sub(suffix_chars).max(4);
-            format!("{}{suffix}", clean_text(raw_title, tcap, "credential"))
-        }
-    };
-
-    let mut labels: Vec<String> = rows
-        .iter()
-        .map(|(_, vault_name, raw_title)| base_label(vault_name, raw_title))
-        .collect();
-    let max_id_len = rows
-        .iter()
-        .map(|(t, _, _)| t.item_id.chars().count())
-        .max()
-        .unwrap_or(0);
-    let mut id_len = 6usize;
-    let mut vault_hex_len = 0usize;
-
+    let key = |row: &(ResolvedTarget, String, String)| (row.0.vault, row.0.item_id.clone());
+    let mut labels: HashMap<(VaultId, String), String> = HashMap::new();
+    for row in rows {
+        labels.entry(key(row)).or_insert_with(|| label(row, ""));
+    }
+    let (mut round, mut ordinal) = (0, 0);
     loop {
-        let mut by_label: HashMap<&str, HashSet<(VaultId, &str)>> = HashMap::new();
-        for (idx, (target, _, _)) in rows.iter().enumerate() {
-            by_label
-                .entry(labels[idx].as_str())
-                .or_default()
-                .insert((target.vault, target.item_id.as_str()));
+        let mut owners: HashMap<&str, usize> = HashMap::new();
+        for l in labels.values() {
+            *owners.entry(l.as_str()).or_default() += 1;
         }
-        let colliding: Vec<usize> = rows
+        let colliding: HashSet<(VaultId, String)> = labels
             .iter()
-            .enumerate()
-            .filter(|(idx, _)| {
-                by_label
-                    .get(labels[*idx].as_str())
-                    .is_some_and(|s| s.len() > 1)
-            })
-            .map(|(idx, _)| idx)
+            .filter(|(_, l)| owners[l.as_str()] > 1)
+            .map(|(k, _)| k.clone())
             .collect();
         if colliding.is_empty() {
             break;
         }
-        for idx in colliding {
-            let (target, vault_name, raw_title) = &rows[idx];
-            labels[idx] = disambiguated_label(target, vault_name, raw_title, id_len, vault_hex_len);
-        }
-        if id_len < max_id_len {
-            id_len = (id_len + 4).min(max_id_len);
-        } else if vault_hex_len < 32 {
-            vault_hex_len = (vault_hex_len + 8).min(32);
-        } else {
-            // Guaranteed-unique terminal fallback keyed by distinct (VaultId, item_id),
-            // so multiple fields of one item always share one label while distinct items never collide.
-            let mut final_by_label: HashMap<&str, HashSet<(VaultId, &str)>> = HashMap::new();
-            for (idx, (target, _, _)) in rows.iter().enumerate() {
-                final_by_label
-                    .entry(labels[idx].as_str())
-                    .or_default()
-                    .insert((target.vault, target.item_id.as_str()));
-            }
-            let mut assigned: HashMap<(VaultId, &str), String> = HashMap::new();
-            let mut used: HashSet<String> = HashSet::new();
-            let mut dup_keys: HashSet<(VaultId, &str)> = HashSet::new();
-            for (label, keys) in &final_by_label {
-                if keys.len() > 1 {
-                    dup_keys.extend(keys.iter().copied());
-                } else if let Some(&only) = keys.iter().next() {
-                    assigned.insert(only, (*label).to_string());
-                    used.insert((*label).to_string());
-                }
-            }
-            let mut next_ord = 1usize;
-            for (target, _, raw_title) in rows {
-                let key = (target.vault, target.item_id.as_str());
-                if !dup_keys.contains(&key) || assigned.contains_key(&key) {
-                    continue;
-                }
-                let vid = target.vault.to_string();
-                let vtail = &vid[vid.len().saturating_sub(8)..];
-                let ishort: String = target.item_id.chars().take(8).collect();
-                let cand = loop {
-                    let ord = next_ord;
-                    next_ord += 1;
-                    let suffix = format!(" #{vtail}:{ishort} ({ord})");
-                    let tcap = 80usize.saturating_sub(suffix.chars().count()).max(4);
-                    let c = format!("{}{suffix}", clean_text(raw_title, tcap, "credential"));
-                    if used.insert(c.clone()) {
-                        break c;
-                    }
+        let mut retagged = HashSet::new();
+        for row in rows.iter().filter(|r| colliding.contains(&key(r))) {
+            if retagged.insert(key(row)) {
+                ordinal += 1;
+                let tag = match round {
+                    0 => format!(" #{}", row.0.item_id.chars().take(6).collect::<String>()),
+                    _ => format!(" #{ordinal}"),
                 };
-                assigned.insert(key, cand);
+                labels.insert(key(row), label(row, &tag));
             }
-            labels = rows
-                .iter()
-                .map(|(target, _, _)| assigned[&(target.vault, target.item_id.as_str())].clone())
-                .collect();
-            break;
         }
+        round += 1;
     }
-
     rows.iter()
-        .zip(labels)
-        .map(|((target, _, _), title)| AskPromptItem {
-            title,
-            field: clean_text(&target.field, 64, "credential"),
+        .map(|row| AskPromptItem {
+            title: labels[&key(row)].clone(),
+            field: clean_text(&row.0.field, 64, "credential"),
         })
         .collect()
 }

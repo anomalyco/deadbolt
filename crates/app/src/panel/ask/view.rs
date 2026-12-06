@@ -27,6 +27,7 @@ pub(in crate::panel) fn card(s: &App, k: &Kit) -> Option<(El, El)> {
         .fill(k.c.layer_02)
         .child(icon(glyph, 17.0).color(k.c.icon_base));
 
+    // A remote headline is verified metadata only: device, vault and host.
     let subtitle = if ask.remote {
         let host = ask.destination_host();
         let active_vault = ask.active_vault();
@@ -35,25 +36,13 @@ pub(in crate::panel) fn card(s: &App, k: &Kit) -> Option<(El, El)> {
         } else {
             host
         };
-        row()
-            .key("caller-line")
-            .gap(6.0)
-            .center_y()
-            .child(
-                text(scope_meta)
-                    .key("remote-meta")
-                    .font(k.ty.small_medium)
-                    .color(k.c.text_base)
-                    .truncate_fade(),
-            )
-            .child(text("·").font(k.ty.small).color(k.c.text_faint))
-            .child(
-                text(ask.caller.clone())
-                    .key("caller")
-                    .font(k.ty.small)
-                    .color(k.c.text_muted)
-                    .truncate_fade(),
-            )
+        row().key("caller-line").child(
+            text(scope_meta)
+                .key("remote-meta")
+                .font(k.ty.small_medium)
+                .color(k.c.text_base)
+                .truncate_fade(),
+        )
     } else {
         row()
             .key("caller-line")
@@ -109,7 +98,8 @@ pub(in crate::panel) fn card(s: &App, k: &Kit) -> Option<(El, El)> {
             .px(INSET)
             .py(12.0)
             .gap(10.0)
-            .child(group_card(k, "what", scope_rows));
+            .child(group_card(k, "what", scope_rows))
+            .child(caller_supplied(k, ask));
         if !s.quick_unlock_ready() || !s.passphrase.text.is_empty() {
             locked_body = locked_body.child(passphrase_field(s, k));
         }
@@ -119,7 +109,9 @@ pub(in crate::panel) fn card(s: &App, k: &Kit) -> Option<(El, El)> {
         if !ask.candidates.is_empty() {
             unlocked_body = unlocked_body.child(candidate_picker(s, k, ask));
         }
-        unlocked_body = unlocked_body.child(group_card(k, "what", scope_rows));
+        unlocked_body = unlocked_body
+            .child(group_card(k, "what", scope_rows))
+            .child(caller_supplied(k, ask));
         if let Some(err) = &ask.error {
             unlocked_body = unlocked_body.child(
                 row().key("ask-error").w_full().px(2.0).child(
@@ -132,7 +124,7 @@ pub(in crate::panel) fn card(s: &App, k: &Kit) -> Option<(El, El)> {
                 ),
             );
         } else {
-            let note_copy = if ask.remote || ask.requires_uv {
+            let note_copy = if ask.remote {
                 "Touch ID confirms this approval — key stays in Deadbolt's broker on your other device."
             } else {
                 "Key stays in Deadbolt — process only gets a localhost placeholder."
@@ -245,7 +237,7 @@ fn candidate_picker(s: &App, k: &Kit, ask: &Ask) -> El {
 }
 
 /// Visually isolated box for untrusted caller-supplied strings (`command`,
-/// `query`, `purpose`) so they never blend into trusted metadata.
+/// `purpose`) so they never blend into trusted metadata.
 fn untrusted_box(k: &Kit, content: String, mono: bool) -> El {
     row()
         .px(7.0)
@@ -317,10 +309,7 @@ fn scope_lines(k: &Kit, ask: &Ask, waiting: bool) -> Vec<El> {
         } else if ask.remote {
             let (title_text, field_text) = match ask.items.first() {
                 Some(item) => (item.title.clone(), Some(item.field.clone())),
-                None => (
-                    ask.service.clone(),
-                    (!ask.fields.is_empty()).then(|| ask.fields.join(", ")),
-                ),
+                None => (ask.service.clone(), None),
             };
             let mut cred_val = row().gap(8.0).center_y().child(
                 text(title_text)
@@ -341,63 +330,77 @@ fn scope_lines(k: &Kit, ask: &Ask, waiting: bool) -> Vec<El> {
         k,
         "fact-Destination",
         "Destination",
-        row()
-            .gap(8.0)
-            .center_y()
-            .child(
-                text(ask.destination.clone())
-                    .font(k.ty.mono)
-                    .color(k.c.text_strong)
-                    .shrink()
-                    .min_w(0.0)
-                    .truncate_fade(),
-            )
-            .child(pill_badge(k, ask.carried.clone())),
-    ));
-
-    if let Some(cand) = ask.active_candidate()
-        && !cand.query.is_empty()
-    {
-        rows.push(field_row(
-            k,
-            "fact-Query",
-            "Match query",
-            untrusted_box(k, cand.query.clone(), true),
-        ));
-    }
-    rows.push(field_row(
-        k,
-        "fact-Command",
-        "Command",
-        untrusted_box(k, ask.command.clone(), true),
+        text(ask.destination.clone())
+            .font(k.ty.mono)
+            .color(k.c.text_strong)
+            .truncate_fade(),
     ));
 
     let active_vault = ask.active_vault();
     if !waiting && ask.candidates.is_empty() && !active_vault.is_empty() {
-        let vault_text = if !ask.remote && !ask.fields.is_empty() {
-            format!("{active_vault} · {}", ask.fields.join(", "))
-        } else {
-            active_vault.to_owned()
-        };
         rows.push(field_row(
             k,
             "fact-Vault",
             "Vault",
-            text(vault_text)
+            text(active_vault.to_owned())
                 .font(k.ty.text_small)
                 .color(k.c.text_base)
                 .truncate_fade(),
         ));
     }
+    rows
+}
+
+/// Everything the requester said about itself, apart from the verified facts:
+/// a remote caller's name, how it carries the key, its command and purpose.
+fn caller_supplied(k: &Kit, ask: &Ask) -> El {
+    let mut rows = Vec::new();
+    let carried = pill_badge(k, ask.carried.clone());
+    let via = if ask.remote {
+        row()
+            .gap(8.0)
+            .center_y()
+            .child(
+                text(ask.caller.clone())
+                    .key("caller")
+                    .font(k.ty.text_small)
+                    .color(k.c.text_base)
+                    .shrink()
+                    .min_w(0.0)
+                    .truncate_fade(),
+            )
+            .child(carried)
+    } else {
+        row().child(carried)
+    };
+    let via_name = if ask.remote { "Caller" } else { "Carried" };
+    // Compact rows keep the split card inside the panel beside a candidate list.
+    let compact = |key: &str, name: &str, value: El| field_row(k, key, name, value).min_h(28.0);
+    rows.push(compact("fact-Caller", via_name, via));
+    rows.push(compact(
+        "fact-Command",
+        "Command",
+        untrusted_box(k, ask.command.clone(), true),
+    ));
     if !ask.purpose.is_empty() {
-        rows.push(field_row(
-            k,
+        rows.push(compact(
             "fact-Purpose",
             "Purpose",
             untrusted_box(k, format!("“{}”", ask.purpose), false),
         ));
     }
-    rows
+    col()
+        .key("caller-supplied")
+        .w_full()
+        .gap(4.0)
+        .child(
+            text("Caller-supplied · not verified")
+                .key("caller-supplied-label")
+                .font(k.ty.small)
+                .color(k.c.text_faint)
+                .px(2.0),
+        )
+        .child(group_card(k, "unverified", rows))
 }
 
 fn pill_badge(k: &Kit, label: String) -> El {
@@ -429,8 +432,6 @@ pub(in crate::panel) fn footer(s: &App, k: &Kit, ask: &Ask) -> El {
         }
     } else if verifying {
         "Verifying Touch ID…"
-    } else if ask.remote || ask.requires_uv {
-        "Approve with Touch ID"
     } else {
         "Allow once"
     };
@@ -498,7 +499,7 @@ pub(in crate::panel) fn footer(s: &App, k: &Kit, ask: &Ask) -> El {
         } else {
             ("ctrl+enter", "⌃⏎")
         };
-        let allow_session = Button::new("Allow 15m")
+        let allow_session = Button::new("Allow 15 min")
             .variant(ButtonVariant::Neutral)
             .control_size(ControlSize::Large)
             .disabled(verifying)

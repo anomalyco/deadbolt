@@ -48,6 +48,9 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Separate from authenticated sync slots: an unidentified peer cannot consume those.
 const MAX_INBOUND_HANDSHAKES: usize = 256;
+/// Concurrent inbound approval exchanges. Their own budget, so a burst of
+/// approval messages never takes a sync slot from a member.
+const MAX_INBOUND_APPROVALS: usize = 8;
 
 /// Which relay servers the node uses.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -463,6 +466,7 @@ async fn accept_loop(
     // handshakes. Pairing has its own bounds after handoff.
     let handshakes = Arc::new(Semaphore::new(MAX_INBOUND_HANDSHAKES));
     let syncs = Arc::new(Semaphore::new(total));
+    let approves = Arc::new(Semaphore::new(MAX_INBOUND_APPROVALS));
     let mut tasks = JoinSet::new();
     loop {
         tokio::select! {
@@ -487,6 +491,7 @@ async fn accept_loop(
                 let handler = handler.clone();
                 let approvals = approvals.clone();
                 let syncs = syncs.clone();
+                let approves = approves.clone();
                 tasks.spawn(async move {
                     // The gate hook runs inside this await; a rejected peer never gets here.
                     let conn = match n0_future::time::timeout(HANDSHAKE_TIMEOUT, incoming).await {
@@ -516,12 +521,7 @@ async fn accept_loop(
                             serve_sync(conn, handler, max_frame_len, session_timeout).await;
                         }
                         APPROVE_ALPN => {
-                            let Ok(_permit) = syncs.try_acquire_owned() else {
-                                refuse(&conn, Refusal::Busy);
-                                return;
-                            };
-                            let peer = *conn.remote_id().as_bytes();
-                            let Some(_slot) = gate.claim_inbound(peer, per_peer) else {
+                            let Ok(_permit) = approves.try_acquire_owned() else {
                                 refuse(&conn, Refusal::Busy);
                                 return;
                             };

@@ -1584,7 +1584,7 @@ fn an_ask_takes_the_card_and_its_keys() {
     assert!(shows(&rt, "api.openai.com/v1"));
     assert!(shows(&rt, "python eval.py"));
     assert!(shows(&rt, "“Run changelog eval”"), "the purpose, quoted");
-    assert!(shows(&rt, "Allow 15m"));
+    assert!(shows(&rt, "Allow 15 min"));
     assert_eq!(footer(&rt), "Allow once");
     // A key that isn't the Ask's never reaches the vault behind the card.
     press(&mut rt, Key::Text("g".into()));
@@ -1631,12 +1631,10 @@ fn live_ask_prompt(id: &str) -> deadbolt_proto::daemon::AskPrompt {
         origin_device: None,
         remote: false,
         candidates: vec![],
-        requires_uv: false,
         id: id.into(),
         caller: "OpenCode".into(),
         purpose: "Run changelog eval".into(),
         service: "OpenAI API".into(),
-        fields: vec!["credential".into()],
         items: vec![deadbolt_proto::daemon::AskPromptItem {
             title: "OpenAI API".into(),
             field: "credential".into(),
@@ -1986,7 +1984,7 @@ fn remote_exact_and_fuzzy_asks_render_trusted_fields_and_survive_touch_id_retry(
 
     assert!(shows(&rt, "Approve from devbox"));
     assert!(shows(&rt, "Cross-device"));
-    assert!(shows(&rt, "Approve with Touch ID"));
+    assert!(shows(&rt, "Allow once"));
     assert!(shows(&rt, "OpenAI Production"));
     assert!(shows(&rt, "OpenAI Staging"));
     let card_rect = find(&rt, "card").expect("ask card").0;
@@ -2061,7 +2059,7 @@ fn remote_exact_and_fuzzy_asks_render_trusted_fields_and_survive_touch_id_retry(
     frames(&mut rt, 1);
     assert_eq!(phase(&rt), Phase::Open);
     assert!(shows(&rt, "Touch ID was cancelled."));
-    assert!(shows(&rt, "Approve with Touch ID"));
+    assert!(shows(&rt, "Allow once"));
 
     // Retry Enter -> sends second AskDecide -> Ok dismisses cleanly!
     press(&mut rt, Key::Enter);
@@ -2091,35 +2089,29 @@ fn remote_exact_and_fuzzy_asks_render_trusted_fields_and_survive_touch_id_retry(
         id: "ask-remote-2".into(),
         origin_device: Some("iphone".into()),
         remote: true,
-        requires_uv: true,
         candidates: vec![
             AskCandidate {
                 target: ChosenTarget {
-                    spec: 0,
                     vault: "v1".into(),
                     item_id: "i-first".into(),
                     field: "credential".into(),
                 },
                 title: "First Key".into(),
                 vault_name: "Personal".into(),
-                query: "prod\u{202e}\u{e0041}key".into(),
             },
             AskCandidate {
                 target: ChosenTarget {
-                    spec: 0,
                     vault: "v1".into(),
                     item_id: "i-second".into(),
                     field: "credential".into(),
                 },
                 title: "Second Key".into(),
                 vault_name: "Personal".into(),
-                query: "prod\u{202e}\u{e0041}key".into(),
             },
         ],
         caller: "agent\u{202e}spoof".into(),
         purpose: "ship\u{2066}now".into(),
         service: "Choose credential".into(),
-        fields: vec![],
         items: vec![],
         vault: "Personal".into(),
         destination: "https://api.example.com:8443/v1".into(),
@@ -2135,10 +2127,6 @@ fn remote_exact_and_fuzzy_asks_render_trusted_fields_and_survive_touch_id_retry(
     assert!(!shows(&rt, "https:"));
     assert_eq!(rt.state.ask.as_ref().unwrap().caller, "agentspoof");
     assert_eq!(rt.state.ask.as_ref().unwrap().purpose, "shipnow");
-    assert_eq!(
-        rt.state.ask.as_ref().unwrap().candidates[0].query,
-        "prodkey"
-    );
 
     let (r, _) = find(&rt, "cand-1").expect("cand-1 row");
     let (x, y) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
@@ -2147,7 +2135,7 @@ fn remote_exact_and_fuzzy_asks_render_trusted_fields_and_survive_touch_id_retry(
     rt.frame(FRAME);
     assert_eq!(rt.state.ask.as_ref().unwrap().selected, 1);
 
-    let (btn, _) = find(&rt, "h-session").expect("Allow 15m button");
+    let (btn, _) = find(&rt, "h-session").expect("Allow 15 min button");
     let (bx, by) = (btn[0] + btn[2] / 2.0, btn[1] + btn[3] / 2.0);
     rt.pointer_down(bx, by);
     rt.pointer_up(bx, by);
@@ -2181,12 +2169,10 @@ fn remote_exact_and_fuzzy_asks_render_trusted_fields_and_survive_touch_id_retry(
         id: "ask-multi-10".into(),
         origin_device: Some("workstation".into()),
         remote: true,
-        requires_uv: true,
         candidates: vec![],
         caller: "OpenCode".into(),
         purpose: String::new(),
         service: "Service Key 0 (10 items)".into(),
-        fields: (0..10).map(|i| format!("field_{i}")).collect(),
         items: multi_items.clone(),
         vault: "Ops".into(),
         destination: "api.openai.com/v1".into(),
@@ -2201,4 +2187,41 @@ fn remote_exact_and_fuzzy_asks_render_trusted_fields_and_survive_touch_id_retry(
     assert!(find(&multi_rt, "ask-cred-list").is_some());
     assert!(find(&multi_rt, "cred-0").is_some());
     assert!(find(&multi_rt, "cred-9").is_some());
+}
+
+/// A remote card keeps the caller's own claims apart from the verified
+/// headline, and closes when the daemon reports the ask was withdrawn.
+#[test]
+fn a_remote_card_splits_caller_claims_and_closes_when_withdrawn() {
+    use deadbolt_app::daemon::{Done, Failure};
+    use deadbolt_proto::daemon::{AskDecision, ErrorCode};
+
+    let mut rt = runtime("ask-remote-exact", true);
+    let (daemon, _jobs, _replies) = Daemon::scripted();
+    rt.state.daemon = daemon;
+    rt.update(|s, _| s.ask.as_mut().unwrap().id = Some("ask-gone".into()));
+    frames(&mut rt, 2);
+    assert!(shows(&rt, "Approve from workstation"));
+    assert!(shows(&rt, "AI · api.openai.com"));
+    assert!(shows(&rt, "Caller-supplied · not verified"));
+    assert!(shows(&rt, "OpenCode"));
+    assert!(shows(&rt, "Allow 15 min"));
+    assert_eq!(footer(&rt), "Allow once");
+
+    press(&mut rt, Key::Enter);
+    assert!(shows(&rt, "Verifying Touch ID…"));
+    rt.update(|s, tx| {
+        s.apply(
+            Done::AskDecided {
+                id: "ask-gone".into(),
+                decision: AskDecision::AllowOnce,
+                result: Err(Failure {
+                    code: Some(ErrorCode::Withdrawn),
+                    message: "approval is no longer pending".into(),
+                }),
+            },
+            tx,
+        );
+    });
+    assert!(matches!(phase(&rt), Phase::Closing { .. }));
 }
