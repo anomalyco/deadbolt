@@ -4,7 +4,7 @@
 
 use serde_json::{Value, json};
 
-use super::tools::{Args, Failure, item_list, reference, reference_name, reference_vault};
+use super::tools::{Args, Failure, item_list, reference, reference_vault};
 use crate::ask::expand_fuzzy_route;
 use crate::broker::launch::{RouteSpec, bearer_route, find_service, upstream_alias};
 use crate::paths::Paths;
@@ -142,25 +142,26 @@ pub(super) async fn broker_hint(paths: &Paths, args: &Args<'_>) -> Result<Value,
 
     let asked = asked.unwrap_or_default();
     let mut warnings = Vec::new();
-    let mut candidates = Vec::new();
+    let candidates: Vec<Value> = Vec::new();
     let found = match item_list(paths, vault.clone(), &asked, None, None).await {
         Ok(items) => {
             let picked = pick(&asked, &items);
             if picked.is_none() {
-                if items.is_empty() {
-                    warnings.push(format!("no item matches {asked:?}"));
-                } else {
-                    warnings.push(format!(
-                        "{} items match {asked:?}: give one's short id as item",
-                        items.len()
-                    ));
-                    candidates = items.iter().take(20).map(summary).collect();
-                }
+                warnings.push(
+                    "give an exact item title or short id, or use match for a blind fuzzy query"
+                        .into(),
+                );
             }
             picked.map(|item| {
+                let caller_knew_title = item.label.eq_ignore_ascii_case(&asked);
+                let ref_item = if caller_knew_title {
+                    item.label.clone()
+                } else {
+                    asked.clone()
+                };
                 (
-                    summary(item),
-                    reference_name(item, &items).to_string(),
+                    summary(item, caller_knew_title),
+                    ref_item,
                     item.kind.clone(),
                 )
             })
@@ -218,20 +219,18 @@ fn pick<'a>(asked: &str, items: &'a [ItemInfo]) -> Option<&'a ItemInfo> {
         .iter()
         .filter(|i| i.id == asked || i.short == asked || i.label.eq_ignore_ascii_case(asked))
         .collect();
-    match (exact.as_slice(), items) {
-        ([one], _) => Some(one),
-        ([], [only]) => Some(only),
+    match exact.as_slice() {
+        [one] => Some(one),
         _ => None,
     }
 }
 
-fn summary(item: &ItemInfo) -> Value {
+fn summary(item: &ItemInfo, include_title: bool) -> Value {
     json!({
         "id": item.id,
         "short": item.short,
-        "title": item.label,
+        "title": if include_title { Value::String(item.label.clone()) } else { Value::Null },
         "kind": item.kind,
-        "detail": item.detail,
     })
 }
 

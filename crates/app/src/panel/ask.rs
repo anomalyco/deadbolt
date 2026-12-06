@@ -2,24 +2,26 @@
 //! confirmation card: one scoped brokered credential use that the person allows
 //! once (`⏎`), allows for 15 minutes in memory (`⌘⏎` / `⌃⏎`), or denies (`esc`).
 //! Incoming cross-device requests build their headline strictly from verified
-//! member/vault metadata, isolate untrusted strings in code/quote boxes, offer
-//! keyboard/mouse candidate selection for fuzzy `--match` asks, and require
-//! Touch ID confirmation before signing a response.
+//! member/vault metadata, show resolved exact item titles & fields, isolate
+//! untrusted strings in code/quote boxes, offer candidate selection for fuzzy
+//! `--match` asks, and keep the card actionable across Touch ID retries.
+
+mod view;
 
 use std::time::Duration;
 
 use deadbolt_proto::daemon::{
-    AskCandidate, AskDecision, AskPrompt, ChosenTarget, sanitize_untrusted_text,
+    AskCandidate, AskDecision, AskPrompt, ChosenTarget, ErrorCode, display_destination_host,
+    sanitize_untrusted_text,
 };
-mod view;
-
 use rune::{Key, KeyEvent, Tx};
 
 use super::Phase;
-use crate::daemon::Job;
+use crate::daemon::{Failure, Job};
 use crate::model::{App, Screen};
 
 pub(super) use view::{card, footer};
+
 const MAX_SHOWN_CANDIDATES: usize = 5;
 
 pub struct Ask {
@@ -31,6 +33,10 @@ pub struct Ask {
     pub remote: bool,
     /// True when `Allow` requires interactive Touch ID verification.
     pub requires_uv: bool,
+    /// In-flight interactive UV decision (`AllowOnce` / `AllowSession`) awaiting daemon reply.
+    pub deciding: Option<AskDecision>,
+    /// Error from the last Touch ID / decision attempt so the person can retry or deny.
+    pub error: Option<String>,
     /// Ranked candidate items for fuzzy `--match` prompts (at most 5 shown).
     pub candidates: Vec<AskCandidate>,
     /// Selected index within `candidates`.
@@ -41,6 +47,8 @@ pub struct Ask {
     pub purpose: String,
     /// Item title (or cleaned item name from reference while locked).
     pub service: String,
+    /// Requested field name(s) on exact prompts (`credential`, `access`, …).
+    pub fields: Vec<String>,
     /// Vault name (empty while locked).
     pub vault: String,
     /// Canonical upstream destination (`api.openai.com/v1`).
@@ -67,6 +75,13 @@ impl Ask {
                 c
             })
             .collect();
+        let fields = prompt
+            .fields
+            .into_iter()
+            .take(8)
+            .map(|f| sanitize_untrusted_text(&f, 64))
+            .filter(|f| !f.is_empty())
+            .collect();
         Ask {
             id: Some(prompt.id),
             origin_device: prompt
@@ -74,11 +89,14 @@ impl Ask {
                 .map(|d| sanitize_untrusted_text(&d, 48)),
             remote: prompt.remote,
             requires_uv: prompt.requires_uv || prompt.remote,
+            deciding: None,
+            error: None,
             candidates,
             selected: 0,
             caller: sanitize_untrusted_text(&prompt.caller, 64),
             purpose: sanitize_untrusted_text(&prompt.purpose, 140),
             service: sanitize_untrusted_text(&prompt.service, 80),
+            fields,
             vault: sanitize_untrusted_text(&prompt.vault, 80),
             destination: sanitize_untrusted_text(&prompt.destination, 160),
             carried: sanitize_untrusted_text(&prompt.carried, 64),
@@ -88,7 +106,7 @@ impl Ask {
         }
     }
 
-    fn active_candidate(&self) -> Option<&AskCandidate> {
+    pub(super) fn active_candidate(&self) -> Option<&AskCandidate> {
         self.candidates.get(self.selected)
     }
 
@@ -98,17 +116,13 @@ impl Ask {
             .unwrap_or_default()
     }
 
-    fn destination_host(&self) -> &str {
-        self.destination
-            .split('/')
-            .next()
-            .filter(|h| !h.is_empty())
-            .unwrap_or(&self.destination)
+    pub(super) fn destination_host(&self) -> String {
+        display_destination_host(&self.destination).unwrap_or_else(|| self.destination.clone())
     }
 
     /// Trusted headline constructed strictly from verified device/vault metadata
     /// and local unlocked item titles (never untrusted caller strings).
-    fn title(&self, locked: bool) -> String {
+    pub(super) fn title(&self, locked: bool) -> String {
         if let Some(device) = self.origin_device.as_deref().filter(|_| self.remote) {
             return if locked {
                 format!("Unlock to approve from {device}")
@@ -127,7 +141,7 @@ impl Ask {
         }
     }
 
-    fn active_vault(&self) -> &str {
+    pub(super) fn active_vault(&self) -> &str {
         self.active_candidate()
             .map(|c| c.vault_name.as_str())
             .filter(|v| !v.is_empty())
@@ -141,16 +155,44 @@ impl Ask {
             origin_device: None,
             remote: false,
             requires_uv: false,
+            deciding: None,
+            error: None,
             candidates: Vec::new(),
             selected: 0,
             caller: "OpenCode".into(),
             purpose: "Run changelog eval".into(),
             service: "OpenAI API".into(),
+            fields: vec!["credential".into()],
             vault: "AI".into(),
             destination: "api.openai.com/v1".into(),
             carried: "Bearer header".into(),
             command: "python eval.py".into(),
             left: 58,
+            until: None,
+        }
+    }
+
+    /// Fixture for `ask-remote-exact`: an incoming cross-device exact request
+    /// naming a resolved vault item and field.
+    pub(crate) fn fixture_remote_exact() -> Ask {
+        Ask {
+            id: None,
+            origin_device: Some("workstation".into()),
+            remote: true,
+            requires_uv: true,
+            deciding: None,
+            error: None,
+            candidates: Vec::new(),
+            selected: 0,
+            caller: "OpenCode".into(),
+            purpose: "Run nightly benchmark".into(),
+            service: "OpenAI Production".into(),
+            fields: vec!["credential".into()],
+            vault: "AI".into(),
+            destination: "api.openai.com/v1".into(),
+            carried: "Bearer header".into(),
+            command: "python bench.py".into(),
+            left: 72,
             until: None,
         }
     }
@@ -174,6 +216,8 @@ impl Ask {
             origin_device: Some("devbox".into()),
             remote: true,
             requires_uv: true,
+            deciding: None,
+            error: None,
             candidates: vec![
                 cand(0, "OpenAI Production", "AI", "credential"),
                 cand(1, "OpenAI Staging", "AI", "credential"),
@@ -183,6 +227,7 @@ impl Ask {
             caller: "OpenCode".into(),
             purpose: "Deploy edge worker".into(),
             service: "Choose credential".into(),
+            fields: Vec::new(),
             vault: "AI".into(),
             destination: "api.openai.com/v1".into(),
             carried: "Bearer header".into(),
@@ -216,9 +261,13 @@ impl App {
             let until = current.until;
             let left = current.left;
             let prev_selected = current.selected;
+            let prev_deciding = current.deciding;
+            let prev_error = current.error.take();
             *current = Ask::from_prompt(prompt, self.clock);
             current.until = until;
             current.left = left;
+            current.deciding = prev_deciding;
+            current.error = prev_error;
             if !current.candidates.is_empty() {
                 current.selected = prev_selected.min(current.candidates.len() - 1);
             }
@@ -247,6 +296,7 @@ impl App {
             && ask.id.as_deref() == Some(id)
         {
             self.closed_ask_id = Some(id.to_owned());
+            ask.deciding = None;
             ask.id = None;
             self.dismiss(tx);
         }
@@ -254,9 +304,11 @@ impl App {
 
     pub(super) fn select_ask_candidate(&mut self, idx: usize, tx: &mut Tx) {
         if let Some(ask) = &mut self.ask
+            && ask.deciding.is_none()
             && idx < ask.candidates.len()
         {
             ask.selected = idx;
+            ask.error = None;
             tx.instant();
         }
     }
@@ -265,6 +317,9 @@ impl App {
     /// a closing card keeps its layout while fading out.
     pub(super) fn cancel_ask_id(&mut self) {
         if let Some(id) = self.ask.as_mut().and_then(|a| a.id.take()) {
+            if let Some(ask) = &mut self.ask {
+                ask.deciding = None;
+            }
             self.closed_ask_id = Some(id.clone());
             self.daemon.send(Job::AskDecide {
                 id,
@@ -280,15 +335,40 @@ impl App {
     }
 
     pub(super) fn decide_ask(&mut self, decision: AskDecision, tx: &mut Tx) {
-        let chosen = match decision {
-            AskDecision::AllowOnce | AskDecision::AllowSession => self
-                .ask
+        let is_allow = matches!(decision, AskDecision::AllowOnce | AskDecision::AllowSession);
+        let chosen = if is_allow {
+            self.ask
                 .as_ref()
                 .map(Ask::chosen_targets)
-                .unwrap_or_default(),
-            AskDecision::Deny | AskDecision::Cancel => Vec::new(),
+                .unwrap_or_default()
+        } else {
+            Vec::new()
         };
-        if let Some(id) = self.ask.as_mut().and_then(|a| a.id.take()) {
+        let needs_uv_wait = is_allow
+            && self
+                .ask
+                .as_ref()
+                .is_some_and(|a| a.requires_uv && a.id.is_some());
+        if needs_uv_wait {
+            let Some(ask) = &mut self.ask else { return };
+            if ask.deciding.is_some() {
+                return;
+            }
+            let Some(id) = ask.id.clone() else { return };
+            ask.deciding = Some(decision);
+            ask.error = None;
+            self.daemon.send(Job::AskDecide {
+                id,
+                decision,
+                chosen,
+            });
+            tx.instant();
+            return;
+        }
+        if let Some(id) = self.ask.as_mut().and_then(|a| {
+            a.deciding = None;
+            a.id.take()
+        }) {
             self.closed_ask_id = Some(id.clone());
             self.daemon.send(Job::AskDecide {
                 id,
@@ -297,6 +377,51 @@ impl App {
             });
         }
         self.dismiss(tx);
+    }
+
+    /// Handles the daemon's reply to an interactive `AskDecide` (e.g. Touch ID UV).
+    pub(crate) fn on_ask_decided(
+        &mut self,
+        id: String,
+        _decision: AskDecision,
+        result: Result<(), Failure>,
+        tx: &mut Tx,
+    ) {
+        let matches = self
+            .ask
+            .as_ref()
+            .is_some_and(|a| a.id.as_deref() == Some(id.as_str()));
+        if !matches {
+            return;
+        }
+        match result {
+            Ok(()) => {
+                if let Some(ask) = &mut self.ask {
+                    ask.deciding = None;
+                    ask.error = None;
+                    ask.id = None;
+                }
+                self.closed_ask_id = Some(id);
+                self.dismiss(tx);
+            }
+            Err(failure) => {
+                let gone = failure.code == Some(ErrorCode::Cancelled)
+                    && (failure.message.contains("no longer pending")
+                        || failure.message.contains("withdrawn"));
+                if gone {
+                    if let Some(ask) = &mut self.ask {
+                        ask.deciding = None;
+                        ask.id = None;
+                    }
+                    self.closed_ask_id = Some(id);
+                    self.dismiss(tx);
+                } else if let Some(ask) = &mut self.ask {
+                    ask.deciding = None;
+                    ask.error = Some(sanitize_untrusted_text(&failure.message, 140));
+                    tx.instant();
+                }
+            }
+        }
     }
 
     /// The card's keys while an Ask shows. Over the vault: `↑`/`↓` navigates
@@ -317,6 +442,13 @@ impl App {
             }
             return false;
         }
+        if ev.key == Key::Escape {
+            self.decide_ask(AskDecision::Deny, tx);
+            return true;
+        }
+        if self.ask.as_ref().is_some_and(|a| a.deciding.is_some()) {
+            return true;
+        }
         let session_mod = if cfg!(target_os = "macos") {
             ev.mods.cmd
         } else {
@@ -328,6 +460,7 @@ impl App {
                     && !ask.candidates.is_empty()
                 {
                     ask.selected = ask.selected.saturating_sub(1);
+                    ask.error = None;
                     tx.instant();
                 }
             }
@@ -336,12 +469,12 @@ impl App {
                     && !ask.candidates.is_empty()
                 {
                     ask.selected = (ask.selected + 1).min(ask.candidates.len() - 1);
+                    ask.error = None;
                     tx.instant();
                 }
             }
             Key::Enter if session_mod => self.decide_ask(AskDecision::AllowSession, tx),
             Key::Enter => self.decide_ask(AskDecision::AllowOnce, tx),
-            Key::Escape => self.decide_ask(AskDecision::Deny, tx),
             _ => {}
         }
         true
@@ -359,6 +492,10 @@ impl App {
         let until = *ask.until.get_or_insert(now + f64::from(ask.left));
         let remaining = until - now;
         if remaining <= 0.0 {
+            if ask.deciding.is_some() {
+                ask.left = 0;
+                return false;
+            }
             tx.animated();
             self.decide_ask(AskDecision::Cancel, tx);
             return true;

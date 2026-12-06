@@ -1636,6 +1636,7 @@ fn live_ask_prompt(id: &str) -> deadbolt_proto::daemon::AskPrompt {
         caller: "OpenCode".into(),
         purpose: "Run changelog eval".into(),
         service: "OpenAI API".into(),
+        fields: vec!["credential".into()],
         vault: "AI".into(),
         destination: "api.openai.com/v1".into(),
         carried: "Bearer header".into(),
@@ -1950,14 +1951,27 @@ fn clicking_a_field_row_in_panel_copies_that_field_and_confirms() {
     assert!(matches!(phase(&rt), Phase::Copied { .. }));
 }
 
-/// Remote + fuzzy Ask card constructs its headline from verified device metadata,
-/// strips bidi overrides from caller strings, notes Touch ID confirmation, fits
-/// inside the panel frame, and passes the selected `ChosenTarget` on keyboard or
-/// mouse confirmation.
+/// Remote exact & fuzzy Ask cards construct headlines from verified device metadata,
+/// render exact item titles & fields, strip format controls, parse canonical hosts,
+/// keep the card open and retryable across Touch ID failures, and close on `Ok`.
 #[test]
-fn remote_fuzzy_ask_navigates_candidates_and_isolates_untrusted_text() {
+fn remote_exact_and_fuzzy_asks_render_trusted_fields_and_survive_touch_id_retry() {
+    use deadbolt_app::daemon::{Done, Failure};
     use deadbolt_proto::daemon::{AskCandidate, AskDecision, AskPrompt, ChosenTarget};
 
+    // 1. Remote exact scene renders device headline + resolved item title + field badge.
+    let mut exact = runtime("ask-remote-exact", true);
+    frames(&mut exact, 2);
+    assert!(shows(&exact, "Approve from workstation"));
+    assert!(shows(&exact, "OpenAI Production"));
+    assert!(shows(&exact, "credential"));
+    let exact_rect = find(&exact, "card").expect("exact ask card").0;
+    assert!(
+        exact_rect[3] <= panel::SIZE.1 - panel::MARGIN * 2.0 + 1.0,
+        "remote exact card fits inside panel bounds ({exact_rect:?})"
+    );
+
+    // 2. Remote fuzzy scene + Touch ID busy -> error -> retry -> Ok dismissal.
     let mut rt = runtime("ask-remote-fuzzy", true);
     let (daemon, jobs, _replies) = Daemon::scripted();
     rt.state.daemon = daemon;
@@ -1975,10 +1989,17 @@ fn remote_fuzzy_ask_navigates_candidates_and_isolates_untrusted_text() {
         "remote fuzzy card fits inside panel bounds ({card_rect:?})"
     );
 
-    // ArrowDown selects candidate 1 ("OpenAI Staging"), Enter approves once with chosen[0].
     press(&mut rt, Key::Down);
     assert_eq!(rt.state.ask.as_ref().unwrap().selected, 1);
     press(&mut rt, Key::Enter);
+
+    // Card stays open in verifying state until Touch ID completes!
+    assert_eq!(phase(&rt), Phase::Open);
+    assert!(shows(&rt, "Verifying Touch ID…"));
+    assert_eq!(
+        rt.state.ask.as_ref().unwrap().id.as_deref(),
+        Some("ask-remote-1")
+    );
 
     let decisions: Vec<_> = jobs
         .try_iter()
@@ -1994,10 +2015,45 @@ fn remote_fuzzy_ask_navigates_candidates_and_isolates_untrusted_text() {
     assert_eq!(decisions.len(), 1);
     assert_eq!(decisions[0].0, "ask-remote-1");
     assert_eq!(decisions[0].1, AskDecision::AllowOnce);
-    assert_eq!(decisions[0].2.len(), 1);
     assert_eq!(decisions[0].2[0].item_id, "item-1");
 
-    // Mouse click on cand-2 + bidi stripping on live incoming prompt.
+    // Touch ID cancelled -> card stays open, surfaces error, allows retry!
+    rt.update(|s, tx| {
+        s.apply(
+            Done::AskDecided {
+                id: "ask-remote-1".into(),
+                decision: AskDecision::AllowOnce,
+                result: Err(Failure::new("Touch ID was cancelled.")),
+            },
+            tx,
+        );
+    });
+    frames(&mut rt, 1);
+    assert_eq!(phase(&rt), Phase::Open);
+    assert!(shows(&rt, "Touch ID was cancelled."));
+    assert!(shows(&rt, "Approve with Touch ID"));
+
+    // Retry Enter -> sends second AskDecide -> Ok dismisses cleanly!
+    press(&mut rt, Key::Enter);
+    assert_eq!(
+        jobs.try_iter()
+            .filter(|j| matches!(j, Job::AskDecide { .. }))
+            .count(),
+        1
+    );
+    rt.update(|s, tx| {
+        s.apply(
+            Done::AskDecided {
+                id: "ask-remote-1".into(),
+                decision: AskDecision::AllowOnce,
+                result: Ok(()),
+            },
+            tx,
+        );
+    });
+    assert!(matches!(phase(&rt), Phase::Closing { .. }));
+
+    // 3. Mouse click on cand-1 + full URL canonical host + Cf stripping on live prompt.
     let mut rt = runtime("empty", true);
     let (daemon, jobs, _replies) = Daemon::scripted();
     rt.state.daemon = daemon;
@@ -2016,7 +2072,7 @@ fn remote_fuzzy_ask_navigates_candidates_and_isolates_untrusted_text() {
                 },
                 title: "First Key".into(),
                 vault_name: "Personal".into(),
-                query: "prod\u{202e}key".into(),
+                query: "prod\u{202e}\u{e0041}key".into(),
             },
             AskCandidate {
                 target: ChosenTarget {
@@ -2027,14 +2083,15 @@ fn remote_fuzzy_ask_navigates_candidates_and_isolates_untrusted_text() {
                 },
                 title: "Second Key".into(),
                 vault_name: "Personal".into(),
-                query: "prod\u{202e}key".into(),
+                query: "prod\u{202e}\u{e0041}key".into(),
             },
         ],
         caller: "agent\u{202e}spoof".into(),
         purpose: "ship\u{2066}now".into(),
         service: "Choose credential".into(),
+        fields: vec![],
         vault: "Personal".into(),
-        destination: "api.example.com/v1".into(),
+        destination: "https://api.example.com:8443/v1".into(),
         carried: "Bearer header".into(),
         command: "curl\u{200f} https://api.example.com".into(),
         expires_secs: 60,
@@ -2043,8 +2100,14 @@ fn remote_fuzzy_ask_navigates_candidates_and_isolates_untrusted_text() {
     frames(&mut rt, 2);
 
     assert!(shows(&rt, "Approve from iphone"));
+    assert!(shows(&rt, "Personal · api.example.com:8443"));
+    assert!(!shows(&rt, "https:"));
     assert_eq!(rt.state.ask.as_ref().unwrap().caller, "agentspoof");
     assert_eq!(rt.state.ask.as_ref().unwrap().purpose, "shipnow");
+    assert_eq!(
+        rt.state.ask.as_ref().unwrap().candidates[0].query,
+        "prodkey"
+    );
 
     let (r, _) = find(&rt, "cand-1").expect("cand-1 row");
     let (x, y) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);

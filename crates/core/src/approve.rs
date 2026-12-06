@@ -5,8 +5,13 @@
 //! time, require user verification before signing a remote decision, and consume
 //! each request only once. Nothing here belongs in the durable vault log.
 mod rank;
+mod text;
 mod wire;
 pub use rank::{CandidateSummary, RankedCandidate, rank_candidates};
+pub use text::{
+    CanonicalDestination, display_destination_host, is_unsafe_display_char, parse_destination,
+    parse_destinations, sanitize_untrusted_text,
+};
 
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
@@ -19,7 +24,7 @@ pub const MAX_TTL_SECS: u64 = 300;
 /// Maximum clock-skew leeway on `issued_unix` / `decided_unix` lower bounds;
 /// `expires_unix` remains a hard upper deadline.
 pub const MAX_CLOCK_SKEW_SECS: u64 = 30;
-pub const MAX_SPECS: usize = 8;
+pub const MAX_SPECS: usize = 32;
 pub const MAX_REQUEST_BYTES: usize = 16 * 1024;
 /// Every decision, including denial, occupies this same plaintext bucket.
 pub const DECISION_JSON_BYTES: usize = 64 * 1024 - 4;
@@ -125,6 +130,23 @@ impl ApprovalRequest {
             || self.expires_unix - self.issued_unix > MAX_TTL_SECS
         {
             return Err(ApprovalError::Invalid);
+        }
+        let dests = parse_destinations(&self.destination)?;
+        let any_fuzzy = self
+            .specs
+            .iter()
+            .any(|s| matches!(s, AskTargetSpec::Fuzzy { .. }));
+        if any_fuzzy {
+            if self.specs.len() != 1 || dests.len() != 1 {
+                return Err(ApprovalError::Invalid);
+            }
+            if let AskTargetSpec::Fuzzy {
+                destination_host, ..
+            } = &self.specs[0]
+                && destination_host != &dests[0].host
+            {
+                return Err(ApprovalError::Invalid);
+            }
         }
         if self.canonical_bytes().len() > MAX_REQUEST_BYTES {
             return Err(ApprovalError::TooLarge);
@@ -512,35 +534,10 @@ pub fn request_unix_ms(id: &[u8; 16]) -> u64 {
     u64::from_be_bytes(bytes)
 }
 
-/// Untrusted copy is display-only, never part of a trusted approval headline.
-pub fn sanitize_untrusted_text(raw: &str, max_chars: usize) -> String {
-    raw.chars()
-        .filter(|&c| !unsafe_char(c))
-        .take(max_chars)
-        .collect()
-}
-
-pub fn is_unsafe_display_char(c: char) -> bool {
-    unsafe_char(c)
-}
-
-fn unsafe_char(c: char) -> bool {
-    c.is_control()
-        || matches!(
-            c,
-            '\u{00ad}'
-                | '\u{061c}'
-                | '\u{180e}'
-                | '\u{200b}'..='\u{200f}'
-                | '\u{2028}'..='\u{202e}'
-                | '\u{2060}'..='\u{206f}'
-                | '\u{feff}'
-                | '\u{fff9}'..='\u{fffb}'
-        )
-}
-
 fn text(s: &str, max_bytes: usize, empty: bool) -> bool {
-    (empty || !s.trim().is_empty()) && s.len() <= max_bytes && !s.chars().any(unsafe_char)
+    (empty || !s.trim().is_empty())
+        && s.len() <= max_bytes
+        && !s.chars().any(is_unsafe_display_char)
 }
 
 fn message(tag: &[u8], bytes: &[u8]) -> Vec<u8> {

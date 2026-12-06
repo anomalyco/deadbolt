@@ -53,14 +53,23 @@ impl Device {
         )
         .unwrap();
         let state = Arc::new(Mutex::new(Some(Loaded::from_unlocked(store).unwrap())));
-        let member_state = state.clone();
-        let gate = MembershipGate::new(Arc::new(move |peer: &PeerId| {
-            member_state
-                .lock()
-                .unwrap()
-                .as_ref()
-                .is_some_and(|s| s.admitted_nets().contains(&NetPublic::from_bytes(*peer)))
-        }));
+        struct SimMembership(Arc<Mutex<Option<Loaded>>>);
+        impl deadbolt_net::Membership for SimMembership {
+            fn is_member(&self, peer: &PeerId) -> bool {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .is_some_and(|s| s.admitted_nets().contains(&NetPublic::from_bytes(*peer)))
+            }
+            fn can_approve(&self, peer: &PeerId) -> bool {
+                self.0.lock().unwrap().as_ref().is_some_and(|s| {
+                    s.active_approval_nets()
+                        .contains(&NetPublic::from_bytes(*peer))
+                })
+            }
+        }
+        let gate = MembershipGate::new(Arc::new(SimMembership(state.clone())));
         Self {
             dir,
             state,

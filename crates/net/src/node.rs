@@ -653,9 +653,18 @@ impl Gate {
         Ok(())
     }
 
+    /// Checks active approval membership before opening or completing an approval stream.
+    pub fn check_approve_dial(&self, peer: &PeerId) -> Result<()> {
+        if !self.membership.can_approve(peer) {
+            return Err(Error::NotAMember(*peer));
+        }
+        Ok(())
+    }
+
     fn allow_dial(&self, peer: &PeerId, alpn: &[u8]) -> bool {
         match alpn {
-            SYNC_ALPN | APPROVE_ALPN => self.check_dial(peer).is_ok(),
+            SYNC_ALPN => self.check_dial(peer).is_ok(),
+            APPROVE_ALPN => self.check_approve_dial(peer).is_ok(),
             PAIR_ALPN => true,
             _ => false,
         }
@@ -671,15 +680,17 @@ impl Gate {
         let peer = *conn.remote_id().as_bytes();
         let mut st = self.lock();
         let kind = match conn.alpn() {
-            SYNC_ALPN | APPROVE_ALPN => {
+            SYNC_ALPN => {
                 if !self.membership.is_member(&peer) {
                     return Err((close::NOT_MEMBER, b"not a member"));
                 }
-                if conn.alpn() == APPROVE_ALPN {
-                    ConnKind::Approve
-                } else {
-                    ConnKind::Sync
+                ConnKind::Sync
+            }
+            APPROVE_ALPN => {
+                if !self.membership.can_approve(&peer) {
+                    return Err((close::NOT_MEMBER, b"not a member"));
                 }
+                ConnKind::Approve
             }
             PAIR_ALPN => {
                 if conn.side() == Side::Server {
@@ -698,17 +709,21 @@ impl Gate {
         Ok(())
     }
 
-    /// Closes every tracked sync connection to a peer that [`Membership::is_member`] no
-    /// longer accepts.
+    /// Closes every tracked sync or approval connection whose peer no longer
+    /// satisfies that protocol's membership gate.
     pub fn enforce_membership(&self) -> usize {
         let mut st = self.lock();
         let mut closed = 0;
         for (peer, list) in st.conns.iter_mut() {
-            if self.membership.is_member(peer) {
-                continue;
-            }
+            let sync_ok = self.membership.is_member(peer);
+            let approve_ok = self.membership.can_approve(peer);
             list.retain(|t| {
-                if !matches!(t.kind, ConnKind::Sync | ConnKind::Approve) {
+                let allowed = match t.kind {
+                    ConnKind::Sync => sync_ok,
+                    ConnKind::Approve => approve_ok,
+                    ConnKind::Pair => true,
+                };
+                if allowed {
                     return true;
                 }
                 if let Some(conn) = t.live() {

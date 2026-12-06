@@ -1,39 +1,45 @@
 //! Agent- and script-requested credential use (`deadbolt ask`):
 //!
-//! - One active prompt at a time (identical asks coalesce; distinct concurrent
-//!   asks fail fast with `ErrorCode::Busy`).
+//! - One active prompt at a time (identical asks coalesce while preserving each
+//!   waiter's exact reference order; distinct concurrent asks fail fast with
+//!   `ErrorCode::Busy`).
 //! - 60-second timeout; 60-second silent cooldown on explicit `Deny` (never on
 //!   `Cancel` / click-away / timeout).
 //! - Vault-as-profile (`auto_approve_vaults` in `config.toml`) brokers silently
 //!   while unlocked, still never revealing values and still writing Activity.
 //! - `⌘⏎ Allow 15m` caches an in-memory lease keyed by caller session, daemon
-//!   session epoch, and daemon-computed canonical scope + resolved item ids,
+//!   session epoch, and full untruncated canonical scope + resolved item ids,
 //!   wiped immediately when Deadbolt locks.
-//! - Dual-plane cross-device fan-out (`deadbolt/approve/1` P2P + `<vault>/a/...`
-//!   blind mailbox) with ephemeral `X25519Wrap` response sealing, active v2
-//!   membership verification, and mandatory Touch ID user verification on remote
-//!   approvals.
+//! - Dual-plane cross-device fan-out (`deadbolt/approve/1` active-member P2P +
+//!   `<vault>/a/...` blind mailbox) with single-owner `X25519Wrap` response
+//!   sealing, atomic active v2 membership verification, signed remote `Deny`,
+//!   and mandatory Touch ID user verification on remote `Allow`.
+//!
+//! Lock ordering: `Daemon::session` is ALWAYS acquired before `AskHub::state`.
 
 mod fanout;
 mod flow;
 mod fuzzy;
 mod hub;
+mod incoming;
 mod remote_box;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
 use deadbolt_core::{
-    VaultId,
-    approve::{SignedRequest, WithdrawReason},
+    DeviceId, VaultId,
+    approve::{
+        MAX_SPECS, SignedRequest, WithdrawReason, is_unsafe_display_char, parse_destinations,
+    },
     v2,
 };
-use deadbolt_engine::secrets::{find, named, reference_of};
+use deadbolt_engine::secrets::find;
 use deadbolt_net::PeerAddr;
 use tokio::sync::{Notify, watch};
 use tokio::time::Instant;
@@ -56,8 +62,8 @@ pub const ASK_TIMEOUT: Duration = Duration::from_secs(60);
 pub const DENY_COOLDOWN: Duration = Duration::from_secs(60);
 /// Lifetime of an in-memory `⌘⏎ Allow 15m` broker session lease (wiped on lock).
 pub const SESSION_LEASE: Duration = Duration::from_secs(15 * 60);
-/// Maximum references one `ask` may name.
-const MAX_REFS: usize = 32;
+/// Maximum references / specs one `ask` may name.
+const MAX_REFS: usize = MAX_SPECS;
 /// Maximum displayed length of an untrusted `purpose` string.
 const MAX_PURPOSE_CHARS: usize = 140;
 /// How long to wait for a newly spawned `deadbolt-ui --ask-host` to attach.
@@ -69,7 +75,7 @@ struct AskKey {
     scope: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct ResolvedTarget {
     vault: String,
     item_id: String,
@@ -84,9 +90,16 @@ struct LeaseEntry {
 }
 
 #[derive(Debug, Clone)]
+struct RemoteGrantItem {
+    spec_ref: Option<Reference>,
+    secret: ResolvedSecret,
+    target: ResolvedTarget,
+}
+
+#[derive(Debug, Clone)]
 struct RemoteGranted {
-    secrets: Vec<ResolvedSecret>,
-    targets: Vec<ResolvedTarget>,
+    approver: DeviceId,
+    items: Vec<RemoteGrantItem>,
     session_epoch: u64,
     lease: bool,
 }
@@ -102,7 +115,7 @@ enum Outcome {
 #[derive(Debug, Clone)]
 struct Settled {
     outcome: Outcome,
-    targets: Option<Vec<ResolvedTarget>>,
+    expected: Option<Vec<(Reference, ResolvedTarget)>>,
     chosen: Vec<ChosenTarget>,
     remote_granted: Option<RemoteGranted>,
 }
@@ -110,22 +123,57 @@ struct Settled {
 impl Settled {
     const CANCELLED: Self = Self {
         outcome: Outcome::Cancelled,
-        targets: None,
+        expected: None,
         chosen: Vec::new(),
         remote_granted: None,
     };
 }
 
-/// Ephemeral outbound cross-device approval state held only in RAM while open.
 #[derive(Clone)]
-struct OutFlight {
-    signed: SignedRequest,
-    req_hash: [u8; 32],
-    kem_sk: Arc<v2::KemSecret>,
-    peers: Vec<PeerAddr>,
+pub(super) struct CancelSignal(watch::Sender<bool>);
+
+impl CancelSignal {
+    pub(super) fn new() -> Self {
+        Self(watch::channel(false).0)
+    }
+
+    pub(super) fn cancel(&self) {
+        self.0.send_replace(true);
+    }
+
+    pub(super) fn is_cancelled(&self) -> bool {
+        *self.0.borrow()
+    }
+
+    pub(super) async fn cancelled(&self) {
+        let mut rx = self.0.subscribe();
+        if *rx.borrow_and_update() {
+            return;
+        }
+        drop(rx.wait_for(|&c| c).await);
+    }
 }
 
-/// Incoming cross-device approval prompt waiting on local user verification.
+/// Public-only flight handle exposed to network/mailbox tasks (never holds `KemSecret`).
+#[derive(Clone)]
+pub(super) struct OutFlightMeta {
+    pub signed: SignedRequest,
+    pub req_hash: [u8; 32],
+    pub peers: Vec<PeerAddr>,
+    pub expires_at: Instant,
+    pub cancel: CancelSignal,
+    pub publish_task: Arc<tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>>,
+}
+
+/// Single-owner outbound cross-device approval state held ONLY inside `ActiveAsk`.
+/// Dropping `ActiveAsk` zeroizes `kem_sk` immediately in place.
+struct OutFlight {
+    meta: OutFlightMeta,
+    origin_epoch: u64,
+    kem_sk: v2::KemSecret,
+}
+
+/// Incoming cross-device approval prompt waiting on local user decision.
 #[derive(Clone)]
 struct IncomingRemote {
     signed: SignedRequest,
@@ -133,15 +181,17 @@ struct IncomingRemote {
     origin_peer: Option<PeerAddr>,
     origin_name: String,
     shared_vaults: Vec<VaultId>,
-    expected_targets: Option<Vec<ResolvedTarget>>,
+    source_mailbox: Option<VaultId>,
+    expected_targets: Option<Vec<(Reference, ResolvedTarget)>>,
     deciding: bool,
+    _expiry_timer: Arc<AbortOnDrop>,
 }
 
 struct ActiveAsk {
     id: String,
     key: AskKey,
     locked_start: bool,
-    targets: Option<Vec<ResolvedTarget>>,
+    expected: Option<Vec<(Reference, ResolvedTarget)>>,
     tx: watch::Sender<Option<Settled>>,
     rx: watch::Receiver<Option<Settled>>,
     waiters: usize,
@@ -153,9 +203,12 @@ struct ActiveAsk {
 
 impl ActiveAsk {
     fn settle(self, outcome: Outcome, remote_granted: Option<RemoteGranted>) {
+        if let Some(flight) = &self.out_flight {
+            flight.meta.cancel.cancel();
+        }
         self.tx.send_replace(Some(Settled {
             outcome,
-            targets: self.targets,
+            expected: self.expected,
             chosen: self.chosen,
             remote_granted,
         }));
@@ -175,7 +228,7 @@ pub(super) struct AskHub {
     state: Mutex<AskState>,
     unlocked: watch::Sender<u64>,
     mailbox_wake: Notify,
-    bg_task: Mutex<Option<AbortOnDrop>>,
+    bg_tasks: Mutex<Vec<AbortOnDrop>>,
 }
 
 impl Default for AskHub {
@@ -184,10 +237,11 @@ impl Default for AskHub {
             state: Mutex::default(),
             unlocked: watch::channel(0).0,
             mailbox_wake: Notify::new(),
-            bg_task: Mutex::default(),
+            bg_tasks: Mutex::default(),
         }
     }
 }
+
 pub(in crate::daemon) fn may_decide_ask(caller: &CallerInfo) -> bool {
     if matches!(
         caller.class,
@@ -271,11 +325,44 @@ pub(super) fn caller_session_key(caller: &CallerInfo) -> String {
     }
 }
 
+/// Validates untruncated broker text fields at ingress (rejecting oversized or
+/// control/format-tainted inputs rather than silently truncating into collisions).
+pub(super) fn validate_broker_input(
+    destination: &str,
+    carried: &str,
+    command: &str,
+    purpose: &str,
+    vault: Option<&str>,
+) -> Result<(Vec<deadbolt_core::approve::CanonicalDestination>, String)> {
+    if destination.len() > 2048
+        || carried.len() > 256
+        || command.len() > 4096
+        || purpose.len() > 1024
+        || vault.is_some_and(|v| v.len() > 256 || v.trim().is_empty())
+    {
+        bail!("broker request field exceeds size limit");
+    }
+    if carried.chars().any(is_unsafe_display_char)
+        || vault.is_some_and(|v| v.chars().any(is_unsafe_display_char))
+    {
+        bail!("broker request field contains invalid characters");
+    }
+    let dests =
+        parse_destinations(destination).map_err(|_| anyhow!("invalid broker destination"))?;
+    let canonical_dest = dests
+        .iter()
+        .map(|d| d.canonical.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    Ok((dests, canonical_dest))
+}
+
 pub(super) fn canonical_scope(parsed: &[Reference], destination: &str, carried: &str) -> String {
     let mut canonical_refs: Vec<String> = parsed.iter().map(ToString::to_string).collect();
     canonical_refs.sort();
     canonical_refs.dedup();
     let mut hasher = blake3::Hasher::new();
+    hasher.update(b"exact\0");
     hasher.update(destination.as_bytes());
     hasher.update(b"\0");
     hasher.update(carried.as_bytes());
@@ -289,13 +376,7 @@ pub(super) fn canonical_scope(parsed: &[Reference], destination: &str, carried: 
 pub(super) fn clean_text(raw: &str, max_chars: usize, fallback: &str) -> String {
     let cleaned: String = raw
         .chars()
-        .map(|c| {
-            if deadbolt_core::approve::is_unsafe_display_char(c) {
-                ' '
-            } else {
-                c
-            }
-        })
+        .map(|c| if is_unsafe_display_char(c) { ' ' } else { c })
         .collect();
     let trimmed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
     if trimmed.is_empty() {
@@ -304,17 +385,42 @@ pub(super) fn clean_text(raw: &str, max_chars: usize, fallback: &str) -> String 
     trimmed.chars().take(max_chars).collect()
 }
 
-pub(super) fn locked_service_label(parsed: &[Reference]) -> String {
+pub(super) fn locked_service_label(parsed: &[Reference]) -> (String, Vec<String>) {
     let mut names: Vec<String> = Vec::new();
+    let mut fields: Vec<String> = Vec::new();
     for r in parsed {
         let name = clean_text(&r.item, 80, "credential");
         if !names.contains(&name) {
             names.push(name);
         }
+        let field = clean_text(&r.field, 64, "credential");
+        if !fields.contains(&field) {
+            fields.push(field);
+        }
     }
-    match names.as_slice() {
+    let label = match names.as_slice() {
         [] => "credential".into(),
         [one] => one.clone(),
         [first, ..] => format!("{first} ({} items)", names.len()),
+    };
+    (label, fields)
+}
+
+pub(super) fn dedup_refs(parsed: &[Reference]) -> Vec<Reference> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for r in parsed {
+        if seen.insert(r.to_string()) {
+            out.push(r.clone());
+        }
     }
+    out
+}
+
+fn sorted_unique_targets(targets: impl IntoIterator<Item = ResolvedTarget>) -> Vec<ResolvedTarget> {
+    targets
+        .into_iter()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
 }

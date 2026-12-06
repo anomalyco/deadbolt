@@ -235,8 +235,9 @@ pub async fn run(
             if routes.len() != 1 || refs.len() != 1 {
                 bail!("--match takes one credential route");
             }
-            let destination_host =
-                deadbolt_core::site::url_host(&destination).context("invalid destination")?;
+            let destination_host = deadbolt_core::approve::parse_destination(&destination)
+                .context("invalid destination")?
+                .host;
             vec![AskTargetSpec::Fuzzy {
                 query: trimmed,
                 destination_host,

@@ -214,3 +214,76 @@ fn ranks_domain_before_kind_before_text_and_excludes_unrelated_items() {
     assert_eq!(forward[2].candidate.item, ItemId::from_bytes([1; 16])); // text + secret
     assert_eq!(forward[3].candidate.item, ItemId::from_bytes([3; 16])); // text + note
 }
+
+#[test]
+fn strips_all_unicode_cf_cc_and_line_separators_on_char_boundaries() {
+    let tricky = concat!(
+        "A",
+        "\u{00AD}\u{0600}\u{0605}\u{061C}\u{06DD}\u{070F}",
+        "\u{0890}\u{0891}\u{08E2}\u{180E}",
+        "\u{200B}\u{200F}\u{2028}\u{2029}\u{202E}\u{2060}\u{206F}",
+        "\u{FEFF}\u{FFF9}\u{FFFB}",
+        "\u{110BD}\u{110CD}\u{13430}\u{1343F}",
+        "\u{1BCA0}\u{1BCA3}\u{1D173}\u{1D17A}",
+        "\u{E0001}\u{E0020}\u{E007F}",
+        "🦀B"
+    );
+    assert_eq!(sanitize_untrusted_text(tricky, 10), "A🦀B");
+    assert_eq!(sanitize_untrusted_text(tricky, 2), "A🦀");
+}
+
+#[test]
+fn destination_parsing_rejects_userinfo_prose_and_scheme_confusion() {
+    let ok = parse_destination("https://API.OpenAI.com/v1/").unwrap();
+    assert_eq!(ok.host, "api.openai.com");
+    assert_eq!(ok.authority, "api.openai.com");
+    assert_eq!(ok.canonical, "api.openai.com/v1");
+    assert_eq!(
+        display_destination_host("https://api.openai.com/v1").as_deref(),
+        Some("api.openai.com")
+    );
+
+    let local = parse_destination("http://127.0.0.1:8080/v1").unwrap();
+    assert_eq!(local.host, "127.0.0.1");
+    assert_eq!(local.authority, "127.0.0.1:8080");
+    assert_eq!(local.canonical, "127.0.0.1:8080/v1");
+
+    let ipv6 = parse_destination("[::1]:9000/api").unwrap();
+    assert_eq!(ipv6.host, "::1");
+    assert_eq!(ipv6.authority, "[::1]:9000");
+
+    let multi = parse_destinations("api.openai.com/v1, s3.us-east-1.amazonaws.com/bucket").unwrap();
+    assert_eq!(multi.len(), 2);
+    assert_eq!(
+        display_destination_host("api.openai.com/v1, s3.us-east-1.amazonaws.com/bucket").as_deref(),
+        Some("api.openai.com (+1)")
+    );
+
+    for bad in [
+        "",
+        "https://",
+        "https:",
+        "local broker",
+        "command",
+        "intranet",
+        "ftp://api.openai.com/v1",
+        "https://user:pass@api.openai.com/v1",
+        "evil.com@api.openai.com/v1",
+        "https://api.openai.com/v1?leak=1",
+        "https://api.openai.com/v1#frag",
+        "api.openai.com/v1/../admin",
+        "api.openai.com:notaport/v1",
+        "api.openai.com:0/v1",
+    ] {
+        assert!(parse_destination(bad).is_err(), "accepted {bad:?}");
+    }
+
+    let (mut signed, _, _) = request();
+    signed.request.specs = vec![AskTargetSpec::Fuzzy {
+        query: "prod".into(),
+        destination_host: "evil.example.com".into(),
+        kind_hint: None,
+        field_hint: None,
+    }];
+    assert!(signed.request.validate().is_err());
+}

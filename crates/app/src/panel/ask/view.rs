@@ -28,7 +28,7 @@ pub(in crate::panel) fn card(s: &App, k: &Kit) -> Option<(El, El)> {
         .child(icon(glyph, 17.0).color(k.c.icon_base));
 
     let subtitle = if ask.remote {
-        let host = ask.destination_host().to_owned();
+        let host = ask.destination_host();
         let active_vault = ask.active_vault();
         let scope_meta = if !waiting && !active_vault.is_empty() {
             format!("{active_vault} · {host}")
@@ -115,18 +115,29 @@ pub(in crate::panel) fn card(s: &App, k: &Kit) -> Option<(El, El)> {
         }
         locked_body.children(unlock_error(s, k))
     } else {
-        let note_copy = if ask.remote || ask.requires_uv {
-            "Touch ID confirms this approval — key stays in Deadbolt's broker on your other device."
-        } else {
-            "Key stays in Deadbolt — process only gets a localhost placeholder."
-        };
         let mut unlocked_body = col().key("ask-body").w_full().px(INSET).py(12.0).gap(9.0);
         if !ask.candidates.is_empty() {
             unlocked_body = unlocked_body.child(candidate_picker(s, k, ask));
         }
-        unlocked_body
-            .child(group_card(k, "what", scope_rows))
-            .child(
+        unlocked_body = unlocked_body.child(group_card(k, "what", scope_rows));
+        if let Some(err) = &ask.error {
+            unlocked_body = unlocked_body.child(
+                row().key("ask-error").w_full().px(2.0).child(
+                    text(err.clone())
+                        .font(k.ty.small)
+                        .color(k.c.danger.fg)
+                        .shrink()
+                        .min_w(0.0)
+                        .wrap(),
+                ),
+            );
+        } else {
+            let note_copy = if ask.remote || ask.requires_uv {
+                "Touch ID confirms this approval — key stays in Deadbolt's broker on your other device."
+            } else {
+                "Key stays in Deadbolt — process only gets a localhost placeholder."
+            };
+            unlocked_body = unlocked_body.child(
                 row()
                     .key("note-row")
                     .w_full()
@@ -143,13 +154,15 @@ pub(in crate::panel) fn card(s: &App, k: &Kit) -> Option<(El, El)> {
                             .min_w(0.0)
                             .wrap(),
                     ),
-            )
+            );
+        }
+        unlocked_body
     };
     Some((head, body))
 }
 
 fn candidate_picker(s: &App, k: &Kit, ask: &Ask) -> El {
-    let inert = s.panel_inert();
+    let inert = s.panel_inert() || ask.deciding.is_some();
     let total = ask.candidates.len();
     let rows: Vec<El> = ask
         .candidates
@@ -269,7 +282,26 @@ fn untrusted_box(k: &Kit, content: String, mono: bool) -> El {
 }
 
 fn scope_lines(k: &Kit, ask: &Ask, waiting: bool) -> Vec<El> {
-    let mut rows = vec![field_row(
+    let mut rows = Vec::new();
+    // On remote exact asks, the headline shows `"Approve from <device>"`, so
+    // render the exact resolved item title(s) and field name(s) prominently
+    // as trusted vault metadata at the top of the scope card.
+    if !waiting && ask.remote && ask.candidates.is_empty() {
+        let mut cred_val = row().gap(8.0).center_y().child(
+            text(ask.service.clone())
+                .font(k.ty.small_medium)
+                .color(k.c.text_strong)
+                .shrink()
+                .min_w(0.0)
+                .truncate_fade(),
+        );
+        if !ask.fields.is_empty() {
+            cred_val = cred_val.child(pill_badge(k, ask.fields.join(", ")));
+        }
+        rows.push(field_row(k, "fact-Credential", "Credential", cred_val));
+    }
+
+    rows.push(field_row(
         k,
         "fact-Destination",
         "Destination",
@@ -284,25 +316,9 @@ fn scope_lines(k: &Kit, ask: &Ask, waiting: bool) -> Vec<El> {
                     .min_w(0.0)
                     .truncate_fade(),
             )
-            .child(
-                row()
-                    .h(19.0)
-                    .px(6.0)
-                    .center_y()
-                    .radius(5.0)
-                    .continuous_corners()
-                    .fill(if k.dark {
-                        k.c.layer_02
-                    } else {
-                        k.dark_a(0.055)
-                    })
-                    .child(
-                        text(ask.carried.clone())
-                            .font(k.ty.small)
-                            .color(k.c.text_muted),
-                    ),
-            ),
-    )];
+            .child(pill_badge(k, ask.carried.clone())),
+    ));
+
     if let Some(cand) = ask.active_candidate()
         && !cand.query.is_empty()
     {
@@ -319,13 +335,19 @@ fn scope_lines(k: &Kit, ask: &Ask, waiting: bool) -> Vec<El> {
         "Command",
         untrusted_box(k, ask.command.clone(), true),
     ));
+
     let active_vault = ask.active_vault();
     if !waiting && ask.candidates.is_empty() && !active_vault.is_empty() {
+        let vault_text = if !ask.remote && !ask.fields.is_empty() {
+            format!("{active_vault} · {}", ask.fields.join(", "))
+        } else {
+            active_vault.to_owned()
+        };
         rows.push(field_row(
             k,
             "fact-Vault",
             "Vault",
-            text(active_vault.to_owned())
+            text(vault_text)
                 .font(k.ty.text_small)
                 .color(k.c.text_base)
                 .truncate_fade(),
@@ -342,9 +364,25 @@ fn scope_lines(k: &Kit, ask: &Ask, waiting: bool) -> Vec<El> {
     rows
 }
 
+fn pill_badge(k: &Kit, label: String) -> El {
+    row()
+        .h(19.0)
+        .px(6.0)
+        .center_y()
+        .radius(5.0)
+        .continuous_corners()
+        .fill(if k.dark {
+            k.c.layer_02
+        } else {
+            k.dark_a(0.055)
+        })
+        .child(text(label).font(k.ty.small).color(k.c.text_muted))
+}
+
 /// Tactile button footer with native inline shortcuts and tabular countdown.
 pub(in crate::panel) fn footer(s: &App, k: &Kit, ask: &Ask) -> El {
     let waiting = s.screen == Screen::Locked;
+    let verifying = ask.deciding.is_some();
     let does = if waiting {
         if s.busy_unlocking() {
             "Unlocking…"
@@ -353,6 +391,8 @@ pub(in crate::panel) fn footer(s: &App, k: &Kit, ask: &Ask) -> El {
         } else {
             "Unlock"
         }
+    } else if verifying {
+        "Verifying Touch ID…"
     } else if ask.remote || ask.requires_uv {
         "Approve with Touch ID"
     } else {
@@ -374,7 +414,7 @@ pub(in crate::panel) fn footer(s: &App, k: &Kit, ask: &Ask) -> El {
                 .a11y_hidden(),
         );
 
-    let primary_disabled = waiting && s.busy_unlocking();
+    let primary_disabled = (waiting && s.busy_unlocking()) || verifying;
     let primary = Button::new(does)
         .variant(ButtonVariant::Submit)
         .control_size(ControlSize::Large)
@@ -424,6 +464,7 @@ pub(in crate::panel) fn footer(s: &App, k: &Kit, ask: &Ask) -> El {
         let allow_session = Button::new("Allow 15m")
             .variant(ButtonVariant::Neutral)
             .control_size(ControlSize::Large)
+            .disabled(verifying)
             .shortcut(session_shortcut)
             .on_press_tx(|s: &mut App, tx| s.decide_ask(AskDecision::AllowSession, tx))
             .build(k)

@@ -2,8 +2,10 @@ use super::*;
 
 pub(super) struct ResolvedBroker {
     pub(super) secrets: Vec<ResolvedSecret>,
-    pub(super) targets: Vec<ResolvedTarget>,
+    pub(super) pairs: Vec<(Reference, ResolvedTarget)>,
+    pub(super) canonical_targets: Vec<ResolvedTarget>,
     pub(super) service: String,
+    pub(super) fields: Vec<String>,
     pub(super) vault: String,
     pub(super) vault_hint: Option<VaultId>,
     pub(super) auto_approved: bool,
@@ -58,10 +60,24 @@ impl AskHub {
         false
     }
 
-    pub(super) fn active_flight(&self) -> Option<(OutFlight, Option<Vec<ResolvedTarget>>)> {
+    /// Public metadata only — never exposes `KemSecret` outside `ActiveAsk`.
+    pub(super) fn active_flight_meta(&self) -> Option<OutFlightMeta> {
+        let state = lock(&self.state);
+        Some(state.active.as_ref()?.out_flight.as_ref()?.meta.clone())
+    }
+
+    pub(super) fn active_incoming_mailbox(
+        &self,
+    ) -> Option<(String, [u8; 32], VaultId, SignedRequest)> {
         let state = lock(&self.state);
         let active = state.active.as_ref()?;
-        Some((active.out_flight.clone()?, active.targets.clone()))
+        let rem = active.incoming_remote.as_ref().filter(|r| !r.deciding)?;
+        Some((
+            active.id.clone(),
+            rem.req_hash,
+            rem.source_mailbox?,
+            rem.signed.clone(),
+        ))
     }
 
     pub(super) fn has_active(&self) -> bool {
@@ -89,7 +105,7 @@ impl AskHub {
                 scope: deadbolt_core::hex(&remote.req_hash),
             },
             locked_start: false,
-            targets: remote.expected_targets.clone(),
+            expected: remote.expected_targets.clone(),
             tx,
             rx,
             waiters: 1,
@@ -101,7 +117,24 @@ impl AskHub {
         true
     }
 
-    /// Marks an incoming remote prompt as deciding or dismisses it on `Deny`/`Cancel`.
+    pub(super) fn expire_remote(&self, id: &str, req_hash: &[u8; 32]) -> bool {
+        let mut state = lock(&self.state);
+        let should_clear = state.active.as_ref().is_some_and(|a| {
+            a.id == id
+                && a.incoming_remote
+                    .as_ref()
+                    .is_some_and(|r| &r.req_hash == req_hash)
+        });
+        if should_clear && let Some(active) = state.active.take() {
+            state.seen_remote.insert(*req_hash);
+            active.settle(Outcome::Cancelled, None);
+            return true;
+        }
+        false
+    }
+
+    /// Marks an incoming remote prompt as deciding (`Allow*` / `Deny`) or locally
+    /// dismisses it on `Cancel` (leaving other devices free to answer).
     pub(super) fn begin_remote_decide(
         &self,
         id: &str,
@@ -120,7 +153,7 @@ impl AskHub {
         if !is_remote {
             return Ok(None);
         }
-        if matches!(decision, AskDecision::Cancel | AskDecision::Deny) {
+        if decision == AskDecision::Cancel {
             if let Some(active) = state.active.take() {
                 if let Some(rem) = &active.incoming_remote {
                     state.seen_remote.insert(rem.req_hash);
@@ -129,15 +162,22 @@ impl AskHub {
             }
             return Ok(None);
         }
+        let is_allow = matches!(decision, AskDecision::AllowOnce | AskDecision::AllowSession);
         drop(state);
-        self.choose(id, chosen)?;
+        if is_allow {
+            self.choose(id, chosen)?;
+        }
         let mut state = lock(&self.state);
         let active = state
             .active
             .as_mut()
             .filter(|a| a.id == id)
             .ok_or_else(|| fail(ErrorCode::Cancelled, "approval is no longer pending"))?;
-        let chosen_copy = active.chosen.clone();
+        let chosen_copy = if is_allow {
+            active.chosen.clone()
+        } else {
+            Vec::new()
+        };
         let rem = active
             .incoming_remote
             .as_mut()
@@ -164,7 +204,12 @@ impl AskHub {
         }
     }
 
-    pub(super) fn finish_remote_decide(&self, id: &str, req_hash: &[u8; 32]) -> bool {
+    pub(super) fn finish_remote_decide(
+        &self,
+        id: &str,
+        req_hash: &[u8; 32],
+        decision: AskDecision,
+    ) -> bool {
         let mut state = lock(&self.state);
         if state.active.as_ref().is_some_and(|a| {
             a.id == id
@@ -174,7 +219,7 @@ impl AskHub {
         }) && let Some(active) = state.active.take()
         {
             state.seen_remote.insert(*req_hash);
-            active.settle(Outcome::Decided(AskDecision::AllowOnce), None);
+            active.settle(Outcome::Decided(decision), None);
             return true;
         }
         false
@@ -196,50 +241,61 @@ impl AskHub {
         Some(matches.0)
     }
 
-    pub(super) fn settle_remote_answer(
+    /// Evaluates `f` against the active `OutFlight` (borrowing `&v2::KemSecret`
+    /// in place) and atomically settles + drops `OutFlight` on `Ok(Some(...))`.
+    /// Callers MUST already hold `Daemon::session` (`session -> ask.state` order).
+    pub(super) fn try_settle_flight<T>(
         &self,
+        session_epoch: u64,
         req_hash: &[u8; 32],
-        outcome: Outcome,
-        granted: Option<RemoteGranted>,
-    ) -> Option<(String, OutFlight)> {
+        f: impl FnOnce(
+            &OutFlightMeta,
+            &v2::KemSecret,
+            Option<&[(Reference, ResolvedTarget)]>,
+        ) -> Result<(Outcome, Option<RemoteGranted>, T)>,
+    ) -> Option<(String, OutFlightMeta, T)> {
         let mut state = lock(&self.state);
-        let matches = state.active.as_ref().is_some_and(|a| {
-            a.out_flight
-                .as_ref()
-                .is_some_and(|f| &f.req_hash == req_hash)
-        });
-        if !matches {
+        let active = state.active.as_ref()?;
+        let flight = active.out_flight.as_ref()?;
+        if flight.origin_epoch != session_epoch || &flight.meta.req_hash != req_hash {
             return None;
         }
+        let (outcome, granted, extra) =
+            f(&flight.meta, &flight.kem_sk, active.expected.as_deref()).ok()?;
         let mut active = state.active.take()?;
         let id = active.id.clone();
-        let flight = active.out_flight.take()?;
+        // Dropping `taken_flight` right here zeroizes `kem_sk` immediately!
+        let taken_flight = active.out_flight.take()?;
+        let meta = taken_flight.meta.clone();
+        drop(taken_flight);
         active.settle(outcome, granted);
-        Some((id, flight))
+        Some((id, meta, extra))
     }
 
-    pub fn on_locked(&self) -> Option<String> {
-        *lock(&self.bg_task) = None;
+    pub(super) fn take_for_lock(&self) -> Option<(String, Option<OutFlightMeta>)> {
+        lock(&self.bg_tasks).clear();
         let mut state = lock(&self.state);
         state.leases.clear();
         state.seen_remote.clear();
-        let active = state.active.take()?;
+        let mut active = state.active.take()?;
         let id = active.id.clone();
+        let meta = active.out_flight.take().map(|f| f.meta);
         active.settle(Outcome::Cancelled, None);
-        Some(id)
+        Some((id, meta))
+    }
+
+    pub(super) fn take_for_shutdown(&self) -> Option<(String, Option<OutFlightMeta>)> {
+        lock(&self.bg_tasks).clear();
+        let mut state = lock(&self.state);
+        let mut active = state.active.take()?;
+        let id = active.id.clone();
+        let meta = active.out_flight.take().map(|f| f.meta);
+        active.settle(Outcome::Cancelled, None);
+        Some((id, meta))
     }
 
     pub fn on_unlocked(&self) {
         self.unlocked.send_modify(|n| *n = n.wrapping_add(1));
-    }
-
-    pub fn cancel_active(&self) -> Option<String> {
-        *lock(&self.bg_task) = None;
-        let mut state = lock(&self.state);
-        let active = state.active.take()?;
-        let id = active.id.clone();
-        active.settle(Outcome::Cancelled, None);
-        Some(id)
     }
 
     pub(super) fn is_cooling_down(&self, scope: &str, now: Instant) -> bool {
@@ -259,11 +315,11 @@ impl AskHub {
         &self,
         key: &AskKey,
         epoch: u64,
-        targets: &[ResolvedTarget],
+        canonical_targets: &[ResolvedTarget],
         now: Instant,
     ) -> bool {
         self.leased_targets(key, epoch, now)
-            .is_some_and(|leased| leased == targets)
+            .is_some_and(|leased| leased == canonical_targets)
     }
 
     pub(super) fn leased_targets(
@@ -294,7 +350,7 @@ impl AskHub {
             LeaseEntry {
                 until: now + SESSION_LEASE,
                 epoch,
-                targets,
+                targets: sorted_unique_targets(targets),
             },
         );
     }
@@ -303,7 +359,7 @@ impl AskHub {
         &self,
         key: AskKey,
         locked_start: bool,
-        targets: Option<Vec<ResolvedTarget>>,
+        expected: Option<Vec<(Reference, ResolvedTarget)>>,
     ) -> Result<(String, watch::Receiver<Option<Settled>>, bool)> {
         let mut state = lock(&self.state);
         if let Some(active) = state.active.as_mut() {
@@ -324,7 +380,7 @@ impl AskHub {
             id: id.clone(),
             key,
             locked_start,
-            targets,
+            expected,
             tx,
             rx: rx.clone(),
             waiters: 1,
@@ -339,7 +395,7 @@ impl AskHub {
     pub(super) fn take_unlock_refresh(
         &self,
         id: &str,
-        targets: Option<Vec<ResolvedTarget>>,
+        expected: Option<Vec<(Reference, ResolvedTarget)>>,
     ) -> bool {
         let mut state = lock(&self.state);
         let Some(active) = state.active.as_mut() else {
@@ -349,7 +405,7 @@ impl AskHub {
             return false;
         }
         active.locked_start = false;
-        active.targets = targets;
+        active.expected = expected;
         true
     }
 
@@ -360,7 +416,7 @@ impl AskHub {
             .is_some_and(|a| a.id == id && a.locked_start)
     }
 
-    pub(super) fn decide(&self, id: &str, outcome: Outcome) -> (bool, Option<OutFlight>) {
+    pub(super) fn decide(&self, id: &str, outcome: Outcome) -> (bool, Option<OutFlightMeta>) {
         let mut state = lock(&self.state);
         if state
             .active
@@ -368,14 +424,14 @@ impl AskHub {
             .is_some_and(|a| a.id == id && a.incoming_remote.is_none())
             && let Some(mut active) = state.active.take()
         {
-            let flight = active.out_flight.take();
+            let meta = active.out_flight.take().map(|f| f.meta);
             active.settle(outcome, None);
-            return (true, flight);
+            return (true, meta);
         }
         (false, None)
     }
 
-    pub(super) fn leave(&self, id: &str) -> (bool, Option<OutFlight>) {
+    pub(super) fn leave(&self, id: &str) -> (bool, Option<OutFlightMeta>) {
         let mut state = lock(&self.state);
         let Some(active) = state.active.as_mut() else {
             return (false, None);
@@ -387,9 +443,9 @@ impl AskHub {
         if active.waiters == 0
             && let Some(mut done) = state.active.take()
         {
-            let flight = done.out_flight.take();
+            let meta = done.out_flight.take().map(|f| f.meta);
             done.settle(Outcome::Cancelled, None);
-            return (true, flight);
+            return (true, meta);
         }
         (false, None)
     }
@@ -402,105 +458,153 @@ pub(super) struct AskGuard<'a> {
 
 impl Drop for AskGuard<'_> {
     fn drop(&mut self) {
-        let (cleared, flight) = self.daemon.ask.leave(&self.id);
+        let (cleared, meta) = self.daemon.ask.leave(&self.id);
         if cleared {
             self.daemon.watchers.clear_ask(self.id.clone());
-            if let Some(flight) = flight {
-                self.daemon.retire_flight(flight, WithdrawReason::Cancelled);
+            if let Some(meta) = meta {
+                self.daemon.retire_flight(meta, WithdrawReason::Cancelled);
             }
         }
     }
 }
 
+/// Scrubs pre-approval resolution errors so unapproved item titles, vault names,
+/// candidate listings, and field lists NEVER leak to untrusted/tainted callers.
+pub(super) fn scrub_pre_approval_error(error: anyhow::Error) -> anyhow::Error {
+    match crate::client::code(&error) {
+        Some(ErrorCode::Locked) => error,
+        Some(ErrorCode::NotFound) => fail(
+            ErrorCode::NotFound,
+            "requested credential or field was not found",
+        ),
+        Some(ErrorCode::Forbidden) => fail(
+            ErrorCode::Forbidden,
+            "requested credential is not permitted",
+        ),
+        _ => fail(
+            ErrorCode::Failed,
+            "requested credential cannot be brokered; specify an exact non-file credential field",
+        ),
+    }
+}
+
 impl Daemon {
-    pub(super) fn inspect_broker_refs(&self, parsed: &[Reference]) -> Result<ResolvedBroker> {
-        let config = Config::load(&self.paths.config).unwrap_or_default();
-        self.with(|s| {
-            let now = crate::config::wall_clock();
-            let session_epoch = s.epoch;
-            let mut secrets = Vec::with_capacity(parsed.len());
-            let mut targets = Vec::with_capacity(parsed.len());
-            let mut all_auto = true;
-            let mut vault_names = Vec::new();
-            let mut vault_ids = Vec::new();
-            let mut titles = Vec::new();
-            for r in parsed {
-                let found = find(s, r, now)?;
-                if found.file {
-                    return Err(fail(
-                        ErrorCode::Failed,
-                        format!(
-                            "{} is a file and cannot be sent through a broker route ({})",
-                            named(&found),
-                            reference_of(&found)
-                        ),
-                    ));
-                }
-                let vault_obj = s.vaults.values().find(|v| v.name() == found.vault);
-                let vault_id_str = vault_obj.map(|v| v.id().to_string()).unwrap_or_default();
-                if let Some(v) = vault_obj
-                    && !vault_ids.contains(&v.id())
-                {
-                    vault_ids.push(v.id());
-                }
-                if !config.is_auto_approve_vault(&vault_id_str, &found.vault) {
-                    all_auto = false;
-                }
-                if !vault_names.contains(&found.vault) {
-                    vault_names.push(found.vault.clone());
-                }
-                if !titles.contains(&found.title) {
-                    titles.push(found.title.clone());
-                }
-                targets.push(ResolvedTarget {
+    pub(super) fn inspect_broker_refs_in(
+        s: &super::super::session::Session,
+        config: &Config,
+        parsed: &[Reference],
+    ) -> Result<ResolvedBroker> {
+        let now = crate::config::wall_clock();
+        let session_epoch = s.epoch;
+        let mut secrets = Vec::with_capacity(parsed.len());
+        let mut pairs = Vec::with_capacity(parsed.len());
+        let mut all_auto = true;
+        let mut vault_names = Vec::new();
+        let mut vault_ids = Vec::new();
+        let mut titles = Vec::new();
+        let mut fields = Vec::new();
+
+        for r in parsed {
+            let found = find(s, r, now).map_err(scrub_pre_approval_error)?;
+            if found.file {
+                return Err(fail(
+                    ErrorCode::Failed,
+                    "requested credential cannot be brokered; file fields are not supported",
+                ));
+            }
+            let vault_obj = s.vaults.values().find(|v| v.name() == found.vault);
+            let vault_id_str = vault_obj.map(|v| v.id().to_string()).unwrap_or_default();
+            if let Some(v) = vault_obj
+                && !vault_ids.contains(&v.id())
+            {
+                vault_ids.push(v.id());
+            }
+            if !config.is_auto_approve_vault(&vault_id_str, &found.vault) {
+                all_auto = false;
+            }
+            if !vault_names.contains(&found.vault) {
+                vault_names.push(found.vault.clone());
+            }
+            if !titles.contains(&found.title) {
+                titles.push(found.title.clone());
+            }
+            if !fields.contains(&found.field) {
+                fields.push(found.field.clone());
+            }
+            pairs.push((
+                r.clone(),
+                ResolvedTarget {
                     vault: found.vault.clone(),
                     item_id: found.item.clone(),
                     field: found.field.clone(),
-                });
-                secrets.push(found);
-            }
-            let raw_service = if titles.len() == 1 {
-                titles[0].clone()
-            } else {
-                format!("{} ({} items)", titles[0], titles.len())
-            };
-            Ok(ResolvedBroker {
-                secrets,
-                targets,
-                service: clean_text(&raw_service, 80, "credential"),
-                vault: clean_text(&vault_names.join(", "), 80, ""),
-                vault_hint: (vault_ids.len() == 1).then(|| vault_ids[0]),
-                auto_approved: all_auto,
-                session_epoch,
-            })
+                },
+            ));
+            secrets.push(found);
+        }
+
+        let raw_service = if titles.len() == 1 {
+            titles[0].clone()
+        } else {
+            format!("{} ({} items)", titles[0], titles.len())
+        };
+        let canonical_targets = sorted_unique_targets(pairs.iter().map(|(_, t)| t.clone()));
+        Ok(ResolvedBroker {
+            secrets,
+            pairs,
+            canonical_targets,
+            service: clean_text(&raw_service, 80, "credential"),
+            fields,
+            vault: clean_text(&vault_names.join(", "), 80, ""),
+            vault_hint: (vault_ids.len() == 1).then(|| vault_ids[0]),
+            auto_approved: all_auto,
+            session_epoch,
         })
     }
 
+    pub(super) fn inspect_broker_refs(&self, parsed: &[Reference]) -> Result<ResolvedBroker> {
+        let config = Config::load(&self.paths.config).unwrap_or_default();
+        self.with(|s| Self::inspect_broker_refs_in(s, &config, parsed))
+    }
+
     pub(super) fn settle_ask(self: &Arc<Self>, id: &str, outcome: Outcome) {
-        let (decided, flight) = self.ask.decide(id, outcome);
+        let (decided, meta) = self.ask.decide(id, outcome);
         if decided {
             self.watchers.clear_ask(id.to_owned());
-            if let Some(flight) = flight {
+            if let Some(meta) = meta {
                 let reason = match outcome {
                     Outcome::Cancelled => WithdrawReason::Cancelled,
                     _ => WithdrawReason::Settled,
                 };
-                self.retire_flight(flight, reason);
+                self.retire_flight(meta, reason);
             }
         }
     }
 
+    /// Resolves `parsed` in the waiter's exact order (including repeated refs)
+    /// and verifies every `(ref, target)` matches `expected` by reference identity.
     pub(super) fn resolve_verified(
         &self,
         parsed: &[Reference],
-        expected: Option<&[ResolvedTarget]>,
+        expected: Option<&[(Reference, ResolvedTarget)]>,
     ) -> Result<ResolvedBroker> {
         let fresh = self.inspect_broker_refs(parsed)?;
-        if expected != Some(fresh.targets.as_slice()) {
+        let Some(exp) = expected else {
             return Err(fail(
                 ErrorCode::Cancelled,
                 "item changed while waiting for approval; ask again",
             ));
+        };
+        for (r, target) in &fresh.pairs {
+            let matched = exp
+                .iter()
+                .find(|(er, _)| er == r)
+                .is_some_and(|(_, et)| et == target);
+            if !matched {
+                return Err(fail(
+                    ErrorCode::Cancelled,
+                    "item changed while waiting for approval; ask again",
+                ));
+            }
         }
         Ok(fresh)
     }

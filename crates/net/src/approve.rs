@@ -61,7 +61,7 @@ impl Node {
         message: &ApprovalMessage,
     ) -> Result<()> {
         let peer = peer.into();
-        self.inner.gate.check_dial(&peer.id)?;
+        self.inner.gate.check_approve_dial(&peer.id)?;
         let bytes =
             serde_json::to_vec(message).map_err(|_| Error::Protocol("approval encoding".into()))?;
         if bytes.len() > MAX_APPROVE_FRAME {
@@ -88,7 +88,7 @@ impl Node {
                 if !ack.is_empty() {
                     return Err(Error::Protocol("invalid approval acknowledgement".into()));
                 }
-                self.inner.gate.check_dial(&peer.id)?;
+                self.inner.gate.check_approve_dial(&peer.id)?;
                 Ok(())
             }
             .await;

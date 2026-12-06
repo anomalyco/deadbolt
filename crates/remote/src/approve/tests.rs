@@ -108,13 +108,57 @@ async fn gc_only_expired_canonical_approval_objects() {
     }
     .to_name();
     store.plant(&other, b"keep");
-    let report = gc_expired(&store, vault, 1_301_000, DEFAULT_GC_TTL_MS)
+    // Rejects TTL below MAX_TTL_MS + CLOCK_SKEW_MS.
+    assert!(matches!(
+        gc_expired(&store, vault, 2_000_000, MAX_TTL_MS).await,
+        Err(MailboxError::Invalid)
+    ));
+    assert!(matches!(
+        gc_expired(&store, vault, 2_000_000, DEFAULT_GC_TTL_MS - 1).await,
+        Err(MailboxError::Invalid)
+    ));
+    // Slow collector (now < created_ms) and fast collector inside CLOCK_SKEW_MS grace delete nothing.
+    assert_eq!(
+        gc_expired(&store, vault, 500_000, DEFAULT_GC_TTL_MS)
+            .await
+            .unwrap()
+            .deleted,
+        0
+    );
+    assert_eq!(
+        gc_expired(&store, vault, 1_301_000, DEFAULT_GC_TTL_MS)
+            .await
+            .unwrap()
+            .deleted,
+        0
+    );
+    assert_eq!(
+        gc_expired(
+            &store,
+            vault,
+            1_000_000_u64.saturating_add(DEFAULT_GC_TTL_MS),
+            DEFAULT_GC_TTL_MS
+        )
         .await
-        .unwrap();
+        .unwrap()
+        .deleted,
+        0
+    );
+    // One millisecond past MAX_TTL_MS + CLOCK_SKEW_MS deletes `old` only.
+    let report = gc_expired(
+        &store,
+        vault,
+        1_000_000_u64
+            .saturating_add(DEFAULT_GC_TTL_MS)
+            .saturating_add(1),
+        DEFAULT_GC_TTL_MS,
+    )
+    .await
+    .unwrap();
     assert_eq!(report.deleted, 1);
     assert_eq!(store.len(), 2);
     assert!(
-        get_request(&store, vault, &epoch, new.request.req_id, 1301)
+        get_request(&store, vault, &epoch, new.request.req_id, 1331)
             .await
             .unwrap()
             .is_some()

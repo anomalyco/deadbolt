@@ -286,6 +286,12 @@ pub enum Done {
     },
     /// A report went, or didn't: nothing waits on it.
     Reported,
+    /// Outcome of answering an `Ask` prompt (`AskDecide`).
+    AskDecided {
+        id: String,
+        decision: AskDecision,
+        result: Result<(), Failure>,
+    },
     /// From the watch stream.
     Changed(Change),
     /// The watch stream broke without the daemon saying it was stopping.

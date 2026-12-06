@@ -3,7 +3,10 @@
 //! shows a canonical prompt, and only Deadbolt's desktop app (or an unlocked
 //! member device with biometric verification) may answer it.
 
-pub use deadbolt_core::approve::{AskTargetSpec, sanitize_untrusted_text};
+pub use deadbolt_core::approve::{
+    AskTargetSpec, CanonicalDestination, display_destination_host, parse_destination,
+    parse_destinations, sanitize_untrusted_text,
+};
 use serde::{Deserialize, Serialize};
 
 /// One brokered credential use: resolved references are handed only to the
@@ -54,6 +57,9 @@ pub struct AskPrompt {
     /// Item title(s) when unlocked, or cleaned item name(s) from the reference
     /// while locked.
     pub service: String,
+    /// Exact field name(s) requested on the item(s), when known.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<String>,
     /// Vault name(s), empty while locked.
     pub vault: String,
     /// Canonical upstream destination (`api.openai.com/v1`).

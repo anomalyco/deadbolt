@@ -249,18 +249,22 @@ async fn run(paths: &Paths, launch: &Launch, job: Job) -> Done {
             decision,
             chosen,
         } => {
-            drop(
-                deadbolt_client::simple(
-                    paths,
-                    Command::AskDecide {
-                        id,
-                        decision,
-                        chosen,
-                    },
-                )
-                .await,
-            );
-            Done::Reported
+            let result = deadbolt_client::simple(
+                paths,
+                Command::AskDecide {
+                    id: id.clone(),
+                    decision,
+                    chosen,
+                },
+            )
+            .await
+            .map(drop)
+            .map_err(Failure::from);
+            Done::AskDecided {
+                id,
+                decision,
+                result,
+            }
         }
         Job::Trash { seq, restore } => crate::trash::run(paths, seq, restore).await,
         Job::TrashItem { id, seq } => crate::trash::item(paths, id, seq).await,

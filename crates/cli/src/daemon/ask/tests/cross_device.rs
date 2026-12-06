@@ -9,7 +9,7 @@ use deadbolt_core::{ItemId, v2};
 use super::*;
 use crate::protocol::{ChosenTarget, UnlockMethod};
 
-fn fuzzy_ask(query: &str, destination: &str, host: &str) -> Command {
+pub(super) fn fuzzy_ask(query: &str, destination: &str, host: &str) -> Command {
     Command::Ask {
         broker: AskBroker {
             refs: vec![],
@@ -30,7 +30,7 @@ fn fuzzy_ask(query: &str, destination: &str, host: &str) -> Command {
 
 /// Pairs `b` into `a`'s `vault` using real v2 lineage frames + transport cards,
 /// and starts both daemons' approval loops.
-async fn pair_daemons(
+pub(super) async fn pair_daemons(
     vault_name: &str,
 ) -> (
     Arc<Daemon>,
@@ -487,9 +487,9 @@ async fn self_approval_and_revoked_member_responses_are_rejected() {
     });
     let prompt = next_ask(&mut origin_lines).await;
 
-    let (flight, _) = tokio::time::timeout(Duration::from_secs(3), async {
+    let flight = tokio::time::timeout(Duration::from_secs(3), async {
         loop {
-            if let Some(f) = origin.ask.active_flight() {
+            if let Some(f) = origin.ask.active_flight_meta() {
                 break f;
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -530,7 +530,7 @@ async fn self_approval_and_revoked_member_responses_are_rejected() {
     origin.on_approval_response(revoked_resp);
 
     // Still active because revoked peer's response was ignored!
-    assert!(origin.ask.active_flight().is_some());
+    assert!(origin.ask.active_flight_meta().is_some());
 
     // Cancel cleanly.
     send_cmd(

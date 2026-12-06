@@ -6,8 +6,11 @@ use zeroize::Zeroizing;
 use crate::{Area, ByteRange, ObjStore, PutOutcome, RemoteError, RemotePath, path::area_prefix};
 
 pub const MAX_REQUEST_OBJECT: usize = 20 * 1024;
-pub const DEFAULT_GC_TTL_MS: u64 = MAX_TTL_SECS * 1000;
-const CLOCK_SKEW_MS: u64 = MAX_CLOCK_SKEW_SECS * 1000;
+pub const MAX_TTL_MS: u64 = MAX_TTL_SECS * 1000;
+/// Clock-skew grace margin added on top of `MAX_TTL_MS` before mailbox GC may
+/// delete an object, preventing a fast collector from deleting a live request.
+pub const CLOCK_SKEW_MS: u64 = MAX_CLOCK_SKEW_SECS * 1000;
+pub const DEFAULT_GC_TTL_MS: u64 = MAX_TTL_MS.saturating_add(CLOCK_SKEW_MS);
 const TAG: &[u8] = b"deadbolt/v2 approve mailbox\0";
 
 #[derive(Debug, thiserror::Error)]
@@ -243,9 +246,7 @@ pub async fn gc_expired(
                 | RemotePath::ApprovalResponse {
                     vault: v, req_id, ..
                 },
-            ) if v == vault => now_unix_ms
-                .checked_sub(request_unix_ms(&req_id))
-                .is_some_and(|age| age > ttl_ms),
+            ) if v == vault => now_unix_ms.saturating_sub(request_unix_ms(&req_id)) > ttl_ms,
             _ => false,
         })
         .collect();

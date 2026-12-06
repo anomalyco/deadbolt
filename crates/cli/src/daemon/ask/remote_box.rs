@@ -1,16 +1,21 @@
-//! Thin host adapter over `deadbolt_remote::approve`'s blind `<vault>/a/...` mailbox.
+//! Thin host adapter over `deadbolt_remote::approve`'s blind `<vault>/a/...`
+//! mailbox, with decoupled P2P and bounded/cancellable HTTP polling loops.
 use super::super::remote::{self, Remote};
 use super::*;
 use deadbolt_core::{
     VaultId,
-    approve::{SignedRequest, SignedResponse, mailbox_epoch_key},
+    approve::{ApprovalError, SignedRequest, SignedResponse, mailbox_epoch_key},
     v2::EpochKey,
 };
 use deadbolt_net::approve::IncomingApproval;
-use deadbolt_remote::approve as mailbox;
+use deadbolt_remote::approve::{self as mailbox, MailboxError};
 use tokio::sync::mpsc;
 
-pub(super) struct Mailbox {
+const FAST_POLL: Duration = Duration::from_millis(400);
+const IDLE_POLL: Duration = Duration::from_secs(3);
+const MAX_MAILBOX_STEP: Duration = Duration::from_secs(3);
+
+pub(in crate::daemon::ask) struct Mailbox {
     pub vault: VaultId,
     pub remote: Remote,
     pub key: EpochKey,
@@ -18,26 +23,123 @@ pub(super) struct Mailbox {
 
 impl Daemon {
     pub(super) fn approval_mailboxes(&self, only: Option<VaultId>) -> Result<Vec<Mailbox>> {
-        self.with(|s| {
-            let mut boxes = Vec::new();
-            for vault in s.vaults.values() {
-                if !vault.is_member(&s.id) || only.is_some_and(|id| id != vault.id()) {
+        self.with(|s| Self::approval_mailboxes_in(s, only))
+    }
+
+    pub(super) fn approval_mailboxes_in(
+        s: &super::super::session::Session,
+        only: Option<VaultId>,
+    ) -> Result<Vec<Mailbox>> {
+        let mut boxes = Vec::new();
+        for vault in s.vaults.values() {
+            if !vault.is_member(&s.id) || only.is_some_and(|id| id != vault.id()) {
+                continue;
+            }
+            let Some(key) = mailbox_epoch_key(vault) else {
+                continue;
+            };
+            let Some(saved) = remote::load(s, &vault.id())? else {
+                continue;
+            };
+            boxes.push(Mailbox {
+                vault: vault.id(),
+                remote: Remote::open(&saved.remote)?,
+                key,
+            });
+        }
+        Ok(boxes)
+    }
+
+    /// Starts two decoupled session-scoped tasks on unlock:
+    /// 1. Live `APPROVE_ALPN` P2P receiver (never touches HTTP or waits on storage).
+    /// 2. Bounded, flight-cancellable remote mailbox poller.
+    pub(in crate::daemon) fn start_approvals(self: &Arc<Self>) {
+        let Ok(rx) = self.with(|s| Ok(s.node.approval_inbox())) else {
+            return;
+        };
+        let p2p_daemon = self.clone();
+        let p2p = AbortOnDrop(tokio::spawn(async move {
+            run_p2p_loop(p2p_daemon, rx).await;
+        }));
+        let box_daemon = self.clone();
+        let poll = AbortOnDrop(tokio::spawn(async move {
+            run_mailbox_loop(box_daemon).await;
+        }));
+        let mut tasks = lock(&self.ask.bg_tasks);
+        tasks.clear();
+        tasks.push(p2p);
+        tasks.push(poll);
+    }
+
+    pub(super) async fn poll_approval_mailboxes(self: &Arc<Self>) {
+        let Ok(boxes) = self.approval_mailboxes(None) else {
+            return;
+        };
+        if boxes.is_empty() {
+            return;
+        }
+        if let Some(meta) = self.ask.active_flight_meta() {
+            let remaining = meta.expires_at.saturating_duration_since(Instant::now());
+            if remaining.is_zero() || meta.cancel.is_cancelled() {
+                return;
+            }
+            let step_budget = remaining.min(MAX_MAILBOX_STEP);
+            for m in &boxes {
+                if meta.cancel.is_cancelled() {
+                    break;
+                }
+                if meta
+                    .signed
+                    .request
+                    .vault_hint
+                    .is_some_and(|vh| vh != m.vault)
+                {
                     continue;
                 }
-                let Some(key) = mailbox_epoch_key(vault) else {
-                    continue;
+                let fetched = tokio::select! {
+                    () = meta.cancel.cancelled() => break,
+                    res = tokio::time::timeout(step_budget, m.responses(&meta.signed)) => res,
                 };
-                let Some(saved) = remote::load(s, &vault.id())? else {
-                    continue;
-                };
-                boxes.push(Mailbox {
-                    vault: vault.id(),
-                    remote: Remote::open(&saved.remote)?,
-                    key,
-                });
+                if let Ok(Ok(responses)) = fetched {
+                    for resp in responses {
+                        self.on_approval_response(resp);
+                        if meta.cancel.is_cancelled() {
+                            break;
+                        }
+                    }
+                }
             }
-            Ok(boxes)
-        })
+            return;
+        }
+
+        // Observe `.q` deletion / withdrawal while an incoming mailbox ask is open.
+        if let Some((id, req_hash, src_vault, signed)) = self.ask.active_incoming_mailbox() {
+            if let Some(m) = boxes.iter().find(|b| b.vault == src_vault)
+                && let Ok(Ok(false)) =
+                    tokio::time::timeout(MAX_MAILBOX_STEP, m.is_request_live(&signed)).await
+                && self.ask.expire_remote(&id, &req_hash)
+            {
+                self.watchers.clear_ask(id);
+            }
+            return;
+        }
+
+        if !self.ask.has_active() {
+            for m in &boxes {
+                if let Ok(Ok(requests)) = tokio::time::timeout(MAX_MAILBOX_STEP, m.requests()).await
+                {
+                    for req in requests {
+                        self.on_incoming_request(req, Some(m.vault)).await;
+                        if self.ask.has_active() {
+                            break;
+                        }
+                    }
+                }
+                if self.ask.has_active() {
+                    break;
+                }
+            }
+        }
     }
 }
 
@@ -71,6 +173,23 @@ impl Mailbox {
             Ok(report) if report.failed.is_empty() => {}
             Ok(_) => tracing::debug!("approval cleanup incomplete; TTL GC will retry"),
             Err(error) => tracing::debug!(%error, "approval cleanup failed; TTL GC will retry"),
+        }
+    }
+
+    pub async fn is_request_live(&self, signed: &SignedRequest) -> Result<bool> {
+        let now = super::super::session::now();
+        match mailbox::get_request(
+            &self.remote,
+            self.vault,
+            &self.key,
+            signed.request.req_id,
+            now,
+        )
+        .await
+        {
+            Ok(Some(_)) => Ok(true),
+            Ok(None) | Err(MailboxError::Approval(ApprovalError::Expired)) => Ok(false),
+            Err(error) => Err(error.into()),
         }
     }
 
@@ -118,79 +237,24 @@ impl Mailbox {
         Ok(responses)
     }
 }
-const FAST_POLL: Duration = Duration::from_millis(400);
-const IDLE_POLL: Duration = Duration::from_secs(3);
 
-impl Daemon {
-    /// Starts the session-scoped P2P + remote-mailbox approval task on unlock.
-    pub(in crate::daemon) fn start_approvals(self: &Arc<Self>) {
-        let Ok(rx) = self.with(|s| Ok(s.node.approval_inbox())) else {
-            return;
-        };
-        let daemon = self.clone();
-        let handle = tokio::spawn(async move {
-            run_approval_loop(daemon, rx).await;
-        });
-        *lock(&self.ask.bg_task) = Some(AbortOnDrop(handle));
-    }
-
-    pub(super) async fn poll_approval_mailboxes(self: &Arc<Self>) {
-        let Ok(boxes) = self.approval_mailboxes(None) else {
-            return;
-        };
-        if boxes.is_empty() {
-            return;
-        }
-        if let Some((flight, _)) = self.ask.active_flight() {
-            for m in &boxes {
-                if flight
-                    .signed
-                    .request
-                    .vault_hint
-                    .is_some_and(|vh| vh != m.vault)
-                {
-                    continue;
-                }
-                if let Ok(responses) = m.responses(&flight.signed).await {
-                    for resp in responses {
-                        self.on_approval_response(resp);
-                    }
-                }
-            }
-        }
-        if !self.ask.has_active() {
-            for m in &boxes {
-                if let Ok(requests) = m.requests().await {
-                    for req in requests {
-                        self.on_incoming_request(req, None).await;
-                        if self.ask.has_active() {
-                            break;
-                        }
-                    }
-                }
-            }
-        }
+async fn run_p2p_loop(daemon: Arc<Daemon>, mut rx: mpsc::Receiver<IncomingApproval>) {
+    while let Some(incoming) = rx.recv().await {
+        daemon.handle_net_approval(incoming).await;
     }
 }
 
-async fn run_approval_loop(daemon: Arc<Daemon>, mut rx: mpsc::Receiver<IncomingApproval>) {
+async fn run_mailbox_loop(daemon: Arc<Daemon>) {
     loop {
-        let wait = if daemon.ask.active_flight().is_some() {
+        let wait = if daemon.ask.active_flight_meta().is_some() {
             FAST_POLL
         } else {
             IDLE_POLL
         };
         tokio::select! {
-            incoming = rx.recv() => {
-                let Some(incoming) = incoming else { break; };
-                daemon.handle_net_approval(incoming).await;
-            }
-            () = daemon.ask.mailbox_wake.notified() => {
-                daemon.poll_approval_mailboxes().await;
-            }
-            () = tokio::time::sleep(wait) => {
-                daemon.poll_approval_mailboxes().await;
-            }
+            () = daemon.ask.mailbox_wake.notified() => {}
+            () = tokio::time::sleep(wait) => {}
         }
+        daemon.poll_approval_mailboxes().await;
     }
 }

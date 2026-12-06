@@ -104,7 +104,15 @@ pub type Outgoing<'a> = Box<dyn Iterator<Item = Result<Blob, HandlerError>> + Se
 
 /// The current member set, as seen by this device.
 pub trait Membership: Send + Sync {
+    /// Admitted for sync streams (active members plus removed devices allowed to
+    /// push concurrent membership repair frames).
     fn is_member(&self, id: &[u8; 32]) -> bool;
+
+    /// Admitted for live cross-device approval streams (`APPROVE_ALPN`): strictly
+    /// active members only, never removed sync-repair peers.
+    fn can_approve(&self, id: &[u8; 32]) -> bool {
+        self.is_member(id)
+    }
 }
 
 impl<F: Fn(&[u8; 32]) -> bool + Send + Sync> Membership for F {
