@@ -16,9 +16,9 @@ use deadbolt_engine::Engine;
 use deadbolt_remote::{ByteRange, ObjStore, PutOutcome, SyncAnchor};
 
 use super::{
-    CLEANUP_BUDGET, INVITE_VERSION, JOIN_TAG, MAX_JOINER_EXCHANGE_SECS, MAX_OFFER_BYTES,
-    MAX_WELCOME_BYTES, OFFER_TAG, PairJoin, PairOffer, PairTransport, PairWelcome, QrInvite,
-    WELCOME_TAG, open_envelope, seal_envelope, verify_offer_lineage,
+    INVITE_VERSION, JOIN_TAG, MAX_JOINER_EXCHANGE_SECS, MAX_OFFER_BYTES, MAX_WELCOME_BYTES,
+    OFFER_TAG, PairJoin, PairOffer, PairTransport, PairWelcome, QrInvite, WELCOME_TAG,
+    open_envelope, seal_envelope, verify_offer_lineage,
 };
 use crate::remote::{RemoteBackend, SavedRemote, remote_err, run_async, save_anchor, save_saved};
 use crate::store::open_sealed_pack;
@@ -75,8 +75,9 @@ impl JoinCleanupState {
         }
     }
 
-    /// Runs bounded best-effort cleanup when an outer cancellation or timeout
-    /// dropped `prepare_accept_invite` mid-flight.
+    /// Sole owner of pairing object cleanup, executed outside the cancellable
+    /// `prepare_accept_invite` future so `lock()` or budget expiry cannot abort
+    /// deletion after claiming ownership.
     pub(crate) fn run_if_needed(self: &Arc<Self>) {
         if !self.claim() {
             return;
@@ -301,9 +302,9 @@ pub(crate) async fn prepare_accept_invite(
     }
     .await;
 
-    if cleanup.claim() {
-        cleanup.delete_paths(&store, CLEANUP_BUDGET).await;
-    }
+    // Cleanup runs solely in the caller's outer `JoinCleanupState::run_if_needed()`
+    // outside the cancellable `run_net` future so `lock()` / timeout cannot drop it
+    // after `claim()`.
     outcome
 }
 
