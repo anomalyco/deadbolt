@@ -2,12 +2,11 @@
 //! `Mutex<Option<SessionInner>>` so `lock()` deterministically wipes all keys
 //! (`DeviceRoot`, `seed`, `Engine`, `EpochKeyring`, `CapTable`) at once.
 
-mod drain;
+pub(crate) mod drain;
 mod items;
 mod outbox;
 mod vaults;
 
-use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -19,7 +18,7 @@ use deadbolt_engine::clock::Clock;
 use deadbolt_proto::peer::clean_name;
 use zeroize::Zeroizing;
 
-use crate::approve::{self, ApprovalCacheKey, CachedApproval};
+use crate::approve::{self, ApprovalState};
 use crate::pair;
 use crate::remote::run_async;
 use crate::store::{KdfParams, MobileStore, random_key};
@@ -93,16 +92,31 @@ impl deadbolt_engine::VaultStore for SharedMobileStore {
 pub(super) struct SessionInner {
     pub(super) store: Arc<MobileStore>,
     pub(super) engine: Engine,
-    pub(super) approvals: BTreeMap<ApprovalCacheKey, CachedApproval>,
+    pub(super) approvals: ApprovalState,
 }
 
 /// Unlocked Deadbolt v2 session for `Deadbolt.app`.
 #[cfg_attr(feature = "ffi", derive(uniffi::Object))]
 pub struct MobileSession {
-    inner: Mutex<Option<SessionInner>>,
+    pub(crate) inner: Mutex<Option<SessionInner>>,
 }
 
 impl MobileSession {
+    #[cfg(test)]
+    pub(crate) fn set_approval_caps_for_test(&self, max_snapshots: usize, max_invalidated: usize) {
+        if let Some(s) = self.guard().as_mut() {
+            s.approvals.max_snapshots = max_snapshots;
+            s.approvals.max_invalidated = max_invalidated;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_fail_meta_substr_for_test(&self, substr: Option<&str>) {
+        if let Some(s) = self.guard().as_ref() {
+            s.store.set_fail_meta_substr_for_test(substr);
+        }
+    }
+
     fn guard(&self) -> MutexGuard<'_, Option<SessionInner>> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -157,7 +171,7 @@ impl MobileSession {
             inner: Mutex::new(Some(SessionInner {
                 store,
                 engine,
-                approvals: BTreeMap::new(),
+                approvals: ApprovalState::new(),
             })),
         }))
     }
@@ -194,7 +208,7 @@ impl MobileSession {
             inner: Mutex::new(Some(SessionInner {
                 store,
                 engine,
-                approvals: BTreeMap::new(),
+                approvals: ApprovalState::new(),
             })),
         }))
     }
@@ -217,7 +231,7 @@ impl MobileSession {
             inner: Mutex::new(Some(SessionInner {
                 store,
                 engine,
-                approvals: BTreeMap::new(),
+                approvals: ApprovalState::new(),
             })),
         }))
     }

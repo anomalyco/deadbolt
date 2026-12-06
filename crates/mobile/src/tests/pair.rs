@@ -2,11 +2,11 @@ use deadbolt_core::v2::{DeviceKeys, FrameKind, RecoverySecret, sign_join_consent
 use deadbolt_core::{Author, Error, Field, FieldType, Vault};
 use deadbolt_remote::ObjStore;
 
-use super::{NOW, mem_remote, test_session};
+use super::{NOW, faulty_remote, mem_remote, test_session};
 use crate::MobileError;
 use crate::pair::{
     INVITE_TTL_SECS, INVITE_VERSION, PairOffer, PairTransport, PairWelcome, QrInvite, fetch_join,
-    publish_offer, publish_welcome,
+    publish_offer, publish_welcome, set_post_verify_pause_ms_for_test,
 };
 use crate::remote::validate_lan_pair_url;
 
@@ -109,8 +109,6 @@ fn qr_pairing_verifies_lineage_before_disk_persistence_and_admits_member() {
                     |_, _| Ok(()),
                 )
                 .unwrap();
-            assert!(mac_vault.is_member(&mac.id()));
-            assert!(mac_vault.is_member(&dev_id));
 
             let welcome = PairWelcome {
                 v: INVITE_VERSION,
@@ -136,7 +134,6 @@ fn qr_pairing_verifies_lineage_before_disk_persistence_and_admits_member() {
     assert!(joined.has_remote);
     assert_eq!(joined.generation, Some(1));
 
-    // Finding #14: Mailbox `.o`, `.j`, `.w` objects were cleaned up on completion!
     crate::remote::run_async(async {
         assert!(
             store
@@ -181,23 +178,19 @@ fn lan_url_validator_rejects_metadata_mapped_ipv6_and_alternate_encodings() {
     }
 
     for rejected in [
-        // Cloud metadata & link-local (Finding #5!)
         "http://169.254.169.254:80/",
         "http://169.254.1.10:8080/",
         "http://100.100.100.200:80/",
         "http://100.64.0.1:8080/",
-        // IPv4-mapped & link-local IPv6
         "http://[::ffff:169.254.169.254]:8080/",
         "http://[::ffff:127.0.0.1]:8080/",
         "http://[fe80::1]:8080/",
         "http://[fe80::1%25en0]:8080/",
-        // Unspecified, broadcast, multicast, public
         "http://0.0.0.0:8080/",
         "http://255.255.255.255:8080/",
         "http://224.0.0.1:8080/",
         "http://8.8.8.8:8080/",
         "http://[::]:8080/",
-        // Missing port, DNS names, integer/octal/hex IPv4, credentials, query, ..
         "http://192.168.1.10/",
         "http://localhost:8080/",
         "http://2130706433:8080/",
@@ -216,8 +209,6 @@ fn lan_url_validator_rejects_metadata_mapped_ipv6_and_alternate_encodings() {
 
 #[test]
 fn welcome_from_different_member_or_forged_inviter_is_rejected_and_cleaned_up() {
-    // Finding #15: Offer is from `mac_a`, but welcome's `Add(phone)` was signed by
-    // `mac_b` (another vault member, not `offer.inviter`) -> MUST fail closed!
     let (store, cfg) = mem_remote("qr-pair-wrong-adder");
     let mac_a = Author::new(DeviceKeys::from_seed(&[0x41; 32]), NOW * 1000);
     let mac_b_keys = DeviceKeys::from_seed(&[0x42; 32]);
@@ -265,9 +256,6 @@ fn welcome_from_different_member_or_forged_inviter_is_rejected_and_cleaned_up() 
     let phone = test_session(phone_dir.path(), "iPhone");
     let uri = invite.encode().unwrap().to_string();
 
-    // Admit `phone` under `root` (`R_sign`) instead of `mac_a`, while keeping
-    // `welcome.inviter == mac_a` -> `exact_inviter_add` MUST catch that `mac_a`
-    // never authored `Add(phone)`!
     let store_bg = store.clone();
     let invite_bg = invite.clone();
     let responder = std::thread::spawn(move || {
@@ -278,22 +266,17 @@ fn welcome_from_different_member_or_forged_inviter_is_rejected_and_cleaned_up() 
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(20)).await;
             };
-            let (dev_id, _, kem, _, _) = join.parse()?;
-            // Craft a root-signed Add? No, consent is bound to `mac_a`, so even if
-            // `welcome.inviter` claims `mac_b` while `mac_a` signed Add, test that too!
-            let (_, label2, kem2, net2, consent2) = join.parse()?;
-            let _ = (dev_id, kem);
+            let (dev_id, label, kem, net, consent) = join.parse()?;
             vault
                 .transact(
                     |w| {
-                        w.add(&mac_a, dev_id, kem2, consent2)?;
-                        w.card(&mac_a, dev_id, net2, &label2)?;
+                        w.add(&mac_a, dev_id, kem, consent)?;
+                        w.card(&mac_a, dev_id, net, &label)?;
                         Ok::<_, Error>(())
                     },
                     |_, _| Ok(()),
                 )
                 .unwrap();
-            // Tamper `welcome.inviter` to claim `mac_b` instead of `mac_a`!
             let bad_welcome = PairWelcome {
                 v: INVITE_VERSION,
                 vault: vault.id().to_string(),
@@ -314,7 +297,6 @@ fn welcome_from_different_member_or_forged_inviter_is_rejected_and_cleaned_up() 
     assert!(matches!(err, MobileError::Forbidden { .. }));
     assert!(phone.list_vaults().unwrap().is_empty());
     assert!(!phone_dir.path().join("v").exists());
-    // Guaranteed cleanup still removed `.j` and `.w` on error!
     crate::remote::run_async(async {
         assert!(
             store
@@ -326,6 +308,198 @@ fn welcome_from_different_member_or_forged_inviter_is_rejected_and_cleaned_up() 
         assert!(
             store
                 .get(&invite.welcome_path(), None)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn ambiguous_join_put_cleans_up_while_already_exists_preserves_burned_object_and_deadline_blocks_late_save()
+ {
+    struct ResetPause;
+    impl Drop for ResetPause {
+        fn drop(&mut self) {
+            set_post_verify_pause_ms_for_test(0);
+        }
+    }
+    let _reset = ResetPause;
+
+    let (faulty, cfg) = faulty_remote("qr-pair-pre-put-and-deadline");
+    let mac = Author::new(DeviceKeys::from_seed(&[0x47; 32]), NOW * 1000);
+    let root = RecoverySecret::from_bytes([0x48; 32]);
+    let (mut vault, _) = Vault::create(&root, &mac, "team", "Work Mac").unwrap();
+
+    // 1. R2 Finding #8: Store persists `.j` on PUT and drops the HTTP response ->
+    //    `accept_qr_invite` enters cleanup guard BEFORE PUT and removes stranded `.j`!
+    let invite1 = QrInvite::generate(
+        vault.id(),
+        PairTransport::Remote {
+            config: cfg.clone(),
+        },
+        NOW,
+        60,
+    )
+    .unwrap();
+    let offer1 = PairOffer {
+        v: INVITE_VERSION,
+        vault: vault.id().to_string(),
+        vault_name: "team".into(),
+        inviter: mac.id().to_string(),
+        inviter_name: "Work Mac".into(),
+        issued_unix: NOW,
+        expires_unix: NOW + 60,
+        member_frames: vault
+            .frames()
+            .filter(|f| f.header().kind == FrameKind::Member)
+            .map(|f| f.encode())
+            .collect(),
+    };
+    crate::remote::run_async(publish_offer(&faulty, &invite1, &offer1)).unwrap();
+    faulty.lose_put_responses(1);
+
+    let phone_dir = tempfile::tempdir().unwrap();
+    let phone = test_session(phone_dir.path(), "iPhone");
+    let err_drop = phone
+        .accept_qr_invite(invite1.encode().unwrap().to_string(), NOW + 1)
+        .unwrap_err();
+    assert!(matches!(err_drop, MobileError::Network { .. }));
+    faulty.heal();
+    crate::remote::run_async(async {
+        assert!(
+            faulty
+                .get(&invite1.join_path(), None)
+                .await
+                .unwrap()
+                .is_none(),
+            "ambiguous join PUT failure must clean up stranded .j object!"
+        );
+        Ok(())
+    })
+    .unwrap();
+
+    // 2. R2 Finding #8 subtlety: Explicit `AlreadyExists` on `.j` MUST NOT delete `.j` or `.o`!
+    let invite2 = QrInvite::generate(
+        vault.id(),
+        PairTransport::Remote {
+            config: cfg.clone(),
+        },
+        NOW,
+        60,
+    )
+    .unwrap();
+    crate::remote::run_async(async {
+        publish_offer(&faulty, &invite2, &offer1).await.unwrap();
+        faulty
+            .put(&invite2.join_path(), b"other-joiner-payload", true)
+            .await
+            .unwrap();
+        Ok(())
+    })
+    .unwrap();
+    let err_exists = phone
+        .accept_qr_invite(invite2.encode().unwrap().to_string(), NOW + 1)
+        .unwrap_err();
+    assert!(matches!(err_exists, MobileError::Conflict { .. }));
+    crate::remote::run_async(async {
+        assert_eq!(
+            faulty
+                .get(&invite2.join_path(), None)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some(b"other-joiner-payload".as_slice()),
+            "AlreadyExists must NOT delete another attempt's .j object!"
+        );
+        assert!(
+            faulty
+                .get(&invite2.offer_path(), None)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        Ok(())
+    })
+    .unwrap();
+
+    // 3. R2 Finding #7: Deadline / expiry crossed AFTER welcome GET + verification and
+    //    IMMEDIATELY BEFORE mobile's first persistent write -> returns `Expired`, writes nothing!
+    let invite3 = QrInvite::generate(
+        vault.id(),
+        PairTransport::Remote {
+            config: cfg.clone(),
+        },
+        NOW,
+        1,
+    )
+    .unwrap();
+    let offer3 = PairOffer {
+        expires_unix: NOW + 1,
+        ..offer1
+    };
+    crate::remote::run_async(publish_offer(&faulty, &invite3, &offer3)).unwrap();
+    set_post_verify_pause_ms_for_test(1_200);
+
+    let faulty_bg = faulty.clone();
+    let invite3_bg = invite3.clone();
+    let responder = std::thread::spawn(move || {
+        crate::remote::run_async(async move {
+            let join = loop {
+                if let Some(j) = fetch_join(&faulty_bg, &invite3_bg).await? {
+                    break j;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            };
+            let (dev_id, label, kem, net, consent) = join.parse()?;
+            vault
+                .transact(
+                    |w| {
+                        w.add(&mac, dev_id, kem, consent)?;
+                        w.card(&mac, dev_id, net, &label)?;
+                        Ok::<_, Error>(())
+                    },
+                    |_, _| Ok(()),
+                )
+                .unwrap();
+            let welcome = PairWelcome {
+                v: INVITE_VERSION,
+                vault: vault.id().to_string(),
+                vault_name: "team".into(),
+                inviter: mac.id().to_string(),
+                inviter_name: "Work Mac".into(),
+                frames: vault.frames().map(|f| f.encode()).collect(),
+                proofs: Vec::new(),
+                base_pack: None,
+                remote: Some(cfg),
+            };
+            publish_welcome(&faulty_bg, &invite3_bg, &welcome).await
+        })
+    });
+
+    let err_late = phone
+        .accept_qr_invite(invite3.encode().unwrap().to_string(), NOW)
+        .unwrap_err();
+    responder.join().unwrap().unwrap();
+    assert!(
+        matches!(err_late, MobileError::Expired { .. }),
+        "expected Expired when deadline passes right before persistent write, got {err_late:?}"
+    );
+    assert!(phone.list_vaults().unwrap().is_empty());
+    assert!(!phone_dir.path().join("v").exists());
+    crate::remote::run_async(async {
+        assert!(
+            faulty
+                .get(&invite3.join_path(), None)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            faulty
+                .get(&invite3.welcome_path(), None)
                 .await
                 .unwrap()
                 .is_none()

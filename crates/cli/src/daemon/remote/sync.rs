@@ -185,9 +185,15 @@ impl Daemon {
             .collect();
         let before = frames.len();
         let applied = self.with(|s| {
-            let n = s.apply_fetched(vault, frames.clone(), proofs.clone())?;
+            let n = if rolled_back {
+                s.ingest_fetched(vault, frames.clone(), proofs.clone())?
+            } else {
+                s.apply_fetched(vault, frames.clone(), proofs.clone())?
+            };
             s.save_proofs(&vault)?;
-            s.judge_checkpoints(vault)?;
+            if !rolled_back {
+                s.judge_checkpoints(vault)?;
+            }
             self.refresh(s);
             Ok(n)
         })?;
@@ -216,8 +222,9 @@ impl Daemon {
         }
 
         // Checkpoints: adopt each undisputed frontier, and the pack when the
-        // covered frames are gone from this device and the store.
-        for id in checkpoints {
+        // covered frames are gone from this device and the store. Skip while
+        // rolled back because `judge_checkpoints` was suppressed.
+        for id in if rolled_back { Vec::new() } else { checkpoints } {
             let found = self.with(|s| {
                 let v = s.held_vault(&vault)?;
                 let Some((f, payload)) = v.checkpoints().find(|(f, _)| f.id == id) else {

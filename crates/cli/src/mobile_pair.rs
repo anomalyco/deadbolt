@@ -19,12 +19,12 @@ use deadbolt_client::paths::Paths;
 use deadbolt_core::VaultId;
 use deadbolt_core::approve::sanitize_untrusted_text;
 use deadbolt_core::v2::FrameKind;
-use deadbolt_mobile::MobileRemoteConfig;
 use deadbolt_mobile::pair::{
     INVITE_TTL_SECS, INVITE_VERSION, PairOffer, PairTransport, PairWelcome, QrInvite,
     cleanup_invite, fetch_join, publish_offer, publish_welcome,
 };
 use deadbolt_mobile::remote::is_allowed_lan_ip;
+use deadbolt_mobile::{MobileError, MobileRemoteConfig};
 use deadbolt_net::{QrStyle, render_qr};
 use deadbolt_proto::daemon::{Answer, Command, DeviceInfo, Event, RemoteInput, Reply};
 use deadbolt_remote::ObjStore;
@@ -249,16 +249,26 @@ pub async fn daemon_pair(
         .pairing
         .try_lock()
         .map_err(|_| anyhow!("another pairing is already running on this device"))?;
-    tokio::select! {
-        res = daemon.wait_ready() => res?,
-        _ = conv.closed() => bail!("cancelled"),
-    }
 
     let started = Instant::now();
     let now_unix = now();
     let ttl_secs = crate::config::test_env("DEADBOLT_TEST_QR_TTL_SECS")
         .and_then(|s| s.parse::<u64>().ok())
-        .unwrap_or(INVITE_TTL_SECS);
+        .unwrap_or(INVITE_TTL_SECS)
+        .max(1);
+    let deadline = started + Duration::from_secs(ttl_secs);
+
+    let ready_rem = deadline.saturating_duration_since(Instant::now());
+    if ready_rem.is_zero() {
+        bail!("the pairing QR code expired before initialization completed");
+    }
+    tokio::select! {
+        res = daemon.wait_ready() => res?,
+        () = tokio::time::sleep(ready_rem) => {
+            bail!("the pairing QR code expired while waiting for daemon readiness");
+        }
+        _ = conv.closed() => bail!("cancelled"),
+    }
 
     let (vault_id, vault_name, inviter_id, inviter_name, member_frames, saved_remote) = daemon
         .with_data(|s| {
@@ -342,9 +352,6 @@ pub async fn daemon_pair(
         }
     };
 
-    let deadline =
-        started + Duration::from_secs(invite.expires_unix.saturating_sub(now_unix).max(1));
-
     let offer = PairOffer {
         v: INVITE_VERSION,
         vault: vault_id.to_string(),
@@ -356,38 +363,59 @@ pub async fn daemon_pair(
         member_frames,
     };
 
-    if let Some(srv) = &lan_server {
-        publish_offer(&srv.state.store, &invite, &offer)
-            .await
-            .map_err(|e| anyhow!(e.to_string()))?;
-    } else if let Some(rem) = &remote_store {
-        tokio::time::timeout(
-            deadline.saturating_duration_since(Instant::now()),
-            publish_offer(rem, &invite, &offer),
+    // R2 Finding #8: Enter cleanup guard BEFORE attempting the initial `.o` PUT so
+    // ambiguous failures (timeouts / dropped responses after server stored `.o`)
+    // still clean up remote objects & shut down LAN tasks, while skipping remote
+    // deletion on explicit `AlreadyExists` (`MobileError::Conflict`).
+    let mut offer_already_existed = false;
+    let exchange_res: Result<Reply> = async {
+        let offer_rem = deadline.saturating_duration_since(Instant::now());
+        if offer_rem.is_zero() {
+            bail!("the pairing QR code expired before offer could be published");
+        }
+        if let Some(srv) = &lan_server {
+            match tokio::time::timeout(offer_rem, publish_offer(&srv.state.store, &invite, &offer))
+                .await
+                .map_err(|_| anyhow!("timed out publishing pairing offer"))?
+            {
+                Ok(()) => {}
+                Err(err @ MobileError::Conflict { .. }) => {
+                    offer_already_existed = true;
+                    bail!("{err}");
+                }
+                Err(err) => bail!("{err}"),
+            }
+        } else if let Some(rem) = &remote_store {
+            match tokio::time::timeout(offer_rem, publish_offer(rem, &invite, &offer))
+                .await
+                .map_err(|_| anyhow!("timed out publishing pairing offer"))?
+            {
+                Ok(()) => {}
+                Err(err @ MobileError::Conflict { .. }) => {
+                    offer_already_existed = true;
+                    bail!("{err}");
+                }
+                Err(err) => bail!("{err}"),
+            }
+        }
+
+        run_inviter_exchange(
+            daemon,
+            conv,
+            lan_server.as_ref(),
+            remote_store.as_ref(),
+            &invite,
+            vault_id,
+            &vault_name,
+            inviter_id,
+            vault_mobile_remote,
+            saved_remote.is_some(),
+            started,
+            now_unix,
+            deadline,
         )
         .await
-        .map_err(|_| anyhow!("timed out publishing pairing offer"))?
-        .map_err(|e| anyhow!(e.to_string()))?;
     }
-
-    // Finding #14: Run the entire post-offer exchange inside an inner block so
-    // EVERY exit path (error, denial, cancellation, timeout, success) performs
-    // bounded cleanup and joins spawned LAN connection tasks.
-    let exchange_res = run_inviter_exchange(
-        daemon,
-        conv,
-        lan_server.as_ref(),
-        remote_store.as_ref(),
-        &invite,
-        vault_id,
-        &vault_name,
-        inviter_id,
-        vault_mobile_remote,
-        saved_remote.is_some(),
-        started,
-        now_unix,
-        deadline,
-    )
     .await;
 
     if let Some(mut srv) = lan_server {
@@ -396,8 +424,6 @@ pub async fn daemon_pair(
     if let Some(rem) = remote_store {
         match &exchange_res {
             Ok(_) => {
-                // Offer & join are already deleted; spawn bounded final sweep for `.w`
-                // in case the joiner had not deleted `.w` yet within the initial wait.
                 let invite_bg = invite.clone();
                 tokio::spawn(async move {
                     tokio::time::sleep(Duration::from_secs(30)).await;
@@ -410,12 +436,13 @@ pub async fn daemon_pair(
                     );
                 });
             }
-            Err(_) => {
+            Err(_) if !offer_already_existed => {
                 drop(
                     tokio::time::timeout(REMOTE_CLEANUP_TIMEOUT, cleanup_invite(&rem, &invite))
                         .await,
                 );
             }
+            Err(_) => {}
         }
     }
 
@@ -424,7 +451,7 @@ pub async fn daemon_pair(
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "inviter exchange state carried under daemon_pair's guaranteed cleanup wrapper"
+    reason = "inviter exchange state carried under daemon_pair's pre-PUT cleanup wrapper"
 )]
 async fn run_inviter_exchange(
     daemon: &Arc<Daemon>,
@@ -448,14 +475,22 @@ async fn run_inviter_exchange(
     };
 
     let qr_uri = invite.encode().map_err(|e| anyhow!(e.to_string()))?;
-    conv.event(Event::Code {
-        code: qr_uri.as_str().to_owned(),
-    })
-    .await?;
+    // R2 Finding #7: Bound initial `conv.event` under the single absolute `deadline`.
+    let ev_rem = deadline.saturating_duration_since(Instant::now());
+    if ev_rem.is_zero() || live_now() >= invite.expires_unix {
+        bail!("the pairing QR code expired before it could be displayed");
+    }
+    tokio::time::timeout(
+        ev_rem,
+        conv.event(Event::Code {
+            code: qr_uri.as_str().to_owned(),
+        }),
+    )
+    .await
+    .map_err(|_| anyhow!("the pairing QR code expired while sending code to CLI"))??;
 
     let join = wait_for_join(lan_server, remote_store, invite, conv, &live_now, deadline).await?;
 
-    // Immediately retire `.o` and `.j` on remote stores once `.j` is fetched.
     if let Some(rem) = remote_store {
         for p in [invite.offer_path(), invite.join_path()] {
             drop(tokio::time::timeout(REMOTE_CLEANUP_TIMEOUT, rem.delete(&p)).await);
@@ -466,13 +501,10 @@ async fn run_inviter_exchange(
         .parse()
         .map_err(|err| anyhow!("invalid join response (invite burned): {err}"))?;
 
-    // Verify `JoinConsent` signatures BEFORE prompting the human!
     if !consent.verify(&vault_id, &inviter_id, &joiner_id, &joiner_kem) {
         bail!("join consent signature failed verification (invite burned)");
     }
 
-    // Finding #4: Require explicit human confirmation on the desktop before
-    // committing `Add(device)`!
     let confirm_wire = format!(
         "{CONFIRM_PREFIX}{}",
         serde_json::to_string(&JoinConfirmPrompt {
@@ -504,6 +536,11 @@ async fn run_inviter_exchange(
     }
 
     let (welcome, added_device) = daemon.with_data(|s| {
+        // R2 Finding #7: Recheck absolute deadline & invite expiry INSIDE the
+        // locked `with_data` closure immediately before committing `Add(device)`!
+        if Instant::now() >= deadline || live_now() >= invite.expires_unix {
+            bail!("the pairing QR code expired before admission could commit");
+        }
         let held = s.held_vault(&vault_id)?;
         if !held.is_member(&s.id) {
             bail!("this device is no longer a member of {}", held.name());
@@ -576,8 +613,13 @@ async fn run_inviter_exchange(
     }
 
     if let Some(srv) = lan_server {
-        publish_welcome(&srv.state.store, invite, &welcome)
+        let rem_put = deadline.saturating_duration_since(Instant::now());
+        if rem_put.is_zero() || live_now() >= invite.expires_unix {
+            bail!("the pairing QR code expired before welcome could be published");
+        }
+        tokio::time::timeout(rem_put, publish_welcome(&srv.state.store, invite, &welcome))
             .await
+            .map_err(|_| anyhow!("timed out publishing pairing welcome"))?
             .map_err(|e| anyhow!(e.to_string()))?;
         let wait_welcome = deadline
             .saturating_duration_since(Instant::now())
@@ -599,9 +641,11 @@ async fn run_inviter_exchange(
             }
         }
     } else if let Some(rem) = remote_store {
-        let rem_put = deadline
-            .saturating_duration_since(Instant::now())
-            .max(Duration::from_secs(2));
+        // R2 Finding #7: Never extend past an expired `deadline` (no `.max(2s)`).
+        let rem_put = deadline.saturating_duration_since(Instant::now());
+        if rem_put.is_zero() || live_now() >= invite.expires_unix {
+            bail!("the pairing QR code expired before welcome could be published");
+        }
         tokio::time::timeout(rem_put, publish_welcome(rem, invite, &welcome))
             .await
             .map_err(|_| anyhow!("timed out publishing pairing welcome"))?
@@ -620,7 +664,6 @@ async fn run_inviter_exchange(
         device: added_device,
     })
 }
-
 async fn wait_for_join(
     lan_server: Option<&LanPairServer>,
     remote_store: Option<&Remote>,

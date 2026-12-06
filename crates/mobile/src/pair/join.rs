@@ -1,4 +1,6 @@
 use std::future::Future;
+#[cfg(test)]
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use deadbolt_core::approve::sanitize_untrusted_text;
@@ -18,6 +20,14 @@ use super::{
 use crate::remote::{RemoteBackend, SavedRemote, remote_err, save_anchor, save_saved};
 use crate::store::open_sealed_pack;
 use crate::types::{MobileError, MobilePairPreview, Result};
+
+#[cfg(test)]
+static POST_VERIFY_PAUSE_MS: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(test)]
+pub(crate) fn set_post_verify_pause_ms_for_test(ms: u64) {
+    POST_VERIFY_PAUSE_MS.store(ms, Ordering::SeqCst);
+}
 
 async fn within_deadline<T>(deadline: Instant, fut: impl Future<Output = Result<T>>) -> Result<T> {
     let rem = deadline.saturating_duration_since(Instant::now());
@@ -59,6 +69,11 @@ async fn fetch_verified_offer(
         message: "pairing invite not found or already completed".into(),
     })?;
     let now_after = live_now(started, base_now_unix);
+    if Instant::now() >= deadline {
+        return Err(MobileError::Expired {
+            message: "pairing exchange timed out or QR code expired".into(),
+        });
+    }
     invite.check_live(now_after)?;
     let offer: PairOffer = open_envelope(OFFER_TAG, invite, &bytes)?;
     let inviter = verify_offer_lineage(invite, &offer, now_after)?;
@@ -96,11 +111,12 @@ pub async fn inspect_invite(qr_payload: &str, now_unix: u64) -> Result<MobilePai
     })
 }
 
-/// Completes a `dbjoin1:` QR join: verifies inviter lineage, posts single-use
-/// `PairJoin` (`create_only = true`), awaits `PairWelcome` under an absolute
-/// wall-clock deadline, verifies that `offer.inviter` explicitly authored an
-/// authorized `MemberOp::Add(self)` with exact `(D_sign, D_kem, D_net)`, and
-/// cleans up mailbox objects on every exit path.
+/// Completes a `dbjoin1:` QR join: verifies inviter lineage, enters a pre-PUT
+/// cleanup guard before posting single-use `PairJoin` (`create_only = true`),
+/// awaits `PairWelcome` under one absolute wall-clock deadline, verifies that
+/// `offer.inviter` explicitly authored an authorized `MemberOp::Add(self)` with
+/// exact `(D_sign, D_kem, D_net)`, rechecks expiry right before persisting, and
+/// cleans up mailbox objects on every non-`AlreadyExists` exit path.
 pub async fn accept_invite(
     engine: &mut Engine,
     qr_payload: &str,
@@ -128,18 +144,19 @@ pub async fn accept_invite(
         fetch_verified_offer(&store, &invite, started, now_unix, initial_deadline).await?;
 
     let effective_exp = invite.expires_unix.min(offer.expires_unix);
-    let now_before_put = live_now(started, now_unix);
-    if now_before_put >= effective_exp {
+    let deadline = initial_deadline.min(
+        started
+            + Duration::from_secs(
+                effective_exp
+                    .saturating_sub(now_unix)
+                    .clamp(1, MAX_JOINER_EXCHANGE_SECS),
+            ),
+    );
+    if live_now(started, now_unix) >= effective_exp || Instant::now() >= deadline {
         return Err(MobileError::Expired {
             message: "pairing invite expired before join could be submitted".into(),
         });
     }
-    let deadline = started
-        + Duration::from_secs(
-            effective_exp
-                .saturating_sub(now_unix)
-                .clamp(1, MAX_JOINER_EXCHANGE_SECS),
-        );
 
     let keys = engine.keys();
     let consent = sign_join_consent(&keys, &invite.vault, &inviter);
@@ -153,44 +170,55 @@ pub async fn accept_invite(
         net_proof: deadbolt_core::hex(consent.net_proof.as_bytes()),
     };
     let sealed_join = seal_envelope(JOIN_TAG, &invite, &join)?;
-    match within_deadline(deadline, async {
-        store
-            .put(&invite.join_path(), &sealed_join, true)
-            .await
-            .map_err(remote_err)
-    })
-    .await?
-    {
-        PutOutcome::Created => {}
-        PutOutcome::AlreadyExists => {
-            return Err(MobileError::Conflict {
-                message: "this pairing QR code was already used; run `deadbolt pair --qr` again"
-                    .into(),
-            });
-        }
-    }
 
-    // Finding #14: Guarantee bounded cleanup on EVERY exit path once `.j` is posted.
-    let outcome = complete_welcome_after_join(
-        engine,
-        &store,
-        &invite,
-        &offer,
-        inviter,
-        &keys,
-        started,
-        now_unix,
-        effective_exp,
-        deadline,
-    )
+    // R2 Finding #8: Enter cleanup guard BEFORE attempting the `.j` PUT so
+    // ambiguous failures (timeouts / dropped responses after server stored `.j`)
+    // are cleaned up, while preserving single-use burn on explicit `AlreadyExists`.
+    let mut join_already_existed = false;
+    let outcome: Result<VaultId> = async {
+        match within_deadline(deadline, async {
+            store
+                .put(&invite.join_path(), &sealed_join, true)
+                .await
+                .map_err(remote_err)
+        })
+        .await?
+        {
+            PutOutcome::Created => {}
+            PutOutcome::AlreadyExists => {
+                join_already_existed = true;
+                return Err(MobileError::Conflict {
+                    message:
+                        "this pairing QR code was already used; run `deadbolt pair --qr` again"
+                            .into(),
+                });
+            }
+        }
+        complete_welcome_after_join(
+            engine,
+            &store,
+            &invite,
+            &offer,
+            inviter,
+            &keys,
+            started,
+            now_unix,
+            effective_exp,
+            deadline,
+        )
+        .await
+    }
     .await;
-    cleanup_joiner_objects(&store, &invite).await;
+
+    if !join_already_existed {
+        cleanup_joiner_objects(&store, &invite).await;
+    }
     outcome
 }
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "internal helper running under accept_invite's guaranteed cleanup scope"
+    reason = "internal helper running under accept_invite's pre-PUT cleanup scope"
 )]
 async fn complete_welcome_after_join(
     engine: &mut Engine,
@@ -232,8 +260,7 @@ async fn complete_welcome_after_join(
         tokio::time::sleep(rem.min(Duration::from_millis(150))).await;
     };
 
-    // Re-check expiry AFTER `GET` completes!
-    if live_now(started, base_now_unix) >= effective_exp || Instant::now() > deadline {
+    if live_now(started, base_now_unix) >= effective_exp || Instant::now() >= deadline {
         return Err(MobileError::Expired {
             message: "pairing invite expired before welcome could be verified".into(),
         });
@@ -276,8 +303,6 @@ async fn complete_welcome_after_join(
         });
     }
 
-    // Finding #15: Confirm an authorized `MemberOp::Add` frame authored specifically
-    // by `offer.inviter` admits `keys.device_id()` with exact `kem` and `net` keys!
     let mem = vault.membership();
     let exact_inviter_add = vault.frames().any(|f| {
         f.header().kind == FrameKind::Member
@@ -350,6 +375,22 @@ async fn complete_welcome_after_join(
         }
         None => None,
     };
+
+    #[cfg(test)]
+    {
+        let pause_ms = POST_VERIFY_PAUSE_MS.load(Ordering::SeqCst);
+        if pause_ms > 0 {
+            tokio::time::sleep(Duration::from_millis(pause_ms)).await;
+        }
+    }
+
+    // R2 Finding #7: Recheck absolute deadline & invite expiry IMMEDIATELY before
+    // this device's first persistent disk write (`install_or_reseal` / `add_vault`).
+    if live_now(started, base_now_unix) >= effective_exp || Instant::now() >= deadline {
+        return Err(MobileError::Expired {
+            message: "pairing invite expired before vault could be saved".into(),
+        });
+    }
 
     if let Some((pack, sealed, site)) = &verified_base {
         deadbolt_engine::store::install_or_reseal(engine.store(), invite.vault, pack, sealed, site)

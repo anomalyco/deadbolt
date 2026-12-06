@@ -315,6 +315,18 @@ impl Engine {
         id: VaultId,
         change: impl FnOnce(&mut VaultWrite<'_>, &Author) -> Result<T>,
     ) -> Result<T> {
+        self.commit_tx(id, true, change)
+    }
+
+    /// Commits a transaction to `id`, optionally running automatic local
+    /// checkpoint compaction afterward (`false` for passive/rolled-back pulls
+    /// that must never sign new local frames).
+    pub(crate) fn commit_tx<T>(
+        &mut self,
+        id: VaultId,
+        checkpoint_after: bool,
+        change: impl FnOnce(&mut VaultWrite<'_>, &Author) -> Result<T>,
+    ) -> Result<T> {
         self.available(id)?;
         let author = self.author();
         let store = &self.store;
@@ -337,7 +349,9 @@ impl Engine {
         {
             self.save_removed(&id)?;
         }
-        self.maybe_checkpoint(id);
+        if checkpoint_after {
+            self.maybe_checkpoint(id);
+        }
         Ok(result)
     }
 

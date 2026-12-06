@@ -15,7 +15,7 @@
 //! the daemon: [`RemoteInfo`] says only whether one is set.
 
 mod recover;
-mod store;
+pub(crate) mod store;
 mod sync;
 #[cfg(test)]
 mod tests;
@@ -48,7 +48,7 @@ pub(crate) fn load(s: &Session, vault: &VaultId) -> Result<Option<Saved>> {
     Ok(get_json::<Option<Saved>>(s.store(), &meta(vault, "remote"))?.flatten())
 }
 
-pub(super) fn save(s: &Session, vault: &VaultId, saved: Option<&Saved>) -> Result<()> {
+pub(crate) fn save(s: &Session, vault: &VaultId, saved: Option<&Saved>) -> Result<()> {
     set_json(s.store(), &meta(vault, "remote"), &saved)
 }
 

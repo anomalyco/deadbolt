@@ -9,8 +9,8 @@ use deadbolt_viewer::ViewerKeyBundle;
 use super::drain::drain_vault_outbox;
 use super::{SessionInner, VIEWER_BUNDLE_TTL_SECS};
 use crate::remote::{
-    RemoteBackend, describe_anomaly, load_anchor, load_saved, preflight_self_rollback, pull_vault,
-    push_and_collect_vault, run_async, save_anchor, save_saved,
+    RemoteBackend, describe_anomaly, load_anchor, load_saved, pull_vault, push_and_collect_vault,
+    run_async, save_anchor, save_saved,
 };
 use crate::types::*;
 
@@ -37,45 +37,18 @@ pub(super) fn sync_and_repack(
         let remote = RemoteBackend::open(&saved_remote.remote)?;
         let mut anchor = load_anchor(s.engine.store(), &vid)?;
 
-        // Finding #10: Preflight self-rollback BEFORE any local signing
-        // (neither `drain_vault_outbox` nor `repack_vault` may sign frames on top
-        // of a remote stream that moved ahead of this replica).
-        let (preflight_rb, _) =
-            run_async(preflight_self_rollback(&s.engine, &remote, vid, &anchor))?;
-        if preflight_rb {
-            let pull_res = run_async(pull_vault(&mut s.engine, &remote, vid, &mut anchor));
-            // Finding #9: Persist accepted anchor progress on every exit path.
-            let anchor_save = save_anchor(s.engine.store(), &vid, &anchor);
-            let pull = match pull_res {
-                Ok(p) => {
-                    anchor_save?;
-                    p
-                }
-                Err(err) => {
-                    drop(anchor_save);
-                    return Err(err);
-                }
-            };
-            let anomalies = pull.anomalies.iter().map(describe_anomaly).collect();
-            return Ok(MobileSyncReport {
-                vault_id: vid.to_string(),
-                drained_outbox: 0,
-                rejected_outbox: 0,
-                pulled: pull.pulled,
-                pushed: 0,
-                checkpoints: pull.checkpoints,
-                collected: 0,
-                anomalies,
-                repack: None,
-            });
-        }
-
-        let (drained_outbox, rejected_outbox) = drain_vault_outbox(s, vid, now_unix)?;
+        // Finish full pull + self-rollback detection BEFORE draining local outbox
+        // or repacking, and always persist durably accepted SyncAnchor progress
+        // even if a post-acceptance step errors.
         let pull_res = run_async(pull_vault(&mut s.engine, &remote, vid, &mut anchor));
+        let anchor_save = save_anchor(s.engine.store(), &vid, &anchor);
         let pull = match pull_res {
-            Ok(p) => p,
+            Ok(p) => {
+                anchor_save?;
+                p
+            }
             Err(err) => {
-                drop(save_anchor(s.engine.store(), &vid, &anchor));
+                drop(anchor_save);
                 return Err(err);
             }
         };
@@ -85,12 +58,11 @@ pub(super) fn sync_and_repack(
         let mut raw_anomalies = pull.anomalies;
 
         if pull.rolled_back {
-            save_anchor(s.engine.store(), &vid, &anchor)?;
             let anomalies = raw_anomalies.iter().map(describe_anomaly).collect();
             return Ok(MobileSyncReport {
                 vault_id: vid.to_string(),
-                drained_outbox,
-                rejected_outbox,
+                drained_outbox: 0,
+                rejected_outbox: 0,
                 pulled,
                 pushed: 0,
                 checkpoints,
@@ -100,6 +72,7 @@ pub(super) fn sync_and_repack(
             });
         }
 
+        let (drained_outbox, rejected_outbox) = drain_vault_outbox(s, vid, now_unix)?;
         let repack = repack_vault(s, vid, now_unix).ok();
 
         let push_res = run_async(push_and_collect_vault(
@@ -111,7 +84,6 @@ pub(super) fn sync_and_repack(
             now_unix,
             &mut raw_anomalies,
         ));
-        // Finding #9: Always persist accepted `SyncAnchor` progress even if push fails.
         let anchor_save = save_anchor(s.engine.store(), &vid, &anchor);
         let (pushed, collected) = match push_res {
             Ok(pair) => {
@@ -179,8 +151,6 @@ pub(super) fn repack_vault(
     vault: VaultId,
     now_unix: u64,
 ) -> Result<MobileRepackResult> {
-    // Finding #11: Refuse bundle renewal BEFORE loading any existing pack when
-    // this device has been removed or the vault is parked.
     ensure_autofill_eligible(s, vault)?;
 
     let needs_checkpoint = {

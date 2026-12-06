@@ -1,7 +1,7 @@
 //! Cross-device agent approval inbox (`poll_pending_approvals` & `decide_approval`)
 //! built directly on `deadbolt_core::approve` and `deadbolt_remote::approve`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use deadbolt_core::approve::{
     ApprovalRequest, ApprovedGrant, AskTargetSpec, CandidateSummary, DecisionPayload,
@@ -19,7 +19,8 @@ use crate::types::{
     MobileApprovalCandidate, MobileApprovalChoice, MobileError, MobilePendingApproval, Result,
 };
 
-const MAX_CACHED_APPROVALS: usize = 256;
+pub(crate) const MAX_CACHED_APPROVALS: usize = 256;
+pub(crate) const MAX_INVALIDATED_APPROVALS: usize = 4096;
 
 pub(crate) type ApprovalCacheKey = (VaultId, [u8; 16]);
 
@@ -32,9 +33,62 @@ pub(crate) struct CachedApproval {
     pub expected_exact: Option<Vec<(VaultId, ItemId, String)>>,
     pub exact_items: Vec<MobileApprovalCandidate>,
     pub offered_candidates: Vec<MobileApprovalCandidate>,
-    /// Set if a later poll observed that the vault's live targets diverged from
-    /// what was first presented to the user (`Allow` fails closed).
     pub poisoned: bool,
+}
+
+/// Session-scoped approval snapshot + irreversible invalidation ledger.
+pub(crate) struct ApprovalState {
+    pub snapshots: BTreeMap<ApprovalCacheKey, CachedApproval>,
+    /// Irreversibly invalidated `(vault, req_id) -> expires_unix` entries
+    /// (evicted unexpired snapshots, drifted/poisoned targets, or settled
+    /// requests). Never cleared on `Conflict` or re-poll until `expires_unix`.
+    pub invalidated: HashMap<ApprovalCacheKey, u64>,
+    pub max_snapshots: usize,
+    pub max_invalidated: usize,
+}
+
+impl Default for ApprovalState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ApprovalState {
+    pub(crate) fn new() -> Self {
+        Self {
+            snapshots: BTreeMap::new(),
+            invalidated: HashMap::new(),
+            max_snapshots: MAX_CACHED_APPROVALS,
+            max_invalidated: MAX_INVALIDATED_APPROVALS,
+        }
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.snapshots.clear();
+        self.invalidated.clear();
+    }
+
+    pub(crate) fn prune(&mut self, now_unix: u64) {
+        self.snapshots
+            .retain(|_, c| c.signed.request.expires_unix > now_unix);
+        self.invalidated.retain(|_, exp| *exp > now_unix);
+    }
+
+    /// Marks `key` irreversibly invalid for `Allow` until `expires_unix`
+    /// without ever erasing an existing unexpired invalidation.
+    pub(crate) fn mark_invalidated(&mut self, key: ApprovalCacheKey, expires_unix: u64) {
+        if let Some(existing_exp) = self.invalidated.get_mut(&key) {
+            *existing_exp = (*existing_exp).max(expires_unix);
+            self.snapshots.remove(&key);
+            return;
+        }
+        if self.invalidated.len() < self.max_invalidated {
+            self.snapshots.remove(&key);
+            self.invalidated.insert(key, expires_unix);
+        } else if let Some(c) = self.snapshots.get_mut(&key) {
+            c.poisoned = true;
+        }
+    }
 }
 
 fn find_item_in_vault<'a>(items: &'a [Item], query: &str) -> Option<&'a Item> {
@@ -311,10 +365,10 @@ fn shared_vaults_for(
 
 pub(crate) async fn poll_pending(
     engine: &Engine,
-    cache: &mut BTreeMap<ApprovalCacheKey, CachedApproval>,
+    state: &mut ApprovalState,
     now_unix: u64,
 ) -> Result<Vec<MobilePendingApproval>> {
-    cache.retain(|_, c| c.signed.request.expires_unix > now_unix);
+    state.prune(now_unix);
     let me = engine.id;
     let mut pending = Vec::new();
 
@@ -338,6 +392,10 @@ pub(crate) async fn poll_pending(
         drop(mailbox::gc_expired(&remote, vid, now_ms, mailbox::DEFAULT_GC_TTL_MS).await);
 
         for req_id in ids.into_iter().take(16) {
+            let key = (vid, req_id);
+            if state.invalidated.contains_key(&key) {
+                continue;
+            }
             let Ok(Some(signed)) =
                 mailbox::get_request(&remote, vid, &epoch_key, req_id, now_unix).await
             else {
@@ -356,7 +414,7 @@ pub(crate) async fn poll_pending(
             if let Ok(responders) = mailbox::list_responses(&remote, vid, req.req_id).await
                 && responders.contains(&me)
             {
-                cache.remove(&(vid, req.req_id));
+                state.mark_invalidated(key, req.expires_unix);
                 continue;
             }
             let Ok(dests) = parse_destinations(&req.destination) else {
@@ -377,41 +435,39 @@ pub(crate) async fn poll_pending(
                     continue;
                 }
                 let Ok(cands) = rank_fuzzy_in_shared(engine, &shared, &req.specs[0]) else {
-                    if let Some(existing) = cache.get_mut(&(vid, req.req_id)) {
-                        existing.poisoned = true;
+                    if let Some(existing) = state.snapshots.get(&key) {
+                        let exp = existing.signed.request.expires_unix.max(req.expires_unix);
+                        state.mark_invalidated(key, exp);
                     }
                     continue;
                 };
                 if cands.is_empty() {
-                    if let Some(existing) = cache.get_mut(&(vid, req.req_id)) {
-                        existing.poisoned = true;
+                    if let Some(existing) = state.snapshots.get(&key) {
+                        let exp = existing.signed.request.expires_unix.max(req.expires_unix);
+                        state.mark_invalidated(key, exp);
                     }
                     continue;
                 }
                 (None, Vec::new(), cands)
             } else {
                 let Ok(exact) = resolve_exact_specs(engine, &shared, &req.specs, now_unix) else {
-                    if let Some(existing) = cache.get_mut(&(vid, req.req_id)) {
-                        existing.poisoned = true;
+                    if let Some(existing) = state.snapshots.get(&key) {
+                        let exp = existing.signed.request.expires_unix.max(req.expires_unix);
+                        state.mark_invalidated(key, exp);
                     }
                     continue;
                 };
                 (Some(exact.pairs), exact.shown, Vec::new())
             };
 
-            let key = (vid, req.req_id);
-            let (exact_items, candidates) = if let Some(existing) = cache.get_mut(&key) {
-                // Finding #12: Never overwrite an existing presentation snapshot!
-                // If live targets drifted from the first-presented snapshot, poison it.
+            let (exact_items, candidates) = if let Some(existing) = state.snapshots.get(&key) {
                 let drifted = existing.signed != signed
                     || existing.expected_exact != live_exact
                     || (!is_fuzzy && existing.exact_items != live_shown)
                     || (is_fuzzy && existing.offered_candidates != live_cands);
-                if drifted {
-                    existing.poisoned = true;
-                    continue;
-                }
-                if existing.poisoned {
+                if drifted || existing.poisoned {
+                    let exp = existing.signed.request.expires_unix.max(req.expires_unix);
+                    state.mark_invalidated(key, exp);
                     continue;
                 }
                 (
@@ -419,12 +475,18 @@ pub(crate) async fn poll_pending(
                     existing.offered_candidates.clone(),
                 )
             } else {
-                if cache.len() >= MAX_CACHED_APPROVALS
-                    && let Some(oldest) = cache.keys().next().copied()
-                {
-                    cache.remove(&oldest);
+                if state.snapshots.len() >= state.max_snapshots {
+                    if state.invalidated.len() >= state.max_invalidated {
+                        continue;
+                    }
+                    let Some((&oldest_key, oldest_val)) = state.snapshots.iter().next() else {
+                        continue;
+                    };
+                    let oldest_exp = oldest_val.signed.request.expires_unix;
+                    state.snapshots.remove(&oldest_key);
+                    state.invalidated.insert(oldest_key, oldest_exp);
                 }
-                cache.insert(
+                state.snapshots.insert(
                     key,
                     CachedApproval {
                         vault: vid,
@@ -483,7 +545,7 @@ pub(crate) struct DecideInput<'a> {
 
 pub(crate) async fn decide(
     engine: &Engine,
-    cache: &mut BTreeMap<ApprovalCacheKey, CachedApproval>,
+    state: &mut ApprovalState,
     input: DecideInput<'_>,
 ) -> Result<()> {
     let DecideInput {
@@ -503,28 +565,34 @@ pub(crate) async fn decide(
             message: "approval req_id must be 32 hex digits".into(),
         })?;
 
-    let cached_matches: Vec<(ApprovalCacheKey, CachedApproval)> = cache
+    state.prune(now_unix);
+
+    if allow && state.invalidated.keys().any(|(_, id)| *id == req_id) {
+        return Err(MobileError::Conflict {
+            message: "credential changed while awaiting approval; ask again".into(),
+        });
+    }
+
+    let cached_matches: Vec<(ApprovalCacheKey, CachedApproval)> = state
+        .snapshots
         .iter()
         .filter(|((_, id), _)| *id == req_id)
         .map(|(k, v)| (*k, v.clone()))
         .collect();
 
     if cached_matches.len() > 1 {
-        for (k, _) in &cached_matches {
-            cache.remove(k);
+        for (k, c) in &cached_matches {
+            state.mark_invalidated(*k, c.signed.request.expires_unix);
         }
         return Err(MobileError::Conflict {
             message: "ambiguous approval request across multiple vaults".into(),
         });
     }
 
-    // Finding #12: `Allow` MUST match a live immutable presentation snapshot in
-    // `cache` (never reconstruct `expected_exact` via `fetch_uncached`!).
-    // `Deny` works even without a cached snapshot or when targets changed.
     let (cache_key, entry) = match cached_matches.into_iter().next() {
         Some((k, c)) => {
             if allow && c.poisoned {
-                cache.remove(&k);
+                state.mark_invalidated(k, c.signed.request.expires_unix);
                 return Err(MobileError::Conflict {
                     message: "credential changed while awaiting approval; ask again".into(),
                 });
@@ -541,6 +609,7 @@ pub(crate) async fn decide(
         }
     };
 
+    let entry_exp = entry.signed.request.expires_unix;
     let req = entry.signed.verify(now_unix).map_err(|e| match e {
         deadbolt_core::approve::ApprovalError::Expired => MobileError::Expired {
             message: "approval request has expired".into(),
@@ -557,7 +626,7 @@ pub(crate) async fn decide(
     let shared = shared_vaults_for(engine, req, entry.vault);
     if shared.is_empty() {
         if let Some(k) = cache_key {
-            cache.remove(&k);
+            state.mark_invalidated(k, entry_exp);
         }
         return Err(MobileError::Forbidden {
             message: "requesting device is no longer an active vault member".into(),
@@ -588,7 +657,7 @@ pub(crate) async fn decide(
         .is_none()
     {
         if let Some(k) = cache_key {
-            cache.remove(&k);
+            state.mark_invalidated(k, entry_exp);
         }
         return Err(MobileError::Expired {
             message: "approval request was withdrawn or already settled".into(),
@@ -607,7 +676,6 @@ pub(crate) async fn decide(
                 message: "fuzzy approval requires selecting one candidate".into(),
             });
         };
-        // Empty `offered_candidates` MUST fail closed!
         if entry.offered_candidates.is_empty()
             || !entry.offered_candidates.iter().any(|c| {
                 c.vault_id == choice.vault_id
@@ -631,13 +699,23 @@ pub(crate) async fn decide(
             message: "invalid candidate item id".into(),
         })?;
         let v = engine.vault(&vid);
-        let item = v
-            .item_without_files(&iid)
-            .filter(|i| !i.deleted)
-            .ok_or_else(|| MobileError::NotFound {
+        let Some(item) = v.item_without_files(&iid).filter(|i| !i.deleted) else {
+            if let Some(k) = cache_key {
+                state.mark_invalidated(k, entry_exp);
+            }
+            return Err(MobileError::NotFound {
                 message: "selected item is no longer available".into(),
-            })?;
-        let secret = secret_for_field(&item, &choice.field, now_unix)?;
+            });
+        };
+        let secret = match secret_for_field(&item, &choice.field, now_unix) {
+            Ok(sec) => sec,
+            Err(err) => {
+                if let Some(k) = cache_key {
+                    state.mark_invalidated(k, entry_exp);
+                }
+                return Err(err);
+            }
+        };
         let title = sanitize_untrusted_text(&deadbolt_core::listing::label(&item), 256);
         DecisionPayload::Allow {
             lease: allow_session,
@@ -656,7 +734,7 @@ pub(crate) async fn decide(
     } else {
         let Some(expected) = &entry.expected_exact else {
             if let Some(k) = cache_key {
-                cache.remove(&k);
+                state.mark_invalidated(k, entry_exp);
             }
             return Err(MobileError::Conflict {
                 message: "missing exact approval snapshot; ask again".into(),
@@ -666,14 +744,14 @@ pub(crate) async fn decide(
             Ok(ex) => ex,
             Err(err) => {
                 if let Some(k) = cache_key {
-                    cache.remove(&k);
+                    state.mark_invalidated(k, entry_exp);
                 }
                 return Err(err);
             }
         };
         if expected != &exact.pairs {
             if let Some(k) = cache_key {
-                cache.remove(&k);
+                state.mark_invalidated(k, entry_exp);
             }
             return Err(MobileError::Conflict {
                 message: "credential changed while awaiting approval; ask again".into(),
@@ -700,9 +778,7 @@ pub(crate) async fn decide(
                 message: other.to_string(),
             },
         })?;
-    if let Some(k) = cache_key {
-        cache.remove(&k);
-    }
+    state.mark_invalidated((entry.vault, req.req_id), entry_exp);
     Ok(())
 }
 

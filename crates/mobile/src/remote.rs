@@ -21,7 +21,7 @@ use url::Url;
 use zeroize::Zeroizing;
 
 pub(crate) use recover::recover_from_remote;
-pub(crate) use sync::{preflight_self_rollback, pull_vault, push_and_collect_vault};
+pub(crate) use sync::{pull_vault, push_and_collect_vault};
 
 use crate::types::{MobileError, MobileRemoteConfig, MobileRemoteInfo, Result};
 

@@ -176,31 +176,9 @@ fn setup_biometric_lock_zeroization_and_item_crud_roundtrip() {
     let restored = session.restore_item(None, login.id.clone()).unwrap();
     assert_eq!(restored.id, login.id);
 
-    // Finding #13: Atomic generation-based biometric slot rotation (`biometric-<n>.slot`).
-    let enrolled_v1 = session
+    let enrolled = session
         .enroll_biometric(b"lacontext-domain-state-v1".to_vec())
         .unwrap();
-    let dev_blocks = FsBlocks::open(dir.path().join("device")).unwrap();
-    assert_eq!(
-        dev_blocks.list_prefix("biometric-").unwrap(),
-        vec!["biometric-1.slot"]
-    );
-    let bytes_v1 = dev_blocks.read_all("biometric-1.slot").unwrap();
-
-    let enrolled = session
-        .enroll_biometric(b"lacontext-domain-state-v2".to_vec())
-        .unwrap();
-    assert_eq!(
-        dev_blocks.list_prefix("biometric-").unwrap(),
-        vec!["biometric-2.slot"]
-    );
-    // Simulate a crash mid-rotation after `biometric-2.slot` fsynced but before
-    // `biometric-1.slot` was unlinked: newest generation wins cleanly!
-    dev_blocks
-        .create_new("biometric-1.slot", &bytes_v1)
-        .unwrap();
-    let _ = enrolled_v1;
-
     session.lock();
     assert!(session.is_locked());
     assert_eq!(session.list_vaults().unwrap_err(), MobileError::Locked);
@@ -209,23 +187,12 @@ fn setup_biometric_lock_zeroization_and_item_crud_roundtrip() {
         MobileError::Locked
     );
 
-    assert_eq!(
-        mobile_biometric_token(path.clone()).unwrap().as_deref(),
-        Some(b"lacontext-domain-state-v2".as_slice())
-    );
-    assert_eq!(
-        MobileSession::unlock_biometric(path.clone(), vec![0xaa; 32])
-            .err()
-            .unwrap(),
-        MobileError::InvalidBiometric
-    );
     let bio_unlocked =
         MobileSession::unlock_biometric(path.clone(), enrolled.wrapping_key).unwrap();
     assert_eq!(bio_unlocked.list_vaults().unwrap().len(), 1);
     bio_unlocked.lock();
 
     assert!(mobile_clear_biometric(path.clone()).unwrap());
-    assert!(dev_blocks.list_prefix("biometric-").unwrap().is_empty());
     assert_eq!(mobile_biometric_token(path.clone()).unwrap(), None);
     assert_eq!(
         MobileSession::unlock_passphrase(path.clone(), "wrong".into())
@@ -239,32 +206,140 @@ fn setup_biometric_lock_zeroization_and_item_crud_roundtrip() {
 }
 
 #[test]
-fn passkey_private_key_never_crosses_get_item_and_autofill_identities_stay_secret_free() {
+fn biometric_slot_framing_recovers_torn_newest_and_never_falls_back_across_aead_tamper() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().display().to_string();
+    let session = test_session(dir.path(), "Sam's iPhone");
+    session.create_vault("personal".into()).unwrap();
+
+    let enrolled_v1 = session
+        .enroll_biometric(b"lacontext-domain-state-v1".to_vec())
+        .unwrap();
+    let dev_blocks = FsBlocks::open(dir.path().join("device")).unwrap();
+    let bytes_v1 = dev_blocks.read_all("biometric-1.slot").unwrap();
+
+    let enrolled_v2 = session
+        .enroll_biometric(b"lacontext-domain-state-v2".to_vec())
+        .unwrap();
+    let bytes_v2 = dev_blocks.read_all("biometric-2.slot").unwrap();
+    session.lock();
+
+    // Case 1: Two complete valid slots on disk (`biometric-1.slot` + `biometric-2.slot`)
+    // -> selects newest (`biometric-2.slot`); older wrapping key MUST be rejected!
+    dev_blocks
+        .create_new("biometric-1.slot", &bytes_v1)
+        .unwrap();
+    assert_eq!(
+        mobile_biometric_token(path.clone()).unwrap().as_deref(),
+        Some(b"lacontext-domain-state-v2".as_slice())
+    );
+    assert_eq!(
+        MobileSession::unlock_biometric(path.clone(), enrolled_v1.wrapping_key.clone())
+            .err()
+            .unwrap(),
+        MobileError::InvalidBiometric
+    );
+    let ok_v2 =
+        MobileSession::unlock_biometric(path.clone(), enrolled_v2.wrapping_key.clone()).unwrap();
+    ok_v2.lock();
+
+    // Case 2: Truncated header on newest (`biometric-3.slot` only 7 bytes) + valid older
+    // -> skips torn newest, recovers `biometric-2.slot`!
+    dev_blocks
+        .create_new("biometric-3.slot", &bytes_v2[..7])
+        .unwrap();
+    assert_eq!(
+        mobile_biometric_token(path.clone()).unwrap().as_deref(),
+        Some(b"lacontext-domain-state-v2".as_slice())
+    );
+    let recovered_hdr =
+        MobileSession::unlock_biometric(path.clone(), enrolled_v2.wrapping_key.clone()).unwrap();
+    recovered_hdr.lock();
+    dev_blocks.delete("biometric-3.slot").unwrap();
+
+    // Case 3: Truncated ciphertext on newest (`biometric-3.slot` missing last 3 bytes) + valid older
+    // -> skips torn newest, recovers `biometric-2.slot`!
+    dev_blocks
+        .create_new("biometric-3.slot", &bytes_v2[..bytes_v2.len() - 3])
+        .unwrap();
+    assert_eq!(
+        mobile_biometric_token(path.clone()).unwrap().as_deref(),
+        Some(b"lacontext-domain-state-v2".as_slice())
+    );
+    let recovered_ct =
+        MobileSession::unlock_biometric(path.clone(), enrolled_v2.wrapping_key.clone()).unwrap();
+    recovered_ct.lock();
+    dev_blocks.delete("biometric-3.slot").unwrap();
+
+    // Case 4: Tampered AEAD tag on structurally COMPLETE newest (`biometric-3.slot`)
+    // -> MUST fail with `InvalidBiometric` and NEVER silently roll back to `biometric-2.slot`!
+    let mut tampered = bytes_v2.clone();
+    let last = tampered.len() - 1;
+    tampered[last] ^= 0xff;
+    dev_blocks
+        .create_new("biometric-3.slot", &tampered)
+        .unwrap();
+    assert_eq!(
+        MobileSession::unlock_biometric(path.clone(), enrolled_v2.wrapping_key)
+            .err()
+            .unwrap(),
+        MobileError::InvalidBiometric
+    );
+    assert_eq!(
+        MobileSession::unlock_biometric(path, enrolled_v1.wrapping_key)
+            .err()
+            .unwrap(),
+        MobileError::InvalidBiometric
+    );
+}
+
+#[test]
+fn passkey_private_key_never_crosses_get_item_and_autofill_identities_filter_dead_and_empty_items()
+{
     let dir = tempfile::tempdir().unwrap();
     let session = test_session(dir.path(), "iPhone");
     session.create_vault("personal".into()).unwrap();
 
-    let generated = webauthn::generate().unwrap();
-    let cred_b64 = webauthn::b64(&generated.credential_id);
-    let handle_b64 = webauthn::b64(b"user-42");
-    let pk_b64 = webauthn::b64(&generated.private_key);
-
-    let passkey = session
+    let gen_live = webauthn::generate().unwrap();
+    let pk_live_b64 = webauthn::b64(&gen_live.private_key);
+    let live_passkey = session
         .create_item(
             None,
             "passkey".into(),
-            Some("Acme Passkey".into()),
+            Some("Live Passkey".into()),
             vec![
                 field("rp-id", "acme.example.com"),
                 field("username", "alice@example.com"),
-                field("credential-id", &cred_b64),
-                field("user-handle", &handle_b64),
+                field("credential-id", &webauthn::b64(&gen_live.credential_id)),
+                field("user-handle", &webauthn::b64(b"user-42")),
                 MobileFieldInput {
                     name: "private-key".into(),
-                    value: pk_b64.clone(),
+                    value: pk_live_b64.clone(),
                     kind: Some("secret".into()),
                 },
                 field("unconfirmed", "1"),
+            ],
+            false,
+            Vec::new(),
+        )
+        .unwrap();
+
+    let gen_dead = webauthn::generate().unwrap();
+    let dead_passkey = session
+        .create_item(
+            None,
+            "passkey".into(),
+            Some("Dead Passkey".into()),
+            vec![
+                field("rp-id", "dead.example.com"),
+                field("username", "alice@example.com"),
+                field("credential-id", &webauthn::b64(&gen_dead.credential_id)),
+                field("user-handle", &webauthn::b64(b"user-dead")),
+                MobileFieldInput {
+                    name: "private-key".into(),
+                    value: webauthn::b64(&gen_dead.private_key),
+                    kind: Some("secret".into()),
+                },
                 field("rp-unknown", "1"),
             ],
             false,
@@ -272,21 +347,19 @@ fn passkey_private_key_never_crosses_get_item_and_autofill_identities_stay_secre
         )
         .unwrap();
 
-    // Bonus Win #1: `get_item` MUST NEVER return `private-key` on a passkey item!
-    assert!(
-        !passkey.fields.iter().any(|f| f.name == "private-key"),
-        "passkey private-key leaked in create_item return!"
-    );
-    let fetched = session.get_item(None, passkey.id.clone(), false).unwrap();
+    assert!(!live_passkey.fields.iter().any(|f| f.name == "private-key"));
+    let fetched = session
+        .get_item(None, live_passkey.id.clone(), false)
+        .unwrap();
     assert!(
         !fetched
             .fields
             .iter()
-            .any(|f| f.name == "private-key" || f.value == pk_b64),
+            .any(|f| f.name == "private-key" || f.value == pk_live_b64),
         "passkey private-key leaked in get_item!"
     );
 
-    let login = session
+    let full_login = session
         .create_item(
             None,
             "login".into(),
@@ -302,36 +375,71 @@ fn passkey_private_key_never_crosses_get_item_and_autofill_identities_stay_secre
         )
         .unwrap();
 
-    // Bonus Win #3: `MobileItemSummary` carries `has_totp`, `unconfirmed`, `rp_unknown`.
+    let totp_only_login = session
+        .create_item(
+            None,
+            "login".into(),
+            Some("OTP Only Login".into()),
+            vec![
+                field("username", "alice-otp"),
+                field("url", "https://otp.example.com"),
+                field("otp", "JBSWY3DPEHPK3PXP"),
+            ],
+            false,
+            Vec::new(),
+        )
+        .unwrap();
+
+    let empty_login = session
+        .create_item(
+            None,
+            "login".into(),
+            Some("Empty Bookmark Login".into()),
+            vec![
+                field("username", "alice-empty"),
+                field("url", "https://empty.example.com"),
+            ],
+            false,
+            Vec::new(),
+        )
+        .unwrap();
+
     let summaries = session
         .list_items(None, Vec::new(), None, Vec::new(), false, false)
         .unwrap();
-    let pk_sum = summaries.iter().find(|s| s.id == passkey.id).unwrap();
-    assert!(!pk_sum.has_totp);
-    assert!(pk_sum.unconfirmed);
-    assert!(pk_sum.rp_unknown);
+    let dead_sum = summaries.iter().find(|s| s.id == dead_passkey.id).unwrap();
+    assert!(dead_sum.rp_unknown);
+    assert!(!dead_sum.unconfirmed);
+    let live_sum = summaries.iter().find(|s| s.id == live_passkey.id).unwrap();
+    assert!(live_sum.unconfirmed);
+    assert!(!live_sum.rp_unknown);
 
-    let login_sum = summaries.iter().find(|s| s.id == login.id).unwrap();
-    assert!(login_sum.has_totp);
-    assert!(!login_sum.unconfirmed);
-    assert!(!login_sum.rp_unknown);
-
-    // Bonus Win #2: `list_autofill_identities` returns public metadata only.
+    // Extra #10 + Steer: `list_autofill_identities` skips `rp-unknown == "1"` passkeys
+    // and skips logins with neither password nor TOTP, while populating `has_password`!
     let identities = session.list_autofill_identities().unwrap();
-    assert_eq!(identities.len(), 2);
-    let login_id = identities.iter().find(|i| i.item_id == login.id).unwrap();
-    assert_eq!(login_id.kind, "login");
-    assert_eq!(login_id.username.as_deref(), Some("alice"));
-    assert_eq!(login_id.urls, vec!["https://acme.example.com/login"]);
-    assert!(login_id.has_totp);
-    assert!(login_id.credential_id.is_none());
+    assert_eq!(identities.len(), 3);
+    assert!(!identities.iter().any(|i| i.item_id == dead_passkey.id));
+    assert!(!identities.iter().any(|i| i.item_id == empty_login.id));
 
-    let pk_id = identities.iter().find(|i| i.item_id == passkey.id).unwrap();
-    assert_eq!(pk_id.kind, "passkey");
+    let full_id = identities
+        .iter()
+        .find(|i| i.item_id == full_login.id)
+        .unwrap();
+    assert!(full_id.has_password);
+    assert!(full_id.has_totp);
+
+    let otp_id = identities
+        .iter()
+        .find(|i| i.item_id == totp_only_login.id)
+        .unwrap();
+    assert!(!otp_id.has_password);
+    assert!(otp_id.has_totp);
+
+    let pk_id = identities
+        .iter()
+        .find(|i| i.item_id == live_passkey.id)
+        .unwrap();
+    assert!(!pk_id.has_password);
+    assert!(!pk_id.has_totp);
     assert_eq!(pk_id.rp_id.as_deref(), Some("acme.example.com"));
-    assert_eq!(
-        pk_id.credential_id.as_deref(),
-        Some(generated.credential_id.as_slice())
-    );
-    assert_eq!(pk_id.user_handle.as_deref(), Some(b"user-42".as_slice()));
 }

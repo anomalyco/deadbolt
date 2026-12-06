@@ -215,6 +215,8 @@ pub struct MobileAutofillIdentity {
     pub rp_id: Option<String>,
     pub credential_id: Option<Vec<u8>>,
     pub user_handle: Option<Vec<u8>>,
+    #[cfg_attr(feature = "ffi", uniffi(default = true))]
+    pub has_password: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

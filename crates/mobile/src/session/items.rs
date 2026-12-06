@@ -72,6 +72,25 @@ pub(super) fn list_autofill_identities(s: &SessionInner) -> Vec<MobileAutofillId
                 continue;
             }
             let is_passkey = item.kind == "passkey";
+            if is_passkey
+                && item
+                    .fields
+                    .get("rp-unknown")
+                    .is_some_and(|f| f.kind != FieldType::Secret && f.value.as_str() == "1")
+            {
+                continue;
+            }
+            let has_password = item
+                .fields
+                .get("password")
+                .is_some_and(|f| f.kind == FieldType::Secret && !f.value.is_empty());
+            let has_totp = item
+                .fields
+                .values()
+                .any(|f| f.kind == FieldType::Otp && !f.value.is_empty());
+            if !is_passkey && !has_password && !has_totp {
+                continue;
+            }
             let title = deadbolt_core::listing::label(&item);
             let username = item
                 .fields
@@ -87,10 +106,6 @@ pub(super) fn list_autofill_identities(s: &SessionInner) -> Vec<MobileAutofillId
             } else {
                 Vec::new()
             };
-            let has_totp = item
-                .fields
-                .values()
-                .any(|f| f.kind == FieldType::Otp && !f.value.is_empty());
             let rp_id = is_passkey
                 .then(|| item.fields.get("rp-id"))
                 .flatten()
@@ -114,6 +129,7 @@ pub(super) fn list_autofill_identities(s: &SessionInner) -> Vec<MobileAutofillId
                 title,
                 username,
                 urls,
+                has_password,
                 has_totp,
                 rp_id,
                 credential_id,

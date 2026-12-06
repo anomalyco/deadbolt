@@ -6,6 +6,8 @@
 
 mod join;
 
+#[cfg(test)]
+pub(crate) use self::join::set_post_verify_pause_ms_for_test;
 pub use self::join::{accept_invite, inspect_invite};
 use std::time::Duration;
 

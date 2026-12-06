@@ -1,8 +1,11 @@
 //! Crash-idempotent and strictly validated `outbox/*.wrap` draining for `MobileSession`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use deadbolt_core::{DataOp, Field, FieldType, ItemId, VaultId, passkeys, site, webauthn};
+use deadbolt_core::{
+    DataOp, Error as CoreError, Field, FieldType, Item, ItemId, VaultId, item, passkeys, site,
+    webauthn,
+};
 use deadbolt_engine::store::{get_json, set_json};
 use deadbolt_pack::names::{OUTBOX_DIR, OUTBOX_SUFFIX};
 use deadbolt_pack::{Blocks, FsBlocks};
@@ -15,7 +18,7 @@ use zeroize::Zeroizing;
 use super::SessionInner;
 use crate::types::{MobileError, Result};
 
-const MAX_APPLIED_LEDGER: usize = 4096;
+pub(crate) const MAX_APPLIED_LEDGER: usize = 4096;
 const MAX_LOGIN_PASSWORD_LEN: usize = 16 * 1024;
 const MAX_LOGIN_USER_LEN: usize = 1024;
 const MAX_LOGIN_URL_LEN: usize = 4096;
@@ -27,7 +30,7 @@ enum ApplyOutcome {
     SemanticInvalid,
 }
 
-fn outbox_applied_key(vault: &VaultId) -> String {
+pub(crate) fn outbox_applied_key(vault: &VaultId) -> String {
     format!("vault/{vault}/outbox_applied")
 }
 
@@ -54,6 +57,19 @@ fn derive_outbox_item_id(kind: &str, vault: &VaultId, entry_id: &[u8; 16]) -> It
     let mut bytes = [0u8; 16];
     bytes.copy_from_slice(&digest.as_bytes()[..16]);
     ItemId::from_bytes(bytes)
+}
+
+fn valid_core_create(kind: &str, name: Option<&str>, fields: &[(String, Field)]) -> bool {
+    let mut field_map = BTreeMap::new();
+    for (k, v) in fields {
+        if item::check_new_value(k, v).is_err() {
+            return false;
+        }
+        if field_map.insert(k.clone(), v.clone()).is_some() {
+            return false;
+        }
+    }
+    item::check_create(kind, name, &field_map, None).is_ok()
 }
 
 /// Drains `outbox/*.wrap` inside `<data_dir>/v/<vault_id>/` into signed `DBF2`
@@ -103,8 +119,6 @@ pub(super) fn drain_vault_outbox(
             continue;
         };
 
-        // Crash-idempotency: if a previous run already applied & recorded this entry
-        // before crashing right ahead of `blocks.delete`, delete it without re-applying.
         if applied_ids.iter().any(|id| id == hex_id) {
             match blocks.delete(&name) {
                 Ok(_) => continue,
@@ -114,7 +128,6 @@ pub(super) fn drain_vault_outbox(
         }
 
         if quarantined.contains(hex_id) {
-            rejected_count += 1;
             continue;
         }
 
@@ -192,7 +205,6 @@ fn apply_validated_mutation(
                 .item_without_files(&item_id)
                 .is_some()
             {
-                // Idempotent crash recovery: DBF2 frame already committed before meta/delete.
                 return Ok(ApplyOutcome::Applied);
             }
             let mut fields = vec![(
@@ -215,11 +227,19 @@ fn apply_validated_mutation(
                 Field::new(FieldType::Date, today.to_owned()),
             ));
             let clean_title = title
-                .map(|t| passkeys::user_text(&t))
+                .map(|t| {
+                    passkeys::user_text(&t)
+                        .chars()
+                        .take(128)
+                        .collect::<String>()
+                })
+                .map(|t| t.trim().to_owned())
                 .filter(|t| !t.is_empty());
+            if !valid_core_create("login", clean_title.as_deref(), &fields) {
+                return Ok(ApplyOutcome::SemanticInvalid);
+            }
             let op = DataOp::create("login", clean_title, fields);
-            commit_engine_op(&mut s.engine, vault, item_id, op)?;
-            Ok(ApplyOutcome::Applied)
+            commit_engine_op(&mut s.engine, vault, item_id, op)
         }
         OutboxMutation::SavePasskey {
             item_id,
@@ -253,7 +273,6 @@ fn apply_validated_mutation(
                 return Ok(ApplyOutcome::SemanticInvalid);
             }
 
-            // Never silently replace a supplied `item_id` with a random ID!
             let target_id = match &item_id {
                 Some(raw) => {
                     let Some(parsed) = ItemId::from_hex(raw) else {
@@ -267,35 +286,31 @@ fn apply_validated_mutation(
                 None => derive_outbox_item_id("passkey", &vault, entry_id),
             };
 
-            if let Some(existing) = s.engine.vault(&vault).item_without_files(&target_id) {
-                let same_passkey = !existing.deleted
-                    && existing.kind == "passkey"
-                    && existing.fields.get("rp-id").map(|f| f.value.as_str())
+            let matches_cred = |it: &Item| {
+                it.kind == "passkey"
+                    && it.fields.get("rp-id").map(|f| f.value.as_str())
                         == Some(canonical_rp_id.as_str())
-                    && existing
-                        .fields
-                        .get("credential-id")
-                        .map(|f| f.value.as_str())
-                        == Some(credential_id.as_str());
-                return Ok(if same_passkey {
+                    && it.fields.get("credential-id").map(|f| f.value.as_str())
+                        == Some(credential_id.as_str())
+            };
+
+            if let Some(existing) = s.engine.vault(&vault).item_without_files(&target_id) {
+                let same_live = !existing.deleted && matches_cred(&existing);
+                return Ok(if same_live {
                     ApplyOutcome::Applied
                 } else {
                     ApplyOutcome::SemanticInvalid
                 });
             }
 
-            // Refuse duplicate (rp-id, credential-id) across another item.
-            let dup_cred = s
-                .engine
-                .vault(&vault)
-                .iter_items_without_files()
-                .any(|item| {
-                    item.kind == "passkey"
-                        && item.fields.get("rp-id").map(|f| f.value.as_str())
-                            == Some(canonical_rp_id.as_str())
-                        && item.fields.get("credential-id").map(|f| f.value.as_str())
-                            == Some(credential_id.as_str())
-                });
+            // R2 Finding #4a: Refuse duplicate (rp-id, credential-id) across BOTH
+            // live items AND deleted/tombstoned items so a second `.wrap` cannot
+            // resurrect a deleted credential under a different item ID.
+            let v = s.engine.vault(&vault);
+            let dup_cred = v.iter_items_without_files().any(|it| matches_cred(&it))
+                || v.deleted_without_files()
+                    .into_iter()
+                    .any(|d| matches_cred(&d.item));
             if dup_cred {
                 return Ok(ApplyOutcome::SemanticInvalid);
             }
@@ -330,11 +345,19 @@ fn apply_validated_mutation(
                 fields.push(("display-name".into(), Field::new(FieldType::Text, dn)));
             }
             let clean_title = title
-                .map(|t| passkeys::user_text(&t))
+                .map(|t| {
+                    passkeys::user_text(&t)
+                        .chars()
+                        .take(128)
+                        .collect::<String>()
+                })
+                .map(|t| t.trim().to_owned())
                 .filter(|t| !t.is_empty());
+            if !valid_core_create("passkey", clean_title.as_deref(), &fields) {
+                return Ok(ApplyOutcome::SemanticInvalid);
+            }
             let op = DataOp::create("passkey", clean_title, fields);
-            commit_engine_op(&mut s.engine, vault, target_id, op)?;
-            Ok(ApplyOutcome::Applied)
+            commit_engine_op(&mut s.engine, vault, target_id, op)
         }
         OutboxMutation::TouchUsed { item_id, used_unix } => {
             let Some(parsed) = ItemId::from_hex(&item_id) else {
@@ -358,11 +381,21 @@ fn apply_validated_mutation(
                 vault: vhex.to_owned(),
                 item: item_id,
             };
-            s.engine
-                .set_filled(&login_ref, used_unix)
-                .map_err(|e| MobileError::Io {
-                    message: format!("persisting autofill timestamp failed: {e:#}"),
-                })?;
+            // R2 Finding #4b: Monotonic `filled_at` (`max(existing, used_unix)`) so
+            // replaying an older `.wrap` after ledger eviction never moves usage backward.
+            let prev_used = s
+                .engine
+                .filled()
+                .get(&login_ref.to_string())
+                .copied()
+                .unwrap_or(0);
+            if used_unix > prev_used {
+                s.engine
+                    .set_filled(&login_ref, used_unix)
+                    .map_err(|e| MobileError::Io {
+                        message: format!("persisting autofill timestamp failed: {e:#}"),
+                    })?;
+            }
             Ok(ApplyOutcome::Applied)
         }
     }
@@ -373,11 +406,20 @@ fn commit_engine_op(
     vault: VaultId,
     item_id: ItemId,
     op: DataOp,
-) -> Result<()> {
-    engine
-        .update(vault, |v, a| Ok(v.create_items_as(a, vec![(item_id, op)])?))
-        .map(drop)
-        .map_err(|e| MobileError::Io {
-            message: format!("committing outbox frame failed: {e:#}"),
-        })
+) -> Result<ApplyOutcome> {
+    match engine.update(vault, |v, a| Ok(v.create_items_as(a, vec![(item_id, op)])?)) {
+        Ok(_) => Ok(ApplyOutcome::Applied),
+        Err(err) => {
+            if matches!(
+                err.downcast_ref::<CoreError>(),
+                Some(CoreError::Item(_) | CoreError::InvalidName)
+            ) {
+                Ok(ApplyOutcome::SemanticInvalid)
+            } else {
+                Err(MobileError::Io {
+                    message: format!("committing outbox frame failed: {err:#}"),
+                })
+            }
+        }
+    }
 }

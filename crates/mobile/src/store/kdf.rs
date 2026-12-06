@@ -187,32 +187,58 @@ pub(super) fn open_passphrase_slot(slots: &[u8], passphrase: &[u8]) -> Result<Se
         .ok_or(MobileError::WrongPassphrase)
 }
 
-pub(super) fn split_biometric(file: &[u8]) -> Result<(&[u8], &[u8])> {
-    let corrupt = || MobileError::Corrupt {
-        message: "biometric slot is malformed".into(),
-    };
-    let (len, rest) = file.split_first_chunk::<4>().ok_or_else(corrupt)?;
-    rest.split_at_checked(u32::from_be_bytes(*len) as usize)
-        .ok_or_else(corrupt)
+const BIO_MAGIC: &[u8; 8] = b"DBBIO01\0";
+const BIO_HEADER_LEN: usize = 8 + 4 + 4;
+const AEAD_TAG_LEN: usize = 16;
+const SEALED_BIO_LEN: usize = NONCE_LEN + KEY_LEN + AEAD_TAG_LEN;
+const MAX_BIO_TOKEN_LEN: usize = 64 * 1024;
+
+/// Parses a structurally complete, committed `DBBIO01` biometric slot file.
+/// Returns `None` if `file` is truncated in its header or ciphertext so the
+/// store can skip a torn newest file without ever falling back across AEAD
+/// authentication failures on a complete committed slot.
+pub(super) fn split_committed_biometric(file: &[u8]) -> Option<(&[u8], &[u8])> {
+    let (hdr, payload) = file.split_at_checked(BIO_HEADER_LEN)?;
+    if &hdr[..8] != BIO_MAGIC {
+        return None;
+    }
+    let token_len = u32::from_be_bytes([hdr[8], hdr[9], hdr[10], hdr[11]]) as usize;
+    let sealed_len = u32::from_be_bytes([hdr[12], hdr[13], hdr[14], hdr[15]]) as usize;
+    if token_len == 0 || token_len > MAX_BIO_TOKEN_LEN || sealed_len != SEALED_BIO_LEN {
+        return None;
+    }
+    if payload.len() != token_len + SEALED_BIO_LEN {
+        return None;
+    }
+    Some(payload.split_at(token_len))
 }
 
 pub(super) fn seal_biometric_slot(
     root: &[u8; KEY_LEN],
     token: &[u8],
 ) -> Result<(SecretKey, Vec<u8>)> {
-    if token.is_empty() {
+    if token.is_empty() || token.len() > MAX_BIO_TOKEN_LEN {
         return Err(MobileError::InvalidInput {
-            message: "biometric token must not be empty".into(),
+            message: "biometric token length is out of bounds".into(),
         });
     }
     let key = random_key()?;
     let sealed = seal_slot(&key, &[AAD_BIOMETRIC, token].concat(), root)?;
-    let file = [&(token.len() as u32).to_be_bytes()[..], token, &sealed].concat();
+    let file = [
+        BIO_MAGIC.as_slice(),
+        &(token.len() as u32).to_be_bytes(),
+        &(sealed.len() as u32).to_be_bytes(),
+        token,
+        &sealed,
+    ]
+    .concat();
     Ok((key, file))
 }
 
 pub(super) fn open_biometric_slot(file: &[u8], key: &[u8; KEY_LEN]) -> Result<SecretKey> {
-    let (token, sealed) = split_biometric(file)?;
+    let (token, sealed) = split_committed_biometric(file).ok_or_else(|| MobileError::Corrupt {
+        message: "biometric slot is malformed".into(),
+    })?;
     open_slot_bytes(key, &[AAD_BIOMETRIC, token].concat(), sealed)
         .ok_or(MobileError::InvalidBiometric)
 }

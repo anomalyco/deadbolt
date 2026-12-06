@@ -39,7 +39,7 @@ fn own_stream_map(engine: &Engine, vault: &VaultId) -> Result<BTreeMap<(LogKind,
 
 /// Runs the self-rollback check BEFORE any local outbox drain or checkpoint
 /// signing so a backup-restored / cloned device refuses to author new frames.
-pub(crate) async fn preflight_self_rollback(
+async fn preflight_self_rollback(
     engine: &Engine,
     remote: &RemoteBackend,
     vault: VaultId,
@@ -156,125 +156,150 @@ pub(crate) async fn pull_vault(
         .map(Frame::id)
         .collect();
     let before = judged.frames.len();
-    let applied = engine
-        .apply_fetched(vault, judged.frames.clone(), judged.proofs.clone())
-        .map_err(MobileError::from_anyhow)?;
-    engine
-        .save_proofs(&vault)
-        .map_err(MobileError::from_anyhow)?;
-    engine
-        .judge_checkpoints(vault)
-        .map_err(MobileError::from_anyhow)?;
+    let pre_pull_anchor = anchor.clone();
+
+    // R2 Finding #1: When self-rollback is detected, ingest fetched frames
+    // passively (ingest_fetched) and skip judge_checkpoints + checkpoint
+    // adoption so this replica NEVER signs Checkpoint or Dispute frames.
+    let applied = if rolled_back {
+        engine.ingest_fetched(vault, judged.frames.clone(), judged.proofs.clone())
+    } else {
+        engine.apply_fetched(vault, judged.frames.clone(), judged.proofs.clone())
+    }
+    .map_err(MobileError::from_anyhow)?;
     let pulled = applied.min(before) as u32;
 
-    let mut ckpt_count = 0u32;
-    for id in checkpoints {
-        let found = {
-            let v = engine
-                .held_vault(&vault)
+    // R2 Finding #2: Once ingest_fetched/apply_fetched durably commits
+    // accepted frames to disk, EVERY subsequent exit path (save_proofs,
+    // judge_checkpoints, pack download, adopt_pack) MUST advance anchor
+    // for durably held frames while collected_behind still reads pre_pull_anchor.
+    let mut proofs_durable = judged.proofs.is_empty();
+    let post_apply: Result<u32> = async {
+        if !judged.proofs.is_empty() {
+            engine
+                .save_proofs(&vault)
                 .map_err(MobileError::from_anyhow)?;
-            v.checkpoints()
-                .find(|(f, _)| f.id == id)
-                .and_then(|(f, payload)| {
-                    let frontier = payload.frontier_map();
-                    if v.is_disputed(&id) || v.contradicts(&frontier) {
-                        return None;
-                    }
-                    let needs_pack = !v.holds_frontier(&frontier);
-                    let collected =
-                        !needs_pack || collected_behind(v, &plan.index, anchor, f, payload, me);
-                    let key = v.epoch_key(&f.epoch)?.clone();
-                    let site = PackSite {
-                        vault,
-                        author: f.author,
-                        seq: f.seq,
-                        epoch: f.epoch,
-                        key,
-                    };
-                    Some((frontier, payload.pack_hash, needs_pack, collected, site))
-                })
-        };
-        let Some((frontier, pack_hash, needs_pack, collected, site)) = found else {
-            continue;
-        };
-        if needs_pack {
-            let name = RemotePath::Pack {
-                vault,
-                hash: pack_hash,
-            }
-            .to_name();
-            if !collected {
-                anomalies.push(RemoteAnomaly::Mismatched {
-                    name,
-                    reason: "a checkpoint covers frames the store still lists or never showed",
-                });
+            proofs_durable = true;
+        }
+        if rolled_back {
+            return Ok(0);
+        }
+        engine
+            .judge_checkpoints(vault)
+            .map_err(MobileError::from_anyhow)?;
+
+        let mut ckpt_count = 0u32;
+        for id in checkpoints {
+            let found = {
+                let v = engine
+                    .held_vault(&vault)
+                    .map_err(MobileError::from_anyhow)?;
+                v.checkpoints()
+                    .find(|(f, _)| f.id == id)
+                    .and_then(|(f, payload)| {
+                        let frontier = payload.frontier_map();
+                        if v.is_disputed(&id) || v.contradicts(&frontier) {
+                            return None;
+                        }
+                        let needs_pack = !v.holds_frontier(&frontier);
+                        let collected = !needs_pack
+                            || collected_behind(v, &plan.index, &pre_pull_anchor, f, payload, me);
+                        let key = v.epoch_key(&f.epoch)?.clone();
+                        let site = PackSite {
+                            vault,
+                            author: f.author,
+                            seq: f.seq,
+                            epoch: f.epoch,
+                            key,
+                        };
+                        Some((frontier, payload.pack_hash, needs_pack, collected, site))
+                    })
+            };
+            let Some((frontier, pack_hash, needs_pack, collected, site)) = found else {
                 continue;
-            }
-            let sealed = match remote.get(&name, None).await {
-                Ok(Some(bytes)) => bytes,
-                Ok(None) => {
+            };
+            if needs_pack {
+                let name = RemotePath::Pack {
+                    vault,
+                    hash: pack_hash,
+                }
+                .to_name();
+                if !collected {
+                    anomalies.push(RemoteAnomaly::Mismatched {
+                        name,
+                        reason: "a checkpoint covers frames the store still lists or never showed",
+                    });
+                    continue;
+                }
+                let sealed = remote.get(&name, None).await.map_err(remote_err)?;
+                let Some(sealed) = sealed else {
                     anomalies.push(RemoteAnomaly::Mismatched {
                         name,
                         reason: "a checkpoint's pack is missing",
                     });
                     continue;
-                }
-                Err(err) => {
-                    // Record frames already accepted into `anchor` before propagating the I/O error.
-                    drop(observe_held_progress(
-                        engine,
-                        vault,
-                        &judged.frames,
-                        &judged.proofs,
-                        anchor,
-                        &mut anomalies,
-                    ));
-                    return Err(remote_err(err));
-                }
-            };
-            let v = engine
-                .held_vault(&vault)
-                .map_err(MobileError::from_anyhow)?;
-            let Ok(pack) = open_sealed_pack(&sealed, vault, &|e| v.epoch_key(e).cloned()) else {
-                anomalies.push(RemoteAnomaly::Mismatched {
-                    name,
-                    reason: "a pack could not be opened",
-                });
-                continue;
-            };
-            if !v.verify_base(&id, &pack, &sealed) {
-                anomalies.push(RemoteAnomaly::Mismatched {
-                    name,
-                    reason: "a pack its checkpoint does not commit to",
-                });
-                continue;
+                };
+                let v = engine
+                    .held_vault(&vault)
+                    .map_err(MobileError::from_anyhow)?;
+                let Ok(pack) = open_sealed_pack(&sealed, vault, &|e| v.epoch_key(e).cloned())
+                else {
+                    anomalies.push(RemoteAnomaly::Mismatched {
+                        name,
+                        reason: "a pack could not be opened",
+                    });
+                    continue;
+                };
+                if !v.verify_base(&id, &pack, &sealed) {
+                    anomalies.push(RemoteAnomaly::Mismatched {
+                        name,
+                        reason: "a pack its checkpoint does not commit to",
+                    });
+                    continue;
+                };
+                engine
+                    .adopt_pack(vault, id, pack, &sealed, &site)
+                    .map_err(MobileError::from_anyhow)?;
             }
-            if let Err(err) = engine.adopt_pack(vault, id, pack, &sealed, &site) {
-                drop(observe_held_progress(
-                    engine,
-                    vault,
-                    &judged.frames,
-                    &judged.proofs,
-                    anchor,
-                    &mut anomalies,
-                ));
-                return Err(MobileError::from_anyhow(err));
+            match anchor.adopt_checkpoint(&frontier) {
+                Ok(()) => ckpt_count += 1,
+                Err(a) => anomalies.push(a),
             }
         }
-        match anchor.adopt_checkpoint(&frontier) {
-            Ok(()) => ckpt_count += 1,
-            Err(a) => anomalies.push(a),
-        }
+        Ok(ckpt_count)
     }
+    .await;
 
-    observe_held_progress(
-        engine,
-        vault,
-        &judged.frames,
-        &judged.proofs,
-        anchor,
-        &mut anomalies,
-    )?;
+    let durable_proofs = if proofs_durable {
+        judged.proofs.as_slice()
+    } else {
+        &[]
+    };
+    let ckpt_count = match post_apply {
+        Ok(count) => {
+            observe_held_progress(
+                engine,
+                vault,
+                &judged.frames,
+                durable_proofs,
+                anchor,
+                &mut anomalies,
+            )?;
+            count
+        }
+        Err(err) => {
+            let mut discarded = Vec::new();
+            drop(observe_held_progress(
+                engine,
+                vault,
+                &judged.frames,
+                durable_proofs,
+                anchor,
+                &mut discarded,
+            ));
+            return Err(err);
+        }
+    };
     anomalies.extend(plan.confirm_deferred(anchor));
     anomalies.extend(judged.confirm_deferred(anchor));
 

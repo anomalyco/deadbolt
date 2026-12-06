@@ -31,7 +31,7 @@ pub use kdf::KdfParams;
 pub(crate) use kdf::random_key;
 use kdf::{
     KEY_LEN, KdfHeader, SecretKey, make_passphrase_slot, open_biometric_slot, open_passphrase_slot,
-    seal_biometric_slot, split_biometric,
+    seal_biometric_slot, split_committed_biometric,
 };
 pub use packs::open_sealed_pack;
 
@@ -42,6 +42,7 @@ const DEVICE_DIR: &str = "device";
 const VAULTS_DIR: &str = "v";
 const BIOMETRIC_PREFIX: &str = "biometric-";
 const BIOMETRIC_SUFFIX: &str = ".slot";
+const BIOMETRIC_TMP_SUFFIX: &str = ".tmp";
 const LEGACY_BIOMETRIC_FILE: &str = "biometric.slot";
 
 fn list_biometric_slots(blocks: &FsBlocks) -> Result<Vec<(u64, String)>> {
@@ -54,20 +55,22 @@ fn list_biometric_slots(blocks: &FsBlocks) -> Result<Vec<(u64, String)>> {
             Some((generation, name))
         })
         .collect();
-    match blocks.open_read(LEGACY_BIOMETRIC_FILE) {
-        Ok(_) => slots.push((0, LEGACY_BIOMETRIC_FILE.to_owned())),
-        Err(e) if e.is_not_found() => {}
-        Err(e) => return Err(pack_err(e)),
-    }
     slots.sort_by_key(|(generation, _)| *generation);
     Ok(slots)
 }
 
+/// Selects the newest structurally complete committed `biometric-<n>.slot`
+/// generation, skipping truncated/torn newest files while NEVER falling back
+/// across AEAD authentication failures on a complete committed slot.
 fn read_newest_biometric_slot(blocks: &FsBlocks) -> Result<Option<Vec<u8>>> {
     let slots = list_biometric_slots(blocks)?;
     for (_, name) in slots.into_iter().rev() {
         match blocks.read_all(&name) {
-            Ok(bytes) => return Ok(Some(bytes)),
+            Ok(bytes) => {
+                if split_committed_biometric(&bytes).is_some() {
+                    return Ok(Some(bytes));
+                }
+            }
             Err(e) if e.is_not_found() => continue,
             Err(e) => return Err(pack_err(e)),
         }
@@ -76,11 +79,12 @@ fn read_newest_biometric_slot(blocks: &FsBlocks) -> Result<Option<Vec<u8>>> {
 }
 
 fn clear_all_biometric_slots(blocks: &FsBlocks) -> Result<bool> {
-    let slots = list_biometric_slots(blocks)?;
+    let names = blocks.list_prefix(BIOMETRIC_PREFIX).map_err(pack_err)?;
     let mut deleted_any = false;
-    for (_, name) in slots {
+    for name in names {
         deleted_any |= blocks.delete(&name).map_err(pack_err)?;
     }
+    deleted_any |= blocks.delete(LEGACY_BIOMETRIC_FILE).map_err(pack_err)?;
     Ok(deleted_any)
 }
 const APPEND_UNCERTAIN_PREFIX: &str = "mobile-append-uncertain:";
@@ -186,7 +190,7 @@ pub fn biometric_token_at(dir: &Path) -> Result<Option<Vec<u8>>> {
         return Err(MobileError::NotInitialized);
     }
     match read_newest_biometric_slot(&device_blocks(dir)?)? {
-        Some(file) => Ok(Some(split_biometric(&file)?.0.to_vec())),
+        Some(file) => Ok(split_committed_biometric(&file).map(|(t, _)| t.to_vec())),
         None => Ok(None),
     }
 }
@@ -269,6 +273,8 @@ pub struct MobileStore {
     root: SecretKey,
     seed: SecretKey,
     pub(super) inner: Mutex<StoreInner>,
+    #[cfg(test)]
+    fail_meta_substr: Mutex<Option<String>>,
 }
 
 impl MobileStore {
@@ -385,6 +391,8 @@ impl MobileStore {
                 meta,
                 vaults: BTreeMap::new(),
             }),
+            #[cfg(test)]
+            fail_meta_substr: Mutex::new(None),
         }
     }
 
@@ -402,6 +410,11 @@ impl MobileStore {
         open_passphrase_slot(&slots, passphrase).is_ok_and(|r| *r == *self.root)
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_fail_meta_substr_for_test(&self, substr: Option<&str>) {
+        *lock(&self.fail_meta_substr) = substr.map(str::to_owned);
+    }
+
     pub fn enroll_biometric(&self, token: &[u8]) -> Result<SecretKey> {
         let (key, file) = seal_biometric_slot(&self.root, token)?;
         let inner = lock(&self.inner);
@@ -411,22 +424,41 @@ impl MobileStore {
             .last()
             .and_then(|(g, _)| g.checked_add(1))
             .unwrap_or(1);
+        let tmp_name = format!("{BIOMETRIC_PREFIX}{next_gen}{BIOMETRIC_TMP_SUFFIX}");
         let next_name = format!("{BIOMETRIC_PREFIX}{next_gen}{BIOMETRIC_SUFFIX}");
-        // Finding #13: Durably create & fsync the new slot BEFORE deleting older slots.
-        blocks.create_new(&next_name, &file).map_err(pack_err)?;
+        drop(blocks.delete(&tmp_name));
+        // Durably write + fsync `.tmp`, atomically rename to `.slot` + fsync
+        // parent directory, and only then unlink older slots.
+        blocks.create_new(&tmp_name, &file).map_err(pack_err)?;
+        let dev_dir = self.dir.join(DEVICE_DIR);
+        fs::rename(dev_dir.join(&tmp_name), dev_dir.join(&next_name)).map_err(|e| {
+            MobileError::Io {
+                message: e.to_string(),
+            }
+        })?;
+        if let Ok(dir_handle) = fs::File::open(&dev_dir) {
+            drop(dir_handle.sync_all());
+        }
         for (_, old_name) in prev_slots {
             drop(blocks.delete(&old_name));
+        }
+        if let Ok(all) = blocks.list_prefix(BIOMETRIC_PREFIX) {
+            for stale_tmp in all
+                .into_iter()
+                .filter(|n| n.ends_with(BIOMETRIC_TMP_SUFFIX))
+            {
+                drop(blocks.delete(&stale_tmp));
+            }
         }
         Ok(key)
     }
 
     pub fn biometric_token(&self) -> Result<Option<Vec<u8>>> {
         match read_newest_biometric_slot(lock(&self.inner).device.blocks())? {
-            Some(file) => Ok(Some(split_biometric(&file)?.0.to_vec())),
+            Some(file) => Ok(split_committed_biometric(&file).map(|(t, _)| t.to_vec())),
             None => Ok(None),
         }
     }
-
     pub fn clear_biometric(&self) -> Result<bool> {
         clear_all_biometric_slots(lock(&self.inner).device.blocks())
     }
@@ -583,6 +615,12 @@ impl VaultStore for MobileStore {
     }
 
     fn meta_set(&self, name: &str, value: &[u8]) -> anyhow::Result<()> {
+        #[cfg(test)]
+        if let Some(sub) = lock(&self.fail_meta_substr).as_deref()
+            && name.contains(sub)
+        {
+            anyhow::bail!("simulated meta_set failure on {name}");
+        }
         let mut inner = lock(&self.inner);
         let root = self.device_root();
         match vault_meta_key(name)? {

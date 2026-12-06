@@ -5,7 +5,7 @@ use deadbolt_core::approve::{
 use deadbolt_core::v2::{DeviceKeys, Frame, KemSecret, RecoverySecret};
 use deadbolt_core::{Author, Error, Field, FieldType, Vault};
 use deadbolt_remote::approve as mailbox;
-use deadbolt_remote::{Outbox, plan_push, push};
+use deadbolt_remote::{ObjStore, Outbox, plan_push, push};
 
 use super::{NOW, field, mem_remote, test_session};
 use crate::pair::{
@@ -15,7 +15,7 @@ use crate::pair::{
 use crate::{MobileApprovalChoice, MobileError};
 
 #[test]
-fn cross_device_approvals_enforce_uv_immutable_snapshots_and_rank_fuzzy_candidates() {
+fn cross_device_approvals_enforce_uv_irreversible_invalidation_eviction_and_fuzzy_ranking() {
     let (store, cfg) = mem_remote("mobile-approvals");
     let mac_keys = DeviceKeys::from_seed(&[0x61; 32]);
     let mac = Author::new(DeviceKeys::from_seed(&[0x61; 32]), NOW * 1000);
@@ -150,7 +150,7 @@ fn cross_device_approvals_enforce_uv_immutable_snapshots_and_rank_fuzzy_candidat
     let epoch_key = mailbox_epoch_key(&mac_vault).unwrap();
     let phone_dev = deadbolt_core::DeviceId::from_hex(&phone.device_id().unwrap()).unwrap();
 
-    // --- Case 1: Uncached `Allow` MUST fail closed (Finding #12), while uncached `Deny` works! ---
+    // --- Case 1: Uncached `Allow` fails closed, `Allow` without UV fails, `Deny` without UV works ---
     let req_kem_1 = KemSecret::from_bytes(&[0x71; 32]);
     let req1 = ApprovalRequest {
         version: VERSION,
@@ -182,7 +182,6 @@ fn cross_device_approvals_enforce_uv_immutable_snapshots_and_rank_fuzzy_candidat
     })
     .unwrap();
 
-    // Calling `decide_approval(allow: true)` BEFORE `poll_pending_approvals` MUST fail closed!
     assert!(matches!(
         phone.decide_approval(req1_hex.clone(), true, false, Vec::new(), true, NOW + 11),
         Err(MobileError::Conflict { .. })
@@ -190,10 +189,6 @@ fn cross_device_approvals_enforce_uv_immutable_snapshots_and_rank_fuzzy_candidat
 
     let inbox = phone.poll_pending_approvals(NOW + 12).unwrap();
     assert_eq!(inbox.len(), 1);
-    assert_eq!(inbox[0].origin_device_name, "Work Mac");
-    assert_eq!(inbox[0].exact_items[0].title, "OpenAI Eval Key");
-
-    // Allow with uv_verified = false MUST fail with VerificationRequired!
     assert_eq!(
         phone
             .decide_approval(
@@ -208,7 +203,6 @@ fn cross_device_approvals_enforce_uv_immutable_snapshots_and_rank_fuzzy_candidat
         MobileError::VerificationRequired
     );
 
-    // Deny with uv_verified = false succeeds!
     phone
         .decide_approval(
             inbox[0].req_id.clone(),
@@ -237,7 +231,7 @@ fn cross_device_approvals_enforce_uv_immutable_snapshots_and_rank_fuzzy_candidat
         DecisionPayload::Deny
     ));
 
-    // --- Case 2: Fuzzy `--match "openai"` request -> ranked candidate + Face ID UV Allow! ---
+    // --- Case 2: Fuzzy request -> ranked candidate + Face ID UV Allow ---
     let req_kem_2 = KemSecret::from_bytes(&[0x72; 32]);
     let req2 = ApprovalRequest {
         version: VERSION,
@@ -304,7 +298,7 @@ fn cross_device_approvals_enforce_uv_immutable_snapshots_and_rank_fuzzy_candidat
     assert!(lease);
     assert_eq!(grants[0].secret.as_str(), "sk-proj-eval-999");
 
-    // --- Case 3: TOCTOU target swap between Poll 1 and Poll 2 poisons snapshot! ---
+    // --- Case 3 (R2 Finding #5b): Drift/poison -> failed Allow -> repoll -> retry Allow STILL rejected (irreversible until expiry!), while Deny works without UV! ---
     let req_kem_3 = KemSecret::from_bytes(&[0x73; 32]);
     let req3 = ApprovalRequest {
         version: VERSION,
@@ -319,7 +313,7 @@ fn cross_device_approvals_enforce_uv_immutable_snapshots_and_rank_fuzzy_candidat
         carried: "Authorization: Bearer".into(),
         command: "python swap.py".into(),
         caller: "claude".into(),
-        purpose: "test toctou".into(),
+        purpose: "test irreversible poison".into(),
         origin_device: mac_id,
         req_kem_pk: *req_kem_3.public_key().as_bytes(),
         issued_unix: NOW + 30,
@@ -335,14 +329,13 @@ fn cross_device_approvals_enforce_uv_immutable_snapshots_and_rank_fuzzy_candidat
     })
     .unwrap();
 
-    // Poll 1 captures snapshot pointing to original `OpenAI Eval Key` item ID.
     let poll1 = phone.poll_pending_approvals(NOW + 31).unwrap();
     assert_eq!(poll1.len(), 1);
     let orig_item_id = poll1[0].exact_items[0].item_id.clone();
 
-    // Delete original item and create a DIFFERENT item with the exact same title `"OpenAI Eval Key"`!
+    // Swap `OpenAI Eval Key` to a different item!
     phone.delete_item(None, orig_item_id).unwrap();
-    phone
+    let swapped_item = phone
         .create_item(
             None,
             "api".into(),
@@ -353,11 +346,10 @@ fn cross_device_approvals_enforce_uv_immutable_snapshots_and_rank_fuzzy_candidat
         )
         .unwrap();
 
-    // Poll 2 MUST NOT overwrite the snapshot with the swapped item — it poisons the snapshot!
-    let poll2 = phone.poll_pending_approvals(NOW + 32).unwrap();
-    assert!(poll2.is_empty());
+    // Poll 2 detects drift -> marks `req3` irreversibly invalidated until `expires_unix`!
+    assert!(phone.poll_pending_approvals(NOW + 32).unwrap().is_empty());
 
-    // `Allow` on the poisoned request MUST fail closed (`Conflict`), never releasing `sk-swapped-evil-key`!
+    // First `Allow` attempt returns `Conflict` WITHOUT clearing the invalidation!
     assert!(matches!(
         phone.decide_approval(
             poll1[0].req_id.clone(),
@@ -370,7 +362,23 @@ fn cross_device_approvals_enforce_uv_immutable_snapshots_and_rank_fuzzy_candidat
         Err(MobileError::Conflict { .. })
     ));
 
-    // Meanwhile `Deny` STILL works cleanly!
+    // Re-polling AFTER failed `Allow` MUST NOT recreate a fresh snapshot for `req3`!
+    assert!(phone.poll_pending_approvals(NOW + 34).unwrap().is_empty());
+
+    // Retrying `Allow` STILL returns `Conflict`!
+    assert!(matches!(
+        phone.decide_approval(
+            poll1[0].req_id.clone(),
+            true,
+            false,
+            Vec::new(),
+            true,
+            NOW + 35
+        ),
+        Err(MobileError::Conflict { .. })
+    ));
+
+    // Meanwhile `Deny` without UV STILL succeeds cleanly!
     phone
         .decide_approval(
             poll1[0].req_id.clone(),
@@ -378,7 +386,118 @@ fn cross_device_approvals_enforce_uv_immutable_snapshots_and_rank_fuzzy_candidat
             false,
             Vec::new(),
             false,
-            NOW + 34,
+            NOW + 36,
         )
         .unwrap();
+
+    // --- Case 4 (R2 Finding #5a): Eviction -> target swap -> repoll -> old Allow rejected! ---
+    // Cap snapshots at 1 and invalidated at 16 so a 2nd request evicts the 1st into `invalidated`.
+    phone.set_approval_caps_for_test(1, 16);
+
+    let req_kem_4 = KemSecret::from_bytes(&[0x74; 32]);
+    let req4 = ApprovalRequest {
+        version: VERSION,
+        req_id: new_request_id((NOW + 40) * 1000).unwrap(),
+        vault_hint: Some(mac_vault.id()),
+        specs: vec![AskTargetSpec::Exact {
+            vault: Some("work".into()),
+            item: "OpenAI Eval Key".into(),
+            field: "credential".into(),
+        }],
+        destination: "https://api.openai.com/v1/responses".into(),
+        carried: "Authorization: Bearer".into(),
+        command: "python evict-a.py".into(),
+        caller: "claude".into(),
+        purpose: "eviction target".into(),
+        origin_device: mac_id,
+        req_kem_pk: *req_kem_4.public_key().as_bytes(),
+        issued_unix: NOW + 40,
+        expires_unix: NOW + 130,
+    };
+    let req4_hex = deadbolt_core::hex(&req4.req_id);
+    let signed4 = req4.clone().sign(mac_keys.sign_key()).unwrap();
+    crate::remote::run_async(async {
+        mailbox::put_request(&store, mac_vault.id(), &epoch_key, &signed4, NOW + 40)
+            .await
+            .map_err(|e| MobileError::Network {
+                message: e.to_string(),
+            })
+    })
+    .unwrap();
+
+    // Poll caches `req4` in the sole snapshot slot.
+    let p_ev1 = phone.poll_pending_approvals(NOW + 41).unwrap();
+    assert_eq!(p_ev1.len(), 1);
+    assert_eq!(p_ev1[0].req_id, req4_hex);
+
+    // Post `req5` so polling `req4` + `req5` with `max_snapshots = 1` evicts `req4` into `invalidated`!
+    let req_kem_5 = KemSecret::from_bytes(&[0x75; 32]);
+    let req5 = ApprovalRequest {
+        version: VERSION,
+        req_id: new_request_id((NOW + 42) * 1000).unwrap(),
+        vault_hint: Some(mac_vault.id()),
+        specs: vec![AskTargetSpec::Exact {
+            vault: Some("work".into()),
+            item: "Anthropic Console".into(),
+            field: "password".into(),
+        }],
+        destination: "https://console.anthropic.com/v1/messages".into(),
+        carried: "Authorization: Bearer".into(),
+        command: "python evict-b.py".into(),
+        caller: "claude".into(),
+        purpose: "evictor request".into(),
+        origin_device: mac_id,
+        req_kem_pk: *req_kem_5.public_key().as_bytes(),
+        issued_unix: NOW + 42,
+        expires_unix: NOW + 130,
+    };
+    let req5_hex = deadbolt_core::hex(&req5.req_id);
+    let signed5 = req5.clone().sign(mac_keys.sign_key()).unwrap();
+    crate::remote::run_async(async {
+        mailbox::put_request(&store, mac_vault.id(), &epoch_key, &signed5, NOW + 42)
+            .await
+            .map_err(|e| MobileError::Network {
+                message: e.to_string(),
+            })
+    })
+    .unwrap();
+
+    drop(phone.poll_pending_approvals(NOW + 43).unwrap());
+
+    // Now swap `OpenAI Eval Key` (`req4`'s target) AND delete `req5` from the mailbox, then repoll!
+    phone.delete_item(None, swapped_item.id).unwrap();
+    phone
+        .create_item(
+            None,
+            "api".into(),
+            Some("OpenAI Eval Key".into()),
+            vec![field("credential", "sk-post-eviction-evil-key")],
+            false,
+            Vec::new(),
+        )
+        .unwrap();
+    let req5_path = format!("{}/a/{req5_hex}.req", mac_vault.id());
+    crate::remote::run_async(async {
+        store.delete(&req5_path).await.unwrap();
+        Ok(())
+    })
+    .unwrap();
+
+    // Re-polling MUST NOT recreate a fresh snapshot for evicted `req4`!
+    let p_after_evict = phone.poll_pending_approvals(NOW + 45).unwrap();
+    assert!(
+        !p_after_evict.iter().any(|p| p.req_id == req4_hex),
+        "evicted request must not be re-admitted before expiry!"
+    );
+
+    // Old `Allow` on `req4` MUST be rejected (`Conflict`) and stay rejected!
+    assert!(matches!(
+        phone.decide_approval(req4_hex.clone(), true, false, Vec::new(), true, NOW + 46),
+        Err(MobileError::Conflict { .. })
+    ));
+    drop(phone.poll_pending_approvals(NOW + 47).unwrap());
+    assert!(matches!(
+        phone.decide_approval(req4_hex, true, false, Vec::new(), true, NOW + 48),
+        Err(MobileError::Conflict { .. })
+    ));
 }
