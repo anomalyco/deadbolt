@@ -913,10 +913,11 @@ async fn mailbox_withdrawal_during_touch_id_aborts_decision_and_remote_grant_use
     approver.lock().await;
 }
 
-/// Answered-request hashes expire with their request, and at the cap the
-/// soonest-to-expire is evicted instead of the whole replay set being cleared.
+/// Answered-request hashes expire with their request, and unexpired hashes are
+/// never evicted: once the cap fills with live hashes, new admissions fail
+/// closed until earlier requests expire so dismissed prompts stay suppressed.
 #[test]
-fn seen_remote_prunes_expired_hashes_and_evicts_soonest_at_cap() {
+fn seen_remote_preserves_unexpired_hashes_and_fails_closed_at_cap() {
     let mut state = AskState::default();
     let now = super::super::super::session::now();
     let hash = |i: u32| {
@@ -936,10 +937,20 @@ fn seen_remote_prunes_expired_hashes_and_evicts_soonest_at_cap() {
         !state.seen_remote.contains_key(&[1; 32]),
         "expired hash pruned"
     );
-    assert!(!state.was_seen(&[2; 32]), "soonest-expiring evicted first");
-    assert!(state.was_seen(&hash(1499)));
-    assert!(state.was_seen(&hash(1499 - 1023)));
-    assert!(!state.was_seen(&hash(1499 - 1024)));
+    assert!(
+        state.was_seen(&[2; 32]),
+        "first dismissed live request stays suppressed under capacity pressure"
+    );
+    assert!(
+        !state.can_admit_remote(&[2; 32]),
+        "replaying first dismissed request must be refused"
+    );
+    assert!(
+        !state.can_admit_remote(&hash(1499)),
+        "new admission fails closed while cap holds unexpired hashes"
+    );
+    assert!(state.was_seen(&hash(1022)));
+    assert!(!state.was_seen(&hash(1023)));
 }
 
 /// Callers named in multi-byte UTF-8 still sign a request: each wire text field

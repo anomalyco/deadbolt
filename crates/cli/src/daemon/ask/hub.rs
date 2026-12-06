@@ -70,28 +70,29 @@ impl AskState {
         true
     }
 
-    /// Drops hashes whose request can no longer verify; at the cap, forgets the
-    /// soonest to expire rather than everything.
+    /// Drops hashes whose request can no longer verify. Unexpired hashes are
+    /// never evicted; once `MAX_SEEN_REMOTE` live entries are held, new remote
+    /// admissions fail closed until earlier entries expire.
     pub(super) fn remember_seen(&mut self, hash: [u8; 32], expires_unix: u64) {
         let now = super::super::session::now();
         self.seen_remote.retain(|_, exp| *exp > now);
-        while self.seen_remote.len() >= MAX_SEEN_REMOTE {
-            let Some(oldest) = self
-                .seen_remote
-                .iter()
-                .min_by_key(|(_, e)| **e)
-                .map(|(h, _)| *h)
-            else {
-                break;
-            };
-            self.seen_remote.remove(&oldest);
+        if expires_unix <= now {
+            return;
         }
-        self.seen_remote.insert(hash, expires_unix);
+        if self.seen_remote.len() < MAX_SEEN_REMOTE || self.seen_remote.contains_key(&hash) {
+            self.seen_remote.insert(hash, expires_unix);
+        }
     }
 
     pub(super) fn was_seen(&self, hash: &[u8; 32]) -> bool {
         let now = super::super::session::now();
         self.seen_remote.get(hash).is_some_and(|exp| *exp > now)
+    }
+
+    pub(super) fn can_admit_remote(&mut self, hash: &[u8; 32]) -> bool {
+        let now = super::super::session::now();
+        self.seen_remote.retain(|_, exp| *exp > now);
+        !self.seen_remote.contains_key(hash) && self.seen_remote.len() < MAX_SEEN_REMOTE
     }
 }
 
@@ -159,7 +160,7 @@ impl AskHub {
         expiry: AbortOnDrop,
     ) -> bool {
         let mut state = lock(&self.state);
-        if state.active.is_some() || state.was_seen(&remote.req_hash) {
+        if state.active.is_some() || !state.can_admit_remote(&remote.req_hash) {
             return false;
         }
         state.active = Some(Active::Incoming(IncomingAsk {
