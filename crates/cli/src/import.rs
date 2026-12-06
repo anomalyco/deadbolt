@@ -296,7 +296,6 @@ const BAD_VALUE: Reason = (
     "values that don't fit their fields kept as extra fields",
 );
 const PASSWORD_HISTORY: Reason = ("item's password history", "items' password history");
-const PASSKEYS: Reason = ("item's passkeys", "items' passkeys");
 const LINKED_FIELD: Reason = ("linked field", "linked fields");
 const COLUMN: Reason = ("unrecognized column", "unrecognized columns");
 const TRASHED: Reason = ("trashed item", "trashed items");

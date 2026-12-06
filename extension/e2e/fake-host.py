@@ -27,8 +27,10 @@ Touch ID is turned down; DEADBOLT_FAKE_FILL_DELAY holds fill-form too.
 daemon's rules: only form fields, never a security code, a new card needs
 its number and an update never changes one. Later lists and fills have it.
 """
-import json, math, os, secrets, string, struct, sys, time
+import json, math, os, pathlib, re, secrets, string, struct, sys, time
 
+_PROTO_TS = (pathlib.Path(__file__).resolve().parent.parent / "src/gen/proto.ts").read_text()
+PROTOCOL = int(re.search(r"^export const PROTOCOL = (\d+)\b", _PROTO_TS, re.M).group(1))
 STATUS = os.environ.get("DEADBOLT_FAKE_STATUS", "ready")
 LOG = os.environ.get("DEADBOLT_FAKE_LOG")
 # Each learning session's lines, for learn-read.
@@ -235,7 +237,7 @@ while True:
         why = refusal(req)
         write({"id": rid, "type": "error", "code": why, "message": "No strong password fits."} if why else {"id": rid, "type": "generate-check"})
     elif kind == "hello":
-        write({"id": rid, "type": "hello", "protocol": 3, "version": "0.0.0-e2e", "status": STATUS, "capabilities": ["list", "fill", "check", "save", "generate", "forms", "save-form", "learn", "learn-files"]})
+        write({"id": rid, "type": "hello", "protocol": PROTOCOL, "version": "0.0.0-e2e", "status": STATUS, "capabilities": ["list", "fill", "check", "save", "generate", "forms", "save-form", "learn", "learn-files"]})
     elif kind == "learn":
         # As the host: it works locked too, and keeps no values (the log has the line).
         LEARNED.setdefault(req.get("session"), []).append(json.dumps(req.get("line")))

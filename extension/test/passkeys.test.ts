@@ -8,7 +8,7 @@ import { serializeCreate, serializeGet } from "../src/passkey-options"
 import type { HookReply, PasskeyChoice, PasskeyPrompt, ToBackground } from "../src/messages"
 import { parseHostMessage, PROTOCOL, type RequestBody as Request } from "../src/protocol"
 import { passkeyCard } from "../src/ui/passkey"
-import { ID, installChrome, pageSender, POPUP_URL, settle, type FakeChrome } from "./chrome"
+import { ID, installChrome, menuSender, pageSender, POPUP_URL, settle, type FakeChrome } from "./chrome"
 
 const REF = `${"a".repeat(64)}:${"7".repeat(32)}`
 const OTHER = `${"a".repeat(64)}:${"8".repeat(32)}`
@@ -330,10 +330,12 @@ describe("registration", () => {
     expect(h.requests).toEqual([])
   })
 
-  test("asks in the popup, and Cancel or Use another device store nothing", async () => {
+  test("falls back to the popup, and Cancel or Use another device store nothing", async () => {
+    fake.answer = () => false
     const first = call("create", pageSender(), 1, create())
     const prompt = await prompted()
     expect(prompt).toMatchObject({ kind: "create", rpId: "www.example.com", username: "alex", registered: false, verify: false })
+    await tick() // The in-page surface failed to load; the toolbar is the fallback.
     expect(opened).toEqual([1])
     expect(fake.badges[1]).toBe("1")
     await passkeys.choose(1, prompt.id, { action: "cancel" })
@@ -807,9 +809,11 @@ describe("passphrase user verification (no Touch ID)", () => {
   })
 
   test("required verification asks for the passphrase instead of the browser", async () => {
+    fake.answer = () => false
     const reply = call("create", pageSender(), 1, create({ userVerification: "required" }))
     const prompt = await prompted()
     expect(prompt).toMatchObject({ kind: "create", rpId: "www.example.com", verify: false, passphrase: true })
+    await tick() // The in-page surface failed to load; the toolbar is the fallback.
     expect(opened).toEqual([1])
     // Nothing went to the daemon yet: the passphrase comes first.
     expect(kinds()).toEqual(["passkey-list"])
@@ -907,6 +911,33 @@ describe("what a reload waits for", () => {
 describe("the popup's passphrase prompt", () => {
   const prompt: PasskeyPrompt = { id: "p1", rpId: "example.com", kind: "create", username: "alex", registered: false, verify: false, passphrase: true }
 
+  test("only one choice can be authorized and sent at a time, including a retry", async () => {
+    const checking = gate()
+    let checks = 0
+    const sent: PasskeyChoice[] = []
+    const card = passkeyCard(prompt, undefined, {
+      authorize: async () => { checks++; await checking.wait; return true },
+      answer: async (choice) => { sent.push(choice); return { ok: false, retry: true } },
+      chosen() {}, ended() {},
+    })
+    document.body.append(card)
+    const input = card.querySelector<HTMLInputElement>("input.passphrase")!
+    const button = card.querySelector<HTMLButtonElement>("button.primary")!
+    input.value = "first"
+    button.click()
+    button.click()
+    expect(checks).toBe(1)
+    expect(sent).toEqual([])
+    checking.open()
+    await settle()
+    expect(sent).toEqual([{ action: "save", passphrase: "first" }])
+    input.value = "second"
+    button.click()
+    await settle()
+    expect(checks).toBe(2)
+    expect(sent).toHaveLength(2)
+    card.remove()
+  })
   test("a wrong passphrase keeps it up with the error, and Enter on a right one chooses", async () => {
     const chosen: PasskeyChoice[] = []
     let ended = 0
@@ -1096,5 +1127,91 @@ describe("the page channel", () => {
     } finally {
       window.removeEventListener("message", page)
     }
+  })
+})
+
+describe("L3 capabilities and signals", () => {
+  test("capabilities follow provider readiness and reject foreign frames", async () => {
+    expect(await passkeys.handle({ type: "pk:capabilities" }, pageSender())).toEqual({ ready: true })
+    expect(await passkeys.handle({ type: "pk:capabilities" }, pageSender({ id: "another-extension" }))).toEqual({ ready: false })
+    h.host.status = { state: "locked" }
+    expect(await passkeys.handle({ type: "pk:capabilities" }, pageSender())).toEqual({ ready: false })
+  })
+
+  test("signals validate the origin and canonical ids, and do not wait for vault work", async () => {
+    const signal = { kind: "unknown", rpId: "example.com", credentialId: "Y3JlZA" }
+    h.host.send = () => new Promise(() => {})
+    expect(await passkeys.handle({ type: "pk:signal", options: signal }, pageSender())).toEqual({})
+    expect(await passkeys.handle({ type: "pk:signal", options: { ...signal, rpId: "example.net" } }, pageSender())).toMatchObject({ error: { name: "SecurityError" } })
+    for (const credentialId of ["", "Y3JlZA==", "Y3JlZB", "a".repeat(1400)]) {
+      expect(await passkeys.handle({ type: "pk:signal", options: { ...signal, credentialId } }, pageSender())).toMatchObject({ error: { name: "TypeError" } })
+    }
+  })
+
+  test("Signal RP failures preserve incognito and native related-origin fallback", async () => {
+    const signal = { kind: "unknown", rpId: "other.com", credentialId: "Y3JlZA" }
+    expect(await passkeys.handle({ type: "pk:signal", options: signal }, pageSender({ tab: { id: 1, incognito: true } as chrome.tabs.Tab }))).toEqual({ fallback: true })
+    expect(await passkeys.handle({ type: "pk:signal", options: signal }, pageSender({ origin: "null" }))).toMatchObject({ error: { name: "SecurityError" } })
+    expect(await passkeys.handle({ type: "pk:signal", options: { ...signal, rpId: "a".repeat(254) } }, pageSender())).toMatchObject({ error: { name: "SecurityError" } })
+    h.host.status = { state: "locked" }
+    expect(await passkeys.handle({ type: "pk:signal", options: signal }, pageSender())).toEqual({ fallback: true })
+    h.host.status = { state: "ready", version: "0.0.0" }
+    h.host.capabilities = []
+    expect(await passkeys.handle({ type: "pk:signal", options: signal }, pageSender())).toEqual({ fallback: true })
+    expect(h.requests).toEqual([])
+  })
+
+  test("Signal detail limits count UTF-8 bytes, not JavaScript characters", async () => {
+    const signal = { kind: "details", rpId: "example.com", userId: "YQ", name: "é".repeat(512), displayName: "" }
+    expect(await passkeys.handle({ type: "pk:signal", options: signal }, pageSender())).toEqual({})
+    for (const field of ["name", "displayName"]) {
+      expect(await passkeys.handle({ type: "pk:signal", options: { ...signal, [field]: "é".repeat(513) } }, pageSender())).toMatchObject({ error: { name: "TypeError" } })
+    }
+  })
+
+  test("direct and enterprise attestation fall back without listing or saving", async () => {
+    for (const attestation of ["direct", "enterprise"]) {
+      expect(await call("create", pageSender(), 1, create({ attestation }))).toEqual({ fallback: true })
+    }
+    expect(h.requests).toEqual([])
+  })
+})
+
+describe("modal ceremony ownership", () => {
+  test("only the bound extension document can choose, and popup choice retires the surface", async () => {
+    const pending = call("create", pageSender(), 1, create())
+    const prompt = await prompted()
+    await tick()
+    const token = fake.delivered.find(x => x.message.type === "db:passkey-surface")!.message.token as string
+    const menu = menuSender()
+    expect(await passkeys.surface.load(token, pageSender(), "https://www.example.com")).toBeNull()
+    expect(await passkeys.surface.load(token, menu, "https://evil.example")).toBeNull()
+    expect(await passkeys.surface.load(token, menu, "https://www.example.com")).toEqual({ kind: "passkey", prompt })
+    expect(await passkeys.surface.load(token, menuSender({ documentId: "replacement" }), "https://www.example.com")).toBeNull()
+    expect(await passkeys.surface.answer(token, pageSender(), { action: "save" })).toEqual({ ok: false })
+    expect(await passkeys.surface.answer(token, menuSender({ documentId: "replacement" }), { action: "save" })).toEqual({ ok: false })
+    expect(passkeys.surface.closed(token, pageSender({ documentId: "old-document" }), true)).toBe(false)
+    expect(opened).toEqual([])
+    await passkeys.choose(1, prompt.id, { action: "cancel" })
+    expect(await pending).toMatchObject({ error: { name: "NotAllowedError" } })
+    expect(passkeys.surface.owns(token)).toBe(false)
+    expect(fake.sent).toContainEqual({ type: "pk:changed", tabId: 1 })
+    expect(await passkeys.surface.answer(token, menu, { action: "save" })).toEqual({ ok: false })
+  })
+
+  test("losing the surface offers the popup, but Escape cancels the ceremony", async () => {
+    for (const dismissed of [false, true]) {
+      const pending = call("create", pageSender(), dismissed ? 2 : 1, create())
+      const prompt = await prompted()
+      await tick()
+      const token = fake.delivered.filter(x => x.message.type === "db:passkey-surface").at(-1)!.message.token as string
+      expect(passkeys.surface.closed(token, pageSender(), dismissed)).toBe(true)
+      if (!dismissed) {
+        expect(opened).toEqual([1])
+        await passkeys.choose(1, prompt.id, { action: "cancel" })
+      }
+      expect(await pending).toMatchObject({ error: { name: "NotAllowedError" } })
+    }
+    expect(kinds().filter(k => k === "passkey-create")).toEqual([])
   })
 })

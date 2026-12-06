@@ -67,6 +67,30 @@ pub const CAPABILITIES: [&str; 14] = [
     "card-copy",
 ];
 
+/// Advisory WebAuthn L3 credential reconciliation. No response reveals matches.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(
+    tag = "kind",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase"
+)]
+pub enum CredentialSignal {
+    Unknown {
+        rp_id: String,
+        credential_id: String,
+    },
+    Accepted {
+        rp_id: String,
+        user_id: String,
+        all_accepted_credential_ids: Vec<String>,
+    },
+    Details {
+        rp_id: String,
+        user_id: String,
+        name: String,
+        display_name: String,
+    },
+}
 /// A message from the extension, after its `id`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "kebab-case")]
@@ -160,6 +184,10 @@ pub enum Request {
     PasskeyCreate(PasskeyCreate),
     PasskeyGet(PasskeyGet),
     PasskeyCancel(PasskeyCancel),
+    PasskeySignal {
+        origin: String,
+        signal: CredentialSignal,
+    },
     /// One line for the log of a recording (Record). The extension sends
     /// form shapes only, never values; the host just appends it.
     Learn {
@@ -275,6 +303,7 @@ pub struct Envelope {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum Body {
+    PasskeySignal,
     #[serde(rename_all = "camelCase")]
     Hello {
         protocol: u32,

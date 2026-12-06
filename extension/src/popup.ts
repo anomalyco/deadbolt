@@ -471,7 +471,8 @@ onIconSettings((now) => {
   void render()
 })
 // And the page's fields: a card form a checkout draws while the popup is open gets its Fill.
-chrome.runtime.onMessage.addListener((message: StatusChanged | FormsChanged) => {
+chrome.runtime.onMessage.addListener((message: StatusChanged | FormsChanged | { type: "pk:changed"; tabId: number }) => {
+  if (message?.type === "pk:changed" && message.tabId === tabId && document.querySelector(".passkey-prompt")) return window.close()
   if (message?.type === "db:status" || (message?.type === "db:forms-changed" && message.tabId === tabId)) void render()
 })
 

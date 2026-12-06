@@ -4856,7 +4856,7 @@ async function passkeys() {
     await page.goto(`${site}/passkey`)
     await formFound(page)
 
-    // Registration, asked in the popup and signed by the daemon.
+    // Registration, asked in the guarded in-page surface and signed by the daemon.
     const reg = await generateRegistrationOptions({
       rpName: "Acme",
       rpID,
@@ -4866,11 +4866,16 @@ async function passkeys() {
       supportedAlgorithmIDs: [-7, -257],
     })
     await startCall(page, "register", "create", reg)
-    const save = await prompt("passkey-save")
+    const save = await until("the modal passkey prompt opens", async () => {
+      const frame = extensionFrame(page, "menu.html")
+      return frame && await frame.locator(".passkey-prompt").count() ? frame : null
+    })
+    if (save) await settled(save)
     let credential: WebAuthnCredential | null = null
     if (save) {
-      check((await save.locator(".passkey-prompt h2").textContent()) === "Save a passkey for localhost?", "the popup asks to save a passkey for the site")
-      await press(save, "Save")
+      check((await save.locator(".passkey-prompt h2").textContent()) === "Save a passkey for localhost?", "the in-page prompt asks to save a passkey for the site")
+      await shot(page, "passkey-modal")
+      await save.locator(".passkey-prompt button", { hasText: "Save" }).last().click()
       const made = await outcome(page, "register", "registration settles")
       if (check(!!made?.ok, `the page gets a credential (${made?.value && !made.ok ? made.value : "ok"})`)) {
         const v = await verifyRegistrationResponse({ response: made!.value, expectedChallenge: reg.challenge, expectedOrigin: site, expectedRPID: rpID, requireUserVerification: false }).catch((e) => {

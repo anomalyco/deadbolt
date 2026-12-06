@@ -10,7 +10,7 @@ import Foundation
 
 public protocol IdentityStoreProviding: Sendable {
     func isEnabled() async -> Bool
-    func replacePasswordIdentities(_ identities: [PasswordIdentity]) async throws
+    func replaceIdentities(_ snapshot: AutofillIdentitiesReply) async throws
     func removeAllIdentities() async throws
 }
 
@@ -22,8 +22,8 @@ public struct SystemIdentityStoreAdapter: IdentityStoreProviding {
         return state.isEnabled
     }
 
-    public func replacePasswordIdentities(_ identities: [PasswordIdentity]) async throws {
-        let entries: [any ASCredentialIdentity] = identities.map { item in
+    public func replaceIdentities(_ snapshot: AutofillIdentitiesReply) async throws {
+        var entries: [any ASCredentialIdentity] = snapshot.passwords.map { item in
             let service = ASCredentialServiceIdentifier(
                 identifier: item.domain,
                 type: .domain
@@ -35,6 +35,24 @@ public struct SystemIdentityStoreAdapter: IdentityStoreProviding {
             )
             identity.rank = Int(clamping: item.rank)
             return identity
+        }
+        for item in snapshot.passkeys {
+            guard let credential = Data(base64URL: item.credentialId),
+                  let handle = Data(base64URL: item.userHandle) else { continue }
+            let identity = ASPasskeyCredentialIdentity(relyingPartyIdentifier: item.rpId,
+                userName: item.username, credentialID: credential, userHandle: handle,
+                recordIdentifier: item.recordId)
+            identity.rank = Int(clamping: item.rank)
+            entries.append(identity)
+        }
+        if #available(macOS 15.0, *) {
+            for item in snapshot.oneTimeCodes {
+                let identity = ASOneTimeCodeCredentialIdentity(
+                    serviceIdentifier: ASCredentialServiceIdentifier(identifier: item.domain, type: .domain),
+                    label: item.label, recordIdentifier: item.recordId)
+                identity.rank = Int(clamping: item.rank)
+                entries.append(identity)
+            }
         }
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
             ASCredentialIdentityStore.shared.replaceCredentialIdentities(entries) { ok, error in
@@ -85,7 +103,7 @@ public struct FileIdentityHashStore: IdentityHashPersisting {
 
     public static func live() -> FileIdentityHashStore {
         let url = AppGroupContainer.socketURL()?.deletingLastPathComponent()
-            .appendingPathComponent("identities.hash", isDirectory: false)
+            .appendingPathComponent("identities-v2.hash", isDirectory: false)
         return FileIdentityHashStore(fileURL: url)
     }
 
@@ -243,7 +261,7 @@ public final class IdentitySyncer: @unchecked Sendable {
             return false
         }
         do {
-            try await store.replacePasswordIdentities(snapshot.passwords)
+            try await store.replaceIdentities(snapshot)
             // The write can take a while: if a dismissal or a newer sync
             // happened meanwhile, that snapshot owns the hash, not this one.
             guard isCurrent(generation) else { return false }

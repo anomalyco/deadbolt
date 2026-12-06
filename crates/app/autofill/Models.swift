@@ -168,3 +168,34 @@ extension DaemonCallError: Error {
         }
     }
 }
+
+extension Data {
+    init?(base64URL: String) {
+        let raw = base64URL.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        guard let data = Data(base64Encoded: raw + String(repeating: "=", count: (4 - raw.count % 4) % 4)),
+              data.base64URL == base64URL else { return nil }
+        self = data
+    }
+    var base64URL: String {
+        base64EncodedString().replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+    }
+}
+
+extension PasskeyVerification {
+    static func from(_ preference: ASAuthorizationPublicKeyCredentialUserVerificationPreference) -> Self {
+        switch preference {
+        case .required: return .required
+        case .discouraged: return .discouraged
+        default: return .preferred
+        }
+    }
+}
+
+/// Value-only request parameters; no AuthenticationServices objects cross tasks.
+public struct PasskeyRequest: Equatable, Sendable {
+    public var rpId: String
+    public var clientDataHash: String
+    public var verify: PasskeyVerification
+    public var allowed: [String]
+}

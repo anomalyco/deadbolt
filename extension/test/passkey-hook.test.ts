@@ -202,3 +202,95 @@ test("options the hook can't read are the browser's to refuse", async () => {
   // Not iterable, or not an object: passed on as given, for the browser's TypeError.
   for (const allowCredentials of [{ length: 1, 0: { type: "public-key", id: id(1) } }, "AQID", 5]) expect(await credentials.get({ publicKey: { challenge: CHALLENGE, allowCredentials } }).catch((e: unknown) => e)).toBeInstanceOf(TypeError)
 })
+
+test("credential methods are writable and every own property is non-enumerable", async () => {
+  const { credentials, offer } = await hooked()
+  const port = offer()
+  port.onmessage = (e) => {
+    if (e.data.op === "ack") return
+    port.postMessage({ id: e.data.id, ok: true, result: {
+      credentialId: "Y3JlZA", clientDataJSON: "e30", authenticatorData: "YQ",
+      attestationObject: "YQ", publicKey: "YQ",
+    } })
+  }
+  const cred = await credentials.create({ publicKey: { challenge: CHALLENGE, user, pubKeyCredParams: [{ type: "public-key", alg: -7 }] } }) as any
+  expect(Object.keys(cred)).toEqual([])
+  expect(Object.keys(cred.response)).toEqual([])
+  expect(Object.getOwnPropertyDescriptor(cred, "rawId")?.writable).toBe(false)
+  expect(Object.getOwnPropertyDescriptor(cred, "toJSON")?.writable).toBe(true)
+  const original = cred.toJSON
+  cred.toJSON = () => ({ ...original(), patched: true })
+  expect(cred.toJSON().patched).toBe(true)
+  cred.response.getTransports = () => ["patched"]
+  expect(cred.response.getTransports()).toEqual(["patched"])
+  port.close()
+})
+
+test("L3 static hooks merge native capabilities and forward a once-read signal", async () => {
+  const g = globalThis as any
+  const old = g.PublicKeyCredential
+  const nativeSignals: any[] = []
+  class PKC {
+    static async isUserVerifyingPlatformAuthenticatorAvailable() { return false }
+    static async isConditionalMediationAvailable() { return false }
+    static async getClientCapabilities() { return { hybridTransport: true, relatedOrigins: true } }
+    static async signalUnknownCredential(o: unknown) { nativeSignals.push(o) }
+  }
+  g.PublicKeyCredential = PKC
+  try {
+    const { offer } = await hooked()
+    const port = offer()
+    const asked: any[] = []
+    port.onmessage = (e) => {
+      if (e.data.op === "ack") return
+      asked.push(e.data)
+      port.postMessage({ id: e.data.id, ok: true, result: e.data.op === "capabilities" ? { ready: true } : {} })
+    }
+    expect(await PKC.isUserVerifyingPlatformAuthenticatorAvailable()).toBe(true)
+    expect(await PKC.isConditionalMediationAvailable()).toBe(true)
+    expect(await PKC.getClientCapabilities()).toMatchObject({
+      hybridTransport: true, relatedOrigins: false, conditionalGet: true, signalUnknownCredential: true,
+    })
+    let reads = 0
+    await PKC.signalUnknownCredential({ rpId: "example.com", get credentialId() { reads++; return "Y3JlZA" } })
+    expect(reads).toBe(1)
+    expect(asked.at(-1).payload).toEqual({ kind: "unknown", rpId: "example.com", credentialId: "Y3JlZA" })
+    expect(nativeSignals).toHaveLength(1)
+    port.close()
+  } finally {
+    g.PublicKeyCredential = old
+  }
+})
+test("Signal sequences reject primitives without asking either provider; fallback preserves the native dictionary", async () => {
+  const g = globalThis as any
+  const old = g.PublicKeyCredential
+  const native: unknown[] = []
+  class PKC {
+    static async signalAllAcceptedCredentials(o: unknown) { native.push(o) }
+  }
+  g.PublicKeyCredential = PKC
+  try {
+    const { offer } = await hooked()
+    const port = offer()
+    const asked: unknown[] = []
+    port.onmessage = (e) => {
+      if (e.data.op === "ack") return
+      asked.push(e.data.payload)
+      port.postMessage({ id: e.data.id, ok: true, result: { fallback: true } })
+    }
+    for (const ids of ["", "YQ", null, undefined, 0, false]) {
+      await expect(PKC.signalAllAcceptedCredentials({ rpId: "example.com", userId: "YQ", allAcceptedCredentialIds: ids })).rejects.toBeInstanceOf(TypeError)
+    }
+    expect(asked).toEqual([])
+    expect(native).toEqual([])
+    const options = { rpId: "example.com", userId: "YQ", allAcceptedCredentialIds: ["Yg"] }
+    await PKC.signalAllAcceptedCredentials(options)
+    expect(native).toEqual([{ kind: "accepted", ...options }])
+    // A missing native implementation cannot silently accept an invalid RP.
+    const error = await (PKC as any).signalUnknownCredential({ rpId: "other.com", credentialId: "YQ" }).catch((error: Error) => error)
+    expect(error.name).toBe("SecurityError")
+    port.close()
+  } finally {
+    g.PublicKeyCredential = old
+  }
+})

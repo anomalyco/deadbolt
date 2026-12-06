@@ -146,21 +146,61 @@ with `signIn`.
 
 Passkeys sync as `passkey` items (`rp-id`, `credential-id`, `user-handle`,
 `private-key`, `username`, `display-name`, `created`). Private P-256 keys never
-leave the daemon (`crates/core/src/webauthn.rs`, `crates/engine/src/passkeys.rs`).
+cross into browser JavaScript or Swift (`crates/core/src/webauthn.rs`, `crates/engine/src/passkeys.rs`).
 
 - **Ceremony rules:** ES256 (COSE `-7`), `none` attestation, fixed AAGUID, sign
   counter `0` with `BE` and `BS` set, and daemon-built `clientDataJSON` from
   `sender.origin`. Requires every ancestor frame to share the frame's exact
   origin and `Permissions-Policy` allowance; unsupported algorithms or
-  extensions (`prf`, `largeBlob`, enforced `credProtect`) fall back to the
+  extensions (`prf`, `largeBlob`, enforced `credProtect`) and requests for
+  `direct` or `enterprise` attestation fall back to the
   browser's native WebAuthn UI.
 - **User verification (`UV`):** set only when verified by Touch ID or (when
   Touch ID is unavailable and `userVerification` is `"required"`) by checking
-  the vault passphrase in the extension popup against the daemon's rate-limited
+  the vault passphrase in the extension prompt against the daemon's rate-limited
   KDF backoff.
 - **Conditional mediation:** where Deadbolt has logins or passkeys for a site,
   it holds `mediation: "conditional"` requests so passkeys appear alongside
   logins in Deadbolt's inline menu without browser dropdown overlap.
+
+### Browser prompts and WebAuthn Level 3
+
+Modal ceremonies first open a top-centre extension frame inside the existing
+closed-shadow, top-layer surface. It retains the menu's 500 ms visibility/position
+dwell, fresh visibility confirmation, painted-scale check, token/document
+binding, and trusted input gate. Pressing ↓ on the page enters the prompt;
+programmatic focus alone never authorizes a keyboard choice. Escape cancels.
+Hidden tabs, fullscreen, page dialogs, undersized viewports, lost surfaces, and
+loading failures use the toolbar popup. Both surfaces answer one ceremony;
+choosing in either retires the other. Passphrase checks retain the five-minute
+native ceremony deadline.
+
+The static availability queries combine native support with an unlocked
+Deadbolt provider. `getClientCapabilities()` preserves native capabilities,
+advertises conditional get and the three Signal APIs, and does not claim
+related-origin support. These queries have a bounded extension wait.
+Credential data properties are non-enumerable and read-only; methods,
+including `toJSON`, are writable for sites that wrap them.
+
+Browser protocol 4 carries `signalUnknownCredential`,
+`signalAllAcceptedCredentials`, and `signalCurrentUserDetails`. The extension
+validates the browser-reported origin, RP ID, canonical base64url and input
+bounds before replying; it never waits for credential lookup or mutation.
+Signals therefore disclose no credential presence through their result.
+The native host rechecks the RP and uses existing daemon commands (protocol 38).
+
+New credentials are stored atomically with `unconfirmed=1`. Resolving
+`create()` proves delivery, not acceptance by the RP, so it does not clear
+that marker. The first successful assertion or an accepted-credentials signal
+clears it. Unknown credentials get `rp-unknown=1`, including previously
+confirmed credentials; signals never delete a private key. Accepted lists and
+user-detail updates match both RP ID and user handle. These are advisory
+metadata fields; a dedicated vault-list badge is not implemented here.
+
+Bitwarden JSON imports map valid ES256/P-256 `fido2Credentials` into separate
+passkey items, retaining the login. UUID and `b64.` credential IDs normalize to
+base64url; reimports deduplicate by RP ID and credential ID. Unsupported key
+types and malformed key material are counted in the import report.
 
 ## Forms
 
@@ -223,6 +263,16 @@ Unix socket in the Team-ID App Group container, syncing secret-free credential
 metadata into `ASCredentialIdentityStore` and serving system AutoFill and
 passkey requests without opening vault files in the extension process. Not yet
 bundled in public releases.
+
+On macOS 14+, the extension lists and completes passkey assertions and
+registrations using the system-provided client-data hash, allowed/excluded
+credential IDs and UV preference. The daemon performs key generation, signing,
+RP checks and verification; Swift receives only public credential responses.
+Silent requests that require unlock or verification return
+`userInteractionRequired`. On macOS 15+, OTP identities and requests are also
+supported. The identity store contains password lookup metadata, public passkey
+IDs/user handles and OTP labels, never passwords, private keys or OTP seeds.
+The identity-cache version changes so existing installations repopulate it.
 
 ## Threat model & current limits
 

@@ -55,6 +55,19 @@ export interface Rect {
   height: number
 }
 
+/** The top-centre passkey surface must fit without scrolling or clipped controls. */
+export function passkeyRect(wanted: { width: number; height: number }): Rect | null {
+  const width = Math.min(wanted.width || 400, innerWidth - 2 * MENU_MARGIN)
+  const height = wanted.height || 280
+  if (width < 320 || height + 80 > innerHeight) return null
+  return { left: (innerWidth - width) / 2, top: Math.max(MENU_MARGIN, Math.min(64, innerHeight / 10)), width, height }
+}
+
+export function canOpenPasskeySurface(): boolean {
+  return innerWidth >= 340 && innerHeight >= 360 && !document.hidden &&
+    !document.fullscreenElement && !document.querySelector("dialog:modal")
+}
+
 export interface AnchorBox {
   box: Box
   x: number
