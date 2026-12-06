@@ -1,17 +1,44 @@
-//! The quick panel's item inspector, beside its list: the kind's squircle tile,
-//! title, kind subtitle and compact tag pills, followed by an inset grouped
-//! credential card where clicking any field copies it immediately.
+//! The quick panel's item inspector, beside its list: a header of the item's
+//! tile (its site's mark, else its kind's glyph), title and kind, the same
+//! height for every item, then an inset grouped credential card where
+//! clicking any field copies it immediately, and the item's tags under it,
+//! wrapping as they need.
 
 use rune::{Anim, Cursor, Edge, El, Shadow, Transition, col, el, icon, row, text};
 use rune_kit::Kit;
 
 use crate::model::{App, CODE_BAR, group_code, is_secret, title_case};
-use crate::vault::{glyph_tile, kind_name};
+use crate::vault::kind_name;
+use crate::view::brand::item_tile;
 use crate::view::theme::PANEL_ITEM_TITLE;
 use crate::view::{item_fields, masked_secret, scroll_col, tnum};
 
 /// The width of a field's name column.
 const NAME_W: f32 = 90.0;
+
+/// The item's tags as `#tag` pills, wrapping onto as many lines as they need.
+fn tag_pills(k: &Kit, tags: &[String]) -> El {
+    row()
+        .key("tags")
+        .w_full()
+        .gap(6.0)
+        .flex_wrap()
+        .children(tags.iter().map(|tag| {
+            row()
+                .key(format!("tag-{tag}"))
+                .h(20.0)
+                .px(7.0)
+                .center_y()
+                .radius(5.0)
+                .continuous_corners()
+                .fill(if k.dark { k.c.layer_02 } else { k.dark_a(0.05) })
+                .child(
+                    text(format!("#{tag}"))
+                        .font(k.ty.small)
+                        .color(k.c.text_muted),
+                )
+        }))
+}
 
 /// One name-and-value row inside an inset group card, shared by the item pane
 /// and `Ask` card.
@@ -104,37 +131,14 @@ pub fn view(s: &App, k: &Kit) -> El {
     let full = s.page();
     let tags = full.map_or(item.tags.as_slice(), |f| f.tags.as_slice());
 
-    let mut meta = row().key("meta").gap(6.0).center_y().flex_wrap().child(
-        text(kind_name(&item.kind).to_owned())
-            .key("kind")
-            .font(k.ty.small)
-            .color(k.c.text_muted),
-    );
-    if !tags.is_empty() {
-        for tag in tags.iter().take(4) {
-            meta = meta.child(
-                row()
-                    .h(18.0)
-                    .px(6.0)
-                    .center_y()
-                    .radius(5.0)
-                    .continuous_corners()
-                    .fill(if k.dark { k.c.layer_02 } else { k.dark_a(0.05) })
-                    .child(
-                        text(format!("#{tag}"))
-                            .font(k.ty.small)
-                            .color(k.c.text_muted),
-                    ),
-            );
-        }
-    }
-
+    // One line each, so the header is as tall for an item with ten tags as
+    // for one with none: the tags wrap under the card instead.
     let head = row()
         .key("head")
         .w_full()
         .gap(12.0)
         .items_center()
-        .child(glyph_tile(k, &item.kind, 34.0, 9.0))
+        .child(item_tile(k, full.unwrap_or(item), 34.0, 9.0))
         .child(
             col()
                 .key("titles")
@@ -149,7 +153,13 @@ pub fn view(s: &App, k: &Kit) -> El {
                         .color(k.c.text_strong)
                         .truncate_fade(),
                 )
-                .child(meta),
+                .child(
+                    text(kind_name(&item.kind).to_owned())
+                        .key("kind")
+                        .font(k.ty.small)
+                        .color(k.c.text_muted)
+                        .truncate(),
+                ),
         );
 
     let mut content = col()
@@ -357,6 +367,9 @@ pub fn view(s: &App, k: &Kit) -> El {
                 content = content.child(note_box);
             }
         }
+    }
+    if !tags.is_empty() {
+        content = content.child(tag_pills(k, tags));
     }
 
     outer.child(scroll_col("item-scroll").w_full().h_full().child(content))

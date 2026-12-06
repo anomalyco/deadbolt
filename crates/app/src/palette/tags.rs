@@ -3,7 +3,7 @@
 
 use deadbolt_core::tag::{fold_tag, tag_counts};
 use rune::{Color, El, Key, KeyEvent, Tx, col, row, text};
-use rune_kit::{Keybind, Kit, TextInput};
+use rune_kit::{Kit, TextInput};
 
 use crate::keys::{chord, plain};
 use crate::model::App;
@@ -173,7 +173,7 @@ pub fn view(s: &App, k: &Kit) -> El {
                 .gap(8.0)
                 .center_y()
                 .child(filter.grow(1.0))
-                .child(Keybind::new(&["esc"]).build(k)),
+                .child(crate::view::keycap::keys(k, &["esc"])),
         )
         .child(
             scroll_col("palette-tag-scroll")

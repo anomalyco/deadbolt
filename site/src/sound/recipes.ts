@@ -362,7 +362,7 @@ export const describe: Readonly<Record<Cue, string>> = {
   unlock: "the keyset opens: four tumblers fall, the bolt draws back, a faint D5",
   join: "pairing completes: two glass notes a fifth apart (A5, E6)",
   remove: "a device is revoked: a latch let down in two steps, a sine falling",
-  codeMatch: "the six-digit codes match: two identical soft glass ticks",
+  codeMatch: "both sides proved the same code: two identical soft glass ticks",
   step: "a step-bar detent, pitched by position",
   scrub: "a fine ratchet tick while scrubbing, pitched by position",
   toggle: "the sound switch: a small brass lever snapping over",

@@ -55,7 +55,7 @@ pub use pair::{
     PairingOptions, PairingOutcome, WelcomeSink,
 };
 #[cfg(feature = "sim")]
-pub use pair::{PairingStream, ProvenPairing};
+pub use pair::{PairingStream, ProofError, ProvenPairing};
 pub use qr::{QrStyle, render_qr};
 pub use rendezvous::Rendezvous;
 #[cfg(feature = "sim")]

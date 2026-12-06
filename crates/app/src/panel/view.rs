@@ -9,9 +9,7 @@
 //! vault, …) swap with the whole-state replacement. Reduced motion keeps only
 //! fades (Rune).
 
-use rune::{
-    Cx, El, Icon, Shadow, Spring, SpringPair, Transition, col, el, icon, row, spacer, text,
-};
+use rune::{Cx, El, Icon, Shadow, Spring, SpringPair, Transition, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextInput};
 
 use super::{CLOSE, MARGIN, Phase};
@@ -466,10 +464,9 @@ fn footer(s: &App, k: &Kit) -> El {
         .copy
         .as_ref()
         .filter(|copy| copied || copy.error.is_some());
-    let mut bar = bar(k);
     let enter = enter_does(s);
-    if let (None, Some(notice)) = (copy, &s.notice) {
-        bar = bar.child(
+    let line = if let (None, Some(notice)) = (copy, &s.notice) {
+        Some(
             row()
                 .key(format!("notice:{notice}"))
                 .shrink()
@@ -481,11 +478,25 @@ fn footer(s: &App, k: &Kit) -> El {
                         .color(k.c.text_muted)
                         .truncate(),
                 ),
-        );
+        )
     } else if copy.is_some() || !enter.is_empty() {
-        bar = bar.child(copy_line(k, "footer-line", copy, enter, false));
-    }
-    bar = bar.child(spacer()).children(extra_copy_hints(s, k));
+        Some(copy_line(k, "footer-line", copy, enter, false))
+    } else {
+        None
+    };
+    // The line takes the room the keys leave, and gives it up to them when
+    // it's short (a narrow card, a long notice): it fades out at its end
+    // rather than pushing `esc Close` off the card.
+    let lead = row()
+        .key("footer-lead")
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .h_full()
+        .center_y()
+        .clip_fade(0.0, 0.0, 16.0, 0.0)
+        .children(line);
+    let mut bar = bar(k).child(lead).children(extra_copy_hints(s, k));
     if s.screen == Screen::Vault && s.selected_item().is_some() {
         bar = bar.child(hint(k, "h-actions", &["⌘", "K"], "Actions"));
     }

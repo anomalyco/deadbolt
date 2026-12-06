@@ -42,7 +42,7 @@ function Landing() {
 
       <section>
         <h2>cli</h2>
-        <pre>{`$ deadbolt init\n`}{out("passphrase: \nrepeat passphrase: \ncreated vault personal (default)")}{`\n\n$ deadbolt new login username=alex url=github.com\n`}{out("3f9a")}{`\n$ deadbolt get github\n`}{out("Xk2mv9QpRt7…")}{`\n\n# on a new phone\n$ deadbolt join\n`}{out("DBPAIRAGMRLX…   (and a qr code)")}{`\n\n# on a device you already have\n$ deadbolt approve DBPAIRAGMRLX…\n`}{out("code 411308: adding device phone\nconfirm code 411308 matches the other device? [y/N] y\nadded phone to personal")}</pre>
+        <pre>{`$ deadbolt init\n`}{out("passphrase: \nrepeat passphrase: \ncreated vault personal (default)")}{`\n\n$ deadbolt new login username=alex url=github.com\n`}{out("3f9a")}{`\n$ deadbolt get github\n`}{out("Xk2mv9QpRt7…")}{`\n\n# on a new laptop\n$ deadbolt join\n`}{out("Code: violin-garden-tiger-lamp-zoo\nOn a device with your vault, run: deadbolt approve violin-garden-tiger-lamp-zoo\nwaiting…")}{`\n\n# on a device you already have\n$ deadbolt approve violin-garden-tiger-lamp-zoo\n`}{out("✓ added \"laptop\" to personal")}{`\n\n# back on the new laptop\n`}{out("✓ joined \"personal\" from desktop\nPassphrase for this device: \nAgain: ")}</pre>
       </section>
 
       <section>
@@ -52,7 +52,7 @@ function Landing() {
           <li><Justified text="every change is a signed frame, sealed under the vault's current epoch key and appended to files that are never rewritten. frames point at what their author had seen, never at a clock, so devices that were apart merge the same way in any order." /></li>
           <li><Justified text="devices sync directly over iroh: compare what each has, send what the other is missing. the connection is end-to-end encrypted and authenticated to device keys." /></li>
           <li><Justified text="a device that isn't a member is refused before it can send or receive a single byte. remove a device and its open connections close at once." /></li>
-          <li><Justified text="a new device joins by pairing with one that's already in. both screens show the same six digits; you confirm they match." /></li>
+          <li><Justified text="a new device joins by pairing with one that's already in. it shows a five-word code, you type it on the other, and the code works once, for five minutes: a wrong guess spends it." /></li>
         </ol>
         <a className="cta" href="/architecture/">walk through the architecture →</a>
       </section>

@@ -1256,6 +1256,20 @@ impl Daemon {
         Ok(())
     }
 
+    /// How this daemon's nodes reach the network: loopback only under
+    /// `DEADBOLT_NET=local`, else through the configured relays.
+    fn node_config(&self, key: [u8; 32]) -> Result<NodeConfig> {
+        if self.local_net {
+            return Ok(NodeConfig::local_only(key));
+        }
+        let mut config = NodeConfig::new(key);
+        config.relays = Config::load(&self.paths.config)?.relays()?;
+        if let deadbolt_net::Relays::Custom(urls) = &config.relays {
+            info!(count = urls.len(), "using custom relays");
+        }
+        Ok(config)
+    }
+
     /// The next session's epoch, handed out once per opened session.
     fn next_epoch(&self) -> u64 {
         self.session_epochs.fetch_add(1, Ordering::SeqCst)
@@ -1273,12 +1287,7 @@ impl Daemon {
     ) -> Result<()> {
         loaded.ensure_usable()?;
         let timeout = self.requested_timeout(timeout_secs)?;
-        let secret = loaded.node_key();
-        let config = if self.local_net {
-            NodeConfig::local_only(secret)
-        } else {
-            NodeConfig::new(secret)
-        };
+        let config = self.node_config(loaded.node_key())?;
         let members = self.members.clone();
         let gate: Arc<dyn Membership> = Arc::new(move |id: &[u8; 32]| {
             members

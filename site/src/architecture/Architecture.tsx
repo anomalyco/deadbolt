@@ -82,11 +82,11 @@ const chapters: Chapter[] = [
   {
     id: "pairing", title: "pairing",
     body: <>
-      <p>the only way into a vault is through a device that's already in it. the new device listens and shows a ticket. a member dials it with that ticket, both prove they know the ticket's secret, and both show a six-digit code derived from the connection and both keys. once you confirm the code matches, the new device signs its consent to join that particular vault, the member signs <code>Add</code>, and the vault's history flows over the same connection.</p>
+      <p>the only way into a vault is through a device that's already in it. the new device shows a five-word code and waits where the code alone can find it. you type the code into <code>deadbolt approve</code> on a member, which finds the new device and dials it. both run a pake on the code, bound to the connection and both device keys, and each proves it got the same key. the code works once, for five minutes: the first dialer that tries it spends it, right or wrong. once both proofs hold, the new device signs its consent to join that particular vault, the member signs <code>Add</code>, and the vault's history flows over the same connection.</p>
     </>,
     scene: <PairStory />,
-    why: <p>the code check is what stops a man in the middle. someone who only saw the qr code can't produce matching digits on both screens.</p>,
-    code: [["crates/net/src/pair.rs", "the deadbolt/pair/1 protocol, step by step"], ["crates/cli/src/daemon/pairing.rs", "offer, join and welcome"], ["crates/net/src/qr.rs", "the terminal qr code"]],
+    why: <p>the pake is what stops a man in the middle. nothing about the vault moves until both sides prove the code, the proof says nothing about the code to anyone without it, and a guesser gets exactly one try before the code is gone.</p>,
+    code: [["crates/net/src/pair.rs", "the deadbolt/pair/3 protocol, step by step"], ["crates/net/src/code.rs", "the five-word codes"], ["crates/cli/src/daemon/pairing.rs", "offer, join and welcome"]],
   },
   {
     id: "removal", title: "removal and the gate",
@@ -104,7 +104,7 @@ const crates: [string, string, string][] = [
   ["deadbolt-core", "the pure model: device ids, signed DBF2 frames, membership and epochs, typed items, merging, heads. no io, no async.", "crates/core"],
   ["deadbolt-pack", "v2 storage: append-only framed logs, immutable checkpoint packs and sealed local state with its crash rules.", "crates/pack"],
   ["deadbolt-engine", "the sans-io vault engine: items, autofill, forms, passkeys, secrets, ssh keys and activity, over host-supplied storage and time.", "crates/engine"],
-  ["deadbolt-net", "iroh endpoint, the membership gate, deadbolt/sync/1 and deadbolt/pair/1, qr rendering.", "crates/net"],
+  ["deadbolt-net", "iroh endpoint, the membership gate, deadbolt/sync/1 and deadbolt/pair/3, qr rendering.", "crates/net"],
   ["deadbolt-remote", "blind remote sync: s3/r2 sigv4 and webdav, canonical object names, and the planner that refuses rollback and withholding.", "crates/remote"],
   ["deadbolt-send", "send links: sealing and delivery over iroh or the vault's remote store, with a wasm receiver for the site.", "crates/send"],
   ["deadbolt-cli", "the deadbolt binary: commands, the background daemon, broker, mcp, simulator and updater.", "crates/cli"],
