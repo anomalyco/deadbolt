@@ -334,7 +334,8 @@ fn openssh_rsa_from_pkcs1(der: &[u8]) -> Result<RsaKeypair> {
             }
             let mpint = |seq: &mut der::SliceReader<'_>| -> der::Result<Mpint> {
                 let uint: der::asn1::UintRef<'_> = seq.decode()?;
-                Ok(Mpint::from_positive_bytes(uint.as_bytes()))
+                Mpint::from_bytes(uint.as_bytes())
+                    .map_err(|_| der::Tag::Integer.value_error().into())
             };
             let n = mpint(seq)?;
             let e = mpint(seq)?;
