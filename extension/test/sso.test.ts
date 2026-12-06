@@ -46,6 +46,16 @@ test("confirmed manual chooser sign-in offers and saves a provider reference, ne
   expect(req?.type === "save" && req.entry).toEqual({ title: "app.test", url: app + "/", signIn: { provider: "google", account: google.ref } })
 })
 
+test.each(["https://www.icloud.com/", "https://icloud.com/"])("Apple's first-party destination %s never offers an Apple SSO link", async (destination) => {
+  accounts = [{ ...google, urls: ["https://appleid.apple.com"] }]
+  sso.navigated({ tabId: 1, frameId: 0, url: "https://appleid.apple.com/auth/authorize" })
+  fake.frames["1:0"] = { url: destination, documentId: "top-doc" }
+  saver.navigated(1, destination)
+  await sso.settled(pageSender({ url: destination, origin: new URL(destination).origin }))
+  expect(saver.pending(1)).toBeUndefined()
+  expect(fake.delivered.some((d) => d.message.type === "db:probe")).toBe(false)
+})
+
 test("fallback requires exactly one account and an observed name must match", async () => {
   enter()
   accounts.push({ ...google, ref: "other", username: "other@gmail.com" })

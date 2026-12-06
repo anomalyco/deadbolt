@@ -304,7 +304,7 @@ describe("provider chain authority", () => {
     await Bun.sleep(5)
     expect(saves()).toEqual([])
   })
-  test.each([["github", "https://gist.github.com", "https://github.com"], ["google", "https://sites.google.com", GOOGLE]])("a %s account never signs in to %s, the provider's own site", async (id, site, at) => {
+  test.each([["github", "https://gist.github.com", "https://github.com"], ["google", "https://sites.google.com", GOOGLE], ["apple", "https://www.icloud.com", "https://appleid.apple.com"], ["apple", "https://icloud.com", "https://idmsa.apple.com"]])("a %s account never signs in to %s, the provider's own site", async (id, site, at) => {
     await chain.start({ ...home, origin: site }, { ...own, urls: [at], signIn: { provider: id, account: own.username! } }, true)
     expect(chain.active(1)).toBe(false)
     expect(actions()).toHaveLength(0)

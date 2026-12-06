@@ -7,17 +7,17 @@
 
 import { cleanRoles, FIELD_ROLES, GENERATE_KINDS, IDENTIFIER_ROLES, MENU_ROLES, phoneLike, type MenuRefresh, type ToContent, type SignInReply, type UnlockReply, type Approved, type Box, type FieldRole, type FillAck, type FillValues, type MenuLoadReply, type MenuPasskey, type PickReply, type PopupReply, type QueryReply, type SurfaceKind } from "../messages"
 import type { Account, FieldRules, ListReply, Want } from "../protocol"
-import { boxesInTop, cleanApproved, cleanBox, LOGIN_FRAME_PLACE, menuFrameOf, newToken, refreshReports, sameSiteTop, sendToFrame, shownInPage, stillShown, targetFor, topTarget, type FrameTarget } from "./frames"
+import { boxesInTop, cleanApproved, cleanBox, LOGIN_FRAME_PLACE, menuFrameOf, newToken, refreshReports, loginFrameTop, sendToFrame, shownInPage, stillShown, targetFor, topTarget, type FrameTarget } from "./frames"
 import { HostError, type VaultBackend } from "./backend"
 import { isAccountPage, isChooserPage, isProviderPage, pageAccountOf, provider as providerOf, providerForPage, providerOrigins, savedAtProvider, savedForSignInOrigin } from "../signin"
 import type { ProviderChain } from "./provider-chain"
 import type { SignInWith } from "./signinwith"
-import { siteOf } from "./site"
+import { fillableOrigin, loginFrame, siteOf } from "./site"
 import { iconKey, iconSettings, storedIcon, type StoredIcon } from "../ui/icon-store"
 import { hostHash } from "./site-icons"
 import { authState, exactSignInOrigin, SIGNIN_SETTING, signInEnabled, signInOn, type AuthReport } from "../auth-state"
 import { Unlocker, type PendingUnlock } from "./unlock"
-import { AUTOMATIC_ENTRY_MS, AUTOMATIC_STEP_MS, AuthFlows, FlowLearner, flowFor, MAX_AUTOMATIC_SUBMITS, sessionStep, SESSION_TTL_MS, SESSION_GRACE_MS, signsIn, siteOfUrl, stepLabel, stepRoles, transition, userNavigation, type AuthFlow, type FlowStart } from "./flow"
+import { AUTOMATIC_ENTRY_MS, AUTOMATIC_STEP_MS, AuthFlows, FlowLearner, flowFor, MAX_AUTOMATIC_SUBMITS, sessionStep, SESSION_TTL_MS, SESSION_GRACE_MS, signsIn, stepLabel, stepRoles, transition, userNavigation, type AuthFlow, type FlowStart } from "./flow"
 
 // provider-chain.ts reads the learned site flows through here.
 export { flowFor }
@@ -28,7 +28,7 @@ const NOT_SHOWN = "That login form isn't fully visible. Nothing was filled."
 
 interface MenuToken extends FrameTarget {
   /**
-   * For a field in a frame below (see sameSiteTop): the top page, where the
+   * For a field in a frame below (see loginFrameTop): the top page, where the
    * menu is. The token itself names the frame, the only one it fills.
    */
   owner?: FrameTarget
@@ -307,8 +307,8 @@ export class Autofill {
    *
    * In the top page, the token goes back to the content script, which opens
    * the menu under the field. A field in a frame below gets the menu only
-   * when the frame and every frame above it are one site over https (see
-   * sameSiteTop): the background opens it in the top page, under where the
+   * when every ancestor passes the login-frame policy (see loginFrameTop):
+   * the background opens it in the top page, under where the
    * field shows there (`box`, carried up through every frame and checked on
    * the way, see boxesInTop), lists the frame's own origin's logins and
    * fills only that frame. The frame gets no token. No generated passwords
@@ -340,7 +340,7 @@ export class Autofill {
     let at: Box | undefined
     if (target.frameId !== 0) {
       const own = cleanBox(box)
-      const top = own ? await sameSiteTop(target) : null
+      const top = own ? await loginFrameTop(target) : null
       const shown = top && own ? await boxesInTop(target, [own], LOGIN_FRAME_PLACE) : null
       if (!top || !shown) return { rows: 0 }
       owner = top
@@ -604,7 +604,7 @@ export class Autofill {
     let moved = false
     for (const [token, t] of this.tokens) {
       if (!t.owner || t.picked || t.notice || t.tabId !== target.tabId || t.frameId !== target.frameId || t.documentId !== target.documentId) continue
-      const top = own ? await sameSiteTop(target) : null
+      const top = own ? await loginFrameTop(target) : null
       const shown = top && own && top.documentId === t.owner.documentId ? await boxesInTop(target, [own], LOGIN_FRAME_PLACE) : null
       if (shown && this.tokens.get(token) === t && (await sendToFrame<boolean>(t.owner, { type: "db:move-at", token, box: shown[0] })) === true) {
         moved = true
@@ -656,7 +656,7 @@ export class Autofill {
     if (want.includes("totp") && reply.totp) values.totp = reply.totp
     // A step filled without a pick says so on the field, in a pill of its own (see stepLabel).
     let pill: string | undefined
-    const owner = notice && target.frameId !== 0 ? await sameSiteTop(target) : undefined
+    const owner = notice && target.frameId !== 0 ? await loginFrameTop(target) : undefined
     if (notice && (target.frameId === 0 || owner)) {
       pill = newToken()
       const filled = want.map((w): FieldRole => (w === "username" ? "username" : w === "totp" ? "otp" : "password"))
@@ -729,7 +729,7 @@ export class Autofill {
     }
     if (!filled.length) return { reply: { ok: false, message: "The page changed. Try again." } }
     if (target.frameId === 0) this.notedFill?.(target.tabId, target.origin, account)
-    if (target.frameId !== 0 && !(await sameSiteTop(target))) return { reply: { ok: true } }
+    if (target.frameId !== 0 && !(await loginFrameTop(target))) return { reply: { ok: true } }
     const site = siteOf(new URL(target.origin).hostname)
     if (!site) return { reply: { ok: true }, next: null }
     const navigates = !!(await flowFor(site))?.navigates
@@ -749,7 +749,7 @@ export class Autofill {
 
   /**
    * Sets the tab's session, or ends it, unless it was cancelled since
-   * `generation` or the top page has left the session's site. Call it inside
+   * `generation` or the top page no longer permits the session's login origin. Call it inside
    * `serial`.
    */
   private async arm(tabId: number, generation: number, next: AuthFlow | null) {
@@ -758,7 +758,11 @@ export class Autofill {
     if (next && this.host.status.state !== "ready") return
     if (next) {
       const top = await chrome.webNavigation.getFrame({ tabId, frameId: 0 }).catch(() => null)
-      if (siteOfUrl(top?.url) !== next.site || generation !== this.generation(tabId)) return
+      if (!top?.url || generation !== this.generation(tabId)) return
+      try {
+        const page = new URL(top.url)
+        if (!fillableOrigin(page) || !loginFrame(new URL(next.origin), page)) return
+      } catch { return }
     }
     await this.flows.set(tabId, next ?? undefined)
   }
@@ -916,7 +920,7 @@ export class Autofill {
    */
   async submitted(sender: chrome.runtime.MessageSender) {
     const target = await targetFor(sender)
-    if (!target || !(target.frameId === 0 || (await sameSiteTop(target)))) return
+    if (!target || !(target.frameId === 0 || (await loginFrameTop(target)))) return
     const at = Date.now()
     this.flows.noteSubmit(target.tabId, target.documentId, at)
     await this.serial(target.tabId, async () => {
@@ -964,7 +968,7 @@ export class Autofill {
     if (ids.length !== 1 || facts?.signOut || generation !== this.generation(target.tabId)) return
     const p = providerOf(ids[0])
     // Never a site of the provider's own (see ProviderChain.start).
-    if (p.hosts.some((h) => siteOf(h) === s.site)) return
+    if ([...p.hosts, ...(p.savedHosts ?? [])].some((h) => siteOf(h) === s.site)) return
     const reply = await this.list(target.origin, true).catch(() => null)
     const picked = reply?.accounts.find((a) => a.ref === s.ref)
     const username = picked?.username?.trim().toLowerCase()
@@ -1024,9 +1028,9 @@ export class Autofill {
       if (target.frameId === 0) await this.serial(target.tabId, () => this.ssoStep(target, generation))
       return
     }
-    // Only frames that may have the inline menu go on with a session (see sameSiteTop).
+    // Only frames that may have the inline menu go on with a session (see loginFrameTop).
     const framed = target.frameId !== 0
-    if (framed && !(await sameSiteTop(target))) return
+    if (framed && !(await loginFrameTop(target))) return
     this.learner.track(target, clean)
 
     await this.serial(target.tabId, async () => {
@@ -1142,7 +1146,7 @@ export class Autofill {
 
   /**
    * Fill from the popup: into the login form the top page's content script
-   * reported or, if it has none, the one form in a (same-site) frame that the
+   * reported or, if it has none, the one form in a trusted login frame that the
    * user can see through every frame above it, checked once to choose it and
    * again once the values are in hand (see shownInPage). The popup is no
    * evidence that the user sees a frame. Without a report from the current
@@ -1174,7 +1178,7 @@ export class Autofill {
 
   private async fillFromPopup(tabId: number, ref: string): Promise<PickReply> {
     // The worker may have just woken with no reports, or the page changed
-    // steps without navigating. Ask the top page and its same-site frames.
+    // steps without navigating. Ask the top page and its trusted login frames.
     const top = await refreshReports(tabId, this.pages.get(tabId))
     if (top === false) return { ok: false, message: "Reload this page to fill with Deadbolt." }
     const forms = [...(this.pages.get(tabId)?.values() ?? [])].filter((p) => p.kind && p.kind !== "reset" && p.roles.length)
@@ -1193,7 +1197,7 @@ export class Autofill {
         return { ok: false, message: "No login form to fill on this page." }
       }
       const seen = await this.measured(tabId, () => Promise.all(forms.map(async (p) => {
-        if (!(await sameSiteTop(p))) return null
+        if (!(await loginFrameTop(p))) return null
         // Floating labels need the frame's visibility reading. If another
         // field is covered, the original per-field check may still approve
         // the visible subset; it must pass its own IO reading, labels too.

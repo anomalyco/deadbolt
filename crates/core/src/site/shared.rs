@@ -43,8 +43,15 @@ struct Raw {
     to: Vec<String>,
 }
 
-static GROUPS: LazyLock<Vec<Group>> =
-    LazyLock::new(|| parse_entries(load_table(include_str!("../../data/health/shared.json"))));
+static GROUPS: LazyLock<Vec<Group>> = LazyLock::new(|| {
+    let mut groups = parse_entries(load_table(include_str!("../../data/health/shared.json")));
+    // Apple's published list omits its own Apple Account domains. Keep this
+    // supplement here: sync-quirks.ts reproduces the upstream JSON verbatim,
+    // and both autofill and password health consume groups(). This is account
+    // equivalence, never permission for one site to embed another's login.
+    groups.push(Group::Shared(vec!["apple.com".into(), "icloud.com".into()]));
+    groups
+});
 
 /// The page's site, to the other sites whose logins it is offered.
 static OFFERED: LazyLock<BTreeMap<String, BTreeSet<String>>> = LazyLock::new(|| offers(&GROUPS));
@@ -163,6 +170,22 @@ mod tests {
                 assert_ne!(site, "localhost");
             }
         }
+    }
+
+    #[test]
+    fn apple_account_supplement_is_mutual_and_tight() {
+        assert!(offered("icloud.com", "apple.com"));
+        assert!(offered("apple.com", "icloud.com"));
+        assert!(offered_on("apple.com").contains("icloud.com"));
+        assert!(offered_on("icloud.com").contains("apple.com"));
+        for other in ["me.com", "mac.com", "evil.com", "apple.com.evil.com"] {
+            assert!(!offered("apple.com", other));
+            assert!(!offered("icloud.com", other));
+        }
+        assert_eq!(
+            crate::health::directory::canonical_account_site("https://www.icloud.com"),
+            crate::health::directory::canonical_account_site("https://idmsa.apple.com")
+        );
     }
 
     #[test]

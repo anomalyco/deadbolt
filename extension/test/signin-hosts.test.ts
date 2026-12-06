@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { isChooserPage, isSignInPage, provider, returnsTo, savedAtProvider, savedForSignInOrigin } from "../src/signin"
+import { isChooserPage, isProviderPage, isSignInPage, provider, returnsTo, savedAtProvider, savedForSignInOrigin } from "../src/signin"
 
 test("Rust and TypeScript enumerate exactly the same saved provider hosts", async () => {
   const rust = await Bun.file(new URL("../../crates/core/src/listing.rs", import.meta.url)).text()
@@ -20,6 +20,16 @@ test("provider roots work without admitting user-content hosts or ordinary sibli
   expect(savedAtProvider(provider("github"), "https://gist.github.com")).toBe(false)
   expect(savedForSignInOrigin("https://app.test", "https://www.app.test")).toBe(false)
   expect(savedForSignInOrigin("https://app.test", "https://accounts.app.test")).toBe(false)
+})
+
+test("iCloud stores first-party Apple logins without becoming an Apple sign-in endpoint", () => {
+  const apple = provider("apple")
+  for (const url of ["https://icloud.com", "https://www.icloud.com"]) {
+    expect(savedAtProvider(apple, url)).toBe(true)
+    expect(savedForSignInOrigin(url, "https://idmsa.apple.com")).toBe(true)
+    expect(isProviderPage(apple, url)).toBe(false)
+    expect(isSignInPage(apple, url)).toBe(false)
+  }
 })
 
 test("SAML2 pages and Microsoft choosers are recognized without settings or ports", () => {

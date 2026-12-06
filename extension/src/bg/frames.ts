@@ -4,7 +4,7 @@
 
 import { toHex } from "../hex"
 import { cleanRoles, FIELD_ROLES, type Approved, type Box, type FieldRole, type FrameBoxes, type ToContent } from "../messages"
-import { fillableOrigin, sameSite, sameSiteChain, senderOrigin } from "./site"
+import { fillableOrigin, loginFrame, loginFrameChain, sameSiteChain, senderOrigin } from "./site"
 
 export interface FrameTarget {
   tabId: number
@@ -26,12 +26,10 @@ export async function targetFor(sender: chrome.runtime.MessageSender): Promise<F
   if (!url || !fillableOrigin(url)) return null
   const frameId = sender.frameId ?? 0
   if (!sender.documentId) return null
-  // Subframes only get logins for the same site as the page around them.
-  if (frameId !== 0) {
-    const top = await chrome.webNavigation.getFrame({ tabId, frameId: 0 }).catch(() => null)
-    if (!top?.url || !sameSite(url, new URL(top.url))) return null
-  }
-  return { tabId, frameId, documentId: sender.documentId, origin: url.origin }
+  const target = { tabId, frameId, documentId: sender.documentId, origin: url.origin }
+  // Same-site endpoints cannot bless a third-party frame between them.
+  if (frameId !== 0 && !(await loginFrameTop(target))) return null
+  return target
 }
 
 /**
@@ -91,7 +89,7 @@ export async function refreshReports(tabId: number, known?: Map<number, { docume
     if (frame.frameId === 0 || !frame.documentId || frame.errorOccurred) continue
     try {
       const frameUrl = new URL(frame.url)
-      if (!fillableOrigin(frameUrl) || !sameSite(frameUrl, url)) continue
+      if (!fillableOrigin(frameUrl) || !loginFrame(frameUrl, url)) continue
       targets.push({ tabId, frameId: frame.frameId, documentId: frame.documentId, origin: frameUrl.origin })
     } catch { /* A non-web frame cannot report a login. */ }
   }
@@ -105,7 +103,7 @@ export async function refreshReports(tabId: number, known?: Map<number, { docume
     try {
       return await Promise.race<State>([
         (async () => {
-          if (target.frameId !== 0 && !(await sameSiteTop(target))) return "skipped"
+          if (target.frameId !== 0 && !(await loginFrameTop(target))) return "skipped"
           if (!(await current())) return "skipped"
           try {
             const reply = await chrome.tabs.sendMessage(tabId, { type: "db:report" }, { documentId: target.documentId })
@@ -172,8 +170,9 @@ export const cleanBox = (box: unknown): Box | null => (isBoxes([box]) ? (box as 
  * Intersection Observer v2 reading); see boxesInTop for the rest. The
  * fill then asks for and writes only those fields.
  *
- * `sameSite`: every frame from `target` up to the top page is its site (see
- * sameSiteTop). Its fields get the checks a top page's fields get, and each
+ * `sameSite`: the login-frame policy passed for every ancestor (see
+ * loginFrameTop, including its explicit auth embed). Fields get the checks
+ * a top page's fields get, and each
  * frame above takes the visibility reading of the element the frame below
  * sits in instead. A field whose own label floats over it (Apple's) reads
  * as covered from inside its frame; a cover in a page above still counts.
@@ -186,6 +185,7 @@ export async function shownInPage(target: FrameTarget, form: number, sameSite = 
 /** Whether the fields `approved` fixed still all show, through every frame above (measured as shownInPage did). */
 export async function stillShown(target: FrameTarget, approved: Approved): Promise<boolean> {
   const sameSite = approved.sameSite === true
+  if (!(await loginFrameTop(target))) return false
   const boxes = (await sendToFrame<FrameBoxes>(target, { type: "db:approved", approval: approved.approval, ...(sameSite ? { sameSite } : {}) }))?.boxes
   return isBoxes(boxes) && !!(await boxesInTop(target, boxes, sameSite ? LOGIN_FRAME : UNSANDBOXED_FRAME))
 }
@@ -248,7 +248,11 @@ export async function frameChain(target: FrameTarget): Promise<FrameTarget[] | n
     if (chain.length === 0 && info.documentId !== target.documentId) return null
     let origin: string
     try {
-      origin = new URL(info.url).origin
+      const url = new URL(info.url)
+      // Don't turn an inherited blob origin into an HTTPS ancestor when
+      // checkedTop later examines the chain's origins.
+      if (!fillableOrigin(url)) return null
+      origin = url.origin
     } catch {
       return null
     }
@@ -268,16 +272,25 @@ export async function frameChain(target: FrameTarget): Promise<FrameTarget[] | n
  * (LOGIN_FRAME, see boxesInTop).
  */
 export async function sameSiteTop(target: FrameTarget): Promise<FrameTarget | null> {
+  return checkedTop(target, sameSiteChain)
+}
+
+/** Login-only counterpart of sameSiteTop, including the explicit first-party auth embed. */
+export async function loginFrameTop(target: FrameTarget): Promise<FrameTarget | null> {
+  return checkedTop(target, loginFrameChain)
+}
+
+async function checkedTop(target: FrameTarget, accepts: (chain: URL[]) => boolean): Promise<FrameTarget | null> {
   if (target.frameId === 0) return null
   const chain = await frameChain(target)
-  if (!chain) return null
+  if (!chain || chain[0].origin !== target.origin) return null
   let urls: URL[]
   try {
     urls = chain.map((f) => new URL(f.origin))
   } catch {
     return null
   }
-  return sameSiteChain(urls) ? chain[chain.length - 1] : null
+  return accepts(urls) ? chain[chain.length - 1] : null
 }
 
 /**

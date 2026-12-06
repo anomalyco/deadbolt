@@ -3894,6 +3894,87 @@ async function quietPages() {
   }
 }
 
+/** iCloud's first-party cross-site widget, fulfilled locally on production origins. */
+async function icloudLogins() {
+  const run = await launch({ saved: "https://icloud.com" })
+  const page = await run.context.newPage()
+  const top = "https://www.icloud.com"
+  const auth = "https://idmsa.apple.com"
+  // Fulfill locally at the real origins: exercise production trust predicates
+  // without a .test alias, real Apple traffic, credentials or submissions.
+  await run.context.route(/^https:\/\/(www\.icloud\.com|sub\.icloud\.com|idmsa\.apple\.com|evil\.example)\//, async (route) => {
+    const url = new URL(route.request().url())
+    if (url.origin === auth) return route.fulfill({ contentType: "text/html", body: APPLE_WIDGET.replace('autocomplete="off"', 'autocomplete="username webauthn"') })
+    const mode = url.searchParams.get("mode")
+    const widget = `${auth}/appleauth/auth/authorize/signin`
+    const src = mode === "middle" ? "https://evil.example/shell" : widget
+    const sandbox = mode === "sandbox" ? ' sandbox="allow-scripts allow-forms allow-same-origin"' : mode === "opaque" ? ' sandbox="allow-scripts allow-forms"' : ""
+    const body = `<h1>iCloud</h1><iframe name="aid-auth-widget" src="${src}"${sandbox} style="width:640px;height:350px;border:0"></iframe>${mode === "cover" ? '<div style="position:fixed;inset:0;background:white;pointer-events:none"></div>' : ""}`
+    await route.fulfill({ contentType: "text/html", body: `<!doctype html><body style="margin:40px;background:white">${body}</body>` })
+  })
+  const open = async (url = top) => {
+    await page.goto(url)
+    const inner = await until("the local iCloud widget loads", () => page.frames().find((f) => f.url().startsWith(auth)) ?? null)
+    await inner?.locator("#account_name_text_field").waitFor()
+    return inner
+  }
+  const wants = async () => (await hostLog(run)).filter((r) => r.type === "fill")
+  try {
+    const inner = await open()
+    if (!inner) return
+    await inner.click("#account_name_text_field")
+    const menu = await until("iCloud's inline menu opens", async () => {
+      const f = extensionFrame(page, "menu.html")
+      return f && (await f.locator("button.row").count()) > 0 ? f : null
+    }, 15_000)
+    if (!menu) return
+    check(menu.parentFrame() === page.mainFrame(), "iCloud owns the Apple widget's inline menu")
+    await settled(menu)
+    await menu.locator("button.row", { hasText: "alex@acme.test" }).click()
+    await until("iCloud's username fills", async () => (await inner.inputValue("#account_name_text_field")) === "alex@acme.test")
+    check((await inner.inputValue("#password_text_field")) === "", "iCloud's collapsed password stays empty")
+    await inner.click("#sign-in")
+    check(!!await until("iCloud's password step fills", async () => (await inner.inputValue("#password_text_field")) === "correct horse"), "iCloud's same-frame password follows the user's Continue")
+    check(JSON.stringify((await wants()).map((r) => [r.origin, r.want])) === JSON.stringify([[auth, ["username"]], [auth, ["password"]]]), "both iCloud steps request values for the Apple auth origin")
+
+    const fresh = await open()
+    if (!fresh) return
+    const p = await popup(run, top)
+    await p.locator("button", { hasText: "Fill" }).first().click()
+    check(!!await until("iCloud popup Fill writes the username", async () => (await fresh.inputValue("#account_name_text_field")) === "alex@acme.test"), "popup Fill discovers iCloud's cross-site widget")
+    check((await fresh.inputValue("#password_text_field")) === "", "popup Fill skips iCloud's collapsed password")
+    if (!p.isClosed()) await p.close()
+
+    // HTTP rejection is unit-tested: Chromium's static HSTS preload upgrades
+    // icloud.com, so an HTTP popup tab lookup would test no tab at all.
+    for (const url of [`${top}/?mode=middle`, `${top}/?mode=sandbox`, `${top}/?mode=opaque`, `${top}/?mode=cover`, "https://evil.example/", "https://sub.icloud.com/"]) {
+      const denied = await open(url)
+      if (!denied) continue
+      check(page.url() === url, `the denied frame test is on its intended top page: ${url}`)
+      // Coverage is checked at pick time; an untrusted or sandboxed ancestry
+      // must not open a menu at all, even on a real field click.
+      if (!url.includes("mode=cover")) {
+        await denied.click("#account_name_text_field")
+        await Bun.sleep(800)
+        check(!extensionFrame(page, "menu.html"), `untrusted widget opens no inline menu: ${url}`)
+      }
+      const before = (await wants()).length
+      const p = await popup(run, new URL(url).origin)
+      const fill = p.locator("button", { hasText: "Fill" }).first()
+      await fill.waitFor()
+      await fill.click()
+      await until("the unsafe frame's popup Fill is refused", async () => p.isClosed() || await p.locator("#error").isVisible())
+      check((await wants()).length === before && (await denied.inputValue("#account_name_text_field")) === "", `iCloud widget refused: ${url}`)
+      if (!p.isClosed()) await p.close()
+    }
+  } catch (err) {
+    check(false, `icloudLogins threw: ${(err as Error).message.split("\n")[0]}`)
+    await diagnose(run, page, "icloudLogins")
+  } finally {
+    await close(run)
+  }
+}
+
 /**
  * A sign-in in a frame of the page's own site, as Apple's: App Store Connect
  * (appstoreconnect.apple.test) embeds its sign-in widget from
@@ -6151,6 +6232,7 @@ const once: Record<string, () => Promise<void>> = {
   quietPages,
   signUpStep,
   frameLogins,
+  icloudLogins,
   frameMoves,
   conditionalHeld,
   rateLimited,

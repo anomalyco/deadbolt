@@ -52,6 +52,10 @@ unpacked in `chrome://extensions`.
   addressed as `<vault_id>:<item_id>`. Matches rank by URL closeness (exact
   origin, host, subdomain/sibling, site), then `favorite`, device recency,
   title, and username.
+- **Shared accounts:** Apple's bundled credential groups also match for listing
+  and filling, supplemented by `apple.com` ↔ `icloud.com`. Password health uses
+  the same groups. Shared matches never grant cross-site saves or updates,
+  passkey access, or permission to embed a login frame.
 
 ## Inline menu, universal sign-in, and provider accounts
 
@@ -69,10 +73,22 @@ unpacked in `chrome://extensions`.
   latches, and per-field hit-test and CSS filter/clip checks right before write.
   `⏎` picks only after the user explicitly entered the menu with `↓` or a
   verified press.
-- **Frames (`extension/src/bg/frames.ts`).** Login and identity fields inside an
-  iframe are eligible only when every ancestor up to the top document shares the
-  top page's site and none is sandboxed (`sameSiteTop`). The menu always renders
-  in the top document.
+- **Frames (`extension/src/bg/frames.ts`).** Login fields require every ancestor
+  to share their site, with one directional exception: `https://idmsa.apple.com`
+  inside `https://icloud.com` or `https://www.icloud.com`, all on the default
+  HTTPS port (`loginFrameTop`). Every ancestor is checked; third-party or
+  sandboxed intermediates still block filling. Identity fields keep their
+  same-site restriction and passkey ceremonies their same-origin restriction.
+  The menu renders in the top document, while the credential request and fill
+  use the login frame's origin and exact document. Visibility is checked through
+  every iframe before requesting values and again before delivery. The widget's
+  username-to-password flow follows the user's Continue; it never auto-submits.
+  Submitted credentials keep the widget's credential site and origin for
+  checks, saves, username narrowing and learned flows, separately from the
+  verified top-page site for navigation, Never, save offers and rate limiting.
+  Thus an Apple widget can settle and offer a save on iCloud without granting
+  it permission to update an iCloud-only login: the engine's `find_owned`
+  check still requires ownership by the credential site.
 - **Taught forms (`save-recipe`).** Invoking `⌘⇧L` (`Ctrl+Shift+L`) or the
   context menu's "Fill with Deadbolt" and picking a login saves a value-free
   `autofill-recipe` (`<= 512` bytes) on that login for its exact origin and path

@@ -631,3 +631,11 @@ test.each([["https://accounts.google.com", "https://google.com"], ["https://logi
   expect(offers()).toHaveLength(1)
   expect(await universal.load(lastToken(), menuSender(), origin)).toMatchObject({ kind: "accounts", accounts: [{ ref: ACCOUNTS[0].ref }] })
 })
+
+test.each(["https://www.icloud.com", "https://icloud.com"])("a first-party Apple page offers no Apple provider button: %s", async (origin) => {
+  lists[origin] = []
+  lists["https://appleid.apple.com"] = [{ ...ACCOUNTS[0], urls: ["https://icloud.com"] }]
+  report = { ...SIGNED_OUT, providers: ["apple"] }
+  await universal.check(at(origin))
+  expect(offers()).toHaveLength(0)
+})

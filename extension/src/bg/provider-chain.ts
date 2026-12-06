@@ -174,7 +174,7 @@ export class ProviderChain {
     const site = siteOf(new URL(target.origin).hostname)
     const saved = unlinked ? !!p && account.urls.some((u) => savedAtProvider(p, u)) : account.urls.some((u) => exactSignInOrigin(u, target.origin))
     // A provider account never signs in to a site of the provider's own (gist.github.com, sites.google.com): those pages are the provider's.
-    const ownSite = unlinked && !!p && p.hosts.some((h) => siteOf(h) === site)
+    const ownSite = unlinked && !!p && [...p.hosts, ...(p.savedHosts ?? [])].some((h) => siteOf(h) === site)
     if (!p?.hosts.length || !username || !site || target.frameId !== 0 || !saved || ownSite ||
         this.host.status.state !== "ready" || !(await signInEnabled())) return { ok: true }
     if (generation !== this.generations.get(target.tabId) || this.host.status.state !== "ready") return { ok: true }
