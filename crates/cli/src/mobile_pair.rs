@@ -2,42 +2,48 @@
 //! for onboarding Deadbolt on iOS (`crates/mobile`) as a normal v2 member (`Add(device)`),
 //! never invoking destructive `recover`.
 
-use std::convert::Infallible;
+mod lan;
+#[cfg(test)]
+mod tests;
+
+use self::lan::{LanPairServer, detect_lan_ip, spawn_lan_server_with_invite};
+
 use std::io::IsTerminal;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
+use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use deadbolt_client::paths::Paths;
 use deadbolt_core::VaultId;
+use deadbolt_core::approve::sanitize_untrusted_text;
 use deadbolt_core::v2::FrameKind;
 use deadbolt_mobile::MobileRemoteConfig;
 use deadbolt_mobile::pair::{
     INVITE_TTL_SECS, INVITE_VERSION, PairOffer, PairTransport, PairWelcome, QrInvite,
     cleanup_invite, fetch_join, publish_offer, publish_welcome,
 };
+use deadbolt_mobile::remote::is_allowed_lan_ip;
 use deadbolt_net::{QrStyle, render_qr};
-use deadbolt_proto::daemon::{Command, DeviceInfo, Event, RemoteInput, Reply};
-use deadbolt_remote::{MemObjStore, ObjStore, PutOutcome};
-use http_body_util::{BodyExt, Full, Limited};
-use hyper::body::{Bytes, Incoming};
-use hyper::server::conn::http1;
-use hyper::service::service_fn;
-use hyper::{Method, Request, Response, StatusCode};
-use hyper_util::rt::TokioIo;
-use tokio::net::TcpListener;
-use tokio::sync::Notify;
+use deadbolt_proto::daemon::{Answer, Command, DeviceInfo, Event, RemoteInput, Reply};
+use deadbolt_remote::ObjStore;
+use serde::{Deserialize, Serialize};
+#[cfg(test)]
+use tokio::sync::watch;
 use tracing::info;
+use zeroize::Zeroizing;
 
 use crate::config::now;
 use crate::daemon::remote::{self, Remote};
 use crate::daemon::{Conversation, Daemon, short_id};
+use crate::prompt;
 use crate::reply::ReplyExt;
 
 pub const WIRE_PREFIX: &str = "dbqr:";
+const CONFIRM_PREFIX: &str = "dbqr-confirm:";
 const MAX_QR_REMOTE_URI_LEN: usize = 1600;
-const MAX_HTTP_PUT_BODY: usize = 64 * 1024;
+const REMOTE_CLEANUP_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum PairMode {
@@ -69,10 +75,39 @@ impl PairMode {
             let addr: SocketAddr = addr_str.parse().with_context(|| {
                 format!("invalid --local address {addr_str:?} (use IP:PORT, e.g. 127.0.0.1:0)")
             })?;
+            if !addr.ip().is_unspecified() && !is_allowed_lan_ip(addr.ip()) {
+                bail!("--local address must be loopback or RFC 1918 / ULA private LAN IP");
+            }
             return Ok(Self::Local(addr));
         }
         bail!("unsupported QR pairing mode")
     }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct JoinConfirmPrompt {
+    vault_name: String,
+    device_id: String,
+    device_name: String,
+    fingerprint: String,
+}
+
+fn ensure_interactive_qr_terminal(
+    stdout_tty: bool,
+    stdin_tty: bool,
+    stderr_tty: bool,
+) -> Result<()> {
+    if !stdout_tty {
+        bail!(
+            "refusing to print pairing QR secret to non-terminal stdout; run `deadbolt pair --qr` in an interactive terminal"
+        );
+    }
+    if !(stdin_tty && stderr_tty) {
+        bail!(
+            "`deadbolt pair --qr` requires an interactive terminal to confirm the joining device"
+        );
+    }
+    Ok(())
 }
 
 /// CLI entrypoint for `deadbolt pair --qr` / `deadbolt approve --qr`.
@@ -83,11 +118,23 @@ pub async fn run(
     local: Option<String>,
     from_stdin: bool,
 ) -> Result<()> {
+    // Finding #3 & #4: Require an interactive terminal before generating or
+    // streaming any secret-bearing `dbjoin1:` QR payload.
+    let stdin_ok = std::io::stdin().is_terminal() || (from_stdin && prompt::tty().is_ok());
+    ensure_interactive_qr_terminal(
+        std::io::stdout().is_terminal(),
+        stdin_ok,
+        std::io::stderr().is_terminal(),
+    )?;
+
     let mode = match (lan, local) {
         (false, Some(addr_str)) => {
             let addr: SocketAddr = addr_str.parse().with_context(|| {
                 format!("invalid --local address {addr_str:?} (expected IP:PORT, e.g. 127.0.0.1:0)")
             })?;
+            if !addr.ip().is_unspecified() && !is_allowed_lan_ip(addr.ip()) {
+                bail!("--local address must be loopback or RFC 1918 / ULA private LAN IP");
+            }
             PairMode::Local(addr)
         }
         (true, None) => PairMode::Lan,
@@ -106,18 +153,46 @@ pub async fn run(
     };
 
     let (vault_info, device) = crate::request_with(paths, command, from_stdin, &mut |event| {
-        if let Event::Code { code: qr_uri } = event {
-            let invite = QrInvite::decode(&qr_uri).map_err(|e| anyhow!(e.to_string()))?;
-            let fp = invite.fingerprint();
-            if std::io::stdout().is_terminal() {
-                let rendered = render_qr(&qr_uri, QrStyle::DarkOnLight)?;
-                println!("{rendered}");
-                println!("Fingerprint: {fp}");
-                eprintln!("Scan with Deadbolt on iPhone (expires in 5 minutes)…");
-            } else {
-                println!("QR: {qr_uri}");
-                println!("Fingerprint: {fp}");
+        if let Event::Code { code } = event {
+            let code = Zeroizing::new(code);
+            if let Some(json) = code.strip_prefix(CONFIRM_PREFIX) {
+                let req: JoinConfirmPrompt =
+                    serde_json::from_str(json).context("decoding pairing confirmation prompt")?;
+                let clean_dev = sanitize_untrusted_text(&req.device_name, 64);
+                let clean_vault = sanitize_untrusted_text(&req.vault_name, 64);
+                let short_dev = &req.device_id[..req.device_id.len().min(8)];
+                let question = format!(
+                    "Add device \"{clean_dev}\" ({short_dev}, fingerprint {}) to vault \"{clean_vault}\"?",
+                    req.fingerprint
+                );
+                let approved = if from_stdin {
+                    let mut tty = prompt::tty()?;
+                    prompt::confirm_from(&question, &mut tty)?
+                } else {
+                    if !prompt::interactive() {
+                        bail!("cannot confirm device pairing without an interactive terminal");
+                    }
+                    prompt::confirm(&question)?
+                };
+                return Ok(Some(if approved {
+                    Answer::yes()
+                } else {
+                    Answer::no()
+                }));
             }
+
+            // Never print the raw `dbjoin1:` URI on redirected stdout!
+            if !std::io::stdout().is_terminal() {
+                bail!(
+                    "refusing to print pairing QR secret to non-terminal stdout; run `deadbolt pair --qr` in an interactive terminal"
+                );
+            }
+            let invite = QrInvite::decode(&code).map_err(|e| anyhow!(e.to_string()))?;
+            let fp = invite.fingerprint();
+            let rendered = Zeroizing::new(render_qr(&code, QrStyle::DarkOnLight)?);
+            println!("{}", *rendered);
+            println!("Fingerprint: {fp}");
+            eprintln!("Scan with Deadbolt on iPhone (expires in 5 minutes)…");
         }
         Ok(None)
     })
@@ -162,178 +237,6 @@ fn to_mobile_remote(input: &RemoteInput) -> MobileRemoteConfig {
     }
 }
 
-fn detect_lan_ip() -> IpAddr {
-    for target in ["192.0.2.1:80", "10.255.255.255:80", "192.168.1.1:80"] {
-        if let Ok(sock) = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))
-            && sock.connect(target).is_ok()
-            && let Ok(local) = sock.local_addr()
-            && !local.ip().is_unspecified()
-        {
-            return local.ip();
-        }
-    }
-    IpAddr::V4(Ipv4Addr::LOCALHOST)
-}
-
-struct LanPairServer {
-    url: String,
-    store: MemObjStore,
-    join_arrived: Arc<Notify>,
-    welcome_fetched: Arc<Notify>,
-    welcome_deleted: Arc<Notify>,
-    task: tokio::task::JoinHandle<()>,
-}
-
-impl Drop for LanPairServer {
-    fn drop(&mut self) {
-        self.task.abort();
-    }
-}
-
-async fn spawn_lan_server(
-    bind_addr: SocketAddr,
-    advertise_ip: Option<IpAddr>,
-    vault: VaultId,
-) -> Result<LanPairServer> {
-    let listener = TcpListener::bind(bind_addr)
-        .await
-        .with_context(|| format!("binding local pairing HTTP server on {bind_addr}"))?;
-    let bound = listener.local_addr()?;
-    let host_ip = advertise_ip.unwrap_or_else(|| {
-        if bound.ip().is_unspecified() {
-            detect_lan_ip()
-        } else {
-            bound.ip()
-        }
-    });
-    let host_str = match host_ip {
-        IpAddr::V4(v4) => v4.to_string(),
-        IpAddr::V6(v6) => format!("[{v6}]"),
-    };
-    let url = format!("http://{host_str}:{}/", bound.port());
-    let store = MemObjStore::new();
-    let join_arrived = Arc::new(Notify::new());
-    let welcome_fetched = Arc::new(Notify::new());
-    let welcome_deleted = Arc::new(Notify::new());
-
-    let allowed_prefix = format!("{vault}/a/");
-    let srv_store = store.clone();
-    let srv_join = join_arrived.clone();
-    let srv_fetched = welcome_fetched.clone();
-    let srv_deleted = welcome_deleted.clone();
-
-    let task = tokio::spawn(async move {
-        loop {
-            let Ok((stream, _)) = listener.accept().await else {
-                break;
-            };
-            let st = srv_store.clone();
-            let j_notify = srv_join.clone();
-            let w_fetch = srv_fetched.clone();
-            let w_del = srv_deleted.clone();
-            let prefix = allowed_prefix.clone();
-            tokio::spawn(async move {
-                let svc = service_fn(move |req| {
-                    handle_lan_http(
-                        st.clone(),
-                        prefix.clone(),
-                        j_notify.clone(),
-                        w_fetch.clone(),
-                        w_del.clone(),
-                        req,
-                    )
-                });
-                drop(
-                    http1::Builder::new()
-                        .serve_connection(TokioIo::new(stream), svc)
-                        .await,
-                );
-            });
-        }
-    });
-
-    Ok(LanPairServer {
-        url,
-        store,
-        join_arrived,
-        welcome_fetched,
-        welcome_deleted,
-        task,
-    })
-}
-
-async fn handle_lan_http(
-    store: MemObjStore,
-    allowed_prefix: String,
-    join_arrived: Arc<Notify>,
-    welcome_fetched: Arc<Notify>,
-    welcome_deleted: Arc<Notify>,
-    req: Request<Incoming>,
-) -> std::result::Result<Response<Full<Bytes>>, Infallible> {
-    let reply = |status: StatusCode, body: Vec<u8>| {
-        let mut resp = Response::new(Full::new(Bytes::from(body)));
-        *resp.status_mut() = status;
-        Ok(resp)
-    };
-    let (parts, body) = req.into_parts();
-    if parts.uri.query().is_some() {
-        return reply(StatusCode::BAD_REQUEST, Vec::new());
-    }
-    let rel = parts.uri.path().trim_start_matches('/');
-    if parts.method.as_str() == "MKCOL" {
-        return reply(StatusCode::CREATED, Vec::new());
-    }
-    let valid_object = rel.starts_with(&allowed_prefix)
-        && (rel.ends_with(".o") || rel.ends_with(".j") || rel.ends_with(".w"))
-        && !rel.contains("..");
-    if !valid_object {
-        return reply(StatusCode::NOT_FOUND, Vec::new());
-    }
-
-    match parts.method {
-        Method::GET => match store.get(rel, None).await {
-            Ok(Some(bytes)) => {
-                if rel.ends_with(".w") {
-                    welcome_fetched.notify_waiters();
-                }
-                reply(StatusCode::OK, bytes)
-            }
-            Ok(None) => reply(StatusCode::NOT_FOUND, Vec::new()),
-            Err(_) => reply(StatusCode::BAD_REQUEST, Vec::new()),
-        },
-        Method::PUT => {
-            if !rel.ends_with(".j") {
-                return reply(StatusCode::FORBIDDEN, Vec::new());
-            }
-            let create_only = parts
-                .headers
-                .get("if-none-match")
-                .and_then(|v| v.to_str().ok())
-                .is_some_and(|v| v.trim() == "*");
-            let Ok(collected) = Limited::new(body, MAX_HTTP_PUT_BODY).collect().await else {
-                return reply(StatusCode::PAYLOAD_TOO_LARGE, Vec::new());
-            };
-            let data = collected.to_bytes();
-            match store.put(rel, &data, create_only).await {
-                Ok(PutOutcome::Created) => {
-                    join_arrived.notify_waiters();
-                    reply(StatusCode::CREATED, Vec::new())
-                }
-                Ok(PutOutcome::AlreadyExists) => reply(StatusCode::PRECONDITION_FAILED, Vec::new()),
-                Err(_) => reply(StatusCode::BAD_REQUEST, Vec::new()),
-            }
-        }
-        Method::DELETE => {
-            drop(store.delete(rel).await);
-            if rel.ends_with(".w") {
-                welcome_deleted.notify_waiters();
-            }
-            reply(StatusCode::NO_CONTENT, Vec::new())
-        }
-        _ => reply(StatusCode::METHOD_NOT_ALLOWED, Vec::new()),
-    }
-}
-
 /// Daemon handler invoked when `Command::Pair` carries a `dbqr:*` mode string.
 pub async fn daemon_pair(
     daemon: &Arc<Daemon>,
@@ -351,6 +254,7 @@ pub async fn daemon_pair(
         _ = conv.closed() => bail!("cancelled"),
     }
 
+    let started = Instant::now();
     let now_unix = now();
     let ttl_secs = crate::config::test_env("DEADBOLT_TEST_QR_TTL_SECS")
         .and_then(|s| s.parse::<u64>().ok())
@@ -387,7 +291,6 @@ pub async fn daemon_pair(
 
     let vault_mobile_remote = saved_remote.as_ref().map(|sv| to_mobile_remote(&sv.remote));
 
-    // Choose remote mailbox or 1-shot LAN/local HTTP listener.
     let mut lan_server: Option<LanPairServer> = None;
     let mut remote_store: Option<Remote> = None;
 
@@ -407,59 +310,40 @@ pub async fn daemon_pair(
                 remote_store = Some(Remote::open(&sv.remote)?);
                 candidate
             } else {
-                let srv = spawn_lan_server(
+                let (srv, inv) = spawn_lan_server_with_invite(
                     SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)),
-                    Some(detect_lan_ip()),
+                    Some(detect_lan_ip()?),
                     vault_id,
-                )
-                .await?;
-                let inv = QrInvite::generate(
-                    vault_id,
-                    PairTransport::LanHttp {
-                        url: srv.url.clone(),
-                    },
                     now_unix,
                     ttl_secs,
                 )
-                .map_err(|e| anyhow!(e.to_string()))?;
+                .await?;
                 lan_server = Some(srv);
                 inv
             }
         }
         (PairMode::Local(addr), _, _) => {
-            let srv = spawn_lan_server(*addr, None, vault_id).await?;
-            let inv = QrInvite::generate(
-                vault_id,
-                PairTransport::LanHttp {
-                    url: srv.url.clone(),
-                },
-                now_unix,
-                ttl_secs,
-            )
-            .map_err(|e| anyhow!(e.to_string()))?;
+            let (srv, inv) =
+                spawn_lan_server_with_invite(*addr, None, vault_id, now_unix, ttl_secs).await?;
             lan_server = Some(srv);
             inv
         }
         (PairMode::Lan | PairMode::Auto, _, _) => {
-            let srv = spawn_lan_server(
+            let (srv, inv) = spawn_lan_server_with_invite(
                 SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)),
-                Some(detect_lan_ip()),
+                Some(detect_lan_ip()?),
                 vault_id,
-            )
-            .await?;
-            let inv = QrInvite::generate(
-                vault_id,
-                PairTransport::LanHttp {
-                    url: srv.url.clone(),
-                },
                 now_unix,
                 ttl_secs,
             )
-            .map_err(|e| anyhow!(e.to_string()))?;
+            .await?;
             lan_server = Some(srv);
             inv
         }
     };
+
+    let deadline =
+        started + Duration::from_secs(invite.expires_unix.saturating_sub(now_unix).max(1));
 
     let offer = PairOffer {
         v: INVITE_VERSION,
@@ -473,53 +357,159 @@ pub async fn daemon_pair(
     };
 
     if let Some(srv) = &lan_server {
-        publish_offer(&srv.store, &invite, &offer)
+        publish_offer(&srv.state.store, &invite, &offer)
             .await
             .map_err(|e| anyhow!(e.to_string()))?;
     } else if let Some(rem) = &remote_store {
-        publish_offer(rem, &invite, &offer)
-            .await
-            .map_err(|e| anyhow!(e.to_string()))?;
+        tokio::time::timeout(
+            deadline.saturating_duration_since(Instant::now()),
+            publish_offer(rem, &invite, &offer),
+        )
+        .await
+        .map_err(|_| anyhow!("timed out publishing pairing offer"))?
+        .map_err(|e| anyhow!(e.to_string()))?;
     }
 
-    let qr_uri = invite.encode().map_err(|e| anyhow!(e.to_string()))?;
-    conv.event(Event::Code { code: qr_uri }).await?;
-
-    let deadline =
-        Instant::now() + Duration::from_secs(invite.expires_unix.saturating_sub(now_unix).max(1));
-    let join_res = wait_for_join(
+    // Finding #14: Run the entire post-offer exchange inside an inner block so
+    // EVERY exit path (error, denial, cancellation, timeout, success) performs
+    // bounded cleanup and joins spawned LAN connection tasks.
+    let exchange_res = run_inviter_exchange(
+        daemon,
+        conv,
         lan_server.as_ref(),
         remote_store.as_ref(),
         &invite,
-        conv,
+        vault_id,
+        &vault_name,
+        inviter_id,
+        vault_mobile_remote,
+        saved_remote.is_some(),
+        started,
+        now_unix,
         deadline,
     )
     .await;
 
-    let join = match join_res {
-        Ok(j) => j,
-        Err(err) => {
-            if let Some(rem) = &remote_store {
-                cleanup_invite(rem, &invite).await;
+    if let Some(mut srv) = lan_server {
+        srv.shutdown().await;
+    }
+    if let Some(rem) = remote_store {
+        match &exchange_res {
+            Ok(_) => {
+                // Offer & join are already deleted; spawn bounded final sweep for `.w`
+                // in case the joiner had not deleted `.w` yet within the initial wait.
+                let invite_bg = invite.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(30)).await;
+                    drop(
+                        tokio::time::timeout(
+                            REMOTE_CLEANUP_TIMEOUT,
+                            cleanup_invite(&rem, &invite_bg),
+                        )
+                        .await,
+                    );
+                });
             }
-            return Err(err);
+            Err(_) => {
+                drop(
+                    tokio::time::timeout(REMOTE_CLEANUP_TIMEOUT, cleanup_invite(&rem, &invite))
+                        .await,
+                );
+            }
         }
+    }
+
+    exchange_res
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "inviter exchange state carried under daemon_pair's guaranteed cleanup wrapper"
+)]
+async fn run_inviter_exchange(
+    daemon: &Arc<Daemon>,
+    conv: &Conversation,
+    lan_server: Option<&LanPairServer>,
+    remote_store: Option<&Remote>,
+    invite: &QrInvite,
+    vault_id: VaultId,
+    vault_name: &str,
+    inviter_id: deadbolt_core::DeviceId,
+    vault_mobile_remote: Option<MobileRemoteConfig>,
+    has_saved_remote: bool,
+    started: Instant,
+    base_now_unix: u64,
+    deadline: Instant,
+) -> Result<Reply> {
+    let live_now = || {
+        base_now_unix
+            .saturating_add(started.elapsed().as_secs())
+            .max(now())
     };
 
-    let (joiner_id, joiner_label, joiner_kem, joiner_net, consent) = match join.parse() {
-        Ok(parsed) => parsed,
-        Err(err) => {
-            if let Some(rem) = &remote_store {
-                cleanup_invite(rem, &invite).await;
-            }
-            bail!("invalid join response (invite burned): {err}");
+    let qr_uri = invite.encode().map_err(|e| anyhow!(e.to_string()))?;
+    conv.event(Event::Code {
+        code: qr_uri.as_str().to_owned(),
+    })
+    .await?;
+
+    let join = wait_for_join(lan_server, remote_store, invite, conv, &live_now, deadline).await?;
+
+    // Immediately retire `.o` and `.j` on remote stores once `.j` is fetched.
+    if let Some(rem) = remote_store {
+        for p in [invite.offer_path(), invite.join_path()] {
+            drop(tokio::time::timeout(REMOTE_CLEANUP_TIMEOUT, rem.delete(&p)).await);
         }
+    }
+
+    let (joiner_id, joiner_label, joiner_kem, joiner_net, consent) = join
+        .parse()
+        .map_err(|err| anyhow!("invalid join response (invite burned): {err}"))?;
+
+    // Verify `JoinConsent` signatures BEFORE prompting the human!
+    if !consent.verify(&vault_id, &inviter_id, &joiner_id, &joiner_kem) {
+        bail!("join consent signature failed verification (invite burned)");
+    }
+
+    // Finding #4: Require explicit human confirmation on the desktop before
+    // committing `Add(device)`!
+    let confirm_wire = format!(
+        "{CONFIRM_PREFIX}{}",
+        serde_json::to_string(&JoinConfirmPrompt {
+            vault_name: vault_name.to_owned(),
+            device_id: joiner_id.to_string(),
+            device_name: joiner_label.clone(),
+            fingerprint: invite.fingerprint(),
+        })?
+    );
+    let rem_time = deadline.saturating_duration_since(Instant::now());
+    if rem_time.is_zero() || live_now() >= invite.expires_unix {
+        bail!("the pairing QR code expired before confirmation completed");
+    }
+    let answer = tokio::select! {
+        ans = conv.ask(Event::Code { code: confirm_wire }) => ans,
+        () = tokio::time::sleep(rem_time) => {
+            bail!("the pairing QR code expired while waiting for confirmation");
+        }
+        _ = conv.closed() => bail!("cancelled"),
     };
+    match answer {
+        Some(Answer { answer: true, .. }) => {}
+        Some(Answer { answer: false, .. }) => bail!("device pairing denied (invite burned)"),
+        None => bail!("cancelled"),
+    }
+
+    if Instant::now() >= deadline || live_now() >= invite.expires_unix {
+        bail!("the pairing QR code expired before admission could commit");
+    }
 
     let (welcome, added_device) = daemon.with_data(|s| {
         let held = s.held_vault(&vault_id)?;
         if !held.is_member(&s.id) {
             bail!("this device is no longer a member of {}", held.name());
+        }
+        if !held.parked().is_empty() {
+            bail!("vault {} is parked; cannot add device", held.name());
         }
         if held.was_removed(&joiner_id) {
             bail!(
@@ -567,41 +557,55 @@ pub async fn daemon_pair(
                 frames,
                 proofs,
                 base_pack,
-                remote: vault_mobile_remote.clone(),
+                remote: vault_mobile_remote,
             },
             dev_info,
         ))
     })?;
 
-    // If the vault syncs via a blind remote, push the new Add + Card frames now
-    // so the remote immediately reflects the new member before welcome lands.
-    if saved_remote.is_some()
-        && let Err(error) = daemon.remote_sync(vault_id).await
-    {
-        tracing::warn!(vault = %vault_id, "syncing new mobile member to remote failed: {error:#}");
+    if has_saved_remote {
+        let rem_sync = deadline
+            .saturating_duration_since(Instant::now())
+            .min(Duration::from_secs(10));
+        if !rem_sync.is_zero()
+            && let Ok(Err(error)) =
+                tokio::time::timeout(rem_sync, daemon.remote_sync(vault_id)).await
+        {
+            tracing::warn!(vault = %vault_id, "syncing new mobile member to remote failed: {error:#}");
+        }
     }
 
-    if let Some(srv) = &lan_server {
-        publish_welcome(&srv.store, &invite, &welcome)
+    if let Some(srv) = lan_server {
+        publish_welcome(&srv.state.store, invite, &welcome)
             .await
             .map_err(|e| anyhow!(e.to_string()))?;
-        tokio::select! {
-            _ = async {
-                srv.welcome_fetched.notified().await;
-                drop(tokio::time::timeout(Duration::from_millis(300), srv.welcome_deleted.notified()).await);
-            } => {}
-            _ = tokio::time::sleep(Duration::from_secs(15)) => {}
-            _ = conv.closed() => {}
+        let wait_welcome = deadline
+            .saturating_duration_since(Instant::now())
+            .min(Duration::from_secs(15));
+        if !wait_welcome.is_zero() {
+            tokio::select! {
+                _ = async {
+                    srv.state.welcome_fetched.notified().await;
+                    drop(
+                        tokio::time::timeout(
+                            Duration::from_millis(300),
+                            srv.state.welcome_deleted.notified(),
+                        )
+                        .await,
+                    );
+                } => {}
+                () = tokio::time::sleep(wait_welcome) => {}
+                _ = conv.closed() => {}
+            }
         }
     } else if let Some(rem) = remote_store {
-        publish_welcome(&rem, &invite, &welcome)
+        let rem_put = deadline
+            .saturating_duration_since(Instant::now())
+            .max(Duration::from_secs(2));
+        tokio::time::timeout(rem_put, publish_welcome(rem, invite, &welcome))
             .await
+            .map_err(|_| anyhow!("timed out publishing pairing welcome"))?
             .map_err(|e| anyhow!(e.to_string()))?;
-        let invite_bg = invite.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_secs(45)).await;
-            cleanup_invite(&rem, &invite_bg).await;
-        });
     }
 
     let vault_info = daemon.with(|s| Ok(s.vault_info(&vault_id)))?;
@@ -622,38 +626,60 @@ async fn wait_for_join(
     remote_store: Option<&Remote>,
     invite: &QrInvite,
     conv: &Conversation,
+    live_now: &(dyn Fn() -> u64 + Sync),
     deadline: Instant,
 ) -> Result<deadbolt_mobile::pair::PairJoin> {
+    let expired_msg =
+        "the pairing QR code expired (codes work for 5 minutes); run `deadbolt pair --qr` again";
     loop {
+        if Instant::now() >= deadline || live_now() >= invite.expires_unix {
+            bail!("{expired_msg}");
+        }
         if let Some(srv) = lan_server {
-            match fetch_join(&srv.store, invite).await {
-                Ok(Some(join)) => return Ok(join),
-                Ok(None) => {}
-                // Single-use burn: any malformed/unauthenticated `.j` immediately aborts!
+            match fetch_join(&srv.state.store, invite).await {
+                Ok(Some(join)) => {
+                    if Instant::now() >= deadline || live_now() >= invite.expires_unix {
+                        bail!("{expired_msg}");
+                    }
+                    return Ok(join);
+                }
+                Ok(None) => {
+                    if srv.state.join_burned.load(Ordering::SeqCst) {
+                        bail!("pairing failed (invite burned)");
+                    }
+                }
                 Err(err) => bail!("pairing failed (invite burned): {err}"),
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                bail!(
-                    "the pairing QR code expired (codes work for 5 minutes); run `deadbolt pair --qr` again"
-                );
+            if remaining.is_zero() || live_now() >= invite.expires_unix {
+                bail!("{expired_msg}");
             }
             tokio::select! {
-                () = srv.join_arrived.notified() => {}
-                () = tokio::time::sleep(remaining.min(Duration::from_millis(250))) => {}
+                () = srv.state.join_arrived.notified() => {}
+                () = tokio::time::sleep(remaining.min(Duration::from_millis(200))) => {}
                 _ = conv.closed() => bail!("cancelled"),
             }
         } else if let Some(rem) = remote_store {
-            match fetch_join(rem, invite).await {
-                Ok(Some(join)) => return Ok(join),
+            let rem_get = deadline.saturating_duration_since(Instant::now());
+            if rem_get.is_zero() {
+                bail!("{expired_msg}");
+            }
+            let fetched = tokio::time::timeout(rem_get, fetch_join(rem, invite))
+                .await
+                .map_err(|_| anyhow!("{expired_msg}"))?;
+            match fetched {
+                Ok(Some(join)) => {
+                    if Instant::now() >= deadline || live_now() >= invite.expires_unix {
+                        bail!("{expired_msg}");
+                    }
+                    return Ok(join);
+                }
                 Ok(None) => {}
                 Err(err) => bail!("pairing failed (invite burned): {err}"),
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                bail!(
-                    "the pairing QR code expired (codes work for 5 minutes); run `deadbolt pair --qr` again"
-                );
+            if remaining.is_zero() || live_now() >= invite.expires_unix {
+                bail!("{expired_msg}");
             }
             tokio::select! {
                 () = tokio::time::sleep(remaining.min(Duration::from_millis(250))) => {}
@@ -662,232 +688,5 @@ async fn wait_for_join(
         } else {
             bail!("no pairing transport initialized");
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::disk::KdfParams as CliKdf;
-    use deadbolt_core::DeviceId;
-    use deadbolt_mobile::{KdfParams as MobileKdf, MobileSession};
-    use deadbolt_net::{Node, NodeConfig, PeerId};
-    use deadbolt_proto::daemon::{FieldInput, Message};
-    use tokio::io::AsyncBufReadExt;
-    use tokio::sync::{mpsc, watch};
-
-    const FAST_CLI_KDF: CliKdf = CliKdf {
-        m_cost_kib: 64,
-        t_cost: 1,
-        p_cost: 1,
-    };
-
-    async fn test_mac_daemon(dir: &std::path::Path) -> Arc<Daemon> {
-        let loaded = crate::daemon::session::Loaded::setup(
-            dir,
-            b"mac-passphrase",
-            "Work Mac",
-            FAST_CLI_KDF,
-        )
-        .unwrap();
-        let daemon = Daemon::new(crate::daemon::tests::test_paths(dir), true, FAST_CLI_KDF);
-        daemon.ready.send_replace(true);
-        let node = Node::spawn(
-            NodeConfig::local_only(loaded.node_key()),
-            Arc::new(|_: &PeerId| false),
-            crate::daemon::sync::Handler(daemon.clone()),
-        )
-        .await
-        .unwrap();
-        *daemon.session.lock().unwrap() = Some(crate::daemon::session::Session::new(
-            loaded,
-            node,
-            daemon.next_epoch(),
-        ));
-        daemon
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn mac_daemon_pairs_mobile_session_over_loopback_http_without_recover() {
-        let mac_dir = tempfile::tempdir().unwrap();
-        let phone_dir = tempfile::tempdir().unwrap();
-        let daemon = test_mac_daemon(mac_dir.path()).await;
-
-        let vault_id = daemon
-            .with(|s| {
-                let vid = s.create_vault("personal")?;
-                deadbolt_engine::items::create(
-                    s,
-                    Some("personal"),
-                    "login",
-                    Some("GitHub".into()),
-                    vec![
-                        FieldInput {
-                            name: "username".into(),
-                            value: "sam".into(),
-                            kind: None,
-                        },
-                        FieldInput {
-                            name: "password".into(),
-                            value: "gh-secret-999".into(),
-                            kind: None,
-                        },
-                        FieldInput {
-                            name: "url".into(),
-                            value: "https://github.com".into(),
-                            kind: None,
-                        },
-                    ],
-                )?;
-                Ok(vid)
-            })
-            .unwrap();
-        let mac_dev = daemon.with(|s| Ok(s.id)).unwrap();
-
-        let (srv_sock, client_sock) = tokio::net::UnixStream::pair().unwrap();
-        let (_, write_half) = srv_sock.into_split();
-        let (_closed_tx, closed_rx) = watch::channel(false);
-        let (_ans_tx, ans_rx) = mpsc::channel(1);
-        let conv = Conversation {
-            write: tokio::sync::Mutex::new(write_half),
-            answers: tokio::sync::Mutex::new(ans_rx),
-            closed: closed_rx,
-        };
-
-        let daemon_bg = daemon.clone();
-        let pair_task = tokio::spawn(async move {
-            daemon_pair(
-                &daemon_bg,
-                &conv,
-                "dbqr:local:127.0.0.1:0",
-                Some("personal".into()),
-            )
-            .await
-        });
-
-        let mut lines = tokio::io::BufReader::new(client_sock).lines();
-        let first_line = lines.next_line().await.unwrap().unwrap();
-        let Message::Event {
-            event: Event::Code { code: qr_uri },
-        } = serde_json::from_str(&first_line).unwrap()
-        else {
-            panic!("expected Event::Code, got {first_line}");
-        };
-        assert!(qr_uri.starts_with("dbjoin1:"));
-        let rendered = render_qr(&qr_uri, QrStyle::DarkOnLight).unwrap();
-        assert!(!rendered.is_empty());
-
-        let phone = MobileSession::setup_with_params(
-            phone_dir.path(),
-            "iphone-strong-passphrase-42",
-            "Sam's iPhone",
-            MobileKdf::FAST_TEST,
-        )
-        .unwrap();
-
-        let preview = phone.inspect_qr_invite(qr_uri.clone(), 0).unwrap();
-        assert_eq!(preview.vault_name, "personal");
-        assert_eq!(preview.inviter_name, "Work Mac");
-        assert!(preview.is_lan_transport);
-
-        let joined_vault = phone.accept_qr_invite(qr_uri, 0).unwrap();
-        assert_eq!(joined_vault.id, vault_id.to_string());
-        assert_eq!(joined_vault.members, 2);
-
-        let Reply::Device { vault, device } = pair_task.await.unwrap().unwrap() else {
-            panic!("expected Reply::Device");
-        };
-        assert_eq!(vault.name, "personal");
-        assert_eq!(vault.members, 2);
-        assert_eq!(device.name.as_deref(), Some("Sam's iPhone"));
-
-        let phone_dev = DeviceId::from_hex(&phone.device_id().unwrap()).unwrap();
-        daemon
-            .with(|s| {
-                let held = s.vault(&vault_id);
-                assert!(held.is_member(&mac_dev));
-                assert!(held.is_member(&phone_dev));
-                Ok(())
-            })
-            .unwrap();
-
-        let phone_items = phone
-            .list_items(None, Vec::new(), None, Vec::new(), false, false)
-            .unwrap();
-        assert_eq!(phone_items.len(), 1);
-        assert_eq!(phone_items[0].label, "GitHub");
-
-        daemon.lock().await;
-    }
-
-    #[tokio::test]
-    async fn tampered_join_immediately_burns_single_use_qr_invite() {
-        let mac_dir = tempfile::tempdir().unwrap();
-        let daemon = test_mac_daemon(mac_dir.path()).await;
-        let vault_id = daemon.with(|s| s.create_vault("personal")).unwrap();
-
-        let (srv_sock, client_sock) = tokio::net::UnixStream::pair().unwrap();
-        let (_, write_half) = srv_sock.into_split();
-        let (_closed_tx, closed_rx) = watch::channel(false);
-        let (_ans_tx, ans_rx) = mpsc::channel(1);
-        let conv = Conversation {
-            write: tokio::sync::Mutex::new(write_half),
-            answers: tokio::sync::Mutex::new(ans_rx),
-            closed: closed_rx,
-        };
-
-        let daemon_bg = daemon.clone();
-        let pair_task = tokio::spawn(async move {
-            daemon_pair(
-                &daemon_bg,
-                &conv,
-                "dbqr:local:127.0.0.1:0",
-                Some("personal".into()),
-            )
-            .await
-        });
-
-        let mut lines = tokio::io::BufReader::new(client_sock).lines();
-        let first_line = lines.next_line().await.unwrap().unwrap();
-        let Message::Event {
-            event: Event::Code { code: qr_uri },
-        } = serde_json::from_str(&first_line).unwrap()
-        else {
-            panic!("expected Event::Code");
-        };
-        let invite = QrInvite::decode(&qr_uri).unwrap();
-        let store = invite.transport.open_store().unwrap();
-
-        assert_eq!(
-            store
-                .put(
-                    &invite.join_path(),
-                    b"unauthenticated-garbage-payload",
-                    true
-                )
-                .await
-                .unwrap(),
-            PutOutcome::Created
-        );
-        assert_eq!(
-            store
-                .put(&invite.join_path(), b"second-attempt", true)
-                .await
-                .unwrap(),
-            PutOutcome::AlreadyExists
-        );
-
-        let err = pair_task.await.unwrap().unwrap_err();
-        assert!(
-            err.to_string().contains("invite burned"),
-            "expected invite burned error, got: {err:#}"
-        );
-        assert_eq!(
-            daemon
-                .with(|s| Ok(s.vault(&vault_id).members().count()))
-                .unwrap(),
-            1
-        );
-        daemon.lock().await;
     }
 }

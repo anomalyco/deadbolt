@@ -2,6 +2,7 @@
 //! `Mutex<Option<SessionInner>>` so `lock()` deterministically wipes all keys
 //! (`DeviceRoot`, `seed`, `Engine`, `EpochKeyring`, `CapTable`) at once.
 
+mod drain;
 mod items;
 mod outbox;
 mod vaults;
@@ -18,7 +19,7 @@ use deadbolt_engine::clock::Clock;
 use deadbolt_proto::peer::clean_name;
 use zeroize::Zeroizing;
 
-use crate::approve::{self, CachedApproval};
+use crate::approve::{self, ApprovalCacheKey, CachedApproval};
 use crate::pair;
 use crate::remote::run_async;
 use crate::store::{KdfParams, MobileStore, random_key};
@@ -92,7 +93,7 @@ impl deadbolt_engine::VaultStore for SharedMobileStore {
 pub(super) struct SessionInner {
     pub(super) store: Arc<MobileStore>,
     pub(super) engine: Engine,
-    pub(super) approvals: BTreeMap<String, CachedApproval>,
+    pub(super) approvals: BTreeMap<ApprovalCacheKey, CachedApproval>,
 }
 
 /// Unlocked Deadbolt v2 session for `Deadbolt.app`.
@@ -361,6 +362,11 @@ impl MobileSession {
                 deleted,
             )
         })
+    }
+
+    /// Secret-free AutoFill identities across all active, unparked vaults.
+    pub fn list_autofill_identities(&self) -> Result<Vec<MobileAutofillIdentity>> {
+        self.with(|s| Ok(items::list_autofill_identities(s)))
     }
 
     pub fn list_tags(&self, vault: Option<String>) -> Result<Vec<MobileTagCount>> {

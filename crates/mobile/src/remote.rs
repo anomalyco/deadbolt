@@ -1,11 +1,11 @@
-//! Blind-store remote backends (`deadbolt-remote`), URL validation, and saved
-//! sync metadata for `deadbolt-mobile`.
+//! Blind-store remote backends (`deadbolt-remote`), strict LAN URL validation,
+//! and saved sync metadata for `deadbolt-mobile`.
 
 mod recover;
 mod sync;
 
 use std::collections::BTreeMap;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 use deadbolt_core::VaultId;
@@ -13,23 +13,23 @@ use deadbolt_engine::VaultStore;
 use deadbolt_engine::store::{get_json, set_json};
 use deadbolt_remote::sigv4::Credentials;
 use deadbolt_remote::{
-    Addressing, ByteRange, DavAuth, MemObjStore, ObjStore, PutOutcome, RemoteAnomaly, RemoteError,
-    S3Config, S3ObjStore, SyncAnchor, WebDavConfig, WebDavObjStore,
+    Addressing, ByteRange, DavAuth, FaultyObjStore, MemObjStore, ObjStore, PutOutcome,
+    RemoteAnomaly, RemoteError, S3Config, S3ObjStore, SyncAnchor, WebDavConfig, WebDavObjStore,
 };
 use serde::{Deserialize, Serialize};
 use url::Url;
 use zeroize::Zeroizing;
 
 pub(crate) use recover::recover_from_remote;
-pub(crate) use sync::{pull_vault, push_and_collect_vault};
+pub(crate) use sync::{preflight_self_rollback, pull_vault, push_and_collect_vault};
 
 use crate::types::{MobileError, MobileRemoteConfig, MobileRemoteInfo, Result};
 
 const TEST_MEM_PREFIX: &str = "https://mem.deadbolt.test/";
 
-static MEM_STORES: OnceLock<Mutex<BTreeMap<String, MemObjStore>>> = OnceLock::new();
+static MEM_STORES: OnceLock<Mutex<BTreeMap<String, FaultyObjStore>>> = OnceLock::new();
 
-fn mem_registry() -> &'static Mutex<BTreeMap<String, MemObjStore>> {
+fn mem_registry() -> &'static Mutex<BTreeMap<String, FaultyObjStore>> {
     MEM_STORES.get_or_init(|| Mutex::new(BTreeMap::new()))
 }
 
@@ -37,6 +37,11 @@ fn mem_registry() -> &'static Mutex<BTreeMap<String, MemObjStore>> {
 /// for deterministic offline sync, pairing, and approval integration tests.
 #[doc(hidden)]
 pub fn register_mem_store(name: &str, store: MemObjStore) -> String {
+    register_faulty_store(name, FaultyObjStore::wrap(store))
+}
+
+#[doc(hidden)]
+pub fn register_faulty_store(name: &str, store: FaultyObjStore) -> String {
     let url = format!("{TEST_MEM_PREFIX}{}/", name.trim_matches('/'));
     mem_registry()
         .lock()
@@ -45,7 +50,7 @@ pub fn register_mem_store(name: &str, store: MemObjStore) -> String {
     url
 }
 
-fn lookup_mem_store(url: &str) -> Option<MemObjStore> {
+fn lookup_mem_store(url: &str) -> Option<FaultyObjStore> {
     if !url.starts_with(TEST_MEM_PREFIX) {
         return None;
     }
@@ -100,10 +105,101 @@ pub(crate) fn remote_err(err: RemoteError) -> MobileError {
     }
 }
 
-/// Checks that a LAN pairing HTTP URL targets a local/private IP literal only
-/// (never an arbitrary public internet host or credentialed URL).
+/// Whether `ip` is permitted for local/LAN QR pairing: ONLY explicit loopback
+/// (`127.0.0.0/8`, `::1`), RFC 1918 private LAN (`10.0.0.0/8`, `172.16.0.0/12`,
+/// `192.168.0.0/16`), or IPv6 ULA (`fc00::/7`).
+///
+/// Link-local (`169.254.0.0/16`, `fe80::/10` — cloud metadata `169.254.169.254`),
+/// CGNAT (`100.64.0.0/10`), IPv4-mapped/compatible IPv6 (`::ffff:...`),
+/// unspecified (`0.0.0.0`, `::`), multicast, broadcast, and public IPs are all
+/// rejected.
+pub fn is_allowed_lan_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            !v4.is_unspecified()
+                && !v4.is_link_local()
+                && !v4.is_multicast()
+                && !v4.is_broadcast()
+                && (v4.is_loopback() || v4.is_private())
+        }
+        IpAddr::V6(v6) => {
+            if v6.to_ipv4_mapped().is_some()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || v6.is_unicast_link_local()
+            {
+                return false;
+            }
+            // Reject deprecated IPv4-compatible IPv6 (`::a.b.c.d`, except `::1`).
+            if v6.segments()[..6] == [0, 0, 0, 0, 0, 0] && !v6.is_loopback() {
+                return false;
+            }
+            v6.is_loopback() || v6.is_unique_local()
+        }
+    }
+}
+
+/// Checks that a LAN pairing HTTP URL targets a canonical literal loopback or
+/// RFC 1918 / ULA IP with an explicit port — rejecting DNS names, alternate IP
+/// encodings (octal/hex/integer), IPv4-mapped IPv6, link-local metadata IPs,
+/// credentials, queries, and path traversal.
 pub fn validate_lan_pair_url(raw: &str) -> Result<Url> {
-    let url = Url::parse(raw).map_err(|e| MobileError::InvalidInput {
+    let trimmed = raw.trim();
+    let rest = trimmed
+        .strip_prefix("http://")
+        .or_else(|| trimmed.strip_prefix("https://"))
+        .ok_or_else(|| MobileError::InvalidInput {
+            message: "LAN pairing URL must start with http:// or https://".into(),
+        })?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') || authority.contains('%') {
+        return Err(MobileError::InvalidInput {
+            message: "LAN pairing URL must be a bare IP:PORT endpoint".into(),
+        });
+    }
+    let raw_ip: IpAddr = if let Some(after_bracket) = authority.strip_prefix('[') {
+        let (v6_str, port_part) =
+            after_bracket
+                .split_once(']')
+                .ok_or_else(|| MobileError::InvalidInput {
+                    message: "unclosed IPv6 bracket in LAN pairing URL".into(),
+                })?;
+        if !port_part
+            .strip_prefix(':')
+            .is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+        {
+            return Err(MobileError::InvalidInput {
+                message: "LAN pairing URL must include an explicit port".into(),
+            });
+        }
+        let v6: Ipv6Addr = v6_str.parse().map_err(|_| MobileError::InvalidInput {
+            message: "LAN pairing URL must target a canonical IPv6 literal".into(),
+        })?;
+        IpAddr::V6(v6)
+    } else {
+        let (v4_str, port_str) =
+            authority
+                .rsplit_once(':')
+                .ok_or_else(|| MobileError::InvalidInput {
+                    message: "LAN pairing URL must include an explicit port".into(),
+                })?;
+        if port_str.is_empty() || !port_str.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(MobileError::InvalidInput {
+                message: "LAN pairing URL has an invalid port".into(),
+            });
+        }
+        let v4: Ipv4Addr = v4_str.parse().map_err(|_| MobileError::InvalidInput {
+            message: "LAN pairing URL must target a canonical IPv4 literal".into(),
+        })?;
+        if v4.to_string() != v4_str {
+            return Err(MobileError::InvalidInput {
+                message: "non-canonical IPv4 literal in LAN pairing URL".into(),
+            });
+        }
+        IpAddr::V4(v4)
+    };
+
+    let url = Url::parse(trimmed).map_err(|e| MobileError::InvalidInput {
         message: format!("invalid LAN pairing URL: {e}"),
     })?;
     if !matches!(url.scheme(), "http" | "https")
@@ -111,34 +207,26 @@ pub fn validate_lan_pair_url(raw: &str) -> Result<Url> {
         || url.password().is_some()
         || url.query().is_some()
         || url.fragment().is_some()
+        || url.port().is_none_or(|p| p == 0)
+        || url.path() != "/"
+        || trimmed.contains("..")
     {
         return Err(MobileError::InvalidInput {
-            message: "LAN pairing URL must be a bare http(s) IP endpoint".into(),
+            message: "LAN pairing URL must be a bare http(s) IP:PORT endpoint".into(),
         });
     }
-    let ip: IpAddr = match url.host() {
+    let parsed_ip = match url.host() {
         Some(url::Host::Ipv4(v4)) => IpAddr::V4(v4),
         Some(url::Host::Ipv6(v6)) => IpAddr::V6(v6),
         _ => {
             return Err(MobileError::InvalidInput {
-                message: "LAN pairing URL must target a local IP literal".into(),
+                message: "LAN pairing URL must target a literal IP address".into(),
             });
         }
     };
-    let is_local = match ip {
-        IpAddr::V4(v4) => {
-            let octets = v4.octets();
-            v4.is_loopback()
-                || v4.is_private()
-                || v4.is_link_local()
-                // RFC 6598 CGNAT / Tailscale 100.64.0.0/10
-                || (octets[0] == 100 && (64..=127).contains(&octets[1]))
-        }
-        IpAddr::V6(v6) => v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local(),
-    };
-    if !is_local {
+    if parsed_ip != raw_ip || !is_allowed_lan_ip(parsed_ip) {
         return Err(MobileError::InvalidInput {
-            message: format!("refusing non-local LAN pairing IP {ip}"),
+            message: format!("refusing non-LAN or reserved pairing IP {parsed_ip}"),
         });
     }
     Ok(url)
@@ -147,7 +235,7 @@ pub fn validate_lan_pair_url(raw: &str) -> Result<Url> {
 pub enum RemoteBackend {
     S3(S3ObjStore),
     Dav(WebDavObjStore),
-    Mem(MemObjStore),
+    Mem(FaultyObjStore),
 }
 
 impl RemoteBackend {

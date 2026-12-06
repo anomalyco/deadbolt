@@ -23,6 +23,7 @@ use deadbolt_engine::{PackStore, VaultStore};
 use deadbolt_pack::local::{self, LocalState};
 use deadbolt_pack::{
     Blocks, DeviceRoot, FsBlocks, NoopAnchor, RollbackAnchor, RollbackToken, VaultDir, VaultReader,
+    names,
 };
 use zeroize::Zeroizing;
 
@@ -39,7 +40,49 @@ use crate::types::{MobileError, Result};
 const NO_VAULT: [u8; 32] = [0; 32];
 const DEVICE_DIR: &str = "device";
 const VAULTS_DIR: &str = "v";
-const BIOMETRIC_FILE: &str = "biometric.slot";
+const BIOMETRIC_PREFIX: &str = "biometric-";
+const BIOMETRIC_SUFFIX: &str = ".slot";
+const LEGACY_BIOMETRIC_FILE: &str = "biometric.slot";
+
+fn list_biometric_slots(blocks: &FsBlocks) -> Result<Vec<(u64, String)>> {
+    let mut slots: Vec<(u64, String)> = blocks
+        .list_prefix(BIOMETRIC_PREFIX)
+        .map_err(pack_err)?
+        .into_iter()
+        .filter_map(|name| {
+            let generation = names::parse_numbered(&name, BIOMETRIC_PREFIX, BIOMETRIC_SUFFIX)?;
+            Some((generation, name))
+        })
+        .collect();
+    match blocks.open_read(LEGACY_BIOMETRIC_FILE) {
+        Ok(_) => slots.push((0, LEGACY_BIOMETRIC_FILE.to_owned())),
+        Err(e) if e.is_not_found() => {}
+        Err(e) => return Err(pack_err(e)),
+    }
+    slots.sort_by_key(|(generation, _)| *generation);
+    Ok(slots)
+}
+
+fn read_newest_biometric_slot(blocks: &FsBlocks) -> Result<Option<Vec<u8>>> {
+    let slots = list_biometric_slots(blocks)?;
+    for (_, name) in slots.into_iter().rev() {
+        match blocks.read_all(&name) {
+            Ok(bytes) => return Ok(Some(bytes)),
+            Err(e) if e.is_not_found() => continue,
+            Err(e) => return Err(pack_err(e)),
+        }
+    }
+    Ok(None)
+}
+
+fn clear_all_biometric_slots(blocks: &FsBlocks) -> Result<bool> {
+    let slots = list_biometric_slots(blocks)?;
+    let mut deleted_any = false;
+    for (_, name) in slots {
+        deleted_any |= blocks.delete(&name).map_err(pack_err)?;
+    }
+    Ok(deleted_any)
+}
 const APPEND_UNCERTAIN_PREFIX: &str = "mobile-append-uncertain:";
 
 type MetaMap = BTreeMap<String, Zeroizing<Vec<u8>>>;
@@ -142,10 +185,9 @@ pub fn biometric_token_at(dir: &Path) -> Result<Option<Vec<u8>>> {
     if !is_initialized(dir) {
         return Err(MobileError::NotInitialized);
     }
-    match device_blocks(dir)?.read_all(BIOMETRIC_FILE) {
-        Ok(file) => Ok(Some(split_biometric(&file)?.0.to_vec())),
-        Err(e) if e.is_not_found() => Ok(None),
-        Err(e) => Err(pack_err(e)),
+    match read_newest_biometric_slot(&device_blocks(dir)?)? {
+        Some(file) => Ok(Some(split_biometric(&file)?.0.to_vec())),
+        None => Ok(None),
     }
 }
 
@@ -153,7 +195,7 @@ pub fn clear_biometric_at(dir: &Path) -> Result<bool> {
     if !is_initialized(dir) {
         return Err(MobileError::NotInitialized);
     }
-    device_blocks(dir)?.delete(BIOMETRIC_FILE).map_err(pack_err)
+    clear_all_biometric_slots(&device_blocks(dir)?)
 }
 
 fn anchor_name(vault: &VaultId) -> String {
@@ -284,11 +326,8 @@ impl MobileStore {
             .try_into()
             .map_err(|_| MobileError::InvalidBiometric)?;
         Self::open_with(dir, |device| {
-            let file = match device.blocks().read_all(BIOMETRIC_FILE) {
-                Ok(file) => file,
-                Err(e) if e.is_not_found() => return Err(MobileError::InvalidBiometric),
-                Err(e) => return Err(pack_err(e)),
-            };
+            let file = read_newest_biometric_slot(device.blocks())?
+                .ok_or(MobileError::InvalidBiometric)?;
             open_biometric_slot(&file, key)
         })
     }
@@ -366,33 +405,30 @@ impl MobileStore {
     pub fn enroll_biometric(&self, token: &[u8]) -> Result<SecretKey> {
         let (key, file) = seal_biometric_slot(&self.root, token)?;
         let inner = lock(&self.inner);
-        inner
-            .device
-            .blocks()
-            .delete(BIOMETRIC_FILE)
-            .map_err(pack_err)?;
-        inner
-            .device
-            .blocks()
-            .create_new(BIOMETRIC_FILE, &file)
-            .map_err(pack_err)?;
+        let blocks = inner.device.blocks();
+        let prev_slots = list_biometric_slots(blocks)?;
+        let next_gen = prev_slots
+            .last()
+            .and_then(|(g, _)| g.checked_add(1))
+            .unwrap_or(1);
+        let next_name = format!("{BIOMETRIC_PREFIX}{next_gen}{BIOMETRIC_SUFFIX}");
+        // Finding #13: Durably create & fsync the new slot BEFORE deleting older slots.
+        blocks.create_new(&next_name, &file).map_err(pack_err)?;
+        for (_, old_name) in prev_slots {
+            drop(blocks.delete(&old_name));
+        }
         Ok(key)
     }
 
     pub fn biometric_token(&self) -> Result<Option<Vec<u8>>> {
-        match lock(&self.inner).device.blocks().read_all(BIOMETRIC_FILE) {
-            Ok(file) => Ok(Some(split_biometric(&file)?.0.to_vec())),
-            Err(e) if e.is_not_found() => Ok(None),
-            Err(e) => Err(pack_err(e)),
+        match read_newest_biometric_slot(lock(&self.inner).device.blocks())? {
+            Some(file) => Ok(Some(split_biometric(&file)?.0.to_vec())),
+            None => Ok(None),
         }
     }
 
     pub fn clear_biometric(&self) -> Result<bool> {
-        lock(&self.inner)
-            .device
-            .blocks()
-            .delete(BIOMETRIC_FILE)
-            .map_err(pack_err)
+        clear_all_biometric_slots(lock(&self.inner).device.blocks())
     }
 
     fn device_root(&self) -> DeviceRoot {

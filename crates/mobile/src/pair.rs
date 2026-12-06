@@ -4,38 +4,38 @@
 //! inviter) so wire envelopes, domain-separated AEAD tags, single-use `.j`
 //! burn semantics, and v2 recovery-lineage verification exist in one place.
 
-use std::time::{Duration, Instant};
+mod join;
+
+pub use self::join::{accept_invite, inspect_invite};
+use std::time::Duration;
 
 use data_encoding::BASE64URL_NOPAD;
 use deadbolt_core::approve::{new_request_id, request_unix_ms, sanitize_untrusted_text};
 use deadbolt_core::v2::{
-    DeviceKeys, EpochGraph, EpochKeyring, Frame, FrameId, FrameKind, FraudProof, JoinConsent,
-    KemPublic, NONCE_LEN, NetPublic, aead_open, aead_seal, padme_pad, padme_unpad,
-    sign_join_consent,
+    DeviceKeys, Frame, FrameKind, JoinConsent, KemPublic, NONCE_LEN, NetPublic, aead_open,
+    aead_seal, padme_pad, padme_unpad,
 };
 use deadbolt_core::{DeviceId, Signature, Vault, VaultId, valid_name};
-use deadbolt_engine::Engine;
 use deadbolt_remote::path::area_prefix;
-use deadbolt_remote::{Area, ByteRange, ObjStore, PutOutcome, SyncAnchor};
+use deadbolt_remote::{Area, ByteRange, ObjStore, PutOutcome};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use crate::remote::{
-    RemoteBackend, SavedRemote, remote_err, save_anchor, save_saved, validate_lan_pair_url,
-};
-use crate::store::open_sealed_pack;
-use crate::types::{MobileError, MobilePairPreview, MobileRemoteConfig, Result};
+use crate::remote::{RemoteBackend, remote_err, validate_lan_pair_url};
+use crate::types::{MobileError, MobileRemoteConfig, Result};
 
 pub const QR_PREFIX: &str = "dbjoin1:";
 pub const INVITE_VERSION: u8 = 1;
 pub const INVITE_TTL_SECS: u64 = 300;
 const INVITE_GC_TTL_MS: u64 = 600_000;
-const OFFER_TAG: &[u8] = b"deadbolt/v2 qr pair offer\0";
-const JOIN_TAG: &[u8] = b"deadbolt/v2 qr pair join\0";
-const WELCOME_TAG: &[u8] = b"deadbolt/v2 qr pair welcome\0";
-const MAX_OFFER_BYTES: u64 = 2 * 1024 * 1024;
+pub(super) const MAX_JOINER_EXCHANGE_SECS: u64 = 60;
+const CLEANUP_BUDGET: Duration = Duration::from_secs(3);
+pub(super) const OFFER_TAG: &[u8] = b"deadbolt/v2 qr pair offer\0";
+pub(super) const JOIN_TAG: &[u8] = b"deadbolt/v2 qr pair join\0";
+pub(super) const WELCOME_TAG: &[u8] = b"deadbolt/v2 qr pair welcome\0";
+pub(super) const MAX_OFFER_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_JOIN_BYTES: u64 = 32 * 1024;
-const MAX_WELCOME_BYTES: u64 = 64 * 1024 * 1024;
+pub(super) const MAX_WELCOME_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "kebab-case")]
@@ -62,7 +62,7 @@ struct WireInvite {
     v: u8,
     vault: String,
     id: String,
-    key: String,
+    key: Zeroizing<String>,
     exp: u64,
     t: PairTransport,
 }
@@ -108,7 +108,7 @@ impl QrInvite {
             vault,
             invite_id,
             key,
-            expires_unix: now_unix.saturating_add(ttl_secs.clamp(15, INVITE_TTL_SECS)),
+            expires_unix: now_unix.saturating_add(ttl_secs.clamp(5, INVITE_TTL_SECS)),
             transport,
         })
     }
@@ -122,12 +122,12 @@ impl QrInvite {
         hex[..8].to_string()
     }
 
-    pub fn encode(&self) -> Result<String> {
+    pub fn encode(&self) -> Result<Zeroizing<String>> {
         let wire = WireInvite {
             v: INVITE_VERSION,
             vault: self.vault.to_string(),
             id: deadbolt_core::hex(&self.invite_id),
-            key: BASE64URL_NOPAD.encode(self.key.as_ref()),
+            key: Zeroizing::new(BASE64URL_NOPAD.encode(self.key.as_ref())),
             exp: self.expires_unix,
             t: self.transport.clone(),
         };
@@ -137,7 +137,8 @@ impl QrInvite {
                     message: e.to_string(),
                 })?,
             );
-        Ok(format!("{QR_PREFIX}{}", BASE64URL_NOPAD.encode(&json)))
+        let encoded_b64 = Zeroizing::new(BASE64URL_NOPAD.encode(&json));
+        Ok(Zeroizing::new(format!("{QR_PREFIX}{}", *encoded_b64)))
     }
 
     pub fn decode(raw: &str) -> Result<Self> {
@@ -321,7 +322,11 @@ fn envelope_aad(tag: &[u8], invite: &QrInvite) -> Vec<u8> {
     [tag, invite.vault.as_bytes(), &invite.invite_id].concat()
 }
 
-fn seal_envelope<T: Serialize>(tag: &[u8], invite: &QrInvite, value: &T) -> Result<Vec<u8>> {
+pub(super) fn seal_envelope<T: Serialize>(
+    tag: &[u8],
+    invite: &QrInvite,
+    value: &T,
+) -> Result<Vec<u8>> {
     let json =
         Zeroizing::new(
             serde_json::to_vec(value).map_err(|e| MobileError::InvalidInput {
@@ -353,9 +358,11 @@ fn open_envelope<T: serde::de::DeserializeOwned>(
         message: "invalid pairing nonce".into(),
     })?;
     let aad = envelope_aad(tag, invite);
-    let padded = aead_open(&invite.key, nonce, &aad, ct).map_err(|_| MobileError::Forbidden {
-        message: "pairing envelope failed authentication (wrong or tampered QR code)".into(),
-    })?;
+    let padded = Zeroizing::new(aead_open(&invite.key, nonce, &aad, ct).map_err(|_| {
+        MobileError::Forbidden {
+            message: "pairing envelope failed authentication (wrong or tampered QR code)".into(),
+        }
+    })?);
     let json = padme_unpad(&padded).map_err(|_| MobileError::Corrupt {
         message: "invalid pairing padding".into(),
     })?;
@@ -364,10 +371,11 @@ fn open_envelope<T: serde::de::DeserializeOwned>(
     })
 }
 
-/// Verifies that `offer`'s `member_frames` chain back to a valid `class = 0`
-/// recovery root for `invite.vault` and currently authorize `offer.inviter`
-/// as an active member — without touching disk!
-fn verify_offer_lineage(invite: &QrInvite, offer: &PairOffer, now_unix: u64) -> Result<DeviceId> {
+pub(super) fn verify_offer_lineage(
+    invite: &QrInvite,
+    offer: &PairOffer,
+    now_unix: u64,
+) -> Result<DeviceId> {
     if offer.v != INVITE_VERSION || offer.vault != invite.vault.to_string() {
         return Err(MobileError::Forbidden {
             message: "pairing offer does not match the QR vault".into(),
@@ -468,7 +476,23 @@ pub async fn cleanup_invite(store: &impl ObjStore, invite: &QrInvite) {
         invite.join_path(),
         invite.welcome_path(),
     ] {
-        drop(store.delete(&path).await);
+        drop(tokio::time::timeout(CLEANUP_BUDGET, store.delete(&path)).await);
+    }
+}
+
+pub(super) async fn cleanup_joiner_objects(store: &impl ObjStore, invite: &QrInvite) {
+    let paths: &[String] = if invite.transport.is_lan() {
+        // LAN HTTP server only exposes `DELETE` on `.w` and permanently burns `.j` in memory.
+        &[invite.welcome_path()]
+    } else {
+        &[
+            invite.offer_path(),
+            invite.join_path(),
+            invite.welcome_path(),
+        ]
+    };
+    for path in paths {
+        drop(tokio::time::timeout(CLEANUP_BUDGET, store.delete(path)).await);
     }
 }
 
@@ -495,235 +519,4 @@ pub(crate) async fn gc_expired_invites(store: &impl ObjStore, vault: VaultId, no
             drop(store.delete(&name).await);
         }
     }
-}
-
-async fn fetch_verified_offer(
-    store: &impl ObjStore,
-    invite: &QrInvite,
-    now_unix: u64,
-) -> Result<(PairOffer, DeviceId)> {
-    invite.check_live(now_unix)?;
-    let bytes = store
-        .get(
-            &invite.offer_path(),
-            Some(ByteRange::new(0, MAX_OFFER_BYTES)),
-        )
-        .await
-        .map_err(remote_err)?
-        .ok_or_else(|| MobileError::NotFound {
-            message: "pairing invite not found or already completed".into(),
-        })?;
-    let offer: PairOffer = open_envelope(OFFER_TAG, invite, &bytes)?;
-    let inviter = verify_offer_lineage(invite, &offer, now_unix)?;
-    Ok((offer, inviter))
-}
-
-/// Inspects a `dbjoin1:` QR invite, verifying TTL, AEAD authenticity, and the
-/// inviter's membership lineage back to the `class = 0` recovery root without
-/// writing anything to disk or transmitting this device's keys.
-pub async fn inspect_invite(qr_payload: &str, now_unix: u64) -> Result<MobilePairPreview> {
-    let invite = QrInvite::decode(qr_payload)?;
-    invite.check_live(now_unix)?;
-    let store = invite.transport.open_store()?;
-    let (offer, inviter) = fetch_verified_offer(&store, &invite, now_unix).await?;
-    let inviter_name = sanitize_untrusted_text(&offer.inviter_name, 64);
-    Ok(MobilePairPreview {
-        vault_id: invite.vault.to_string(),
-        vault_name: offer.vault_name,
-        inviter_device_id: inviter.to_string(),
-        inviter_name: if inviter_name.is_empty() {
-            inviter.to_string()[..8].to_string()
-        } else {
-            inviter_name
-        },
-        fingerprint: invite.fingerprint(),
-        expires_unix: invite.expires_unix.min(offer.expires_unix),
-        is_lan_transport: invite.transport.is_lan(),
-    })
-}
-
-/// Completes a `dbjoin1:` QR join: verifies inviter lineage, posts single-use
-/// `PairJoin` (`create_only = true`), awaits `PairWelcome`, validates the full
-/// v2 `Vault` and `EpochGraph` keyring in memory, and only THEN persists to disk.
-pub async fn accept_invite(
-    engine: &mut Engine,
-    qr_payload: &str,
-    now_unix: u64,
-) -> Result<VaultId> {
-    let invite = QrInvite::decode(qr_payload)?;
-    invite.check_live(now_unix)?;
-    engine
-        .available(invite.vault)
-        .map_err(MobileError::from_anyhow)?;
-    if engine.contains_vault(&invite.vault) {
-        return Err(MobileError::Conflict {
-            message: "this device already holds that vault".into(),
-        });
-    }
-
-    let store = invite.transport.open_store()?;
-    let (offer, inviter) = fetch_verified_offer(&store, &invite, now_unix).await?;
-
-    let keys = engine.keys();
-    let consent = sign_join_consent(&keys, &invite.vault, &inviter);
-    let join = PairJoin {
-        v: INVITE_VERSION,
-        device: keys.device_id().to_string(),
-        device_name: engine.meta.device_name.clone(),
-        kem: deadbolt_core::hex(keys.kem_public().as_bytes()),
-        net: deadbolt_core::hex(keys.net_public().as_bytes()),
-        consent: deadbolt_core::hex(consent.consent.as_bytes()),
-        net_proof: deadbolt_core::hex(consent.net_proof.as_bytes()),
-    };
-    let sealed_join = seal_envelope(JOIN_TAG, &invite, &join)?;
-    match store
-        .put(&invite.join_path(), &sealed_join, true)
-        .await
-        .map_err(remote_err)?
-    {
-        PutOutcome::Created => {}
-        PutOutcome::AlreadyExists => {
-            return Err(MobileError::Conflict {
-                message: "this pairing QR code was already used; run `deadbolt pair --qr` again"
-                    .into(),
-            });
-        }
-    }
-
-    let wait_secs = invite.expires_unix.saturating_sub(now_unix).clamp(2, 45);
-    let deadline = Instant::now() + Duration::from_secs(wait_secs);
-    let welcome_bytes = loop {
-        if let Some(bytes) = store
-            .get(
-                &invite.welcome_path(),
-                Some(ByteRange::new(0, MAX_WELCOME_BYTES)),
-            )
-            .await
-            .map_err(remote_err)?
-        {
-            break bytes;
-        }
-        if Instant::now() >= deadline {
-            return Err(MobileError::Expired {
-                message: "timed out waiting for inviter welcome".into(),
-            });
-        }
-        tokio::time::sleep(Duration::from_millis(150)).await;
-    };
-
-    let welcome: PairWelcome = open_envelope(WELCOME_TAG, &invite, &welcome_bytes)?;
-    if welcome.v != INVITE_VERSION || welcome.vault != invite.vault.to_string() {
-        return Err(MobileError::Forbidden {
-            message: "welcome envelope does not match offered vault".into(),
-        });
-    }
-
-    let mut frames = Vec::with_capacity(welcome.frames.len());
-    for raw in &welcome.frames {
-        frames.push(Frame::decode(raw).map_err(|e| MobileError::Corrupt {
-            message: format!("invalid frame in welcome: {e}"),
-        })?);
-    }
-    let mut proofs = Vec::with_capacity(welcome.proofs.len());
-    for raw in &welcome.proofs {
-        proofs.push(FraudProof::decode(raw).map_err(|e| MobileError::Corrupt {
-            message: format!("invalid fraud proof in welcome: {e}"),
-        })?);
-    }
-
-    // Full in-memory lineage, membership, and epoch keyring verification BEFORE any disk write!
-    let mut vault = Vault::open(&keys, frames).map_err(|e| MobileError::Forbidden {
-        message: format!("welcome vault failed verification: {e}"),
-    })?;
-    vault.add_proofs(proofs.iter().cloned());
-    if vault.id() != invite.vault
-        || vault.recovery_root().is_none()
-        || !vault.is_member(&keys.device_id())
-        || !vault.is_member(&inviter)
-    {
-        return Err(MobileError::Forbidden {
-            message: "welcome does not admit this device under a valid inviter lineage".into(),
-        });
-    }
-    let graph = EpochGraph::build(vault.id(), vault.frames(), vault.membership());
-    let mut keyring = EpochKeyring::new();
-    let kr_report = graph.unlock(&keys.device_id(), keys.kem_key(), &mut keyring);
-    if keyring.is_empty() || !kr_report.bad_epochs().is_empty() {
-        return Err(MobileError::Forbidden {
-            message: "welcome did not wrap readable epoch keys to this device".into(),
-        });
-    }
-
-    let verified_base = match &welcome.base_pack {
-        Some((ckpt_hex, sealed)) => {
-            let ckpt_bytes: [u8; 32] =
-                deadbolt_engine::unhex(ckpt_hex).map_err(|_| MobileError::Corrupt {
-                    message: "invalid base checkpoint id in welcome".into(),
-                })?;
-            let ckpt_id = FrameId::from_bytes(ckpt_bytes);
-            let pack = open_sealed_pack(sealed, invite.vault, &|e| vault.epoch_key(e).cloned())?;
-            if !vault.adopt_base(ckpt_id, pack.clone(), sealed) {
-                return Err(MobileError::Forbidden {
-                    message: "welcome base pack does not match an undisputed checkpoint".into(),
-                });
-            }
-            let (f, _) = vault
-                .checkpoints()
-                .find(|(f, _)| f.id == ckpt_id)
-                .ok_or_else(|| MobileError::Corrupt {
-                    message: "missing checkpoint header for base pack".into(),
-                })?;
-            let key = vault
-                .epoch_key(&f.epoch)
-                .cloned()
-                .ok_or_else(|| MobileError::Corrupt {
-                    message: "missing epoch key for base pack".into(),
-                })?;
-            let site = deadbolt_core::PackSite {
-                vault: invite.vault,
-                author: f.author,
-                seq: f.seq,
-                epoch: f.epoch,
-                key,
-            };
-            Some((pack, sealed.clone(), site))
-        }
-        None => None,
-    };
-
-    // Persist to disk ONLY after every cryptographic & lineage check succeeded!
-    if let Some((pack, sealed, site)) = &verified_base {
-        deadbolt_engine::store::install_or_reseal(engine.store(), invite.vault, pack, sealed, site)
-            .map_err(MobileError::from_anyhow)?;
-    }
-    engine.add_vault(vault).map_err(MobileError::from_anyhow)?;
-    if !proofs.is_empty() {
-        drop(engine.save_proofs(&invite.vault));
-    }
-    engine.learn(
-        &inviter,
-        Some(&offer.inviter_name),
-        None,
-        Default::default(),
-    );
-    drop(engine.save_peers());
-
-    let remote_cfg = welcome.remote.or(match &invite.transport {
-        PairTransport::Remote { config } => Some(config.clone()),
-        PairTransport::LanHttp { .. } => None,
-    });
-    if let Some(cfg) = remote_cfg {
-        save_saved(
-            engine.store(),
-            &invite.vault,
-            Some(&SavedRemote {
-                remote: cfg,
-                last_sync: None,
-            }),
-        )?;
-        save_anchor(engine.store(), &invite.vault, &SyncAnchor::default())?;
-    }
-
-    cleanup_invite(&store, &invite).await;
-    Ok(invite.vault)
 }

@@ -2,7 +2,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use crate::{KdfParams, MobileFieldInput, MobileRemoteConfig, MobileSession};
-use deadbolt_remote::MemObjStore;
+use deadbolt_remote::{FaultyObjStore, MemObjStore};
 
 mod approve;
 mod lifecycle;
@@ -27,6 +27,19 @@ pub(crate) fn field(name: &str, value: &str) -> MobileFieldInput {
 pub(crate) fn mem_remote(label: &str) -> (MemObjStore, MobileRemoteConfig) {
     let store = MemObjStore::new();
     let url = crate::remote::register_mem_store(label, store.clone());
+    (
+        store,
+        MobileRemoteConfig::Webdav {
+            url,
+            username: None,
+            password: None,
+        },
+    )
+}
+
+pub(crate) fn faulty_remote(label: &str) -> (FaultyObjStore, MobileRemoteConfig) {
+    let store = FaultyObjStore::new();
+    let url = crate::remote::register_faulty_store(label, store.clone());
     (
         store,
         MobileRemoteConfig::Webdav {

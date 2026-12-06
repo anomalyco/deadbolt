@@ -31,6 +31,7 @@ deadbolt-remote = { path = "../remote" }
 # Linked with default-features = false so ViewerHandle's UniFFI symbols never collide.
 deadbolt-viewer = { path = "../viewer", default-features = false }
 getrandom = { workspace = true }
+p256 = { workspace = true, features = ["ecdsa", "pkcs8"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
@@ -40,6 +41,5 @@ url = { workspace = true }
 zeroize = { workspace = true, features = ["serde"] }
 
 [dev-dependencies]
-p256 = { workspace = true, features = ["ecdsa", "pkcs8"] }
 sha2 = { workspace = true }
 tempfile = { workspace = true }

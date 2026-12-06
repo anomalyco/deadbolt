@@ -149,7 +149,9 @@ pub struct MobileField {
 
 impl fmt::Debug for MobileField {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let shown = if matches!(self.kind.as_str(), "secret" | "otp" | "file") {
+        let shown = if matches!(self.kind.as_str(), "secret" | "otp" | "file")
+            || self.name == "private-key"
+        {
             "<redacted>"
         } else {
             self.value.as_str()
@@ -193,6 +195,26 @@ pub struct MobileItemSummary {
     pub favorite: bool,
     pub tags: Vec<String>,
     pub deleted_at: Option<u64>,
+    pub has_totp: bool,
+    pub unconfirmed: bool,
+    pub rp_unknown: bool,
+}
+
+/// Public-only AutoFill identity metadata for `ASCredentialIdentityStore`
+/// (never carries passwords, TOTP secrets, or passkey private keys).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct MobileAutofillIdentity {
+    pub vault_id: String,
+    pub item_id: String,
+    pub kind: String,
+    pub title: String,
+    pub username: Option<String>,
+    pub urls: Vec<String>,
+    pub has_totp: bool,
+    pub rp_id: Option<String>,
+    pub credential_id: Option<Vec<u8>>,
+    pub user_handle: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

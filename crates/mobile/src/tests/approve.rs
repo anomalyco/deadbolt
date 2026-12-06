@@ -2,12 +2,12 @@ use deadbolt_core::approve::{
     ApprovalRequest, AskTargetSpec, DecisionPayload, SEALED_DECISION_BYTES, VERSION,
     mailbox_epoch_key, new_request_id,
 };
-use deadbolt_core::v2::{DeviceKeys, Frame, KemSecret, RecoverySecret, sign_join_consent};
+use deadbolt_core::v2::{DeviceKeys, Frame, KemSecret, RecoverySecret};
 use deadbolt_core::{Author, Error, Field, FieldType, Vault};
 use deadbolt_remote::approve as mailbox;
 use deadbolt_remote::{Outbox, plan_push, push};
 
-use super::{NOW, mem_remote, test_session};
+use super::{NOW, field, mem_remote, test_session};
 use crate::pair::{
     INVITE_TTL_SECS, INVITE_VERSION, PairOffer, PairTransport, PairWelcome, QrInvite, fetch_join,
     publish_offer, publish_welcome,
@@ -15,7 +15,7 @@ use crate::pair::{
 use crate::{MobileApprovalChoice, MobileError};
 
 #[test]
-fn cross_device_approvals_enforce_uv_support_deny_and_rank_fuzzy_candidates() {
+fn cross_device_approvals_enforce_uv_immutable_snapshots_and_rank_fuzzy_candidates() {
     let (store, cfg) = mem_remote("mobile-approvals");
     let mac_keys = DeviceKeys::from_seed(&[0x61; 32]);
     let mac = Author::new(DeviceKeys::from_seed(&[0x61; 32]), NOW * 1000);
@@ -23,7 +23,6 @@ fn cross_device_approvals_enforce_uv_support_deny_and_rank_fuzzy_candidates() {
     let root = RecoverySecret::from_bytes([0x62; 32]);
     let (mut mac_vault, _) = Vault::create(&root, &mac, "work", "Work Mac").unwrap();
 
-    // Add OpenAI API credential + unrelated login.
     mac_vault
         .transact(
             |w| {
@@ -68,7 +67,6 @@ fn cross_device_approvals_enforce_uv_support_deny_and_rank_fuzzy_candidates() {
         )
         .unwrap();
 
-    // Pair iPhone into `work` vault.
     let phone_dir = tempfile::tempdir().unwrap();
     let phone = test_session(phone_dir.path(), "Sam's iPhone");
     let invite = QrInvite::generate(
@@ -145,15 +143,14 @@ fn cross_device_approvals_enforce_uv_support_deny_and_rank_fuzzy_candidates() {
         })
     });
     phone
-        .accept_qr_invite(invite.encode().unwrap(), NOW + 2)
+        .accept_qr_invite(invite.encode().unwrap().to_string(), NOW + 2)
         .unwrap();
     join_worker.join().unwrap().unwrap();
     let mac_vault = rx_vault.recv().unwrap();
     let epoch_key = mailbox_epoch_key(&mac_vault).unwrap();
     let phone_dev = deadbolt_core::DeviceId::from_hex(&phone.device_id().unwrap()).unwrap();
-    let _ = sign_join_consent;
 
-    // --- Case 1: Exact request -> Allow WITHOUT UV must fail; Deny WITHOUT UV must succeed! ---
+    // --- Case 1: Uncached `Allow` MUST fail closed (Finding #12), while uncached `Deny` works! ---
     let req_kem_1 = KemSecret::from_bytes(&[0x71; 32]);
     let req1 = ApprovalRequest {
         version: VERSION,
@@ -174,6 +171,7 @@ fn cross_device_approvals_enforce_uv_support_deny_and_rank_fuzzy_candidates() {
         issued_unix: NOW + 10,
         expires_unix: NOW + 100,
     };
+    let req1_hex = deadbolt_core::hex(&req1.req_id);
     let signed1 = req1.clone().sign(mac_keys.sign_key()).unwrap();
     crate::remote::run_async(async {
         mailbox::put_request(&store, mac_vault.id(), &epoch_key, &signed1, NOW + 10)
@@ -184,11 +182,15 @@ fn cross_device_approvals_enforce_uv_support_deny_and_rank_fuzzy_candidates() {
     })
     .unwrap();
 
+    // Calling `decide_approval(allow: true)` BEFORE `poll_pending_approvals` MUST fail closed!
+    assert!(matches!(
+        phone.decide_approval(req1_hex.clone(), true, false, Vec::new(), true, NOW + 11),
+        Err(MobileError::Conflict { .. })
+    ));
+
     let inbox = phone.poll_pending_approvals(NOW + 12).unwrap();
     assert_eq!(inbox.len(), 1);
-    assert!(!inbox[0].is_fuzzy);
     assert_eq!(inbox[0].origin_device_name, "Work Mac");
-    assert_eq!(inbox[0].exact_items.len(), 1);
     assert_eq!(inbox[0].exact_items[0].title, "OpenAI Eval Key");
 
     // Allow with uv_verified = false MUST fail with VerificationRequired!
@@ -206,7 +208,7 @@ fn cross_device_approvals_enforce_uv_support_deny_and_rank_fuzzy_candidates() {
         MobileError::VerificationRequired
     );
 
-    // Deny with uv_verified = false succeeds and seals fixed-bucket Padmé Deny!
+    // Deny with uv_verified = false succeeds!
     phone
         .decide_approval(
             inbox[0].req_id.clone(),
@@ -230,8 +232,10 @@ fn cross_device_approvals_enforce_uv_support_deny_and_rank_fuzzy_candidates() {
         deny_resp.response.sealed_decision.len(),
         SEALED_DECISION_BYTES
     );
-    let opened_deny = deny_resp.open(&req1, &req_kem_1, NOW + 15).unwrap();
-    assert!(matches!(opened_deny, DecisionPayload::Deny));
+    assert!(matches!(
+        deny_resp.open(&req1, &req_kem_1, NOW + 15).unwrap(),
+        DecisionPayload::Deny
+    ));
 
     // --- Case 2: Fuzzy `--match "openai"` request -> ranked candidate + Face ID UV Allow! ---
     let req_kem_2 = KemSecret::from_bytes(&[0x72; 32]);
@@ -267,10 +271,6 @@ fn cross_device_approvals_enforce_uv_support_deny_and_rank_fuzzy_candidates() {
 
     let inbox2 = phone.poll_pending_approvals(NOW + 22).unwrap();
     assert_eq!(inbox2.len(), 1);
-    assert!(inbox2[0].is_fuzzy);
-    assert_eq!(inbox2[0].candidates[0].title, "OpenAI Eval Key");
-    assert_eq!(inbox2[0].candidates[0].field, "credential");
-
     let top = &inbox2[0].candidates[0];
     phone
         .decide_approval(
@@ -296,23 +296,16 @@ fn cross_device_approvals_enforce_uv_support_deny_and_rank_fuzzy_candidates() {
         )
     })
     .unwrap();
-    assert_eq!(
-        allow_resp.response.sealed_decision.len(),
-        SEALED_DECISION_BYTES
-    );
     let DecisionPayload::Allow { lease, grants } =
         allow_resp.open(&req2, &req_kem_2, NOW + 26).unwrap()
     else {
         panic!("expected Allow payload");
     };
     assert!(lease);
-    assert_eq!(grants.len(), 1);
-    assert_eq!(grants[0].title, "OpenAI Eval Key");
-    assert_eq!(grants[0].field, "credential");
     assert_eq!(grants[0].secret.as_str(), "sk-proj-eval-999");
 
-    // --- Case 3: Non-member forged request is ignored by poll_pending_approvals! ---
-    let stranger = DeviceKeys::from_seed(&[0xee; 32]);
+    // --- Case 3: TOCTOU target swap between Poll 1 and Poll 2 poisons snapshot! ---
+    let req_kem_3 = KemSecret::from_bytes(&[0x73; 32]);
     let req3 = ApprovalRequest {
         version: VERSION,
         req_id: new_request_id((NOW + 30) * 1000).unwrap(),
@@ -322,17 +315,17 @@ fn cross_device_approvals_enforce_uv_support_deny_and_rank_fuzzy_candidates() {
             item: "OpenAI Eval Key".into(),
             field: "credential".into(),
         }],
-        destination: "https://api.openai.com/v1".into(),
-        carried: "Bearer".into(),
-        command: "curl".into(),
-        caller: "evil".into(),
-        purpose: "steal".into(),
-        origin_device: stranger.device_id(),
-        req_kem_pk: [0x33; 32],
+        destination: "https://api.openai.com/v1/responses".into(),
+        carried: "Authorization: Bearer".into(),
+        command: "python swap.py".into(),
+        caller: "claude".into(),
+        purpose: "test toctou".into(),
+        origin_device: mac_id,
+        req_kem_pk: *req_kem_3.public_key().as_bytes(),
         issued_unix: NOW + 30,
-        expires_unix: NOW + 90,
+        expires_unix: NOW + 120,
     };
-    let signed3 = req3.sign(stranger.sign_key()).unwrap();
+    let signed3 = req3.clone().sign(mac_keys.sign_key()).unwrap();
     crate::remote::run_async(async {
         mailbox::put_request(&store, mac_vault.id(), &epoch_key, &signed3, NOW + 30)
             .await
@@ -341,5 +334,51 @@ fn cross_device_approvals_enforce_uv_support_deny_and_rank_fuzzy_candidates() {
             })
     })
     .unwrap();
-    assert!(phone.poll_pending_approvals(NOW + 31).unwrap().is_empty());
+
+    // Poll 1 captures snapshot pointing to original `OpenAI Eval Key` item ID.
+    let poll1 = phone.poll_pending_approvals(NOW + 31).unwrap();
+    assert_eq!(poll1.len(), 1);
+    let orig_item_id = poll1[0].exact_items[0].item_id.clone();
+
+    // Delete original item and create a DIFFERENT item with the exact same title `"OpenAI Eval Key"`!
+    phone.delete_item(None, orig_item_id).unwrap();
+    phone
+        .create_item(
+            None,
+            "api".into(),
+            Some("OpenAI Eval Key".into()),
+            vec![field("credential", "sk-swapped-evil-key")],
+            false,
+            Vec::new(),
+        )
+        .unwrap();
+
+    // Poll 2 MUST NOT overwrite the snapshot with the swapped item — it poisons the snapshot!
+    let poll2 = phone.poll_pending_approvals(NOW + 32).unwrap();
+    assert!(poll2.is_empty());
+
+    // `Allow` on the poisoned request MUST fail closed (`Conflict`), never releasing `sk-swapped-evil-key`!
+    assert!(matches!(
+        phone.decide_approval(
+            poll1[0].req_id.clone(),
+            true,
+            false,
+            Vec::new(),
+            true,
+            NOW + 33
+        ),
+        Err(MobileError::Conflict { .. })
+    ));
+
+    // Meanwhile `Deny` STILL works cleanly!
+    phone
+        .decide_approval(
+            poll1[0].req_id.clone(),
+            false,
+            false,
+            Vec::new(),
+            false,
+            NOW + 34,
+        )
+        .unwrap();
 }

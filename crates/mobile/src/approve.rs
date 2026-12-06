@@ -19,19 +19,25 @@ use crate::types::{
     MobileApprovalCandidate, MobileApprovalChoice, MobileError, MobilePendingApproval, Result,
 };
 
-const MAX_CACHED_APPROVALS: usize = 32;
+const MAX_CACHED_APPROVALS: usize = 256;
+
+pub(crate) type ApprovalCacheKey = (VaultId, [u8; 16]);
 
 #[derive(Clone)]
 pub(crate) struct CachedApproval {
     pub vault: VaultId,
     pub signed: SignedRequest,
-    /// Snapshot of exact `(vault, item_id, field)` targets shown to the user,
-    /// checked again at `decide_approval` time to prevent TOCTOU swaps.
+    /// Immutable snapshot of exact `(vault, item_id, field)` targets shown on
+    /// first presentation; never overwritten on subsequent polls.
     pub expected_exact: Option<Vec<(VaultId, ItemId, String)>>,
+    pub exact_items: Vec<MobileApprovalCandidate>,
     pub offered_candidates: Vec<MobileApprovalCandidate>,
+    /// Set if a later poll observed that the vault's live targets diverged from
+    /// what was first presented to the user (`Allow` fails closed).
+    pub poisoned: bool,
 }
 
-fn find_item_in_vault<'a>(vault: &'a Vault, items: &'a [Item], query: &str) -> Option<&'a Item> {
+fn find_item_in_vault<'a>(items: &'a [Item], query: &str) -> Option<&'a Item> {
     let trimmed = query.trim();
     if let Some(id) = ItemId::from_hex(&trimmed.to_ascii_lowercase()) {
         return items.iter().find(|i| i.id == id);
@@ -53,7 +59,6 @@ fn find_item_in_vault<'a>(vault: &'a Vault, items: &'a [Item], query: &str) -> O
             return Some(*one);
         }
     }
-    let _ = vault;
     None
 }
 
@@ -131,7 +136,7 @@ fn resolve_exact_specs(
                 .into_iter()
                 .filter(|i| !i.deleted)
                 .collect();
-            if let Some(found) = find_item_in_vault(v, &live, item)
+            if let Some(found) = find_item_in_vault(&live, item)
                 && let Ok(secret) = secret_for_field(found, field, now_unix)
             {
                 matches.push((
@@ -306,7 +311,7 @@ fn shared_vaults_for(
 
 pub(crate) async fn poll_pending(
     engine: &Engine,
-    cache: &mut BTreeMap<String, CachedApproval>,
+    cache: &mut BTreeMap<ApprovalCacheKey, CachedApproval>,
     now_unix: u64,
 ) -> Result<Vec<MobilePendingApproval>> {
     cache.retain(|_, c| c.signed.request.expires_unix > now_unix);
@@ -348,10 +353,10 @@ pub(crate) async fn poll_pending(
             if shared.is_empty() {
                 continue;
             }
-            // Skip requests this device has already answered.
             if let Ok(responders) = mailbox::list_responses(&remote, vid, req.req_id).await
                 && responders.contains(&me)
             {
+                cache.remove(&(vid, req.req_id));
                 continue;
             }
             let Ok(dests) = parse_destinations(&req.destination) else {
@@ -367,22 +372,70 @@ pub(crate) async fn poll_pending(
                 .specs
                 .iter()
                 .all(|s| matches!(s, AskTargetSpec::Fuzzy { .. }));
-            let (expected_exact, exact_items, candidates) = if is_fuzzy {
+            let (live_exact, live_shown, live_cands) = if is_fuzzy {
                 if req.specs.len() != 1 {
                     continue;
                 }
                 let Ok(cands) = rank_fuzzy_in_shared(engine, &shared, &req.specs[0]) else {
+                    if let Some(existing) = cache.get_mut(&(vid, req.req_id)) {
+                        existing.poisoned = true;
+                    }
                     continue;
                 };
                 if cands.is_empty() {
+                    if let Some(existing) = cache.get_mut(&(vid, req.req_id)) {
+                        existing.poisoned = true;
+                    }
                     continue;
                 }
                 (None, Vec::new(), cands)
             } else {
                 let Ok(exact) = resolve_exact_specs(engine, &shared, &req.specs, now_unix) else {
+                    if let Some(existing) = cache.get_mut(&(vid, req.req_id)) {
+                        existing.poisoned = true;
+                    }
                     continue;
                 };
                 (Some(exact.pairs), exact.shown, Vec::new())
+            };
+
+            let key = (vid, req.req_id);
+            let (exact_items, candidates) = if let Some(existing) = cache.get_mut(&key) {
+                // Finding #12: Never overwrite an existing presentation snapshot!
+                // If live targets drifted from the first-presented snapshot, poison it.
+                let drifted = existing.signed != signed
+                    || existing.expected_exact != live_exact
+                    || (!is_fuzzy && existing.exact_items != live_shown)
+                    || (is_fuzzy && existing.offered_candidates != live_cands);
+                if drifted {
+                    existing.poisoned = true;
+                    continue;
+                }
+                if existing.poisoned {
+                    continue;
+                }
+                (
+                    existing.exact_items.clone(),
+                    existing.offered_candidates.clone(),
+                )
+            } else {
+                if cache.len() >= MAX_CACHED_APPROVALS
+                    && let Some(oldest) = cache.keys().next().copied()
+                {
+                    cache.remove(&oldest);
+                }
+                cache.insert(
+                    key,
+                    CachedApproval {
+                        vault: vid,
+                        signed: signed.clone(),
+                        expected_exact: live_exact,
+                        exact_items: live_shown.clone(),
+                        offered_candidates: live_cands.clone(),
+                        poisoned: false,
+                    },
+                );
+                (live_shown, live_cands)
             };
 
             let hex_id = deadbolt_core::hex(&req.req_id);
@@ -391,21 +444,6 @@ pub(crate) async fn poll_pending(
                 .name
                 .unwrap_or_else(|| req.origin_device.to_string()[..8].to_string());
             let origin_name = sanitize_untrusted_text(&raw_origin, 48);
-
-            if cache.len() >= MAX_CACHED_APPROVALS
-                && let Some(oldest) = cache.keys().next().cloned()
-            {
-                cache.remove(&oldest);
-            }
-            cache.insert(
-                hex_id.clone(),
-                CachedApproval {
-                    vault: vid,
-                    signed: signed.clone(),
-                    expected_exact,
-                    offered_candidates: candidates.clone(),
-                },
-            );
 
             pending.push(MobilePendingApproval {
                 req_id: hex_id,
@@ -434,14 +472,6 @@ pub(crate) async fn poll_pending(
     Ok(pending)
 }
 
-/// Signs and publishes a cross-device approval decision.
-///
-/// Security invariants:
-/// - `allow && !uv_verified` ALWAYS fails with `MobileError::VerificationRequired`.
-/// - `Deny` (`allow == false`) requires no biometric UV and seals a Padmé-padded
-///   `DecisionPayload::Deny` indistinguishable in size from `Allow`.
-/// - Active membership of both this device and `origin_device` is re-verified
-///   against the vault's recovery lineage immediately before signing.
 pub(crate) struct DecideInput<'a> {
     pub req_id_hex: &'a str,
     pub allow: bool,
@@ -453,7 +483,7 @@ pub(crate) struct DecideInput<'a> {
 
 pub(crate) async fn decide(
     engine: &Engine,
-    cache: &mut BTreeMap<String, CachedApproval>,
+    cache: &mut BTreeMap<ApprovalCacheKey, CachedApproval>,
     input: DecideInput<'_>,
 ) -> Result<()> {
     let DecideInput {
@@ -473,9 +503,42 @@ pub(crate) async fn decide(
             message: "approval req_id must be 32 hex digits".into(),
         })?;
 
-    let entry = match cache.get(&clean_hex).cloned() {
-        Some(c) => c,
-        None => fetch_uncached(engine, req_id, now_unix).await?,
+    let cached_matches: Vec<(ApprovalCacheKey, CachedApproval)> = cache
+        .iter()
+        .filter(|((_, id), _)| *id == req_id)
+        .map(|(k, v)| (*k, v.clone()))
+        .collect();
+
+    if cached_matches.len() > 1 {
+        for (k, _) in &cached_matches {
+            cache.remove(k);
+        }
+        return Err(MobileError::Conflict {
+            message: "ambiguous approval request across multiple vaults".into(),
+        });
+    }
+
+    // Finding #12: `Allow` MUST match a live immutable presentation snapshot in
+    // `cache` (never reconstruct `expected_exact` via `fetch_uncached`!).
+    // `Deny` works even without a cached snapshot or when targets changed.
+    let (cache_key, entry) = match cached_matches.into_iter().next() {
+        Some((k, c)) => {
+            if allow && c.poisoned {
+                cache.remove(&k);
+                return Err(MobileError::Conflict {
+                    message: "credential changed while awaiting approval; ask again".into(),
+                });
+            }
+            (Some(k), c)
+        }
+        None if !allow => (None, fetch_for_deny(engine, req_id, now_unix).await?),
+        None => {
+            return Err(MobileError::Conflict {
+                message:
+                    "approval request was not presented or its snapshot expired; refresh pending approvals"
+                        .into(),
+            });
+        }
     };
 
     let req = entry.signed.verify(now_unix).map_err(|e| match e {
@@ -493,7 +556,9 @@ pub(crate) async fn decide(
     }
     let shared = shared_vaults_for(engine, req, entry.vault);
     if shared.is_empty() {
-        cache.remove(&clean_hex);
+        if let Some(k) = cache_key {
+            cache.remove(&k);
+        }
         return Err(MobileError::Forbidden {
             message: "requesting device is no longer an active vault member".into(),
         });
@@ -507,7 +572,6 @@ pub(crate) async fn decide(
         mailbox_epoch_key(engine.vault(&entry.vault)).ok_or_else(|| MobileError::Forbidden {
             message: "vault has no unambiguous clean-tip epoch".into(),
         })?;
-    // Confirm the `.q` request was not withdrawn on the mailbox before signing.
     if mailbox::get_request(&remote, entry.vault, &epoch_key, req_id, now_unix)
         .await
         .map_err(|e| match e {
@@ -523,7 +587,9 @@ pub(crate) async fn decide(
         })?
         .is_none()
     {
-        cache.remove(&clean_hex);
+        if let Some(k) = cache_key {
+            cache.remove(&k);
+        }
         return Err(MobileError::Expired {
             message: "approval request was withdrawn or already settled".into(),
         });
@@ -541,8 +607,9 @@ pub(crate) async fn decide(
                 message: "fuzzy approval requires selecting one candidate".into(),
             });
         };
-        if !entry.offered_candidates.is_empty()
-            && !entry.offered_candidates.iter().any(|c| {
+        // Empty `offered_candidates` MUST fail closed!
+        if entry.offered_candidates.is_empty()
+            || !entry.offered_candidates.iter().any(|c| {
                 c.vault_id == choice.vault_id
                     && c.item_id == choice.item_id
                     && c.field == choice.field
@@ -587,11 +654,27 @@ pub(crate) async fn decide(
             }],
         }
     } else {
-        let exact = resolve_exact_specs(engine, &shared, &req.specs, now_unix)?;
-        if let Some(expected) = &entry.expected_exact
-            && expected != &exact.pairs
-        {
-            cache.remove(&clean_hex);
+        let Some(expected) = &entry.expected_exact else {
+            if let Some(k) = cache_key {
+                cache.remove(&k);
+            }
+            return Err(MobileError::Conflict {
+                message: "missing exact approval snapshot; ask again".into(),
+            });
+        };
+        let exact = match resolve_exact_specs(engine, &shared, &req.specs, now_unix) {
+            Ok(ex) => ex,
+            Err(err) => {
+                if let Some(k) = cache_key {
+                    cache.remove(&k);
+                }
+                return Err(err);
+            }
+        };
+        if expected != &exact.pairs {
+            if let Some(k) = cache_key {
+                cache.remove(&k);
+            }
             return Err(MobileError::Conflict {
                 message: "credential changed while awaiting approval; ask again".into(),
             });
@@ -617,15 +700,18 @@ pub(crate) async fn decide(
                 message: other.to_string(),
             },
         })?;
-    cache.remove(&clean_hex);
+    if let Some(k) = cache_key {
+        cache.remove(&k);
+    }
     Ok(())
 }
 
-async fn fetch_uncached(
+async fn fetch_for_deny(
     engine: &Engine,
     req_id: [u8; 16],
     now_unix: u64,
 ) -> Result<CachedApproval> {
+    let mut found = Vec::new();
     for (&vid, vault) in &engine.vaults {
         if !vault.is_member(&engine.id) {
             continue;
@@ -639,35 +725,26 @@ async fn fetch_uncached(
         let remote = RemoteBackend::open(&saved.remote)?;
         if let Ok(Some(signed)) =
             mailbox::get_request(&remote, vid, &epoch_key, req_id, now_unix).await
+            && let Ok(req) = signed.verify(now_unix)
+            && !shared_vaults_for(engine, req, vid).is_empty()
         {
-            let req = signed
-                .verify(now_unix)
-                .map_err(|e| MobileError::Forbidden {
-                    message: e.to_string(),
-                })?;
-            let shared = shared_vaults_for(engine, req, vid);
-            if shared.is_empty() {
-                continue;
-            }
-            let is_fuzzy = req
-                .specs
-                .iter()
-                .all(|s| matches!(s, AskTargetSpec::Fuzzy { .. }));
-            let (expected_exact, offered_candidates) = if is_fuzzy && req.specs.len() == 1 {
-                (None, rank_fuzzy_in_shared(engine, &shared, &req.specs[0])?)
-            } else {
-                let exact = resolve_exact_specs(engine, &shared, &req.specs, now_unix)?;
-                (Some(exact.pairs), Vec::new())
-            };
-            return Ok(CachedApproval {
+            found.push(CachedApproval {
                 vault: vid,
                 signed,
-                expected_exact,
-                offered_candidates,
+                expected_exact: None,
+                exact_items: Vec::new(),
+                offered_candidates: Vec::new(),
+                poisoned: true,
             });
         }
     }
-    Err(MobileError::NotFound {
-        message: "approval request not found or expired".into(),
-    })
+    match found.len() {
+        1 => Ok(found.remove(0)),
+        0 => Err(MobileError::NotFound {
+            message: "approval request not found or expired".into(),
+        }),
+        _ => Err(MobileError::Conflict {
+            message: "ambiguous approval request across multiple vaults".into(),
+        }),
+    }
 }

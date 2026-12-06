@@ -1,10 +1,11 @@
-//! Item CRUD, TOTP generation, and password health evaluation for `MobileSession`.
+//! Item CRUD, TOTP generation, secret-free AutoFill identities, and password
+//! health evaluation for `MobileSession`.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
 
 use deadbolt_core::health::{FindingKind, IGNORE_ALWAYS, build_memo, evaluate};
-use deadbolt_core::{DataOp, ItemId};
+use deadbolt_core::{DataOp, FieldType, Item, ItemId, site, webauthn};
 use deadbolt_engine::items;
 use deadbolt_proto::daemon::FieldInput;
 use zeroize::Zeroizing;
@@ -23,6 +24,15 @@ pub(super) fn list_items(
 ) -> Result<Vec<MobileItemSummary>> {
     let vid = s.engine.resolve(vault).map_err(MobileError::from_anyhow)?;
     let vhex = vid.to_string();
+    let v = s.engine.vault(&vid);
+    let deleted_map: BTreeMap<ItemId, Item> = if deleted {
+        v.deleted_without_files()
+            .into_iter()
+            .map(|d| (d.item.id, d.item))
+            .collect()
+    } else {
+        BTreeMap::new()
+    };
     let list = items::list_filtered(
         &s.engine,
         Some(&vhex),
@@ -33,7 +43,92 @@ pub(super) fn list_items(
         favorites_only,
     )
     .map_err(MobileError::from_anyhow)?;
-    Ok(list.into_iter().map(|i| summary_of(&vhex, i)).collect())
+    Ok(list
+        .into_iter()
+        .map(|i| {
+            let raw = ItemId::from_hex(&i.id).and_then(|iid| {
+                if deleted {
+                    deleted_map.get(&iid).cloned()
+                } else {
+                    v.item_without_files(&iid)
+                }
+            });
+            summary_of(&vhex, i, raw.as_ref())
+        })
+        .collect())
+}
+
+/// Returns public-only AutoFill identities across all active, unparked vaults
+/// without materializing passwords, TOTP secrets, or passkey private keys in Swift.
+pub(super) fn list_autofill_identities(s: &SessionInner) -> Vec<MobileAutofillIdentity> {
+    let mut out = Vec::new();
+    for (&vid, vault) in &s.engine.vaults {
+        if !vault.is_member(&s.engine.id) || !vault.parked().is_empty() {
+            continue;
+        }
+        let vault_id = vid.to_string();
+        for item in vault.iter_items_without_files() {
+            if !matches!(item.kind.as_str(), "login" | "passkey") {
+                continue;
+            }
+            let is_passkey = item.kind == "passkey";
+            let title = deadbolt_core::listing::label(&item);
+            let username = item
+                .fields
+                .get("username")
+                .filter(|f| f.kind != FieldType::Secret && !f.value.is_empty())
+                .map(|f| f.value.to_string());
+            let urls = if !is_passkey {
+                item.fields
+                    .values()
+                    .filter(|f| f.kind == FieldType::Url && !f.value.is_empty())
+                    .map(|f| f.value.to_string())
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let has_totp = item
+                .fields
+                .values()
+                .any(|f| f.kind == FieldType::Otp && !f.value.is_empty());
+            let rp_id = is_passkey
+                .then(|| item.fields.get("rp-id"))
+                .flatten()
+                .map(|f| f.value.trim().to_ascii_lowercase())
+                .filter(|v| !v.is_empty())
+                .and_then(|v| site::valid_rp_id(&v).ok());
+            let credential_id = is_passkey
+                .then(|| item.fields.get("credential-id"))
+                .flatten()
+                .and_then(|f| webauthn::unb64(&f.value).ok())
+                .filter(|b| !b.is_empty());
+            let user_handle = is_passkey
+                .then(|| item.fields.get("user-handle"))
+                .flatten()
+                .and_then(|f| webauthn::unb64(&f.value).ok());
+
+            out.push(MobileAutofillIdentity {
+                vault_id: vault_id.clone(),
+                item_id: item.id.to_string(),
+                kind: item.kind,
+                title,
+                username,
+                urls,
+                has_totp,
+                rp_id,
+                credential_id,
+                user_handle,
+            });
+        }
+    }
+    out.sort_by(|a, b| {
+        (a.title.to_ascii_lowercase(), &a.vault_id, &a.item_id).cmp(&(
+            b.title.to_ascii_lowercase(),
+            &b.vault_id,
+            &b.item_id,
+        ))
+    });
+    out
 }
 
 pub(super) fn list_tags(s: &SessionInner, vault: Option<&str>) -> Result<Vec<MobileTagCount>> {
@@ -150,9 +245,10 @@ pub(super) fn delete_item(
     let vid = s.engine.resolve(vault).map_err(MobileError::from_anyhow)?;
     let vhex = vid.to_string();
     let q = item_id.to_owned();
+    let pre = items::find_live(s.engine.vault(&vid), std::slice::from_ref(&q)).ok();
     let removed = items::remove(&mut s.engine, Some(&vhex), std::slice::from_ref(&q))
         .map_err(MobileError::from_anyhow)?;
-    Ok(summary_of(&vhex, removed))
+    Ok(summary_of(&vhex, removed, pre.as_ref()))
 }
 
 pub(super) fn restore_item(
@@ -199,7 +295,34 @@ pub(super) fn ignore_health_finding(
     compute_health(s, vault)
 }
 
-fn summary_of(vault_id: &str, i: deadbolt_proto::daemon::ItemInfo) -> MobileItemSummary {
+fn summary_flags(item: Option<&Item>) -> (bool, bool, bool) {
+    let Some(item) = item else {
+        return (false, false, false);
+    };
+    let has_totp = item
+        .fields
+        .values()
+        .any(|f| f.kind == FieldType::Otp && !f.value.is_empty());
+    let is_passkey = item.kind == "passkey";
+    let unconfirmed = is_passkey
+        && item
+            .fields
+            .get("unconfirmed")
+            .is_some_and(|f| f.kind != FieldType::Secret && f.value.as_str() == "1");
+    let rp_unknown = is_passkey
+        && item
+            .fields
+            .get("rp-unknown")
+            .is_some_and(|f| f.kind != FieldType::Secret && f.value.as_str() == "1");
+    (has_totp, unconfirmed, rp_unknown)
+}
+
+fn summary_of(
+    vault_id: &str,
+    i: deadbolt_proto::daemon::ItemInfo,
+    raw: Option<&Item>,
+) -> MobileItemSummary {
+    let (has_totp, unconfirmed, rp_unknown) = summary_flags(raw);
     MobileItemSummary {
         id: i.id,
         short_id: i.short,
@@ -210,6 +333,9 @@ fn summary_of(vault_id: &str, i: deadbolt_proto::daemon::ItemInfo) -> MobileItem
         favorite: i.favorite,
         tags: i.tags,
         deleted_at: i.deleted_at,
+        has_totp,
+        unconfirmed,
+        rp_unknown,
     }
 }
 
@@ -245,10 +371,23 @@ pub(super) fn detail_of(
     } else {
         s.engine.vault(&vid).item_without_files(&iid)
     };
+    let is_passkey = info.kind == "passkey";
     let has_totp = info
         .fields
         .iter()
         .any(|f| f.kind == "otp" && !f.value.is_empty());
+    // Bonus Win #1: Defense-in-depth guarantee that passkey `private-key` never
+    // crosses UniFFI into Swift memory in `Deadbolt.app` either!
+    let fields: Vec<MobileField> = info
+        .fields
+        .iter()
+        .filter(|f| !(is_passkey && f.name == "private-key"))
+        .map(|f| MobileField {
+            name: f.name.clone(),
+            kind: f.kind.clone(),
+            value: f.value.clone(),
+        })
+        .collect();
     Ok(MobileItemDetail {
         id: info.id,
         short_id: info.short,
@@ -257,15 +396,7 @@ pub(super) fn detail_of(
         name: raw_item.as_ref().and_then(|r| r.name.clone()),
         label: info.label,
         detail: info.detail,
-        fields: info
-            .fields
-            .iter()
-            .map(|f| MobileField {
-                name: f.name.clone(),
-                kind: f.kind.clone(),
-                value: f.value.clone(),
-            })
-            .collect(),
+        fields,
         favorite: info.favorite,
         tags: info.tags,
         has_totp,
