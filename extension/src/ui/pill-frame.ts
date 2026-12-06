@@ -1,7 +1,7 @@
 // The pill keeping its place on the page while the frame springs around it
 // (menu.ts fold). The content script hands over its springs for the frame
-// (db:fold), and the pill, what fades, what travels into it and its check all
-// step on them, on one clock with the frame and on its pixel grid.
+// (db:fold), and the pill, what fades and what travels into it all step on
+// them, on one clock with the frame and on its pixel grid.
 
 import { CHIP } from "./curtain"
 import { devicePx, inFrame, MENU_MOTION, Spring, timing, type SpringState } from "./motion"
@@ -84,12 +84,8 @@ export function chipLabelMax(hasMark = false): string {
   return `${Math.max(24, pillBox.maxWidth / pillBox.k - CHIP.padLeft - CHIP.tile - CHIP.gap - CHIP.padRight - (hasMark ? MARK_ROOM : 0))}px`
 }
 
-/** The check (menu.css .pill-mark): its width, its pull-in while closed, and the room it takes open (its 14px, the gap, less its pull-in). */
-const MARK_WIDTH = 14
-const MARK_PULL = -8
+/** The room the check (menu.css .pill-mark) takes open: its 14px, the gap, less its pull-in. */
 export const MARK_ROOM = 20
-/** What moves with the frame besides the pill's place: the check opening, till the frame stops. */
-export const riding = { opening: null as HTMLElement | null }
 
 export function placePill() {
   const pill = document.querySelector<HTMLElement>(".pill")
@@ -106,19 +102,6 @@ export function placePill() {
   pill.style.top = `${-oy}px`
   pill.style.scale = pillBox.k === 1 ? "" : String(pillBox.k)
   const moving = !!s && !(s.left.done && s.top.done && s.width.done && s.height.done)
-  // A check opening takes exactly the room the frame has gained so far, so the
-  // tile stays at the frame's left edge, on the frame's own clock.
-  const opening = riding.opening
-  if (opening) {
-    const k = Math.min(1, Math.max(0, 1 + ow / (MARK_ROOM * pillBox.k)))
-    opening.style.width = `${MARK_WIDTH * k}px`
-    opening.style.marginLeft = `${MARK_PULL + (MARK_ROOM - MARK_WIDTH) * k}px`
-    if (!moving) {
-      opening.style.width = ""
-      opening.style.marginLeft = ""
-      riding.opening = null
-    }
-  }
   if (s) stepFold(s, moving)
   // One loop, however often this is called directly.
   if (moving && !host.raf)

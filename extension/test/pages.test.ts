@@ -1,11 +1,11 @@
 import { describe, expect, test } from "bun:test"
-import { TopPages } from "../src/bg/pages"
+import { pageOf, TopPages } from "../src/bg/pages"
 
 /** A tab's page moving, as the browser reports it, and what it ended. */
 function pages() {
   const ended: string[] = []
   const top = new TopPages({
-    offer: (tabId) => ended.push(`offer ${tabId}`),
+    offer: (tabId, url) => ended.push(`offer ${tabId} ${url}`),
     visited: (tabId, url) => ended.push(`visited ${tabId} ${url}`),
   })
   return { top, ended }
@@ -17,7 +17,7 @@ describe("a tab's top page", () => {
     top.committed(1, "https://app.example.com/login")
     expect(top.moved({ tabId: 1, frameId: 0, url: "https://app.example.com/home" })).toBe(true)
     // The corner offer goes first, then the page is the new one.
-    expect(ended).toEqual(["offer 1", "visited 1 https://app.example.com/home"])
+    expect(ended).toEqual(["offer 1 https://app.example.com/home", "visited 1 https://app.example.com/home"])
     // Asking again for the same URL says nothing more.
     expect(top.moved({ tabId: 1, frameId: 0, url: "https://app.example.com/home" })).toBe(false)
     expect(ended).toHaveLength(2)
@@ -49,7 +49,7 @@ describe("a tab's top page", () => {
     expect(ended).toEqual([])
     // Another URL still is.
     expect(top.moved({ tabId: 1, frameId: 0, url: "https://app.example.com/account" })).toBe(true)
-    expect(ended).toEqual(["offer 1", "visited 1 https://app.example.com/account"])
+    expect(ended).toEqual(["offer 1 https://app.example.com/account", "visited 1 https://app.example.com/account"])
   })
 
   test("what a page's own message says never replaces what the browser reported", () => {
@@ -58,7 +58,7 @@ describe("a tab's top page", () => {
     top.seen(1, "https://app.example.com/home")
     expect(top.moved({ tabId: 1, frameId: 0, url: "https://app.example.com/login" })).toBe(false)
     expect(top.moved({ tabId: 1, frameId: 0, url: "https://app.example.com/home" })).toBe(true)
-    expect(ended).toEqual(["offer 1", "visited 1 https://app.example.com/home"])
+    expect(ended).toEqual(["offer 1 https://app.example.com/home", "visited 1 https://app.example.com/home"])
   })
 
   test("each tab has its own page, and a closed tab's is forgotten", () => {
@@ -70,6 +70,15 @@ describe("a tab's top page", () => {
     top.forget(2)
     // A tab whose page nothing reported is another page: its offer and its old capture can't be either.
     expect(top.moved({ tabId: 2, frameId: 0, url: "https://other.example.net/home" })).toBe(true)
-    expect(ended).toEqual(["offer 2", "visited 2 https://other.example.net/home", "offer 2", "visited 2 https://other.example.net/home"])
+    expect(ended).toEqual(["offer 2 https://other.example.net/home", "visited 2 https://other.example.net/home", "offer 2 https://other.example.net/home", "visited 2 https://other.example.net/home"])
+  })
+})
+
+describe("a page, as the corner offer counts them", () => {
+  test("is its URL less any #fragment: another path or query is another page", () => {
+    expect(pageOf("https://app.example.com/login#help")).toBe("https://app.example.com/login")
+    expect(pageOf("https://app.example.com/login")).toBe(pageOf("https://app.example.com/login#"))
+    expect(pageOf("https://app.example.com/login?next=1")).not.toBe(pageOf("https://app.example.com/login"))
+    expect(pageOf("https://app.example.com/signin")).not.toBe(pageOf("https://app.example.com/login"))
   })
 })
