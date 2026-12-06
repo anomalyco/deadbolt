@@ -1,5 +1,5 @@
 import { authState, SIGNED_IN_MS, SIGNIN_SETTING, signInOn, type AuthReport } from "../auth-state"
-import { provider as providerOf, providerOrigins, providerForPage, savedAtProvider, savedForSignInOrigin } from "../signin"
+import { listAtProvider, provider as providerOf, providerForPage, savedForSignInOrigin } from "../signin"
 import { Unlocker, type PendingUnlock } from "./unlock"
 import type { ProviderChain } from "./provider-chain"
 import type { MenuLoadReply, PickReply, SignInReply, UnlockReply } from "../messages"
@@ -9,7 +9,7 @@ import { HostError, type VaultBackend } from "./backend"
 import { menuFrameOf, sendToFrame, targetFor, topTarget, type FrameTarget } from "./frames"
 import { pageOf } from "./pages"
 import { hostHash } from "./site-icons"
-import { siteOf } from "./site"
+import { ownsProviderSite, siteOf } from "./site"
 
 interface Offer extends FrameTarget {
   at: number
@@ -183,8 +183,8 @@ export class UniversalSignIn {
     for (const id of ids) {
       const p = providerOf(id)
       // Never on a site of the provider's own (gist.github.com, sites.google.com).
-      if ([...p.hosts, ...(p.savedHosts ?? [])].some((h) => siteOf(h) === homeSite)) continue
-      for (const origin of providerOrigins(p)) {
+      if (ownsProviderSite(p, homeSite)) continue
+      const at = await listAtProvider(p, async (origin) => {
         // Kept apart from the site lists (see accounts), which are filtered.
         // Until the vault changes (see the constructor), not per check.
         const key = `provider:${origin}`
@@ -192,12 +192,13 @@ export class UniversalSignIn {
         const listed = !fresh && cached ? cached.accounts : (await this.host.send({ type: "list", origin }).catch(() => null))?.accounts ?? []
         if (this.lists.size >= 100) this.lists.delete(this.lists.keys().next().value!)
         this.lists.set(key, { at: Date.now(), accounts: listed })
-        for (const a of listed) {
-          const username = a.username?.trim()
-          // A provider login saved for the site too is already listed as the site's own.
-          if (!username || !a.hasPassword || a.signIn || !a.urls.some((u) => savedAtProvider(p, u)) || linked(p.id, username) || site.some((x) => x.ref === a.ref) || found.some((f) => f.ref === a.ref)) continue
-          found.push({ ...a, title: p.name, hasPassword: false, hasTotp: false, signIn: { provider: p.id, account: username } })
-        }
+        return listed
+      })
+      for (const a of at) {
+        const username = a.username!.trim()
+        // A provider login saved for the site too is already listed as the site's own.
+        if (linked(p.id, username) || site.some((x) => x.ref === a.ref) || found.some((f) => f.ref === a.ref)) continue
+        found.push({ ...a, title: p.name, hasPassword: false, hasTotp: false, signIn: { provider: p.id, account: username } })
       }
     }
     return found

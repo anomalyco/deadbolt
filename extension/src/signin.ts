@@ -1,4 +1,5 @@
 import { exactSignInOrigin } from "./auth-state"
+import type { Account } from "./protocol"
 
 // "Sign in with Google" and the like: the providers Deadbolt knows by id
 // (crates/client `sign_in_provider`), their names, the hosts their own
@@ -199,9 +200,12 @@ export function pageAccountOf(raw: unknown): string | undefined {
  * (isProviderPage: https, no port): a login saved there is an account at
  * the provider itself, which a site's "Sign in with …" can use.
  */
+/** Every first-party host a provider's own logins may be saved at. */
+export const providerHosts = (p: Provider): string[] => [...p.hosts, ...(p.savedHosts ?? [])]
+
 export function savedAtProvider(p: Provider, saved: string): boolean {
   try {
-    return isProviderPage({ ...p, hosts: [...p.hosts, ...p.savedHosts ?? []] }, new URL(saved.includes("://") ? saved : `https://${saved}`).href)
+    return isProviderPage({ ...p, hosts: providerHosts(p) }, new URL(saved.includes("://") ? saved : `https://${saved}`).href)
   } catch {
     return false
   }
@@ -211,6 +215,22 @@ export function savedAtProvider(p: Provider, saved: string): boolean {
 export function providerOrigins(p: Provider): string[] {
   const e2e = typeof DEADBOLT_E2E !== "undefined" && DEADBOLT_E2E === true
   return p.hosts.flatMap((h) => [`https://${h}`, ...(e2e && h.endsWith(".com") ? [`http://${h.slice(0, -4)}.test`] : [])])
+}
+
+/** Deduplicated first-party accounts saved at `p` across its sign-in origins. */
+export async function listAtProvider(
+  p: Provider,
+  listOrigin: (origin: string) => Promise<Account[]>,
+  { password = true }: { password?: boolean } = {},
+): Promise<Account[]> {
+  const found = new Map<string, Account>()
+  for (const origin of providerOrigins(p)) {
+    for (const a of await listOrigin(origin)) {
+      if (!a.signIn && a.username?.trim() && (!password || a.hasPassword) && a.urls.some((u) => savedAtProvider(p, u)) && !found.has(a.ref))
+        found.set(a.ref, a)
+    }
+  }
+  return [...found.values()]
 }
 
 /** Ordinary sites keep exact origins; provider accounts use only explicit first-party saved hosts. */

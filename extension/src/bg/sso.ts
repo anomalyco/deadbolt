@@ -1,13 +1,13 @@
 // Manual provider sign-ins: remember only the provider and account, then let
 // Saver's confirmed-outcome and per-site turn rules decide whether to offer a link.
-import { isChooserPage, isSignInPage, pageAccountOf, providerForPage, providerOrigins, savedAtProvider, secure, type Provider } from "../signin"
+import { isChooserPage, isSignInPage, listAtProvider, pageAccountOf, providerForPage, savedAtProvider, secure, type Provider } from "../signin"
 import type { Account } from "../protocol"
 import type { VaultBackend } from "./backend"
 import { targetFor } from "./frames"
 import type { ProviderChain } from "./provider-chain"
 import type { Saver } from "./save"
 import { siteOfUrl, userNavigation } from "./flow"
-import { siteOf } from "./site"
+import { ownsProviderSite } from "./site"
 
 export const SSO_TTL_MS = 3 * 60_000
 interface SsoAttempt {
@@ -81,21 +81,15 @@ export class ManualSso {
     if (!a) return
     const site = siteOfUrl(target.origin)
     if (!site) return
-    if (savedAtProvider(a.provider, target.origin) || [...a.provider.hosts, ...(a.provider.savedHosts ?? []), ...providerOrigins(a.provider)].some((h) => (siteOfUrl(h) ?? siteOf(h)) === site)) {
+    if (savedAtProvider(a.provider, target.origin) || ownsProviderSite(a.provider, site)) {
       if (this.current(source) === a) this.attempts.delete(source)
       if (this.current(target.tabId) === a) this.attempts.delete(target.tabId)
       return
     }
     const active = () => (this.current(source) === a || this.current(target.tabId) === a) && !this.providers.active(source) && !this.providers.active(target.tabId)
-    const found = new Map<string, Account>()
-    for (const origin of providerOrigins(a.provider)) {
-      const list = await this.host.send({ type: "list", origin }).catch(() => null)
-      for (const account of list?.accounts ?? []) {
-        if (account.hasPassword && !account.signIn && account.username && account.urls.some((u) => savedAtProvider(a.provider, u))) found.set(account.ref, account)
-      }
-    }
+    const found = await listAtProvider(a.provider, async (origin) => (await this.host.send({ type: "list", origin }).catch(() => null))?.accounts ?? [])
     if (!active()) return
-    const matches = [...found.values()].filter((account) => !a.account || account.username?.trim().toLowerCase() === a.account.trim().toLowerCase())
+    const matches = found.filter((account) => !a.account || account.username?.trim().toLowerCase() === a.account.trim().toLowerCase())
     const match = matches.length === 1 ? matches[0] : undefined
     const done = await this.saver.offerSignInLink(target, a.provider, match, active, sender.url)
     if (done) {
