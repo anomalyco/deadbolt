@@ -18,6 +18,7 @@ mod items;
 mod mcp;
 // DELETABLE(v1-migrate): remove once existing v1 users have migrated to v2.
 mod migrate;
+mod mobile_pair;
 mod prompt;
 mod receive;
 mod recovery;
@@ -114,11 +115,23 @@ enum Commands {
         #[arg(long)]
         device_name: Option<String>,
     },
-    /// Approve the device showing a code from `deadbolt join`: adds it to a
-    /// vault (the default vault, or --vault).
+    /// Approve a device into a vault: pass the code from `deadbolt join`, or
+    /// `--qr` (`deadbolt pair --qr`) to display a QR code for Deadbolt on iOS.
+    #[command(visible_alias = "pair")]
     Approve {
+        /// Display a 5-minute QR code for Deadbolt on iOS (`dbjoin1:...`).
+        #[arg(long)]
+        qr: bool,
+        /// Serve the QR pairing exchange over a 1-shot LAN HTTP listener instead
+        /// of the vault's configured remote store.
+        #[arg(long, requires = "qr", conflicts_with = "local")]
+        lan: bool,
+        /// Serve the QR pairing exchange on an explicit local address (such as
+        /// `127.0.0.1:0` for iOS Simulator).
+        #[arg(long, value_name = "ADDR", requires = "qr")]
+        local: Option<String>,
         /// The code, such as violin-garden-tiger-lamp-zoo.
-        #[arg(required = true, num_args = 1.., value_name = "CODE")]
+        #[arg(required_unless_present = "qr", conflicts_with = "qr", num_args = 1.., value_name = "CODE")]
         code: Vec<String>,
     },
     /// List the devices in a vault.
@@ -863,18 +876,27 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             };
             join(&paths, command, from_stdin).await?.vault()?;
         }
-        Commands::Approve { code } => {
-            let code = code.join(" ");
-            code.parse::<PairingCode>()?;
-            client::ensure_running(&paths).await?;
-            let vault = match vault {
-                Some(vault) => Some(vault),
-                None => choose_vault(&paths, from_stdin).await?,
-            };
-            let (vault, device) = request(&paths, Command::Pair { code, vault }, from_stdin)
-                .await?
-                .device()?;
-            println!("✓ added \"{}\" to {}", device_name(&device), vault.name);
+        Commands::Approve {
+            qr,
+            lan,
+            local,
+            code,
+        } => {
+            if qr {
+                mobile_pair::run(&paths, vault, lan, local, from_stdin).await?;
+            } else {
+                let code = code.join(" ");
+                code.parse::<PairingCode>()?;
+                client::ensure_running(&paths).await?;
+                let vault = match vault {
+                    Some(vault) => Some(vault),
+                    None => choose_vault(&paths, from_stdin).await?,
+                };
+                let (vault, device) = request(&paths, Command::Pair { code, vault }, from_stdin)
+                    .await?
+                    .device()?;
+                println!("✓ added \"{}\" to {}", device_name(&device), vault.name);
+            }
         }
         Commands::Devices(args) => {
             client::ensure_running(&paths).await?;

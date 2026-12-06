@@ -85,9 +85,9 @@ pub(super) fn invalid_request(error: &serde_json::Error) -> anyhow::Error {
 
 /// One control connection: sends events and reads answers.
 pub struct Conversation {
-    pub(super) write: tokio::sync::Mutex<OwnedWriteHalf>,
-    pub(super) answers: tokio::sync::Mutex<mpsc::Receiver<Answer>>,
-    pub(super) closed: watch::Receiver<bool>,
+    pub(crate) write: tokio::sync::Mutex<OwnedWriteHalf>,
+    pub(crate) answers: tokio::sync::Mutex<mpsc::Receiver<Answer>>,
+    pub(crate) closed: watch::Receiver<bool>,
 }
 
 impl Conversation {

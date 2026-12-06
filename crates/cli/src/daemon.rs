@@ -20,20 +20,20 @@ pub(crate) mod migrate_v1;
 mod pairing;
 mod passkeys;
 mod recovery;
-mod remote;
+pub(crate) mod remote;
 mod secrets;
 mod send;
-mod session;
+pub(crate) mod session;
 #[cfg(test)]
 mod sim;
 mod ssh_cleanup;
 mod ssh_keys;
 mod status;
-mod sync;
+pub(crate) mod sync;
 mod system;
 pub(crate) mod taint;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod updates;
 mod upgrade;
 #[cfg(test)]
@@ -264,7 +264,7 @@ pub struct Daemon {
     paths: Paths,
     local_net: bool,
     kdf: crate::disk::KdfParams,
-    session: Mutex<Option<Session>>,
+    pub(crate) session: Mutex<Option<Session>>,
     /// Hands each opened session its own epoch, never reused, so an event
     /// captured for one session can't act on a later one.
     session_epochs: AtomicU64,
@@ -273,12 +273,12 @@ pub struct Daemon {
     /// Approval membership gate: strictly active co-members only.
     approve_members: Arc<RwLock<HashSet<PeerId>>>,
     /// Cleared on unlock until membership was synced with reachable peers.
-    ready: watch::Sender<bool>,
-    sync_now: Notify,
+    pub(crate) ready: watch::Sender<bool>,
+    pub(crate) sync_now: Notify,
     /// Serializes setup, unlock and lock.
     transition: tokio::sync::Mutex<()>,
     /// Held by the one join or pair running.
-    pairing: tokio::sync::Mutex<()>,
+    pub(crate) pairing: tokio::sync::Mutex<()>,
     /// Bumped by a lock and at shutdown: background work running (a
     /// breach check) stops and writes nothing.
     interrupts: watch::Sender<u64>,
@@ -331,7 +331,7 @@ pub struct Daemon {
 }
 
 impl Daemon {
-    fn new(paths: Paths, local_net: bool, kdf: crate::disk::KdfParams) -> Arc<Daemon> {
+    pub(crate) fn new(paths: Paths, local_net: bool, kdf: crate::disk::KdfParams) -> Arc<Daemon> {
         let initial_slot = biometric::read_token_meta(&paths.data);
         let reset = biometric::was_reset(&paths.touch_id_reset());
         if initial_slot.is_some() && reset {
@@ -1294,7 +1294,7 @@ impl Daemon {
     }
 
     /// The next session's epoch, handed out once per opened session.
-    fn next_epoch(&self) -> u64 {
+    pub(crate) fn next_epoch(&self) -> u64 {
         self.session_epochs.fetch_add(1, Ordering::SeqCst)
     }
 
@@ -1345,7 +1345,7 @@ impl Daemon {
         Ok(())
     }
 
-    async fn lock(&self) {
+    pub(crate) async fn lock(&self) {
         self.lock_at(None).await;
     }
 

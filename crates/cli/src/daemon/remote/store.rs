@@ -9,7 +9,7 @@ use deadbolt_remote::{
 };
 
 /// One vault's store.
-pub(in crate::daemon) enum Remote {
+pub(crate) enum Remote {
     S3(S3ObjStore),
     Dav(WebDavObjStore),
     #[cfg(test)]

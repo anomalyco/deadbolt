@@ -1510,6 +1510,7 @@ dependencies = [
  "deadbolt-core",
  "deadbolt-enclave",
  "deadbolt-engine",
+ "deadbolt-mobile",
  "deadbolt-net",
  "deadbolt-os",
  "deadbolt-pack",

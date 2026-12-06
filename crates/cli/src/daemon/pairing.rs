@@ -510,13 +510,17 @@ impl Inviter for ExistingDevice<'_> {
     }
 }
 
-/// `deadbolt approve`: admit the device showing `code` into a vault.
+/// `deadbolt approve` / `deadbolt pair`: admit the device showing `code` (or
+/// scanning `--qr`) into a vault.
 pub async fn pair(
     daemon: &Arc<Daemon>,
     conv: &Conversation,
     code: String,
     vault: Option<String>,
 ) -> Result<Reply> {
+    if code.starts_with(crate::mobile_pair::WIRE_PREFIX) {
+        return crate::mobile_pair::daemon_pair(daemon, conv, &code, vault).await;
+    }
     let code: PairingCode = code.parse()?;
     let _pairing = daemon
         .pairing

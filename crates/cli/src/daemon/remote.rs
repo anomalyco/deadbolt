@@ -30,11 +30,11 @@ use super::session::{get_json, set_json};
 use super::{Daemon, Session};
 use crate::protocol::{Command, Reply};
 
-pub(super) use store::Remote;
+pub(crate) use store::Remote;
 
 /// A vault's remote as stored.
 #[derive(Serialize, Deserialize)]
-pub(super) struct Saved {
+pub(crate) struct Saved {
     pub remote: RemoteInput,
     #[serde(default)]
     pub last_sync: Option<u64>,
@@ -44,7 +44,7 @@ fn meta(vault: &VaultId, name: &str) -> String {
     format!("vault/{vault}/{name}")
 }
 
-pub(super) fn load(s: &Session, vault: &VaultId) -> Result<Option<Saved>> {
+pub(crate) fn load(s: &Session, vault: &VaultId) -> Result<Option<Saved>> {
     Ok(get_json::<Option<Saved>>(s.store(), &meta(vault, "remote"))?.flatten())
 }
 

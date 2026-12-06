@@ -19,7 +19,7 @@ use crate::protocol::Status;
 
 impl Daemon {
     /// Waits within the startup budget; the background loop owns the fallback.
-    pub(super) async fn wait_ready(&self) -> Result<()> {
+    pub(crate) async fn wait_ready(&self) -> Result<()> {
         let mut ready = self.ready.subscribe();
         let deadline = Instant::now() + sync::STARTUP_TIMEOUT;
         loop {
@@ -41,7 +41,7 @@ impl Daemon {
     }
 
     /// Checks readiness before serving vault data to a pairing peer.
-    pub(super) fn with_data<T>(&self, f: impl FnOnce(&mut Session) -> Result<T>) -> Result<T> {
+    pub(crate) fn with_data<T>(&self, f: impl FnOnce(&mut Session) -> Result<T>) -> Result<T> {
         self.with(|s| {
             if !*self.ready.borrow() {
                 bail!("waiting for membership sync");
@@ -51,7 +51,7 @@ impl Daemon {
     }
 
     /// Runs `f` on the unlocked session.
-    pub(super) fn with<T>(&self, f: impl FnOnce(&mut Session) -> Result<T>) -> Result<T> {
+    pub(crate) fn with<T>(&self, f: impl FnOnce(&mut Session) -> Result<T>) -> Result<T> {
         let mut guard = lock(&self.session);
         let Some(session) = guard.as_mut() else {
             return Err(if crate::disk::is_initialized(&self.paths.data) {
@@ -95,7 +95,7 @@ impl Daemon {
     /// Updates the membership gate (by transport key: every other member,
     /// and removed devices, which may only push membership) and closes open
     /// sync connections to devices no held vault knows any more.
-    pub(super) fn refresh(&self, session: &Session) {
+    pub(crate) fn refresh(&self, session: &Session) {
         *self.members.write().unwrap_or_else(|e| e.into_inner()) = session
             .admitted_nets()
             .iter()

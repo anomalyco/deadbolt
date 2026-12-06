@@ -16,7 +16,7 @@ fn locked_daemon(dir: &std::path::Path) -> Arc<Daemon> {
     Daemon::new(test_paths(dir), true, crate::disk::KdfParams::DEFAULT)
 }
 
-pub(super) fn test_paths(dir: &std::path::Path) -> Paths {
+pub(crate) fn test_paths(dir: &std::path::Path) -> Paths {
     Paths {
         data: dir.into(),
         config: dir.join("config"),
