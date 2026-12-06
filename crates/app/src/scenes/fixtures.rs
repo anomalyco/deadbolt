@@ -765,3 +765,27 @@ pub(super) fn vault_with_health(s: &mut App) {
         breach_last_checked: Some(2_000_000_000),
     });
 }
+
+/// Incoming cross-device fuzzy `--match` approval prompt in the Quick Panel.
+pub(super) fn panel_ask_remote_fuzzy(s: &mut App) {
+    panel_vault(s);
+    s.search.focused = false;
+    if let Some(st) = &mut s.status {
+        st.touch_id_available = true;
+        st.touch_id_enabled = true;
+        st.touch_id_ready = true;
+    }
+    s.ask = Some(crate::panel::ask::Ask::fixture_remote_fuzzy());
+}
+
+/// Incoming cross-device exact approval prompt in the Quick Panel.
+pub(super) fn panel_ask_remote_exact(s: &mut App) {
+    panel_vault(s);
+    s.search.focused = false;
+    if let Some(st) = &mut s.status {
+        st.touch_id_available = true;
+        st.touch_id_enabled = true;
+        st.touch_id_ready = true;
+    }
+    s.ask = Some(crate::panel::ask::Ask::fixture_remote_exact());
+}

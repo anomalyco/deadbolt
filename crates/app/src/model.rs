@@ -305,6 +305,11 @@ impl App {
             } => self.on_breach_checks_set(seq, enabled, result, tx),
             Done::SettingsSet { key, result } => self.on_settings_set(key, result, tx),
             Done::Reported => {}
+            Done::AskDecided {
+                id,
+                decision,
+                result,
+            } => self.on_ask_decided(id, decision, result, tx),
             Done::Changed(change) => self.on_change(change, tx),
             Done::WatchLost => self.on_daemon_gone(tx),
         }

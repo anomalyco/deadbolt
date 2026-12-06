@@ -56,6 +56,8 @@ pub enum Area {
     Fraud,
     /// `s/`: Send payloads.
     Send,
+    /// `a/`: ephemeral approval requests and responses.
+    Approve,
 }
 
 impl Area {
@@ -68,6 +70,7 @@ impl Area {
             Self::Blob => 'b',
             Self::Fraud => 'x',
             Self::Send => 's',
+            Self::Approve => 'a',
         }
     }
 
@@ -87,6 +90,7 @@ impl Area {
             "b" => Self::Blob,
             "x" => Self::Fraud,
             "s" => Self::Send,
+            "a" => Self::Approve,
             _ => return None,
         })
     }
@@ -95,6 +99,15 @@ impl Area {
 /// A parsed canonical object name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum RemotePath {
+    ApprovalRequest {
+        vault: VaultId,
+        req_id: [u8; 16],
+    },
+    ApprovalResponse {
+        vault: VaultId,
+        req_id: [u8; 16],
+        approver: DeviceId,
+    },
     /// A frame at `m/<author>/<seq>` or `d/<author>/<seq>[.c]`.
     Frame {
         vault: VaultId,
@@ -103,11 +116,20 @@ pub enum RemotePath {
         seq: u64,
     },
     /// A checkpoint pack, `p/<pack_hash>`.
-    Pack { vault: VaultId, hash: [u8; 32] },
+    Pack {
+        vault: VaultId,
+        hash: [u8; 32],
+    },
     /// An attachment blob, `b/<blob_hash>`.
-    Blob { vault: VaultId, hash: [u8; 32] },
+    Blob {
+        vault: VaultId,
+        hash: [u8; 32],
+    },
     /// A fraud proof, `x/<proof_hash>`.
-    Fraud { vault: VaultId, hash: [u8; 32] },
+    Fraud {
+        vault: VaultId,
+        hash: [u8; 32],
+    },
     /// A store-backed Send payload, `s/<send_name>`.
     Send {
         vault: VaultId,
@@ -133,7 +155,9 @@ impl RemotePath {
             | Self::Pack { vault, .. }
             | Self::Blob { vault, .. }
             | Self::Fraud { vault, .. }
-            | Self::Send { vault, .. } => vault,
+            | Self::Send { vault, .. }
+            | Self::ApprovalRequest { vault, .. }
+            | Self::ApprovalResponse { vault, .. } => vault,
         }
     }
 
@@ -145,6 +169,7 @@ impl RemotePath {
             Self::Blob { .. } => Area::Blob,
             Self::Fraud { .. } => Area::Fraud,
             Self::Send { .. } => Area::Send,
+            Self::ApprovalRequest { .. } | Self::ApprovalResponse { .. } => Area::Approve,
         }
     }
 
@@ -175,6 +200,17 @@ impl RemotePath {
                 push_hex(&mut out, hash);
             }
             Self::Send { name, .. } => push_hex(&mut out, name),
+            Self::ApprovalRequest { req_id, .. } => {
+                push_hex(&mut out, req_id);
+                out.push_str(".q");
+            }
+            Self::ApprovalResponse {
+                req_id, approver, ..
+            } => {
+                push_hex(&mut out, req_id);
+                out.push_str(".r.");
+                push_hex(&mut out, approver.as_bytes());
+            }
         }
         out
     }
@@ -187,6 +223,22 @@ impl RemotePath {
         let area = Area::from_segment(next(&mut parts)?).ok_or(PathError::NotCanonical("area"))?;
         let id = next(&mut parts)?;
         let path = match area {
+            Area::Approve => {
+                if let Some(id) = id.strip_suffix(".q") {
+                    Self::ApprovalRequest {
+                        vault,
+                        req_id: parse_hex(id)?,
+                    }
+                } else if let Some((id, approver)) = id.split_once(".r.") {
+                    Self::ApprovalResponse {
+                        vault,
+                        req_id: parse_hex(id)?,
+                        approver: DeviceId::from_bytes(parse_hex(approver)?),
+                    }
+                } else {
+                    return Err(PathError::NotCanonical("approval suffix"));
+                }
+            }
             Area::Member | Area::Data => {
                 let author = DeviceId::from_bytes(parse_hex::<32>(id)?);
                 let leaf = next(&mut parts)?;

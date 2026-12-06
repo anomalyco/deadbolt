@@ -1,6 +1,6 @@
 //! `deadbolt ask`: asks the person (or an `auto_approve_vaults` profile /
-//! 15-minute RAM lease) for one scoped brokered credential use, then runs a
-//! command with placeholders only.
+//! 15-minute RAM lease / another unlocked member device) for one scoped
+//! brokered credential use, then runs a command with placeholders only.
 
 use std::ffi::OsString;
 use std::process::ExitCode;
@@ -11,7 +11,7 @@ use indexmap::IndexMap;
 
 use crate::broker::launch::{self, RouteSpec};
 use crate::paths::Paths;
-use crate::protocol::{AskBroker, Command, ErrorCode, Reference};
+use crate::protocol::{AskBroker, AskTargetSpec, Command, ErrorCode, Reference};
 use crate::reply::ReplyExt;
 use crate::secrets::{self, EnvValue};
 use crate::{client, request};
@@ -19,38 +19,92 @@ use crate::{client, request};
 #[derive(Args)]
 pub struct AskArgs {
     /// Route spec: ALIAS=URL[,KEY=VALUE…], repeatable (same syntax as
-    /// `deadbolt run --broker --route`).
+    /// `deadbolt run --broker --route`). With `--match`, `bearer=` may be omitted.
     #[arg(long, value_name = "ALIAS=URL[,…]")]
     route: Vec<String>,
-    /// Shorthand for a known HTTP API: `openai` or `anthropic`. Requires
-    /// `--item`.
-    #[arg(long, value_name = "NAME", requires = "item")]
+    /// Fuzzy query when the exact vault item title is unknown: ranked inside
+    /// Deadbolt's approval prompt without exposing vault item titles.
+    #[arg(long = "match", value_name = "QUERY", conflicts_with = "item")]
+    match_query: Option<String>,
+    /// Shorthand for a known HTTP API: `openai` or `anthropic`.
+    #[arg(long, value_name = "NAME")]
     service: Option<String>,
     /// Item title or short id for `--service` or `--upstream`.
     #[arg(long, value_name = "ITEM")]
     item: Option<String>,
-    /// Field name for `--service` or `--upstream` (default: `credential`).
+    /// Field name for `--service`, `--upstream`, or `--match` (default: `credential`
+    /// for exact shorthand, or primary secret field for `--match`).
     #[arg(long, value_name = "FIELD")]
     field: Option<String>,
-    /// Upstream HTTPS base URL when not using a named `--service`. Requires
-    /// `--item`.
-    #[arg(long, value_name = "URL", requires = "item")]
+    /// Upstream HTTPS base URL when not using a named `--service`.
+    #[arg(long, value_name = "URL")]
     upstream: Option<String>,
-    /// Placeholder environment variable name when using `--service` / `--upstream`.
+    /// Placeholder environment variable name when using `--service`, `--upstream`,
+    /// or `--match`.
     #[arg(long, value_name = "VAR")]
     env: Option<String>,
-    /// Base URL environment variable name when using `--service` / `--upstream`.
+    /// Base URL environment variable name when using `--service`, `--upstream`,
+    /// or `--match`.
     #[arg(long = "base-env", value_name = "VAR")]
     base_env: Option<String>,
     /// Carry the token bare in this header instead of `Authorization: Bearer`.
     #[arg(long, value_name = "NAME")]
     header: Option<String>,
     /// Short explanation shown quoted on the confirmation card.
-    #[arg(long = "for", value_name = "PURPOSE")]
+    #[arg(long = "for", alias = "purpose", value_name = "PURPOSE")]
     purpose: Option<String>,
     /// The command and its arguments, after `--`.
     #[arg(last = true, required = true, value_name = "COMMAND")]
     command: Vec<OsString>,
+}
+
+/// Expands a `--match` route string that omits `bearer=` into a full validated
+/// `RouteSpec` input string using an internal placeholder reference.
+pub(crate) fn expand_fuzzy_route(
+    raw: &str,
+    field: Option<&str>,
+    env: Option<&str>,
+    base_env: Option<&str>,
+    header: Option<&str>,
+) -> Result<String> {
+    if raw
+        .split(',')
+        .skip(1)
+        .any(|part| part.starts_with("bearer=") || part.starts_with("sigv4="))
+    {
+        bail!("--match chooses the credential; omit bearer= and sigv4=");
+    }
+    let (alias, _) = raw
+        .split(',')
+        .next()
+        .and_then(|s| s.split_once('='))
+        .context("--route takes ALIAS=URL")?;
+    let upper = alias.to_ascii_uppercase().replace('-', "_");
+    let reference = Reference {
+        vault: None,
+        item: "approval".into(),
+        field: field.unwrap_or("credential").into(),
+    }
+    .to_string();
+    let mut out = format!("{raw},bearer={reference}");
+    if !out.contains(",env=") {
+        let env_name = env
+            .map(String::from)
+            .unwrap_or_else(|| format!("{upper}_API_KEY"));
+        out.push_str(&format!(",env={env_name}"));
+    }
+    if !out.contains(",base-env=") {
+        let base_name = base_env
+            .map(String::from)
+            .unwrap_or_else(|| format!("{upper}_BASE_URL"));
+        out.push_str(&format!(",base-env={base_name}"));
+    }
+    if let Some(h) = header
+        && !out.contains(",header=")
+    {
+        out.push_str(&format!(",header={h}"));
+    }
+    Ok(out)
 }
 
 pub async fn run(
@@ -60,15 +114,21 @@ pub async fn run(
     from_stdin: bool,
 ) -> Result<ExitCode> {
     secrets::harden("deadbolt ask");
+    let vault_clean = vault
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
     let mut route_strings = args.route;
     let used_shorthand = args.service.is_some() || args.upstream.is_some();
     if used_shorthand {
         let item = args
             .item
             .as_deref()
+            .or(args.match_query.as_ref().map(|_| "approval"))
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .context("pass --item <TITLE_OR_ID> with --service or --upstream")?
+            .context("pass --item <TITLE_OR_ID> or --match <QUERY> with --service or --upstream")?
             .to_string();
         let service = match args.service.as_deref() {
             Some(name) => Some(launch::find_service(name).with_context(|| {
@@ -100,15 +160,13 @@ pub async fn run(
             .clone()
             .or_else(|| service.and_then(|s| s.header.map(String::from)));
         let field = args.field.as_deref().unwrap_or("credential").to_string();
-        let vault_clean = vault
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(String::from);
-        // Percent-encode path characters and commas so `RouteSpec::parse`
-        // never splits an item or vault title containing `/`, `%`, or `,`.
+        let ref_vault = if args.match_query.is_some() {
+            None
+        } else {
+            vault_clean.clone()
+        };
         let reference = Reference {
-            vault: vault_clean,
+            vault: ref_vault,
             item,
             field,
         }
@@ -127,6 +185,18 @@ pub async fn run(
     }
     if route_strings.is_empty() {
         bail!("name at least one route with --route or --service/--upstream");
+    }
+    if args.match_query.is_some() && !used_shorthand {
+        if route_strings.len() != 1 {
+            bail!("--match takes one broker route");
+        }
+        route_strings[0] = expand_fuzzy_route(
+            &route_strings[0],
+            args.field.as_deref(),
+            args.env.as_deref(),
+            args.base_env.as_deref(),
+            args.header.as_deref(),
+        )?;
     }
     let routes = route_strings
         .iter()
@@ -156,13 +226,41 @@ pub async fn run(
         .collect::<Vec<_>>()
         .join(" ");
     let purpose = args.purpose.unwrap_or_default();
+    let matches = match args.match_query {
+        Some(query) => {
+            let trimmed = query.trim().to_string();
+            if trimmed.is_empty() {
+                bail!("--match query cannot be empty");
+            }
+            if routes.len() != 1 || refs.len() != 1 {
+                bail!("--match takes one credential route");
+            }
+            let destination_host = deadbolt_core::approve::parse_destination(&destination)
+                .context("invalid destination")?
+                .host;
+            vec![AskTargetSpec::Fuzzy {
+                query: trimmed,
+                destination_host,
+                kind_hint: None,
+                field_hint: args.field,
+            }]
+        }
+        None => vec![],
+    };
+    let (exact_refs, broker_vault) = if matches.is_empty() {
+        (refs.clone(), None)
+    } else {
+        (vec![], vault_clean)
+    };
 
     client::ensure_running(paths).await?;
     let reply = request(
         paths,
         Command::Ask {
             broker: AskBroker {
-                refs: refs.clone(),
+                refs: exact_refs,
+                matches,
+                vault: broker_vault,
                 destination,
                 carried,
                 command: command_summary,
@@ -186,4 +284,37 @@ pub async fn run(
         paths, &routes, program, rest, &mut vars, values, false, from_stdin,
     )
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expand_fuzzy_route_adds_placeholder_and_rejects_explicit_bearer() {
+        let expanded = expand_fuzzy_route(
+            "openai=https://api.openai.com/v1",
+            None,
+            None,
+            None,
+            Some("x-api-key"),
+        )
+        .unwrap();
+        assert_eq!(
+            expanded,
+            "openai=https://api.openai.com/v1,bearer=deadbolt://approval/credential,env=OPENAI_API_KEY,base-env=OPENAI_BASE_URL,header=x-api-key"
+        );
+        RouteSpec::parse(&expanded).unwrap();
+
+        assert!(
+            expand_fuzzy_route(
+                "openai=https://api.openai.com/v1,bearer=deadbolt://ai/OpenAI/credential",
+                None,
+                None,
+                None,
+                None,
+            )
+            .is_err()
+        );
+    }
 }

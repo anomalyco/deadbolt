@@ -166,6 +166,9 @@ pub enum ErrorCode {
     Denied,
     /// Another `ask` confirmation prompt is already open.
     Busy,
+    /// The `ask` being answered is no longer pending: settled elsewhere,
+    /// withdrawn by its origin, or expired.
+    Withdrawn,
     /// Anything else, and any code this build doesn't know (a newer
     /// daemon's): take it as the daemon's word that the request failed,
     /// never as success.
@@ -191,6 +194,7 @@ impl ErrorCode {
             Self::Cancelled => "cancelled",
             Self::Denied => "denied",
             Self::Busy => "busy",
+            Self::Withdrawn => "withdrawn",
             Self::Failed => "failed",
         }
     }
