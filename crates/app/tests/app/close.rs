@@ -242,7 +242,7 @@ fn command_w_cancels_an_ask_instead_of_denying_it() {
         let decisions: Vec<_> = jobs
             .try_iter()
             .filter_map(|j| match j {
-                Job::AskDecide { id, decision } => Some((id, decision)),
+                Job::AskDecide { id, decision, .. } => Some((id, decision)),
                 _ => None,
             })
             .collect();

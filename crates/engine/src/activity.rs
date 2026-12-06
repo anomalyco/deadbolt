@@ -7,8 +7,8 @@ pub mod ledger;
 
 use anyhow::Result;
 use deadbolt_proto::daemon::{
-    ActivityEntry, ActivityItem, AppAction, AskBroker, CallerClass, CallerInfo, Command, ErrorCode,
-    Fill, FormKind, Outcome, Purpose, Reference, Reply, Tier,
+    ActivityEntry, ActivityItem, AppAction, CallerClass, CallerInfo, Command, ErrorCode, Fill,
+    FormKind, Outcome, Purpose, Reference, Reply, Tier,
 };
 
 pub use ledger::Ledger;
@@ -346,11 +346,7 @@ pub fn draft(command: &Command, class: CallerClass) -> Option<Draft> {
         Command::AutofillPasskeyCreate { rp_id, .. } => (titled(rp_id), vec!["passkey".into()]),
         // The items and fields named, as given; the reply names what was
         // found. Never a value.
-        Command::Resolve { refs, .. }
-        | Command::Ask {
-            broker: AskBroker { refs, .. },
-            ..
-        } => {
+        Command::Resolve { refs, .. } => {
             let mut items: Vec<ActivityItem> = Vec::new();
             let mut fields: Vec<String> = Vec::new();
             for reference in refs {
@@ -364,6 +360,41 @@ pub fn draft(command: &Command, class: CallerClass) -> Option<Draft> {
                 };
                 push_once(&mut items, item);
                 push_once(&mut fields, reference.field);
+            }
+            (items, fields)
+        }
+        Command::Ask { broker, .. } => {
+            let mut items: Vec<ActivityItem> = Vec::new();
+            let mut fields: Vec<String> = Vec::new();
+            for reference in &broker.refs {
+                let Ok(reference) = Reference::parse(reference) else {
+                    continue;
+                };
+                let item = ActivityItem {
+                    vault: reference.vault.clone(),
+                    id: None,
+                    title: reference.item.clone(),
+                };
+                push_once(&mut items, item);
+                push_once(&mut fields, reference.field);
+            }
+            for m in &broker.matches {
+                if let deadbolt_proto::daemon::AskTargetSpec::Fuzzy {
+                    query, field_hint, ..
+                } = m
+                {
+                    push_once(
+                        &mut items,
+                        ActivityItem {
+                            vault: broker.vault.clone(),
+                            id: None,
+                            title: query.clone(),
+                        },
+                    );
+                    if let Some(fh) = field_hint {
+                        push_once(&mut fields, fh.clone());
+                    }
+                }
             }
             (items, fields)
         }
@@ -554,11 +585,14 @@ pub fn reported(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use deadbolt_proto::daemon::AskBroker;
     use deadbolt_proto::daemon::{ResolvedSecret, Secret};
 
     fn ask_entry(auto_approved: bool) -> ActivityEntry {
         let cmd = Command::Ask {
             broker: AskBroker {
+                matches: vec![],
+                vault: None,
                 refs: vec!["deadbolt://ai/OpenAI API/credential".into()],
                 destination: "api.openai.com/v1".into(),
                 carried: "Bearer header".into(),

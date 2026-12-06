@@ -429,6 +429,20 @@ impl Engine {
             .collect()
     }
 
+    /// Transport keys of active co-members in vaults where this device is itself
+    /// an active member (never removed sync-repair devices).
+    pub fn active_approval_nets(&self) -> HashSet<NetPublic> {
+        self.vaults
+            .values()
+            .filter(|v| v.is_member(&self.id))
+            .flat_map(|v| {
+                v.members()
+                    .filter(|d| *d != self.id)
+                    .filter_map(|d| v.device_net(&d))
+            })
+            .collect()
+    }
+
     /// Who the membership gate admits: every other member, and every device
     /// a held vault removed, which may still push membership frames only
     /// (`deadbolt_net::application::receive`), so a removal that lost to its

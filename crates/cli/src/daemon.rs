@@ -233,6 +233,26 @@ impl BiometricFailure {
     }
 }
 
+struct DaemonMembership {
+    sync: Arc<RwLock<HashSet<PeerId>>>,
+    approve: Arc<RwLock<HashSet<PeerId>>>,
+}
+
+impl Membership for DaemonMembership {
+    fn is_member(&self, id: &[u8; 32]) -> bool {
+        self.sync
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(id)
+    }
+    fn can_approve(&self, id: &[u8; 32]) -> bool {
+        self.approve
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(id)
+    }
+}
+
 #[cfg(test)]
 type BiometricUnsealHook = Arc<
     dyn Fn(&biometric::CancelHandle) -> Result<zeroize::Zeroizing<[u8; 32]>, biometric::UnlockError>
@@ -248,8 +268,10 @@ pub struct Daemon {
     /// Hands each opened session its own epoch, never reused, so an event
     /// captured for one session can't act on a later one.
     session_epochs: AtomicU64,
-    /// The membership gate: members of any vault this device holds.
+    /// Sync membership gate: active members plus removed sync-repair peers.
     members: Arc<RwLock<HashSet<PeerId>>>,
+    /// Approval membership gate: strictly active co-members only.
+    approve_members: Arc<RwLock<HashSet<PeerId>>>,
     /// Cleared on unlock until membership was synced with reachable peers.
     ready: watch::Sender<bool>,
     sync_now: Notify,
@@ -324,6 +346,7 @@ impl Daemon {
             session: Mutex::default(),
             session_epochs: AtomicU64::new(0),
             members: Arc::default(),
+            approve_members: Arc::default(),
             ready: watch::channel(false).0,
             sync_now: Notify::new(),
             transition: tokio::sync::Mutex::new(()),
@@ -1279,12 +1302,9 @@ impl Daemon {
         } else {
             NodeConfig::new(secret)
         };
-        let members = self.members.clone();
-        let gate: Arc<dyn Membership> = Arc::new(move |id: &[u8; 32]| {
-            members
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
-                .contains(id)
+        let gate: Arc<dyn Membership> = Arc::new(DaemonMembership {
+            sync: self.members.clone(),
+            approve: self.approve_members.clone(),
         });
         self.ready.send_replace(false);
         let node = Node::spawn(config, gate, sync::Handler(self.clone())).await?;
@@ -1310,6 +1330,7 @@ impl Daemon {
             self.cancel_biometric_prompt();
             return Err(error);
         }
+        self.start_approvals();
         self.ask.on_unlocked();
         info!(device = %id, "unlocked");
         Ok(())
@@ -1354,14 +1375,16 @@ impl Daemon {
         self.settle_activity(true);
         *lock(&self.biometric_cooldown_until) = None;
         let session = lock(&self.session).take();
+        self.ready.send_replace(false);
+        self.retire_asks_on_lock(session.as_ref()).await;
         self.members
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .clear();
-        self.ready.send_replace(false);
-        if let Some(id) = self.ask.on_locked() {
-            self.watchers.clear_ask(id);
-        }
+        self.approve_members
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
         *lock(&self.idle) = Idle::default();
         if let Some(mut session) = session {
             self.watchers.locked();

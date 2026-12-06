@@ -655,6 +655,7 @@ pub enum Command {
     AskDecide {
         id: String,
         decision: AskDecision,
+        chosen: Vec<super::ChosenTarget>,
     },
 }
 

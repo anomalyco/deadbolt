@@ -349,6 +349,15 @@ impl Daemon {
             })?);
             let mut gc = Stage::new("daemon.remote.gc");
             report.collected = self.collect(store, vault, anchor, &index).await?;
+            drop(
+                deadbolt_remote::approve::gc_expired(
+                    store,
+                    vault,
+                    now().saturating_mul(1000),
+                    deadbolt_remote::approve::DEFAULT_GC_TTL_MS,
+                )
+                .await,
+            );
             gc.set("collected", report.collected)
                 .set("objects", names.len());
             gc.ok();

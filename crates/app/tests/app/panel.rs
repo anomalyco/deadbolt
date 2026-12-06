@@ -1628,10 +1628,19 @@ fn a_locked_ask_waits_without_auto_unlocking() {
 
 fn live_ask_prompt(id: &str) -> deadbolt_proto::daemon::AskPrompt {
     deadbolt_proto::daemon::AskPrompt {
+        origin_device: None,
+        remote: false,
+        candidates: vec![],
+        requires_uv: false,
         id: id.into(),
         caller: "OpenCode".into(),
         purpose: "Run changelog eval".into(),
         service: "OpenAI API".into(),
+        fields: vec!["credential".into()],
+        items: vec![deadbolt_proto::daemon::AskPromptItem {
+            title: "OpenAI API".into(),
+            field: "credential".into(),
+        }],
         vault: "AI".into(),
         destination: "api.openai.com/v1".into(),
         carried: "Bearer header".into(),
@@ -1663,7 +1672,7 @@ fn shortcut_and_show_panel_cancel_and_clear_pending_ask_in_every_phase() {
     let decisions: Vec<_> = jobs
         .try_iter()
         .filter_map(|j| match j {
-            Job::AskDecide { id, decision } => Some((id, decision)),
+            Job::AskDecide { id, decision, .. } => Some((id, decision)),
             _ => None,
         })
         .collect();
@@ -1691,7 +1700,7 @@ fn shortcut_and_show_panel_cancel_and_clear_pending_ask_in_every_phase() {
     let first: Vec<_> = jobs
         .try_iter()
         .filter_map(|j| match j {
-            Job::AskDecide { id, decision } => Some((id, decision)),
+            Job::AskDecide { id, decision, .. } => Some((id, decision)),
             _ => None,
         })
         .collect();
@@ -1750,7 +1759,7 @@ fn locked_ask_escape_from_focused_passphrase_sends_deny_not_cancel() {
     let decisions: Vec<_> = jobs
         .try_iter()
         .filter_map(|j| match j {
-            Job::AskDecide { id, decision } => Some((id, decision)),
+            Job::AskDecide { id, decision, .. } => Some((id, decision)),
             _ => None,
         })
         .collect();
@@ -1792,7 +1801,7 @@ fn clicking_away_from_ask_cancels_immediately_and_resists_late_updates() {
     let decisions: Vec<_> = jobs
         .try_iter()
         .filter_map(|j| match j {
-            Job::AskDecide { id, decision } => Some((id, decision)),
+            Job::AskDecide { id, decision, .. } => Some((id, decision)),
             _ => None,
         })
         .collect();
@@ -1864,7 +1873,7 @@ fn ask_footer_buttons_click_and_card_shrink_wraps_content() {
         let decisions: Vec<_> = jobs
             .try_iter()
             .filter_map(|j| match j {
-                Job::AskDecide { id, decision } => Some((id, decision)),
+                Job::AskDecide { id, decision, .. } => Some((id, decision)),
                 _ => None,
             })
             .collect();
@@ -1944,4 +1953,252 @@ fn clicking_a_field_row_in_panel_copies_that_field_and_confirms() {
 
     assert_eq!(board(&clip).as_deref(), Some("sam@example.com"));
     assert!(matches!(phase(&rt), Phase::Copied { .. }));
+}
+
+/// Remote exact & fuzzy Ask cards construct headlines from verified device metadata,
+/// render exact item titles & fields, strip format controls, parse canonical hosts,
+/// keep the card open and retryable across Touch ID failures, and close on `Ok`.
+#[test]
+fn remote_exact_and_fuzzy_asks_render_trusted_fields_and_survive_touch_id_retry() {
+    use deadbolt_app::daemon::{Done, Failure};
+    use deadbolt_proto::daemon::{
+        AskCandidate, AskDecision, AskPrompt, AskPromptItem, ChosenTarget,
+    };
+
+    // 1. Remote exact scene renders device headline + resolved item title + field badge.
+    let mut exact = runtime("ask-remote-exact", true);
+    frames(&mut exact, 2);
+    assert!(shows(&exact, "Approve from workstation"));
+    assert!(shows(&exact, "OpenAI Production"));
+    assert!(shows(&exact, "credential"));
+    let exact_rect = find(&exact, "card").expect("exact ask card").0;
+    assert!(
+        exact_rect[3] <= panel::SIZE.1 - panel::MARGIN * 2.0 + 1.0,
+        "remote exact card fits inside panel bounds ({exact_rect:?})"
+    );
+
+    // 2. Remote fuzzy scene + Touch ID busy -> error -> retry -> Ok dismissal.
+    let mut rt = runtime("ask-remote-fuzzy", true);
+    let (daemon, jobs, _replies) = Daemon::scripted();
+    rt.state.daemon = daemon;
+    rt.update(|s, _| s.ask.as_mut().unwrap().id = Some("ask-remote-1".into()));
+    frames(&mut rt, 2);
+
+    assert!(shows(&rt, "Approve from devbox"));
+    assert!(shows(&rt, "Cross-device"));
+    assert!(shows(&rt, "Approve with Touch ID"));
+    assert!(shows(&rt, "OpenAI Production"));
+    assert!(shows(&rt, "OpenAI Staging"));
+    let card_rect = find(&rt, "card").expect("ask card").0;
+    assert!(
+        card_rect[3] <= panel::SIZE.1 - panel::MARGIN * 2.0 + 1.0,
+        "remote fuzzy card fits inside panel bounds ({card_rect:?})"
+    );
+
+    press(&mut rt, Key::Down);
+    assert_eq!(rt.state.ask.as_ref().unwrap().selected, 1);
+    press(&mut rt, Key::Enter);
+
+    // Card stays open in verifying state until Touch ID completes!
+    assert_eq!(phase(&rt), Phase::Open);
+    assert!(shows(&rt, "Verifying Touch ID…"));
+    assert_eq!(
+        rt.state.ask.as_ref().unwrap().id.as_deref(),
+        Some("ask-remote-1")
+    );
+
+    let decisions: Vec<_> = jobs
+        .try_iter()
+        .filter_map(|j| match j {
+            Job::AskDecide {
+                id,
+                decision,
+                chosen,
+            } => Some((id, decision, chosen)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(decisions.len(), 1);
+    assert_eq!(decisions[0].0, "ask-remote-1");
+    assert_eq!(decisions[0].1, AskDecision::AllowOnce);
+    assert_eq!(decisions[0].2[0].item_id, "item-1");
+
+    // While Touch ID is verifying, Escape, Deny button click, backdrop click,
+    // and macOS sheet focus loss MUST NOT dismiss the card or drop ask.id!
+    press(&mut rt, Key::Escape);
+    let (deny_r, _) = find(&rt, "h-deny").expect("deny button");
+    rt.pointer_down(deny_r[0] + 4.0, deny_r[1] + 4.0);
+    rt.pointer_up(deny_r[0] + 4.0, deny_r[1] + 4.0);
+    rt.pointer_down(2.0, 2.0);
+    rt.pointer_up(2.0, 2.0);
+    rt.update(|s, tx| s.panel_focus(false, tx));
+    frames(&mut rt, 1);
+    assert_eq!(phase(&rt), Phase::Open, "card stays open while verifying");
+    assert_eq!(
+        rt.state.ask.as_ref().unwrap().id.as_deref(),
+        Some("ask-remote-1"),
+        "ask id preserved while Touch ID is in flight"
+    );
+    assert_eq!(
+        jobs.try_iter()
+            .filter(|j| matches!(j, Job::AskDecide { .. }))
+            .count(),
+        0,
+        "no premature Cancel/Deny emitted during Touch ID verification"
+    );
+
+    // Touch ID cancelled -> card stays open, surfaces error, allows retry!
+    rt.update(|s, tx| {
+        s.apply(
+            Done::AskDecided {
+                id: "ask-remote-1".into(),
+                decision: AskDecision::AllowOnce,
+                result: Err(Failure::new("Touch ID was cancelled.")),
+            },
+            tx,
+        );
+    });
+    frames(&mut rt, 1);
+    assert_eq!(phase(&rt), Phase::Open);
+    assert!(shows(&rt, "Touch ID was cancelled."));
+    assert!(shows(&rt, "Approve with Touch ID"));
+
+    // Retry Enter -> sends second AskDecide -> Ok dismisses cleanly!
+    press(&mut rt, Key::Enter);
+    assert_eq!(
+        jobs.try_iter()
+            .filter(|j| matches!(j, Job::AskDecide { .. }))
+            .count(),
+        1
+    );
+    rt.update(|s, tx| {
+        s.apply(
+            Done::AskDecided {
+                id: "ask-remote-1".into(),
+                decision: AskDecision::AllowOnce,
+                result: Ok(()),
+            },
+            tx,
+        );
+    });
+    assert!(matches!(phase(&rt), Phase::Closing { .. }));
+
+    // 3. Mouse click on cand-1 + full URL canonical host + Cf stripping on live prompt.
+    let mut rt = runtime("empty", true);
+    let (daemon, jobs, _replies) = Daemon::scripted();
+    rt.state.daemon = daemon;
+    let prompt = AskPrompt {
+        id: "ask-remote-2".into(),
+        origin_device: Some("iphone".into()),
+        remote: true,
+        requires_uv: true,
+        candidates: vec![
+            AskCandidate {
+                target: ChosenTarget {
+                    spec: 0,
+                    vault: "v1".into(),
+                    item_id: "i-first".into(),
+                    field: "credential".into(),
+                },
+                title: "First Key".into(),
+                vault_name: "Personal".into(),
+                query: "prod\u{202e}\u{e0041}key".into(),
+            },
+            AskCandidate {
+                target: ChosenTarget {
+                    spec: 0,
+                    vault: "v1".into(),
+                    item_id: "i-second".into(),
+                    field: "credential".into(),
+                },
+                title: "Second Key".into(),
+                vault_name: "Personal".into(),
+                query: "prod\u{202e}\u{e0041}key".into(),
+            },
+        ],
+        caller: "agent\u{202e}spoof".into(),
+        purpose: "ship\u{2066}now".into(),
+        service: "Choose credential".into(),
+        fields: vec![],
+        items: vec![],
+        vault: "Personal".into(),
+        destination: "https://api.example.com:8443/v1".into(),
+        carried: "Bearer header".into(),
+        command: "curl\u{200f} https://api.example.com".into(),
+        expires_secs: 60,
+    };
+    rt.update(move |s, tx| s.summon_ask(prompt, tx));
+    frames(&mut rt, 2);
+
+    assert!(shows(&rt, "Approve from iphone"));
+    assert!(shows(&rt, "Personal · api.example.com:8443"));
+    assert!(!shows(&rt, "https:"));
+    assert_eq!(rt.state.ask.as_ref().unwrap().caller, "agentspoof");
+    assert_eq!(rt.state.ask.as_ref().unwrap().purpose, "shipnow");
+    assert_eq!(
+        rt.state.ask.as_ref().unwrap().candidates[0].query,
+        "prodkey"
+    );
+
+    let (r, _) = find(&rt, "cand-1").expect("cand-1 row");
+    let (x, y) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(FRAME);
+    assert_eq!(rt.state.ask.as_ref().unwrap().selected, 1);
+
+    let (btn, _) = find(&rt, "h-session").expect("Allow 15m button");
+    let (bx, by) = (btn[0] + btn[2] / 2.0, btn[1] + btn[3] / 2.0);
+    rt.pointer_down(bx, by);
+    rt.pointer_up(bx, by);
+    rt.frame(FRAME);
+
+    let decisions: Vec<_> = jobs
+        .try_iter()
+        .filter_map(|j| match j {
+            Job::AskDecide {
+                id,
+                decision,
+                chosen,
+            } => Some((id, decision, chosen)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(decisions.len(), 1);
+    assert_eq!(decisions[0].0, "ask-remote-2");
+    assert_eq!(decisions[0].1, AskDecision::AllowSession);
+    assert_eq!(decisions[0].2[0].item_id, "i-second");
+
+    // 4. Multi-item exact prompt (> 8 items) preserves all (title, field) entries without truncation.
+    let mut multi_rt = runtime("empty", true);
+    let multi_items: Vec<AskPromptItem> = (0..10)
+        .map(|i| AskPromptItem {
+            title: format!("Service Key {i}"),
+            field: format!("field_{i}"),
+        })
+        .collect();
+    let multi_prompt = AskPrompt {
+        id: "ask-multi-10".into(),
+        origin_device: Some("workstation".into()),
+        remote: true,
+        requires_uv: true,
+        candidates: vec![],
+        caller: "OpenCode".into(),
+        purpose: String::new(),
+        service: "Service Key 0 (10 items)".into(),
+        fields: (0..10).map(|i| format!("field_{i}")).collect(),
+        items: multi_items.clone(),
+        vault: "Ops".into(),
+        destination: "api.openai.com/v1".into(),
+        carried: "Bearer header".into(),
+        command: "python deploy.py".into(),
+        expires_secs: 60,
+    };
+    multi_rt.update(move |s, tx| s.summon_ask(multi_prompt, tx));
+    frames(&mut multi_rt, 2);
+    assert_eq!(multi_rt.state.ask.as_ref().unwrap().items, multi_items);
+    assert!(shows(&multi_rt, "Credentials"));
+    assert!(find(&multi_rt, "ask-cred-list").is_some());
+    assert!(find(&multi_rt, "cred-0").is_some());
+    assert!(find(&multi_rt, "cred-9").is_some());
 }

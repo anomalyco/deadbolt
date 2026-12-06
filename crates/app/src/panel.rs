@@ -247,6 +247,9 @@ impl App {
 
     /// Summoned (`App::summon`), then placed under the pointer and in front.
     pub fn show_panel(&mut self, tx: &mut Tx) {
+        if self.ask_verifying() {
+            return;
+        }
         self.cancel_pending_ask();
         self.summon(tx);
         if let Some(windows) = &self.windows {
@@ -306,7 +309,7 @@ impl App {
     /// it goes as Escape sends it, unless the macOS Touch ID sheet is up.
     pub fn panel_focus(&mut self, focused: bool, tx: &mut Tx) {
         self.window_focused = focused;
-        if !focused && !self.touch_id_unlocking {
+        if !focused && !self.touch_id_unlocking && !self.ask_verifying() {
             self.dismiss(tx);
         }
     }
@@ -357,6 +360,9 @@ impl App {
     pub(crate) fn panel_escape(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if self.panel.is_none() || ev.key != Key::Escape {
             return false;
+        }
+        if self.ask_verifying() {
+            return true;
         }
         if self.shown_ask().is_some() && !self.panel_inert() {
             self.decide_ask(deadbolt_proto::daemon::AskDecision::Deny, tx);

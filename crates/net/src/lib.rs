@@ -33,6 +33,7 @@
 #[cfg(feature = "application")]
 pub mod application;
 
+pub mod approve;
 mod code;
 mod error;
 mod frame;
@@ -63,6 +64,8 @@ pub use sync::run_sync_session;
 pub use sync::{INBOUND_SYNC_TIMEOUT, SyncConnection, SyncHandler, SyncOutcome};
 
 /// ALPN of the sync protocol. Membership-gated.
+pub const APPROVE_ALPN: &[u8] = b"deadbolt/approve/1";
+
 pub const SYNC_ALPN: &[u8] = b"deadbolt/sync/1";
 
 /// The one pairing version literal, which every pairing label takes.
@@ -101,7 +104,15 @@ pub type Outgoing<'a> = Box<dyn Iterator<Item = Result<Blob, HandlerError>> + Se
 
 /// The current member set, as seen by this device.
 pub trait Membership: Send + Sync {
+    /// Admitted for sync streams (active members plus removed devices allowed to
+    /// push concurrent membership repair frames).
     fn is_member(&self, id: &[u8; 32]) -> bool;
+
+    /// Admitted for live cross-device approval streams (`APPROVE_ALPN`): strictly
+    /// active members only, never removed sync-repair peers.
+    fn can_approve(&self, id: &[u8; 32]) -> bool {
+        self.is_member(id)
+    }
 }
 
 impl<F: Fn(&[u8; 32]) -> bool + Send + Sync> Membership for F {

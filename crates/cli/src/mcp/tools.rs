@@ -95,13 +95,23 @@ Needs the store unlocked.",
         name: "deadbolt_ask",
         title: "Ask for brokered credential",
         description: "Builds a deadbolt ask command that lets a program call an HTTP API \
-with a vault credential it never holds: Deadbolt asks the person to confirm (or auto-approves \
-items in an auto-approve vault), gives the program a placeholder and a local URL, and swaps \
-in the real credential on the way out. Give the item and a known service (openai, anthropic) \
-or the API's https upstream URL, plus a short purpose. Run the command it returns; never ask \
-the person for the credential itself.",
+with a vault credential it never holds: Deadbolt asks the person to confirm across their devices \
+(or auto-approves items in an auto-approve vault), gives the program a placeholder and a local URL, \
+and swaps in the real credential on the way out. Give either item (when known) or match (a fuzzy \
+query ranked inside Deadbolt's approval UI without listing vault items), plus a known service \
+(openai, anthropic) or the API's https upstream URL and a short purpose. Run the command it \
+returns; never ask the person for the credential itself.",
         arguments: &[
-            ("item", "string", "The item's title or short id."),
+            (
+                "item",
+                "string",
+                "The item's exact title or short id (omit when using match).",
+            ),
+            (
+                "match",
+                "string",
+                "Fuzzy query when the exact item title is unknown; ranked inside the approval UI without exposing vault item titles.",
+            ),
             VAULT,
             (
                 "field",
@@ -144,7 +154,7 @@ the person for the credential itself.",
                 "Program name alone (no spaces or flags); append arguments to the returned command.",
             ),
         ],
-        required: &["item"],
+        required: &[],
     },
 ];
 
@@ -408,7 +418,7 @@ async fn vaults(paths: &Paths) -> Result<Value, Failure> {
 
 /// The vault a reference should name: `vault` (a name or id) by its name,
 /// else the default vault's name; `None` to leave it out.
-pub(super) async fn reference_vault(paths: &Paths, vault: Option<&str>) -> Option<String> {
+async fn reference_vault(paths: &Paths, vault: Option<&str>) -> Option<String> {
     let vaults = vault_list(paths).await.ok()?;
     let found = match vault {
         Some(asked) => vaults

@@ -600,7 +600,14 @@ impl Daemon {
             Command::Ask { broker, purpose } => {
                 self.ask(ctx.caller, ctx.conv, broker, purpose).await
             }
-            Command::AskDecide { id, decision } => self.ask_decide(ctx.caller, &id, decision),
+            Command::AskDecide {
+                id,
+                decision,
+                chosen,
+            } => {
+                self.ask_decide(ctx.caller, ctx.conv, &id, decision, chosen)
+                    .await
+            }
             command @ (Command::Health { .. }
             | Command::HealthIgnore { .. }
             | Command::BreachChecksSet { .. }) => self.health_command(command).await,

@@ -101,6 +101,14 @@ impl Daemon {
             .iter()
             .map(|net| *net.as_bytes())
             .collect();
+        *self
+            .approve_members
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = session
+            .active_approval_nets()
+            .iter()
+            .map(|net| *net.as_bytes())
+            .collect();
         let closed = session.node.enforce_membership();
         if closed > 0 {
             info!(closed, "closed sync connections to removed devices");

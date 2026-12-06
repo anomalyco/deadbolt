@@ -259,9 +259,7 @@ pub async fn serve(paths: Paths, old_name: bool) -> Result<()> {
         path
     });
     daemon.cancel_biometric_prompt();
-    if let Some(id) = daemon.ask.cancel_active() {
-        daemon.watchers.clear_ask(id);
-    }
+    daemon.retire_asks_for_shutdown().await;
     daemon.interrupt_op();
     daemon.watchers.stopping();
     daemon.stop_sends().await;
