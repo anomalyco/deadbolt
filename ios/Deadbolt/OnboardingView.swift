@@ -2,8 +2,6 @@ import SwiftUI
 
 /// First run: what Deadbolt is, then this iPhone's device passphrase.
 struct OnboardingView: View {
-    @State private var settingUp = false
-
     var body: some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 28) {
@@ -76,8 +74,8 @@ struct CreatePassphraseView: View {
                 }
                 VStack(alignment: .leading, spacing: 8) {
                     SectionLabel("Passphrase")
-                    SecretField(title: "Passphrase", text: $passphrase, isNew: true)
-                    SecretField(title: "Confirm passphrase", text: $confirm, isNew: true) { submit() }
+                    SecretField(title: "Passphrase", text: $passphrase, purpose: .newPassphrase)
+                    SecretField(title: "Confirm passphrase", text: $confirm, purpose: .newPassphrase) { submit() }
                     strength
                 }
                 Button {

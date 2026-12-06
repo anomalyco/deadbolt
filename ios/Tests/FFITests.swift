@@ -50,6 +50,8 @@ final class FFITests: XCTestCase {
         XCTAssertTrue(item.favorite)
         let found = try session.listItems(vault: vault, query: ["git"], kind: nil, tags: [], favoritesOnly: false, deleted: false)
         XCTAssertEqual(found.map(\.id), [item.id])
+        XCTAssertEqual(found.map(\.hasTotp), [true])
+        XCTAssertEqual(found.map(\.unconfirmed), [false])
 
         let totp = try session.itemTotp(vault: vault, itemIdOrQuery: item.id, nowUnixMs: 0)
         XCTAssertEqual(totp.code.count, 6)
@@ -139,6 +141,43 @@ final class FFITests: XCTestCase {
         XCTAssertEqual(authData[32] & 0x05, 0x05, "user present and verified")
         let signature = try P256.Signing.ECDSASignature(derRepresentation: assertion.signature)
         XCTAssertTrue(publicKey.isValidSignature(signature, for: assertion.authenticatorData + challenge))
+
+        // The app never receives the passkey's private key.
+        let stored = try session.getItem(vault: vault, itemIdOrQuery: passkey.itemId, deleted: false)
+        XCTAssertEqual(stored.kind, "passkey")
+        XCTAssertFalse(stored.fields.contains { $0.name == "private-key" })
+
+        // AutoFill identities come from Rust with names and ids only.
+        let identities = try session.listAutofillIdentities()
+        let loginIdentity = try XCTUnwrap(identities.first { $0.itemId == item.id })
+        XCTAssertEqual(loginIdentity.urls, ["https://example.com/login"])
+        XCTAssertTrue(loginIdentity.hasTotp)
+        let passkeyIdentity = try XCTUnwrap(identities.first { $0.itemId == passkey.itemId })
+        XCTAssertEqual(passkeyIdentity.rpId, "example.com")
+        XCTAssertEqual(passkeyIdentity.credentialId, created.credentialId)
+        XCTAssertEqual(passkeyIdentity.userHandle, Data([1, 2, 3, 4]))
+        XCTAssertEqual(AutoFillPublisher.records(for: passkeyIdentity).count, 1)
+
+        // Editing a passkey the app sees redacted keeps its key: flag it, then
+        // sign again from a fresh pack.
+        _ = try session.updateItem(
+            vault: vault, itemId: passkey.itemId, name: nil,
+            setFields: [MobileFieldInput(name: "unconfirmed", value: "1", kind: nil),
+                        MobileFieldInput(name: "rp-unknown", value: "1", kind: nil)],
+            unsetFields: [], favorite: nil, addTags: [], removeTags: []
+        )
+        let flagged = try XCTUnwrap(try session.listItems(
+            vault: vault, query: [], kind: "passkey", tags: [], favoritesOnly: false, deleted: false
+        ).first)
+        XCTAssertTrue(flagged.unconfirmed)
+        XCTAssertTrue(flagged.rpUnknown)
+        repack = try session.repackForAutofill(vault: vault, nowUnix: 0)
+        viewer = try ViewerHandle.open(vaultDir: repack.vaultDir, bundle: repack.bundle, nowUnix: now)
+        let again = try viewer.signPasskey(
+            itemId: passkey.itemId, rpId: "example.com", clientDataHash: challenge, verified: true, nowMs: now * 1000
+        )
+        let againSignature = try P256.Signing.ECDSASignature(derRepresentation: again.signature)
+        XCTAssertTrue(publicKey.isValidSignature(againSignature, for: again.authenticatorData + challenge))
 
         // Expired keys are refused before anything opens.
         let later = repack.expiresUnix + 1

@@ -51,23 +51,31 @@ private extension Unicode.GeneralCategory {
 }
 
 /// M4: a remote approval. Allow (once or for 15 minutes) needs a fresh Face
-/// ID check; Deny signs and sends at once.
+/// ID check; Deny signs and sends at once. While either is in flight every
+/// action and the swipe-to-dismiss are disabled.
 struct ApprovalSheetView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
-    let approval: MobilePendingApproval
+    @State private var current: MobilePendingApproval
     @State private var chosen: MobileApprovalCandidate?
+    @State private var submitting = false
     @State private var verifying = false
+    @State private var error: String?
 
-    private var display: ApprovalDisplay { ApprovalDisplay(approval) }
-    private var targets: [MobileApprovalCandidate] { approval.isFuzzy ? Array(approval.candidates.prefix(5)) : approval.exactItems }
-    private var canAllow: Bool { !targets.isEmpty && (!approval.isFuzzy || chosen != nil) }
+    init(approval: MobilePendingApproval) {
+        _current = State(initialValue: approval)
+    }
+
+    private var display: ApprovalDisplay { ApprovalDisplay(current) }
+    private var targets: [MobileApprovalCandidate] { current.isFuzzy ? Array(current.candidates.prefix(5)) : current.exactItems }
+    private var canAllow: Bool { !targets.isEmpty && (!current.isFuzzy || chosen != nil) }
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
-                    ApprovalCountdown(issued: approval.issuedUnix, expires: approval.expiresUnix) { dismiss() }
+                    ApprovalCountdown(issued: current.issuedUnix, expires: current.expiresUnix) { dismiss() }
+                    if let error { InlineError(message: error) }
                     header
                     targetsSection
                     if !display.callerSupplied.isEmpty { callerSection }
@@ -79,11 +87,11 @@ struct ApprovalSheetView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Later") { dismiss() }.disabled(verifying)
+                    Button("Later") { dismiss() }.disabled(submitting)
                 }
             }
         }
-        .interactiveDismissDisabled(verifying)
+        .interactiveDismissDisabled(submitting)
     }
 
     private var header: some View {
@@ -110,7 +118,7 @@ struct ApprovalSheetView: View {
 
     private var targetsSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            SectionLabel(approval.isFuzzy ? "Choose what to share" : (targets.count == 1 ? "Shares" : "Shares all \(targets.count)"))
+            SectionLabel(current.isFuzzy ? "Choose what to share" : (targets.count == 1 ? "Shares" : "Shares all \(targets.count)"))
             VStack(spacing: 0) {
                 ForEach(Array(targets.enumerated()), id: \.offset) { index, target in
                     if index > 0 { Hairline().padding(.leading, 16) }
@@ -128,10 +136,10 @@ struct ApprovalSheetView: View {
     private func targetRow(_ target: MobileApprovalCandidate) -> some View {
         let selected = chosen == target
         return Button {
-            if approval.isFuzzy { chosen = target }
+            if current.isFuzzy { chosen = target }
         } label: {
             HStack(spacing: 12) {
-                if approval.isFuzzy {
+                if current.isFuzzy {
                     Image(systemName: selected ? "largecircle.fill.circle" : "circle")
                         .foregroundStyle(selected ? Theme.accent : .secondary)
                 }
@@ -146,7 +154,7 @@ struct ApprovalSheetView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(!approval.isFuzzy || verifying)
+        .disabled(!current.isFuzzy || submitting)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
@@ -171,15 +179,15 @@ struct ApprovalSheetView: View {
                 }
             }
             .buttonStyle(PrimaryButtonStyle())
-            .disabled(!canAllow || verifying)
+            .disabled(!canAllow || submitting)
             HStack(spacing: 10) {
                 Button("Allow 15 min") { decide(allow: true, session: true) }
                     .buttonStyle(SecondaryButtonStyle())
-                    .disabled(!canAllow || verifying)
+                    .disabled(!canAllow || submitting)
                 Button("Deny", role: .destructive) { decide(allow: false, session: false) }
                     .buttonStyle(SecondaryButtonStyle())
                     .foregroundStyle(Theme.danger)
-                    .disabled(verifying)
+                    .disabled(submitting)
             }
         }
         .padding(.horizontal, 20)
@@ -189,22 +197,43 @@ struct ApprovalSheetView: View {
     }
 
     private func decide(allow: Bool, session: Bool) {
-        let choice = allow && approval.isFuzzy
+        guard !submitting else { return }
+        let choice = allow && current.isFuzzy
             ? chosen.map { [MobileApprovalChoice(vaultId: $0.vaultId, itemId: $0.itemId, field: $0.field)] } ?? []
             : []
+        let approval = current
+        submitting = true
         verifying = allow
+        error = nil
         Task {
-            defer { verifying = false }
+            defer {
+                submitting = false
+                verifying = false
+            }
             do {
                 try await model.decide(approval, allow: allow, allowSession: session, chosen: choice)
                 dismiss()
+            } catch MobileError.Conflict {
+                await refreshChanged(approval)
+            } catch Biometrics.Failure.cancelled {
             } catch {
-                model.report(error)
+                self.error = ErrorText.describe(error)
             }
         }
     }
-}
 
+    /// Rust refuses to allow a request whose targets changed since it was
+    /// shown: fetch it again and show what it asks for now.
+    private func refreshChanged(_ approval: MobilePendingApproval) async {
+        await model.pollApprovals()
+        guard let fresh = model.approvals.first(where: { $0.reqId == approval.reqId }) else {
+            return dismiss()
+        }
+        current = fresh
+        chosen = nil
+        error = "This request changed since it was shown, so Deadbolt refreshed it. Review it again."
+    }
+}
 /// A caller's own words, boxed and quoted so they never read as Deadbolt's.
 struct CallerQuote: View {
     let quote: ApprovalDisplay.Quote

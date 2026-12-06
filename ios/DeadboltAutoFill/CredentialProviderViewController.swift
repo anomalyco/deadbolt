@@ -64,7 +64,8 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     override func prepareInterface(forPasskeyRegistration registrationRequest: any ASCredentialRequest) {
         guard let request = registrationRequest as? ASPasskeyCredentialRequest,
               let identity = request.credentialIdentity as? ASPasskeyCredentialIdentity,
-              request.supportedAlgorithms.contains(.ES256)
+              // An empty list means the site accepts the WebAuthn default, ES256.
+              request.supportedAlgorithms.isEmpty || request.supportedAlgorithms.contains(.ES256)
         else { return cancel(.failed) }
         var excluded: [Data] = []
         if #available(iOS 18.0, *) {

@@ -4,6 +4,9 @@ struct RefreshOutcome: Sendable {
     var status: SyncStatus
     var records: [CredentialRecord]
     var drained: UInt32
+    /// False when any vault failed. Replacing iOS's identities from a partial
+    /// list would wipe QuickType suggestions over a transient error.
+    var complete: Bool
 }
 
 /// Hands each vault to AutoFill: sync (when asked and a remote is set),
@@ -22,9 +25,17 @@ enum AutoFillPublisher {
             finishedAt: Date(), drained: 0, rejected: 0, pulled: 0, pushed: 0,
             anomalies: [], failures: [], packExpiry: nil
         )
-        var records: [CredentialRecord] = []
+        var gone: Set<String> = []
 
-        for vault in vaults where vault.isMember && vault.error == nil {
+        for vault in vaults {
+            guard vault.isMember else {
+                gone.insert(vault.id)
+                continue
+            }
+            if let error = vault.error {
+                status.failures.append("\(vault.name): \(error)")
+                continue
+            }
             do {
                 let repack: MobileRepackResult
                 if syncRemote, vault.hasRemote {
@@ -34,6 +45,8 @@ enum AutoFillPublisher {
                     status.pulled += report.pulled
                     status.pushed += report.pushed
                     status.anomalies += report.anomalies.map { "\(vault.name): \($0)" }
+                    // No repack: this device was removed or the vault is parked,
+                    // which repackForAutofill confirms with Forbidden.
                     repack = try report.repack ?? session.repackForAutofill(vault: vault.id, nowUnix: 0)
                 } else {
                     repack = try session.repackForAutofill(vault: vault.id, nowUnix: 0)
@@ -50,63 +63,51 @@ enum AutoFillPublisher {
                 )
                 let expiry = Date(timeIntervalSince1970: TimeInterval(repack.expiresUnix))
                 status.packExpiry = min(status.packExpiry ?? expiry, expiry)
-                records += try credentialRecords(session: session, vault: vault.id)
+            } catch MobileError.Locked {
+                throw MobileError.Locked
+            } catch MobileError.Forbidden {
+                gone.insert(vault.id)
+                status.anomalies.append("\(vault.name): this iPhone can no longer open it; AutoFill dropped it")
             } catch {
                 status.failures.append("\(vault.name): \(ErrorText.describe(error))")
             }
         }
-        manifest.retain(ids: Set(vaults.map(\.id)))
-        try manifest.save(to: manifestURL)
-        status.finishedAt = Date()
-        return RefreshOutcome(status: status, records: records, drained: status.drained)
-    }
 
-    /// Every login and passkey in `vault` as secret-free AutoFill identities.
-    static func credentialRecords(session: MobileSession, vault: String) throws -> [CredentialRecord] {
-        var records: [CredentialRecord] = []
-        for kind in ["login", "passkey"] {
-            let items = try session.listItems(
-                vault: vault, query: [], kind: kind, tags: [], favoritesOnly: false, deleted: false
-            )
-            for item in items {
-                guard let detail = try? session.getItem(vault: vault, itemIdOrQuery: item.id, deleted: false) else {
-                    continue
-                }
-                records += Self.records(for: detail)
-            }
+        // Vaults this device lost or no longer holds take their bundles with them.
+        let kept = Set(vaults.map(\.id)).subtracting(gone)
+        for id in manifest.retain(ids: kept).union(gone) {
+            try? KeychainStore.delete(account: KeychainStore.Account.viewerBundle(id))
         }
-        return records
+        try manifest.save(to: manifestURL)
+
+        let records = try session.listAutofillIdentities().flatMap(Self.records(for:))
+        status.finishedAt = Date()
+        return RefreshOutcome(status: status, records: records, drained: status.drained, complete: status.failures.isEmpty)
     }
 
     /// The identities one item offers: a password (and a one-time code) per
-    /// URL for a login, one passkey for a passkey. Only names leave here.
-    static func records(for detail: MobileItemDetail) -> [CredentialRecord] {
-        func field(_ name: String) -> String? {
-            detail.fields.first { $0.name == name && !$0.value.isEmpty }?.value
-        }
-        switch detail.kind {
+    /// site for a login, one passkey for a passkey. Rust hands over names and
+    /// ids only; no password, seed or key ever reaches Swift here.
+    static func records(for identity: MobileAutofillIdentity) -> [CredentialRecord] {
+        switch identity.kind {
         case "login":
-            let user = field("username") ?? ""
-            let hasPassword = field("password") != nil
-            let sites = detail.fields.filter { $0.kind == "url" && !$0.value.isEmpty }.map(\.value)
-            return sites.flatMap { site -> [CredentialRecord] in
-                var out: [CredentialRecord] = []
-                if hasPassword { out.append(CredentialRecord(itemId: detail.id, kind: .password(site: site, user: user))) }
-                if detail.hasTotp {
-                    let label = user.isEmpty ? detail.label : user
-                    out.append(CredentialRecord(itemId: detail.id, kind: .oneTimeCode(site: site, label: label)))
+            let user = identity.username ?? ""
+            return identity.urls.flatMap { site -> [CredentialRecord] in
+                var out = [CredentialRecord(itemId: identity.itemId, kind: .password(site: site, user: user))]
+                if identity.hasTotp {
+                    let label = user.isEmpty ? identity.title : user
+                    out.append(CredentialRecord(itemId: identity.itemId, kind: .oneTimeCode(site: site, label: label)))
                 }
                 return out
             }
         case "passkey":
-            guard let rpId = field("rp-id"),
-                  let credentialId = field("credential-id").flatMap(Base64URL.decode),
-                  let userHandle = field("user-handle").flatMap(Base64URL.decode)
+            guard let rpId = identity.rpId, let credentialId = identity.credentialId,
+                  let userHandle = identity.userHandle
             else { return [] }
-            let userName = field("username") ?? field("display-name") ?? detail.label
             return [CredentialRecord(
-                itemId: detail.id,
-                kind: .passkey(rpId: rpId, userName: userName, credentialId: credentialId, userHandle: userHandle)
+                itemId: identity.itemId,
+                kind: .passkey(rpId: rpId, userName: identity.username ?? identity.title,
+                               credentialId: credentialId, userHandle: userHandle)
             )]
         default:
             return []

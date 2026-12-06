@@ -321,10 +321,14 @@ final class AppModel {
             let outcome = try await Self.background {
                 try AutoFillPublisher.refresh(session: session, vaults: vaults, dataDir: dataDir, syncRemote: remote)
             }
-            try? await CredentialStoreSync.publish(outcome.records)
+            // Locked (or relocked) while the refresh ran: publish nothing.
+            guard self.session === session else { return }
+            if outcome.complete { try? await CredentialStoreSync.publish(outcome.records) }
             syncStatus = outcome.status
             if outcome.drained > 0 { revision += 1 }
-            if !quiet { show(outcome.status.failures.isEmpty ? "Synced" : "Synced with problems") }
+            if !quiet { show(outcome.complete ? "Synced" : "Synced with problems") }
+        } catch MobileError.Locked {
+            return
         } catch {
             if !quiet { report(error) }
         }
@@ -376,11 +380,7 @@ enum ErrorText {
     static func describe(_ error: Error) -> String {
         switch error {
         case let error as MobileError: describe(error)
-        case let error as Biometrics.Failure:
-            switch error {
-            case .unavailable(let message), .failed(let message): message
-            case .cancelled: "Cancelled."
-            }
+        case let error as Biometrics.Failure: error.description
         case let error as KeychainError: error.description
         default: error.localizedDescription
         }

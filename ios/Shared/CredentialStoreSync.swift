@@ -70,30 +70,4 @@ enum CredentialStoreSync {
     static func isEnabled() async -> Bool {
         await ASCredentialIdentityStore.shared.state().isEnabled
     }
-
-    static func clear() async throws {
-        let store = ASCredentialIdentityStore.shared
-        guard await store.state().isEnabled else { return }
-        try await store.removeAllCredentialIdentities()
-    }
-}
-
-/// Base64url (no padding), as Deadbolt stores WebAuthn credential ids and
-/// user handles.
-enum Base64URL {
-    static func decode(_ text: String) -> Data? {
-        var base64 = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: "=", with: "")
-            .replacingOccurrences(of: "-", with: "+")
-            .replacingOccurrences(of: "_", with: "/")
-        while base64.count % 4 != 0 { base64.append("=") }
-        return Data(base64Encoded: base64)
-    }
-
-    static func encode(_ data: Data) -> String {
-        data.base64EncodedString()
-            .replacingOccurrences(of: "+", with: "-")
-            .replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: "=", with: "")
-    }
 }

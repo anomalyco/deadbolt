@@ -8,9 +8,14 @@ struct PairingView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var payload: String?
     @State private var preview: MobilePairPreview?
-    @State private var showScanner = false
-    @State private var showPaste = false
+    @State private var sheet: Sheet?
     @State private var busy = false
+
+    /// One sheet slot: scanning hands off to pasting without two sheets racing.
+    enum Sheet: String, Identifiable {
+        case scan, paste
+        var id: String { rawValue }
+    }
 
     var body: some View {
         ScrollView {
@@ -26,19 +31,20 @@ struct PairingView: View {
         .background(Theme.background)
         .navigationTitle("Pair with Mac")
         .navigationBarTitleDisplayMode(.inline)
-        .sheet(isPresented: $showScanner) {
-            QrScannerSheet { scanned in
-                showScanner = false
-                inspect(scanned)
-            } onPaste: {
-                showScanner = false
-                showPaste = true
-            }
-        }
-        .sheet(isPresented: $showPaste) {
-            PasteInviteSheet { pasted in
-                showPaste = false
-                inspect(pasted)
+        .sheet(item: $sheet) { sheet in
+            switch sheet {
+            case .scan:
+                QrScannerSheet { scanned in
+                    self.sheet = nil
+                    inspect(scanned)
+                } onPaste: {
+                    self.sheet = .paste
+                }
+            case .paste:
+                PasteInviteSheet { pasted in
+                    self.sheet = nil
+                    inspect(pasted)
+                }
             }
         }
     }
@@ -56,13 +62,13 @@ struct PairingView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .cardSurface()
             Button {
-                showScanner = true
+                sheet = .scan
             } label: {
                 Label("Scan QR code", systemImage: "qrcode.viewfinder")
             }
             .buttonStyle(PrimaryButtonStyle())
             Button {
-                showPaste = true
+                sheet = .paste
             } label: {
                 Label("Paste invite code", systemImage: "doc.on.clipboard")
             }
@@ -99,17 +105,20 @@ struct PairingView: View {
             }
             .cardSurface()
 
-            Button {
-                accept(payload)
-            } label: {
-                if busy {
-                    HStack(spacing: 10) { ProgressView().tint(.white); Text("Joining…") }
-                } else {
-                    Text("Codes match · Join \(preview.vaultName)")
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                let expired = context.date.timeIntervalSince1970 >= Double(preview.expiresUnix)
+                Button {
+                    accept(payload)
+                } label: {
+                    if busy {
+                        HStack(spacing: 10) { ProgressView().tint(.white); Text("Joining…") }
+                    } else {
+                        Text(expired ? "Invite expired" : "Codes match · Join \(preview.vaultName)")
+                    }
                 }
+                .buttonStyle(PrimaryButtonStyle())
+                .disabled(busy || expired)
             }
-            .buttonStyle(PrimaryButtonStyle())
-            .disabled(busy)
             Button("Cancel", role: .cancel) {
                 self.preview = nil
                 self.payload = nil

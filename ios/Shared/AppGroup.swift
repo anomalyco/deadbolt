@@ -88,9 +88,12 @@ struct VaultManifest: Codable, Equatable, Sendable {
         updatedUnix = now
     }
 
-    /// Drops vaults this device no longer holds.
-    mutating func retain(ids: Set<String>) {
-        vaults.removeAll { !ids.contains($0.id) }
+    /// Drops vaults this device no longer holds, returning their ids.
+    @discardableResult
+    mutating func retain(ids: Set<String>) -> Set<String> {
+        let dropped = Set(vaults.map(\.id)).subtracting(ids)
+        vaults.removeAll { dropped.contains($0.id) }
+        return dropped
     }
 
     /// `vaultDir` relative to `dataDir` when it lies inside it.

@@ -82,9 +82,9 @@ struct RemoteFields: View {
                 PlainField(title: draft.kind == .r2 ? "Region (auto)" : "Region (us-east-1)", text: $draft.region)
                 PlainField(title: "Prefix (optional)", text: $draft.prefix)
                 PlainField(title: "Access key ID", text: $draft.accessKeyId)
-                SecretField(title: "Secret access key", text: $draft.secretAccessKey)
+                SecretField(title: "Secret access key", text: $draft.secretAccessKey, purpose: .item)
                 if draft.kind == .s3 {
-                    SecretField(title: "Session token (optional)", text: $draft.sessionToken)
+                    SecretField(title: "Session token (optional)", text: $draft.sessionToken, purpose: .item)
                     Toggle("Path-style URLs", isOn: $draft.pathStyle)
                         .font(.subheadline)
                         .tint(Theme.accent)
@@ -93,7 +93,7 @@ struct RemoteFields: View {
             case .webdav:
                 PlainField(title: "https://dav.example.com/deadbolt", text: $draft.url, keyboard: .URL)
                 PlainField(title: "Username (optional)", text: $draft.username)
-                SecretField(title: "Password (optional)", text: $draft.password)
+                SecretField(title: "Password (optional)", text: $draft.password, purpose: .item)
             }
         }
     }

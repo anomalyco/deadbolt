@@ -10,14 +10,31 @@ struct ItemDetailView: View {
     @State private var item: MobileItemDetail?
     @State private var revealed: Set<String> = []
     @State private var confirmDelete = false
+    @Environment(\.scenePhase) private var scenePhase
 
-    /// Fields this screen never renders: the passkey's private key, and the
-    /// ones it shows elsewhere (the TOTP row, notes).
+    /// Fields shown as rows. Left out: a passkey's private key (Rust no longer
+    /// sends it; this is defense in depth) and its state flags (shown as
+    /// badges), the TOTP seed (the code row), files, and plain notes (the
+    /// notes card). A secret note (`kind == "secret"`) stays a masked row.
     nonisolated static func visibleFields(of item: MobileItemDetail) -> [MobileField] {
-        item.fields.filter { field in
-            !(item.kind == "passkey" && field.name == "private-key")
-                && field.kind != "otp" && field.kind != "file" && field.name != "notes" && !field.value.isEmpty
+        let passkeyOnly: Set<String> = ["private-key", "unconfirmed", "rp-unknown"]
+        return item.fields.filter { field in
+            !(item.kind == "passkey" && passkeyOnly.contains(field.name))
+                && field.kind != "otp" && field.kind != "file" && !field.value.isEmpty
+                && !isPlainNote(field)
         }
+    }
+
+    nonisolated static func isPlainNote(_ field: MobileField) -> Bool {
+        field.name == "notes" && field.kind == "note"
+    }
+
+    /// A passkey's state, from the fields PR #382 defines ("1" when set).
+    nonisolated static func passkeyFlags(of item: MobileItemDetail) -> (unconfirmed: Bool, rpUnknown: Bool) {
+        func flag(_ name: String) -> Bool {
+            item.kind == "passkey" && item.fields.contains { $0.name == name && $0.value == "1" && $0.kind != "secret" }
+        }
+        return (flag("unconfirmed"), flag("rp-unknown"))
     }
 
     var body: some View {
@@ -39,7 +56,7 @@ struct ItemDetailView: View {
                         }
                         .cardSurface()
                     }
-                    if let notes = item.fields.first(where: { $0.name == "notes" && !$0.value.isEmpty })?.value {
+                    if let notes = item.fields.first(where: { Self.isPlainNote($0) && !$0.value.isEmpty })?.value {
                         VStack(alignment: .leading, spacing: 8) {
                             SectionLabel("Notes")
                             Text(notes)
@@ -67,6 +84,7 @@ struct ItemDetailView: View {
             Text("It moves to Recently Deleted on every device in this vault.")
         }
         .task(id: model.revision) { await load() }
+        .onChange(of: scenePhase) { _, phase in if phase != .active { revealed = [] } }
     }
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
@@ -107,7 +125,8 @@ struct ItemDetailView: View {
                     Text(ItemSchemas.singular(item.kind))
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
-                    ItemBadges(kind: item.kind, tags: item.tags)
+                    let flags = Self.passkeyFlags(of: item)
+                    ItemBadges(unconfirmed: flags.unconfirmed, rpUnknown: flags.rpUnknown)
                 }
             }
         }
@@ -129,7 +148,7 @@ struct ItemDetailView: View {
                 } else {
                     Text(shown ? field.value : String(repeating: "•", count: 12))
                         .font(secret ? .code(.body) : .body)
-                        .textSelection(.enabled)
+                        .selectable(!secret)
                         .lineLimit(secret ? nil : 3)
                         .privacySensitive(secret)
                 }

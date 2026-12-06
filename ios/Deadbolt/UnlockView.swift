@@ -1,9 +1,11 @@
 import SwiftUI
 
-/// Locked: Face ID when it's enrolled (tried once on appear), the device
-/// passphrase otherwise or as the fallback.
+/// Locked: Face ID when it's enrolled (tried once each time the app comes to
+/// the foreground, never from the background), the device passphrase
+/// otherwise or as the fallback.
 struct UnlockView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.scenePhase) private var scenePhase
     @State private var passphrase = ""
     @State private var busy = false
     @State private var usePassphrase = false
@@ -54,10 +56,15 @@ struct UnlockView: View {
             }
         }
         .padding(24)
-        .task {
-            guard model.biometricEnrolled, !triedFaceID else { return }
+        .task(id: scenePhase) {
+            guard scenePhase == .active, model.biometricEnrolled, !usePassphrase, !triedFaceID else { return }
             triedFaceID = true
             faceID()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .background else { return }
+            passphrase = ""
+            triedFaceID = false
         }
     }
 

@@ -93,9 +93,12 @@ struct ItemEditorView: View {
         let binding = Binding(get: { values[field.name] ?? "" }, set: { values[field.name] = $0 })
         let title = field.name.fieldTitle + (field.required ? "" : " (optional)")
         switch field.kind {
+        case "secret" where field.multiline:
+            // Secure notes, SSH private keys, license keys, recovery phrases.
+            SecretEditor(title: title, text: binding)
         case "secret":
             HStack {
-                SecureEditField(title: title, text: binding)
+                SecretField(title: title, text: binding, purpose: .item, framed: false)
                 Button {
                     generatorFor = field.name
                 } label: {
@@ -105,7 +108,7 @@ struct ItemEditorView: View {
                 .accessibilityLabel("Generate \(field.name.fieldTitle)")
             }
         case "otp":
-            SecureEditField(title: "One-time code secret or otpauth:// link", text: binding)
+            SecretField(title: "One-time code secret or otpauth:// link", text: binding, purpose: .item, framed: false)
         case "note":
             TextField(title, text: binding, axis: .vertical)
                 .lineLimit(3...10)
@@ -114,7 +117,7 @@ struct ItemEditorView: View {
                 .keyboardType(Self.keyboard(for: field))
                 .textInputAutocapitalization(field.kind == "text" && field.name != "username" ? .sentences : .never)
                 .autocorrectionDisabled(field.kind != "text" || field.name == "username")
-                .textContentType(field.name == "username" ? .username : nil)
+                .textContentType(nil)
         }
     }
 
@@ -180,31 +183,4 @@ struct ItemEditorView: View {
 
 private struct GeneratorTarget: Identifiable {
     let id: String
-}
-
-/// A secret entry for forms, with reveal.
-struct SecureEditField: View {
-    let title: String
-    @Binding var text: String
-    @State private var revealed = false
-
-    var body: some View {
-        HStack {
-            Group {
-                if revealed {
-                    TextField(title, text: $text).font(.code())
-                } else {
-                    SecureField(title, text: $text)
-                }
-            }
-            .textContentType(.password)
-            .textInputAutocapitalization(.never)
-            .autocorrectionDisabled()
-            Button { revealed.toggle() } label: {
-                Image(systemName: revealed ? "eye.slash" : "eye").foregroundStyle(.secondary)
-            }
-            .buttonStyle(.borderless)
-            .accessibilityLabel(revealed ? "Hide" : "Reveal")
-        }
-    }
 }

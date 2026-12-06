@@ -44,7 +44,7 @@ final class DeadboltIOSTests: XCTestCase {
         XCTAssertEqual(loaded.updatedUnix, 7)
         XCTAssertEqual(try VaultManifest.load(from: dir.appending(path: "missing.json")), VaultManifest())
 
-        manifest.retain(ids: ["a"])
+        XCTAssertEqual(manifest.retain(ids: ["a"]), ["b", "c"])
         XCTAssertEqual(manifest.vaults.map(\.id), ["a"])
     }
 
@@ -87,35 +87,51 @@ final class DeadboltIOSTests: XCTestCase {
         }
     }
 
-    func testItemsMapToRecordsWithoutTheirSecrets() {
-        let login = detail(kind: "login", fields: [
-            ("username", "text", "octo"), ("password", "secret", "hunter2"),
-            ("url", "url", "https://github.com"), ("otp", "otp", "JBSWY3DPEHPK3PXP"),
-        ], hasTotp: true)
+    func testRustIdentitiesMapToRecords() {
+        let login = MobileAutofillIdentity(
+            vaultId: "v", itemId: "i1", kind: "login", title: "GitHub", username: "octo",
+            urls: ["https://github.com", "https://gist.github.com"], hasTotp: true,
+            rpId: nil, credentialId: nil, userHandle: nil
+        )
         XCTAssertEqual(AutoFillPublisher.records(for: login).map(\.kind), [
             .password(site: "https://github.com", user: "octo"),
             .oneTimeCode(site: "https://github.com", label: "octo"),
+            .password(site: "https://gist.github.com", user: "octo"),
+            .oneTimeCode(site: "https://gist.github.com", label: "octo"),
         ])
-
-        let passkey = detail(kind: "passkey", fields: [
-            ("rp-id", "text", "example.com"), ("username", "text", "octo"),
-            ("credential-id", "text", "AQID"), ("user-handle", "text", "CQ"),
-            ("private-key", "secret", "-----BEGIN PRIVATE KEY-----"),
-        ])
+        let passkey = MobileAutofillIdentity(
+            vaultId: "v", itemId: "i2", kind: "passkey", title: "example.com", username: "octo",
+            urls: [], hasTotp: false, rpId: "example.com", credentialId: Data([1, 2, 3]), userHandle: Data([9])
+        )
         XCTAssertEqual(AutoFillPublisher.records(for: passkey).map(\.kind), [
             .passkey(rpId: "example.com", userName: "octo", credentialId: Data([1, 2, 3]), userHandle: Data([9])),
         ])
-        XCTAssertFalse(ItemDetailView.visibleFields(of: passkey).contains { $0.name == "private-key" })
-        XCTAssertTrue(AutoFillPublisher.records(for: detail(kind: "note", fields: [])).isEmpty)
+        var invalid = passkey
+        invalid.rpId = nil
+        XCTAssertTrue(AutoFillPublisher.records(for: invalid).isEmpty)
     }
 
-    func testBase64URLRoundTrips() {
-        let bytes = Data((0..<40).map { UInt8($0 * 7 % 256) })
-        let text = Base64URL.encode(bytes)
-        XCTAssertFalse(text.contains("=") || text.contains("+") || text.contains("/"))
-        XCTAssertEqual(Base64URL.decode(text), bytes)
-    }
+    func testDetailShowsSecretNotesMaskedAndHidesPasskeyInternals() {
+        let note = detail(kind: "note", fields: [("notes", "secret", "the vault combination")])
+        XCTAssertEqual(ItemDetailView.visibleFields(of: note).map(\.name), ["notes"], "a secret note stays a masked row")
+        XCTAssertFalse(ItemDetailView.isPlainNote(note.fields[0]))
 
+        let login = detail(kind: "login", fields: [("username", "text", "octo"), ("notes", "note", "hello")])
+        XCTAssertEqual(ItemDetailView.visibleFields(of: login).map(\.name), ["username"], "plain notes get the notes card")
+
+        let passkey = detail(kind: "passkey", fields: [
+            ("rp-id", "text", "example.com"), ("private-key", "secret", "-----BEGIN PRIVATE KEY-----"),
+            ("unconfirmed", "text", "1"), ("rp-unknown", "text", "0"),
+        ])
+        XCTAssertEqual(ItemDetailView.visibleFields(of: passkey).map(\.name), ["rp-id"])
+        let flags = ItemDetailView.passkeyFlags(of: passkey)
+        XCTAssertTrue(flags.unconfirmed)
+        XCTAssertFalse(flags.rpUnknown)
+        XCTAssertEqual(SecretEditor.masked(""), "Empty")
+        let masked = SecretEditor.masked("first secret\nsecond secret")
+        XCTAssertFalse(masked.contains("secret"))
+        XCTAssertTrue(masked.hasSuffix("2 lines"))
+    }
     // MARK: Approvals (M4)
 
     func testApprovalHeadlineUsesOnlyVerifiedFields() {

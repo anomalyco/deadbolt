@@ -31,31 +31,54 @@ struct SecondaryButtonStyle: ButtonStyle {
     }
 }
 
-/// A passphrase or secret entry with a reveal toggle. `isNew` picks
-/// `.newPassword` (only when creating a device passphrase); otherwise
-/// `.password`, so iOS never offers to save or generate over an unlock field.
+/// One secret entry with a reveal toggle, for every secret the app takes.
+/// `purpose` picks the content type: `.password` to unlock, `.newPassword`
+/// only for a new device passphrase, and none for vault items, so iOS never
+/// offers to save a vault item's password as Deadbolt's own. Revealed text
+/// hides again whenever the scene stops being active.
 struct SecretField: View {
+    enum Purpose { case unlock, newPassphrase, item }
+
     let title: String
     @Binding var text: String
-    var isNew = false
+    var purpose = Purpose.unlock
+    /// A standalone card (forms off) or a plain row (inside a `Form`).
+    var framed = true
     var onSubmit: () -> Void = {}
     @State private var revealed = false
-    @FocusState private var focused: Bool
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
+        Group {
+            if framed {
+                row.padding(.horizontal, 14).frame(minHeight: 50).cardSurface()
+            } else {
+                row
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in if phase != .active { revealed = false } }
+    }
+
+    private var contentType: UITextContentType? {
+        switch purpose {
+        case .unlock: .password
+        case .newPassphrase: .newPassword
+        case .item: nil
+        }
+    }
+
+    private var row: some View {
         HStack(spacing: 8) {
             Group {
                 if revealed {
-                    TextField(title, text: $text)
-                        .font(.code())
+                    TextField(title, text: $text).font(.code())
                 } else {
                     SecureField(title, text: $text)
                 }
             }
-            .textContentType(isNew ? .newPassword : .password)
+            .textContentType(contentType)
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
-            .focused($focused)
             .submitLabel(.go)
             .onSubmit(onSubmit)
 
@@ -66,15 +89,75 @@ struct SecretField: View {
                     .foregroundStyle(.secondary)
                     .frame(width: 32, height: 32)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.borderless)
             .accessibilityLabel(revealed ? "Hide \(title)" : "Show \(title)")
         }
-        .padding(.horizontal, 14)
-        .frame(minHeight: 50)
-        .cardSurface()
     }
 }
 
+/// A multiline secret (a secure note, an SSH private key, a recovery phrase):
+/// masked until revealed, and only editable while revealed.
+struct SecretEditor: View {
+    let title: String
+    @Binding var text: String
+    @State private var revealed = false
+    @Environment(\.scenePhase) private var scenePhase
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(title).font(.subheadline).foregroundStyle(.secondary)
+                Spacer()
+                Button(revealed ? "Hide" : "Reveal") { revealed.toggle() }
+                    .font(.subheadline.weight(.medium))
+                    .buttonStyle(.borderless)
+            }
+            if revealed {
+                TextField(title, text: $text, axis: .vertical)
+                    .font(.code(.footnote))
+                    .lineLimit(3...14)
+                    .textContentType(nil)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+            } else {
+                Text(Self.masked(text))
+                    .font(.code(.footnote))
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel(text.isEmpty ? "Empty" : "Hidden")
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in if phase != .active { revealed = false } }
+    }
+
+    nonisolated static func masked(_ text: String) -> String {
+        guard !text.isEmpty else { return "Empty" }
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false).count
+        return String(repeating: "•", count: 12) + (lines > 1 ? "  ·  \(lines) lines" : "")
+    }
+}
+
+/// An error shown inside a sheet, where the root view's alert can't appear.
+struct InlineError: View {
+    let message: String
+
+    var body: some View {
+        Label(message, systemImage: "exclamationmark.triangle.fill")
+            .font(.subheadline)
+            .foregroundStyle(Theme.danger)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12)
+            .background(Theme.danger.opacity(0.1), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .accessibilityElement(children: .combine)
+    }
+}
+
+extension View {
+    /// Text selection on public values only: a selected secret could be
+    /// copied through the edit menu, around the 30-second local-only clipboard.
+    @ViewBuilder func selectable(_ enabled: Bool) -> some View {
+        if enabled { textSelection(.enabled) } else { textSelection(.disabled) }
+    }
+}
 /// Plain text entry styled to match `SecretField`.
 struct PlainField: View {
     let title: String

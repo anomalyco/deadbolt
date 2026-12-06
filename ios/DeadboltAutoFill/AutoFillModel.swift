@@ -107,6 +107,12 @@ final class AutoFillModel {
                     : "No vaults yet. Open Deadbolt to add one.")
                 return
             }
+            if try matchesExcludedCredential() {
+                if #available(iOS 18.0, *) {
+                    return complete(.cancel(.matchedExcludedCredential))
+                }
+                return complete(.cancel(.failed))
+            }
             try load()
             phase = .ready
             try finishDirectRequest()
@@ -125,6 +131,19 @@ final class AutoFillModel {
         }
     }
 
+    /// WebAuthn's excludeCredentials: the site already has one of these
+    /// passkeys, in any vault, so registering another must stop.
+    private func matchesExcludedCredential() throws -> Bool {
+        guard case .registration(let req) = request, !req.excludeCredentials.isEmpty else { return false }
+        let excluded = Set(req.excludeCredentials)
+        for handle in handles.values {
+            if try handle.lookupRp(rpId: req.rpId).contains(where: { $0.passkeyCredentialId.map(excluded.contains) == true }) {
+                return true
+            }
+        }
+        return false
+    }
+
     // MARK: - Lists
 
     private func load() throws {
@@ -133,8 +152,18 @@ final class AutoFillModel {
                 try handles[vault.id].map { try body($0).map { AutoFillEntry(vaultId: vault.id, hit: $0) } } ?? []
             }
         }
+        /// One site iOS names that Rust won't look up (`http://` off
+        /// localhost, not a URL) yields nothing rather than failing the list.
         func site(_ sites: [String]) throws -> [AutoFillEntry] {
-            try each { handle in try sites.flatMap { try handle.lookupSite(query: $0) } }
+            try each { handle in
+                try sites.flatMap { site -> [ViewerHit] in
+                    do {
+                        return try handle.lookupSite(query: site)
+                    } catch ViewerError.InvalidInput {
+                        return []
+                    }
+                }
+            }
         }
         func unique(_ entries: [AutoFillEntry]) -> [AutoFillEntry] {
             var seen = Set<String>()
@@ -149,7 +178,7 @@ final class AutoFillModel {
                 allowed.isEmpty || entry.hit.passkeyCredentialId.map(allowed.contains) == true
             }
             suggested = unique(passkeys + (try site(sites).filter(\.hit.hasPassword)))
-            everything = try each { try $0.list() }.filter(\.hit.hasPassword)
+            everything = unique(passkeys + (try each { try $0.list() }.filter(\.hit.hasPassword)))
         case .oneTimeCodes(let sites):
             suggested = unique(try site(sites).filter(\.hit.hasTotp))
             everything = try each { try $0.list() }.filter(\.hit.hasTotp)
@@ -256,11 +285,7 @@ final class AutoFillModel {
             case .NotFound: "That item is gone."
             case let .InvalidInput(message), let .Corrupt(message), let .Io(message): message
             }
-        case let error as Biometrics.Failure:
-            switch error {
-            case .unavailable(let message), .failed(let message): message
-            case .cancelled: "Cancelled."
-            }
+        case let error as Biometrics.Failure: error.description
         case let error as KeychainError: error.description
         default: error.localizedDescription
         }

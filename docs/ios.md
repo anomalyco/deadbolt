@@ -39,7 +39,12 @@ App Group `group.anomaly.deadbolt.ios`, Keychain group
 - Keychain items are `kSecAttrAccessibleWhenUnlockedThisDeviceOnly` with
   `.biometryCurrentSet`: the Face ID unlock key and one `ViewerKeyBundle` per
   vault. Enrolling a new face invalidates all of them; the app then asks for
-  the passphrase and writes fresh bundles on the next sync.
+  the passphrase and writes fresh bundles on the next sync. Saving adds the
+  new item first and replaces an existing one only on `errSecDuplicateItem`,
+  so a failed save never leaves an account empty.
+- A vault this phone was removed from, or that is parked, makes repacking
+  fail with `Forbidden`; the app then drops its manifest entry and Keychain
+  bundle. Bundles of vaults that left the manifest are deleted too.
 
 ## Getting a vault onto the phone
 
@@ -69,20 +74,34 @@ While the app is unlocked and on screen it polls for pending requests every
   request shows up to five ranked candidates and needs one picked.
 - **Allow** (once, or for 15 minutes) runs a fresh `LAContext` Face ID check,
   without passcode fallback, immediately before `decideApproval(…,
-  uvVerified: true)`. Rust refuses `allow` without `uvVerified`. While Face ID
-  runs, Deny and dismissing are disabled. **Deny** signs and sends at once.
+  uvVerified: true)`. Rust refuses `allow` without `uvVerified`. **Deny** signs
+  and sends at once. While either is in flight, every action and dismissing
+  the sheet are disabled; errors show inside the sheet.
+- Rust also refuses to allow a request whose targets changed after it was
+  shown (`Conflict`). The sheet then polls again, shows the refreshed
+  request, and asks for a fresh decision.
 
 ## Locking, the clipboard and the app switcher
 
-- Whenever the scene isn't active, an opaque curtain covers the window, so the
-  app-switcher snapshot shows no titles, secrets, codes or requests.
+- The privacy curtain is its own `UIWindow` at `.alert + 1`, one per scene,
+  above every sheet and alert. It goes up synchronously on
+  `UIScene.willDeactivateNotification` and `didEnterBackgroundNotification`
+  and comes down on `didActivateNotification`, so the app-switcher snapshot
+  shows no titles, secrets, codes or requests. Revealed fields hide again and
+  the unlock screen clears its passphrase; Face ID only starts in the
+  foreground.
 - Entering the background locks: `MobileSession.lock()` zeroizes keys inside a
   `UIApplication` background task so the wipe finishes before suspension.
 - Copied secrets are local-only (no Universal Clipboard) and expire after
-  30 seconds. The app never clears the pasteboard on backgrounding, since
+  30 seconds. Secret text can't be selected, so the edit menu can't copy
+  around that. The app never clears the pasteboard on backgrounding, since
   that's when you switch apps to paste.
 - Unlock fields use `.password`; only the new device passphrase uses
-  `.newPassword`.
+  `.newPassword`; vault-item editors set no content type, so iOS never offers
+  to save an item's password as Deadbolt's own.
+- `getItem` never returns a passkey's `private-key`; the app also never
+  renders one. Multiline secrets (secure notes, SSH keys, recovery phrases)
+  stay masked until revealed, in the item view and the editor.
 
 ## AutoFill
 
@@ -93,9 +112,17 @@ declares `ProvidesPasswords`, `ProvidesPasskeys` and `ProvidesOneTimeCodes`
 - Every request shows the extension's UI and asks for Face ID;
   `provideCredentialWithoutUserInteraction` always answers
   `.userInteractionRequired`.
-- After every sync and every edit the app republishes secret-free identities
-  to `ASCredentialIdentityStore`: user names and sites, passkey relying
-  parties and credential ids, code labels.
+- After every sync and every edit the app republishes identities to
+  `ASCredentialIdentityStore` from `listAutofillIdentities()`, which hands
+  Swift only user names, sites, relying parties, credential ids and code
+  labels. It skips the replace when any vault failed or the app locked
+  mid-sync, so a transient error never wipes QuickType suggestions.
+- Searching, a site iOS names that Rust won't look up (an `http://` host
+  off localhost) yields nothing instead of failing the list, and a passkey
+  sign-in sheet searches passkeys too.
+- Registration honors `excludeCredentials` across every vault: a match ends
+  the request with `.matchedExcludedCredential` (iOS 18; `.failed` on 17).
+  An empty algorithm list means ES256.
 - Bundles expire 30 days after the app last repacked. Opening the app renews
   them; an expired bundle makes the extension ask you to open the app.
 - Passkeys created in the extension and logins it saves wait in `outbox/`

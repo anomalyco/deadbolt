@@ -5,16 +5,15 @@ struct DeadboltApp: App {
     @State private var model = AppModel()
     @Environment(\.scenePhase) private var scenePhase
 
+    init() {
+        PrivacyCurtain.shared.install()
+    }
+
     var body: some Scene {
         WindowGroup {
             RootView()
                 .environment(model)
                 .tint(Theme.accent)
-                // M3: the curtain goes up the moment the scene stops being
-                // active, before iOS snapshots the window for the app switcher.
-                .overlay {
-                    if scenePhase != .active { PrivacyCurtainView().ignoresSafeArea() }
-                }
         }
         .onChange(of: scenePhase) { _, phase in
             model.scenePhaseChanged(active: phase == .active, background: phase == .background)

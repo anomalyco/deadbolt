@@ -168,22 +168,30 @@ struct ItemRow: View {
                 }
             }
             Spacer(minLength: 0)
-            ItemBadges(kind: item.kind, tags: item.tags)
+            ItemBadges(hasTotp: item.hasTotp, unconfirmed: item.unconfirmed, rpUnknown: item.rpUnknown)
         }
         .padding(.vertical, 4)
         .accessibilityElement(children: .combine)
     }
 }
 
-/// Passkey state the vault records as tags.
+/// An item's quiet markers: a one-time code, and a passkey's state from
+/// PR #382 (not yet confirmed by the site, or removed by it).
 struct ItemBadges: View {
-    let kind: String
-    let tags: [String]
+    var hasTotp = false
+    let unconfirmed: Bool
+    let rpUnknown: Bool
 
     var body: some View {
         HStack(spacing: 4) {
-            if tags.contains("unconfirmed") { Badge(text: "Unconfirmed", tint: Theme.warning) }
-            if tags.contains("removed-by-site") { Badge(text: "Removed by site", tint: Theme.danger) }
+            if hasTotp {
+                Image(systemName: "clock.arrow.circlepath")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                    .accessibilityLabel("Has one-time code")
+            }
+            if unconfirmed { Badge(text: "Unconfirmed", tint: Theme.warning) }
+            if rpUnknown { Badge(text: "Removed by site", tint: Theme.danger) }
         }
     }
 }

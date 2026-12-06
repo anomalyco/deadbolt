@@ -128,6 +128,7 @@ struct RemoteSheet: View {
     let onSave: (MobileRemoteInfo) -> Void
     @State private var draft: RemoteDraft
     @State private var busy = false
+    @State private var error: String?
 
     init(vaultId: String, existing: MobileRemoteInfo?, onSave: @escaping (MobileRemoteInfo) -> Void) {
         self.vaultId = vaultId
@@ -138,7 +139,11 @@ struct RemoteSheet: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                RemoteFields(draft: $draft).padding(20)
+                VStack(spacing: 14) {
+                    if let error { InlineError(message: error) }
+                    RemoteFields(draft: $draft)
+                }
+                .padding(20)
             }
             .scrollDismissesKeyboard(.interactively)
             .background(Theme.background)
@@ -160,16 +165,17 @@ struct RemoteSheet: View {
         guard let config = draft.config else { return }
         let id = vaultId
         busy = true
+        error = nil
         Task {
             defer { busy = false }
             do {
                 let info = try await model.mutate { try $0.setRemote(vault: id, config: config) }
                 onSave(info)
                 await model.reloadVaults()
-                await model.syncNow()
+                await model.syncNow(quiet: true)
                 dismiss()
             } catch {
-                model.report(error)
+                self.error = ErrorText.describe(error)
             }
         }
     }

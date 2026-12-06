@@ -12,6 +12,7 @@ struct GeneratorSheet: View {
     @State private var symbols = true
     @State private var words = 5.0
     @State private var value = ""
+    @State private var copied = false
 
     enum Mode: String, CaseIterable, Identifiable {
         case password = "Password", passphrase = "Passphrase"
@@ -26,12 +27,16 @@ struct GeneratorSheet: View {
                 }
                 .pickerStyle(.segmented)
 
-                HStack(alignment: .top) {
+                HStack(alignment: .top, spacing: 14) {
                     Text(value)
                         .font(.code(.title3, weight: .medium))
-                        .textSelection(.enabled)
+                        .selectable(false)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .fixedSize(horizontal: false, vertical: true)
+                    Button { copy() } label: {
+                        Image(systemName: copied ? "checkmark" : "doc.on.doc").font(.body.weight(.semibold))
+                    }
+                    .accessibilityLabel(copied ? "Copied" : "Copy")
                     Button { regenerate() } label: {
                         Image(systemName: "arrow.clockwise").font(.body.weight(.semibold))
                     }
@@ -78,7 +83,18 @@ struct GeneratorSheet: View {
         .onChange(of: words) { regenerate() }
     }
 
+    /// Local-only, gone in 30 seconds, like every secret the app copies.
+    private func copy() {
+        Clipboard.copy(value, policy: .secret)
+        copied = true
+        Task {
+            try? await Task.sleep(for: .seconds(1.5))
+            copied = false
+        }
+    }
+
     private func regenerate() {
+        copied = false
         switch mode {
         case .password:
             let url = site.flatMap { $0.isEmpty ? nil : $0 }

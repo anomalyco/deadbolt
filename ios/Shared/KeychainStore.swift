@@ -39,9 +39,10 @@ enum KeychainStore {
         return prefix + suffix
     }()
 
-    /// Replaces `account`'s item with `data`, protected by Face ID.
+    /// Stores `data` as `account`'s item, protected by Face ID. The new item
+    /// is added first; only a duplicate is deleted and re-added, so a failed
+    /// save never leaves the account empty.
     static func save(_ data: Data, account: String) throws {
-        try delete(account: account)
         var error: Unmanaged<CFError>?
         guard let access = SecAccessControlCreateWithFlags(
             nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly, .biometryCurrentSet, &error
@@ -51,7 +52,13 @@ enum KeychainStore {
         var query = base(account)
         query[kSecValueData as String] = data
         query[kSecAttrAccessControl as String] = access
-        let status = SecItemAdd(query as CFDictionary, nil)
+        var status = SecItemAdd(query as CFDictionary, nil)
+        if status == errSecDuplicateItem {
+            // Updating a biometry-protected item would prompt for Face ID;
+            // replacing it does not.
+            try delete(account: account)
+            status = SecItemAdd(query as CFDictionary, nil)
+        }
         guard status == errSecSuccess else { throw KeychainError(status: status, operation: "save") }
     }
 
@@ -104,10 +111,17 @@ enum KeychainStore {
 /// success is ever reused, and the passcode fallback is hidden: approvals and
 /// fills need the enrolled face, not just the device passcode.
 enum Biometrics {
-    enum Failure: Error, Equatable {
+    enum Failure: Error, Equatable, CustomStringConvertible {
         case unavailable(String)
         case cancelled
         case failed(String)
+
+        var description: String {
+            switch self {
+            case .unavailable(let message), .failed(let message): message
+            case .cancelled: "Cancelled."
+            }
+        }
     }
 
     static func available() -> Bool {

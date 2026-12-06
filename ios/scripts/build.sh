@@ -9,7 +9,7 @@
 #   --device     aarch64-apple-ios only
 #   --all        both slices in each XCFramework
 #   --skip-rust  reuse ios/Generated from an earlier run; only regenerate the project
-#   --build      xcodebuild build both apps for the iOS Simulator
+#   --build      xcodebuild build both apps (Simulator, or a device with --device)
 #   --test       xcodebuild test DeadboltTests on the iOS Simulator
 #                ($SIM_UDID picks the simulator; otherwise the first booted iPhone)
 #
@@ -57,7 +57,7 @@ package() {
   done
 
   local first="$target_dir/${targets[0]}/release/lib$lib.a"
-  rm -rf "$gen/$out" "$gen/$framework.xcframework" "$gen/.headers-$lib"
+  rm -rf "$gen/$out" "$gen/$framework.xcframework" "$gen/.headers-$lib" "$gen/.bindings-$lib"
   mkdir -p "$gen/$out" "$gen/.headers-$lib/${lib}FFI"
   "$bindgen" generate --no-format --library "$first" --crate "$lib" --language swift --out-dir "$gen/.bindings-$lib" >&2
   mv "$gen/.bindings-$lib/$lib.swift" "$gen/$out/"
@@ -102,8 +102,9 @@ print(devices[0]["udid"] if devices else "")')
 }
 
 if $do_build; then
+  if $sim; then platform='generic/platform=iOS Simulator'; else platform='generic/platform=iOS'; fi
   xcodebuild build -project "$ios/Deadbolt.xcodeproj" -scheme Deadbolt \
-    -destination 'generic/platform=iOS Simulator' -derivedDataPath "$derived" -quiet
+    -destination "$platform" -derivedDataPath "$derived" -quiet
 fi
 if $do_test; then
   xcodebuild test -project "$ios/Deadbolt.xcodeproj" -scheme Deadbolt \

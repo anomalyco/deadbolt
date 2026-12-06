@@ -95,7 +95,6 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: anomaly.deadbolt.ios.autofill
         PRODUCT_NAME: DeadboltAutoFill
-        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) DEADBOLT_AUTOFILL"
         APPLICATION_EXTENSION_API_ONLY: YES
     info:
       path: DeadboltAutoFill/Info.plist
