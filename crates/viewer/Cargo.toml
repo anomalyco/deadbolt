@@ -33,4 +33,6 @@ uniffi = { version = "=0.32.2", optional = true }
 zeroize = { workspace = true, features = ["serde"] }
 
 [dev-dependencies]
+p256 = { workspace = true, features = ["ecdsa", "pkcs8"] }
+sha2 = { workspace = true }
 tempfile = { workspace = true }

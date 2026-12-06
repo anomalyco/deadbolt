@@ -34,7 +34,10 @@ mod tests;
 
 pub use bundle::ViewerKeyBundle;
 pub use error::{Result, ViewerError};
-pub use item::{ViewerHit, ViewerPasskey, ViewerSecret, item_key, rp_key, site_key};
+pub use item::{
+    ViewerHit, ViewerPasskeyAssertion, ViewerPasskeyCreated, ViewerSecret, ViewerTotp, item_key,
+    rp_key, site_key,
+};
 pub use outbox::{Drained, OutboxMutation, drain_outbox, open_entry, queue_save};
 pub use reader::PackViewer;
 pub use repack::{pack_input, read_pack};

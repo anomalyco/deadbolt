@@ -9,6 +9,7 @@
 //! A site's logins are listed closest first (see [`autofill::rank`]), then the
 //! most recently filled on this device, then by title.
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use anyhow::{Result, anyhow};
@@ -26,6 +27,7 @@ use deadbolt_proto::daemon::{
 };
 
 use crate::items::{create, label};
+use crate::store::{get_json, set_json};
 use crate::{Engine, fail, hex};
 
 pub fn site(origin: &str) -> Result<Site> {
@@ -416,3 +418,55 @@ pub fn link(s: &mut Engine, link: Link) -> Result<(LoginRef, bool)> {
 
 #[cfg(test)]
 mod tests;
+
+pub(crate) const META_FILLED: &str = "cli/autofill-filled";
+/// The most logins whose last fill is remembered; the longest unused go first.
+const MAX_FILLED: usize = 1000;
+
+impl Engine {
+    /// When each login was last filled into a web page, in Unix seconds, by
+    /// its ref's text ([`LoginRef`]'s `vault:item`). Kept on this device only,
+    /// to rank a site's logins.
+    pub fn filled(&self) -> BTreeMap<String, u64> {
+        get_json(self.store(), META_FILLED)
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+    }
+
+    fn write_filled_trimmed(&self, mut filled: BTreeMap<String, u64>) -> Result<()> {
+        while filled.len() > MAX_FILLED {
+            let Some(oldest) = filled
+                .iter()
+                .min_by_key(|(_, at)| **at)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            filled.remove(&oldest);
+        }
+        set_json(self.store(), META_FILLED, &filled)
+    }
+
+    pub fn set_filled(&self, login: &LoginRef, at: u64) -> Result<()> {
+        let mut filled: BTreeMap<String, u64> =
+            get_json(self.store(), META_FILLED)?.unwrap_or_default();
+        filled.insert(login.to_string(), at);
+        self.write_filled_trimmed(filled)
+    }
+
+    /// Monotonically advances `login`'s last-filled timestamp (`max(existing, at)`),
+    /// propagating metadata read/decode or write errors instead of defaulting to
+    /// an empty map. Returns `Ok(true)` when the stored timestamp advanced.
+    pub fn bump_filled(&self, login: &LoginRef, at: u64) -> Result<bool> {
+        let mut filled: BTreeMap<String, u64> =
+            get_json(self.store(), META_FILLED)?.unwrap_or_default();
+        let key = login.to_string();
+        if filled.get(&key).is_some_and(|&prev| at <= prev) {
+            return Ok(false);
+        }
+        filled.insert(key, at);
+        self.write_filled_trimmed(filled)?;
+        Ok(true)
+    }
+}

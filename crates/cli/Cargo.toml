@@ -42,6 +42,7 @@ deadbolt-pack = { path = "../pack" }
 # remote` syncs a vault through S3/R2 or WebDAV.
 deadbolt-remote = { path = "../remote" }
 deadbolt-send = { path = "../send" }
+deadbolt-mobile = { path = "../mobile", default-features = false }
 # Lays checkpoint packs out as the viewer reads them; no UniFFI.
 deadbolt-viewer = { path = "../viewer", default-features = false }
 # `deadbolt broker`'s HTTP/1 server; all three are already in the tree through reqwest.

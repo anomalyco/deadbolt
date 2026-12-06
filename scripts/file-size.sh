@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Checks source file sizes and folder code shape across tracked Rust, Swift,
-# and TypeScript sources under crates/, extension/src, and site/src (inline
+# and TypeScript sources under crates/, ios/, extension/src, and site/src (inline
 # #[cfg(test)] items are excluded; test-only files are measured separately).
 #   warn  > 800 non-test lines
 #   error > 1500 non-test lines, unless scripts/file-size-exceptions.txt lists a
@@ -28,7 +28,7 @@ for a in "$@"; do
 done
 
 measure() {
-  git ls-files -z 'crates/*.rs' 'crates/*.swift' 'extension/src/*.ts' 'site/src/*.ts' 'site/src/*.tsx' | xargs -0 awk '
+  git ls-files -z 'crates/*.rs' 'crates/*.swift' 'ios/*.swift' 'extension/src/*.ts' 'site/src/*.ts' 'site/src/*.tsx' | xargs -0 awk '
     function reset() { prod = 0; test = 0; st = 0; depth = 0; maxtest = 0; cur = 0 }
     function braces(s,   t, o, c) {
       gsub(/\\./, "", s); gsub(/"[^"]*"/, "", s); gsub(/\047.\047/, "", s)
@@ -90,7 +90,7 @@ check_shape() {
         dirs[d] = 1
         d = dirname_of(d)
       }
-      in_scope = (p ~ /^crates\/.*\.(rs|swift)$/ || p ~ /^extension\/src\/.*\.ts$/ || p ~ /^site\/src\/.*\.tsx?$/)
+      in_scope = (p ~ /^crates\/.*\.(rs|swift)$/ || p ~ /^ios\/.*\.swift$/ || p ~ /^extension\/src\/.*\.ts$/ || p ~ /^site\/src\/.*\.tsx?$/)
       if (!in_scope) next
       if (p ~ /(^|\/)(vendor|vendored|third_party|target|dist|build|\.build|out|generated|__generated__|gen|fixtures?|Pods|DerivedData)\// || p ~ /\.d\.ts$/ || p ~ /\.(generated|gen|g|pb)\.(rs|tsx?|swift)$/ || p ~ /_generated\.rs$/) next
       if (p ~ /(^|\/)(tests?|benches|e2e|__tests__)\// || p ~ /(^|\/)[^\/]*Tests\// || p ~ /_tests?\// || p ~ /(^|\/)tests?\.rs$/ || p ~ /_tests?\.rs$/ || p ~ /\.(test|spec)\.tsx?$/ || p ~ /Tests\.swift$/) next

@@ -1,0 +1,580 @@
+//! `MobileSession`: the foreground iOS app's unlocked session, wrapped inside
+//! `Mutex<Option<SessionInner>>` with a lock-free cancellation watch + monotonic
+//! generation counter so `lock()` deterministically cancels in-flight HTTP calls
+//! and wipes all keys (`DeviceRoot`, `seed`, `Engine`, `EpochKeyring`, `CapTable`)
+//! immediately without waiting on network timeouts.
+
+pub(crate) mod drain;
+mod items;
+pub(crate) mod outbox;
+mod vaults;
+
+use std::collections::HashMap;
+use std::future::{Future, poll_fn};
+use std::ops::{Deref, DerefMut};
+use std::path::Path;
+use std::pin::pin;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::task::Poll;
+use std::time::{Duration, Instant};
+
+use deadbolt_core::VaultId;
+use deadbolt_core::health::{PassphraseStrength, passphrase_strength};
+use deadbolt_engine::Engine;
+use deadbolt_engine::clock::Clock;
+use deadbolt_proto::peer::clean_name;
+use tokio::sync::{Mutex as AsyncMutex, watch};
+use zeroize::Zeroizing;
+
+use crate::approve::ApprovalState;
+use crate::pair::{self, JoinCleanupState, QrInvite};
+use crate::remote::run_async;
+use crate::store::{KdfParams, MobileStore, random_key};
+use crate::types::*;
+
+/// AutoFill `ViewerKeyBundle` TTL: 30 days, refreshed on every foreground repack.
+pub const VIEWER_BUNDLE_TTL_SECS: u64 = 30 * 86_400;
+
+pub(crate) const POLL_PASS_BUDGET: Duration = Duration::from_secs(15);
+pub(crate) const DECIDE_PASS_BUDGET: Duration = Duration::from_secs(20);
+const DEFAULT_PAIR_PASS_BUDGET_MS: u64 = 60_000;
+
+#[cfg(test)]
+thread_local! {
+    static PAIR_PASS_BUDGET_MS: std::cell::Cell<u64> =
+        const { std::cell::Cell::new(DEFAULT_PAIR_PASS_BUDGET_MS) };
+}
+
+#[cfg(test)]
+pub(crate) fn set_pair_pass_budget_ms_for_test(ms: u64) {
+    PAIR_PASS_BUDGET_MS.with(|cell| cell.set(ms));
+}
+
+fn pair_pass_budget() -> Duration {
+    #[cfg(test)]
+    {
+        Duration::from_millis(PAIR_PASS_BUDGET_MS.with(std::cell::Cell::get).max(1))
+    }
+    #[cfg(not(test))]
+    {
+        Duration::from_millis(DEFAULT_PAIR_PASS_BUDGET_MS)
+    }
+}
+
+struct WallClock;
+
+impl Clock for WallClock {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the mobile session's default clock; callers can pass explicit timestamps"
+    )]
+    fn now(&self) -> Duration {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or(Duration::ZERO)
+    }
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "wall-clock fallback when now_unix == 0"
+)]
+pub(crate) fn resolve_now(now_unix: u64) -> u64 {
+    if now_unix > 0 {
+        now_unix
+    } else {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs())
+    }
+}
+
+#[derive(Clone)]
+struct SharedMobileStore(Arc<MobileStore>);
+
+impl deadbolt_engine::VaultStore for SharedMobileStore {
+    fn device_seed(&self) -> &[u8; 32] {
+        self.0.device_seed()
+    }
+    fn for_each_frame(
+        &self,
+        each: &mut dyn FnMut(VaultId, &[u8]) -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
+        self.0.for_each_frame(each)
+    }
+    fn append(
+        &self,
+        vault: VaultId,
+        frames: &mut dyn Iterator<Item = &deadbolt_core::v2::Frame>,
+    ) -> anyhow::Result<()> {
+        self.0.append(vault, frames)
+    }
+    fn meta_get(&self, name: &str) -> anyhow::Result<Option<Zeroizing<Vec<u8>>>> {
+        self.0.meta_get(name)
+    }
+    fn meta_set(&self, name: &str, value: &[u8]) -> anyhow::Result<()> {
+        self.0.meta_set(name, value)
+    }
+    fn uncertain(&self, error: &anyhow::Error) -> Option<String> {
+        self.0.uncertain(error)
+    }
+    fn packs(&self) -> Option<&dyn deadbolt_engine::PackStore> {
+        Some(&*self.0)
+    }
+}
+
+pub(crate) struct SessionInner {
+    pub(crate) store: Arc<MobileStore>,
+    pub(crate) engine: Engine,
+    pub(crate) approvals: ApprovalState,
+    remote_revs: HashMap<VaultId, u64>,
+    remote_cancels: HashMap<VaultId, watch::Sender<u64>>,
+}
+
+impl SessionInner {
+    pub(crate) fn remote_rev(&self, vault: VaultId) -> u64 {
+        self.remote_revs.get(&vault).copied().unwrap_or(0)
+    }
+
+    pub(crate) fn bump_remote_rev(&mut self, vault: VaultId) -> u64 {
+        let next = self.remote_rev(vault) + 1;
+        self.remote_revs.insert(vault, next);
+        if let Some(tx) = self.remote_cancels.get(&vault) {
+            tx.send_replace(next);
+        }
+        next
+    }
+
+    pub(crate) fn subscribe_remote_rev(&mut self, vault: VaultId) -> (u64, watch::Receiver<u64>) {
+        let rev = self.remote_rev(vault);
+        let tx = self
+            .remote_cancels
+            .entry(vault)
+            .or_insert_with(|| watch::channel(rev).0);
+        (rev, tx.subscribe())
+    }
+}
+
+pub(crate) struct InnerGuard<'a>(MutexGuard<'a, Option<SessionInner>>);
+
+impl Deref for InnerGuard<'_> {
+    type Target = SessionInner;
+    #[expect(
+        clippy::expect_used,
+        reason = "constructed only after guard.is_some() check"
+    )]
+    fn deref(&self) -> &Self::Target {
+        self.0.as_ref().expect("verified unlocked")
+    }
+}
+
+impl DerefMut for InnerGuard<'_> {
+    #[expect(
+        clippy::expect_used,
+        reason = "constructed only after guard.is_some() check"
+    )]
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.0.as_mut().expect("verified unlocked")
+    }
+}
+
+/// Unlocked Deadbolt v2 session for `Deadbolt.app`.
+#[cfg_attr(feature = "ffi", derive(uniffi::Object))]
+pub struct MobileSession {
+    pub(crate) inner: Mutex<Option<SessionInner>>,
+    cancel: watch::Sender<bool>,
+    generation: AtomicU64,
+    vault_sync_locks: Mutex<HashMap<VaultId, Arc<AsyncMutex<()>>>>,
+}
+
+impl MobileSession {
+    fn new_arc(store: Arc<MobileStore>, engine: Engine) -> Arc<Self> {
+        let (cancel, _) = watch::channel(false);
+        Arc::new(Self {
+            inner: Mutex::new(Some(SessionInner {
+                store,
+                engine,
+                approvals: ApprovalState::new(),
+                remote_revs: HashMap::new(),
+                remote_cancels: HashMap::new(),
+            })),
+            cancel,
+            generation: AtomicU64::new(1),
+            vault_sync_locks: Mutex::new(HashMap::new()),
+        })
+    }
+
+    fn from_store(store: Arc<MobileStore>) -> Result<Arc<Self>> {
+        let engine = Engine::open(
+            Box::new(SharedMobileStore(store.clone())),
+            Box::new(WallClock),
+        )
+        .map_err(MobileError::from_anyhow)?;
+        Ok(Self::new_arc(store, engine))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_approval_caps_for_test(&self, max_snapshots: usize, max_invalidated: usize) {
+        if let Some(s) = self.guard().as_mut() {
+            s.approvals.max_snapshots = max_snapshots;
+            s.approvals.max_invalidated = max_invalidated;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_fail_meta_substr_for_test(&self, substr: Option<&str>) {
+        if let Some(s) = self.guard().as_ref() {
+            s.store.set_fail_meta_substr_for_test(substr);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_fail_meta_get_substr_for_test(&self, substr: Option<&str>) {
+        if let Some(s) = self.guard().as_ref() {
+            s.store.set_fail_meta_get_substr_for_test(substr);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_fail_dir_sync_for_test(&self, fail: bool) {
+        if let Some(s) = self.guard().as_ref() {
+            s.store.set_fail_dir_sync_for_test(fail);
+        }
+    }
+
+    fn guard(&self) -> MutexGuard<'_, Option<SessionInner>> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn vault_sync_mutex(&self, vault: VaultId) -> Arc<AsyncMutex<()>> {
+        self.vault_sync_locks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(vault)
+            .or_insert_with(|| Arc::new(AsyncMutex::new(())))
+            .clone()
+    }
+
+    pub(crate) fn lock_inner(&self) -> Result<InnerGuard<'_>> {
+        let guard = self.guard();
+        if *self.cancel.borrow() || guard.is_none() {
+            return Err(MobileError::Locked);
+        }
+        Ok(InnerGuard(guard))
+    }
+
+    pub(crate) fn lock_gen(&self) -> Result<(InnerGuard<'_>, u64)> {
+        let guard = self.guard();
+        let g = self.generation.load(Ordering::SeqCst);
+        if *self.cancel.borrow() || guard.is_none() {
+            return Err(MobileError::Locked);
+        }
+        Ok((InnerGuard(guard), g))
+    }
+
+    pub(crate) fn commit_gen(&self, expected_gen: u64) -> Result<InnerGuard<'_>> {
+        let guard = self.guard();
+        if *self.cancel.borrow()
+            || self.generation.load(Ordering::SeqCst) != expected_gen
+            || guard.is_none()
+        {
+            return Err(MobileError::Locked);
+        }
+        Ok(InnerGuard(guard))
+    }
+
+    pub(crate) fn commit_vault_sync(
+        &self,
+        expected_gen: u64,
+        vault: VaultId,
+        expected_rev: u64,
+    ) -> Result<InnerGuard<'_>> {
+        let guard = self.commit_gen(expected_gen)?;
+        if guard.remote_rev(vault) != expected_rev {
+            return Err(MobileError::Conflict {
+                message: "vault remote configuration changed during sync".into(),
+            });
+        }
+        Ok(guard)
+    }
+
+    /// Runs `fut` without holding `self.inner`, aborting immediately with
+    /// `Err(MobileError::Locked)` if `lock()` fires or `Err(MobileError::Network)`
+    /// if `deadline` elapses.
+    pub(crate) fn run_net_until<F, T>(
+        &self,
+        expected_gen: u64,
+        deadline: Instant,
+        fut: F,
+    ) -> Result<T>
+    where
+        F: Future<Output = Result<T>> + Send,
+        T: Send,
+    {
+        let mut rx = self.cancel.subscribe();
+        run_async(async move {
+            if *rx.borrow_and_update() || self.generation.load(Ordering::SeqCst) != expected_gen {
+                return Err(MobileError::Locked);
+            }
+            let budget = deadline.saturating_duration_since(Instant::now());
+            if budget.is_zero() {
+                return Err(MobileError::Network {
+                    message: "network request timed out".into(),
+                });
+            }
+            let mut changed = pin!(rx.changed());
+            let mut timed = pin!(tokio::time::timeout(budget, fut));
+            poll_fn(|cx| {
+                if changed.as_mut().poll(cx).is_ready() {
+                    return Poll::Ready(Err(MobileError::Locked));
+                }
+                match timed.as_mut().poll(cx) {
+                    Poll::Ready(Ok(res)) => Poll::Ready(res),
+                    Poll::Ready(Err(_)) => Poll::Ready(Err(MobileError::Network {
+                        message: "network request timed out".into(),
+                    })),
+                    Poll::Pending => Poll::Pending,
+                }
+            })
+            .await
+        })
+    }
+
+    /// Runs `fut` without holding `self.inner`, aborting immediately on either
+    /// session `lock()` (`Locked`) or a concurrent `set_remote` / `remove_remote`
+    /// revision bump on `vault` (`Conflict`).
+    pub(crate) fn run_vault_net_until<F, T>(
+        &self,
+        expected_gen: u64,
+        rev_rx: &mut watch::Receiver<u64>,
+        expected_rev: u64,
+        deadline: Instant,
+        fut: F,
+    ) -> Result<T>
+    where
+        F: Future<Output = Result<T>> + Send,
+        T: Send,
+    {
+        let mut cancel_rx = self.cancel.subscribe();
+        run_async(async move {
+            if *cancel_rx.borrow_and_update()
+                || self.generation.load(Ordering::SeqCst) != expected_gen
+            {
+                return Err(MobileError::Locked);
+            }
+            if *rev_rx.borrow_and_update() != expected_rev {
+                return Err(MobileError::Conflict {
+                    message: "vault remote configuration changed during sync".into(),
+                });
+            }
+            let budget = deadline.saturating_duration_since(Instant::now());
+            if budget.is_zero() {
+                return Err(MobileError::Network {
+                    message: "network request timed out".into(),
+                });
+            }
+            let mut cancelled = pin!(cancel_rx.changed());
+            let mut rev_changed = pin!(rev_rx.changed());
+            let mut timed = pin!(tokio::time::timeout(budget, fut));
+            poll_fn(|cx| {
+                if cancelled.as_mut().poll(cx).is_ready() {
+                    return Poll::Ready(Err(MobileError::Locked));
+                }
+                if rev_changed.as_mut().poll(cx).is_ready() {
+                    return Poll::Ready(Err(MobileError::Conflict {
+                        message: "vault remote configuration changed during sync".into(),
+                    }));
+                }
+                match timed.as_mut().poll(cx) {
+                    Poll::Ready(Ok(res)) => Poll::Ready(res),
+                    Poll::Ready(Err(_)) => Poll::Ready(Err(MobileError::Network {
+                        message: "network request timed out".into(),
+                    })),
+                    Poll::Pending => Poll::Pending,
+                }
+            })
+            .await
+        })
+    }
+
+    pub(crate) fn run_net<F, T>(&self, expected_gen: u64, budget: Duration, fut: F) -> Result<T>
+    where
+        F: Future<Output = Result<T>> + Send,
+        T: Send,
+    {
+        self.run_net_until(expected_gen, Instant::now() + budget, fut)
+    }
+
+    /// Setup helper taking explicit `KdfParams` (used by fast Rust unit tests).
+    pub fn setup_with_params(
+        data_dir: &Path,
+        passphrase: &str,
+        device_name: &str,
+        params: KdfParams,
+    ) -> Result<Arc<Self>> {
+        let passphrase = Zeroizing::new(passphrase.to_owned());
+        match passphrase_strength(&passphrase) {
+            PassphraseStrength::TooShort => {
+                return Err(MobileError::InvalidInput {
+                    message: "passphrase must be at least 8 characters".into(),
+                });
+            }
+            PassphraseStrength::Weak => {
+                return Err(MobileError::InvalidInput {
+                    message: "passphrase is too easy to guess".into(),
+                });
+            }
+            PassphraseStrength::Fair | PassphraseStrength::Strong => {}
+        }
+        let clean = clean_name(device_name);
+        let clean = if clean.is_empty() {
+            "iPhone".into()
+        } else {
+            clean
+        };
+        let seed = random_key()?;
+        let store = Arc::new(MobileStore::init(
+            data_dir,
+            passphrase.as_bytes(),
+            &seed,
+            params,
+        )?);
+        let engine = Engine::create(
+            Box::new(SharedMobileStore(store.clone())),
+            Box::new(WallClock),
+            &clean,
+        )
+        .map_err(MobileError::from_anyhow)?;
+        Ok(Self::new_arc(store, engine))
+    }
+}
+
+#[cfg_attr(feature = "ffi", uniffi::export)]
+impl MobileSession {
+    #[cfg_attr(feature = "ffi", uniffi::constructor)]
+    pub fn setup(data_dir: String, passphrase: String, device_name: String) -> Result<Arc<Self>> {
+        let passphrase = Zeroizing::new(passphrase);
+        Self::setup_with_params(
+            Path::new(&data_dir),
+            &passphrase,
+            &device_name,
+            KdfParams::DEFAULT,
+        )
+    }
+
+    #[cfg_attr(feature = "ffi", uniffi::constructor)]
+    pub fn unlock_passphrase(data_dir: String, passphrase: String) -> Result<Arc<Self>> {
+        let passphrase = Zeroizing::new(passphrase);
+        Self::from_store(Arc::new(MobileStore::unlock_passphrase(
+            Path::new(&data_dir),
+            passphrase.as_bytes(),
+        )?))
+    }
+
+    #[cfg_attr(feature = "ffi", uniffi::constructor)]
+    pub fn unlock_biometric(data_dir: String, wrapping_key: Vec<u8>) -> Result<Arc<Self>> {
+        let wrapping_key = Zeroizing::new(wrapping_key);
+        Self::from_store(Arc::new(MobileStore::unlock_biometric(
+            Path::new(&data_dir),
+            &wrapping_key,
+        )?))
+    }
+
+    /// Fires session-wide network cancellation FIRST, then drops and zeroizes
+    /// `Engine`, `MobileStore`, `DeviceRoot`, `seed`, `EpochKeyring`s, and
+    /// `CapTable` in place without blocking on in-flight HTTP requests.
+    pub fn lock(&self) {
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        self.cancel.send_replace(true);
+        if let Some(mut inner) = self.guard().take() {
+            inner.engine.lock();
+            inner.approvals.clear();
+            inner.remote_cancels.clear();
+            inner.remote_revs.clear();
+        }
+        self.vault_sync_locks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+    }
+
+    pub fn is_locked(&self) -> bool {
+        *self.cancel.borrow() || self.guard().is_none()
+    }
+
+    pub fn device_id(&self) -> Result<String> {
+        Ok(self.lock_inner()?.engine.id.to_string())
+    }
+
+    pub fn device_name(&self) -> Result<String> {
+        Ok(self.lock_inner()?.engine.meta.device_name.clone())
+    }
+
+    pub fn check_passphrase(&self, passphrase: String) -> Result<bool> {
+        let passphrase = Zeroizing::new(passphrase);
+        Ok(self
+            .lock_inner()?
+            .store
+            .verify_passphrase(passphrase.as_bytes()))
+    }
+
+    pub fn enroll_biometric(&self, token: Vec<u8>) -> Result<MobileBiometricEnrollment> {
+        let key = self.lock_inner()?.store.enroll_biometric(&token)?;
+        Ok(MobileBiometricEnrollment {
+            wrapping_key: key.to_vec(),
+            token,
+        })
+    }
+
+    pub fn biometric_token(&self) -> Result<Option<Vec<u8>>> {
+        self.lock_inner()?.store.biometric_token()
+    }
+
+    pub fn clear_biometric(&self) -> Result<bool> {
+        self.lock_inner()?.store.clear_biometric()
+    }
+
+    pub fn inspect_qr_invite(
+        &self,
+        qr_payload: String,
+        now_unix: u64,
+    ) -> Result<MobilePairPreview> {
+        let now = resolve_now(now_unix);
+        let (_, g) = self.lock_gen()?;
+        self.run_net(
+            g,
+            DECIDE_PASS_BUDGET,
+            pair::inspect_invite(&qr_payload, now),
+        )
+    }
+
+    pub fn accept_qr_invite(&self, qr_payload: String, now_unix: u64) -> Result<MobileVaultInfo> {
+        let now = resolve_now(now_unix);
+        let invite = QrInvite::decode(&qr_payload)?;
+        let (g, keys, dev_name) = {
+            let (s, g) = self.lock_gen()?;
+            s.engine
+                .available(invite.vault)
+                .map_err(MobileError::from_anyhow)?;
+            if s.engine.contains_vault(&invite.vault) {
+                return Err(MobileError::Conflict {
+                    message: "this device already holds that vault".into(),
+                });
+            }
+            (g, s.engine.keys(), s.engine.meta.device_name.clone())
+        };
+        let cleanup = Arc::new(JoinCleanupState::from_invite(&invite));
+        let prep_res = self.run_net(
+            g,
+            pair_pass_budget(),
+            pair::prepare_accept_invite(invite, keys, dev_name, now, cleanup.clone()),
+        );
+        cleanup.run_if_needed();
+        let prepared = prep_res?;
+        let mut s = self.commit_gen(g)?;
+        let vid = pair::commit_accepted_invite(&mut s.engine, prepared)?;
+        drop(outbox::repack_vault(&mut s, vid, now));
+        vaults::vault_info_of(&s, s.engine.vault_info(&vid))
+    }
+}

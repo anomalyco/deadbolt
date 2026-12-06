@@ -1,17 +1,20 @@
 use std::sync::OnceLock;
 
 use deadbolt_core::v2::{DeviceKeys, EpochKey, KemSecret, Pack, RecoverySecret};
+use deadbolt_core::webauthn;
 use deadbolt_core::{Author, DataOp, Error, Field, FieldType, ItemId, Vault};
 use deadbolt_pack::names::hex;
 use deadbolt_pack::{Blocks, PackInput, PackSummary, pack};
 use zeroize::Zeroizing;
 
-use crate::{ViewerHit, ViewerKeyBundle, ViewerPasskey, ViewerSecret, pack_input};
+use crate::item::ViewerPasskey;
+use crate::{ViewerHit, ViewerKeyBundle, ViewerSecret, pack_input};
 
 mod bundle;
 mod deps;
 mod eligibility;
 mod outbox;
+mod passkeys;
 mod reader;
 
 pub(crate) const VAULT: [u8; 32] = [1; 32];
@@ -31,6 +34,14 @@ pub(crate) fn device_kem() -> KemSecret {
 
 /// The most items any test packs.
 const MAX_ITEMS: usize = 5_000;
+
+pub(crate) fn cred_bytes(i: usize) -> Vec<u8> {
+    format!("cred-{i}").into_bytes()
+}
+
+pub(crate) fn handle_bytes(i: usize) -> Vec<u8> {
+    format!("handle-{i}").into_bytes()
+}
 
 /// One vault holding item `i` for every `i < MAX_ITEMS`, compacted into
 /// a core pack: `(ids, pack)`, ids in creation order.
@@ -69,8 +80,8 @@ fn create(i: usize) -> DataOp {
     let kind = if i.is_multiple_of(10) {
         fields.extend([
             text("rp-id", format!("site-{i}.com")),
-            text("credential-id", format!("cred-{i}")),
-            text("user-handle", format!("handle-{i}")),
+            text("credential-id", webauthn::b64(&cred_bytes(i))),
+            text("user-handle", webauthn::b64(&handle_bytes(i))),
             (
                 "private-key".into(),
                 Field::new(FieldType::Secret, format!("pkcs8-{i}")),
@@ -126,7 +137,8 @@ pub(crate) fn head(i: usize) -> ViewerHit {
             vec![format!("https://login.site-{i}.com/signin")]
         },
         passkey_rp_id: passkey.then(|| format!("site-{i}.com")),
-        passkey_credential_id: passkey.then(|| format!("cred-{i}")),
+        passkey_credential_id: passkey.then(|| cred_bytes(i)),
+        passkey_user_handle: passkey.then(|| handle_bytes(i)),
         has_password: !passkey,
         has_totp: i.is_multiple_of(3),
     }
@@ -140,8 +152,8 @@ pub(crate) fn secret(i: usize) -> ViewerSecret {
             .is_multiple_of(3)
             .then(|| Zeroizing::new("JBSWY3DPEHPK3PXP".to_owned())),
         passkey: i.is_multiple_of(10).then(|| ViewerPasskey {
-            credential_id: format!("cred-{i}"),
-            user_handle: format!("handle-{i}"),
+            credential_id: webauthn::b64(&cred_bytes(i)),
+            user_handle: webauthn::b64(&handle_bytes(i)),
             private_key: Zeroizing::new(format!("pkcs8-{i}")),
         }),
     }

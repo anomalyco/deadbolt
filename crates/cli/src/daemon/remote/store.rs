@@ -9,7 +9,7 @@ use deadbolt_remote::{
 };
 
 /// One vault's store.
-pub(in crate::daemon) enum Remote {
+pub(crate) enum Remote {
     S3(S3ObjStore),
     Dav(WebDavObjStore),
     #[cfg(test)]
@@ -120,7 +120,7 @@ impl ObjStore for Remote {
 }
 
 #[cfg(test)]
-pub(in crate::daemon) mod tests {
+pub(crate) mod tests {
     use std::collections::BTreeMap;
     use std::sync::Mutex;
 

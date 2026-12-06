@@ -32,8 +32,10 @@ fn the_app_drains_what_the_viewer_queued() {
     let mutations = [
         login("hunter2"),
         OutboxMutation::SavePasskey {
+            item_id: None,
             rp_id: "example.com".into(),
             user_name: "alex".into(),
+            display_name: None,
             user_handle: "aGFuZGxl".into(),
             credential_id: "Y3JlZA".into(),
             private_key: Zeroizing::new("cGtjczg".into()),

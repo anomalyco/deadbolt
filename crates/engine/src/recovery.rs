@@ -100,9 +100,9 @@ impl Engine {
         Ok(())
     }
 
-    /// Applies frames and fraud proofs fetched from a blind store. Returns
-    /// how many frames were new.
-    pub fn apply_fetched(
+    /// Passively ingests frames and fraud proofs fetched from a blind store
+    /// without authoring any local frames (never runs `maybe_checkpoint`).
+    pub fn ingest_fetched(
         &mut self,
         vault: VaultId,
         frames: Vec<Frame>,
@@ -112,7 +112,20 @@ impl Engine {
         if let Some(v) = self.vaults.get_mut(&vault) {
             v.add_proofs(proofs);
         }
-        self.update(vault, |w, _| Ok(w.apply(keys.kem_key(), frames)?))
+        self.commit_tx(vault, false, |w, _| Ok(w.apply(keys.kem_key(), frames)?))
+    }
+
+    /// Applies frames and fraud proofs fetched from a blind store, compacting
+    /// into a checkpoint if the tail is due. Returns how many frames were new.
+    pub fn apply_fetched(
+        &mut self,
+        vault: VaultId,
+        frames: Vec<Frame>,
+        proofs: Vec<FraudProof>,
+    ) -> Result<usize> {
+        let n = self.ingest_fetched(vault, frames, proofs)?;
+        self.maybe_checkpoint(vault);
+        Ok(n)
     }
 
     /// Installs a checkpoint pack fetched whole (its `sealed` bytes, which

@@ -1,9 +1,8 @@
 //! The UniFFI surface the iOS Credential Provider extension calls.
 //!
 //! Swift reads the bundle from the Keychain, opens a [`ViewerHandle`] on the
-//! App Group's vault directory, and asks it for hits and fills. Secrets cross
-//! to Swift only through [`ViewerSecret`]'s getters, one value per call, so
-//! nothing is copied out that the fill doesn't use.
+//! App Group's vault directory, and asks it for hits, fills and passkey
+//! assertions/registrations. Passkey private keys NEVER cross into Swift.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -15,9 +14,11 @@ use zeroize::Zeroizing;
 
 use crate::bundle::ViewerKeyBundle;
 use crate::error::Result;
-use crate::item::{ViewerHit, ViewerSecret};
+use crate::item::{
+    ViewerHit, ViewerPasskeyAssertion, ViewerPasskeyCreated, ViewerSecret, ViewerTotp,
+};
 use crate::outbox::{OutboxMutation, queue_save};
-use crate::reader::PackViewer;
+use crate::reader::{NewViewerPasskey, PackViewer};
 
 /// A login the user chose to save from the extension. Swift's copy of the
 /// password is its own; the viewer moves it into wiped memory at once.
@@ -38,6 +39,22 @@ impl std::fmt::Debug for OutboxLogin {
             .field("title", &self.title)
             .finish_non_exhaustive()
     }
+}
+
+/// Parameters from `ASPasskeyCredentialRequest` for registering a new ES256
+/// passkey inside the extension and sealing it into `outbox/`.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct OutboxPasskeyRequest {
+    pub rp_id: String,
+    pub username: String,
+    pub user_handle: Vec<u8>,
+    pub client_data_hash: Vec<u8>,
+    #[uniffi(default = None)]
+    pub display_name: Option<String>,
+    #[uniffi(default = None)]
+    pub title: Option<String>,
+    #[uniffi(default = [])]
+    pub exclude_credentials: Vec<Vec<u8>>,
 }
 
 /// One pack generation, open in the extension.
@@ -63,8 +80,18 @@ impl ViewerHandle {
         self.viewer.generation()
     }
 
+    pub fn expires_unix(&self) -> u64 {
+        self.viewer.expires_unix()
+    }
+
     pub fn item_count(&self) -> u64 {
         self.viewer.item_count() as u64
+    }
+
+    /// All live logins and passkeys in this pack, sorted cleanly for
+    /// `ASCredentialIdentityStore` registration or manual search.
+    pub fn list(&self) -> Result<Vec<ViewerHit>> {
+        self.viewer.list()
     }
 
     /// Logins and passkeys on the site of a URL, host or domain.
@@ -86,6 +113,60 @@ impl ViewerHandle {
     /// One item's secrets, after checking its Head is live and autofillable.
     pub fn fill_secret(&self, item_id: String) -> Result<Arc<ViewerSecret>> {
         self.viewer.fill_secret(&item_id).map(Arc::new)
+    }
+
+    /// Computes the TOTP code, period, and remaining validity seconds at `now_unix`.
+    pub fn totp_code(&self, item_id: String, now_unix: u64) -> Result<Option<ViewerTotp>> {
+        self.viewer.totp_code(&item_id, now_unix)
+    }
+
+    /// Signs a 32-byte `client_data_hash` inside Rust `Zeroizing` memory,
+    /// queues a best-effort `TouchUsed` entry into `outbox/`, and returns the
+    /// WebAuthn assertion without ever exposing the P-256 private key to Swift.
+    pub fn sign_passkey(
+        &self,
+        item_id: String,
+        rp_id: String,
+        client_data_hash: Vec<u8>,
+        verified: bool,
+        now_ms: u64,
+    ) -> Result<ViewerPasskeyAssertion> {
+        let assertion = self
+            .viewer
+            .sign_passkey(&item_id, &rp_id, &client_data_hash, verified)?;
+        if now_ms < (1 << 48) {
+            drop(self.queue(
+                &OutboxMutation::TouchUsed {
+                    item_id: item_id.to_ascii_lowercase(),
+                    used_unix: now_ms / 1000,
+                },
+                now_ms,
+            ));
+        }
+        Ok(assertion)
+    }
+
+    /// Generates a fresh P-256 passkey and `none` attestation inside Rust
+    /// `Zeroizing` memory, seals `SavePasskey` into `outbox/<id>.wrap` before
+    /// returning, and never exposes the private key to Swift.
+    pub fn create_passkey(
+        &self,
+        req: OutboxPasskeyRequest,
+        verified: bool,
+        now_ms: u64,
+    ) -> Result<ViewerPasskeyCreated> {
+        let (mutation, created) = self.viewer.prepare_passkey(NewViewerPasskey {
+            rp_id: &req.rp_id,
+            username: &req.username,
+            display_name: req.display_name.as_deref(),
+            user_handle: &req.user_handle,
+            client_data_hash: &req.client_data_hash,
+            exclude_credentials: &req.exclude_credentials,
+            title: req.title,
+            verified,
+        })?;
+        self.queue(&mutation, now_ms)?;
+        Ok(created)
     }
 
     /// Queues a login at Unix milliseconds `now_ms`. Returns the entry's name.
@@ -137,23 +218,6 @@ impl ViewerSecret {
 
     pub fn password(&self) -> Option<String> {
         self.password.as_ref().map(|p| p.to_string())
-    }
-
-    pub fn has_passkey(&self) -> bool {
-        self.passkey.is_some()
-    }
-
-    pub fn passkey_credential_id(&self) -> Option<String> {
-        self.passkey.as_ref().map(|p| p.credential_id.clone())
-    }
-
-    pub fn passkey_user_handle(&self) -> Option<String> {
-        self.passkey.as_ref().map(|p| p.user_handle.clone())
-    }
-
-    /// Base64url PKCS#8 of the passkey's P-256 key.
-    pub fn passkey_private_key(&self) -> Option<String> {
-        self.passkey.as_ref().map(|p| p.private_key.to_string())
     }
 }
 
