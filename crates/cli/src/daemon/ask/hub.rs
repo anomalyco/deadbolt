@@ -526,7 +526,6 @@ impl Daemon {
         let mut seen_targets = HashSet::new();
         let mut seen_items = HashSet::new();
         let mut distinct_item_titles: Vec<String> = Vec::new();
-        let mut title_counts: HashMap<String, usize> = HashMap::new();
         let mut unique_rows: Vec<(ResolvedTarget, String, String)> = Vec::new();
 
         for r in parsed {
@@ -555,8 +554,7 @@ impl Daemon {
             }
             let clean80 = clean_text(&found.title, 80, "credential");
             if seen_items.insert((vid, found.item.clone())) {
-                distinct_item_titles.push(clean80.clone());
-                *title_counts.entry(clean80).or_insert(0) += 1;
+                distinct_item_titles.push(clean80);
             }
             let target = ResolvedTarget {
                 vault: vid,
@@ -571,34 +569,7 @@ impl Daemon {
         }
 
         let multi_vault = vault_ids.len() > 1;
-        let items: Vec<AskPromptItem> = unique_rows
-            .into_iter()
-            .map(|(target, vault_name, raw_title)| {
-                let clean80 = clean_text(&raw_title, 80, "credential");
-                let collides = title_counts.get(&clean80).copied().unwrap_or(0) > 1;
-                let short = &target.item_id[..target.item_id.len().min(6)];
-                let title = match (multi_vault, collides) {
-                    (true, true) => format!(
-                        "{} · {} #{short}",
-                        clean_text(&raw_title, 48, "credential"),
-                        clean_text(&vault_name, 18, "vault")
-                    ),
-                    (false, true) => {
-                        format!("{} #{short}", clean_text(&raw_title, 70, "credential"))
-                    }
-                    (true, false) => format!(
-                        "{} · {}",
-                        clean_text(&raw_title, 54, "credential"),
-                        clean_text(&vault_name, 22, "vault")
-                    ),
-                    (false, false) => clean80,
-                };
-                AskPromptItem {
-                    title,
-                    field: clean_text(&target.field, 64, "credential"),
-                }
-            })
-            .collect();
+        let items = format_prompt_items(&unique_rows, multi_vault);
 
         let raw_service = match distinct_item_titles.as_slice() {
             [] => "credential".to_string(),
@@ -671,4 +642,106 @@ impl Daemon {
         }
         Ok(fresh)
     }
+}
+
+/// Formats resolved exact-target rows into display items whose rendered labels
+/// uniquely identify every distinct `(VaultId, item_id)` within the 80-char cap.
+pub(super) fn format_prompt_items(
+    rows: &[(ResolvedTarget, String, String)],
+    multi_vault: bool,
+) -> Vec<AskPromptItem> {
+    let base_label = |vault_name: &str, raw_title: &str| -> String {
+        if multi_vault {
+            format!(
+                "{} · {}",
+                clean_text(raw_title, 54, "credential"),
+                clean_text(vault_name, 22, "vault")
+            )
+        } else {
+            clean_text(raw_title, 80, "credential")
+        }
+    };
+    let disambiguated_label = |target: &ResolvedTarget,
+                               vault_name: &str,
+                               raw_title: &str,
+                               id_len: usize,
+                               vault_hex_len: usize|
+     -> String {
+        let item_short: String = target.item_id.chars().take(id_len).collect();
+        let suffix = if vault_hex_len > 0 {
+            let vid = target.vault.to_string();
+            let vshort: String = vid.chars().take(vault_hex_len).collect();
+            format!(" #{vshort}:{item_short}")
+        } else {
+            format!(" #{item_short}")
+        };
+        let suffix_chars = suffix.chars().count();
+        if multi_vault && vault_hex_len == 0 {
+            let vcap = 16usize.min(80usize.saturating_sub(suffix_chars + 11));
+            let vtext = clean_text(vault_name, vcap.max(4), "vault");
+            let vchars = vtext.chars().count();
+            let tcap = 80usize.saturating_sub(suffix_chars + vchars + 3).max(4);
+            format!(
+                "{} · {vtext}{suffix}",
+                clean_text(raw_title, tcap, "credential")
+            )
+        } else {
+            let tcap = 80usize.saturating_sub(suffix_chars).max(4);
+            format!("{}{suffix}", clean_text(raw_title, tcap, "credential"))
+        }
+    };
+
+    let mut labels: Vec<String> = rows
+        .iter()
+        .map(|(_, vault_name, raw_title)| base_label(vault_name, raw_title))
+        .collect();
+    let max_id_len = rows
+        .iter()
+        .map(|(t, _, _)| t.item_id.chars().count())
+        .max()
+        .unwrap_or(0);
+    let mut id_len = 6usize;
+    let mut vault_hex_len = 0usize;
+
+    loop {
+        let mut by_label: HashMap<&str, HashSet<(VaultId, &str)>> = HashMap::new();
+        for (idx, (target, _, _)) in rows.iter().enumerate() {
+            by_label
+                .entry(labels[idx].as_str())
+                .or_default()
+                .insert((target.vault, target.item_id.as_str()));
+        }
+        let colliding: Vec<usize> = rows
+            .iter()
+            .enumerate()
+            .filter(|(idx, _)| {
+                by_label
+                    .get(labels[*idx].as_str())
+                    .is_some_and(|s| s.len() > 1)
+            })
+            .map(|(idx, _)| idx)
+            .collect();
+        if colliding.is_empty() {
+            break;
+        }
+        for idx in colliding {
+            let (target, vault_name, raw_title) = &rows[idx];
+            labels[idx] = disambiguated_label(target, vault_name, raw_title, id_len, vault_hex_len);
+        }
+        if id_len < max_id_len {
+            id_len = (id_len + 4).min(max_id_len);
+        } else if vault_hex_len < 32 {
+            vault_hex_len = (vault_hex_len + 8).min(32);
+        } else {
+            break;
+        }
+    }
+
+    rows.iter()
+        .zip(labels)
+        .map(|((target, _, _), title)| AskPromptItem {
+            title,
+            field: clean_text(&target.field, 64, "credential"),
+        })
+        .collect()
 }

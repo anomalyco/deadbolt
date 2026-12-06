@@ -849,4 +849,52 @@ async fn duplicate_titles_and_long_truncation_collisions_keep_distinct_prompt_it
         values,
         vec!["sk-dup-1", "sk-dup-2", "sk-long-1", "sk-long-2", "sk-dup-1"]
     );
+
+    // Multi-vault rendering truncates titles at 54 chars and extends item/vault ID suffixes until unique.
+    let va = deadbolt_core::VaultId::from_bytes([0x11; 32]);
+    let vb = deadbolt_core::VaultId::from_bytes([0x22; 32]);
+    let prefix54 = "M".repeat(54);
+    let shared_vault = "V".repeat(26);
+    let rows = vec![
+        (
+            ResolvedTarget {
+                vault: va,
+                item_id: "abcdef12340000000000000000000001".into(),
+                field: "credential".into(),
+            },
+            format!("{shared_vault}-one"),
+            format!("{prefix54}-alpha"),
+        ),
+        (
+            ResolvedTarget {
+                vault: va,
+                item_id: "abcdef12340000000000000000000002".into(),
+                field: "credential".into(),
+            },
+            format!("{shared_vault}-one"),
+            format!("{prefix54}-bravo"),
+        ),
+        (
+            ResolvedTarget {
+                vault: vb,
+                item_id: "abcdef12340000000000000000000001".into(),
+                field: "credential".into(),
+            },
+            format!("{shared_vault}-two"),
+            format!("{prefix54}-alpha"),
+        ),
+    ];
+    let formatted = super::super::hub::format_prompt_items(&rows, true);
+    let unique: HashSet<String> = formatted.iter().map(|i| i.title.clone()).collect();
+    assert_eq!(
+        unique.len(),
+        3,
+        "multi-vault 54-char, 10-char ID prefix, and vault-name truncation collisions must stay unique: {formatted:?}"
+    );
+    for it in &formatted {
+        assert!(
+            it.title.chars().count() <= 80,
+            "disambiguated multi-vault title exceeds 80 chars: {it:?}"
+        );
+    }
 }
