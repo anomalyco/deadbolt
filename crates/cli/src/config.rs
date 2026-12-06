@@ -659,13 +659,17 @@ pub const RELAYS_ENV: &str = "DEADBOLT_RELAYS";
 
 /// [`Config::relays`] given `DEADBOLT_RELAYS`'s value, if set.
 fn relays_from(var: Option<&str>, configured: &[String]) -> Result<Relays> {
-    let urls: Vec<String> = match var.map(str::trim).filter(|var| !var.is_empty()) {
+    let urls: Vec<String> = match var.map(str::trim) {
+        Some("") => Vec::new(),
         Some(var) => {
             let urls: Vec<String> = var.split(',').map(|url| url.trim().to_string()).collect();
             check_relays(RELAYS_ENV, &urls)?;
             urls
         }
-        None => configured.to_vec(),
+        None => configured
+            .iter()
+            .map(|url| url.trim().to_string())
+            .collect(),
     };
     Ok(if urls.is_empty() {
         Relays::N0
@@ -679,8 +683,12 @@ fn relays_from(var: Option<&str>, configured: &[String]) -> Result<Relays> {
 fn check_relays(source: &str, urls: &[String]) -> Result<()> {
     for (index, text) in urls.iter().enumerate() {
         let entry = index + 1;
-        if text.trim().is_empty() {
+        let text = text.trim();
+        if text.is_empty() {
             bail!("{source}: relay {entry} is empty");
+        }
+        if text.chars().any(char::is_whitespace) {
+            bail!("{source}: relay {entry} isn't a URL");
         }
         let Ok(url) = url::Url::parse(text) else {
             bail!("{source}: relay {entry} isn't a URL");
@@ -812,7 +820,12 @@ mod tests {
             custom(&["https://relay.example.com"])
         );
         assert_eq!(relays_from(None, &[]).unwrap(), Relays::N0);
-        assert_eq!(relays_from(Some("  "), &[]).unwrap(), Relays::N0);
+        assert_eq!(relays_from(Some(""), &file.relays).unwrap(), Relays::N0);
+        assert_eq!(relays_from(Some("  "), &file.relays).unwrap(), Relays::N0);
+        assert_eq!(
+            relays_from(None, &[" https://relay.example.com ".to_string()]).unwrap(),
+            custom(&["https://relay.example.com"])
+        );
         assert_eq!(
             relays_from(
                 Some("https://a.example.com, https://b.example.com:8443/"),
@@ -833,6 +846,7 @@ mod tests {
             "",
             "https://user:secret@relay.example.com",
             "https://relay.example.com/?token=secret",
+            "https://a.example.com/ https://user:secret@b.example.com",
             "ftp://relay.example.com",
         ] {
             let error = Config::parse(&format!("relays = [{bad:?}]")).unwrap_err();

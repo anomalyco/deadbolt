@@ -104,7 +104,7 @@ const crates: [string, string, string][] = [
   ["deadbolt-core", "the pure model: device ids, signed DBF2 frames, membership and epochs, typed items, merging, heads. no io, no async.", "crates/core"],
   ["deadbolt-pack", "v2 storage: append-only framed logs, immutable checkpoint packs and sealed local state with its crash rules.", "crates/pack"],
   ["deadbolt-engine", "the sans-io vault engine: items, autofill, forms, passkeys, secrets, ssh keys and activity, over host-supplied storage and time.", "crates/engine"],
-  ["deadbolt-net", "iroh endpoint, the membership gate, deadbolt/sync/1 and deadbolt/pair/1, qr rendering.", "crates/net"],
+  ["deadbolt-net", "iroh endpoint, the membership gate, deadbolt/sync/1 and deadbolt/pair/3, qr rendering.", "crates/net"],
   ["deadbolt-remote", "blind remote sync: s3/r2 sigv4 and webdav, canonical object names, and the planner that refuses rollback and withholding.", "crates/remote"],
   ["deadbolt-send", "send links: sealing and delivery over iroh or the vault's remote store, with a wasm receiver for the site.", "crates/send"],
   ["deadbolt-cli", "the deadbolt binary: commands, the background daemon, broker, mcp, simulator and updater.", "crates/cli"],
