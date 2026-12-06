@@ -916,6 +916,34 @@ private func testPasskeysAndOTP() async throws {
         try check(completed.deliveredCredentials.isEmpty)
     }
 
+    // UV cancellation on an unlocked vault must end the request, not prompt again.
+    let cancelledCompleter = RecordingCompleter()
+    let cancelledClient = CredentialScenarioClient(expected: create, reply: made, unlocked: true,
+        errors: [.daemonError(code: .cancelled, message: "cancelled")])
+    let cancelledModel = AutoFillControllerModel(client: cancelledClient, launcher: NoopLauncher(),
+        identitySyncer: nil, completer: cancelledCompleter)
+    cancelledModel.beginCredential(create, rpId: "example.com")
+    try await waitUntil("unlocked UV cancellation ends the request") {
+        !cancelledCompleter.cancelledCodes.isEmpty || !cancelledCompleter.deliveredCredentials.isEmpty
+    }
+    try check(cancelledCompleter.cancelledCodes == [.userCanceled])
+    try check(cancelledCompleter.deliveredCredentials.isEmpty)
+    let cancelledCalls = await cancelledClient.commands()
+    try check(cancelledCalls.filter { $0 == create }.count == 1, "cancelled UV must not retry the ceremony")
+
+    let failedCompleter = RecordingCompleter()
+    let failure = DaemonCallError.daemonError(code: .failed, message: "credential failed")
+    let failedClient = CredentialScenarioClient(expected: create, reply: made, unlocked: true, errors: [failure])
+    let failedModel = AutoFillControllerModel(client: failedClient, launcher: NoopLauncher(),
+        identitySyncer: nil, completer: failedCompleter)
+    failedModel.beginCredential(create, rpId: "example.com")
+    try await waitUntil("unlocked credential error is shown") {
+        if case .failed = failedModel.screen { return true }
+        if case .locked = failedModel.screen { return true }
+        return false
+    }
+    try check(failedModel.screen == .failed(failure.userFacingUnlockMessage))
+    try check(failedCompleter.cancelledCodes.isEmpty && failedCompleter.deliveredCredentials.isEmpty)
     // Matching reportedHash skips a redundant identity fetch before completion.
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

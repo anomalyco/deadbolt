@@ -242,14 +242,14 @@ public final class AutoFillControllerModel {
             self.touchIdReset = status.touchIdReset
             if !status.initialized { self.setScreen(.notInitialized); return }
             if status.unlocked || status.touchIdReady {
-                await self.executeCredential(command, rpId: rpId)
+                await self.executeCredential(command, rpId: rpId, wasUnlocked: status.unlocked)
             } else {
                 self.refreshLockedScreen()
             }
         }
     }
 
-    private func executeCredential(_ command: AutofillCommand, rpId: String) async {
+    private func executeCredential(_ command: AutofillCommand, rpId: String, wasUnlocked: Bool) async {
         do {
             let reply = try await callDaemon(command, timeout: Self.interactiveTimeout)
             touchIdInFlight = false
@@ -273,7 +273,11 @@ public final class AutoFillControllerModel {
             touchIdInFlight = false
             if err.isBiometricCancelled {
                 guard !Task.isCancelled, !finished, !unlocking else { return }
-                await refreshStatusAfterFailedBiometric()
+                if wasUnlocked {
+                    finishCancel(.userCanceled)
+                } else {
+                    await refreshStatusAfterFailedBiometric()
+                }
                 return
             }
             if err.isLocalCancelled { return }
@@ -294,8 +298,12 @@ public final class AutoFillControllerModel {
                         finishCancel(.failed)
                     }
                 default:
-                    unlockError = message
-                    refreshLockedScreen()
+                    if wasUnlocked {
+                        setScreen(.failed(err.userFacingUnlockMessage))
+                    } else {
+                        unlockError = message
+                        refreshLockedScreen()
+                    }
                 }
             default:
                 setScreen(.failed(err.userFacingUnlockMessage))
@@ -370,7 +378,7 @@ public final class AutoFillControllerModel {
             touchIdInFlight = true
             refreshLockedScreen()
             runTask { [weak self] in
-                await self?.executeCredential(command, rpId: rpId)
+                await self?.executeCredential(command, rpId: rpId, wasUnlocked: false)
             }
             return
         }
@@ -642,7 +650,7 @@ public final class AutoFillControllerModel {
                 service: service
             )
         case let .credential(command, rpId):
-            await executeCredential(command, rpId: rpId)
+            await executeCredential(command, rpId: rpId, wasUnlocked: true)
         case let .picker(services):
             if let pending = pendingPickerFill {
                 pendingPickerFill = nil
