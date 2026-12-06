@@ -174,13 +174,21 @@ prints `{title, note, values, files}`.
 
 ## Site
 
-`site/` is the website: a landing page (`/`) and an animated architecture walkthrough
-(`/architecture/`), in the style of opentunnel.xyz (Vite, React, Motion, WebGL2 prints; fonts are
-Anton and IBM Plex Mono, OFL, licences in `site/public/fonts/`). `cd site && bun install && bun run
-dev` serves it on http://127.0.0.1:5197. `bun run deploy` builds it and deploys `site/dist` to
-deadbolt.pw with Wrangler; `site/public/install` is the install script served at `/install`. `/r` is
-Deadbolt Send's receive page; building the site first compiles its WebAssembly
-(`site/scripts/wasm.sh`, which needs the `wasm32-unknown-unknown` target and `wasm-bindgen-cli`, see
-`docs/send.md`).
+`site/` is [deadbolt.pw](https://deadbolt.pw):
 
-![deadbolt](site/screenshots/above-the-fold.png)
+- `/`: the landing page
+- `/architecture/`: an animated walkthrough of how sync and pairing work
+- `/install`: the install script (`site/public/install`)
+- `/r`: Deadbolt Send's receive page
+
+```sh
+cd site
+bun install
+bun run dev      # http://127.0.0.1:5197
+bun run deploy   # build and deploy to deadbolt.pw with Wrangler
+```
+
+Building compiles Deadbolt Send's WebAssembly receiver first, which needs the
+`wasm32-unknown-unknown` Rust target and `wasm-bindgen-cli` (see `docs/send.md`).
+
+![The deadbolt.pw landing page](site/screenshots/above-the-fold.png)
