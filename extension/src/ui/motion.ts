@@ -51,10 +51,8 @@ export const MENU_MOTION = {
   rowIn: 0.3,
   /** What doesn't go into the pill fading where it is, as the list folds. */
   foldOut: 0.25,
-  /** The picked row's avatar (or the Save label) travelling into the pill, when the frame's springs never came (it goes with them otherwise). */
+  /** The Save mark and label travelling into the pill when the frame's springs never came (they go with them otherwise). */
   foldIn: 0.38,
-  /** The pill's label fading in. */
-  pillLabel: 0.3,
   /** The ring round a picked avatar coming in, its comet's tail growing as it turns (ui/ring.ts). */
   ringIn: 0.45,
   /** The ring going when the fill doesn't land: the tail draws back into the head as it fades. */
@@ -333,6 +331,7 @@ interface Piece {
   xs: number[]
   opacity: number
   scale: number
+  width?: number
 }
 
 interface Morph {
@@ -418,9 +417,10 @@ export function morphLabel(el: HTMLElement, text: string) {
   if (was) {
     pieces = was.pieces.map((p) => {
       const r = p.span!.getBoundingClientRect()
-      const scale = r.width / (p.span!.offsetWidth * k) || 1
+      const width = p.span!.offsetWidth
+      const scale = r.width / (width * k) || 1
       const x = (r.left - box.left) / k
-      return { span: null, from: p.from, n: p.n, xs: p.xs.map((o) => x + (o - p.xs[0]!) * scale), opacity: Number(getComputedStyle(p.span!).opacity), scale }
+      return { span: null, from: p.from, n: p.n, xs: p.xs.map((o) => x + (o - p.xs[0]!) * scale), opacity: Number(getComputedStyle(p.span!).opacity), scale, width: width || undefined }
     })
     for (const p of was.pieces) for (const anim of p.span!.getAnimations()) anim.cancel()
   } else {
@@ -479,9 +479,10 @@ export function morphLabel(el: HTMLElement, text: string) {
       for (const { p, lo, hi } of cut(run.from, run.n)) {
         const s = span("morph-out", a.slice(lo, hi).join(""))
         el.append(s)
-        if (whole && !was) asLabel(s, oldWidth)
+        const wholeOut = whole && (!was || was.whole)
+        if (wholeOut) asLabel(s, p.width ?? oldWidth)
         // A whole word laid out as the label was starts at its left edge, whichever way it runs.
-        s.style.left = `${(whole && !was ? 0 : p.xs[lo - p.from]!) - inset(s, p.scale)}px`
+        s.style.left = `${wholeOut ? 0 : p.xs[lo - p.from]! - inset(s, p.scale)}px`
         const shrink = reduced ? {} : { scale: String(p.scale * (whole ? 0.92 : 0.94)) }
         const anim = s.animate([{ opacity: p.opacity, ...(reduced ? {} : { scale: String(p.scale) }) }, { opacity: 0, ...shrink }], { duration: out, easing: "linear", fill: "forwards" })
         anim.finished.then(() => (s.remove(), exits.delete(s)), () => {})

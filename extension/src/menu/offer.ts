@@ -48,7 +48,7 @@ export interface OfferHost {
   report(grow?: number): void
   done(travel?: boolean): void
   leaveLikeSave(): void
-  fold(persist: HTMLElement | null, text: string, opts?: { persistIsLabel?: boolean; lead?: HTMLElement; check?: boolean }): HTMLElement
+  fold(saveLabel: HTMLElement, lead: HTMLElement): HTMLElement
   settle(label: HTMLElement, text: string, ok: boolean): void
   press(el: HTMLElement): void
   relax(): void
@@ -292,7 +292,7 @@ export function renderOffer(o: OfferHost, offer: Extract<MenuLoadReply, { kind: 
     if (!saving) return o.leaveLikeSave()
     if (reply?.ok) {
       await new Promise((r) => setTimeout(r, Math.max(0, SAVING_READS_MS - (performance.now() - shownAt))))
-      const label = o.fold(saveLabel, "Saving…", { persistIsLabel: true, lead: mark })
+      const label = o.fold(saveLabel, mark)
       // Once the pill has its place, its label morphs on to the result: "Saved"
       // for a new login and an update alike, so the pill is the same either way.
       return void setTimeout(() => {

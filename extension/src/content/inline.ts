@@ -567,15 +567,9 @@ function startCurtain(): boolean {
   const menu = { ...written }
   const fold: FoldPlan = { menu, chip, union: union(menu, chip, { width: innerWidth, height: innerHeight }), reduced: reducedMotion() }
   for (const s of Object.values(offset)) s.jump(0)
-  if (r) {
-    const plan: CurtainPlan = { ...fold, field: { left: r.left, top: r.top, width: r.width, height: r.height }, side: side ?? "below" }
-    curtain = { plan, on: false, at: { left: r.left, top: r.top } }
-    port.postMessage({ type: "db:curtain", plan })
-  } else {
-    // The corner offer: no field, it folds into its pill in its own corner (menu/fold-view.ts).
-    curtain = { plan: fold, on: false, at: null }
-    port.postMessage({ type: "db:fold-plan", plan: fold })
-  }
+  const plan: FoldPlan | CurtainPlan = r ? { ...fold, field: { left: r.left, top: r.top, width: r.width, height: r.height }, side: side ?? "below" } : fold
+  curtain = { plan, on: false, at: r ? { left: r.left, top: r.top } : null }
+  port.postMessage({ type: "db:curtain", plan })
   lastTarget = targetRect()
   // A frame that never answers lands anyway.
   curtain.timer = setTimeout(endCurtain, 400)

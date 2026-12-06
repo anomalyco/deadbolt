@@ -167,7 +167,7 @@ export function ring(tile: HTMLElement): Ring {
   const end = (go: (then?: () => void) => void, then?: () => void) => {
     if (ended) return
     ended = true
-    after(() => go(then))
+    after(() => (wrap.isConnected ? go(then) : remove()))
   }
   let fallback: ReturnType<typeof setTimeout> | undefined
   /** Idempotent: an animation's end, its cancel and the fallback timer may all call it. */
@@ -199,12 +199,16 @@ export function ring(tile: HTMLElement): Ring {
     track.animate([{ opacity: 1 }, { opacity: 0 }], { duration: ms, easing: "ease-out", fill: "forwards" })
     setTimeout(() => {
       cancelAnimationFrame(raf)
+      if (!wrap.isConnected) return remove()
       at = () => ({ head: from.head + gap, length: 1, fill: 1 })
       draw(t0 + ms)
       then?.()
       flashTile()
       if (!reduced) light.animate([{ opacity: 0 }, { opacity: 1, offset: 0.3 }, { opacity: 0 }], { duration: LIGHT_MS, easing: "ease-out" })
-      wrap.animate([{ opacity: 1 }, { opacity: 0 }], { duration: reduced ? 180 : FADE_MS, delay: reduced ? 300 : FADE_AFTER_MS, easing: "ease-in-out", fill: "forwards" }).finished.then(remove, remove)
+      const fade = reduced ? 180 : FADE_MS
+      const delay = reduced ? 300 : FADE_AFTER_MS
+      wrap.animate([{ opacity: 1 }, { opacity: 0 }], { duration: fade, delay, easing: "ease-in-out", fill: "forwards" }).finished.then(remove, remove)
+      fallback = setTimeout(remove, delay + fade + 50)
     }, ms)
   }
 

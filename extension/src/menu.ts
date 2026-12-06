@@ -19,13 +19,12 @@ import type { CurtainPlan, FoldPlan } from "./ui/curtain"
 import { animateTo, epochNow, MENU_MOTION, MORPH_CSS, reducedMotion, spring, Spring, timing } from "./ui/motion"
 import { iconKey, onIconSettings, type StoredIcon } from "./ui/icon-store"
 import { chipLabelMax, onFold, pillBox, placePill, setPillGeometry } from "./ui/pill-frame"
-import { ringIfSlow } from "./ui/ring"
 import { siteTile } from "./ui/site-icon"
 import { COLLAPSE_GRACE_MS, FILLED_STAYS_MS, renderOffer, REPLAY_MS, ROW, type OfferState } from "./menu/offer"
-import { badge, lift, onCurtain, onCurtainEnd, type LiftHost } from "./menu/curtain-view"
-import { CORNER_WIDTH, dismissButton, foldPick, LISTED_HEIGHT, type Dismiss } from "./menu/corner"
-import { foldInto, onFoldEnd, onFoldPlan } from "./menu/fold-view"
-import { createPillController, FAILED_STAYS_MS } from "./menu/pill"
+import { lift, onCurtain, onCurtainEnd, type LiftHost } from "./menu/curtain-view"
+import { CORNER_WIDTH, dismissButton, LISTED_HEIGHT, type Dismiss } from "./menu/corner"
+import { foldInto } from "./menu/fold-view"
+import { createPillController } from "./menu/pill"
 import { cardLine, CHEVRON, matches, notice, pillName, providerMark, type Row } from "./menu/rows"
 
 // Set once the background accepts a token from the parent window.
@@ -80,8 +79,6 @@ const dwell = new Dwell(500)
 watchVisibility(dwell)
 /** The intended viewport and the parent's post-layout scale verdict, over its private channel. */
 let geometry: { offerMax: number; width: number; height: number; dpr: number; visible: boolean; version: number } | null = null
-let offerMax = "360px"
-let reportedOfferMax = "360px"
 let pressedScale = false
 
 // A page's ResizeObserver on a deeper element can change the host after
@@ -156,8 +153,6 @@ const entry = new Entry()
 const COVERED = "This menu is covered. Nothing was filled."
 /** The pointer moving onto the corner offer's top account this long lists the others: passing over it doesn't. */
 const EXPAND_AFTER_MS = 150
-/** A filled chip rests this long with its check before it goes. */
-const FILLED_RESTS_MS = 700
 /** How long narrowing's row animations run: the dwell starts again after. */
 const NARROW_SETTLES_MS = 480
 
@@ -214,12 +209,15 @@ new ResizeObserver(() => mode !== "pill" && report()).observe(surface)
 
 // ---- The account list ----------------------------------------------------------
 
-const { land, fold, settle } = createPillController({
+const { fold, settle, settlePick } = createPillController({
   surface,
   setMode: (next) => { mode = next },
   report,
   done,
   relax,
+  idle,
+  say,
+  announce,
 })
 
 const liftHost: LiftHost = {
@@ -572,61 +570,18 @@ async function pick(i: number) {
   const passkey = "passkey" in a
   const signing = passkey || universal || ("account" in a && signsIn.has(a.account.ref))
   const rowEl = rowsEl.querySelectorAll<HTMLElement>("button.row")[i]
-  const tile = rowEl?.querySelector<HTMLElement>(".avatar") ?? null
+  if (!rowEl) return idle()
+  const tile = rowEl.querySelector<HTMLElement>(".avatar")
   // The chip names what was picked (its title, never the username) and keeps that name.
   const name = pillName(a)
   announce(signing ? "Signing in…" : "Filling…")
   const ref = "identity" in a ? a.identity.ref : "card" in a ? a.card.ref : passkey ? a.passkey.ref : "account" in a ? a.account.ref : ""
   filling = false
-  // Said only once the surface has started to move: the pick's own size (the
-  // frame folding, or the tuck lifting the row) reaches the content script
-  // first, so a fast answer can't land on a list that hasn't moved yet.
+  // Said only once the surface has started to move: the pick's own size
+  // reaches the content script first, so a fast answer can't land on a list that hasn't moved yet.
   const sendPick = () => send<PickReply>("generate" in a ? { type: "db:menu-generate", token } : { type: "db:menu-pick", token, ref })
-  // The corner offer folds into its pill; a field's list tucks under its field as the row becomes the chip.
-  if (universal || !rowEl) {
-    // The corner offer folds on one clock in this frame (menu/fold-view.ts); a list whose row is gone, as the save offer does.
-    const folds = (t: HTMLElement | null, n: string) => {
-      if (rowEl) return foldInto(liftHost, rowEl, t, n)
-      const own = t ?? avatar(n)
-      const label = fold(own, n, { check: false })
-      return { pill: label.parentElement!, label, tile: own, landed: new Promise<void>((r) => setTimeout(r, reducedMotion() ? 180 : MENU_MOTION.frameMode * 1000)) }
-    }
-    const waits = (t: HTMLElement, landed: Promise<void>) => ringIfSlow(t, landed, () => filling)
-    return foldPick({ fold: folds, land, settle, badge, ringIfSlow: waits, idle, relax, announce, say, done }, tile, name, sendPick)
-  }
-  const chip = lift(liftHost, rowEl, tile, name)
-  // A fill that really waits (Touch ID, a slow host) shows it, once the chip
-  // has landed and its values still haven't reached the page: a fast one
-  // never shows a ring at all. (The page writes only once the chip has
-  // landed, see content/inline.ts pillSettled, so the answer itself always
-  // comes after the landing.)
-  const asked = sendPick()
-  const answered = ringIfSlow(chip.tile, chip.landed, () => filling)
-  const reply = await asked
-  const ringed = answered()
-  idle()
-  await chip.landed
-  if (reply?.ok) {
-    // A passkey's sign-in closes the surface from the background once it's through.
-    if (passkey) return
-    // The check comes as a ring closes, or at once: either way it rests as long.
-    const ok = () => {
-      chip.pill.classList.add("ok")
-      badge(chip.tile)
-      setTimeout(() => done(), FILLED_RESTS_MS)
-    }
-    if (ringed) ringed.close(ok)
-    else ok()
-    relax()
-    return announce(reply.submitted === true ? "Continuing sign-in" : "Filled")
-  }
-  const message = reply?.message || "Couldn't fill. Try again."
-  say(message)
-  announce(`Couldn't fill. ${message}`)
-  chip.label.title = message
-  ringed?.stop()
-  settle(chip.label, "Couldn't fill", false)
-  setTimeout(() => done(), FAILED_STAYS_MS)
+  const chip = universal ? foldInto(liftHost, rowEl, tile, name) : lift(liftHost, rowEl, tile, name)
+  return settlePick(chip, sendPick, { corner: universal, passkey, filled: () => filling })
 }
 
 /**
@@ -1218,15 +1173,8 @@ async function claim(offered: string, origin: string, channel: MessagePort | und
         const now = data.geometry
         geometry = now
         if (Number.isFinite(now.offerMax)) {
-          const next = `${now.offerMax}px`
-          if (next !== offerMax) {
-            offerMax = next
-            document.documentElement.style.setProperty("--offer-max", next)
-          }
-          if (ready && mode === "save" && now.visible && reportedOfferMax !== offerMax) {
-            reportedOfferMax = offerMax
-            report()
-          }
+          if (now.offerMax !== was?.offerMax) document.documentElement.style.setProperty("--offer-max", `${now.offerMax}px`)
+          if (mode === "save" && now.visible) report()
         }
         // Only "visible" coming back isn't a move: the parent restarted the
         // wait (a new version) when it changed, not again on recovery.
@@ -1238,12 +1186,8 @@ async function claim(offered: string, origin: string, channel: MessagePort | und
         gotPillGeometry = undefined
       } else if (data?.type === "db:fold" && mode === "pill") onFold(e.data as Parameters<typeof onFold>[0])
       else if (data?.type === "db:filling") filling = true
-      else if (data?.type === "db:curtain" && mode === "pill") onCurtain((e.data as { plan: CurtainPlan }).plan)
-      else if (data?.type === "db:fold-plan" && mode === "pill") onFoldPlan((e.data as { plan: FoldPlan }).plan)
-      else if (data?.type === "db:curtain-end") {
-        onCurtainEnd()
-        onFoldEnd()
-      }
+      else if (data?.type === "db:curtain" && mode === "pill") onCurtain((e.data as { plan: CurtainPlan | FoldPlan }).plan)
+      else if (data?.type === "db:curtain-end") onCurtainEnd()
       else if (data?.type === "db:filter" && typeof data.query === "string") narrow(data.query)
       // The pointer near the offer pauses its bar, as being on it does.
       else if (data?.type === "db:near") document.body.classList.toggle("near", data.near === true)
@@ -1259,7 +1203,6 @@ async function claim(offered: string, origin: string, channel: MessagePort | und
   // Keep the frame exactly as big as the content (fonts load late and change
   // sizes): the visibility guard only trusts a fully visible surface.
   ready = true
-  if (innerWidth > 0) reportedOfferMax = offerMax
   report()
 }
 
