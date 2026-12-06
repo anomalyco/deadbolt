@@ -71,6 +71,10 @@ pub struct FormCard {
 pub enum SshKeyKind {
     Ed25519,
     EcdsaP256,
+    #[serde(rename = "mldsa44-ed25519")]
+    MlDsa44Ed25519,
+    #[serde(rename = "mldsa87-p384")]
+    MlDsa87P384,
 }
 /// A file from an export, beside its text: a `.1pux`'s attachment, named
 /// as in the archive's `files/` (`<documentId>__<fileName>`), its contents
