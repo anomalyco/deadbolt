@@ -77,7 +77,7 @@ describe("one offer per page load", () => {
     await universal.check(at(SITE + "/login"), "changed")
     expect(offers().length).toBe(1)
     const all = await chrome.storage.session.get(null)
-    expect(Object.values(all).some((v) => typeof v === "object" && v && "quietUntil" in v)).toBe(false)
+    expect(Object.keys(all).filter((key) => key.startsWith("signin-memory:"))).toEqual([])
     // Reloaded: the browser says so, and the new document is offered again at once.
     await universal.navigated(1)
     await universal.check(at(SITE + "/login", "top-doc-2"))
@@ -300,9 +300,9 @@ describe("a site's provider buttons", () => {
   })
 })
 
-test("display and navigation do not quiet a later offer, but Escape does", async () => {
+test("Escape spends only this page load; navigation offers again without a cooldown", async () => {
   await universal.check(pageSender())
-  await universal.closeTab(1)
+  await universal.navigated(1)
   await universal.check(pageSender())
   expect(fake.delivered.filter((d) => d.message.type === "db:signin-offer")).toHaveLength(2)
   const token = fake.delivered.filter((d) => d.message.type === "db:signin-offer").at(-1)!.message.token as string
@@ -310,6 +310,9 @@ test("display and navigation do not quiet a later offer, but Escape does", async
   await settle()
   await universal.check(pageSender())
   expect(fake.delivered.filter((d) => d.message.type === "db:signin-offer")).toHaveLength(2)
+  await universal.navigated(1)
+  await universal.check(pageSender())
+  expect(fake.delivered.filter((d) => d.message.type === "db:signin-offer")).toHaveLength(3)
 })
 
 test("locked login offers unlock once, reserves reload while prompting, then swaps in place", async () => {
@@ -391,7 +394,7 @@ test("a passive locked offer remains unlockable after the ready-account renewal 
 
 test("an empty provider signal cannot spend the allowance before /login shows its SSO button", async () => {
   await universal.check(pageSender(), "home")
-  await universal.closeTab(1)
+  await universal.navigated(1)
   report = { ...SIGNED_OUT, providers: ["google"] }
   const queried: string[] = []
   host.host.send = (async (req: RequestBody) => {
@@ -548,7 +551,7 @@ test("closing a locked corner offer or letting its unlock prompt expire clears b
   host.setStatus({ state: "ready", version: "1" })
   await settle()
   host.setStatus({ state: "locked" })
-  fake.session = {}
+  await universal.navigated(1)
   await universal.check(pageSender())
   const second = fake.delivered.filter((d) => d.message.type === "db:signin-offer").at(-1)!.message.token as string
   await universal.load(second, menuSender(), SITE)
@@ -569,4 +572,62 @@ test("a failed list RPC during locked-offer unlock closes cleanly without flashi
   await settle()
   expect(universal.owns(token)).toBe(false)
   expect(await universal.load(token, menuSender(), SITE)).toBeNull()
+})
+
+test.each(["open", "in-flight", "dismissed"])("a locked offer gives its page back when the setting goes off; %s", async (mode) => {
+  host.host.capabilities.push("unlock-prompt")
+  host.setStatus({ state: "locked" })
+  report = { ...SIGNED_OUT, loginRoute: true }
+  const setting = (on: boolean) => {
+    fake.local[SIGNIN_SETTING] = on
+    for (const listener of storageChanged) listener({ [SIGNIN_SETTING]: { newValue: on } }, "local")
+  }
+  const answer = fake.answer
+  if (mode === "in-flight") fake.answer = (message, doc) => {
+    if (message.type === "db:signin-offer") setting(false)
+    return answer(message, doc)
+  }
+  await universal.check(pageSender())
+  const first = lastToken()
+  if (mode === "dismissed") {
+    await universal.load(first, menuSender(), SITE)
+    await universal.dismiss(first, menuSender())
+  }
+  if (mode !== "in-flight") setting(false)
+  await settle()
+  expect(universal.owns(first)).toBe(false)
+  expect(closedMenus()).toContain(first)
+  fake.answer = answer
+  setting(true)
+  await universal.check(pageSender())
+  expect(offers()).toHaveLength(2)
+  expect(await universal.load(lastToken(), menuSender(), SITE)).toMatchObject({ kind: "status", unlock: true })
+})
+
+test("a locked offer removed during delivery is closed on arrival and retries after unlock", async () => {
+  host.host.capabilities.push("unlock-prompt")
+  host.setStatus({ state: "locked" })
+  report = { ...SIGNED_OUT, loginRoute: true }
+  const answer = fake.answer
+  fake.answer = (message, doc) => {
+    if (message.type === "db:signin-offer") host.setStatus({ state: "connecting" })
+    return answer(message, doc)
+  }
+  await universal.check(pageSender())
+  expect(universal.owns(lastToken())).toBe(false)
+  expect(closedMenus()).toContain(lastToken())
+  fake.answer = answer
+  host.setStatus({ state: "ready", version: "1" })
+  await settle()
+  expect(fake.delivered.some((d) => d.message.type === "db:signin-retry")).toBe(true)
+  await universal.check(pageSender())
+  expect(offers()).toHaveLength(2)
+})
+
+test.each([["https://accounts.google.com", "https://google.com"], ["https://login.microsoftonline.com", "https://live.com"]])("a provider's own chooser offers saved first-party accounts without provider buttons: %s", async (origin, saved) => {
+  lists[origin] = [{ ...ACCOUNTS[0], urls: [saved] }]
+  report = { ...SIGNED_OUT, loginForm: false, loginRoute: true, entry: true, action: "chooser", providers: [] }
+  await universal.check(at(origin + "/chooser"), "chooser", false)
+  expect(offers()).toHaveLength(1)
+  expect(await universal.load(lastToken(), menuSender(), origin)).toMatchObject({ kind: "accounts", accounts: [{ ref: ACCOUNTS[0].ref }] })
 })
