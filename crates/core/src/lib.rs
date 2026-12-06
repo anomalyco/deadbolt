@@ -21,6 +21,7 @@
 //! on; among truly concurrent edits the highest frame position wins. Ops
 //! that break the item rules in [`item`] are rejected when written.
 
+pub mod approve;
 pub mod autofill;
 mod bundled;
 mod error;
