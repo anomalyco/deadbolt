@@ -320,18 +320,17 @@ fn welcome_from_different_member_or_forged_inviter_is_rejected_and_cleaned_up() 
 #[test]
 fn ambiguous_join_put_cleans_up_while_already_exists_preserves_burned_object_and_deadline_blocks_late_save()
  {
-    struct ResetPause;
-    impl Drop for ResetPause {
-        fn drop(&mut self) {
-            set_post_verify_pause_ms_for_test(0);
-        }
-    }
-    let _reset = ResetPause;
-
     let (faulty, cfg) = faulty_remote("qr-pair-pre-put-and-deadline");
     let mac = Author::new(DeviceKeys::from_seed(&[0x47; 32]), NOW * 1000);
     let root = RecoverySecret::from_bytes([0x48; 32]);
     let (mut vault, _) = Vault::create(&root, &mac, "team", "Work Mac").unwrap();
+    struct ResetPause(deadbolt_core::VaultId);
+    impl Drop for ResetPause {
+        fn drop(&mut self) {
+            set_post_verify_pause_ms_for_test(self.0, 0);
+        }
+    }
+    let _reset = ResetPause(vault.id());
 
     // 1. R2 Finding #8: Store persists `.j` on PUT and drops the HTTP response ->
     //    `accept_qr_invite` enters cleanup guard BEFORE PUT and removes stranded `.j`!
@@ -441,7 +440,7 @@ fn ambiguous_join_put_cleans_up_while_already_exists_preserves_burned_object_and
         ..offer1
     };
     crate::remote::run_async(publish_offer(&faulty, &invite3, &offer3)).unwrap();
-    set_post_verify_pause_ms_for_test(1_200);
+    set_post_verify_pause_ms_for_test(vault.id(), 1_200);
 
     let faulty_bg = faulty.clone();
     let invite3_bg = invite3.clone();

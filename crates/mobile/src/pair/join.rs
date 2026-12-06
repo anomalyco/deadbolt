@@ -1,8 +1,6 @@
 use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-#[cfg(test)]
-use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
@@ -25,11 +23,22 @@ use crate::store::open_sealed_pack;
 use crate::types::{MobileError, MobilePairPreview, MobileRemoteConfig, Result};
 
 #[cfg(test)]
-static POST_VERIFY_PAUSE_MS: AtomicU64 = AtomicU64::new(0);
+fn post_verify_pauses() -> &'static std::sync::Mutex<std::collections::HashMap<VaultId, u64>> {
+    static MAP: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<VaultId, u64>>> =
+        std::sync::OnceLock::new();
+    MAP.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
 
 #[cfg(test)]
-pub(crate) fn set_post_verify_pause_ms_for_test(ms: u64) {
-    POST_VERIFY_PAUSE_MS.store(ms, Ordering::SeqCst);
+pub(crate) fn set_post_verify_pause_ms_for_test(vault: VaultId, ms: u64) {
+    let mut map = post_verify_pauses()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if ms == 0 {
+        map.remove(&vault);
+    } else {
+        map.insert(vault, ms);
+    }
 }
 
 /// Key-free cleanup tracker hoisted outside `prepare_accept_invite` so outer
@@ -517,7 +526,12 @@ async fn verify_welcome_after_join(
 
     #[cfg(test)]
     {
-        let pause_ms = POST_VERIFY_PAUSE_MS.load(Ordering::SeqCst);
+        let pause_ms = post_verify_pauses()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&invite.vault)
+            .copied()
+            .unwrap_or(0);
         if pause_ms > 0 {
             tokio::time::sleep(Duration::from_millis(pause_ms)).await;
         }

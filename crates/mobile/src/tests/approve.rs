@@ -786,15 +786,6 @@ fn concurrent_approval_polls_isolate_stalled_vault_and_reserve_gc_upfront() {
     use deadbolt_remote::path::area_prefix;
     use std::time::{Duration, Instant};
 
-    struct ResetPollTimeout;
-    impl Drop for ResetPollTimeout {
-        fn drop(&mut self) {
-            crate::approve::set_vault_poll_timeout_ms_for_test(8_000);
-        }
-    }
-    let _reset = ResetPollTimeout;
-    crate::approve::set_vault_poll_timeout_ms_for_test(150);
-
     // Vault A: stalled remote sleeping 5s (well past the 150ms per-vault timeout).
     let (_stalled_store, stalled_cfg) =
         super::slow_remote("stalled-poll-vault", Duration::from_secs(5));
@@ -951,8 +942,12 @@ fn concurrent_approval_polls_isolate_stalled_vault_and_reserve_gc_upfront() {
     let started = Instant::now();
     let p_a = phone.clone();
     let p_b = phone.clone();
-    let t1 = std::thread::spawn(move || p_a.poll_pending_approvals(NOW + 10));
-    let t2 = std::thread::spawn(move || p_b.poll_pending_approvals(NOW + 10));
+    let t1 = std::thread::spawn(move || {
+        p_a.poll_pending_approvals_with_timeout(NOW + 10, Duration::from_millis(150))
+    });
+    let t2 = std::thread::spawn(move || {
+        p_b.poll_pending_approvals_with_timeout(NOW + 10, Duration::from_millis(150))
+    });
     let r1 = t1.join().unwrap().unwrap();
     let r2 = t2.join().unwrap().unwrap();
     let elapsed = started.elapsed();

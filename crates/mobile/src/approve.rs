@@ -5,8 +5,6 @@
 mod candidates;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-#[cfg(test)]
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use tokio::task::JoinSet;
 
@@ -30,26 +28,7 @@ use crate::types::{
 pub(crate) const MAX_CACHED_APPROVALS: usize = 256;
 pub(crate) const MAX_INVALIDATED_APPROVALS: usize = 4096;
 const POLL_GC_THROTTLE_SECS: u64 = 60;
-const DEFAULT_VAULT_POLL_TIMEOUT_MS: u64 = 8_000;
-
-#[cfg(test)]
-static VAULT_POLL_TIMEOUT_MS: AtomicU64 = AtomicU64::new(DEFAULT_VAULT_POLL_TIMEOUT_MS);
-
-#[cfg(test)]
-pub(crate) fn set_vault_poll_timeout_ms_for_test(ms: u64) {
-    VAULT_POLL_TIMEOUT_MS.store(ms, Ordering::SeqCst);
-}
-
-fn vault_poll_timeout() -> Duration {
-    #[cfg(test)]
-    {
-        Duration::from_millis(VAULT_POLL_TIMEOUT_MS.load(Ordering::SeqCst).max(1))
-    }
-    #[cfg(not(test))]
-    {
-        Duration::from_millis(DEFAULT_VAULT_POLL_TIMEOUT_MS)
-    }
-}
+const DEFAULT_VAULT_POLL_TIMEOUT: Duration = Duration::from_secs(8);
 
 pub(crate) type ApprovalCacheKey = (VaultId, [u8; 16]);
 
@@ -393,6 +372,16 @@ fn build_allow_payload(
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl MobileSession {
     pub fn poll_pending_approvals(&self, now_unix: u64) -> Result<Vec<MobilePendingApproval>> {
+        self.poll_pending_approvals_with_timeout(now_unix, DEFAULT_VAULT_POLL_TIMEOUT)
+    }
+}
+
+impl MobileSession {
+    pub(crate) fn poll_pending_approvals_with_timeout(
+        &self,
+        now_unix: u64,
+        per_vault_budget: Duration,
+    ) -> Result<Vec<MobilePendingApproval>> {
         let now = resolve_now(now_unix);
         let (g, me, targets) = {
             let (mut s, g) = self.lock_gen()?;
@@ -423,7 +412,6 @@ impl MobileSession {
             (g, me, targets)
         };
 
-        let per_vault_budget = vault_poll_timeout();
         let fetched = self.run_net(g, POLL_PASS_BUDGET, async move {
             let now_ms = now.saturating_mul(1000);
             let mut set = JoinSet::new();
@@ -495,7 +483,10 @@ impl MobileSession {
         pending.sort_by_key(|p| (p.issued_unix, p.req_id.clone()));
         Ok(pending)
     }
+}
 
+#[cfg_attr(feature = "ffi", uniffi::export)]
+impl MobileSession {
     pub fn decide_approval(
         &self,
         req_id: String,

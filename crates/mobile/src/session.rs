@@ -41,17 +41,20 @@ pub(crate) const DECIDE_PASS_BUDGET: Duration = Duration::from_secs(20);
 const DEFAULT_PAIR_PASS_BUDGET_MS: u64 = 60_000;
 
 #[cfg(test)]
-static PAIR_PASS_BUDGET_MS: AtomicU64 = AtomicU64::new(DEFAULT_PAIR_PASS_BUDGET_MS);
+thread_local! {
+    static PAIR_PASS_BUDGET_MS: std::cell::Cell<u64> =
+        const { std::cell::Cell::new(DEFAULT_PAIR_PASS_BUDGET_MS) };
+}
 
 #[cfg(test)]
 pub(crate) fn set_pair_pass_budget_ms_for_test(ms: u64) {
-    PAIR_PASS_BUDGET_MS.store(ms, Ordering::SeqCst);
+    PAIR_PASS_BUDGET_MS.with(|cell| cell.set(ms));
 }
 
 fn pair_pass_budget() -> Duration {
     #[cfg(test)]
     {
-        Duration::from_millis(PAIR_PASS_BUDGET_MS.load(Ordering::SeqCst).max(1))
+        Duration::from_millis(PAIR_PASS_BUDGET_MS.with(std::cell::Cell::get).max(1))
     }
     #[cfg(not(test))]
     {

@@ -35,21 +35,33 @@ type OwnStreamMap = BTreeMap<(LogKind, u64), FrameId>;
 type PostPullHook = Box<dyn FnOnce() + Send>;
 
 #[cfg(test)]
-static POST_PULL_HOOK: Mutex<Option<PostPullHook>> = Mutex::new(None);
-
-#[cfg(test)]
-pub(crate) fn set_post_pull_hook_for_test(hook: Option<PostPullHook>) {
-    *POST_PULL_HOOK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = hook;
+fn post_pull_hooks() -> &'static Mutex<std::collections::HashMap<VaultId, PostPullHook>> {
+    static MAP: std::sync::OnceLock<Mutex<std::collections::HashMap<VaultId, PostPullHook>>> =
+        std::sync::OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
 }
 
 #[cfg(test)]
-fn fire_post_pull_hook() {
-    if let Some(hook) = POST_PULL_HOOK
+pub(crate) fn set_post_pull_hook_for_test(vault: VaultId, hook: Option<PostPullHook>) {
+    let mut map = post_pull_hooks()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    match hook {
+        Some(h) => {
+            map.insert(vault, h);
+        }
+        None => {
+            map.remove(&vault);
+        }
+    }
+}
+
+#[cfg(test)]
+fn fire_post_pull_hook(vault: VaultId) {
+    if let Some(hook) = post_pull_hooks()
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .take()
+        .remove(&vault)
     {
         hook();
     }
@@ -108,7 +120,7 @@ impl MobileSession {
         };
 
         #[cfg(test)]
-        fire_post_pull_hook();
+        fire_post_pull_hook(vault);
 
         if !needed_packs.is_empty() {
             let fetched_bytes =

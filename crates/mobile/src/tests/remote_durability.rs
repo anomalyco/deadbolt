@@ -291,14 +291,6 @@ fn remove_remote_and_set_remote_cancel_in_flight_sync_without_overwriting_destin
 
 #[test]
 fn pulled_frames_persist_sync_anchor_on_save_removed_error_and_immediate_post_pull_lock() {
-    struct ResetHook;
-    impl Drop for ResetHook {
-        fn drop(&mut self) {
-            crate::remote::sync::set_post_pull_hook_for_test(None);
-        }
-    }
-    let _reset = ResetHook;
-
     // (a) `save_removed` fails inside `apply_fetched` AFTER `store.append` committed pulled frames:
     // `SyncAnchor` must STILL record those durably committed frames!
     let (store1, cfg1) = faulty_remote("sync-save-removed-anchor");
@@ -441,10 +433,20 @@ fn pulled_frames_persist_sync_anchor_on_save_removed_error_and_immediate_post_pu
     })
     .unwrap();
 
+    struct ResetHook(deadbolt_core::VaultId);
+    impl Drop for ResetHook {
+        fn drop(&mut self) {
+            crate::remote::sync::set_post_pull_hook_for_test(self.0, None);
+        }
+    }
+    let _reset = ResetHook(mac_vault2.id());
     let p2_lock = phone2.clone();
-    crate::remote::sync::set_post_pull_hook_for_test(Some(Box::new(move || {
-        p2_lock.lock();
-    })));
+    crate::remote::sync::set_post_pull_hook_for_test(
+        mac_vault2.id(),
+        Some(Box::new(move || {
+            p2_lock.lock();
+        })),
+    );
     let err_locked = phone2.sync_and_repack(None, NOW + 15).unwrap_err();
     assert!(
         matches!(err_locked, MobileError::Locked),
