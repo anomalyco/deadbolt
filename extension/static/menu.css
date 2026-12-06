@@ -938,3 +938,8 @@ body[data-mode="passkey"] .field { display: flex; flex-direction: column; gap: 6
 body[data-mode="passkey"] input { width: 100%; box-sizing: border-box; background: var(--layer-02); color: var(--text); border: 1px solid var(--border-weak); border-radius: 6px; padding: 10px; }
 body[data-mode="passkey"] .note { display: flex; align-items: center; gap: 6px; color: var(--muted); margin: 0; }
 body[data-mode="passkey"] svg { width: 18px; height: 18px; flex-shrink: 0; }
+
+/* Keep Chromium visibility checks stable throughout passkey confirmation. */
+body[data-mode="passkey"] *,
+body[data-mode="passkey"] *::after { transition: none !important; }
+body[data-mode="passkey"] .btn:active { transform: none; }

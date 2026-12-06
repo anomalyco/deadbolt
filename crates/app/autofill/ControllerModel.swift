@@ -252,17 +252,56 @@ public final class AutoFillControllerModel {
     private func executeCredential(_ command: AutofillCommand, rpId: String) async {
         do {
             let reply = try await callDaemon(command, timeout: Self.interactiveTimeout)
+            touchIdInFlight = false
             guard !Task.isCancelled, !finished else { return }
+            let hash: String
+            switch reply {
+            case let .autofillPasskeyAssertion(value): hash = value.identitiesHash
+            case let .autofillPasskeyCreated(value): hash = value.identitiesHash
+            case let .autofillFill(value): hash = value.identitiesHash
+            default:
+                finishCancel(.failed)
+                return
+            }
             if let syncer = identitySyncer {
-                _ = await syncer.syncIfNeeded(client: client)
+                _ = await syncer.syncIfNeeded(client: client, reportedHash: hash, timeout: 2.0)
             }
             guard !Task.isCancelled, !finished else { return }
             finished = true
             completer?.completeCredential(reply, rpId: rpId)
         } catch let err as DaemonCallError {
+            touchIdInFlight = false
+            if err.isBiometricCancelled {
+                guard !Task.isCancelled, !finished, !unlocking else { return }
+                await refreshStatusAfterFailedBiometric()
+                return
+            }
             if err.isLocalCancelled { return }
-            setScreen(.failed(err.userFacingUnlockMessage))
+            switch err {
+            case let .daemonError(code, message):
+                switch code {
+                case .locked:
+                    unlockError = nil
+                    refreshLockedScreen()
+                case .notInitialized:
+                    setScreen(.notInitialized)
+                case .notFound, .domainMismatch:
+                    finishCancel(.credentialIdentityNotFound)
+                case .exists:
+                    if #available(macOS 15.0, *) {
+                        finishCancel(.matchedExcludedCredential)
+                    } else {
+                        finishCancel(.failed)
+                    }
+                default:
+                    unlockError = message
+                    refreshLockedScreen()
+                }
+            default:
+                setScreen(.failed(err.userFacingUnlockMessage))
+            }
         } catch {
+            touchIdInFlight = false
             setScreen(.failed("Could not provide this credential."))
         }
     }
@@ -327,6 +366,14 @@ public final class AutoFillControllerModel {
     public func promptTouchID() {
         guard touchIdReady, !unlocking, !touchIdInFlight, !finished else { return }
         unlockError = nil
+        if case let .credential(command, rpId) = mode {
+            touchIdInFlight = true
+            refreshLockedScreen()
+            runTask { [weak self] in
+                await self?.executeCredential(command, rpId: rpId)
+            }
+            return
+        }
         if case let .directPasswordFill(login, fallbackUsername, service) = mode {
             touchIdInFlight = true
             refreshLockedScreen()

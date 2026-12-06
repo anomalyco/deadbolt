@@ -194,11 +194,22 @@ if (proto && !proto[marker]) {
           throw new DOMException("No passkey provider is available.", "NotSupportedError")
         }
         // Materialize only the dictionary's own members, once, before IPC.
+        let accepted: unknown[] | undefined
+        if (kind === "accepted") {
+          const ids = options.allAcceptedCredentialIds
+          if ((typeof ids !== "object" && typeof ids !== "function") || ids === null)
+            throw new TypeError("allAcceptedCredentialIds must be a sequence.")
+          accepted = Array.from(ids)
+        }
         const payload = { kind, rpId: options.rpId,
           ...(kind === "unknown" ? { credentialId: options.credentialId } :
-            kind === "accepted" ? { userId: options.userId, allAcceptedCredentialIds: Array.from(options.allAcceptedCredentialIds) } :
+            kind === "accepted" ? { userId: options.userId, allAcceptedCredentialIds: accepted } :
               { userId: options.userId, name: options.name, displayName: options.displayName }) }
-        await ask("signal", payload)
+        const r = await ask("signal", payload)
+        if (r?.fallback) {
+          if (typeof native === "function") return native.call(PKC, payload)
+          throw new DOMException("This relying party ID isn't this site's.", "SecurityError")
+        }
         if (typeof native === "function") await native.call(PKC, payload)
       } })
     }

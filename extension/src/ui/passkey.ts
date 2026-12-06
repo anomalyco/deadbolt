@@ -56,24 +56,31 @@ export function passkeyCard(prompt: PasskeyPrompt, tabId: number | undefined, ho
       passphrase.focus({ preventScroll: true })
     }
   }
+  let choosing = false
   const choose = async (choice: PasskeyChoice, event: Event) => {
-    if (hooks.authorize && !await hooks.authorize(event)) return
-    if (tabId === undefined && !hooks.answer) return
-    if (passphrase && (choice.action === "save" || choice.action === "use")) {
-      if (!passphrase.value) return retry("Enter your passphrase.")
-      choice = { ...choice, passphrase: passphrase.value }
+    if (choosing) return
+    choosing = true
+    try {
+      if (hooks.authorize && !await hooks.authorize(event)) return
+      if (tabId === undefined && !hooks.answer) return
+      if (passphrase && (choice.action === "save" || choice.action === "use")) {
+        if (!passphrase.value) return retry("Enter your passphrase.")
+        choice = { ...choice, passphrase: passphrase.value }
+      }
+      // Whatever was typed goes with the answer, a cancel or a fallback too.
+      if (passphrase) passphrase.value = ""
+      status.hidden = true
+      busy(true)
+      const reply = await (hooks.answer ? hooks.answer(choice) : send<PasskeyReply>({ type: "pk:popup-choose", tabId: tabId!, id: prompt.id, choice }))
+      if (reply?.ok) return hooks.chosen(choice)
+      // A wrong passphrase, or the guess backoff: the prompt is still waiting.
+      if (reply?.retry && passphrase) return retry(reply.message ?? "That passphrase didn't work. Try again.")
+      status.textContent = "This request has ended."
+      status.hidden = false
+      setTimeout(hooks.ended, 1200)
+    } finally {
+      choosing = false
     }
-    // Whatever was typed goes with the answer, a cancel or a fallback too.
-    if (passphrase) passphrase.value = ""
-    status.hidden = true
-    busy(true)
-    const reply = await (hooks.answer ? hooks.answer(choice) : send<PasskeyReply>({ type: "pk:popup-choose", tabId: tabId!, id: prompt.id, choice }))
-    if (reply?.ok) return hooks.chosen(choice)
-    // A wrong passphrase, or the guess backoff: the prompt is still waiting.
-    if (reply?.retry && passphrase) return retry(reply.message ?? "That passphrase didn't work. Try again.")
-    status.textContent = "This request has ended."
-    status.hidden = false
-    setTimeout(hooks.ended, 1200)
   }
   const button = (label: string, choice: PasskeyChoice, isPrimary = false) => {
     const b = h("button", { class: `btn${isPrimary ? " primary" : ""}`, type: "button" }, label)

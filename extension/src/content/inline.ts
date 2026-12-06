@@ -43,8 +43,8 @@ import { fieldRules, keptGenerated } from "./generate"
 import { learning } from "./learn"
 import { deepActiveElement, eventTarget, markOwnHost } from "./shadow"
 import {
-  boxNow, corner, covered, formOf, frameAround, frameStyle, GESTURE_WINDOW_MS, hostTag, important, isControl,
-  labelTop, MAX_RAISES, MENU_CHROME, MENU_MARGIN, MENU_MIN_WIDTH, MENU_ROW, menuGap, menuPlace, modalAround, pageAccount, PILL_MAX,
+  boxNow, canOpenPasskeySurface, corner, covered, formOf, frameAround, frameStyle, GESTURE_WINDOW_MS, hostTag, important, isControl,
+  labelTop, MAX_RAISES, MENU_CHROME, MENU_MARGIN, MENU_MIN_WIDTH, MENU_ROW, menuGap, menuPlace, modalAround, pageAccount, passkeyRect, PILL_MAX,
   RADIUS, REVEAL_LATEST_MS, SAVE_CAP_MS, SAVE_GUESS, SAVE_LOAD_MS, send, SHADOW, SIGNIN_GUESS, unzoom, within,
   type AnchorBox, type MenuSide, type Rect,
 } from "./inline/dom"
@@ -247,11 +247,7 @@ function raise() {
 
 /** Where the surface goes in its mode, in the viewport. */
 function targetRect(): Rect | null {
-  if (mode === "passkey" && !closing) {
-    const width = Math.min(wanted.width || 400, innerWidth - 2 * MENU_MARGIN)
-    if (width < 320 || (wanted.height || 280) + 80 > innerHeight) return null
-    return { left: (innerWidth - width) / 2, top: Math.max(MENU_MARGIN, Math.min(64, innerHeight / 10)), width, height: wanted.height || 280 }
-  }
+  if (mode === "passkey" && !closing) return passkeyRect(wanted)
   // A surface on its way out holds the box it had, mid-fold or not (see leave).
   if (closing) return lastTarget
   // The corner offer's fold holds still where it is.
@@ -868,7 +864,7 @@ async function maybeOpen(el: FormControl, how: Asked = "focus", scanned = false)
   // The save offer stays until it's answered or its time runs out, and a
   // menu already open on the field stays as it is: in a frame, the one the
   // background opened in the top page for it (a rescan mustn't open it again).
-  if (host && !closing && (mode === "save" || anchor === el)) return
+  if (host && !closing && (mode === "save" || mode === "passkey" || anchor === el)) return
   const explicit = how !== "focus"
   if (!explicit && ((emptyUntil.get(el) ?? 0) > Date.now() || quiet.has(el) || getFramedFor() === el)) return
   // The form as it is now, not as the last scan (up to 750 ms ago) saw it:
@@ -1054,7 +1050,11 @@ function onKeyDown(event: KeyboardEvent) {
   }
   if (!event.isTrusted) return
   // It goes as it came, in place: clicks pass straight through to the page meanwhile (see position).
-  if (host && !closing && mode === "passkey" && event.isTrusted && event.key === "Escape") return closeMenu(false, true)
+  if (host && !closing && mode === "passkey" && event.key === "Escape") {
+    event.preventDefault()
+    event.stopPropagation()
+    return closeMenu(false, true)
+  }
   if (host && !closing && mode === "signin" && event.key === "Escape") return leave(false, true)
   lastGestureAt = Date.now()
   lastPointer = null
@@ -1313,7 +1313,7 @@ export function initMenu(page: PageState) {
         if (message.token === token) resize(message.height, message.width, message.mode)
         return void respond(true)
       case "db:passkey-surface": {
-        if (!isTop || innerWidth < 340 || innerHeight < 360 || document.hidden || document.fullscreenElement || document.querySelector("dialog:modal")) return void respond(false)
+        if (!isTop || !canOpenPasskeySurface()) return void respond(false)
         const t = String(message.token)
         openMenu(null, t, 0, "passkey")
         if (token !== t) return void respond(false)
@@ -1355,7 +1355,7 @@ export function initMenu(page: PageState) {
  * "pill", see Autofill.fill). Top page only.
  */
 function openAt(t: string, rows: number, box: Box, as: "accounts" | "pill"): boolean {
-  if (!isTop || document.hidden || (host && !closing && (mode === "save" || as === "pill"))) return false
+  if (!isTop || document.hidden || (host && !closing && (mode === "save" || mode === "passkey" || as === "pill"))) return false
   if (as === "accounts" && !(Number.isFinite(rows) && rows >= 1)) return false
   if (!box || ![box.left, box.top, box.right, box.bottom].every(Number.isFinite)) return false
   openMenu(null, t, as === "pill" ? 0 : rows, as, box)

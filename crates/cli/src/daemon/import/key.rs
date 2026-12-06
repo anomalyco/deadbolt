@@ -106,7 +106,7 @@ pub(super) fn key(kind: &str, name: Option<&str>, fields: &BTreeMap<String, Fiel
     };
     match kind {
         "passkey" => {
-            let rp_id = value("rp-id");
+            let rp_id = value("rp-id").to_ascii_lowercase();
             let credential_id = value("credential-id");
             (!rp_id.is_empty() && !credential_id.is_empty()).then_some(Key::Passkey {
                 rp_id,
@@ -178,6 +178,8 @@ mod tests {
         let mut seen = std::collections::BTreeSet::new();
         assert!(seen.insert(key("passkey", Some("old title"), &first).unwrap()));
         assert!(!seen.insert(key("passkey", Some("new title"), &changed).unwrap()));
+        changed.insert("rp-id".into(), Field::new(FieldType::Text, "EXAMPLE.COM"));
+        assert!(!seen.insert(key("passkey", None, &changed).unwrap()));
         changed.insert("rp-id".into(), Field::new(FieldType::Text, "other.com"));
         assert!(seen.insert(key("passkey", None, &changed).unwrap()));
         assert!(key("passkey", None, &fields(&[])).is_none());

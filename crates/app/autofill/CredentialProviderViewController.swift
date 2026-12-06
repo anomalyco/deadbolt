@@ -114,8 +114,8 @@ public final class CredentialProviderViewController: ASCredentialProviderViewCon
            let identity = request.credentialIdentity as? ASOneTimeCodeCredentialIdentity,
            let record = identity.recordIdentifier, let ref = LoginRef.fromRecordIdentifier(record) {
             let service = AutofillService.from(identity.serviceIdentifier)
-            guard service.kind != .app else { return nil }
-            return (.autofillFill(service: service, login: ref, want: [.totp], interactive: interactive), service.displayHost)
+            guard service.kind != .app || interactive else { return nil }
+            return (.autofillFill(service: service.kind == .app ? nil : service, login: ref, want: [.totp], interactive: interactive), service.displayHost)
         }
         return nil
     }
@@ -124,7 +124,7 @@ public final class CredentialProviderViewController: ASCredentialProviderViewCon
         _ = view
         guard let request = registrationRequest as? ASPasskeyCredentialRequest,
               let identity = request.credentialIdentity as? ASPasskeyCredentialIdentity,
-              request.supportedAlgorithms.contains(.ES256) else {
+              (request.supportedAlgorithms.isEmpty || request.supportedAlgorithms.contains(.ES256)) else {
             completer.cancelRequest(code: .failed); return
         }
         var exclude: [String] = []

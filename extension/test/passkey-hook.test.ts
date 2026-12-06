@@ -261,3 +261,36 @@ test("L3 static hooks merge native capabilities and forward a once-read signal",
     g.PublicKeyCredential = old
   }
 })
+test("Signal sequences reject primitives without asking either provider; fallback preserves the native dictionary", async () => {
+  const g = globalThis as any
+  const old = g.PublicKeyCredential
+  const native: unknown[] = []
+  class PKC {
+    static async signalAllAcceptedCredentials(o: unknown) { native.push(o) }
+  }
+  g.PublicKeyCredential = PKC
+  try {
+    const { offer } = await hooked()
+    const port = offer()
+    const asked: unknown[] = []
+    port.onmessage = (e) => {
+      if (e.data.op === "ack") return
+      asked.push(e.data.payload)
+      port.postMessage({ id: e.data.id, ok: true, result: { fallback: true } })
+    }
+    for (const ids of ["", "YQ", null, undefined, 0, false]) {
+      await expect(PKC.signalAllAcceptedCredentials({ rpId: "example.com", userId: "YQ", allAcceptedCredentialIds: ids })).rejects.toBeInstanceOf(TypeError)
+    }
+    expect(asked).toEqual([])
+    expect(native).toEqual([])
+    const options = { rpId: "example.com", userId: "YQ", allAcceptedCredentialIds: ["Yg"] }
+    await PKC.signalAllAcceptedCredentials(options)
+    expect(native).toEqual([{ kind: "accepted", ...options }])
+    // A missing native implementation cannot silently accept an invalid RP.
+    const error = await (PKC as any).signalUnknownCredential({ rpId: "other.com", credentialId: "YQ" }).catch((error: Error) => error)
+    expect(error.name).toBe("SecurityError")
+    port.close()
+  } finally {
+    g.PublicKeyCredential = old
+  }
+})

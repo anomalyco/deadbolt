@@ -1,8 +1,5 @@
-/** L3 signals are advisory: never expose whether a credential was found. */
-export type CredentialSignal =
-  | { kind: "unknown"; rpId: string; credentialId: string }
-  | { kind: "accepted"; rpId: string; userId: string; allAcceptedCredentialIds: string[] }
-  | { kind: "details"; rpId: string; userId: string; name: string; displayName: string }
+export type { CredentialSignal } from "./protocol"
+
 // Messages inside the extension: content scripts, the inline menu and the
 // popup all talk to the background worker, which alone talks to the native
 // host. Secrets appear only in FillValues, sent by the background to the one

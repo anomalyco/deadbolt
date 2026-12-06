@@ -136,7 +136,7 @@ pub async fn signal(
             display_name,
         } => {
             webauthn::user_handle(user_id).map_err(|_| Refusal::bad("invalid userId"))?;
-            if name.len() > MAX_USER_NAME * 4 || display_name.len() > MAX_USER_NAME * 4 {
+            if name.len() > MAX_USER_NAME || display_name.len() > MAX_USER_NAME {
                 return Err(Refusal::bad("user details are too long"));
             }
             rp_id
@@ -163,7 +163,7 @@ pub async fn signal(
             continue;
         }
         let target = key.passkey;
-        let Reply::Item { item } = call(
+        let item = match call(
             paths,
             Command::ItemGet {
                 vault: Some(target.vault.clone()),
@@ -174,9 +174,12 @@ pub async fn signal(
                 deleted: false,
             },
         )
-        .await?
-        else {
-            return Err(unexpected("item-get"));
+        .await
+        {
+            Ok(Reply::Item { item }) => item,
+            Err(error) if error.is_not_found() => continue,
+            Err(error) => return Err(error),
+            _ => return Err(unexpected("item-get")),
         };
         let value = |name: &str| {
             item.fields
@@ -191,13 +194,18 @@ pub async fn signal(
         {
             continue;
         }
-        let Some((fields, unset)) =
+        let Some((mut fields, mut unset)) =
             signal_fields(&signal, &key.credential_id, value("user-handle"))
         else {
             continue;
         };
+        fields.retain(|field| value(&field.name) != Some(field.value.as_str()));
+        unset.retain(|name| value(name).is_some());
+        if fields.is_empty() && unset.is_empty() {
+            continue;
+        }
         // Existing item mutation protocol: no new daemon wire command.
-        call(
+        match call(
             paths,
             Command::ItemSet {
                 vault: Some(target.vault),
@@ -210,7 +218,12 @@ pub async fn signal(
                 remove_tags: Vec::new(),
             },
         )
-        .await?;
+        .await
+        {
+            Err(error) if error.is_not_found() => continue,
+            Err(error) => return Err(error),
+            Ok(_) => {}
+        }
     }
     Ok(Body::PasskeySignal)
 }
@@ -258,8 +271,14 @@ fn signal_fields(
             if user_handle != Some(user_id.as_str()) {
                 return None;
             }
-            set("username", user_text(name));
-            set("display-name", user_text(display_name));
+            for (field, raw) in [("username", name), ("display-name", display_name)] {
+                let text = user_text(raw);
+                if text.is_empty() {
+                    unset.push(field.into());
+                } else {
+                    set(field, text);
+                }
+            }
         }
     }
     Some((fields, unset))
@@ -481,6 +500,47 @@ mod tests {
             ["username", "display-name"]
         );
         assert!(unset.is_empty());
+        let empty = CredentialSignal::Details {
+            rp_id: "example.com".into(),
+            user_id: "dXNlcg".into(),
+            name: "\u{202e}\n".into(),
+            display_name: "".into(),
+        };
+        let (fields, unset) = signal_fields(&empty, "Y3JlZA", Some("dXNlcg")).unwrap();
+        assert!(fields.is_empty());
+        assert_eq!(unset, ["username", "display-name"]);
+    }
+
+    #[tokio::test]
+    async fn signal_detail_limits_are_utf8_bytes_for_both_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::from_vars(|_| Some(dir.path().as_os_str().to_owned()));
+        for (name, display_name) in [
+            ("é".repeat(MAX_USER_NAME / 2 + 1), String::new()),
+            (String::new(), "é".repeat(MAX_USER_NAME / 2 + 1)),
+        ] {
+            let result = signal(
+                &paths,
+                "https://example.com",
+                CredentialSignal::Details {
+                    rp_id: "example.com".into(),
+                    user_id: "YQ".into(),
+                    name,
+                    display_name,
+                },
+            )
+            .await;
+            let Err(error) = result else {
+                panic!("oversized user details must be refused");
+            };
+            assert!(matches!(
+                error.body(),
+                Body::Error {
+                    code: Code::BadRequest,
+                    ..
+                }
+            ));
+        }
     }
 
     #[test]

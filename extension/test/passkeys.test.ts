@@ -911,6 +911,33 @@ describe("what a reload waits for", () => {
 describe("the popup's passphrase prompt", () => {
   const prompt: PasskeyPrompt = { id: "p1", rpId: "example.com", kind: "create", username: "alex", registered: false, verify: false, passphrase: true }
 
+  test("only one choice can be authorized and sent at a time, including a retry", async () => {
+    const checking = gate()
+    let checks = 0
+    const sent: PasskeyChoice[] = []
+    const card = passkeyCard(prompt, undefined, {
+      authorize: async () => { checks++; await checking.wait; return true },
+      answer: async (choice) => { sent.push(choice); return { ok: false, retry: true } },
+      chosen() {}, ended() {},
+    })
+    document.body.append(card)
+    const input = card.querySelector<HTMLInputElement>("input.passphrase")!
+    const button = card.querySelector<HTMLButtonElement>("button.primary")!
+    input.value = "first"
+    button.click()
+    button.click()
+    expect(checks).toBe(1)
+    expect(sent).toEqual([])
+    checking.open()
+    await settle()
+    expect(sent).toEqual([{ action: "save", passphrase: "first" }])
+    input.value = "second"
+    button.click()
+    await settle()
+    expect(checks).toBe(2)
+    expect(sent).toHaveLength(2)
+    card.remove()
+  })
   test("a wrong passphrase keeps it up with the error, and Enter on a right one chooses", async () => {
     const chosen: PasskeyChoice[] = []
     let ended = 0
@@ -1118,6 +1145,27 @@ describe("L3 capabilities and signals", () => {
     expect(await passkeys.handle({ type: "pk:signal", options: { ...signal, rpId: "example.net" } }, pageSender())).toMatchObject({ error: { name: "SecurityError" } })
     for (const credentialId of ["", "Y3JlZA==", "Y3JlZB", "a".repeat(1400)]) {
       expect(await passkeys.handle({ type: "pk:signal", options: { ...signal, credentialId } }, pageSender())).toMatchObject({ error: { name: "TypeError" } })
+    }
+  })
+
+  test("Signal RP failures preserve incognito and native related-origin fallback", async () => {
+    const signal = { kind: "unknown", rpId: "other.com", credentialId: "Y3JlZA" }
+    expect(await passkeys.handle({ type: "pk:signal", options: signal }, pageSender({ tab: { id: 1, incognito: true } as chrome.tabs.Tab }))).toEqual({ fallback: true })
+    expect(await passkeys.handle({ type: "pk:signal", options: signal }, pageSender({ origin: "null" }))).toMatchObject({ error: { name: "SecurityError" } })
+    expect(await passkeys.handle({ type: "pk:signal", options: { ...signal, rpId: "a".repeat(254) } }, pageSender())).toMatchObject({ error: { name: "SecurityError" } })
+    h.host.status = { state: "locked" }
+    expect(await passkeys.handle({ type: "pk:signal", options: signal }, pageSender())).toEqual({ fallback: true })
+    h.host.status = { state: "ready", version: "0.0.0" }
+    h.host.capabilities = []
+    expect(await passkeys.handle({ type: "pk:signal", options: signal }, pageSender())).toEqual({ fallback: true })
+    expect(h.requests).toEqual([])
+  })
+
+  test("Signal detail limits count UTF-8 bytes, not JavaScript characters", async () => {
+    const signal = { kind: "details", rpId: "example.com", userId: "YQ", name: "é".repeat(512), displayName: "" }
+    expect(await passkeys.handle({ type: "pk:signal", options: signal }, pageSender())).toEqual({})
+    for (const field of ["name", "displayName"]) {
+      expect(await passkeys.handle({ type: "pk:signal", options: { ...signal, [field]: "é".repeat(513) } }, pageSender())).toMatchObject({ error: { name: "TypeError" } })
     }
   })
 

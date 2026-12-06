@@ -61,10 +61,10 @@ pub(super) fn confirm(
     s: &mut super::Loaded,
     passkey: &crate::protocol::LoginRef,
     rp: &str,
-) -> Result<()> {
+) -> Result<bool> {
     let (_, item) = find(s, passkey, rp)?;
     if !item.fields.contains_key("unconfirmed") && !item.fields.contains_key("rp-unknown") {
-        return Ok(());
+        return Ok(false);
     }
     deadbolt_engine::items::set(
         s,
@@ -74,7 +74,7 @@ pub(super) fn confirm(
         None,
         &["unconfirmed".into(), "rp-unknown".into()],
     )?;
-    Ok(())
+    Ok(true)
 }
 impl Daemon {
     pub(super) async fn passkey(
@@ -153,13 +153,15 @@ impl Daemon {
                 let mut span = telemetry::child("daemon.passkey.sign");
                 let signed = self.with(|s| {
                     let signed = sign(s, &origin, &rp, &passkey, &challenge, verified)?;
-                    confirm(s, &passkey, &rp)?;
-                    Ok(signed)
+                    let confirmed = confirm(s, &passkey, &rp)?;
+                    Ok((signed, confirmed))
                 });
                 finish(&mut span, &signed);
                 span.end();
-                let signed = signed?;
-                self.sync_now.notify_one();
+                let (signed, confirmed) = signed?;
+                if confirmed {
+                    self.sync_now.notify_one();
+                }
                 Ok(Reply::PasskeyAssertion {
                     credential_id: signed.credential_id,
                     client_data_json: signed.client_data_json,
@@ -394,7 +396,7 @@ pub(super) mod tests {
             &[],
         )
         .unwrap();
-        confirm(&mut s, &made.passkey, "example.com").unwrap();
+        assert!(confirm(&mut s, &made.passkey, "example.com").unwrap());
         let (_, item) = find(&s, &made.passkey, "example.com").unwrap();
         assert!(!item.fields.contains_key("unconfirmed"));
         assert!(!item.fields.contains_key("rp-unknown"));
@@ -409,7 +411,7 @@ pub(super) mod tests {
             )
             .is_ok()
         );
-        confirm(&mut s, &made.passkey, "example.com").unwrap();
+        assert!(!confirm(&mut s, &made.passkey, "example.com").unwrap());
     }
     #[test]
     fn a_registered_passkey_signs_for_its_relying_party_only() {

@@ -783,6 +783,32 @@ private func testLiveLockedDaemon(
 }
 
 
+private actor CredentialScenarioClient: AutofillDaemonClient {
+    let expected: AutofillCommand
+    let reply: AutofillReply
+    let unlocked: Bool
+    var errors: [DaemonCallError]
+    var calls: [AutofillCommand] = []
+
+    init(expected: AutofillCommand, reply: AutofillReply, unlocked: Bool, errors: [DaemonCallError]) {
+        self.expected = expected
+        self.reply = reply
+        self.unlocked = unlocked
+        self.errors = errors
+    }
+
+    func commands() -> [AutofillCommand] { calls }
+
+    func send(_ command: AutofillCommand, timeout: TimeInterval, handle: CallHandle?) async throws -> AutofillReply {
+        calls.append(command)
+        if case .autofillStatus = command {
+            return .autofillStatus(AutofillStatusReply(initialized: true, unlocked: unlocked, touchIdReady: true))
+        }
+        try check(command == expected, "a credential must unlock and verify in one daemon call")
+        if !errors.isEmpty { throw errors.removeFirst() }
+        return reply
+    }
+}
 private struct CredentialMockClient: AutofillDaemonClient {
     let expected: AutofillCommand
     let reply: AutofillReply
@@ -840,6 +866,70 @@ private func testPasskeysAndOTP() async throws {
     await AutoFillControllerModel.performSilentCredential(otp, rpId: "example.com",
         client: CredentialMockClient(expected: otp, reply: filled, locked: false), completer: completer)
     try check(completer.deliveredCredentials.last == filled)
+
+    // A cancelled biometric ceremony returns to the passphrase screen. Retrying
+    // Touch ID sends the ceremony itself, never a separate unlock-biometric.
+    let retryCompleter = RecordingCompleter()
+    let retryClient = CredentialScenarioClient(expected: create, reply: made, unlocked: false,
+        errors: [.daemonError(code: .cancelled, message: "cancelled")])
+    let retryModel = AutoFillControllerModel(client: retryClient, launcher: NoopLauncher(),
+        identitySyncer: nil, completer: retryCompleter)
+    retryModel.beginCredential(create, rpId: "example.com")
+    try await waitUntil("cancelled passkey returns to passphrase") {
+        if case .locked(_, _, false, false, nil) = retryModel.screen { return true }
+        return false
+    }
+    try check(retryCompleter.cancelledCodes.isEmpty)
+    retryModel.promptTouchID()
+    try await waitUntil("one Touch ID retry completes the ceremony") { retryCompleter.deliveredCredentials == [made] }
+    let retried = await retryClient.commands()
+    try check(retried.filter { $0 == create }.count == 2)
+    try check(!retried.contains(.unlockBiometric), "a separate unlock would prompt twice")
+
+    for error in [
+        DaemonCallError.daemonError(code: .notFound, message: "gone"),
+        .daemonError(code: .domainMismatch, message: "wrong RP"),
+        .daemonError(code: .exists, message: "excluded"),
+        .daemonError(code: .notInitialized, message: "not initialized"),
+        .daemonError(code: .locked, message: "locked"),
+    ] {
+        let completed = RecordingCompleter()
+        let client = CredentialScenarioClient(expected: create, reply: made, unlocked: true, errors: [error])
+        let model = AutoFillControllerModel(client: client, launcher: NoopLauncher(), identitySyncer: nil, completer: completed)
+        model.beginCredential(create, rpId: "example.com")
+        try await waitUntil("credential error handled") {
+            if case .notInitialized = model.screen { return true }
+            if case .locked = model.screen { return true }
+            return !completed.cancelledCodes.isEmpty
+        }
+        switch error {
+        case .daemonError(.exists, _):
+            if #available(macOS 15.0, *) { try check(completed.cancelledCodes == [.matchedExcludedCredential]) }
+            else { try check(completed.cancelledCodes == [.failed]) }
+        case .daemonError(.notInitialized, _):
+            try check(model.screen == .notInitialized)
+        case .daemonError(.locked, _):
+            if case .locked = model.screen {} else { throw TestFailure("locked needs the passphrase UI") }
+        default:
+            try check(completed.cancelledCodes == [.credentialIdentityNotFound])
+        }
+        try check(completed.deliveredCredentials.isEmpty)
+    }
+
+    // Matching reportedHash skips a redundant identity fetch before completion.
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let hashStore = FileIdentityHashStore(fileURL: directory.appendingPathComponent("identities.hash"))
+    hashStore.writeHash("h")
+    let cachedClient = CredentialScenarioClient(expected: create, reply: made, unlocked: true, errors: [])
+    let cachedCompleter = RecordingCompleter()
+    let cachedModel = AutoFillControllerModel(client: cachedClient, launcher: NoopLauncher(),
+        identitySyncer: IdentitySyncer(store: MockIdentityStore(), hashStore: hashStore), completer: cachedCompleter)
+    cachedModel.beginCredential(create, rpId: "example.com")
+    try await waitUntil("cached identity completion") { cachedCompleter.deliveredCredentials == [made] }
+    let cachedCalls = await cachedClient.commands()
+    try check(!cachedCalls.contains(.autofillIdentities), "reportedHash avoids a redundant lookup")
 }
 @main
 struct AutoFillTestRunner {

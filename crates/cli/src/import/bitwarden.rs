@@ -65,7 +65,11 @@ fn login(item: &Value, summary: &mut Summary) -> Option<Imported> {
         summary,
     );
     b.custom_fields(item, summary);
-    let mut mapped = b.finish("login", item_name(text(item, "name")), summary)?;
+    let name = item_name(text(item, "name"));
+    if !array(login, "fido2Credentials").is_empty() && b.fields.is_empty() && name.is_none() {
+        return None;
+    }
+    let mut mapped = b.finish("login", name, summary)?;
     if mapped.fields.contains_key("password") {
         mapped.password_changed = text(login, "passwordRevisionDate")
             .or_else(|| text(item, "revisionDate"))
@@ -84,7 +88,7 @@ fn credential_id(raw: &str) -> Option<String> {
     }
     if raw.len() == 36 && [8, 13, 18, 23].iter().all(|&i| raw.as_bytes()[i] == b'-') {
         let hex = raw.replace('-', "");
-        if hex.len() != 32 || !hex.is_ascii() {
+        if hex.len() != 32 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
             return None;
         }
         let bytes = (0..hex.len())
@@ -123,6 +127,7 @@ fn passkey(item: &Value, key: &Value, summary: &mut Summary) -> Option<Imported>
         let handle = webauthn::b64(&webauthn::user_handle(&handle).ok()?);
         let encoded = Zeroizing::new(text(key, "keyValue")?);
         let der = Zeroizing::new(webauthn::unb64(&encoded).ok()?);
+        let encoded = Zeroizing::new(webauthn::b64(&der));
         webauthn::attest(&rp, &webauthn::unb64(&credential).ok()?, &der, false).ok()?;
         let mut b = Builder::new("passkey");
         for (field, value) in [
@@ -360,8 +365,27 @@ mod tests {
         );
         assert_eq!(credential_id("b64.YWJj"), Some("YWJj".into()));
         assert_eq!(credential_id("b64.!"), None);
+        assert_eq!(credential_id("+a010203-0405-0607-0809-0a0b0c0d0e0f"), None);
         assert_eq!(credential_id("-0010203-0405-0607-0809-0a0b0c0d0e0f"), None);
         assert_eq!(credential_id(""), None);
+    }
+    #[test]
+    fn unnamed_passkey_only_items_import_without_empty_warning_and_canonicalize_keys() {
+        use deadbolt_core::webauthn;
+        let generated = webauthn::generate().unwrap();
+        let canonical = webauthn::b64(&generated.private_key);
+        let export = serde_json::json!({"encrypted": false, "items": [{
+            "type": 1, "login": {"fido2Credentials": [{
+                "keyType": "public-key", "keyAlgorithm": "ECDSA", "keyCurve": "P-256",
+                "credentialId": "b64.YWJj", "rpId": "example.com", "userHandle": "YQ",
+                "keyValue": format!("{canonical}==")
+            }]}
+        }]});
+        let (items, report) = bitwarden(&export.to_string()).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].kind, "passkey");
+        assert_eq!(items[0].fields["private-key"].value.as_str(), canonical);
+        assert!(!lines(&report).join("\n").contains("empty item"));
     }
     fn bitwarden(text: &str) -> Result<(Vec<Imported>, ImportReport)> {
         let (items, report) = parse(text)?;

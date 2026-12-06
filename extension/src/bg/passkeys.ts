@@ -167,7 +167,7 @@ export function parseOptions(kind: "get" | "create", raw: unknown): GetOptions |
 export function signalOptions(raw: unknown): CredentialSignal | null {
   if (!raw || typeof raw !== "object") return null
   const o = raw as Record<string, unknown>
-  if (typeof o.rpId !== "string" || o.rpId.length > 253) return null
+  if (typeof o.rpId !== "string" || o.rpId.length > 4096) return null
   const encoded = (v: unknown, max: number) => {
     if (!isB64url(v, max)) return false
     try { return btoa(atob(v.replace(/-/g, "+").replace(/_/g, "/"))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "") === v } catch { return false }
@@ -177,7 +177,7 @@ export function signalOptions(raw: unknown): CredentialSignal | null {
   if (!encoded(o.userId, MAX_USER_ID)) return null
   if (o.kind === "accepted" && Array.isArray(o.allAcceptedCredentialIds) && o.allAcceptedCredentialIds.length <= MAX_LISTED && o.allAcceptedCredentialIds.every(v => encoded(v, MAX_CREDENTIAL_ID)))
     return { kind: o.kind, rpId: o.rpId, userId: o.userId as string, allAcceptedCredentialIds: o.allAcceptedCredentialIds }
-  if (o.kind === "details" && typeof o.name === "string" && typeof o.displayName === "string" && o.name.length <= MAX_USER_NAME && o.displayName.length <= MAX_USER_NAME)
+  if (o.kind === "details" && typeof o.name === "string" && typeof o.displayName === "string" && new TextEncoder().encode(o.name).length <= MAX_USER_NAME && new TextEncoder().encode(o.displayName).length <= MAX_USER_NAME)
     return { kind: o.kind, rpId: o.rpId, userId: o.userId as string, name: o.name, displayName: o.displayName }
   return null
 }
@@ -245,8 +245,14 @@ export class Passkeys {
         const frame = this.frameOf(sender)
         const signal = signalOptions(message.options)
         if (!signal) return fail("TypeError", "Invalid credential signal options.")
-        if (!("tabId" in frame) || !await this.sameOrigin(frame) || !rpIdFor(new URL(frame.origin), signal.rpId))
+        if (!("tabId" in frame)) return "error" in frame ? fail("SecurityError", "This relying party ID isn't this site's.") : FALLBACK
+        if (!await this.sameOrigin(frame)) return fail("SecurityError", "This relying party ID isn't this site's.")
+        const page = new URL(frame.origin)
+        if (!rpIdFor(page, signal.rpId)) {
+          if (this.host.status.state !== "ready" || !this.host.capabilities.includes("passkeys") ||
+              noRpId(page.hostname) && namesHost(page.hostname, signal.rpId)) return FALLBACK
           return fail("SecurityError", "This relying party ID isn't this site's.")
+        }
         // Resolve after validation, not after vault work: credential presence
         // must not be observable through success, errors, or response timing.
         void this.host.send({ type: "passkey-signal", origin: frame.origin, signal }).catch(() => {})
