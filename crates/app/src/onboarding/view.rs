@@ -8,14 +8,14 @@
 //! fades (Rune's runtime).
 
 use rune::{
-    Color, Cursor, El, Icon, ScrollSpec, Shadow, TextEdit, TextStyle, Transition, Tx, col, el,
-    icon, row, text,
+    Color, Cursor, Drag, El, Icon, Phase, ScrollSpec, Shadow, TextEdit, TextStyle, Transition, Tx,
+    col, el, icon, row, text,
 };
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, TextInput};
 
-use super::{Flow, Step, Strength};
+use super::{Flow, Peek, Step, Strength};
 use crate::model::App;
-use crate::view::{Paged, banner};
+use crate::view::{Paged, banner, reveal_button};
 
 pub(crate) const PANEL_W: f32 = 400.0;
 
@@ -414,6 +414,8 @@ fn passphrase_field(s: &App, k: &Kit, flow: Flow) -> El {
     let strength = o.strength();
     let short = strength == Strength::TooShort;
     let input = text_field(&o.passphrase, "Passphrase", o.attempted && short)
+        .revealed(o.peek == Some(Peek::Passphrase))
+        .trailing(peek_button(s, k, Peek::Passphrase))
         .on_edit(|s: &mut App| &mut s.onboarding.passphrase)
         .on_submit(move |s: &mut App, _| {
             if s.onboarding.repeat_matches() == Some(true) {
@@ -432,6 +434,20 @@ fn passphrase_field(s: &App, k: &Kit, flow: Flow) -> El {
         input,
         Some(strength_hint(k, &o.passphrase, strength, o.attempted)),
     )
+}
+
+/// The eye at a passphrase field's end: the passphrase shows only while it's
+/// held down, and hides again as it's let go, dragged off or cancelled.
+fn peek_button(s: &App, k: &Kit, which: Peek) -> El {
+    let shown = s.onboarding.peek == Some(which);
+    reveal_button(k, "passphrase", shown)
+        .control_size(ControlSize::Small)
+        .help("Hold to show the passphrase")
+        .build(k)
+        .key("peek")
+        .on_drag(move |s: &mut App, d: &mut Drag, _| {
+            s.onboarding.peek = (d.phase != Phase::Up).then_some(which);
+        })
 }
 
 /// A three-step meter and a word. The line is always there, so typing never
@@ -485,6 +501,8 @@ fn repeat_field(s: &App, k: &Kit, flow: Flow) -> El {
     let o = &s.onboarding;
     let matches = o.repeat_matches();
     let input = text_field(&o.repeat, "Passphrase again", matches == Some(false))
+        .revealed(o.peek == Some(Peek::Repeat))
+        .trailing(peek_button(s, k, Peek::Repeat))
         .on_edit(|s: &mut App| &mut s.onboarding.repeat)
         .on_submit(move |s: &mut App, _| s.submit_onboarding(flow))
         .build(k)

@@ -47,7 +47,8 @@ Deadbolt's desktop UI (`crates/app`, binary `deadbolt-ui`), built in
 - **First run (`crates/app/src/onboarding.rs`):** Create or Join on a dedicated
   worker thread. Create sets device name, vault name, and passphrase (checked
   with `zxcvbn` via `deadbolt_proto::daemon::passphrase_strength`; `< 8`
-  characters refused). Join sets up the device first, displays the single-use
+  characters refused). Each passphrase field has an eye that shows it only
+  while held down. Join sets up the device first, displays the single-use
   5-minute five-word pairing code and copyable `deadbolt approve <code>`
   command (cleared from clipboard on pair, cancel, or close), and syncs the
   vault.

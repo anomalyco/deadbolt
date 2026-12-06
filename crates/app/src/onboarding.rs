@@ -98,6 +98,13 @@ pub struct Pairing {
     pub inviter: String,
 }
 
+/// A passphrase field with an eye to hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Peek {
+    Passphrase,
+    Repeat,
+}
+
 pub struct Onboarding {
     pub step: Step,
     /// The stages the running request will report, in order.
@@ -108,6 +115,8 @@ pub struct Onboarding {
     pub vault: TextEdit,
     pub passphrase: TextEdit,
     pub repeat: TextEdit,
+    /// The passphrase field shown in the clear while its eye is held down.
+    pub peek: Option<Peek>,
     /// This device already has a key and passphrase.
     pub device_ready: bool,
     /// Submit was pressed with something missing: every problem shows.
@@ -150,6 +159,7 @@ impl Onboarding {
             vault: TextEdit::new("personal"),
             passphrase: TextEdit::new("").secure(),
             repeat: TextEdit::new("").secure(),
+            peek: None,
             device_ready: false,
             attempted: false,
             notice: None,
