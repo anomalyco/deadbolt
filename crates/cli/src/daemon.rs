@@ -1375,6 +1375,8 @@ impl Daemon {
         self.settle_activity(true);
         *lock(&self.biometric_cooldown_until) = None;
         let session = lock(&self.session).take();
+        self.ready.send_replace(false);
+        self.retire_asks_on_lock(session.as_ref()).await;
         self.members
             .write()
             .unwrap_or_else(|e| e.into_inner())
@@ -1383,8 +1385,6 @@ impl Daemon {
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .clear();
-        self.ready.send_replace(false);
-        self.retire_asks_on_lock(session.as_ref()).await;
         *lock(&self.idle) = Idle::default();
         if let Some(mut session) = session {
             self.watchers.locked();

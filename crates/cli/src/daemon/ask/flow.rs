@@ -32,6 +32,7 @@ impl Daemon {
             .map(|r| Reference::parse(r).map_err(|e| anyhow!(e)))
             .collect::<Result<Vec<Reference>>>()?;
         let (_, canonical_dest) = validate_broker_input(
+            &parsed,
             &broker.destination,
             &broker.carried,
             &broker.command,
@@ -116,22 +117,26 @@ impl Daemon {
         let display_command = clean_text(&broker.command, 160, "command");
         let display_purpose = clean_text(&purpose, MAX_PURPOSE_CHARS, "");
 
-        let make_prompt = |service: String, fields: Vec<String>, vault: String| AskPrompt {
-            origin_device: None,
-            remote: false,
-            candidates: vec![],
-            requires_uv: false,
-            id: id.clone(),
-            caller: caller_name.clone(),
-            purpose: display_purpose.clone(),
-            service,
-            fields,
-            vault,
-            destination: display_dest.clone(),
-            carried: display_carried.clone(),
-            command: display_command.clone(),
-            expires_secs: ASK_TIMEOUT.as_secs() as u32,
-        };
+        let make_prompt =
+            |service: String, fields: Vec<String>, items: Vec<AskPromptItem>, vault: String| {
+                AskPrompt {
+                    origin_device: None,
+                    remote: false,
+                    candidates: vec![],
+                    requires_uv: false,
+                    id: id.clone(),
+                    caller: caller_name.clone(),
+                    purpose: display_purpose.clone(),
+                    service,
+                    fields,
+                    items,
+                    vault,
+                    destination: display_dest.clone(),
+                    carried: display_carried.clone(),
+                    command: display_command.clone(),
+                    expires_secs: ASK_TIMEOUT.as_secs() as u32,
+                }
+            };
 
         if is_leader {
             let fanned_out = if !locked_start {
@@ -155,11 +160,12 @@ impl Daemon {
                     Some(info) => make_prompt(
                         info.service.clone(),
                         info.fields.clone(),
+                        info.items.clone(),
                         info.vault.clone(),
                     ),
                     None => {
-                        let (label, fields) = locked_service_label(&unique_refs);
-                        make_prompt(label, fields, String::new())
+                        let (label, fields, items) = locked_service_label(&unique_refs);
+                        make_prompt(label, fields, items, String::new())
                     }
                 };
                 self.deliver_prompt_to_app(prompt).await
@@ -214,6 +220,7 @@ impl Daemon {
                             make_prompt(
                                 info.service.clone(),
                                 info.fields.clone(),
+                                info.items.clone(),
                                 info.vault.clone(),
                             ),
                             info.vault_hint,
@@ -429,8 +436,7 @@ impl Daemon {
                 ));
             }
             for item in &remote.items {
-                let vid = s.resolve(Some(&item.target.vault))?;
-                let v = s.held_vault(&vid)?;
+                let v = s.held_vault(&item.vault_id)?;
                 if !v.is_member(&s.id) || !v.is_member(&remote.approver) {
                     return Err(fail(
                         ErrorCode::Forbidden,

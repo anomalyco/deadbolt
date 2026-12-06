@@ -483,7 +483,9 @@ impl App {
             return None;
         }
         if self.panel.is_some() {
-            self.dismiss(tx);
+            if !self.ask_verifying() {
+                self.dismiss(tx);
+            }
             return Some(true);
         }
         Some(!self.may_close())

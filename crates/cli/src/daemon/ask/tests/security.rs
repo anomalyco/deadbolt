@@ -8,7 +8,7 @@ use deadbolt_core::approve::{
 };
 use deadbolt_core::{ItemId, v2};
 
-use super::cross_device::{fuzzy_ask, pair_daemons};
+use super::cross_device::{enable_mock_touch_id_with_key, fuzzy_ask, pair_daemons};
 use super::*;
 
 fn multi_ask(refs: &[&str], destination: &str) -> Command {
@@ -606,6 +606,306 @@ async fn remote_deny_cooldown_stalled_mailbox_isolation_and_daemon_expiry() {
     let expired_id = next_ask_gone(&mut approver_lines).await;
     assert_eq!(expired_id, expiring_prompt.id);
     assert!(!approver.ask.has_active());
+
+    origin.lock().await;
+    approver.lock().await;
+}
+
+/// R2 Fixes #1, #2, #6, #7b:
+/// - Locking `origin` retires active asks BEFORE clearing `approve_members`, so
+///   `SignedWithdraw` reaches `approver` over P2P and clears `approver`'s card,
+///   while cancelling/draining any in-flight publisher child tasks!
+/// - Multi-item exact cross-device asks carry all 10 `(title, field)` items without truncation.
+/// - Exact `Reference` components with bidi/control chars or >256/>128 lengths fail closed.
+#[tokio::test]
+async fn lock_withdraws_before_clearing_approve_gate_and_multi_item_exact_preserves_all_specs() {
+    let (origin, approver, vault, _da, _db) = pair_daemons("r2-lock-multi").await;
+    let mut ref_strings = Vec::new();
+    origin
+        .with(|s| {
+            let vid = vault.to_string();
+            for idx in 0..10 {
+                let title = format!("KeyItem{idx}");
+                let field = format!("secret_{idx}");
+                super::super::super::items::create(
+                    s,
+                    Some(&vid),
+                    "api",
+                    Some(title.clone()),
+                    vec![
+                        FieldInput {
+                            name: "credential".into(),
+                            kind: None,
+                            value: format!("cred-{idx}"),
+                        },
+                        FieldInput {
+                            name: field.clone(),
+                            kind: Some("secret".into()),
+                            value: format!("val-{idx}"),
+                        },
+                    ],
+                )?;
+                ref_strings.push(format!("deadbolt://r2-lock-multi/{title}/{field}"));
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+        .unwrap();
+    super::super::super::sync::sync_all(&origin, Some(vault))
+        .await
+        .unwrap();
+
+    // Fix #7b: exact Reference components with bidi override or >256 chars fail closed.
+    let bidi_ref = "deadbolt://r2-lock-multi/Key\u{202e}Item0/secret_0";
+    assert!(matches!(
+        send_cmd(&origin, broker_ask(bidi_ref, "api.openai.com/v1")).await,
+        Message::Error { .. }
+    ));
+    let long_item_ref = format!("deadbolt://r2-lock-multi/{}/secret_0", "x".repeat(260));
+    assert!(matches!(
+        send_cmd(&origin, broker_ask(&long_item_ref, "api.openai.com/v1")).await,
+        Message::Error { .. }
+    ));
+
+    // Also attach a blackhole WebDAV mailbox on `origin` so a child `PUT` is actively
+    // in-flight when `origin.lock().await` runs, exercising Fix #1 child task abort + drain!
+    let blackhole = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let bh_port = blackhole.local_addr().unwrap().port();
+    let _bh_task = AbortOnDrop(tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((stream, _)) = blackhole.accept().await {
+            held.push(stream);
+        }
+    }));
+    origin
+        .with(|s| {
+            super::super::super::remote::save(
+                s,
+                &vault,
+                Some(&super::super::super::remote::Saved {
+                    remote: RemoteInput::Webdav {
+                        url: format!("http://127.0.0.1:{bh_port}/dav/"),
+                        username: Some("u".into()),
+                        password: Some(Secret::new("p")),
+                    },
+                    last_sync: None,
+                }),
+            )
+        })
+        .unwrap();
+
+    // Fix #6: 10-item exact cross-device ask delivers all 10 `(title, field)` items!
+    let mut conns = JoinSet::new();
+    let (mut approver_lines, _aw) = watch_app(&approver, &mut conns).await;
+    let cmd = Command::Ask {
+        broker: AskBroker {
+            refs: ref_strings,
+            matches: vec![],
+            vault: None,
+            destination: "api.openai.com/v1".into(),
+            carried: "Bearer header".into(),
+            command: "python multi.py".into(),
+        },
+        purpose: String::new(),
+    };
+    let o_clone = origin.clone();
+    let ask_task = tokio::spawn(async move { send_cmd(&o_clone, cmd).await });
+
+    let prompt = next_ask(&mut approver_lines).await;
+    assert_eq!(prompt.items.len(), 10, "all 10 exact items preserved");
+    assert_eq!(prompt.items[0].title, "KeyItem0");
+    assert_eq!(prompt.items[9].title, "KeyItem9");
+    assert_eq!(prompt.items[9].field, "secret_9");
+
+    let captured_meta = origin.ask.active_flight_meta().expect("active flight");
+
+    // Fix #1 & #2: Locking `origin` cancels + drains child `.q` publisher AND sends P2P
+    // `ApprovalWithdraw` BEFORE clearing `approve_members`!
+    origin.lock().await;
+    assert!(captured_meta.cancel.is_cancelled());
+    assert!(captured_meta.publish_task.lock().unwrap().is_none());
+
+    let gone_id = next_ask_gone(&mut approver_lines).await;
+    assert_eq!(gone_id, prompt.id);
+    assert!(!approver.ask.has_active());
+    assert!(matches!(
+        ask_task.await.unwrap(),
+        Message::Error {
+            code: ErrorCode::Cancelled,
+            ..
+        }
+    ));
+
+    approver.lock().await;
+}
+
+/// R2 Fixes #4 & #5:
+/// - Mailbox `.q` deletion while Touch ID is in progress (`deciding == true`) remains
+///   polled and retires the incoming ask so a late Touch ID `Ok` refuses to seal `.r`.
+/// - `RemoteGranted` rechecks membership against the authenticated `VaultId` even if
+///   vaults are renamed and a solo vault reuses the old name before delivery.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mailbox_withdrawal_during_touch_id_aborts_decision_and_remote_grant_uses_vault_id() {
+    let (origin, approver, vault, _da, _db) = pair_daemons("r2-vault-orig").await;
+    let (_calls, key) = enable_mock_touch_id_with_key(&approver);
+
+    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel::<()>();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+    let entered = std::sync::Mutex::new(Some(entered_tx));
+    let release = std::sync::Mutex::new(Some(release_tx));
+    let release_wait = std::sync::Mutex::new(Some(release_rx));
+    *approver.biometric_hook.lock().unwrap() = Some(Arc::new(move |_| {
+        if let Some(tx) = entered.lock().unwrap().take() {
+            tx.send(()).ok();
+        }
+        if let Some(rx) = release_wait.lock().unwrap().take() {
+            tokio::task::block_in_place(|| rx.blocking_recv()).ok();
+        }
+        Ok(Zeroizing::new(key))
+    }));
+
+    origin
+        .with(|s| {
+            super::super::super::items::create(
+                s,
+                Some(&vault.to_string()),
+                "api",
+                Some("VaultIdBoundKey".into()),
+                vec![FieldInput {
+                    name: "credential".into(),
+                    kind: None,
+                    value: "sk-vault-id-bound".into(),
+                }],
+            )
+        })
+        .unwrap();
+    super::super::super::sync::sync_all(&origin, Some(vault))
+        .await
+        .unwrap();
+
+    let signed = origin
+        .with(|s| {
+            let kem = v2::KemSecret::generate()?;
+            let now_ms = s.wall_clock().as_millis() as u64;
+            let issued = now_ms / 1000;
+            Ok::<_, anyhow::Error>(
+                ApprovalRequest {
+                    version: VERSION,
+                    req_id: new_request_id(now_ms)?,
+                    vault_hint: Some(vault),
+                    specs: vec![AskTargetSpec::Exact {
+                        vault: Some("r2-vault-orig".into()),
+                        item: "VaultIdBoundKey".into(),
+                        field: "credential".into(),
+                    }],
+                    destination: "api.openai.com/v1".into(),
+                    carried: "Bearer header".into(),
+                    command: "curl".into(),
+                    caller: "agent".into(),
+                    purpose: "".into(),
+                    origin_device: s.id,
+                    req_kem_pk: *kem.public_key().as_bytes(),
+                    issued_unix: issued,
+                    expires_unix: issued + DEFAULT_TTL_SECS,
+                }
+                .sign(s.keys().sign_key())?,
+            )
+        })
+        .unwrap();
+
+    let mut conns = JoinSet::new();
+    let (mut approver_lines, _aw) = watch_app(&approver, &mut conns).await;
+    approver.on_incoming_request(signed, Some(vault)).await;
+    let prompt = next_ask(&mut approver_lines).await;
+
+    let app_clone = approver.clone();
+    let pid = prompt.id.clone();
+    let decide_task = tokio::spawn(async move {
+        send_cmd(
+            &app_clone,
+            Command::AskDecide {
+                id: pid,
+                decision: AskDecision::AllowOnce,
+                chosen: vec![],
+            },
+        )
+        .await
+    });
+
+    entered_rx.await.unwrap();
+    let (mb_id, mb_hash, mb_vault, _) = approver
+        .ask
+        .active_incoming_mailbox()
+        .expect("mailbox polling must remain active during Touch ID deciding");
+    assert_eq!(mb_id, prompt.id);
+    assert_eq!(mb_vault, vault);
+
+    assert!(approver.ask.expire_remote(&mb_id, &mb_hash));
+    release.lock().unwrap().take().unwrap().send(()).unwrap();
+
+    let decide_msg = decide_task.await.unwrap();
+    assert!(
+        matches!(
+            decide_msg,
+            Message::Error {
+                code: ErrorCode::Cancelled,
+                ..
+            }
+        ),
+        "withdrawn request must fail closed after Touch ID: {decide_msg:?}"
+    );
+
+    // Fix #5: Rename shared vault on `origin` and create a new solo vault with the old name
+    // `"r2-vault-orig"` (where `approver` is NOT a member); `deliver_remote_grant` must check
+    // the authenticated `VaultId`, NOT resolve by vault name!
+    let exact_id = ItemId::from_bytes([0x91; 16]);
+    origin
+        .with(|s| {
+            s.update(vault, |v, a| Ok(v.rename(a, "r2-vault-renamed")?))?;
+            let _solo = s.create_vault("r2-vault-orig")?;
+            Ok::<_, anyhow::Error>(())
+        })
+        .unwrap();
+
+    let o2 = origin.clone();
+    let id_ref = format!("deadbolt://{vault}/{exact_id}/credential");
+    let ask_vault_id =
+        tokio::spawn(async move { send_cmd(&o2, broker_ask(&id_ref, "api.openai.com/v1")).await });
+    let meta = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if let Some(m) = origin.ask.active_flight_meta() {
+                break m;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let approver_keys = approver.with(|s| Ok(s.keys())).unwrap();
+    let now = origin.with(|s| Ok(s.now())).unwrap();
+    let resp = SignedResponse::seal(
+        &meta.signed.request,
+        &DecisionPayload::Allow {
+            lease: true,
+            grants: vec![ApprovedGrant {
+                vault,
+                item: exact_id,
+                field: "credential".into(),
+                title: "RenamedVaultKey".into(),
+                secret: Zeroizing::new("sk-after-rename-ok".into()),
+            }],
+        },
+        approver_keys.sign_key(),
+        now,
+    )
+    .unwrap();
+    origin.on_approval_response(resp);
+    let Message::Ok {
+        reply: Reply::Asked { secrets, .. },
+    } = ask_vault_id.await.unwrap()
+    else {
+        panic!("expected Reply::Asked bound to authenticated VaultId");
+    };
+    assert_eq!(secrets[0].value.expose(), "sk-after-rename-ok");
 
     origin.lock().await;
     approver.lock().await;

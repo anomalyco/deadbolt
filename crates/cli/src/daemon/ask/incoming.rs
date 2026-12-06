@@ -94,30 +94,33 @@ impl Daemon {
         };
 
         let req = &signed.request;
-        let (expected_targets, candidates, service, fields, vault_label) = match resolved_exact {
-            Some(resolved) => (
-                Some(resolved.pairs),
-                Vec::new(),
-                resolved.service,
-                resolved.fields,
-                resolved.vault,
-            ),
-            None => {
-                let Ok(cands) = self.candidates_in(&req.specs, Some(&shared_vaults)) else {
-                    return;
-                };
-                if cands.is_empty() {
-                    return;
-                }
-                (
-                    None,
-                    cands,
-                    "Choose credential".to_string(),
+        let (expected_targets, candidates, service, fields, items, vault_label) =
+            match resolved_exact {
+                Some(resolved) => (
+                    Some(resolved.pairs),
                     Vec::new(),
-                    String::new(),
-                )
-            }
-        };
+                    resolved.service,
+                    resolved.fields,
+                    resolved.items,
+                    resolved.vault,
+                ),
+                None => {
+                    let Ok(cands) = self.candidates_in(&req.specs, Some(&shared_vaults)) else {
+                        return;
+                    };
+                    if cands.is_empty() {
+                        return;
+                    }
+                    (
+                        None,
+                        cands,
+                        "Choose credential".to_string(),
+                        Vec::new(),
+                        Vec::new(),
+                        String::new(),
+                    )
+                }
+            };
 
         let id = deadbolt_core::hex(&req.req_id);
         let req_hash = req.request_hash();
@@ -131,6 +134,7 @@ impl Daemon {
             purpose: clean_text(&req.purpose, MAX_PURPOSE_CHARS, ""),
             service,
             fields,
+            items,
             vault: vault_label,
             destination: clean_text(&canonical_dest, 160, "api"),
             carried: clean_text(&req.carried, 64, "Bearer header"),
@@ -258,14 +262,24 @@ impl Daemon {
             {
                 Ok(true) => {}
                 Ok(false) => {
-                    self.ask.abort_remote_decide(id);
+                    if !self.ask.abort_remote_decide(id, &remote.req_hash) {
+                        return Err(fail(
+                            ErrorCode::Cancelled,
+                            "request was withdrawn before approval completed",
+                        ));
+                    }
                     return Err(fail(
                         ErrorCode::Forbidden,
                         "user verification is required to approve a cross-device request",
                     ));
                 }
                 Err(error) => {
-                    self.ask.abort_remote_decide(id);
+                    if !self.ask.abort_remote_decide(id, &remote.req_hash) {
+                        return Err(fail(
+                            ErrorCode::Cancelled,
+                            "request was withdrawn before approval completed",
+                        ));
+                    }
                     return Err(error);
                 }
             }
@@ -313,6 +327,12 @@ impl Daemon {
         Vec<Mailbox>,
         ActivityEntry,
     )> {
+        if !self.ask.is_incoming_live(id, &remote.req_hash) {
+            return Err(fail(
+                ErrorCode::Cancelled,
+                "request was withdrawn before approval completed",
+            ));
+        }
         let config = Config::load(&self.paths.config).unwrap_or_default();
         self.with(|s| {
             let now = s.now();

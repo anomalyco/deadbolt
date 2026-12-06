@@ -60,6 +60,9 @@ pub struct AskPrompt {
     /// Exact field name(s) requested on the item(s), when known.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fields: Vec<String>,
+    /// Resolved `(item title, field)` entries for exact prompts (up to `MAX_SPECS = 32`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<AskPromptItem>,
     /// Vault name(s), empty while locked.
     pub vault: String,
     /// Canonical upstream destination (`api.openai.com/v1`).
@@ -95,6 +98,13 @@ pub struct ChosenTarget {
     pub spec: usize,
     pub vault: String,
     pub item_id: String,
+    pub field: String,
+}
+
+/// One resolved `(item title, field)` pair shown on an exact approval card.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AskPromptItem {
+    pub title: String,
     pub field: String,
 }
 

@@ -6,10 +6,19 @@ pub(super) struct ResolvedBroker {
     pub(super) canonical_targets: Vec<ResolvedTarget>,
     pub(super) service: String,
     pub(super) fields: Vec<String>,
+    pub(super) items: Vec<AskPromptItem>,
     pub(super) vault: String,
     pub(super) vault_hint: Option<VaultId>,
     pub(super) auto_approved: bool,
     pub(super) session_epoch: u64,
+}
+
+fn take_flight_meta(active: &mut ActiveAsk) -> Option<OutFlightMeta> {
+    let flight = active.out_flight.take()?;
+    flight.meta.cancel.cancel();
+    let meta = flight.meta.clone();
+    drop(flight);
+    Some(meta)
 }
 
 impl AskHub {
@@ -71,13 +80,22 @@ impl AskHub {
     ) -> Option<(String, [u8; 32], VaultId, SignedRequest)> {
         let state = lock(&self.state);
         let active = state.active.as_ref()?;
-        let rem = active.incoming_remote.as_ref().filter(|r| !r.deciding)?;
+        let rem = active.incoming_remote.as_ref()?;
         Some((
             active.id.clone(),
             rem.req_hash,
             rem.source_mailbox?,
             rem.signed.clone(),
         ))
+    }
+
+    pub(super) fn is_incoming_live(&self, id: &str, req_hash: &[u8; 32]) -> bool {
+        lock(&self.state).active.as_ref().is_some_and(|a| {
+            a.id == id
+                && a.incoming_remote
+                    .as_ref()
+                    .is_some_and(|r| &r.req_hash == req_hash)
+        })
     }
 
     pub(super) fn has_active(&self) -> bool {
@@ -114,6 +132,8 @@ impl AskHub {
             out_flight: None,
             incoming_remote: Some(remote),
         });
+        drop(state);
+        self.mailbox_wake.notify_waiters();
         true
     }
 
@@ -192,16 +212,19 @@ impl AskHub {
         Ok(Some((rem.clone(), chosen_copy)))
     }
 
-    pub(super) fn abort_remote_decide(&self, id: &str) {
+    pub(super) fn abort_remote_decide(&self, id: &str, req_hash: &[u8; 32]) -> bool {
         let mut state = lock(&self.state);
         if let Some(rem) = state
             .active
             .as_mut()
             .filter(|a| a.id == id)
             .and_then(|a| a.incoming_remote.as_mut())
+            .filter(|r| &r.req_hash == req_hash)
         {
             rem.deciding = false;
+            return true;
         }
+        false
     }
 
     pub(super) fn finish_remote_decide(
@@ -264,10 +287,7 @@ impl AskHub {
             f(&flight.meta, &flight.kem_sk, active.expected.as_deref()).ok()?;
         let mut active = state.active.take()?;
         let id = active.id.clone();
-        // Dropping `taken_flight` right here zeroizes `kem_sk` immediately!
-        let taken_flight = active.out_flight.take()?;
-        let meta = taken_flight.meta.clone();
-        drop(taken_flight);
+        let meta = take_flight_meta(&mut active)?;
         active.settle(outcome, granted);
         Some((id, meta, extra))
     }
@@ -279,7 +299,7 @@ impl AskHub {
         state.seen_remote.clear();
         let mut active = state.active.take()?;
         let id = active.id.clone();
-        let meta = active.out_flight.take().map(|f| f.meta);
+        let meta = take_flight_meta(&mut active);
         active.settle(Outcome::Cancelled, None);
         Some((id, meta))
     }
@@ -289,7 +309,7 @@ impl AskHub {
         let mut state = lock(&self.state);
         let mut active = state.active.take()?;
         let id = active.id.clone();
-        let meta = active.out_flight.take().map(|f| f.meta);
+        let meta = take_flight_meta(&mut active);
         active.settle(Outcome::Cancelled, None);
         Some((id, meta))
     }
@@ -424,7 +444,7 @@ impl AskHub {
             .is_some_and(|a| a.id == id && a.incoming_remote.is_none())
             && let Some(mut active) = state.active.take()
         {
-            let meta = active.out_flight.take().map(|f| f.meta);
+            let meta = take_flight_meta(&mut active);
             active.settle(outcome, None);
             return (true, meta);
         }
@@ -443,7 +463,7 @@ impl AskHub {
         if active.waiters == 0
             && let Some(mut done) = state.active.take()
         {
-            let meta = done.out_flight.take().map(|f| f.meta);
+            let meta = take_flight_meta(&mut done);
             done.settle(Outcome::Cancelled, None);
             return (true, meta);
         }
@@ -503,6 +523,7 @@ impl Daemon {
         let mut vault_ids = Vec::new();
         let mut titles = Vec::new();
         let mut fields = Vec::new();
+        let mut items = Vec::new();
 
         for r in parsed {
             let found = find(s, r, now).map_err(scrub_pre_approval_error)?;
@@ -512,12 +533,12 @@ impl Daemon {
                     "requested credential cannot be brokered; file fields are not supported",
                 ));
             }
-            let vault_obj = s.vaults.values().find(|v| v.name() == found.vault);
-            let vault_id_str = vault_obj.map(|v| v.id().to_string()).unwrap_or_default();
-            if let Some(v) = vault_obj
-                && !vault_ids.contains(&v.id())
-            {
-                vault_ids.push(v.id());
+            let vid = s
+                .resolve(Some(&found.vault))
+                .map_err(scrub_pre_approval_error)?;
+            let vault_id_str = vid.to_string();
+            if !vault_ids.contains(&vid) {
+                vault_ids.push(vid);
             }
             if !config.is_auto_approve_vault(&vault_id_str, &found.vault) {
                 all_auto = false;
@@ -531,10 +552,17 @@ impl Daemon {
             if !fields.contains(&found.field) {
                 fields.push(found.field.clone());
             }
+            let prompt_item = AskPromptItem {
+                title: clean_text(&found.title, 80, "credential"),
+                field: clean_text(&found.field, 64, "credential"),
+            };
+            if !items.contains(&prompt_item) && items.len() < MAX_SPECS {
+                items.push(prompt_item);
+            }
             pairs.push((
                 r.clone(),
                 ResolvedTarget {
-                    vault: found.vault.clone(),
+                    vault: vid,
                     item_id: found.item.clone(),
                     field: found.field.clone(),
                 },
@@ -554,6 +582,7 @@ impl Daemon {
             canonical_targets,
             service: clean_text(&raw_service, 80, "credential"),
             fields,
+            items,
             vault: clean_text(&vault_names.join(", "), 80, ""),
             vault_hint: (vault_ids.len() == 1).then(|| vault_ids[0]),
             auto_approved: all_auto,

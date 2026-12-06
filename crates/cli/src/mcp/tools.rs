@@ -418,7 +418,7 @@ async fn vaults(paths: &Paths) -> Result<Value, Failure> {
 
 /// The vault a reference should name: `vault` (a name or id) by its name,
 /// else the default vault's name; `None` to leave it out.
-pub(super) async fn reference_vault(paths: &Paths, vault: Option<&str>) -> Option<String> {
+async fn reference_vault(paths: &Paths, vault: Option<&str>) -> Option<String> {
     let vaults = vault_list(paths).await.ok()?;
     let found = match vault {
         Some(asked) => vaults

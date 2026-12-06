@@ -11,8 +11,8 @@ mod view;
 use std::time::Duration;
 
 use deadbolt_proto::daemon::{
-    AskCandidate, AskDecision, AskPrompt, ChosenTarget, ErrorCode, display_destination_host,
-    sanitize_untrusted_text,
+    AskCandidate, AskDecision, AskPrompt, AskPromptItem, ChosenTarget, ErrorCode,
+    display_destination_host, sanitize_untrusted_text,
 };
 use rune::{Key, KeyEvent, Tx};
 
@@ -23,6 +23,7 @@ use crate::model::{App, Screen};
 pub(super) use view::{card, footer};
 
 const MAX_SHOWN_CANDIDATES: usize = 5;
+const MAX_PROMPT_SPECS: usize = deadbolt_core::approve::MAX_SPECS;
 
 pub struct Ask {
     /// The daemon's pending ask id (`None` for synthetic scenes or once decided).
@@ -49,6 +50,8 @@ pub struct Ask {
     pub service: String,
     /// Requested field name(s) on exact prompts (`credential`, `access`, …).
     pub fields: Vec<String>,
+    /// Exact `(item title, field)` entries (up to `MAX_SPECS = 32`).
+    pub items: Vec<AskPromptItem>,
     /// Vault name (empty while locked).
     pub vault: String,
     /// Canonical upstream destination (`api.openai.com/v1`).
@@ -75,13 +78,30 @@ impl Ask {
                 c
             })
             .collect();
-        let fields = prompt
+        let fields: Vec<String> = prompt
             .fields
             .into_iter()
-            .take(8)
+            .take(MAX_PROMPT_SPECS)
             .map(|f| sanitize_untrusted_text(&f, 64))
             .filter(|f| !f.is_empty())
             .collect();
+        let service = sanitize_untrusted_text(&prompt.service, 80);
+        let mut items: Vec<AskPromptItem> = prompt
+            .items
+            .into_iter()
+            .take(MAX_PROMPT_SPECS)
+            .filter_map(|it| {
+                let title = sanitize_untrusted_text(&it.title, 80);
+                let field = sanitize_untrusted_text(&it.field, 64);
+                (!title.is_empty() && !field.is_empty()).then_some(AskPromptItem { title, field })
+            })
+            .collect();
+        if items.is_empty() && candidates.is_empty() && !service.is_empty() && !fields.is_empty() {
+            items.push(AskPromptItem {
+                title: service.clone(),
+                field: fields.join(", "),
+            });
+        }
         Ask {
             id: Some(prompt.id),
             origin_device: prompt
@@ -95,8 +115,9 @@ impl Ask {
             selected: 0,
             caller: sanitize_untrusted_text(&prompt.caller, 64),
             purpose: sanitize_untrusted_text(&prompt.purpose, 140),
-            service: sanitize_untrusted_text(&prompt.service, 80),
+            service,
             fields,
+            items,
             vault: sanitize_untrusted_text(&prompt.vault, 80),
             destination: sanitize_untrusted_text(&prompt.destination, 160),
             carried: sanitize_untrusted_text(&prompt.carried, 64),
@@ -163,6 +184,10 @@ impl Ask {
             purpose: "Run changelog eval".into(),
             service: "OpenAI API".into(),
             fields: vec!["credential".into()],
+            items: vec![AskPromptItem {
+                title: "OpenAI API".into(),
+                field: "credential".into(),
+            }],
             vault: "AI".into(),
             destination: "api.openai.com/v1".into(),
             carried: "Bearer header".into(),
@@ -188,6 +213,10 @@ impl Ask {
             purpose: "Run nightly benchmark".into(),
             service: "OpenAI Production".into(),
             fields: vec!["credential".into()],
+            items: vec![AskPromptItem {
+                title: "OpenAI Production".into(),
+                field: "credential".into(),
+            }],
             vault: "AI".into(),
             destination: "api.openai.com/v1".into(),
             carried: "Bearer header".into(),
@@ -228,6 +257,7 @@ impl Ask {
             purpose: "Deploy edge worker".into(),
             service: "Choose credential".into(),
             fields: Vec::new(),
+            items: Vec::new(),
             vault: "AI".into(),
             destination: "api.openai.com/v1".into(),
             carried: "Bearer header".into(),
@@ -239,6 +269,11 @@ impl Ask {
 }
 
 impl App {
+    /// True while an interactive Touch ID / UV approval is mid-flight on the worker.
+    pub(crate) fn ask_verifying(&self) -> bool {
+        self.ask.as_ref().is_some_and(|a| a.deciding.is_some())
+    }
+
     /// The Ask the card shows: over the vault, or waiting on an unlock.
     pub(crate) fn shown_ask(&self) -> Option<&Ask> {
         let shows = match self.screen {
@@ -335,6 +370,9 @@ impl App {
     }
 
     pub(super) fn decide_ask(&mut self, decision: AskDecision, tx: &mut Tx) {
+        if self.ask_verifying() {
+            return;
+        }
         let is_allow = matches!(decision, AskDecision::AllowOnce | AskDecision::AllowSession);
         let chosen = if is_allow {
             self.ask
@@ -442,11 +480,11 @@ impl App {
             }
             return false;
         }
-        if ev.key == Key::Escape {
-            self.decide_ask(AskDecision::Deny, tx);
+        if self.ask_verifying() {
             return true;
         }
-        if self.ask.as_ref().is_some_and(|a| a.deciding.is_some()) {
+        if ev.key == Key::Escape {
+            self.decide_ask(AskDecision::Deny, tx);
             return true;
         }
         let session_mod = if cfg!(target_os = "macos") {

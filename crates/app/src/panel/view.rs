@@ -38,9 +38,11 @@ pub fn panel(s: &App, cx: &mut Cx<App>) -> El {
     let is_ask = s.shown_ask().is_some();
     let mut window = col().key("panel").w_full().h_full().padding(MARGIN);
     if is_ask {
-        window = window
-            .items_center()
-            .on_press_tx(|s: &mut App, tx| s.dismiss(tx));
+        window = window.items_center().on_press_tx(|s: &mut App, tx| {
+            if !s.ask_verifying() {
+                s.dismiss(tx);
+            }
+        });
     }
     let showing = matches!(
         s.panel_phase(),

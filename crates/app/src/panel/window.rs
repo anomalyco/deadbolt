@@ -82,8 +82,10 @@ impl Windows {
     /// Brings the panel up fresh (see `App::summon`), placed under the pointer and in front.
     pub fn summon_panel(&self) {
         self.panel.update(|s, tx| {
-            s.cancel_pending_ask();
-            s.summon(tx);
+            if !s.ask_verifying() {
+                s.cancel_pending_ask();
+                s.summon(tx);
+            }
         });
         self.present_panel();
     }

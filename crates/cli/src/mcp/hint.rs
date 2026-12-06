@@ -4,7 +4,7 @@
 
 use serde_json::{Value, json};
 
-use super::tools::{Args, Failure, item_list, reference, reference_vault};
+use super::tools::{Args, Failure, item_list, reference};
 use crate::ask::expand_fuzzy_route;
 use crate::broker::launch::{RouteSpec, bearer_route, find_service, upstream_alias};
 use crate::paths::Paths;
@@ -28,7 +28,14 @@ pub(super) async fn broker_hint(paths: &Paths, args: &Args<'_>) -> Result<Value,
         _ => {}
     }
 
-    let vault = args.string("vault");
+    let vault = match args.string("vault") {
+        Some(v) if v.contains(',') || v.contains('/') || v.chars().any(char::is_control) => {
+            return Err(Failure::Params(
+                "vault must not contain '/', ',' or control characters".into(),
+            ));
+        }
+        other => other,
+    };
     let service = match args.string("service") {
         Some(name) => Some(find_service(&name).ok_or_else(|| {
             Failure::Params(format!(
@@ -141,7 +148,7 @@ pub(super) async fn broker_hint(paths: &Paths, args: &Args<'_>) -> Result<Value,
     }
 
     let asked = asked.unwrap_or_default();
-    let mut warnings = Vec::new();
+    let mut warnings: Vec<String> = Vec::new();
     let candidates: Vec<Value> = Vec::new();
     let found = match item_list(paths, vault.clone(), &asked, None, None).await {
         Ok(items) => {
@@ -159,15 +166,11 @@ pub(super) async fn broker_hint(paths: &Paths, args: &Args<'_>) -> Result<Value,
                 } else {
                     asked.clone()
                 };
-                (
-                    summary(item, caller_knew_title),
-                    ref_item,
-                    item.kind.clone(),
-                )
+                (summary(item, &asked), ref_item, item.kind.clone())
             })
         }
-        Err(Failure::Daemon { message, .. }) => {
-            warnings.push(format!("couldn't check the item: {message}"));
+        Err(Failure::Daemon { code, .. }) => {
+            warnings.push(scrub_hint_warning(code).into());
             None
         }
         Err(params) => return Err(params),
@@ -180,8 +183,7 @@ pub(super) async fn broker_hint(paths: &Paths, args: &Args<'_>) -> Result<Value,
         .string("field")
         .or_else(|| kind.as_deref().and_then(primary_field).map(String::from))
         .unwrap_or_else(|| "credential".into());
-    let in_vault = reference_vault(paths, vault.as_deref()).await.or(vault);
-    let reference = reference(in_vault.as_deref(), &name, &field);
+    let reference = reference(vault.as_deref(), &name, &field);
 
     let route = bearer_route(
         &alias,
@@ -225,11 +227,22 @@ fn pick<'a>(asked: &str, items: &'a [ItemInfo]) -> Option<&'a ItemInfo> {
     }
 }
 
-fn summary(item: &ItemInfo, include_title: bool) -> Value {
+fn scrub_hint_warning(code: &str) -> &'static str {
+    match code {
+        "locked" => "vault is locked; Deadbolt will prompt to unlock when you run deadbolt ask",
+        "not-running" => "Deadbolt daemon is not running; it will start when you run deadbolt ask",
+        _ => "couldn't verify item metadata before approval; run deadbolt ask to prompt",
+    }
+}
+
+fn summary(item: &ItemInfo, asked: &str) -> Value {
+    let knew_id = item.id == asked;
+    let knew_short = knew_id || item.short == asked;
+    let knew_title = item.label.eq_ignore_ascii_case(asked);
     json!({
-        "id": item.id,
-        "short": item.short,
-        "title": if include_title { Value::String(item.label.clone()) } else { Value::Null },
+        "id": if knew_id { Value::String(item.id.clone()) } else { Value::Null },
+        "short": if knew_short { Value::String(item.short.clone()) } else { Value::Null },
+        "title": if knew_title { Value::String(item.label.clone()) } else { Value::Null },
         "kind": item.kind,
     })
 }

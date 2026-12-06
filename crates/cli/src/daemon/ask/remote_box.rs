@@ -14,6 +14,7 @@ use tokio::sync::mpsc;
 const FAST_POLL: Duration = Duration::from_millis(400);
 const IDLE_POLL: Duration = Duration::from_secs(3);
 const MAX_MAILBOX_STEP: Duration = Duration::from_secs(3);
+const MAX_MAILBOX_PASS: Duration = Duration::from_secs(6);
 
 pub(in crate::daemon::ask) struct Mailbox {
     pub vault: VaultId,
@@ -78,12 +79,15 @@ impl Daemon {
         if boxes.is_empty() {
             return;
         }
+        let pass_deadline = Instant::now() + MAX_MAILBOX_PASS;
+        let next_budget = |cap: Instant| -> Option<Duration> {
+            let rem = cap
+                .min(pass_deadline)
+                .saturating_duration_since(Instant::now());
+            (!rem.is_zero()).then(|| rem.min(MAX_MAILBOX_STEP))
+        };
+
         if let Some(meta) = self.ask.active_flight_meta() {
-            let remaining = meta.expires_at.saturating_duration_since(Instant::now());
-            if remaining.is_zero() || meta.cancel.is_cancelled() {
-                return;
-            }
-            let step_budget = remaining.min(MAX_MAILBOX_STEP);
             for m in &boxes {
                 if meta.cancel.is_cancelled() {
                     break;
@@ -96,6 +100,9 @@ impl Daemon {
                 {
                     continue;
                 }
+                let Some(step_budget) = next_budget(meta.expires_at) else {
+                    break;
+                };
                 let fetched = tokio::select! {
                     () = meta.cancel.cancelled() => break,
                     res = tokio::time::timeout(step_budget, m.responses(&meta.signed)) => res,
@@ -112,11 +119,13 @@ impl Daemon {
             return;
         }
 
-        // Observe `.q` deletion / withdrawal while an incoming mailbox ask is open.
+        // Observe `.q` deletion / withdrawal while an incoming mailbox ask is open
+        // (including while Touch ID verification is in progress).
         if let Some((id, req_hash, src_vault, signed)) = self.ask.active_incoming_mailbox() {
             if let Some(m) = boxes.iter().find(|b| b.vault == src_vault)
+                && let Some(step_budget) = next_budget(pass_deadline)
                 && let Ok(Ok(false)) =
-                    tokio::time::timeout(MAX_MAILBOX_STEP, m.is_request_live(&signed)).await
+                    tokio::time::timeout(step_budget, m.is_request_live(&signed)).await
                 && self.ask.expire_remote(&id, &req_hash)
             {
                 self.watchers.clear_ask(id);
@@ -126,8 +135,10 @@ impl Daemon {
 
         if !self.ask.has_active() {
             for m in &boxes {
-                if let Ok(Ok(requests)) = tokio::time::timeout(MAX_MAILBOX_STEP, m.requests()).await
-                {
+                let Some(step_budget) = next_budget(pass_deadline) else {
+                    break;
+                };
+                if let Ok(Ok(requests)) = tokio::time::timeout(step_budget, m.requests()).await {
                     for req in requests {
                         self.on_incoming_request(req, Some(m.vault)).await;
                         if self.ask.has_active() {
@@ -246,7 +257,9 @@ async fn run_p2p_loop(daemon: Arc<Daemon>, mut rx: mpsc::Receiver<IncomingApprov
 
 async fn run_mailbox_loop(daemon: Arc<Daemon>) {
     loop {
-        let wait = if daemon.ask.active_flight_meta().is_some() {
+        let wait = if daemon.ask.active_flight_meta().is_some()
+            || daemon.ask.active_incoming_mailbox().is_some()
+        {
             FAST_POLL
         } else {
             IDLE_POLL

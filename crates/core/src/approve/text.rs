@@ -63,16 +63,10 @@ pub fn parse_destination(raw: &str) -> Result<CanonicalDestination, ApprovalErro
         .split_once("://")
         .map(|(_, rest)| rest)
         .unwrap_or(&url_input);
-    if let Some((_, raw_path)) = raw_after_scheme.split_once('/') {
-        for seg in raw_path.split('/') {
-            if seg == "."
-                || seg == ".."
-                || seg.eq_ignore_ascii_case("%2e")
-                || seg.eq_ignore_ascii_case("%2e%2e")
-            {
-                return Err(ApprovalError::Invalid);
-            }
-        }
+    if let Some((_, raw_path)) = raw_after_scheme.split_once('/')
+        && raw_path.split('/').any(is_unsafe_raw_path_segment)
+    {
+        return Err(ApprovalError::Invalid);
     }
     let parsed = Url::parse(&url_input).map_err(|_| ApprovalError::Invalid)?;
     if !matches!(parsed.scheme(), "http" | "https")
@@ -143,6 +137,41 @@ pub fn parse_destination(raw: &str) -> Result<CanonicalDestination, ApprovalErro
         authority,
         canonical,
     })
+}
+
+fn is_unsafe_raw_path_segment(seg: &str) -> bool {
+    let bytes = seg.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return true;
+            }
+            let (Some(hi), Some(lo)) = (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2])) else {
+                return true;
+            };
+            let b = (hi << 4) | lo;
+            if b < 0x20 || b == 0x7f || b == b'/' || b == b'\\' {
+                return true;
+            }
+            decoded.push(b);
+            i += 3;
+        } else {
+            decoded.push(bytes[i]);
+            i += 1;
+        }
+    }
+    decoded == b"." || decoded == b".."
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
 }
 
 /// Parses one or more comma-separated broker destinations (`"a.com/v1, b.com/v2"`).

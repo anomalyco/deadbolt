@@ -1637,6 +1637,10 @@ fn live_ask_prompt(id: &str) -> deadbolt_proto::daemon::AskPrompt {
         purpose: "Run changelog eval".into(),
         service: "OpenAI API".into(),
         fields: vec!["credential".into()],
+        items: vec![deadbolt_proto::daemon::AskPromptItem {
+            title: "OpenAI API".into(),
+            field: "credential".into(),
+        }],
         vault: "AI".into(),
         destination: "api.openai.com/v1".into(),
         carried: "Bearer header".into(),
@@ -1957,7 +1961,9 @@ fn clicking_a_field_row_in_panel_copies_that_field_and_confirms() {
 #[test]
 fn remote_exact_and_fuzzy_asks_render_trusted_fields_and_survive_touch_id_retry() {
     use deadbolt_app::daemon::{Done, Failure};
-    use deadbolt_proto::daemon::{AskCandidate, AskDecision, AskPrompt, ChosenTarget};
+    use deadbolt_proto::daemon::{
+        AskCandidate, AskDecision, AskPrompt, AskPromptItem, ChosenTarget,
+    };
 
     // 1. Remote exact scene renders device headline + resolved item title + field badge.
     let mut exact = runtime("ask-remote-exact", true);
@@ -2016,6 +2022,30 @@ fn remote_exact_and_fuzzy_asks_render_trusted_fields_and_survive_touch_id_retry(
     assert_eq!(decisions[0].0, "ask-remote-1");
     assert_eq!(decisions[0].1, AskDecision::AllowOnce);
     assert_eq!(decisions[0].2[0].item_id, "item-1");
+
+    // While Touch ID is verifying, Escape, Deny button click, backdrop click,
+    // and macOS sheet focus loss MUST NOT dismiss the card or drop ask.id!
+    press(&mut rt, Key::Escape);
+    let (deny_r, _) = find(&rt, "h-deny").expect("deny button");
+    rt.pointer_down(deny_r[0] + 4.0, deny_r[1] + 4.0);
+    rt.pointer_up(deny_r[0] + 4.0, deny_r[1] + 4.0);
+    rt.pointer_down(2.0, 2.0);
+    rt.pointer_up(2.0, 2.0);
+    rt.update(|s, tx| s.panel_focus(false, tx));
+    frames(&mut rt, 1);
+    assert_eq!(phase(&rt), Phase::Open, "card stays open while verifying");
+    assert_eq!(
+        rt.state.ask.as_ref().unwrap().id.as_deref(),
+        Some("ask-remote-1"),
+        "ask id preserved while Touch ID is in flight"
+    );
+    assert_eq!(
+        jobs.try_iter()
+            .filter(|j| matches!(j, Job::AskDecide { .. }))
+            .count(),
+        0,
+        "no premature Cancel/Deny emitted during Touch ID verification"
+    );
 
     // Touch ID cancelled -> card stays open, surfaces error, allows retry!
     rt.update(|s, tx| {
@@ -2090,6 +2120,7 @@ fn remote_exact_and_fuzzy_asks_render_trusted_fields_and_survive_touch_id_retry(
         purpose: "ship\u{2066}now".into(),
         service: "Choose credential".into(),
         fields: vec![],
+        items: vec![],
         vault: "Personal".into(),
         destination: "https://api.example.com:8443/v1".into(),
         carried: "Bearer header".into(),
@@ -2137,4 +2168,37 @@ fn remote_exact_and_fuzzy_asks_render_trusted_fields_and_survive_touch_id_retry(
     assert_eq!(decisions[0].0, "ask-remote-2");
     assert_eq!(decisions[0].1, AskDecision::AllowSession);
     assert_eq!(decisions[0].2[0].item_id, "i-second");
+
+    // 4. Multi-item exact prompt (> 8 items) preserves all (title, field) entries without truncation.
+    let mut multi_rt = runtime("empty", true);
+    let multi_items: Vec<AskPromptItem> = (0..10)
+        .map(|i| AskPromptItem {
+            title: format!("Service Key {i}"),
+            field: format!("field_{i}"),
+        })
+        .collect();
+    let multi_prompt = AskPrompt {
+        id: "ask-multi-10".into(),
+        origin_device: Some("workstation".into()),
+        remote: true,
+        requires_uv: true,
+        candidates: vec![],
+        caller: "OpenCode".into(),
+        purpose: String::new(),
+        service: "Service Key 0 (10 items)".into(),
+        fields: (0..10).map(|i| format!("field_{i}")).collect(),
+        items: multi_items.clone(),
+        vault: "Ops".into(),
+        destination: "api.openai.com/v1".into(),
+        carried: "Bearer header".into(),
+        command: "python deploy.py".into(),
+        expires_secs: 60,
+    };
+    multi_rt.update(move |s, tx| s.summon_ask(multi_prompt, tx));
+    frames(&mut multi_rt, 2);
+    assert_eq!(multi_rt.state.ask.as_ref().unwrap().items, multi_items);
+    assert!(shows(&multi_rt, "Credentials"));
+    assert!(find(&multi_rt, "ask-cred-list").is_some());
+    assert!(find(&multi_rt, "cred-0").is_some());
+    assert!(find(&multi_rt, "cred-9").is_some());
 }

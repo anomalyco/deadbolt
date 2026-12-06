@@ -107,7 +107,7 @@ pub(super) async fn pair_daemons(
     (a, b, vault, dir_a, dir_b)
 }
 
-fn enable_mock_touch_id(daemon: &Arc<Daemon>) -> Arc<AtomicUsize> {
+pub(super) fn enable_mock_touch_id_with_key(daemon: &Arc<Daemon>) -> (Arc<AtomicUsize>, [u8; 32]) {
     let key = crate::disk::generate_biometric_key().unwrap();
     let mut token = b"DBSE\x01\x01".to_vec();
     token.extend_from_slice(&super::super::super::session::now().to_le_bytes());
@@ -135,7 +135,11 @@ fn enable_mock_touch_id(daemon: &Arc<Daemon>) -> Arc<AtomicUsize> {
         seen.fetch_add(1, Ordering::SeqCst);
         Ok(Zeroizing::new(k))
     }));
-    calls
+    (calls, k)
+}
+
+fn enable_mock_touch_id(daemon: &Arc<Daemon>) -> Arc<AtomicUsize> {
+    enable_mock_touch_id_with_key(daemon).0
 }
 
 #[tokio::test]

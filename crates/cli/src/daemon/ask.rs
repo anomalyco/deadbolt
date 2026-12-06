@@ -50,8 +50,8 @@ use super::{Daemon, ErrorCode, fail};
 use crate::config::Config;
 use crate::lock;
 use crate::protocol::{
-    AskBroker, AskCandidate, AskDecision, AskPrompt, AskTargetSpec, CallerClass, CallerInfo, Check,
-    ChosenTarget, Reference, Reply, ResolvedSecret, Verify,
+    AskBroker, AskCandidate, AskDecision, AskPrompt, AskPromptItem, AskTargetSpec, CallerClass,
+    CallerInfo, Check, ChosenTarget, Reference, Reply, ResolvedSecret, Verify,
 };
 
 use hub::*;
@@ -77,7 +77,7 @@ struct AskKey {
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct ResolvedTarget {
-    vault: String,
+    vault: VaultId,
     item_id: String,
     field: String,
 }
@@ -91,6 +91,7 @@ struct LeaseEntry {
 
 #[derive(Debug, Clone)]
 struct RemoteGrantItem {
+    vault_id: VaultId,
     spec_ref: Option<Reference>,
     secret: ResolvedSecret,
     target: ResolvedTarget,
@@ -162,7 +163,7 @@ pub(super) struct OutFlightMeta {
     pub peers: Vec<PeerAddr>,
     pub expires_at: Instant,
     pub cancel: CancelSignal,
-    pub publish_task: Arc<tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>>,
+    pub publish_task: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
 }
 
 /// Single-owner outbound cross-device approval state held ONLY inside `ActiveAsk`.
@@ -328,6 +329,7 @@ pub(super) fn caller_session_key(caller: &CallerInfo) -> String {
 /// Validates untruncated broker text fields at ingress (rejecting oversized or
 /// control/format-tainted inputs rather than silently truncating into collisions).
 pub(super) fn validate_broker_input(
+    refs: &[Reference],
     destination: &str,
     carried: &str,
     command: &str,
@@ -346,6 +348,19 @@ pub(super) fn validate_broker_input(
         || vault.is_some_and(|v| v.chars().any(is_unsafe_display_char))
     {
         bail!("broker request field contains invalid characters");
+    }
+    for r in refs {
+        if r.vault.as_deref().is_some_and(|v| {
+            v.trim().is_empty() || v.len() > 256 || v.chars().any(is_unsafe_display_char)
+        }) || r.item.trim().is_empty()
+            || r.item.len() > 256
+            || r.item.chars().any(is_unsafe_display_char)
+            || r.field.trim().is_empty()
+            || r.field.len() > 128
+            || r.field.chars().any(is_unsafe_display_char)
+        {
+            bail!("broker reference component is invalid or exceeds size limit");
+        }
     }
     let dests =
         parse_destinations(destination).map_err(|_| anyhow!("invalid broker destination"))?;
@@ -385,17 +400,24 @@ pub(super) fn clean_text(raw: &str, max_chars: usize, fallback: &str) -> String 
     trimmed.chars().take(max_chars).collect()
 }
 
-pub(super) fn locked_service_label(parsed: &[Reference]) -> (String, Vec<String>) {
+pub(super) fn locked_service_label(
+    parsed: &[Reference],
+) -> (String, Vec<String>, Vec<AskPromptItem>) {
     let mut names: Vec<String> = Vec::new();
     let mut fields: Vec<String> = Vec::new();
+    let mut items: Vec<AskPromptItem> = Vec::new();
     for r in parsed {
         let name = clean_text(&r.item, 80, "credential");
         if !names.contains(&name) {
-            names.push(name);
+            names.push(name.clone());
         }
         let field = clean_text(&r.field, 64, "credential");
         if !fields.contains(&field) {
-            fields.push(field);
+            fields.push(field.clone());
+        }
+        let entry = AskPromptItem { title: name, field };
+        if !items.contains(&entry) && items.len() < MAX_SPECS {
+            items.push(entry);
         }
     }
     let label = match names.as_slice() {
@@ -403,7 +425,7 @@ pub(super) fn locked_service_label(parsed: &[Reference]) -> (String, Vec<String>
         [one] => one.clone(),
         [first, ..] => format!("{first} ({} items)", names.len()),
     };
-    (label, fields)
+    (label, fields, items)
 }
 
 pub(super) fn dedup_refs(parsed: &[Reference]) -> Vec<Reference> {

@@ -199,15 +199,17 @@ fn mcp_tools_show_metadata_and_never_a_value() {
     let openai = &result(&calls, &replies, "deadbolt_ask", 0)["structuredContent"];
     assert_eq!(
         openai["command"],
-        "deadbolt ask --route 'openai=https://api.openai.com/v1,bearer=deadbolt://personal/OpenAI/credential,env=OPENAI_API_KEY,base-env=OPENAI_BASE_URL' -- python",
+        "deadbolt ask --route 'openai=https://api.openai.com/v1,bearer=deadbolt://OpenAI/credential,env=OPENAI_API_KEY,base-env=OPENAI_BASE_URL' -- python",
         "{openai}"
     );
     assert_eq!(openai["item"]["title"], "OpenAI");
+    assert_eq!(openai["item"]["id"], Value::Null, "{openai}");
+    assert_eq!(openai["item"]["short"], Value::Null, "{openai}");
     assert_eq!(openai["warnings"], json!([]));
     let github = &result(&calls, &replies, "deadbolt_ask", 1)["structuredContent"];
     assert_eq!(
         github["route"],
-        "github=https://api.github.com,bearer=deadbolt://personal/GitHub/password,env=GITHUB_API_KEY,base-env=GITHUB_BASE_URL",
+        "github=https://api.github.com,bearer=deadbolt://GitHub/password,env=GITHUB_API_KEY,base-env=GITHUB_BASE_URL",
         "{github}"
     );
     let fuzzy = &result(&calls, &replies, "deadbolt_ask", 3)["structuredContent"];
@@ -221,10 +223,7 @@ fn mcp_tools_show_metadata_and_never_a_value() {
         "{fuzzy}"
     );
     let plans = &result(&calls, &replies, "deadbolt_ask", 2)["structuredContent"];
-    assert_eq!(
-        plans["reference"], "deadbolt://personal/Plans/notes",
-        "{plans}"
-    );
+    assert_eq!(plans["reference"], "deadbolt://Plans/notes", "{plans}");
     assert!(
         plans["route"]
             .as_str()

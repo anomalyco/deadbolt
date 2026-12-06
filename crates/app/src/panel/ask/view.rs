@@ -283,22 +283,58 @@ fn untrusted_box(k: &Kit, content: String, mono: bool) -> El {
 
 fn scope_lines(k: &Kit, ask: &Ask, waiting: bool) -> Vec<El> {
     let mut rows = Vec::new();
-    // On remote exact asks, the headline shows `"Approve from <device>"`, so
-    // render the exact resolved item title(s) and field name(s) prominently
-    // as trusted vault metadata at the top of the scope card.
-    if !waiting && ask.remote && ask.candidates.is_empty() {
-        let mut cred_val = row().gap(8.0).center_y().child(
-            text(ask.service.clone())
-                .font(k.ty.small_medium)
-                .color(k.c.text_strong)
-                .shrink()
-                .min_w(0.0)
-                .truncate_fade(),
-        );
-        if !ask.fields.is_empty() {
-            cred_val = cred_val.child(pill_badge(k, ask.fields.join(", ")));
+    // Render every resolved `(title, field)` entry when authorizing multiple
+    // exact items, or the single credential row on remote exact asks (whose
+    // headline shows `"Approve from <device>"`).
+    if !waiting && ask.candidates.is_empty() {
+        if ask.items.len() > 1 {
+            let list = crate::view::scroll_col("ask-cred-list")
+                .w_full()
+                .max_h(132.0)
+                .gap(4.0)
+                .children(ask.items.iter().enumerate().map(|(idx, item)| {
+                    row()
+                        .key(format!("cred-{idx}"))
+                        .w_full()
+                        .gap(8.0)
+                        .center_y()
+                        .child(
+                            text(item.title.clone())
+                                .font(k.ty.small_medium)
+                                .color(k.c.text_strong)
+                                .shrink()
+                                .min_w(0.0)
+                                .truncate_fade(),
+                        )
+                        .child(pill_badge(k, item.field.clone()))
+                }));
+            rows.push(field_row(
+                k,
+                "fact-Credentials",
+                "Credentials",
+                col().py(6.0).w_full().child(list),
+            ));
+        } else if ask.remote {
+            let (title_text, field_text) = match ask.items.first() {
+                Some(item) => (item.title.clone(), Some(item.field.clone())),
+                None => (
+                    ask.service.clone(),
+                    (!ask.fields.is_empty()).then(|| ask.fields.join(", ")),
+                ),
+            };
+            let mut cred_val = row().gap(8.0).center_y().child(
+                text(title_text)
+                    .font(k.ty.small_medium)
+                    .color(k.c.text_strong)
+                    .shrink()
+                    .min_w(0.0)
+                    .truncate_fade(),
+            );
+            if let Some(f) = field_text {
+                cred_val = cred_val.child(pill_badge(k, f));
+            }
+            rows.push(field_row(k, "fact-Credential", "Credential", cred_val));
         }
-        rows.push(field_row(k, "fact-Credential", "Credential", cred_val));
     }
 
     rows.push(field_row(
@@ -402,6 +438,7 @@ pub(in crate::panel) fn footer(s: &App, k: &Kit, ask: &Ask) -> El {
     let deny = Button::new("Deny")
         .variant(ButtonVariant::GhostMuted)
         .control_size(ControlSize::Large)
+        .disabled(verifying)
         .shortcut("esc")
         .on_press_tx(|s: &mut App, tx| s.decide_ask(AskDecision::Deny, tx))
         .build(k)

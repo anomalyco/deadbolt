@@ -104,15 +104,87 @@ impl Daemon {
 
         let req_hash = signed.request.request_hash();
         let cancel = CancelSignal::new();
-        let publish_task = Arc::new(tokio::sync::Mutex::new(None));
+        let (start_tx, start_rx) = tokio::sync::oneshot::channel::<()>();
+        let task_cancel = cancel.clone();
+        let task_signed = signed.clone();
+        let task_peers = peers.clone();
+        let handle = tokio::spawn(async move {
+            tokio::select! {
+                () = task_cancel.cancelled() => return,
+                res = start_rx => {
+                    if res.is_err() || task_cancel.is_cancelled() {
+                        return;
+                    }
+                }
+            }
+            let mut tasks = tokio::task::JoinSet::new();
+            for peer in task_peers {
+                if task_cancel.is_cancelled() {
+                    break;
+                }
+                let node = node.clone();
+                let signed = task_signed.clone();
+                let child_cancel = task_cancel.clone();
+                tasks.spawn(async move {
+                    if child_cancel.is_cancelled() {
+                        return;
+                    }
+                    tokio::select! {
+                        () = child_cancel.cancelled() => {}
+                        res = node.push_approval_request(peer, &signed) => {
+                            if let Err(error) = res {
+                                tracing::debug!(%error, "p2p approval push failed");
+                            }
+                        }
+                    }
+                });
+            }
+            for m in mailboxes {
+                if task_cancel.is_cancelled() {
+                    break;
+                }
+                let signed = task_signed.clone();
+                let child_cancel = task_cancel.clone();
+                tasks.spawn(async move {
+                    if child_cancel.is_cancelled() {
+                        return;
+                    }
+                    tokio::select! {
+                        () = child_cancel.cancelled() => {}
+                        res = m.publish(&signed) => {
+                            if let Err(error) = res {
+                                tracing::debug!(%error, "mailbox approval publish failed");
+                            }
+                        }
+                    }
+                });
+            }
+            loop {
+                tokio::select! {
+                    () = task_cancel.cancelled() => {
+                        tasks.abort_all();
+                        while tasks.join_next().await.is_some() {}
+                        break;
+                    }
+                    next = tasks.join_next() => {
+                        if next.is_none() {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+
+        let publish_task = Arc::new(Mutex::new(Some(handle)));
         let meta = OutFlightMeta {
-            signed: signed.clone(),
+            signed,
             req_hash,
-            peers: peers.clone(),
+            peers,
             expires_at: Instant::now() + ASK_TIMEOUT,
             cancel: cancel.clone(),
-            publish_task: publish_task.clone(),
+            publish_task,
         };
+        let cancel_drain = meta.clone();
         if !self.ask.attach_flight(
             id,
             OutFlight {
@@ -121,42 +193,12 @@ impl Daemon {
                 kem_sk,
             },
         ) {
+            cancel.cancel();
+            drop(start_tx);
+            abort_and_drain_publish(&cancel_drain).await;
             return false;
         }
-
-        let task_cancel = cancel.clone();
-        let handle = tokio::spawn(async move {
-            let publish_all = async move {
-                let mut tasks = tokio::task::JoinSet::new();
-                for peer in peers {
-                    let node = node.clone();
-                    let signed = signed.clone();
-                    tasks.spawn(async move {
-                        if let Err(error) = node.push_approval_request(peer, &signed).await {
-                            tracing::debug!(%error, "p2p approval push failed");
-                        }
-                    });
-                }
-                for m in mailboxes {
-                    let signed = signed.clone();
-                    tasks.spawn(async move {
-                        if let Err(error) = m.publish(&signed).await {
-                            tracing::debug!(%error, "mailbox approval publish failed");
-                        }
-                    });
-                }
-                while tasks.join_next().await.is_some() {}
-            };
-            tokio::select! {
-                () = task_cancel.cancelled() => {}
-                () = publish_all => {}
-            }
-        });
-        if cancel.is_cancelled() {
-            handle.abort();
-        } else {
-            *publish_task.lock().await = Some(handle);
-        }
+        start_tx.send(()).ok();
         true
     }
 
@@ -206,6 +248,7 @@ impl Daemon {
         };
         self.watchers.clear_ask(id);
         if let Some(meta) = maybe_meta {
+            meta.cancel.cancel();
             let prepared = self
                 .with(|s| {
                     let w = SignedWithdraw::sign(
@@ -360,7 +403,7 @@ impl Daemon {
                                                 bail!("local exact item mismatch or file field");
                                             }
                                             let tgt = ResolvedTarget {
-                                                vault: found.vault.clone(),
+                                                vault: grant.vault,
                                                 item_id: found.item.clone(),
                                                 field: found.field.clone(),
                                             };
@@ -383,7 +426,7 @@ impl Daemon {
                                             let item_str = grant.item.to_string();
                                             let title = clean_text(&grant.title, 80, "credential");
                                             let tgt = ResolvedTarget {
-                                                vault: vault_name.clone(),
+                                                vault: grant.vault,
                                                 item_id: item_str.clone(),
                                                 field: grant.field.clone(),
                                             };
@@ -417,7 +460,7 @@ impl Daemon {
                                                 bail!("local fuzzy item invalid or file");
                                             }
                                             let tgt = ResolvedTarget {
-                                                vault: found.vault.clone(),
+                                                vault: grant.vault,
                                                 item_id: found.item.clone(),
                                                 field: found.field.clone(),
                                             };
@@ -427,7 +470,7 @@ impl Daemon {
                                             let item_str = grant.item.to_string();
                                             let title = clean_text(&grant.title, 80, "credential");
                                             let tgt = ResolvedTarget {
-                                                vault: vault_name.clone(),
+                                                vault: grant.vault,
                                                 item_id: item_str.clone(),
                                                 field: grant.field.clone(),
                                             };
@@ -444,6 +487,7 @@ impl Daemon {
                                     }
                                 };
                                 items.push(RemoteGrantItem {
+                                    vault_id: grant.vault,
                                     spec_ref,
                                     secret,
                                     target,
@@ -507,8 +551,9 @@ impl Daemon {
 }
 
 async fn abort_and_drain_publish(meta: &OutFlightMeta) {
-    if let Some(handle) = meta.publish_task.lock().await.take() {
-        handle.abort();
+    meta.cancel.cancel();
+    let handle = lock(&meta.publish_task).take();
+    if let Some(handle) = handle {
         drop(handle.await);
     }
 }

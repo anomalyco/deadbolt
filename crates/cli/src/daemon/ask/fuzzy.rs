@@ -186,6 +186,7 @@ impl Daemon {
             bail!("a fuzzy ask takes one match and no exact references");
         }
         let (dests, canonical_dest) = validate_broker_input(
+            &[],
             &broker.destination,
             &broker.carried,
             &broker.command,
@@ -264,7 +265,7 @@ impl Daemon {
                 .map(|t| {
                     (
                         Reference {
-                            vault: Some(t.vault.clone()),
+                            vault: Some(t.vault.to_string()),
                             item: t.item_id.clone(),
                             field: t.field.clone(),
                         },
@@ -336,6 +337,7 @@ impl Daemon {
                     purpose: clean_text(&purpose, MAX_PURPOSE_CHARS, ""),
                     service: "Choose credential".into(),
                     fields: Vec::new(),
+                    items: Vec::new(),
                     vault: String::new(),
                     destination: clean_text(&canonical_dest, 160, "api"),
                     carried: clean_text(&broker.carried, 64, "Bearer header"),
