@@ -10,7 +10,8 @@
 // can't reach: the toolbar popup for a modal call, the inline menu for an
 // autofill one.
 
-import type { FieldRole, HookReply, MenuPasskey, PasskeyChoice, PasskeyPrompt, PasskeyReply, PickReply, ToBackground } from "../messages"
+import { CeremonySurface } from "./ceremony"
+import type { CredentialSignal, FieldRole, HookReply, MenuPasskey, PasskeyChoice, PasskeyPrompt, PasskeyReply, PickReply, ToBackground } from "../messages"
 import { IDENTIFIER_ROLES } from "../messages"
 import { isB64url, isRef, type Passkey, type PasskeysReply, type UserVerification, type ReplyFor, type RequestBody } from "../protocol"
 import { frameChain, fromExtensionPage, newToken, sameSiteTop, type FrameTarget } from "./frames"
@@ -64,6 +65,7 @@ interface CreateOptions extends CommonOptions {
   algorithms: number[]
   exclude: string[]
   attachment?: string
+  attestation?: string
 }
 
 /** A page's call, from the moment it arrives until it's answered. */
@@ -158,9 +160,27 @@ export function parseOptions(kind: "get" | "create", raw: unknown): GetOptions |
   // Every algorithm the site lists, or none (the default, ES256 among them).
   const algorithms = Array.isArray(o.algorithms) && o.algorithms.length <= MAX_LISTED && o.algorithms.every((a: unknown) => typeof a === "number") ? (o.algorithms as number[]) : null
   const exclude = ids(o.exclude)
-  return exclude && algorithms && { kind, ...common, user: { id: user.id, name: user.name }, algorithms, exclude, attachment: optional(o.attachment) }
+  return exclude && algorithms && { kind, ...common, user: { id: user.id, name: user.name }, algorithms, exclude, attachment: optional(o.attachment), attestation: optional(o.attestation) }
 }
 
+/** Bounded, canonical base64url and a complete L3 signal dictionary. */
+export function signalOptions(raw: unknown): CredentialSignal | null {
+  if (!raw || typeof raw !== "object") return null
+  const o = raw as Record<string, unknown>
+  if (typeof o.rpId !== "string" || o.rpId.length > 253) return null
+  const encoded = (v: unknown, max: number) => {
+    if (!isB64url(v, max)) return false
+    try { return btoa(atob(v.replace(/-/g, "+").replace(/_/g, "/"))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "") === v } catch { return false }
+  }
+  if (o.kind === "unknown" && encoded(o.credentialId, MAX_CREDENTIAL_ID))
+    return { kind: o.kind, rpId: o.rpId, credentialId: o.credentialId as string }
+  if (!encoded(o.userId, MAX_USER_ID)) return null
+  if (o.kind === "accepted" && Array.isArray(o.allAcceptedCredentialIds) && o.allAcceptedCredentialIds.length <= MAX_LISTED && o.allAcceptedCredentialIds.every(v => encoded(v, MAX_CREDENTIAL_ID)))
+    return { kind: o.kind, rpId: o.rpId, userId: o.userId as string, allAcceptedCredentialIds: o.allAcceptedCredentialIds }
+  if (o.kind === "details" && typeof o.name === "string" && typeof o.displayName === "string" && o.name.length <= MAX_USER_NAME && o.displayName.length <= MAX_USER_NAME)
+    return { kind: o.kind, rpId: o.rpId, userId: o.userId as string, name: o.name, displayName: o.displayName }
+  return null
+}
 export interface PasskeyOptions {
   /** Opens the toolbar popup over the tab while `current` holds. */
   openPopup?: (tabId: number, current: () => boolean) => Promise<void>
@@ -179,6 +199,7 @@ interface Lister {
 }
 
 export class Passkeys {
+  readonly surface = new CeremonySurface((tab, id, choice) => this.choose(tab, id, choice))
   /** Only the guarded provider chain supplies this one-ceremony authority. */
   automatic?: (target: FrameTarget, keys: Passkey[], optional?: boolean) => Promise<{ ref: string; signal: AbortSignal } | null | undefined>
   automaticSession?: (target: FrameTarget) => AbortSignal | undefined
@@ -214,11 +235,30 @@ export class Passkeys {
 
   async handle(message: ToBackground, sender: chrome.runtime.MessageSender): Promise<unknown> {
     switch (message.type) {
+      case "pk:capabilities": {
+        const frame = this.frameOf(sender)
+        if (!("tabId" in frame) || !await this.sameOrigin(frame)) return { ready: false }
+        await this.host.connect().catch(() => {})
+        return { ready: this.host.status.state === "ready" && this.host.capabilities.includes("passkeys") }
+      }
+      case "pk:signal": {
+        const frame = this.frameOf(sender)
+        const signal = signalOptions(message.options)
+        if (!signal) return fail("TypeError", "Invalid credential signal options.")
+        if (!("tabId" in frame) || !await this.sameOrigin(frame) || !rpIdFor(new URL(frame.origin), signal.rpId))
+          return fail("SecurityError", "This relying party ID isn't this site's.")
+        // Resolve after validation, not after vault work: credential presence
+        // must not be observable through success, errors, or response timing.
+        void this.host.send({ type: "passkey-signal", origin: frame.origin, signal }).catch(() => {})
+        return {}
+      }
       case "pk:get":
       case "pk:create":
         return this.request(message.type === "pk:get" ? "get" : "create", sender, message.request, message.options, message.allowed)
       case "pk:cancel":
         return this.cancelFrom(sender, message.request)
+      case "pk:surface-choose":
+        return this.surface.answer(message.token, sender, message.choice)
       case "pk:popup-choose":
         return fromExtensionPage(sender, "popup.html") ? this.choose(message.tabId, String(message.id), message.choice) : { ok: false }
     }
@@ -279,6 +319,7 @@ export class Passkeys {
     // `appid`, `largeBlob`, ...) would get empty results it can't use: the
     // browser's own authenticator answers those.
     if (options.hasUnsupportedExtensions) return FALLBACK
+    if (options.kind === "create" && (options.attestation === "direct" || options.attestation === "enterprise")) return FALLBACK
     const conditional = options.kind === "get" && options.mediation === "conditional"
     p.automaticOptional = conditional
     const automatic = !conditional && this.automaticSession?.(p)
@@ -519,6 +560,8 @@ export class Passkeys {
     return new Promise<PasskeyChoice>((resolve) => {
       p.prompt = prompt
       p.choose = (choice) => {
+        this.surface.end(prompt.id)
+        void chrome.runtime.sendMessage({ type: "pk:changed", tabId: p.tabId }).catch(() => {})
         p.prompt = undefined
         p.choose = undefined
         p.attempt = undefined
@@ -528,7 +571,7 @@ export class Passkeys {
       if (run) p.attempt = (choice) => this.attempt(p, run, choice)
       p.timer = setTimeout(() => this.finish(p, fail("NotAllowedError")), ms)
       this.badge(p.tabId, "1")
-      void this.openPopup(p.tabId, () => p.prompt?.id === prompt.id)
+      void this.surface.open(p, prompt, () => { if (p.prompt?.id === prompt.id) void this.openPopup(p.tabId, () => p.prompt?.id === prompt.id) })
     })
   }
 

@@ -7,7 +7,7 @@
 // adds the TypeScript-only helpers and the checks on what the host sends.
 
 export const NATIVE_HOST = "anomaly.deadbolt.browser"
-export const PROTOCOL = 3
+export const PROTOCOL = 4
 
 /** What a host can say it does, in `hello`. A feature is offered only when the host names it. */
 export const CAPABILITIES = ["list", "fill", "check", "save", "generate", "passkeys", "learn", "learn-files", "forms", "save-form", "unlock-prompt", "open-app", "site-recipe", "card-copy"] as const
@@ -164,6 +164,27 @@ export type PasskeyCancel = {
   request: number
 }
 
+/** Advisory WebAuthn L3 credential reconciliation. No response reveals matches. */
+export type CredentialSignal =
+  | {
+      kind: "unknown"
+      rpId: string
+      credentialId: string
+    }
+  | {
+      kind: "accepted"
+      rpId: string
+      userId: string
+      allAcceptedCredentialIds: string[]
+    }
+  | {
+      kind: "details"
+      rpId: string
+      userId: string
+      name: string
+      displayName: string
+    }
+
 /** A message from the extension, after its `id`. */
 export type RequestBody =
   | { type: "hello" }
@@ -239,6 +260,11 @@ export type RequestBody =
   | { type: "passkey-create" } & PasskeyCreate
   | { type: "passkey-get" } & PasskeyGet
   | { type: "passkey-cancel" } & PasskeyCancel
+  | {
+      type: "passkey-signal"
+      origin: string
+      signal: CredentialSignal
+    }
   | {
       type: "learn"
       session: string
@@ -364,6 +390,7 @@ export type PasskeyAssertion = {
  * it pushes on its own.
  */
 export type Body =
+  | { type: "passkey-signal" }
   | {
       type: "hello"
       protocol: number

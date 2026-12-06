@@ -924,3 +924,17 @@ html:has(.surface.universal) .stage {
   margin: 0 -4px 0 auto;
   color: var(--text-faint);
 }
+
+/* Modal ceremonies use the same guarded frame, with the shared passkey card. */
+body[data-mode="passkey"] .surface { padding: 18px; }
+body[data-mode="passkey"] .passkey-prompt { position: static; width: auto; max-width: none; align-items: stretch; display: flex; flex-direction: column; gap: 14px; max-height: 540px; overflow: auto; }
+body[data-mode="passkey"] h2 { font-size: 16px; line-height: 1.4; margin: 0; }
+body[data-mode="passkey"] .buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+body[data-mode="passkey"] .account { display: flex; align-items: center; gap: 10px; padding: 8px 0; }
+body[data-mode="passkey"] .account-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+body[data-mode="passkey"] .account-sub, body[data-mode="passkey"] .muted { color: var(--muted); }
+body[data-mode="passkey"] .line { display: flex; justify-content: space-between; gap: 12px; overflow-wrap: anywhere; }
+body[data-mode="passkey"] .field { display: flex; flex-direction: column; gap: 6px; }
+body[data-mode="passkey"] input { width: 100%; box-sizing: border-box; background: var(--layer-02); color: var(--text); border: 1px solid var(--border-weak); border-radius: 6px; padding: 10px; }
+body[data-mode="passkey"] .note { display: flex; align-items: center; gap: 6px; color: var(--muted); margin: 0; }
+body[data-mode="passkey"] svg { width: 18px; height: 18px; flex-shrink: 0; }

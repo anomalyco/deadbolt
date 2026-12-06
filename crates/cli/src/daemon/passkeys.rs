@@ -55,6 +55,27 @@ impl Drop for PasskeyPromptGuard<'_> {
     }
 }
 
+/// An assertion proves the credential was usable. Clearing metadata never
+/// removes key material; an RP's advisory rejection is recoverable too.
+pub(super) fn confirm(
+    s: &mut super::Loaded,
+    passkey: &crate::protocol::LoginRef,
+    rp: &str,
+) -> Result<()> {
+    let (_, item) = find(s, passkey, rp)?;
+    if !item.fields.contains_key("unconfirmed") && !item.fields.contains_key("rp-unknown") {
+        return Ok(());
+    }
+    deadbolt_engine::items::set(
+        s,
+        Some(&passkey.vault),
+        std::slice::from_ref(&passkey.item),
+        Vec::new(),
+        None,
+        &["unconfirmed".into(), "rp-unknown".into()],
+    )?;
+    Ok(())
+}
 impl Daemon {
     pub(super) async fn passkey(
         self: Arc<Self>,
@@ -130,10 +151,15 @@ impl Daemon {
                 let reason = format!("sign in to {rp} with a passkey");
                 let verified = self.verify_user(conv, verify, &reason, passphrase).await?;
                 let mut span = telemetry::child("daemon.passkey.sign");
-                let signed = self.with(|s| sign(s, &origin, &rp, &passkey, &challenge, verified));
+                let signed = self.with(|s| {
+                    let signed = sign(s, &origin, &rp, &passkey, &challenge, verified)?;
+                    confirm(s, &passkey, &rp)?;
+                    Ok(signed)
+                });
                 finish(&mut span, &signed);
                 span.end();
                 let signed = signed?;
+                self.sync_now.notify_one();
                 Ok(Reply::PasskeyAssertion {
                     credential_id: signed.credential_id,
                     client_data_json: signed.client_data_json,
@@ -342,6 +368,49 @@ pub(super) mod tests {
             .map(|e| e.code)
     }
 
+    #[test]
+    fn passkey_confirmation_clears_only_advisory_metadata_for_the_same_rp() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = loaded(dir.path());
+        let made = register(&mut s, "https://example.com", None, "alex");
+        assert!(
+            find(&s, &made.passkey, "example.com")
+                .unwrap()
+                .1
+                .fields
+                .contains_key("unconfirmed")
+        );
+        assert!(confirm(&mut s, &made.passkey, "other.com").is_err());
+        deadbolt_engine::items::set(
+            &mut s,
+            Some(&made.passkey.vault),
+            std::slice::from_ref(&made.passkey.item),
+            vec![crate::protocol::FieldInput {
+                name: "rp-unknown".into(),
+                kind: Some("text".into()),
+                value: "1".into(),
+            }],
+            None,
+            &[],
+        )
+        .unwrap();
+        confirm(&mut s, &made.passkey, "example.com").unwrap();
+        let (_, item) = find(&s, &made.passkey, "example.com").unwrap();
+        assert!(!item.fields.contains_key("unconfirmed"));
+        assert!(!item.fields.contains_key("rp-unknown"));
+        assert!(
+            sign(
+                &s,
+                "https://example.com",
+                "example.com",
+                &made.passkey,
+                &challenge(),
+                false
+            )
+            .is_ok()
+        );
+        confirm(&mut s, &made.passkey, "example.com").unwrap();
+    }
     #[test]
     fn a_registered_passkey_signs_for_its_relying_party_only() {
         let dir = tempfile::tempdir().unwrap();

@@ -7,6 +7,9 @@ import type { PasskeyChoice, PasskeyPrompt, PasskeyReply } from "../messages"
 import { h, icon, send } from "./dom"
 
 export interface PasskeyCardHooks {
+  /** In-page ceremonies supply the existing menu's trusted-event/visibility gate. */
+  authorize?: (event: Event) => Promise<boolean>
+  answer?: (choice: PasskeyChoice) => Promise<PasskeyReply | null>
   /** The background took `choice`: the ceremony (Touch ID, the passphrase, or the page) takes it from here. */
   chosen: (choice: PasskeyChoice) => void
   /** The request had already ended: show what's current. */
@@ -22,6 +25,7 @@ export function passkeyCard(prompt: PasskeyPrompt, tabId: number | undefined, ho
   const buttons: HTMLButtonElement[] = []
   /** The default action, which Enter in the passphrase box submits. */
   let primary: HTMLButtonElement | undefined
+  let primaryChoice: PasskeyChoice | undefined
   /** The passphrase, typed here and nowhere else: it's read when a choice goes, and never kept. */
   const passphrase =
     prompt.passphrase && !(prompt.kind === "create" && prompt.registered)
@@ -52,8 +56,9 @@ export function passkeyCard(prompt: PasskeyPrompt, tabId: number | undefined, ho
       passphrase.focus({ preventScroll: true })
     }
   }
-  const choose = async (choice: PasskeyChoice) => {
-    if (tabId === undefined) return
+  const choose = async (choice: PasskeyChoice, event: Event) => {
+    if (hooks.authorize && !await hooks.authorize(event)) return
+    if (tabId === undefined && !hooks.answer) return
     if (passphrase && (choice.action === "save" || choice.action === "use")) {
       if (!passphrase.value) return retry("Enter your passphrase.")
       choice = { ...choice, passphrase: passphrase.value }
@@ -62,7 +67,7 @@ export function passkeyCard(prompt: PasskeyPrompt, tabId: number | undefined, ho
     if (passphrase) passphrase.value = ""
     status.hidden = true
     busy(true)
-    const reply = await send<PasskeyReply>({ type: "pk:popup-choose", tabId, id: prompt.id, choice })
+    const reply = await (hooks.answer ? hooks.answer(choice) : send<PasskeyReply>({ type: "pk:popup-choose", tabId: tabId!, id: prompt.id, choice }))
     if (reply?.ok) return hooks.chosen(choice)
     // A wrong passphrase, or the guess backoff: the prompt is still waiting.
     if (reply?.retry && passphrase) return retry(reply.message ?? "That passphrase didn't work. Try again.")
@@ -72,9 +77,9 @@ export function passkeyCard(prompt: PasskeyPrompt, tabId: number | undefined, ho
   }
   const button = (label: string, choice: PasskeyChoice, isPrimary = false) => {
     const b = h("button", { class: `btn${isPrimary ? " primary" : ""}`, type: "button" }, label)
-    b.addEventListener("click", () => void choose(choice))
+    b.addEventListener("click", (event) => void choose(choice, event))
     buttons.push(b)
-    if (isPrimary) primary = b
+    if (isPrimary) { primary = b; primaryChoice = choice }
     return b
   }
   /** The passphrase box, above the choices it goes with. */
@@ -83,7 +88,7 @@ export function passkeyCard(prompt: PasskeyPrompt, tabId: number | undefined, ho
     passphrase.addEventListener("keydown", (event) => {
       if (event.key !== "Enter") return
       event.preventDefault()
-      primary?.click()
+      if (primary && primaryChoice) void choose(primaryChoice, event)
     })
   }
   const next = prompt.verify ? "Deadbolt asks for Touch ID next." : ""
@@ -132,7 +137,7 @@ export function passkeyCard(prompt: PasskeyPrompt, tabId: number | undefined, ho
       h("div", { class: "buttons" }, other, button("Cancel", { action: "cancel" }), button("Save", { action: "save" }, true)),
     )
   }
-  // The popup puts the card in place after this returns: focus it then.
-  if (passphrase) requestAnimationFrame(() => passphrase.isConnected && passphrase.focus({ preventScroll: true }))
+  // The popup may focus the field; in-page prompts require guarded keyboard entry.
+  if (passphrase && !hooks.authorize) requestAnimationFrame(() => passphrase.isConnected && passphrase.focus({ preventScroll: true }))
   return card
 }

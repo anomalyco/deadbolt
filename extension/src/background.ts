@@ -167,11 +167,13 @@ async function handle(message: ToBackground, sender: chrome.runtime.MessageSende
       return recipes.learned(sender, message.recipe, message.form)
     // The save offer's surface uses the menu's messages with a token of its own (see bg/save.ts).
     case "db:menu-close":
+      if (passkeys.surface.owns(message.token)) return passkeys.surface.closed(message.token, sender, message.dismissed === true)
       if (universal.owns(message.token)) return universal.closed(message.token, sender, message.dismissed === true)
       if (saver.ownsSurface(message.token)) return saver.surfaceClosed(String(message.token), sender)
       if (forms.owns(message.token)) return forms.menuClose(String(message.token), sender)
       return autofill.menuClose(String(message.token), message.dismissed === true, sender)
     case "db:menu-load":
+      if (passkeys.surface.owns(message.token)) return passkeys.surface.load(message.token, sender, String(message.parent))
       if (universal.owns(message.token)) return universal.load(message.token, sender, String(message.parent))
       if (saver.ownsSurface(message.token)) return saver.surfaceLoad(message.token, sender, String(message.parent))
       if (forms.owns(message.token)) return forms.menuLoad(message.token, sender, String(message.parent))
@@ -190,11 +192,13 @@ async function handle(message: ToBackground, sender: chrome.runtime.MessageSende
       if (universal.owns(message.token)) return universal.provider(message.token, String(message.ref), sender)
       return autofill.menuSignIn(message.token, String(message.ref), sender)
     case "db:menu-dismiss":
+      if (passkeys.surface.owns(message.token)) return passkeys.surface.answer(message.token, sender, { action: "cancel" })
       if (universal.owns(message.token)) return universal.dismiss(message.token, sender)
       if (saver.ownsSurface(message.token)) return saver.surfaceDismiss(message.token, sender)
       if (forms.owns(message.token)) return forms.menuDismiss(message.token, sender)
       return autofill.menuDismiss(message.token, sender)
     case "db:menu-resize":
+      if (passkeys.surface.owns(message.token)) return passkeys.surface.resize(message.token, sender, Number(message.height))
       if (universal.owns(message.token)) return universal.resize(message.token, sender, Number(message.height), message.width, message.mode)
       if (saver.ownsSurface(message.token)) return saver.surfaceResize(message.token, sender, Number(message.height), message.width, message.mode)
       if (forms.owns(message.token)) return forms.menuResize(message.token, Number(message.height), sender, message.width, message.mode)

@@ -235,6 +235,7 @@ function show(el: HTMLElement) {
  * MAX_RAISES the page is fighting for the top, and the menu closes.
  */
 function raise() {
+  if (mode === "passkey") return closeMenu()
   if (!host || closing) return
   // Checked again next frame, resting or not.
   coveredAt = -Infinity
@@ -246,6 +247,11 @@ function raise() {
 
 /** Where the surface goes in its mode, in the viewport. */
 function targetRect(): Rect | null {
+  if (mode === "passkey" && !closing) {
+    const width = Math.min(wanted.width || 400, innerWidth - 2 * MENU_MARGIN)
+    if (width < 320 || (wanted.height || 280) + 80 > innerHeight) return null
+    return { left: (innerWidth - width) / 2, top: Math.max(MENU_MARGIN, Math.min(64, innerHeight / 10)), width, height: wanted.height || 280 }
+  }
   // A surface on its way out holds the box it had, mid-fold or not (see leave).
   if (closing) return lastTarget
   // The corner offer's fold holds still where it is.
@@ -314,6 +320,7 @@ function retarget(duration: number) {
 }
 
 function position() {
+  if (mode === "passkey" && (document.hidden || document.fullscreenElement || document.querySelector("dialog:modal"))) return closeMenu()
   if (!host) return
   // A pill's field re-rendered by the page as it filled: the pill moves to the box now in its place.
   if (anchor instanceof HTMLInputElement && !anchor.isConnected && mode === "pill" && anchorOwner) anchor = successor({ el: anchor, owner: anchorOwner }) ?? anchor
@@ -1039,8 +1046,15 @@ function onPointerDown(event: PointerEvent) {
 }
 
 function onKeyDown(event: KeyboardEvent) {
+  if (mode === "passkey" && event.isTrusted && event.key === "ArrowDown" && frame) {
+    event.preventDefault()
+    port?.postMessage({ type: "db:menu-enter" })
+    frame.focus({ preventScroll: true })
+    return
+  }
   if (!event.isTrusted) return
   // It goes as it came, in place: clicks pass straight through to the page meanwhile (see position).
+  if (host && !closing && mode === "passkey" && event.isTrusted && event.key === "Escape") return closeMenu(false, true)
   if (host && !closing && mode === "signin" && event.key === "Escape") return leave(false, true)
   lastGestureAt = Date.now()
   lastPointer = null
@@ -1298,6 +1312,14 @@ export function initMenu(page: PageState) {
       case "db:resize-menu":
         if (message.token === token) resize(message.height, message.width, message.mode)
         return void respond(true)
+      case "db:passkey-surface": {
+        if (!isTop || innerWidth < 340 || innerHeight < 360 || document.hidden || document.fullscreenElement || document.querySelector("dialog:modal")) return void respond(false)
+        const t = String(message.token)
+        openMenu(null, t, 0, "passkey")
+        if (token !== t) return void respond(false)
+        saveTimers = [setTimeout(() => token === t && wanted.height === 0 && closeMenu(), SAVE_LOAD_MS)]
+        return void respond(true)
+      }
       case "db:surface":
         return void respond(openSaveSurface(String(message.token)))
       case "db:signin-offer":

@@ -7,9 +7,9 @@ use serde_json::Value;
 
 use super::{
     ATTACHMENT, BAD_CVV, BAD_EMAIL, BAD_EXPIRY, BAD_OTP, BANK_ACCOUNT, Builder, DRIVERS_LICENSE,
-    Imported, LINKED_FIELD, NEVER_URI, NO_NUMBER, NO_PRIVATE_KEY, PASSKEYS, PASSPORT,
-    PASSWORD_HISTORY, Summary, TRASHED, UNKNOWN_TYPE, array, field_name, item_name, month, number,
-    scalar, tags, text,
+    Imported, LINKED_FIELD, NEVER_URI, NO_NUMBER, NO_PRIVATE_KEY, PASSPORT, PASSWORD_HISTORY,
+    Summary, TRASHED, UNKNOWN_TYPE, array, field_name, item_name, month, number, scalar, tags,
+    text,
 };
 use crate::protocol::ImportSource;
 
@@ -64,9 +64,6 @@ fn login(item: &Value, summary: &mut Summary) -> Option<Imported> {
             .filter_map(|u| text(u, "uri")),
         summary,
     );
-    if !array(login, "fido2Credentials").is_empty() {
-        summary.drop_some(PASSKEYS, 1);
-    }
     b.custom_fields(item, summary);
     let mut mapped = b.finish("login", item_name(text(item, "name")), summary)?;
     if mapped.fields.contains_key("password") {
@@ -78,6 +75,85 @@ fn login(item: &Value, summary: &mut Summary) -> Option<Imported> {
     Some(mapped)
 }
 
+/// Bitwarden exports UUID credential IDs or `b64.`-prefixed base64url.
+fn credential_id(raw: &str) -> Option<String> {
+    use deadbolt_core::webauthn::{b64, unb64};
+    if let Some(encoded) = raw.strip_prefix("b64.") {
+        let bytes = unb64(encoded).ok()?;
+        return (!bytes.is_empty() && bytes.len() <= 1023).then(|| b64(&bytes));
+    }
+    if raw.len() == 36 && [8, 13, 18, 23].iter().all(|&i| raw.as_bytes()[i] == b'-') {
+        let hex = raw.replace('-', "");
+        if hex.len() != 32 || !hex.is_ascii() {
+            return None;
+        }
+        let bytes = (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).ok())
+            .collect::<Option<Vec<_>>>()?;
+        return (bytes.len() == 16).then(|| b64(&bytes));
+    }
+    let bytes = unb64(raw).ok()?;
+    (!bytes.is_empty() && bytes.len() <= 1023).then(|| b64(&bytes))
+}
+
+fn passkey(item: &Value, key: &Value, summary: &mut Summary) -> Option<Imported> {
+    use deadbolt_core::{passkeys::user_text, webauthn};
+    use zeroize::Zeroizing;
+
+    const UNSUPPORTED: super::Reason = (
+        "passkey with an unsupported algorithm (requires ECDSA P-256)",
+        "passkeys with an unsupported algorithm (requires ECDSA P-256)",
+    );
+    const INVALID: super::Reason = (
+        "invalid or incomplete passkey",
+        "invalid or incomplete passkeys",
+    );
+    if text(key, "keyType").as_deref() != Some("public-key")
+        || text(key, "keyAlgorithm").as_deref() != Some("ECDSA")
+        || text(key, "keyCurve").as_deref() != Some("P-256")
+    {
+        summary.drop_some(UNSUPPORTED, 1);
+        return None;
+    }
+    let parse = || -> Option<Builder> {
+        let rp = deadbolt_core::site::valid_rp_id(&text(key, "rpId")?).ok()?;
+        let credential = credential_id(&text(key, "credentialId")?)?;
+        let handle = text(key, "userHandle")?;
+        let handle = webauthn::b64(&webauthn::user_handle(&handle).ok()?);
+        let encoded = Zeroizing::new(text(key, "keyValue")?);
+        let der = Zeroizing::new(webauthn::unb64(&encoded).ok()?);
+        webauthn::attest(&rp, &webauthn::unb64(&credential).ok()?, &der, false).ok()?;
+        let mut b = Builder::new("passkey");
+        for (field, value) in [
+            ("rp-id", rp),
+            ("credential-id", credential),
+            ("user-handle", handle),
+            ("private-key", encoded.to_string()),
+        ] {
+            if !b.known(field, Some(value)) {
+                return None;
+            }
+        }
+        b.known("username", text(key, "userName").map(|s| user_text(&s)));
+        b.known(
+            "display-name",
+            text(key, "userDisplayName").map(|s| user_text(&s)),
+        );
+        b.known(
+            "created",
+            text(key, "creationDate")
+                .and_then(|s| s.get(..10).map(str::to_owned))
+                .filter(|s| deadbolt_core::item::valid_date(s)),
+        );
+        Some(b)
+    };
+    let Some(b) = parse() else {
+        summary.drop_some(INVALID, 1);
+        return None;
+    };
+    b.finish("passkey", item_name(text(item, "name")), summary)
+}
 fn card(item: &Value, summary: &mut Summary) -> Option<Imported> {
     let card = item.get("card").unwrap_or(&Value::Null);
     let mut b = Builder::new("card");
@@ -201,22 +277,34 @@ pub fn export(export: &Value) -> Result<(Vec<Imported>, Summary)> {
                 continue;
             }
         };
-        let Some(mut mapped) = mapped else {
-            continue;
-        };
-        mapped.favorite = item.get("favorite").and_then(Value::as_bool) == Some(true);
-        let folder_tag = text(item, "folderId").and_then(|id| folders.get(&id).cloned());
-        let collection_tags = array(item, "collectionIds")
-            .iter()
-            .filter_map(scalar)
-            .filter_map(|id| collections.get(&id).cloned());
-        mapped.tags = tags::collect(folder_tag.into_iter().chain(collection_tags));
-        summary.drop_some(ATTACHMENT, array(item, "attachments").len());
-        if !array(item, "passwordHistory").is_empty() {
-            summary.drop_some(PASSWORD_HISTORY, 1);
+        let mut mapped_items: Vec<_> = mapped.into_iter().collect();
+        if number(item, "type") == Some(1) {
+            for key in array(
+                item.get("login").unwrap_or(&Value::Null),
+                "fido2Credentials",
+            ) {
+                if let Some(key) = passkey(item, key, &mut summary) {
+                    mapped_items.push(key);
+                }
+            }
         }
-        summary.add(&mapped);
-        out.push(mapped);
+        if !mapped_items.is_empty() {
+            summary.drop_some(ATTACHMENT, array(item, "attachments").len());
+            if !array(item, "passwordHistory").is_empty() {
+                summary.drop_some(PASSWORD_HISTORY, 1);
+            }
+        }
+        for mut mapped in mapped_items {
+            mapped.favorite = item.get("favorite").and_then(Value::as_bool) == Some(true);
+            let folder_tag = text(item, "folderId").and_then(|id| folders.get(&id).cloned());
+            let collection_tags = array(item, "collectionIds")
+                .iter()
+                .filter_map(scalar)
+                .filter_map(|id| collections.get(&id).cloned());
+            mapped.tags = tags::collect(folder_tag.into_iter().chain(collection_tags));
+            summary.add(&mapped);
+            out.push(mapped);
+        }
     }
     Ok((out, summary))
 }
@@ -227,6 +315,54 @@ mod tests {
     use crate::import::tests::{fields, lines};
     use crate::import::{ImportReport, parse};
 
+    #[test]
+    fn imports_valid_passkeys_and_counts_rejected_keys() {
+        use deadbolt_core::webauthn;
+        let generated = webauthn::generate().unwrap();
+        let valid = serde_json::json!({
+            "keyType": "public-key", "keyAlgorithm": "ECDSA", "keyCurve": "P-256",
+            "credentialId": format!("b64.{}", webauthn::b64(&generated.credential_id)),
+            "rpId": "example.com", "userHandle": webauthn::b64(b"alex"),
+            "userName": "alex", "userDisplayName": "Alex", "creationDate": "2025-01-02T00:00:00.000Z",
+            "keyValue": webauthn::b64(&generated.private_key)
+        });
+        let mut unsupported = valid.clone();
+        unsupported["keyAlgorithm"] = "RSA".into();
+        let mut invalid = valid.clone();
+        invalid["keyValue"] = "bm90IGEga2V5".into();
+        let export = serde_json::json!({"encrypted": false, "items": [{
+            "type": 1, "name": "Example", "login": {
+                "username": "alex", "fido2Credentials": [valid, unsupported, invalid]
+            }
+        }]});
+        let (items, report) = bitwarden(&export.to_string()).unwrap();
+        let key = items.iter().find(|i| i.kind == "passkey").unwrap();
+        assert_eq!(key.fields["rp-id"].value.as_str(), "example.com");
+        assert_eq!(
+            key.fields["credential-id"].value.as_str(),
+            webauthn::b64(&generated.credential_id)
+        );
+        assert_eq!(key.fields["private-key"].kind, FieldType::Secret);
+        assert_eq!(key.fields["created"].value.as_str(), "2025-01-02");
+        assert_eq!(key.fields["display-name"].value.as_str(), "Alex");
+        let warnings = lines(&report).join("\n");
+        assert!(warnings.contains("unsupported algorithm"));
+        assert!(warnings.contains("invalid or incomplete passkey"));
+        // The original login is still available.
+        assert_eq!(items.iter().filter(|i| i.kind == "login").count(), 1);
+    }
+
+    #[test]
+    fn bitwarden_credential_id_encodings_are_canonical() {
+        assert_eq!(
+            credential_id("00010203-0405-0607-0809-0a0b0c0d0e0f"),
+            Some(deadbolt_core::webauthn::b64(&(0u8..16).collect::<Vec<_>>()))
+        );
+        assert_eq!(credential_id("b64.YWJj"), Some("YWJj".into()));
+        assert_eq!(credential_id("b64.!"), None);
+        assert_eq!(credential_id("-0010203-0405-0607-0809-0a0b0c0d0e0f"), None);
+        assert_eq!(credential_id(""), None);
+    }
     fn bitwarden(text: &str) -> Result<(Vec<Imported>, ImportReport)> {
         let (items, report) = parse(text)?;
         assert_eq!(report.source, ImportSource::Bitwarden);

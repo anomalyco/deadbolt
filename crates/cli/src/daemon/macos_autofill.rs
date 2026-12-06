@@ -530,6 +530,7 @@ impl Daemon {
                     let signed =
                         shared_passkeys::sign_hash(&item, &rp, &client_data_hash, verified)
                             .map_err(map_passkey_error)?;
+                    passkeys::confirm(s, &passkey, &rp)?;
                     Ok((signed, identities_hash(s)))
                 })?;
                 Ok(Reply::AutofillPasskeyAssertion {

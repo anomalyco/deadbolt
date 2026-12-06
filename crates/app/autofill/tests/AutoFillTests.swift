@@ -55,6 +55,9 @@ private final class RecordingCompleter: ExtensionContextCompleting {
         }
     }
 
+    var deliveredCredentials: [AutofillReply] = []
+    func completeCredential(_ reply: AutofillReply, rpId: String) { deliveredCredentials.append(reply) }
+
     func completeExtensionConfiguration() {
         configurationCompletedCount += 1
         wakeAll()
@@ -101,8 +104,8 @@ private actor MockIdentityStore: IdentityStoreProviding {
         enabled
     }
 
-    func replacePasswordIdentities(_ identities: [PasswordIdentity]) async throws {
-        replacedBatches.append(identities)
+    func replaceIdentities(_ snapshot: AutofillIdentitiesReply) async throws {
+        replacedBatches.append(snapshot.passwords)
     }
 
     func removeAllIdentities() async throws {
@@ -779,6 +782,65 @@ private func testLiveLockedDaemon(
     )
 }
 
+
+private struct CredentialMockClient: AutofillDaemonClient {
+    let expected: AutofillCommand
+    let reply: AutofillReply
+    let locked: Bool
+    func send(_ command: AutofillCommand, timeout: TimeInterval, handle: CallHandle?) async throws -> AutofillReply {
+        if case .autofillStatus = command {
+            return .autofillStatus(AutofillStatusReply(initialized: true, unlocked: true, touchIdReady: false))
+        }
+        try check(command == expected, "credential request changed at the Swift boundary")
+        if locked { throw DaemonCallError.daemonError(code: .locked, message: "locked") }
+        return reply
+    }
+}
+
+@MainActor
+private func testPasskeysAndOTP() async throws {
+    let ref = LoginRef(vault: String(repeating: "a", count: 64), item: String(repeating: "b", count: 32))
+    let bytes = Data([0, 1, 254, 255])
+    try check(Data(base64URL: bytes.base64URL) == bytes)
+    try check(Data(base64URL: "AB") == nil, "non-canonical base64url is refused")
+    try check(Data(base64URL: "YQ==") == nil, "padding is not canonical")
+    let hash = Data(repeating: 1, count: 32).base64URL
+    let assertion = AutofillReply.autofillPasskeyAssertion(AutofillPasskeyAssertionReply(
+        credentialId: "Y3JlZA", clientDataHash: hash, authenticatorData: "YQ",
+        signature: "YQ", userHandle: "dXNlcg", verified: true, identitiesHash: "h"))
+    let get = AutofillCommand.autofillPasskeyGet(rpId: "example.com", passkey: ref,
+        clientDataHash: hash, verify: .required, interactive: false)
+    let completer = RecordingCompleter()
+    await AutoFillControllerModel.performSilentCredential(get, rpId: "example.com",
+        client: CredentialMockClient(expected: get, reply: assertion, locked: false), completer: completer)
+    try check(completer.deliveredCredentials == [assertion])
+    await AutoFillControllerModel.performSilentCredential(get, rpId: "example.com",
+        client: CredentialMockClient(expected: get, reply: assertion, locked: true), completer: completer)
+    try check(completer.cancelledCodes.last == .userInteractionRequired)
+
+    let create = AutofillCommand.autofillPasskeyCreate(rpId: "example.com", clientDataHash: hash,
+        userId: "dXNlcg", userName: "alex", userDisplayName: "Alex", exclude: ["b2xk"],
+        verify: .required, interactive: true)
+    let made = AutofillReply.autofillPasskeyCreated(AutofillPasskeyCreatedReply(
+        passkey: ref, credentialId: "Y3JlZA", clientDataHash: hash,
+        attestationObject: "YQ", authenticatorData: "YQ", publicKey: "YQ",
+        verified: true, identitiesHash: "h"))
+    let model = AutoFillControllerModel(
+        client: CredentialMockClient(expected: create, reply: made, locked: false),
+        launcher: NoopLauncher(), identitySyncer: nil, completer: completer)
+    model.beginCredential(create, rpId: "example.com")
+    try await waitUntil("passkey registration") { completer.deliveredCredentials.count == 2 }
+    try check(completer.deliveredCredentials.last == made)
+
+    let otp = AutofillCommand.autofillFill(
+        service: AutofillService(identifier: "example.com", kind: .domain),
+        login: ref, want: [.totp], interactive: false)
+    let filled = AutofillReply.autofillFill(AutofillFillReply(
+        values: SiteValues(username: nil, password: nil, totp: "123456"), identitiesHash: "h"))
+    await AutoFillControllerModel.performSilentCredential(otp, rpId: "example.com",
+        client: CredentialMockClient(expected: otp, reply: filled, locked: false), completer: completer)
+    try check(completer.deliveredCredentials.last == filled)
+}
 @main
 struct AutoFillTestRunner {
     static func main() async {
@@ -820,6 +882,7 @@ struct AutoFillTestRunner {
             }
 
             try await testUnitAndWire()
+            try await testPasskeysAndOTP()
             try await testSilentFillDefersIndexing()
             try testSocketCancellation()
             try await renderSnapshots(outputDir: snapDir)

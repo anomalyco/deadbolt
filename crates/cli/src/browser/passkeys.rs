@@ -3,6 +3,9 @@
 //! requests and answers when done; `passkey-cancel` (the page navigated or
 //! aborted) stops it, which hangs up on the daemon and dismisses the prompt.
 
+use deadbolt_core::passkeys::user_text;
+use deadbolt_proto::{browser::CredentialSignal, daemon::FieldInput};
+
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -92,6 +95,174 @@ pub async fn list(paths: &Paths, list: PasskeyList) -> Result<Body, Refusal> {
         can_verify_passphrase,
         passkeys: passkeys.into_iter().map(Into::into).collect(),
     }))
+}
+
+/// Signals are advisory. Keep rejected credentials, including previously used
+/// ones, and mark them for inspection instead of deleting on a site's say-so.
+pub async fn signal(
+    paths: &Paths,
+    origin: &str,
+    signal: deadbolt_proto::browser::CredentialSignal,
+) -> Result<Body, Refusal> {
+    use deadbolt_core::webauthn;
+    let rp = match &signal {
+        CredentialSignal::Unknown {
+            rp_id,
+            credential_id,
+        } => {
+            at_most("credentialId", credential_id, MAX_CREDENTIAL_ID)?;
+            webauthn::unb64(credential_id).map_err(|_| Refusal::bad("invalid credentialId"))?;
+            rp_id
+        }
+        CredentialSignal::Accepted {
+            rp_id,
+            user_id,
+            all_accepted_credential_ids,
+        } => {
+            webauthn::user_handle(user_id).map_err(|_| Refusal::bad("invalid userId"))?;
+            if all_accepted_credential_ids.len() > MAX_EXCLUDE {
+                return Err(Refusal::bad("too many accepted credentials"));
+            }
+            for id in all_accepted_credential_ids {
+                at_most("credentialId", id, MAX_CREDENTIAL_ID)?;
+                webauthn::unb64(id).map_err(|_| Refusal::bad("invalid credentialId"))?;
+            }
+            rp_id
+        }
+        CredentialSignal::Details {
+            rp_id,
+            user_id,
+            name,
+            display_name,
+        } => {
+            webauthn::user_handle(user_id).map_err(|_| Refusal::bad("invalid userId"))?;
+            if name.len() > MAX_USER_NAME * 4 || display_name.len() > MAX_USER_NAME * 4 {
+                return Err(Refusal::bad("user details are too long"));
+            }
+            rp_id
+        }
+    };
+    check_page(origin, Some(rp))?;
+    let rp = deadbolt_core::passkeys::rp_id(origin, Some(rp))
+        .map_err(|_| Refusal::bad("this relying party ID isn't this site's"))?;
+    let Reply::Passkeys { passkeys, .. } = call(
+        paths,
+        Command::PasskeyList {
+            origin: origin.into(),
+            rp_id: Some(rp.clone()),
+        },
+    )
+    .await?
+    else {
+        return Err(unexpected("passkey-list"));
+    };
+    for key in passkeys {
+        if let CredentialSignal::Unknown { credential_id, .. } = &signal
+            && &key.credential_id != credential_id
+        {
+            continue;
+        }
+        let target = key.passkey;
+        let Reply::Item { item } = call(
+            paths,
+            Command::ItemGet {
+                vault: Some(target.vault.clone()),
+                query: vec![target.item.clone()],
+                otp: false,
+                ssh_private: false,
+                files: Vec::new(),
+                deleted: false,
+            },
+        )
+        .await?
+        else {
+            return Err(unexpected("item-get"));
+        };
+        let value = |name: &str| {
+            item.fields
+                .iter()
+                .find(|f| f.name == name)
+                .map(|f| f.value.as_str())
+        };
+        // Re-read the identity before writing any metadata.
+        if item.kind != "passkey"
+            || value("rp-id") != Some(rp.as_str())
+            || value("credential-id") != Some(key.credential_id.as_str())
+        {
+            continue;
+        }
+        let Some((fields, unset)) =
+            signal_fields(&signal, &key.credential_id, value("user-handle"))
+        else {
+            continue;
+        };
+        // Existing item mutation protocol: no new daemon wire command.
+        call(
+            paths,
+            Command::ItemSet {
+                vault: Some(target.vault),
+                query: vec![target.item],
+                fields,
+                name: None,
+                unset,
+                favorite: None,
+                add_tags: Vec::new(),
+                remove_tags: Vec::new(),
+            },
+        )
+        .await?;
+    }
+    Ok(Body::PasskeySignal)
+}
+
+/// Advisory reconciliation never returns a delete or key-material update.
+fn signal_fields(
+    signal: &CredentialSignal,
+    credential_id: &str,
+    user_handle: Option<&str>,
+) -> Option<(Vec<FieldInput>, Vec<String>)> {
+    let mut fields = Vec::new();
+    let mut unset = Vec::new();
+    let mut set = |name: &str, value: String| {
+        fields.push(FieldInput {
+            name: name.into(),
+            kind: Some("text".into()),
+            value,
+        })
+    };
+    match signal {
+        CredentialSignal::Unknown { .. } => set("rp-unknown", "1".into()),
+        CredentialSignal::Accepted {
+            user_id,
+            all_accepted_credential_ids,
+            ..
+        } => {
+            if user_handle != Some(user_id.as_str()) {
+                return None;
+            }
+            if all_accepted_credential_ids
+                .iter()
+                .any(|id| id == credential_id)
+            {
+                unset.extend(["unconfirmed".into(), "rp-unknown".into()]);
+            } else {
+                set("rp-unknown", "1".into());
+            }
+        }
+        CredentialSignal::Details {
+            user_id,
+            name,
+            display_name,
+            ..
+        } => {
+            if user_handle != Some(user_id.as_str()) {
+                return None;
+            }
+            set("username", user_text(name));
+            set("display-name", user_text(display_name));
+        }
+    }
+    Some((fields, unset))
 }
 
 pub fn create_command(create: PasskeyCreate) -> Result<Command, Refusal> {
@@ -273,6 +444,43 @@ mod tests {
 
     fn create(json: Value) -> Result<Command, Refusal> {
         create_command(serde_json::from_value(json).unwrap())
+    }
+
+    #[test]
+    fn passkey_signals_are_account_bound_and_never_delete_keys() {
+        let accepted = CredentialSignal::Accepted {
+            rp_id: "example.com".into(),
+            user_id: "dXNlcg".into(),
+            all_accepted_credential_ids: vec!["Y3JlZA".into()],
+        };
+        assert!(signal_fields(&accepted, "Y3JlZA", Some("b3RoZXI")).is_none());
+        let (fields, unset) = signal_fields(&accepted, "Y3JlZA", Some("dXNlcg")).unwrap();
+        assert!(fields.is_empty());
+        assert_eq!(unset, ["unconfirmed", "rp-unknown"]);
+        let (fields, unset) = signal_fields(&accepted, "b3RoZXI", Some("dXNlcg")).unwrap();
+        assert_eq!(fields.len(), 1);
+        assert_eq!(fields[0].name, "rp-unknown");
+        assert!(unset.is_empty());
+        let unknown = CredentialSignal::Unknown {
+            rp_id: "example.com".into(),
+            credential_id: "Y3JlZA".into(),
+        };
+        let (fields, unset) = signal_fields(&unknown, "Y3JlZA", None).unwrap();
+        assert_eq!(fields[0].name, "rp-unknown");
+        assert!(unset.is_empty());
+        let details = CredentialSignal::Details {
+            rp_id: "example.com".into(),
+            user_id: "dXNlcg".into(),
+            name: "Alex".into(),
+            display_name: "Alex Example".into(),
+        };
+        assert!(signal_fields(&details, "Y3JlZA", Some("b3RoZXI")).is_none());
+        let (fields, unset) = signal_fields(&details, "Y3JlZA", Some("dXNlcg")).unwrap();
+        assert_eq!(
+            fields.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(),
+            ["username", "display-name"]
+        );
+        assert!(unset.is_empty());
     }
 
     #[test]

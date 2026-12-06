@@ -11,6 +11,8 @@
 // dwell (see ui/dom.ts) before it does anything.
 
 
+import { passkeyCard } from "./ui/passkey"
+import type { PasskeyReply } from "./messages"
 import type { FieldRole, MenuLoadReply, MenuRefresh, PickReply, SignInReply, Status, StatusChanged, SurfaceMode, UnlockReply } from "./messages"
 import { provider as providerOf } from "./signin"
 import type { Account } from "./protocol"
@@ -689,7 +691,7 @@ addEventListener("pointerdown", (e) => {
 // box changes width): the field moves at the very press, the menu with it,
 // and the move cancels the pick (see Dwell). Tab and the user's ↓ in the
 // field still bring focus in.
-addEventListener("mousedown", (e) => void (e.isTrusted && e.preventDefault()), true)
+addEventListener("mousedown", (e) => void (e.isTrusted && mode !== "passkey" && e.preventDefault()), true)
 addEventListener("focus", (e) => {
   if (e.target !== window) return
   if (e.isTrusted) entry.focused(performance.now())
@@ -698,6 +700,7 @@ addEventListener("focus", (e) => {
   // focus in (see the mousedown handler above).
   setTimeout(() => {
     if (document.hasFocus() && document.activeElement === document.body && rowsEl.getAttribute("role") === "listbox" && mode === "accounts") rowsEl.focus({ preventScroll: true })
+    else if (document.hasFocus() && mode === "passkey" && entry.entered) surface.querySelector<HTMLElement>("button")?.focus({ preventScroll: true })
   }, 0)
 })
 addEventListener("blur", (e) => void (e.target === window && entry.blurred()))
@@ -707,6 +710,7 @@ document.addEventListener("keydown", (e) => {
     pressedAt = e.timeStamp
     pressedScale = scaleMatches()
   }
+  if (mode === "passkey" && e.key !== "Escape") return
   if (e.key === "Escape") {
     e.preventDefault()
     return void send({ type: "db:menu-dismiss", token })
@@ -744,6 +748,22 @@ function show(reply: MenuLoadReply) {
   clearTimeout(unlisting)
   universalExpanded = false
   surface.classList.remove("expanded")
+  if (reply.kind === "passkey") {
+    mode = "passkey"
+    document.body.dataset.mode = mode
+    foot.hidden = true
+    surface.replaceChildren(passkeyCard(reply.prompt, undefined, {
+      authorize: async (event) => {
+        if (!event.isTrusted || (event instanceof KeyboardEvent || (event instanceof MouseEvent && event.detail === 0)) && !entry.entered) return false
+        if (event instanceof KeyboardEvent) { pressedAt = event.timeStamp; pressedScale = scaleMatches() }
+        return confirmScale(pressedAt)
+      },
+      answer: (choice) => send<PasskeyReply>({ type: "pk:surface-choose", token, choice }),
+      chosen: () => done(),
+      ended: () => done(),
+    }))
+    return
+  }
   if (reply.kind === "offer") return showOffer(reply)
   if (reply.kind === "notice") return showNotice(reply)
   if (mode !== "accounts") return

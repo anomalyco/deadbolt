@@ -32,6 +32,10 @@
             <true/>
             <key>ASCredentialProviderExtensionCapabilities</key>
             <dict>
+                <key>ProvidesPasskeys</key>
+                <true/>
+                <key>ProvidesOneTimeCodes</key>
+                <true/>
                 <key>ProvidesPasswords</key>
                 <true/>
             </dict>

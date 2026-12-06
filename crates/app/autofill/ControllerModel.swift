@@ -11,6 +11,7 @@ public protocol ExtensionContextCompleting: AnyObject {
         password: String,
         beforeCompletion: (@Sendable () async -> Void)?
     )
+    func completeCredential(_ reply: AutofillReply, rpId: String)
     func completeExtensionConfiguration()
     func cancelRequest(code: ASExtensionError.Code)
 }
@@ -45,6 +46,7 @@ public final class AutoFillControllerModel {
         )
         case picker(services: [AutofillService])
         case configuration
+        case credential(command: AutofillCommand, rpId: String)
     }
 
     private let client: any AutofillDaemonClient
@@ -64,6 +66,10 @@ public final class AutoFillControllerModel {
     public private(set) var unassociated: Bool = false
     public private(set) var filling: Bool = false
     public private(set) var pickerError: String?
+
+    public private(set) var passkeyRequest: PasskeyRequest?
+    public private(set) var forOTP = false
+    private var pickerPasskeys: [LoginRef: SitePasskey] = [:]
 
     private var touchIdReady = false
     private var touchIdReset = false
@@ -94,6 +100,11 @@ public final class AutoFillControllerModel {
 
     public var hasMultipleVaults: Bool {
         Set(allLogins.map(\.vault)).count > 1
+    }
+
+    public var selectedIsPasskey: Bool {
+        guard let selectedLogin else { return false }
+        return passkeyRequest != nil && pickerPasskeys[selectedLogin.login] != nil
     }
 
     public var selectedLogin: SiteLogin? {
@@ -183,7 +194,9 @@ public final class AutoFillControllerModel {
         }
     }
 
-    public func beginCredentialList(services: [AutofillService]) {
+    public func beginCredentialList(services: [AutofillService], passkey: PasskeyRequest? = nil, forOTP: Bool = false) {
+        self.passkeyRequest = passkey
+        self.forOTP = forOTP
         cancelInFlightWork()
         finished = false
         mode = .picker(services: services)
@@ -216,6 +229,57 @@ public final class AutoFillControllerModel {
         }
     }
 
+    /// The system already selected this credential (or asked to register it).
+    public func beginCredential(_ command: AutofillCommand, rpId: String) {
+        cancelInFlightWork()
+        finished = false
+        mode = .credential(command: command, rpId: rpId)
+        contextLabel = rpId
+        setScreen(.connecting("Connecting to Deadbolt…"))
+        runTask { [weak self] in
+            guard let self, let status = await self.connectAndFetchStatus() else { return }
+            self.touchIdReady = status.touchIdReady
+            self.touchIdReset = status.touchIdReset
+            if !status.initialized { self.setScreen(.notInitialized); return }
+            if status.unlocked || status.touchIdReady {
+                await self.executeCredential(command, rpId: rpId)
+            } else {
+                self.refreshLockedScreen()
+            }
+        }
+    }
+
+    private func executeCredential(_ command: AutofillCommand, rpId: String) async {
+        do {
+            let reply = try await callDaemon(command, timeout: Self.interactiveTimeout)
+            guard !Task.isCancelled, !finished else { return }
+            if let syncer = identitySyncer {
+                _ = await syncer.syncIfNeeded(client: client)
+            }
+            guard !Task.isCancelled, !finished else { return }
+            finished = true
+            completer?.completeCredential(reply, rpId: rpId)
+        } catch let err as DaemonCallError {
+            if err.isLocalCancelled { return }
+            setScreen(.failed(err.userFacingUnlockMessage))
+        } catch {
+            setScreen(.failed("Could not provide this credential."))
+        }
+    }
+
+    public static func performSilentCredential(
+        _ command: AutofillCommand, rpId: String,
+        client: any AutofillDaemonClient, completer: any ExtensionContextCompleting
+    ) async {
+        do {
+            let reply = try await client.send(command, timeout: silentTimeout, handle: nil)
+            completer.completeCredential(reply, rpId: rpId)
+        } catch let err as DaemonCallError {
+            completer.cancelRequest(code: err.extensionErrorCodeForSilentRequest)
+        } catch {
+            completer.cancelRequest(code: .failed)
+        }
+    }
     // MARK: - User actions
 
     public func cancelByUser() {
@@ -245,8 +309,10 @@ public final class AutoFillControllerModel {
                 fallbackUsername: fallbackUsername,
                 service: service
             )
+        case let .credential(command, rpId):
+            beginCredential(command, rpId: rpId)
         case let .picker(services):
-            beginCredentialList(services: services)
+            beginCredentialList(services: services, passkey: passkeyRequest, forOTP: forOTP)
         case .configuration:
             beginExtensionConfiguration()
         }
@@ -528,6 +594,8 @@ public final class AutoFillControllerModel {
                 fallbackUsername: fallbackUsername,
                 service: service
             )
+        case let .credential(command, rpId):
+            await executeCredential(command, rpId: rpId)
         case let .picker(services):
             if let pending = pendingPickerFill {
                 pendingPickerFill = nil
@@ -557,14 +625,19 @@ public final class AutoFillControllerModel {
     private func loadPickerItems(services: [AutofillService]) async {
         do {
             let reply = try await callDaemon(
-                .autofillList(services: services),
+                .autofillList(services: services, rpId: passkeyRequest?.rpId,
+                    allowedCredentials: passkeyRequest?.allowed ?? [], forOtp: forOTP),
                 timeout: Self.statusTimeout
             )
             guard case let .autofillList(list) = reply else {
                 setScreen(.failed("Unexpected response from Deadbolt."))
                 return
             }
-            allLogins = list.logins
+            pickerPasskeys = Dictionary(uniqueKeysWithValues: list.passkeys.map { ($0.passkey, $0) })
+            allLogins = list.passkeys.map { key in
+                SiteLogin(login: key.passkey, vault: key.vault, title: key.username ?? "Passkey",
+                    username: "Passkey", hasPassword: false)
+            } + list.logins
             unassociated = list.unassociated
             pickerError = nil
             applyFilter()
@@ -592,6 +665,17 @@ public final class AutoFillControllerModel {
         let targetService: AutofillService? = unassociated
             ? nil
             : services.first(where: { $0.kind != .app })
+        if let request = passkeyRequest, pickerPasskeys[item.login] != nil {
+            beginCredential(.autofillPasskeyGet(rpId: request.rpId, passkey: item.login,
+                clientDataHash: request.clientDataHash, verify: request.verify, interactive: true),
+                rpId: request.rpId)
+            return
+        }
+        if forOTP {
+            beginCredential(.autofillFill(service: targetService, login: item.login, want: [.totp], interactive: true),
+                rpId: contextLabel)
+            return
+        }
         filling = true
         pickerError = nil
         notify()
