@@ -1,0 +1,127 @@
+import AuthenticationServices
+import SwiftUI
+
+/// Deadbolt's Credential Provider. Every path shows UI and runs Face ID: the
+/// silent `provideCredentialWithoutUserInteraction` always answers
+/// `.userInteractionRequired`, so nothing is ever filled unseen.
+final class CredentialProviderViewController: ASCredentialProviderViewController {
+    private var hosted: UIHostingController<AutoFillPickerView>?
+
+    // MARK: - Lists
+
+    override func prepareCredentialList(for serviceIdentifiers: [ASCredentialServiceIdentifier]) {
+        show(.passwords(sites: Self.sites(serviceIdentifiers)))
+    }
+
+    override func prepareCredentialList(
+        for serviceIdentifiers: [ASCredentialServiceIdentifier],
+        requestParameters: ASPasskeyCredentialRequestParameters
+    ) {
+        show(.passkeys(
+            rpId: requestParameters.relyingPartyIdentifier,
+            clientDataHash: requestParameters.clientDataHash,
+            allowed: requestParameters.allowedCredentials,
+            sites: Self.sites(serviceIdentifiers)
+        ))
+    }
+
+    @available(iOS 18.0, *)
+    override func prepareOneTimeCodeCredentialList(for serviceIdentifiers: [ASCredentialServiceIdentifier]) {
+        show(.oneTimeCodes(sites: Self.sites(serviceIdentifiers)))
+    }
+
+    // MARK: - QuickType picks
+
+    override func provideCredentialWithoutUserInteraction(for credentialRequest: any ASCredentialRequest) {
+        cancel(.userInteractionRequired)
+    }
+
+    override func prepareInterfaceToProvideCredential(for credentialRequest: any ASCredentialRequest) {
+        guard let itemId = credentialRequest.credentialIdentity.recordIdentifier else {
+            return cancel(.credentialIdentityNotFound)
+        }
+        switch credentialRequest.type {
+        case .password:
+            show(.identity(itemId: itemId, kind: .password))
+        case .passkeyAssertion:
+            guard let request = credentialRequest as? ASPasskeyCredentialRequest,
+                  let identity = request.credentialIdentity as? ASPasskeyCredentialIdentity
+            else { return cancel(.failed) }
+            show(.identity(itemId: itemId, kind: .passkey(
+                rpId: identity.relyingPartyIdentifier, clientDataHash: request.clientDataHash
+            )))
+        default:
+            if #available(iOS 18.0, *), credentialRequest.type == .oneTimeCode {
+                show(.identity(itemId: itemId, kind: .oneTimeCode))
+            } else {
+                cancel(.failed)
+            }
+        }
+    }
+
+    // MARK: - Passkey registration
+
+    override func prepareInterface(forPasskeyRegistration registrationRequest: any ASCredentialRequest) {
+        guard let request = registrationRequest as? ASPasskeyCredentialRequest,
+              let identity = request.credentialIdentity as? ASPasskeyCredentialIdentity,
+              request.supportedAlgorithms.contains(.ES256)
+        else { return cancel(.failed) }
+        var excluded: [Data] = []
+        if #available(iOS 18.0, *) {
+            excluded = request.excludedCredentials?.map(\.credentialID) ?? []
+        }
+        show(.registration(OutboxPasskeyRequest(
+            rpId: identity.relyingPartyIdentifier,
+            username: identity.userName,
+            userHandle: identity.userHandle,
+            clientDataHash: request.clientDataHash,
+            displayName: nil,
+            title: nil,
+            excludeCredentials: excluded
+        )))
+    }
+
+    // MARK: - Plumbing
+
+    private func show(_ request: AutoFillRequest) {
+        let model = AutoFillModel(request: request) { [weak self] result in self?.finish(result) }
+        let host = UIHostingController(rootView: AutoFillPickerView(model: model))
+        hosted?.willMove(toParent: nil)
+        hosted?.view.removeFromSuperview()
+        hosted?.removeFromParent()
+        addChild(host)
+        host.view.frame = view.bounds
+        host.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(host.view)
+        host.didMove(toParent: self)
+        hosted = host
+    }
+
+    private func finish(_ result: AutoFillResult) {
+        switch result {
+        case .password(let credential):
+            extensionContext.completeRequest(withSelectedCredential: credential, completionHandler: nil)
+        case .assertion(let credential):
+            extensionContext.completeAssertionRequest(using: credential, completionHandler: nil)
+        case .registration(let credential):
+            extensionContext.completeRegistrationRequest(using: credential, completionHandler: nil)
+        case .oneTimeCode(let code):
+            if #available(iOS 18.0, *) {
+                extensionContext.completeOneTimeCodeRequest(using: ASOneTimeCodeCredential(code: code), completionHandler: nil)
+            } else {
+                cancel(.failed)
+            }
+        case .cancel(let code):
+            cancel(code)
+        }
+    }
+
+    private func cancel(_ code: ASExtensionError.Code) {
+        extensionContext.cancelRequest(withError: NSError(domain: ASExtensionErrorDomain, code: code.rawValue))
+    }
+
+    /// The sites iOS named, as hosts or URLs Rust's site lookup accepts.
+    static func sites(_ identifiers: [ASCredentialServiceIdentifier]) -> [String] {
+        identifiers.map(\.identifier).filter { !$0.isEmpty }
+    }
+}

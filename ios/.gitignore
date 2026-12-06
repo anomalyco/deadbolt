@@ -1,0 +1,12 @@
+# Everything ios/scripts/build.sh generates.
+Generated/
+build/
+DerivedData/
+Deadbolt.xcodeproj/
+*.xcresult
+# XcodeGen writes these from project.yml on every run.
+Deadbolt/Info.plist
+Deadbolt/Deadbolt.entitlements
+DeadboltAutoFill/Info.plist
+DeadboltAutoFill/DeadboltAutoFill.entitlements
+Tests/Info.plist

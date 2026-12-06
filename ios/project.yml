@@ -1,0 +1,161 @@
+# XcodeGen spec for Deadbolt on iOS. ios/scripts/build.sh builds the Rust
+# XCFrameworks and Swift bindings into Generated/ first, then runs xcodegen.
+#
+# Deadbolt.app links only DeadboltMobile.xcframework; DeadboltAutoFill.appex
+# links only DeadboltViewer.xcframework (zero KDF, no network, no K_e).
+name: Deadbolt
+options:
+  bundleIdPrefix: anomaly.deadbolt
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+  developmentLanguage: en
+  xcodeVersion: "16.0"
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    DEVELOPMENT_TEAM: ${DEADBOLT_IOS_TEAM}
+    CODE_SIGN_STYLE: Automatic
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    TARGETED_DEVICE_FAMILY: "1"
+    # The Rust XCFrameworks carry arm64 slices only (Apple silicon Simulator, devices).
+    EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64
+    SUPPORTED_PLATFORMS: "iphoneos iphonesimulator"
+    SUPPORTS_MACCATALYST: NO
+    SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    DEAD_CODE_STRIPPING: YES
+    GENERATE_INFOPLIST_FILE: NO
+
+targets:
+  Deadbolt:
+    type: application
+    platform: iOS
+    sources:
+      - path: Deadbolt
+      - path: Shared
+      - path: Generated/Mobile
+        createIntermediateGroups: false
+    dependencies:
+      - framework: Generated/DeadboltMobile.xcframework
+        embed: false
+      - target: DeadboltAutoFill
+      - sdk: LocalAuthentication.framework
+      - sdk: AuthenticationServices.framework
+      - sdk: AVFoundation.framework
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: anomaly.deadbolt.ios
+        PRODUCT_NAME: Deadbolt
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+    info:
+      path: Deadbolt/Info.plist
+      properties:
+        CFBundleDisplayName: Deadbolt
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSRequiresIPhoneOS: true
+        UILaunchScreen:
+          UIColorName: LaunchBackground
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UIRequiredDeviceCapabilities: [arm64]
+        NSFaceIDUsageDescription: Deadbolt uses Face ID to unlock your vaults and to approve requests from your other devices.
+        NSCameraUsageDescription: Deadbolt uses the camera only to scan the pairing code your Mac shows.
+        NSLocalNetworkUsageDescription: Deadbolt pairs with your Mac over your local network when the pairing code says so.
+        AppGroupIdentifier: group.anomaly.deadbolt.ios
+        KeychainAccessGroupSuffix: anomaly.deadbolt.ios.shared
+        AppIdentifierPrefix: $(AppIdentifierPrefix)
+    entitlements:
+      path: Deadbolt/Deadbolt.entitlements
+      properties:
+        com.apple.security.application-groups: [group.anomaly.deadbolt.ios]
+        keychain-access-groups: [$(AppIdentifierPrefix)anomaly.deadbolt.ios.shared]
+        com.apple.developer.authentication-services.autofill-credential-provider: true
+
+  DeadboltAutoFill:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: DeadboltAutoFill
+      - path: Shared
+      - path: Generated/Viewer
+        createIntermediateGroups: false
+    dependencies:
+      - framework: Generated/DeadboltViewer.xcframework
+        embed: false
+      - sdk: LocalAuthentication.framework
+      - sdk: AuthenticationServices.framework
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: anomaly.deadbolt.ios.autofill
+        PRODUCT_NAME: DeadboltAutoFill
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) DEADBOLT_AUTOFILL"
+        APPLICATION_EXTENSION_API_ONLY: YES
+    info:
+      path: DeadboltAutoFill/Info.plist
+      properties:
+        CFBundleDisplayName: Deadbolt
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSFaceIDUsageDescription: Deadbolt uses Face ID before it fills a password, passkey or code.
+        AppGroupIdentifier: group.anomaly.deadbolt.ios
+        KeychainAccessGroupSuffix: anomaly.deadbolt.ios.shared
+        AppIdentifierPrefix: $(AppIdentifierPrefix)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.authentication-services-credential-provider-ui
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).CredentialProviderViewController
+          NSExtensionAttributes:
+            ASCredentialProviderExtensionShowsConfigurationUI: false
+            ASCredentialProviderExtensionCapabilities:
+              ProvidesPasswords: true
+              ProvidesPasskeys: true
+              ProvidesOneTimeCodes: true
+    entitlements:
+      path: DeadboltAutoFill/DeadboltAutoFill.entitlements
+      properties:
+        com.apple.security.application-groups: [group.anomaly.deadbolt.ios]
+        keychain-access-groups: [$(AppIdentifierPrefix)anomaly.deadbolt.ios.shared]
+        com.apple.developer.authentication-services.autofill-credential-provider: true
+
+  DeadboltTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests
+      # The extension's bindings: the test bundle is its own Mach-O image, so
+      # its libdeadbolt_viewer.a never shares a binary with the host app's
+      # libdeadbolt_mobile.a.
+      - path: Generated/Viewer
+        createIntermediateGroups: false
+    dependencies:
+      - target: Deadbolt
+      - framework: Generated/DeadboltViewer.xcframework
+        embed: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: anomaly.deadbolt.ios.tests
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/Deadbolt.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Deadbolt
+        BUNDLE_LOADER: $(TEST_HOST)
+    info:
+      path: Tests/Info.plist
+      properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+
+schemes:
+  Deadbolt:
+    build:
+      targets:
+        Deadbolt: all
+        DeadboltAutoFill: all
+        DeadboltTests: [test]
+    test:
+      config: Debug
+      gatherCoverageData: false
+      targets: [DeadboltTests]

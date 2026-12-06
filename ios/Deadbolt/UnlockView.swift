@@ -1,0 +1,81 @@
+import SwiftUI
+
+/// Locked: Face ID when it's enrolled (tried once on appear), the device
+/// passphrase otherwise or as the fallback.
+struct UnlockView: View {
+    @Environment(AppModel.self) private var model
+    @State private var passphrase = ""
+    @State private var busy = false
+    @State private var usePassphrase = false
+    @State private var triedFaceID = false
+
+    var body: some View {
+        VStack(spacing: 28) {
+            Spacer()
+            DeadboltMark(size: 72)
+            VStack(spacing: 6) {
+                Text("Deadbolt is locked").font(.title2.weight(.semibold))
+                Text("Your vaults are encrypted on this iPhone.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            VStack(spacing: 12) {
+                if model.biometricEnrolled && !usePassphrase {
+                    Button {
+                        faceID()
+                    } label: {
+                        Label("Unlock with Face ID", systemImage: "faceid")
+                    }
+                    .buttonStyle(PrimaryButtonStyle())
+                    .disabled(busy)
+                    Button("Use passphrase") { usePassphrase = true }
+                        .font(.subheadline.weight(.medium))
+                        .padding(.top, 4)
+                } else {
+                    SecretField(title: "Device passphrase", text: $passphrase) { submit() }
+                    Button {
+                        submit()
+                    } label: {
+                        if busy {
+                            HStack(spacing: 10) { ProgressView().tint(.white); Text("Unlocking…") }
+                        } else {
+                            Text("Unlock")
+                        }
+                    }
+                    .buttonStyle(PrimaryButtonStyle())
+                    .disabled(passphrase.isEmpty || busy)
+                    if model.biometricEnrolled {
+                        Button("Use Face ID") { usePassphrase = false; faceID() }
+                            .font(.subheadline.weight(.medium))
+                            .padding(.top, 4)
+                    }
+                }
+            }
+        }
+        .padding(24)
+        .task {
+            guard model.biometricEnrolled, !triedFaceID else { return }
+            triedFaceID = true
+            faceID()
+        }
+    }
+
+    private func faceID() {
+        guard !busy else { return }
+        busy = true
+        Task {
+            await model.unlockWithFaceID()
+            busy = false
+        }
+    }
+
+    private func submit() {
+        guard !passphrase.isEmpty, !busy else { return }
+        busy = true
+        Task {
+            if await model.unlock(passphrase: passphrase) { passphrase = "" }
+            busy = false
+        }
+    }
+}
