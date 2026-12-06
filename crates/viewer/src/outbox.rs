@@ -50,8 +50,12 @@ pub enum OutboxMutation {
     },
     /// A passkey the extension registered.
     SavePasskey {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        item_id: Option<String>,
         rp_id: String,
         user_name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        display_name: Option<String>,
         /// Base64url.
         user_handle: String,
         /// Base64url.
@@ -80,12 +84,14 @@ impl std::fmt::Debug for OutboxMutation {
                 .field("title", title)
                 .finish_non_exhaustive(),
             Self::SavePasskey {
+                item_id,
                 rp_id,
                 user_name,
                 credential_id,
                 ..
             } => f
                 .debug_struct("SavePasskey")
+                .field("item_id", item_id)
                 .field("rp_id", rp_id)
                 .field("user_name", user_name)
                 .field("credential_id", credential_id)

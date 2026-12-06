@@ -68,8 +68,16 @@ fn debug_never_shows_a_key_or_a_secret() {
 
     let secret = secret(30);
     let shown = format!("{secret:?}");
-    for value in ["pw-30", "JBSWY3DPEHPK3PXP", "pkcs8-30", "handle-30"] {
+    let cred_b64 = deadbolt_core::webauthn::b64(&super::cred_bytes(30));
+    let handle_b64 = deadbolt_core::webauthn::b64(&super::handle_bytes(30));
+    for value in [
+        "pw-30",
+        "JBSWY3DPEHPK3PXP",
+        "pkcs8-30",
+        "handle-30",
+        &handle_b64,
+    ] {
         assert!(!shown.contains(value), "{shown}");
     }
-    assert!(shown.contains("cred-30") && shown.contains("<redacted>"));
+    assert!(shown.contains(&cred_b64) && shown.contains("<redacted>"));
 }

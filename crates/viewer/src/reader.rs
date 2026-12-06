@@ -3,29 +3,41 @@
 //!
 //! Opening reads each candidate pack's 136-byte header until one has the
 //! bundle's `PackId`, then decrypts the index (record 1). A lookup reads
-//! one Head record per hit; a fill checks its Head before reading its Secret. Nothing else is
-//! read or decrypted, so a fill touches a few hundred bytes past the index
-//! however large the vault is.
+//! one Head record per hit; a fill checks its Head before reading its Secret.
+//! Nothing else is read or decrypted, so a fill touches a few hundred bytes
+//! past the index however large the vault is.
 //!
-//! The viewer doesn't hash the whole pack against its trailer: that is for
-//! choosing a generation on open (W3), and the bundle already names one.
-//! Every record it reads is authenticated on its own, under `K_pack` with the
-//! `PackId` (the header's hash) and the record's position in its AAD, and
-//! the index is checked to tile the file exactly up to the trailer.
+//! Passkey generation and ES256 assertion signing happen strictly inside Rust
+//! `Zeroizing` memory; P-256 private keys never leave this module.
 
 use std::path::Path;
 
-use deadbolt_core::ItemId;
-use deadbolt_core::site;
+use deadbolt_core::v2::pack::{ItemHead, ItemSecret};
+use deadbolt_core::{ItemId, passkeys, site, webauthn};
 use deadbolt_pack::names::{GEN_PREFIX, GEN_SUFFIX, parse_numbered};
 use deadbolt_pack::pack::{ItemRef, PackIndex};
 use deadbolt_pack::{BlockReader, Blocks, FsBlocks, PackKeys, PackReader};
+use zeroize::Zeroizing;
 
 use crate::bundle::ViewerKeyBundle;
 use crate::error::{Result, ViewerError};
-use deadbolt_core::v2::pack::{ItemHead, ItemSecret};
+use crate::item::{
+    ViewerHit, ViewerPasskeyAssertion, ViewerPasskeyCreated, ViewerSecret, ViewerTotp, item_key,
+    rp_key, site_key, sites_of,
+};
+use crate::outbox::OutboxMutation;
 
-use crate::item::{ViewerHit, ViewerSecret, item_key, rp_key, site_key, sites_of};
+/// Parameters for creating a new passkey inside [`PackViewer::prepare_passkey`].
+pub struct NewViewerPasskey<'a> {
+    pub rp_id: &'a str,
+    pub username: &'a str,
+    pub display_name: Option<&'a str>,
+    pub user_handle: &'a [u8],
+    pub client_data_hash: &'a [u8],
+    pub exclude_credentials: &'a [Vec<u8>],
+    pub title: Option<String>,
+    pub verified: bool,
+}
 
 /// One pack generation, open for lookups and fills.
 pub struct PackViewer<R> {
@@ -98,7 +110,7 @@ impl<R: BlockReader> PackViewer<R> {
     }
 
     /// Refuses a handle whose key bundle has expired since it was opened.
-    fn ensure_live(&self) -> Result<()> {
+    pub(crate) fn ensure_live(&self) -> Result<()> {
         match (self.clock)() >= self.expires_unix {
             true => Err(ViewerError::Expired {
                 expires_unix: self.expires_unix,
@@ -119,9 +131,27 @@ impl<R: BlockReader> PackViewer<R> {
         self.reader.header().generation
     }
 
+    pub fn expires_unix(&self) -> u64 {
+        self.expires_unix
+    }
+
     /// Items in the pack.
     pub fn item_count(&self) -> usize {
         self.index.items().len()
+    }
+
+    /// All live autofillable items (logins and passkeys) in this pack, sorted
+    /// case-insensitively by title then item ID. Reads Head records only.
+    pub fn list(&self) -> Result<Vec<ViewerHit>> {
+        self.ensure_live()?;
+        let mut hits = Vec::with_capacity(self.index.items().len());
+        for item in self.index.items() {
+            if let Some(hit) = self.head(item)? {
+                hits.push(hit);
+            }
+        }
+        hits.sort_by_cached_key(|h| (h.title.to_lowercase(), h.title.clone(), h.item_id.clone()));
+        Ok(hits)
     }
 
     /// The logins and passkeys on the site of `query` (a page URL, a host or
@@ -208,6 +238,124 @@ impl<R: BlockReader> PackViewer<R> {
             return Ok(ViewerSecret::from_record(&secret));
         }
         Err(ViewerError::NotFound)
+    }
+
+    /// Computes the current TOTP code and countdown for `item_id` at `now_unix`.
+    pub fn totp_code(&self, item_id: &str, now_unix: u64) -> Result<Option<ViewerTotp>> {
+        self.fill_secret(item_id)?.totp(now_unix)
+    }
+
+    /// Signs a 32-byte WebAuthn `client_data_hash` for `rp_id` using the stored
+    /// P-256 key inside `Zeroizing` memory.
+    pub fn sign_passkey(
+        &self,
+        item_id: &str,
+        rp_id: &str,
+        client_data_hash: &[u8],
+        verified: bool,
+    ) -> Result<ViewerPasskeyAssertion> {
+        self.ensure_live()?;
+        let hash: &[u8; 32] = client_data_hash
+            .try_into()
+            .map_err(|_| ViewerError::invalid("client_data_hash must be 32 bytes"))?;
+        let rp = site::valid_rp_id(rp_id).map_err(ViewerError::invalid)?;
+        let id = ItemId::from_hex(&item_id.to_ascii_lowercase())
+            .ok_or_else(|| ViewerError::invalid("an item id is 32 hex digits"))?;
+        let Some((item, hit)) = self.live_head(id)? else {
+            return Err(ViewerError::NotFound);
+        };
+        let Some(saved_rp) = hit.passkey_rp_id.as_deref() else {
+            return Err(ViewerError::invalid("item is not a passkey"));
+        };
+        if !saved_rp.eq_ignore_ascii_case(&rp) {
+            return Err(ViewerError::invalid(
+                "this passkey is not for this relying party",
+            ));
+        }
+        let plain = self.reader.read_secret(&self.keys, &item)?;
+        let record = ItemSecret::decode(&plain).map_err(corrupt)?;
+        if *record.id.as_bytes() != *id.as_bytes() {
+            return Err(ViewerError::NotFound);
+        }
+        let secret = ViewerSecret::from_record(&record);
+        let passkey = secret
+            .passkey
+            .as_ref()
+            .ok_or_else(|| ViewerError::corrupt("passkey item is missing key material"))?;
+        let pk_der = Zeroizing::new(webauthn::unb64(&passkey.private_key).map_err(corrupt)?);
+        let credential_id = webauthn::unb64(&passkey.credential_id).map_err(corrupt)?;
+        let user_handle = if passkey.user_handle.is_empty() {
+            Vec::new()
+        } else {
+            webauthn::unb64(&passkey.user_handle).map_err(corrupt)?
+        };
+        let (authenticator_data, signature) =
+            webauthn::assert_hash(&rp, &pk_der, hash, verified)
+                .map_err(|err| ViewerError::corrupt(err.to_string()))?;
+        Ok(ViewerPasskeyAssertion {
+            credential_id,
+            user_handle,
+            authenticator_data,
+            signature,
+        })
+    }
+
+    /// Generates a new P-256 passkey and `none` attestation inside `Zeroizing`
+    /// memory, returning the `OutboxMutation::SavePasskey` to seal before the
+    /// attestation is returned to the OS.
+    pub fn prepare_passkey(
+        &self,
+        req: NewViewerPasskey<'_>,
+    ) -> Result<(OutboxMutation, ViewerPasskeyCreated)> {
+        self.ensure_live()?;
+        if req.client_data_hash.len() != 32 {
+            return Err(ViewerError::invalid("client_data_hash must be 32 bytes"));
+        }
+        let rp_id = site::valid_rp_id(req.rp_id).map_err(ViewerError::invalid)?;
+        if req.user_handle.is_empty() || req.user_handle.len() > webauthn::MAX_USER_HANDLE {
+            return Err(ViewerError::invalid("a user handle is 1 to 64 bytes"));
+        }
+        let user_name = passkeys::user_text(req.username);
+        if user_name.is_empty() {
+            return Err(ViewerError::invalid("username must not be empty"));
+        }
+        let display_name = req
+            .display_name
+            .map(passkeys::user_text)
+            .filter(|s| !s.is_empty());
+        if !req.exclude_credentials.is_empty() {
+            let existing = self.lookup_rp(&rp_id)?;
+            if existing.iter().any(|h| {
+                h.passkey_credential_id
+                    .as_ref()
+                    .is_some_and(|cid| req.exclude_credentials.contains(cid))
+            }) {
+                return Err(ViewerError::invalid("this site already has a passkey here"));
+            }
+        }
+        let key = webauthn::generate().map_err(|err| ViewerError::invalid(err.to_string()))?;
+        let attested = webauthn::attest(&rp_id, &key.credential_id, &key.private_key, req.verified)
+            .map_err(|err| ViewerError::invalid(err.to_string()))?;
+        let item_id = ItemId::random().to_string();
+        let mutation = OutboxMutation::SavePasskey {
+            item_id: Some(item_id.clone()),
+            rp_id,
+            user_name,
+            display_name,
+            user_handle: webauthn::b64(req.user_handle),
+            credential_id: webauthn::b64(&key.credential_id),
+            private_key: Zeroizing::new(webauthn::b64(&key.private_key)),
+            title: req
+                .title
+                .map(|t| passkeys::user_text(&t))
+                .filter(|t| !t.is_empty()),
+        };
+        let created = ViewerPasskeyCreated {
+            credential_id: key.credential_id,
+            attestation_object: attested.attestation_object,
+            item_id,
+        };
+        Ok((mutation, created))
     }
 
     /// The live Head that names the item `id`, with the index entry holding

@@ -130,7 +130,10 @@ fn lookups_find_by_site_rp_id_and_item_id() {
     let secret = viewer.fill_secret(&item_id(30)).unwrap();
     let code = secret.totp_code(NOW).unwrap().unwrap();
     assert_eq!(code.len(), 6);
-    assert_eq!(secret.passkey.as_ref().unwrap().user_handle, "handle-30");
+    assert_eq!(
+        deadbolt_core::webauthn::unb64(&secret.passkey.as_ref().unwrap().user_handle).unwrap(),
+        b"handle-30"
+    );
     assert_eq!(
         viewer.fill_secret(&item_id(31)).unwrap().totp_code(NOW),
         Ok(None)

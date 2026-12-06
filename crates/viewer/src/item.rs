@@ -11,19 +11,22 @@
 //! ```
 //!
 //! Both records carry the item id, and a reader checks it: a record the
-//! index points at for the wrong item is refused, not shown.
+//! index points at for the wrong item is refused, not shown. Passkey private
+//! keys stay inside `crates/viewer` in `Zeroizing` memory and never cross FFI.
 
 use std::fmt;
 
 use deadbolt_core::site;
 use deadbolt_core::totp::Totp;
 use deadbolt_core::v2::pack::{ItemHead, ItemSecret};
+use deadbolt_core::webauthn;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::error::{Result, ViewerError};
 
-/// What a picker shows for one item: its Head record. No secrets.
+/// What a picker or `ASCredentialIdentityStore` shows for one item: its Head
+/// record. No secrets.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct ViewerHit {
@@ -36,18 +39,53 @@ pub struct ViewerHit {
     pub urls: Vec<String>,
     #[serde(default)]
     pub passkey_rp_id: Option<String>,
-    /// Base64url, as WebAuthn gives it.
+    /// Decoded raw WebAuthn credential ID bytes.
     #[serde(default)]
-    pub passkey_credential_id: Option<String>,
+    pub passkey_credential_id: Option<Vec<u8>>,
+    /// Decoded raw WebAuthn user handle bytes.
+    #[serde(default)]
+    pub passkey_user_handle: Option<Vec<u8>>,
     #[serde(default)]
     pub has_password: bool,
     #[serde(default)]
     pub has_totp: bool,
 }
 
-/// A passkey's private material. Wiped on drop; `Debug` shows the ids only.
+/// Current TOTP code and countdown metadata for one item.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct ViewerTotp {
+    pub code: String,
+    pub period: u32,
+    pub remaining_secs: u32,
+}
+
+/// WebAuthn ES256 assertion signed inside Rust `Zeroizing` memory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct ViewerPasskeyAssertion {
+    pub credential_id: Vec<u8>,
+    pub user_handle: Vec<u8>,
+    pub authenticator_data: Vec<u8>,
+    /// DER-encoded P-256 ECDSA signature over `authenticator_data || client_data_hash`.
+    pub signature: Vec<u8>,
+}
+
+/// WebAuthn ES256 passkey registration generated inside Rust `Zeroizing` memory
+/// and durably sealed into `outbox/<id>.wrap`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct ViewerPasskeyCreated {
+    pub credential_id: Vec<u8>,
+    pub attestation_object: Vec<u8>,
+    /// 32 lowercase hex digits — the permanent item ID once drained by the app.
+    pub item_id: String,
+}
+
+/// A passkey's private material. Crate-private and wiped on drop; `Debug` shows
+/// the credential ID only.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ViewerPasskey {
+pub(crate) struct ViewerPasskey {
     /// Base64url.
     pub credential_id: String,
     /// Base64url.
@@ -64,8 +102,9 @@ impl fmt::Debug for ViewerPasskey {
     }
 }
 
-/// One item's Secret record: what a fill needs. Wiped on drop; `Debug`
-/// shows which fields are set, never their values.
+/// One item's Secret record: what a password/TOTP fill needs. Wiped on drop;
+/// `Debug` shows which fields are set, never their values, and the passkey
+/// private key is never exported across FFI.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Object))]
 pub struct ViewerSecret {
@@ -76,18 +115,32 @@ pub struct ViewerSecret {
     #[serde(default)]
     pub totp: Option<Zeroizing<String>>,
     #[serde(default)]
-    pub passkey: Option<ViewerPasskey>,
+    pub(crate) passkey: Option<ViewerPasskey>,
 }
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl ViewerSecret {
     /// The TOTP code at `now_unix`, if the item has a TOTP secret.
     pub fn totp_code(&self, now_unix: u64) -> Result<Option<String>> {
+        Ok(self.totp(now_unix)?.map(|t| t.code))
+    }
+
+    /// The TOTP code, period, and remaining validity seconds at `now_unix`.
+    pub fn totp(&self, now_unix: u64) -> Result<Option<ViewerTotp>> {
         let Some(secret) = &self.totp else {
             return Ok(None);
         };
         let totp = Totp::parse(secret).map_err(|err| ViewerError::corrupt(err.to_string()))?;
-        Ok(Some(totp.code(now_unix)))
+        let period = u32::try_from(totp.period()).unwrap_or(30);
+        let valid_until = totp.valid_until(now_unix);
+        let remaining_secs = u32::try_from(valid_until.saturating_sub(now_unix))
+            .unwrap_or(period)
+            .max(1);
+        Ok(Some(ViewerTotp {
+            code: totp.code(now_unix),
+            period,
+            remaining_secs,
+        }))
     }
 }
 
@@ -154,11 +207,16 @@ impl ViewerHit {
         }
         let text = |name: &str| head.value(name).map(|v| v.value.clone());
         let passkey = kind == "passkey";
+        let rp_id = passkey
+            .then(|| text("rp-id"))
+            .flatten()
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_ascii_lowercase());
         let title = text("@name")
             .filter(|name| !name.is_empty())
             .or_else(|| {
                 if passkey {
-                    text("rp-id")
+                    rp_id.clone()
                 } else {
                     text("url").map(|url| deadbolt_core::listing::host(&url))
                 }
@@ -166,6 +224,11 @@ impl ViewerHit {
             })
             .or_else(|| text("username").filter(|name| !name.is_empty()))
             .unwrap_or_else(|| kind.to_owned());
+        let decode_b64 = |name: &str| {
+            text(name)
+                .filter(|s| !s.is_empty())
+                .and_then(|s| webauthn::unb64(&s).ok())
+        };
         Some(Self {
             item_id: head.id.to_string(),
             title,
@@ -176,8 +239,9 @@ impl ViewerHit {
             } else {
                 Vec::new()
             },
-            passkey_rp_id: passkey.then(|| text("rp-id")).flatten(),
-            passkey_credential_id: passkey.then(|| text("credential-id")).flatten(),
+            passkey_rp_id: rp_id,
+            passkey_credential_id: passkey.then(|| decode_b64("credential-id")).flatten(),
+            passkey_user_handle: passkey.then(|| decode_b64("user-handle")).flatten(),
             has_password: head
                 .secret_fields
                 .get("password")
