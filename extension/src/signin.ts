@@ -71,8 +71,22 @@ const SIGN_IN_PATHS: Record<string, RegExp> = {
 }
 /** Re-authentication, sudo and settings pages: never a sign-in step, even under an allowed prefix. */
 const DENIED_PATH = /\/(?:settings|sudo|reauth|re-auth|confirm[-_]?access|security|myaccount|tokens?|personal_access_tokens|billing|password[-_]?(?:reset|change))(?:[/.]|$)/i
+/** Federated / OAuth / dedicated-IdP entry paths; bare product-host login walls (/login, /i/flow/login) need an explicit return target or nested OAuth path. */
+const FEDERATED_PATHS: Record<string, RegExp> = {
+  google: SIGN_IN_PATHS.google,
+  apple: SIGN_IN_PATHS.apple,
+  microsoft: SIGN_IN_PATHS.microsoft,
+  github: /^\/login\/oauth\/authorize\/?$/,
+  facebook: /^\/(?:v\d+\.\d+\/)?dialog\/oauth\/?$/,
+  x: /^\/(?:i\/oauth2\/authorize|oauth\/(?:authorize|authenticate))\/?$/,
+  amazon: /^\/ap\/oa\/?$/,
+  discord: /^\/oauth2\/authorize\/?$/,
+  slack: /^\/(?:oauth\/(?:v2\/)?authorize|openid\/connect\/authorize)\/?$/,
+  linkedin: /^\/oauth\/v2\/authorization\/?$/,
+  gitlab: /^\/oauth\/authorize\/?$/,
+}
 /** Query parameters that name where a provider sends the person back, compared without case. */
-const RETURN_PARAMS = new Set(["redirect_uri", "redirect_url", "return_to", "returnto", "return_url", "returnurl", "continue", "followup", "next", "session_redirect", "openid.return_to"])
+const RETURN_PARAMS = new Set(["redirect_uri", "redirect_url", "return_to", "returnto", "return_url", "returnurl", "continue", "followup", "next", "session_redirect", "openid.return_to", "redirect_after_login"])
 /** OAuth's space-separated scopes are often URLs (Google's), never a place to go. */
 const NOT_RETURN = new Set(["scope"])
 
@@ -82,6 +96,36 @@ export function isSignInPage(p: Provider, url: string): boolean {
   if (!paths || !isProviderPage(p, url)) return false
   const path = new URL(url).pathname
   return paths.test(path) && !DENIED_PATH.test(path)
+}
+
+function isFederatedSignInPage(p: Provider, url: string, depth = 0): boolean {
+  if (!isSignInPage(p, url)) return false
+  const u = new URL(url)
+  if (FEDERATED_PATHS[p.id]?.test(u.pathname)) return true
+  if (depth >= 3) return false
+  for (const [name, value] of u.searchParams) {
+    const key = name.toLowerCase()
+    if (NOT_RETURN.has(key)) continue
+    const named = RETURN_PARAMS.has(key)
+    const unnamed = named ? null : urlLike(value)
+    if (!named && unnamed === null) continue
+    try {
+      const back = new URL(named ? value : unnamed!, u)
+      if (isFederatedSignInPage(p, back.href, depth + 1)) return true
+    } catch {}
+  }
+  return false
+}
+
+/** Whether `url` can represent a relying-party SSO step for `site`: never a foreign return target or bare product login wall. */
+export function initiatesSso(p: Provider, url: string, site?: string): boolean {
+  if (!isSignInPage(p, url)) return false
+  if (site) {
+    const back = returnsTo(p, url, site)
+    if (back === "foreign") return false
+    if (back === "home") return true
+  }
+  return isFederatedSignInPage(p, url)
 }
 
 /**

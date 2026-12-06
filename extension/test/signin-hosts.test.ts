@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { isChooserPage, isProviderPage, isSignInPage, provider, returnsTo, savedAtProvider, savedForSignInOrigin } from "../src/signin"
+import { initiatesSso, isChooserPage, isProviderPage, isSignInPage, provider, returnsTo, savedAtProvider, savedForSignInOrigin } from "../src/signin"
 
 test("Rust and TypeScript enumerate exactly the same saved provider hosts", async () => {
   const rust = await Bun.file(new URL("../../crates/core/src/listing.rs", import.meta.url)).text()
@@ -47,4 +47,16 @@ test("nested return without a destination is unknown; foreign always wins", () =
   expect(returnsTo(p, url + "&next=https://app.test", "app.test")).toBe("none")
   expect(returnsTo(p, url + "&next=https://evil.test", "app.test")).toBe("foreign")
   expect(returnsTo(p, `https://accounts.google.com/ServiceLogin?continue=${encodeURIComponent(inner + "?next=https://app.test")}`, "app.test")).toBe("home")
+})
+
+test("X redirect_after_login and product-host login walls reject foreign and bare login targets", () => {
+  const x = provider("x")
+  const gh = provider("github")
+  expect(returnsTo(x, "https://x.com/i/flow/login?redirect_after_login=%2Fsomeone%2Fstatus%2F456", "ycombinator.com")).toBe("foreign")
+  expect(initiatesSso(x, "https://x.com/i/flow/login?redirect_after_login=%2Fsomeone%2Fstatus%2F456", "ycombinator.com")).toBe(false)
+  expect(initiatesSso(x, "https://x.com/i/flow/login", "ycombinator.com")).toBe(false)
+  expect(initiatesSso(x, "https://x.com/i/oauth2/authorize?client_id=abc", "app.test")).toBe(true)
+  expect(initiatesSso(gh, "https://github.com/login?return_to=%2Forg%2Fprivate-repo", "ycombinator.com")).toBe(false)
+  expect(initiatesSso(gh, "https://github.com/login", "ycombinator.com")).toBe(false)
+  expect(initiatesSso(gh, "https://github.com/login?return_to=%2Flogin%2Foauth%2Fauthorize%3Fclient_id%3DIv1", "app.test")).toBe(true)
 })
