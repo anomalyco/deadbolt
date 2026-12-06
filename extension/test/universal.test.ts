@@ -639,3 +639,59 @@ test.each(["https://www.icloud.com", "https://icloud.com"])("a first-party Apple
   await universal.check(at(origin))
   expect(offers()).toHaveLength(0)
 })
+
+test.each(["locked", "not-set-up", "not-installed", "disconnected"] as const)("while %s, check never asks content scripts to poll and wakes via push once ready", async (state) => {
+  host.host.capabilities.push("unlock-prompt")
+  host.setStatus(state === "disconnected" ? { state, message: "stopped" } : { state })
+  report = { ...SIGNED_OUT, loginForm: false, loginRoute: false, entry: true }
+  expect(await universal.check(at("https://news.ycombinator.com/item?id=1"), "https://news.ycombinator.com/item?id=1|entry")).toBeUndefined()
+  host.setStatus({ state: "ready", version: "1" })
+  await settle()
+  expect(fake.delivered.some((d) => d.message.type === "db:signin-retry")).toBe(true)
+})
+
+test("a check during initial connecting wakes immediately when hello settles to locked with unlock-prompt", async () => {
+  const cold = fakeHost()
+  cold.host.status = { state: "connecting" }
+  cold.host.capabilities.push("unlock-prompt")
+  const u = new UniversalSignIn(cold.host, new Autofill(cold.host), () => false, new ProviderChain(cold.host, new Passkeys(cold.host), new SignInWith(cold.host)))
+  report = { ...SIGNED_OUT, loginRoute: true }
+  expect(await u.check(at(SITE + "/login"), SITE + "/login|path")).toBeUndefined()
+  expect(offers()).toHaveLength(0)
+  cold.setStatus({ state: "locked", touchId: true })
+  await settle()
+  expect(fake.delivered.some((d) => d.message.type === "db:signin-retry")).toBe(true)
+  expect(await u.check(at(SITE + "/login"), SITE + "/login|path")).toBeUndefined()
+  expect(offers()).toHaveLength(1)
+})
+
+test("locked non-login pages memoize negative probes across DOM mutations until navigation or unlock", async () => {
+  host.host.capabilities.push("unlock-prompt")
+  host.setStatus({ state: "locked" })
+  report = { ...SIGNED_OUT, loginForm: false, loginRoute: false, entry: true }
+  const probes = () => fake.delivered.filter((d) => d.message.type === "db:auth-probe").length
+  await universal.check(at("https://news.ycombinator.com/item?id=1"), "sig-1")
+  expect(probes()).toBe(1)
+  // Changing signals or #fragments on the same non-login page load do not re-probe 800 DOM controls.
+  await universal.check(at("https://news.ycombinator.com/item?id=1"), "sig-2")
+  await universal.check(at("https://news.ycombinator.com/item?id=1#up_42"), "sig-3")
+  expect(probes()).toBe(1)
+  // Navigating to /login probes immediately and offers Unlock Deadbolt.
+  report = { ...SIGNED_OUT, loginRoute: true }
+  await universal.check(at("https://news.ycombinator.com/login"), "sig-login")
+  expect(probes()).toBe(2)
+  expect(offers()).toHaveLength(1)
+})
+
+test("locked provider hosts offer Unlock Deadbolt only on their sign-in pages, never on public repos or product pages", async () => {
+  host.host.capabilities.push("unlock-prompt")
+  host.setStatus({ state: "locked" })
+  report = { ...SIGNED_OUT, loginForm: false, loginRoute: false, entry: true }
+  await universal.check(at("https://github.com/anomalyco/deadbolt"), "gh-repo")
+  await universal.check(at("https://www.amazon.com/dp/B08N5WRWNW"), "amz-dp")
+  await universal.check(at("https://github.com/settings/security"), "gh-settings")
+  expect(offers()).toHaveLength(0)
+  await universal.navigated(1)
+  await universal.check(at("https://github.com/login", "gh-login-doc"), "gh-login")
+  expect(offers()).toHaveLength(1)
+})

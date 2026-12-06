@@ -1,5 +1,5 @@
 import { authState, SIGNED_IN_MS, SIGNIN_SETTING, signInOn, type AuthReport } from "../auth-state"
-import { listAtProvider, provider as providerOf, providerForPage, savedForSignInOrigin } from "../signin"
+import { isSignInPage, listAtProvider, provider as providerOf, providerForPage, savedForSignInOrigin } from "../signin"
 import { Unlocker, type PendingUnlock } from "./unlock"
 import type { ProviderChain } from "./provider-chain"
 import type { MenuLoadReply, PickReply, SignInReply, UnlockReply } from "../messages"
@@ -52,14 +52,20 @@ export class UniversalSignIn {
    * the setting going off) gives its page load back (closeAll).
    */
   private offered = new Map<number, string>()
+  /** Non-login page loads already judged ineligible while locked: skipped without probing until navigation or unlock. */
+  private lockedSkipped = new Map<number, string>()
   private on?: Promise<boolean>
   private waitingTabs = new Map<number, FrameTarget>()
   private lockedShown = new Set<string>()
   readonly unlocker: Unlocker
   constructor(private host: VaultBackend, private autofill: Autofill, private occupied: (tab: number) => boolean, private providers: ProviderChain) {
+    let wasConnecting = host.status.state === "connecting"
     host.onChange((status) => {
+      const connected = wasConnecting && status.state !== "connecting"
+      wasConnecting = status.state === "connecting"
       this.lists.clear()
       this.nothing.clear()
+      this.lockedSkipped.clear()
       if (status.state !== "ready") {
         for (const [token, o] of this.offers) {
           if (o.locked && (status.state === "locked" || this.unlocker.waiting(token))) continue
@@ -71,6 +77,9 @@ export class UniversalSignIn {
           this.providers.stop(o.tabId)
           this.offers.delete(token)
           void sendToFrame(o, { type: "db:close-menu", token })
+        }
+        if (connected && status.state === "locked" && this.host.capabilities.includes("unlock-prompt")) {
+          for (const target of this.waitingTabs.values()) void sendToFrame(target, { type: "db:signin-retry" })
         }
         return
       }
@@ -86,6 +95,7 @@ export class UniversalSignIn {
       this.on = undefined
       if (!signInOn(changes[SIGNIN_SETTING].newValue)) {
         this.offered.clear()
+        this.lockedSkipped.clear()
         this.lockedShown.clear()
         void this.closeAll()
       }
@@ -237,9 +247,9 @@ export class UniversalSignIn {
 
   /**
    * A page that shows something of a sign-in asks once per change (see
-   * content.ts askAboutSignIn). "retry": nothing could be decided yet
-   * (Deadbolt locked or busy, a check or a sign-in under way), so it asks
-   * again in a few seconds.
+   * content.ts askAboutSignIn). "retry": a transient ceremony is under way on
+   * this tab; locked/disconnected tabs register in waitingTabs and wake via
+   * db:signin-retry push instead of polling.
    */
   async check(sender: chrome.runtime.MessageSender, signal?: unknown, provider = false): Promise<"retry" | undefined> {
     const target = await targetFor(sender)
@@ -250,25 +260,25 @@ export class UniversalSignIn {
     // reported after its own first check, see navigated): the one before it
     // is done. Another document counts only if it is the tab's current one,
     // so a late word from one unloading never ends its successor's offer.
-    const before = this.offered.get(target.tabId)
+    const before = this.offered.get(target.tabId) ?? this.lockedSkipped.get(target.tabId)
     if (before !== undefined && before !== key) {
       if (before.startsWith(`${target.documentId}\n`)) await this.navigated(target.tabId, page)
       else if ((await chrome.webNavigation.getFrame({ tabId: target.tabId, frameId: 0 }).catch(() => null))?.documentId === target.documentId) await this.navigated(target.tabId)
       else return
     }
-    // A page as it is that got no offer before isn't probed again (see nothing).
-    const shown = typeof signal === "string" && signal.length <= 4096 ? signal : undefined
-    if (shown && (this.nothing.get(shown) ?? 0) > Date.now()) return
     // Cheapest first. An open offer stays until navigation, pick, dismissal,
     // lock or the setting going off; it is never re-probed, and its page load gets no other.
     if (this.open(target.tabId) || this.offered.get(target.tabId) === key) return
     if (this.checking.has(target.tabId) || this.occupied(target.tabId) || this.providers.active(target.tabId)) return "retry"
+    const shown = typeof signal === "string" && signal.length <= 4096 ? signal : undefined
     if (this.host.status.state !== "ready") {
       if (this.waitingTabs.size >= 100) this.waitingTabs.delete(this.waitingTabs.keys().next().value!)
       this.waitingTabs.set(target.tabId, target)
-      await this.offerLocked(target, page)
-      return "retry"
+      if (!shown || (this.nothing.get(shown) ?? 0) <= Date.now()) await this.offerLocked(target, page, key, shown)
+      return
     }
+    // A page as it is that got no offer before isn't probed again (see nothing).
+    if (shown && (this.nothing.get(shown) ?? 0) > Date.now()) return
     this.checking.add(target.tabId)
     try {
       if (!await this.enabled() || this.quiet(await this.memory(target.origin))) return
@@ -347,11 +357,14 @@ export class UniversalSignIn {
   async navigated(tabId: number, url?: string) {
     if (url === undefined) {
       this.offered.delete(tabId)
+      this.lockedSkipped.delete(tabId)
       return this.closeTab(tabId)
     }
     const page = pageOf(url)
     const offered = this.offered.get(tabId)
     if (offered !== undefined && offered.slice(offered.indexOf("\n") + 1) !== page) this.offered.delete(tabId)
+    const skipped = this.lockedSkipped.get(tabId)
+    if (skipped !== undefined && skipped.slice(skipped.indexOf("\n") + 1) !== page) this.lockedSkipped.delete(tabId)
     for (const [token, o] of this.offers) if (o.tabId === tabId && o.page !== page) {
       this.offers.delete(token)
       await sendToFrame(o, { type: "db:close-menu", token })
@@ -361,6 +374,7 @@ export class UniversalSignIn {
   /** The tab closed: nothing of it is kept. */
   forgetTab(tabId: number) {
     this.offered.delete(tabId)
+    this.lockedSkipped.delete(tabId)
     void this.closeTab(tabId)
   }
 
@@ -384,19 +398,31 @@ export class UniversalSignIn {
     return account ? this.autofill.popupSignIn(tabId, account, !own.some((a) => a.ref === ref)) : { ok: false, message: "That login isn't here anymore." }
   }
 
-  private async offerLocked(target: FrameTarget, page: string) {
+  private async offerLocked(target: FrameTarget, page: string, key: string, shown?: string) {
+    if (this.lockedSkipped.get(target.tabId) === key) return
     const site = siteOf(new URL(target.origin).hostname)
     if (!site || this.lockedShown.has(site) || this.host.status.state !== "locked" || !this.host.capabilities.includes("unlock-prompt") || !await this.enabled() || this.quiet(await this.memory(target.origin))) return
     this.checking.add(target.tabId)
     try {
       const facts = await this.probe(target)
-      const provider = !!providerForPage(target.origin)
-      if (!facts?.action || authState(facts) !== "signed-out" || !(facts.loginRoute || provider) || !(facts.loginForm || facts.providers?.length || provider)) return
+      if (!facts) return
+      const p = providerForPage(page)
+      const provider = !!p && isSignInPage(p, page)
+      if (!(facts.loginRoute || provider)) {
+        this.lockedSkipped.delete(target.tabId)
+        if (this.lockedSkipped.size >= MAX_OFFERED) this.lockedSkipped.delete(this.lockedSkipped.keys().next().value!)
+        this.lockedSkipped.set(target.tabId, key)
+        if (shown) this.rememberNothing(shown)
+        return
+      }
+      if (!facts.action || authState(facts) !== "signed-out" || !(facts.loginForm || facts.providers?.length || provider)) {
+        if (shown) this.rememberNothing(shown)
+        return
+      }
       if (this.host.status.state !== "locked" || !await this.enabled() || this.open(target.tabId) || this.lockedShown.has(site)) return
       if (this.lockedShown.size >= 100) this.lockedShown.delete(this.lockedShown.values().next().value!)
       this.lockedShown.add(site)
       const token = crypto.randomUUID()
-      const key = offerKey(target.documentId, page)
       this.offers.set(token, { ...target, page, at: Date.now(), accounts: [], providers: cleanProviders(facts.providers), locked: true })
       this.remembered(target.tabId, key)
       if (!await sendToFrame(target, { type: "db:signin-offer", token })) {
