@@ -4,7 +4,7 @@
 
 use deadbolt_proto::daemon::UnlockMethod;
 use rune::{Color, El, TextStyle, Transition, col, el, row, spacer, text};
-use rune_kit::{Keybind, Kit, Select, SelectAppearance, Switch};
+use rune_kit::{Kit, Select, SelectAppearance, Switch};
 
 use super::{Row, picked, picks};
 use crate::model::App;
@@ -469,7 +469,7 @@ fn foot(s: &App, k: &Kit) -> El {
             row()
                 .key("h-help")
                 .label("Shortcuts")
-                .child(Keybind::new(&["?"]).build(k)),
+                .child(crate::view::keycap::keys(k, &["?"])),
         )
 }
 

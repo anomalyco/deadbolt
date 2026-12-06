@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 pub mod recorder;
 
 use rune::{AppHandle, El, Shortcut, ShortcutError, Transition, Tx, row, text};
-use rune_kit::{Keybind, Kit, shortcut_error_message};
+use rune_kit::{Kit, shortcut_error_message};
 
 pub use recorder::Recorder;
 
@@ -613,7 +613,7 @@ fn recorder(s: &App, k: &Kit, refused: bool) -> El {
             .font(k.ty.ui_compact)
             .color(k.c.text_faint)
     } else {
-        Keybind::new(&caps).build(k)
+        crate::view::keycap::keys(k, &caps)
     };
     let mut field = row()
         .key("recorder")

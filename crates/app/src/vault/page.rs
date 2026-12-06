@@ -5,7 +5,7 @@
 
 use deadbolt_proto::daemon::{FieldInfo, ItemInfo};
 use rune::{Anim, Color, Edge, El, TextStyle, Transition, col, el, row, spacer, text};
-use rune_kit::{IconButton, IconButtonVariant, Keybind, Kit, RollingText};
+use rune_kit::{IconButton, IconButtonVariant, Kit, RollingText};
 
 use crate::model::{App, BAR_W, CODE_BAR, Otp, field_words, group_code, is_secret, title_case};
 use crate::view::theme::{PAGE_W, TITLE};
@@ -552,7 +552,7 @@ fn foot(s: &App, k: &Kit) -> El {
             row()
                 .key("h-help")
                 .label("Shortcuts")
-                .child(Keybind::new(&["?"]).build(k))
+                .child(crate::view::keycap::keys(k, &["?"]))
         }))
 }
 
