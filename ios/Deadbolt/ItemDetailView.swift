@@ -155,28 +155,16 @@ struct ItemDetailView: View {
             }
             Spacer(minLength: 8)
             if secret {
-                iconButton(shown ? "eye.slash" : "eye", label: shown ? "Hide" : "Reveal") {
+                IconButton(symbol: shown ? "eye.slash" : "eye", label: shown ? "Hide" : "Reveal") {
                     if shown { revealed.remove(field.name) } else { revealed.insert(field.name) }
                 }
             }
-            iconButton("doc.on.doc", label: "Copy \(field.name.fieldTitle)") {
+            IconButton(symbol: "doc.on.doc", label: "Copy \(field.name.fieldTitle)") {
                 model.copy(field.value, label: field.name.fieldTitle, policy: secret ? .secret : .publicValue)
             }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
-    }
-
-    private func iconButton(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(.secondary)
-                .frame(width: 36, height: 36)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
     }
 
     private func tags(_ tags: [String]) -> some View {
@@ -216,7 +204,7 @@ struct ItemDetailView: View {
         let id = item.id, vault = vaultId, favorite = !item.favorite
         Task {
             do {
-                self.item = try await model.mutate {
+                self.item = try await model.mutate(vault: vault) {
                     try $0.updateItem(
                         vault: vault, itemId: id, name: nil, setFields: [], unsetFields: [],
                         favorite: favorite, addTags: [], removeTags: []
@@ -232,7 +220,7 @@ struct ItemDetailView: View {
         let id = itemId, vault = vaultId
         Task {
             do {
-                _ = try await model.mutate { try $0.deleteItem(vault: vault, itemId: id) }
+                _ = try await model.mutate(vault: vault) { try $0.deleteItem(vault: vault, itemId: id) }
                 model.show("Deleted", symbol: "trash.fill")
                 dismiss()
             } catch {
@@ -273,16 +261,9 @@ struct TotpRow: View {
                 .frame(width: 30, height: 30)
                 .accessibilityLabel("\(Int(left.rounded(.up))) seconds left")
             }
-            Button {
+            IconButton(symbol: "doc.on.doc", label: "Copy one-time code") {
                 if let code { model.copy(code, label: "Code") }
-            } label: {
-                Image(systemName: "doc.on.doc")
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 36, height: 36)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Copy one-time code")
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
@@ -300,5 +281,37 @@ struct TotpRow: View {
             expires = Date().addingTimeInterval(Double(totp.remainingMs) / 1000)
             try? await Task.sleep(for: .milliseconds(Int(totp.remainingMs) + 60))
         }
+    }
+}
+
+/// A thin countdown ring that drains as a code's period runs out.
+struct CountdownRing: View {
+    /// Fraction of the period left, 0...1.
+    let progress: Double
+    var lineWidth: CGFloat = 2.5
+
+    var body: some View {
+        ZStack {
+            Circle().stroke(Theme.hairline, lineWidth: lineWidth)
+            Circle()
+                .trim(from: 0, to: max(0, min(1, progress)))
+                .stroke(progress < 0.2 ? Theme.warning : Color.primary.opacity(0.7), style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+enum TotpFormat {
+    /// "123456" → "123 456"; "12345678" → "1234 5678".
+    static func grouped(_ code: String) -> String {
+        guard code.count == 6 || code.count == 8 else { return code }
+        let size = code.count / 2
+        var out = ""
+        for (index, char) in code.enumerated() {
+            if index > 0, index % size == 0 { out.append(" ") }
+            out.append(char)
+        }
+        return out
     }
 }

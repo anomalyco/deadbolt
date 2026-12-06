@@ -7,6 +7,9 @@ struct SettingsView: View {
     @State private var autofillEnabled: Bool?
     @State private var deviceName = ""
     @State private var deviceId = ""
+    /// Checked on load and on each return to the foreground, not per render.
+    @State private var faceIDAvailable = false
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         List {
@@ -24,8 +27,7 @@ struct SettingsView: View {
                 Toggle(isOn: Binding(get: { model.biometricEnrolled }, set: { on in Task { await model.setFaceID(on) } })) {
                     Label("Unlock with Face ID", systemImage: "faceid")
                 }
-                .tint(Theme.accent)
-                .disabled(!Biometrics.available() && !model.biometricEnrolled)
+                .disabled(!faceIDAvailable && !model.biometricEnrolled)
                 Button(role: .destructive) { model.lock() } label: {
                     Label("Lock now", systemImage: "lock")
                 }
@@ -52,6 +54,7 @@ struct SettingsView: View {
         .background(Theme.background)
         .navigationTitle("Settings")
         .task(id: model.revision) { await load() }
+        .onChange(of: scenePhase) { _, phase in if phase == .active { faceIDAvailable = Biometrics.available() } }
         .refreshable { await model.syncNow() }
     }
 
@@ -67,7 +70,7 @@ struct SettingsView: View {
                 vault.error.map { "Error: \($0)" },
             ].compactMap { $0 }.joined(separator: " · "))
             .font(.subheadline)
-            .foregroundStyle(vault.error == nil ? Color.secondary : Theme.danger)
+            .foregroundStyle(vault.error == nil ? Color.secondary : Theme.red)
         }
     }
 
@@ -125,6 +128,7 @@ struct SettingsView: View {
     }
 
     private func load() async {
+        faceIDAvailable = Biometrics.available()
         autofillEnabled = await CredentialStoreSync.isEnabled()
         do {
             let (name, id, report) = try await model.run { session in

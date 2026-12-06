@@ -1,4 +1,5 @@
 import AuthenticationServices
+import SwiftUI
 import UIKit
 import XCTest
 @testable import Deadbolt
@@ -35,7 +36,7 @@ final class DeadboltIOSTests: XCTestCase {
         manifest.upsert(entry("b", "Archive", isDefault: false), now: 5)
         manifest.upsert(entry("c", "work", isDefault: false), now: 6)
         manifest.upsert(entry("a", "Personal", isDefault: true), now: 7)
-        let url = dir.appending(path: "vaults.json")
+        let url = AppGroup.manifestURL(in: dir)
         try manifest.save(to: url)
 
         let loaded = try VaultManifest.load(from: url)
@@ -60,11 +61,11 @@ final class DeadboltIOSTests: XCTestCase {
     func testIdentitiesCarryNamesNeverSecrets() throws {
         let id = String(repeating: "a", count: 32)
         let records = [
-            CredentialRecord(itemId: id, kind: .password(site: "https://github.com/login", user: "octo")),
+            CredentialRecord(itemId: id, kind: .password(host: "github.com", user: "octo")),
             CredentialRecord(itemId: id, kind: .passkey(rpId: "example.com", userName: "octo", credentialId: Data([1, 2, 3]), userHandle: Data([9]))),
-            CredentialRecord(itemId: id, kind: .oneTimeCode(site: "github.com", label: "octo")),
-            CredentialRecord(itemId: id, kind: .password(site: "not a url", user: "x")),
-            CredentialRecord(itemId: id, kind: .password(site: "https://example.com", user: "")),
+            CredentialRecord(itemId: id, kind: .oneTimeCode(host: "github.com", label: "octo")),
+            CredentialRecord(itemId: id, kind: .password(host: "", user: "x")),
+            CredentialRecord(itemId: id, kind: .password(host: "example.com", user: "")),
         ]
         let identities = CredentialStoreSync.identities(for: records)
 
@@ -87,21 +88,33 @@ final class DeadboltIOSTests: XCTestCase {
         }
     }
 
-    func testRustIdentitiesMapToRecords() {
-        let login = MobileAutofillIdentity(
-            vaultId: "v", itemId: "i1", kind: "login", title: "GitHub", username: "octo",
-            urls: ["https://github.com", "https://gist.github.com"], hasTotp: true,
-            rpId: nil, credentialId: nil, userHandle: nil
+    func testRustIdentitiesMapToRecordsByDomain() {
+        // Rust's login_domains already expanded twitter.com to x.com.
+        let login = identity(
+            kind: "login", urls: ["https://twitter.com/login"], hasTotp: true,
+            domains: ["twitter.com", "x.com"]
         )
         XCTAssertEqual(AutoFillPublisher.records(for: login).map(\.kind), [
-            .password(site: "https://github.com", user: "octo"),
-            .oneTimeCode(site: "https://github.com", label: "octo"),
-            .password(site: "https://gist.github.com", user: "octo"),
-            .oneTimeCode(site: "https://gist.github.com", label: "octo"),
+            .password(host: "twitter.com", user: "octo"),
+            .oneTimeCode(host: "twitter.com", label: "octo"),
+            .password(host: "x.com", user: "octo"),
+            .oneTimeCode(host: "x.com", label: "octo"),
         ])
-        let passkey = MobileAutofillIdentity(
-            vaultId: "v", itemId: "i2", kind: "passkey", title: "example.com", username: "octo",
-            urls: [], hasTotp: false, rpId: "example.com", credentialId: Data([1, 2, 3]), userHandle: Data([9])
+
+        // A TOTP-only or "Sign in with …" login offers codes, never a password row.
+        let codeOnly = identity(
+            kind: "login", urls: ["https://example.com"], hasTotp: true, hasPassword: false, domains: ["example.com"]
+        )
+        XCTAssertEqual(AutoFillPublisher.records(for: codeOnly).map(\.kind), [.oneTimeCode(host: "example.com", label: "octo")])
+        var nothing = codeOnly
+        nothing.hasTotp = false
+        XCTAssertTrue(AutoFillPublisher.records(for: nothing).isEmpty)
+
+        // No domain Rust accepts (a public suffix, a bare label): no identity.
+        XCTAssertTrue(AutoFillPublisher.records(for: identity(kind: "login", urls: ["https://co.uk"], domains: [])).isEmpty)
+
+        let passkey = identity(
+            kind: "passkey", hasPassword: false, rpId: "example.com", credentialId: Data([1, 2, 3]), userHandle: Data([9])
         )
         XCTAssertEqual(AutoFillPublisher.records(for: passkey).map(\.kind), [
             .passkey(rpId: "example.com", userName: "octo", credentialId: Data([1, 2, 3]), userHandle: Data([9])),
@@ -111,6 +124,26 @@ final class DeadboltIOSTests: XCTestCase {
         XCTAssertTrue(AutoFillPublisher.records(for: invalid).isEmpty)
     }
 
+    func testUnchangedIdentitySetsHashEqual() {
+        let a = CredentialRecord(itemId: "i1", kind: .password(host: "github.com", user: "octo"))
+        let b = CredentialRecord(itemId: "i2", kind: .oneTimeCode(host: "github.com", label: "octo"))
+        XCTAssertEqual(CredentialStoreSync.digest([a, b]), CredentialStoreSync.digest([a, b]))
+        XCTAssertNotEqual(CredentialStoreSync.digest([a, b]), CredentialStoreSync.digest([a]))
+        var renamed = a
+        renamed.kind = .password(host: "github.com", user: "octocat")
+        XCTAssertNotEqual(CredentialStoreSync.digest([a]), CredentialStoreSync.digest([renamed]))
+    }
+
+    func testApprovalPollingBacksOffWhenIdle() {
+        XCTAssertEqual(AppModel.pollInterval(pending: true), .seconds(3))
+        XCTAssertEqual(AppModel.pollInterval(pending: false), .seconds(15))
+    }
+
+    func testCountdownOpensExpiredRequestsAsExpired() {
+        let now = Date(timeIntervalSince1970: 1_000)
+        XCTAssertEqual(ExpiryCountdown<EmptyView>.secondsLeft(until: 1_030, now: now), 30)
+        XCTAssertEqual(ExpiryCountdown<EmptyView>.secondsLeft(until: 990, now: now), 0)
+    }
     func testDetailShowsSecretNotesMaskedAndHidesPasskeyInternals() {
         let note = detail(kind: "note", fields: [("notes", "secret", "the vault combination")])
         XCTAssertEqual(ItemDetailView.visibleFields(of: note).map(\.name), ["notes"], "a secret note stays a masked row")
@@ -132,6 +165,7 @@ final class DeadboltIOSTests: XCTestCase {
         XCTAssertFalse(masked.contains("secret"))
         XCTAssertTrue(masked.hasSuffix("2 lines"))
     }
+
     // MARK: Approvals (M4)
 
     func testApprovalHeadlineUsesOnlyVerifiedFields() {
@@ -145,8 +179,8 @@ final class DeadboltIOSTests: XCTestCase {
             exactItems: [], issuedUnix: 0, expiresUnix: 60
         )
         let display = ApprovalDisplay(approval)
-        XCTAssertEqual(display.headline, "Work Laptop is asking")
-        XCTAssertEqual(display.subheadline, "for a secret in Personal")
+        XCTAssertEqual(display.headline, "Work Laptop is asking for a secret")
+        XCTAssertEqual(display.subheadline, "Personal vault")
         XCTAssertEqual(display.destination, "api.github.com")
         XCTAssertEqual(display.callerSupplied.map(\.label), ["Purpose", "Command", "Caller", "Delivered as", "Query"])
         XCTAssertFalse(display.callerSupplied.contains { $0.text.unicodeScalars.contains("\u{202E}") })
@@ -178,6 +212,16 @@ final class DeadboltIOSTests: XCTestCase {
     }
 
     // MARK: Helpers
+
+    private func identity(
+        kind: String, urls: [String] = [], hasTotp: Bool = false, hasPassword: Bool = true, domains: [String] = [],
+        rpId: String? = nil, credentialId: Data? = nil, userHandle: Data? = nil
+    ) -> MobileAutofillIdentity {
+        MobileAutofillIdentity(
+            vaultId: "v", itemId: "i", kind: kind, title: "Title", username: "octo", urls: urls, hasTotp: hasTotp,
+            rpId: rpId, credentialId: credentialId, userHandle: userHandle, hasPassword: hasPassword, domains: domains
+        )
+    }
 
     private func entry(_ id: String, _ name: String, isDefault: Bool) -> VaultManifest.Entry {
         VaultManifest.Entry(id: id, name: name, path: "v/\(id)", generation: 1, itemCount: 2, expiresUnix: 3, isDefault: isDefault)

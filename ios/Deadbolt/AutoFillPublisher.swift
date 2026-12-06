@@ -3,35 +3,32 @@ import Foundation
 struct RefreshOutcome: Sendable {
     var status: SyncStatus
     var records: [CredentialRecord]
-    var drained: UInt32
     /// False when any vault failed. Replacing iOS's identities from a partial
     /// list would wipe QuickType suggestions over a transient error.
     var complete: Bool
 }
 
-/// Hands each vault to AutoFill: sync (when asked and a remote is set),
-/// drain the extension's outbox, repack `gen-<n>.pack`, store the fresh
+/// Hands vaults to AutoFill: sync (when asked and a remote is set), drain
+/// the extension's outbox, repack `gen-<n>.pack`, store the fresh
 /// `ViewerKeyBundle` in the shared Keychain, write the secret-free manifest,
 /// and collect identities for `ASCredentialIdentityStore`.
 /// Blocking: call it off the main actor.
 enum AutoFillPublisher {
+    /// `only` limits the sync and repack to those vaults (an edit touches one);
+    /// nil does every vault. Identities always cover every vault.
     static func refresh(
-        session: MobileSession, vaults: [MobileVaultInfo], dataDir: URL, syncRemote: Bool
+        session: MobileSession, vaults: [MobileVaultInfo], dataDir: URL, syncRemote: Bool, only: Set<String>? = nil
     ) throws -> RefreshOutcome {
         let now = UInt64(Date().timeIntervalSince1970)
-        let manifestURL = dataDir.appending(path: "vaults.json")
+        let manifestURL = AppGroup.manifestURL(in: dataDir)
         var manifest = (try? VaultManifest.load(from: manifestURL)) ?? VaultManifest()
         var status = SyncStatus(
             finishedAt: Date(), drained: 0, rejected: 0, pulled: 0, pushed: 0,
             anomalies: [], failures: [], packExpiry: nil
         )
-        var gone: Set<String> = []
+        var gone = Set(vaults.filter { !$0.isMember }.map(\.id))
 
-        for vault in vaults {
-            guard vault.isMember else {
-                gone.insert(vault.id)
-                continue
-            }
+        for vault in vaults where vault.isMember && (only?.contains(vault.id) ?? true) {
             if let error = vault.error {
                 status.failures.append("\(vault.name): \(error)")
                 continue
@@ -61,8 +58,6 @@ enum AutoFillPublisher {
                     ),
                     now: now
                 )
-                let expiry = Date(timeIntervalSince1970: TimeInterval(repack.expiresUnix))
-                status.packExpiry = min(status.packExpiry ?? expiry, expiry)
             } catch MobileError.Locked {
                 throw MobileError.Locked
             } catch MobileError.Forbidden {
@@ -81,22 +76,29 @@ enum AutoFillPublisher {
         try manifest.save(to: manifestURL)
 
         let records = try session.listAutofillIdentities().flatMap(Self.records(for:))
+        status.packExpiry = manifest.vaults.map(\.expiresUnix).min().map { Date(timeIntervalSince1970: TimeInterval($0)) }
         status.finishedAt = Date()
-        return RefreshOutcome(status: status, records: records, drained: status.drained, complete: status.failures.isEmpty)
+        return RefreshOutcome(status: status, records: records, complete: status.failures.isEmpty)
     }
 
-    /// The identities one item offers: a password (and a one-time code) per
-    /// site for a login, one passkey for a passkey. Rust hands over names and
-    /// ids only; no password, seed or key ever reaches Swift here.
+    /// The identities one item offers. A login gets one per domain Rust
+    /// derives from its URLs (\`login_domains\`: each URL's site plus the sites
+    /// sharing its credentials, so \`twitter.com\` also covers \`x.com\`): a
+    /// password identity only when it has a password, and a one-time code
+    /// when it has TOTP. A passkey gets one. Rust hands over names and ids
+    /// only; no password, seed or key ever reaches Swift here.
     static func records(for identity: MobileAutofillIdentity) -> [CredentialRecord] {
         switch identity.kind {
         case "login":
             let user = identity.username ?? ""
-            return identity.urls.flatMap { site -> [CredentialRecord] in
-                var out = [CredentialRecord(itemId: identity.itemId, kind: .password(site: site, user: user))]
+            let label = user.isEmpty ? identity.title : user
+            return identity.domains.flatMap { host -> [CredentialRecord] in
+                var out: [CredentialRecord] = []
+                if identity.hasPassword {
+                    out.append(CredentialRecord(itemId: identity.itemId, kind: .password(host: host, user: user)))
+                }
                 if identity.hasTotp {
-                    let label = user.isEmpty ? identity.title : user
-                    out.append(CredentialRecord(itemId: identity.itemId, kind: .oneTimeCode(site: site, label: label)))
+                    out.append(CredentialRecord(itemId: identity.itemId, kind: .oneTimeCode(host: host, label: label)))
                 }
                 return out
             }

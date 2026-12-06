@@ -17,7 +17,7 @@ struct OnboardingView: View {
                 }
                 VStack(alignment: .leading, spacing: 18) {
                     feature("iphone.and.arrow.forward", "Pair with your Mac", "Scan a code and this iPhone joins your vault.")
-                    feature("faceid", "Approve with Face ID", "Your Mac's agents ask; you allow or deny here.")
+                    feature("faceid", "Approve with Face ID", "Your Mac's agents ask; you allow or deny here while Deadbolt is open.")
                     feature("key.viewfinder", "AutoFill everywhere", "Passwords, passkeys and one-time codes in every app.")
                 }
                 Spacer()
@@ -52,10 +52,8 @@ struct CreatePassphraseView: View {
     @State private var passphrase = ""
     @State private var confirm = ""
     @State private var busy = false
-
-    private var check: MobilePassphraseCheck? {
-        passphrase.isEmpty ? nil : mobileCheckPassphraseStrength(passphrase: passphrase)
-    }
+    /// Rust's strength check, run once per edit rather than on every render.
+    @State private var check: MobilePassphraseCheck?
 
     private var ready: Bool {
         (check?.valid ?? false) && passphrase == confirm && !deviceName.trimmingCharacters(in: .whitespaces).isEmpty
@@ -82,7 +80,7 @@ struct CreatePassphraseView: View {
                     submit()
                 } label: {
                     if busy {
-                        HStack(spacing: 10) { ProgressView().tint(.white); Text("Deriving your key…") }
+                        HStack(spacing: 10) { ProgressView(); Text("Deriving your key…") }
                     } else {
                         Text("Continue")
                     }
@@ -96,6 +94,9 @@ struct CreatePassphraseView: View {
         .background(Theme.background)
         .navigationBarTitleDisplayMode(.inline)
         .interactiveDismissDisabled(busy)
+        .onChange(of: passphrase) { _, typed in
+            check = typed.isEmpty ? nil : mobileCheckPassphraseStrength(passphrase: typed)
+        }
     }
 
     @ViewBuilder private var strength: some View {
@@ -215,17 +216,11 @@ struct CreateVaultView: View {
                 title: "Recovery kit",
                 subtitle: "These 24 words can rebuild \(created.vault.name) if you lose every device. Write them down and keep them offline. Deadbolt won't show them again."
             )
+            // No copy button: the recovery root never goes on the clipboard.
             RecoveryWordsGrid(words: words)
                 .privacySensitive()
-            Button {
-                model.copy(created.recoveryKit, label: "Recovery kit")
-            } label: {
-                Label("Copy words", systemImage: "doc.on.doc")
-            }
-            .buttonStyle(SecondaryButtonStyle())
             Toggle("I've stored these words somewhere safe", isOn: $stored)
                 .font(.subheadline)
-                .tint(Theme.accent)
             Button("Done") {
                 Task {
                     await model.vaultAdded(created.vault)
@@ -251,6 +246,7 @@ struct CreateVaultView: View {
         }
     }
 }
+
 /// Vault names are slugs: 1–64 lowercase letters, digits, `-` or `_`,
 /// starting with a letter (the Rust core's rule).
 enum VaultName {

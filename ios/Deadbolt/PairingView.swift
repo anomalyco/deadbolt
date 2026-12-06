@@ -78,7 +78,15 @@ struct PairingView: View {
         .disabled(busy)
     }
 
+    /// One countdown drives the expiry line and the Join button, so an invite
+    /// opened already expired can't be joined either.
     private func confirm(_ preview: MobilePairPreview, payload: String) -> some View {
+        ExpiryCountdown(expires: preview.expiresUnix) { left in
+            confirm(preview, payload: payload, secondsLeft: Int(left))
+        }
+    }
+
+    private func confirm(_ preview: MobilePairPreview, payload: String, secondsLeft left: Int) -> some View {
         VStack(alignment: .leading, spacing: 20) {
             ScreenHeader(
                 title: "Check the code",
@@ -90,7 +98,9 @@ struct PairingView: View {
                     .tracking(2)
                     .foregroundStyle(Theme.accent)
                     .accessibilityLabel("Code \(preview.fingerprint.map(String.init).joined(separator: " "))")
-                PairExpiry(expiresUnix: preview.expiresUnix)
+                Text(left > 0 ? "Expires in \(left / 60):\(String(format: "%02d", left % 60))" : "Expired · make a new code on your Mac")
+                    .font(.footnote.monospacedDigit())
+                    .foregroundStyle(left > 30 ? Color.secondary : Theme.warning)
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 24)
@@ -105,20 +115,17 @@ struct PairingView: View {
             }
             .cardSurface()
 
-            TimelineView(.periodic(from: .now, by: 1)) { context in
-                let expired = context.date.timeIntervalSince1970 >= Double(preview.expiresUnix)
-                Button {
-                    accept(payload)
-                } label: {
-                    if busy {
-                        HStack(spacing: 10) { ProgressView().tint(.white); Text("Joining…") }
-                    } else {
-                        Text(expired ? "Invite expired" : "Codes match · Join \(preview.vaultName)")
-                    }
+            Button {
+                accept(payload)
+            } label: {
+                if busy {
+                    HStack(spacing: 10) { ProgressView(); Text("Joining…") }
+                } else {
+                    Text(left > 0 ? "Codes match · Join \(preview.vaultName)" : "Invite expired")
                 }
-                .buttonStyle(PrimaryButtonStyle())
-                .disabled(busy || expired)
             }
+            .buttonStyle(PrimaryButtonStyle())
+            .disabled(busy || left <= 0)
             Button("Cancel", role: .cancel) {
                 self.preview = nil
                 self.payload = nil
@@ -174,20 +181,6 @@ struct PairingView: View {
             } catch {
                 model.report(error)
             }
-        }
-    }
-}
-
-/// "Expires in 4:32", ticking.
-private struct PairExpiry: View {
-    let expiresUnix: UInt64
-
-    var body: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { context in
-            let left = max(0, Int(expiresUnix) - Int(context.date.timeIntervalSince1970))
-            Text(left > 0 ? "Expires in \(left / 60):\(String(format: "%02d", left % 60))" : "Expired · make a new code on your Mac")
-                .font(.footnote.monospacedDigit())
-                .foregroundStyle(left > 30 ? Color.secondary : Theme.warning)
         }
     }
 }

@@ -1,23 +1,28 @@
 import SwiftUI
 import UIKit
 
-/// Deadbolt's palette: near-black slate surfaces, hairlines instead of boxes,
-/// and one accent, the brand's keyhole red. Every color resolves for both
-/// dark and light mode.
+/// Deadbolt's palette, shared with the AutoFill extension: near-black slate
+/// surfaces, hairlines instead of boxes, monochrome actions, and one red, the
+/// keyhole's, kept for the mark and for destructive actions and errors. Every
+/// color resolves for both dark and light mode.
 enum Theme {
-    static let accent = dynamic(dark: 0xFF3B30, light: 0xD91E18)
-    static let brandRed = Color(uiColor: UIColor(hex: 0xFF2A2A))
+    /// Primary actions, selection and toggles: white on dark, near-black on light.
+    static let accent = dynamic(dark: 0xF5F5F7, light: 0x0A0A0A)
+    /// Text and spinners on an `accent` fill.
+    static let onAccent = dynamic(dark: 0x0A0A0A, light: 0xFFFFFF)
+    /// The one red: the keyhole mark, Deny, Delete and errors.
+    static let red = Color(uiColor: UIColor(hex: 0xFF2A2A))
+    /// The mark's tile and the privacy curtain, in both modes.
+    static let ink = UIColor(hex: 0x090909)
     static let background = dynamic(dark: 0x0B0D10, light: 0xF5F6F8)
     static let surface = dynamic(dark: 0x14171C, light: 0xFFFFFF)
     static let raised = dynamic(dark: 0x1C2027, light: 0xECEEF2)
     static let hairline = dynamic(dark: 0xFFFFFF, light: 0x000000, darkAlpha: 0.08, lightAlpha: 0.09)
     static let quoteFill = dynamic(dark: 0x1A1712, light: 0xFBF6EA)
     static let quoteEdge = dynamic(dark: 0xC9A453, light: 0xA67C1A)
-    static let danger = Color(uiColor: .systemRed)
     static let warning = dynamic(dark: 0xE5B566, light: 0xA66B00)
 
     static let cornerRadius: CGFloat = 14
-    static let spacing: CGFloat = 16
 
     static func dynamic(
         dark: UInt32, light: UInt32, darkAlpha: CGFloat = 1, lightAlpha: CGFloat = 1
@@ -41,83 +46,24 @@ extension UIColor {
     }
 }
 
-extension Font {
-    /// Tabular SF Mono for codes, fingerprints, recovery words and passwords.
-    static func code(_ style: Font.TextStyle = .body, weight: Font.Weight = .regular) -> Font {
-        .system(style, design: .monospaced).weight(weight).monospacedDigit()
-    }
-}
+/// The one filled button on a screen, in the app and the extension:
+/// monochrome, so it never reads like the red of Deny or Delete.
+struct PrimaryButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
 
-// MARK: - Surfaces
-
-struct Hairline: View {
-    @Environment(\.displayScale) private var scale
-    var body: some View {
-        Rectangle().fill(Theme.hairline).frame(height: 1 / scale)
-    }
-}
-
-struct CardSurface: ViewModifier {
-    func body(content: Content) -> some View {
-        content
-            .background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.cornerRadius, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: Theme.cornerRadius, style: .continuous)
-                    .strokeBorder(Theme.hairline, lineWidth: 1)
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.body.weight(.semibold))
+            .frame(maxWidth: .infinity, minHeight: 50)
+            .foregroundStyle(Theme.onAccent.opacity(isEnabled ? 1 : 0.55))
+            .tint(Theme.onAccent)
+            .background(
+                Theme.accent.opacity(isEnabled ? (configuration.isPressed ? 0.8 : 1) : 0.3),
+                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
             )
     }
 }
-
-extension View {
-    func cardSurface() -> some View { modifier(CardSurface()) }
-}
-
-struct SectionLabel: View {
-    let text: String
-    init(_ text: String) { self.text = text }
-    var body: some View {
-        Text(text.uppercased())
-            .font(.caption2.weight(.semibold))
-            .tracking(0.8)
-            .foregroundStyle(.secondary)
-            .accessibilityAddTraits(.isHeader)
-    }
-}
-
-/// A small capsule label: "TOTP", "Unconfirmed", "Removed by site".
-struct Badge: View {
-    let text: String
-    var tint: Color = .secondary
-    var body: some View {
-        Text(text)
-            .font(.caption2.weight(.semibold))
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .foregroundStyle(tint)
-            .overlay(Capsule().strokeBorder(tint.opacity(0.45), lineWidth: 1))
-    }
-}
-
-/// A filter chip for the vault list.
-struct FilterPill: View {
-    let title: String
-    let selected: Bool
-    let action: () -> Void
-    var body: some View {
-        Button(action: action) {
-            Text(title)
-                .font(.subheadline.weight(selected ? .semibold : .regular))
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .foregroundStyle(selected ? Color.white : Color.primary)
-                .background(selected ? Theme.accent : Theme.raised, in: Capsule())
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-}
-
-// MARK: - Kind tiles
+// MARK: - Kind tiles and the mark
 
 /// The SF Symbol and display name for each built-in item kind.
 enum ItemKind {
@@ -188,77 +134,19 @@ struct KindTile: View {
     }
 }
 
-// MARK: - TOTP
-
-/// A thin countdown ring that drains as a code's period runs out.
-struct CountdownRing: View {
-    /// Fraction of the period left, 0...1.
-    let progress: Double
-    var lineWidth: CGFloat = 2.5
-
-    var body: some View {
-        ZStack {
-            Circle().stroke(Theme.hairline, lineWidth: lineWidth)
-            Circle()
-                .trim(from: 0, to: max(0, min(1, progress)))
-                .stroke(progress < 0.2 ? Theme.accent : Color.primary.opacity(0.7), style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
-                .rotationEffect(.degrees(-90))
-        }
-        .accessibilityHidden(true)
-    }
-}
-
-enum TotpFormat {
-    /// "123456" → "123 456"; "12345678" → "1234 5678".
-    static func grouped(_ code: String) -> String {
-        guard code.count == 6 || code.count == 8 else { return code }
-        let size = code.count / 2
-        var out = ""
-        for (index, char) in code.enumerated() {
-            if index > 0, index % size == 0 { out.append(" ") }
-            out.append(char)
-        }
-        return out
-    }
-}
-
-// MARK: - Privacy curtain
-
-/// Covers the whole window whenever the scene is not active, so the app
-/// switcher's snapshot never shows a title, secret, code or approval.
-struct PrivacyCurtainView: View {
-    var body: some View {
-        ZStack {
-            Color(uiColor: UIColor(hex: 0x0B0D10)).ignoresSafeArea()
-            VStack(spacing: 14) {
-                DeadboltMark(size: 56)
-                Text("Deadbolt")
-                    .font(.headline)
-                    .foregroundStyle(.white.opacity(0.85))
-            }
-        }
-        .environment(\.colorScheme, .dark)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Deadbolt is hidden")
-    }
-}
-
-/// The Deadbolt mark: the brand's red keyhole on a slate tile, drawn in code
-/// so the curtain, lock screen and extension need no image assets.
+/// The Deadbolt mark: the brand's red keyhole on a near-black tile, drawn in
+/// code so the curtain, lock screen and extension need no image assets.
 struct DeadboltMark: View {
     var size: CGFloat = 44
 
     var body: some View {
         ZStack {
             RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
-                .fill(LinearGradient(
-                    colors: [Color(uiColor: UIColor(hex: 0x1A1F27)), Color(uiColor: UIColor(hex: 0x0B0D10))],
-                    startPoint: .top, endPoint: .bottom
-                ))
+                .fill(Color(uiColor: Theme.ink))
             RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
                 .strokeBorder(Color.white.opacity(0.09), lineWidth: 1)
             Keyhole()
-                .fill(Theme.brandRed)
+                .fill(Theme.red)
                 .frame(width: size * 0.32, height: size * 0.55)
         }
         .frame(width: size, height: size)

@@ -91,7 +91,7 @@ struct VaultSettingsView: View {
         guard VaultName.isValid(newName), newName != vault?.name else { return }
         Task {
             do {
-                _ = try await model.mutate { try $0.renameVault(vault: id, newName: newName) }
+                _ = try await model.mutate(vault: id) { try $0.renameVault(vault: id, newName: newName) }
                 await model.reloadVaults()
             } catch { model.report(error) }
         }
@@ -111,7 +111,7 @@ struct VaultSettingsView: View {
         let id = vaultId
         Task {
             do {
-                try await model.mutate { try $0.removeRemote(vault: id) }
+                try await model.mutate(vault: id) { try $0.removeRemote(vault: id) }
                 remote = nil
                 await model.reloadVaults()
             } catch { model.report(error) }
@@ -169,7 +169,7 @@ struct RemoteSheet: View {
         Task {
             defer { busy = false }
             do {
-                let info = try await model.mutate { try $0.setRemote(vault: id, config: config) }
+                let info = try await model.mutate(vault: id) { try $0.setRemote(vault: id, config: config) }
                 onSave(info)
                 await model.reloadVaults()
                 await model.syncNow(quiet: true)

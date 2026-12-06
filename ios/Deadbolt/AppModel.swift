@@ -48,6 +48,9 @@ final class AppModel {
     private let dataDir: URL?
     private var pollTask: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?
+    /// What the next AutoFill refresh covers: these vaults, or nil for all.
+    private var pendingVaults: Set<String>? = []
+    private var pendingRemote = false
     private var isActive = true
     private var wasInBackground = false
 
@@ -96,11 +99,14 @@ final class AppModel {
         }
     }
 
-    /// `run` for edits: reloads lists and refreshes AutoFill afterwards.
-    func mutate<T: Sendable>(_ work: @escaping @Sendable (MobileSession) throws -> T) async throws -> T {
+    /// `run` for edits: reloads lists and refreshes AutoFill afterwards,
+    /// repacking only `vault` when the edit touched just that one.
+    func mutate<T: Sendable>(
+        vault: String? = nil, _ work: @escaping @Sendable (MobileSession) throws -> T
+    ) async throws -> T {
         let result = try await run(work)
         revision += 1
-        scheduleAutofillRefresh()
+        scheduleAutofillRefresh(vault: vault)
         return result
     }
 
@@ -199,6 +205,8 @@ final class AppModel {
         approvals = []
         stopPolling()
         refreshTask?.cancel()
+        pendingVaults = []
+        pendingRemote = false
         let task = BackgroundTask(name: "Lock Deadbolt")
         Task {
             defer { task.end() }
@@ -251,12 +259,19 @@ final class AppModel {
 
     // MARK: - Approvals
 
+    /// The desktop's cadence (#384): every 3 seconds while a request is
+    /// pending, every 15 seconds otherwise.
+    nonisolated static func pollInterval(pending: Bool) -> Duration {
+        pending ? .seconds(3) : .seconds(15)
+    }
+
     private func startPolling() {
         guard pollTask == nil, isActive, session != nil else { return }
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
                 await self?.pollApprovals()
-                try? await Task.sleep(for: .seconds(3))
+                let pending = self?.approvals.isEmpty == false
+                try? await Task.sleep(for: AppModel.pollInterval(pending: pending))
             }
         }
     }
@@ -300,32 +315,45 @@ final class AppModel {
 
     // MARK: - Sync and AutoFill
 
-    func scheduleAutofillRefresh(syncRemote: Bool = false) {
+    /// Debounces AutoFill refreshes. Requests merge until it runs: the vaults
+    /// edits touched (`vault`), or every vault (nil), and a remote sync if
+    /// any asked for one. A refresh due while a sync runs waits for it.
+    func scheduleAutofillRefresh(syncRemote: Bool = false, vault: String? = nil) {
+        if let vault { pendingVaults?.insert(vault) } else { pendingVaults = nil }
+        pendingRemote = pendingRemote || syncRemote
         refreshTask?.cancel()
         refreshTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(syncRemote ? 50 : 600))
-            guard !Task.isCancelled else { return }
-            await self?.syncNow(remote: syncRemote, quiet: true)
+            try? await Task.sleep(for: .milliseconds(self?.pendingRemote == true ? 50 : 600))
+            while self?.isSyncing == true, !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(200))
+            }
+            guard !Task.isCancelled, let self else { return }
+            let only = pendingVaults, remote = pendingRemote
+            pendingVaults = []
+            pendingRemote = false
+            await syncNow(remote: remote, quiet: true, only: only)
         }
     }
 
     /// Syncs vaults that have a remote (when `remote`), drains AutoFill's
-    /// outbox, repacks each vault, stores its fresh bundle in the Keychain and
-    /// republishes AutoFill identities.
-    func syncNow(remote: Bool = true, quiet: Bool = false) async {
+    /// outbox, repacks each vault (or just `only`), stores fresh bundles in
+    /// the Keychain and republishes AutoFill identities if they changed.
+    func syncNow(remote: Bool = true, quiet: Bool = false, only: Set<String>? = nil) async {
         guard let session, let dataDir, !isSyncing else { return }
         isSyncing = true
         defer { isSyncing = false }
         let vaults = self.vaults
         do {
             let outcome = try await Self.background {
-                try AutoFillPublisher.refresh(session: session, vaults: vaults, dataDir: dataDir, syncRemote: remote)
+                try AutoFillPublisher.refresh(
+                    session: session, vaults: vaults, dataDir: dataDir, syncRemote: remote, only: only
+                )
             }
             // Locked (or relocked) while the refresh ran: publish nothing.
             guard self.session === session else { return }
             if outcome.complete { try? await CredentialStoreSync.publish(outcome.records) }
             syncStatus = outcome.status
-            if outcome.drained > 0 { revision += 1 }
+            if outcome.status.drained > 0 { revision += 1 }
             if !quiet { show(outcome.complete ? "Synced" : "Synced with problems") }
         } catch MobileError.Locked {
             return
@@ -380,8 +408,7 @@ enum ErrorText {
     static func describe(_ error: Error) -> String {
         switch error {
         case let error as MobileError: describe(error)
-        case let error as Biometrics.Failure: error.description
-        case let error as KeychainError: error.description
+        // Biometrics.Failure and KeychainError are LocalizedErrors.
         default: error.localizedDescription
         }
     }

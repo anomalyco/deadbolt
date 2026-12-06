@@ -16,8 +16,9 @@ struct ApprovalDisplay: Equatable {
     let callerSupplied: [Quote]
 
     init(_ approval: MobilePendingApproval) {
-        headline = "\(Self.clean(approval.originDeviceName, limit: 80)) is asking"
-        subheadline = "for a secret in \(Self.clean(approval.vaultName, limit: 80))"
+        // The desktop's wording (#384), so a request reads the same everywhere.
+        headline = "\(Self.clean(approval.originDeviceName, limit: 80)) is asking for a secret"
+        subheadline = "\(Self.clean(approval.vaultName, limit: 80)) vault"
         let host = Self.clean(approval.destination, limit: 253)
         destination = host.isEmpty ? nil : host
         let queries = Array(Set((approval.candidates + approval.exactItems).map(\.query).filter { !$0.isEmpty })).sorted()
@@ -74,7 +75,7 @@ struct ApprovalSheetView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
-                    ApprovalCountdown(issued: current.issuedUnix, expires: current.expiresUnix) { dismiss() }
+                    countdown
                     if let error { InlineError(message: error) }
                     header
                     targetsSection
@@ -103,17 +104,40 @@ struct ApprovalSheetView: View {
                 Text(display.headline).font(.title2.weight(.semibold))
                 Text(display.subheadline).font(.body).foregroundStyle(.secondary)
             }
-            HStack(spacing: 8) {
-                Image(systemName: "globe").foregroundStyle(.secondary)
-                if let host = display.destination {
-                    Text("Sent only to \(Text(host).font(.code(.subheadline, weight: .semibold)))")
-                } else {
-                    Text("No destination host")
-                }
+            HStack(spacing: 12) {
+                Text("Destination").foregroundStyle(.secondary)
+                Spacer(minLength: 8)
+                Text(display.destination ?? "None")
+                    .font(.code(.subheadline, weight: .semibold))
+                    .multilineTextAlignment(.trailing)
             }
             .font(.subheadline)
+            .padding(14)
+            .cardSurface()
         }
         .accessibilityElement(children: .combine)
+    }
+
+    /// A bar that drains until the request expires, then closes the sheet
+    /// (at once if it opened already expired).
+    private var countdown: some View {
+        ExpiryCountdown(expires: current.expiresUnix, tick: 0.5, onExpire: { dismiss() }) { left in
+            let total = max(1, Double(current.expiresUnix) - Double(current.issuedUnix))
+            VStack(alignment: .leading, spacing: 6) {
+                GeometryReader { proxy in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Theme.hairline)
+                        Capsule().fill(left < 15 ? Theme.warning : Color.primary.opacity(0.55))
+                            .frame(width: proxy.size.width * min(1, left / total))
+                    }
+                }
+                .frame(height: 3)
+                Text(left > 0 ? "Expires in \(Int(left))s" : "Expired")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            .accessibilityElement(children: .combine)
+        }
     }
 
     private var targetsSection: some View {
@@ -173,7 +197,7 @@ struct ApprovalSheetView: View {
                 decide(allow: true, session: false)
             } label: {
                 if verifying {
-                    HStack(spacing: 10) { ProgressView().tint(.white); Text("Verifying…") }
+                    HStack(spacing: 10) { ProgressView(); Text("Verifying…") }
                 } else {
                     Label("Allow once", systemImage: "faceid")
                 }
@@ -186,7 +210,7 @@ struct ApprovalSheetView: View {
                     .disabled(!canAllow || submitting)
                 Button("Deny", role: .destructive) { decide(allow: false, session: false) }
                     .buttonStyle(SecondaryButtonStyle())
-                    .foregroundStyle(Theme.danger)
+                    .foregroundStyle(Theme.red)
                     .disabled(submitting)
             }
         }
@@ -234,6 +258,7 @@ struct ApprovalSheetView: View {
         error = "This request changed since it was shown, so Deadbolt refreshed it. Review it again."
     }
 }
+
 /// A caller's own words, boxed and quoted so they never read as Deadbolt's.
 struct CallerQuote: View {
     let quote: ApprovalDisplay.Quote
@@ -258,34 +283,5 @@ struct CallerQuote: View {
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(quote.label), supplied by the caller: \(quote.text)")
-    }
-}
-
-/// A bar that drains until the request expires, then closes the sheet.
-struct ApprovalCountdown: View {
-    let issued: UInt64
-    let expires: UInt64
-    let onExpire: () -> Void
-
-    var body: some View {
-        TimelineView(.periodic(from: .now, by: 0.5)) { context in
-            let total = max(1, Double(expires) - Double(issued))
-            let left = max(0, Double(expires) - context.date.timeIntervalSince1970)
-            VStack(alignment: .leading, spacing: 6) {
-                GeometryReader { proxy in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(Theme.hairline)
-                        Capsule().fill(left < 15 ? Theme.accent : Color.primary.opacity(0.55))
-                            .frame(width: proxy.size.width * min(1, left / total))
-                    }
-                }
-                .frame(height: 3)
-                Text(left > 0 ? "Expires in \(Int(left))s" : "Expired")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-            }
-            .onChange(of: left <= 0) { _, expired in if expired { onExpire() } }
-        }
-        .accessibilityElement(children: .combine)
     }
 }

@@ -66,7 +66,6 @@ struct GeneratorSheet: View {
                 .buttonStyle(PrimaryButtonStyle())
                 .disabled(value.isEmpty)
             }
-            .tint(Theme.accent)
             .padding(20)
             .background(Theme.background)
             .navigationTitle("Generate")

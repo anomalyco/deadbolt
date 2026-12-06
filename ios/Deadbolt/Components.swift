@@ -1,20 +1,82 @@
 import SwiftUI
 
-/// The one filled button on a screen.
-struct PrimaryButtonStyle: ButtonStyle {
-    @Environment(\.isEnabled) private var isEnabled
+extension Font {
+    /// Tabular SF Mono for codes, fingerprints, recovery words and passwords.
+    static func code(_ style: Font.TextStyle = .body, weight: Font.Weight = .regular) -> Font {
+        .system(style, design: .monospaced).weight(weight).monospacedDigit()
+    }
+}
 
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.body.weight(.semibold))
-            .frame(maxWidth: .infinity, minHeight: 50)
-            .foregroundStyle(Color.white.opacity(isEnabled ? 1 : 0.5))
-            .background(
-                Theme.accent.opacity(isEnabled ? (configuration.isPressed ? 0.8 : 1) : 0.35),
-                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+// MARK: - Surfaces
+
+struct Hairline: View {
+    @Environment(\.displayScale) private var scale
+    var body: some View {
+        Rectangle().fill(Theme.hairline).frame(height: 1 / scale)
+    }
+}
+
+struct CardSurface: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.cornerRadius, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: Theme.cornerRadius, style: .continuous)
+                    .strokeBorder(Theme.hairline, lineWidth: 1)
             )
     }
 }
+
+extension View {
+    func cardSurface() -> some View { modifier(CardSurface()) }
+}
+
+struct SectionLabel: View {
+    let text: String
+    init(_ text: String) { self.text = text }
+    var body: some View {
+        Text(text.uppercased())
+            .font(.caption2.weight(.semibold))
+            .tracking(0.8)
+            .foregroundStyle(.secondary)
+            .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// A small capsule label: "TOTP", "Unconfirmed", "Removed by site".
+struct Badge: View {
+    let text: String
+    var tint: Color = .secondary
+    var body: some View {
+        Text(text)
+            .font(.caption2.weight(.semibold))
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .foregroundStyle(tint)
+            .overlay(Capsule().strokeBorder(tint.opacity(0.45), lineWidth: 1))
+    }
+}
+
+/// A filter chip for the vault list.
+struct FilterPill: View {
+    let title: String
+    let selected: Bool
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.subheadline.weight(selected ? .semibold : .regular))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .foregroundStyle(selected ? Theme.onAccent : Color.primary)
+                .background(selected ? Theme.accent : Theme.raised, in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+// MARK: - Buttons
 
 /// A quiet outlined button for secondary actions.
 struct SecondaryButtonStyle: ButtonStyle {
@@ -136,6 +198,46 @@ struct SecretEditor: View {
     }
 }
 
+/// One icon action in a row: reveal, copy.
+struct IconButton: View {
+    let symbol: String
+    let label: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(.secondary)
+                .frame(width: 36, height: 36)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+}
+
+/// Seconds left until `expires` (Unix seconds), redrawn every `tick`. Runs
+/// `onExpire` once the time is up, at once if it opened already expired.
+struct ExpiryCountdown<Content: View>: View {
+    let expires: UInt64
+    var tick: TimeInterval = 1
+    var onExpire: () -> Void = {}
+    @ViewBuilder let content: (_ secondsLeft: Double) -> Content
+
+    nonisolated static func secondsLeft(until expires: UInt64, now: Date) -> Double {
+        max(0, Double(expires) - now.timeIntervalSince1970)
+    }
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: tick)) { context in
+            let left = Self.secondsLeft(until: expires, now: context.date)
+            content(left)
+                .onChange(of: left <= 0, initial: true) { _, expired in if expired { onExpire() } }
+        }
+    }
+}
+
 /// An error shown inside a sheet, where the root view's alert can't appear.
 struct InlineError: View {
     let message: String
@@ -143,10 +245,10 @@ struct InlineError: View {
     var body: some View {
         Label(message, systemImage: "exclamationmark.triangle.fill")
             .font(.subheadline)
-            .foregroundStyle(Theme.danger)
+            .foregroundStyle(Theme.red)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(12)
-            .background(Theme.danger.opacity(0.1), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .background(Theme.red.opacity(0.1), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             .accessibilityElement(children: .combine)
     }
 }
@@ -158,6 +260,7 @@ extension View {
         if enabled { textSelection(.enabled) } else { textSelection(.disabled) }
     }
 }
+
 /// Plain text entry styled to match `SecretField`.
 struct PlainField: View {
     let title: String
@@ -223,7 +326,8 @@ struct ChoiceRow: View {
     }
 }
 
-/// A word grid for a 24-word recovery kit: numbered, tabular, selectable.
+/// A word grid for a 24-word recovery kit: numbered and tabular. Not
+/// selectable, and never copied: the words go on paper, not the clipboard.
 struct RecoveryWordsGrid: View {
     let words: [String]
 

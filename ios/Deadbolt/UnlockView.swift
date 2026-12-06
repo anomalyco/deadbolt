@@ -40,7 +40,7 @@ struct UnlockView: View {
                         submit()
                     } label: {
                         if busy {
-                            HStack(spacing: 10) { ProgressView().tint(.white); Text("Unlocking…") }
+                            HStack(spacing: 10) { ProgressView(); Text("Unlocking…") }
                         } else {
                             Text("Unlock")
                         }

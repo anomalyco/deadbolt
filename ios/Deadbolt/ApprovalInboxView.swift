@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// Requests from your other devices' agents, live while the app is open.
+/// Requests from your other devices' agents. They arrive only while Deadbolt
+/// is open and unlocked: there are no push notifications yet.
 struct ApprovalInboxView: View {
     @Environment(AppModel.self) private var model
     @State private var selected: MobilePendingApproval?
@@ -37,6 +38,7 @@ struct ApprovalInboxView: View {
             VStack(spacing: 10) {
                 Text("When an agent on one of your devices asks for a secret that needs approval, the request appears here.")
                 Text("You'll see which device asked, the vault, and the only host the secret may go to. Allow takes Face ID; Deny is instant.")
+                Text("Requests arrive while Deadbolt is open and unlocked. There are no notifications yet, so keep it open when you expect one.")
                 if let error = model.approvalsError {
                     Text(error).font(.footnote).foregroundStyle(.tertiary)
                 }
@@ -64,9 +66,8 @@ struct ApprovalRow: View {
                     .lineLimit(1)
             }
             Spacer(minLength: 0)
-            TimelineView(.periodic(from: .now, by: 1)) { context in
-                let left = max(0, Int(approval.expiresUnix) - Int(context.date.timeIntervalSince1970))
-                Text("\(left)s").font(.caption.monospacedDigit()).foregroundStyle(.tertiary)
+            ExpiryCountdown(expires: approval.expiresUnix) { left in
+                Text(left > 0 ? "\(Int(left))s" : "Expired").font(.caption.monospacedDigit()).foregroundStyle(.tertiary)
             }
         }
         .padding(.vertical, 4)

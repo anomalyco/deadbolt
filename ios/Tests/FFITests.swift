@@ -131,6 +131,8 @@ final class FFITests: XCTestCase {
         XCTAssertEqual(passkey.passkeyCredentialId, created.credentialId)
         XCTAssertEqual(passkey.passkeyUserHandle, Data([1, 2, 3, 4]))
         XCTAssertNil(try viewer.fillSecret(itemId: passkey.itemId).password())
+        // Track E1: a passkey AutoFill saved is unconfirmed until it's used.
+        XCTAssertEqual(try passkeySummary(session, vault: vault).unconfirmed, true)
 
         let challenge = Data(SHA256.hash(data: Data("sign in".utf8)))
         let assertion = try viewer.signPasskey(
@@ -151,11 +153,14 @@ final class FFITests: XCTestCase {
         let identities = try session.listAutofillIdentities()
         let loginIdentity = try XCTUnwrap(identities.first { $0.itemId == item.id })
         XCTAssertEqual(loginIdentity.urls, ["https://example.com/login"])
+        XCTAssertEqual(loginIdentity.domains, ["example.com"])
+        XCTAssertTrue(loginIdentity.hasPassword)
         XCTAssertTrue(loginIdentity.hasTotp)
         let passkeyIdentity = try XCTUnwrap(identities.first { $0.itemId == passkey.itemId })
         XCTAssertEqual(passkeyIdentity.rpId, "example.com")
         XCTAssertEqual(passkeyIdentity.credentialId, created.credentialId)
         XCTAssertEqual(passkeyIdentity.userHandle, Data([1, 2, 3, 4]))
+        XCTAssertFalse(passkeyIdentity.hasPassword)
         XCTAssertEqual(AutoFillPublisher.records(for: passkeyIdentity).count, 1)
 
         // Editing a passkey the app sees redacted keeps its key: flag it, then
@@ -166,9 +171,7 @@ final class FFITests: XCTestCase {
                         MobileFieldInput(name: "rp-unknown", value: "1", kind: nil)],
             unsetFields: [], favorite: nil, addTags: [], removeTags: []
         )
-        let flagged = try XCTUnwrap(try session.listItems(
-            vault: vault, query: [], kind: "passkey", tags: [], favoritesOnly: false, deleted: false
-        ).first)
+        let flagged = try passkeySummary(session, vault: vault)
         XCTAssertTrue(flagged.unconfirmed)
         XCTAssertTrue(flagged.rpUnknown)
         repack = try session.repackForAutofill(vault: vault, nowUnix: 0)
@@ -179,12 +182,24 @@ final class FFITests: XCTestCase {
         let againSignature = try P256.Signing.ECDSASignature(derRepresentation: again.signature)
         XCTAssertTrue(publicKey.isValidSignature(againSignature, for: again.authenticatorData + challenge))
 
+        // Track E1: signing queued a TouchUsed; merging it confirms the passkey.
+        repack = try session.repackForAutofill(vault: vault, nowUnix: 0)
+        let confirmed = try passkeySummary(session, vault: vault)
+        XCTAssertFalse(confirmed.unconfirmed)
+        XCTAssertFalse(confirmed.rpUnknown)
+
         // Expired keys are refused before anything opens.
         let later = repack.expiresUnix + 1
         XCTAssertFalse(viewerBundleUsable(bundle: repack.bundle, nowUnix: later))
         XCTAssertThrowsError(try ViewerHandle.open(vaultDir: repack.vaultDir, bundle: repack.bundle, nowUnix: later)) { error in
             guard case ViewerError.Expired = error else { return XCTFail("expected Expired, got \(error)") }
         }
+    }
+
+    private func passkeySummary(_ session: MobileSession, vault: String) throws -> MobileItemSummary {
+        try XCTUnwrap(try session.listItems(
+            vault: vault, query: [], kind: "passkey", tags: [], favoritesOnly: false, deleted: false
+        ).first)
     }
 
     /// The ES256 public key from a `none` attestation's COSE key

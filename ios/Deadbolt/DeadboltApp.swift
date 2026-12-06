@@ -13,7 +13,6 @@ struct DeadboltApp: App {
         WindowGroup {
             RootView()
                 .environment(model)
-                .tint(Theme.accent)
         }
         .onChange(of: scenePhase) { _, phase in
             model.scenePhaseChanged(active: phase == .active, background: phase == .background)

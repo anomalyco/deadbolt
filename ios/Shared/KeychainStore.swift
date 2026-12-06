@@ -3,7 +3,8 @@ import LocalAuthentication
 import Security
 
 /// A Keychain call that failed, with Security's own message for the status.
-struct KeychainError: Error, Equatable, CustomStringConvertible {
+/// `LocalizedError`, so the app and the extension show it the same way.
+struct KeychainError: LocalizedError, Equatable, CustomStringConvertible {
     let status: OSStatus
     let operation: String
 
@@ -12,10 +13,7 @@ struct KeychainError: Error, Equatable, CustomStringConvertible {
         return "Keychain \(operation) failed: \(message)"
     }
 
-    /// The user cancelled Face ID, or biometry changed and the item is gone.
-    var isAuthenticationFailure: Bool {
-        status == errSecUserCanceled || status == errSecAuthFailed || status == errSecItemNotFound
-    }
+    var errorDescription: String? { description }
 }
 
 /// Deadbolt's shared Keychain items: the Face ID unlock wrapping key and one
@@ -111,7 +109,7 @@ enum KeychainStore {
 /// success is ever reused, and the passcode fallback is hidden: approvals and
 /// fills need the enrolled face, not just the device passcode.
 enum Biometrics {
-    enum Failure: Error, Equatable, CustomStringConvertible {
+    enum Failure: LocalizedError, Equatable, CustomStringConvertible {
         case unavailable(String)
         case cancelled
         case failed(String)
@@ -122,6 +120,8 @@ enum Biometrics {
             case .cancelled: "Cancelled."
             }
         }
+
+        var errorDescription: String? { description }
     }
 
     static func available() -> Bool {

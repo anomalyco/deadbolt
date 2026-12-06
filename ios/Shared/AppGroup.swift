@@ -25,7 +25,11 @@ enum AppGroup {
     }
 
     static func manifestURL(fileManager: FileManager = .default) throws -> URL {
-        try dataDirectory(fileManager: fileManager).appending(path: "vaults.json")
+        manifestURL(in: try dataDirectory(fileManager: fileManager))
+    }
+
+    static func manifestURL(in dataDir: URL) -> URL {
+        dataDir.appending(path: "vaults.json")
     }
 
     private static func containerURL(fileManager: FileManager) throws -> URL {

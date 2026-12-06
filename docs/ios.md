@@ -54,15 +54,19 @@ App Group `group.anomaly.deadbolt.ios`, Keychain group
   and writes nothing. The app shows the vault, the inviting device and the
   code; only after the user confirms they match does `acceptQrInvite` add the
   phone. For a Simulator on the same Mac: `deadbolt pair --qr --local 127.0.0.1:0`.
-- **Create a vault.** The 24-word recovery kit is shown once, with copy and an
-  "I've stored these" confirmation.
+- **Create a vault.** The 24-word recovery kit is shown once, with an "I've
+  stored these" confirmation. It has no copy button and can't be selected:
+  the recovery root goes on paper, never on the clipboard.
 - **Disaster recovery.** Only when every device is lost: the vault id, its 24
   words and its remote storage rebuild the vault and revoke the old devices.
 
 ## Approvals from other devices
 
-While the app is unlocked and on screen it polls for pending requests every
-3 seconds; the Approvals tab badges the count.
+Requests arrive only while the app is open and unlocked: there are no push
+notifications yet. On screen it polls every 15 seconds, and every 3 seconds
+while a request is pending (the desktop's cadence); the Approvals tab badges
+the count. The wording matches the desktop: "{device} is asking for a
+secret", **Destination**, **Allow once**, **Allow 15 min**, **Deny**.
 
 - The sheet's headline uses only what the vault verified: the asking device's
   name (from membership), the vault, and the canonical destination host.
@@ -74,12 +78,16 @@ While the app is unlocked and on screen it polls for pending requests every
   request shows up to five ranked candidates and needs one picked.
 - **Allow** (once, or for 15 minutes) runs a fresh `LAContext` Face ID check,
   without passcode fallback, immediately before `decideApproval(…,
-  uvVerified: true)`. Rust refuses `allow` without `uvVerified`. **Deny** signs
-  and sends at once. While either is in flight, every action and dismissing
+  uvVerified: true)`. Rust refuses `allow` without `uvVerified`. When Face ID
+  is locked out after failed attempts, Allow can't proceed until the user
+  unlocks the iPhone with its passcode, which resets biometry; the app never
+  offers a passcode instead of Face ID. **Deny** signs and sends at once. While either is in flight, every action and dismissing
   the sheet are disabled; errors show inside the sheet.
 - Rust also refuses to allow a request whose targets changed after it was
   shown (`Conflict`). The sheet then polls again, shows the refreshed
   request, and asks for a fresh decision.
+- One countdown runs every expiry (requests, pairing invites). A request or
+  invite opened already expired closes, or can't be joined, at once.
 
 ## Locking, the clipboard and the app switcher
 
@@ -111,11 +119,20 @@ declares `ProvidesPasswords`, `ProvidesPasskeys` and `ProvidesOneTimeCodes`
 
 - Every request shows the extension's UI and asks for Face ID;
   `provideCredentialWithoutUserInteraction` always answers
-  `.userInteractionRequired`.
+  `.userInteractionRequired`. This differs from the Mac, where the daemon
+  fills silently while unlocked: on iOS the extension holds no unlocked
+  session, so each fill is its own Face ID check.
 - After every sync and every edit the app republishes identities to
   `ASCredentialIdentityStore` from `listAutofillIdentities()`, which hands
-  Swift only user names, sites, relying parties, credential ids and code
-  labels. It skips the replace when any vault failed or the app locked
+  Swift only user names, domains, relying parties, credential ids and code
+  labels. Logins register under Rust's `domains` (`login_domains`: each
+  URL's site plus the sites sharing its credentials, so `twitter.com` also
+  covers `x.com`); Swift does no URL parsing. A login gets a password
+  identity only when `hasPassword`, so TOTP-only and "Sign in with …" logins
+  offer just their codes.
+- An edit repacks only the vault it touched; a sync covers every vault.
+  The replace is skipped when the identity set's SHA-256 matches what iOS
+  last accepted this launch, when any vault failed, or when the app locked
   mid-sync, so a transient error never wipes QuickType suggestions.
 - Searching, a site iOS names that Rust won't look up (an `http://` host
   off localhost) yields nothing instead of failing the list, and a passkey
@@ -126,7 +143,9 @@ declares `ProvidesPasswords`, `ProvidesPasskeys` and `ProvidesOneTimeCodes`
 - Bundles expire 30 days after the app last repacked. Opening the app renews
   them; an expired bundle makes the extension ask you to open the app.
 - Passkeys created in the extension and logins it saves wait in `outbox/`
-  until the app's next sync merges them into signed frames.
+  until the app's next sync merges them into signed frames. A new passkey is
+  `unconfirmed` until its first sign-in: `signPasskey` queues a
+  `TouchUsed`, and merging it clears `unconfirmed` and `rp-unknown`.
 
 ## Building
 
@@ -144,7 +163,8 @@ ios/scripts/build.sh --skip-rust     # regenerate the project only
 Everything generated goes under `ios/Generated/`, `ios/build/` and
 `ios/Deadbolt.xcodeproj/`, all ignored by Git. Simulator builds need no team.
 For a device or TestFlight build, set `DEADBOLT_IOS_TEAM` (Anomaly's team is
-`5NZ4Q7NXJ4`) before running the script.
+`5NZ4Q7NXJ4`, already public in `.github/workflows/release.yml`) before
+running the script.
 
 `DeadboltTests` runs inside the app (which links `deadbolt_mobile`) and links
 `deadbolt_viewer` itself, so its round trips cover both libraries the way the

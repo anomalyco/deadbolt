@@ -50,7 +50,7 @@ struct QrScannerSheet: View {
         VStack {
             Spacer()
             RoundedRectangle(cornerRadius: 24, style: .continuous)
-                .strokeBorder(Theme.accent, lineWidth: 3)
+                .strokeBorder(Color.white, lineWidth: 3)
                 .frame(width: 250, height: 250)
                 .accessibilityHidden(true)
             Text("Point at the QR code on your Mac")

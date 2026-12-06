@@ -31,6 +31,7 @@ struct AutoFillPickerView: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { model.cancel() } }
             }
         }
+        // The extension has no asset catalog, so no AccentColor: tint here.
         .tint(Theme.accent)
         .task { await model.unlock() }
     }
@@ -53,8 +54,9 @@ struct AutoFillPickerView: View {
             } label: {
                 Label("Use Face ID", systemImage: "faceid")
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(PrimaryButtonStyle())
             .disabled(model.phase == .unlocking)
+            .padding(.horizontal, 24)
         }
     }
 
@@ -130,12 +132,8 @@ struct AutoFillPickerView: View {
                 .font(.footnote)
                 .foregroundStyle(.secondary)
             Spacer()
-            Button {
-                model.register()
-            } label: {
-                Text("Save passkey").font(.body.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 44)
-            }
-            .buttonStyle(.borderedProminent)
+            Button("Save passkey") { model.register() }
+                .buttonStyle(PrimaryButtonStyle())
         }
         .padding(20)
     }

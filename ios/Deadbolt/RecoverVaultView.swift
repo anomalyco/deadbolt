@@ -87,7 +87,6 @@ struct RemoteFields: View {
                     SecretField(title: "Session token (optional)", text: $draft.sessionToken, purpose: .item)
                     Toggle("Path-style URLs", isOn: $draft.pathStyle)
                         .font(.subheadline)
-                        .tint(Theme.accent)
                         .padding(.horizontal, 4)
                 }
             case .webdav:
@@ -149,7 +148,7 @@ struct RecoverVaultView: View {
                     recover()
                 } label: {
                     if busy {
-                        HStack(spacing: 10) { ProgressView().tint(.white); Text("Recovering…") }
+                        HStack(spacing: 10) { ProgressView(); Text("Recovering…") }
                     } else {
                         Text("Recover vault")
                     }

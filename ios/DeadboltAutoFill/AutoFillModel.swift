@@ -83,7 +83,7 @@ final class AutoFillModel {
         do {
             let context = try await Biometrics.verify(reason: reason)
             let dataDir = try AppGroup.dataDirectory()
-            let manifest = try VaultManifest.load(from: dataDir.appending(path: "vaults.json"))
+            let manifest = try VaultManifest.load(from: AppGroup.manifestURL(in: dataDir))
             let now = UInt64(Date().timeIntervalSince1970)
             var bundles: [(VaultManifest.Entry, Data)] = []
             var expired = false
@@ -245,7 +245,9 @@ final class AutoFillModel {
     }
 
     /// Rust signs the client data hash with the passkey's private key; Swift
-    /// only ever sees the signature and authenticator data.
+    /// only ever sees the signature and authenticator data. Rust also queues
+    /// the use (`TouchUsed`), which confirms the passkey when the app merges
+    /// it: its `unconfirmed` and `rp-unknown` flags clear.
     private func signPasskey(_ entry: AutoFillEntry, rpId: String, clientDataHash: Data) throws {
         let assertion = try handle(entry).signPasskey(
             itemId: entry.hit.itemId, rpId: rpId, clientDataHash: clientDataHash, verified: true, nowMs: Self.nowMs
@@ -285,8 +287,7 @@ final class AutoFillModel {
             case .NotFound: "That item is gone."
             case let .InvalidInput(message), let .Corrupt(message), let .Io(message): message
             }
-        case let error as Biometrics.Failure: error.description
-        case let error as KeychainError: error.description
+        // Biometrics.Failure and KeychainError are LocalizedErrors.
         default: error.localizedDescription
         }
     }

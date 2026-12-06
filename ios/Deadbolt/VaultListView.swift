@@ -191,7 +191,7 @@ struct ItemBadges: View {
                     .accessibilityLabel("Has one-time code")
             }
             if unconfirmed { Badge(text: "Unconfirmed", tint: Theme.warning) }
-            if rpUnknown { Badge(text: "Removed by site", tint: Theme.danger) }
+            if rpUnknown { Badge(text: "Removed by site", tint: Theme.red) }
         }
     }
 }
@@ -208,7 +208,7 @@ enum ItemSchemas {
 extension String {
     var capitalizedFirst: String { prefix(1).uppercased() + dropFirst() }
 
-    /// "rp-id" → "RP ID"; "sign-in-with" → "Sign in with".
+    /// "rp-id" → "Relying party"; "sign-in-with" → "Sign in with".
     var fieldTitle: String {
         let known = ["rp-id": "Relying party", "url": "Website", "otp": "One-time code", "cvv": "CVV",
                      "pin": "PIN", "ssh": "SSH", "api": "API", "id": "ID"]

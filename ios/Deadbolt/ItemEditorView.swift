@@ -67,7 +67,7 @@ struct ItemEditorView: View {
                 ForEach(fields, id: \.name) { field in fieldInput(field) }
             }
             Section {
-                Toggle("Favorite", isOn: $favorite).tint(Theme.accent)
+                Toggle("Favorite", isOn: $favorite)
                 TextField("Tags, separated by commas", text: $tagText)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
@@ -153,7 +153,7 @@ struct ItemEditorView: View {
                     let unset = current.filter { $0.value.isEmpty && !(before[$0.key] ?? "").isEmpty }.map(\.key)
                     let added = tags.filter { !original.tags.contains($0) }
                     let removed = original.tags.filter { !tags.contains($0) }
-                    _ = try await model.mutate {
+                    _ = try await model.mutate(vault: vaultId) {
                         try $0.updateItem(
                             vault: vaultId, itemId: original.id,
                             name: title == (original.name ?? "") ? nil : title,
@@ -165,7 +165,7 @@ struct ItemEditorView: View {
                 } else {
                     let inputs = current.filter { !$0.value.isEmpty }
                         .map { MobileFieldInput(name: $0.key, value: $0.value, kind: nil) }
-                    _ = try await model.mutate {
+                    _ = try await model.mutate(vault: vaultId) {
                         try $0.createItem(
                             vault: vaultId, kind: kind, name: title.isEmpty ? nil : title,
                             fields: inputs, favorite: favorite, tags: tags

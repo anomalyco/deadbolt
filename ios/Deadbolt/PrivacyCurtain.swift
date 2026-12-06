@@ -52,10 +52,29 @@ final class PrivacyCurtain {
         window.windowLevel = .alert + 1
         let host = UIHostingController(rootView: PrivacyCurtainView().ignoresSafeArea())
         // Opaque from the first frame, before SwiftUI draws the mark.
-        host.view.backgroundColor = UIColor(hex: 0x0B0D10)
+        host.view.backgroundColor = Theme.ink
         window.rootViewController = host
-        window.backgroundColor = UIColor(hex: 0x0B0D10)
+        window.backgroundColor = Theme.ink
         windows[ObjectIdentifier(scene)] = window
         return window
+    }
+}
+
+/// Covers the whole window whenever the scene is not active, so the app
+/// switcher's snapshot never shows a title, secret, code or approval.
+struct PrivacyCurtainView: View {
+    var body: some View {
+        ZStack {
+            Color(uiColor: Theme.ink).ignoresSafeArea()
+            VStack(spacing: 14) {
+                DeadboltMark(size: 56)
+                Text("Deadbolt")
+                    .font(.headline)
+                    .foregroundStyle(.white.opacity(0.85))
+            }
+        }
+        .environment(\.colorScheme, .dark)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Deadbolt is hidden")
     }
 }
