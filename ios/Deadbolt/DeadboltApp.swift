@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 @main
 struct DeadboltApp: App {
@@ -7,12 +8,15 @@ struct DeadboltApp: App {
 
     init() {
         PrivacyCurtain.shared.install()
+        // AccentColor is monochrome white in dark mode; keep switches readable against white thumbs across sheets.
+        UISwitch.appearance().onTintColor = .systemGreen
     }
 
     var body: some Scene {
         WindowGroup {
             RootView()
                 .environment(model)
+                .toggleStyle(SwitchToggleStyle(tint: Color(uiColor: .systemGreen)))
         }
         .onChange(of: scenePhase) { _, phase in
             model.scenePhaseChanged(active: phase == .active, background: phase == .background)
