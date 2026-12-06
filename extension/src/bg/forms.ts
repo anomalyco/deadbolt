@@ -454,6 +454,8 @@ export class Forms {
     const what = kind === "card" ? "card" : "address"
     const reports = this.reported(tabId).filter((r) => r.kinds.includes(kind))
     if (!reports.length) return { ok: false, message: `No ${what} fields to fill on this page.` }
+    // A menu or offer of Deadbolt's own in the top page would read as covering every frame's fields (see db:hold).
+    if (reports.some((r) => r.frameId !== 0)) await sendToFrame(top, { type: "db:hold", token: "", hold: true, clear: "all" })
     const approved = await this.approveParty(kind, reports, securePage(url))
     if (!approved.length) return { ok: false, message: NOT_SHOWN }
     const fields = fieldsFor(approved.flatMap((a) => a.approved.roles))

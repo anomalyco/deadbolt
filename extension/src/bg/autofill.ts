@@ -680,15 +680,17 @@ export class Autofill {
    * Runs `measure` (a frame's fields checked through every frame above) with
    * the login pill in the tab's top page out of sight: Chromium reads nothing
    * as fully visible while anything shows in the top layer (see db:hold).
-   * Only a pill of this tab's logins is put away, never another surface (a
-   * card's pill): with one showing, nothing is measured, and `fallback` is
-   * the answer.
+   * Only a pill of this tab's logins is put away. A menu or sign-in offer of
+   * Deadbolt's own closes (`clear`; from the toolbar popup, a save offer
+   * too), or its own surface would refuse its own fill. Never another
+   * surface (a passkey prompt, a card's pill): with one showing, nothing is
+   * measured, and `fallback` is the answer.
    */
-  private async measured<T>(tabId: number, measure: () => Promise<T>, fallback: T): Promise<T> {
+  private async measured<T>(tabId: number, measure: () => Promise<T>, fallback: T, clear: "menus" | "all" = "menus"): Promise<T> {
     const { target: top } = await topTarget(tabId)
     if (!top) return fallback
     const token = this.pillIn(top)
-    if ((await sendToFrame<boolean>(top, { type: "db:hold", token, hold: true })) !== true) {
+    if ((await sendToFrame<boolean>(top, { type: "db:hold", token, hold: true, clear })) !== true) {
       if (token) await sendToFrame(top, { type: "db:hold", token, hold: false })
       return fallback
     }
@@ -1196,7 +1198,7 @@ export class Autofill {
         // field is covered, the original per-field check may still approve
         // the visible subset; it must pass its own IO reading, labels too.
         return (await shownInPage(p, p.form, true)) ?? shownInPage(p, p.form)
-      })), [])
+      })), [], "all")
       const visible = forms.flatMap((p, i) => (seen[i] ? [{ page: p, approved: seen[i] }] : []))
       if (visible.length > 1) return { ok: false, message: "There's more than one login form here. Nothing was filled." }
       if (!visible[0]) return { ok: false, message: NOT_SHOWN }

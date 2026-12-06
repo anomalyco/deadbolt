@@ -27,6 +27,8 @@ const ERRORS = new Set(["NotAllowedError", "SecurityError", "InvalidStateError",
 let port: MessagePort | null = null
 let seq = 0
 const waiting = new Map<number, { resolve: (v: any) => void; reject: (e: unknown) => void }>()
+/** Takes back each autofill sign-in lent to the browser while Deadbolt was locked (see lend). */
+const lent = new Set<() => void>()
 
 window.addEventListener(
   "message",
@@ -35,7 +37,8 @@ window.addEventListener(
     event.stopImmediatePropagation()
     window.removeEventListener("message", accept, true)
     port = event.ports[0]
-    port.onmessage = (m: MessageEvent<Reply>) => {
+    port.onmessage = (m: MessageEvent<Reply & { op?: string }>) => {
+      if (m.data?.op === "retry") return [...lent].forEach((take) => take())
       const w = waiting.get(m.data?.id)
       if (!w) return
       waiting.delete(m.data.id)
@@ -239,10 +242,45 @@ if (proto && !proto[marker]) {
     }
     if (options.signal?.aborted) return Promise.reject(options.signal.reason ?? new DOMException("The operation was aborted.", "AbortError"))
     return (async () => {
-      const r = await ask(kind, payload, options.signal)
-      if (r?.fallback) return native()
-      return credential(kind, r, kind === "create" && asksCredProps(options))
+      for (;;) {
+        const r = await ask(kind, payload, options.signal)
+        if (!r?.fallback) return credential(kind, r, kind === "create" && asksCredProps(options))
+        if (!r.later) return native()
+        const back = await lend(original, self, options)
+        if ("result" in back) return back.result
+      }
     })()
+  }
+
+  /**
+   * An autofill sign-in made while Deadbolt is locked: the browser's, as if
+   * Deadbolt weren't here, but on a signal of this script's own that follows
+   * the page's. When Deadbolt unlocks, the browser's call is ended (its
+   * dropdown, drawn above any page, would cover Deadbolt's menu) and the
+   * extension is asked again; the page's promise stays as it was. Left
+   * locked, the browser's call runs to its own end.
+   */
+  const lend = async (original: (options?: any) => Promise<unknown>, self: CredentialsContainer, options: any): Promise<{ result: unknown } | { taken: true }> => {
+    const page: AbortSignal | undefined = options.signal
+    const own = new AbortController()
+    const follow = () => own.abort(page?.reason)
+    let taken = false
+    const take = () => {
+      taken = true
+      own.abort()
+    }
+    page?.addEventListener("abort", follow)
+    if (page?.aborted) follow()
+    lent.add(take)
+    try {
+      return { result: await original.call(self, Object.create(options, { signal: { value: own.signal, enumerable: true } })) }
+    } catch (err) {
+      if (!taken || page?.aborted) throw err
+      return { taken: true }
+    } finally {
+      lent.delete(take)
+      page?.removeEventListener("abort", follow)
+    }
   }
 
   proto.get = function (this: CredentialsContainer, options?: any) {

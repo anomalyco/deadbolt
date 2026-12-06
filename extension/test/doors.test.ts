@@ -558,6 +558,42 @@ describe("a corner surface at rest", () => {
     }
   })
 
+  test("told to clear before a frame is measured, a menu or offer of Deadbolt's own goes, whatever worker opened it; a passkey prompt never, a save offer only for the popup", async () => {
+    /** As a worker that knows no token here asks: the popup's Fill, a step, or any worker after a restart. */
+    const hold = (clear?: "menus" | "all") => {
+      const answer = toContent({ type: "db:hold", token: "", hold: true, ...(clear ? { clear } : {}) })
+      // It answers two frames after the surface left the top layer.
+      step(2)
+      return answer
+    }
+    // The inline menu, open on a field.
+    box().focus()
+    expect(await toContent({ type: "db:manual-open" })).toBe(true)
+    await settle()
+    expect(menuHost()).not.toBeNull()
+    // Only asked whether anything shows, it touches nothing.
+    expect(await hold()).toBe(false)
+    expect(menuHost()).not.toBeNull()
+    fake.sent.length = 0
+    expect(await hold("menus")).toBe(true)
+    expect(menuHost()).toBeNull()
+    expect(fake.sent).toContainEqual({ type: "db:menu-close", token: "tok-1", dismissed: false })
+    // The corner sign-in offer.
+    await landed("db:signin-offer", "signin-clear")
+    expect(await hold("menus")).toBe(true)
+    expect(menuHost()).toBeNull()
+    // A save offer stays for a step, and goes for the popup's Fill.
+    await landed("db:surface", "save-clear")
+    expect(await hold("menus")).toBe(false)
+    expect(menuHost()).not.toBeNull()
+    expect(await hold("all")).toBe(true)
+    expect(menuHost()).toBeNull()
+    // A passkey prompt is never cleared: nothing is measured over it.
+    expect(await toContent({ type: "db:passkey-surface", token: "passkey-clear" })).toBe(true)
+    const prompt = menuHost()
+    expect(await hold("all")).toBe(false)
+    expect(menuHost()).toBe(prompt)
+  })
   test("the sign-in offer: a frame the page asks for while it rests runs after Deadbolt's", async () => {
     await landed("db:signin-offer", "signin-1")
     step(6)

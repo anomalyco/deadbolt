@@ -14,7 +14,7 @@ import { CeremonySurface } from "./ceremony"
 import type { CredentialSignal, FieldRole, HookReply, MenuPasskey, PasskeyChoice, PasskeyPrompt, PasskeyReply, PickReply, ToBackground } from "../messages"
 import { IDENTIFIER_ROLES } from "../messages"
 import { isB64url, isRef, type Passkey, type PasskeysReply, type UserVerification, type ReplyFor, type RequestBody } from "../protocol"
-import { frameChain, fromExtensionPage, newToken, sameSiteTop, type FrameTarget } from "./frames"
+import { frameChain, fromExtensionPage, loginFrameTop, newToken, sendToFrame, type FrameTarget } from "./frames"
 import { HostError, type VaultBackend } from "./backend"
 import { openPopupFor } from "./save"
 import { fillableOrigin, namesHost, noRpId, senderOrigin, siteOf } from "./site"
@@ -42,6 +42,9 @@ const UTF8 = new TextEncoder()
 const NOT_ALLOWED = "The operation either timed out or was not allowed."
 const fail = (name: string, message = NOT_ALLOWED): HookReply => ({ error: { name, message } })
 const FALLBACK: HookReply = { fallback: true }
+/** chrome.storage.session: the documents whose autofill sign-in the browser got while Deadbolt wasn't ready (see Passkeys.later). */
+const LATER_KEY = "pk:later"
+const LATER_MAX = 32
 /** Thrown once a call has ended (aborted, navigated, closed) to stop its work. */
 const GONE = new Error("the call ended")
 
@@ -247,6 +250,38 @@ export class Passkeys {
     })
     chrome.webNavigation.onCommitted.addListener((d) => this.navigated(d))
     chrome.tabs.onRemoved.addListener((tabId) => this.forgetTab(tabId))
+    this.host.onChange((status) => void (status.state === "ready" && this.unlocked()))
+  }
+
+  private laterQueue: Promise<unknown> = Promise.resolve()
+
+  /**
+   * An autofill sign-in made while Deadbolt is locked or away goes to the
+   * browser, whose dropdown is all there is to show. The browser can't be
+   * asked to give it back, and its dropdown would cover Deadbolt's menu from
+   * the unlock on, so the document is remembered (past a worker restart) and
+   * its hook keeps the browser's call on a signal of its own: at the unlock
+   * the hook ends that call and asks again (see unlocked, passkey-hook.ts).
+   * The page's promise never notices. With Deadbolt left locked, removed or
+   * turned off, nothing is ever taken back.
+   */
+  private later(p: FrameTarget): HookReply {
+    const doc = { tabId: p.tabId, frameId: p.frameId, documentId: p.documentId, origin: p.origin }
+    this.laterQueue = this.laterQueue.then(async () => {
+      const had: FrameTarget[] = ((await chrome.storage.session.get(LATER_KEY))[LATER_KEY] as FrameTarget[] | undefined) ?? []
+      await chrome.storage.session.set({ [LATER_KEY]: [...had.filter((d) => d.documentId !== doc.documentId), doc].slice(-LATER_MAX) })
+    }).catch(() => {})
+    return { fallback: true, later: true }
+  }
+
+  /** Deadbolt is ready: every document whose autofill sign-in the browser has asks again (see later). */
+  unlocked(): Promise<unknown> {
+    return (this.laterQueue = this.laterQueue.then(async () => {
+      const docs: FrameTarget[] = ((await chrome.storage.session.get(LATER_KEY))[LATER_KEY] as FrameTarget[] | undefined) ?? []
+      if (!docs.length) return
+      await chrome.storage.session.remove(LATER_KEY)
+      await Promise.all(docs.map((d) => sendToFrame(d, { type: "db:passkey-retry" })))
+    }).catch(() => {}))
   }
 
   async handle(message: ToBackground, sender: chrome.runtime.MessageSender): Promise<unknown> {
@@ -348,10 +383,11 @@ export class Passkeys {
     if (!options) return FALLBACK
     // A call asking for client extension outputs Deadbolt doesn't make (`prf`,
     // `appid`, `largeBlob`, ...) would get empty results it can't use: the
-    // browser's own authenticator answers those.
-    if (options.hasUnsupportedExtensions) return FALLBACK
-    if (options.kind === "create" && (options.attestation === "direct" || options.attestation === "enterprise")) return FALLBACK
+    // browser's own authenticator answers those. An autofill sign-in goes on
+    // without Deadbolt's passkeys: its logins may still hold it (see conditional).
     const conditional = options.kind === "get" && options.mediation === "conditional"
+    if (options.hasUnsupportedExtensions && !conditional) return FALLBACK
+    if (options.kind === "create" && (options.attestation === "direct" || options.attestation === "enterprise")) return FALLBACK
     p.automaticOptional = conditional
     const automatic = !conditional && this.automaticSession?.(p)
     if (automatic) this.bindAutomatic(p, automatic)
@@ -365,7 +401,7 @@ export class Passkeys {
       return FALLBACK
     }
     // Off one origin all the way up, only a login frame's autofill sign-in is Deadbolt's (see conditional).
-    if (!same && !(conditional && (await sameSiteTop(p)))) return FALLBACK
+    if (!same && !(conditional && (await loginFrameTop(p)))) return FALLBACK
     this.live(p)
     p.framed = !same
     // Another site's rpId is a SecurityError, as the browser refuses it. A page
@@ -381,8 +417,8 @@ export class Passkeys {
 
     await this.host.connect()
     this.live(p)
-    // Locked or not running: Deadbolt has no menu to offer, and the browser's dropdown covers nothing.
-    if (this.host.status.state !== "ready") return FALLBACK
+    // Locked or not running: Deadbolt has no menu to offer, and the browser's dropdown covers nothing until it does (see later).
+    if (this.host.status.state !== "ready") return conditional ? this.later(p) : FALLBACK
     if (options.kind === "get" && conditional) return this.conditional(p, options)
     if (!this.host.capabilities.includes("passkeys")) return FALLBACK
     const listed = await this.passkeysFor(p, options.rpId)
@@ -422,7 +458,7 @@ export class Passkeys {
 
   /**
    * An autofill sign-in (mediation "conditional"), on the top page or in a
-   * login frame (see sameSiteTop): where Deadbolt's inline menu opens on the
+   * login frame (see loginFrameTop): where Deadbolt's inline menu opens on the
    * page's login fields. The browser draws its own autofill dropdown (other
    * providers' passkeys, such as Apple Passwords') in browser UI, above
    * anything a page or an extension shows, so whenever Deadbolt has
@@ -434,15 +470,17 @@ export class Passkeys {
    * reaches the browser's sheet and every other provider whenever Deadbolt
    * has no passkey for it (docs/autofill.md, Passkeys).
    *
-   * In a login frame on another origin of the site (Apple's sign-in frame
-   * in App Store Connect), the client data the daemon signs, never
-   * crossOrigin, wouldn't be true: the call is held for the logins alone.
+   * In a login frame on another origin (Apple's sign-in frame in App Store
+   * Connect, or in iCloud, a trusted embed on another site), the client data
+   * the daemon signs, never crossOrigin, wouldn't be true: the call is held
+   * for the logins alone. So is one asking for client extension outputs
+   * Deadbolt doesn't make (`prf`, `largeBlob`): its passkeys can't answer.
    */
   private async conditional(p: Pending, o: GetOptions): Promise<HookReply> {
     let passkeys: Passkey[] = []
     let canVerify = false
     let passphrase = false
-    if (!p.framed && this.host.capabilities.includes("passkeys")) {
+    if (!p.framed && !o.hasUnsupportedExtensions && this.host.capabilities.includes("passkeys")) {
       const listed = await this.passkeysFor(p, o.rpId)
       if (!("passkeys" in listed)) return listed
       p.rpId = listed.rpId
@@ -694,7 +732,7 @@ export class Passkeys {
 
   /** Whether `p`'s frame is still where its call may be Deadbolt's: one origin all the way up, or, held in a login frame, one site. */
   private stillPlaced(p: Pending): Promise<boolean> {
-    return p.framed ? sameSiteTop(p).then(Boolean) : this.sameOrigin(p)
+    return p.framed ? loginFrameTop(p).then(Boolean) : this.sameOrigin(p)
   }
 
   forgetTab(tabId: number) {

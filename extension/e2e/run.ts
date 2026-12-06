@@ -4192,8 +4192,9 @@ async function frameLogins() {
           // Let the 300ms height transition finish before popup() opens another tab and throttles this frame.
           await until("the expanded password wrapper finishes opening", () => fresh.evaluate(() => (document.querySelector(".password .form-cell-wrapper")?.getBoundingClientRect().height ?? 0) >= 59))
           await until("the expanded password step is focused", () => fresh.evaluate(() => document.activeElement?.id === "password_text_field"))
-          await page.keyboard.press("Escape")
-          await until("the password menu closes", () => !extensionFrame(page, "menu.html"))
+          // The menu is left open in the top page, with no Esc: the popup's Fill closes Deadbolt's own surface (see db:hold).
+          await fresh.click("#password_text_field")
+          await until("the password menu is open for the popup's Fill", () => extensionFrame(page, "menu.html") ?? null)
         }
         await until("the worker version is known", () => version || null)
         await run.worker.evaluate(() => { (globalThis as unknown as { __popupWake?: boolean }).__popupWake = true })
@@ -4210,7 +4211,9 @@ async function frameLogins() {
         check(await run.worker.evaluate(() => (globalThis as unknown as { __popupWake?: boolean }).__popupWake !== true), `the ${step} step starts with a fresh worker global`)
         const fill = p.locator("button", { hasText: "Fill" }).first()
         await fill.waitFor()
-        await fill.click()
+        // A real toolbar popup leaves its tab visible; a hidden one gets no visibility readings in time (headless Linux).
+        await page.bringToFront()
+        await fill.evaluate((el) => (el as HTMLButtonElement).click())
         await until(`popup Fill answers on the ${step} step after a worker restart`, async () => p.isClosed() || await p.locator("#error").isVisible().catch(() => false))
         const said = p.isClosed() ? "" : await p.locator("#error").textContent().catch(() => "")
         check((await fresh.inputValue("#account_name_text_field")) === "alex@acme.test", `popup Fill rediscovers the floating-label iframe's ${step} step after a worker restart (${said || "filled"})`)

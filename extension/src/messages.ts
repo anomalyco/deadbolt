@@ -273,6 +273,8 @@ export type ToBackground =
 
 export type ToContent =
   | { type: "db:passkey-surface"; token: string }
+  /** Deadbolt is ready: the document's autofill sign-in the browser got while it wasn't asks again (see Passkeys.later). */
+  | { type: "db:passkey-retry" }
   /** `home`: a chain from a provider account on an unlinked site, held to these origins of its home's site (see ProviderChain). */
   | { type: "db:provider-probe"; session: string; provider: string; site: string; account?: string; entry?: boolean; home?: string[] }
   | { type: "db:provider-act"; session: string; action: string; values?: FillValues }
@@ -346,9 +348,11 @@ export type ToContent =
    * frames below are measured, and back after (`hold` false): Chromium reads
    * nothing as fully visible while anything shows in the top layer. Answers
    * whether nothing of Deadbolt's shows now; asked about another token (or
-   * ""), it touches nothing.
+   * ""), it touches nothing, unless told to `clear`: then a menu or sign-in
+   * offer of Deadbolt's own closes first ("menus"), and a save offer too
+   * ("all", the toolbar popup's Fill). Never a passkey prompt, never a pill.
    */
-  | { type: "db:hold"; token: string; hold: boolean }
+  | { type: "db:hold"; token: string; hold: boolean; clear?: "menus" | "all" }
   /** To a frame: the menu the top page showed for its field went. */
   | { type: "db:menu-gone" }
   /** Open the save offer in the page, with this token for its frame (see bg/save.ts). */
@@ -615,7 +619,7 @@ export interface MenuPasskey {
 }
 
 /** The background's answer to the page's hook. `credential` holds base64url fields. */
-export type HookReply = { credential: Record<string, string> } | { fallback: true } | { error: { name: string; message: string } }
+export type HookReply = { credential: Record<string, string> } | { fallback: true; later?: true } | { error: { name: string; message: string } }
 
 /**
  * What the popup asks about a page's passkey call. `verify`: Deadbolt asks
