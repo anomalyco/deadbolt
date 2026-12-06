@@ -3,7 +3,7 @@
 
 use deadbolt_app::daemon::{Done, Failure, Job};
 use deadbolt_app::model::Screen;
-use deadbolt_proto::daemon::{AppAction, ErrorCode};
+use deadbolt_proto::daemon::{AppAction, ErrorCode, SshKeyKind};
 use rune::{Key, KeyEvent, Mods};
 use zeroize::Zeroizing;
 
@@ -228,6 +228,31 @@ fn picking_a_type_never_moves_a_secret_into_plain_text() {
     r.rt.update(|s, _| s.choose_type("login"));
     r.settle(0.5);
     assert!(r.plaintext("4417").is_empty());
+}
+
+/// A new SSH key offers both post-quantum composites, and each segment
+/// generates its own algorithm.
+#[test]
+fn post_quantum_key_types_generate_their_algorithm() {
+    let mut r = rig("new-ssh");
+    assert!(r.shows("ML-DSA-44"));
+    assert!(r.shows("ML-DSA-87"));
+
+    for (segment, kind) in [
+        ("ssh-kind/segment2", SshKeyKind::MlDsa44Ed25519),
+        ("ssh-kind/segment3", SshKeyKind::MlDsa87P384),
+    ] {
+        r.click_at(segment);
+        r.settle(0.05);
+        r.click_at("ssh-generate");
+        r.settle(0.05);
+        assert!(
+            r.sent()
+                .iter()
+                .any(|j| matches!(j, Job::SshGenerate { kind: queued, .. } if *queued == kind)),
+            "{kind:?} not generated"
+        );
+    }
 }
 
 /// An SSH key's private key is a secure text area too. Hidden, the saved

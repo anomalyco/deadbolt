@@ -12,6 +12,8 @@ impl Daemon {
         let k = match kind {
             SshKeyKind::Ed25519 => KeyKind::Ed25519,
             SshKeyKind::EcdsaP256 => KeyKind::EcdsaP256,
+            SshKeyKind::MlDsa44Ed25519 => KeyKind::MlDsa44Ed25519,
+            SshKeyKind::MlDsa87P384 => KeyKind::MlDsa87P384,
         };
         Ok(generated(generate(k, comment)?))
     }
