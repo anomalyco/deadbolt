@@ -733,51 +733,51 @@ pub(super) fn format_prompt_items(
         } else if vault_hex_len < 32 {
             vault_hex_len = (vault_hex_len + 8).min(32);
         } else {
-            // Guaranteed-unique terminal fallback for full-prefix collisions (e.g. shared 16-byte VaultId prefix).
-            let mut key_ord: HashMap<(VaultId, &str), usize> = HashMap::new();
-            let mut next_ord = 1usize;
-            let snapshot = labels.clone();
+            // Guaranteed-unique terminal fallback keyed by distinct (VaultId, item_id),
+            // so multiple fields of one item always share one label while distinct items never collide.
+            let mut final_by_label: HashMap<&str, HashSet<(VaultId, &str)>> = HashMap::new();
+            for (idx, (target, _, _)) in rows.iter().enumerate() {
+                final_by_label
+                    .entry(labels[idx].as_str())
+                    .or_default()
+                    .insert((target.vault, target.item_id.as_str()));
+            }
+            let mut assigned: HashMap<(VaultId, &str), String> = HashMap::new();
             let mut used: HashSet<String> = HashSet::new();
-            for (idx, (target, _, raw_title)) in rows.iter().enumerate() {
-                let is_dup = rows.iter().enumerate().any(|(other, (ot, _, _))| {
-                    other != idx
-                        && snapshot[other] == snapshot[idx]
-                        && (ot.vault, ot.item_id.as_str())
-                            != (target.vault, target.item_id.as_str())
-                });
-                if !is_dup && !used.contains(&labels[idx]) {
-                    used.insert(labels[idx].clone());
+            let mut dup_keys: HashSet<(VaultId, &str)> = HashSet::new();
+            for (label, keys) in &final_by_label {
+                if keys.len() > 1 {
+                    dup_keys.extend(keys.iter().copied());
+                } else if let Some(&only) = keys.iter().next() {
+                    assigned.insert(only, (*label).to_string());
+                    used.insert((*label).to_string());
+                }
+            }
+            let mut next_ord = 1usize;
+            for (target, _, raw_title) in rows {
+                let key = (target.vault, target.item_id.as_str());
+                if !dup_keys.contains(&key) || assigned.contains_key(&key) {
                     continue;
                 }
-                let mut ord = *key_ord
-                    .entry((target.vault, target.item_id.as_str()))
-                    .or_insert_with(|| {
-                        let o = next_ord;
-                        next_ord += 1;
-                        o
-                    });
                 let vid = target.vault.to_string();
                 let vtail = &vid[vid.len().saturating_sub(8)..];
                 let ishort: String = target.item_id.chars().take(8).collect();
-                let candidate = loop {
+                let cand = loop {
+                    let ord = next_ord;
+                    next_ord += 1;
                     let suffix = format!(" #{vtail}:{ishort} ({ord})");
                     let tcap = 80usize.saturating_sub(suffix.chars().count()).max(4);
-                    let cand = format!("{}{suffix}", clean_text(raw_title, tcap, "credential"));
-                    let taken_by_other =
-                        rows.iter().take(idx).enumerate().any(|(j, (ot, _, _))| {
-                            labels[j] == cand
-                                && (ot.vault, ot.item_id.as_str())
-                                    != (target.vault, target.item_id.as_str())
-                        });
-                    if !taken_by_other {
-                        break cand;
+                    let c = format!("{}{suffix}", clean_text(raw_title, tcap, "credential"));
+                    if used.insert(c.clone()) {
+                        break c;
                     }
-                    ord = next_ord;
-                    next_ord += 1;
                 };
-                used.insert(candidate.clone());
-                labels[idx] = candidate;
+                assigned.insert(key, cand);
             }
+            labels = rows
+                .iter()
+                .map(|(target, _, _)| assigned[&(target.vault, target.item_id.as_str())].clone())
+                .collect();
             break;
         }
     }

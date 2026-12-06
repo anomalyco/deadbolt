@@ -923,10 +923,35 @@ async fn duplicate_titles_and_long_truncation_collisions_keep_distinct_prompt_it
             "Same Token".into(),
         ),
     ];
-    let sp = super::super::hub::format_prompt_items(&shared_prefix_rows, true);
+    let mut mixed_rows = shared_prefix_rows;
+    mixed_rows.push((
+        ResolvedTarget {
+            vault: va,
+            item_id: "12345678".repeat(4),
+            field: "username".into(),
+        },
+        "Other Vault".into(),
+        "Unique Item".into(),
+    ));
+    mixed_rows.push((
+        ResolvedTarget {
+            vault: va,
+            item_id: "12345678".repeat(4),
+            field: "password".into(),
+        },
+        "Other Vault".into(),
+        "Unique Item".into(),
+    ));
+    let sp = super::super::hub::format_prompt_items(&mixed_rows, true);
     assert_ne!(
         sp[0].title, sp[1].title,
         "shared 32-hex VaultId prefix must disambiguate: {sp:?}"
     );
+    assert_eq!(
+        sp[2].title, sp[3].title,
+        "two fields of the same non-colliding item must keep identical labels: {sp:?}"
+    );
+    assert_ne!(sp[0].title, sp[2].title);
+    assert_ne!(sp[1].title, sp[2].title);
     assert!(sp.iter().all(|i| i.title.chars().count() <= 80), "{sp:?}");
 }
