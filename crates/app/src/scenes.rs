@@ -18,8 +18,8 @@ use fixtures::{
     FIXTURE_PRIVATE_KEY, FIXTURE_PUBLIC_KEY, created, detail_for_selection, empty_vault,
     fixture_pairing_code, form, generated, import_preview, import_report, inviter, join_notice,
     kind_scene, locked, locked_error, locked_touch_id, locked_touch_id_reset, new_of,
-    other_shortcut, panel_vault, recovery, settings_touch_id, show_preview, status, trash,
-    trash_item, typed, vault, vault_243, vault_info, vault_with_health,
+    other_shortcut, panel_ask_remote_fuzzy, panel_vault, recovery, settings_touch_id, show_preview,
+    status, trash, trash_item, typed, vault, vault_243, vault_info, vault_with_health,
     vault_with_offered_installer, welcome, working,
 };
 
@@ -631,6 +631,7 @@ pub(crate) const PANEL_SCENES: &[Scene] = &[
         s.search.focused = false;
         s.ask = Some(Ask::fixture_broker());
     }),
+    ("ask-remote-fuzzy", panel_ask_remote_fuzzy),
     // The broker ask arrives while Deadbolt is locked, on a Mac with quick
     // unlock (With this Mac) ready: it waits above the unlock prompt.
     ("ask-locked", |s| {

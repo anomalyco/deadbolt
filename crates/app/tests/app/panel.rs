@@ -1628,6 +1628,10 @@ fn a_locked_ask_waits_without_auto_unlocking() {
 
 fn live_ask_prompt(id: &str) -> deadbolt_proto::daemon::AskPrompt {
     deadbolt_proto::daemon::AskPrompt {
+        origin_device: None,
+        remote: false,
+        candidates: vec![],
+        requires_uv: false,
         id: id.into(),
         caller: "OpenCode".into(),
         purpose: "Run changelog eval".into(),
@@ -1663,7 +1667,7 @@ fn shortcut_and_show_panel_cancel_and_clear_pending_ask_in_every_phase() {
     let decisions: Vec<_> = jobs
         .try_iter()
         .filter_map(|j| match j {
-            Job::AskDecide { id, decision } => Some((id, decision)),
+            Job::AskDecide { id, decision, .. } => Some((id, decision)),
             _ => None,
         })
         .collect();
@@ -1691,7 +1695,7 @@ fn shortcut_and_show_panel_cancel_and_clear_pending_ask_in_every_phase() {
     let first: Vec<_> = jobs
         .try_iter()
         .filter_map(|j| match j {
-            Job::AskDecide { id, decision } => Some((id, decision)),
+            Job::AskDecide { id, decision, .. } => Some((id, decision)),
             _ => None,
         })
         .collect();
@@ -1750,7 +1754,7 @@ fn locked_ask_escape_from_focused_passphrase_sends_deny_not_cancel() {
     let decisions: Vec<_> = jobs
         .try_iter()
         .filter_map(|j| match j {
-            Job::AskDecide { id, decision } => Some((id, decision)),
+            Job::AskDecide { id, decision, .. } => Some((id, decision)),
             _ => None,
         })
         .collect();
@@ -1792,7 +1796,7 @@ fn clicking_away_from_ask_cancels_immediately_and_resists_late_updates() {
     let decisions: Vec<_> = jobs
         .try_iter()
         .filter_map(|j| match j {
-            Job::AskDecide { id, decision } => Some((id, decision)),
+            Job::AskDecide { id, decision, .. } => Some((id, decision)),
             _ => None,
         })
         .collect();
@@ -1864,7 +1868,7 @@ fn ask_footer_buttons_click_and_card_shrink_wraps_content() {
         let decisions: Vec<_> = jobs
             .try_iter()
             .filter_map(|j| match j {
-                Job::AskDecide { id, decision } => Some((id, decision)),
+                Job::AskDecide { id, decision, .. } => Some((id, decision)),
                 _ => None,
             })
             .collect();
@@ -1944,4 +1948,130 @@ fn clicking_a_field_row_in_panel_copies_that_field_and_confirms() {
 
     assert_eq!(board(&clip).as_deref(), Some("sam@example.com"));
     assert!(matches!(phase(&rt), Phase::Copied { .. }));
+}
+
+/// Remote + fuzzy Ask card constructs its headline from verified device metadata,
+/// strips bidi overrides from caller strings, notes Touch ID confirmation, fits
+/// inside the panel frame, and passes the selected `ChosenTarget` on keyboard or
+/// mouse confirmation.
+#[test]
+fn remote_fuzzy_ask_navigates_candidates_and_isolates_untrusted_text() {
+    use deadbolt_proto::daemon::{AskCandidate, AskDecision, AskPrompt, ChosenTarget};
+
+    let mut rt = runtime("ask-remote-fuzzy", true);
+    let (daemon, jobs, _replies) = Daemon::scripted();
+    rt.state.daemon = daemon;
+    rt.update(|s, _| s.ask.as_mut().unwrap().id = Some("ask-remote-1".into()));
+    frames(&mut rt, 2);
+
+    assert!(shows(&rt, "Approve from devbox"));
+    assert!(shows(&rt, "Cross-device"));
+    assert!(shows(&rt, "Approve with Touch ID"));
+    assert!(shows(&rt, "OpenAI Production"));
+    assert!(shows(&rt, "OpenAI Staging"));
+    let card_rect = find(&rt, "card").expect("ask card").0;
+    assert!(
+        card_rect[3] <= panel::SIZE.1 - panel::MARGIN * 2.0 + 1.0,
+        "remote fuzzy card fits inside panel bounds ({card_rect:?})"
+    );
+
+    // ArrowDown selects candidate 1 ("OpenAI Staging"), Enter approves once with chosen[0].
+    press(&mut rt, Key::Down);
+    assert_eq!(rt.state.ask.as_ref().unwrap().selected, 1);
+    press(&mut rt, Key::Enter);
+
+    let decisions: Vec<_> = jobs
+        .try_iter()
+        .filter_map(|j| match j {
+            Job::AskDecide {
+                id,
+                decision,
+                chosen,
+            } => Some((id, decision, chosen)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(decisions.len(), 1);
+    assert_eq!(decisions[0].0, "ask-remote-1");
+    assert_eq!(decisions[0].1, AskDecision::AllowOnce);
+    assert_eq!(decisions[0].2.len(), 1);
+    assert_eq!(decisions[0].2[0].item_id, "item-1");
+
+    // Mouse click on cand-2 + bidi stripping on live incoming prompt.
+    let mut rt = runtime("empty", true);
+    let (daemon, jobs, _replies) = Daemon::scripted();
+    rt.state.daemon = daemon;
+    let prompt = AskPrompt {
+        id: "ask-remote-2".into(),
+        origin_device: Some("iphone".into()),
+        remote: true,
+        requires_uv: true,
+        candidates: vec![
+            AskCandidate {
+                target: ChosenTarget {
+                    spec: 0,
+                    vault: "v1".into(),
+                    item_id: "i-first".into(),
+                    field: "credential".into(),
+                },
+                title: "First Key".into(),
+                vault_name: "Personal".into(),
+                query: "prod\u{202e}key".into(),
+            },
+            AskCandidate {
+                target: ChosenTarget {
+                    spec: 0,
+                    vault: "v1".into(),
+                    item_id: "i-second".into(),
+                    field: "credential".into(),
+                },
+                title: "Second Key".into(),
+                vault_name: "Personal".into(),
+                query: "prod\u{202e}key".into(),
+            },
+        ],
+        caller: "agent\u{202e}spoof".into(),
+        purpose: "ship\u{2066}now".into(),
+        service: "Choose credential".into(),
+        vault: "Personal".into(),
+        destination: "api.example.com/v1".into(),
+        carried: "Bearer header".into(),
+        command: "curl\u{200f} https://api.example.com".into(),
+        expires_secs: 60,
+    };
+    rt.update(move |s, tx| s.summon_ask(prompt, tx));
+    frames(&mut rt, 2);
+
+    assert!(shows(&rt, "Approve from iphone"));
+    assert_eq!(rt.state.ask.as_ref().unwrap().caller, "agentspoof");
+    assert_eq!(rt.state.ask.as_ref().unwrap().purpose, "shipnow");
+
+    let (r, _) = find(&rt, "cand-1").expect("cand-1 row");
+    let (x, y) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(FRAME);
+    assert_eq!(rt.state.ask.as_ref().unwrap().selected, 1);
+
+    let (btn, _) = find(&rt, "h-session").expect("Allow 15m button");
+    let (bx, by) = (btn[0] + btn[2] / 2.0, btn[1] + btn[3] / 2.0);
+    rt.pointer_down(bx, by);
+    rt.pointer_up(bx, by);
+    rt.frame(FRAME);
+
+    let decisions: Vec<_> = jobs
+        .try_iter()
+        .filter_map(|j| match j {
+            Job::AskDecide {
+                id,
+                decision,
+                chosen,
+            } => Some((id, decision, chosen)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(decisions.len(), 1);
+    assert_eq!(decisions[0].0, "ask-remote-2");
+    assert_eq!(decisions[0].1, AskDecision::AllowSession);
+    assert_eq!(decisions[0].2[0].item_id, "i-second");
 }

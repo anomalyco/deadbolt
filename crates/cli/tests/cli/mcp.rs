@@ -56,6 +56,7 @@ fn calls(tools: &[Value]) -> Vec<(String, Value)> {
                 json!({"item": "OpenAI", "service": "openai", "command": "python"}),
                 json!({"item": "GitHub", "upstream": "https://api.github.com", "field": "password"}),
                 json!({"item": "Plans", "upstream": "https://api.example.com", "header": "x-api-key"}),
+                json!({"match": "openai prod", "service": "openai", "purpose": "deploy worker", "command": "curl"}),
             ],
             other => panic!("no calls for tool {other}: add them here"),
         };
@@ -209,6 +210,16 @@ fn mcp_tools_show_metadata_and_never_a_value() {
         "github=https://api.github.com,bearer=deadbolt://personal/GitHub/password,env=GITHUB_API_KEY,base-env=GITHUB_BASE_URL",
         "{github}"
     );
+    let fuzzy = &result(&calls, &replies, "deadbolt_ask", 3)["structuredContent"];
+    assert_eq!(fuzzy["item"], Value::Null, "{fuzzy}");
+    assert_eq!(fuzzy["candidates"], json!([]), "{fuzzy}");
+    assert!(
+        fuzzy["command"]
+            .as_str()
+            .unwrap()
+            .contains("--match 'openai prod'"),
+        "{fuzzy}"
+    );
     let plans = &result(&calls, &replies, "deadbolt_ask", 2)["structuredContent"];
     assert_eq!(
         plans["reference"], "deadbolt://personal/Plans/notes",
@@ -241,13 +252,18 @@ fn mcp_tools_show_metadata_and_never_a_value() {
                         .unwrap()
                         .starts_with("deadbolt ask --route '")
                 );
-                assert!(
-                    structured["warnings"][0]
-                        .as_str()
-                        .unwrap()
-                        .contains("locked"),
-                    "{structured}"
-                );
+                if structured["match"].is_null() {
+                    assert!(
+                        structured["warnings"][0]
+                            .as_str()
+                            .unwrap()
+                            .contains("locked"),
+                        "{structured}"
+                    );
+                } else {
+                    assert_eq!(structured["warnings"], json!([]), "{structured}");
+                    assert_eq!(structured["candidates"], json!([]), "{structured}");
+                }
             }
             _ => {
                 assert_eq!(result["isError"], true, "{name}: {reply}");

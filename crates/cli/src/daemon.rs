@@ -1310,6 +1310,7 @@ impl Daemon {
             self.cancel_biometric_prompt();
             return Err(error);
         }
+        self.start_approvals();
         self.ask.on_unlocked();
         info!(device = %id, "unlocked");
         Ok(())

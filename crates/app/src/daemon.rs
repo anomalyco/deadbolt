@@ -189,6 +189,7 @@ pub enum Job {
     AskDecide {
         id: String,
         decision: AskDecision,
+        chosen: Vec<deadbolt_proto::daemon::ChosenTarget>,
     },
 }
 
