@@ -129,6 +129,37 @@ describe("iCloud embedded Apple saves", () => {
     expect(saver.busy()).toBe(false)
   })
 
+  test.each(["navigate", "lock"] as const)("a %s during the final heldBack lookup drops the offer instead of publishing it", async (event) => {
+    await capture()
+    let release!: () => void, hit!: () => void
+    const waiting = new Promise<void>((resolve) => { release = resolve })
+    const atNotNow = new Promise<void>((resolve) => { hit = resolve })
+    const orig = chrome.storage.session.get.bind(chrome.storage.session)
+    const spy = spyOn(chrome.storage.session, "get").mockImplementation((async (key?: unknown) => {
+      if (key === "notNow" && requests("check").length === 1) {
+        hit()
+        await waiting
+        return {}
+      }
+      return orig(key as string)
+    }) as typeof chrome.storage.session.get)
+    const settling = saver.settled(cloud())
+    try {
+      await atNotNow
+      expect(requests("check")).toHaveLength(1)
+      if (event === "navigate") {
+        fake.frames["1:0"].url = "https://sub.icloud.com/"
+        saver.navigated(1, "https://sub.icloud.com/")
+      } else {
+        host.setStatus({ state: "locked" })
+      }
+      release()
+      await settling
+      expect(saver.pending(1)).toBeUndefined()
+      expect(saver.busy()).toBe(false)
+    } finally { release(); spy.mockRestore(); await settling }
+  })
+
   test.each(["icloud.com", "apple.com"])("Never for %s prevents capturing and offering", async (site) => {
     fake.local[NEVER_KEY] = [site]
     await capture()

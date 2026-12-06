@@ -754,8 +754,9 @@ export class Saver {
       // site's turn whether or not there's anything to offer. Only a confirmed
       // sign-in may open the popup, so only its check takes the turn.
       const turn = decided.asked && outcome === "confirmed" ? await this.openTurn(c.tabSite).catch(() => false) : false
-      if (!decided.pending || !(await this.still(tabId, ticket, c.tabSite, c.origin))) return
+      if (!decided.pending) return
       if (await this.heldBack(c.tabSite, decided.pending.offer.username)) return
+      if (!(await this.still(tabId, ticket, c.tabSite, c.origin))) return
       await this.publish(tabId, ticket, decided.pending, turn, target)
     })
   }
@@ -944,9 +945,10 @@ export class Saver {
     if (c.until <= this.now() || (await neverSites()).includes(c.site) || !this.fresh(tabId, ticket)) return
     const decided = await this.decideForm(c).catch((): Decision => ({ asked: true }))
     const turn = decided.asked ? await this.openTurn(c.site).catch(() => false) : false
-    if (!decided.pending || !(await this.still(tabId, ticket, c.site))) return
+    if (!decided.pending) return
     if (await this.heldBack(c.site, heldKey(decided.pending.offer))) return
     const top = target ?? (await topTarget(tabId)).target ?? undefined
+    if (!(await this.still(tabId, ticket, c.site))) return
     await this.publish(tabId, ticket, decided.pending, turn, top)
   }
 
@@ -1040,6 +1042,7 @@ export class Saver {
    * or where that can't be, open the popup.
    */
   private async publish(tabId: number, ticket: Ticket, pending: Pending, turn: boolean, target?: FrameTarget) {
+    if (!this.fresh(tabId, ticket)) return
     this.dropOffer(tabId)
     const id = newToken()
     const timer = setTimeout(() => this.dropOffer(tabId, id), this.ttl.offer)
@@ -1191,7 +1194,7 @@ export class Saver {
    * or a check is still being judged: a reload waits for it (bg/reload.ts).
    */
   busy(): boolean {
-    return this.offers.size > 0 || this.captures.size > 0 || this.formCaptures.size > 0 || this.settling > 0
+    return this.offers.size > 0 || this.captures.size > 0 || this.formCaptures.size > 0 || this.settling > 0 || this.pendingOrigins.size > 0
   }
 
   /** Runs `work` counted as a settle on its way. */
