@@ -20,4 +20,7 @@ network requests. Refresh the first three with `bun scripts/sync-health-data.ts`
   in `LICENSE.md`. `shared.json` is Apple's file with every field kept;
   autofill offers a login saved on one site of a `shared` group on the
   others, and one saved on a `from` site on its `to` sites, never the
-  reverse (`crates/core/src/site/shared.rs`).
+  reverse (`crates/core/src/site/shared.rs`). That module supplements the list
+  with `apple.com` and `icloud.com`, which are absent upstream, for both
+  autofill and password-health account equivalence. Keep supplements there so
+  re-syncing this unmodified upstream snapshot cannot remove them.

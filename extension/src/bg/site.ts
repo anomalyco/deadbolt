@@ -4,8 +4,8 @@
 //
 // The daemon makes the real decision: it works out the page's site from the
 // origin and refuses another site's login. The extension's job is to pass the
-// right origin, and to give a frame nothing unless it is on the same site as
-// the page around it.
+// right origin, and to give a frame nothing unless the page around it passes
+// the login-frame policy (same-site or an explicit first-party auth embed).
 
 import { getDomain } from "tldts"
 
@@ -73,6 +73,30 @@ export function siteOf(hostname: string): string | null {
 export function sameSite(frame: URL, top: URL): boolean {
   const site = siteOf(frame.hostname)
   return site !== null && site === siteOf(top.hostname)
+}
+
+/**
+ * A login frame's relationship to the page around it. Cross-site permission
+ * is directional and exact-origin: only Apple's auth widget in iCloud, on
+ * HTTPS's default port. Credential sharing (including moved domains) never
+ * grants embedding permission. Passkeys and identity/card forms don't use it.
+ */
+export function loginFrame(frame: URL, top: URL): boolean {
+  return sameSite(frame, top) || trustedAuthEmbed(frame, top)
+}
+
+/** Every ancestor must be trusted; an allowed outer page cannot bless an intervening third party. */
+export function loginFrameChain(chain: URL[]): boolean {
+  if (sameSiteChain(chain)) return true
+  if (chain.length < 2 || !trustedAuthEmbed(chain[0], chain[chain.length - 1])) return false
+  // In the cross-site exception, every frame is one of the exact HTTPS
+  // origins, even an intermediate frame on apple.com or icloud.com.
+  return chain.every((url) => url.protocol === "https:" && (url.origin === chain[0].origin || trustedAuthEmbed(chain[0], url)))
+}
+
+function trustedAuthEmbed(frame: URL, top: URL): boolean {
+  return frame.protocol === "https:" && top.protocol === "https:" && frame.origin === "https://idmsa.apple.com" &&
+    (top.origin === "https://www.icloud.com" || top.origin === "https://icloud.com")
 }
 
 /**

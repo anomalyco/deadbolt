@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, test } from "bun:test"
 import { fromExtensionPage, sendToFrame, targetFor } from "../src/bg/frames"
 
 const ID = "jhocodkhpifjndffenppfmdkmiolngal"
-let frames: Record<string, { url: string; documentId: string }>
+let frames: Record<string, { url: string; documentId: string; parentFrameId?: number }>
 let delivered: Array<{ tabId: number; message: unknown; options: unknown }>
 
 beforeEach(() => {
@@ -12,6 +12,7 @@ beforeEach(() => {
     runtime: { id: ID, lastError: undefined },
     webNavigation: {
       getFrame: async ({ tabId, frameId }: { tabId: number; frameId: number }) => frames[`${tabId}:${frameId}`] ?? null,
+      getAllFrames: async () => Object.entries(frames).map(([key, frame]) => ({ ...frame, frameId: Number(key.split(":")[1]), parentFrameId: frame.parentFrameId ?? -1 })),
     },
     tabs: {
       sendMessage: async (tabId: number, message: unknown, options: unknown) => {
@@ -33,6 +34,13 @@ const sender = (over: Partial<chrome.runtime.MessageSender> = {}): chrome.runtim
 })
 
 describe("targetFor", () => {
+  test("the Apple sign-in widget embedded by iCloud", async () => {
+    frames["1:0"] = { url: "https://www.icloud.com/", documentId: "top-doc" }
+    frames["1:3"] = { url: "https://idmsa.apple.com/appleauth/auth/authorize/signin", documentId: "apple-doc", parentFrameId: 0 }
+    expect(await targetFor(sender({ frameId: 3, url: "https://idmsa.apple.com/appleauth/auth/authorize/signin", origin: "https://idmsa.apple.com", documentId: "apple-doc" })))
+      .toEqual({ tabId: 1, frameId: 3, documentId: "apple-doc", origin: "https://idmsa.apple.com" })
+  })
+
   test("the top frame of an https page", async () => {
     expect(await targetFor(sender())).toEqual({ tabId: 1, frameId: 0, documentId: "top-doc", origin: "https://www.example.com" })
   })

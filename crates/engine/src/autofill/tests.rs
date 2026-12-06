@@ -549,6 +549,61 @@ fn saved_urls_are_secure_pages_on_the_site() {
 mod shared_sites {
     use super::*;
 
+    #[test]
+    fn apple_account_lists_and_fills_on_icloud_and_the_auth_widget() {
+        for saved in [
+            "https://apple.com",
+            "https://appleid.apple.com",
+            "https://idmsa.apple.com",
+            "https://icloud.com",
+        ] {
+            let mut s = loaded();
+            let account = login(
+                &mut s,
+                &[
+                    ("url", saved),
+                    ("username", "alex"),
+                    ("password", "apple-pw"),
+                ],
+            );
+            for origin in ["https://www.icloud.com", "https://idmsa.apple.com"] {
+                assert_eq!(
+                    list(&s, origin).unwrap().1[0].login,
+                    account,
+                    "{saved} on {origin}"
+                );
+                let values = fill(
+                    &s,
+                    origin,
+                    &account,
+                    &[Fill::Username, Fill::Password],
+                    Duration::ZERO,
+                )
+                .unwrap();
+                assert_eq!(values.username.as_deref(), Some("alex"));
+                assert_eq!(
+                    values.password.as_ref().map(Secret::expose),
+                    Some("apple-pw")
+                );
+            }
+            for origin in ["https://evil.com", "https://me.com", "https://mac.com"] {
+                assert!(list(&s, origin).unwrap().1.is_empty());
+                assert!(mismatch(
+                    fill(&s, origin, &account, &[Fill::Password], Duration::ZERO).unwrap_err()
+                ));
+            }
+            // Sharing permits filling, not cross-site mutation of the saved login.
+            let other = if saved.contains("icloud.com") {
+                "https://idmsa.apple.com"
+            } else {
+                "https://www.icloud.com"
+            };
+            assert!(mismatch(
+                find_owned(&s, &account, &site(other).unwrap()).unwrap_err()
+            ));
+        }
+    }
+
     const X: &str = "https://x.com";
 
     fn twitter(s: &mut Engine, password: &str) -> LoginRef {
