@@ -11,7 +11,7 @@ threat model.
   `bun run gen:proto` generates `extension/src/gen/proto.ts`; CI fails on drift.
 - **Browser protocol version:** `BROWSER_PROTOCOL_VERSION = 3`
   (`crates/proto/src/lib.rs`), returned as `"protocol": 3` in `hello`.
-- **Daemon control protocol version:** `DAEMON_PROTOCOL_VERSION = 38`
+- **Daemon control protocol version:** `DAEMON_PROTOCOL_VERSION = 39`
   (`crates/proto/src/lib.rs`), spoken between `deadbolt browser-host` and
   `deadbolt daemon` over `daemon.sock`.
 

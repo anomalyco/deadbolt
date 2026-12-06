@@ -3,7 +3,7 @@
 Deadbolt fills and saves logins, passkeys, identities, and payment cards in
 Chromium browsers (`extension/`) via `deadbolt browser-host` and on macOS via
 `DeadboltAutoFill.appex` (`crates/app/autofill/`). For the native messaging wire
-schema (`BROWSER_PROTOCOL_VERSION = 3`, `DAEMON_PROTOCOL_VERSION = 38`), see
+schema (`BROWSER_PROTOCOL_VERSION = 3`, `DAEMON_PROTOCOL_VERSION = 39`), see
 [`docs/autofill-protocol.md`](autofill-protocol.md).
 
 ```text
@@ -223,6 +223,12 @@ Unix socket in the Team-ID App Group container, syncing secret-free credential
 metadata into `ASCredentialIdentityStore` and serving system AutoFill and
 passkey requests without opening vault files in the extension process. Not yet
 bundled in public releases.
+
+## iOS AutoFill
+
+`ios/AutoFill` fills passwords and signs passkey assertions from each
+vault's pack after Face ID, with pack-scoped keys only. See
+[`docs/ios.md`](ios.md).
 
 ## Threat model & current limits
 

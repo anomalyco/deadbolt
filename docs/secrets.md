@@ -85,4 +85,4 @@ lock.
 item, title, field, value, file}]}` in reference order. A file field goes
 only into a file `inject` writes from a template that is that one
 reference. `run-taint` → `run-tainted {run}` registers the caller;
-`run-untaint {run}` → `done` ends it (`crates/proto/src/daemon/command.rs`, `DAEMON_PROTOCOL_VERSION = 38`).
+`run-untaint {run}` → `done` ends it (`crates/proto/src/daemon/command.rs`, `DAEMON_PROTOCOL_VERSION = 39`).

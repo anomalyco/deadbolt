@@ -115,6 +115,11 @@ impl<R: BlockReader> PackViewer<R> {
         &self.device_kem
     }
 
+    /// Unix seconds the key bundle expires.
+    pub fn expires_unix(&self) -> u64 {
+        self.expires_unix
+    }
+
     pub fn generation(&self) -> u64 {
         self.reader.header().generation
     }
@@ -167,6 +172,24 @@ impl<R: BlockReader> PackViewer<R> {
         }
         hits.sort_by(|(a, x), (b, y)| a.cmp(b).then_with(|| x.title.cmp(&y.title)));
         Ok(hits.into_iter().map(|(_, hit)| hit).collect())
+    }
+
+    /// Every login and passkey in the pack, by title: what the app lists.
+    /// Reads every Head, so the extension, which looks up one site, never
+    /// calls it.
+    pub fn list(&self) -> Result<Vec<ViewerHit>> {
+        self.ensure_live()?;
+        let mut hits = Vec::with_capacity(self.index.items().len());
+        for item in self.index.items() {
+            hits.extend(self.head(item)?);
+        }
+        hits.sort_by(|a, b| {
+            a.title
+                .to_lowercase()
+                .cmp(&b.title.to_lowercase())
+                .then_with(|| a.item_id.cmp(&b.item_id))
+        });
+        Ok(hits)
     }
 
     /// The passkeys for relying party `rp_id` exactly.
