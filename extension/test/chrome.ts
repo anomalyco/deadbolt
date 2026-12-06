@@ -15,6 +15,7 @@ export interface FrameInfo {
   url: string
   documentId: string
   parentFrameId?: number
+  errorOccurred?: boolean
 }
 
 export interface FakeChrome {
@@ -120,7 +121,7 @@ export function installChrome(): FakeChrome {
       getAllFrames: async ({ tabId }: { tabId: number }) =>
         Object.entries(fake.frames)
           .filter(([key]) => key.startsWith(`${tabId}:`))
-          .map(([key, f]) => ({ frameId: Number(key.split(":")[1]), parentFrameId: f.parentFrameId ?? -1, url: f.url, documentId: f.documentId })),
+          .map(([key, f]) => ({ frameId: Number(key.split(":")[1]), parentFrameId: f.parentFrameId ?? -1, url: f.url, documentId: f.documentId, errorOccurred: f.errorOccurred })),
     },
     tabs: {
       sendMessage: async (tabId: number, message: { type: string }, options: { documentId: string }) => {
