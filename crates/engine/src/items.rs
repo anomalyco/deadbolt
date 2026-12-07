@@ -413,6 +413,13 @@ pub fn get(
         let whole = held.item(&id);
         let named = |f: &&mut FieldInfo| f.kind == "file" && files.contains(&f.name);
         for field in info.fields.iter_mut().filter(named) {
+            if !ssh_private
+                && whole
+                    .as_ref()
+                    .is_some_and(|i| crate::ssh_keys::private(i, &field.name))
+            {
+                continue;
+            }
             if let Some(file) = whole.as_ref().and_then(|i| i.fields.get(&field.name)) {
                 field.value.zeroize();
                 field.value = file.value.to_string();

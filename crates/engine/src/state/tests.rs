@@ -473,3 +473,53 @@ fn bump_filled_advances_monotonically_and_propagates_corrupt_metadata() {
         Some(b"{not-valid-json".as_slice())
     );
 }
+
+#[test]
+fn learn_ignores_hints_for_peers_outside_shared_vaults() {
+    let mut engine = testing::engine();
+    let v1 = engine.resolve(Some("personal")).unwrap();
+    let v2 = engine.create_vault("work").unwrap();
+    let peer_v1 = Author::new(DeviceKeys::from_seed(&[21; 32]), 0);
+    let peer_v2 = Author::new(DeviceKeys::from_seed(&[22; 32]), 0);
+    let co_member = Author::new(DeviceKeys::from_seed(&[23; 32]), 0);
+    for (vault, author) in [(v1, &peer_v1), (v1, &co_member), (v2, &peer_v2)] {
+        let consent = author.join_consent(&vault, &engine.id);
+        engine
+            .update(vault, |v, a| {
+                Ok(v.add(a, author.id(), author.keys().kem_public(), consent)?)
+            })
+            .unwrap();
+    }
+    let poisoned = Addr {
+        relay: Some("https://evil.example".into()),
+        direct: vec!["127.0.0.1:9999".parse().unwrap()],
+    };
+    let good = Addr {
+        relay: Some("https://relay.example".into()),
+        direct: vec!["127.0.0.1:4444".parse().unwrap()],
+    };
+    let hints = [
+        (
+            peer_v2.id().to_string(),
+            Hint {
+                name: Some("spoofed".into()),
+                addr: Some(poisoned),
+                addr_seen: engine.now(),
+            },
+        ),
+        (
+            co_member.id().to_string(),
+            Hint {
+                name: Some("teammate".into()),
+                addr: Some(good.clone()),
+                addr_seen: engine.now(),
+            },
+        ),
+    ]
+    .into();
+    engine.learn(&peer_v1.id(), Some("alice"), None, hints);
+    assert!(engine.peer(&peer_v2.id()).is_none());
+    let learned = engine.peer(&co_member.id()).unwrap();
+    assert_eq!(learned.hint.name.as_deref(), Some("teammate"));
+    assert_eq!(learned.hint.addr.as_ref(), Some(&good));
+}

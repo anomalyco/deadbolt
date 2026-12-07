@@ -923,3 +923,98 @@ fn live_write_lookup_matches_the_listing_including_ambiguity() {
     write(&mut s, vid, vec![DataOp::tag_add(id, "tag")]).unwrap();
     compare(s.vault(&vid));
 }
+
+#[test]
+fn file_typed_ssh_private_fields_stay_hidden_without_ssh_private() {
+    use deadbolt_core::v2::{
+        DataOp as V2DataOp, DataPayload, DeltaClock, FieldValue, FrameKind, LogKind,
+    };
+
+    let mut s = loaded();
+    let key = crate::ssh_keys::generate(crate::ssh_keys::KeyKind::Ed25519, None).unwrap();
+    let created = create(
+        &mut s,
+        None,
+        "ssh",
+        Some("Deploy".into()),
+        vec![input("private-key", &key.private_key)],
+    )
+    .unwrap();
+    let vid = s.resolve(None).unwrap();
+    let id = s.vault(&vid).items()[0].id;
+    let file_op = |field: &str, name: &str, bytes: &[u8]| V2DataOp::SetField {
+        item: id,
+        field: field.into(),
+        value: FieldValue {
+            kind: "file".into(),
+            value: deadbolt_core::item::file_value(name, bytes).to_string(),
+        },
+    };
+    // Deliver file-typed SSH private fields via a signed frame (as from a peer)
+    // bypassing local schema validation in `Vault::write`.
+    s.update(vid, |v, a| {
+        let mhead = v
+            .frames()
+            .filter(|f| f.header().kind.log_kind() == LogKind::Member)
+            .max_by_key(|f| f.header().seq)
+            .unwrap()
+            .id();
+        let last = v
+            .frames()
+            .filter(|f| f.header().kind == FrameKind::Data && f.header().author == a.id())
+            .max_by_key(|f| f.header().seq)
+            .unwrap();
+        let h = last.header();
+        let epoch = h.epoch;
+        let seq = h.seq + 1;
+        let prev = last.id();
+        let ekey = v.epoch_key(&epoch).unwrap().clone();
+        let payload = DataPayload {
+            mheads: vec![mhead],
+            dclock: DeltaClock::new(vec![]).unwrap(),
+            timestamp_ms: 1,
+            ops: vec![
+                file_op("private-key", "id_ed25519", b"PRIVATE-KEY-BYTES"),
+                file_op("passphrase", "pass.txt", b"SECRET-PASS"),
+                file_op("public-key", "id_ed25519.pub", b"ssh-ed25519 AAAA"),
+            ],
+        };
+        let frame = payload
+            .seal(a.keys().sign_key(), vid, seq, prev, epoch, &ekey)
+            .unwrap();
+        let applied = v.apply(a.keys().kem_key(), vec![frame]).unwrap();
+        assert_eq!(applied, 1);
+        Ok(())
+    })
+    .unwrap();
+    let want = vec![
+        "private-key".to_string(),
+        "passphrase".to_string(),
+        "public-key".to_string(),
+    ];
+    let hidden = get(
+        &s,
+        None,
+        std::slice::from_ref(&created.id),
+        false,
+        false,
+        &want,
+        false,
+    )
+    .unwrap();
+    let value_of = |info: &ItemInfo, name: &str| {
+        info.fields
+            .iter()
+            .find(|f| f.name == name)
+            .unwrap()
+            .value
+            .clone()
+    };
+    assert_eq!(value_of(&hidden, "private-key"), "");
+    assert_eq!(value_of(&hidden, "passphrase"), "");
+    assert!(value_of(&hidden, "public-key").contains("id_ed25519.pub"));
+
+    let shown = get(&s, None, &[created.id], false, true, &want, false).unwrap();
+    assert!(!value_of(&shown, "private-key").is_empty());
+    assert!(!value_of(&shown, "passphrase").is_empty());
+}
