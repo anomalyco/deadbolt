@@ -287,6 +287,11 @@ export type RequestBody =
       ref: string
       recipe?: string
     }
+  | {
+      type: "note-used"
+      origin: string
+      ref: string
+    }
 
 /** A login saved for the site, without values. */
 export type Account = {
@@ -507,3 +512,4 @@ export type Body =
     }
   | { type: "open-app" }
   | { type: "save-recipe" }
+  | { type: "note-used" }

@@ -104,7 +104,7 @@ function approved(state: PageState, id: string, sameSite: boolean): Promise<Box[
   return ownBoxes(fields, !sameSite)
 }
 
-export function initFrameChecks(state: PageState) {
+export function initFrameChecks(state: PageState, onUnready?: () => void) {
   const announcements = new Announcements()
   window.addEventListener(
     "message",
@@ -118,7 +118,16 @@ export function initFrameChecks(state: PageState) {
   chrome.runtime.onMessage.addListener((message: ToContent, _sender, respond) => {
     switch (message?.type) {
       case "db:approve":
-        approve(state, message.form, message.measure === true, message.sameSite === true).then(respond, () => respond(null))
+        approve(state, message.form, message.measure === true, message.sameSite === true).then(
+          (a) => {
+            if (state.form() === message.form) {
+              const roles = new Set(state.targets().map((f) => f.role))
+              if (roles.size > 0 && (!a || a.roles.length < roles.size)) onUnready?.()
+            }
+            respond(a)
+          },
+          () => respond(null),
+        )
         return true
       case "db:approved":
         approved(state, String(message.approval), message.sameSite === true).then((b) => respond(reply(b)), () => respond(null))

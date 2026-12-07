@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test"
+import { fillable } from "../src/content/fill"
 import { scanPage } from "../src/content/detect"
 import { accountChip, HOLD_MS, holdNativeSubmit, noteStop, scriptHandled, searchLike, settledPlan, submitPlan } from "../src/content/signin-submit"
 
@@ -402,6 +403,43 @@ describe("a form", () => {
       document.elementsFromPoint = prevPoints
     }
   })
+
+  test("accepts a sole external type=button Next in the same main/dialog region when the form has no submit button", () => {
+    page(`<main>
+      <form method="post" action="/v3/signin/challenge/pwd">
+        <input type="password" name="Passwd" autocomplete="current-password">
+      </form>
+      <button type="button">Next</button>
+    </main>`)
+    fill("input[name=Passwd]", "correct horse")
+    const scan = scanPage()
+    expect(scan.submit?.textContent?.trim()).toBe("Next")
+    expect(typeof submitPlan({ kind: scan.kind, fields: scan.fields, submit: scan.submit, first: false })).toBe("object")
+
+    // Rejected when a second submit-labelled button sits in the same region.
+    page(`<main>
+      <form method="post" action="/v3/signin/challenge/pwd">
+        <input type="password" name="Passwd" autocomplete="current-password">
+      </form>
+      <button type="button">Next</button>
+      <button type="button">Continue</button>
+    </main>`)
+    fill("input[name=Passwd]", "correct horse")
+    const two = scanPage()
+    expect(submitPlan({ kind: two.kind, fields: two.fields, submit: document.querySelector("button")!, first: false })).toBe("scope")
+
+    // Rejected when a sibling form with visible inputs shares the region.
+    page(`<main>
+      <form method="post" action="/v3/signin/challenge/pwd">
+        <input type="password" name="Passwd" autocomplete="current-password">
+      </form>
+      <form method="post" action="/other"><input type="text" name="q"></form>
+      <button type="button">Next</button>
+    </main>`)
+    fill("input[name=Passwd]", "correct horse")
+    const sib = scanPage()
+    expect(submitPlan({ kind: sib.kind, fields: sib.fields, submit: document.querySelector("button")!, first: false })).toBe("scope")
+  })
 })
 
 describe("accountChip", () => {
@@ -413,5 +451,18 @@ describe("accountChip", () => {
     expect(accountChip("alex@acme.test")).toBeUndefined()
     page(`<p>alex@acme.test</p>`)
     expect(accountChip("alex@acme.test")).toBeUndefined()
+  })
+})
+
+describe("fillable passive scroll guard", () => {
+  test("scroll=false checks readiness without invoking scrollIntoView", () => {
+    page(`<input id="pw" type="password">`)
+    const el = document.getElementById("pw") as HTMLInputElement
+    let scrolls = 0
+    el.scrollIntoView = () => { scrolls++ }
+    expect(fillable(el, null, false, false, false)).toBe(true)
+    expect(scrolls).toBe(0)
+    expect(fillable(el, null, false, false, true)).toBe(true)
+    expect(scrolls).toBe(1)
   })
 })

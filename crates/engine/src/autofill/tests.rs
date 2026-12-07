@@ -921,3 +921,78 @@ fn clearing_a_taught_form_removes_its_field() {
     // Nothing to clear: nothing written.
     assert!(!save_recipe(&mut s, origin, &bank, None).unwrap());
 }
+
+#[test]
+fn legacy_timestamps_decode_and_note_used_updates_frecency_order() {
+    use deadbolt_core::autofill::{FRECENCY_UNIT, Usage};
+    use std::time::Duration;
+
+    let mut s = loaded();
+    let base = s.now();
+    let day = 24 * 60 * 60_u64;
+    let a = login(
+        &mut s,
+        &[
+            ("url", "https://acme.test"),
+            ("username", "alpha@acme.test"),
+            ("password", "pw-a"),
+        ],
+    );
+    let b = login(
+        &mut s,
+        &[
+            ("url", "https://acme.test"),
+            ("username", "beta@acme.test"),
+            ("password", "pw-b"),
+        ],
+    );
+
+    // Legacy bare Unix timestamp JSON decodes as Usage::single(at).
+    let legacy = format!("{{\"{a}\": {}}}", base - 2 * day);
+    s.store().meta_set(META_FILLED, legacy.as_bytes()).unwrap();
+    assert_eq!(
+        s.usage().get(&a.to_string()),
+        Some(&Usage::single(base - 2 * day))
+    );
+    assert_eq!(s.filled().get(&a.to_string()), Some(&(base - 2 * day)));
+
+    // Multiple note_used calls accumulate frecency and survive legacy upgrade.
+    note_used(
+        &s,
+        "https://acme.test",
+        &b,
+        Duration::from_secs(base - 3 * day),
+    )
+    .unwrap();
+    note_used(
+        &s,
+        "https://acme.test",
+        &b,
+        Duration::from_secs(base - 2 * day),
+    )
+    .unwrap();
+    note_used(&s, "https://acme.test", &b, Duration::from_secs(base - day)).unwrap();
+    assert!(s.usage()[&b.to_string()].score > 2 * FRECENCY_UNIT);
+
+    // One newer note_used on Alpha does not displace frequently-used Beta.
+    note_used(
+        &s,
+        "https://acme.test",
+        &a,
+        Duration::from_secs(base - 3600),
+    )
+    .unwrap();
+    // Cross-domain origin is refused without mutating usage.
+    assert!(note_used(&s, "https://other.test", &a, Duration::from_secs(base)).is_err());
+
+    let (_, listed) = list(&s, "https://acme.test").unwrap();
+    assert_eq!(listed[0].login, b);
+    assert_eq!(listed[1].login, a);
+
+    // bump_filled stays monotonic and accumulates frecency only when advancing past coalesce window.
+    let before = s.usage()[&a.to_string()];
+    assert!(!s.bump_filled(&a, before.last_at).unwrap());
+    assert_eq!(s.usage()[&a.to_string()], before);
+    assert!(s.bump_filled(&a, before.last_at + 120).unwrap());
+    assert!(s.usage()[&a.to_string()].score > before.score);
+}

@@ -3,7 +3,7 @@
 import { authState, exactSignInOrigin, SIGNIN_SETTING, signInEnabled, signInOn, type AuthReport } from "../auth-state"
 import { IDENTIFIER_ROLES, type FillValues, type PickReply, type ProviderReport } from "../messages"
 import type { Account, Passkey } from "../protocol"
-import { isProviderPage, isSignInPage, listAtProvider, pageAccountOf, provider, returnsTo, savedAtProvider, secure, type Provider } from "../signin"
+import { isProviderPage, isSignInPage, listAtProvider, pageAccountOf, provider, providerOriginOf, returnsTo, savedAtProvider, secure, type Provider } from "../signin"
 import { namedBy, wantFor } from "./autofill"
 import { flowFor, userNavigation } from "./flow"
 import type { VaultBackend } from "./backend"
@@ -63,6 +63,8 @@ interface Chain {
   providerActions: number
   /** The provider sign-in page the chain's tab last committed. */
   lastProviderUrl?: string
+  /** True once an unlinked chain's provider entry URL verified `returnsTo === "home"` (opaque follow-up steps returning "none" may then continue). */
+  verifiedHome?: boolean
   /** The home tab came back from a provider page whose return URL led home, after a provider action: only then is a sign-in linked. */
   returnedHome?: boolean
   /** The chooser document waiting for the person to pick their own tile (an unlinked site's sharing notice). */
@@ -92,6 +94,10 @@ export class ProviderChain {
   submitIdentifier?: (target: FrameTarget, username: string, form: number, signal?: AbortSignal) => Promise<boolean>
   /** Cancels any ordinary AuthFlow in this tab when a provider chain starts. */
   onStart?: (tabId: number) => void
+  /** Records a local on-device use once a provider chain engages (so cookie-only sign-ins update frecency). */
+  onUsed?: (origin: string, ref: string, provider?: Provider) => void
+  /** Drops cached login lists for `origin` after a direct provider fill updates daemon frecency. */
+  onFilled?: (origin: string) => void
   private chains = new Set<Chain>()
   private generations = new Map<number, number>()
   constructor(private host: VaultBackend, private passkeys: Passkeys, private linked: SignInWith) {
@@ -123,9 +129,15 @@ export class ProviderChain {
    * return URLs, if any, lead to the home site. An unlinked chain needs
    * one that leads to its home's exact host.
    */
-  private step(s: Chain, url: string) {
+  private step(s: Chain, url: string, allowOpaque = false) {
     if (!isSignInPage(s.provider, url)) return false
-    return s.link ? returnsTo(s.provider, url, s.site, [...s.origins]) === "home" : returnsTo(s.provider, url, s.site) !== "foreign"
+    if (!s.link) return returnsTo(s.provider, url, s.site) !== "foreign"
+    const back = returnsTo(s.provider, url, s.site, [...s.origins])
+    if (back === "home") {
+      s.verifiedHome = true
+      return true
+    }
+    return back === "none" && allowOpaque && s.verifiedHome === true
   }
   private consume(s: Chain) {
     if (!this.live(s) || s.actions >= PROVIDER_CHAIN_ACTIONS) { this.end(s); return false }
@@ -144,6 +156,7 @@ export class ProviderChain {
   private end(s: Chain, how: ChainEnd = STOPPED) {
     const label = how.kind === "signed-in" ? "Signed in" : how.label
     if (!this.chains.delete(s)) return
+    if (how.kind === "stopped") console.info(`Deadbolt: provider chain stopped (${s.phase}${how.label ? `: ${how.label}` : ""})`)
     clearTimeout(s.timer)
     s.stop.abort()
     this.linked.end(s.home.tabId)
@@ -185,6 +198,9 @@ export class ProviderChain {
     s.timer = setTimeout(() => this.end(s), PROVIDER_CHAIN_TTL_MS)
     this.linked.start(target.tabId, { provider: p.id, account: username }, site)
     await this.advance(s, target)
+    if (this.live(s) || s.actions > 0) {
+      this.onUsed?.(unlinked ? providerOriginOf(p, account.urls) : target.origin, account.ref, unlinked ? p : undefined)
+    }
     // Ambiguity is a quiet handoff, not an error in the old account menu.
     return { ok: true }
   }
@@ -226,7 +242,7 @@ export class ProviderChain {
       await sendToFrame(target, { type: "db:provider-status", session: s.id, label: `Signing in with ${s.provider.name}…` })
       if (!await this.ready(s)) return this.end(s)
       const report = await sendToFrame<ProviderReport>(target, { type: "db:provider-probe", session: s.id, provider: s.provider.id, site: s.site,
-        ...(s.phase === "entry" ? { entry: true } : { account: s.username }), ...(s.link ? { home: [...s.origins] } : {}) })
+        ...(s.phase === "entry" ? { entry: true } : { account: s.username }), ...(s.link ? { home: [...s.origins], ...(s.verifiedHome ? { verifiedHome: true as const } : {}) } : {}) })
       if (!this.live(s)) return
       // An acknowledged click can unload its document before a queued scan's
       // probe answers. It grants no further action; the next committed page
@@ -280,6 +296,7 @@ export class ProviderChain {
         if (!want.length || !await this.ready(s)) return this.end(s)
         s.filling = true
         const reply = await this.host.send({ type: "fill", origin: target.origin, ref: account.ref, want }, { signal: s.stop.signal })
+        this.onFilled?.(target.origin)
         values = { ...(want.includes("username") ? { username: reply.username } : {}), ...(want.includes("password") ? { password: reply.password } : {}), ...(want.includes("totp") ? { totp: reply.totp } : {}) }
         if (want.some((w) => !values?.[w])) return this.end(s)
       } else if (report.kind === "passkey") {
@@ -340,7 +357,7 @@ export class ProviderChain {
     if (!await this.ready(s)) { this.end(s); return null }
     if (s.filling) { this.end(s); return null }
     await sendToFrame(target, { type: "db:provider-status", session: s.id, label: `Signing in with ${s.provider.name}…` })
-    const report = await sendToFrame<ProviderReport>(target, { type: "db:provider-probe", session: s.id, provider: s.provider.id, site: s.site, account: s.username })
+    const report = await sendToFrame<ProviderReport>(target, { type: "db:provider-probe", session: s.id, provider: s.provider.id, site: s.site, account: s.username, ...(s.link ? { home: [...s.origins], ...(s.verifiedHome ? { verifiedHome: true as const } : {}) } : {}) })
     const matches = keys.filter((k) => this.sameAccount(k.username, s.username))
     if (optional && report?.kind === "chooser") return undefined
     if (!report || !["form", "passkey"].includes(report.kind) || matches.length !== 1 || !await this.ready(s)) { this.end(s); return null }
@@ -384,15 +401,27 @@ export class ProviderChain {
     const first = d.tabId === s.popup && !s.popupCommitted && !d.url.startsWith("about:")
     if (d.tabId === s.popup && !d.url.startsWith("about:")) s.popupCommitted = true
     const redirect = !!d.transitionQualifiers?.some((q) => q === "server_redirect" || q === "client_redirect")
-    if (d.tabId === s.tab && (this.transit(s, origin) || this.hop(s, new URL(d.url), first || redirect))) return
+    if (d.tabId === s.tab && (this.transit(s, origin) || this.hop(s, new URL(d.url), first || redirect))) {
+      // Passing back through a site transit hop breaks verified provider flow continuity.
+      if (s.lastProviderUrl) s.verifiedHome = undefined
+      return
+    }
     if (!this.allowed(s, origin)) return this.end(s)
     if (d.tabId !== s.tab) {
       if (origin !== s.home.origin) this.end(s)
       return
     }
     if (isProviderPage(s.provider, origin)) {
+      // Never re-enter a provider page after already returning home.
+      if (s.phase === "return") return this.end(s)
+      // On an unlinked chain, opaque follow-up steps (returnsTo === "none") are permitted only
+      // within the verified provider flow: same-document SPA transitions (e.g. pushState to
+      // challenge/pwd?TL=...), or non-popup form submissions / redirects (never a cross-document
+      // popup navigation that an opener could drive via w.location).
+      const sameDoc = !!d.documentId && d.documentId === s.documentId
+      const allowOpaque = s.phase === "provider" && (sameDoc || (d.tabId !== s.popup && (d.transitionType === "form_submit" || redirect)))
       // Off the provider's sign-in pages, or sending the person anywhere but home: stop, untouched.
-      if (!this.step(s, d.url)) return this.end(s)
+      if (!this.step(s, d.url, allowOpaque)) return this.end(s)
       s.phase = "provider"
       s.documentId = d.documentId
       s.lastProviderUrl = d.url
@@ -403,7 +432,7 @@ export class ProviderChain {
       // Home again in the chain's own tab, by a navigation off a provider
       // page that sent it here (not a popup coming back or closing).
       const back = s.lastProviderUrl ? returnsTo(s.provider, s.lastProviderUrl, s.site, s.link ? [...s.origins] : undefined) : "none"
-      s.returnedHome = d.tabId === s.home.tabId && s.providerActions > 0 && back === "home"
+      s.returnedHome = d.tabId === s.home.tabId && s.providerActions > 0 && (back === "home" || (back === "none" && s.verifiedHome === true))
     }
     // An email-first site's next step, after the chain submitted its email: still the entry.
     else if (s.phase === "entry" && s.identifierSent && origin === s.home.origin && d.tabId === s.home.tabId && d.documentId) s.home = { ...s.home, documentId: d.documentId }

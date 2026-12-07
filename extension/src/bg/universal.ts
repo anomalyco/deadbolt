@@ -165,6 +165,12 @@ export class UniversalSignIn {
     if (target?.frameId === 0) await this.remember(target.origin, { signedIn: 0 })
   }
 
+  /** Drops cached lists for `origin` so updated daemon frecency ranking takes effect immediately. */
+  forgetList(origin: string) {
+    this.lists.delete(origin)
+    this.lists.delete(`provider:${origin}`)
+  }
+
   /** A site with none keeps its empty list until the vault changes (see the constructor); others for five seconds. */
   private async accounts(origin: string, fresh = false): Promise<Account[]> {
     const cached = this.lists.get(origin)

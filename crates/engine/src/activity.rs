@@ -87,6 +87,7 @@ pub fn tier(command: &Command) -> Tier {
         | C::SiteSave { .. }
         | C::SiteLink { .. }
         | C::SiteRecipe { .. }
+        | C::SiteUsed { .. }
         | C::FormItems { .. }
         | C::FormFill { .. }
         | C::PasskeyList { .. }
@@ -202,6 +203,7 @@ pub fn draft(command: &Command, class: CallerClass) -> Option<Draft> {
                 | Command::Watch { .. }
                 | Command::AppActivate { .. }
                 | Command::SiteLogins { .. }
+                | Command::SiteUsed { .. }
                 | Command::SiteCheck { .. }
                 | Command::FormItems { .. }
                 | Command::PasskeyList { .. }
@@ -315,6 +317,10 @@ pub fn draft(command: &Command, class: CallerClass) -> Option<Draft> {
             login(&target.vault, &target.item, origin),
             vec![deadbolt_core::site::recipe::RECIPE_FIELD.into()],
         ),
+        Command::SiteUsed {
+            origin,
+            login: target,
+        } => (login(&target.vault, &target.item, origin), Vec::new()),
         Command::PasskeyGet {
             origin, passkey, ..
         } => (login(&passkey.vault, &passkey.item, origin), Vec::new()),

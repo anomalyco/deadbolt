@@ -227,6 +227,14 @@ pub enum Request {
         #[ts(optional)]
         recipe: Option<String>,
     },
+    /// Records a local on-device use of `ref` on `origin` so frecency ranking
+    /// stays accurate for provider sign-ins and chooser tile picks that finish
+    /// via existing cookies without requesting secrets through `fill`.
+    NoteUsed {
+        origin: String,
+        #[serde(rename = "ref")]
+        login: String,
+    },
 }
 
 /// What a page says about a new-password field: its `passwordrules`, length
@@ -422,6 +430,7 @@ pub enum Body {
     /// The answer to `open-app`: Deadbolt's window is up.
     OpenApp,
     SaveRecipe,
+    NoteUsed,
 }
 
 /// Whether the host can serve requests now, in `hello`.

@@ -467,4 +467,101 @@ describe("provider chain, page side", () => {
     }
     expect(window === window.top).toBe(true)
   })
+
+  test("unlinked verifiedHome allows opaque challenge step and external type=button Next in main", async () => {
+    await settle()
+    const s = fresh()
+    page(
+      `<main data-box="0 0 600 400">
+        <div data-profile-identifier data-box="10 20 200 24">alex@acme.test</div>
+        <form method="post" action="/v3/signin/challenge/pwd" data-box="0 60 400 100">
+          <label for="pw">Password</label>
+          <input id="pw" type="password" autocomplete="current-password" data-box="10 80 300 32">
+        </form>
+        <button type="button" data-box="10 200 100 32">Next</button>
+      </main>`,
+      "https://accounts.google.com/v3/signin/challenge/pwd?TL=opaque-token",
+    )
+    await status(s)
+    // Without verifiedHome, strict home check rejects the opaque URL.
+    const blocked = await deliver<ProviderReport>({
+      type: "db:provider-probe",
+      session: s,
+      provider: "google",
+      site: "example.com",
+      account: "alex@acme.test",
+      home: ["https://www.example.com"],
+    })
+    expect(blocked).toEqual({ kind: "stop", reason: "unknown" })
+    // With verifiedHome, the opaque step succeeds and resolves the external Next button.
+    const ok = await deliver<ProviderReport>({
+      type: "db:provider-probe",
+      session: s,
+      provider: "google",
+      site: "example.com",
+      account: "alex@acme.test",
+      home: ["https://www.example.com"],
+      verifiedHome: true,
+    })
+    expect(ok).toMatchObject({ kind: "form", roles: ["password"] })
+    // A foreign return URL still stops even with verifiedHome.
+    page(
+      document.body.innerHTML,
+      "https://accounts.google.com/v3/signin/challenge/pwd?redirect_uri=https%3A%2F%2Fevil.test%2Fcb",
+    )
+    const foreign = await deliver<ProviderReport>({
+      type: "db:provider-probe",
+      session: s,
+      provider: "google",
+      site: "example.com",
+      account: "alex@acme.test",
+      home: ["https://www.example.com"],
+      verifiedHome: true,
+    })
+    expect(foreign).toEqual({ kind: "stop", reason: "unknown" })
+    // A sibling submit-labelled input or stray visible field in <main> rejects the external button.
+    page(
+      `<main data-box="0 0 600 400">
+        <div data-profile-identifier data-box="10 20 200 24">alex@acme.test</div>
+        <form method="post" action="/v3/signin/challenge/pwd" data-box="0 60 400 100">
+          <input id="pw" type="password" autocomplete="current-password" data-box="10 80 300 32">
+        </form>
+        <button type="button" data-box="10 200 100 32">Next</button>
+        <input type="button" value="Continue" data-box="130 200 100 32">
+      </main>`,
+      "https://accounts.google.com/v3/signin/challenge/pwd?TL=opaque-token",
+    )
+    const ambig = await deliver<ProviderReport>({
+      type: "db:provider-probe",
+      session: s,
+      provider: "google",
+      site: "example.com",
+      account: "alex@acme.test",
+      home: ["https://www.example.com"],
+      verifiedHome: true,
+    })
+    expect(ambig).toEqual({ kind: "stop", reason: "unknown" })
+
+    page(
+      `<main data-box="0 0 600 400">
+        <div data-profile-identifier data-box="10 20 200 24">alex@acme.test</div>
+        <form method="post" action="/v3/signin/challenge/pwd" data-box="0 60 400 100">
+          <input id="pw" type="password" autocomplete="current-password" data-box="10 80 300 32">
+        </form>
+        <input type="text" name="extra" data-box="10 150 200 32">
+        <button type="button" data-box="10 200 100 32">Next</button>
+      </main>`,
+      "https://accounts.google.com/v3/signin/challenge/pwd?TL=opaque-token",
+    )
+    const stray = await deliver<ProviderReport>({
+      type: "db:provider-probe",
+      session: s,
+      provider: "google",
+      site: "example.com",
+      account: "alex@acme.test",
+      home: ["https://www.example.com"],
+      verifiedHome: true,
+    })
+    expect(stray).toEqual({ kind: "stop", reason: "unknown" })
+  })
 })

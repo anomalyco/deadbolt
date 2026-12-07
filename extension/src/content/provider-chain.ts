@@ -49,7 +49,7 @@ type Status = Extract<ToContent, { type: "db:provider-status" }>
 /** How long a probe's handle may be acted on. */
 const HANDLE_MS = 15_000
 /** A probe on a page still loading or redirecting waits this long for it to settle, then stops. */
-const SETTLE_MS = 2000
+const SETTLE_MS = 4000
 const SETTLE_STEP_MS = 150
 /** Between a complete fill and its submit: the page's own handlers run (and may submit by themselves). */
 const SUBMIT_DELAY_MS = 150
@@ -240,17 +240,30 @@ function scopeOf(fields: Field[]): Scope | null {
   return root && fields.every((f) => inPlace(f) && f.owner.form === null && within(root, f.el)) ? { form: null, root } : null
 }
 
-/** The step's one submit control: none showing yet (null), or several (ambiguous). */
-function submitterOf(scope: Scope): HTMLElement | null | "ambiguous" {
+const SUBMIT_CONTROLS = "button, input[type=submit], input[type=button], input[type=image], [role=button]"
+const SIBLING_INPUTS = "input:not([type=hidden]), select, textarea"
+
+/** The step's one submit control (and its effective scope root): none showing yet (null), or several (ambiguous). */
+function submitterOf(scope: Scope): { button: HTMLElement; root: Element } | null | "ambiguous" {
   const labelled = (el: Element) => isVisible(el) && SUBMIT_LABEL.test(controlText(el).trim())
-  const candidates = scope.form
+  const own = scope.form
     ? formElements(scope.form).filter((el) => (el instanceof HTMLButtonElement || el instanceof HTMLInputElement) && el.form === scope.form && (el instanceof HTMLButtonElement || ["submit", "image", "button"].includes(el.type)) && labelled(el))
     : // Form-less: every such button on the page counts, and the one must sit with the fields.
       deepQueryAll<HTMLButtonElement>("button", openRoots()).filter((el) => !el.form && labelled(el))
-  if (!candidates.length) return null
-  const el = sole(candidates)
-  if (!(el instanceof HTMLElement)) return "ambiguous"
-  return within(scope.root, el) ? el : "ambiguous"
+  if (own.length) {
+    const el = sole(own)
+    if (!(el instanceof HTMLElement)) return "ambiguous"
+    return within(scope.root, el) ? { button: el, root: scope.root } : "ambiguous"
+  }
+  if (!scope.form) return null
+  // Material v3 sign-in steps may place the sole <button type="button">Next</button> outside <form> in the same dialog/main region.
+  const box = Element.prototype.closest.call(scope.form, "dialog, [role=dialog], main, [role=main]")
+  if (!box || queryIn(box, "form").some((f) => f !== scope.form && queryIn(f, SIBLING_INPUTS).length > 0)) return null
+  const all = deepQueryAll(SUBMIT_CONTROLS, openRoots()).filter((el) => within(box, el) && labelled(el))
+  if (!all.length) return null
+  const el = sole(all)
+  if (!(el instanceof HTMLButtonElement) || el.form || attr(el, "form") !== null || el.type !== "button") return "ambiguous"
+  return { button: el, root: box }
 }
 
 /** The effective destination: this origin (action and formaction, raw and resolved), in this tab, POST or safe script-handled. */
@@ -319,16 +332,17 @@ function inspectForm(account?: string): FormPlan | { stop: Reason } | "wait" | n
   if (fields.some((f) => !IDENTIFIER_ROLES.includes(f.role) && f.role !== "password" && f.role !== "otp")) return { stop: "unknown" }
   const scope = scopeOf(fields)
   if (!scope) return { stop: "unknown" }
-  if (deliveredCode(fields, scope.form, chipAccount(account))) return { stop: "sms" }
+  const found = submitterOf(scope)
+  if (found === "ambiguous") return { stop: "unknown" }
+  const effective: Scope = found ? { form: scope.form, root: found.root } : scope
+  if (deliveredCode(fields, effective.root, chipAccount(account))) return { stop: "sms" }
   const own = new Set<Element>(fields.map((f) => f.el))
-  const strays = queryIn(scope.root, FIELDS).filter((el) => !own.has(el) && isVisible(el) && !hiddenByStyle(el) && !!clippedBox(el))
+  const strays = queryIn(effective.root, FIELDS).filter((el) => !own.has(el) && isVisible(el) && !hiddenByStyle(el) && !!clippedBox(el))
   if (strays.length) return { stop: "unknown" }
   if (deepQueryAll<HTMLInputElement>("input[type=password]", openRoots()).some((el) => !own.has(el) && isVisible(el) && !hiddenByStyle(el))) return { stop: "unknown" }
-  const button = submitterOf(scope)
-  if (button === "ambiguous") return { stop: "unknown" }
-  if (button && !destinationOk(scope, button)) return { stop: "unknown" }
-  if (!button || !fullyShown(button) || !fields.every((f) => fillable(f.el))) return "wait"
-  return { fields: [...fields], scope, button }
+  if (found && !destinationOk(effective, found.button)) return { stop: "unknown" }
+  if (!found || !fullyShown(found.button) || !fields.every((f) => fillable(f.el))) return "wait"
+  return { fields: [...fields], scope: effective, button: found.button }
 }
 
 function evaluate(message: Probe, settled = true): ProviderReport | "wait" {
@@ -367,7 +381,10 @@ function evaluate(message: Probe, settled = true): ProviderReport | "wait" {
   const origins = Array.isArray(message.home) ? message.home.filter((h): h is string => typeof h === "string" && !!h).slice(0, 8) : []
   const strict = origins.length > 0
   const back = returnsTo(p, location.href, message.site, strict ? origins : undefined)
-  if (strict ? back !== "home" : back === "foreign") return stop("unknown")
+  // Once an unlinked chain entered the provider via a verified "home" return URL, subsequent
+  // same-provider challenge steps that store return state in an opaque token ("none") stay alive;
+  // "foreign" always stops.
+  if (strict ? (message.verifiedHome ? back === "foreign" : back !== "home") : back === "foreign") return stop("unknown")
   if (deepQueryAll(CAPTCHA, openRoots()).some(isVisible)) return stop("captcha")
   const text = pageWords()
   if (text === null) return stop("unknown")

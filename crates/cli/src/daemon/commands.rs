@@ -585,6 +585,12 @@ impl Daemon {
                 }
                 Ok(Reply::Done)
             }
+            Command::SiteUsed { origin, login } => {
+                self.with(|s| {
+                    autofill::note_used(s, &origin, &login, crate::config::wall_clock())
+                })?;
+                Ok(Reply::Done)
+            }
             Command::FormItems { origin, kinds } => self.form_items(&origin, &kinds),
             Command::FormFill {
                 origin,

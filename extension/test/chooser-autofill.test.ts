@@ -123,3 +123,48 @@ test("navigation cancellation is serialized after an in-flight chooser flow writ
   await Promise.all([filling, cancelling])
   expect(fake.session["session:1"]).toBeUndefined()
 })
+
+test("chooser tile records note-used, serializes a racing password step, and cleans up without deadlocking on false", async () => {
+  const seen: RequestBody[] = []
+  host.host.send = (async (req: RequestBody) => {
+    seen.push(req)
+    if (req.type === "list") {
+      return { type: "list", site: "google.com", accounts: [{ ...ACCOUNTS[0], username: "alex@acme.test", urls: ["https://accounts.google.com"], hasPassword: true }] }
+    }
+    if (req.type === "note-used") return { type: "note-used" }
+    if (req.type === "fill") return { type: "fill", password: "fixture-password" }
+    throw new Error(`unexpected request: ${req.type}`)
+  }) as typeof host.host.send
+
+  let releaseGo!: () => void, enteredGo!: () => void
+  const goEntered = new Promise<void>((r) => (enteredGo = r))
+  const goWait = new Promise<void>((r) => (releaseGo = r))
+  fake.answer = async (m) => {
+    if (m.type === "db:auth-probe") return report
+    if (m.type === "db:signin-go") { enteredGo(); await goWait; return "tile" }
+    if (m.type === "db:approve") return { approval: "app-1", roles: ["password"] }
+    if (m.type === "db:fill") return { filled: ["password"] }
+    if (m.type === "db:signin-submit") return true
+    return true
+  }
+
+  const filling = autofill.popupFill(1, ACCOUNTS[0].ref)
+  await goEntered
+  // SPA transitions straight to password while db:signin-go is still resolving.
+  const sender = { id: chrome.runtime.id, tab: { id: 1 }, frameId: 0, documentId: "top-doc", origin, url: origin + "/v3/signin/challenge/pwd" } as chrome.runtime.MessageSender
+  const racing = autofill.page(sender, "login", ["password"], 2, true, false, false)
+  releaseGo()
+  await Promise.all([filling, racing])
+  await settle()
+
+  expect(seen).toContainEqual({ type: "note-used", origin, ref: ACCOUNTS[0].ref })
+  expect(seen.some((r) => r.type === "fill" && r.want.includes("password"))).toBe(true)
+  expect(fake.delivered.some((d) => d.message.type === "db:signin-submit")).toBe(true)
+
+  // False reply from db:signin-go must clean up inside serial without deadlocking.
+  await autofill.navigated({ tabId: 1, frameId: 0, url: origin + "/AccountChooser", transitionType: "typed" })
+  fake.answer = (m) => (m.type === "db:auth-probe" ? report : m.type === "db:signin-go" ? false : true)
+  const aborted = await autofill.popupFill(1, ACCOUNTS[0].ref)
+  expect(aborted.ok).toBe(false)
+  expect(fake.session["session:1"]).toBeUndefined()
+})

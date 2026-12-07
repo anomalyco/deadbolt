@@ -895,11 +895,11 @@ export function paintedOver(el: Element, root: Document | ShadowRoot, x: number,
  * `allowDisabled`: a disabled field passes, for approving one a fill waits
  * on the page to enable (see approveForms); nothing is written while it is.
  */
-export function fillable(el: FormControl, ours?: Element | null, paint = true, allowDisabled = false): boolean {
+export function fillable(el: FormControl, ours?: Element | null, paint = true, allowDisabled = false, scroll = true): boolean {
   if (!el.isConnected || (el.disabled && !allowDisabled) || ("readOnly" in el && el.readOnly)) return false
   const r = el.getBoundingClientRect()
   if (r.width < MIN_SIDE || r.height < MIN_SIDE || hiddenByStyle(el)) return false
-  el.scrollIntoView?.({ block: "nearest", inline: "nearest" })
+  if (scroll) el.scrollIntoView?.({ block: "nearest", inline: "nearest" })
   const box = visibleBox(el)
   return !!box && onTop(el, box, ours, paint)
 }

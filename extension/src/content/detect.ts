@@ -399,7 +399,27 @@ function collectControls(cluster: FormCluster | undefined, graph: FormGraph, fie
     near ||= nearWidgets > 0
     signinNear += nearWidgets
   }
-  return { submit: submit ?? fallback, buttonText, provider, near, nearSignup: near && signinNear === 0 && signupNear > 0 }
+  // Some multi-step sign-ins (e.g. Material v3 cards) wrap the input in <form> while placing
+  // the sole script-handled <button type="button">Next</button> right outside it in the same region.
+  // Resolved only when the form has no internal submit button, never altering buttonText / decideKind.
+  let external: Element | undefined
+  if (!submit && !fallback && fields && form) {
+    const q = (el: Element, sel: string) => Array.from(Element.prototype.querySelectorAll.call(el, sel))
+    const region = Element.prototype.closest.call(form, "dialog, [role=dialog], main, [role=main]")
+    if (region) {
+      const otherForms = q(region, "form").filter((f) => f !== form && q(f, "input:not([type=hidden]), select, textarea").length > 0)
+      if (!otherForms.length) {
+        const all = q(region, "button, input[type=submit], input[type=button], input[type=image], [role=button]").filter((el) => {
+          if (!graph.visible(el)) return false
+          const label = controlText(el)
+          return SUBMIT_TEXT.test(label) && !providerForControl(el, label)
+        })
+        const only = all.length === 1 ? all[0] : undefined
+        if (only instanceof HTMLButtonElement && !only.form && !Element.prototype.hasAttribute.call(only, "form") && only.type === "button") external = only
+      }
+    }
+  }
+  return { submit: submit ?? fallback ?? external, buttonText, provider, near, nearSignup: near && signinNear === 0 && signupNear > 0 }
 }
 
 /**
