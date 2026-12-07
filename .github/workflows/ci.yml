@@ -219,36 +219,7 @@ jobs:
       # The simulator's feature (per-thread seeded randomness, transport
       # bypasses) is code no default build compiles: keep it warning-free too.
       - run: cargo +stable clippy -p deadbolt-core -p deadbolt-net --features sim --all-targets --locked -- -D warnings
-      # Compile all core test binaries once, then overlap `deadbolt-cli --bin`
-      # (which has a long single-threaded tail) with the remaining binaries.
-      - name: Test workspace (excluding deadbolt-app)
-        shell: bash
-        run: |
-          cargo +stable test --workspace --exclude deadbolt-app --no-run --locked
-          cli_log=$(mktemp)
-          rest_log=$(mktemp)
-          trap 'rm -f "$cli_log" "$rest_log"' EXIT
-          cargo +stable test -p deadbolt-cli --bin deadbolt --locked >"$cli_log" 2>&1 &
-          pid_cli=$!
-          (
-            set -eo pipefail
-            cargo +stable test --workspace --exclude deadbolt-app --exclude deadbolt-cli --locked
-            cargo +stable test -p deadbolt-cli --test cli --locked
-          ) >"$rest_log" 2>&1 &
-          pid_rest=$!
-          rc_cli=0
-          rc_rest=0
-          wait "$pid_cli" || rc_cli=$?
-          wait "$pid_rest" || rc_rest=$?
-          echo "::group::deadbolt-cli unit tests (exit $rc_cli)"
-          cat "$cli_log"
-          echo "::endgroup::"
-          echo "::group::workspace + cli integration tests (exit $rc_rest)"
-          cat "$rest_log"
-          echo "::endgroup::"
-          if [ "$rc_cli" -ne 0 ] || [ "$rc_rest" -ne 0 ]; then
-            exit 1
-          fi
+      - run: cargo +stable test --workspace --exclude deadbolt-app --locked
       - if: runner.os == 'Linux'
         run: cargo +stable check -p deadbolt-net --features private-relay-fixture --locked
 
