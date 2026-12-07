@@ -4,8 +4,9 @@
 //! which they fold too. A folded entry says how many it stands for (`more`),
 //! so nothing goes silently.
 //!
-//! Past a rate, requests that read, change or remove (the Read, Write and
-//! Never tiers) never fold into one that drops what they named: the first
+//! Past a rate, requests that use, read, change or remove (the Use, Read,
+//! Write, Never and Browser tiers) never fold into one that drops what they
+//! named: the first
 //! of each kind stays an entry of its own, and only exact repeats of it
 //! (same caller, command, items, fields and outcome) fold, into an entry
 //! that names them too.
@@ -147,10 +148,13 @@ impl Fold {
     }
 }
 
-/// Whether requests of `tier` read, change or remove something, so their
+/// Whether requests of `tier` use, read, change or remove something, so their
 /// entries always say what.
 fn sensitive(tier: Tier) -> bool {
-    matches!(tier, Tier::Read | Tier::Write | Tier::Never)
+    matches!(
+        tier,
+        Tier::Use | Tier::Read | Tier::Write | Tier::Never | Tier::Browser
+    )
 }
 
 /// What makes two entries repeats of one request: everything they name.
@@ -468,6 +472,49 @@ mod tests {
             ]
         );
         assert_eq!(folded[1].fields, ["password"]);
+        assert!(folded.iter().all(|e| e.command != PAST_LIMIT));
+    }
+
+    #[test]
+    fn use_and_browser_entries_past_the_limit_keep_their_items() {
+        let mut ledger = Ledger::default();
+        for _ in 0..PER_ANCHOR {
+            assert_eq!(ledger.admit(look(100, "zsh › deadbolt")).len(), 1);
+        }
+        let item = |id: &str, title: &str| ActivityItem {
+            vault: Some("personal".into()),
+            id: Some(id.into()),
+            title: title.into(),
+        };
+        let use_entry = ActivityEntry {
+            tier: Tier::Use,
+            command: "item-code".into(),
+            items: vec![item("u1", "GitHub")],
+            fields: vec!["otp".into()],
+            ..entry(101, "zsh › deadbolt")
+        };
+        let browser_entry = ActivityEntry {
+            tier: Tier::Browser,
+            command: "site-fill".into(),
+            items: vec![item("b1", "Example")],
+            fields: vec!["password".into()],
+            ..entry(102, "zsh › deadbolt")
+        };
+        assert_eq!(ledger.admit(use_entry.clone()).len(), 1);
+        assert!(ledger.admit(use_entry).is_empty());
+        assert_eq!(ledger.admit(browser_entry.clone()).len(), 1);
+        assert!(ledger.admit(browser_entry).is_empty());
+
+        let mut folded = ledger.due(102 + WINDOW_SECS, false);
+        folded.sort_by_key(|e| e.command.clone());
+        let named: Vec<_> = folded
+            .iter()
+            .map(|e| (e.command.as_str(), e.items[0].id.as_deref(), e.more))
+            .collect();
+        assert_eq!(
+            named,
+            [("item-code", Some("u1"), 1), ("site-fill", Some("b1"), 1)]
+        );
         assert!(folded.iter().all(|e| e.command != PAST_LIMIT));
     }
 

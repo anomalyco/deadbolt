@@ -33,7 +33,15 @@
 //! one that typed a wrong code finds no device at all, so a failed proof means someone
 //! is guessing.
 
-use std::{convert::Infallible, fmt, sync::Arc, time::Duration};
+use std::{
+    convert::Infallible,
+    fmt,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use hmac::{Hmac, KeyInit, Mac};
 use iroh::endpoint::{Connection, RecvStream, SendStream};
@@ -495,6 +503,7 @@ impl PairingListener {
     /// fails (the cause is logged).
     pub async fn complete(mut self, joiner: &impl Joiner) -> Result<PairingOutcome> {
         let local = self.node.id();
+        let claimed = Arc::new(AtomicBool::new(false));
         let mut proving = JoinSet::new();
         let proven = loop {
             tokio::select! {
@@ -506,6 +515,7 @@ impl PairingListener {
                         local,
                         self.code.text(),
                         self.lookup.public,
+                        claimed.clone(),
                     ));
                 }
                 Some(res) = proving.join_next(), if !proving.is_empty() => match res {
@@ -561,6 +571,7 @@ async fn listener_prove(
     local: PeerId,
     password: Zeroizing<String>,
     lookup: PeerId,
+    claimed: Arc<AtomicBool>,
 ) -> Result<Proven, ProofError> {
     let deadline = Instant::now() + PROOF_TIMEOUT;
     let remote = *conn.remote_id().as_bytes();
@@ -590,6 +601,17 @@ async fn listener_prove(
         Some(Err(err)) => return Err(ProofError::Early(close_with(&conn, err).await)),
         None => return Err(ProofError::Early(time_out(&conn))),
     };
+    // Only the first dialer that names this code may attempt SPAKE2 confirmation;
+    // concurrent racers are closed as Early(PairingCodeUsed) so they neither get
+    // an extra guess nor abort an in-flight legitimate handshake.
+    if claimed
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return Err(ProofError::Early(
+            close_with(&conn, Error::PairingCodeUsed).await,
+        ));
+    }
     let confirm = stream.confirm(&mut send, &mut recv, &message);
     match until(deadline, confirm).await {
         Some(Ok(pairing)) => Ok(Proven {
@@ -1431,5 +1453,73 @@ mod tests {
         let invited = within(pairing).await.unwrap();
         assert_eq!(invited.unwrap().peer, new.id());
         assert_eq!(within(waiting).await.unwrap().unwrap().peer, existing_id);
+    }
+
+    /// Even with several concurrent connections that all name the same code,
+    /// only the first reaches SPAKE2 confirmation; the rest are closed with
+    /// `PairingCodeUsed` before receiving a listener PAKE reply.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn concurrent_dialers_get_only_one_spake2_confirmation() {
+        let dir = tempfile::tempdir().unwrap();
+        let code = code();
+        let new = spawn(dir.path()).await;
+        let listener = new
+            .start_pairing(&code, PairingOptions::default())
+            .await
+            .unwrap();
+        let lookup_pub = listener.lookup.public;
+        let addr = new.addr().to_endpoint_addr().unwrap();
+        let waiting = tokio::spawn(async move { listener.complete(&Joins).await });
+
+        // First dialer names the code and holds open before sending CONFIRM.
+        let holder = spawn(dir.path()).await;
+        let holder_conn = within(holder.inner.endpoint.connect(addr.clone(), PAIR_ALPN))
+            .await
+            .unwrap();
+        let (mut h_send, mut h_recv) = within(holder_conn.open_bi()).await.unwrap();
+        let mut first_frame = lookup_pub.to_vec();
+        first_frame.extend_from_slice(&stream(&code, [1; 32], false).start().1);
+        within(frame::write(&mut h_send, tag::PAKE, &first_frame))
+            .await
+            .unwrap();
+        // Wait until the listener sends its PAKE reply, proving holder claimed the slot.
+        let reply = within(frame::expect_or_refuse(
+            &mut h_recv,
+            tag::PAKE,
+            MAX_PAKE_FRAME,
+        ))
+        .await;
+        assert!(reply.is_ok(), "winner should receive PAKE reply: {reply:?}");
+
+        // Concurrent racers name the exact same code while holder is in flight.
+        for seed in 2u8..=4 {
+            let racer = spawn(dir.path()).await;
+            let conn = within(racer.inner.endpoint.connect(addr.clone(), PAIR_ALPN))
+                .await
+                .unwrap();
+            let (mut r_send, mut r_recv) = within(conn.open_bi()).await.unwrap();
+            let mut pake = lookup_pub.to_vec();
+            pake.extend_from_slice(&stream(&code, [seed; 32], false).start().1);
+            within(frame::write(&mut r_send, tag::PAKE, &pake))
+                .await
+                .unwrap();
+            let got = within(frame::expect_or_refuse(
+                &mut r_recv,
+                tag::PAKE,
+                MAX_PAKE_FRAME,
+            ))
+            .await;
+            assert!(got.is_err(), "racer must not receive PAKE reply");
+            conn.closed().await;
+            let err = from_conn(&conn, Error::Closed("closed".into()));
+            assert!(matches!(err, Error::PairingCodeUsed), "{err:?}");
+        }
+
+        // Now holder sends a bad confirmation, spending the code once.
+        within(frame::write(&mut h_send, tag::CONFIRM, &[0u8; 32]))
+            .await
+            .unwrap();
+        let done = within(waiting).await.unwrap();
+        assert!(matches!(done, Err(Error::PairingCodeMismatch)), "{done:?}");
     }
 }

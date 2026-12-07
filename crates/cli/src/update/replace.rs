@@ -376,6 +376,38 @@ pub(super) fn pax_path(body: &[u8]) -> Option<String> {
     None
 }
 
+/// Verifies the Developer ID signature of every binary unpacked from a macOS
+/// CLI tarball (`deadbolt`, optional `deadbolt-enclave`, and any bundled
+/// `deadbolt-ui`) before any file is moved into place.
+pub(super) fn verify_cli_signatures(
+    tool: &str,
+    new: &Path,
+    enclave: Option<&Path>,
+    ui: Option<&Path>,
+) -> Result<()> {
+    if !satisfies(tool, new, &requirement("anomaly.deadbolt.cli"), false)? {
+        bail!("the new deadbolt is not signed by Deadbolt's Developer ID; nothing was changed");
+    }
+    if let Some(enclave) = enclave
+        && !satisfies(
+            tool,
+            enclave,
+            &requirement("anomaly.deadbolt.enclave"),
+            false,
+        )?
+    {
+        bail!(
+            "the new deadbolt-enclave is not signed by Deadbolt's Developer ID; nothing was changed"
+        );
+    }
+    if let Some(ui) = ui
+        && !satisfies(tool, ui, &requirement("anomaly.deadbolt"), false)?
+    {
+        bail!("the new deadbolt-ui is not signed by Deadbolt's Developer ID; nothing was changed");
+    }
+    Ok(())
+}
+
 /// Replaces the standalone `exe` (and the `deadbolt-enclave` and
 /// `deadbolt-ui` beside it) with the release's tarball.
 #[expect(clippy::too_many_arguments, reason = "one call site, all distinct")]
@@ -410,26 +442,12 @@ pub(super) async fn update_cli(
             installed_enclave.display()
         );
     }
-    if signature_required(macos, built) {
-        if !satisfies(CODESIGN, &new, &requirement("anomaly.deadbolt.cli"), false)? {
-            bail!("the new deadbolt is not signed by Deadbolt's Developer ID; nothing was changed");
-        }
-        if let Some(enclave) = &enclave
-            && !satisfies(
-                CODESIGN,
-                enclave,
-                &requirement("anomaly.deadbolt.enclave"),
-                false,
-            )?
-        {
-            bail!(
-                "the new deadbolt-enclave is not signed by Deadbolt's Developer ID; nothing was changed"
-            );
-        }
-    }
     // The app beside it, when the release has one (glibc Linux).
     let ui = unpacked.join("deadbolt-ui");
     let ui = ui.is_file().then_some(ui);
+    if signature_required(macos, built) {
+        verify_cli_signatures(CODESIGN, &new, enclave.as_deref(), ui.as_deref())?;
+    }
     let ours = daemon_runs(paths, |p| p == exe).await;
     let mut files = Vec::new();
     for file in std::iter::once(&new).chain(&enclave).chain(&ui) {

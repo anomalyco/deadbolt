@@ -365,13 +365,28 @@ pub(in crate::daemon) fn may_decide_ask(caller: &CallerInfo) -> bool {
     }
     match caller.check {
         Check::Signature | Check::None => false,
-        Check::Unverified => caller
-            .program
-            .as_deref()
-            .and_then(|p| Path::new(p).file_name())
-            .and_then(|n| n.to_str())
-            .is_some_and(|name| name == "deadbolt-ui" || name == "Deadbolt"),
+        Check::Unverified => caller.program.as_deref().is_some_and(is_sibling_ui_exe),
     }
+}
+
+fn is_sibling_ui_exe(peer_program: &str) -> bool {
+    let Ok(own_exe) = crate::caller::own_exe() else {
+        return false;
+    };
+    is_sibling_ui_exe_of(peer_program, &own_exe)
+}
+
+pub(super) fn is_sibling_ui_exe_of(peer_program: &str, own_exe: &Path) -> bool {
+    let Some(dir) = own_exe.parent() else {
+        return false;
+    };
+    let Ok(expected) = std::fs::canonicalize(dir.join("deadbolt-ui")) else {
+        return false;
+    };
+    let Ok(actual) = std::fs::canonicalize(peer_program) else {
+        return false;
+    };
+    actual == expected
 }
 
 fn is_wrapper_process(name: &str) -> bool {

@@ -40,14 +40,14 @@ mod upgrade;
 mod watch_tests;
 mod watchers;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use deadbolt_client::telemetry;
-use deadbolt_core::DeviceId;
+use deadbolt_core::{DeviceId, VaultId};
 use deadbolt_engine::{autofill, fail, generate, items};
 use deadbolt_net::{Membership, Node, NodeConfig, PeerId};
 use tokio::sync::{Notify, mpsc, watch};
@@ -279,6 +279,9 @@ pub struct Daemon {
     transition: tokio::sync::Mutex<()>,
     /// Held by the one join or pair running.
     pub(crate) pairing: tokio::sync::Mutex<()>,
+    /// Serializes remote sync, set and remove per vault so `SyncAnchor`
+    /// updates cannot regress or cross-contaminate across stores.
+    remote_locks: Mutex<HashMap<VaultId, Arc<tokio::sync::Mutex<()>>>>,
     /// Bumped by a lock and at shutdown: background work running (a
     /// breach check) stops and writes nothing.
     pub(crate) interrupts: watch::Sender<u64>,
@@ -351,6 +354,7 @@ impl Daemon {
             sync_now: Notify::new(),
             transition: tokio::sync::Mutex::new(()),
             pairing: tokio::sync::Mutex::new(()),
+            remote_locks: Mutex::default(),
             interrupts: watch::channel(0).0,
             biometric_was_enrolled: AtomicBool::new(initial_slot.is_some() || reset),
             biometric_slot: Mutex::new(initial_slot),
@@ -387,6 +391,14 @@ impl Daemon {
 
     fn interrupt_op(&self) {
         self.interrupts.send_modify(|n| *n += 1);
+    }
+
+    pub(super) fn remote_lock(&self, vault: VaultId) -> Arc<tokio::sync::Mutex<()>> {
+        let mut map = lock(&self.remote_locks);
+        map.retain(|_, entry| Arc::strong_count(entry) > 1);
+        map.entry(vault)
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone()
     }
 
     /// A wiped or expired Touch ID slot was found: say so now and after a
@@ -1090,7 +1102,9 @@ impl Daemon {
                 }
                 Ok(valid)
             })?;
-            return Ok(valid);
+            // Only a real Touch ID finger tap satisfies WebAuthn user verification;
+            // `With this Mac` unlocks the vault without claiming UV.
+            return Ok(valid && mode == biometric::SlotMode::Biometry);
         }
         if cancel.is_cancelled() {
             return Err(biometric::UnlockError::Cancelled.into());

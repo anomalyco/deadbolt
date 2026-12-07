@@ -210,8 +210,9 @@ impl<'a> Reader<'a> {
             return Err(Error::Corrupt("groups nested too deep".into()));
         }
         let count = self.len()?;
-        // Every node takes at least 2 bytes, so a lying count can't over-allocate.
-        let mut list = Vec::with_capacity(count.min(self.0.len() / 2));
+        // Every node takes at least 6 bytes (tag + option/len fields), and capping
+        // initial capacity prevents a crafted count from pre-allocating gigabytes.
+        let mut list = Vec::with_capacity(count.min(self.0.len() / 6).min(1024));
         for _ in 0..count {
             list.push(match self.u8()? {
                 ENTRY => Node::Entry(Entry {
@@ -286,8 +287,12 @@ mod tests {
         let mut extra = bytes.to_vec();
         extra.push(0);
         assert!(Bundle::decode(&extra).is_err());
-        // A huge count with nothing behind it.
+        // A huge count with nothing behind it, or padded with invalid bytes.
         assert!(Bundle::decode(&[1, 0, 0, 255, 255, 255, 255]).is_err());
+        let mut padded = vec![1, 0, 0];
+        padded.extend_from_slice(&u32::MAX.to_be_bytes());
+        padded.resize(padded.len() + 64 * 1024, 99);
+        assert!(Bundle::decode(&padded).is_err());
     }
 
     #[test]

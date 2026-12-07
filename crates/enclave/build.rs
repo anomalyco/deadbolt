@@ -21,6 +21,7 @@ fn main() {
     println!("cargo:rerun-if-env-changed=DEADBOLT_TEAM_ID");
     println!("cargo:rerun-if-env-changed=DEADBOLT_APPLE_SIGNING_IDENTITY");
     println!("cargo:rerun-if-env-changed=DEADBOLT_ENCLAVE_PREBUILT");
+    println!("cargo:rerun-if-env-changed=DEADBOLT_ENCLAVE_SHA256_PEER");
 
     // As crates/client/build.rs: the same team signs the daemon and this
     // helper, so a team that names no code is refused here too.
@@ -67,6 +68,7 @@ fn main() {
 
 fn emit_empty_enclave_env() {
     println!("cargo:rustc-env=DEADBOLT_ENCLAVE_SHA256=");
+    println!("cargo:rustc-env=DEADBOLT_ENCLAVE_PEER_SHA256=");
     println!("cargo:rustc-env=DEADBOLT_ENCLAVE_STAGED_BIN=");
     println!("cargo:rustc-env=DEADBOLT_ENCLAVE_TEST_BIN=");
     println!("cargo:rustc-env=DEADBOLT_ENCLAVE_TEST_SHA256=");
@@ -172,6 +174,10 @@ fn build_macos_enclave_helpers(
         std::fs::read(&test_bin).map_err(|e| format!("read {}: {e}", test_bin.display()))?;
 
     let prod_sha = sha256_hex(&prod_bytes);
+    let peer_sha = match prebuilt.and_then(|dir| prebuilt_peer_sha256(dir).transpose()) {
+        Some(res) => res?,
+        None => explicit_peer_sha256()?.unwrap_or_default(),
+    };
     let test_sha = sha256_hex(&test_bytes);
 
     // Copy the production helper next to the compiled binaries in the
@@ -189,6 +195,7 @@ fn build_macos_enclave_helpers(
         .map_err(|e| format!("copy {} to {}: {e}", prod_bin.display(), staged.display()))?;
 
     println!("cargo:rustc-env=DEADBOLT_ENCLAVE_SHA256={prod_sha}");
+    println!("cargo:rustc-env=DEADBOLT_ENCLAVE_PEER_SHA256={peer_sha}");
     println!(
         "cargo:rustc-env=DEADBOLT_ENCLAVE_STAGED_BIN={}",
         staged.display()
@@ -219,13 +226,67 @@ fn copy_prebuilt(dir: &Path, out_bin: &Path) -> Result<(), String> {
     let src = dir.join(&arch).join("deadbolt-enclave");
     println!("cargo:rerun-if-changed={}", src.display());
     let bytes = std::fs::read(&src).map_err(|e| format!("read {}: {e}", src.display()))?;
-    let thin = bytes.len() >= 8
-        && bytes[..4] == [0xcf, 0xfa, 0xed, 0xfe]
-        && u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) == cpu;
-    if !thin {
+    if !is_thin_macho_64(&bytes, cpu) {
         return Err(format!("{} is not a thin {arch} Mach-O", src.display()));
     }
     std::fs::write(out_bin, &bytes).map_err(|e| format!("write {}: {e}", out_bin.display()))
+}
+
+fn is_thin_macho_64(bytes: &[u8], cpu: u32) -> bool {
+    bytes.len() >= 32
+        && bytes[..4] == [0xcf, 0xfa, 0xed, 0xfe]
+        && u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) == cpu
+}
+
+/// Hashes the opposite-architecture thin helper inside `DEADBOLT_ENCLAVE_PREBUILT`,
+/// when present (release builds always ship both `aarch64` and `x86_64` slices
+/// there), so universal `deadbolt-enclave` verification pins both slices.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "build script reads Cargo's target architecture"
+)]
+fn prebuilt_peer_sha256(dir: &Path) -> Result<Option<String>, String> {
+    let arch = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
+    let (peer_arch, peer_cpu): (&str, u32) = match arch.as_str() {
+        "aarch64" => ("x86_64", 0x0100_0007),
+        "x86_64" => ("aarch64", 0x0100_000c),
+        _ => return Ok(None),
+    };
+    let src = dir.join(peer_arch).join("deadbolt-enclave");
+    println!("cargo:rerun-if-changed={}", src.display());
+    if !src.exists() {
+        return Ok(None);
+    }
+    let bytes = std::fs::read(&src).map_err(|e| format!("read {}: {e}", src.display()))?;
+    if !is_thin_macho_64(&bytes, peer_cpu) {
+        return Err(format!(
+            "{} is not a thin {peer_arch} Mach-O",
+            src.display()
+        ));
+    }
+    Ok(Some(sha256_hex(&bytes)))
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "build script reads optional DEADBOLT_ENCLAVE_SHA256_PEER pin"
+)]
+fn explicit_peer_sha256() -> Result<Option<String>, String> {
+    let Some(raw) = std::env::var("DEADBOLT_ENCLAVE_SHA256_PEER")
+        .ok()
+        .map(|v| v.trim().to_ascii_lowercase())
+        .filter(|v| !v.is_empty())
+    else {
+        return Ok(None);
+    };
+    let valid = raw.len() == 64
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'));
+    if !valid {
+        return Err("DEADBOLT_ENCLAVE_SHA256_PEER must be 64 hex characters".to_string());
+    }
+    Ok(Some(raw))
 }
 
 #[expect(

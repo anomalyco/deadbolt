@@ -158,6 +158,10 @@ fn report_problem(
 impl SyncHandler for Handler {
     type ReceiveState = deadbolt_net::application::ReceiveStream;
 
+    fn reset_stream(&self, state: &mut Self::ReceiveState) {
+        state.next_stream();
+    }
+
     async fn heads(&self, peer: PeerId) -> Result<Vec<u8>, HandlerError> {
         let guard = self.state.lock().unwrap();
         let s = guard.as_ref().ok_or("locked")?;
@@ -200,7 +204,11 @@ impl SyncHandler for Handler {
         if let Some(problem) = report_problem(s, &before, &reported) {
             self.unreported.lock().unwrap().push(problem);
         }
-        result.map(|_| ()).map_err(|e| e.to_string().into())
+        result.map_err(|e| HandlerError::from(e.to_string()))?;
+        if stream.from_removed_exhausted() {
+            return Err("removed peer exceeded sync frame limit".into());
+        }
+        Ok(())
     }
 }
 

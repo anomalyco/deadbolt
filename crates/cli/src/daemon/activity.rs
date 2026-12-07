@@ -94,19 +94,7 @@ impl Daemon {
         };
         let mut result = match screened {
             Some(result) => result,
-            None => {
-                // Exporting an SSH private key asks the user each time.
-                let allowed = match &command {
-                    command @ Command::ItemGet { .. } => {
-                        self.verify_ssh_export(&caller, command, conv).await
-                    }
-                    _ => Ok(()),
-                };
-                match allowed {
-                    Ok(()) => self.clone().dispatch(command, &ctx).await,
-                    Err(error) => Err(error),
-                }
-            }
+            None => self.clone().dispatch(command, &ctx).await,
         };
         // One line per failed request, and only when it failed: the
         // command, its code, who asked, the socket, how long it took. An
@@ -254,41 +242,6 @@ impl Daemon {
             field,
         ));
         Ok(Reply::Done)
-    }
-
-    /// Exporting an SSH private key asks Touch ID each time, when it is on,
-    /// for anyone but the app; anything else gets no further check here.
-    /// This is `ItemGet`'s door; `Resolve` names fields, so it asks from
-    /// the fields it found ([`Daemon::resolve`]).
-    async fn verify_ssh_export(
-        &self,
-        caller: &CallerInfo,
-        command: &Command,
-        conv: &Conversation,
-    ) -> Result<()> {
-        let Command::ItemGet {
-            vault,
-            query,
-            ssh_private,
-            deleted,
-            ..
-        } = command
-        else {
-            return Ok(());
-        };
-        if !ssh_private || !self.asks_before_ssh_export(caller) {
-            return Ok(());
-        }
-        let Some(title) = self.with(|s| {
-            let listing =
-                super::items::Listing::pick(s.vault(&s.resolve(vault.as_deref())?), *deleted);
-            let item = listing.find(query)?;
-            Ok((item.kind == "ssh").then(|| deadbolt_core::listing::label(item)))
-        })?
-        else {
-            return Ok(());
-        };
-        self.confirm_ssh_export(caller, conv, &title).await
     }
 
     /// Whether `caller` is asked each time an SSH key's private half leaves

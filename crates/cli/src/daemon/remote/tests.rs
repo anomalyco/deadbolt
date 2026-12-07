@@ -966,3 +966,84 @@ async fn poisoned_checkpoint(phantom: bool) {
     })
     .unwrap();
 }
+
+#[tokio::test]
+async fn ensure_remote_unchanged_rejects_epoch_and_target_drift() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = device(dir.path(), 77).await;
+    let vault = d.with(|s| s.create_vault("personal")).unwrap();
+    d.remote_command(Command::RemoteSet {
+        vault: None,
+        remote: webdav("drift-a"),
+    })
+    .await
+    .unwrap();
+    let (epoch, expected) = d
+        .with(|s| {
+            let saved = super::load(s, &vault)?.unwrap();
+            Ok((s.epoch, super::target(&vault, &saved)))
+        })
+        .unwrap();
+
+    // Matches initial epoch and target.
+    d.with(|s| super::ensure_remote_unchanged(s, &vault, epoch, &expected))
+        .unwrap();
+    // Stale session epoch is rejected.
+    assert!(
+        d.with(|s| super::ensure_remote_unchanged(s, &vault, epoch + 1, &expected))
+            .is_err()
+    );
+    // Switched remote target is rejected.
+    d.remote_command(Command::RemoteSet {
+        vault: None,
+        remote: webdav("drift-b"),
+    })
+    .await
+    .unwrap();
+    assert!(
+        d.with(|s| super::ensure_remote_unchanged(s, &vault, epoch, &expected))
+            .is_err()
+    );
+    // Removed remote is rejected.
+    let new_expected = d
+        .with(|s| Ok(super::target(&vault, &super::load(s, &vault)?.unwrap())))
+        .unwrap();
+    d.remote_command(Command::RemoteRemove { vault: None })
+        .await
+        .unwrap();
+    assert!(
+        d.with(|s| super::ensure_remote_unchanged(s, &vault, epoch, &new_expected))
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn sync_with_guard_aborts_before_pushing_when_epoch_changes() {
+    use deadbolt_remote::{ObjStore, SyncAnchor};
+
+    let dir = tempfile::tempdir().unwrap();
+    let d = device(dir.path(), 78).await;
+    let vault = d.with(|s| s.create_vault("personal")).unwrap();
+    let remote = webdav("epoch-guard");
+    d.remote_command(Command::RemoteSet {
+        vault: None,
+        remote: remote.clone(),
+    })
+    .await
+    .unwrap();
+    let (me, epoch, expected) = d
+        .with(|s| {
+            let saved = super::load(s, &vault)?.unwrap();
+            Ok((s.id, s.epoch, super::target(&vault, &saved)))
+        })
+        .unwrap();
+    let store = super::Remote::open(&remote).unwrap();
+    let mut anchor = SyncAnchor::default();
+    // Stale epoch must abort before pushing any frame to the remote store.
+    let err = d
+        .sync_with_guard(&store, vault, me, &mut anchor, Some((epoch + 1, &expected)))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("session changed"), "{err:#}");
+    assert!(store.list("", None).await.unwrap().is_empty());
+}

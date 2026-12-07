@@ -1448,3 +1448,82 @@ async fn device_session_enforces_lock_on_sleep_and_never_claims_passkey_uv() {
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn run_biometric_leader_does_not_claim_uv_for_device_session_when_already_unlocked() {
+    let dir = tempfile::tempdir().unwrap();
+    let fast = crate::disk::KdfParams {
+        m_cost_kib: 64,
+        t_cost: 1,
+        p_cost: 1,
+    };
+    let loaded = Loaded::setup(dir.path(), b"test", "device", fast).unwrap();
+    let bio_key = crate::disk::generate_biometric_key().unwrap();
+    drop(loaded);
+
+    let daemon = Daemon::new(test_paths(dir.path()), true, fast);
+    crate::config::set_touch_id(&daemon.paths.config, true).unwrap();
+    *daemon.touch_id_available_override.lock().unwrap() = Some(true);
+    let key_copy = *bio_key;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls_hook = calls.clone();
+    *daemon.biometric_hook.lock().unwrap() = Some(Arc::new(move |_| {
+        calls_hook.fetch_add(1, Ordering::SeqCst);
+        Ok(Zeroizing::new(key_copy))
+    }));
+
+    // Start unlocked with a short timeout so requesting a longer timeout enters
+    // the unseal hook and hits the already-unlocked validation branch.
+    daemon
+        .unlock(Zeroizing::new("test".into()), Some(10))
+        .await
+        .unwrap();
+
+    let boot_uuid = daemon.biometric_status().boot_uuid.unwrap_or([0x5a; 16]);
+    let mut session_token = Vec::new();
+    session_token.extend_from_slice(b"DBSE");
+    session_token.push(1); // version
+    session_token.push(2); // FLAG_DEVICE_SESSION
+    session_token.extend_from_slice(&session::now().to_le_bytes());
+    session_token.push(16);
+    session_token.extend_from_slice(&boot_uuid);
+    session_token.extend_from_slice(b"payload");
+    daemon
+        .with(|s| Ok(s.store.set_biometric(&bio_key, &session_token)?))
+        .unwrap();
+
+    let device_session_uv = daemon
+        .run_biometric_leader(
+            biometric::SlotMode::DeviceSession,
+            Some(biometric::MAX_AGE_SECS),
+            Some(60),
+            "test",
+            biometric::CancelHandle::new(),
+            *daemon.interrupts.borrow(),
+            Arc::new(AtomicBool::new(false)),
+        )
+        .await
+        .unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert!(!device_session_uv, "DeviceSession unlock must not claim UV");
+
+    let bio_token = make_valid_biometric_token(session::now());
+    daemon
+        .with(|s| Ok(s.store.set_biometric(&bio_key, &bio_token)?))
+        .unwrap();
+    let biometry_uv = daemon
+        .run_biometric_leader(
+            biometric::SlotMode::Biometry,
+            Some(biometric::MAX_AGE_SECS),
+            Some(120),
+            "test",
+            biometric::CancelHandle::new(),
+            *daemon.interrupts.borrow(),
+            Arc::new(AtomicBool::new(false)),
+        )
+        .await
+        .unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert!(biometry_uv, "Biometry unlock should claim UV");
+    daemon.lock().await;
+}

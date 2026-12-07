@@ -569,7 +569,6 @@ impl Drop for InboundSlot {
 enum ConnKind {
     Sync,
     Approve,
-    Pair,
 }
 
 struct Tracked {
@@ -696,7 +695,7 @@ impl Gate {
                 if conn.side() == Side::Server {
                     st.pairing()?;
                 }
-                ConnKind::Pair
+                return Ok(());
             }
             _ => return Err((close::PROTOCOL, b"unknown alpn")),
         };
@@ -721,7 +720,6 @@ impl Gate {
                 let allowed = match t.kind {
                     ConnKind::Sync => sync_ok,
                     ConnKind::Approve => approve_ok,
-                    ConnKind::Pair => true,
                 };
                 if allowed {
                     return true;

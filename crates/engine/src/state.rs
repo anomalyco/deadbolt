@@ -450,11 +450,12 @@ impl Engine {
         self.meta.peers.entry(id.to_string()).or_default()
     }
 
-    /// Hints about the members of the vaults `peer` shares with this device.
+    /// Hints about the members of the vaults `peer` shares with this device
+    /// (only vaults where both this device and `peer` are active members).
     pub fn hints_for(&self, peer: &DeviceId) -> BTreeMap<String, Hint> {
         self.vaults
             .values()
-            .filter(|vault| vault.is_member(peer))
+            .filter(|vault| vault.is_member(&self.id) && vault.is_member(peer))
             .flat_map(|vault| vault.members())
             .filter(|id| id != peer && *id != self.id)
             .filter_map(|id| {
@@ -473,10 +474,16 @@ impl Engine {
         addr: Option<Addr>,
         hints: BTreeMap<String, Hint>,
     ) {
-        let allowed = self.peer_set();
-        if !allowed.contains(from) {
+        if !self.peer_set().contains(from) {
             return;
         }
+        let shared: HashSet<DeviceId> = self
+            .vaults
+            .values()
+            .filter(|vault| vault.is_member(&self.id) && vault.is_member(from))
+            .flat_map(|vault| vault.members())
+            .filter(|id| *id != self.id)
+            .collect();
         let bounded = |mut addr: Addr| {
             addr.relay = addr.relay.filter(|url| {
                 url.len() <= 512
@@ -498,7 +505,7 @@ impl Engine {
         }
         let from = from.to_string();
         for (id, hint) in hints.into_iter().take(256) {
-            if id == from || !DeviceId::from_hex(&id).is_some_and(|id| allowed.contains(&id)) {
+            if id == from || !DeviceId::from_hex(&id).is_some_and(|id| shared.contains(&id)) {
                 continue;
             }
             let peer = self.meta.peers.entry(id).or_default();

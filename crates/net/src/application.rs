@@ -460,20 +460,35 @@ pub fn missing_for<S: State>(
     })
 }
 
-/// The most membership frames one stream takes from a peer a vault removed:
-/// enough for any honest removal race, too few to flood the vault.
+/// The most membership frames one sync connection takes from a peer a vault
+/// removed across all its streams: enough for any honest removal race, too few
+/// to flood the vault.
 pub const MAX_FROM_REMOVED: usize = 1024;
 
-/// One incoming frame stream's memory across its batches: the vaults whose
-/// removal of the peer this stream delivered, and how many frames it took
-/// from a peer already removed. The sync protocol commits a stream in prefix
-/// batches (1, 2, 4, ... frames), so the removal and the data written before
-/// it usually arrive in different batches. Keep one per stream, never per
-/// peer or across streams.
+/// Incoming frame state for a sync connection's active stream: `removed` stays
+/// scoped to one stream (the vaults whose removal of the peer this stream
+/// delivered, so pre-removal data in later batches of the same stream still
+/// lands), while `from_removed` and `exhausted` persist across streams on the
+/// same connection via [`ReceiveStream::next_stream`].
 #[derive(Debug, Default)]
 pub struct ReceiveStream {
     removed: BTreeSet<VaultId>,
     from_removed: BTreeMap<VaultId, usize>,
+    exhausted: bool,
+}
+
+impl ReceiveStream {
+    /// Clears per-stream removal exceptions before the next stream on the same
+    /// connection, keeping the connection's cumulative `from_removed` counts.
+    pub fn next_stream(&mut self) {
+        self.removed.clear();
+    }
+
+    /// Whether a removed peer attempted to deliver more than
+    /// [`MAX_FROM_REMOVED`] membership frames across streams on this connection.
+    pub fn from_removed_exhausted(&self) -> bool {
+        self.exhausted
+    }
 }
 
 /// Skip malformed frames, not the valid removals beside them, and commit
@@ -517,15 +532,20 @@ pub fn receive<S: State>(
     for (id, frames) in grouped {
         let removed_here = stream.removed.contains(&id);
         let taken = stream.from_removed.get(&id).copied().unwrap_or(0);
-        let (count, removed, took) = s.update(id, |vault, author| {
+        let (count, removed, took, overflow) = s.update(id, |vault, author| {
             let kem = author.keys().kem_key();
             let before = vault.is_member(peer);
             let (mut members, mut data): (Vec<Frame>, Vec<Frame>) = frames
                 .into_iter()
                 .partition(|f| f.header().kind.log_kind() == LogKind::Member);
             let mut took = 0;
+            let mut overflow = false;
             if !before && !removed_here {
-                members.truncate(MAX_FROM_REMOVED.saturating_sub(taken));
+                let remaining = MAX_FROM_REMOVED.saturating_sub(taken);
+                if members.len() > remaining {
+                    overflow = true;
+                    members.truncate(remaining);
+                }
                 took = members.len();
             }
             let mut added = match vault.apply(kem, members) {
@@ -559,7 +579,7 @@ pub fn receive<S: State>(
                     debug!(peer = %peer, "judging checkpoints: {error}");
                 }
             }
-            Ok((added, removed, took))
+            Ok((added, removed, took, overflow))
         })?;
         added += count;
         if removed {
@@ -567,6 +587,9 @@ pub fn receive<S: State>(
         }
         if took > 0 {
             *stream.from_removed.entry(id).or_default() += took;
+        }
+        if overflow {
+            stream.exhausted = true;
         }
     }
     s.received(peer)?;

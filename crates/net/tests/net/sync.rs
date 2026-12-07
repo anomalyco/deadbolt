@@ -494,3 +494,75 @@ async fn idle_inbound_connections_close_and_release_slots() {
         within(member.node.sync(server.node.addr())).await.unwrap();
     }
 }
+
+/// `SyncHandler::reset_stream` carries per-connection budgets across streams
+/// on one accepted connection, and returning a handler error closes it.
+#[tokio::test(flavor = "multi_thread")]
+async fn receive_state_persists_budget_across_streams_and_closes_on_overflow() {
+    use deadbolt_net::{Blob, HandlerError, PeerId, SyncHandler};
+
+    #[derive(Default)]
+    struct BudgetState {
+        per_stream: usize,
+        per_conn: usize,
+    }
+
+    struct Capped {
+        limit: usize,
+    }
+
+    impl SyncHandler for Capped {
+        type ReceiveState = BudgetState;
+
+        fn reset_stream(&self, state: &mut BudgetState) {
+            state.per_stream = 0;
+        }
+
+        async fn heads(&self, _: PeerId) -> Result<Vec<u8>, HandlerError> {
+            Ok(Vec::new())
+        }
+
+        async fn missing_for(
+            &self,
+            _: PeerId,
+            _: Vec<u8>,
+        ) -> Result<deadbolt_net::Outgoing<'_>, HandlerError> {
+            Ok(Box::new(std::iter::empty()))
+        }
+
+        async fn receive(
+            &self,
+            _: PeerId,
+            entries: Vec<Blob>,
+            state: &mut BudgetState,
+            _: bool,
+        ) -> Result<(), HandlerError> {
+            state.per_stream += entries.len();
+            state.per_conn += entries.len();
+            if state.per_conn > self.limit {
+                return Err("budget exhausted".into());
+            }
+            Ok(())
+        }
+    }
+
+    let client = TestNode::new(Store::with(&["a", "b", "c"])).await;
+    let client_id = client.id();
+    let server = deadbolt_net::Node::spawn(
+        NodeConfig::local_only(key()),
+        Arc::new(move |id: &PeerId| *id == client_id),
+        Capped { limit: 5 },
+    )
+    .await
+    .unwrap();
+    client.members.add(server.id());
+
+    let conn = within(client.node.connect(server.addr())).await.unwrap();
+    // Stream 1: 3 entries (total 3 <= 5) succeeds.
+    within(conn.sync()).await.unwrap();
+    // Stream 2: 3 more entries (total 6 > 5) fails and closes the connection.
+    assert!(within(conn.sync()).await.is_err());
+    within(conn.closed()).await;
+    assert!(conn.is_closed());
+    server.shutdown().await;
+}
