@@ -523,3 +523,64 @@ fn learn_ignores_hints_for_peers_outside_shared_vaults() {
     assert_eq!(learned.hint.name.as_deref(), Some("teammate"));
     assert_eq!(learned.hint.addr.as_ref(), Some(&good));
 }
+
+#[test]
+fn gossip_ignores_vaults_where_self_was_removed() {
+    let mut engine = testing::engine();
+    let v1 = engine.resolve(Some("personal")).unwrap();
+    let v2 = engine.create_vault("work").unwrap();
+    let from = Author::new(DeviceKeys::from_seed(&[31; 32]), 0);
+    let victim = Author::new(DeviceKeys::from_seed(&[32; 32]), 0);
+    for (vault, author) in [(v1, &from), (v1, &victim), (v2, &victim)] {
+        let consent = author.join_consent(&vault, &engine.id);
+        engine
+            .update(vault, |v, a| {
+                Ok(v.add(a, author.id(), author.keys().kem_public(), consent)?)
+            })
+            .unwrap();
+    }
+    let real_addr = Addr {
+        relay: Some("https://real.example".into()),
+        direct: vec!["127.0.0.1:4444".parse().unwrap()],
+    };
+    engine.learn(
+        &victim.id(),
+        Some("victim"),
+        Some(real_addr.clone()),
+        BTreeMap::new(),
+    );
+
+    // Remove self from v1 so `from` is no longer an active co-member anywhere.
+    let self_id = engine.id;
+    engine
+        .update(v1, |v, _| Ok(v.remove(&from, self_id)?))
+        .unwrap();
+    assert!(!engine.vault(&v1).is_member(&self_id));
+    assert!(engine.vault(&v1).is_member(&from.id()));
+
+    // Outbound hints must not leak `victim` to `from`.
+    assert!(engine.hints_for(&from.id()).is_empty());
+
+    // Inbound hints from `from` must not overwrite `victim`.
+    let poisoned = Addr {
+        relay: Some("https://evil.example".into()),
+        direct: vec!["127.0.0.1:9999".parse().unwrap()],
+    };
+    engine.learn(
+        &from.id(),
+        None,
+        None,
+        [(
+            victim.id().to_string(),
+            Hint {
+                name: Some("spoofed".into()),
+                addr: Some(poisoned),
+                addr_seen: engine.now() + 10,
+            },
+        )]
+        .into(),
+    );
+    let stored = engine.peer(&victim.id()).unwrap();
+    assert_eq!(stored.hint.name.as_deref(), Some("victim"));
+    assert_eq!(stored.hint.addr.as_ref(), Some(&real_addr));
+}

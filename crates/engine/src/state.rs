@@ -450,11 +450,12 @@ impl Engine {
         self.meta.peers.entry(id.to_string()).or_default()
     }
 
-    /// Hints about the members of the vaults `peer` shares with this device.
+    /// Hints about the members of the vaults `peer` shares with this device
+    /// (only vaults where both this device and `peer` are active members).
     pub fn hints_for(&self, peer: &DeviceId) -> BTreeMap<String, Hint> {
         self.vaults
             .values()
-            .filter(|vault| vault.is_member(peer))
+            .filter(|vault| vault.is_member(&self.id) && vault.is_member(peer))
             .flat_map(|vault| vault.members())
             .filter(|id| id != peer && *id != self.id)
             .filter_map(|id| {
@@ -479,7 +480,7 @@ impl Engine {
         let shared: HashSet<DeviceId> = self
             .vaults
             .values()
-            .filter(|vault| vault.is_member(from))
+            .filter(|vault| vault.is_member(&self.id) && vault.is_member(from))
             .flat_map(|vault| vault.members())
             .filter(|id| *id != self.id)
             .collect();

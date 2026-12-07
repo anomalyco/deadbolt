@@ -65,31 +65,35 @@ pub fn sha256_hex(data: &[u8]) -> String {
 }
 
 /// Whether this process is running under Rosetta 2 translation on macOS.
-/// Fails closed (`true`) if `/usr/sbin/sysctl` cannot be queried.
+/// Only `x86_64` macOS binaries can run under Rosetta; fails closed (`true`)
+/// without caching if `/usr/sbin/sysctl` fails transiently.
 pub fn is_rosetta_translated() -> bool {
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
     {
         use std::process::{Command, Stdio};
         use std::sync::OnceLock;
         static TRANSLATED: OnceLock<bool> = OnceLock::new();
-        *TRANSLATED.get_or_init(|| {
-            let Ok(output) = Command::new("/usr/sbin/sysctl")
-                .args(["-in", "sysctl.proc_translated"])
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .output()
-            else {
-                return true;
-            };
-            if !output.status.success() {
-                return true;
-            }
-            let text = String::from_utf8_lossy(&output.stdout);
-            !matches!(text.trim(), "" | "0")
-        })
+        if let Some(&cached) = TRANSLATED.get() {
+            return cached;
+        }
+        let Ok(output) = Command::new("/usr/sbin/sysctl")
+            .args(["-in", "sysctl.proc_translated"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .output()
+        else {
+            return true;
+        };
+        if !output.status.success() {
+            return true;
+        }
+        let text = String::from_utf8_lossy(&output.stdout);
+        let translated = !matches!(text.trim(), "" | "0");
+        drop(TRANSLATED.set(translated));
+        translated
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
     {
         false
     }
@@ -98,19 +102,15 @@ pub fn is_rosetta_translated() -> bool {
 /// Verifies a thin Mach-O or universal (`lipo -create`) binary against
 /// `expected_hex` for the architecture this binary was built for.
 ///
-/// When `expected_hex` is the pinned production [`SHA256`] and [`PEER_SHA256`]
-/// is configured, both slices of a universal binary must match their pins.
-/// Under Rosetta translation, a universal binary with an unpinned opposite
-/// slice is rejected because `exec` may launch the opposite architecture.
+/// When `expected_hex` is the pinned production [`SHA256`], universal binaries
+/// always require [`PEER_SHA256`] to be configured and match the opposite slice
+/// (never accepting an unpinned opposite-architecture slice). For non-production
+/// pins under Rosetta translation, unpinned universal binaries are also rejected
+/// because `exec` may launch the opposite architecture.
 pub fn matches_current_arch(bytes: &[u8], expected_hex: &str) -> bool {
     let peer = pinned_peer(expected_hex, CURRENT_CPU);
-    matches_with_translation(
-        bytes,
-        expected_hex,
-        peer,
-        CURRENT_CPU,
-        is_rosetta_translated(),
-    )
+    let require_peer = is_production_pin(expected_hex, CURRENT_CPU) || is_rosetta_translated();
+    matches_with_policy(bytes, expected_hex, peer, CURRENT_CPU, require_peer)
 }
 
 /// Verifies a thin Mach-O or universal (`lipo -create`) binary against
@@ -121,43 +121,46 @@ pub fn matches_current_arch(bytes: &[u8], expected_hex: &str) -> bool {
 /// (no unexpected capability bits), valid bounded alignment, matching 64-bit
 /// Mach-O headers, and no trailing unmapped bytes. The slice for `current_cpu`
 /// must match `expected_hex`. When `expected_hex` is the pinned production
-/// [`SHA256`] for [`CURRENT_CPU`], [`PEER_SHA256`] is enforced if configured
-/// and unpinned universal binaries are rejected under Rosetta.
+/// [`SHA256`] for [`CURRENT_CPU`], [`PEER_SHA256`] is strictly required for
+/// universal binaries so an unpinned opposite-architecture slice is never
+/// accepted.
 pub fn matches_sha256_or_fat_slice(bytes: &[u8], expected_hex: &str, current_cpu: u32) -> bool {
     let peer = pinned_peer(expected_hex, current_cpu);
-    let translated = current_cpu == CURRENT_CPU
-        && !SHA256.is_empty()
-        && expected_hex == SHA256
-        && is_rosetta_translated();
-    matches_with_translation(bytes, expected_hex, peer, current_cpu, translated)
+    let require_peer = is_production_pin(expected_hex, current_cpu);
+    matches_with_policy(bytes, expected_hex, peer, current_cpu, require_peer)
 }
 
 /// Verifies a thin Mach-O or universal (`lipo -create`) binary against
 /// `expected_hex` for `current_cpu` and, when `peer_hex` is `Some`, against
 /// `peer_hex` for the opposite-architecture slice.
+///
+/// Rejects unpinned universal binaries when verifying the production [`SHA256`]
+/// pin or when running under Rosetta translation on `CURRENT_CPU`.
 pub fn matches_sha256_or_fat_slices(
     bytes: &[u8],
     expected_hex: &str,
     peer_hex: Option<&str>,
     current_cpu: u32,
 ) -> bool {
-    matches_with_translation(bytes, expected_hex, peer_hex, current_cpu, false)
+    let require_peer = is_production_pin(expected_hex, current_cpu)
+        || (current_cpu == CURRENT_CPU && is_rosetta_translated());
+    matches_with_policy(bytes, expected_hex, peer_hex, current_cpu, require_peer)
+}
+
+fn is_production_pin(expected_hex: &str, current_cpu: u32) -> bool {
+    !SHA256.is_empty() && expected_hex == SHA256 && current_cpu == CURRENT_CPU
 }
 
 fn pinned_peer(expected_hex: &str, current_cpu: u32) -> Option<&'static str> {
-    (!PEER_SHA256.is_empty()
-        && !SHA256.is_empty()
-        && expected_hex == SHA256
-        && current_cpu == CURRENT_CPU)
-        .then_some(PEER_SHA256)
+    (is_production_pin(expected_hex, current_cpu) && !PEER_SHA256.is_empty()).then_some(PEER_SHA256)
 }
 
-fn matches_with_translation(
+fn matches_with_policy(
     bytes: &[u8],
     expected_hex: &str,
     peer_hex: Option<&str>,
     current_cpu: u32,
-    translated: bool,
+    require_peer: bool,
 ) -> bool {
     if expected_hex.len() != 64 {
         return false;
@@ -165,7 +168,7 @@ fn matches_with_translation(
     if bytes.get(..4) != Some(&FAT_MAGIC[..]) {
         return sha256_hex(bytes) == expected_hex;
     }
-    if translated && peer_hex.is_none() {
+    if require_peer && peer_hex.is_none() {
         return false;
     }
     let header_end = 8 + 2 * 20;
@@ -466,29 +469,64 @@ mod tests {
             CPU_TYPE_ARM64
         ));
 
-        // Under Rosetta translation, unpinned fat binaries are refused; pinned
-        // fat binaries and thin binaries pass.
+        // When a peer pin is required (production pin or Rosetta), unpinned fat
+        // binaries are refused; pinned fat binaries and thin binaries pass.
         let valid = build_fat(&[(CPU_TYPE_ARM64, &arm), (CPU_TYPE_X86_64, &x86)]);
-        assert!(!matches_with_translation(
+        assert!(!matches_with_policy(
             &valid,
             &x86_sha,
             None,
             CPU_TYPE_X86_64,
             true
         ));
-        assert!(matches_with_translation(
+        assert!(matches_with_policy(
             &valid,
             &x86_sha,
             Some(&arm_sha),
             CPU_TYPE_X86_64,
             true
         ));
-        assert!(matches_with_translation(
+        assert!(matches_with_policy(
             &x86,
             &x86_sha,
             None,
             CPU_TYPE_X86_64,
             true
+        ));
+    }
+
+    /// Even outside Rosetta, the compiled-in production pin rejects a universal
+    /// helper whenever `PEER_SHA256` is empty (single-arch builds only ship thin
+    /// helpers), while accepting the matching thin binary or an explicitly
+    /// dual-pinned universal binary.
+    #[test]
+    fn production_pin_rejects_unpinned_universal_binary() {
+        if SHA256.is_empty() || !PEER_SHA256.is_empty() || STAGED_BIN.is_empty() {
+            return;
+        }
+        let thin = std::fs::read(STAGED_BIN).unwrap();
+        assert!(matches_current_arch(&thin, SHA256));
+        let (peer_cpu, peer_sub) = match CURRENT_CPU {
+            CPU_TYPE_ARM64 => (CPU_TYPE_X86_64, CPU_SUBTYPE_X86_64_ALL),
+            CPU_TYPE_X86_64 => (CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64_ALL),
+            _ => return,
+        };
+        let dummy_peer = macho64(peer_cpu, peer_sub, b"unverified peer slice");
+        let peer_sha = sha256_hex(&dummy_peer);
+        let fat = build_fat(&[(CURRENT_CPU, &thin), (peer_cpu, &dummy_peer)]);
+        assert!(!matches_current_arch(&fat, SHA256));
+        assert!(!matches_sha256_or_fat_slice(&fat, SHA256, CURRENT_CPU));
+        assert!(!matches_sha256_or_fat_slices(
+            &fat,
+            SHA256,
+            None,
+            CURRENT_CPU
+        ));
+        assert!(matches_sha256_or_fat_slices(
+            &fat,
+            SHA256,
+            Some(&peer_sha),
+            CURRENT_CPU
         ));
     }
 

@@ -117,7 +117,21 @@ impl Daemon {
         self.sync_with_guard(store, vault, me, anchor, None).await
     }
 
-    async fn sync_with_guard<S: ObjStore + Sync>(
+    fn with_remote_guard<T>(
+        &self,
+        vault: &VaultId,
+        guard: Option<(u64, &TargetKey)>,
+        f: impl FnOnce(&mut super::Session) -> Result<T>,
+    ) -> Result<T> {
+        self.with(|s| {
+            if let Some((epoch, expected)) = guard {
+                ensure_remote_unchanged(s, vault, epoch, expected)?;
+            }
+            f(s)
+        })
+    }
+
+    pub(super) async fn sync_with_guard<S: ObjStore + Sync>(
         &self,
         store: &S,
         vault: VaultId,
@@ -129,13 +143,14 @@ impl Daemon {
             vault: vault.to_string(),
             ..RemoteReport::default()
         };
-        let own: BTreeMap<(LogKind, u64), FrameId> = self.with(|s| {
-            let v = s.held_vault(&vault)?;
-            Ok(v.frames()
-                .filter(|f| f.header().author == me)
-                .map(|f| ((f.header().kind.log_kind(), f.header().seq), f.id()))
-                .collect())
-        })?;
+        let own: BTreeMap<(LogKind, u64), FrameId> =
+            self.with_remote_guard(&vault, guard, |s| {
+                let v = s.held_vault(&vault)?;
+                Ok(v.frames()
+                    .filter(|f| f.header().author == me)
+                    .map(|f| ((f.header().kind.log_kind(), f.header().seq), f.id()))
+                    .collect())
+            })?;
         let mut anomalies = Vec::new();
         let mut rolled_back = false;
         // The pull: what the store had that this device lacked. Its span ends
@@ -205,7 +220,7 @@ impl Daemon {
             .map(|f| f.id())
             .collect();
         let before = frames.len();
-        let applied = self.with(|s| {
+        let applied = self.with_remote_guard(&vault, guard, |s| {
             let n = if rolled_back {
                 s.ingest_fetched(vault, frames.clone(), proofs.clone())?
             } else {
@@ -246,7 +261,7 @@ impl Daemon {
         // covered frames are gone from this device and the store. Skip while
         // rolled back because `judge_checkpoints` was suppressed.
         for id in if rolled_back { Vec::new() } else { checkpoints } {
-            let found = self.with(|s| {
+            let found = self.with_remote_guard(&vault, guard, |s| {
                 let v = s.held_vault(&vault)?;
                 let Some((f, payload)) = v.checkpoints().find(|(f, _)| f.id == id) else {
                     return Ok(None);
@@ -302,7 +317,7 @@ impl Daemon {
                     });
                     continue;
                 };
-                let adopted = self.with(|s| {
+                let adopted = self.with_remote_guard(&vault, guard, |s| {
                     let v = s.held_vault(&vault)?;
                     let pack =
                         crate::disk::open_pack(&sealed, vault, &|e| v.epoch_key(e).cloned())?;
@@ -327,7 +342,7 @@ impl Daemon {
         }
         // Only what the vault took: a frame it refused (its signer not yet
         // admitted, say) must be fetched again once it can be.
-        let held: BTreeSet<FrameId> = self.with(|s| {
+        let held: BTreeSet<FrameId> = self.with_remote_guard(&vault, guard, |s| {
             let v = s.held_vault(&vault)?;
             Ok(frames
                 .iter()
@@ -348,7 +363,7 @@ impl Daemon {
 
         if !rolled_back {
             let mut push = Stage::new("daemon.remote.push");
-            self.publish(store, vault, anchor, &mut report, &mut anomalies)
+            self.publish(store, vault, anchor, &mut report, &mut anomalies, guard)
                 .await?;
             push.set("pushed", report.pushed)
                 .set("checkpoints", report.checkpoints)
@@ -371,7 +386,7 @@ impl Daemon {
                 .filter(|name| !missing.contains(name))
                 .collect();
             let index = deadbolt_remote::RemoteIndex::from_names(&vault, &names);
-            anomalies.extend(self.with(|s| {
+            anomalies.extend(self.with_remote_guard(&vault, guard, |s| {
                 let clocks = s.held_vault(&vault)?.member_clocks();
                 Ok(withheld(clocks.values(), &index, &anchor.compacted))
             })?);
@@ -427,6 +442,7 @@ impl Daemon {
         anchor: &mut SyncAnchor,
         report: &mut deadbolt_proto::daemon::RemoteReport,
         anomalies: &mut Vec<RemoteAnomaly>,
+        guard: Option<(u64, &TargetKey)>,
     ) -> Result<()> {
         let listed: BTreeSet<String> = store
             .list(&area_prefix(&vault, Area::Pack), None)
@@ -439,7 +455,7 @@ impl Daemon {
         // vault whose pack this device re-sealed): the frames it covers are
         // gone from here, so cover them with a checkpoint of this device's
         // own, whose pack it holds byte for byte.
-        self.with(|s| {
+        self.with_remote_guard(&vault, guard, |s| {
             let v = s.held_vault(&vault)?;
             let Some(base) = base_pack_hash(v) else {
                 return Ok(());
@@ -453,7 +469,7 @@ impl Daemon {
             }
             Ok(())
         })?;
-        let outbox = self.with(|s| {
+        let outbox = self.with_remote_guard(&vault, guard, |s| {
             let v = s.held_vault(&vault)?;
             let local = s.store.load_pack(vault)?;
             let local_hash = local.as_ref().map(|b| PackCommitment::of(b).hash);
@@ -554,7 +570,7 @@ impl Daemon {
     ) -> Result<usize> {
         let now_ms = now().saturating_mul(1000);
         let packs = store.list(&area_prefix(&vault, Area::Pack), None).await?;
-        let gc = self.with(|s| {
+        let gc = self.with_remote_guard(&vault, guard, |s| {
             let v = s.held_vault(&vault)?;
             let (Some(base), Some(base_id)) = (v.base(), v.base_checkpoint()) else {
                 return Ok(None);
@@ -626,12 +642,7 @@ impl Daemon {
         }
         // And persist it before the first delete: a crash mid-GC must never
         // leave an anchor that still calls the collected frames a rollback.
-        self.with(|s| {
-            if let Some((epoch, expected)) = guard {
-                ensure_remote_unchanged(s, &vault, epoch, expected)?;
-            }
-            save_anchor(s, &vault, anchor)
-        })?;
+        self.with_remote_guard(&vault, guard, |s| save_anchor(s, &vault, anchor))?;
         for name in &names {
             store.delete(name).await?;
         }

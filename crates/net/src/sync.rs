@@ -198,11 +198,11 @@ impl SyncConnection {
 
     /// Runs one sync session on a new stream.
     pub async fn sync(&self) -> Result<SyncOutcome> {
+        let mut state = self.state.lock().await;
         let (mut send, mut recv) = match self.conn.open_bi().await {
             Ok(streams) => streams,
             Err(e) => return Err(settle(&self.conn, Error::Closed(e.to_string())).await),
         };
-        let mut state = self.state.lock().await;
         let result = self
             .handler
             .session(

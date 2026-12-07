@@ -292,8 +292,10 @@ private func runWatch() -> Never {
         object: nil,
         queue: nil
     ) { _ in
-        lastLocked = true
-        say("lock")
+        if !lastLocked && !isConsoleUnlocked() {
+            lastLocked = true
+            say("lock")
+        }
     }
     let _unlockObs = distributedCenter.addObserver(
         forName: Notification.Name("com.apple.screenIsUnlocked"),

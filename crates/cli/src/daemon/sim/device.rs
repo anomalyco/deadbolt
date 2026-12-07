@@ -204,7 +204,11 @@ impl SyncHandler for Handler {
         if let Some(problem) = report_problem(s, &before, &reported) {
             self.unreported.lock().unwrap().push(problem);
         }
-        result.map(|_| ()).map_err(|e| e.to_string().into())
+        result.map_err(|e| HandlerError::from(e.to_string()))?;
+        if stream.from_removed_exhausted() {
+            return Err("removed peer exceeded sync frame limit".into());
+        }
+        Ok(())
     }
 }
 

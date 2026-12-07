@@ -42,6 +42,36 @@ if $bundle_autofill; then
   cargo_targets+=(-p deadbolt-ffi --lib)
 fi
 if $universal; then
+  # Build both thin helpers up front when DEADBOLT_ENCLAVE_PREBUILT is unset so
+  # both Rust targets pin SHA256 and PEER_SHA256 for the universal helper.
+  if [[ -z ${DEADBOLT_ENCLAVE_PREBUILT:-} ]]; then
+    enclave_dir="$scratch/enclave"
+    sh crates/enclave/scripts/build-enclave.sh "$enclave_dir"
+    local_sign_id=${DEADBOLT_APPLE_SIGNING_IDENTITY:--}
+    if [[ $local_sign_id != "-" ]]; then
+      local_team_id=${DEADBOLT_APPLE_TEAM_ID:-${DEADBOLT_TEAM_ID:-}}
+      if [[ -z $local_team_id && $local_sign_id =~ \(([A-Za-z0-9]{10})\)$ ]]; then
+        local_team_id=${BASH_REMATCH[1]}
+      fi
+      enclave_sign_args=(--force --options runtime --timestamp)
+      if [[ -n $local_team_id ]]; then
+        cat > "$scratch/enclave.entitlements" <<ENTITLEMENTS
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>com.apple.security.application-groups</key>
+<array><string>${local_team_id}.anomaly.deadbolt</string></array>
+</dict></plist>
+ENTITLEMENTS
+        plutil -lint "$scratch/enclave.entitlements" >/dev/null
+        enclave_sign_args+=(--entitlements "$scratch/enclave.entitlements")
+      fi
+      for arch in aarch64 x86_64; do
+        codesign "${enclave_sign_args[@]}" --sign "$local_sign_id" "$enclave_dir/$arch/deadbolt-enclave"
+      done
+    fi
+    export DEADBOLT_ENCLAVE_PREBUILT="$enclave_dir"
+  fi
   for arch in aarch64 x86_64; do
     cargo +stable build --release --locked "${cargo_targets[@]}" --target "$arch-apple-darwin" -j 2
   done

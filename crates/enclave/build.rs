@@ -253,10 +253,10 @@ fn prebuilt_peer_sha256(dir: &Path) -> Result<Option<String>, String> {
         _ => return Ok(None),
     };
     let src = dir.join(peer_arch).join("deadbolt-enclave");
+    println!("cargo:rerun-if-changed={}", src.display());
     if !src.exists() {
         return Ok(None);
     }
-    println!("cargo:rerun-if-changed={}", src.display());
     let bytes = std::fs::read(&src).map_err(|e| format!("read {}: {e}", src.display()))?;
     if !is_thin_macho_64(&bytes, peer_cpu) {
         return Err(format!(

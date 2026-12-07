@@ -1016,3 +1016,34 @@ async fn ensure_remote_unchanged_rejects_epoch_and_target_drift() {
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn sync_with_guard_aborts_before_pushing_when_epoch_changes() {
+    use deadbolt_remote::{ObjStore, SyncAnchor};
+
+    let dir = tempfile::tempdir().unwrap();
+    let d = device(dir.path(), 78).await;
+    let vault = d.with(|s| s.create_vault("personal")).unwrap();
+    let remote = webdav("epoch-guard");
+    d.remote_command(Command::RemoteSet {
+        vault: None,
+        remote: remote.clone(),
+    })
+    .await
+    .unwrap();
+    let (me, epoch, expected) = d
+        .with(|s| {
+            let saved = super::load(s, &vault)?.unwrap();
+            Ok((s.id, s.epoch, super::target(&vault, &saved)))
+        })
+        .unwrap();
+    let store = super::Remote::open(&remote).unwrap();
+    let mut anchor = SyncAnchor::default();
+    // Stale epoch must abort before pushing any frame to the remote store.
+    let err = d
+        .sync_with_guard(&store, vault, me, &mut anchor, Some((epoch + 1, &expected)))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("session changed"), "{err:#}");
+    assert!(store.list("", None).await.unwrap().is_empty());
+}

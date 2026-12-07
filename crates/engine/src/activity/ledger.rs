@@ -4,8 +4,9 @@
 //! which they fold too. A folded entry says how many it stands for (`more`),
 //! so nothing goes silently.
 //!
-//! Past a rate, requests that read, change or remove (the Read, Write and
-//! Never tiers) never fold into one that drops what they named: the first
+//! Past a rate, requests that use, read, change or remove (the Use, Read,
+//! Write, Never and Browser tiers) never fold into one that drops what they
+//! named: the first
 //! of each kind stays an entry of its own, and only exact repeats of it
 //! (same caller, command, items, fields and outcome) fold, into an entry
 //! that names them too.
