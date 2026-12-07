@@ -256,8 +256,8 @@ public final class AutoFillControllerModel {
     private func executeCredential(_ command: AutofillCommand, rpId: String, wasUnlocked: Bool) async {
         do {
             let reply = try await callDaemon(command, timeout: Self.interactiveTimeout)
+            guard !Task.isCancelled, !finished, !unlocking else { return }
             touchIdInFlight = false
-            guard !Task.isCancelled, !finished else { return }
             let hash: String
             switch reply {
             case let .autofillPasskeyAssertion(value): hash = value.identitiesHash
@@ -282,13 +282,13 @@ public final class AutoFillControllerModel {
     /// cancelled on an unlocked vault ends the request (prompting again would
     /// loop); on a locked one it returns to the passphrase.
     private func handleCeremonyError(_ error: any Error, wasUnlocked: Bool) async {
+        guard !Task.isCancelled, !finished, !unlocking else { return }
         touchIdInFlight = false
         guard let err = error as? DaemonCallError else {
             setScreen(.failed("Could not provide this credential."))
             return
         }
         if err.isBiometricCancelled {
-            guard !Task.isCancelled, !finished, !unlocking else { return }
             if wasUnlocked {
                 finishCancel(.userCanceled)
             } else {
@@ -413,25 +413,27 @@ public final class AutoFillControllerModel {
     private func unlockWithTouchID() async {
         do {
             _ = try await callDaemon(.unlockBiometric, timeout: Self.interactiveTimeout)
+            guard !Task.isCancelled, !finished, !unlocking else { return }
             touchIdInFlight = false
             await resumeAfterUnlock()
         } catch let err as DaemonCallError {
+            // Once this task is cancelled, a fill has finished, or a passphrase
+            // unlock is running, something else owns the next step and must not
+            // be raced or have its error overwritten.
+            guard !Task.isCancelled, !finished, !unlocking else { return }
             touchIdInFlight = false
-            if !err.isBiometricCancelled, !err.isLocalCancelled {
-                unlockError = err.userFacingUnlockMessage
-            }
             if err.isLocalCancelled {
                 // A local cancel (the sheet going away) already shut the
                 // prompt down; only redraw, never re-poll the status.
                 refreshLockedScreen()
                 return
             }
-            // The status read drives the next step. Once this task is
-            // cancelled, a fill has finished, or a passphrase unlock is
-            // running, something else owns that step and must not race it.
-            guard !Task.isCancelled, !finished, !unlocking else { return }
+            if !err.isBiometricCancelled {
+                unlockError = err.userFacingUnlockMessage
+            }
             await refreshStatusAfterFailedBiometric()
         } catch {
+            guard !Task.isCancelled, !finished, !unlocking else { return }
             touchIdInFlight = false
             unlockError = "Could not unlock with Touch ID."
             refreshLockedScreen()
@@ -460,13 +462,17 @@ public final class AutoFillControllerModel {
                     .unlock(passphrase: rawPassphrase),
                     timeout: Self.interactiveTimeout
                 )
+                guard !Task.isCancelled, !self.finished else { return }
                 self.unlocking = false
                 await self.resumeAfterUnlock()
             } catch let err as DaemonCallError {
+                guard !Task.isCancelled, !self.finished else { return }
                 self.unlocking = false
+                if err.isLocalCancelled { return }
                 self.unlockError = err.userFacingUnlockMessage
                 self.refreshLockedScreen()
             } catch {
+                guard !Task.isCancelled, !self.finished else { return }
                 self.unlocking = false
                 self.unlockError = "That passphrase didn't unlock this device."
                 self.refreshLockedScreen()
@@ -558,6 +564,7 @@ public final class AutoFillControllerModel {
                 ),
                 timeout: Self.interactiveTimeout
             )
+            guard !Task.isCancelled, !finished, !unlocking else { return }
             touchIdInFlight = false
             guard case let .autofillFill(fill) = reply,
                   let password = fill.values.password,
@@ -668,6 +675,7 @@ public final class AutoFillControllerModel {
                     allowedCredentials: passkeyRequest?.allowed ?? [], forOtp: forOTP),
                 timeout: Self.statusTimeout
             )
+            guard !Task.isCancelled, !finished else { return }
             guard case let .autofillList(list) = reply else {
                 setScreen(.failed("Unexpected response from Deadbolt."))
                 return
@@ -689,12 +697,15 @@ public final class AutoFillControllerModel {
                 }
             }
         } catch let err as DaemonCallError {
+            guard !Task.isCancelled, !finished else { return }
+            if err.isLocalCancelled { return }
             if case let .daemonError(code, _) = err, code == .locked {
                 refreshLockedScreen()
                 return
             }
             setScreen(.failed(err.userFacingUnlockMessage))
         } catch {
+            guard !Task.isCancelled, !finished else { return }
             setScreen(.failed("Could not load logins from Deadbolt."))
         }
     }
@@ -731,6 +742,7 @@ public final class AutoFillControllerModel {
                     ),
                     timeout: Self.interactiveTimeout
                 )
+                guard !Task.isCancelled, !self.finished else { return }
                 self.filling = false
                 guard case let .autofillFill(fill) = reply,
                       let password = fill.values.password,
@@ -747,6 +759,7 @@ public final class AutoFillControllerModel {
                     reportedHash: fill.identitiesHash
                 )
             } catch let err as DaemonCallError {
+                guard !Task.isCancelled, !self.finished else { return }
                 self.filling = false
                 if err.isBiometricCancelled || err.isLocalCancelled {
                     self.notify()
@@ -763,6 +776,7 @@ public final class AutoFillControllerModel {
                 self.pickerError = err.userFacingUnlockMessage
                 self.notify()
             } catch {
+                guard !Task.isCancelled, !self.finished else { return }
                 self.filling = false
                 self.pickerError = "Could not fill password."
                 self.notify()
@@ -818,6 +832,7 @@ public final class AutoFillControllerModel {
         if let reply = try? await callDaemon(.autofillStatus, timeout: Self.statusTimeout),
            case let .autofillStatus(st) = reply
         {
+            guard !Task.isCancelled, !finished, !unlocking else { return }
             touchIdReady = st.touchIdReady
             touchIdReset = st.touchIdReset
             if st.unlocked {
@@ -825,6 +840,7 @@ public final class AutoFillControllerModel {
                 return
             }
         }
+        guard !Task.isCancelled, !finished, !unlocking else { return }
         refreshLockedScreen()
     }
 
@@ -863,6 +879,9 @@ public final class AutoFillControllerModel {
         activeCall = nil
         currentTask?.cancel()
         currentTask = nil
+        touchIdInFlight = false
+        unlocking = false
+        filling = false
         // An identity sync this screen started must not write its hash after
         // the next screen's sync already replaced it.
         identitySyncer?.cancelInFlightWork()
