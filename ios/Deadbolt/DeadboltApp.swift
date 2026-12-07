@@ -17,6 +17,7 @@ struct DeadboltApp: App {
             RootView()
                 .environment(model)
                 .toggleStyle(SwitchToggleStyle(tint: Color(uiColor: .systemGreen)))
+                .onOpenURL { model.handleIncomingURL($0) }
         }
         .onChange(of: scenePhase) { _, phase in
             model.scenePhaseChanged(active: phase == .active, background: phase == .background)
@@ -54,9 +55,20 @@ struct RootView: View {
             }
         }
         .animation(.snappy, value: model.toast)
+        // A `dbjoin1:` link opens the pairing check once unlocked, including
+        // right after first-run setup. Swiping it away forgets that link.
+        .sheet(item: Binding(
+            get: { model.presentedPairing },
+            set: { if $0 == nil, let shown = model.presentedPairing { model.endPairing(shown.id) } }
+        )) { link in
+            NavigationStack { PairingView(linkId: link.id) }
+                .trackedSheet(yieldsToLinks: false)
+                .environment(model)
+        }
+        // Waits for open sheets to close: UIKit can't stack it on them.
         .alert(
             "Deadbolt",
-            isPresented: Binding(get: { model.alert != nil }, set: { if !$0 { model.alert = nil } }),
+            isPresented: Binding(get: { model.alert != nil && model.openSheets == 0 }, set: { if !$0 { model.alert = nil } }),
             presenting: model.alert
         ) { _ in
             Button("OK", role: .cancel) {}

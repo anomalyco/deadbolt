@@ -343,6 +343,7 @@ async fn pair(paths: &Paths, post: &Poster<Progress>) -> Result<VaultInfo, Failu
                 // Set up elsewhere and then reset under us: never send one blind.
                 passphrase.then(Answer::no)
             }
+            _ => None,
         })
     })
     .await?;

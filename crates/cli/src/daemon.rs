@@ -281,7 +281,7 @@ pub struct Daemon {
     pub(crate) pairing: tokio::sync::Mutex<()>,
     /// Bumped by a lock and at shutdown: background work running (a
     /// breach check) stops and writes nothing.
-    interrupts: watch::Sender<u64>,
+    pub(crate) interrupts: watch::Sender<u64>,
     /// In-memory metadata of `"biometric.token"`, loaded once at startup and
     /// updated on enrollment/clear/wipe so `status()` never opens the sealed store.
     biometric_slot: Mutex<Option<biometric::TokenMeta>>,

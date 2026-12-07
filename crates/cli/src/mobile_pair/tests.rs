@@ -43,14 +43,16 @@ fn non_interactive_stdout_or_stdin_is_refused_for_qr_pairing() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn mac_daemon_pairs_mobile_session_with_human_confirmation_without_recover() {
+async fn mac_daemon_pairs_multi_vault_mobile_session_with_subset_selection_and_confirmation() {
     let mac_dir = tempfile::tempdir().unwrap();
     let phone_dir = tempfile::tempdir().unwrap();
     let daemon = test_mac_daemon(mac_dir.path()).await;
 
-    let vault_id = daemon
+    let (vid_personal, vid_work, vid_infra) = daemon
         .with(|s| {
-            let vid = s.create_vault("personal")?;
+            let vp = s.create_vault("personal")?;
+            let vw = s.create_vault("work")?;
+            let vi = s.create_vault("infra")?;
             deadbolt_engine::items::create(
                 s,
                 Some("personal"),
@@ -67,14 +69,27 @@ async fn mac_daemon_pairs_mobile_session_with_human_confirmation_without_recover
                         value: "gh-secret-999".into(),
                         kind: None,
                     },
+                ],
+            )?;
+            deadbolt_engine::items::create(
+                s,
+                Some("work"),
+                "login",
+                Some("Cloudflare".into()),
+                vec![
                     FieldInput {
-                        name: "url".into(),
-                        value: "https://github.com".into(),
+                        name: "username".into(),
+                        value: "ops".into(),
+                        kind: None,
+                    },
+                    FieldInput {
+                        name: "password".into(),
+                        value: "cf-secret-888".into(),
                         kind: None,
                     },
                 ],
             )?;
-            Ok(vid)
+            Ok((vp, vw, vi))
         })
         .unwrap();
     let mac_dev = daemon.with(|s| Ok(s.id)).unwrap();
@@ -91,11 +106,14 @@ async fn mac_daemon_pairs_mobile_session_with_human_confirmation_without_recover
 
     let daemon_bg = daemon.clone();
     let pair_task = tokio::spawn(async move {
-        daemon_pair(
+        daemon_qr_pair(
             &daemon_bg,
             &conv,
-            "dbqr:local:127.0.0.1:0",
-            Some("personal".into()),
+            Vec::new(),
+            true,
+            QrPairMode::Local {
+                addr: "127.0.0.1:0".into(),
+            },
         )
         .await
     });
@@ -103,31 +121,68 @@ async fn mac_daemon_pairs_mobile_session_with_human_confirmation_without_recover
     let mut lines = tokio::io::BufReader::new(client_sock).lines();
     let first_line = lines.next_line().await.unwrap().unwrap();
     let Message::Event {
-        event: Event::Code { code: qr_uri },
+        event: Event::QrReady(ready),
     } = serde_json::from_str(&first_line).unwrap()
     else {
-        panic!("expected Event::Code, got {first_line}");
+        panic!("expected Event::QrReady, got {first_line}");
     };
+    let QrReadyEvent {
+        uri,
+        fingerprint,
+        transport_label,
+        listen_hint,
+        vaults,
+        total_member_vaults,
+        ..
+    } = *ready;
+    let qr_uri = uri.expose().to_owned();
     assert!(qr_uri.starts_with("dbjoin1:"));
     let invite = QrInvite::decode(&qr_uri).unwrap();
+    assert_eq!(fingerprint, invite.fingerprint());
+    assert_eq!(transport_label, "Local Wi-Fi");
+    assert!(
+        listen_hint.starts_with("Localhost · 127.0.0.1:"),
+        "{listen_hint}"
+    );
+    assert_eq!(total_member_vaults, 3);
+    assert_eq!(vaults, ["personal", "infra", "work"]);
     let rendered = render_qr(&qr_uri, QrStyle::DarkOnLight).unwrap();
     assert!(!rendered.is_empty());
 
     let expected_fp = invite.fingerprint();
+    let expected_fp_bg = expected_fp.clone();
     let confirm_task = tokio::spawn(async move {
         let second_line = lines.next_line().await.unwrap().unwrap();
         let Message::Event {
-            event: Event::Code { code: confirm_wire },
+            event: Event::QrConfirm(confirm),
         } = serde_json::from_str(&second_line).unwrap()
         else {
-            panic!("expected confirmation Event::Code, got {second_line}");
+            panic!("expected Event::QrConfirm, got {second_line}");
         };
-        let prompt_json = confirm_wire.strip_prefix(CONFIRM_PREFIX).unwrap();
-        let prompt: JoinConfirmPrompt = serde_json::from_str(prompt_json).unwrap();
-        assert_eq!(prompt.device_name, "Sam's iPhone");
-        assert_eq!(prompt.vault_name, "personal");
-        assert_eq!(prompt.fingerprint, expected_fp);
+        let QrConfirmEvent {
+            device_name,
+            fingerprint: confirm_fp,
+            vaults: confirm_vaults,
+            ..
+        } = *confirm;
+        assert_eq!(device_name, "Sam's iPhone");
+        assert_eq!(confirm_fp, expected_fp_bg);
+        assert_eq!(confirm_vaults, ["personal", "work"]);
         ans_tx.send(Answer::yes()).await.unwrap();
+
+        let third_line = lines.next_line().await.unwrap().unwrap();
+        let Message::Event {
+            event:
+                Event::QrDone {
+                    device_name: done_dev,
+                    vaults: done_vaults,
+                },
+        } = serde_json::from_str(&third_line).unwrap()
+        else {
+            panic!("expected Event::QrDone, got {third_line}");
+        };
+        assert_eq!(done_dev, "Sam's iPhone");
+        assert_eq!(done_vaults, ["personal", "work"]);
     });
 
     let phone = MobileSession::setup_with_params(
@@ -139,37 +194,69 @@ async fn mac_daemon_pairs_mobile_session_with_human_confirmation_without_recover
     .unwrap();
 
     let preview = phone.inspect_qr_invite(qr_uri.clone(), 0).unwrap();
-    assert_eq!(preview.vault_name, "personal");
+    assert_eq!(preview.vaults.len(), 3);
     assert_eq!(preview.inviter_name, "Work Mac");
-    assert!(preview.is_lan_transport);
+    assert_eq!(preview.fingerprint, expected_fp);
+    assert_eq!(preview.transport, "Local Wi-Fi");
 
-    let joined_vault = phone.accept_qr_invite(qr_uri, 0).unwrap();
+    // Phone selects 2 of the 3 offered vaults (`personal` and `work`).
+    let joined_vaults = phone
+        .accept_qr_invite(
+            qr_uri,
+            vec![vid_personal.to_string(), vid_work.to_string()],
+            0,
+        )
+        .unwrap();
     confirm_task.await.unwrap();
-    assert_eq!(joined_vault.id, vault_id.to_string());
-    assert_eq!(joined_vault.members, 2);
+    assert_eq!(joined_vaults.len(), 2);
+    assert_eq!(joined_vaults[0].name, "personal");
+    assert_eq!(joined_vaults[0].members, 2);
+    assert_eq!(joined_vaults[1].name, "work");
+    assert_eq!(joined_vaults[1].members, 2);
 
-    let Reply::Device { vault, device } = pair_task.await.unwrap().unwrap() else {
-        panic!("expected Reply::Device");
+    let Reply::QrPaired { device, vaults } = pair_task.await.unwrap().unwrap() else {
+        panic!("expected Reply::QrPaired");
     };
-    assert_eq!(vault.name, "personal");
-    assert_eq!(vault.members, 2);
     assert_eq!(device.name.as_deref(), Some("Sam's iPhone"));
+    assert_eq!(vaults.len(), 2);
 
     let phone_dev = DeviceId::from_hex(&phone.device_id().unwrap()).unwrap();
     daemon
         .with(|s| {
-            let held = s.vault(&vault_id);
-            assert!(held.is_member(&mac_dev));
-            assert!(held.is_member(&phone_dev));
+            assert!(s.vault(&vid_personal).is_member(&mac_dev));
+            assert!(s.vault(&vid_personal).is_member(&phone_dev));
+            assert!(s.vault(&vid_work).is_member(&phone_dev));
+            // Unselected `infra` was NOT touched!
+            assert!(!s.vault(&vid_infra).is_member(&phone_dev));
             Ok(())
         })
         .unwrap();
 
-    let phone_items = phone
-        .list_items(None, Vec::new(), None, Vec::new(), false, false)
+    let personal_items = phone
+        .list_items(
+            Some("personal".into()),
+            Vec::new(),
+            None,
+            Vec::new(),
+            false,
+            false,
+        )
         .unwrap();
-    assert_eq!(phone_items.len(), 1);
-    assert_eq!(phone_items[0].label, "GitHub");
+    assert_eq!(personal_items.len(), 1);
+    assert_eq!(personal_items[0].label, "GitHub");
+
+    let work_items = phone
+        .list_items(
+            Some("work".into()),
+            Vec::new(),
+            None,
+            Vec::new(),
+            false,
+            false,
+        )
+        .unwrap();
+    assert_eq!(work_items.len(), 1);
+    assert_eq!(work_items[0].label, "Cloudflare");
 
     daemon.lock().await;
 }
@@ -193,11 +280,14 @@ async fn desktop_human_denial_burns_invite_without_admitting_device() {
 
     let daemon_bg = daemon.clone();
     let pair_task = tokio::spawn(async move {
-        daemon_pair(
+        daemon_qr_pair(
             &daemon_bg,
             &conv,
-            "dbqr:local:127.0.0.1:0",
-            Some("personal".into()),
+            vec!["personal".into()],
+            false,
+            QrPairMode::Local {
+                addr: "127.0.0.1:0".into(),
+            },
         )
         .await
     });
@@ -205,15 +295,21 @@ async fn desktop_human_denial_burns_invite_without_admitting_device() {
     let mut lines = tokio::io::BufReader::new(client_sock).lines();
     let first_line = lines.next_line().await.unwrap().unwrap();
     let Message::Event {
-        event: Event::Code { code: qr_uri },
+        event: Event::QrReady(ready),
     } = serde_json::from_str(&first_line).unwrap()
     else {
-        panic!("expected Event::Code");
+        panic!("expected Event::QrReady");
     };
+    let qr_uri = ready.uri.expose().to_owned();
 
     let deny_task = tokio::spawn(async move {
         let second_line = lines.next_line().await.unwrap().unwrap();
-        assert!(second_line.contains(CONFIRM_PREFIX));
+        let Message::Event {
+            event: Event::QrConfirm(_),
+        } = serde_json::from_str(&second_line).unwrap()
+        else {
+            panic!("expected Event::QrConfirm");
+        };
         ans_tx.send(Answer::no()).await.unwrap();
     });
 
@@ -225,7 +321,9 @@ async fn desktop_human_denial_burns_invite_without_admitting_device() {
     )
     .unwrap();
     let phone_bg = phone.clone();
-    let join_thread = std::thread::spawn(move || phone_bg.accept_qr_invite(qr_uri, 0));
+    let vid_str = vault_id.to_string();
+    let join_thread =
+        std::thread::spawn(move || phone_bg.accept_qr_invite(qr_uri, vec![vid_str], 0));
 
     deny_task.await.unwrap();
     let err = pair_task.await.unwrap().unwrap_err();
@@ -270,8 +368,8 @@ async fn desktop_pre_put_lost_offer_response_cleans_up_and_deadline_inside_lock_
         })
         .unwrap();
 
-    // 1. R2 Finding #8: `publish_offer` persists `.o` on the store and drops the
-    //    HTTP response -> `daemon_pair`'s pre-PUT cleanup guard deletes the stranded `.o`!
+    // 1. `publish_offer` persists `.o` on the store and drops the HTTP response ->
+    //    `daemon_qr_pair`'s pre-PUT cleanup guard deletes the stranded `.o`!
     faulty.lose_put_responses(1);
     {
         let (srv_sock, _client_sock) = tokio::net::UnixStream::pair().unwrap();
@@ -283,9 +381,15 @@ async fn desktop_pre_put_lost_offer_response_cleans_up_and_deadline_inside_lock_
             answers: tokio::sync::Mutex::new(ans_rx),
             closed: closed_rx,
         };
-        let err = daemon_pair(&daemon, &conv, "dbqr:auto", Some("personal".into()))
-            .await
-            .unwrap_err();
+        let err = daemon_qr_pair(
+            &daemon,
+            &conv,
+            vec!["personal".into()],
+            false,
+            QrPairMode::Auto,
+        )
+        .await
+        .unwrap_err();
         assert!(
             err.to_string().contains("lost PUT") || err.to_string().contains("transport"),
             "unexpected error: {err:#}"
@@ -298,8 +402,8 @@ async fn desktop_pre_put_lost_offer_response_cleans_up_and_deadline_inside_lock_
         "stranded .o object must be cleaned up when offer PUT drops response: {leftover:?}"
     );
 
-    // 2. R2 Finding #7: Deadline crossed while acquiring `daemon.session` lock
-    //    (after human `Answer::yes()`) -> recheck INSIDE `with_data` aborts BEFORE `Add(device)`!
+    // 2. Deadline crossed while acquiring `daemon.session` lock (after human `Answer::yes()`) ->
+    //    recheck INSIDE `with_data` aborts BEFORE `Add(device)`!
     let (srv_sock, client_sock) = tokio::net::UnixStream::pair().unwrap();
     let (_, write_half) = srv_sock.into_split();
     let (_closed_tx, closed_rx) = watch::channel(false);
@@ -317,51 +421,24 @@ async fn desktop_pre_put_lost_offer_response_cleans_up_and_deadline_inside_lock_
             .unwrap();
     let started = Instant::now();
     let deadline = started + Duration::from_millis(800);
-    let inviter_id = daemon.with(|s| Ok(s.id)).unwrap();
-    let member_frames: Vec<Vec<u8>> = daemon
-        .with(|s| {
-            Ok(s.vault(&vault_id)
-                .frames()
-                .filter(|f| f.header().kind == FrameKind::Member)
-                .map(|f| f.encode())
-                .collect())
-        })
+    let (inviter_id, vault_offer) = daemon
+        .with(|s| Ok((s.id, VaultOffer::from_vault(s.vault(&vault_id), false))))
         .unwrap();
     publish_offer(
         &lan_srv.state.store,
         &invite,
         &PairOffer {
             v: INVITE_VERSION,
-            vault: vault_id.to_string(),
-            vault_name: "personal".into(),
             inviter: inviter_id.to_string(),
             inviter_name: "Work Mac".into(),
             issued_unix: now_u,
             expires_unix: invite.expires_unix,
-            member_frames,
+            vaults: vec![vault_offer.clone()],
         },
     )
     .await
     .unwrap();
 
-    // Post a valid `PairJoin` directly to `lan_srv` so `run_inviter_exchange` reaches confirmation fast.
-    let joiner_keys = deadbolt_core::v2::DeviceKeys::from_seed(&[0x99; 32]);
-    let consent = deadbolt_core::v2::sign_join_consent(&joiner_keys, &vault_id, &inviter_id);
-    let join_msg = deadbolt_mobile::pair::PairJoin {
-        v: INVITE_VERSION,
-        device: joiner_keys.device_id().to_string(),
-        device_name: "Late iPhone".into(),
-        kem: deadbolt_core::hex(joiner_keys.kem_public().as_bytes()),
-        net: deadbolt_core::hex(joiner_keys.net_public().as_bytes()),
-        consent: deadbolt_core::hex(consent.consent.as_bytes()),
-        net_proof: deadbolt_core::hex(consent.net_proof.as_bytes()),
-    };
-    // Seal & upload `.j` via `MobileSession` or LAN HTTP PUT.
-    let PairTransport::LanHttp { url } = &invite.transport else {
-        panic!("expected LAN");
-    };
-    let lan_client = deadbolt_mobile::remote::RemoteBackend::open_lan_pair(url).unwrap();
-    // Use `accept_qr_invite` on a background thread OR hold `daemon.session` lock across `deadline`!
     let qr_uri = invite.encode().unwrap().to_string();
     let phone_dir = tempfile::tempdir().unwrap();
     let phone = MobileSession::setup_with_params(
@@ -371,18 +448,15 @@ async fn desktop_pre_put_lost_offer_response_cleans_up_and_deadline_inside_lock_
         MobileKdf::FAST_TEST,
     )
     .unwrap();
-    let _ = (join_msg, lan_client);
 
     let daemon_for_lock = daemon.clone();
     let confirm_and_hold_lock = tokio::spawn(async move {
         let mut lines = tokio::io::BufReader::new(client_sock).lines();
-        // 1st event: QR code
+        // 1st event: QrReady
         let _ = lines.next_line().await.unwrap().unwrap();
-        // 2nd event: confirmation prompt
+        // 2nd event: QrConfirm
         let second = lines.next_line().await.unwrap().unwrap();
-        assert!(second.contains(CONFIRM_PREFIX));
-        // Acquire `daemon.session` std::sync::Mutex BEFORE answering Yes, hold it past `deadline`,
-        // then release it so `run_inviter_exchange` enters `with_data` AFTER `deadline`!
+        assert!(second.contains("qr-confirm"));
         std::thread::spawn(move || {
             let _guard = daemon_for_lock.session.lock().unwrap();
             drop(ans_tx.blocking_send(Answer::yes()));
@@ -390,11 +464,29 @@ async fn desktop_pre_put_lost_offer_response_cleans_up_and_deadline_inside_lock_
         });
     });
 
-    let join_bg = std::thread::spawn(move || phone.accept_qr_invite(qr_uri, now_u));
+    let vid_str = vault_id.to_string();
+    let join_bg = std::thread::spawn(move || phone.accept_qr_invite(qr_uri, vec![vid_str], now_u));
     let mut transport = ActiveTransport::Lan(lan_srv);
+    let offered = vec![OfferedVaultEntry {
+        id: vault_id,
+        name: "personal".into(),
+        offer: vault_offer,
+        saved_remote: None,
+        mobile_remote: None,
+    }];
+    let mut interrupts = daemon.interrupts.subscribe();
     let res = run_inviter_exchange(
-        &daemon, &conv, &transport, &invite, vault_id, "personal", inviter_id, None, false,
-        started, now_u, deadline,
+        &daemon,
+        &conv,
+        &mut interrupts,
+        &transport,
+        &invite,
+        &offered,
+        inviter_id,
+        1,
+        started,
+        now_u,
+        deadline,
     )
     .await;
     if let ActiveTransport::Lan(ref mut srv) = transport {
@@ -489,6 +581,9 @@ async fn lan_server_enforces_headerless_create_only_forbids_join_delete_and_allo
     assert_eq!(statuses.iter().filter(|&&c| c == 201).count(), 1);
     assert_eq!(statuses.iter().filter(|&&c| c == 412).count(), 2);
 
+    // GET on `.j` over HTTP is forbidden (only the local inviter reads `.j` in memory).
+    assert_eq!(raw_http(addr, "GET", &join_url_path, "", b"").await, 403);
+
     let offer_url_path = format!("/{}", invite.offer_path());
     assert_eq!(raw_http(addr, "DELETE", &join_url_path, "", b"").await, 403);
     assert_eq!(
@@ -501,4 +596,160 @@ async fn lan_server_enforces_headerless_create_only_forbids_join_delete_and_allo
     );
 
     srv.shutdown().await;
+}
+#[test]
+fn auto_mode_only_uses_remote_when_all_selected_vaults_share_identical_remote() {
+    let dummy_offer = |id: VaultId, name: &str, has_remote: bool| OfferedVaultEntry {
+        id,
+        name: name.into(),
+        offer: VaultOffer {
+            vault: id.to_string(),
+            vault_name: name.into(),
+            member_frames: Vec::new(),
+            has_remote,
+        },
+        saved_remote: None,
+        mobile_remote: None,
+    };
+    let with_rem = |id_byte: u8, name: &str, url: &str| {
+        let saved = remote::Saved {
+            remote: RemoteInput::Webdav {
+                url: url.into(),
+                username: None,
+                password: None,
+            },
+            last_sync: None,
+        };
+        let mobile = to_mobile_remote(&saved.remote);
+        OfferedVaultEntry {
+            saved_remote: Some(saved),
+            mobile_remote: Some(mobile),
+            ..dummy_offer(VaultId::from_bytes([id_byte; 32]), name, true)
+        }
+    };
+    let no_rem =
+        |id_byte: u8, name: &str| dummy_offer(VaultId::from_bytes([id_byte; 32]), name, false);
+
+    let url_a = "https://sync-a.example.com/dav/";
+    let url_b = "https://sync-b.example.com/dav/";
+    // 1 vault with remote -> uses Remote
+    assert!(shared_remote_for(&[with_rem(1, "a", url_a)]).is_some());
+    // 2 vaults with identical remote -> uses Remote
+    assert!(shared_remote_for(&[with_rem(1, "a", url_a), with_rem(2, "b", url_a)]).is_some());
+    // 2 vaults where one lacks remote -> falls back to LAN HTTP
+    assert!(shared_remote_for(&[with_rem(1, "a", url_a), no_rem(2, "b")]).is_none());
+    // 2 vaults with different remotes -> falls back to LAN HTTP
+    assert!(shared_remote_for(&[with_rem(1, "a", url_a), with_rem(2, "b", url_b)]).is_none());
+}
+
+#[test]
+fn select_lan_ipv4_prefers_physical_lan_over_vpn_tailscale_and_vm_bridges() {
+    use super::lan::select_lan_ipv4;
+    use std::net::Ipv4Addr;
+
+    let ip = |a, b, c, d| Ipv4Addr::new(a, b, c, d);
+
+    // 1. Behind a Tailscale exit node (no RFC 1918 route hint) + macOS VM `bridge100`:
+    //    picks physical `en0` rather than `bridge100`.
+    let ifaces = vec![
+        ("bridge100".into(), ip(192, 168, 64, 1)),
+        ("en0".into(), ip(192, 168, 1, 42)),
+    ];
+    assert_eq!(select_lan_ipv4(&ifaces, None), Some(ip(192, 168, 1, 42)));
+
+    // 2. Corporate VPN `utun6` / `tun0` overriding default route with RFC 1918 `10.50.0.9`:
+    //    rejects virtual VPN route hint and picks `en0`.
+    let vpn_ifaces = vec![
+        ("tun0".into(), ip(10, 50, 0, 9)),
+        ("en0".into(), ip(192, 168, 1, 42)),
+    ];
+    assert_eq!(
+        select_lan_ipv4(&vpn_ifaces, Some(ip(10, 50, 0, 9))),
+        Some(ip(192, 168, 1, 42))
+    );
+
+    // 3. Dual-NIC host (`en0` + `en1`): honours default-route hint when it sits on a physical NIC.
+    let dual = vec![
+        ("en0".into(), ip(192, 168, 1, 10)),
+        ("en1".into(), ip(192, 168, 2, 20)),
+    ];
+    assert_eq!(
+        select_lan_ipv4(&dual, Some(ip(192, 168, 2, 20))),
+        Some(ip(192, 168, 2, 20))
+    );
+
+    // 4. Offline Wi-Fi router with no internet default route (`route_hint = None`) + `docker0`:
+    let linux_offline = vec![
+        ("docker0".into(), ip(172, 17, 0, 1)),
+        ("wlan0".into(), ip(192, 168, 8, 50)),
+    ];
+    assert_eq!(
+        select_lan_ipv4(&linux_offline, None),
+        Some(ip(192, 168, 8, 50))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn daemon_lock_cancels_active_qr_pair_and_tears_down_lan_listener() {
+    let mac_dir = tempfile::tempdir().unwrap();
+    let daemon = test_mac_daemon(mac_dir.path()).await;
+    daemon.with(|s| s.create_vault("personal")).unwrap();
+
+    let (srv_sock, client_sock) = tokio::net::UnixStream::pair().unwrap();
+    let (_, write_half) = srv_sock.into_split();
+    let (_closed_tx, closed_rx) = watch::channel(false);
+    let (_ans_tx, ans_rx) = mpsc::channel(2);
+    let conv = Conversation {
+        write: tokio::sync::Mutex::new(write_half),
+        answers: tokio::sync::Mutex::new(ans_rx),
+        closed: closed_rx,
+    };
+
+    let daemon_bg = daemon.clone();
+    let pair_task = tokio::spawn(async move {
+        daemon_qr_pair(
+            &daemon_bg,
+            &conv,
+            vec!["personal".into()],
+            false,
+            QrPairMode::Local {
+                addr: "127.0.0.1:0".into(),
+            },
+        )
+        .await
+    });
+
+    let mut lines = tokio::io::BufReader::new(client_sock).lines();
+    let first_line = lines.next_line().await.unwrap().unwrap();
+    let Message::Event {
+        event: Event::QrReady(ready),
+    } = serde_json::from_str(&first_line).unwrap()
+    else {
+        panic!("expected Event::QrReady");
+    };
+    let listen_addr: SocketAddr = ready
+        .listen_hint
+        .strip_prefix("Localhost · ")
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(tokio::net::TcpStream::connect(listen_addr).await.is_ok());
+
+    // Locking the daemon while QR is waiting immediately cancels `daemon_qr_pair` with Locked!
+    daemon.lock().await;
+    let err = tokio::time::timeout(Duration::from_secs(2), pair_task)
+        .await
+        .expect("daemon_qr_pair must abort promptly on daemon.lock()")
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(crate::daemon::error_code(&err), ErrorCode::Locked.name());
+
+    let closed_deadline = Instant::now() + Duration::from_secs(2);
+    while tokio::net::TcpStream::connect(listen_addr).await.is_ok() {
+        assert!(
+            Instant::now() < closed_deadline,
+            "LAN listener still bound after lock()"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }

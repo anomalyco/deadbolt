@@ -22,6 +22,9 @@ struct UnlockView: View {
                     .foregroundStyle(.secondary)
             }
             Spacer()
+            if model.pairingLink != nil {
+                PendingPairingNote(message: "Unlock to check the pairing code from your Mac.", onDismiss: { model.endPairing() })
+            }
             VStack(spacing: 12) {
                 if model.biometricEnrolled && !usePassphrase {
                     Button {

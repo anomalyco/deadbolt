@@ -93,6 +93,7 @@ struct ApprovalSheetView: View {
             }
         }
         .interactiveDismissDisabled(submitting)
+        .trackedSheet(busy: submitting)
     }
 
     private var header: some View {

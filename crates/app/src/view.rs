@@ -10,6 +10,7 @@
 pub(crate) mod brand;
 pub(crate) mod keycap;
 mod notice;
+pub mod qr;
 pub(crate) mod theme;
 
 use deadbolt_proto::daemon::{FieldInfo, ItemInfo, code_field};

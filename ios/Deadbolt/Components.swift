@@ -230,11 +230,90 @@ struct ExpiryCountdown<Content: View>: View {
     }
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: tick)) { context in
+        TimelineView(CountdownSchedule(end: Date(timeIntervalSince1970: TimeInterval(expires)), tick: tick)) { context in
             let left = Self.secondsLeft(until: expires, now: context.date)
             content(left)
                 .onChange(of: left <= 0, initial: true) { _, expired in if expired { onExpire() } }
         }
+    }
+}
+
+/// A `dbjoin1:` link waiting for setup or unlock: says what happens next,
+/// and lets the user drop it.
+struct PendingPairingNote: View {
+    let message: String
+    let onDismiss: @MainActor () -> Void
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: "qrcode.viewfinder")
+                .font(.system(size: 17, weight: .medium))
+                .foregroundStyle(Theme.accent)
+            Text(message)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button { onDismiss() } label: {
+                Image(systemName: "xmark")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 28, height: 28)
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Forget pairing code")
+        }
+        .padding(14)
+        .cardSurface()
+    }
+}
+
+/// Redraws on whole ticks before `end` (so a ceiling-rounded countdown
+/// changes exactly on the second), once at `end`, then never again: an
+/// expired countdown stops re-rendering what it wraps.
+struct CountdownSchedule: TimelineSchedule, Sendable {
+    let end: Date
+    let tick: TimeInterval
+
+    func entries(from startDate: Date, mode: TimelineScheduleMode) -> AnyIterator<Date> {
+        var first: Date? = startDate
+        var steps = (end.timeIntervalSince(startDate) / tick).rounded(.down)
+        if end.addingTimeInterval(-steps * tick) <= startDate { steps -= 1 }
+        return AnyIterator {
+            if let date = first {
+                first = nil
+                return date
+            }
+            guard steps >= 0 else { return nil }
+            defer { steps -= 1 }
+            return end.addingTimeInterval(-steps * tick)
+        }
+    }
+}
+
+/// Counts a sheet's time on screen in `AppModel.openSheets`, so the root's
+/// pairing sheet and alert wait until it has fully closed. With
+/// `yieldsToLinks`, it also closes when a `dbjoin1:` link arrives (unless
+/// `busy`), so the pairing check isn't stuck behind it.
+struct TrackedSheet: ViewModifier {
+    var yieldsToLinks = true
+    var busy = false
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear { model.sheetAppeared() }
+            .onDisappear { model.sheetDisappeared() }
+            .onChange(of: model.pairingLink?.id) { _, id in
+                if yieldsToLinks, !busy, id != nil { dismiss() }
+            }
+    }
+}
+
+extension View {
+    func trackedSheet(yieldsToLinks: Bool = true, busy: Bool = false) -> some View {
+        modifier(TrackedSheet(yieldsToLinks: yieldsToLinks, busy: busy))
     }
 }
 

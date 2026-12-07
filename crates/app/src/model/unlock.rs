@@ -192,6 +192,7 @@ impl App {
     }
 
     pub fn lock(&mut self) {
+        self.pair_iphone.cancel();
         self.touch_id_prompted = true;
         self.daemon.send(Job::Lock);
     }

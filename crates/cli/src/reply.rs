@@ -76,6 +76,8 @@ replies! {
     remote_synced: RemoteSynced { report, .. } => RemoteReport [report];
     /// A device added to or removed from a vault.
     device: Device { vault, device, .. } => (VaultInfo, DeviceInfo) [vault, device];
+    /// One or more vaults paired with an iPhone via `qr-pair`.
+    qr_paired: QrPaired { device, vaults, .. } => (DeviceInfo, Vec<VaultInfo>) [device, vaults];
     /// The devices in a vault.
     devices: Devices { devices, .. } => Vec<DeviceInfo> [devices];
     /// What syncing with each peer did.

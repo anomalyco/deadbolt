@@ -42,12 +42,152 @@ pub(crate) fn client(https_only: bool) -> Result<Client, RemoteError> {
         .map_err(|e| RemoteError::Config(format!("HTTP client: {e}")))
 }
 
+/// Maximum characters retained in a formatted transport cause chain.
+const MAX_TRANSPORT_DETAIL_CHARS: usize = 256;
+/// Maximum `Error::source()` depth walked when formatting a transport failure.
+const MAX_ERROR_CHAIN_DEPTH: usize = 8;
+
 fn transport(verb: &'static str, name: &str) -> impl Fn(reqwest::Error) -> RemoteError {
-    move |e| RemoteError::Transport {
-        verb,
-        name: name.to_owned(),
-        detail: e.without_url().to_string(),
+    move |e| {
+        let stripped = e.without_url();
+        RemoteError::Transport {
+            verb,
+            name: name.to_owned(),
+            detail: transport_detail(&stripped),
+        }
     }
+}
+
+/// Walks `err` and its [`std::error::Error::source`] chain, joining distinct
+/// sanitized causes with `": "` while stripping URLs, query parameters, and
+/// authorization headers and capping total length.
+fn transport_detail(err: &dyn std::error::Error) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let mut cur: Option<&dyn std::error::Error> = Some(err);
+    for _ in 0..MAX_ERROR_CHAIN_DEPTH {
+        let Some(cause) = cur else {
+            break;
+        };
+        let cleaned = sanitize_error_segment(&cause.to_string());
+        if !cleaned.is_empty()
+            && !parts
+                .iter()
+                .any(|prev| prev == &cleaned || prev.ends_with(&cleaned))
+        {
+            parts.push(cleaned);
+        }
+        cur = cause.source();
+    }
+    let joined = if parts.is_empty() {
+        "network error".to_owned()
+    } else {
+        parts.join(": ")
+    };
+    if joined.chars().count() <= MAX_TRANSPORT_DETAIL_CHARS {
+        joined
+    } else {
+        let mut out: String = joined
+            .chars()
+            .take(MAX_TRANSPORT_DETAIL_CHARS.saturating_sub(1))
+            .collect();
+        out.push('…');
+        out
+    }
+}
+
+/// Strips control characters, `http(s)://…` URLs, query strings (`?a=b`),
+/// `user:pass@host` proxy tokens, and credential/cookie/SigV4 header tokens
+/// from one error segment.
+fn sanitize_error_segment(raw: &str) -> String {
+    const HEADER_PREFIXES: &[&str] = &[
+        "authorization:",
+        "proxy-authorization:",
+        "cookie:",
+        "set-cookie:",
+        "x-amz-security-token:",
+        "x-amz-credential:",
+        "x-amz-signature:",
+    ];
+    let single_line: String = raw
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let mut kept = Vec::new();
+    let mut skip_next_secret = false;
+    for tok in single_line.split_whitespace() {
+        let trailing_semi = tok.ends_with(';');
+        let clean = tok.trim_matches(|c: char| {
+            matches!(
+                c,
+                '"' | '\'' | '<' | '>' | '(' | ')' | '[' | ']' | ',' | ';'
+            )
+        });
+        let lower = clean.to_ascii_lowercase();
+
+        if let Some(after) = HEADER_PREFIXES
+            .iter()
+            .find_map(|pfx| lower.strip_prefix(pfx))
+        {
+            skip_next_secret = after.is_empty()
+                || trailing_semi
+                || matches!(after, "bearer" | "basic" | "digest" | "aws4-hmac-sha256");
+            continue;
+        }
+        if matches!(
+            lower.as_str(),
+            "authorization"
+                | "proxy-authorization"
+                | "cookie"
+                | "set-cookie"
+                | "x-amz-security-token"
+                | "x-amz-credential"
+                | "x-amz-signature"
+                | "bearer"
+                | "basic"
+                | "aws4-hmac-sha256"
+                | "digest"
+        ) {
+            if matches!(
+                lower.as_str(),
+                "authorization"
+                    | "proxy-authorization"
+                    | "bearer"
+                    | "basic"
+                    | "aws4-hmac-sha256"
+                    | "digest"
+            ) {
+                skip_next_secret = true;
+            }
+            continue;
+        }
+        let has_user_pass_host = clean
+            .split_once('@')
+            .is_some_and(|(userinfo, host)| !host.is_empty() && userinfo.contains(':'));
+        if lower.starts_with("http://")
+            || lower.starts_with("https://")
+            || (clean.contains("://") && clean.contains('/'))
+            || (clean.contains('?') && clean.contains('='))
+            || has_user_pass_host
+            || lower.contains("x-amz-signature")
+            || lower.contains("x-amz-credential")
+            || lower.contains("x-amz-security-token")
+            || lower.contains("credential=")
+            || lower.contains("signature=")
+            || lower.contains("signedheaders=")
+            || lower.contains("token=")
+            || lower.contains("password=")
+            || lower.contains("secret=")
+        {
+            skip_next_secret = trailing_semi;
+            continue;
+        }
+        if skip_next_secret {
+            skip_next_secret = trailing_semi;
+            continue;
+        }
+        kept.push(tok);
+    }
+    kept.join(" ")
 }
 
 fn too_big(verb: &'static str, name: &str, cap: u64) -> RemoteError {
@@ -289,4 +429,112 @@ pub(crate) fn system_clock() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Debug, thiserror::Error)]
+    #[error("{msg}")]
+    struct ChainErr {
+        msg: String,
+        #[source]
+        next: Option<Box<ChainErr>>,
+    }
+
+    #[test]
+    fn transport_detail_walks_source_chain_deduplicates_and_strips_urls_and_secrets() {
+        let leaf = ChainErr {
+            msg: "No route to host (os error 65)".into(),
+            next: None,
+        };
+        let dup_leaf = ChainErr {
+            msg: "tcp connect error: No route to host (os error 65)".into(),
+            next: Some(Box::new(leaf)),
+        };
+        let mid = ChainErr {
+            msg: "client error (Connect) https://bucket.example.com/v/a/123.o?X-Amz-Signature=secret123".into(),
+            next: Some(Box::new(dup_leaf)),
+        };
+        let top = ChainErr {
+            msg: "error sending request Authorization: Bearer super-secret-token".into(),
+            next: Some(Box::new(mid)),
+        };
+
+        let detail = transport_detail(&top);
+        assert_eq!(
+            detail,
+            "error sending request: client error (Connect): tcp connect error: No route to host (os error 65)"
+        );
+        assert!(!detail.contains("example.com"));
+        assert!(!detail.contains("secret123"));
+        assert!(!detail.contains("super-secret-token"));
+    }
+
+    #[test]
+    fn transport_detail_caps_excessive_length() {
+        let huge = ChainErr {
+            msg: "x".repeat(600),
+            next: None,
+        };
+        let detail = transport_detail(&huge);
+        assert_eq!(detail.chars().count(), MAX_TRANSPORT_DETAIL_CHARS);
+        assert!(detail.ends_with('…'));
+    }
+
+    #[tokio::test]
+    async fn reqwest_connect_failure_surfaces_underlying_os_cause_without_url() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+
+        let url =
+            format!("http://{addr}/secret-vault/a/0123456789abcdef0123456789abcdef.o?tok=abc");
+        let cli = client(false).unwrap();
+        let err = start(cli.get(&url), "GET", "obj.o").await.unwrap_err();
+        let RemoteError::Transport { detail, .. } = err else {
+            panic!("expected Transport error, got {err:?}");
+        };
+        assert!(
+            detail.contains(':'),
+            "expected chained OS/connect cause beyond top-level reqwest message, got {detail:?}"
+        );
+        assert!(!detail.contains(&addr.port().to_string()));
+        assert!(!detail.contains("secret-vault"));
+        assert!(!detail.contains("tok=abc"));
+    }
+
+    #[test]
+    fn sanitize_error_segment_strips_sigv4_amz_headers_cookies_nospace_auth_and_proxy_creds() {
+        let cases = [
+            (
+                "request failed Authorization: AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20261206/us-east-1/s3/aws4_request, SignedHeaders=host;x-amz-date, Signature=fe5f80f77d5fa3beca038a248ff027d0445342fe2855ddc963176630326f1024 broken pipe",
+                "request failed broken pipe",
+            ),
+            (
+                "header X-Amz-Security-Token: FwoGZXIvYXdzEBYaD... X-Amz-Credential: AKIA123 X-Amz-Signature: deadbeef999 rejected",
+                "header rejected",
+            ),
+            (
+                "upstream Authorization:Bearer tok-no-space Proxy-Authorization:Basic dXNlcjpwYXNz denied",
+                "upstream denied",
+            ),
+            (
+                "session Cookie: token=secret123; csrf=tok456 Set-Cookie: auth=xyz789; HttpOnly expired",
+                "session expired",
+            ),
+            (
+                "header Authorization secret-api-key-999 Proxy-Authorization proxy-tok-888 rejected",
+                "header rejected",
+            ),
+            (
+                "proxy connect proxyuser:proxypass123@corp-proxy.example.internal:8080 timed out",
+                "proxy connect timed out",
+            ),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(sanitize_error_segment(input), expected, "input: {input}");
+        }
+    }
 }

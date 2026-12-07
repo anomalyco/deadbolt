@@ -452,15 +452,24 @@ pub struct MobileHealthReport {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
-pub struct MobilePairPreview {
+pub struct MobilePairVaultPreview {
     pub vault_id: String,
-    pub vault_name: String,
-    pub inviter_device_id: String,
+    pub name: String,
+    pub already_joined: bool,
+    pub has_remote: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct MobilePairPreview {
+    pub vaults: Vec<MobilePairVaultPreview>,
+    pub inviter_device: String,
     pub inviter_name: String,
     /// 8-character hex fingerprint of the invite for visual out-of-band confirmation.
     pub fingerprint: String,
     pub expires_unix: u64,
-    pub is_lan_transport: bool,
+    /// `"Local Wi-Fi"` or `"Remote"`.
+    pub transport: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

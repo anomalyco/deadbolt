@@ -55,6 +55,7 @@ pub fn tier(command: &Command) -> Tier {
         | C::Recover { .. }
         | C::Join { .. }
         | C::Pair { .. }
+        | C::QrPair { .. }
         | C::ItemRemove { .. }
         | C::Import { .. }
         | C::BreachChecksSet { .. }

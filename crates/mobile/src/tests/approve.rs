@@ -2,16 +2,12 @@ use deadbolt_core::approve::{
     ApprovalRequest, AskTargetSpec, DecisionPayload, SEALED_DECISION_BYTES, VERSION,
     mailbox_epoch_key, new_request_id,
 };
-use deadbolt_core::v2::{DeviceKeys, Frame, KemSecret, RecoverySecret};
+use deadbolt_core::v2::{DeviceKeys, KemSecret, RecoverySecret};
 use deadbolt_core::{Author, Error, Field, FieldType, Vault};
+use deadbolt_remote::ObjStore;
 use deadbolt_remote::approve as mailbox;
-use deadbolt_remote::{ObjStore, Outbox, plan_push, push};
 
-use super::{NOW, field, mem_remote, test_session};
-use crate::pair::{
-    INVITE_TTL_SECS, INVITE_VERSION, PairOffer, PairTransport, PairWelcome, QrInvite, fetch_join,
-    publish_offer, publish_welcome,
-};
+use super::{NOW, field, mem_remote, pair_vault_over_remote, test_session};
 use crate::{MobileApprovalChoice, MobileError};
 
 #[test]
@@ -69,84 +65,7 @@ fn cross_device_approvals_enforce_uv_irreversible_invalidation_eviction_and_fuzz
 
     let phone_dir = tempfile::tempdir().unwrap();
     let phone = test_session(phone_dir.path(), "Sam's iPhone");
-    let invite = QrInvite::generate(
-        mac_vault.id(),
-        PairTransport::Remote {
-            config: cfg.clone(),
-        },
-        NOW,
-        INVITE_TTL_SECS,
-    )
-    .unwrap();
-    let offer = PairOffer {
-        v: INVITE_VERSION,
-        vault: mac_vault.id().to_string(),
-        vault_name: "work".into(),
-        inviter: mac.id().to_string(),
-        inviter_name: "Work Mac".into(),
-        issued_unix: NOW,
-        expires_unix: NOW + INVITE_TTL_SECS,
-        member_frames: mac_vault
-            .frames()
-            .filter(|f| f.header().kind == deadbolt_core::v2::FrameKind::Member)
-            .map(Frame::encode)
-            .collect(),
-    };
-    crate::remote::run_async(publish_offer(&store, &invite, &offer)).unwrap();
-    let store_bg = store.clone();
-    let invite_bg = invite.clone();
-    let cfg_bg = cfg.clone();
-    let (tx_vault, rx_vault) = std::sync::mpsc::channel();
-    let join_worker = std::thread::spawn(move || {
-        crate::remote::run_async(async move {
-            let j = loop {
-                if let Some(j) = fetch_join(&store_bg, &invite_bg).await? {
-                    break j;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-            };
-            let (dev, label, kem, net, consent) = j.parse()?;
-            mac_vault
-                .transact(
-                    |w| {
-                        w.add(&mac, dev, kem, consent)?;
-                        w.card(&mac, dev, net, &label)?;
-                        Ok::<_, Error>(())
-                    },
-                    |_, _| Ok(()),
-                )
-                .unwrap();
-            let all_frames: Vec<Frame> = mac_vault.frames().cloned().collect();
-            let plan = plan_push(
-                &mac_vault.id(),
-                Outbox {
-                    frames: all_frames,
-                    ..Outbox::default()
-                },
-            )
-            .unwrap();
-            push(&store_bg, &plan).await.unwrap();
-            let welcome = PairWelcome {
-                v: INVITE_VERSION,
-                vault: mac_vault.id().to_string(),
-                vault_name: "work".into(),
-                inviter: mac.id().to_string(),
-                inviter_name: "Work Mac".into(),
-                frames: mac_vault.frames().map(Frame::encode).collect(),
-                proofs: Vec::new(),
-                base_pack: None,
-                remote: Some(cfg_bg),
-            };
-            publish_welcome(&store_bg, &invite_bg, &welcome).await?;
-            tx_vault.send(mac_vault).unwrap();
-            Ok(())
-        })
-    });
-    phone
-        .accept_qr_invite(invite.encode().unwrap().to_string(), NOW + 2)
-        .unwrap();
-    join_worker.join().unwrap().unwrap();
-    let mac_vault = rx_vault.recv().unwrap();
+    pair_vault_over_remote(&store, &cfg, &mac, &mut mac_vault, &phone, NOW + 2, true);
     let epoch_key = mailbox_epoch_key(&mac_vault).unwrap();
     let phone_dev = deadbolt_core::DeviceId::from_hex(&phone.device_id().unwrap()).unwrap();
 
@@ -600,74 +519,16 @@ fn poll_pending_approvals_uses_single_list_throttles_gc_and_isolates_vault_error
     broken_store.fail_next(100);
 
     // Pair Vault B ("healthy") with Work Mac over `healthy_store`.
-    let invite = QrInvite::generate(
-        mac_vault.id(),
-        PairTransport::Remote {
-            config: healthy_cfg.clone(),
-        },
-        NOW,
-        INVITE_TTL_SECS,
-    )
-    .unwrap();
-    let offer = PairOffer {
-        v: INVITE_VERSION,
-        vault: mac_vault.id().to_string(),
-        vault_name: "healthy".into(),
-        inviter: mac_id.to_string(),
-        inviter_name: "Work Mac".into(),
-        issued_unix: NOW,
-        expires_unix: NOW + INVITE_TTL_SECS,
-        member_frames: mac_vault
-            .frames()
-            .filter(|f| f.header().kind == deadbolt_core::v2::FrameKind::Member)
-            .map(Frame::encode)
-            .collect(),
-    };
-    crate::remote::run_async(publish_offer(&healthy_store, &invite, &offer)).unwrap();
-    let store_bg = healthy_store.clone();
-    let invite_bg = invite.clone();
-    let cfg_bg = healthy_cfg.clone();
-    let (tx_v, rx_v) = std::sync::mpsc::channel();
-    let joiner = std::thread::spawn(move || {
-        crate::remote::run_async(async move {
-            let j = loop {
-                if let Some(j) = fetch_join(&store_bg, &invite_bg).await? {
-                    break j;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-            };
-            let (dev, label, kem, net, consent) = j.parse()?;
-            mac_vault
-                .transact(
-                    |w| {
-                        w.add(&mac, dev, kem, consent)?;
-                        w.card(&mac, dev, net, &label)?;
-                        Ok::<_, Error>(())
-                    },
-                    |_, _| Ok(()),
-                )
-                .unwrap();
-            let welcome = PairWelcome {
-                v: INVITE_VERSION,
-                vault: mac_vault.id().to_string(),
-                vault_name: "healthy".into(),
-                inviter: mac_id.to_string(),
-                inviter_name: "Work Mac".into(),
-                frames: mac_vault.frames().map(Frame::encode).collect(),
-                proofs: Vec::new(),
-                base_pack: None,
-                remote: Some(cfg_bg),
-            };
-            publish_welcome(&store_bg, &invite_bg, &welcome).await?;
-            tx_v.send(mac_vault).unwrap();
-            Ok(())
-        })
-    });
-    phone
-        .accept_qr_invite(invite.encode().unwrap().to_string(), NOW + 2)
-        .unwrap();
-    joiner.join().unwrap().unwrap();
-    let mac_vault = rx_v.recv().unwrap();
+    let _ = mac_id;
+    pair_vault_over_remote(
+        &healthy_store,
+        &healthy_cfg,
+        &mac,
+        &mut mac_vault,
+        &phone,
+        NOW + 2,
+        false,
+    );
     let epoch_key = mailbox_epoch_key(&mac_vault).unwrap();
     let approve_prefix = format!("{}/a/", mac_vault.id());
 
@@ -822,70 +683,16 @@ fn concurrent_approval_polls_isolate_stalled_vault_and_reserve_gc_upfront() {
         .unwrap();
 
     // Pair phone into `mac_vault` (`healthy`).
-    let invite = QrInvite::generate(
-        mac_vault.id(),
-        PairTransport::Remote {
-            config: healthy_cfg.clone(),
-        },
+    let _ = mac_id;
+    pair_vault_over_remote(
+        &healthy_store,
+        &healthy_cfg,
+        &mac,
+        &mut mac_vault,
+        &phone,
         NOW,
-        INVITE_TTL_SECS,
-    )
-    .unwrap();
-    let qr = invite.encode().unwrap().to_string();
-    let offer = PairOffer {
-        v: INVITE_VERSION,
-        vault: mac_vault.id().to_string(),
-        vault_name: "healthy".into(),
-        inviter: mac_id.to_string(),
-        inviter_name: "Work Mac".into(),
-        issued_unix: NOW,
-        expires_unix: invite.expires_unix,
-        member_frames: mac_vault
-            .frames()
-            .filter(|f| f.header().kind == deadbolt_core::v2::FrameKind::Member)
-            .map(|f| f.encode())
-            .collect(),
-    };
-    crate::remote::run_async(publish_offer(&healthy_store, &invite, &offer)).unwrap();
-    let hs = healthy_store.clone();
-    let inv_bg = invite.clone();
-    let cfg_bg = healthy_cfg.clone();
-    let pair_thread = std::thread::spawn(move || {
-        crate::remote::run_async(async move {
-            let join = loop {
-                if let Some(j) = fetch_join(&hs, &inv_bg).await? {
-                    break j;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            };
-            let (dev_id, label, kem, net, consent) = join.parse()?;
-            mac_vault
-                .transact(
-                    |w| {
-                        w.add(&mac, dev_id, kem, consent)?;
-                        w.card(&mac, dev_id, net, &label)?;
-                        Ok::<_, Error>(())
-                    },
-                    |_, _| Ok(()),
-                )
-                .unwrap();
-            let welcome = PairWelcome {
-                v: INVITE_VERSION,
-                vault: mac_vault.id().to_string(),
-                vault_name: "healthy".into(),
-                inviter: mac_id.to_string(),
-                inviter_name: "Work Mac".into(),
-                frames: mac_vault.frames().map(|f| f.encode()).collect(),
-                proofs: Vec::new(),
-                base_pack: None,
-                remote: Some(cfg_bg),
-            };
-            publish_welcome(&hs, &inv_bg, &welcome).await?;
-            Ok(mac_vault)
-        })
-    });
-    phone.accept_qr_invite(qr, NOW).unwrap();
-    let mac_vault = pair_thread.join().unwrap().unwrap();
+        false,
+    );
 
     let epoch_key = mailbox_epoch_key(&mac_vault).unwrap();
     let old_id = new_request_id((NOW - 1000) * 1000).unwrap();

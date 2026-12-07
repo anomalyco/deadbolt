@@ -116,6 +116,10 @@ fn command_w_closes_the_main_window_from_every_page() {
         "sheet",
         "actions",
         "delete-confirm",
+        "pair-iphone-choose",
+        "pair-iphone-qr",
+        "pair-iphone-confirm",
+        "pair-iphone-done",
         // Before the vault.
         "locked",
         "welcome",

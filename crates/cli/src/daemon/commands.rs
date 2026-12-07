@@ -309,6 +309,9 @@ impl Daemon {
                 passphrase,
             } => pairing::join(&self, ctx.conv, device_name, passphrase).await,
             Command::Pair { code, vault } => pairing::pair(&self, ctx.conv, code, vault).await,
+            Command::QrPair { vaults, all, mode } => {
+                crate::mobile_pair::daemon_qr_pair(&self, ctx.conv, vaults, all, mode).await
+            }
             Command::ItemGet {
                 vault,
                 query,

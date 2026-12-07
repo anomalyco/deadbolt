@@ -970,7 +970,7 @@ fn settings_commands_drop_their_backticks() {
     let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
     assert!(
         texts.iter().any(|t| t
-            == "No other devices yet. Run deadbolt join on the new device, then deadbolt approve here, in Terminal."),
+            == "No other devices yet. Pair an iPhone below, or run deadbolt join on another Mac, then deadbolt approve here, in Terminal."),
         "{texts:?}"
     );
     assert!(!texts.iter().any(|t| t.contains('`')), "{texts:?}");

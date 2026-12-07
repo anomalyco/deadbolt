@@ -30,7 +30,9 @@ struct SyncStatus: Equatable {
 @MainActor
 @Observable
 final class AppModel {
-    private(set) var phase: AppPhase = .starting
+    private(set) var phase: AppPhase = .starting {
+        didSet { updatePairingPresentation() }
+    }
     private(set) var vaults: [MobileVaultInfo] = []
     private(set) var vaultsLoaded = false
     var selectedVaultId: String?
@@ -42,7 +44,24 @@ final class AppModel {
     /// Bumped after every edit so lists reload.
     private(set) var revision = 0
     var toast: Toast?
-    var alert: String?
+    var alert: String? {
+        didSet { updatePairingPresentation() }
+    }
+    /// A `dbjoin1:` link waiting to be checked, in memory only (never
+    /// UserDefaults or disk): it carries the invite's key. Shown as the
+    /// pairing sheet once unlocked; never joined without the user.
+    private(set) var pairingLink: PairingLink? {
+        didSet { updatePairingPresentation() }
+    }
+    /// The link the root view's pairing sheet shows (see `pairingToPresent`).
+    private(set) var presentedPairing: PairingLink?
+    /// Sheets on screen, the root's pairing sheet included: a new sheet or
+    /// alert waits until they've fully closed, so neither is dropped.
+    private(set) var openSheets = 0 {
+        didSet { updatePairingPresentation() }
+    }
+    /// A pairing join is in flight: incoming links are ignored until it ends.
+    var isJoining = false
 
     private(set) var session: MobileSession?
     private let dataDir: URL?
@@ -186,10 +205,13 @@ final class AppModel {
         refreshBiometricState()
     }
 
+    /// Lists vaults before showing them, so the root view never flashes the
+    /// wrong screen (or swaps one out from under a sheet).
     private func didUnlock(_ session: MobileSession) async {
         self.session = session
-        phase = .unlocked
         await reloadVaults()
+        guard self.session === session else { return }
+        phase = .unlocked
         startPolling()
         scheduleAutofillRefresh(syncRemote: true)
     }
@@ -197,6 +219,8 @@ final class AppModel {
     /// Drops the session and zeroizes its keys in Rust inside a UIKit
     /// background task, so the wipe finishes even if iOS suspends the app.
     func lock() {
+        pairingLink = nil
+        isJoining = false
         guard let session else { return }
         self.session = nil
         phase = .locked
@@ -251,10 +275,72 @@ final class AppModel {
 
     /// After a vault is created, joined or recovered: list it and publish its pack.
     func vaultAdded(_ vault: MobileVaultInfo) async {
-        selectedVaultId = vault.id
+        await vaultsAdded([vault])
+    }
+
+    /// After pairing joins one or more vaults: select the first, list them
+    /// and publish their packs.
+    func vaultsAdded(_ added: [MobileVaultInfo]) async {
+        if let first = added.first { selectedVaultId = first.id }
         revision += 1
         await reloadVaults()
         scheduleAutofillRefresh(syncRemote: true)
+    }
+
+    // MARK: - Pairing links
+
+    /// What the pairing sheet should show. The link it already shows stays;
+    /// a new one waits until unlocked and until every sheet and alert has
+    /// closed (a different link first closes the old sheet), because SwiftUI
+    /// drops a presentation made while another is still on screen.
+    nonisolated static func pairingToPresent(
+        link: PairingLink?, shown: PairingLink?, unlocked: Bool, alert: Bool, openSheets: Int
+    ) -> PairingLink? {
+        guard let link, unlocked else { return nil }
+        if shown?.id == link.id { return link }
+        guard shown == nil, !alert, openSheets == 0 else { return nil }
+        return link
+    }
+
+    private func updatePairingPresentation() {
+        let next = Self.pairingToPresent(
+            link: pairingLink, shown: presentedPairing, unlocked: phase == .unlocked,
+            alert: alert != nil, openSheets: openSheets
+        )
+        if next != presentedPairing { presentedPairing = next }
+    }
+
+    func sheetAppeared() { openSheets += 1 }
+    func sheetDisappeared() { openSheets = max(0, openSheets - 1) }
+
+    /// A `dbjoin1:` link from the Camera app. Holds it until the user has
+    /// unlocked (or set up this iPhone) and checked its code; never joins.
+    /// Other schemes are ignored, and so is every link while a join is in
+    /// flight; a malformed invite replaces any waiting one with an alert.
+    func handleIncomingURL(_ url: URL) {
+        guard url.scheme?.lowercased() == PairingLink.scheme, !isJoining else { return }
+        guard let payload = PairingLink.payload(from: url) else {
+            pairingLink = nil
+            alert = "That link isn't a Deadbolt pairing code. Make a new one on your Mac."
+            return
+        }
+        alert = nil
+        pairingLink = PairingLink(payload: payload)
+    }
+
+    /// Hands the waiting invite to the pairing screen once, leaving only the
+    /// sheet's identity behind.
+    func takePairingPayload() -> String? {
+        guard let link = pairingLink, !link.payload.isEmpty else { return nil }
+        pairingLink = PairingLink(payload: "", id: link.id)
+        return link.payload
+    }
+
+    /// Cancelled, finished or dismissed: forget that link (and only that
+    /// one, so a newer link that arrived meanwhile survives).
+    func endPairing(_ id: UUID? = nil) {
+        guard id == nil || pairingLink?.id == id else { return }
+        pairingLink = nil
     }
 
     // MARK: - Approvals

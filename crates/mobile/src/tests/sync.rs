@@ -1,8 +1,7 @@
 use std::path::Path;
 
 use deadbolt_core::v2::{
-    DeviceKeys, Frame, FrameKind, FraudProof, LogKind, PackCommitment, RecoverySecret,
-    sign_join_consent,
+    DeviceKeys, Frame, FraudProof, LogKind, PackCommitment, RecoverySecret, sign_join_consent,
 };
 use deadbolt_core::{Author, Error, Field, FieldType, Vault};
 use deadbolt_engine::store::set_json;
@@ -14,12 +13,8 @@ use p256::ecdsa::signature::Verifier;
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
-use super::{NOW, PASS, faulty_remote, field, mem_remote, test_session};
+use super::{NOW, PASS, faulty_remote, field, mem_remote, pair_vault_over_remote, test_session};
 use crate::MobileError;
-use crate::pair::{
-    INVITE_TTL_SECS, INVITE_VERSION, PairOffer, PairTransport, PairWelcome, QrInvite, fetch_join,
-    publish_offer, publish_welcome,
-};
 use crate::remote::load_anchor;
 use crate::session::VIEWER_BUNDLE_TTL_SECS;
 
@@ -416,85 +411,8 @@ fn anchor_persists_on_post_apply_error_and_push_error_and_removed_or_parked_bloc
 
     let phone_dir = tempfile::tempdir().unwrap();
     let phone = test_session(phone_dir.path(), "Sam's iPhone");
-    let invite = QrInvite::generate(
-        mac_vault.id(),
-        PairTransport::Remote {
-            config: cfg.clone(),
-        },
-        NOW,
-        INVITE_TTL_SECS,
-    )
-    .unwrap();
-    let offer = PairOffer {
-        v: INVITE_VERSION,
-        vault: mac_vault.id().to_string(),
-        vault_name: "shared".into(),
-        inviter: mac.id().to_string(),
-        inviter_name: "Work Mac".into(),
-        issued_unix: NOW,
-        expires_unix: NOW + INVITE_TTL_SECS,
-        member_frames: mac_vault
-            .frames()
-            .filter(|f| f.header().kind == FrameKind::Member)
-            .map(Frame::encode)
-            .collect(),
-    };
-    crate::remote::run_async(publish_offer(&faulty, &invite, &offer)).unwrap();
-
-    let faulty_bg = faulty.clone();
-    let invite_bg = invite.clone();
-    let cfg_bg = cfg.clone();
-    let (tx, rx) = std::sync::mpsc::channel();
-    let worker = std::thread::spawn(move || {
-        crate::remote::run_async(async move {
-            let j = loop {
-                if let Some(j) = fetch_join(&faulty_bg, &invite_bg).await? {
-                    break j;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-            };
-            let (dev, label, kem, net, consent) = j.parse()?;
-            mac_vault
-                .transact(
-                    |w| {
-                        w.add(&mac, dev, kem, consent)?;
-                        w.card(&mac, dev, net, &label)?;
-                        Ok::<_, Error>(())
-                    },
-                    |_, _| Ok(()),
-                )
-                .unwrap();
-            let all_frames: Vec<Frame> = mac_vault.frames().cloned().collect();
-            let plan = plan_push(
-                &mac_vault.id(),
-                Outbox {
-                    frames: all_frames,
-                    ..Outbox::default()
-                },
-            )
-            .unwrap();
-            push(&faulty_bg, &plan).await.unwrap();
-            let welcome = PairWelcome {
-                v: INVITE_VERSION,
-                vault: mac_vault.id().to_string(),
-                vault_name: "shared".into(),
-                inviter: mac.id().to_string(),
-                inviter_name: "Work Mac".into(),
-                frames: mac_vault.frames().map(Frame::encode).collect(),
-                proofs: Vec::new(),
-                base_pack: None,
-                remote: Some(cfg_bg),
-            };
-            publish_welcome(&faulty_bg, &invite_bg, &welcome).await?;
-            tx.send((mac_vault, mac, dev)).unwrap();
-            Ok(())
-        })
-    });
-    let joined = phone
-        .accept_qr_invite(invite.encode().unwrap().to_string(), NOW + 2)
-        .unwrap();
-    worker.join().unwrap().unwrap();
-    let (mut mac_vault, mac, phone_dev) = rx.recv().unwrap();
+    let joined = pair_vault_over_remote(&faulty, &cfg, &mac, &mut mac_vault, &phone, NOW + 2, true);
+    let phone_dev = deadbolt_core::DeviceId::from_hex(&phone.device_id().unwrap()).unwrap();
     let vid = mac_vault.id();
 
     // --- R2 Finding #2: Fault AFTER `apply_fetched` commits frames and BEFORE `save_proofs` completes! ---
@@ -718,84 +636,7 @@ fn self_rollback_is_truly_non_signing_even_with_checkpoint_due_tail_and_disputab
     let phone_dir = tempfile::tempdir().unwrap();
     let backup_dir = tempfile::tempdir().unwrap();
     let phone = test_session(phone_dir.path(), "Sam's iPhone");
-    let invite = QrInvite::generate(
-        mac_vault.id(),
-        PairTransport::Remote {
-            config: cfg.clone(),
-        },
-        NOW,
-        INVITE_TTL_SECS,
-    )
-    .unwrap();
-    let offer = PairOffer {
-        v: INVITE_VERSION,
-        vault: mac_vault.id().to_string(),
-        vault_name: "shared".into(),
-        inviter: mac.id().to_string(),
-        inviter_name: "Work Mac".into(),
-        issued_unix: NOW,
-        expires_unix: NOW + INVITE_TTL_SECS,
-        member_frames: mac_vault
-            .frames()
-            .filter(|f| f.header().kind == FrameKind::Member)
-            .map(Frame::encode)
-            .collect(),
-    };
-    crate::remote::run_async(publish_offer(&faulty, &invite, &offer)).unwrap();
-    let faulty_bg = faulty.clone();
-    let invite_bg = invite.clone();
-    let cfg_bg = cfg.clone();
-    let (tx, rx) = std::sync::mpsc::channel();
-    let worker = std::thread::spawn(move || {
-        crate::remote::run_async(async move {
-            let j = loop {
-                if let Some(j) = fetch_join(&faulty_bg, &invite_bg).await? {
-                    break j;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-            };
-            let (dev, label, kem, net, consent) = j.parse()?;
-            mac_vault
-                .transact(
-                    |w| {
-                        w.add(&mac, dev, kem, consent)?;
-                        w.card(&mac, dev, net, &label)?;
-                        Ok::<_, Error>(())
-                    },
-                    |_, _| Ok(()),
-                )
-                .unwrap();
-            let all: Vec<Frame> = mac_vault.frames().cloned().collect();
-            let plan = plan_push(
-                &mac_vault.id(),
-                Outbox {
-                    frames: all,
-                    ..Outbox::default()
-                },
-            )
-            .unwrap();
-            push(&faulty_bg, &plan).await.unwrap();
-            let welcome = PairWelcome {
-                v: INVITE_VERSION,
-                vault: mac_vault.id().to_string(),
-                vault_name: "shared".into(),
-                inviter: mac.id().to_string(),
-                inviter_name: "Work Mac".into(),
-                frames: mac_vault.frames().map(Frame::encode).collect(),
-                proofs: Vec::new(),
-                base_pack: None,
-                remote: Some(cfg_bg),
-            };
-            publish_welcome(&faulty_bg, &invite_bg, &welcome).await?;
-            tx.send((mac_vault, mac)).unwrap();
-            Ok(())
-        })
-    });
-    phone
-        .accept_qr_invite(invite.encode().unwrap().to_string(), NOW + 2)
-        .unwrap();
-    worker.join().unwrap().unwrap();
-    let (mut mac_vault, mac) = rx.recv().unwrap();
+    pair_vault_over_remote(&faulty, &cfg, &mac, &mut mac_vault, &phone, NOW + 2, true);
     let vid = mac_vault.id();
     let phone_id = deadbolt_core::DeviceId::from_hex(&phone.device_id().unwrap()).unwrap();
 
@@ -997,84 +838,7 @@ fn checkpoint_anti_withholding_gate_refuses_pack_when_prior_member_has_not_acked
 
     let phone_dir = tempfile::tempdir().unwrap();
     let phone = test_session(phone_dir.path(), "Sam's iPhone");
-    let invite = QrInvite::generate(
-        mac_vault.id(),
-        PairTransport::Remote {
-            config: cfg.clone(),
-        },
-        NOW,
-        INVITE_TTL_SECS,
-    )
-    .unwrap();
-    let offer = PairOffer {
-        v: INVITE_VERSION,
-        vault: mac_vault.id().to_string(),
-        vault_name: "team".into(),
-        inviter: mac.id().to_string(),
-        inviter_name: "Work Mac".into(),
-        issued_unix: NOW,
-        expires_unix: NOW + INVITE_TTL_SECS,
-        member_frames: mac_vault
-            .frames()
-            .filter(|f| f.header().kind == FrameKind::Member)
-            .map(Frame::encode)
-            .collect(),
-    };
-    crate::remote::run_async(publish_offer(&faulty, &invite, &offer)).unwrap();
-    let faulty_bg = faulty.clone();
-    let invite_bg = invite.clone();
-    let cfg_bg = cfg.clone();
-    let (tx, rx) = std::sync::mpsc::channel();
-    let worker = std::thread::spawn(move || {
-        crate::remote::run_async(async move {
-            let j = loop {
-                if let Some(j) = fetch_join(&faulty_bg, &invite_bg).await? {
-                    break j;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-            };
-            let (dev, label, kem, net, consent) = j.parse()?;
-            mac_vault
-                .transact(
-                    |w| {
-                        w.add(&mac, dev, kem, consent)?;
-                        w.card(&mac, dev, net, &label)?;
-                        Ok::<_, Error>(())
-                    },
-                    |_, _| Ok(()),
-                )
-                .unwrap();
-            let all: Vec<Frame> = mac_vault.frames().cloned().collect();
-            let plan = plan_push(
-                &mac_vault.id(),
-                Outbox {
-                    frames: all,
-                    ..Outbox::default()
-                },
-            )
-            .unwrap();
-            push(&faulty_bg, &plan).await.unwrap();
-            let welcome = PairWelcome {
-                v: INVITE_VERSION,
-                vault: mac_vault.id().to_string(),
-                vault_name: "team".into(),
-                inviter: mac.id().to_string(),
-                inviter_name: "Work Mac".into(),
-                frames: mac_vault.frames().map(Frame::encode).collect(),
-                proofs: Vec::new(),
-                base_pack: None,
-                remote: Some(cfg_bg),
-            };
-            publish_welcome(&faulty_bg, &invite_bg, &welcome).await?;
-            tx.send((mac_vault, mac)).unwrap();
-            Ok(())
-        })
-    });
-    phone
-        .accept_qr_invite(invite.encode().unwrap().to_string(), NOW + 2)
-        .unwrap();
-    worker.join().unwrap().unwrap();
-    let (mut mac_vault, mac) = rx.recv().unwrap();
+    pair_vault_over_remote(&faulty, &cfg, &mac, &mut mac_vault, &phone, NOW + 2, true);
     assert!(
         phone
             .sync_and_repack(None, NOW + 5)
