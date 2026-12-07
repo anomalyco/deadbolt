@@ -12,6 +12,8 @@ final class PrivacyCurtain {
 
     private var windows: [ObjectIdentifier: UIWindow] = [:]
     private var observers: [NSObjectProtocol] = []
+    /// Until when activating leaves the curtain up (`AutoLock.now()`'s clock).
+    private var heldUntil: TimeInterval = 0
 
     func install() {
         guard observers.isEmpty else { return }
@@ -41,8 +43,25 @@ final class PrivacyCurtain {
         window.layoutIfNeeded()
     }
 
+    /// Keeps the curtain up for `seconds` past the next activation: an
+    /// auto-lock on the way back drops the unlocked screen and its sheets,
+    /// and this covers them while they go.
+    func hold(for seconds: TimeInterval) {
+        heldUntil = max(heldUntil, AutoLock.now() + seconds)
+    }
+
     private func uncover(_ scene: UIWindowScene) {
         guard let window = windows[ObjectIdentifier(scene)] else { return }
+        let wait = heldUntil - AutoLock.now()
+        if wait > 0 {
+            Task { [weak scene] in
+                try? await Task.sleep(for: .seconds(wait))
+                // Deactivated again meanwhile (a Face ID prompt): stay covered.
+                guard let scene, scene.activationState == .foregroundActive else { return }
+                self.uncover(scene)
+            }
+            return
+        }
         window.isHidden = true
         window.isUserInteractionEnabled = false
     }

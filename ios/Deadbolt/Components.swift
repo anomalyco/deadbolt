@@ -1,3 +1,4 @@
+import LocalAuthentication
 import SwiftUI
 
 extension Font {
@@ -90,6 +91,80 @@ struct SecondaryButtonStyle: ButtonStyle {
                 in: RoundedRectangle(cornerRadius: 12, style: .continuous)
             )
             .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
+    }
+}
+
+/// A button label that keeps its size while busy: the title stays laid
+/// out, hidden, under a spinner, so the button never jumps.
+struct BusyLabel<Title: View>: View {
+    let busy: Bool
+    var busyAccessibilityLabel: String?
+    @ViewBuilder let title: () -> Title
+
+    var body: some View {
+        title()
+            .opacity(busy ? 0 : 1)
+            .accessibilityHidden(busy)
+            .overlay {
+                if busy { ProgressView().accessibilityLabel(busyAccessibilityLabel ?? "Working") }
+            }
+    }
+}
+
+extension BusyLabel where Title == Text {
+    init(_ title: String, busy: Bool, busyAccessibilityLabel: String? = nil) {
+        self.init(busy: busy, busyAccessibilityLabel: busyAccessibilityLabel) { Text(title) }
+    }
+}
+
+/// A checkbox for a choice a form applies when it's submitted (an instant
+/// change uses a `Toggle` instead). VoiceOver reads it as a switch.
+struct CheckboxRow: View {
+    let title: String
+    var detail: String?
+    var symbol: String?
+    @Binding var isOn: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Button { isOn.toggle() } label: {
+            HStack(alignment: detail == nil ? .center : .top, spacing: 12) {
+                Image(systemName: isOn ? "checkmark.square.fill" : "square")
+                    .font(.system(size: 20, weight: .regular))
+                    .foregroundStyle(isOn ? Theme.accent : Color.secondary)
+                    .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
+                    .animation(reduceMotion ? nil : .snappy(duration: 0.18), value: isOn)
+                    .frame(width: 24, height: 24)
+                VStack(alignment: .leading, spacing: 2) {
+                    if let symbol {
+                        Label(title, systemImage: symbol).font(.body)
+                    } else {
+                        Text(title).font(.body)
+                    }
+                    if let detail {
+                        Text(detail)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .foregroundStyle(.primary)
+                Spacer(minLength: 0)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityRepresentation { Toggle(title, isOn: $isOn) }
+    }
+}
+
+/// What this iPhone's biometrics are called, for the Face ID offers: Touch ID
+/// on a Home-button iPhone, Face ID otherwise.
+enum BiometryName {
+    @MainActor static var current: (name: String, symbol: String) {
+        let context = LAContext()
+        _ = context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
+        return context.biometryType == .touchID ? ("Touch ID", "touchid") : ("Face ID", "faceid")
     }
 }
 

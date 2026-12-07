@@ -1,9 +1,17 @@
 import Foundation
 import Observation
+import SwiftUI
 import UIKit
 
 enum AppPhase: Equatable {
     case starting, welcome, locked, unlocked
+}
+
+/// How a Face ID change ended: done, the prompt was cancelled, or an error
+/// to show where the change was asked for.
+enum FaceIDChange: Equatable {
+    case done, cancelled
+    case failed(String)
 }
 
 struct Toast: Identifiable, Equatable {
@@ -41,6 +49,8 @@ final class AppModel {
     private(set) var syncStatus: SyncStatus?
     private(set) var isSyncing = false
     private(set) var biometricEnrolled = false
+    /// How long the app may sit in the background, unlocked (Settings › Security).
+    private(set) var autoLock: AutoLockTimeout
     /// Bumped after every edit so lists reload.
     private(set) var revision = 0
     var toast: Toast?
@@ -71,11 +81,31 @@ final class AppModel {
     private var pendingVaults: Set<String>? = []
     private var pendingRemote = false
     private var isActive = true
+    /// Back from the background since the last active phase: sync once.
     private var wasInBackground = false
+    /// Backgrounded and not yet checked against `autoLock` on the way back.
+    private var foregroundCheckPending = false
+    /// When the app went to the background, on `AutoLock.now()`'s clock.
+    private var backgroundedAt: TimeInterval?
+    /// Keeps the app running briefly in the background (iOS allows about
+    /// 30 seconds), so an iPhone lock's protected-data notification, posted
+    /// about 10 seconds after the screen locks, still reaches `lock()`.
+    private var lockWatch: BackgroundTask?
+    let preferences: SecurityPreferences
+    /// `AutoLock.now`, or a test's clock.
+    private let clock: @Sendable () -> TimeInterval
+    private var observers: [NSObjectProtocol] = []
 
-    init(dataDir: URL? = nil) {
+    init(
+        dataDir: URL? = nil, preferences: SecurityPreferences = .standard,
+        clock: @escaping @Sendable () -> TimeInterval = AutoLock.now
+    ) {
         self.dataDir = dataDir ?? (try? AppGroup.dataDirectory())
+        self.preferences = preferences
+        self.clock = clock
+        autoLock = preferences.autoLock
         start()
+        observeLifecycle()
     }
 
     var dataPath: String { dataDir?.path(percentEncoded: false) ?? "" }
@@ -131,13 +161,16 @@ final class AppModel {
 
     // MARK: - Setup, unlock and lock
 
-    func createDevice(passphrase: String, deviceName: String) async -> Bool {
+    /// Sets up this iPhone, then turns on Face ID first when `enableFaceID`.
+    /// Cancelling that prompt still finishes setup, on the passphrase alone.
+    func createDevice(passphrase: String, deviceName: String, enableFaceID: Bool = false) async -> Bool {
         let dir = dataPath
         do {
             let session = try await Self.background {
                 try MobileSession.setup(dataDir: dir, passphrase: passphrase, deviceName: deviceName)
             }
-            await didUnlock(session)
+            preferences.faceIDOptedOut = !enableFaceID
+            await didUnlock(session, enrollFaceID: enableFaceID)
             return true
         } catch {
             report(error)
@@ -145,13 +178,16 @@ final class AppModel {
         }
     }
 
-    func unlock(passphrase: String) async -> Bool {
+    /// `offerFaceID` is the unlock screen's "Turn on Face ID" box, or nil
+    /// when it wasn't shown. Unchecking it opts out of the offer.
+    func unlock(passphrase: String, offerFaceID: Bool? = nil) async -> Bool {
         let dir = dataPath
         do {
             let session = try await Self.background {
                 try MobileSession.unlockPassphrase(dataDir: dir, passphrase: passphrase)
             }
-            await didUnlock(session)
+            if offerFaceID == false { preferences.faceIDOptedOut = true }
+            await didUnlock(session, enrollFaceID: offerFaceID == true)
             return true
         } catch {
             report(error)
@@ -172,9 +208,9 @@ final class AppModel {
         } catch Biometrics.Failure.cancelled {
             return
         } catch MobileError.InvalidBiometric {
-            forgetFaceID(reason: "Face ID changed on this iPhone. Unlock with your passphrase, then turn Face ID back on in Settings.")
+            forgetFaceID(reason: "Face ID changed on this iPhone. Unlock with your passphrase to turn Face ID back on.")
         } catch let error as KeychainError where error.status == errSecItemNotFound {
-            forgetFaceID(reason: "Face ID changed on this iPhone. Unlock with your passphrase, then turn Face ID back on in Settings.")
+            forgetFaceID(reason: "Face ID changed on this iPhone. Unlock with your passphrase to turn Face ID back on.")
         } catch {
             report(error)
         }
@@ -187,7 +223,11 @@ final class AppModel {
         alert = reason
     }
 
-    func setFaceID(_ enabled: Bool) async {
+    /// Turns Face ID unlock on (after a fresh Face ID check) or off. Turning
+    /// it off opts out of the unlock screen's offer; turning it on opts back in.
+    @discardableResult
+    func setFaceID(_ enabled: Bool) async -> FaceIDChange {
+        defer { refreshBiometricState() }
         do {
             if enabled {
                 let context = try await Biometrics.verify(reason: "Turn on Face ID unlock")
@@ -198,17 +238,35 @@ final class AppModel {
                 _ = try await run { try $0.clearBiometric() }
                 try KeychainStore.delete(account: KeychainStore.Account.biometricKey)
             }
+            preferences.faceIDOptedOut = !enabled
+            return .done
         } catch Biometrics.Failure.cancelled {
+            return .cancelled
         } catch {
-            report(error)
+            return .failed(ErrorText.describe(error))
         }
-        refreshBiometricState()
+    }
+
+    func setAutoLock(_ timeout: AutoLockTimeout) {
+        autoLock = timeout
+        preferences.autoLock = timeout
     }
 
     /// Lists vaults before showing them, so the root view never flashes the
     /// wrong screen (or swaps one out from under a sheet).
-    private func didUnlock(_ session: MobileSession) async {
+    /// With `enrollFaceID`, Face ID is turned on before the unlocked screen
+    /// shows. Cancelling opts out of the offer; an error is reported once
+    /// unlocked, since the screen that asked is gone by then.
+    private func didUnlock(_ session: MobileSession, enrollFaceID: Bool = false) async {
         self.session = session
+        if enrollFaceID {
+            switch await setFaceID(true) {
+            case .done: break
+            case .cancelled: preferences.faceIDOptedOut = true
+            case let .failed(message): alert = message
+            }
+            guard self.session === session else { return }
+        }
         await reloadVaults()
         guard self.session === session else { return }
         phase = .unlocked
@@ -218,15 +276,28 @@ final class AppModel {
 
     /// Drops the session and zeroizes its keys in Rust inside a UIKit
     /// background task, so the wipe finishes even if iOS suspends the app.
-    func lock() {
-        pairingLink = nil
-        isJoining = false
-        guard let session else { return }
+    /// Not `animated` (every automatic lock), the unlocked screen and its
+    /// sheets go at once instead of fading or sliding away on screen.
+    func lock(animated: Bool = true) {
+        backgroundedAt = nil
+        var transaction = Transaction()
+        transaction.disablesAnimations = !animated
+        guard let session else {
+            withTransaction(transaction) {
+                pairingLink = nil
+                isJoining = false
+            }
+            return
+        }
         self.session = nil
-        phase = .locked
-        vaults = []
-        vaultsLoaded = false
-        approvals = []
+        withTransaction(transaction) {
+            pairingLink = nil
+            isJoining = false
+            phase = .locked
+            vaults = []
+            vaultsLoaded = false
+            approvals = []
+        }
         stopPolling()
         refreshTask?.cancel()
         pendingVaults = []
@@ -236,26 +307,88 @@ final class AppModel {
             defer { task.end() }
             await Task.detached(priority: .high) { session.lock() }.value
         }
+        endLockWatch()
     }
 
-    // MARK: - Scene phase
+    // MARK: - Scene phase and auto-lock
 
-    /// Inactive (app switcher, Face ID sheet, Control Center) pauses polling;
-    /// background locks. Coming back from the background syncs once.
+    /// Inactive (app switcher, Face ID sheet, Control Center) pauses polling.
+    /// Background starts the auto-lock clock (or locks, for Immediately);
+    /// coming back checks it before anything unlocked runs, then syncs once.
     func scenePhaseChanged(active: Bool, background: Bool) {
         isActive = active
         if active {
             defer { wasInBackground = false }
+            willEnterForeground()
             guard session != nil else { return }
             startPolling()
             if wasInBackground { scheduleAutofillRefresh(syncRemote: true) }
         } else {
             stopPolling()
-            if background {
-                wasInBackground = true
-                lock()
-            }
+            // UIKit's notification normally got here first; this is the backstop.
+            if background, UIApplication.shared.applicationState == .background { didEnterBackground() }
         }
+    }
+
+    /// UIKit's lifecycle notifications arrive synchronously, ahead of
+    /// SwiftUI's scene phase: the clock starts the moment the app leaves,
+    /// and an expired lock lands before the privacy curtain lifts.
+    private func observeLifecycle() {
+        let center = NotificationCenter.default
+        let events: [(Notification.Name, @MainActor @Sendable (AppModel) -> Void)] = [
+            (UIApplication.didEnterBackgroundNotification, { $0.didEnterBackground() }),
+            (UIApplication.willEnterForegroundNotification, { $0.willEnterForeground() }),
+            // The iPhone itself locked: never hold unwrapped keys behind its lock screen.
+            (UIApplication.protectedDataWillBecomeUnavailableNotification, { $0.lock(animated: false) }),
+            (UIApplication.willTerminateNotification, { $0.lock(animated: false) }),
+        ]
+        for (name, action) in events {
+            // UIKit posts these on the main thread; a nil queue runs the block
+            // synchronously, before the post returns.
+            observers.append(center.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    action(self)
+                }
+            })
+        }
+    }
+
+    /// Starts the auto-lock clock once per trip to the background, or locks
+    /// at once for Immediately. Polling has already stopped.
+    func didEnterBackground() {
+        stopPolling()
+        wasInBackground = true
+        guard !foregroundCheckPending else { return }
+        foregroundCheckPending = true
+        backgroundedAt = clock()
+        if autoLock == .immediately {
+            lock(animated: false)
+        } else if session != nil, lockWatch == nil {
+            lockWatch = BackgroundTask(name: "Watch for iPhone lock")
+        }
+    }
+
+    private func endLockWatch() {
+        lockWatch?.end()
+        lockWatch = nil
+    }
+
+    /// Locks when the app was away at least `autoLock`, before the unlocked
+    /// screen, its polling or a waiting pairing invite can be used. The
+    /// privacy curtain stays up a moment longer so nothing shows while the
+    /// unlocked screen and its sheets go. Runs once per trip.
+    func willEnterForeground() {
+        guard foregroundCheckPending else { return }
+        foregroundCheckPending = false
+        endLockWatch()
+        let since = backgroundedAt
+        backgroundedAt = nil
+        guard session != nil,
+              AutoLock.shouldLockOnForeground(backgroundedAt: since, nowUptime: clock(), timeout: autoLock)
+        else { return }
+        PrivacyCurtain.shared.hold(for: 0.45)
+        lock(animated: false)
     }
 
     // MARK: - Vaults
@@ -318,6 +451,8 @@ final class AppModel {
     /// Other schemes are ignored, and so is every link while a join is in
     /// flight; a malformed invite replaces any waiting one with an alert.
     func handleIncomingURL(_ url: URL) {
+        // Settle the auto-lock first: an expired lock must not wipe this link.
+        willEnterForeground()
         guard url.scheme?.lowercased() == PairingLink.scheme, !isJoining else { return }
         guard let payload = PairingLink.payload(from: url) else {
             pairingLink = nil

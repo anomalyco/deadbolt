@@ -263,7 +263,7 @@ final class PairingTests: XCTestCase {
     }
 
     /// A synthetic invite in Rust's wire shape; its key is all zeros.
-    private static func invite(mode: String) -> String {
+    static func invite(mode: String) -> String {
         let json = #"{"v":2,"vault":"\#(String(repeating: "ab", count: 32))","id":"\#(String(repeating: "cd", count: 16))","key":"\#(String(repeating: "A", count: 43))","exp":1,"t":{"mode":"\#(mode)","url":"http://192.168.1.20:8080/"}}"#
         let base64 = Data(json.utf8).base64EncodedString()
             .replacingOccurrences(of: "+", with: "-")

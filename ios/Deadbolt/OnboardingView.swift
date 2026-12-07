@@ -53,13 +53,16 @@ struct OnboardingView: View {
 }
 
 /// The device passphrase: Argon2id-wraps this iPhone's keys. Face ID can
-/// stand in for it later, but it is the root.
+/// stand in for it (offered here, checked), but it is the root.
 struct CreatePassphraseView: View {
     @Environment(AppModel.self) private var model
     @State private var deviceName = UIDevice.current.name
     @State private var passphrase = ""
     @State private var confirm = ""
     @State private var busy = false
+    @State private var faceIDAvailable = false
+    @State private var enableFaceID = true
+    @State private var biometry = (name: "Face ID", symbol: "faceid")
     /// Rust's strength check, run once per edit rather than on every render.
     @State private var check: MobilePassphraseCheck?
 
@@ -84,14 +87,21 @@ struct CreatePassphraseView: View {
                     SecretField(title: "Confirm passphrase", text: $confirm, purpose: .newPassphrase) { submit() }
                     strength
                 }
+                if faceIDAvailable {
+                    CheckboxRow(
+                        title: "Unlock with \(biometry.name)",
+                        detail: "Your passphrase still works, and Settings can turn this off.",
+                        symbol: biometry.symbol,
+                        isOn: $enableFaceID
+                    )
+                    .padding(14)
+                    .cardSurface()
+                    .disabled(busy)
+                }
                 Button {
                     submit()
                 } label: {
-                    if busy {
-                        HStack(spacing: 10) { ProgressView(); Text("Deriving your key…") }
-                    } else {
-                        Text("Continue")
-                    }
+                    BusyLabel("Continue", busy: busy, busyAccessibilityLabel: "Deriving your key")
                 }
                 .buttonStyle(PrimaryButtonStyle())
                 .disabled(!ready || busy)
@@ -104,6 +114,10 @@ struct CreatePassphraseView: View {
         .interactiveDismissDisabled(busy)
         .onChange(of: passphrase) { _, typed in
             check = typed.isEmpty ? nil : mobileCheckPassphraseStrength(passphrase: typed)
+        }
+        .onAppear {
+            faceIDAvailable = Biometrics.available()
+            biometry = BiometryName.current
         }
     }
 
@@ -130,7 +144,8 @@ struct CreatePassphraseView: View {
         busy = true
         Task {
             let name = deviceName.trimmingCharacters(in: .whitespaces)
-            if await model.createDevice(passphrase: passphrase, deviceName: name) {
+            let faceID = faceIDAvailable && enableFaceID
+            if await model.createDevice(passphrase: passphrase, deviceName: name, enableFaceID: faceID) {
                 passphrase = ""
                 confirm = ""
             }
@@ -143,7 +158,11 @@ struct CreatePassphraseView: View {
 /// recovered with its 24 words.
 struct AddVaultView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var isFirstVault = false
+    /// Checked on appear and on each return to the foreground, not per render.
+    @State private var faceIDAvailable = false
 
     var body: some View {
         ScrollView {
@@ -165,11 +184,19 @@ struct AddVaultView: View {
                     ChoiceRow(symbol: "lifepreserver", title: "Recover a vault",
                               detail: "Lost every device? Use the 24 words and the vault's remote storage.")
                 }
+                if isFirstVault, FaceIDOffer.shows(available: faceIDAvailable, enrolled: model.biometricEnrolled) {
+                    FaceIDOfferRow()
+                        .padding(.top, 14)
+                        .transition(.opacity)
+                }
             }
             .buttonStyle(.plain)
             .padding(24)
+            .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: model.biometricEnrolled)
         }
         .background(Theme.background)
+        .onAppear { faceIDAvailable = Biometrics.available() }
+        .onChange(of: scenePhase) { _, phase in if phase == .active { faceIDAvailable = Biometrics.available() } }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if isFirstVault {
@@ -177,6 +204,63 @@ struct AddVaultView: View {
                     Button("Lock") { model.lock() }
                 }
             }
+        }
+    }
+}
+
+/// Before the first vault (and before Settings exists): one tap turns on Face
+/// ID unlock. `AddVaultView` hides it once it's on; errors stay inline.
+private struct FaceIDOfferRow: View {
+    @Environment(AppModel.self) private var model
+    @State private var biometry = (name: "Face ID", symbol: "faceid")
+    @State private var busy = false
+    @State private var error: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Button { enable() } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: biometry.symbol)
+                        .font(.system(size: 17, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 28)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Turn on \(biometry.name)").font(.subheadline.weight(.semibold))
+                        Text("Unlock Deadbolt without typing your passphrase.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
+                    BusyLabel(busy: busy, busyAccessibilityLabel: "Turning on \(biometry.name)") {
+                        Text("Turn On").font(.subheadline.weight(.medium)).foregroundStyle(Theme.accent)
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .overlay(
+                RoundedRectangle(cornerRadius: Theme.cornerRadius, style: .continuous)
+                    .strokeBorder(Theme.hairline, lineWidth: 1)
+            )
+            .disabled(busy)
+            if let error { InlineError(message: error) }
+        }
+        .onAppear { biometry = BiometryName.current }
+    }
+
+    private func enable() {
+        guard !busy else { return }
+        busy = true
+        error = nil
+        Task {
+            switch await model.setFaceID(true) {
+            case .done: model.show("\(biometry.name) is on", symbol: biometry.symbol)
+            case .cancelled: break
+            case let .failed(message): error = message
+            }
+            busy = false
         }
     }
 }
