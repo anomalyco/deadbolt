@@ -1,3 +1,4 @@
+import LocalAuthentication
 import UIKit
 import XCTest
 @testable import Deadbolt
@@ -42,14 +43,14 @@ final class AutoLockTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(AutoLockTimeout.self, from: encoded), .fiveMinutes)
     }
 
-    func testFooterSaysWhatEachChoiceDoes() {
+    func testFooterSaysWhatEachChoiceDoesWithoutOverpromising() {
         XCTAssertEqual(
-            AutoLockTimeout.immediately.footer,
-            "Locks whenever Deadbolt leaves the screen or this iPhone locks. Approving a request always asks for Face ID."
+            AutoLockTimeout.immediately.footer(biometry: "Face ID"),
+            "Locks whenever Deadbolt leaves the screen. Approving a request always asks for Face ID."
         )
         XCTAssertEqual(
-            AutoLockTimeout.fiveMinutes.footer,
-            "Stays unlocked for 5 minutes while you switch apps on an unlocked iPhone. Locks immediately when this iPhone locks. Approving a request always asks for Face ID."
+            AutoLockTimeout.fiveMinutes.footer(biometry: "Touch ID"),
+            "Stays unlocked for 5 minutes while you switch apps. Locks right away if this iPhone locks while Deadbolt is open or within about 30 seconds of leaving it; otherwise once 5 minutes has passed when you return. Approving a request always asks for Touch ID."
         )
     }
 
@@ -71,7 +72,7 @@ final class AutoLockTests: XCTestCase {
     // MARK: Deadline
 
     func testForegroundLocksOnceTheTimeoutHasPassed() {
-        func locks(_ at: TimeInterval?, _ now: TimeInterval, _ timeout: AutoLockTimeout = .oneMinute) -> Bool {
+        func locks(_ at: TimeInterval?, _ now: TimeInterval?, _ timeout: AutoLockTimeout = .oneMinute) -> Bool {
             AutoLock.shouldLockOnForeground(backgroundedAt: at, nowUptime: now, timeout: timeout)
         }
         XCTAssertTrue(locks(100, 100, .immediately), "Immediately always locks")
@@ -82,12 +83,18 @@ final class AutoLockTests: XCTestCase {
         XCTAssertTrue(locks(100, 1_000, .fifteenMinutes))
         XCTAssertTrue(locks(nil, 100), "a missing timestamp fails closed")
         XCTAssertTrue(locks(5_000, 20), "a clock that went backwards (a reboot) fails closed")
+        XCTAssertTrue(locks(100, nil), "an unreadable clock now fails closed")
+        XCTAssertTrue(locks(100, 0), "a zero reading fails closed")
+        XCTAssertTrue(locks(100, -5))
+        XCTAssertTrue(locks(0, 30), "a zero timestamp fails closed")
+        XCTAssertTrue(locks(-10, 30))
+        XCTAssertTrue(locks(nil, nil, .fifteenMinutes))
     }
 
-    func testMonotonicClockMovesForward() {
-        let first = AutoLock.now()
+    func testMonotonicClockMovesForward() throws {
+        let first = try XCTUnwrap(AutoLock.now())
         XCTAssertGreaterThan(first, 0)
-        XCTAssertGreaterThanOrEqual(AutoLock.now(), first)
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(AutoLock.now()), first)
     }
 
     // MARK: Face ID offer
@@ -102,7 +109,38 @@ final class AutoLockTests: XCTestCase {
         XCTAssertFalse(FaceIDOffer.shows(available: false, enrolled: false))
     }
 
+    func testOnlyTheUsersOwnCancelOptsOut() {
+        XCTAssertTrue(FaceIDOffer.optsOut(after: .cancelled))
+        XCTAssertFalse(FaceIDOffer.optsOut(after: .interrupted), "a call or the app leaving isn't a choice")
+        XCTAssertFalse(FaceIDOffer.optsOut(after: .failed("Keychain save failed")))
+        XCTAssertFalse(FaceIDOffer.optsOut(after: .done))
+    }
+
+    func testBiometricCancelsAreToldApart() {
+        XCTAssertEqual(Biometrics.failure(code: .userCancel, message: nil), .cancelled)
+        XCTAssertEqual(Biometrics.failure(code: .systemCancel, message: nil), .interrupted)
+        XCTAssertEqual(Biometrics.failure(code: .appCancel, message: nil), .interrupted)
+        XCTAssertEqual(Biometrics.failure(code: .authenticationFailed, message: "No match."), .failed("No match."))
+        XCTAssertEqual(Biometrics.failure(code: nil, message: nil), .failed("\(Biometrics.label) failed."))
+        XCTAssertTrue(["Face ID", "Touch ID"].contains(Biometrics.label))
+        XCTAssertTrue(["faceid", "touchid"].contains(Biometrics.symbol))
+    }
+
     // MARK: The model's lifecycle
+
+    @MainActor
+    func testSetupWithoutBiometricsOptsNothingOut() async {
+        let prefs = SecurityPreferences(defaults: defaults)
+        let model = AppModel(dataDir: dir, preferences: prefs, clock: { 1_000 })
+        XCTAssertEqual(model.phase, .welcome)
+        let created = await model.createDevice(passphrase: "correct horse battery staple setup", deviceName: "Test iPhone", enableFaceID: nil)
+        XCTAssertTrue(created)
+        XCTAssertEqual(model.phase, .unlocked)
+        XCTAssertFalse(prefs.faceIDOptedOut, "no offer shown: the unlock screen may still offer it checked")
+        XCTAssertFalse(model.biometricEnrolled)
+        model.lock()
+        XCTAssertEqual(model.phase, .locked)
+    }
 
     @MainActor
     func testBackgroundKeepsTheSessionUntilTheTimeoutAndAPhoneLockLocksAtOnce() async throws {

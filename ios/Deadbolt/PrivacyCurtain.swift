@@ -12,8 +12,11 @@ final class PrivacyCurtain {
 
     private var windows: [ObjectIdentifier: UIWindow] = [:]
     private var observers: [NSObjectProtocol] = []
-    /// Until when activating leaves the curtain up (`AutoLock.now()`'s clock).
-    private var heldUntil: TimeInterval = 0
+    /// Until when activating leaves the curtain up.
+    private var heldUntil: ContinuousClock.Instant?
+    /// A held curtain's pending uncover, per scene: replaced or cancelled by
+    /// every cover, uncover and disconnect, so two never race.
+    private var uncoverTasks: [ObjectIdentifier: Task<Void, Never>] = [:]
 
     func install() {
         guard observers.isEmpty else { return }
@@ -21,7 +24,9 @@ final class PrivacyCurtain {
         observe(UIScene.didEnterBackgroundNotification) { $0.cover($1) }
         observe(UIScene.didActivateNotification) { $0.uncover($1) }
         observe(UIScene.didDisconnectNotification) { curtain, scene in
-            curtain.windows[ObjectIdentifier(scene)] = nil
+            let id = ObjectIdentifier(scene)
+            curtain.uncoverTasks.removeValue(forKey: id)?.cancel()
+            curtain.windows[id] = nil
         }
     }
 
@@ -37,6 +42,7 @@ final class PrivacyCurtain {
     }
 
     private func cover(_ scene: UIWindowScene) {
+        uncoverTasks.removeValue(forKey: ObjectIdentifier(scene))?.cancel()
         let window = windows[ObjectIdentifier(scene)] ?? makeWindow(for: scene)
         window.isUserInteractionEnabled = true
         window.isHidden = false
@@ -47,21 +53,26 @@ final class PrivacyCurtain {
     /// auto-lock on the way back drops the unlocked screen and its sheets,
     /// and this covers them while they go.
     func hold(for seconds: TimeInterval) {
-        heldUntil = max(heldUntil, AutoLock.now() + seconds)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(seconds))
+        heldUntil = max(heldUntil ?? deadline, deadline)
     }
 
     private func uncover(_ scene: UIWindowScene) {
-        guard let window = windows[ObjectIdentifier(scene)] else { return }
-        let wait = heldUntil - AutoLock.now()
-        if wait > 0 {
-            Task { [weak scene] in
-                try? await Task.sleep(for: .seconds(wait))
-                // Deactivated again meanwhile (a Face ID prompt): stay covered.
-                guard let scene, scene.activationState == .foregroundActive else { return }
+        let id = ObjectIdentifier(scene)
+        uncoverTasks.removeValue(forKey: id)?.cancel()
+        guard let window = windows[id] else { return }
+        if let deadline = heldUntil, deadline > .now {
+            uncoverTasks[id] = Task { [weak self, weak scene] in
+                try? await Task.sleep(until: deadline, clock: .continuous)
+                // Covered again meanwhile (a Face ID prompt): that cover won.
+                guard !Task.isCancelled, let self, let scene else { return }
+                self.uncoverTasks[id] = nil
+                guard scene.activationState == .foregroundActive else { return }
                 self.uncover(scene)
             }
             return
         }
+        heldUntil = nil
         window.isHidden = true
         window.isUserInteractionEnabled = false
     }

@@ -14,7 +14,6 @@ struct UnlockView: View {
     /// Checked when the view appears and on each return to the foreground.
     @State private var faceIDAvailable = false
     @State private var offerFaceID = false
-    @State private var biometryName = "Face ID"
 
     private var showsOffer: Bool {
         FaceIDOffer.shows(available: faceIDAvailable, enrolled: model.biometricEnrolled)
@@ -39,7 +38,7 @@ struct UnlockView: View {
                     Button {
                         faceID()
                     } label: {
-                        Label("Unlock with Face ID", systemImage: "faceid")
+                        Label("Unlock with \(Biometrics.label)", systemImage: Biometrics.symbol)
                     }
                     .buttonStyle(PrimaryButtonStyle())
                     .disabled(busy)
@@ -49,7 +48,7 @@ struct UnlockView: View {
                 } else {
                     SecretField(title: "Device passphrase", text: $passphrase) { submit() }
                     if showsOffer {
-                        CheckboxRow(title: "Turn on \(biometryName)", isOn: $offerFaceID)
+                        CheckboxRow(title: "Turn on \(Biometrics.label)", isOn: $offerFaceID)
                             .padding(.horizontal, 4)
                             .padding(.vertical, 2)
                             .disabled(busy)
@@ -62,7 +61,7 @@ struct UnlockView: View {
                     .buttonStyle(PrimaryButtonStyle())
                     .disabled(passphrase.isEmpty || busy)
                     if model.biometricEnrolled {
-                        Button("Use Face ID") { usePassphrase = false; faceID() }
+                        Button("Use \(Biometrics.label)") { usePassphrase = false; faceID() }
                             .font(.subheadline.weight(.medium))
                             .padding(.top, 4)
                     }
@@ -72,22 +71,33 @@ struct UnlockView: View {
         .padding(24)
         .onAppear {
             faceIDAvailable = Biometrics.available()
-            biometryName = BiometryName.current.name
-            offerFaceID = FaceIDOffer.defaultOffer(
-                available: faceIDAvailable, enrolled: model.biometricEnrolled, optedOut: model.preferences.faceIDOptedOut
-            )
+            refreshOffer()
         }
+        // Face ID forgotten (biometry changed) or turned off: offer it afresh.
+        .onChange(of: model.biometricEnrolled) { refreshOffer() }
         .task(id: scenePhase) {
             guard scenePhase == .active, model.biometricEnrolled, !usePassphrase, !triedFaceID else { return }
             triedFaceID = true
             faceID()
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { faceIDAvailable = Biometrics.available() }
+            if phase == .active {
+                // Only a newly shown offer resets the box, so an explicit
+                // uncheck survives a trip through Control Center.
+                let wasShown = showsOffer
+                faceIDAvailable = Biometrics.available()
+                if !wasShown, showsOffer { refreshOffer() }
+            }
             guard phase == .background else { return }
             passphrase = ""
             triedFaceID = false
         }
+    }
+
+    private func refreshOffer() {
+        offerFaceID = FaceIDOffer.defaultOffer(
+            available: faceIDAvailable, enrolled: model.biometricEnrolled, optedOut: model.preferences.faceIDOptedOut
+        )
     }
 
     private func faceID() {

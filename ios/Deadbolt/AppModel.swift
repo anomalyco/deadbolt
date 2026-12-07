@@ -7,10 +7,11 @@ enum AppPhase: Equatable {
     case starting, welcome, locked, unlocked
 }
 
-/// How a Face ID change ended: done, the prompt was cancelled, or an error
-/// to show where the change was asked for.
+/// How a Face ID change ended: done, the user cancelled the prompt, iOS
+/// interrupted it (a call, the app leaving), or an error to show where the
+/// change was asked for.
 enum FaceIDChange: Equatable {
-    case done, cancelled
+    case done, cancelled, interrupted
     case failed(String)
 }
 
@@ -87,18 +88,25 @@ final class AppModel {
     private var foregroundCheckPending = false
     /// When the app went to the background, on `AutoLock.now()`'s clock.
     private var backgroundedAt: TimeInterval?
+    /// Bumped by every lock (and so by Immediately and the iPhone locking):
+    /// a passphrase or Face ID unlock whose KDF straddled one is discarded.
+    private var lockEpoch: UInt64 = 0
+    /// An automatic lock happened off screen: hold the curtain on return so
+    /// the unlocked screen's teardown never shows.
+    private var holdCurtainOnForeground = false
     /// Keeps the app running briefly in the background (iOS allows about
     /// 30 seconds), so an iPhone lock's protected-data notification, posted
     /// about 10 seconds after the screen locks, still reaches `lock()`.
     private var lockWatch: BackgroundTask?
     let preferences: SecurityPreferences
     /// `AutoLock.now`, or a test's clock.
-    private let clock: @Sendable () -> TimeInterval
-    private var observers: [NSObjectProtocol] = []
+    private let clock: @Sendable () -> TimeInterval?
+    /// Removed in `deinit`, which runs off the main actor.
+    @ObservationIgnored nonisolated(unsafe) private var observers: [NSObjectProtocol] = []
 
     init(
         dataDir: URL? = nil, preferences: SecurityPreferences = .standard,
-        clock: @escaping @Sendable () -> TimeInterval = AutoLock.now
+        clock: @escaping @Sendable () -> TimeInterval? = AutoLock.now
     ) {
         self.dataDir = dataDir ?? (try? AppGroup.dataDirectory())
         self.preferences = preferences
@@ -106,6 +114,11 @@ final class AppModel {
         autoLock = preferences.autoLock
         start()
         observeLifecycle()
+    }
+
+    /// Releasing `lockWatch` ends its background task (`BackgroundTask.deinit`).
+    deinit {
+        observers.forEach(NotificationCenter.default.removeObserver)
     }
 
     var dataPath: String { dataDir?.path(percentEncoded: false) ?? "" }
@@ -161,16 +174,20 @@ final class AppModel {
 
     // MARK: - Setup, unlock and lock
 
-    /// Sets up this iPhone, then turns on Face ID first when `enableFaceID`.
-    /// Cancelling that prompt still finishes setup, on the passphrase alone.
-    func createDevice(passphrase: String, deviceName: String, enableFaceID: Bool = false) async -> Bool {
+    /// Sets up this iPhone, then turns on Face ID first when `enableFaceID`
+    /// (nil: biometrics weren't offered, so nothing is opted out). Cancelling
+    /// that prompt still finishes setup, on the passphrase alone.
+    func createDevice(passphrase: String, deviceName: String, enableFaceID: Bool? = nil) async -> Bool {
         let dir = dataPath
+        let epoch = lockEpoch
         do {
             let session = try await Self.background {
                 try MobileSession.setup(dataDir: dir, passphrase: passphrase, deviceName: deviceName)
             }
-            preferences.faceIDOptedOut = !enableFaceID
-            await didUnlock(session, enrollFaceID: enableFaceID)
+            if let enableFaceID { preferences.faceIDOptedOut = !enableFaceID }
+            await didUnlock(session, epoch: epoch, enrollFaceID: enableFaceID == true)
+            // Set up but discarded (the app left, or the iPhone locked): unlock next.
+            if phase == .welcome { phase = .locked }
             return true
         } catch {
             report(error)
@@ -182,13 +199,13 @@ final class AppModel {
     /// when it wasn't shown. Unchecking it opts out of the offer.
     func unlock(passphrase: String, offerFaceID: Bool? = nil) async -> Bool {
         let dir = dataPath
+        let epoch = lockEpoch
         do {
             let session = try await Self.background {
                 try MobileSession.unlockPassphrase(dataDir: dir, passphrase: passphrase)
             }
             if offerFaceID == false { preferences.faceIDOptedOut = true }
-            await didUnlock(session, enrollFaceID: offerFaceID == true)
-            return true
+            return await didUnlock(session, epoch: epoch, enrollFaceID: offerFaceID == true)
         } catch {
             report(error)
             return false
@@ -198,19 +215,21 @@ final class AppModel {
     func unlockWithFaceID() async {
         guard biometricEnrolled else { return }
         let dir = dataPath
+        let epoch = lockEpoch
+        let changed = "\(Biometrics.label) changed on this iPhone. Unlock with your passphrase to turn \(Biometrics.label) back on."
         do {
             let context = try await Biometrics.verify(reason: "Unlock your vaults")
             guard let key = try KeychainStore.read(account: KeychainStore.Account.biometricKey, context: context) else {
                 throw MobileError.InvalidBiometric
             }
             let session = try await Self.background { try MobileSession.unlockBiometric(dataDir: dir, wrappingKey: key) }
-            await didUnlock(session)
-        } catch Biometrics.Failure.cancelled {
+            await didUnlock(session, epoch: epoch)
+        } catch Biometrics.Failure.cancelled, Biometrics.Failure.interrupted {
             return
         } catch MobileError.InvalidBiometric {
-            forgetFaceID(reason: "Face ID changed on this iPhone. Unlock with your passphrase to turn Face ID back on.")
+            forgetFaceID(reason: changed)
         } catch let error as KeychainError where error.status == errSecItemNotFound {
-            forgetFaceID(reason: "Face ID changed on this iPhone. Unlock with your passphrase to turn Face ID back on.")
+            forgetFaceID(reason: changed)
         } catch {
             report(error)
         }
@@ -230,7 +249,7 @@ final class AppModel {
         defer { refreshBiometricState() }
         do {
             if enabled {
-                let context = try await Biometrics.verify(reason: "Turn on Face ID unlock")
+                let context = try await Biometrics.verify(reason: "Turn on \(Biometrics.label) unlock")
                 let token = context.evaluatedPolicyDomainState ?? Data()
                 let enrolled = try await run { try $0.enrollBiometric(token: token) }
                 try KeychainStore.save(enrolled.wrappingKey, account: KeychainStore.Account.biometricKey)
@@ -242,6 +261,8 @@ final class AppModel {
             return .done
         } catch Biometrics.Failure.cancelled {
             return .cancelled
+        } catch Biometrics.Failure.interrupted {
+            return .interrupted
         } catch {
             return .failed(ErrorText.describe(error))
         }
@@ -255,23 +276,40 @@ final class AppModel {
     /// Lists vaults before showing them, so the root view never flashes the
     /// wrong screen (or swaps one out from under a sheet).
     /// With `enrollFaceID`, Face ID is turned on before the unlocked screen
-    /// shows. Cancelling opts out of the offer; an error is reported once
-    /// unlocked, since the screen that asked is gone by then.
-    private func didUnlock(_ session: MobileSession, enrollFaceID: Bool = false) async {
+    /// shows. The user cancelling opts out of the offer; an error is reported
+    /// once unlocked, since the screen that asked is gone by then.
+    /// A KDF that finished after a lock (`epoch` moved), in the background
+    /// or behind the iPhone's lock screen is zeroized at once, never kept.
+    @discardableResult
+    private func didUnlock(_ session: MobileSession, epoch: UInt64, enrollFaceID: Bool = false) async -> Bool {
+        let app = UIApplication.shared
+        guard epoch == lockEpoch, app.applicationState != .background, app.isProtectedDataAvailable else {
+            Self.zeroize(session)
+            return false
+        }
         self.session = session
         if enrollFaceID {
-            switch await setFaceID(true) {
-            case .done: break
-            case .cancelled: preferences.faceIDOptedOut = true
-            case let .failed(message): alert = message
-            }
-            guard self.session === session else { return }
+            let change = await setFaceID(true)
+            if FaceIDOffer.optsOut(after: change) { preferences.faceIDOptedOut = true }
+            if case let .failed(message) = change { alert = message }
+            guard self.session === session else { return false }
         }
         await reloadVaults()
-        guard self.session === session else { return }
+        guard self.session === session else { return false }
         phase = .unlocked
         startPolling()
         scheduleAutofillRefresh(syncRemote: true)
+        return true
+    }
+
+    /// Zeroizes `session`'s keys off the main actor inside a UIKit
+    /// background task, so the wipe finishes even if iOS suspends the app.
+    private static func zeroize(_ session: MobileSession) {
+        let task = BackgroundTask(name: "Lock Deadbolt")
+        Task {
+            defer { task.end() }
+            await Task.detached(priority: .high) { session.lock() }.value
+        }
     }
 
     /// Drops the session and zeroizes its keys in Rust inside a UIKit
@@ -279,7 +317,10 @@ final class AppModel {
     /// Not `animated` (every automatic lock), the unlocked screen and its
     /// sheets go at once instead of fading or sliding away on screen.
     func lock(animated: Bool = true) {
+        lockEpoch &+= 1
         backgroundedAt = nil
+        foregroundCheckPending = false
+        endLockWatch()
         var transaction = Transaction()
         transaction.disablesAnimations = !animated
         guard let session else {
@@ -290,6 +331,9 @@ final class AppModel {
             return
         }
         self.session = nil
+        if !animated, !isActive || UIApplication.shared.applicationState != .active {
+            holdCurtainOnForeground = true
+        }
         withTransaction(transaction) {
             pairingLink = nil
             isJoining = false
@@ -302,12 +346,7 @@ final class AppModel {
         refreshTask?.cancel()
         pendingVaults = []
         pendingRemote = false
-        let task = BackgroundTask(name: "Lock Deadbolt")
-        Task {
-            defer { task.end() }
-            await Task.detached(priority: .high) { session.lock() }.value
-        }
-        endLockWatch()
+        Self.zeroize(session)
     }
 
     // MARK: - Scene phase and auto-lock
@@ -379,6 +418,10 @@ final class AppModel {
     /// privacy curtain stays up a moment longer so nothing shows while the
     /// unlocked screen and its sheets go. Runs once per trip.
     func willEnterForeground() {
+        if holdCurtainOnForeground {
+            holdCurtainOnForeground = false
+            PrivacyCurtain.shared.hold(for: 0.45)
+        }
         guard foregroundCheckPending else { return }
         foregroundCheckPending = false
         endLockWatch()
@@ -601,6 +644,7 @@ final class AppModel {
 
     func report(_ error: Error) {
         if case Biometrics.Failure.cancelled = error { return }
+        if case Biometrics.Failure.interrupted = error { return }
         alert = ErrorText.describe(error)
     }
 }
@@ -609,7 +653,8 @@ final class AppModel {
 /// when iOS says time is up.
 @MainActor
 final class BackgroundTask {
-    private var id: UIBackgroundTaskIdentifier = .invalid
+    /// Read in `deinit`, which runs off the main actor.
+    nonisolated(unsafe) private var id: UIBackgroundTaskIdentifier = .invalid
 
     init(name: String) {
         id = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
@@ -617,10 +662,19 @@ final class BackgroundTask {
         }
     }
 
+    /// Dropped without `end()`: end it anyway, so iOS never kills the app
+    /// for a task left running.
+    deinit {
+        let task = id
+        guard task != .invalid else { return }
+        Task { @MainActor in UIApplication.shared.endBackgroundTask(task) }
+    }
+
     func end() {
-        guard id != .invalid else { return }
-        UIApplication.shared.endBackgroundTask(id)
+        let task = id
+        guard task != .invalid else { return }
         id = .invalid
+        UIApplication.shared.endBackgroundTask(task)
     }
 }
 
@@ -640,8 +694,8 @@ enum ErrorText {
         case .NotInitialized: "This iPhone isn't set up yet."
         case .AlreadyInitialized: "This iPhone is already set up."
         case .WrongPassphrase: "That passphrase isn't right."
-        case .InvalidBiometric: "Face ID unlock needs to be turned on again."
-        case .VerificationRequired: "Face ID is required to allow this request."
+        case .InvalidBiometric: "\(Biometrics.label) unlock needs to be turned on again."
+        case .VerificationRequired: "\(Biometrics.label) is required to allow this request."
         case let .NotFound(message), let .InvalidInput(message), let .Forbidden(message),
              let .Conflict(message), let .Expired(message), let .Corrupt(message), let .Io(message):
             message

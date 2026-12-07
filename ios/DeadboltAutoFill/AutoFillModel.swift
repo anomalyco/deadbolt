@@ -116,7 +116,7 @@ final class AutoFillModel {
             try load()
             phase = .ready
             try finishDirectRequest()
-        } catch Biometrics.Failure.cancelled {
+        } catch Biometrics.Failure.cancelled, Biometrics.Failure.interrupted {
             complete(.cancel(.userCanceled))
         } catch {
             phase = .unavailable(Self.describe(error))

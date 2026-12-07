@@ -137,10 +137,12 @@ secret", **Destination**, **Allow once**, **Allow 15 min**, **Deny**.
   (`CLOCK_MONOTONIC_RAW`, which keeps counting while the iPhone sleeps and
   ignores changes to the date and time); polling stops at once. On
   `UIApplication.willEnterForegroundNotification`, before the curtain comes
-  down, the app locks if the timeout has passed, and fails closed when the
-  timestamp is missing or the clock went backwards. An auto-lock drops the
-  unlocked screen and its sheets without animation, and the curtain stays up
-  0.45 s longer so nothing slides away in view. Nothing runs in the
+  down, the app locks if the timeout has passed, and fails closed when
+  either reading is missing (`clock_gettime_nsec_np` returned 0) or not
+  positive, or the clock went backwards. Every automatic lock drops the
+  unlocked screen and its sheets without animation, and the next return
+  holds the curtain 0.45 s longer (on `ContinuousClock`) so nothing slides
+  away in view; a newer cover or uncover cancels a pending one. Nothing runs in the
   background to lock on time: the app is suspended within seconds anyway,
   and the check on return is what decides. The choice is non-secret and
   lives in `UserDefaults` (`deadbolt.autoLockSeconds`); an unknown value
@@ -152,7 +154,12 @@ secret", **Destination**, **Allow once**, **Allow 15 min**, **Deny**.
   notification about 10 seconds after the screen locks, so leaving the app
   holds a background task (iOS ends it after about 30 seconds) to stay
   awake for it. An iPhone locked later than that, after the app was
-  suspended, is caught by the timeout on return instead.
+  suspended, is caught by the timeout on return instead, and the Settings
+  footer says so rather than promising an instant lock.
+- An unlock whose Argon2id (or Face ID key) work finishes after a lock, in
+  the background, or while protected data is unavailable is zeroized at
+  once instead of shown: each lock bumps an epoch the unlock captured
+  before it started.
 - **Face ID unlock** is offered where it's needed rather than buried in
   Settings: setting up the iPhone shows **Unlock with Face ID**, checked;
   **Add your first vault** has a one-tap **Turn on Face ID**; and a
@@ -160,8 +167,12 @@ secret", **Destination**, **Allow once**, **Allow 15 min**, **Deny**.
   Face ID off in Settings or unchecks it (`deadbolt.faceIdOptedOut` in
   `UserDefaults`), so it never comes back checked behind their back. The
   checkbox applies on submit, after a fresh Face ID check; cancelling that
-  prompt still finishes setup or unlock on the passphrase (and, at unlock,
-  leaves the offer unchecked next time). Touch ID iPhones read Touch ID.
+  prompt still finishes setup or unlock on the passphrase (and leaves the
+  offer unchecked next time). Only the user's own cancel opts out: iOS
+  cancelling the prompt (a call, the app leaving) doesn't, and neither does
+  setup on an iPhone without biometrics. The offer re-checks itself when
+  Face ID is forgotten or becomes available again. Touch ID iPhones read
+  Touch ID throughout.
 - Locking: `MobileSession.lock()` zeroizes keys inside a
   `UIApplication` background task so the wipe finishes before suspension.
 - Copied secrets are local-only (no Universal Clipboard) and expire after
@@ -247,6 +258,7 @@ two shipping binaries use them.
   self-classification report the US EAR asks for.
 - `PrivacyInfo.xcprivacy` in both targets: no tracking, no collected data;
   file timestamps (`C617.1`, the App Group container) and system boot time
-  (`35F9.1`, elapsed time inside the app).
+  (`35F9.1`, elapsed time inside the app); the app also declares
+  `UserDefaults` (`CA92.1`, its own auto-lock and Face ID offer settings).
 - Usage strings: Face ID, camera (pairing QR only), local network (pairing
   over LAN).

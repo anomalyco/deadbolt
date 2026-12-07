@@ -29,6 +29,16 @@
 				<string>35F9.1</string>
 			</array>
 		</dict>
+		<dict>
+			<!-- The app's own non-secret settings (auto-lock timeout, the Face ID
+			     offer) in its standard UserDefaults. -->
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategoryUserDefaults</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<string>CA92.1</string>
+			</array>
+		</dict>
 	</array>
 </dict>
 </plist>

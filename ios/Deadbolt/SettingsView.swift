@@ -67,7 +67,7 @@ struct SettingsView: View {
     private var securitySection: some View {
         Section {
             Toggle(isOn: Binding(get: { model.biometricEnrolled }, set: { setFaceID($0) })) {
-                Label("Unlock with Face ID", systemImage: "faceid")
+                Label("Unlock with \(Biometrics.label)", systemImage: Biometrics.symbol)
             }
             .disabled(faceIDBusy || (!faceIDAvailable && !model.biometricEnrolled))
             if let faceIDError {
@@ -85,7 +85,7 @@ struct SettingsView: View {
         } header: {
             Text("Security")
         } footer: {
-            Text(model.autoLock.footer)
+            Text(model.autoLock.footer(biometry: Biometrics.label))
         }
     }
 
@@ -148,7 +148,7 @@ struct SettingsView: View {
         } header: {
             Text("AutoFill")
         } footer: {
-            Text("Turn on Deadbolt in Settings › General › AutoFill & Passwords. Every fill asks for Face ID; AutoFill can read your vaults but never sync or change them.")
+            Text("Turn on Deadbolt in Settings › General › AutoFill & Passwords. Every fill asks for \(Biometrics.label); AutoFill can read your vaults but never sync or change them.")
         }
     }
 

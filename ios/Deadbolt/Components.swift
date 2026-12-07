@@ -1,4 +1,3 @@
-import LocalAuthentication
 import SwiftUI
 
 extension Font {
@@ -154,17 +153,9 @@ struct CheckboxRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityRepresentation { Toggle(title, isOn: $isOn) }
-    }
-}
-
-/// What this iPhone's biometrics are called, for the Face ID offers: Touch ID
-/// on a Home-button iPhone, Face ID otherwise.
-enum BiometryName {
-    @MainActor static var current: (name: String, symbol: String) {
-        let context = LAContext()
-        _ = context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
-        return context.biometryType == .touchID ? ("Touch ID", "touchid") : ("Face ID", "faceid")
+        .accessibilityRepresentation {
+            Toggle(title, isOn: $isOn).accessibilityHint(detail ?? "")
+        }
     }
 }
 

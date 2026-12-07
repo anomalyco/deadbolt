@@ -111,13 +111,17 @@ enum KeychainStore {
 enum Biometrics {
     enum Failure: LocalizedError, Equatable, CustomStringConvertible {
         case unavailable(String)
+        /// The user cancelled the prompt.
         case cancelled
+        /// iOS or the app cancelled it (a call, the app leaving): not a choice.
+        case interrupted
         case failed(String)
 
         var description: String {
             switch self {
             case .unavailable(let message), .failed(let message): message
             case .cancelled: "Cancelled."
+            case .interrupted: "Interrupted."
             }
         }
 
@@ -128,6 +132,27 @@ enum Biometrics {
         LAContext().canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
     }
 
+    /// The hardware's biometry, read once: iOS sets `biometryType` after
+    /// `canEvaluatePolicy` even when nothing is enrolled.
+    private static let isTouchID: Bool = {
+        let context = LAContext()
+        _ = context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
+        return context.biometryType == .touchID
+    }()
+
+    /// "Face ID", or "Touch ID" on a Home-button iPhone.
+    static var label: String { isTouchID ? "Touch ID" : "Face ID" }
+    static var symbol: String { isTouchID ? "touchid" : "faceid" }
+
+    /// How a failed evaluation reads: the user's cancel, an interruption, or an error.
+    static func failure(code: LAError.Code?, message: String?) -> Failure {
+        switch code {
+        case .userCancel: .cancelled
+        case .appCancel, .systemCancel: .interrupted
+        default: .failed(message ?? "\(label) failed.")
+        }
+    }
+
     /// Runs Face ID on a new context and returns it, evaluated, for Keychain reads.
     @MainActor
     static func verify(reason: String) async throws -> LAContext {
@@ -135,17 +160,12 @@ enum Biometrics {
         context.localizedFallbackTitle = ""
         var error: NSError?
         guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error) else {
-            throw Failure.unavailable(error?.localizedDescription ?? "Face ID is not available.")
+            throw Failure.unavailable(error?.localizedDescription ?? "\(label) is not available.")
         }
         try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
             context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: reason) { ok, error in
                 if ok { return done.resume() }
-                let code = (error as? LAError)?.code
-                if code == .userCancel || code == .appCancel || code == .systemCancel {
-                    done.resume(throwing: Failure.cancelled)
-                } else {
-                    done.resume(throwing: Failure.failed(error?.localizedDescription ?? "Face ID failed."))
-                }
+                done.resume(throwing: failure(code: (error as? LAError)?.code, message: error?.localizedDescription))
             }
         }
         return context

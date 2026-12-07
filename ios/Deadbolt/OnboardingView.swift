@@ -19,7 +19,7 @@ struct OnboardingView: View {
                 }
                 VStack(alignment: .leading, spacing: 18) {
                     feature("iphone.and.arrow.forward", "Pair with your Mac", "Scan a code and this iPhone joins your vault.")
-                    feature("faceid", "Approve with Face ID", "Your Mac's agents ask; you allow or deny here while Deadbolt is open.")
+                    feature(Biometrics.symbol, "Approve with \(Biometrics.label)", "Your Mac's agents ask; you allow or deny here while Deadbolt is open.")
                     feature("key.viewfinder", "AutoFill everywhere", "Passwords, passkeys and one-time codes in every app.")
                 }
                 Spacer()
@@ -56,13 +56,13 @@ struct OnboardingView: View {
 /// stand in for it (offered here, checked), but it is the root.
 struct CreatePassphraseView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.scenePhase) private var scenePhase
     @State private var deviceName = UIDevice.current.name
     @State private var passphrase = ""
     @State private var confirm = ""
     @State private var busy = false
     @State private var faceIDAvailable = false
     @State private var enableFaceID = true
-    @State private var biometry = (name: "Face ID", symbol: "faceid")
     /// Rust's strength check, run once per edit rather than on every render.
     @State private var check: MobilePassphraseCheck?
 
@@ -89,9 +89,9 @@ struct CreatePassphraseView: View {
                 }
                 if faceIDAvailable {
                     CheckboxRow(
-                        title: "Unlock with \(biometry.name)",
+                        title: "Unlock with \(Biometrics.label)",
                         detail: "Your passphrase still works, and Settings can turn this off.",
-                        symbol: biometry.symbol,
+                        symbol: Biometrics.symbol,
                         isOn: $enableFaceID
                     )
                     .padding(14)
@@ -115,10 +115,8 @@ struct CreatePassphraseView: View {
         .onChange(of: passphrase) { _, typed in
             check = typed.isEmpty ? nil : mobileCheckPassphraseStrength(passphrase: typed)
         }
-        .onAppear {
-            faceIDAvailable = Biometrics.available()
-            biometry = BiometryName.current
-        }
+        .onAppear { faceIDAvailable = Biometrics.available() }
+        .onChange(of: scenePhase) { _, phase in if phase == .active { faceIDAvailable = Biometrics.available() } }
     }
 
     @ViewBuilder private var strength: some View {
@@ -144,7 +142,8 @@ struct CreatePassphraseView: View {
         busy = true
         Task {
             let name = deviceName.trimmingCharacters(in: .whitespaces)
-            let faceID = faceIDAvailable && enableFaceID
+            // Not offered (no biometrics here): nil, so nothing is opted out.
+            let faceID: Bool? = faceIDAvailable ? enableFaceID : nil
             if await model.createDevice(passphrase: passphrase, deviceName: name, enableFaceID: faceID) {
                 passphrase = ""
                 confirm = ""
@@ -212,7 +211,6 @@ struct AddVaultView: View {
 /// ID unlock. `AddVaultView` hides it once it's on; errors stay inline.
 private struct FaceIDOfferRow: View {
     @Environment(AppModel.self) private var model
-    @State private var biometry = (name: "Face ID", symbol: "faceid")
     @State private var busy = false
     @State private var error: String?
 
@@ -220,18 +218,18 @@ private struct FaceIDOfferRow: View {
         VStack(alignment: .leading, spacing: 10) {
             Button { enable() } label: {
                 HStack(spacing: 12) {
-                    Image(systemName: biometry.symbol)
+                    Image(systemName: Biometrics.symbol)
                         .font(.system(size: 17, weight: .medium))
                         .foregroundStyle(.secondary)
                         .frame(width: 28)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Turn on \(biometry.name)").font(.subheadline.weight(.semibold))
+                        Text("Turn on \(Biometrics.label)").font(.subheadline.weight(.semibold))
                         Text("Unlock Deadbolt without typing your passphrase.")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
                     Spacer(minLength: 0)
-                    BusyLabel(busy: busy, busyAccessibilityLabel: "Turning on \(biometry.name)") {
+                    BusyLabel(busy: busy, busyAccessibilityLabel: "Turning on \(Biometrics.label)") {
                         Text("Turn On").font(.subheadline.weight(.medium)).foregroundStyle(Theme.accent)
                     }
                 }
@@ -247,7 +245,6 @@ private struct FaceIDOfferRow: View {
             .disabled(busy)
             if let error { InlineError(message: error) }
         }
-        .onAppear { biometry = BiometryName.current }
     }
 
     private func enable() {
@@ -256,8 +253,8 @@ private struct FaceIDOfferRow: View {
         error = nil
         Task {
             switch await model.setFaceID(true) {
-            case .done: model.show("\(biometry.name) is on", symbol: biometry.symbol)
-            case .cancelled: break
+            case .done: model.show("\(Biometrics.label) is on", symbol: Biometrics.symbol)
+            case .cancelled, .interrupted: break
             case let .failed(message): error = message
             }
             busy = false
@@ -311,8 +308,7 @@ struct CreateVaultView: View {
             // No copy button: the recovery root never goes on the clipboard.
             RecoveryWordsGrid(words: words)
                 .privacySensitive()
-            Toggle("I've stored these words somewhere safe", isOn: $stored)
-                .font(.subheadline)
+            CheckboxRow(title: "I've stored these words somewhere safe", isOn: $stored)
             Button("Done") {
                 Task {
                     await model.vaultAdded(created.vault)

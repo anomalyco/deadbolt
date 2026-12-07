@@ -200,7 +200,7 @@ struct ApprovalSheetView: View {
                 if verifying {
                     HStack(spacing: 10) { ProgressView(); Text("Verifying…") }
                 } else {
-                    Label("Allow once", systemImage: "faceid")
+                    Label("Allow once", systemImage: Biometrics.symbol)
                 }
             }
             .buttonStyle(PrimaryButtonStyle())
@@ -240,7 +240,7 @@ struct ApprovalSheetView: View {
                 dismiss()
             } catch MobileError.Conflict {
                 await refreshChanged(approval)
-            } catch Biometrics.Failure.cancelled {
+            } catch Biometrics.Failure.cancelled, Biometrics.Failure.interrupted {
             } catch {
                 self.error = ErrorText.describe(error)
             }
