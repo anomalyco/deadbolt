@@ -71,8 +71,23 @@ fn fat_binary_requires_arm64_and_x86_64_and_matches_current_arch() {
     const X86_64: u32 = deadbolt_enclave::CPU_TYPE_X86_64;
     const OTHER: u32 = 0x0000_0007;
 
-    let arm_slice = b"arm64-helper-slice";
-    let x86_slice = b"x86_64-helper-slice";
+    const ARM64_SUB: u32 = deadbolt_enclave::CPU_SUBTYPE_ARM64_ALL;
+    const X86_64_SUB: u32 = deadbolt_enclave::CPU_SUBTYPE_X86_64_ALL;
+
+    fn macho64(cpu: u32, subtype: u32, payload: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(32 + payload.len());
+        out.extend_from_slice(&[0xcf, 0xfa, 0xed, 0xfe]);
+        out.extend_from_slice(&cpu.to_le_bytes());
+        out.extend_from_slice(&subtype.to_le_bytes());
+        out.resize(32, 0);
+        out.extend_from_slice(payload);
+        out
+    }
+
+    let arm_slice = macho64(ARM64, ARM64_SUB, b"arm64-helper-slice");
+    let x86_slice = macho64(X86_64, X86_64_SUB, b"x86_64-helper-slice");
+    let arm_slice = arm_slice.as_slice();
+    let x86_slice = x86_slice.as_slice();
     let arm_sha = deadbolt_enclave::sha256_hex(arm_slice);
     let x86_sha = deadbolt_enclave::sha256_hex(x86_slice);
 
@@ -81,15 +96,29 @@ fn fat_binary_requires_arm64_and_x86_64_and_matches_current_arch() {
         out.extend_from_slice(&[0xca, 0xfe, 0xba, 0xbe]);
         out.extend_from_slice(&(slices.len() as u32).to_be_bytes());
         let mut offset = 8 + slices.len() * 20;
+        let mut offsets = Vec::with_capacity(slices.len());
         for &(cpu, data) in slices {
+            let subtype = match cpu {
+                ARM64 => ARM64_SUB,
+                X86_64 => X86_64_SUB,
+                _ => 0,
+            };
+            let align = 12u32;
+            let alignment = 1usize << align;
+            let rem = offset % alignment;
+            if rem != 0 {
+                offset += alignment - rem;
+            }
+            offsets.push(offset);
             out.extend_from_slice(&cpu.to_be_bytes());
-            out.extend_from_slice(&0u32.to_be_bytes());
+            out.extend_from_slice(&subtype.to_be_bytes());
             out.extend_from_slice(&(offset as u32).to_be_bytes());
             out.extend_from_slice(&(data.len() as u32).to_be_bytes());
-            out.extend_from_slice(&0u32.to_be_bytes());
+            out.extend_from_slice(&align.to_be_bytes());
             offset += data.len();
         }
-        for &(_, data) in slices {
+        for (&(_, data), start) in slices.iter().zip(offsets) {
+            out.resize(start, 0);
             out.extend_from_slice(data);
         }
         out

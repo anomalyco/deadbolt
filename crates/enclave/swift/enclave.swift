@@ -300,8 +300,10 @@ private func runWatch() -> Never {
         object: nil,
         queue: nil
     ) { _ in
-        lastLocked = false
-        say("unlock")
+        if lastLocked && isConsoleUnlocked() {
+            lastLocked = false
+            say("unlock")
+        }
     }
 
     let timer = Timer(timeInterval: 2.0, repeats: true) { _ in
