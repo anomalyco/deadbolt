@@ -145,7 +145,7 @@ export function transition(flow: AuthFlow | FlowStart | undefined, event: FlowEv
     case "signed-in":
       return live(flow) && !flow.automatic ? flow : undefined
     case "navigate":
-      if (!live(flow) || userNavigation(event)) return undefined
+      if (!live(flow) || userNavigation(event) || flow.frameId) return undefined
       return siteOfUrl(event.url) === flow.site ? flow : undefined
     case "step-submitted": {
       if (!live(flow)) return undefined
@@ -321,6 +321,8 @@ export class AuthFlows {
   /** The tab's flow ends (Esc, the user leaving), including fills still on their way. */
   cancel(tabId: number) {
     this.cancels.set(tabId, (this.cancels.get(tabId) ?? 0) + 1)
+    this.submits.delete(tabId)
+    this.markAutomatic(tabId, false)
     return this.serial(tabId, () => this.set(tabId, undefined))
   }
 

@@ -4,6 +4,7 @@ import { authReport, takeSignInAction } from "../src/content/auth-state"
 import { scanPage, type Field } from "../src/content/detect"
 import type { PageState } from "../src/content/inline"
 import { initProviderChain } from "../src/content/provider-chain"
+import { settledPlan } from "../src/content/signin-submit"
 import type { ProviderReport, ToContent } from "../src/messages"
 import { installChrome, settle, type FakeChrome } from "./chrome"
 
@@ -524,7 +525,13 @@ describe("provider chain, page side", () => {
       Object.defineProperty(esc, "isTrusted", { value: true })
       window.dispatchEvent(esc)
       expect(fake.sent.slice(formlessBefore)).toContainEqual({ type: "db:signin-stop" })
+      // Disarming via db:signin-active { on: false } calls noteStop() and wakes settledPlan immediately.
+      const btn = document.querySelector<HTMLElement>("#sign-in")!
+      const t0 = performance.now()
+      const waiting = settledPlan({ form: null, button: btn }, () => ({ form: null, button: btn }))
       expect(await deliver<boolean>({ type: "db:signin-active", on: false })).toBe(true)
+      expect(await waiting).toBeNull()
+      expect(performance.now() - t0).toBeLessThan(100)
       // Focus leaving (a provider popup opening) is no stop.
       window.dispatchEvent(new FocusEvent("blur"))
       await Bun.sleep(350)

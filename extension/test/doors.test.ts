@@ -594,6 +594,29 @@ describe("a corner surface at rest", () => {
     expect(await hold("all")).toBe(false)
     expect(menuHost()).toBe(prompt)
   })
+
+  test("db:hold finishes closing and returns true when the held pill begins leaving during pillSettled", async () => {
+    const animate = Element.prototype.animate
+    let finish!: () => void
+    Element.prototype.animate = (() => ({ finished: new Promise<void>((r) => { finish = r }), cancel() {} })) as unknown as typeof Element.prototype.animate
+    try {
+      await landed("db:signin-offer", "pill-race")
+      // Start db:hold BEFORE mode flips to "pill" so it awaits pillSettled(900).
+      const holding = toContent({ type: "db:hold", token: "pill-race", hold: true })
+      // The offer starts leaving mid-wait (sets closing = true and clears token).
+      const esc = new KeyboardEvent("keydown", { key: "Escape", bubbles: true })
+      Object.defineProperty(esc, "isTrusted", { value: true })
+      document.body.dispatchEvent(esc)
+      step(1)
+      await settle()
+      step(2)
+      expect(await holding).toBe(true)
+      expect(menuHost()).toBeNull()
+      finish?.()
+    } finally {
+      Element.prototype.animate = animate
+    }
+  })
   test("the sign-in offer: a frame the page asks for while it rests runs after Deadbolt's", async () => {
     await landed("db:signin-offer", "signin-1")
     step(6)

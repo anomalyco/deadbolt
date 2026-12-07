@@ -4,8 +4,8 @@
 
 import { toHex } from "../hex"
 import { cleanRoles, FIELD_ROLES, type Approved, type Box, type FieldRole, type FrameBoxes, type ToContent } from "../messages"
-import { savedForSignInOrigin } from "../signin"
-import { fillableOrigin, loginFrame, loginFrameChain, sameSite, sameSiteChain, senderOrigin } from "./site"
+import { providerForPage, savedForSignInOrigin } from "../signin"
+import { fillableOrigin, loginFrame, loginFrameChain, sameSite, sameSiteChain, senderOrigin, trustedAuthEmbed } from "./site"
 
 export interface FrameTarget {
   tabId: number
@@ -179,8 +179,11 @@ export const cleanBox = (box: unknown): Box | null => (isBoxes([box]) ? (box as 
  * as covered from inside its frame; a cover in a page above still counts.
  */
 export async function shownInPage(target: FrameTarget, form: number, sameSite = false): Promise<Approved | null> {
+  if (sameSite && !(await loginFrameTop(target))) return null
   const approved = cleanApproved(await sendToFrame(target, { type: "db:approve", form, measure: true, ...(sameSite ? { sameSite } : {}) }))
-  return approved?.boxes && (await boxesInTop(target, approved.boxes, sameSite ? LOGIN_FRAME : UNSANDBOXED_FRAME)) ? { ...approved, ...(sameSite ? { sameSite } : {}) } : null
+  if (!approved?.boxes || !(await boxesInTop(target, approved.boxes, sameSite ? LOGIN_FRAME : UNSANDBOXED_FRAME))) return null
+  if (sameSite && !(await loginFrameTop(target))) return null
+  return { ...approved, ...(sameSite ? { sameSite } : {}) }
 }
 
 /** Whether the fields `approved` fixed still all show, through every frame above (measured as shownInPage did). */
@@ -329,10 +332,14 @@ export const SHOWN_RETRY_MS = 300
  * remains true. Never relaxes visibility or occlusion checks.
  */
 export async function shownWithRetry(measure: () => Promise<Approved | null>, stillValid: () => boolean, delayMs = SHOWN_RETRY_MS): Promise<Approved | null> {
+  if (!stillValid()) return null
   const first = await measure()
-  if (first || !stillValid()) return first
+  if (!stillValid()) return null
+  if (first) return first
   await new Promise((resolve) => setTimeout(resolve, delayMs))
-  return stillValid() ? measure() : null
+  if (!stillValid()) return null
+  const second = await measure()
+  return stillValid() ? second : null
 }
 
 /**
@@ -366,21 +373,48 @@ export function sameHost(url: string, origin: string): boolean {
 }
 
 /**
+ * Top frame for an automatic framed sign-in: passes loginFrameChain and has no
+ * third intermediate origin between `target` and `top` (monotonic outward; for
+ * the iCloud cross-site exception, every outer ancestor passes trustedAuthEmbed).
+ */
+export async function framedSignInTop(target: FrameTarget): Promise<FrameTarget | null> {
+  if (target.frameId === 0) return null
+  const chain = await frameChain(target)
+  if (!chain || chain[0].origin !== target.origin) return null
+  let urls: URL[]
+  try {
+    urls = chain.map((f) => new URL(f.origin))
+  } catch {
+    return null
+  }
+  if (!loginFrameChain(urls)) return null
+  const top = chain[chain.length - 1]
+  const firstOuter = chain.findIndex((f) => f.origin !== target.origin)
+  if (firstOuter !== -1 && !urls.slice(firstOuter).every((u) => u.origin === top.origin || trustedAuthEmbed(urls[0], u))) return null
+  return top
+}
+
+/**
  * Whether a login with saved `urls` may auto-submit inside verified login frame
- * `target`: requires the full `loginFrameChain` (`loginFrameTop`) and a saved
- * URL matching `target.origin`, or matching `top.origin` when frame and top are
- * same-site (never arbitrary cross-site subdomains).
+ * `target`: same-origin embeds match `target.origin`; known auth provider frames
+ * (e.g. idmsa.apple.com) match `target.origin` or same-site same-protocol `top.origin`;
+ * non-provider cross-origin same-site embeds require saved URLs matching BOTH origins.
  */
 export async function framedSignInHost(target: FrameTarget, urls: readonly string[]): Promise<boolean> {
-  const top = await loginFrameTop(target)
+  const top = await framedSignInTop(target)
   if (!top) return false
-  let same = false
+  let targetUrl: URL
+  let topUrl: URL
   try {
-    same = sameSite(new URL(target.origin), new URL(top.origin))
+    targetUrl = new URL(target.origin)
+    topUrl = new URL(top.origin)
   } catch {
     return false
   }
-  return urls.some((u) => signInHost(u, target.origin) || (same && signInHost(u, top.origin)))
+  const same = targetUrl.protocol === topUrl.protocol && sameSite(targetUrl, topUrl)
+  if (target.origin === top.origin) return urls.some((u) => signInHost(u, target.origin))
+  if (providerForPage(target.origin)) return urls.some((u) => signInHost(u, target.origin) || (same && signInHost(u, top.origin)))
+  return same && urls.some((u) => signInHost(u, target.origin)) && urls.some((u) => signInHost(u, top.origin))
 }
 
 export function newToken(): string {

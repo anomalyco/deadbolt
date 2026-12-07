@@ -728,7 +728,7 @@ function onSubmit(event: Event) {
 
 function onKeydown(event: KeyboardEvent) {
   if (event.isTrusted && event.key === "Escape") noteStop()
-  if (event.isTrusted && event.key === "Escape" && isTop && offerSignIn) void send({ type: "db:signin-stop" })
+  if (event.isTrusted && event.key === "Escape" && (isTop || fields.length > 0) && offerSignIn) void send({ type: "db:signin-stop" })
   if (!event.isTrusted || event.key !== "Enter") return
   const target = realTarget(event)
   const own = formFields.find((f) => f.el === target && !(f.el instanceof HTMLTextAreaElement))

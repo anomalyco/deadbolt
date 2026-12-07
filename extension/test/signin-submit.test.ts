@@ -504,10 +504,20 @@ describe("readyPlan async disabled submit button wait", () => {
     page(`<div class="signin"><input id="account" type="email" autocomplete="username"><button type="button" id="cancel" disabled>Cancel</button></div>`)
     fill("#account", "alex@acme.test")
     const t0 = performance.now()
-    expect(await readyPlan(() => {
+expect(await readyPlan(() => {
       const scan = scanPage()
       return { kind: scan.kind, fields: scan.fields, submit: document.getElementById("cancel")!, first: true }
     }, 400)).toBe("button")
     expect(performance.now() - t0).toBeLessThan(100)
+
+    // On a first step, a disabled "Verify" button (valid for SUBMIT_LABEL, not FIRST_LABEL) refuses immediately.
+    page(`<div class="signin"><input id="account" type="email" autocomplete="username"><button type="submit" id="verify" disabled>Verify</button></div>`)
+    fill("#account", "alex@acme.test")
+    const t1 = performance.now()
+    expect(await readyPlan(() => {
+      const scan = scanPage()
+      return { kind: scan.kind, fields: scan.fields, submit: document.getElementById("verify")!, first: true }
+    }, 400)).toBe("button")
+    expect(performance.now() - t1).toBeLessThan(100)
   })
 })

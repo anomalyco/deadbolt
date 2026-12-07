@@ -32,7 +32,7 @@ import { closeMenu, send, type PageState } from "./inline"
 import { atEnd, scoped } from "./lifetime"
 import { important } from "./inline/dom"
 import { deepActiveElement, deepQueryAll, markOwnHost, openRoots } from "./shadow"
-import { holdNativeSubmit, scriptHandled, searchLike, SUBMIT_LABEL } from "./signin-submit"
+import { holdNativeSubmit, noteStop, scriptHandled, searchLike, SUBMIT_LABEL } from "./signin-submit"
 
 export interface ChainHooks {
   /** The top page, with "Offer to sign in" on. */
@@ -770,6 +770,7 @@ export function initProviderChain(state: PageState, chainHooks: ChainHooks) {
       if (!fromWorker) return void respond(false)
       armed = message.on === true
       chainArmed = armed && message.chain === true
+      if (!armed) noteStop()
       return void respond(true)
     }
     if (!fromWorker || window !== window.top || typeof message.session !== "string" || !message.session) return void respond(type === "db:provider-probe" ? stop("unknown") : false)

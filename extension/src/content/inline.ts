@@ -1307,6 +1307,11 @@ export function initMenu(page: PageState) {
         }
         if (!message.hold) return void respond(hold(false))
         pillSettled(900).then(() => {
+          if (!host) return respond(true)
+          if (closing && !token) {
+            closeMenu()
+            return document.hidden ? respond(true) : requestAnimationFrame(() => requestAnimationFrame(() => respond(!host)))
+          }
           const ok = message.token === token && hold(true)
           if (!ok || document.hidden) return respond(ok)
           requestAnimationFrame(() => requestAnimationFrame(() => respond(ok)))

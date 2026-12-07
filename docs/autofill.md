@@ -81,8 +81,12 @@ unpacked in `chrome://extensions`.
   same-site restriction and passkey ceremonies their same-origin restriction.
   The menu renders in the top document, while the credential request and fill
   use the login frame's origin and exact document. Visibility is checked through
-  every iframe before requesting values and again before delivery. The widget's
-  username-to-password flow follows the user's Continue; it never auto-submits.
+  every iframe before requesting values and again before delivery. Verified
+  same-site and trusted-auth login frames (`framedSignInTop`) may auto-submit
+  when `signInAllowed` matches (pinned to the exact frame and origin, with
+  non-provider cross-origin same-site embeds requiring saved URLs for both
+  frame and top origins); otherwise the flow stays fills-only and follows the
+  user's Continue.
   Submitted credentials keep the widget's credential site and origin for
   checks, saves, username narrowing and learned flows, separately from the
   verified top-page site for navigation, Never, save offers and rate limiting.

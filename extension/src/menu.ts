@@ -264,7 +264,8 @@ function rowWords(item: Row, i: number): [HTMLElement, string, string] {
   }
   if (universal) {
     const { account } = item
-    return [loginTile(account, i), `Sign in${account.username ? ` as ${account.username}` : ` to ${account.title}`}`, fillsOnly ? "Fills the sign-in form" : "Fills and submits this sign-in"]
+    const rowFillsOnly = fillsOnly || (signsIn.size > 0 && !signsIn.has(account.ref))
+    return [loginTile(account, i), `Sign in${account.username ? ` as ${account.username}` : ` to ${account.title}`}`, rowFillsOnly ? "Fills the sign-in form" : "Fills and submits this sign-in"]
   }
   if (continueAs && item.account.username) {
     return [loginTile(item.account, i), `Continue as ${item.account.username}`, item.account.title]
@@ -583,7 +584,8 @@ async function pick(i: number) {
   document.body.classList.remove("held")
   highlightEl.classList.remove("pressing")
   const passkey = "passkey" in a
-  const signing = passkey || (universal && !fillsOnly) || ("account" in a && signsIn.has(a.account.ref))
+  const rowFillsOnly = fillsOnly || (universal && signsIn.size > 0 && "account" in a && !signsIn.has(a.account.ref))
+  const signing = passkey || (universal && !rowFillsOnly) || ("account" in a && signsIn.has(a.account.ref))
   const rowEl = rowsEl.querySelectorAll<HTMLElement>("button.row")[i]
   if (!rowEl) return idle()
   const tile = rowEl.querySelector<HTMLElement>(".avatar")
@@ -596,7 +598,7 @@ async function pick(i: number) {
   // reaches the content script first, so a fast answer can't land on a list that hasn't moved yet.
   const sendPick = () => send<PickReply>("generate" in a ? { type: "db:menu-generate", token } : { type: "db:menu-pick", token, ref })
   const chip = universal ? foldInto(liftHost, rowEl, tile, name) : lift(liftHost, rowEl, tile, name)
-  return settlePick(chip, sendPick, { corner: universal, fills: fillsOnly, passkey, filled: () => filling })
+  return settlePick(chip, sendPick, { corner: universal, fills: rowFillsOnly, passkey, filled: () => filling })
 }
 
 /**

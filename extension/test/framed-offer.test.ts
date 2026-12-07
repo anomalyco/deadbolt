@@ -6,6 +6,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
 import { SIGNIN_SETTING, type AuthReport } from "../src/auth-state"
 import { Autofill } from "../src/bg/autofill"
+import { framedSignInHost, shownInPage, shownWithRetry } from "../src/bg/frames"
 import { Passkeys } from "../src/bg/passkeys"
 import { ProviderChain } from "../src/bg/provider-chain"
 import { SignInWith } from "../src/bg/signinwith"
@@ -53,7 +54,7 @@ beforeEach(() => {
     return true
   }
   autofill = new Autofill(host.host)
-  universal = new UniversalSignIn(host.host, autofill, () => busy, new ProviderChain(host.host, new Passkeys(host.host), new SignInWith(host.host)))
+  universal = new UniversalSignIn(host.host, autofill, (tabId) => busy || autofill.menuOpen(tabId), new ProviderChain(host.host, new Passkeys(host.host), new SignInWith(host.host)))
   autofill.signedOut = (target, framed) => universal.signedOutNow(target, framed)
   autofill.framedReported = (tabId) => void universal.recheck(tabId)
   autofill.onMenuClosed = (tabId) => universal.menuClosed(tabId)
@@ -219,39 +220,288 @@ test("first-pick retries strict visibility check once when frame is mid-fade-in"
   expect(fake.delivered.filter((d) => d.message.type === "db:signin-submit")).toHaveLength(1)
 })
 
-test("deferred recheck fires once when an occupied inline menu closes unfilled, and clears on fill or navigation", async () => {
-  busy = true
+test("deferred recheck fires once when an inline menu closes unfilled, ignores Esc dismissal and non-menu busy states, and clears on SPA navigation or fill", async () => {
+  // Real open inline menu: recheck defers without spinning 400ms retries, then opens once menu closes unfilled.
+  await autofill.query(frame(), ["email"], "email", 1, true, undefined, false, "login", undefined, undefined, BOX)
+  const menuTok1 = fake.delivered.filter((d) => d.message.type === "db:open-at").at(-1)!.message.token as string
+  expect(autofill.menuOpen(1)).toBe(true)
   await autofill.page(frame(), "login", ["email"], 1)
   await settle()
   expect(offers()).toHaveLength(0)
 
-  // Inline menu closes unfilled -> one clean recheck brings the corner offer.
-  busy = false
-  universal.menuClosed(1)
+  await autofill.menuClose(menuTok1, false, top())
   await settle()
   expect(offers()).toHaveLength(1)
 
-  // Cleared on navigation: subsequent menuClosed does nothing.
+  // Esc-dismissed inline menu (dismissed = true) must NOT pop up the corner offer.
   await universal.navigated(1)
-  busy = true
+  await autofill.query(frame(), ["email"], "email", 2, true, undefined, false, "login", undefined, undefined, BOX)
+  const menuTok2 = fake.delivered.filter((d) => d.message.type === "db:open-at").at(-1)!.message.token as string
   await autofill.page(frame(), "login", ["email"], 2)
   await settle()
+  await autofill.menuClose(menuTok2, true, top())
+  await settle()
   expect(offers()).toHaveLength(1)
+
+  // SPA navigated(tabId, url) clears pendingRecheck even when `offered` is empty.
   await universal.navigated(1)
-  busy = false
-  universal.menuClosed(1)
+  await autofill.query(frame(), ["email"], "email", 3, true, undefined, false, "login", undefined, undefined, BOX)
+  const menuTok3 = fake.delivered.filter((d) => d.message.type === "db:open-at").at(-1)!.message.token as string
+  await autofill.page(frame(), "login", ["email"], 3)
+  await settle()
+  await universal.navigated(1, `${TOP}/other-route`)
+  await autofill.menuClose(menuTok3, false, top())
   await settle()
   expect(offers()).toHaveLength(1)
 
   // Cleared on fill: subsequent menuClosed does nothing.
-  busy = true
-  await autofill.page(frame(), "login", ["email"], 3)
+  await universal.navigated(1)
+  await autofill.query(frame(), ["email"], "email", 4, true, undefined, false, "login", undefined, undefined, BOX)
+  const menuTok4 = fake.delivered.filter((d) => d.message.type === "db:open-at").at(-1)!.message.token as string
+  await autofill.page(frame(), "login", ["email"], 4)
   await settle()
   universal.clearPendingRecheck(1)
+  await autofill.menuClose(menuTok4, false, top())
+  await settle()
+  expect(offers()).toHaveLength(1)
+
+  // Non-menu busy state (e.g. saver.pending) does NOT poison pendingRecheck.
+  await universal.navigated(1)
+  busy = true
+  const rechecking = universal.recheck(1)
+  await settle()
   busy = false
+  // Without an open inline menu, menuClosed(1) must NOT trigger an offer (still sleeping on non-menu retry).
   universal.menuClosed(1)
   await settle()
   expect(offers()).toHaveLength(1)
+  universal.clearPendingRecheck(1)
+  await rechecking
+})
+
+test("framedSignInHost enforces same-origin, provider, dual-host non-provider, and monotonic ancestor chains", async () => {
+  const f = (origin: string) => ({ tabId: 1, frameId: 3, documentId: "auth-doc", origin })
+
+  // Arbitrary same-site sibling iframe (non-provider) denied when only top matches.
+  fake.frames = {
+    "1:0": { url: "https://www.acme.com/login", documentId: "top-doc", parentFrameId: -1 },
+    "1:3": { url: "https://ugc.acme.com/embed", documentId: "auth-doc", parentFrameId: 0 },
+  }
+  expect(await framedSignInHost(f("https://ugc.acme.com"), ["https://acme.com"])).toBe(false)
+
+  // Unmatched same-site top page denied when only frame matches.
+  fake.frames = {
+    "1:0": { url: "https://ugc.acme.com/page", documentId: "top-doc", parentFrameId: -1 },
+    "1:3": { url: "https://www.acme.com/embed", documentId: "auth-doc", parentFrameId: 0 },
+  }
+  expect(await framedSignInHost(f("https://www.acme.com"), ["https://acme.com"])).toBe(false)
+
+  // Non-provider cross-origin same-site embed allowed ONLY when saved URLs match BOTH origins.
+  fake.frames = {
+    "1:0": { url: "https://app.acme.com/login", documentId: "top-doc", parentFrameId: -1 },
+    "1:3": { url: "https://auth.acme.com/signin", documentId: "auth-doc", parentFrameId: 0 },
+  }
+  expect(await framedSignInHost(f("https://auth.acme.com"), ["https://app.acme.com"])).toBe(false)
+  expect(await framedSignInHost(f("https://auth.acme.com"), ["https://auth.acme.com"])).toBe(false)
+  expect(await framedSignInHost(f("https://auth.acme.com"), ["https://app.acme.com", "https://auth.acme.com"])).toBe(true)
+
+  // Same-origin embed works with a single matching URL.
+  fake.frames = {
+    "1:0": { url: "https://www.acme.com/login", documentId: "top-doc", parentFrameId: -1 },
+    "1:3": { url: "https://www.acme.com/iframe-login", documentId: "auth-doc", parentFrameId: 0 },
+  }
+  expect(await framedSignInHost(f("https://www.acme.com"), ["https://acme.com"])).toBe(true)
+
+  // Untrusted same-site intermediate ancestor blocks auto-submit even for a known provider.
+  fake.frames = {
+    "1:0": { url: `${TOP}/login`, documentId: "top-doc", parentFrameId: -1 },
+    "1:2": { url: "https://ugc.apple.com/wrap", documentId: "mid-doc", parentFrameId: 0 },
+    "1:3": { url: `${AUTH}/appleauth/auth/signin`, documentId: "auth-doc", parentFrameId: 2 },
+  }
+  expect(await framedSignInHost(f(AUTH), ["https://apple.com"])).toBe(false)
+
+  // iCloud multi-hop explicit auth embed remains allowed.
+  fake.frames = {
+    "1:0": { url: "https://www.icloud.com/", documentId: "top-doc", parentFrameId: -1 },
+    "1:2": { url: "https://icloud.com/shell", documentId: "mid-doc", parentFrameId: 0 },
+    "1:3": { url: `${AUTH}/appleauth/auth/authorize/signin`, documentId: "auth-doc", parentFrameId: 2 },
+  }
+  expect(await framedSignInHost(f(AUTH), ["https://icloud.com"])).toBe(true)
+})
+
+test("shownWithRetry aborts when invalidated mid-measure, fillFramed respects cancellation, and shownInPage checks loginFrameTop", async () => {
+  // Invalidated during 1st measure() -> returns null without returning stale approval.
+  let valid = true
+  const r1 = await shownWithRetry(async () => {
+    valid = false
+    return { approval: "stale", roles: ["email"], boxes: [BOX] }
+  }, () => valid, 10)
+  expect(r1).toBeNull()
+
+  // Invalidated during 2nd measure() -> returns null.
+  valid = true
+  let calls = 0
+  const r2 = await shownWithRetry(async () => {
+    if (++calls === 1) return null
+    valid = false
+    return { approval: "stale-2", roles: ["email"], boxes: [BOX] }
+  }, () => valid, 10)
+  expect(r2).toBeNull()
+
+  // shownInPage refuses untrusted ancestry before calling db:approve.
+  fake.frames["1:2"] = { url: "https://evil.test/wrap", documentId: "evil-doc", parentFrameId: 0 }
+  fake.frames["1:3"].parentFrameId = 2
+  const beforeApprove = fake.delivered.filter((d) => d.message.type === "db:approve").length
+  expect(await shownInPage({ tabId: 1, frameId: 3, documentId: "auth-doc", origin: AUTH }, 1, true)).toBeNull()
+  expect(fake.delivered.filter((d) => d.message.type === "db:approve")).toHaveLength(beforeApprove)
+
+  // Reset ancestry and verify fills-only fillFramed honours o.cancelled during measuredShown wait.
+  delete fake.frames["1:2"]
+  fake.frames["1:3"].parentFrameId = 0
+  const other: Account = { ...APPLE, urls: ["https://unrelated.apple.com"] }
+  setAccounts([other])
+  await autofill.page(frame(), "login", ["email"], 1)
+  await settle()
+  const tok = token()
+  expect(await universal.load(tok, menuSender(), TOP)).toMatchObject({ fillsOnly: true })
+  const baseAnswer = fake.answer
+  let sawFirst = false
+  fake.answer = (m, doc) => {
+    if (m.type === "db:frame-child" && !sawFirst) {
+      sawFirst = true
+      void universal.dismiss(tok, menuSender())
+      return null
+    }
+    return baseAnswer(m, doc)
+  }
+  const reply = await universal.pick(tok, other.ref, menuSender())
+  expect(reply.ok).toBe(false)
+  expect(host.requests.filter((r) => r.type === "fill")).toEqual([])
+})
+
+test("subframe reload, cross-origin subframe navigation, and top-frame same-site navigation end a framed automatic flow", async () => {
+  // 1. Subframe reload ends flow.
+  await autofill.page(frame(), "login", ["email"], 1)
+  await settle()
+  expect(await universal.load(token(), menuSender(), TOP)).not.toBeNull()
+  expect(await universal.pick(token(), APPLE.ref, menuSender())).toEqual({ ok: true, submitted: true })
+  expect(fake.session["session:1"]).toMatchObject({ automatic: true, frameId: 3 })
+  await autofill.navigated({ tabId: 1, frameId: 3, url: `${AUTH}/appleauth/auth/signin`, transitionType: "reload" })
+  expect(fake.session["session:1"]).toBeUndefined()
+
+  // 2. Subframe cross-origin navigation ends flow (even before bouncing back).
+  await universal.navigated(1)
+  await autofill.page(frame(), "login", ["email"], 2)
+  await settle()
+  expect(await universal.load(token(), menuSender(), TOP)).not.toBeNull()
+  expect(await universal.pick(token(), APPLE.ref, menuSender())).toEqual({ ok: true, submitted: true })
+  await autofill.navigated({ tabId: 1, frameId: 3, url: "https://other.apple.com/bounce", transitionType: "link" })
+  expect(fake.session["session:1"]).toBeUndefined()
+
+  // 3. Top-frame same-site navigation ends framed flow.
+  await universal.navigated(1)
+  await autofill.page(frame(), "login", ["email"], 3)
+  await settle()
+  expect(await universal.load(token(), menuSender(), TOP)).not.toBeNull()
+  expect(await universal.pick(token(), APPLE.ref, menuSender())).toEqual({ ok: true, submitted: true })
+  await autofill.navigated({ tabId: 1, frameId: 0, url: `${TOP}/other`, transitionType: "link" })
+  expect(fake.session["session:1"]).toBeUndefined()
+})
+
+test("stopAutomatic broadcasts onAutomatic(false) immediately while db:signin-submit is in flight (including final step)", async () => {
+  const singleStep: Account = { ...APPLE, hasTotp: false }
+  setAccounts([singleStep])
+  const events: Array<[number, boolean]> = []
+  autofill.onAutomatic = (tabId, on) => events.push([tabId, on])
+  let releaseSubmit!: (v: boolean) => void
+  const baseAnswer = fake.answer
+  fake.fillAck = () => ({ filled: ["email", "password"], box: BOX })
+  fake.answer = (m, doc) => {
+    if (m.type === "db:approve") return { approval: "both", roles: ["email", "password"], boxes: [BOX] }
+    if (m.type === "db:signin-submit") return new Promise<boolean>((r) => { releaseSubmit = r })
+    return baseAnswer(m, doc)
+  }
+  await autofill.page(frame(), "login", ["email", "password"], 1)
+  await settle()
+  expect(await universal.load(token(), menuSender(), TOP)).not.toBeNull()
+  const picking = universal.pick(token(), singleStep.ref, menuSender())
+  for (let i = 0; i < 50 && !releaseSubmit; i++) await Bun.sleep(5)
+  expect(events).toEqual([[1, true]])
+  // Cancel while serial is still blocked inside db:signin-submit!
+  const stopping = autofill.stopAutomatic(1)
+  // onAutomatic(1, false) fires synchronously before db:signin-submit resolves.
+  expect(events).toEqual([[1, true], [1, false]])
+  releaseSubmit(false)
+  await Promise.all([picking, stopping])
+  expect(fake.session["session:1"]).toBeUndefined()
+})
+
+test("cornerPills is cleared on vault lock (closeOffers) and SPA navigation", async () => {
+  await autofill.page(frame(), "login", ["email"], 1)
+  await settle()
+  const tok = token()
+  expect(await universal.load(tok, menuSender(), TOP)).not.toBeNull()
+  expect(await universal.pick(tok, APPLE.ref, menuSender())).toEqual({ ok: true, submitted: true })
+
+  // Vault locks -> closeOffers clears cornerPills.
+  host.setStatus({ ...host.host.status, state: "locked" } as typeof host.host.status)
+  host.setStatus({ ...host.host.status, state: "ready" } as typeof host.host.status)
+  fake.delivered.length = 0
+  await autofill.query(frame(), ["email"], "email", 2, true, undefined, false, "login", undefined, undefined, BOX)
+  const mTok = fake.delivered.find((d) => d.message.type === "db:open-at")!.message.token as string
+  expect(await autofill.menuLoad(mTok, menuSender(), TOP)).not.toBeNull()
+  await autofill.popupFill(1, APPLE.ref)
+  const holdsAfterLock = fake.delivered.filter((d) => d.message.type === "db:hold" && d.message.hold === true)
+  expect(holdsAfterLock.every((d) => d.message.token !== tok)).toBe(true)
+
+  // SPA navigation -> clears cornerPills.
+  await universal.navigated(1)
+  autofill.forgetTab(1)
+  await autofill.page(frame(), "login", ["email"], 3)
+  await settle()
+  const tok2 = token()
+  expect(await universal.load(tok2, menuSender(), TOP)).not.toBeNull()
+  expect(await universal.pick(tok2, APPLE.ref, menuSender())).toEqual({ ok: true, submitted: true })
+  await universal.navigated(1, `${TOP}/after-spa`)
+  fake.delivered.length = 0
+  await autofill.popupFill(1, APPLE.ref)
+  const holdsAfterSpa = fake.delivered.filter((d) => d.message.type === "db:hold" && d.message.hold === true)
+  expect(holdsAfterSpa.every((d) => d.message.token !== tok2)).toBe(true)
+})
+
+test("mixed qualifying and non-qualifying accounts in a framed offer expose per-account signsIn refs", async () => {
+  const other: Account = { ...ACCOUNTS[1], title: "Other", username: "sam@acme.test", urls: ["https://unrelated.apple.com"] }
+  setAccounts([APPLE, other])
+  await autofill.page(frame(), "login", ["email"], 1)
+  await settle()
+  const load = await universal.load(token(), menuSender(), TOP)
+  expect(load).toMatchObject({ kind: "accounts", universal: true, signsIn: [APPLE.ref] })
+  expect(load && "fillsOnly" in load ? load.fillsOnly : undefined).toBeUndefined()
+  // Picking the non-qualifying row fills without submitting.
+  expect(await universal.pick(token(), other.ref, menuSender())).toEqual({ ok: true })
+  expect(fake.delivered.filter((d) => d.message.type === "db:signin-submit")).toEqual([])
+})
+
+test("automatic framed step waits when only part of a multi-role step (idEmpty + transitioning password) is visible", async () => {
+  await autofill.page(frame(), "login", ["email"], 1)
+  await settle()
+  expect(await universal.load(token(), menuSender(), TOP)).not.toBeNull()
+  expect(await universal.pick(token(), APPLE.ref, menuSender())).toEqual({ ok: true, submitted: true })
+  expect(host.requests.filter((r) => r.type === "fill")).toHaveLength(1)
+
+  // Password is still collapsed while username came back empty (idEmpty = true): must NOT consume the step.
+  const baseAnswer = fake.answer
+  fake.answer = (m, doc) => (m.type === "db:approve" ? { approval: "partial", roles: ["email"], boxes: [BOX] } : baseAnswer(m, doc))
+  await autofill.page(frame(), "login", ["email", "password"], 2, true, true)
+  expect(host.requests.filter((r) => r.type === "fill")).toHaveLength(1)
+  expect(fake.session["session:1"]).toMatchObject({ automatic: true, frameId: 3, filled: ["email"] })
+
+  // Once both email and password approve, the step fills both and submits.
+  fake.fillAck = () => ({ filled: ["email", "password"], box: BOX })
+  fake.answer = (m, doc) => (m.type === "db:approve" ? { approval: "full", roles: ["email", "password"], boxes: [BOX] } : baseAnswer(m, doc))
+  await autofill.page(frame(), "login", ["email", "password"], 3, true, true)
+  expect(host.requests.filter((r) => r.type === "fill")).toHaveLength(2)
+  expect(fake.delivered.filter((d) => d.message.type === "db:signin-submit").map((d) => d.message.form)).toEqual([1, 3])
 })
 
 test("no offer on a page that shows it's signed in, or for a frame of another site", async () => {

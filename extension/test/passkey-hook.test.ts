@@ -461,3 +461,49 @@ test.each([false, true])("skips a non-configurable PublicKeyCredential.isUserVer
     g.PublicKeyCredential = old
   }
 })
+
+test("installMethod hooks read-only/configurable and getter-only CredentialsContainer.prototype.get, and tolerates non-extensible prototype", async () => {
+  const g = globalThis as { CredentialsContainer?: any }
+  const nativeGet = async () => "native-get"
+  const nativeCreate = async () => "native-create"
+
+  // Case 1: { writable: false, configurable: true } get + getter-only configurable create.
+  class ReadOnlyCC {}
+  Object.defineProperty(ReadOnlyCC.prototype, "get", { value: nativeGet, writable: false, enumerable: true, configurable: true })
+  Object.defineProperty(ReadOnlyCC.prototype, "create", { get: () => nativeCreate, enumerable: true, configurable: true })
+  g.CredentialsContainer = ReadOnlyCC
+  await import(`../src/passkey-hook.ts?copy=${++copies}`)
+  delete g.CredentialsContainer
+  const roChannel = new MessageChannel()
+  const roEv = new MessageEvent("message", { data: { deadbolt: "passkey-port" }, source: window, ports: [roChannel.port2] })
+  Object.defineProperty(roEv, "isTrusted", { value: true })
+  window.dispatchEvent(roEv)
+  const ops: string[] = []
+  roChannel.port1.onmessage = (e) => {
+    if (e.data.op === "ack") return
+    ops.push(e.data.op)
+    roChannel.port1.postMessage({ id: e.data.id, ok: true, result: { fallback: true } })
+  }
+  const ro = new ReadOnlyCC() as any
+  expect(await ro.get({ publicKey: { challenge: CHALLENGE } })).toBe("native-get")
+  expect(await ro.create({ publicKey: { challenge: CHALLENGE, user, pubKeyCredParams: [{ type: "public-key", alg: -7 }] } })).toBe("native-create")
+  expect(ops).toEqual(["get", "create"])
+  expect(Object.getOwnPropertyDescriptor(ReadOnlyCC.prototype, "get")?.enumerable).toBe(true)
+  roChannel.port1.close()
+
+  // Case 2: Non-extensible CredentialsContainer.prototype does not throw on marker installation.
+  class SealedCC {
+    async get() { return "sealed-get" }
+    async create() { return "sealed-create" }
+  }
+  Object.preventExtensions(SealedCC.prototype)
+  g.CredentialsContainer = SealedCC
+  await import(`../src/passkey-hook.ts?copy=${++copies}`)
+  delete g.CredentialsContainer
+  const sChannel = new MessageChannel()
+  const sEv = new MessageEvent("message", { data: { deadbolt: "passkey-port" }, source: window, ports: [sChannel.port2] })
+  Object.defineProperty(sEv, "isTrusted", { value: true })
+  window.dispatchEvent(sEv)
+  sChannel.port1.close()
+  expect(typeof (new SealedCC() as any).get).toBe("function")
+})

@@ -109,11 +109,16 @@ const define = (target: object, props: Record<string, unknown>) => {
 }
 
 /** Installs a hook on a shared global/constructor, skipping non-configurable properties instead of aborting later hooks. */
-const tryDefine = (target: object, key: string, value: unknown): boolean => {
-  const desc = Object.getOwnPropertyDescriptor(target, key)
-  if (desc && desc.configurable === false) return false
+const tryDefine = (target: object, key: PropertyKey, value: unknown): boolean => {
   try {
-    Object.defineProperty(target, key, { value, writable: typeof value === "function", enumerable: false, configurable: true })
+    const desc = Object.getOwnPropertyDescriptor(target, key)
+    if (desc && desc.configurable === false) return false
+    Object.defineProperty(target, key, {
+      value,
+      writable: typeof value === "function",
+      enumerable: desc ? desc.enumerable : false,
+      configurable: true,
+    })
     return true
   } catch {
     return false
@@ -183,7 +188,7 @@ function credential(kind: "create" | "get", r: any, credProps: boolean): PublicK
 // ---- Hooks -------------------------------------------------------------------------
 
 if (proto && !proto[marker]) {
-  proto[marker] = true
+  tryDefine(proto, marker, true)
   const PKC = (globalThis as any).PublicKeyCredential
   if (PKC) {
     const ready = async () => {
@@ -296,13 +301,12 @@ if (proto && !proto[marker]) {
   }
 
   const installMethod = (name: "get" | "create", original: (options?: any) => Promise<unknown>) => {
+    if (typeof original !== "function") return
     const fn = function (this: CredentialsContainer, options?: any) {
       return hook(name, original, this, options)
     }
-    try {
-      proto[name] = fn
-    } catch {
-      tryDefine(proto, name, fn)
+    if (!tryDefine(proto, name, fn)) {
+      try { proto[name] = fn } catch {}
     }
   }
 
