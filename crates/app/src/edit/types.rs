@@ -170,6 +170,7 @@ impl App {
             Key::Escape => self.close_types(),
             Key::Enter => {
                 if let Some(kind) = found.get(types.active.min(found.len().saturating_sub(1))) {
+                    tx.instant();
                     self.choose_type(kind);
                 }
             }

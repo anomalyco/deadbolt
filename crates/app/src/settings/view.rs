@@ -5,7 +5,7 @@
 //! outward from it by the rows' padding.
 
 use deadbolt_proto::daemon::UnlockMethod;
-use rune::{Color, El, TextStyle, Transition, col, el, row, spacer, text};
+use rune::{Color, El, Span, TextStyle, Transition, col, el, rich, row, spacer, text};
 use rune_kit::{Kit, Select, SelectAppearance, Switch};
 
 use super::{Row, picked, picks};
@@ -274,13 +274,43 @@ fn words(k: &Kit, label: &str, about: &str) -> El {
                 .color(k.c.text_strong),
         )
         .children((!about.is_empty()).then(|| {
-            text(about.to_owned())
+            let (about, commands) = code_spans(k, about);
+            let keep: Vec<_> = commands
+                .iter()
+                .map(|c| c.start as usize..c.end as usize)
+                .collect();
+            rich(about, commands)
+                .no_wrap_ranges(keep)
                 .key("about")
                 .font(ABOUT)
                 .color(k.c.text_muted)
-                .wrap()
                 .w_full()
         }))
+}
+
+/// `about` without its backticks, and a code span for each command they
+/// marked (`deadbolt join`): monospace, a touch smaller so it sits on the
+/// line's x-height, on the keycaps' faint fill (`view::keycap`). `words`
+/// keeps each one on one line where the words around it wrap.
+fn code_spans(k: &Kit, about: &str) -> (String, Vec<Span>) {
+    let fill = k.c.text_base.alpha(if k.dark { 0.082 } else { 0.062 });
+    let mut words = String::with_capacity(about.len());
+    let mut spans = Vec::new();
+    for (i, part) in about.split('`').enumerate() {
+        if i % 2 == 1 && !part.is_empty() {
+            let span = Span::new(words.len(), words.len() + part.len())
+                .mono()
+                .size(11.5)
+                .color(k.c.text_base);
+            spans.push(Span {
+                bg: Some(fill),
+                bg_pad: 2.0,
+                ..span
+            });
+        }
+        words.push_str(part);
+    }
+    (words, spans)
 }
 
 fn problem(k: &Kit, key: &str, words: &str) -> El {
@@ -372,7 +402,7 @@ fn devices(s: &App, k: &Kit) -> Option<El> {
     let online = s.status.as_ref().map_or(0, |st| st.peers_online);
     let shares = match peers {
         0 => {
-            "No other devices yet. Run deadbolt join on the new device, then deadbolt approve here in Terminal."
+            "No other devices yet. Run `deadbolt join` on the new device, then `deadbolt approve` here, in Terminal."
                 .to_owned()
         }
         1 => format!("Shares with 1 other device, {online} online."),
@@ -390,7 +420,7 @@ fn update(s: &App, k: &Kit) -> Option<El> {
         k,
         "update",
         &label,
-        "Run deadbolt update in Terminal to install it.",
+        "Run `deadbolt update` in Terminal to install it.",
     ))
 }
 

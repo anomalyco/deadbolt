@@ -303,6 +303,9 @@ fn security_view_navigates_tabs_opens_change_urls_ignores_and_runs_fix_flow() {
     assert_eq!(r.value("password"), "NewStrongCandidate#2026!");
     assert!(r.input("password").edit.is_revealed());
     assert_eq!(clip().as_deref(), Some("NewStrongCandidate#2026!"));
+    // A Fix opens with the generator's controls, there to rotate the password.
+    assert!(r.at("generator").is_some(), "Length and Symbols show");
+    assert!(r.rt.state.edit.form.as_ref().unwrap().fixing);
 
     // Website asks for Current Password first: `⇧⌘C` copies the old password from `base`
     // while keeping `NewStrongCandidate#2026!` in the form field!
@@ -329,6 +332,7 @@ fn late_fix_read_preserves_a_new_item() {
     let seq = r.take_get(Some(&item.id));
     assert!(r.rt.state.health.pending_fix.is_some());
     r.new_item();
+    r.rt.update(|s, _| s.generate());
     r.fill("username", "new-account");
     let generating = r.take_generate();
     assert!(r.rt.state.health.pending_fix.is_none());

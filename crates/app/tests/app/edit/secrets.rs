@@ -71,6 +71,7 @@ fn a_shown_password_never_lingers_in_plain_text() {
     let mut r = rig("vault");
     r.sent();
     r.new_item();
+    r.rt.update(|s, _| s.generate());
     generate(&mut r, "first-Generated-1");
     assert!(r.plaintext("first-Generated-1").is_empty(), "shown");
     let form = r.rt.state.edit.form.as_ref().unwrap();
@@ -95,6 +96,7 @@ fn a_shown_password_never_lingers_in_plain_text() {
     assert!(r.plaintext("second-Generated-2").is_empty(), "cancelled");
 
     r.new_item();
+    r.rt.update(|s, _| s.generate());
     generate(&mut r, "third-Generated-3");
     let revealed = |r: &Rig| r.input("password").edit.is_revealed();
     r.rt.update(|s, _| s.toggle_shown(1));

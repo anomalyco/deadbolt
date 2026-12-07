@@ -1,14 +1,15 @@
 //! The generated password's row: its length and symbols, and what a
 //! password change offers beside the value.
 
-use rune::{El, row, spacer, text};
+use rune::{El, Transition, row, spacer, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, SegmentedControl, State, Switch};
 
 use super::{Form, LENGTHS};
 use crate::model::App;
 
 /// The generator's length and symbols; changing either generates again.
-/// Neither changes while the form saves.
+/// Neither changes while the form saves. They fade in under the password
+/// once Generate is pressed (`Form::generator`).
 pub(super) fn generator(s: &App, k: &Kit, saving: bool) -> El {
     let labels: Vec<String> = LENGTHS.iter().map(usize::to_string).collect();
     let at = LENGTHS.iter().position(|l| *l == s.edit.length);
@@ -17,6 +18,7 @@ pub(super) fn generator(s: &App, k: &Kit, saving: bool) -> El {
         .w_full()
         .gap(12.0)
         .center_y()
+        .transition(Transition::opacity())
         .child(
             text("Length")
                 .key("length-label")

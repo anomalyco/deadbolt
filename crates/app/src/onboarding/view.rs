@@ -69,6 +69,14 @@ pub(crate) fn title(k: &Kit, key: &str, s: impl Into<String>) -> El {
         .color(k.c.text_strong)
 }
 
+/// "Step 1 of 2", quiet over a step's title.
+pub(crate) fn step_of(k: &Kit, n: usize, of: usize) -> El {
+    text(format!("Step {n} of {of}"))
+        .key("step")
+        .font(crate::view::tnum(k.ty.text_xsmall))
+        .color(k.c.text_faint)
+}
+
 /// A step: the panel centred in the page, with an optional button in the
 /// title bar. A panel taller than the page scrolls.
 pub(crate) fn page(key: &str, bar: Option<El>, panel: El) -> Paged {
@@ -269,19 +277,21 @@ fn form(s: &App, k: &Kit, flow: Flow) -> Paged {
         (Flow::Create, true) => (
             "create",
             "Create a vault",
-            "Pick a passphrase for this device. There's no reset, so make it one you'll remember.",
+            "Pick a passphrase for this device. There's no reset, so make it one you'll remember. \
+             Next, you'll save a 24-word recovery kit.",
             "Create vault",
         ),
         (Flow::Create, false) => (
             "create",
             "Create a vault",
-            "This device is set up. Name the new vault.",
+            "This device is set up. Name the new vault, then save its recovery kit.",
             "Create vault",
         ),
         (Flow::Join, true) => (
             "join",
             "Join from another device",
-            "This device gets its own passphrase. There's no reset, so make it one you'll remember.",
+            "This device gets its own passphrase. There's no reset, so make it one you'll remember. \
+             Your vault keeps the recovery kit you already saved.",
             "Continue",
         ),
         (Flow::Join, false) => (
@@ -291,12 +301,13 @@ fn form(s: &App, k: &Kit, flow: Flow) -> Paged {
             "Make a pairing code",
         ),
     };
+    // Creating is two steps: this form, then the recovery kit (`recovery`).
+    let mut head = col().key("head").w_full().gap(6.0);
+    if flow == Flow::Create {
+        head = head.child(step_of(k, 1, 2));
+    }
     let mut panel = col().key("panel").w(PANEL_W).gap(16.0).items_start().child(
-        col()
-            .key("head")
-            .w_full()
-            .gap(6.0)
-            .child(title(k, "title", heading))
+        head.child(title(k, "title", heading))
             .child(muted(k, "about", about)),
     );
     if let Some(n) = &o.notice {
@@ -497,7 +508,7 @@ fn repeat_field(s: &App, k: &Kit, flow: Flow) -> El {
             .gap(6.0)
             .center_y()
             .transition(Transition::blur_replace())
-            .child(icon(k.glyph.check_small, 14.0).color(k.c.icon_base))
+            .child(icon(k.glyph.check_small, 14.0).color(k.c.success.icon))
             .child(text("Matches").font(k.ty.text_xsmall).color(k.c.text_muted)),
         Some(false) => hint(
             k,

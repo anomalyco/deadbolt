@@ -169,7 +169,8 @@ impl App {
     }
 
     /// ⌘N: a form for a new login, with its type list open and the filter
-    /// focused, so typing picks the type. A form already open stays.
+    /// focused, so typing picks the type. Its password starts empty and
+    /// masked; Generate beside it fills one. A form already open stays.
     pub fn new_item(&mut self) {
         if !self.edits() || !self.loaded || !self.leave_edit() {
             return;
@@ -178,12 +179,13 @@ impl App {
         self.edit.delete = None;
         self.edit.form = Some(Form::new("login", "", None));
         self.search.focused = false;
-        self.generate();
         self.open_types();
     }
 
     /// The new item's type picker: the form changes to that type, keeping
-    /// its name and any field both types have.
+    /// its name and any field both types have. Its callers land the change
+    /// at once (`Tx::instant`): the form is the same form, only its fields
+    /// differ, so nothing crossfades or slides.
     pub fn pick_kind(&mut self, kind: &str) {
         let Some(form) = self.edit.form.as_mut().filter(|f| f.is_new() && !f.saving) else {
             return;
@@ -217,9 +219,6 @@ impl App {
             next.name.focused = true;
         }
         *form = next;
-        if form.generates().is_some() {
-            self.generate();
-        }
     }
 
     /// ⌃⇥ and ⌃⇧⇥ in a new item's form: the next or last type, round from the ends.
@@ -394,6 +393,19 @@ impl App {
             form.problem = None;
             form.nudge = false;
         }
+    }
+
+    /// The generated field typed or pasted into: the person is setting their
+    /// own password, so the generator's controls fold away (Generate stays
+    /// beside the field). A Fix keeps them: it's there to rotate the password.
+    pub fn password_typed(&mut self, field: usize) {
+        if let Some(form) = &mut self.edit.form
+            && !form.fixing
+            && form.generates() == Some(field)
+        {
+            form.generator = false;
+        }
+        self.form_changed();
     }
 
     /// A wrapping one-line field changed: it keeps to one line.
@@ -630,6 +642,7 @@ impl App {
                 // A password the person didn't type shows, so they see what they got.
                 input.edit.set_revealed(true);
                 form.generated += 1;
+                form.generator = true;
                 if form.problem_for(&field_name).is_some() {
                     form.problem = None;
                 }
@@ -862,6 +875,7 @@ impl App {
                 _ if chord('o') => self.open_fix_site(tx),
                 Key::Escape => self.cancel_edit(),
                 Key::Tab if ev.mods.ctrl && !ev.mods.cmd && !ev.mods.alt => {
+                    tx.instant();
                     self.step_kind(if ev.mods.shift { -1 } else { 1 });
                 }
                 _ if chord('s') => self.save(),
@@ -957,6 +971,7 @@ impl App {
         match (&ev.key, field) {
             (Key::Escape, _) => self.cancel_edit(),
             (Key::Tab, _) if ev.mods.ctrl && !ev.mods.cmd && !ev.mods.alt => {
+                tx.instant();
                 self.step_kind(if ev.mods.shift { -1 } else { 1 })
             }
             // A secret's text area submits ⌘⏎ itself (its `on_submit` saves);
