@@ -15,7 +15,7 @@ use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant
 
 use super::{Flow, Step, Strength};
 use crate::model::App;
-use crate::view::{Paged, banner};
+use crate::view::{Paged, banner, reveal_button};
 
 pub(crate) const PANEL_W: f32 = 400.0;
 
@@ -414,6 +414,10 @@ fn passphrase_field(s: &App, k: &Kit, flow: Flow) -> El {
     let strength = o.strength();
     let short = strength == Strength::TooShort;
     let input = text_field(&o.passphrase, "Passphrase", o.attempted && short)
+        .revealed(o.passphrase_shown)
+        .trailing(reveal(k, o.passphrase_shown, |s| {
+            &mut s.onboarding.passphrase_shown
+        }))
         .on_edit(|s: &mut App| &mut s.onboarding.passphrase)
         .on_submit(move |s: &mut App, _| {
             if s.onboarding.repeat_matches() == Some(true) {
@@ -432,6 +436,19 @@ fn passphrase_field(s: &App, k: &Kit, flow: Flow) -> El {
         input,
         Some(strength_hint(k, &o.passphrase, strength, o.attempted)),
     )
+}
+
+/// The eye at a passphrase field's end: a press, click or key, shows the
+/// passphrase or hides it again, as in the item editor.
+fn reveal(k: &Kit, shown: bool, flag: fn(&mut App) -> &mut bool) -> El {
+    reveal_button(k, "passphrase", shown)
+        .control_size(ControlSize::Small)
+        .on_press(move |s: &mut App| {
+            let shown = flag(s);
+            *shown = !*shown;
+        })
+        .build(k)
+        .key("reveal")
 }
 
 /// A three-step meter and a word. The line is always there, so typing never
@@ -485,6 +502,10 @@ fn repeat_field(s: &App, k: &Kit, flow: Flow) -> El {
     let o = &s.onboarding;
     let matches = o.repeat_matches();
     let input = text_field(&o.repeat, "Passphrase again", matches == Some(false))
+        .revealed(o.repeat_shown)
+        .trailing(reveal(k, o.repeat_shown, |s| {
+            &mut s.onboarding.repeat_shown
+        }))
         .on_edit(|s: &mut App| &mut s.onboarding.repeat)
         .on_submit(move |s: &mut App, _| s.submit_onboarding(flow))
         .build(k)
