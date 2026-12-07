@@ -13,6 +13,8 @@ import { fillable, throughFrame, visibleBox } from "./fill"
 import { approvals } from "./approvals"
 import { menuHost, type PageState } from "./inline"
 import { deepQueryAll } from "./shadow"
+import { clearOfTopLayer } from "./toplayer"
+import { holdKeyhole, restKeyhole } from "./inline/keyhole"
 
 const ANNOUNCE_WAIT_MS = 1500
 const KEEP_MS = 10_000
@@ -66,14 +68,22 @@ export async function ownBoxes(fields: Array<{ el: Element & FormControl }>, obs
   const boxes = fields.map((f) => visibleBox(f.el))
   if (boxes.some((b) => !b)) return null
   if (!observe) return boxes as Box[]
-  const seen = await Promise.all(fields.map((f) => visibleNow(1000, f.el)))
-  return seen.every(Boolean) ? (boxes as Box[]) : null
+  // Deadbolt's keyhole sits over a focused field: the reading runs with it away (see inline/keyhole.ts).
+  const release = holdKeyhole()
+  try {
+    const seen = await Promise.all(fields.map((f) => visibleNow(1000, f.el)))
+    return seen.every(Boolean) ? (boxes as Box[]) : null
+  } finally {
+    release()
+  }
 }
 
 const reply = (boxes: Box[] | null): FrameBoxes | null => (boxes ? { boxes } : null)
 
 /** The form's fields that may be filled now; with `measure`, only if they all show. */
 async function approve(state: PageState, form: number, measure: boolean, sameSite: boolean): Promise<Approved | null> {
+  // A pick is on its way: its pill rests where the keyhole is.
+  restKeyhole()
   state.rescan()
   if (state.form() !== form) return null
   // The menu the user picked from isn't closed until the fill arrives.
@@ -125,7 +135,12 @@ export function initFrameChecks(state: PageState) {
           const ours = message.place === true && message.track !== true ? menuHost() : null
           const boxes = el ? throughFrame(el, message.boxes, message.unsandboxed === true, ours) : null
           // The frame element may be taller than the viewport: unobscured and on screen is enough (the fields' boxes are cut to what shows).
-          respond(reply(boxes && el && message.track === true && !(await visibleNow(1000, el, true)) ? null : boxes))
+          // A reading that fails only because something else is in the top layer, nowhere over the fields, stands for login frames (see toplayer.ts).
+          // Re-measure throughFrame synchronously after visibleNow resolves to close any TOCTOU window during the async wait.
+          if (!boxes || !el || message.track !== true || (await visibleNow(1000, el, true))) return void respond(reply(boxes))
+          if (message.allowTopLayer !== true) return void respond(null)
+          const fresh = throughFrame(el, message.boxes, message.unsandboxed === true, ours)
+          respond(reply(fresh && clearOfTopLayer(el, fresh) ? fresh : null))
         }, () => respond(null))
         return true
       case "db:frame-announce":

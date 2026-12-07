@@ -4,7 +4,8 @@ import { Unlocker, type PendingUnlock } from "./unlock"
 import type { ProviderChain } from "./provider-chain"
 import type { MenuLoadReply, PickReply, SignInReply, UnlockReply } from "../messages"
 import type { Account } from "../protocol"
-import { Autofill, fillError, oneRowEach, resizeMessage } from "./autofill"
+import { Autofill, fillError, menuIcons, oneRowEach, resizeMessage } from "./autofill"
+import { iconSettings } from "../ui/icon-store"
 import { HostError, type VaultBackend } from "./backend"
 import { menuFrameOf, sendToFrame, targetFor, topTarget, type FrameTarget } from "./frames"
 import { pageOf } from "./pages"
@@ -19,6 +20,8 @@ interface Offer extends FrameTarget {
   /** The page it was offered on: its URL less any #fragment (see pageOf). */
   page: string
   menuDocumentId?: string
+  /** The login frame whose sign-in form the offer fills, on a page with no form of its own (see Autofill.framedLogin). */
+  frame?: FrameTarget
   picked?: boolean
   cancelled?: boolean
   locked?: boolean
@@ -268,7 +271,29 @@ export class UniversalSignIn {
   async check(sender: chrome.runtime.MessageSender, signal?: unknown, provider = false): Promise<"retry" | undefined> {
     const target = await targetFor(sender)
     if (!target || target.frameId !== 0) return
-    const page = pageOf(sender.url ?? target.origin)
+    return this.checkTarget(target, pageOf(sender.url ?? target.origin), signal, provider)
+  }
+
+  /**
+   * A login frame of the tab reported its sign-in form, which may come after
+   * the top page's own check found nothing to offer: the top page is checked
+   * again (see Autofill.framedLogin).
+   */
+  async recheck(tabId: number) {
+    // A check already under way may have looked before the frame reported: try again once it's done.
+    for (let tries = 0; tries < 4; tries++) {
+      const { target, url } = await topTarget(tabId)
+      if (!target || !url || (await this.checkTarget(target, pageOf(url.href), undefined, false, true)) !== "retry") return
+      await new Promise((r) => setTimeout(r, 400))
+    }
+  }
+
+  /** Whether the tab shows a corner offer now (not one picked or put away). */
+  showing(tabId: number): boolean {
+    return [...this.offers.values()].some((o) => o.tabId === tabId && !o.picked && !o.cancelled)
+  }
+
+  private async checkTarget(target: FrameTarget, page: string, signal?: unknown, provider = false, fromFrame = false): Promise<"retry" | undefined> {
     const key = offerKey(target.documentId, page)
     // A page load the browser hasn't told of yet (an app's move can be
     // reported after its own first check, see navigated): the one before it
@@ -291,32 +316,41 @@ export class UniversalSignIn {
       if (!shown || (this.nothing.get(shown) ?? 0) <= Date.now()) await this.offerLocked(target, page, key, shown)
       return
     }
-    // A page as it is that got no offer before isn't probed again (see nothing).
-    if (shown && (this.nothing.get(shown) ?? 0) > Date.now()) return
+    // A page as it is that got no offer before isn't probed again (see nothing),
+    // unless a login frame just reported its form after the top page's first check.
+    if (shown && !fromFrame && (this.nothing.get(shown) ?? 0) > Date.now()) return
+    if (shown && fromFrame) this.nothing.delete(shown)
     this.checking.add(target.tabId)
     try {
       if (!await this.enabled() || this.quiet(await this.memory(target.origin))) return
       if (await this.autofill.signingIn(target.tabId)) return "retry"
       const own = await this.accounts(target.origin)
-      // Nothing saved for the site: only a provider button could offer anything, so no probe without one.
-      if (own.length > 50 || (!own.length && !provider)) return
+      // A page may also host its sign-in inside a verified login frame (even when a login is saved for the top origin).
+      const framed = await this.autofill.framedLogin(target)
+      // Nothing saved for the site: only a provider button or framed login could offer anything, so no probe without one.
+      if (own.length > 50 || (!own.length && !provider && !framed?.accounts.length)) return
       const facts = await this.probe(target)
       if (!facts) return
       // This page as it is got no offer: don't probe it again (see nothing).
       const none = () => { if (shown) this.rememberNothing(shown); return undefined }
       if (facts.signOut) await this.remember(target.origin, { signedIn: Date.now() })
-      if (authState(facts) !== "signed-out" || !facts.action) return none()
+      const useFramed = !facts.loginForm && !!framed?.accounts.length && framedSignedOut(facts, framed)
+      if (!useFramed && (authState(facts) !== "signed-out" || !facts.action)) return none()
       if (this.open(target.tabId)) return
       // The site's own logins first, then the person's provider accounts for its provider buttons; at most 50.
       const providers = await this.allowedProviders(target.origin, facts.providers)
-      // A provider account the site isn't linked to never stands in for one of the site's logins: both rows show.
-      const accounts = [...oneRowEach(own, target.origin), ...(await this.providerAccounts(providers, own, target.origin))].slice(0, 50)
+      // When the top page has no login form of its own and a verified login frame is open, offer framed fill directly
+      // rather than attempting top-page automatic sign-in against a missing top form.
+      const frame = useFramed ? framed!.frame : undefined
+      const accounts = frame
+        ? framed!.accounts.slice(0, 50)
+        : [...oneRowEach(own, target.origin), ...(await this.providerAccounts(providers, own, target.origin))].slice(0, 50)
       if (!accounts.length) return none()
       if (this.open(target.tabId) || this.offered.get(target.tabId) === key) return
       if (!await this.enabled() || this.host.status.state !== "ready" || this.quiet(await this.memory(target.origin))) return
       const token = crypto.randomUUID()
       // Listed and remembered before it's sent, so a lock, a move or a closed tab meanwhile finds it.
-      this.offers.set(token, { ...target, page, at: Date.now(), accounts, providers })
+      this.offers.set(token, { ...target, page, at: Date.now(), accounts, providers, ...(frame ? { frame } : {}) })
       this.remembered(target.tabId, key)
       if (!await sendToFrame(target, { type: "db:signin-offer", token })) {
         this.offers.delete(token)
@@ -497,10 +531,17 @@ export class UniversalSignIn {
       if (o.cancelled || !await this.enabled() || this.host.status.state !== "ready") return false
       const facts = await this.probe(o, true)
       const memory = await this.memory(o.origin)
-      if (!facts?.action || authState(facts, Date.now() - (memory.signedIn ?? 0) < SIGNED_IN_MS) !== "signed-out") return false
+      const recent = Date.now() - (memory.signedIn ?? 0) < SIGNED_IN_MS
       const own = await this.accounts(o.origin, true)
+      const framed = await this.autofill.framedLogin(o)
+      const useFramed = !!facts && !facts.loginForm && !!framed?.accounts.length && framedSignedOut(facts, framed)
+      if (!facts || recent || (!useFramed && (!facts.action || authState(facts) !== "signed-out"))) return false
       if (o.locked) o.providers = await this.allowedProviders(o.origin, facts.providers)
-      const accounts = [...oneRowEach(own, o.origin), ...(await this.providerAccounts(o.providers, own, o.origin, true))].slice(0, 50)
+      // A locked offer on a page whose sign-in is framed (with no top login form) lists that frame's logins once unlocked.
+      o.frame = useFramed ? framed!.frame : undefined
+      const accounts = o.frame
+        ? framed!.accounts.slice(0, 50)
+        : [...oneRowEach(own, o.origin), ...(await this.providerAccounts(o.providers, own, o.origin, true))].slice(0, 50)
       if (!accounts.length || o.cancelled || this.host.status.state !== "ready") return false
       o.accounts = accounts
       o.at = Date.now()
@@ -517,9 +558,9 @@ export class UniversalSignIn {
     }
     if (o?.locked && !o.picked && await this.enabled() && this.host.status.state === "locked")
       return { kind: "status", status: this.host.status, unlock: true, universal: true }
-    return o && !o.locked && !o.picked && await this.enabled() && this.host.status.state === "ready"
-      ? { kind: "accounts", site: new URL(o.origin).hostname, accounts: o.accounts, focused: "username", universal: true }
-      : null
+    if (!(o && !o.locked && !o.picked && await this.enabled() && this.host.status.state === "ready")) return null
+    const icons = (await iconSettings()).menu ? await menuIcons(o.accounts) : undefined
+    return { kind: "accounts", site: new URL((o.frame ?? o).origin).hostname, accounts: o.accounts, focused: "username", universal: true, ...(o.frame ? { fillsOnly: true } : {}), ...(icons ? { icons } : {}) }
   }
   async pick(token: string, ref: string, sender: chrome.runtime.MessageSender, provider = false): Promise<PickReply> {
     return this.duringPick(() => this.pickOffered(token, ref, sender, provider))
@@ -532,6 +573,7 @@ export class UniversalSignIn {
     // Consume before awaiting a probe; keep dismissal authority while the
     // frame says "Continuing sign-in", so Escape there still cancels.
     o.picked = true
+    if (o.frame) return this.pickFramed(o, token, ref)
     const own = await this.accounts(o.origin, true)
     const fresh = [...own, ...(await this.providerAccounts(o.providers, own, o.origin, true))]
     const account = fresh.find((a) => a.ref === ref && o.accounts.some((saved) => saved.ref === ref))
@@ -570,6 +612,22 @@ export class UniversalSignIn {
     }
     return reply
   }
+  /**
+   * A pick on an offer for a framed sign-in: the frame still holds the one
+   * sign-in form (a fresh look), the page still shows no sign-out, and the
+   * login is still one it listed. It fills that frame as a menu pick would,
+   * never submitting (see Autofill.fillFramed).
+   */
+  private async pickFramed(o: Offer, token: string, ref: string): Promise<PickReply> {
+    const changed = { ok: false, message: "The page changed. Nothing was filled." }
+    const framed = await this.autofill.framedLogin(o)
+    const facts = await this.probe(o, true)
+    const memory = await this.memory(o.origin)
+    if (o.cancelled || !framed || framed.frame.documentId !== o.frame?.documentId || !facts || !framedSignedOut(facts, framed) || Date.now() - (memory.signedIn ?? 0) < SIGNED_IN_MS) return changed
+    if (!o.accounts.some((a) => a.ref === ref) || !framed.accounts.some((a) => a.ref === ref)) return changed
+    return this.autofill.fillFramed(o, framed.frame, ref, token)
+  }
+
   async provider(token: string, ref: string, sender: chrome.runtime.MessageSender): Promise<SignInReply> {
     const name = this.offers.get(token)?.accounts.find((a) => a.ref === ref)?.signIn?.provider
     if (!name) return { ok: false, message: "That provider isn't here anymore." }
@@ -624,6 +682,17 @@ export class UniversalSignIn {
     }
     await Promise.all(open.map(([token, o]) => sendToFrame(o, { type: "db:close-menu", token })))
   }
+}
+
+/**
+ * Whether a page whose sign-in is in a login frame (`framed`, see
+ * Autofill.framedLogin) reads as signed out: the frame shows its sign-in
+ * form, and the top page shows no sign-out, account menu or app around it,
+ * and no challenge. The top page's own words can't say more: its form isn't
+ * its own.
+ */
+function framedSignedOut(facts: AuthReport, framed: { accounts: Account[] } | null): boolean {
+  return !!framed && !facts.signOut && !facts.accountMenu && !facts.appShell && !facts.challenge && !facts.uncertain
 }
 
 /** A tab's page load, as offered: its document, and its URL less any #fragment. */

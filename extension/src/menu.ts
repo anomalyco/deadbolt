@@ -20,7 +20,7 @@ import type { CurtainPlan, FoldPlan } from "./ui/curtain"
 import { animateTo, epochNow, MENU_MOTION, MORPH_CSS, reducedMotion, spring, Spring, timing } from "./ui/motion"
 import { iconKey, onIconSettings, type StoredIcon } from "./ui/icon-store"
 import { chipLabelMax, onFold, pillBox, placePill, setPillGeometry } from "./ui/pill-frame"
-import { siteTile } from "./ui/site-icon"
+import { repaintTile, siteTile } from "./ui/site-icon"
 import { COLLAPSE_GRACE_MS, FILLED_STAYS_MS, renderOffer, REPLAY_MS, ROW, type OfferState } from "./menu/offer"
 import { lift, onCurtain, onCurtainEnd, type LiftHost } from "./menu/curtain-view"
 import { CORNER_WIDTH, dismissButton, LISTED_HEIGHT, type Dismiss } from "./menu/corner"
@@ -56,7 +56,7 @@ let accounts: Row[] = []
  * title and username (every login here is the page's own site's).
  */
 let siteIcons: Record<string, StoredIcon | null> | null = null
-/** Whether this list's logins go without their sites' icons (icons off): each keeps its letter tile. */
+/** Whether this list's logins go without their sites' own icons (icons off): each keeps its letter tile, or a known brand's bundled mark. */
 let bare = false
 /** A pick's values reached the page (db:filling): only Deadbolt's own writing is left, which is no wait to show. */
 let filling = false
@@ -71,6 +71,8 @@ let active = 0
 let busy = false
 let mode: SurfaceMode = "accounts"
 let universal = false
+/** The corner offer only fills (a sign-in framed in the page): its rows and words say so. */
+let fillsOnly = false
 /** The logins whose pick here signs in (MenuLoadReply `signsIn`), not only fills. */
 let signsIn = new Set<string>()
 let universalExpanded = false
@@ -183,6 +185,8 @@ function report(grow = 0) {
   // The pill hugs its content: it is the whole pill, padding included.
   const offer = mode === "save" ? offerSize() : null
   const width = mode === "pill" && pill ? Math.ceil(pill.getBoundingClientRect().width + grow) : offer ? offer.width : universal ? CORNER_WIDTH : undefined
+  // A pill not laid out (its host put away a moment, see menu/pill.ts settle) has no width to say: the frame keeps its size till it does.
+  if (mode === "pill" && pill && !(width! > 0)) return
   const key = `${mode}:${height}:${width}`
   if (key === reported) return
   reported = key
@@ -260,7 +264,7 @@ function rowWords(item: Row, i: number): [HTMLElement, string, string] {
   }
   if (universal) {
     const { account } = item
-    return [loginTile(account, i), `Sign in${account.username ? ` as ${account.username}` : ` to ${account.title}`}`, "Fills and submits this sign-in"]
+    return [loginTile(account, i), `Sign in${account.username ? ` as ${account.username}` : ` to ${account.title}`}`, fillsOnly ? "Fills the sign-in form" : "Fills and submits this sign-in"]
   }
   if (continueAs && item.account.username) {
     return [loginTile(item.account, i), `Continue as ${item.account.username}`, item.account.title]
@@ -312,12 +316,9 @@ let revealable = new Set<string>()
  * while a press is checked (see press).
  */
 function loginTile(account: Account, i: number): HTMLElement {
-  if (bare) {
-    const el = avatar(account.title)
-    el.classList.add("site")
-    return el
-  }
   const url = account.urls.find(Boolean) ?? ""
+  // Site icons off: a known brand still shows its bundled mark (nothing kept, nothing read from the site), else the letter.
+  if (bare) return siteTile(account.title, url, { reveal: false, brandOnly: true })
   let key = ""
   try {
     key = url ? iconKey(new URL(url.includes("://") ? url : `https://${url}`).hostname) : ""
@@ -516,6 +517,7 @@ function showStatus(status: Status, unlock = false, corner = false) {
   if (status.state === "locked" && shownState !== undefined && shownState !== "locked") unlockSaid = ""
   shownState = status.state
   universal = corner
+  fillsOnly = false
   surface.classList.toggle("universal", universal)
   universalExpanded = false
   surface.classList.remove("expanded")
@@ -581,7 +583,7 @@ async function pick(i: number) {
   document.body.classList.remove("held")
   highlightEl.classList.remove("pressing")
   const passkey = "passkey" in a
-  const signing = passkey || universal || ("account" in a && signsIn.has(a.account.ref))
+  const signing = passkey || (universal && !fillsOnly) || ("account" in a && signsIn.has(a.account.ref))
   const rowEl = rowsEl.querySelectorAll<HTMLElement>("button.row")[i]
   if (!rowEl) return idle()
   const tile = rowEl.querySelector<HTMLElement>(".avatar")
@@ -594,7 +596,7 @@ async function pick(i: number) {
   // reaches the content script first, so a fast answer can't land on a list that hasn't moved yet.
   const sendPick = () => send<PickReply>("generate" in a ? { type: "db:menu-generate", token } : { type: "db:menu-pick", token, ref })
   const chip = universal ? foldInto(liftHost, rowEl, tile, name) : lift(liftHost, rowEl, tile, name)
-  return settlePick(chip, sendPick, { corner: universal, passkey, filled: () => filling })
+  return settlePick(chip, sendPick, { corner: universal, fills: fillsOnly, passkey, filled: () => filling })
 }
 
 /**
@@ -758,6 +760,7 @@ function show(reply: MenuLoadReply) {
   if (reply.kind === "status") return showStatus(reply.status, reply.unlock === true, reply.universal === true)
   if (reply.kind === "forms") return showForms(reply)
   universal = reply.kind === "accounts" && reply.universal === true
+  fillsOnly = universal && reply.kind === "accounts" && reply.fillsOnly === true
   signsIn = new Set(reply.kind === "accounts" ? (reply.signsIn ?? []) : [])
   surface.classList.toggle("universal", universal)
   // A new-password box offers one row, a generated password; otherwise the logins.
@@ -783,8 +786,8 @@ function show(reply: MenuLoadReply) {
   }
   listbox(reply.kind === "generate" ? "Passwords" : "Logins")
   siteIcons = reply.kind === "accounts" ? (reply.icons ?? null) : null
-  // The corner offer always shows each account's mark: the provider's, or the site's tile.
-  bare = reply.kind === "accounts" && !siteIcons && !universal
+  // With site icons off (no icons map from background), show only bundled brand marks (including on corner offers).
+  bare = reply.kind === "accounts" && !siteIcons
   revealable = new Set(reply.kind === "accounts" ? (reply.reveal ?? []) : [])
   listedAt = performance.now()
   manyVaults = new Set(accounts.flatMap((a) => ("account" in a ? [a.account.vault] : []))).size > 1
@@ -1051,6 +1054,8 @@ function applyPillGeometry(data: Parameters<typeof setPillGeometry>[0]) {
   if (!pill) return
   pill.classList.toggle("tone-light", pillBox.tone === "light")
   pill.classList.toggle("tone-dark", pillBox.tone === "dark")
+  const chipTile = pill.querySelector(".avatar.site")
+  if (chipTile) repaintTile(chipTile)
   const label = pill.querySelector<HTMLElement>(".pill-label")
   if (label) label.style.maxWidth = chipLabelMax(!!pill.querySelector(".pill-mark"))
   placePill()

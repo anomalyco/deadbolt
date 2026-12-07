@@ -44,9 +44,9 @@ import { fieldRules, keptGenerated } from "./generate"
 import { learning } from "./learn"
 import { deepActiveElement, eventTarget, markOwnHost } from "./shadow"
 import {
-  boxNow, canOpenPasskeySurface, corner, covered, formOf, frameAround, frameStyle, GESTURE_WINDOW_MS, hostTag, important, isControl,
+  boxNow, canOpenPasskeySurface, corner, covered, flushRetiring, formOf, frameAround, frameStyle, GESTURE_WINDOW_MS, hostTag, important, isControl,
   labelTop, MAX_RAISES, MENU_CHROME, MENU_MARGIN, MENU_MIN_WIDTH, MENU_ROW, menuGap, menuPlace, modalAround, pageAccount, passkeyRect, PILL_MAX,
-  RADIUS, REVEAL_LATEST_MS, SAVE_CAP_MS, SAVE_GUESS, SAVE_LOAD_MS, send, SHADOW, SIGNIN_GUESS, unzoom, within,
+  RADIUS, retireHost, REVEAL_LATEST_MS, SAVE_CAP_MS, SAVE_GUESS, SAVE_LOAD_MS, send, SHADOW, SIGNIN_GUESS, unzoom, within,
   type AnchorBox, type MenuSide, type Rect,
 } from "./inline/dom"
 import {
@@ -58,6 +58,7 @@ import {
 import { createPlacementGuard } from "./inline/guard"
 import { CHIP, CURTAIN_MS, REDUCED_CURTAIN_MS, union, type CurtainPlan, type FoldPlan } from "../ui/curtain"
 import { fieldChip, type FieldChip } from "./inline/chip"
+import { hideKeyhole, onKeyhole, showKeyhole, wakeKeyhole } from "./inline/keyhole"
 
 export { markSubmitted, noteSubmitGesture, send }
 
@@ -704,28 +705,6 @@ function hold(on: boolean): boolean {
 /** The element the open menu hangs from, if one is open. */
 export const menuHost = (): HTMLElement | null => host
 
-
-/**
- * Dismissed menu hosts, kept hidden briefly so an in-flight key event in their
- * OOPIF finishes acking before detach (Linux). Each has its own 80 ms timer:
- * dismissing a menu and opening another within that time leaves the first
- * host where it is, still acking, instead of taking it away under the key.
- */
-const retiring = new Set<HTMLElement>()
-const RETIRE_MS = 80
-
-function retire(el: HTMLElement) {
-  retiring.add(el)
-  setTimeout(() => {
-    if (retiring.delete(el)) el.remove()
-  }, RETIRE_MS)
-}
-
-function flushRetiring() {
-  for (const el of retiring) el.remove()
-  retiring.clear()
-}
-
 export function closeMenu(refocus = false, dismissed = false) {
   cancelAnimationFrame(raf)
   wroteStyle = readStyle = ""
@@ -770,7 +749,7 @@ export function closeMenu(refocus = false, dismissed = false) {
     el.style.cssText = important({ all: "initial", display: "none", "pointer-events": "none" })
     if (refocus) field?.focus({ preventScroll: true })
     else el.blur()
-    retire(el)
+    retireHost(el)
   } else {
     el?.remove()
     if (refocus) field?.focus({ preventScroll: true })
@@ -846,7 +825,7 @@ const emptyUntil = new WeakMap<Element, number>()
  * focus ("again"). A click or more counts as explicit for the locked row
  * (see Autofill.query).
  */
-type Asked = "focus" | "click" | "again"
+type Asked = "focus" | "click" | "again" | "force"
 
 /**
  * `scanned`: the caller just scanned the page (see refreshMenu), so the field
@@ -861,6 +840,9 @@ async function maybeOpen(el: FormControl, how: Asked = "focus", scanned = false)
   // background opened in the top page for it (a rescan mustn't open it again).
   if (host && !closing && (mode === "save" || mode === "passkey" || anchor === el)) return
   const explicit = how !== "focus"
+  const force = how === "force"
+  // Asked for outright (↓, the keyhole) counts as asked again, and more.
+  const again = how === "again" || force
   if (!explicit && ((emptyUntil.get(el) ?? 0) > Date.now() || quiet.has(el) || getFramedFor() === el)) return
   // The form as it is now, not as the last scan (up to 750 ms ago) saw it:
   // a password box the page just showed, say. A menu opened on an older
@@ -869,7 +851,7 @@ async function maybeOpen(el: FormControl, how: Asked = "focus", scanned = false)
   const t = el instanceof HTMLInputElement ? targetFor(el) : undefined
   if (!t || !(el instanceof HTMLInputElement)) return maybeOpenForms(el, explicit)
   // Out of the way while the user types for themselves (see onInput).
-  if (!quiet.has(el) && byHand.has(formOf(el)) && how !== "again") return
+  if (!quiet.has(el) && byHand.has(formOf(el)) && !again) return
   if (!MENU_ROLES.includes(t.role)) return
   const kind = state.kind()
   const generating = t.role === "new-password"
@@ -895,8 +877,8 @@ async function maybeOpen(el: FormControl, how: Asked = "focus", scanned = false)
     const reply =
       rules === null
         ? null
-        : await send<QueryReply>({ type: "db:query", roles, focused: t.role, form: state.form(), kind, rules, explicit, again: how === "again", ...(named ? { identifier: named } : {}), ...(onPage ? { pageAccount: onPage } : {}), ...(at ? { box: at } : {}), ...(asksNewPassword(state.targets()) ? { asksNew: true } : {}), ...(state.teaching?.() ? { teach: true } : {}) })
-    if (!reply?.rows) emptyUntil.set(el, Date.now() + 15_000)
+        : await send<QueryReply>({ type: "db:query", roles, focused: t.role, form: state.form(), kind, rules, explicit, again, ...(force ? { force } : {}), ...(named ? { identifier: named } : {}), ...(onPage ? { pageAccount: onPage } : {}), ...(at ? { box: at } : {}), ...(asksNewPassword(state.targets()) ? { asksNew: true } : {}), ...(state.teaching?.() ? { teach: true } : {}) })
+    if (!reply?.rows) { if (!reply?.deferred) emptyUntil.set(el, Date.now() + 15_000) }
     else if (!isTop) trackFramed(el)
     else if (reply.token && deepActiveElement() === el) openMenu(el, reply.token, reply.rows)
   })().finally(() => (querying = null))
@@ -925,8 +907,33 @@ async function maybeOpenForms(el: FormControl, explicit: boolean) {
 }
 
 
+/**
+ * The keyhole on the focused login field (inline/keyhole.ts), hushed while a
+ * pill is on it: pressed, it opens the field's list as asked for outright
+ * (`force`, past a corner offer), or puts that list away.
+ */
+function syncKeyhole(el: Element | null = deepActiveElement()) {
+  const role = el instanceof HTMLInputElement && !el.readOnly && !el.disabled && !learning() ? targetFor(el)?.role : undefined
+  if (role && MENU_ROLES.includes(role)) showKeyhole(el as HTMLInputElement, keyholePressed, () => isTop && !!host && mode === "pill")
+  else hideKeyhole()
+}
+
+function keyholePressed(el: HTMLInputElement) {
+  dismissedFor = null
+  if (isTop ? !!host && !closing && mode === "accounts" && anchor === el : getFramedFor() === el) {
+    dismissedFor = el
+    return isTop ? closeMenu(true) : framedGone(true)
+  }
+  lastGestureAt = Date.now()
+  quiet.delete(el)
+  byHand.delete(formOf(el))
+  emptyUntil.delete(el)
+  void maybeOpen(el, "force")
+}
+
 function onFocusIn(event: FocusEvent) {
   const el = eventTarget(event)
+  syncKeyhole(el instanceof Element ? el : null)
   // Focus moved on from the menu's field, by the user or the page's own
   // script (an identifier-first sign-in focusing the password box it just
   // opened below): the list for the field it left goes, so it never sits
@@ -1013,14 +1020,17 @@ function onPointerMove(event: PointerEvent) {
 function onPointerDown(event: PointerEvent) {
   if (!event.isTrusted) return
   lastGestureAt = Date.now()
+  // The keyhole's own press is about its field: see keyholePressed.
+  if (onKeyhole(event)) return
   const target = eventTarget(event)
+  if (isControl(target)) wakeKeyhole()
   lastPointer = target ?? null
   if (!isTop && getFramedFor() && target !== getFramedFor()) framedGone(true)
   // Clicking a field that already has focus (e.g. autofocus) opens the menu too.
   // (Not a frame's field the top page's menu is open for: it's open already.)
   if (isControl(target) && target === deepActiveElement() && (!host || closing) && getFramedFor() !== target) {
     if (dismissedFor === target) dismissedFor = null
-    void maybeOpen(target, "again")
+    void maybeOpen(target, "force")
   }
   if (!host || closing) return
   // A click in the page while the offer shows: the user is getting on with
@@ -1071,7 +1081,7 @@ function onKeyDown(event: KeyboardEvent) {
       dismissedFor = null
       emptyUntil.delete(target)
       quiet.delete(target)
-      void maybeOpen(target, "again")
+      void maybeOpen(target, "force")
     }
     return
   }
@@ -1240,6 +1250,7 @@ export function initMenu(page: PageState) {
   }
   window.addEventListener("message", onMenuReady, scoped(true))
   document.addEventListener("focusin", onFocusIn, scoped(true))
+  document.addEventListener("focusout", () => requestAnimationFrame(() => syncKeyhole()), scoped(true))
   document.addEventListener("pointerdown", onPointerDown, scoped(true))
   document.addEventListener("keydown", onKeyDown, scoped(true))
   document.addEventListener("input", onInput, scoped(true))
@@ -1251,6 +1262,7 @@ export function initMenu(page: PageState) {
   const leave = () => {
     closeMenu()
     flushRetiring()
+    hideKeyhole(true)
     hideRing()
     clearTileTimer()
     dismissedFor = null
@@ -1411,7 +1423,7 @@ function manualOpen(at: EventTarget | null, fromContext: boolean): boolean {
   quiet.delete(el)
   if (el instanceof HTMLInputElement) byHand.delete(formOf(el))
   emptyUntil.delete(el)
-  void maybeOpen(el, "again")
+  void maybeOpen(el, "force")
   return true
 }
 
@@ -1455,6 +1467,7 @@ let stopResume = () => {}
 
 /** Called after each page scan: offer the menu on an already-focused field (scanned just now, so not again). */
 export function refreshMenu(focused: HTMLInputElement) {
+  syncKeyhole(focused)
   if (!host || closing) void maybeOpen(focused, "focus", true)
 }
 

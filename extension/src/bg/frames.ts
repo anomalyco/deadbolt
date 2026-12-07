@@ -223,7 +223,7 @@ export async function boxesInTop(target: FrameTarget, first: Box[], how: FramePo
     if (!isBoxes(boxes)) return null
     const nonce = newToken()
     // Ask the parent first, so it's listening when the child speaks up.
-    const answer: Promise<FrameBoxes | null> = sendToFrame<FrameBoxes>(parent, { type: "db:frame-child", nonce, boxes, ...(how.track ? { track: true } : {}), unsandboxed: true, ...(how.place ? { place: true } : {}) })
+    const answer: Promise<FrameBoxes | null> = sendToFrame<FrameBoxes>(parent, { type: "db:frame-child", nonce, boxes, ...(how.track ? { track: true } : {}), unsandboxed: true, ...(how.place ? { place: true } : {}), ...(how.allowTopLayer ? { allowTopLayer: true } : {}) })
     if (!(await sendToFrame(child, { type: "db:frame-announce", nonce }))) return null
     boxes = (await answer)?.boxes
     child = parent
@@ -301,9 +301,12 @@ export interface FramePolicy {
   readonly track?: boolean
   readonly unsandboxed: true
   readonly place?: boolean
+  readonly allowTopLayer?: boolean
 }
-/** How a login frame's boxes go up to the top page: no sandboxed frame on the way, and each frame element unobscured. */
-export const LOGIN_FRAME = { track: true, unsandboxed: true } as const satisfies FramePolicy
+/** How a login frame's boxes go up to the top page: no sandboxed frame on the way, and each frame element unobscured (unrelated top-layer popover allowed). */
+export const LOGIN_FRAME = { track: true, unsandboxed: true, allowTopLayer: true } as const satisfies FramePolicy
+/** How a payment/address form frame's boxes go up to the top page: strict IOv2 tracking with no top-layer fallback. */
+export const FORM_FRAME = { track: true, unsandboxed: true } as const satisfies FramePolicy
 /**
  * The same, for where a field shows (the menu's place, a pill's): no
  * visibility reading, and Deadbolt's own surface in the top page isn't taken

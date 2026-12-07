@@ -43,6 +43,7 @@ const sso = new ManualSso(host, providers, saver)
 autofill.notedFill = (tabId, origin, account) => sso.notedFill(tabId, origin, account)
 const universal = new UniversalSignIn(host, autofill, (tabId) => saver.pending(tabId) !== undefined, providers)
 autofill.signedOut = (target) => universal.signedOutNow(target)
+autofill.framedReported = (tabId) => void universal.recheck(tabId)
 // An app's own navigation (history.pushState) is a new page without a
 // document load: the corner offer and the capture belong to the one before it.
 const pages = new TopPages({
@@ -129,6 +130,8 @@ async function handle(message: ToBackground, sender: chrome.runtime.MessageSende
       return
     case "db:query":
       if (sender.tab?.id !== undefined && providers.active(sender.tab.id)) return { rows: 0 }
+      // A frame's field doesn't take the page's one surface from its corner offer unless the user asks for the list itself (the keyhole, ↓, shortcut, re-click).
+      if (sender.tab?.id !== undefined && sender.frameId !== 0 && message.force !== true && universal.showing(sender.tab.id)) return { rows: 0, deferred: true }
       return autofill.query(sender, message.roles, message.focused, message.form, message.explicit === true, message.identifier, message.again === true, message.kind, message.rules, message.pageAccount, message.box, message.asksNew, message.teach === true)
     case "db:page":
       if (Array.isArray(message.roles)) saver.page(sender, message.kind, message.roles)

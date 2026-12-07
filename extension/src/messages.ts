@@ -170,7 +170,8 @@ export type ToBackground =
    * field shows in the frame's viewport, so the menu can open in the top
    * page under it (see Autofill.query).
    */
-  | { type: "db:query"; roles: FieldRole[]; focused: FieldRole; form: number; kind: SurfaceKind | null; rules?: FieldRules; explicit?: boolean; again?: boolean; identifier?: string; pageAccount?: string; box?: Box; asksNew?: boolean; teach?: boolean }
+  /** `force`: the user asked for the list itself (the field's keyhole, or ↓): it opens over a corner sign-in offer too. */
+  | { type: "db:query"; roles: FieldRole[]; focused: FieldRole; form: number; kind: SurfaceKind | null; rules?: FieldRules; explicit?: boolean; again?: boolean; identifier?: string; pageAccount?: string; box?: Box; asksNew?: boolean; teach?: boolean; force?: boolean }
   /** `stepped`: since the last fill in this document, the user submitted or the filled fields went. */
   /** `idEmpty`: the form has a username or email box and it's empty (a "Use a different account" step). */
   | { type: "db:page"; kind: SurfaceKind | null; roles: FieldRole[]; form: number; stepped: boolean; idEmpty?: boolean; asksNew?: boolean }
@@ -383,7 +384,7 @@ export type ToContent =
    * element says it's unobscured; with `unsandboxed`, only if that element
    * has no `sandbox` attribute.
    */
-  | { type: "db:frame-child"; nonce: string; boxes: Box[]; track?: boolean; unsandboxed?: boolean; place?: boolean }
+  | { type: "db:frame-child"; nonce: string; boxes: Box[]; track?: boolean; unsandboxed?: boolean; place?: boolean; allowTopLayer?: boolean }
   /** To the frame below: tell the frame above which element you're in. */
   | { type: "db:frame-announce"; nonce: string }
   /** To every frame of a tab: the learning session it joins, or null when it ends. */
@@ -491,6 +492,8 @@ export interface QueryReply {
   token?: string
   /** Rows the menu will show, so the frame can be sized before it loads. */
   rows: number
+  /** True when deferred to an active corner offer (caller should not cache as empty). */
+  deferred?: boolean
 }
 
 export type MenuLoadReply =
@@ -505,7 +508,8 @@ export type MenuLoadReply =
    * `reveal`: those hosts whose icon no menu has dithered in yet this browser session.
    */
   /** `teach`: the fields are ones the user asked to fill by hand, and a pick teaches Deadbolt the form (bg/recipes.ts). */
-  | { kind: "accounts"; site: string; accounts: Account[]; focused: FieldRole; passkeys?: MenuPasskey[]; continueAs?: boolean; universal?: boolean; signsIn?: string[]; icons?: Record<string, StoredIcon | null>; reveal?: string[]; teach?: boolean }
+  /** `fillsOnly`: a corner offer for a sign-in framed in the page (bg/universal.ts): a pick fills that frame and submits nothing. */
+  | { kind: "accounts"; site: string; accounts: Account[]; focused: FieldRole; passkeys?: MenuPasskey[]; continueAs?: boolean; universal?: boolean; fillsOnly?: boolean; signsIn?: string[]; icons?: Record<string, StoredIcon | null>; reveal?: string[]; teach?: boolean }
   | { kind: "generate"; site: string }
   /**
    * An identity or card field's menu: the identities or cards to pick from.

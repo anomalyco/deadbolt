@@ -154,6 +154,8 @@ export class Autofill {
    * pick signs in.
    */
   signedOut?: (target: FrameTarget) => Promise<boolean>
+  /** A login frame of the tab reported a sign-in form (UniversalSignIn.recheck). */
+  framedReported?: (tabId: number) => void
 
   constructor(
     private host: VaultBackend,
@@ -729,9 +731,13 @@ export class Autofill {
     }
   }
 
-  /** The newest login pill (a pick's or a step's) in the top page document `top`, if any ("" if none). */
+  /** A corner offer's pill, while its pick fills a framed sign-in (see fillFramed), by tab and top documentId. */
+  private cornerPills = new Map<number, { documentId: string; token: string }>()
+
+  /** The newest login pill (a pick's or a step's, or a corner offer's filling a frame) in the top page document `top`, if any ("" if none). */
   private pillIn(top: FrameTarget): string {
-    let pill = ""
+    const corner = this.cornerPills.get(top.tabId)
+    let pill = corner && corner.documentId === top.documentId ? corner.token : ""
     for (const [token, t] of this.tokens) {
       const owner = t.owner ?? t
       if ((t.picked || t.notice) && owner.tabId === top.tabId && owner.frameId === 0 && owner.documentId === top.documentId) pill = token
@@ -1056,6 +1062,8 @@ export class Autofill {
     }
     const framed = target.frameId !== 0
     this.learner.track(target, clean)
+    // A sign-in framed in the page: the top page's corner offer may list it now (see framedLogin).
+    if (framed && kind === "login") this.framedReported?.(target.tabId)
 
     await this.serial(target.tabId, async () => {
       const s = await this.flows.get(target.tabId)
@@ -1129,8 +1137,10 @@ export class Autofill {
    * bookmark, a reload, back or forward), ends it.
    */
   async navigated(d: { tabId: number; frameId: number; url: string; transitionType?: string; transitionQualifiers?: string[] }) {
-    if (d.frameId === 0) this.pages.delete(d.tabId)
-    else this.pages.get(d.tabId)?.delete(d.frameId)
+    if (d.frameId === 0) {
+      this.pages.delete(d.tabId)
+      this.cornerPills.delete(d.tabId)
+    } else this.pages.get(d.tabId)?.delete(d.frameId)
     for (const [token, t] of this.tokens) if (t.tabId === d.tabId && (d.frameId === 0 || t.frameId === d.frameId)) this.tokens.delete(token)
     if (d.frameId !== 0) return
     this.learner.navigated(d.tabId, d.url)
@@ -1143,9 +1153,66 @@ export class Autofill {
 
   forgetTab(tabId: number) {
     this.pages.delete(tabId)
+    this.cornerPills.delete(tabId)
     this.learner.forget(tabId)
     for (const [token, t] of this.tokens) if (t.tabId === tabId) this.tokens.delete(token)
     void this.flows.forget(tabId)
+  }
+
+  /**
+   * The one sign-in form a login frame of top document `top` reported (a
+   * login frame: every frame above it passes the login-frame policy, see
+   * loginFrameTop), with the logins the menu would offer on its first field:
+   * what a corner offer lists on a page whose only sign-in is in such a
+   * frame (Apple's in App Store Connect and iCloud). Null with none, or more
+   * than one.
+   */
+  async framedLogin(top: FrameTarget): Promise<{ frame: FrameTarget; accounts: Account[] } | null> {
+    const found: PageReport[] = []
+    for (const p of this.pages.get(top.tabId)?.values() ?? []) {
+      if (p.frameId === 0 || p.kind !== "login" || !signsIn(p.kind, p.roles, p.asksNew)) continue
+      if ((await loginFrameTop(p))?.documentId === top.documentId) found.push(p)
+    }
+    if (found.length !== 1 || this.host.status.state !== "ready") return null
+    const p = found[0]
+    const listed = await this.list(p.origin).catch(() => null)
+    const focused = p.roles.find((r) => IDENTIFIER_ROLES.includes(r)) ?? "password"
+    const fillableAccount = (a: Account) => a.hasPassword || (!a.signIn && (!!a.username?.trim() || a.hasTotp))
+    const accounts = listed ? menuAccounts(oneRowEach(listed.accounts, p.origin), focused, p.roles).filter(fillableAccount) : []
+    return { frame: { tabId: p.tabId, frameId: p.frameId, documentId: p.documentId, origin: p.origin }, accounts }
+  }
+
+  /**
+   * A corner offer's pick of `ref` for the sign-in framed in its page (see
+   * framedLogin): fills that frame's form as a pick in the menu does, after
+   * the same checks through every frame above (shownInPage, wrapped in
+   * measured so Deadbolt's own corner pill is held out of the top layer),
+   * and arms the session for its later steps. Never submits.
+   */
+  async fillFramed(top: FrameTarget, frame: FrameTarget, ref: string, pill: string): Promise<PickReply> {
+    // The offer's own pill is the one put away while the fill checks the frame again (see measured).
+    this.cornerPills.set(top.tabId, { documentId: top.documentId, token: pill })
+    try {
+      return await this.fillFramedNow(top, frame, ref)
+    } finally {
+      const cur = this.cornerPills.get(top.tabId)
+      if (cur && cur.documentId === top.documentId && cur.token === pill) this.cornerPills.delete(top.tabId)
+    }
+  }
+
+  private async fillFramedNow(top: FrameTarget, frame: FrameTarget, ref: string): Promise<PickReply> {
+    return this.duringFill(async () => {
+      const page = this.pages.get(top.tabId)?.get(frame.frameId)
+      const changed: PickReply = { ok: false, message: "The page changed. Nothing was filled." }
+      if (!page || page.documentId !== frame.documentId || page.kind !== "login" || (await loginFrameTop(page))?.documentId !== top.documentId) return changed
+      const reply = await this.list(page.origin, true).catch((err: HostError) => err)
+      if (reply instanceof Error) return { ok: false, message: fillError(reply) }
+      const account = reply.accounts.find((a) => a.ref === ref)
+      if (!account || (!account.hasPassword && (account.signIn || (!account.username?.trim() && !account.hasTotp)))) return { ok: false, message: "That login isn't here anymore." }
+      const approved = await this.measured(top.tabId, () => shownInPage(page, page.form, true), null)
+      if (!approved) return { ok: false, message: NOT_SHOWN }
+      return this.fillAndArm(page, account, page.roles, page.form, approved)
+    })
   }
 
   /** Whether a frame of the tab last reported a login form: the popup lists its logins first then. */
@@ -1283,7 +1350,7 @@ export function signInHost(saved: string, origin: string): boolean {
 }
 
 /** The kept site icons for the hosts of `accounts`' first URLs, for the menu (see MenuLoadReply). */
-async function menuIcons(accounts: Account[]): Promise<Record<string, StoredIcon | null>> {
+export async function menuIcons(accounts: Account[]): Promise<Record<string, StoredIcon | null>> {
   const hosts = new Set<string>()
   for (const a of accounts) {
     try {

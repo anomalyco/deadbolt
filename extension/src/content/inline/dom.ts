@@ -194,6 +194,27 @@ export function labelTop(el: Element | null): number | null {
   return over ? r.top : null
 }
 
+/**
+ * Dismissed menu hosts, kept hidden briefly so an in-flight key event in their
+ * OOPIF finishes acking before detach (Linux). Each has its own 80 ms timer:
+ * dismissing a menu and opening another within that time leaves the first
+ * host where it is, still acking, instead of taking it away under the key.
+ */
+const retiring = new Set<HTMLElement>()
+const RETIRE_MS = 80
+
+export function retireHost(el: HTMLElement) {
+  retiring.add(el)
+  setTimeout(() => {
+    if (retiring.delete(el)) el.remove()
+  }, RETIRE_MS)
+}
+
+export function flushRetiring() {
+  for (const el of retiring) el.remove()
+  retiring.clear()
+}
+
 /** A random valid custom-element name, such as `kqzvt-hmwbe`. */
 export function hostTag(): string {
   const letters = () => Array.from(crypto.getRandomValues(new Uint8Array(5)), (b) => String.fromCharCode(97 + (b % 26))).join("")
