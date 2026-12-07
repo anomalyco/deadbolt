@@ -163,16 +163,18 @@ impl<R: BlockReader> PackViewer<R> {
         let (page, host) = query_origin_host(query)?;
         let domain = site::registrable_domain(&host);
         let mut refs = self.refs(&site_key(&domain));
-        let mut cursor = host.as_str();
-        loop {
-            refs.extend(self.refs(&rp_key(cursor)));
-            if cursor == domain {
-                break;
+        if site::rp_id(&page, None).is_ok() {
+            let mut cursor = host.as_str();
+            loop {
+                refs.extend(self.refs(&rp_key(cursor)));
+                if cursor == domain {
+                    break;
+                }
+                let Some((_, parent)) = cursor.split_once('.') else {
+                    break;
+                };
+                cursor = parent;
             }
-            let Some((_, parent)) = cursor.split_once('.') else {
-                break;
-            };
-            cursor = parent;
         }
         refs.sort_by_key(|item| item.item);
         refs.dedup();
@@ -186,7 +188,7 @@ impl<R: BlockReader> PackViewer<R> {
                 || hit
                     .passkey_rp_id
                     .as_deref()
-                    .is_some_and(|rp| site::registrable_domain(rp) == domain);
+                    .is_some_and(|rp| site::rp_id(&page, Some(rp)).is_ok());
             if !on_site {
                 continue;
             }
@@ -398,12 +400,20 @@ fn corrupt(err: impl std::fmt::Display) -> ViewerError {
     ViewerError::corrupt(err.to_string())
 }
 
+fn has_scheme(raw: &str) -> bool {
+    raw.split_once("://").is_some_and(|(scheme, _)| {
+        let mut bytes = scheme.bytes();
+        bytes.next().is_some_and(|b| b.is_ascii_alphabetic())
+            && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+    })
+}
+
 /// The canonical origin and host of a lookup query: a page URL Deadbolt fills
 /// (https, or http on a local host, [`site::Site::from_origin`]'s rule), or a
 /// bare host or domain read as https.
 fn query_origin_host(query: &str) -> Result<(String, String)> {
     let raw = query.trim();
-    let origin = match raw.contains("://") {
+    let origin = match has_scheme(raw) {
         true => raw.to_owned(),
         false => format!("https://{raw}"),
     };

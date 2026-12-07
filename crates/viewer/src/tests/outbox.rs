@@ -275,3 +275,69 @@ fn drain_outbox_rejects_out_of_bounds_entries_without_reading_bytes() {
         "drain_outbox must check size before reading file bytes"
     );
 }
+
+#[test]
+fn read_entry_and_drain_outbox_skip_not_found_from_size() {
+    use deadbolt_pack::BlockReader;
+    use deadbolt_pack::blocks::{MemLock, MemReader};
+
+    struct VanishingSizeReader(MemReader, String);
+    impl BlockReader for VanishingSizeReader {
+        fn size(&self) -> deadbolt_pack::Result<u64> {
+            Err(deadbolt_pack::Error::NotFound {
+                name: self.1.clone(),
+            })
+        }
+        fn read_range(&self, offset: u64, len: usize) -> deadbolt_pack::Result<Vec<u8>> {
+            self.0.read_range(offset, len)
+        }
+        fn read_all(&self) -> deadbolt_pack::Result<Vec<u8>> {
+            self.0.read_all()
+        }
+    }
+
+    struct VanishingBlocks(MemBlocks);
+    impl Blocks for VanishingBlocks {
+        type Reader = VanishingSizeReader;
+        type Lock = MemLock;
+        fn create_new(&self, name: &str, bytes: &[u8]) -> deadbolt_pack::Result<()> {
+            self.0.create_new(name, bytes)
+        }
+        fn append_sync(&self, name: &str, bytes: &[u8]) -> deadbolt_pack::Result<u64> {
+            self.0.append_sync(name, bytes)
+        }
+        fn open_read(&self, name: &str) -> deadbolt_pack::Result<Self::Reader> {
+            Ok(VanishingSizeReader(
+                self.0.open_read(name)?,
+                name.to_owned(),
+            ))
+        }
+        fn list_prefix(&self, prefix: &str) -> deadbolt_pack::Result<Vec<String>> {
+            self.0.list_prefix(prefix)
+        }
+        fn delete(&self, name: &str) -> deadbolt_pack::Result<bool> {
+            self.0.delete(name)
+        }
+        fn truncate_tail(&self, name: &str, len: u64) -> deadbolt_pack::Result<()> {
+            self.0.truncate_tail(name, len)
+        }
+        fn try_lock_writer(&self) -> deadbolt_pack::Result<Self::Lock> {
+            self.0.try_lock_writer()
+        }
+    }
+
+    let inner = MemBlocks::new();
+    let name = queue(&inner, &login("pw"));
+    let vanishing = VanishingBlocks(inner.clone());
+    assert_eq!(crate::read_entry(&vanishing, &name).unwrap(), None);
+    let drained = drain_outbox(&vanishing, &VAULT, &device_kem(), |_, _| {
+        panic!("vanished entry must not apply")
+    })
+    .unwrap();
+    assert!(drained.applied.is_empty());
+    assert!(drained.rejected.is_empty());
+    assert_eq!(
+        crate::read_entry(&inner, &name).unwrap(),
+        Some(inner.file(&name).unwrap())
+    );
+}

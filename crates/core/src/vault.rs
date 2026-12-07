@@ -402,7 +402,7 @@ impl Vault {
     }
 
     /// Admitted ordinary devices not yet cut by a chosen `MemberOp::Remove`:
-    /// active members plus devices ejected only by a `Data` fork.
+    /// devices ejected only by a `Data` fork first, then active members.
     pub fn removable_devices(&self) -> impl Iterator<Item = DeviceId> + '_ {
         self.resolved.removable_devices()
     }

@@ -160,11 +160,6 @@ mod imp {
     use sha2::{Digest, Sha256};
     use zeroize::Zeroizing;
 
-    /// Upper bound on clipboard bytes hashed during `clear`: a secret we put
-    /// there is far smaller, so an oversized paste cannot hold memory or stall
-    /// the read.
-    const MAX_PASTE_BYTES: usize = 1024 * 1024;
-
     /// A clipboard program: how it takes text on stdin, prints what the
     /// clipboard holds, and empties it.
     struct Tool {
@@ -201,6 +196,7 @@ mod imp {
     #[derive(Debug)]
     pub struct Lease {
         tool: usize,
+        len: usize,
         digest: [u8; 32],
     }
 
@@ -214,6 +210,7 @@ mod imp {
                 Ok(()) => {
                     return Ok(Lease {
                         tool,
+                        len: text.len(),
                         digest: Sha256::digest(text.as_bytes()).into(),
                     });
                 }
@@ -239,7 +236,7 @@ mod imp {
             drop(child.wait());
             return false;
         };
-        let digest = digest_bounded(stdout, MAX_PASTE_BYTES);
+        let digest = digest_bounded(stdout, lease.len);
         // `stdout` is closed before `wait`; if we stopped early, kill the tool
         // so a process ignoring SIGPIPE cannot block reaping.
         if digest.is_none() {
@@ -263,7 +260,8 @@ mod imp {
         let mut buf = Zeroizing::new([0u8; 4096]);
         let mut total: usize = 0;
         loop {
-            let n = match reader.read(&mut buf[..]) {
+            let want = (max_bytes - total).saturating_add(1).min(buf.len());
+            let n = match reader.read(&mut buf[..want]) {
                 Ok(0) => return Some(hasher.finalize().into()),
                 Ok(n) => n,
                 Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
@@ -321,12 +319,57 @@ mod imp {
     mod tests {
         use super::*;
 
+        struct CountingReader<R> {
+            inner: R,
+            read: usize,
+        }
+
+        impl<R: Read> Read for CountingReader<R> {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                let n = self.inner.read(buf)?;
+                self.read += n;
+                Ok(n)
+            }
+        }
+
         #[test]
-        fn digest_bounded_hashes_up_to_cap_and_rejects_oversized_stream() {
-            let exact = [b'a'; 8192];
-            let expected: [u8; 32] = Sha256::digest(exact.as_slice()).into();
-            assert_eq!(digest_bounded(&exact[..], 8192), Some(expected));
-            assert_eq!(digest_bounded(&exact[..], 8191), None);
+        fn digest_bounded_matches_lease_len_and_stops_at_len_plus_one() {
+            let empty: [u8; 32] = Sha256::digest(b"").into();
+            assert_eq!(digest_bounded(b"".as_slice(), 0), Some(empty));
+
+            let mut over_empty = CountingReader {
+                inner: io::repeat(b'x'),
+                read: 0,
+            };
+            assert_eq!(digest_bounded(&mut over_empty, 0), None);
+            assert_eq!(over_empty.read, 1);
+
+            let mut over_short = CountingReader {
+                inner: io::repeat(b'y'),
+                read: 0,
+            };
+            assert_eq!(digest_bounded(&mut over_short, 16), None);
+            assert_eq!(over_short.read, 17);
+
+            // Secrets larger than 1 MiB still match when lease.len matches.
+            let large_len = 1024 * 1024 + 37;
+            let mut hasher = Sha256::new();
+            let chunk = [b'z'; 4096];
+            let mut rem = large_len;
+            while rem > 0 {
+                let take = rem.min(chunk.len());
+                hasher.update(&chunk[..take]);
+                rem -= take;
+            }
+            let expected: [u8; 32] = hasher.finalize().into();
+            assert_eq!(
+                digest_bounded(io::repeat(b'z').take(large_len as u64), large_len),
+                Some(expected)
+            );
+            assert_eq!(
+                digest_bounded(io::repeat(b'z').take((large_len + 1) as u64), large_len),
+                None
+            );
         }
     }
 }

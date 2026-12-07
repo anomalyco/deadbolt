@@ -209,6 +209,35 @@ pub struct Drained {
     pub rejected: Vec<(String, ViewerError)>,
 }
 
+/// Reads one outbox entry within `BODY_OFF..=MAX_ENTRY_LEN` without buffering
+/// oversized files. Returns `Ok(None)` if another drain deleted `name` first.
+pub fn read_entry<B: Blocks>(blocks: &B, name: &str) -> Result<Option<Vec<u8>>> {
+    let reader = match blocks.open_read(name) {
+        Ok(reader) => reader,
+        Err(deadbolt_pack::Error::NotFound { .. }) => return Ok(None),
+        Err(err) => return Err(err.into()),
+    };
+    let size = match reader.size() {
+        Ok(size) => size,
+        Err(deadbolt_pack::Error::NotFound { .. }) => return Ok(None),
+        Err(err) => return Err(err.into()),
+    };
+    let Ok(len) = usize::try_from(size) else {
+        return Err(ViewerError::corrupt("outbox entry size"));
+    };
+    if !(BODY_OFF..=MAX_ENTRY_LEN).contains(&len) {
+        return Err(ViewerError::corrupt("outbox entry size"));
+    }
+    match reader.read_range(0, len) {
+        Ok(entry) => Ok(Some(entry)),
+        Err(deadbolt_pack::Error::NotFound { .. }) => Ok(None),
+        Err(deadbolt_pack::Error::OutOfRange { .. }) => {
+            Err(ViewerError::corrupt("outbox entry size"))
+        }
+        Err(err) => Err(err.into()),
+    }
+}
+
 /// The app's side: opens every entry, oldest name first, hands each to
 /// `apply`, and deletes it once `apply` succeeds. An `apply` error stops
 /// the drain with that entry (and every later one) still queued.
@@ -220,35 +249,15 @@ pub fn drain_outbox<B: Blocks>(
 ) -> Result<Drained> {
     let mut drained = Drained::default();
     for name in list_outbox(blocks)? {
-        let reader = match blocks.open_read(&name) {
-            Ok(reader) => reader,
+        let entry = match read_entry(blocks, &name) {
+            Ok(Some(entry)) => entry,
             // Another drain got there first.
-            Err(deadbolt_pack::Error::NotFound { .. }) => continue,
-            Err(err) => return Err(err.into()),
-        };
-        let Ok(len) = usize::try_from(reader.size()?) else {
-            drained
-                .rejected
-                .push((name, ViewerError::corrupt("outbox entry size")));
-            continue;
-        };
-        if !(BODY_OFF..=MAX_ENTRY_LEN).contains(&len) {
-            drained
-                .rejected
-                .push((name, ViewerError::corrupt("outbox entry size")));
-            continue;
-        }
-        let entry = match reader.read_range(0, len) {
-            Ok(entry) => entry,
-            // Another drain got there first.
-            Err(deadbolt_pack::Error::NotFound { .. }) => continue,
-            Err(deadbolt_pack::Error::OutOfRange { .. }) => {
-                drained
-                    .rejected
-                    .push((name, ViewerError::corrupt("outbox entry size")));
+            Ok(None) => continue,
+            Err(err @ ViewerError::Corrupt { .. }) => {
+                drained.rejected.push((name, err));
                 continue;
             }
-            Err(err) => return Err(err.into()),
+            Err(err) => return Err(err),
         };
         match open_entry(vault, device_kem, &name, &entry) {
             Ok(mutation) => {

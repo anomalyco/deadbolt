@@ -298,15 +298,15 @@ fn recovery_and_remove_by_root_revoke_data_forked_devices() {
     let consent = recovered.join_consent(&v.id(), &root.recovery_id());
     v.transact(
         |w| {
+            for device in &old {
+                w.remove_by_root(&root, *device)?;
+            }
             w.add_signed(
                 &root.signing_key(),
                 me,
                 recovered.keys().kem_public(),
                 consent,
             )?;
-            for device in &old {
-                w.remove_by_root(&root, *device)?;
-            }
             w.root_reader_duty(&root)
         },
         |_, _| Ok::<_, Error>(()),
@@ -345,4 +345,122 @@ fn recovery_and_remove_by_root_revoke_data_forked_devices() {
     assert!(!v.membership().authorized_frames.contains(&after_rem_id));
     assert!(!v.is_member(&attacker_id));
     assert!(v.is_member(&me));
+}
+
+#[test]
+fn recovery_remove_chain_validates_without_data_fraud_proof() {
+    let mut a = first();
+    let mut b = pair(&mut a, 2);
+    let c = pair(&mut a, 3);
+    let (aid, bid, cid) = (a.a.id(), b.a.id(), c.a.id());
+    let proof = fork_data(&mut b);
+
+    let root = crate::vault::testing::recovery();
+    let recovered = author(9);
+    let me = recovered.id();
+    let mut v = Vault::open_as(
+        root.recovery_id(),
+        &root.kem_secret(),
+        a.v.frames().cloned(),
+    )
+    .unwrap();
+    v.add_proofs([proof]);
+
+    // Data-fork-ejected B must precede active devices so F1=Remove(B) omits B
+    // as `leaving` and subsequent Remove(A)/Remove(C) see B already cut.
+    let old: Vec<_> = v.removable_devices().filter(|d| *d != me).collect();
+    assert_eq!(old[0], bid);
+
+    let consent = recovered.join_consent(&v.id(), &root.recovery_id());
+    let mut emitted = Vec::new();
+    v.transact(
+        |w| {
+            for device in &old {
+                w.remove_by_root(&root, *device)?;
+            }
+            w.add_signed(
+                &root.signing_key(),
+                me,
+                recovered.keys().kem_public(),
+                consent,
+            )?;
+            w.root_reader_duty(&root)
+        },
+        |_, frames| {
+            emitted.extend(frames.iter().map(|f| (*f).clone()));
+            Ok::<_, Error>(())
+        },
+    )
+    .unwrap();
+
+    // A peer holding ONLY the Member frames and NO Data fraud proof accepts
+    // the entire recovery removal chain.
+    let member_only: Vec<Frame> = v
+        .frames()
+        .filter(|f| f.header().kind.log_kind() == LogKind::Member)
+        .cloned()
+        .collect();
+    let blind = Vault::open(recovered.keys(), member_only).unwrap();
+    for frame in &emitted {
+        assert!(
+            blind.membership().authorized_frames.contains(&frame.id()),
+            "recovery frame {:?} rejected without data fraud proof",
+            frame.id()
+        );
+    }
+    assert!(blind.is_member(&me));
+    assert!(!blind.is_member(&aid) && !blind.can_remove(&aid));
+    assert!(!blind.is_member(&bid) && !blind.can_remove(&bid));
+    assert!(!blind.is_member(&cid) && !blind.can_remove(&cid));
+}
+
+#[test]
+fn settled_by_root_keeps_mutual_removal_parked_while_winner_is_only_data_forked() {
+    let mut a = first();
+    let mut b = pair(&mut a, 2);
+    let mut c = pair(&mut a, 3);
+    super::sync(&a, &mut b);
+    super::sync(&a, &mut c);
+    let (bid, cid) = (b.a.id(), c.a.id());
+    let (ba, bv) = (&b.a, &mut b.v);
+    bv.transact(|w| w.remove(ba, cid), |_, _| Ok::<_, Error>(()))
+        .unwrap();
+    let (ca, cv) = (&c.a, &mut c.v);
+    cv.transact(|w| w.remove(ca, bid), |_, _| Ok::<_, Error>(()))
+        .unwrap();
+    super::sync(&b, &mut a);
+    super::sync(&c, &mut a);
+
+    // Winner (senior) forks in Data: ejected from `devices`, but still holds
+    // unrevoked Member authority in `data_fork_ejected`.
+    let proof = fork_data(&mut b);
+    a.v.add_proofs([proof]);
+    assert!(a.v.membership().data_fork_ejected.contains(&bid));
+
+    // Root issues an Add after seeing the mutual removal without cutting B.
+    let root = crate::vault::testing::recovery();
+    let d = author(9);
+    let consent = d.join_consent(&a.v.id(), &root.recovery_id());
+    let mut rv = Vault::open_as(
+        root.recovery_id(),
+        &root.kem_secret(),
+        a.v.frames().cloned(),
+    )
+    .unwrap();
+    rv.add_proofs([proof]);
+    rv.transact(
+        |w| w.add_signed(&root.signing_key(), d.id(), d.keys().kem_public(), consent),
+        |_, _| Ok::<_, Error>(()),
+    )
+    .unwrap();
+    let pair_key = if bid < cid { (bid, cid) } else { (cid, bid) };
+    assert!(
+        rv.membership().mutual_removals.contains(&pair_key),
+        "mutual removal must not settle while data-forked side retains Member authority"
+    );
+
+    // Once the root explicitly removes B, the mutual removal settles.
+    rv.transact(|w| w.remove_by_root(&root, bid), |_, _| Ok::<_, Error>(()))
+        .unwrap();
+    assert!(!rv.membership().mutual_removals.contains(&pair_key));
 }

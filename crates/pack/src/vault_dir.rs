@@ -87,19 +87,15 @@ impl<B: Blocks> VaultDir<B> {
                 Err(err) => return Err(err),
             }
         }
-        // Every pack that failed to verify and no older one that did: an
-        // unfinished pack write from compaction step 1 is still covered by
-        // the WALs below it, which step 3 hasn't reached; but once a WAL
-        // at the pack's generation exists, the pack was the compaction's
-        // commit point, and no WAL or older pack holds its frames. An open
-        // with no base would quietly throw them away: refuse, and say which
-        // pack.
-        if chosen.is_none()
-            && let Some(newest_pack) = missing_base(&gens, &wals)
-        {
+        // An unfinished pack write from compaction step 1 has no WAL at its
+        // generation and is still covered by the base below it. Once
+        // `wal-<n>.log` (`n >= 1`) exists, `gen-<n>.pack` was the compaction's
+        // commit point: opening with no pack or falling back to an older pack
+        // would silently drop compacted history and append to a stale WAL.
+        if let Some(newest_pack) = missing_base(chosen.as_ref().map(|(n, _)| *n), &gens, &wals) {
             return Err(Error::corrupt_pack(
                 &names::gen_pack(newest_pack),
-                "no pack in the directory verifies",
+                "committed base pack is missing or does not verify",
             ));
         }
         let newest = gens
@@ -386,19 +382,19 @@ fn is_bad_pack(err: &Error) -> bool {
 /// a WAL the pack is an unfinished step-1 write, and the WALs below it are
 /// the whole state.
 ///
-/// The newest pack may sit above one a WAL commits to (a torn step-1 write
-/// above a corrupt committed pack), so the search walks the generations down
-/// from the newest WAL rather than comparing the two newest files only. When
-/// a compacted WAL (`wal-<n>.log` with `n >= 1`) exists and every committed
-/// pack was deleted or moved away, report `newest_wal` so open fails closed
-/// instead of silently dropping compacted history.
-fn missing_base(gens: &[u64], wals: &[u64]) -> Option<u64> {
+/// Under W5, `wal-<n>.log` (`n >= 1`) is created only after `gen-<n>.pack` is
+/// durable, so any valid or crash-interrupted directory must verify a pack at
+/// generation `>= newest_wal`. Falling back to `None` or to an older verified
+/// pack would silently drop history (and point `active_wal()` at a stale log).
+fn missing_base(chosen: Option<u64>, gens: &[u64], wals: &[u64]) -> Option<u64> {
     let newest_wal = *wals.last()?;
-    gens.iter()
-        .rev()
-        .copied()
-        .find(|&g| g <= newest_wal)
-        .or_else(|| (newest_wal >= 1).then_some(newest_wal))
+    if newest_wal >= 1 {
+        return chosen.is_none_or(|g| g < newest_wal).then_some(newest_wal);
+    }
+    chosen
+        .is_none()
+        .then(|| gens.iter().rev().copied().find(|&g| g <= newest_wal))
+        .flatten()
 }
 
 /// How many times [`VaultReader::open`] starts over when a compaction
@@ -475,14 +471,16 @@ impl<R: BlockReader> VaultReader<R> {
                 moved.copied().unwrap_or_default(),
             )));
         }
-        // The same refusal the writer makes: an empty snapshot would hide a
-        // pack the compaction committed to behind a WAL that still exists.
-        if pack.is_none()
-            && let Some(newest_pack) = missing_base(&generations, &listed)
-        {
+        // The same refusal the writer makes: an empty or stale-pack snapshot
+        // would hide a pack the compaction committed to behind a newer WAL.
+        if let Some(newest_pack) = missing_base(
+            pack.as_ref().map(|p| p.header().generation),
+            &generations,
+            &listed,
+        ) {
             return Err(Error::corrupt_pack(
                 &names::gen_pack(newest_pack),
-                "no pack in the directory verifies",
+                "committed base pack is missing or does not verify",
             ));
         }
         Ok(Self {

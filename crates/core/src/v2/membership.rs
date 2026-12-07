@@ -67,11 +67,14 @@ impl ResolvedMembership {
     }
 
     /// Admitted ordinary devices not yet cut by a chosen `MemberOp::Remove`:
-    /// active devices followed by data-fork-ejected devices (disjoint sets).
+    /// data-fork-ejected devices first, then active devices (disjoint sets).
+    /// Yielding data-fork-ejected devices first lets sequential recovery
+    /// `Remove` chains pass `rotation_coverage` on peers lacking the `Data`
+    /// fraud proof.
     pub fn removable_devices(&self) -> impl Iterator<Item = DeviceId> + '_ {
-        self.devices
+        self.data_fork_ejected
             .iter()
-            .chain(self.data_fork_ejected.iter())
+            .chain(self.devices.iter())
             .copied()
     }
 
@@ -346,6 +349,7 @@ fn resolve_checked<'a>(
                 &lineage,
                 &authorized_frames,
                 &devices,
+                &data_fork_ejected,
                 *pair,
                 between,
             )
@@ -922,10 +926,15 @@ fn settled_by_root(
     lineage: &RecoveryLineage,
     authorized: &BTreeSet<FrameId>,
     devices: &BTreeSet<DeviceId>,
+    data_fork_ejected: &BTreeSet<DeviceId>,
     (a, b): (DeviceId, DeviceId),
     between: &[usize],
 ) -> bool {
-    if devices.contains(&a) || devices.contains(&b) {
+    if devices.contains(&a)
+        || data_fork_ejected.contains(&a)
+        || devices.contains(&b)
+        || data_fork_ejected.contains(&b)
+    {
         return false;
     }
     nodes.iter().any(|n| {

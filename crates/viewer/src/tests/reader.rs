@@ -418,3 +418,126 @@ fn wall_clock_fails_closed_before_unix_epoch() {
     let after = SystemTime::UNIX_EPOCH + Duration::from_secs(42);
     assert_eq!(crate::reader::unix_secs_or_expired(after), 42);
 }
+
+#[test]
+fn lookup_site_rejects_sibling_and_ip_passkeys_on_index_collision_and_allows_query_scheme() {
+    use deadbolt_core::v2::{DeviceKeys, RecoverySecret};
+    use deadbolt_core::{Author, DataOp, Error, Field, FieldType, Vault, webauthn};
+    use deadbolt_pack::{Blocks, PackInput, PackItem, pack};
+
+    // Bare host with "://" inside its query string is still read as https.
+    let std_blocks = MemBlocks::new();
+    let std_bundle = bundle_for(&write_pack(&std_blocks, 5, 1));
+    let std_viewer = PackViewer::open(&std_blocks, &std_bundle, NOW)
+        .unwrap()
+        .with_clock(|| NOW);
+    assert_eq!(
+        std_viewer
+            .lookup_site("site-1.com/login?next=https://other.com")
+            .unwrap(),
+        [head(1)]
+    );
+
+    // Build real passkey Head records for admin.example.com and 127.0.0.1, then
+    // index them under collided lookup keys (app.example.com / 127.0.0.1) to
+    // verify Head confirmation enforces WebAuthn RP scope.
+    let author = Author::new(DeviceKeys::from_seed(&[21; 32]), NOW * 1000);
+    let (mut vault, _) =
+        Vault::create(&RecoverySecret::from_bytes([22; 32]), &author, "v", "t").unwrap();
+    let text = |name: &str, value: &str| (name.to_owned(), Field::new(FieldType::Text, value));
+    let secret = |name: &str, value: &str| (name.to_owned(), Field::new(FieldType::Secret, value));
+    let ops = vec![
+        DataOp::create(
+            "passkey",
+            Some("Sibling Admin PK".into()),
+            vec![
+                text("rp-id", "admin.example.com"),
+                text("username", "admin"),
+                text("credential-id", &webauthn::b64(b"cred-adm")),
+                text("user-handle", &webauthn::b64(b"handle-adm")),
+                secret("private-key", &webauthn::b64(b"pkcs8-adm")),
+            ],
+        ),
+        DataOp::create(
+            "passkey",
+            Some("IP PK".into()),
+            vec![
+                text("rp-id", "127.0.0.1"),
+                text("username", "local"),
+                text("credential-id", &webauthn::b64(b"cred-ip")),
+                text("user-handle", &webauthn::b64(b"handle-ip")),
+                secret("private-key", &webauthn::b64(b"pkcs8-ip")),
+            ],
+        ),
+    ];
+    vault
+        .transact(|w| w.create_items(&author, ops), |_, _| Ok::<_, Error>(()))
+        .unwrap();
+
+    let blocks = MemBlocks::new();
+    let mut bundle = None;
+    vault
+        .transact(
+            |w| {
+                w.checkpoint(&author, |core, site| {
+                    let records = core.split().map_err(|e| e.to_string())?;
+                    let items = records
+                        .items
+                        .into_iter()
+                        .map(|rec| PackItem {
+                            // Inject collided keys pointing every record at both targets.
+                            keys: vec![
+                                crate::site_key("example.com"),
+                                crate::rp_key("app.example.com"),
+                                crate::site_key("127.0.0.1"),
+                                crate::rp_key("127.0.0.1"),
+                            ],
+                            head: rec.head,
+                            secret: rec.secret,
+                        })
+                        .collect();
+                    let input = PackInput {
+                        vault: *site.vault.as_bytes(),
+                        author: *site.author.as_bytes(),
+                        seq: site.seq,
+                        epoch: *site.epoch.as_bytes(),
+                        generation: 1,
+                        meta: records.meta,
+                        items,
+                    };
+                    let encoded =
+                        pack::encode(&input, site.key.as_bytes()).map_err(|e| e.to_string())?;
+                    blocks
+                        .create_new("gen-1.pack", &encoded.bytes)
+                        .map_err(|e| e.to_string())?;
+                    bundle = Some(crate::ViewerKeyBundle::derive_for_pack(
+                        &site.key,
+                        &encoded.summary.header,
+                        &super::device_kem().public_key(),
+                        EXPIRES,
+                    ));
+                    Ok(encoded.bytes)
+                })
+            },
+            |_, _| Ok::<_, Error>(()),
+        )
+        .unwrap();
+
+    let viewer = PackViewer::open(&blocks, bundle.as_ref().unwrap(), NOW)
+        .unwrap()
+        .with_clock(|| NOW);
+    assert!(
+        viewer
+            .lookup_site("https://app.example.com/signin")
+            .unwrap()
+            .is_empty(),
+        "sibling subdomain passkey must be rejected on Head confirmation"
+    );
+    assert!(
+        viewer
+            .lookup_site("http://127.0.0.1:3000/signin")
+            .unwrap()
+            .is_empty(),
+        "IP-host passkey must be rejected on Head confirmation"
+    );
+}
