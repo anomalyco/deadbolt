@@ -58,11 +58,11 @@ pub(crate) fn set_post_pull_hook_for_test(vault: VaultId, hook: Option<PostPullH
 
 #[cfg(test)]
 fn fire_post_pull_hook(vault: VaultId) {
-    if let Some(hook) = post_pull_hooks()
+    let hook = post_pull_hooks()
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .remove(&vault)
-    {
+        .remove(&vault);
+    if let Some(hook) = hook {
         hook();
     }
 }
@@ -84,7 +84,7 @@ impl MobileSession {
         mut anchor: SyncAnchor,
         now_unix: u64,
     ) -> Result<MobileSyncReport> {
-        let (me, own) = {
+        let (me, own, already_rolled_back) = {
             let s = self.commit_vault_sync(g, vault, start_rev)?;
             let me = s.engine.id;
             let own: OwnStreamMap = s
@@ -95,19 +95,24 @@ impl MobileSession {
                 .filter(|f| f.header().author == me)
                 .map(|f| ((f.header().kind.log_kind(), f.header().seq), f.id()))
                 .collect();
-            (me, own)
+            (me, own, s.is_self_rolled_back(vault))
         };
 
-        let (plan, judged, rolled_back, missing, mut anomalies) = self.run_vault_net_until(
-            g,
-            &mut rev_rx,
-            start_rev,
-            deadline,
-            fetch_pull_network(&remote, vault, me, &own, &anchor),
-        )?;
+        let (plan, judged, fetched_rolled_back, missing, mut anomalies) = self
+            .run_vault_net_until(
+                g,
+                &mut rev_rx,
+                start_rev,
+                deadline,
+                fetch_pull_network(&remote, vault, me, &own, &anchor),
+            )?;
+        let rolled_back = already_rolled_back || fetched_rolled_back;
 
         let (pulled, mut checkpoints, needed_packs, durable_proofs) = {
             let mut s = self.commit_vault_sync(g, vault, start_rev)?;
+            if rolled_back {
+                s.mark_self_rolled_back(vault)?;
+            }
             apply_pulled_frames(
                 &mut s.engine,
                 vault,
@@ -207,10 +212,22 @@ impl MobileSession {
         }
 
         if rolled_back {
+            let mut anomaly_texts: Vec<String> = anomalies.iter().map(describe_anomaly).collect();
+            if already_rolled_back
+                && !anomalies
+                    .iter()
+                    .any(|a| matches!(a, RemoteAnomaly::SelfRollback(_)))
+            {
+                anomaly_texts.push(
+                    "this device previously detected self-rollback on this vault and remains read-only"
+                        .into(),
+                );
+            }
             return Ok(MobileSyncReport {
                 pulled,
                 checkpoints,
-                anomalies: anomalies.iter().map(describe_anomaly).collect(),
+                self_rolled_back: true,
+                anomalies: anomaly_texts,
                 ..empty_sync_report(vault)
             });
         }
@@ -256,13 +273,17 @@ impl MobileSession {
                 Ok((res, lists))
             })?;
 
-        let (pushed, gc_names) = {
-            let s = self.commit_vault_sync(g, vault, start_rev)?;
+        let (pushed, gc_names, push_rolled_back) = {
+            let mut s = self.commit_vault_sync(g, vault, start_rev)?;
             let pushed = (push_report.created + push_report.repaired) as u32;
             if let Some(stop) = push_report.stopped {
+                let is_rb = matches!(stop, RemoteAnomaly::SelfRollback(_));
                 anomalies.push(stop);
+                if is_rb {
+                    s.mark_self_rolled_back(vault)?;
+                }
                 save_anchor(s.engine.store(), &vault, &anchor)?;
-                (pushed, Vec::new())
+                (pushed, Vec::new(), is_rb)
             } else {
                 pushed_frames.sort_by_key(|f| {
                     let h = f.header();
@@ -306,9 +327,24 @@ impl MobileSession {
                     now_unix.saturating_mul(1000),
                 );
                 save_anchor(s.engine.store(), &vault, &anchor)?;
-                (pushed, gc_names)
+                (pushed, gc_names, false)
             }
         };
+
+        if push_rolled_back {
+            return Ok(MobileSyncReport {
+                drained_outbox,
+                rejected_outbox,
+                pulled,
+                pushed,
+                checkpoints,
+                collected: 0,
+                self_rolled_back: true,
+                anomalies: anomalies.iter().map(describe_anomaly).collect(),
+                repack: None,
+                ..empty_sync_report(vault)
+            });
+        }
 
         let collected = self.run_vault_net_until(g, &mut rev_rx, start_rev, deadline, async {
             for name in &gc_names {

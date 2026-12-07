@@ -41,6 +41,18 @@ pub fn mobile_is_initialized(data_dir: String) -> bool {
     store::is_initialized(Path::new(&data_dir))
 }
 
+/// Crash-safe, idempotent migration moving `device/` and private vault logs
+/// (`members.log`, `wal-*.log`, `local-*.sealed`, `blob/`) from `shared_dir`
+/// into `private_dir` while leaving `vaults.json`, `v/<id>/gen-<n>.pack`, and
+/// `v/<id>/outbox/` intact in `shared_dir`.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn mobile_migrate_to_split(
+    private_dir: String,
+    shared_dir: String,
+) -> Result<bool, MobileError> {
+    store::migrate_to_split(Path::new(&private_dir), Path::new(&shared_dir))
+}
+
 /// Returns the opaque token enrolled alongside `biometric.slot` while locked,
 /// or `None` if Face ID quick unlock is not enrolled.
 #[cfg_attr(feature = "ffi", uniffi::export)]
@@ -53,6 +65,20 @@ pub fn mobile_biometric_token(data_dir: String) -> Result<Option<Vec<u8>>, Mobil
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn mobile_clear_biometric(data_dir: String) -> Result<bool, MobileError> {
     store::clear_biometric_at(Path::new(&data_dir))
+}
+
+/// Promotes a pending biometric slot to `.slot` and prunes older slots while
+/// locked (e.g. if the session locked immediately after Keychain save).
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn mobile_commit_biometric(data_dir: String, slot_id: u64) -> Result<(), MobileError> {
+    store::commit_biometric_at(Path::new(&data_dir), slot_id)
+}
+
+/// Deletes an uncommitted pending biometric slot while locked (never deleting
+/// an already-committed `.slot`).
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn mobile_rollback_biometric(data_dir: String, slot_id: u64) -> Result<bool, MobileError> {
+    store::rollback_biometric_at(Path::new(&data_dir), slot_id)
 }
 
 /// Evaluates a candidate master passphrase's strength (`zxcvbn` + minimum length)

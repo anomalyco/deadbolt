@@ -40,6 +40,9 @@ pub fn open_sealed_pack(
 impl PackStore for MobileStore {
     fn seal_pack(&self, pack: &Pack, site: &PackSite) -> anyhow::Result<Vec<u8>> {
         let mut inner = lock(&self.inner);
+        if self.is_rolled_back_locked(&mut inner, site.vault) {
+            anyhow::bail!("vault detected self-rollback; refusing to seal checkpoint pack");
+        }
         let generation = self.held(&mut inner, site.vault)?.dir.next_generation();
         let input = pack_input(pack, site, generation)?;
         Ok(deadbolt_pack::pack::encode(&input, site.key.as_bytes())?.bytes)

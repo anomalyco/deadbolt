@@ -92,6 +92,7 @@ struct UnlockView: View {
             passphrase = ""
             triedFaceID = false
         }
+        .onDisappear { passphrase = "" }
     }
 
     private func refreshOffer() {

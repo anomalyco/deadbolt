@@ -133,6 +133,14 @@ pub(crate) struct SessionInner {
 }
 
 impl SessionInner {
+    pub(crate) fn is_self_rolled_back(&self, vault: VaultId) -> bool {
+        self.store.is_self_rolled_back(vault)
+    }
+
+    pub(crate) fn mark_self_rolled_back(&mut self, vault: VaultId) -> Result<()> {
+        self.store.mark_self_rolled_back(vault)
+    }
+
     pub(crate) fn remote_rev(&self, vault: VaultId) -> u64 {
         self.remote_revs.get(&vault).copied().unwrap_or(0)
     }
@@ -413,6 +421,17 @@ impl MobileSession {
         device_name: &str,
         params: KdfParams,
     ) -> Result<Arc<Self>> {
+        Self::setup_split_with_params(data_dir, None, passphrase, device_name, params)
+    }
+
+    /// Split-directory setup helper taking explicit `KdfParams`.
+    pub fn setup_split_with_params(
+        private_dir: &Path,
+        shared_dir: Option<&Path>,
+        passphrase: &str,
+        device_name: &str,
+        params: KdfParams,
+    ) -> Result<Arc<Self>> {
         let passphrase = Zeroizing::new(passphrase.to_owned());
         match passphrase_strength(&passphrase) {
             PassphraseStrength::TooShort => {
@@ -434,8 +453,9 @@ impl MobileSession {
             clean
         };
         let seed = random_key()?;
-        let store = Arc::new(MobileStore::init(
-            data_dir,
+        let store = Arc::new(MobileStore::init_split(
+            private_dir,
+            shared_dir,
             passphrase.as_bytes(),
             &seed,
             params,
@@ -464,6 +484,23 @@ impl MobileSession {
     }
 
     #[cfg_attr(feature = "ffi", uniffi::constructor)]
+    pub fn setup_split(
+        private_dir: String,
+        shared_dir: String,
+        passphrase: String,
+        device_name: String,
+    ) -> Result<Arc<Self>> {
+        let passphrase = Zeroizing::new(passphrase);
+        Self::setup_split_with_params(
+            Path::new(&private_dir),
+            Some(Path::new(&shared_dir)),
+            &passphrase,
+            &device_name,
+            KdfParams::DEFAULT,
+        )
+    }
+
+    #[cfg_attr(feature = "ffi", uniffi::constructor)]
     pub fn unlock_passphrase(data_dir: String, passphrase: String) -> Result<Arc<Self>> {
         let passphrase = Zeroizing::new(passphrase);
         Self::from_store(Arc::new(MobileStore::unlock_passphrase(
@@ -473,10 +510,38 @@ impl MobileSession {
     }
 
     #[cfg_attr(feature = "ffi", uniffi::constructor)]
+    pub fn unlock_passphrase_split(
+        private_dir: String,
+        shared_dir: String,
+        passphrase: String,
+    ) -> Result<Arc<Self>> {
+        let passphrase = Zeroizing::new(passphrase);
+        Self::from_store(Arc::new(MobileStore::unlock_passphrase_split(
+            Path::new(&private_dir),
+            Some(Path::new(&shared_dir)),
+            passphrase.as_bytes(),
+        )?))
+    }
+
+    #[cfg_attr(feature = "ffi", uniffi::constructor)]
     pub fn unlock_biometric(data_dir: String, wrapping_key: Vec<u8>) -> Result<Arc<Self>> {
         let wrapping_key = Zeroizing::new(wrapping_key);
         Self::from_store(Arc::new(MobileStore::unlock_biometric(
             Path::new(&data_dir),
+            &wrapping_key,
+        )?))
+    }
+
+    #[cfg_attr(feature = "ffi", uniffi::constructor)]
+    pub fn unlock_biometric_split(
+        private_dir: String,
+        shared_dir: String,
+        wrapping_key: Vec<u8>,
+    ) -> Result<Arc<Self>> {
+        let wrapping_key = Zeroizing::new(wrapping_key);
+        Self::from_store(Arc::new(MobileStore::unlock_biometric_split(
+            Path::new(&private_dir),
+            Some(Path::new(&shared_dir)),
             &wrapping_key,
         )?))
     }
@@ -520,11 +585,20 @@ impl MobileSession {
     }
 
     pub fn enroll_biometric(&self, token: Vec<u8>) -> Result<MobileBiometricEnrollment> {
-        let key = self.lock_inner()?.store.enroll_biometric(&token)?;
+        let (slot_id, key) = self.lock_inner()?.store.enroll_biometric(&token)?;
         Ok(MobileBiometricEnrollment {
+            slot_id,
             wrapping_key: key.to_vec(),
             token,
         })
+    }
+
+    pub fn commit_biometric(&self, slot_id: u64) -> Result<()> {
+        self.lock_inner()?.store.commit_biometric(slot_id)
+    }
+
+    pub fn rollback_biometric(&self, slot_id: u64) -> Result<bool> {
+        self.lock_inner()?.store.rollback_biometric(slot_id)
     }
 
     pub fn biometric_token(&self) -> Result<Option<Vec<u8>>> {

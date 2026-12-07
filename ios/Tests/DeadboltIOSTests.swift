@@ -211,6 +211,186 @@ final class DeadboltIOSTests: XCTestCase {
         XCTAssertFalse(VaultName.isValid(""))
     }
 
+    // MARK: Hardening (isolation, backup exclusion, Keychain migration, scrubbing)
+
+    func testProtectDirectoryRecursivelyExcludesFilesFromBackupAndSkipsSymlinks() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        let nested = root.appending(path: "v/abc", directoryHint: .isDirectory)
+        let outside = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+        let file = nested.appending(path: "gen-1.pack")
+        try Data("pack".utf8).write(to: file)
+        try Data("outside".utf8).write(to: outside)
+        let link = root.appending(path: "escape")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: outside)
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: outside)
+        }
+
+        AppGroup.protectDirectoryRecursively(at: root)
+
+        XCTAssertEqual(try root.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
+        XCTAssertEqual(try nested.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
+        XCTAssertEqual(try file.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
+        XCTAssertNotEqual(try outside.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
+    }
+
+    func testKeychainBiometricMigrationIsCrashSafeAndIdempotent() throws {
+        struct Boom: Error {}
+
+        // Same group (unsigned Simulator): never deletes shared item.
+        var deleted = false
+        XCTAssertFalse(try KeychainStore.migrateBiometricKey(
+            hasDistinctGroups: false,
+            privateExists: { true },
+            sharedExists: { true },
+            readShared: { Data([1, 2, 3]) },
+            savePrivate: { _ in },
+            deleteShared: { deleted = true }
+        ))
+        XCTAssertFalse(deleted)
+
+        // Save failure leaves shared item intact.
+        var sharedPresent = true
+        var privateData: Data?
+        XCTAssertThrowsError(try KeychainStore.migrateBiometricKey(
+            hasDistinctGroups: true,
+            privateExists: { privateData != nil },
+            sharedExists: { sharedPresent },
+            readShared: { Data([9, 8, 7]) },
+            savePrivate: { _ in throw Boom() },
+            deleteShared: { sharedPresent = false }
+        ))
+        XCTAssertTrue(sharedPresent)
+        XCTAssertNil(privateData)
+
+        // Verification failure (save returned, private still absent) keeps shared item.
+        XCTAssertFalse(try KeychainStore.migrateBiometricKey(
+            hasDistinctGroups: true,
+            privateExists: { false },
+            sharedExists: { sharedPresent },
+            readShared: { Data([9, 8, 7]) },
+            savePrivate: { _ in },
+            deleteShared: { sharedPresent = false }
+        ))
+        XCTAssertTrue(sharedPresent)
+
+        // Happy path copies, verifies, and deletes shared.
+        XCTAssertTrue(try KeychainStore.migrateBiometricKey(
+            hasDistinctGroups: true,
+            privateExists: { privateData != nil },
+            sharedExists: { sharedPresent },
+            readShared: { Data([9, 8, 7]) },
+            savePrivate: { privateData = $0 },
+            deleteShared: { sharedPresent = false }
+        ))
+        XCTAssertEqual(privateData, Data([9, 8, 7]))
+        XCTAssertFalse(sharedPresent)
+
+        // Crash resume (both exist): deletes stale shared copy without reading.
+        sharedPresent = true
+        var readCalled = false
+        XCTAssertTrue(try KeychainStore.migrateBiometricKey(
+            hasDistinctGroups: true,
+            privateExists: { true },
+            sharedExists: { sharedPresent },
+            readShared: { readCalled = true; return nil },
+            savePrivate: { _ in XCTFail("must not overwrite private copy") },
+            deleteShared: { sharedPresent = false }
+        ))
+        XCTAssertFalse(readCalled)
+        XCTAssertFalse(sharedPresent)
+
+        // Second run: no-op.
+        XCTAssertFalse(try KeychainStore.migrateBiometricKey(
+            hasDistinctGroups: true,
+            privateExists: { true },
+            sharedExists: { sharedPresent },
+            readShared: { nil },
+            savePrivate: { _ in },
+            deleteShared: { XCTFail("nothing to delete") }
+        ))
+    }
+
+    func testScrubbedDataClearsBytesInPlaceAndIsThreadSafe() async {
+        // Verify memset_s zeroes the exact owned allocation in place (before deallocate).
+        let raw = UnsafeMutableRawBufferPointer.allocate(byteCount: 16, alignment: 1)
+        defer { raw.deallocate() }
+        for i in 0..<raw.count { raw[i] = 0xAA }
+        ScrubbedData.zeroize(raw)
+        XCTAssertTrue(raw.allSatisfy { $0 == 0 })
+
+        let box = ScrubbedData(Data([0xAA, 0xBB, 0xCC, 0xDD]))
+        XCTAssertEqual(box.count, 4)
+        XCTAssertEqual(box.withData { Array($0) }, [0xAA, 0xBB, 0xCC, 0xDD])
+
+        // Exercise concurrent readers and repeated scrub() under OSAllocatedUnfairLock.
+        await withTaskGroup(of: Void.self) { group in
+            for _ in 0..<8 {
+                group.addTask {
+                    _ = box.withData { $0.count }
+                }
+            }
+            group.addTask { box.scrub() }
+            group.addTask { box.scrub() }
+        }
+        XCTAssertTrue(box.isEmpty)
+        XCTAssertTrue(box.withData { $0.isEmpty })
+    }
+
+    @MainActor
+    func testAppModelGatesUnlockUntilSplitMigrationSucceeds() async throws {
+        let passphrase = "correct horse battery staple migrate"
+        let shared = FileManager.default.temporaryDirectory.appending(path: "shared-" + UUID().uuidString, directoryHint: .isDirectory)
+        let priv = FileManager.default.temporaryDirectory.appending(path: "priv-" + UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: shared, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.removeItem(at: shared)
+            try? FileManager.default.removeItem(at: priv)
+        }
+
+        // Seed a legacy single-directory store inside `shared`.
+        let legacy = try MobileSession.setup(dataDir: shared.path(percentEncoded: false), passphrase: passphrase, deviceName: "Test iPhone")
+        let created = try legacy.createVault(name: "personal")
+        legacy.lock()
+
+        // Plant a conflicting `members.log` inside `priv` so startup migration fails.
+        let conflictDir = priv.appending(path: "v/\(created.vault.id)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: conflictDir, withIntermediateDirectories: true)
+        let conflictFile = conflictDir.appending(path: "members.log")
+        try Data("conflict".utf8).write(to: conflictFile)
+
+        let model = AppModel(dataDir: priv, sharedDir: shared)
+        XCTAssertEqual(model.phase, .locked, "must not show welcome over an unmigrated store")
+        XCTAssertNotNil(model.alert)
+
+        // Unlock is refused while the migration conflict remains.
+        let blocked = await model.unlock(passphrase: passphrase)
+        XCTAssertFalse(blocked)
+        XCTAssertEqual(model.phase, .locked)
+        XCTAssertNil(model.session)
+
+        // Removing the conflict lets unlock retry migration and succeed cleanly.
+        try FileManager.default.removeItem(at: conflictFile)
+        model.alert = nil
+        let ok = await model.unlock(passphrase: passphrase)
+        XCTAssertTrue(ok)
+        XCTAssertEqual(model.phase, .unlocked)
+        XCTAssertEqual(model.vaults.map(\.id), [created.vault.id])
+        model.lock()
+    }
+
+    @MainActor
+    func testReportSuppressesLockedError() throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let model = AppModel(dataDir: dir)
+        model.report(MobileError.Locked)
+        XCTAssertNil(model.alert)
+    }
+
     // MARK: Helpers
 
     private func identity(

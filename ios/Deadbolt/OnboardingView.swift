@@ -116,7 +116,20 @@ struct CreatePassphraseView: View {
             check = typed.isEmpty ? nil : mobileCheckPassphraseStrength(passphrase: typed)
         }
         .onAppear { faceIDAvailable = Biometrics.available() }
-        .onChange(of: scenePhase) { _, phase in if phase == .active { faceIDAvailable = Biometrics.available() } }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                faceIDAvailable = Biometrics.available()
+            } else if phase == .background {
+                clearSecrets()
+            }
+        }
+        .onDisappear { clearSecrets() }
+    }
+
+    private func clearSecrets() {
+        passphrase = ""
+        confirm = ""
+        check = nil
     }
 
     @ViewBuilder private var strength: some View {
@@ -139,14 +152,14 @@ struct CreatePassphraseView: View {
 
     private func submit() {
         guard ready, !busy else { return }
+        let entered = passphrase
         busy = true
         Task {
             let name = deviceName.trimmingCharacters(in: .whitespaces)
             // Not offered (no biometrics here): nil, so nothing is opted out.
             let faceID: Bool? = faceIDAvailable ? enableFaceID : nil
-            if await model.createDevice(passphrase: passphrase, deviceName: name, enableFaceID: faceID) {
-                passphrase = ""
-                confirm = ""
+            if await model.createDevice(passphrase: entered, deviceName: name, enableFaceID: faceID) {
+                clearSecrets()
             }
             busy = false
         }

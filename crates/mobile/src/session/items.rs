@@ -259,7 +259,10 @@ impl MobileSession {
 fn collect_autofill_identities(s: &SessionInner) -> Vec<MobileAutofillIdentity> {
     let mut out = Vec::new();
     for (&vid, vault) in &s.engine.vaults {
-        if !vault.is_member(&s.engine.id) || !vault.parked().is_empty() {
+        if s.is_self_rolled_back(vid)
+            || !vault.is_member(&s.engine.id)
+            || !vault.parked().is_empty()
+        {
             continue;
         }
         let vault_id = vid.to_string();

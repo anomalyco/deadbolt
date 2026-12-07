@@ -83,6 +83,8 @@ pub struct MobilePassphraseCheck {
 #[derive(Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct MobileBiometricEnrollment {
+    /// Monotonic slot generation to pass to `commit_biometric` / `rollback_biometric`.
+    pub slot_id: u64,
     /// Fresh 32-byte wrapping key to store in iOS Keychain under `.biometryCurrentSet`.
     pub wrapping_key: Vec<u8>,
     pub token: Vec<u8>,
@@ -91,6 +93,7 @@ pub struct MobileBiometricEnrollment {
 impl fmt::Debug for MobileBiometricEnrollment {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MobileBiometricEnrollment")
+            .field("slot_id", &self.slot_id)
             .field("wrapping_key", &"<redacted>")
             .field("token_len", &self.token.len())
             .finish()
@@ -372,6 +375,8 @@ pub struct MobileRepackResult {
     pub generation: u64,
     pub item_count: u64,
     pub expires_unix: u64,
+    pub drained_outbox: u32,
+    pub rejected_outbox: u32,
     /// 173-byte `ViewerKeyBundle` to save in shared Keychain for `DeadboltAutoFill`.
     pub bundle: Vec<u8>,
 }
@@ -384,6 +389,8 @@ impl fmt::Debug for MobileRepackResult {
             .field("generation", &self.generation)
             .field("item_count", &self.item_count)
             .field("expires_unix", &self.expires_unix)
+            .field("drained_outbox", &self.drained_outbox)
+            .field("rejected_outbox", &self.rejected_outbox)
             .field("bundle", &"<redacted>")
             .finish()
     }
@@ -399,6 +406,7 @@ pub struct MobileSyncReport {
     pub pushed: u32,
     pub checkpoints: u32,
     pub collected: u32,
+    pub self_rolled_back: bool,
     pub anomalies: Vec<String>,
     pub repack: Option<MobileRepackResult>,
 }

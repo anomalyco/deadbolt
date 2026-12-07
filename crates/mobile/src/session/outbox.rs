@@ -23,6 +23,7 @@ pub(crate) fn empty_sync_report(vault_id: VaultId) -> MobileSyncReport {
         pushed: 0,
         checkpoints: 0,
         collected: 0,
+        self_rolled_back: false,
         anomalies: Vec::new(),
         repack: None,
     }
@@ -42,8 +43,11 @@ impl MobileSession {
             .resolve(vault.as_deref())
             .map_err(MobileError::from_anyhow)?;
         ensure_autofill_eligible(&s, vid)?;
-        let _ = drain_vault_outbox(&mut s, vid, now)?;
-        repack_vault(&mut s, vid, now)
+        let (drained_outbox, rejected_outbox) = drain_vault_outbox(&mut s, vid, now)?;
+        let mut result = repack_vault(&mut s, vid, now)?;
+        result.drained_outbox = drained_outbox;
+        result.rejected_outbox = rejected_outbox;
+        Ok(result)
     }
 
     pub fn sync_and_repack(
@@ -81,14 +85,25 @@ impl MobileSession {
                     Ok((saved_remote, remote, anchor, start_rev, rev_rx))
                 }
                 None => {
-                    let (drained_outbox, rejected_outbox) = drain_vault_outbox(&mut s, vid, now)?;
-                    let repack = repack_vault(&mut s, vid, now).ok();
-                    Err(MobileSyncReport {
-                        drained_outbox,
-                        rejected_outbox,
-                        repack,
-                        ..empty_sync_report(vid)
-                    })
+                    if s.is_self_rolled_back(vid) {
+                        Err(MobileSyncReport {
+                            self_rolled_back: true,
+                            anomalies: vec![
+                                "this device previously detected self-rollback on this vault and remains read-only".into(),
+                            ],
+                            ..empty_sync_report(vid)
+                        })
+                    } else {
+                        let (drained_outbox, rejected_outbox) =
+                            drain_vault_outbox(&mut s, vid, now)?;
+                        let repack = repack_vault(&mut s, vid, now).ok();
+                        Err(MobileSyncReport {
+                            drained_outbox,
+                            rejected_outbox,
+                            repack,
+                            ..empty_sync_report(vid)
+                        })
+                    }
                 }
             }
         };
@@ -110,6 +125,12 @@ impl MobileSession {
 }
 
 fn ensure_autofill_eligible(s: &SessionInner, vault: VaultId) -> Result<()> {
+    if s.is_self_rolled_back(vault) {
+        return Err(MobileError::Forbidden {
+            message: "vault detected self-rollback; signing and AutoFill repack are disabled"
+                .into(),
+        });
+    }
     let v = s
         .engine
         .held_vault(&vault)
@@ -200,10 +221,12 @@ pub(crate) fn repack_vault(
         .count() as u64;
     Ok(MobileRepackResult {
         vault_id: vault.to_string(),
-        vault_dir: s.store.vault_path(vault).display().to_string(),
+        vault_dir: s.store.shared_vault_path(vault).display().to_string(),
         generation: header.generation,
         item_count,
         expires_unix,
+        drained_outbox: 0,
+        rejected_outbox: 0,
         bundle: bundle.encode().to_vec(),
     })
 }

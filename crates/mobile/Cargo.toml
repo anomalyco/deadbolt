@@ -25,6 +25,7 @@ blake3 = { workspace = true, features = ["zeroize"] }
 data-encoding = { workspace = true }
 deadbolt-core = { path = "../core" }
 deadbolt-engine = { path = "../engine" }
+deadbolt-os = { path = "../os" }
 deadbolt-pack = { path = "../pack" }
 deadbolt-proto = { path = "../proto" }
 deadbolt-remote = { path = "../remote" }

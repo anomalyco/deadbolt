@@ -1,6 +1,6 @@
 //! Crash-idempotent and strictly validated `outbox/*.wrap` draining for `MobileSession`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use deadbolt_core::{
     DataOp, Error as CoreError, Field, FieldType, Item, ItemId, VaultId, item, passkeys, site,
@@ -19,6 +19,32 @@ use super::SessionInner;
 use crate::types::{MobileError, Result};
 
 pub(crate) const MAX_APPLIED_LEDGER: usize = 4096;
+pub(crate) const MAX_QUARANTINED_LEDGER: usize = 256;
+
+#[cfg(test)]
+thread_local! {
+    static QUARANTINE_CAP_OVERRIDE: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn set_quarantine_cap_for_test(cap: Option<usize>) {
+    QUARANTINE_CAP_OVERRIDE.with(|cell| cell.set(cap));
+}
+
+fn quarantine_cap() -> usize {
+    #[cfg(test)]
+    {
+        QUARANTINE_CAP_OVERRIDE
+            .with(std::cell::Cell::get)
+            .unwrap_or(MAX_QUARANTINED_LEDGER)
+            .max(1)
+    }
+    #[cfg(not(test))]
+    {
+        MAX_QUARANTINED_LEDGER
+    }
+}
 const MAX_LOGIN_PASSWORD_LEN: usize = 16 * 1024;
 const MAX_LOGIN_USER_LEN: usize = 1024;
 const MAX_LOGIN_URL_LEN: usize = 4096;
@@ -99,18 +125,43 @@ fn valid_core_create(kind: &str, name: Option<&str>, fields: &[(String, Field)])
 ///   subsequent valid entries.
 /// - Storage or I/O failures immediately stop the drain and retain the
 ///   unapplied `.wrap` entry on disk.
+fn record_quarantined(
+    store: &dyn deadbolt_engine::VaultStore,
+    blocks: &FsBlocks,
+    quarantined_key: &str,
+    quarantined: &mut Vec<String>,
+    hex_id: &str,
+    cap: usize,
+) -> Result<()> {
+    if !quarantined.iter().any(|id| id == hex_id) {
+        quarantined.push(hex_id.to_owned());
+    }
+    let excess = quarantined.len().saturating_sub(cap);
+    for old_id in &quarantined[..excess] {
+        let old_name = format!("{OUTBOX_DIR}{old_id}{OUTBOX_SUFFIX}");
+        delete_outbox_file(blocks, &old_name)?;
+    }
+    if excess > 0 {
+        quarantined.drain(..excess);
+    }
+    set_json(store, quarantined_key, quarantined).map_err(MobileError::from_anyhow)?;
+    Ok(())
+}
+
 pub(crate) fn drain_vault_outbox(
     s: &mut SessionInner,
     vault: VaultId,
     now_unix: u64,
 ) -> Result<(u32, u32)> {
-    if !s.engine.vault(&vault).is_member(&s.engine.id)
+    if s.is_self_rolled_back(vault)
+        || !s.engine.vault(&vault).is_member(&s.engine.id)
         || !s.engine.vault(&vault).parked().is_empty()
     {
         return Ok((0, 0));
     }
 
-    let blocks = FsBlocks::open(s.store.vault_path(vault)).map_err(crate::store::pack_err)?;
+    let blocks =
+        FsBlocks::open(s.store.shared_vault_path(vault)).map_err(crate::store::pack_err)?;
     let names = blocks
         .list_prefix(OUTBOX_DIR)
         .map_err(crate::store::pack_err)?;
@@ -123,9 +174,10 @@ pub(crate) fn drain_vault_outbox(
     let mut applied_ids: Vec<String> = get_json(s.engine.store(), &applied_key)
         .map_err(MobileError::from_anyhow)?
         .unwrap_or_default();
-    let mut quarantined: BTreeSet<String> = get_json(s.engine.store(), &quarantined_key)
+    let mut quarantined: Vec<String> = get_json(s.engine.store(), &quarantined_key)
         .map_err(MobileError::from_anyhow)?
         .unwrap_or_default();
+    let max_quarantined = quarantine_cap();
 
     let keys = s.engine.keys();
     let vhex = vault.to_string();
@@ -135,7 +187,10 @@ pub(crate) fn drain_vault_outbox(
 
     for name in names {
         let Some((hex_id, entry_id)) = parse_outbox_entry_id(&name) else {
-            rejected_count += 1;
+            // `deadbolt-viewer` writes `outbox/<32-hex>.wrap` directly via
+            // `create_new`; clean up unrecognized stray/temp files instead of
+            // permanently re-counting them on every drain.
+            drop(delete_outbox_file(&blocks, &name));
             continue;
         };
 
@@ -144,7 +199,7 @@ pub(crate) fn drain_vault_outbox(
             continue;
         }
 
-        if quarantined.contains(hex_id) {
+        if quarantined.iter().any(|id| id == hex_id) {
             continue;
         }
 
@@ -157,9 +212,14 @@ pub(crate) fn drain_vault_outbox(
         let mutation = match open_entry(vault.as_bytes(), keys.kem_key(), &name, &entry) {
             Ok(m) => m,
             Err(_) => {
-                quarantined.insert(hex_id.to_owned());
-                set_json(s.engine.store(), &quarantined_key, &quarantined)
-                    .map_err(MobileError::from_anyhow)?;
+                record_quarantined(
+                    s.engine.store(),
+                    &blocks,
+                    &quarantined_key,
+                    &mut quarantined,
+                    hex_id,
+                    max_quarantined,
+                )?;
                 rejected_count += 1;
                 continue;
             }
@@ -178,9 +238,14 @@ pub(crate) fn drain_vault_outbox(
                 drained_count += 1;
             }
             ApplyOutcome::SemanticInvalid => {
-                quarantined.insert(hex_id.to_owned());
-                set_json(s.engine.store(), &quarantined_key, &quarantined)
-                    .map_err(MobileError::from_anyhow)?;
+                record_quarantined(
+                    s.engine.store(),
+                    &blocks,
+                    &quarantined_key,
+                    &mut quarantined,
+                    hex_id,
+                    max_quarantined,
+                )?;
                 rejected_count += 1;
             }
         }

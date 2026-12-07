@@ -10,6 +10,7 @@ use deadbolt_core::{Author, Error, Vault};
 use deadbolt_remote::{FaultyObjStore, MemObjStore, ObjStore, Outbox, plan_push, push};
 
 mod approve;
+mod hardening;
 mod lifecycle;
 mod pair;
 mod qr_guards;
