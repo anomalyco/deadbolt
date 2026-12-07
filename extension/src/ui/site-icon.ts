@@ -142,16 +142,20 @@ const resolving = new Map<string, Promise<Resolved | null>>()
 /**
  * The best icon for a login's `url`, or null for the letter. `stored`: the
  * kept icon, when the caller already has it (the menu gets it from the
- * background); undefined reads it here.
+ * background); undefined reads it here. `brandOnly`: the bundled mark
+ * alone (2), never a kept icon or Chrome's favicon cache, for a menu with
+ * site icons off: the subset ships with the extension and is read from it,
+ * so it tells no one anything and keeps nothing.
  */
-export function resolveIcon(url: string, stored?: StoredIcon | null): Promise<Resolved | null> {
+export function resolveIcon(url: string, stored?: StoredIcon | null, brandOnly = false): Promise<Resolved | null> {
   const host = hostOf(url)
   if (!host) return Promise.resolve(null)
   const key = iconKey(host)
-  let p = resolving.get(key)
+  const cache = brandOnly ? `brand:${key}` : key
+  let p = resolving.get(cache)
   if (!p) {
     p = (async (): Promise<Resolved | null> => {
-      const kept = stored === undefined ? await storedIcon(key) : stored
+      const kept = brandOnly ? null : stored === undefined ? await storedIcon(key) : stored
       if (kept?.svg) {
         const img = await svgImage(kept.svg)
         if (img) return { kind: kept.mask ? "mask" : "svg", image: img, natural: 0, ...(kept.mask ? { tint: kept.color ?? "" } : {}) }
@@ -162,9 +166,9 @@ export function resolveIcon(url: string, stored?: StoredIcon | null): Promise<Re
         const img = await svgImage(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="${brand[2]}"/></svg>`)
         if (img) return { kind: "brand", image: img, natural: 0, tint: `#${brand[1]}` }
       }
-      return favicon(`https://${host}`)
+      return brandOnly ? null : favicon(`https://${host}`)
     })()
-    resolving.set(key, p)
+    resolving.set(cache, p)
   }
   return p
 }
@@ -344,6 +348,8 @@ export interface TileOptions {
    * on from where it is; after it, the icon just appears.
    */
   once?: string
+  /** Only the bundled brand mark (see resolveIcon). */
+  brandOnly?: boolean
 }
 
 /** When each `once` key's reveal started. */
@@ -358,7 +364,7 @@ export function siteTile(title: string, url: string, options: TileOptions): HTML
   const el = avatar(title)
   el.classList.add("site")
   if (!url) return el
-  void resolveIcon(url, options.stored).then((icon) => {
+  void resolveIcon(url, options.stored, options.brandOnly === true).then((icon) => {
     if (!icon) return
     const mount = (tries = 0) => {
       if (!el.isConnected) return tries < 30 ? void requestAnimationFrame(() => mount(tries + 1)) : undefined

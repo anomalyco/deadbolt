@@ -140,7 +140,9 @@ with `signIn`.
   order: (1) cached same-origin SVG read `only-if-cached` after a fill or
   sign-in and rebuilt through an allowlist SVG sanitizer into a `blob:` `<img>`,
   (2) a bundled 511-domain Simple Icons subset, (3) Chrome's local `_favicon/`
-  cache, or (4) a letter tile.
+  cache, or (4) a letter tile. With "Site icons in the fill menu" off (the
+  default), the menu still shows (2), the bundled mark of a known brand, and
+  never (1) or (3).
 
 ## Passkeys
 

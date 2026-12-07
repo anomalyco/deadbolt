@@ -179,12 +179,12 @@ export function obscuringFilter(filter: string): boolean {
 }
 
 /** Whether a box with this style is painted through a mask: any mask image or mask border, which can make it transparent. */
-function masked(style: CSSStyleDeclaration): boolean {
+export function masked(style: CSSStyleDeclaration): boolean {
   return ["mask-image", "-webkit-mask-image", "mask-border-source", "-webkit-mask-box-image-source"].some((p) => (style.getPropertyValue(p) || "none") !== "none")
 }
 
 /** Whether a box with this style is drawn transformed: its client rect is then only a bounding box. */
-function transformed(style: CSSStyleDeclaration): boolean {
+export function transformed(style: CSSStyleDeclaration): boolean {
   return ["transform", "translate", "rotate", "scale", "offset-path"].some((p) => (style.getPropertyValue(p) || "none") !== "none")
 }
 
@@ -543,7 +543,7 @@ function paints(h: Element, x: number, y: number): boolean {
 }
 
 /** Whether a ::before or ::after style draws anything: an image, text that shows, or opaque style. Its box is unknown, so anywhere counts. */
-function pseudoDraws(s: CSSStyleDeclaration): boolean {
+export function pseudoDraws(s: CSSStyleDeclaration): boolean {
   const content = s.getPropertyValue("content")
   if (!content || content === "none" || content === "normal" || s.display === "none") return false
   return /url\(|image\(|gradient\(/.test(content) || (/"[^"]+"|counter|attr\(/.test(content) && inkShown(s)) || opaqueStyle(s)
@@ -555,7 +555,7 @@ function pseudoPaints(h: Element): boolean {
 }
 
 /** A computed shadow list (box-shadow, text-shadow) split into shadows: its colour's alpha, its lengths in px, and whether it's inset. */
-function shadows(list: string): Array<{ alpha: number; lengths: number[]; inset: boolean }> {
+export function shadows(list: string): Array<{ alpha: number; lengths: number[]; inset: boolean }> {
   if (!list || list === "none") return []
   const parts: string[] = []
   let depth = 0
@@ -750,7 +750,7 @@ function probeRoot(r: Document | ShadowRoot, sheet: CSSStyleSheet, undo: Array<(
  * element over the point that still can't be hit and draws, or a field the
  * test doesn't find all mean covered.
  */
-function paintedOver(el: Element, root: Document | ShadowRoot, x: number, y: number, ours: Element | null | undefined): boolean {
+export function paintedOver(el: Element, root: Document | ShadowRoot, x: number, y: number, ours: Element | null | undefined): boolean {
   if (typeof root.elementsFromPoint !== "function") return true
   const roots = openRoots(document, PROBE_ROOTS)
   if (roots.length >= PROBE_ROOTS) return true

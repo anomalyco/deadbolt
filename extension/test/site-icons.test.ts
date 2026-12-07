@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { sanitizeSvg, MAX_SVG_BYTES } from "../src/ui/svg-safe"
 import { pageIconOf, SiteIcons } from "../src/bg/site-icons"
 import { fakeHost, installChrome } from "./chrome"
-import { BAYER8, brandFor, ditherFrame } from "../src/ui/site-icon"
+import { BAYER8, brandFor, ditherFrame, resolveIcon } from "../src/ui/site-icon"
 import { iconSettingsOf } from "../src/ui/icon-store"
 
 const wrap = (inner: string, attrs = 'viewBox="0 0 24 24"') => `<svg xmlns="http://www.w3.org/2000/svg" ${attrs}>${inner}</svg>`
@@ -152,5 +152,36 @@ describe("the dither reveal", () => {
     expect(n).toBeLessThan(size * size)
     // Each 2×2 device block is one dot.
     for (let y = 0; y < size; y += 2) for (let x = 0; x < size; x += 2) expect(shown(x + 1, y + 1)).toBe(shown(x, y))
+  })
+})
+
+// With "Site icons in the fill menu" off, a row still gets the bundled brand
+// mark (Apple's on App Store Connect), and nothing else: no kept icon, and no
+// look in Chrome's favicon cache, which would say which sites have logins.
+describe("brand marks alone", () => {
+  test("never reads a kept icon or the favicon cache", async () => {
+    installChrome()
+    const fetched: string[] = []
+    const loaded: string[] = []
+    const saved = { fetch: globalThis.fetch, Image: globalThis.Image, manifest: chrome.runtime.getManifest }
+    globalThis.fetch = (async (u: string) => {
+      fetched.push(String(u))
+      return new Response(JSON.stringify({ domains: {}, brands: {} }))
+    }) as unknown as typeof fetch
+    chrome.runtime.getManifest = (() => ({ permissions: ["favicon"] })) as unknown as typeof chrome.runtime.getManifest
+    globalThis.Image = class {
+      set src(v: string) {
+        loaded.push(v)
+      }
+    } as unknown as typeof Image
+    try {
+      const kept = { svg: wrap('<path d="M0 0h24v24H0z"/>'), at: 0 }
+      expect(await resolveIcon("https://unbranded.example.test/login", kept, true)).toBeNull()
+      expect(fetched.every((u) => u.endsWith("site-icons/simple-icons.json"))).toBe(true)
+      expect(loaded.filter((u) => u.includes("_favicon") || u.startsWith("data:image/svg"))).toEqual([])
+    } finally {
+      Object.assign(globalThis, { fetch: saved.fetch, Image: saved.Image })
+      chrome.runtime.getManifest = saved.manifest
+    }
   })
 })

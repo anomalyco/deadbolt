@@ -4251,6 +4251,152 @@ async function frameLogins() {
   }
 }
 
+/**
+ * App Store Connect as it really is around Apple's widget: something else in
+ * the top page's top layer (another extension's toast, a page's popover), a
+ * login saved for apple.com, and a page whose only sign-in is the frame's.
+ * Anything at all in the top layer makes Chromium's visibility reading of
+ * every frame say "not visible": one far from the field must not stop the
+ * pick, and one over it still must, with its pill saying so in full. The
+ * field's keyhole opens and puts away the list, the rows carry the bundled
+ * brand mark with site icons off, and the corner offer fills the frame.
+ */
+async function appleWidget(scheme: "light" | "dark" = "light") {
+  const top = `http://appstoreconnect.apple.test:${server.port}`
+  const widget = (page: Page) => page.frames().find((f) => f.url().includes("/appleauth/auth/signin")) ?? null
+  const menus = (page: Page) => page.frames().filter((f) => f.url().startsWith(`chrome-extension://${ID}/menu.html`))
+  /** The list under the frame's field (not the corner offer). */
+  const list = async (page: Page) => {
+    for (const m of menus(page)) {
+      const b = await m.frameElement().then((e) => e.boundingBox()).catch(() => null)
+      if (b && b.y > 200 && (await m.locator("button.row").count()) > 0) return m
+    }
+    return null
+  }
+  const open = async (page: Page, run: Run) => {
+    await run.worker.evaluate(() => void (globalThis as unknown as { __seen: string[] }).__seen.splice(0))
+    await page.goto(`${top}/apple/login`)
+    const inner = await until("the sign-in frame loads", () => widget(page))
+    if (inner) await until("the frame's form is found", async () => (await run.worker.evaluate(() => (globalThis as unknown as { __seen: string[] }).__seen)).some((s) => /^db:page@[1-9]\d*:\/appleauth\/auth\/signin$/.test(s)), 15_000)
+    return inner
+  }
+  /** A popover of the page's own in the top layer, at `box` in the top page. */
+  const popover = (page: Page, box: number[]) =>
+    page.evaluate(([x, y, w, h]) => {
+      const el = document.createElement("x-toast")
+      el.setAttribute("popover", "manual")
+      el.style.cssText = `border:0;padding:0;margin:0;position:fixed;inset:auto;left:${x}px;top:${y}px;width:${w}px;height:${h}px;background:#1a8cff;border-radius:6px`
+      document.documentElement.append(el)
+      ;(el as HTMLElement & { showPopover(): void }).showPopover()
+    }, box)
+  /** The keyhole's host in the frame: fixed, just under the menu's z-index. */
+  const keyhole = (inner: Frame) =>
+    inner.evaluate(() => {
+      for (const el of Array.from(document.documentElement.children)) {
+        const s = getComputedStyle(el)
+        if (s.position === "fixed" && s.zIndex === "2147483646" && s.display !== "none") {
+          const r = el.getBoundingClientRect()
+          return r.width > 0 ? { x: r.left + r.width / 2, y: r.top + r.height / 2, width: r.width } : null
+        }
+      }
+      return null
+    })
+  const run = await launch({ scheme, saved: "https://apple.com" })
+  const page = await run.context.newPage()
+  try {
+    // A toast far from the field, in the top layer: the pick still fills.
+    let inner = await open(page, run)
+    if (!inner) return
+    await popover(page, [8, 8, 40, 40])
+    await inner.click("#account_name_text_field")
+    const menu = await until("the menu opens with a toast in the top layer", () => list(page), 15_000)
+    if (!menu) return void (await diagnose(run, page, "appleWidget"))
+    // Site icons are off (the default): the login saved for apple.com still shows Apple's bundled mark.
+    const tile = menu.locator("button.row", { hasText: "alex@acme.test" }).locator(".avatar")
+    check(!!(await until("the row's brand mark draws", async () => (await tile.getAttribute("class"))?.includes("resolved") && (await tile.locator("canvas.site-icon").count()) > 0, 5000)), "with site icons off, a login saved for apple.com carries the bundled Apple mark")
+    await settled(menu)
+    await menu.locator("button.row", { hasText: "alex@acme.test" }).click()
+    check(!!(await until("the frame's username fills", async () => (await inner!.inputValue("#account_name_text_field")) === "alex@acme.test")), "an unrelated popover in the top layer, far from the field, doesn't stop the pick")
+
+    // The keyhole: on the focused field, it opens the list and puts it away, and the field keeps focus.
+    inner = await open(page, run)
+    if (!inner) return
+    await inner.click("#account_name_text_field")
+    const opened = await until("the menu opens", () => list(page), 15_000)
+    const hole = await until("the keyhole shows on the focused field", () => keyhole(inner!), 5000)
+    const field = await inner.locator("#account_name_text_field").boundingBox()
+    const frameAt = await page.locator("#aid-auth-widget-iFrame").boundingBox()
+    check(!!hole && !!field && !!frameAt && hole.x + frameAt.x > field.x + field.width - 40 && hole.x + frameAt.x < field.x + field.width, `a keyhole shows at the right end of the focused login field (${JSON.stringify(hole)})`)
+    if (opened && hole && frameAt) {
+      await settled(opened)
+      await page.mouse.click(frameAt.x + hole.x, frameAt.y + hole.y)
+      check(!!(await until("the keyhole puts the list away", async () => !(await list(page)), 4000)), "pressing the keyhole puts the open list away")
+      await page.mouse.click(frameAt.x + hole.x, frameAt.y + hole.y)
+      check(!!(await until("the keyhole brings the list back", () => list(page), 6000)), "and pressing it again brings it back")
+      check(await inner.evaluate(() => document.activeElement?.id === "account_name_text_field"), "the field keeps focus through both presses")
+      await shotAround(page, "apple-widget-keyhole", (await list(page)) ?? opened, "#aid-auth-widget-iFrame")
+    }
+
+    // A popover over the field's right end, in the top layer: nothing fills, and the pill says so in full.
+    inner = await open(page, run)
+    if (!inner) return
+    const at = await inner.locator("#account_name_text_field").boundingBox()
+    if (at) await popover(page, [at.x + at.width - 110, at.y + 8, 96, at.height - 16])
+    await inner.click("#account_name_text_field")
+    const covered = await until("the menu opens over the covered field", () => list(page), 15_000)
+    if (covered) {
+      await settled(covered)
+      await covered.locator("button.row", { hasText: "alex@acme.test" }).click()
+      const failed = await until("the pill says it didn't fill", async () => {
+        for (const m of menus(page)) if ((await m.locator(".pill.failed").count().catch(() => 0)) > 0) return m
+        return null
+      }, 8000)
+      check((await inner.inputValue("#account_name_text_field")) === "", "a popover over the field, in the top layer, still stops the pick")
+      if (failed) {
+        const fits = await until("the failure pill is laid out in full", async () => {
+          const host = await failed.frameElement().then((e) => e.boundingBox()).catch(() => null)
+          const label = await failed.locator(".pill.failed").evaluate((el) => ({ scroll: el.scrollWidth, client: el.clientWidth, text: el.textContent ?? "" })).catch(() => null)
+          return host && label && host.width >= 100 && label.scroll <= label.client + 1 && label.text.includes("Couldn't fill") ? { host, label } : null
+        }, 5000)
+        check(!!fits, `its pill says "Couldn't fill" without being cut off (${JSON.stringify(fits)})`)
+      }
+    }
+  } catch (err) {
+    check(false, `appleWidget threw: ${(err as Error).message.split("\n")[0]}`)
+    await diagnose(run, page, "appleWidget")
+  } finally {
+    await close(run)
+  }
+
+  // The corner offer, on a page whose only sign-in is the frame's: a pick fills the frame and submits nothing.
+  const offerRun = await launch({ scheme, saved: "https://apple.com", offerToSignIn: true })
+  const offerPage = await offerRun.context.newPage()
+  try {
+    await offerPage.goto(`${top}/apple/login`)
+    await until("the host connects", async () => (await hostLog(offerRun)).some((r) => r.type === "hello"), 10_000)
+    await Bun.sleep(500)
+    await forgetSignIns(offerRun)
+    const inner = await open(offerPage, offerRun)
+    if (!inner) return
+    const offer = await until("the corner offer for the frame's sign-in", async () => {
+      for (const m of menus(offerPage)) if ((await m.locator(".universal button.row").count()) > 0) return m
+      return null
+    }, 15_000)
+    if (!offer) return void (await diagnose(offerRun, offerPage, "appleWidget corner offer"))
+    check(((await offer.locator("button.row").first().textContent()) ?? "").includes("Fills the sign-in form"), "the corner offer says it fills the sign-in form, not that it signs in")
+    await settled(offer)
+    await offer.locator("button.row").first().click()
+    check(!!(await until("the corner pick fills the frame", async () => (await inner.inputValue("#account_name_text_field")) === "alex@acme.test")), "picking in the corner offer fills the frame's username")
+    await Bun.sleep(1200)
+    check(offerPage.url().includes("/apple/login") && (await inner.inputValue("#password_text_field")) === "", "and submits nothing")
+  } catch (err) {
+    check(false, `appleWidget corner offer threw: ${(err as Error).message.split("\n")[0]}`)
+    await diagnose(offerRun, offerPage, "appleWidget corner offer")
+  } finally {
+    await close(offerRun)
+  }
+}
+
 /** The rings Deadbolt draws (closed shadow roots on elements of its own): how many show, and where. */
 const rings = (page: Page) =>
   page.evaluate(() => [...document.documentElement.children].filter((el) => el.nodeName === "DIV" && (el as HTMLElement).style.inset === "0px" && el.shadowRoot === null).length)
@@ -6400,6 +6546,7 @@ const once: Record<string, () => Promise<void>> = {
   quietPages,
   signUpStep,
   frameLogins,
+  appleWidget,
   icloudLogins,
   frameMoves,
   conditionalHeld,
@@ -6444,7 +6591,7 @@ if (unknown.length) throw new Error(`Unknown E2E scenarios: ${unknown.join(", ")
 // unlisted ones count 10); `--list`
 // prints the units and their shards.
 const cost: Record<string, number> = {
-  detection: 111, occlusionSweep: 55, signInSessions: 53, pickSignsIn: 65, googleSignIn: 30, quietPages: 50, signUpStep: 19, frameLogins: 34, frameMoves: 2, conditionalHeld: 10, savedInPage: 46, securityPage: 164, coveredMenu: 56, generator: 43, signInOutcomes: 39,
+  detection: 111, occlusionSweep: 55, signInSessions: 53, pickSignsIn: 65, googleSignIn: 30, quietPages: 50, signUpStep: 19, frameLogins: 34, appleWidget: 12, frameMoves: 2, conditionalHeld: 10, savedInPage: 46, securityPage: 164, coveredMenu: 56, generator: 43, signInOutcomes: 39,
   signInShapes: 34, savePrompt: 20, topLayer: 18, keyboardEntry: 14, corner: 13, passkeys: 11, rateLimited: 12, signInWith: 8, fillAndTotp: 7, signInOffer: 25,
   coldSave: 8, backForward: 7, narrowing: 6, googleAccount: 8, midFill: 6, coveredPill: 5, viewportResize: 15, locked: 2, notInstalled: 1,
   formsSurface: 50, formsShapes: 50, formsFrames: 28, formsTouchId: 9, learnAndNever: 35, a11y: 18, a11yStates: 4,
