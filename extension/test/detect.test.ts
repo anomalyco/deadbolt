@@ -90,6 +90,40 @@ describe("other forms", () => {
     expect(result.fields.map((f) => f.role)).toEqual(["email", "new-password", "new-password"])
   })
 
+  test("sign-up whose password box says current-password still asks for a new one", () => {
+    // ElevenLabs' sign-up marks its only password box autocomplete=current-password.
+    page(
+      `<h1>Create an account</h1>
+      <form>
+        <label>Email</label><input type="email" name="email" autocomplete="email">
+        <label>Password</label><input type="password" name="password" autocomplete="current-password">
+        <label><input type="checkbox" name="terms"> I agree to the Terms of Service, and acknowledge the Privacy Policy</label>
+        <button type="submit">Sign up</button>
+      </form>`,
+      "/app/sign-up",
+      "Sign up | ElevenLabs",
+    )
+    const result = scanPage()
+    expect(result.kind).toBe("signup")
+    expect(result.fields.map((f) => f.role)).toEqual(["email", "new-password"])
+  })
+
+  test("sign-up with a current-password box beside new-password ones keeps it current", () => {
+    page(
+      `<h1>Create your account</h1>
+      <form>
+        <input type="email" name="email" autocomplete="email">
+        <input type="password" name="old" autocomplete="current-password">
+        <input type="password" name="password" autocomplete="new-password">
+        <button>Create account</button>
+      </form>`,
+      "/signup",
+    )
+    const result = scanPage()
+    expect(result.kind).toBe("signup")
+    expect(result.fields.map((f) => f.role)).toEqual(["email", "password", "new-password"])
+  })
+
   test("change password: current then new", () => {
     page(
       `<h1>Change password</h1>
