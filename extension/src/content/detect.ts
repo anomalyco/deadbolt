@@ -541,7 +541,10 @@ function decideKind(fields: ScannedField[], otpBoxes: number, text: string, cont
 function adjustRoles(fields: ScannedField[], kind: FormKind) {
   const passwords = fields.filter((f) => f.facts.type === "password" && (f.role === "password" || f.role === "new-password"))
   if (kind === "signup") {
-    for (const f of passwords) if (!f.facts.autocomplete.includes("current-password")) f.role = "new-password"
+    // Sites sometimes copy autocomplete=current-password from their login component onto a sign-up
+    // password box. Keep current-password only when a separate new-password box sits beside it.
+    const mixed = passwords.some((f) => f.facts.autocomplete.includes("new-password"))
+    for (const f of passwords) if (!mixed || !f.facts.autocomplete.includes("current-password")) f.role = "new-password"
   } else if (kind === "change-password") {
     passwords.forEach((f, i) => {
       if (f.facts.autocomplete.includes("new-password")) f.role = "new-password"

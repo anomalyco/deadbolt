@@ -332,7 +332,7 @@ export const FORM_CLUES: Record<FormKind, Clue[]> = {
   signup: prepare([
     ["sign up", 3], ["signup", 3], ["create account", 4], ["create an account", 4], ["create your account", 4],
     ["register", 3], ["registration", 3], ["join now", 2], ["get started", 1], ["confirm password", 3],
-    ["i agree", 2], ["terms of service", 1], ["already have an account", 3], ["s inscrire", 3], ["inscription", 3],
+    ["i agree", 2], ["terms of service", 1], ["already have an account", 3], ["already registered", 3], ["s inscrire", 3], ["inscription", 3],
     ["creer un compte", 4], ["registrieren", 3], ["konto erstellen", 4], ["crear cuenta", 4], ["registrarse", 3],
     ["registrati", 3], ["crea account", 4], ["新規登録", 4], ["アカウント作成", 4], ["注册", 4], ["регистрация", 4],
     ["회원가입", 4],
