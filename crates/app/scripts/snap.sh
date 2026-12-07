@@ -10,7 +10,7 @@ mkdir -p "$out"
 bin=$(cargo build --release --quiet -p deadbolt-app --bin deadbolt-ui --message-format=json | sed -n 's/.*"executable":"\([^"]*\/deadbolt-ui\)".*/\1/p' | tail -1)
 app() { "$bin" "$@"; }
 for scene in command-offer install-command command-installed locked locked-error vault search revealed code-copied empty failed \
-  welcome welcome-set-up create create-typing create-ready create-peek create-invalid create-failed \
+  welcome welcome-set-up create create-typing create-ready create-shown create-invalid create-failed \
   join code join-wrong-code join-cancelled join-failed; do
   app --scene "$scene" --snap "$out/$scene.png" "$@"
 done

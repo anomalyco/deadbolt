@@ -8,12 +8,12 @@
 //! fades (Rune's runtime).
 
 use rune::{
-    Color, Cursor, Drag, El, Icon, Phase, ScrollSpec, Shadow, TextEdit, TextStyle, Transition, Tx,
-    col, el, icon, row, text,
+    Color, Cursor, El, Icon, ScrollSpec, Shadow, TextEdit, TextStyle, Transition, Tx, col, el,
+    icon, row, text,
 };
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, TextInput};
 
-use super::{Flow, Peek, Step, Strength};
+use super::{Flow, Step, Strength};
 use crate::model::App;
 use crate::view::{Paged, banner, reveal_button};
 
@@ -414,8 +414,10 @@ fn passphrase_field(s: &App, k: &Kit, flow: Flow) -> El {
     let strength = o.strength();
     let short = strength == Strength::TooShort;
     let input = text_field(&o.passphrase, "Passphrase", o.attempted && short)
-        .revealed(o.peek == Some(Peek::Passphrase))
-        .trailing(peek_button(s, k, Peek::Passphrase))
+        .revealed(o.passphrase_shown)
+        .trailing(reveal(k, o.passphrase_shown, |s| {
+            &mut s.onboarding.passphrase_shown
+        }))
         .on_edit(|s: &mut App| &mut s.onboarding.passphrase)
         .on_submit(move |s: &mut App, _| {
             if s.onboarding.repeat_matches() == Some(true) {
@@ -436,18 +438,17 @@ fn passphrase_field(s: &App, k: &Kit, flow: Flow) -> El {
     )
 }
 
-/// The eye at a passphrase field's end: the passphrase shows only while it's
-/// held down, and hides again as it's let go, dragged off or cancelled.
-fn peek_button(s: &App, k: &Kit, which: Peek) -> El {
-    let shown = s.onboarding.peek == Some(which);
+/// The eye at a passphrase field's end: a press, click or key, shows the
+/// passphrase or hides it again, as in the item editor.
+fn reveal(k: &Kit, shown: bool, flag: fn(&mut App) -> &mut bool) -> El {
     reveal_button(k, "passphrase", shown)
         .control_size(ControlSize::Small)
-        .help("Hold to show the passphrase")
-        .build(k)
-        .key("peek")
-        .on_drag(move |s: &mut App, d: &mut Drag, _| {
-            s.onboarding.peek = (d.phase != Phase::Up).then_some(which);
+        .on_press(move |s: &mut App| {
+            let shown = flag(s);
+            *shown = !*shown;
         })
+        .build(k)
+        .key("reveal")
 }
 
 /// A three-step meter and a word. The line is always there, so typing never
@@ -501,8 +502,10 @@ fn repeat_field(s: &App, k: &Kit, flow: Flow) -> El {
     let o = &s.onboarding;
     let matches = o.repeat_matches();
     let input = text_field(&o.repeat, "Passphrase again", matches == Some(false))
-        .revealed(o.peek == Some(Peek::Repeat))
-        .trailing(peek_button(s, k, Peek::Repeat))
+        .revealed(o.repeat_shown)
+        .trailing(reveal(k, o.repeat_shown, |s| {
+            &mut s.onboarding.repeat_shown
+        }))
         .on_edit(|s: &mut App| &mut s.onboarding.repeat)
         .on_submit(move |s: &mut App, _| s.submit_onboarding(flow))
         .build(k)

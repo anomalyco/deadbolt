@@ -82,7 +82,7 @@ pub(crate) const SCENES: &[Scene] = &[
         s.onboarding.passphrase.focused = false;
         s.onboarding.repeat.focused = true;
     }),
-    ("create-peek", |s| {
+    ("create-shown", |s| {
         form(s, Flow::Create);
         s.onboarding
             .passphrase
@@ -92,7 +92,7 @@ pub(crate) const SCENES: &[Scene] = &[
             .replace_text("correct horse battery staple");
         s.onboarding.passphrase.focused = false;
         s.onboarding.repeat.focused = true;
-        s.onboarding.peek = Some(crate::onboarding::Peek::Passphrase);
+        s.onboarding.passphrase_shown = true;
     }),
     ("create-invalid", |s| {
         form(s, Flow::Create);

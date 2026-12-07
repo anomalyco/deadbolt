@@ -5,7 +5,7 @@
 use deadbolt_app::daemon::{Done, Failure};
 use deadbolt_app::model::{App, Screen};
 use deadbolt_app::onboarding::worker::{Created, Progress, RecoveryKit, Stage, Worker};
-use deadbolt_app::onboarding::{Flow, Peek, Step, moment};
+use deadbolt_app::onboarding::{Flow, Step, moment};
 use deadbolt_app::view::Severity;
 use rune::clipboard::MemoryClipboard;
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
@@ -85,7 +85,7 @@ fn every_state_renders_in_both_appearances() {
         ),
         ("create-typing", &["Fair.", "Doesn't match the passphrase."]),
         ("create-ready", &["Strong.", "Matches"]),
-        ("create-peek", &["Strong.", "Matches"]),
+        ("create-shown", &["Strong.", "Matches"]),
         ("create-invalid", &["Too short", "Use a-z, 0-9"]),
         ("create-failed", &["Couldn’t create the vault"]),
         (
@@ -331,47 +331,67 @@ fn the_create_form_confirms_in_place() {
 }
 
 #[test]
-fn holding_an_eye_shows_its_passphrase_until_let_go() {
+fn an_eye_shows_and_hides_its_own_passphrase() {
     let mut rt = runtime("create-ready", true);
     settle(&mut rt, 0.4);
-    let centre = |rt: &Runtime<App>, field: &str| {
-        let e = rt
-            .elements()
+    let eye = |rt: &Runtime<App>, field: &str| {
+        rt.elements()
             .into_iter()
-            .rfind(|e| e.key.as_deref() == Some("peek") && e.path.contains(field))
-            .unwrap_or_else(|| panic!("{field}'s eye is on screen"));
-        (e.rect[0] + e.rect[2] / 2.0, e.rect[1] + e.rect[3] / 2.0)
+            .rfind(|e| e.key.as_deref() == Some("reveal") && e.path.contains(field))
+            .unwrap_or_else(|| panic!("{field}'s eye is on screen"))
+    };
+    let press = |rt: &mut Runtime<App>, field: &str| {
+        let e = eye(rt, field);
+        let (x, y) = (e.rect[0] + e.rect[2] / 2.0, e.rect[1] + e.rect[3] / 2.0);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle(rt, 0.2);
     };
 
-    let (x, y) = centre(&rt, "passphrase-input");
-    rt.pointer_down(x, y);
-    settle(&mut rt, 0.1);
-    assert_eq!(rt.state.onboarding.peek, Some(Peek::Passphrase));
-    assert!(
-        rt.elements()
-            .iter()
-            .any(|e| e.label.as_deref() == Some("Hide passphrase")),
-        "the held eye says it hides"
+    press(&mut rt, "passphrase-input");
+    let o = &rt.state.onboarding;
+    assert!(o.passphrase_shown, "a click shows it, and it stays shown");
+    assert!(!o.repeat_shown, "each eye shows only its own field");
+    assert_eq!(
+        eye(&rt, "passphrase-input").label.as_deref(),
+        Some("Hide passphrase")
     );
-    rt.pointer_up(x, y);
-    settle(&mut rt, 0.1);
-    assert_eq!(rt.state.onboarding.peek, None, "letting go hides it");
 
-    // Each eye shows only its own field.
-    let (x, y) = centre(&rt, "repeat-input");
-    rt.pointer_down(x, y);
-    settle(&mut rt, 0.1);
-    assert_eq!(rt.state.onboarding.peek, Some(Peek::Repeat));
-    // Dragging off and letting go elsewhere hides it too.
-    rt.pointer_move(x + 200.0, y + 100.0);
-    rt.pointer_up(x + 200.0, y + 100.0);
-    settle(&mut rt, 0.1);
-    assert_eq!(rt.state.onboarding.peek, None);
+    press(&mut rt, "repeat-input");
+    assert!(rt.state.onboarding.repeat_shown);
+    assert!(rt.state.onboarding.passphrase_shown);
 
-    // A click is a hold too short to see: nothing stays shown.
-    click(&mut rt, "peek");
-    assert_eq!(rt.state.onboarding.peek, None);
+    press(&mut rt, "passphrase-input");
+    assert!(
+        !rt.state.onboarding.passphrase_shown,
+        "a second click hides it"
+    );
+
+    // From the keyboard: Tab from the repeat field lands on its eye, and
+    // Space turns it off.
+    rt.update(|s, _| s.onboarding.repeat.focused = true);
+    settle(&mut rt, 0.1);
+    rt.key(key(Key::Tab));
+    settle(&mut rt, 0.1);
+    assert!(
+        eye(&rt, "repeat-input").focused,
+        "Tab reaches the repeat field's eye"
+    );
+    rt.key(key(Key::Text(" ".into())));
+    settle(&mut rt, 0.2);
+    assert!(!rt.state.onboarding.repeat_shown);
     assert_eq!(rt.state.onboarding.step, Step::Create);
+
+    // Going back forgets both.
+    rt.update(|s, _| {
+        s.onboarding.passphrase_shown = true;
+        s.onboarding.passphrase.focused = true;
+    });
+    rt.frame(FRAME);
+    rt.key(key(Key::Escape));
+    rt.frame(FRAME);
+    assert_eq!(rt.state.onboarding.step, Step::Welcome);
+    assert!(!rt.state.onboarding.passphrase_shown);
 }
 
 /// Creation hands the daemon's 24 words to a save step; nothing opens the

@@ -98,13 +98,6 @@ pub struct Pairing {
     pub inviter: String,
 }
 
-/// A passphrase field with an eye to hold.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Peek {
-    Passphrase,
-    Repeat,
-}
-
 pub struct Onboarding {
     pub step: Step,
     /// The stages the running request will report, in order.
@@ -115,8 +108,9 @@ pub struct Onboarding {
     pub vault: TextEdit,
     pub passphrase: TextEdit,
     pub repeat: TextEdit,
-    /// The passphrase field shown in the clear while its eye is held down.
-    pub peek: Option<Peek>,
+    /// Each passphrase field's eye is on: it shows in the clear.
+    pub passphrase_shown: bool,
+    pub repeat_shown: bool,
     /// This device already has a key and passphrase.
     pub device_ready: bool,
     /// Submit was pressed with something missing: every problem shows.
@@ -159,7 +153,8 @@ impl Onboarding {
             vault: TextEdit::new("personal"),
             passphrase: TextEdit::new("").secure(),
             repeat: TextEdit::new("").secure(),
-            peek: None,
+            passphrase_shown: false,
+            repeat_shown: false,
             device_ready: false,
             attempted: false,
             notice: None,
@@ -311,10 +306,12 @@ impl Onboarding {
         self.repeat.focused = false;
     }
 
-    /// Wipes both passphrase fields.
+    /// Wipes both passphrase fields and masks them again.
     pub fn forget(&mut self) {
         self.passphrase.clear();
         self.repeat.clear();
+        self.passphrase_shown = false;
+        self.repeat_shown = false;
     }
 }
 
