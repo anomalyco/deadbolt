@@ -71,6 +71,7 @@ impl App {
                 self.nav.menu = None;
                 self.hotkey.recorder.cancel();
                 self.hotkey.reset_error = None;
+                self.pair_iphone.cancel();
                 self.activity.forget();
             }
             VaultPane::Trash => self.trash.forget(),

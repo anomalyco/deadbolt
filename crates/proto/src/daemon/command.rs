@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     AppAction, AskBroker, AskDecision, AutofillService, ExportFile, FieldInput, Fill, FindingKind,
-    FormKind, LoginRef, PagePassword, Purpose, RemoteInput, Secret, SiteField, SshKeyKind,
-    UnlockMethod, Verify,
+    FormKind, LoginRef, PagePassword, Purpose, QrPairMode, RemoteInput, Secret, SiteField,
+    SshKeyKind, UnlockMethod, Verify,
 };
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -175,6 +175,15 @@ pub enum Command {
     Pair {
         code: String,
         vault: Option<String>,
+    },
+    /// Starts an interactive `dbjoin1:` QR pairing session for 1..=64 vaults;
+    /// emits `qr-ready`, asks `qr-confirm`, emits `qr-done`, and replies `qr-paired`.
+    QrPair {
+        #[serde(default)]
+        vaults: Vec<String>,
+        #[serde(default)]
+        all: bool,
+        mode: QrPairMode,
     },
     /// Creates an item; replies `item`.
     ItemNew {
@@ -767,6 +776,7 @@ impl Command {
             | Self::RemoteRemove { .. }
             | Self::Sync { .. }
             | Self::Pair { .. }
+            | Self::QrPair { .. }
             | Self::ItemGet { .. }
             | Self::ItemList { .. }
             | Self::TagList { .. }
@@ -838,6 +848,7 @@ impl Command {
             Self::Sync { .. } => "sync",
             Self::Join { .. } => "join",
             Self::Pair { .. } => "pair",
+            Self::QrPair { .. } => "qr-pair",
             Self::ItemNew { .. } => "item-new",
             Self::ItemGet { .. } => "item-get",
             Self::ItemCode { .. } => "item-code",

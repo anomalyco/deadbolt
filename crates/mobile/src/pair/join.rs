@@ -1,32 +1,35 @@
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use deadbolt_core::approve::sanitize_untrusted_text;
 use deadbolt_core::v2::{
-    DeviceKeys, EpochGraph, EpochKeyring, Frame, FrameId, FrameKind, FraudProof, MemberOp, Pack,
-    sign_join_consent,
+    DeviceKeys, EpochGraph, EpochKeyring, Frame, FrameId, FrameKind, FraudProof, LogKind, MemberOp,
+    Pack, sign_join_consent,
 };
-use deadbolt_core::{DeviceId, PackSite, Vault, VaultId};
+use deadbolt_core::{DeviceId, PackSite, Vault, VaultId, valid_name};
 use deadbolt_engine::Engine;
 use deadbolt_remote::{ByteRange, ObjStore, PutOutcome, SyncAnchor};
 
 use super::{
     INVITE_VERSION, JOIN_TAG, MAX_JOINER_EXCHANGE_SECS, MAX_OFFER_BYTES, MAX_WELCOME_BYTES,
-    OFFER_TAG, PairJoin, PairOffer, PairTransport, PairWelcome, QrInvite, WELCOME_TAG,
-    open_envelope, seal_envelope, verify_offer_lineage,
+    OFFER_TAG, PairJoin, PairOffer, PairTransport, PairWelcome, QrInvite, VaultJoinConsent,
+    VaultWelcome, VerifiedVaultOffer, WELCOME_TAG, open_envelope, seal_envelope,
+    verify_offer_lineage,
 };
 use crate::remote::{RemoteBackend, SavedRemote, remote_err, run_async, save_anchor, save_saved};
 use crate::store::open_sealed_pack;
-use crate::types::{MobileError, MobilePairPreview, MobileRemoteConfig, Result};
+use crate::types::{
+    MobileError, MobilePairPreview, MobilePairVaultPreview, MobileRemoteConfig, Result,
+};
 
 #[cfg(test)]
-fn post_verify_pauses() -> &'static std::sync::Mutex<std::collections::HashMap<VaultId, u64>> {
-    static MAP: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<VaultId, u64>>> =
+fn post_verify_pauses() -> &'static std::sync::Mutex<HashMap<VaultId, u64>> {
+    static MAP: std::sync::OnceLock<std::sync::Mutex<HashMap<VaultId, u64>>> =
         std::sync::OnceLock::new();
-    MAP.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+    MAP.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
 }
 
 #[cfg(test)]
@@ -114,14 +117,18 @@ impl JoinCleanupState {
     }
 }
 
-pub(crate) struct PreparedJoin {
+pub(crate) struct PreparedVaultJoin {
     pub vault_id: VaultId,
     pub vault: Vault,
     pub proofs: Vec<FraudProof>,
-    pub inviter: DeviceId,
-    pub inviter_name: String,
     pub verified_base: Option<(Pack, Vec<u8>, PackSite)>,
     pub remote_cfg: Option<MobileRemoteConfig>,
+}
+
+pub(crate) struct PreparedMultiJoin {
+    pub vaults: Vec<PreparedVaultJoin>,
+    pub inviter: DeviceId,
+    pub inviter_name: String,
     pub started: Instant,
     pub base_now_unix: u64,
     pub effective_exp: u64,
@@ -167,7 +174,7 @@ async fn fetch_verified_offer(
     started: Instant,
     base_now_unix: u64,
     deadline: Instant,
-) -> Result<(PairOffer, DeviceId)> {
+) -> Result<(PairOffer, DeviceId, Vec<VerifiedVaultOffer>)> {
     invite.check_live(live_now(started, base_now_unix))?;
     let bytes = within_deadline(deadline, async {
         store
@@ -190,12 +197,16 @@ async fn fetch_verified_offer(
     }
     invite.check_live(now_after)?;
     let offer: PairOffer = open_envelope(OFFER_TAG, invite, &bytes)?;
-    let inviter = verify_offer_lineage(invite, &offer, now_after)?;
-    Ok((offer, inviter))
+    let (inviter, verified) = verify_offer_lineage(invite, &offer, now_after)?;
+    Ok((offer, inviter, verified))
 }
 
 /// Inspects a `dbjoin1:` QR invite without writing to disk or transmitting keys.
-pub async fn inspect_invite(qr_payload: &str, now_unix: u64) -> Result<MobilePairPreview> {
+pub async fn inspect_invite(
+    qr_payload: &str,
+    held_vaults: &HashSet<VaultId>,
+    now_unix: u64,
+) -> Result<MobilePairPreview> {
     let started = Instant::now();
     let invite = QrInvite::decode(qr_payload)?;
     invite.check_live(now_unix)?;
@@ -205,13 +216,21 @@ pub async fn inspect_invite(qr_payload: &str, now_unix: u64) -> Result<MobilePai
         .clamp(1, MAX_JOINER_EXCHANGE_SECS);
     let deadline = started + Duration::from_secs(ttl_budget);
     let store = invite.transport.open_store()?;
-    let (offer, inviter) =
+    let (offer, inviter, verified) =
         fetch_verified_offer(&store, &invite, started, now_unix, deadline).await?;
     let inviter_name = sanitize_untrusted_text(&offer.inviter_name, 64);
+    let vaults = verified
+        .into_iter()
+        .map(|vo| MobilePairVaultPreview {
+            vault_id: vo.vault_id.to_string(),
+            name: vo.vault_name,
+            already_joined: held_vaults.contains(&vo.vault_id),
+            has_remote: vo.has_remote,
+        })
+        .collect();
     Ok(MobilePairPreview {
-        vault_id: invite.vault.to_string(),
-        vault_name: offer.vault_name,
-        inviter_device_id: inviter.to_string(),
+        vaults,
+        inviter_device: inviter.to_string(),
         inviter_name: if inviter_name.is_empty() {
             inviter.to_string()[..8].to_string()
         } else {
@@ -219,19 +238,20 @@ pub async fn inspect_invite(qr_payload: &str, now_unix: u64) -> Result<MobilePai
         },
         fingerprint: invite.fingerprint(),
         expires_unix: invite.expires_unix.min(offer.expires_unix),
-        is_lan_transport: invite.transport.is_lan(),
+        transport: invite.transport.label().to_owned(),
     })
 }
 
-/// Runs the network + cryptographic verification half of `accept_invite` without
+/// Runs the network + cryptographic verification half of `accept_qr_invite` without
 /// holding `MobileSession`'s mutex.
 pub(crate) async fn prepare_accept_invite(
     invite: QrInvite,
+    selected_vaults: Vec<VaultId>,
     keys: DeviceKeys,
     device_name: String,
     now_unix: u64,
     cleanup: Arc<JoinCleanupState>,
-) -> Result<PreparedJoin> {
+) -> Result<PreparedMultiJoin> {
     let started = Instant::now();
     invite.check_live(now_unix)?;
 
@@ -241,8 +261,17 @@ pub(crate) async fn prepare_accept_invite(
         .saturating_sub(now_unix)
         .clamp(1, MAX_JOINER_EXCHANGE_SECS);
     let initial_deadline = started + Duration::from_secs(initial_budget);
-    let (offer, inviter) =
+    let (offer, inviter, verified_offers) =
         fetch_verified_offer(&store, &invite, started, now_unix, initial_deadline).await?;
+
+    let offered_ids: HashSet<VaultId> = verified_offers.iter().map(|v| v.vault_id).collect();
+    for vid in &selected_vaults {
+        if !offered_ids.contains(vid) {
+            return Err(MobileError::InvalidInput {
+                message: format!("selected vault {vid} is not offered by this QR invite"),
+            });
+        }
+    }
 
     let effective_exp = invite.expires_unix.min(offer.expires_unix);
     let deadline = initial_deadline.min(
@@ -261,20 +290,30 @@ pub(crate) async fn prepare_accept_invite(
         "pairing invite expired before join could be submitted",
     )?;
 
-    let consent = sign_join_consent(&keys, &invite.vault, &inviter);
+    let vault_consents: Vec<VaultJoinConsent> = selected_vaults
+        .iter()
+        .map(|vid| {
+            let c = sign_join_consent(&keys, vid, &inviter);
+            VaultJoinConsent {
+                vault: vid.to_string(),
+                consent: deadbolt_core::hex(c.consent.as_bytes()),
+                net_proof: deadbolt_core::hex(c.net_proof.as_bytes()),
+            }
+        })
+        .collect();
+
     let join = PairJoin {
         v: INVITE_VERSION,
-        device: keys.device_id().to_string(),
+        device_id: keys.device_id().to_string(),
         device_name,
-        kem: deadbolt_core::hex(keys.kem_public().as_bytes()),
-        net: deadbolt_core::hex(keys.net_public().as_bytes()),
-        consent: deadbolt_core::hex(consent.consent.as_bytes()),
-        net_proof: deadbolt_core::hex(consent.net_proof.as_bytes()),
+        kem_pub: deadbolt_core::hex(keys.kem_public().as_bytes()),
+        net_pub: deadbolt_core::hex(keys.net_public().as_bytes()),
+        vault_consents,
     };
     let sealed_join = seal_envelope(JOIN_TAG, &invite, &join)?;
 
     cleanup.put_started.store(true, Ordering::SeqCst);
-    let outcome: Result<PreparedJoin> = async {
+    let outcome: Result<PreparedMultiJoin> = async {
         match within_deadline(deadline, async {
             let res = store
                 .put(&invite.join_path(), &sealed_join, true)
@@ -300,6 +339,7 @@ pub(crate) async fn prepare_accept_invite(
             &store,
             &invite,
             &offer,
+            &selected_vaults,
             inviter,
             &keys,
             started,
@@ -317,48 +357,66 @@ pub(crate) async fn prepare_accept_invite(
     outcome
 }
 
-/// Commits a verified `PreparedJoin` into `engine` under a short critical section.
-pub(crate) fn commit_accepted_invite(engine: &mut Engine, p: PreparedJoin) -> Result<VaultId> {
-    engine
-        .available(p.vault_id)
-        .map_err(MobileError::from_anyhow)?;
-    if engine.contains_vault(&p.vault_id) {
-        return Err(MobileError::Conflict {
-            message: "this device already holds that vault".into(),
-        });
-    }
+/// Commits all verified vaults from `PreparedMultiJoin` into `engine` under a
+/// short critical section after pre-validating every vault before writing any.
+pub(crate) fn commit_accepted_invites(
+    engine: &mut Engine,
+    p: PreparedMultiJoin,
+) -> Result<Vec<VaultId>> {
     check_live_deadline(
         p.started,
         p.base_now_unix,
         p.effective_exp,
         p.deadline,
-        "pairing invite expired before vault could be saved",
+        "pairing invite expired before vaults could be saved",
     )?;
-    if let Some((pack, sealed, site)) = &p.verified_base {
-        deadbolt_engine::store::install_or_reseal(engine.store(), p.vault_id, pack, sealed, site)
+    for pv in &p.vaults {
+        engine
+            .available(pv.vault_id)
             .map_err(MobileError::from_anyhow)?;
+        if engine.contains_vault(&pv.vault_id) {
+            return Err(MobileError::Conflict {
+                message: format!("this device already holds vault {}", pv.vault_id),
+            });
+        }
     }
-    engine
-        .add_vault(p.vault)
-        .map_err(MobileError::from_anyhow)?;
-    if !p.proofs.is_empty() {
-        drop(engine.save_proofs(&p.vault_id));
+
+    let mut added_ids = Vec::with_capacity(p.vaults.len());
+    for pv in p.vaults {
+        if let Some((pack, sealed, site)) = &pv.verified_base {
+            deadbolt_engine::store::install_or_reseal(
+                engine.store(),
+                pv.vault_id,
+                pack,
+                sealed,
+                site,
+            )
+            .map_err(MobileError::from_anyhow)?;
+        }
+        engine
+            .add_vault(pv.vault)
+            .map_err(MobileError::from_anyhow)?;
+        if !pv.proofs.is_empty() {
+            drop(engine.save_proofs(&pv.vault_id));
+        }
+        if let Some(cfg) = pv.remote_cfg {
+            save_saved(
+                engine.store(),
+                &pv.vault_id,
+                Some(&SavedRemote {
+                    remote: cfg,
+                    last_sync: None,
+                }),
+            )?;
+            save_anchor(engine.store(), &pv.vault_id, &SyncAnchor::default())?;
+        }
+        added_ids.push(pv.vault_id);
     }
+
     engine.learn(&p.inviter, Some(&p.inviter_name), None, Default::default());
     drop(engine.save_peers());
 
-    if let Some(cfg) = p.remote_cfg {
-        save_saved(
-            engine.store(),
-            &p.vault_id,
-            Some(&SavedRemote {
-                remote: cfg,
-                last_sync: None,
-            }),
-        )?;
-        save_anchor(engine.store(), &p.vault_id, &SyncAnchor::default())?;
-    }
-    Ok(p.vault_id)
+    Ok(added_ids)
 }
 
 #[expect(
@@ -369,13 +427,14 @@ async fn verify_welcome_after_join(
     store: &RemoteBackend,
     invite: &QrInvite,
     offer: &PairOffer,
+    selected_vaults: &[VaultId],
     inviter: DeviceId,
     keys: &DeviceKeys,
     started: Instant,
     base_now_unix: u64,
     effective_exp: u64,
     deadline: Instant,
-) -> Result<PreparedJoin> {
+) -> Result<PreparedMultiJoin> {
     let welcome_bytes = loop {
         check_live_deadline(
             started,
@@ -415,33 +474,136 @@ async fn verify_welcome_after_join(
     )?;
 
     let welcome: PairWelcome = open_envelope(WELCOME_TAG, invite, &welcome_bytes)?;
-    if welcome.v != INVITE_VERSION
-        || welcome.vault != invite.vault.to_string()
-        || welcome.inviter != inviter.to_string()
-    {
+    if welcome.v != INVITE_VERSION || welcome.inviter != inviter.to_string() {
         return Err(MobileError::Forbidden {
-            message: "welcome envelope does not match offered vault or inviter".into(),
+            message: "welcome envelope does not match expected inviter or version".into(),
+        });
+    }
+    if welcome.vaults.len() != selected_vaults.len() {
+        return Err(MobileError::Forbidden {
+            message: "welcome vault set does not match selected vaults".into(),
         });
     }
 
-    let mut frames = Vec::with_capacity(welcome.frames.len());
-    for raw in &welcome.frames {
-        frames.push(Frame::decode(raw).map_err(|e| MobileError::Corrupt {
-            message: format!("invalid frame in welcome: {e}"),
-        })?);
+    let selected_set: HashSet<VaultId> = selected_vaults.iter().copied().collect();
+    let mut welcome_by_id: HashMap<VaultId, &VaultWelcome> =
+        HashMap::with_capacity(welcome.vaults.len());
+    for vw in &welcome.vaults {
+        let vid = VaultId::from_hex(&vw.vault).ok_or_else(|| MobileError::Forbidden {
+            message: "invalid vault id in welcome".into(),
+        })?;
+        if !selected_set.contains(&vid) || welcome_by_id.insert(vid, vw).is_some() {
+            return Err(MobileError::Forbidden {
+                message: "welcome vault set does not match selected vaults".into(),
+            });
+        }
     }
-    let mut proofs = Vec::with_capacity(welcome.proofs.len());
-    for raw in &welcome.proofs {
-        proofs.push(FraudProof::decode(raw).map_err(|e| MobileError::Corrupt {
+
+    let mut prepared_vaults = Vec::with_capacity(selected_vaults.len());
+    for &vid in selected_vaults {
+        let Some(&vw) = welcome_by_id.get(&vid) else {
+            return Err(MobileError::Forbidden {
+                message: "welcome missing a selected vault".into(),
+            });
+        };
+        prepared_vaults.push(verify_single_vault_welcome(vid, vw, inviter, keys)?);
+    }
+
+    #[cfg(test)]
+    {
+        let pause_ms = {
+            let map = post_verify_pauses()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            selected_vaults
+                .iter()
+                .filter_map(|vid| map.get(vid).copied())
+                .max()
+                .unwrap_or(0)
+        };
+        if pause_ms > 0 {
+            tokio::time::sleep(Duration::from_millis(pause_ms)).await;
+        }
+    }
+
+    check_live_deadline(
+        started,
+        base_now_unix,
+        effective_exp,
+        deadline,
+        "pairing invite expired before vaults could be saved",
+    )?;
+
+    Ok(PreparedMultiJoin {
+        vaults: prepared_vaults,
+        inviter,
+        inviter_name: sanitize_untrusted_text(&offer.inviter_name, 64),
+        started,
+        base_now_unix,
+        effective_exp,
+        deadline,
+    })
+}
+
+fn verify_single_vault_welcome(
+    vault_id: VaultId,
+    vw: &VaultWelcome,
+    inviter: DeviceId,
+    keys: &DeviceKeys,
+) -> Result<PreparedVaultJoin> {
+    if !valid_name(&vw.vault_name) {
+        return Err(MobileError::Forbidden {
+            message: "welcome carries an invalid vault name".into(),
+        });
+    }
+    if vw.member_frames.is_empty() {
+        return Err(MobileError::Forbidden {
+            message: "welcome carries no membership frames".into(),
+        });
+    }
+
+    let mut frames = Vec::with_capacity(vw.member_frames.len() + vw.tail_frames.len());
+    for raw in &vw.member_frames {
+        let f = Frame::decode(raw).map_err(|e| MobileError::Corrupt {
+            message: format!("invalid member frame in welcome: {e}"),
+        })?;
+        if f.header().kind != FrameKind::Member || f.header().vault != vault_id {
+            return Err(MobileError::Forbidden {
+                message: "welcome member_frames contains non-member or wrong-vault frame".into(),
+            });
+        }
+        frames.push(f);
+    }
+    for raw in &vw.tail_frames {
+        let f = Frame::decode(raw).map_err(|e| MobileError::Corrupt {
+            message: format!("invalid tail frame in welcome: {e}"),
+        })?;
+        if f.header().kind.log_kind() != LogKind::Data || f.header().vault != vault_id {
+            return Err(MobileError::Forbidden {
+                message: "welcome tail_frames contains non-data or wrong-vault frame".into(),
+            });
+        }
+        frames.push(f);
+    }
+
+    let mut proofs = Vec::with_capacity(vw.proofs.len());
+    for raw in &vw.proofs {
+        let proof = FraudProof::decode(raw).map_err(|e| MobileError::Corrupt {
             message: format!("invalid fraud proof in welcome: {e}"),
-        })?);
+        })?;
+        if proof.verified().vault != vault_id {
+            return Err(MobileError::Forbidden {
+                message: "welcome fraud proof belongs to another vault".into(),
+            });
+        }
+        proofs.push(proof);
     }
 
     let mut vault = Vault::open(keys, frames).map_err(|e| MobileError::Forbidden {
         message: format!("welcome vault failed verification: {e}"),
     })?;
     vault.add_proofs(proofs.iter().cloned());
-    if vault.id() != invite.vault
+    if vault.id() != vault_id
         || vault.recovery_root().is_none()
         || !vault.is_member(&keys.device_id())
         || !vault.is_member(&inviter)
@@ -454,7 +616,7 @@ async fn verify_welcome_after_join(
     let mem = vault.membership();
     let exact_inviter_add = vault.frames().any(|f| {
         f.header().kind == FrameKind::Member
-            && f.header().vault == invite.vault
+            && f.header().vault == vault_id
             && f.header().author == inviter
             && mem.authorized_frames.contains(&f.id())
             && matches!(
@@ -487,14 +649,14 @@ async fn verify_welcome_after_join(
         });
     }
 
-    let verified_base = match &welcome.base_pack {
+    let verified_base = match &vw.base_pack {
         Some((ckpt_hex, sealed)) => {
             let ckpt_bytes: [u8; 32] =
                 deadbolt_engine::unhex(ckpt_hex).map_err(|_| MobileError::Corrupt {
                     message: "invalid base checkpoint id in welcome".into(),
                 })?;
             let ckpt_id = FrameId::from_bytes(ckpt_bytes);
-            let pack = open_sealed_pack(sealed, invite.vault, &|e| vault.epoch_key(e).cloned())?;
+            let pack = open_sealed_pack(sealed, vault_id, &|e| vault.epoch_key(e).cloned())?;
             if !vault.adopt_base(ckpt_id, pack.clone(), sealed) {
                 return Err(MobileError::Forbidden {
                     message: "welcome base pack does not match an undisputed checkpoint".into(),
@@ -513,7 +675,7 @@ async fn verify_welcome_after_join(
                     message: "missing epoch key for base pack".into(),
                 })?;
             let site = PackSite {
-                vault: invite.vault,
+                vault: vault_id,
                 author: f.author,
                 seq: f.seq,
                 epoch: f.epoch,
@@ -524,43 +686,30 @@ async fn verify_welcome_after_join(
         None => None,
     };
 
-    #[cfg(test)]
+    if verified_base.is_none()
+        && vault.checkpoints().any(|(f, p)| {
+            if vault.is_disputed(&f.id) {
+                return false;
+            }
+            let fr: std::collections::BTreeMap<DeviceId, (u64, FrameId)> =
+                p.frontier.iter().map(|&(d, s, id)| (d, (s, id))).collect();
+            !vault.holds_frontier(&fr)
+        })
     {
-        let pause_ms = post_verify_pauses()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&invite.vault)
-            .copied()
-            .unwrap_or(0);
-        if pause_ms > 0 {
-            tokio::time::sleep(Duration::from_millis(pause_ms)).await;
-        }
+        return Err(MobileError::Forbidden {
+            message: "welcome omitted checkpoint base pack for compacted history".into(),
+        });
     }
 
-    check_live_deadline(
-        started,
-        base_now_unix,
-        effective_exp,
-        deadline,
-        "pairing invite expired before vault could be saved",
-    )?;
+    if let Some(cfg) = &vw.remote_config {
+        RemoteBackend::open(cfg)?;
+    }
 
-    let remote_cfg = welcome.remote.or(match &invite.transport {
-        PairTransport::Remote { config } => Some(config.clone()),
-        PairTransport::LanHttp { .. } => None,
-    });
-
-    Ok(PreparedJoin {
-        vault_id: invite.vault,
+    Ok(PreparedVaultJoin {
+        vault_id,
         vault,
         proofs,
-        inviter,
-        inviter_name: offer.inviter_name.clone(),
         verified_base,
-        remote_cfg,
-        started,
-        base_now_unix,
-        effective_exp,
-        deadline,
+        remote_cfg: vw.remote_config.clone(),
     })
 }

@@ -690,3 +690,29 @@ fn a_login_ref_is_its_vault_and_item_in_lowercase_hex() {
         assert_eq!(bad.parse::<LoginRef>(), Err(InvalidLoginRef), "{bad:?}");
     }
 }
+
+#[test]
+fn qr_ready_event_redacts_uri_in_debug_and_roundtrips_json() {
+    let ev = Event::QrReady(Box::new(QrReadyEvent {
+        uri: Secret::new("dbjoin1:super-secret-key"),
+        fingerprint: "a1b2c3d4".into(),
+        transport_label: "Local Wi-Fi".into(),
+        listen_hint: "Same Wi-Fi · 192.168.4.50:51234".into(),
+        vaults: vec!["personal".into(), "work".into()],
+        total_member_vaults: 3,
+        expires_unix: 1_800_000_300,
+    }));
+    let dbg = format!("{ev:?}");
+    assert!(dbg.contains("<redacted>"));
+    assert!(!dbg.contains("super-secret-key"));
+    let json = serde_json::to_string(&Message::Event { event: ev }).unwrap();
+    let decoded: Message = serde_json::from_str(&json).unwrap();
+    let Message::Event {
+        event: Event::QrReady(ready),
+    } = decoded
+    else {
+        panic!("expected QrReady");
+    };
+    assert_eq!(ready.fingerprint, "a1b2c3d4");
+    assert_eq!(ready.vaults, ["personal", "work"]);
+}

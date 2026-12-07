@@ -466,6 +466,46 @@ pub(crate) const SCENES: &[Scene] = &[
     }),
     // Settings on a Mac with Touch ID enabled.
     ("settings-touch-id", settings_touch_id),
+    ("pair-iphone-choose", |s| {
+        vault(s);
+        s.open_settings();
+        s.open_pair_iphone(&mut Tx::default());
+    }),
+    ("pair-iphone-qr", |s| {
+        vault(s);
+        s.open_settings();
+        if let Ok(qr) = crate::view::qr::QrMatrix::encode("dbjoin1:synthetic-scene-invite") {
+            s.pair_iphone.step = Some(crate::pair::Step::Qr {
+                qr,
+                fingerprint: "a1b2c3d4".into(),
+                transport_label: "Local Wi-Fi".into(),
+                listen_hint: "Same Wi-Fi · 192.168.1.42:51234".into(),
+                vaults: vec!["personal".into(), "work".into()],
+                left: 298,
+                until: None,
+            });
+        }
+    }),
+    ("pair-iphone-confirm", |s| {
+        vault(s);
+        s.open_settings();
+        s.pair_iphone.step = Some(crate::pair::Step::Confirm {
+            device_id: "0123456789abcdef0123456789abcdef".into(),
+            device_name: "Sam's iPhone".into(),
+            fingerprint: "a1b2c3d4".into(),
+            vaults: vec!["personal".into(), "work".into()],
+            approving: false,
+            decide: None,
+        });
+    }),
+    ("pair-iphone-done", |s| {
+        vault(s);
+        s.open_settings();
+        s.pair_iphone.step = Some(crate::pair::Step::Done {
+            device_name: "Sam's iPhone".into(),
+            vaults: vec!["personal".into(), "work".into()],
+        });
+    }),
     // The card, selected.
     ("card", |s| {
         vault(s);

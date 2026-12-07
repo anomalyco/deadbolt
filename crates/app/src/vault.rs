@@ -59,6 +59,7 @@ pub fn view(s: &App, k: &Kit, inset: f32, reduced_motion: bool, layer: &mut Vec<
     }
     layer.extend(crate::palette::view(s, k).map(|card| over("palette-over", card, 72.0)));
     layer.extend(crate::sheet::view(s, k).map(|card| over("sheet-over", card, 96.0)));
+    layer.extend(crate::pair::view(s, k));
     let view = SplitView::new(main)
         .sidebar(&s.sidebar, |s: &mut App| &mut s.sidebar, sidebar(s, k))
         .toolbar(toolbar)

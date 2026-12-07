@@ -518,9 +518,6 @@ pub async fn pair(
     code: String,
     vault: Option<String>,
 ) -> Result<Reply> {
-    if code.starts_with(crate::mobile_pair::WIRE_PREFIX) {
-        return crate::mobile_pair::daemon_pair(daemon, conv, &code, vault).await;
-    }
     let code: PairingCode = code.parse()?;
     let _pairing = daemon
         .pairing

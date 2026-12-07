@@ -175,7 +175,7 @@ pub fn page(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .child(group(k, "Locking", locking))
         .child(group(k, "Privacy", vec![clear, breaches]))
         .child(group(k, "Quick access", access))
-        .children(devices(s, k).map(|row| group(k, "Devices", vec![row])))
+        .children(devices(s, k, &p, &shown).map(|rows| group(k, "Devices", rows)))
         .child(group(k, "Activity", activity));
     col()
         .key("settings")
@@ -364,21 +364,38 @@ fn group(k: &Kit, title: &str, rows: Vec<El>) -> El {
         .child(surface)
 }
 
-/// This device and how many others share the vault: information, with no
-/// control, so the keys skip it as they skip the update row.
-fn devices(s: &App, k: &Kit) -> Option<El> {
-    let device = device_name(s)?;
-    let peers = s.status.as_ref().map_or(0, |st| st.peers);
-    let online = s.status.as_ref().map_or(0, |st| st.peers_online);
-    let shares = match peers {
-        0 => {
-            "No other devices yet. Run deadbolt join on the new device, then deadbolt approve here in Terminal."
-                .to_owned()
-        }
-        1 => format!("Shares with 1 other device, {online} online."),
-        n => format!("Shares with {n} other devices, {online} online."),
-    };
-    Some(info(k, "devices", device, &shares))
+/// This device, how many others share the vault, and the **Pair iPhone** sheet trigger.
+fn devices(s: &App, k: &Kit, p: &Paint<'_>, shown: &[Row]) -> Option<Vec<El>> {
+    let mut rows = Vec::new();
+    if let Some(device) = device_name(s) {
+        let peers = s.status.as_ref().map_or(0, |st| st.peers);
+        let online = s.status.as_ref().map_or(0, |st| st.peers_online);
+        let shares = match peers {
+            0 => "No other devices yet. Pair an iPhone below, or run deadbolt join on another Mac."
+                .to_owned(),
+            1 => format!("Shares with 1 other device, {online} online."),
+            n => format!("Shares with {n} other devices, {online} online."),
+        };
+        rows.push(info(k, "devices", device, &shares));
+    }
+    if shown.contains(&Row::PairIphone) {
+        let pair_btn = crate::settings::button("Pair iPhone")
+            .on_press_tx(|s: &mut App, tx| {
+                s.press_setting(Row::PairIphone);
+                s.open_pair_iphone(tx);
+            })
+            .build(k)
+            .key("pair-iphone-button")
+            .focusable(false);
+        rows.push(p.row(
+            Row::PairIphone,
+            "Pair iPhone",
+            "Add your vaults to Deadbolt on iPhone with a single QR scan.",
+            Vec::new(),
+            pair_btn,
+        ));
+    }
+    (!rows.is_empty()).then_some(rows)
 }
 
 /// A newer Deadbolt the daemon's background check found, quietly: nothing
@@ -431,6 +448,7 @@ fn foot(s: &App, k: &Kit) -> El {
                 Row::Breaches => Some(turn(s.breach_checks_enabled())),
                 Row::Shortcut => Some("Record"),
                 Row::Command => Some("Open"),
+                Row::PairIphone => Some("Pair"),
                 Row::Activity if s.activity.open => Some("Hide"),
                 Row::Activity => Some("Show"),
                 _ => None,

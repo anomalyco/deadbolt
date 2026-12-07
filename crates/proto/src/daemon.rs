@@ -89,7 +89,8 @@ pub use status::{
     MAX_SESSION_PASSPHRASE_AFTER_SECS, PeerSync, Status, UnlockMethod, UpdateInfo, VaultInfo,
 };
 pub use wire::{
-    Answer, Change, CreatedVault, ErrorCode, Event, Message, MigratedVault, Reply, Secret,
+    Answer, Change, CreatedVault, ErrorCode, Event, Message, MigratedVault, QrConfirmEvent,
+    QrPairMode, QrReadyEvent, Reply, Secret,
 };
 
 // `tests.rs` reads these through `super::*`.

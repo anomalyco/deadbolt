@@ -19,16 +19,39 @@ use tokio::net::TcpListener;
 use tokio::sync::{Notify, Semaphore, watch};
 use tokio::task::JoinSet;
 
-const MAX_HTTP_PUT_BODY: usize = 64 * 1024;
+const MAX_HTTP_PUT_BODY: usize = 256 * 1024;
 const MAX_LAN_CONCURRENT_CONNS: usize = 8;
-const LAN_CONN_TIMEOUT: Duration = Duration::from_secs(5);
+const LAN_CONN_TIMEOUT: Duration = Duration::from_secs(15);
 const LAN_HEADER_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(super) fn detect_lan_ip() -> Result<IpAddr> {
-    for target in ["192.168.1.1:80", "10.0.0.1:80", "172.16.0.1:80"] {
+    // Probe default route first (`1.1.1.1:80` sends zero packets over UDP and
+    // selects the primary outgoing interface rather than a local VM bridge),
+    // then fall back to common RFC 1918 gateway subnets for offline LANs.
+    let probe_targets = [
+        "1.1.1.1:80",
+        "192.168.4.1:80",
+        "192.168.1.1:80",
+        "192.168.0.1:80",
+        "10.0.0.1:80",
+        "172.16.0.1:80",
+    ];
+    for target in probe_targets {
         if let Ok(sock) = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))
             && sock.connect(target).is_ok()
             && let Ok(local) = sock.local_addr()
+            && let IpAddr::V4(v4) = local.ip()
+            && v4.is_private()
+            && is_allowed_lan_ip(IpAddr::V4(v4))
+        {
+            return Ok(IpAddr::V4(v4));
+        }
+    }
+    for target in probe_targets {
+        if let Ok(sock) = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))
+            && sock.connect(target).is_ok()
+            && let Ok(local) = sock.local_addr()
+            && !local.ip().is_loopback()
             && is_allowed_lan_ip(local.ip())
         {
             return Ok(local.ip());
@@ -79,7 +102,7 @@ impl Drop for LanPairServer {
 pub(super) async fn spawn_lan_server_with_invite(
     bind_addr: SocketAddr,
     advertise_ip: Option<IpAddr>,
-    vault: VaultId,
+    primary_vault: VaultId,
     now_unix: u64,
     ttl_secs: u64,
 ) -> Result<(LanPairServer, QrInvite)> {
@@ -100,12 +123,17 @@ pub(super) async fn spawn_lan_server_with_invite(
         IpAddr::V6(v6) => format!("[{v6}]"),
     };
     let url = format!("http://{host_str}:{}/", bound.port());
-    let invite = QrInvite::generate(vault, PairTransport::LanHttp { url }, now_unix, ttl_secs)
-        .map_err(|e| anyhow!(e.to_string()))?;
+    let invite = QrInvite::generate(
+        primary_vault,
+        PairTransport::LanHttp { url },
+        now_unix,
+        ttl_secs,
+    )
+    .map_err(|e| anyhow!(e.to_string()))?;
 
     let state = Arc::new(LanState {
         store: MemObjStore::new(),
-        vault_str: vault.to_string(),
+        vault_str: primary_vault.to_string(),
         offer_path: invite.offer_path(),
         join_path: invite.join_path(),
         welcome_path: invite.welcome_path(),
@@ -179,7 +207,7 @@ async fn handle_lan_http(
     }
     let rel = raw_path.trim_start_matches('/');
 
-    // Finding #2: Allow MKCOL ONLY on the exact ancestor collections of `<vault>/a/`.
+    // Allow MKCOL ONLY on the exact ancestor collections of `<primary_vault>/a/`.
     if parts.method.as_str() == "MKCOL" {
         let trimmed = rel.trim_end_matches('/');
         let allowed_col = trimmed.is_empty()
@@ -192,7 +220,7 @@ async fn handle_lan_http(
         };
     }
 
-    // Finding #2: Allow ONLY this invite's exact canonical `.o`, `.j`, and `.w` object names!
+    // Allow ONLY this invite's exact canonical `.o`, `.j`, and `.w` object names!
     let is_offer = rel == state.offer_path;
     let is_join = rel == state.join_path;
     let is_welcome = rel == state.welcome_path;
@@ -224,7 +252,7 @@ async fn handle_lan_http(
                 return reply(StatusCode::PAYLOAD_TOO_LARGE, Vec::new());
             };
             let data = collected.to_bytes();
-            // Finding #1: Enforce irreversible single-use create-only server-side
+            // Enforce irreversible single-use create-only server-side
             // regardless of whether the client sent `If-None-Match: *`!
             if state.join_burned.swap(true, Ordering::SeqCst) {
                 return reply(StatusCode::PRECONDITION_FAILED, Vec::new());
@@ -239,7 +267,7 @@ async fn handle_lan_http(
             }
         }
         Method::DELETE => {
-            // Finding #1: Forbid unauthenticated DELETE on `.o` or `.j` (only `.w`
+            // Forbid unauthenticated DELETE on `.o` or `.j` (only `.w`
             // acknowledgment cleanup is permitted, and `join_burned` stays latched).
             if !is_welcome {
                 return reply(StatusCode::FORBIDDEN, Vec::new());

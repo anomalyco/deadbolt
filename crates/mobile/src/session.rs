@@ -541,26 +541,71 @@ impl MobileSession {
         now_unix: u64,
     ) -> Result<MobilePairPreview> {
         let now = resolve_now(now_unix);
-        let (_, g) = self.lock_gen()?;
-        self.run_net(
+        let (held_vaults, g) = {
+            let (s, g) = self.lock_gen()?;
+            let held: std::collections::HashSet<VaultId> = s
+                .engine
+                .vault_infos()
+                .iter()
+                .filter_map(|v| VaultId::from_hex(&v.id))
+                .collect();
+            (held, g)
+        };
+        let mut preview = self.run_net(
             g,
             DECIDE_PASS_BUDGET,
-            pair::inspect_invite(&qr_payload, now),
-        )
+            pair::inspect_invite(&qr_payload, &held_vaults, now),
+        )?;
+        let s = self.commit_gen(g)?;
+        for vp in &mut preview.vaults {
+            if let Some(vid) = VaultId::from_hex(&vp.vault_id) {
+                vp.already_joined = s.engine.contains_vault(&vid);
+            }
+        }
+        Ok(preview)
     }
 
-    pub fn accept_qr_invite(&self, qr_payload: String, now_unix: u64) -> Result<MobileVaultInfo> {
+    pub fn accept_qr_invite(
+        &self,
+        qr_payload: String,
+        selected_vault_ids: Vec<String>,
+        now_unix: u64,
+    ) -> Result<Vec<MobileVaultInfo>> {
         let now = resolve_now(now_unix);
+        if selected_vault_ids.is_empty() || selected_vault_ids.len() > pair::MAX_PAIR_VAULTS {
+            return Err(MobileError::InvalidInput {
+                message: format!(
+                    "selected_vault_ids must contain 1..={} vault ids",
+                    pair::MAX_PAIR_VAULTS
+                ),
+            });
+        }
+        let mut seen = std::collections::HashSet::with_capacity(selected_vault_ids.len());
+        let mut selected_vaults = Vec::with_capacity(selected_vault_ids.len());
+        for raw in &selected_vault_ids {
+            let vid = VaultId::from_hex(&raw.trim().to_ascii_lowercase()).ok_or_else(|| {
+                MobileError::InvalidInput {
+                    message: format!("invalid selected vault id {raw:?}"),
+                }
+            })?;
+            if !seen.insert(vid) {
+                return Err(MobileError::InvalidInput {
+                    message: format!("duplicate vault id {vid} in selected_vault_ids"),
+                });
+            }
+            selected_vaults.push(vid);
+        }
+
         let invite = QrInvite::decode(&qr_payload)?;
         let (g, keys, dev_name) = {
             let (s, g) = self.lock_gen()?;
-            s.engine
-                .available(invite.vault)
-                .map_err(MobileError::from_anyhow)?;
-            if s.engine.contains_vault(&invite.vault) {
-                return Err(MobileError::Conflict {
-                    message: "this device already holds that vault".into(),
-                });
+            for &vid in &selected_vaults {
+                s.engine.available(vid).map_err(MobileError::from_anyhow)?;
+                if s.engine.contains_vault(&vid) {
+                    return Err(MobileError::Conflict {
+                        message: format!("this device already holds vault {vid}"),
+                    });
+                }
             }
             (g, s.engine.keys(), s.engine.meta.device_name.clone())
         };
@@ -568,13 +613,25 @@ impl MobileSession {
         let prep_res = self.run_net(
             g,
             pair_pass_budget(),
-            pair::prepare_accept_invite(invite, keys, dev_name, now, cleanup.clone()),
+            pair::prepare_accept_invite(
+                invite,
+                selected_vaults,
+                keys,
+                dev_name,
+                now,
+                cleanup.clone(),
+            ),
         );
         cleanup.run_if_needed();
         let prepared = prep_res?;
         let mut s = self.commit_gen(g)?;
-        let vid = pair::commit_accepted_invite(&mut s.engine, prepared)?;
-        drop(outbox::repack_vault(&mut s, vid, now));
-        vaults::vault_info_of(&s, s.engine.vault_info(&vid))
+        let added_ids = pair::commit_accepted_invites(&mut s.engine, prepared)?;
+        for &vid in &added_ids {
+            drop(outbox::repack_vault(&mut s, vid, now));
+        }
+        added_ids
+            .into_iter()
+            .map(|vid| vaults::vault_info_of(&s, s.engine.vault_info(&vid)))
+            .collect()
     }
 }

@@ -70,9 +70,9 @@ struct Cli {
     /// DEADBOLT_PASSPHRASE (init, join, unlock).
     #[arg(long, global = true)]
     passphrase_stdin: bool,
-    /// Vault to act on (default: this device's default vault).
-    #[arg(short, long, global = true)]
-    vault: Option<String>,
+    /// Vault to act on (default: this device's default vault; repeatable or comma-separated with `pair --qr`).
+    #[arg(short, long, global = true, action = clap::ArgAction::Append, value_delimiter = ',')]
+    vault: Vec<String>,
     #[command(subcommand)]
     command: Commands,
 }
@@ -122,6 +122,9 @@ enum Commands {
         /// Display a 5-minute QR code for Deadbolt on iOS (`dbjoin1:...`).
         #[arg(long)]
         qr: bool,
+        /// Pair all unlocked vaults where this device is an active member.
+        #[arg(long, requires = "qr", conflicts_with = "vault")]
+        all: bool,
         /// Serve the QR pairing exchange over a 1-shot LAN HTTP listener instead
         /// of the vault's configured remote store.
         #[arg(long, requires = "qr", conflicts_with = "local")]
@@ -691,10 +694,20 @@ fn open_app() -> bool {
 async fn run(cli: Cli) -> Result<ExitCode> {
     let paths = Paths::get();
     let from_stdin = cli.passphrase_stdin;
-    let vault = cli.vault;
-    if vault.is_some() && !takes_vault(&cli.command) {
+    let mut vaults: Vec<String> = cli
+        .vault
+        .into_iter()
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+        .collect();
+    if !vaults.is_empty() && !takes_vault(&cli.command) {
         bail!("--vault does not apply to this command");
     }
+    let is_qr_approve = matches!(cli.command, Commands::Approve { qr: true, .. });
+    if vaults.len() > 1 && !is_qr_approve {
+        bail!("--vault may only be given once for this command");
+    }
+    let vault = if is_qr_approve { None } else { vaults.pop() };
     caller::install();
     match cli.command {
         // DELETABLE(v1-migrate)
@@ -878,12 +891,13 @@ async fn run(cli: Cli) -> Result<ExitCode> {
         }
         Commands::Approve {
             qr,
+            all,
             lan,
             local,
             code,
         } => {
             if qr {
-                mobile_pair::run(&paths, vault, lan, local, from_stdin).await?;
+                mobile_pair::run(&paths, vaults, all, lan, local, from_stdin).await?;
             } else {
                 let code = code.join(" ");
                 code.parse::<PairingCode>()?;
@@ -1171,6 +1185,7 @@ async fn join(paths: &Paths, command: Command, from_stdin: bool) -> Result<Reply
                     None
                 }
             }
+            other => bail!("unexpected event {other:?}"),
         })
     })
     .await

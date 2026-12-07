@@ -1,21 +1,24 @@
-//! AEAD-authenticated QR device pairing (`dbjoin1:<base64url>`).
+//! AEAD-authenticated multi-vault QR device pairing (`dbjoin1:<base64url>`).
 //!
 //! Shared between `deadbolt-mobile` (joiner) and `deadbolt-cli` (`deadbolt pair --qr`
 //! inviter) so wire envelopes, domain-separated AEAD tags, single-use `.j`
-//! burn semantics, and v2 recovery-lineage verification exist in one place.
+//! burn semantics, per-vault consent signatures, and v2 recovery-lineage
+//! verification exist in one place.
 
 mod join;
 
 pub use self::join::inspect_invite;
 #[cfg(test)]
 pub(crate) use self::join::set_post_verify_pause_ms_for_test;
-pub(crate) use self::join::{JoinCleanupState, commit_accepted_invite, prepare_accept_invite};
+pub(crate) use self::join::{JoinCleanupState, commit_accepted_invites, prepare_accept_invite};
+
+use std::collections::HashSet;
 use std::time::Duration;
 
 use data_encoding::BASE64URL_NOPAD;
 use deadbolt_core::approve::{new_request_id, request_unix_ms, sanitize_untrusted_text};
 use deadbolt_core::v2::{
-    DeviceKeys, Frame, FrameKind, JoinConsent, KemPublic, NONCE_LEN, NetPublic, aead_open,
+    DeviceKeys, Frame, FrameKind, JoinConsent, KemPublic, LogKind, NONCE_LEN, NetPublic, aead_open,
     aead_seal, padme_pad, padme_unpad,
 };
 use deadbolt_core::{DeviceId, Signature, Vault, VaultId, valid_name};
@@ -28,17 +31,18 @@ use crate::remote::{RemoteBackend, remote_err, validate_lan_pair_url};
 use crate::types::{MobileError, MobileRemoteConfig, Result};
 
 pub const QR_PREFIX: &str = "dbjoin1:";
-pub const INVITE_VERSION: u8 = 1;
+pub const INVITE_VERSION: u8 = 2;
 pub const INVITE_TTL_SECS: u64 = 300;
+pub const MAX_PAIR_VAULTS: usize = 64;
 const INVITE_GC_TTL_MS: u64 = 600_000;
-pub(super) const MAX_JOINER_EXCHANGE_SECS: u64 = 60;
+pub(super) const MAX_JOINER_EXCHANGE_SECS: u64 = 90;
 pub(super) const CLEANUP_BUDGET: Duration = Duration::from_secs(3);
 pub(super) const OFFER_TAG: &[u8] = b"deadbolt/v2 qr pair offer\0";
 pub(super) const JOIN_TAG: &[u8] = b"deadbolt/v2 qr pair join\0";
 pub(super) const WELCOME_TAG: &[u8] = b"deadbolt/v2 qr pair welcome\0";
-pub(super) const MAX_OFFER_BYTES: u64 = 2 * 1024 * 1024;
-const MAX_JOIN_BYTES: u64 = 32 * 1024;
-pub(super) const MAX_WELCOME_BYTES: u64 = 64 * 1024 * 1024;
+pub const MAX_OFFER_BYTES: u64 = 8 * 1024 * 1024;
+pub const MAX_JOIN_BYTES: u64 = 256 * 1024;
+pub const MAX_WELCOME_BYTES: u64 = 128 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "kebab-case")]
@@ -58,6 +62,13 @@ impl PairTransport {
     pub fn is_lan(&self) -> bool {
         matches!(self, Self::LanHttp { .. })
     }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::LanHttp { .. } => "Local Wi-Fi",
+            Self::Remote { .. } => "Remote",
+        }
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -72,7 +83,7 @@ struct WireInvite {
 
 #[derive(Clone)]
 pub struct QrInvite {
-    pub vault: VaultId,
+    pub primary_vault: VaultId,
     pub invite_id: [u8; 16],
     pub key: Zeroizing<[u8; 32]>,
     pub expires_unix: u64,
@@ -82,7 +93,7 @@ pub struct QrInvite {
 impl std::fmt::Debug for QrInvite {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("QrInvite")
-            .field("vault", &self.vault)
+            .field("primary_vault", &self.primary_vault)
             .field("fingerprint", &self.fingerprint())
             .field("expires_unix", &self.expires_unix)
             .finish_non_exhaustive()
@@ -91,7 +102,7 @@ impl std::fmt::Debug for QrInvite {
 
 impl QrInvite {
     pub fn generate(
-        vault: VaultId,
+        primary_vault: VaultId,
         transport: PairTransport,
         now_unix: u64,
         ttl_secs: u64,
@@ -106,7 +117,7 @@ impl QrInvite {
         })?;
         let key = crate::store::random_key()?;
         Ok(Self {
-            vault,
+            primary_vault,
             invite_id,
             key,
             expires_unix: now_unix.saturating_add(ttl_secs.clamp(5, INVITE_TTL_SECS)),
@@ -116,7 +127,7 @@ impl QrInvite {
 
     pub fn fingerprint(&self) -> String {
         let mut h = blake3::Hasher::new_derive_key("deadbolt/v2 qr pair fingerprint");
-        h.update(self.vault.as_bytes());
+        h.update(self.primary_vault.as_bytes());
         h.update(&self.invite_id);
         h.update(self.key.as_ref());
         let hex = h.finalize().to_hex();
@@ -126,7 +137,7 @@ impl QrInvite {
     pub fn encode(&self) -> Result<Zeroizing<String>> {
         let wire = WireInvite {
             v: INVITE_VERSION,
-            vault: self.vault.to_string(),
+            vault: self.primary_vault.to_string(),
             id: deadbolt_core::hex(&self.invite_id),
             key: Zeroizing::new(BASE64URL_NOPAD.encode(self.key.as_ref())),
             exp: self.expires_unix,
@@ -163,9 +174,10 @@ impl QrInvite {
                 message: format!("unsupported pairing QR version {}", wire.v),
             });
         }
-        let vault = VaultId::from_hex(&wire.vault).ok_or_else(|| MobileError::InvalidInput {
-            message: "invalid vault id in pairing QR".into(),
-        })?;
+        let primary_vault =
+            VaultId::from_hex(&wire.vault).ok_or_else(|| MobileError::InvalidInput {
+                message: "invalid vault id in pairing QR".into(),
+            })?;
         let invite_id: [u8; 16] =
             deadbolt_engine::unhex(&wire.id).map_err(|_| MobileError::InvalidInput {
                 message: "invalid invite id in pairing QR".into(),
@@ -187,7 +199,7 @@ impl QrInvite {
             validate_lan_pair_url(url)?;
         }
         Ok(Self {
-            vault,
+            primary_vault,
             invite_id,
             key: Zeroizing::new(key_arr),
             expires_unix: wire.exp,
@@ -207,7 +219,7 @@ impl QrInvite {
     pub fn offer_path(&self) -> String {
         format!(
             "{}{}.o",
-            area_prefix(&self.vault, Area::Approve),
+            area_prefix(&self.primary_vault, Area::Approve),
             deadbolt_core::hex(&self.invite_id)
         )
     }
@@ -215,7 +227,7 @@ impl QrInvite {
     pub fn join_path(&self) -> String {
         format!(
             "{}{}.j",
-            area_prefix(&self.vault, Area::Approve),
+            area_prefix(&self.primary_vault, Area::Approve),
             deadbolt_core::hex(&self.invite_id)
         )
     }
@@ -223,94 +235,196 @@ impl QrInvite {
     pub fn welcome_path(&self) -> String {
         format!(
             "{}{}.w",
-            area_prefix(&self.vault, Area::Approve),
+            area_prefix(&self.primary_vault, Area::Approve),
             deadbolt_core::hex(&self.invite_id)
         )
     }
 }
 
-#[derive(Serialize, Deserialize)]
-pub struct PairOffer {
-    pub v: u8,
+#[derive(Clone, Serialize, Deserialize)]
+pub struct VaultOffer {
     pub vault: String,
     pub vault_name: String,
+    /// Signed `Member` frames from genesis so the joiner verifies inviter
+    /// lineage back to this vault's `class = 0` recovery root BEFORE sending consent!
+    pub member_frames: Vec<Vec<u8>>,
+    pub has_remote: bool,
+}
+
+impl VaultOffer {
+    pub fn from_vault(vault: &Vault, has_remote: bool) -> Self {
+        Self {
+            vault: vault.id().to_string(),
+            vault_name: vault.name().to_owned(),
+            member_frames: vault
+                .frames()
+                .filter(|f| f.header().kind == FrameKind::Member)
+                .map(Frame::encode)
+                .collect(),
+            has_remote,
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct PairOffer {
+    pub v: u8,
     pub inviter: String,
     pub inviter_name: String,
     pub issued_unix: u64,
     pub expires_unix: u64,
-    /// Signed `Member` frames from genesis so the joiner verifies inviter
-    /// lineage back to the `class = 0` recovery root BEFORE sending consent!
-    pub member_frames: Vec<Vec<u8>>,
+    pub vaults: Vec<VaultOffer>,
 }
 
-#[derive(Serialize, Deserialize)]
-pub struct PairJoin {
-    pub v: u8,
-    pub device: String,
-    pub device_name: String,
-    pub kem: String,
-    pub net: String,
+#[derive(Clone, Serialize, Deserialize)]
+pub struct VaultJoinConsent {
+    pub vault: String,
     pub consent: String,
     pub net_proof: String,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+pub struct PairJoin {
+    pub v: u8,
+    pub device_id: String,
+    pub device_name: String,
+    pub kem_pub: String,
+    pub net_pub: String,
+    pub vault_consents: Vec<VaultJoinConsent>,
+}
+
+pub struct ParsedPairJoin {
+    pub device_id: DeviceId,
+    pub device_name: String,
+    pub kem_pub: KemPublic,
+    pub net_pub: NetPublic,
+    pub vault_consents: Vec<(VaultId, JoinConsent)>,
+}
+
 impl PairJoin {
-    pub fn parse(&self) -> Result<(DeviceId, String, KemPublic, NetPublic, JoinConsent)> {
+    pub fn parse(&self) -> Result<ParsedPairJoin> {
         if self.v != INVITE_VERSION {
             return Err(MobileError::InvalidInput {
                 message: "unsupported PairJoin version".into(),
             });
         }
-        let dev = DeviceId::from_hex(&self.device).ok_or_else(|| MobileError::InvalidInput {
-            message: "invalid joiner device id".into(),
-        })?;
+        if self.vault_consents.is_empty() || self.vault_consents.len() > MAX_PAIR_VAULTS {
+            return Err(MobileError::InvalidInput {
+                message: format!(
+                    "PairJoin must carry 1..={MAX_PAIR_VAULTS} vault consents (got {})",
+                    self.vault_consents.len()
+                ),
+            });
+        }
+        let device_id =
+            DeviceId::from_hex(&self.device_id).ok_or_else(|| MobileError::InvalidInput {
+                message: "invalid joiner device id".into(),
+            })?;
         fn hex_bytes<const N: usize>(s: &str, label: &str) -> Result<[u8; N]> {
             deadbolt_engine::unhex(s).map_err(|_| MobileError::InvalidInput {
                 message: format!("invalid {label}"),
             })
         }
-        let kem = KemPublic::from_bytes(hex_bytes(&self.kem, "joiner KEM public key")?);
-        let net = NetPublic::from_bytes(hex_bytes(&self.net, "joiner net public key")?);
-        let consent = JoinConsent {
-            net,
-            consent: Signature::from_bytes(hex_bytes(&self.consent, "join consent signature")?),
-            net_proof: Signature::from_bytes(hex_bytes(
-                &self.net_proof,
-                "join net_proof signature",
-            )?),
-        };
+        let kem_pub = KemPublic::from_bytes(hex_bytes(&self.kem_pub, "joiner KEM public key")?);
+        let net_pub = NetPublic::from_bytes(hex_bytes(&self.net_pub, "joiner net public key")?);
+        let mut seen = HashSet::with_capacity(self.vault_consents.len());
+        let mut consents = Vec::with_capacity(self.vault_consents.len());
+        for vc in &self.vault_consents {
+            let vid = VaultId::from_hex(&vc.vault).ok_or_else(|| MobileError::InvalidInput {
+                message: "invalid vault id in PairJoin consent".into(),
+            })?;
+            if !seen.insert(vid) {
+                return Err(MobileError::InvalidInput {
+                    message: "duplicate vault id in PairJoin consents".into(),
+                });
+            }
+            let consent = JoinConsent {
+                net: net_pub,
+                consent: Signature::from_bytes(hex_bytes(&vc.consent, "join consent signature")?),
+                net_proof: Signature::from_bytes(hex_bytes(
+                    &vc.net_proof,
+                    "join net_proof signature",
+                )?),
+            };
+            consents.push((vid, consent));
+        }
         let label = sanitize_untrusted_text(&self.device_name, 64);
-        Ok((
-            dev,
-            if label.is_empty() {
+        Ok(ParsedPairJoin {
+            device_id,
+            device_name: if label.is_empty() {
                 "iPhone".into()
             } else {
                 label
             },
-            kem,
-            net,
-            consent,
-        ))
+            kem_pub,
+            net_pub,
+            vault_consents: consents,
+        })
     }
 }
 
-#[derive(Serialize, Deserialize)]
-pub struct PairWelcome {
-    pub v: u8,
+#[derive(Clone, Serialize, Deserialize)]
+pub struct VaultWelcome {
     pub vault: String,
     pub vault_name: String,
-    pub inviter: String,
-    pub inviter_name: String,
-    pub frames: Vec<Vec<u8>>,
-    pub proofs: Vec<Vec<u8>>,
+    pub member_frames: Vec<Vec<u8>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_pack: Option<(String, Vec<u8>)>,
+    pub tail_frames: Vec<Vec<u8>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub proofs: Vec<Vec<u8>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub remote: Option<MobileRemoteConfig>,
+    pub remote_config: Option<MobileRemoteConfig>,
+}
+
+impl VaultWelcome {
+    pub fn from_vault(
+        vault: &Vault,
+        base_pack: Option<(String, Vec<u8>)>,
+        remote_config: Option<MobileRemoteConfig>,
+    ) -> Self {
+        let frontier = base_pack
+            .as_ref()
+            .and_then(|_| vault.base().map(|b| &b.meta.frontier));
+        let member_frames = vault
+            .frames()
+            .filter(|f| f.header().kind.log_kind() == LogKind::Member)
+            .map(Frame::encode)
+            .collect();
+        let tail_frames = vault
+            .frames()
+            .filter(|f| {
+                let h = f.header();
+                h.kind.log_kind() == LogKind::Data
+                    && frontier
+                        .and_then(|fr| fr.get(&h.author))
+                        .is_none_or(|(seq, _)| h.seq > *seq)
+            })
+            .map(Frame::encode)
+            .collect();
+        let proofs = vault.proofs().iter().map(|p| p.encode().to_vec()).collect();
+        Self {
+            vault: vault.id().to_string(),
+            vault_name: vault.name().to_owned(),
+            member_frames,
+            base_pack,
+            tail_frames,
+            proofs,
+            remote_config,
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct PairWelcome {
+    pub v: u8,
+    pub inviter: String,
+    pub inviter_name: String,
+    pub vaults: Vec<VaultWelcome>,
 }
 
 fn envelope_aad(tag: &[u8], invite: &QrInvite) -> Vec<u8> {
-    [tag, invite.vault.as_bytes(), &invite.invite_id].concat()
+    [tag, invite.primary_vault.as_bytes(), &invite.invite_id].concat()
 }
 
 pub(super) fn seal_envelope<T: Serialize>(
@@ -362,19 +476,34 @@ fn open_envelope<T: serde::de::DeserializeOwned>(
     })
 }
 
+#[derive(Debug, Clone)]
+pub(super) struct VerifiedVaultOffer {
+    pub vault_id: VaultId,
+    pub vault_name: String,
+    pub has_remote: bool,
+}
+
 pub(super) fn verify_offer_lineage(
     invite: &QrInvite,
     offer: &PairOffer,
     now_unix: u64,
-) -> Result<DeviceId> {
-    if offer.v != INVITE_VERSION || offer.vault != invite.vault.to_string() {
+) -> Result<(DeviceId, Vec<VerifiedVaultOffer>)> {
+    if offer.v != INVITE_VERSION {
         return Err(MobileError::Forbidden {
-            message: "pairing offer does not match the QR vault".into(),
+            message: "pairing offer version does not match QR invite".into(),
         });
     }
-    if !valid_name(&offer.vault_name) {
-        return Err(MobileError::InvalidInput {
-            message: "pairing offer carries an invalid vault name".into(),
+    if offer.vaults.is_empty() || offer.vaults.len() > MAX_PAIR_VAULTS {
+        return Err(MobileError::Forbidden {
+            message: format!(
+                "pairing offer must carry 1..={MAX_PAIR_VAULTS} vaults (got {})",
+                offer.vaults.len()
+            ),
+        });
+    }
+    if offer.vaults[0].vault != invite.primary_vault.to_string() {
+        return Err(MobileError::Forbidden {
+            message: "pairing offer primary vault does not match the QR invite".into(),
         });
     }
     if now_unix >= offer.expires_unix {
@@ -385,33 +514,61 @@ pub(super) fn verify_offer_lineage(
     let inviter = DeviceId::from_hex(&offer.inviter).ok_or_else(|| MobileError::Corrupt {
         message: "invalid inviter device id".into(),
     })?;
-    if offer.member_frames.is_empty() {
-        return Err(MobileError::Forbidden {
-            message: "pairing offer carries no membership lineage".into(),
-        });
-    }
-    let mut decoded = Vec::with_capacity(offer.member_frames.len());
-    for raw in &offer.member_frames {
-        let frame = Frame::decode(raw).map_err(|e| MobileError::Forbidden {
-            message: format!("invalid membership frame in offer: {e}"),
+
+    let probe_keys = DeviceKeys::from_seed(&[0x55; 32]);
+    let mut seen = HashSet::with_capacity(offer.vaults.len());
+    let mut verified = Vec::with_capacity(offer.vaults.len());
+
+    for vo in &offer.vaults {
+        let vid = VaultId::from_hex(&vo.vault).ok_or_else(|| MobileError::Forbidden {
+            message: "invalid vault id in pairing offer".into(),
         })?;
-        if frame.header().kind != FrameKind::Member || frame.header().vault != invite.vault {
+        if !seen.insert(vid) {
             return Err(MobileError::Forbidden {
-                message: "offer contains non-member or wrong-vault frame".into(),
+                message: "pairing offer contains duplicate vault ids".into(),
             });
         }
-        decoded.push(frame);
-    }
-    let probe_keys = DeviceKeys::from_seed(&[0x55; 32]);
-    let vault = Vault::open(&probe_keys, decoded).map_err(|e| MobileError::Forbidden {
-        message: format!("inviter membership lineage failed verification: {e}"),
-    })?;
-    if vault.id() != invite.vault || vault.recovery_root().is_none() || !vault.is_member(&inviter) {
-        return Err(MobileError::Forbidden {
-            message: "inviter is not an active member of this vault's recovery lineage".into(),
+        if !valid_name(&vo.vault_name) {
+            return Err(MobileError::InvalidInput {
+                message: "pairing offer carries an invalid vault name".into(),
+            });
+        }
+        if vo.member_frames.is_empty() {
+            return Err(MobileError::Forbidden {
+                message: format!(
+                    "pairing offer carries no membership lineage for {}",
+                    vo.vault_name
+                ),
+            });
+        }
+        let mut decoded = Vec::with_capacity(vo.member_frames.len());
+        for raw in &vo.member_frames {
+            let frame = Frame::decode(raw).map_err(|e| MobileError::Forbidden {
+                message: format!("invalid membership frame in offer: {e}"),
+            })?;
+            if frame.header().kind != FrameKind::Member || frame.header().vault != vid {
+                return Err(MobileError::Forbidden {
+                    message: "offer contains non-member or wrong-vault frame".into(),
+                });
+            }
+            decoded.push(frame);
+        }
+        let vault = Vault::open(&probe_keys, decoded).map_err(|e| MobileError::Forbidden {
+            message: format!("inviter membership lineage failed verification: {e}"),
+        })?;
+        if vault.id() != vid || vault.recovery_root().is_none() || !vault.is_member(&inviter) {
+            return Err(MobileError::Forbidden {
+                message: "inviter is not an active member of offered vault recovery lineage".into(),
+            });
+        }
+        verified.push(VerifiedVaultOffer {
+            vault_id: vid,
+            vault_name: vo.vault_name.clone(),
+            has_remote: vo.has_remote,
         });
     }
-    Ok(inviter)
+
+    Ok((inviter, verified))
 }
 
 async fn put_sealed_once<T: Serialize>(
