@@ -273,44 +273,51 @@ fn words(k: &Kit, label: &str, about: &str) -> El {
                 .font(k.ty.ui_medium)
                 .color(k.c.text_strong),
         )
-        .children((!about.is_empty()).then(|| {
-            let (about, commands) = code_spans(k, about);
-            let keep: Vec<_> = commands
-                .iter()
-                .map(|c| c.start as usize..c.end as usize)
-                .collect();
-            rich(about, commands)
-                .no_wrap_ranges(keep)
-                .key("about")
-                .font(ABOUT)
-                .color(k.c.text_muted)
-                .w_full()
-        }))
+        .children((!about.is_empty()).then(|| about_line(k, about)))
 }
 
-/// `about` without its backticks, and a code span for each command they
-/// marked (`deadbolt join`): monospace, a touch smaller so it sits on the
-/// line's x-height, on the keycaps' faint fill (`view::keycap`). `words`
-/// keeps each one on one line where the words around it wrap.
-fn code_spans(k: &Kit, about: &str) -> (String, Vec<Span>) {
-    let fill = k.c.text_base.alpha(if k.dark { 0.082 } else { 0.062 });
+/// A row's line under its label. Commands marked with backticks
+/// (`deadbolt join`) read as code: monospace, a touch smaller so they sit
+/// on the line's x-height, on the keycaps' faint fill, each kept on one line
+/// where the words around it wrap.
+fn about_line(k: &Kit, about: &str) -> El {
+    let line = if about.contains('`') {
+        let (words, commands) = code_ranges(about);
+        let spans = commands
+            .iter()
+            .map(|c| {
+                Span::new(c.start, c.end)
+                    .mono()
+                    .size(11.5)
+                    .color(k.c.text_base)
+                    .bg(crate::view::keycap::fill(k), 2.0)
+            })
+            .collect();
+        rich(words, spans).no_wrap_ranges(commands)
+    } else {
+        text(about.to_owned()).wrap()
+    };
+    line.key("about").font(ABOUT).color(k.c.text_muted).w_full()
+}
+
+/// `about` without the backticks around its commands, and where each
+/// command is in what's left. A backtick without a partner stays as written.
+fn code_ranges(about: &str) -> (String, Vec<std::ops::Range<usize>>) {
     let mut words = String::with_capacity(about.len());
-    let mut spans = Vec::new();
-    for (i, part) in about.split('`').enumerate() {
-        if i % 2 == 1 && !part.is_empty() {
-            let span = Span::new(words.len(), words.len() + part.len())
-                .mono()
-                .size(11.5)
-                .color(k.c.text_base);
-            spans.push(Span {
-                bg: Some(fill),
-                bg_pad: 2.0,
-                ..span
-            });
+    let mut commands = Vec::new();
+    let mut rest = about;
+    while let Some((before, after)) = rest.split_once('`')
+        && let Some((command, tail)) = after.split_once('`')
+    {
+        words.push_str(before);
+        if !command.is_empty() {
+            commands.push(words.len()..words.len() + command.len());
         }
-        words.push_str(part);
+        words.push_str(command);
+        rest = tail;
     }
-    (words, spans)
+    words.push_str(rest);
+    (words, commands)
 }
 
 fn problem(k: &Kit, key: &str, words: &str) -> El {
@@ -507,4 +514,27 @@ fn foot(s: &App, k: &Kit) -> El {
 /// What ↵ does to a switch that is `on`.
 fn turn(on: bool) -> &'static str {
     if on { "Turn off" } else { "Turn on" }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::code_ranges;
+
+    #[test]
+    fn backticks_mark_commands_and_a_lone_one_stays() {
+        let (words, commands) = code_ranges("Run `deadbolt join`, then `deadbolt approve`.");
+        assert_eq!(words, "Run deadbolt join, then deadbolt approve.");
+        let marked: Vec<&str> = commands.iter().map(|c| &words[c.clone()]).collect();
+        assert_eq!(marked, ["deadbolt join", "deadbolt approve"]);
+
+        let (words, commands) = code_ranges("Run `deadbolt update` or it`s stale");
+        assert_eq!(words, "Run deadbolt update or it`s stale");
+        assert_eq!(commands.len(), 1);
+        assert_eq!(&words[commands[0].clone()], "deadbolt update");
+
+        let (words, commands) = code_ranges("No commands, just a ` here");
+        assert_eq!(words, "No commands, just a ` here");
+        assert!(commands.is_empty());
+        assert_eq!(code_ranges("Empty `` pair").0, "Empty  pair");
+    }
 }

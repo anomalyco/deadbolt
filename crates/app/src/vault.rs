@@ -318,11 +318,14 @@ fn empty(k: &Kit, key: &str, title: &str, body: &str) -> El {
         )
 }
 
-/// The item's URL, once its page is in the cache. Listed rows carry no
+/// The item's URL, once its values are here: the selected item's own, else
+/// its page in the cache (as `App::page` picks them). Listed rows carry no
 /// fields, so until then only the name can name its site.
 fn row_url<'a>(s: &'a App, item: &ItemInfo) -> Option<&'a str> {
-    s.cache
-        .get(&item.id)
+    s.detail
+        .as_ref()
+        .filter(|d| d.id == item.id)
+        .or_else(|| s.cache.get(&item.id))
         .and_then(|page| crate::view::brand::url(&page.fields))
 }
 
@@ -334,6 +337,7 @@ fn row_icon(k: &Kit, item: &ItemInfo, on: bool, url: Option<&str>) -> El {
     match crate::view::brand::for_item(&item.label, url) {
         Some(brand) => icon(brand.icon, 16.0)
             .key("icon")
+            .test_id(brand.icon.name)
             .color(crate::view::brand::ink(brand, k.c.bg_base, ink)),
         None => icon(kind_icon(&item.kind), 16.0).key("icon").color(ink),
     }

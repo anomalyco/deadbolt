@@ -147,6 +147,12 @@ impl App {
         }
     }
 
+    /// A type picked by hand (a press, ⏎): the form becomes it at once.
+    pub fn choose_type_tx(&mut self, kind: &str, tx: &mut Tx) {
+        tx.instant();
+        self.choose_type(kind);
+    }
+
     /// The filter changed: the keys go to the best match.
     pub fn types_filtered(&mut self) {
         self.edit.types.active = 0;
@@ -170,8 +176,7 @@ impl App {
             Key::Escape => self.close_types(),
             Key::Enter => {
                 if let Some(kind) = found.get(types.active.min(found.len().saturating_sub(1))) {
-                    tx.instant();
-                    self.choose_type(kind);
+                    self.choose_type_tx(kind, tx);
                 }
             }
             Key::Down | Key::Up if !found.is_empty() => {

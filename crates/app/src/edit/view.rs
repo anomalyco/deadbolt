@@ -216,10 +216,7 @@ fn type_list(s: &App, k: &Kit, f: &Form) -> El {
                 .child(check)
                 .on_hover(move |s: &mut App| s.hover_type(i))
                 // The form becomes the type at once (`App::pick_kind`).
-                .on_press_tx(move |s: &mut App, tx| {
-                    tx.instant();
-                    s.choose_type(kind);
-                }),
+                .on_press_tx(move |s: &mut App, tx| s.choose_type_tx(kind, tx)),
         );
     }
     if found.is_empty() {
@@ -480,9 +477,11 @@ fn field(s: &App, k: &Kit, f: &Form, i: usize) -> El {
     // person types their own; a Fix opens with them, its candidate generated.
     if generates && (f.fixing || f.generator) {
         value = value.child(generator(s, k, f.saving));
-        if f.has_base_password() {
-            value = value.child(fix_actions(s, k, f));
-        }
+    }
+    // Copy current password and the site's page stay once a new one is
+    // under way, typed over or not.
+    if generates && f.has_base_password() && (f.fixing || f.generated > 0) {
+        value = value.child(fix_actions(s, k, f));
     }
     if let Some(p) = problem_text {
         value = value.child(problem(k, "problem", p));

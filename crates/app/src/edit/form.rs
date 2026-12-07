@@ -90,6 +90,9 @@ pub struct Form {
     /// generated, and nothing typed over it since. A new login starts
     /// without them, its password empty, until Generate is pressed.
     pub generator: bool,
+    /// The generated password shows because it was generated, not because
+    /// the person pressed Show: typing over it masks it again.
+    pub(super) auto_revealed: bool,
     /// Opened from a password-health `Fix` action.
     pub fixing: bool,
     /// Copy the first generated Fix candidate to the concealed clipboard.
@@ -346,6 +349,7 @@ impl Form {
             generating: None,
             generated: 0,
             generator: false,
+            auto_revealed: false,
             fixing: false,
             copy_generated_once: false,
         }

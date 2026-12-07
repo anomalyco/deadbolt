@@ -531,6 +531,94 @@ fn a_new_items_form_lights_no_row() {
     assert!(r.rt.state.editing() && lit(&r), "an edit keeps its row lit");
 }
 
+/// A password typed while a generated one is on its way keeps: the late
+/// answer is dropped rather than replacing what was typed.
+#[test]
+fn a_password_typed_while_one_generates_keeps() {
+    let mut r = rig("vault");
+    r.sent();
+    r.new_item();
+    r.rt.update(|s, _| s.generate());
+    let pending = r.take_generate();
+    r.focus("password");
+    r.type_text("typed-by-hand");
+    assert!(r.rt.state.generating().is_none(), "the request is dropped");
+    r.reply(Done::Generated {
+        seq: pending,
+        result: Ok(Zeroizing::new("late-Generated-7".into())),
+    });
+    assert_eq!(r.value("password"), "typed-by-hand");
+    assert!(!r.input("password").edit.is_revealed());
+    assert!(r.at("generator").is_none());
+}
+
+/// Editing an item's password: once a new one is generated, Copy current
+/// password stays beside it, even after typing over it folds the generator.
+#[test]
+fn an_edits_fix_actions_stay_after_typing_over_a_generated_password() {
+    let mut r = rig("vault");
+    r.command('e');
+    assert!(r.at("fix-actions").is_none(), "nothing until a new one");
+    r.sent();
+    r.rt.update(|s, _| s.generate());
+    let seq = r.take_generate();
+    r.reply(Done::Generated {
+        seq,
+        result: Ok(Zeroizing::new("Edit-Generated-3".into())),
+    });
+    assert!(r.at("generator").is_some() && r.at("fix-actions").is_some());
+    r.focus("password");
+    r.type_text("-tweaked");
+    assert_eq!(r.value("password"), "Edit-Generated-3-tweaked");
+    assert!(r.at("generator").is_none(), "the generator folds");
+    assert!(r.at("fix-actions").is_some(), "Copy current password stays");
+}
+
+/// A row's site mark follows its URL once its values land, in the cache or
+/// as the selected item's own: an item whose name names no site gets its
+/// site's mark. Nothing asks the network.
+#[test]
+fn a_rows_site_mark_follows_its_url_once_its_values_land() {
+    let (work, side) = (
+        "a1a10000000000000000000000000000",
+        "b2b20000000000000000000000000000",
+    );
+    let mark = |r: &Rig, id: &str| {
+        let row = format!("item-{id}");
+        r.rt.elements()
+            .into_iter()
+            .filter(|e| e.path.contains(&row))
+            .find_map(|e| e.test_id)
+    };
+    let at = |id: &str, label: &str, url: &str| {
+        let mut item = info(id, "login", label);
+        item.fields = vec![FieldInfo {
+            name: "url".into(),
+            kind: "url".into(),
+            value: url.into(),
+        }];
+        item
+    };
+    let mut r = rig("vault");
+    r.rt.update(move |s, _| {
+        s.items.push(info(work, "login", "Work account"));
+        s.items.push(info(side, "login", "Side project"));
+    });
+    r.settle(0.1);
+    assert_eq!(mark(&r, work), None, "the name names no site");
+    assert_eq!(mark(&r, side), None);
+
+    let page = at(work, "Work account", "https://github.com/login");
+    r.rt.update(move |s, _| s.cache.insert(&page, None, 0.0));
+    r.settle(0.1);
+    assert_eq!(mark(&r, work).as_deref(), Some("brand-github"));
+
+    let full = at(side, "Side project", "https://gitlab.com");
+    r.rt.update(move |s, _| s.detail = Some(full));
+    r.settle(0.1);
+    assert_eq!(mark(&r, side).as_deref(), Some("brand-gitlab"));
+}
+
 /// ⌃⇥ while the type list is open closes it: its filter and the row it was
 /// on go with it, so the type that steps in is the only field with a caret.
 #[test]

@@ -321,6 +321,40 @@ fn security_view_navigates_tabs_opens_change_urls_ignores_and_runs_fix_flow() {
     assert_eq!(r.value("password"), "NewStrongCandidate#2026!");
 }
 
+/// A Fix candidate still on its way when the person types their own is
+/// dropped: it neither replaces what they typed nor reaches the clipboard.
+/// The Fix keeps its controls.
+#[test]
+fn a_fix_candidate_landing_after_typing_is_dropped() {
+    let mut r = rig("vault-risk");
+    let board = rune::clipboard::memory();
+    r.rt.use_clipboard(&board);
+    let item = r.rt.state.detail.clone().unwrap();
+    let id = item.id.clone();
+    r.sent();
+    r.rt.update(move |s, tx| s.fix_finding(&id, Some(FindingKind::Breached), tx));
+    r.settle(0.05);
+    if !r.rt.state.editing() {
+        let seq = r.take_get(Some(&item.id));
+        r.reply(Done::Item {
+            seq,
+            result: Ok(Values::new(item)),
+        });
+    }
+    assert!(r.rt.state.edit.form.as_ref().unwrap().fixing);
+    let pending = r.take_generate();
+    r.focus("password");
+    r.command('a');
+    r.type_text("typed-by-hand");
+    r.reply(Done::Generated {
+        seq: pending,
+        result: Ok(Zeroizing::new("late-Candidate-9".into())),
+    });
+    assert_eq!(r.value("password"), "typed-by-hand");
+    assert!(board.text().is_none(), "nothing copied");
+    assert!(r.at("generator").is_some(), "a Fix keeps its controls");
+}
+
 #[test]
 fn late_fix_read_preserves_a_new_item() {
     let mut r = rig("vault-risk");

@@ -508,7 +508,7 @@ fn repeat_field(s: &App, k: &Kit, flow: Flow) -> El {
             .gap(6.0)
             .center_y()
             .transition(Transition::blur_replace())
-            .child(icon(k.glyph.check_small, 14.0).color(k.c.success.icon))
+            .child(icon(k.glyph.check_small, 14.0).color(k.c.success.fg))
             .child(text("Matches").font(k.ty.text_xsmall).color(k.c.text_muted)),
         Some(false) => hint(
             k,
