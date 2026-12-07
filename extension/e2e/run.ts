@@ -6348,7 +6348,13 @@ async function lifecycle() {
       // What hello answers once the unlock has failed: the daemon is one this helper can't use.
       await hostControl(run, { status: "unavailable" })
       await Bun.sleep(1000)
-      await locked.locator("button.row").first().click()
+      // Picked with the keyboard: headless Chromium on Linux sends a click on
+      // a frame added to a page that was open before its script arrived to
+      // the page itself, never the menu (see the restored page in bfcache).
+      await page.focus("#first")
+      await page.keyboard.press("ArrowDown")
+      await Bun.sleep(300)
+      await page.keyboard.press("Enter")
       const said = await until("the menu says why", async () => {
         const text = await footText(locked)
         return /newer Deadbolt/.test(text) ? text : null

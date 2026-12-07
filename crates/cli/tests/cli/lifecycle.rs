@@ -56,9 +56,13 @@ fn browser_host_names_a_daemon_newer_than_itself() {
     host.close();
 }
 
-/// A daemon of this protocol from another copy of the program: the host
-/// talks only to its own, so it says the daemon is there once, and hello
-/// says why it's no use, where the host used to sit on its first answer.
+/// A daemon of this protocol from another copy of the program. Where the
+/// client can tell (macOS, by the daemon's code), the host talks only to its
+/// own: it says the daemon is there once, and hello says why it's no use,
+/// where the host used to sit on its first answer. Linux can't tell: a
+/// hardened daemon's `/proc/<pid>/exe` is closed to its own user, so the
+/// client goes by the user and the socket's directory, and the copy's host is
+/// served like any other, with nothing to announce.
 #[test]
 fn browser_host_names_a_daemon_of_another_build() {
     let a = Device::new();
@@ -69,17 +73,23 @@ fn browser_host_names_a_daemon_of_another_build() {
     std::fs::copy(BIN, &copy).unwrap();
 
     let mut host = Host::start_of(&a, &copy);
-    let pushed = host.pushed(Duration::from_secs(30)).expect("a push");
-    assert_eq!(pushed["change"], "started", "{pushed}");
+    if cfg!(target_os = "macos") {
+        let pushed = host.pushed(Duration::from_secs(30)).expect("a push");
+        assert_eq!(pushed["change"], "started", "{pushed}");
+    }
     if let Some(message) = host.pushed(Duration::from_secs(6)) {
         panic!("pushed {message}");
     }
     let hello = host.ask(serde_json::json!({"type": "hello"}));
-    assert_eq!(hello["status"], "unavailable", "{hello}");
-    assert!(
-        hello.to_string().contains("not talking to the daemon"),
-        "{hello}"
-    );
+    if cfg!(target_os = "macos") {
+        assert_eq!(hello["status"], "unavailable", "{hello}");
+        assert!(
+            hello.to_string().contains("not talking to the daemon"),
+            "{hello}"
+        );
+    } else {
+        assert_eq!(hello["status"], "ready", "{hello}");
+    }
     assert_eq!(a.daemon_pid().unwrap(), pid);
     host.close();
 }
