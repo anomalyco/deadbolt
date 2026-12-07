@@ -136,12 +136,10 @@ fn settings_devices_pair_iphone_sheet_selects_vaults_counts_down_and_wipes_on_lo
     assert!(has_text(&qr_rt, "Expires in 4:58"));
 
     // Advance clock by 2 seconds -> countdown updates to 4:56; advance past 298s -> expires to Error step.
-    for _ in 0..125 {
-        qr_rt.frame(FRAME);
-    }
+    qr_rt.frame(2.1);
     assert!(has_text(&qr_rt, "Expires in 4:56"));
-    for _ in 0..(297 * 60) {
-        qr_rt.frame(FRAME);
+    for _ in 0..5 {
+        qr_rt.frame(60.0);
     }
     assert!(matches!(
         qr_rt.state.pair_iphone.step,

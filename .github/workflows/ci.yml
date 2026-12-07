@@ -20,46 +20,280 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  rust:
-    name: Rust (${{ matrix.os }})
+  # Always runs on every PR and branch push (~5s): needs only git and awk.
+  checks:
+    name: Checks
     if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - run: bash scripts/file-size.sh
+      - run: bash scripts/check-ca-roots.sh
+
+  # Zero-third-party path filter: full matrix always runs on push to dev /
+  # production; on pull_request only jobs affected by changed files run.
+  # Any git error fails open to all `true`.
+  changes:
+    name: Detect changes
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      rust_linux_core: ${{ steps.filter.outputs.rust_linux_core }}
+      rust_macos_core: ${{ steps.filter.outputs.rust_macos_core }}
+      rust_core_os: ${{ steps.filter.outputs.rust_core_os }}
+      rust_linux_app: ${{ steps.filter.outputs.rust_linux_app }}
+      rust_macos_app: ${{ steps.filter.outputs.rust_macos_app }}
+      rust_app_os: ${{ steps.filter.outputs.rust_app_os }}
+      wasm: ${{ steps.filter.outputs.wasm }}
+      extension: ${{ steps.filter.outputs.extension }}
+      extension_e2e: ${{ steps.filter.outputs.extension_e2e }}
+      extension_passkeys: ${{ steps.filter.outputs.extension_passkeys }}
+      deny: ${{ steps.filter.outputs.deny }}
+      machete: ${{ steps.filter.outputs.machete }}
+      site: ${{ steps.filter.outputs.site }}
+    steps:
+      - if: github.event_name == 'pull_request'
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+      - id: filter
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+
+          emit() {
+            local rlc="$1" rmc="$2" rla="$3" rma="$4" wasm="$5" ext="$6" e2e="$7" pk="$8" deny="$9" mach="${10}" site="${11}"
+            local core_os="[]" app_os="[]"
+            if [ "$rlc" = "true" ] && [ "$rmc" = "true" ]; then core_os='["ubuntu-latest","macos-latest"]'
+            elif [ "$rlc" = "true" ]; then core_os='["ubuntu-latest"]'
+            elif [ "$rmc" = "true" ]; then core_os='["macos-latest"]'
+            fi
+            if [ "$rla" = "true" ] && [ "$rma" = "true" ]; then app_os='["ubuntu-latest","macos-latest"]'
+            elif [ "$rla" = "true" ]; then app_os='["ubuntu-latest"]'
+            elif [ "$rma" = "true" ]; then app_os='["macos-latest"]'
+            fi
+            {
+              echo "rust_linux_core=$rlc"
+              echo "rust_macos_core=$rmc"
+              echo "rust_core_os=$core_os"
+              echo "rust_linux_app=$rla"
+              echo "rust_macos_app=$rma"
+              echo "rust_app_os=$app_os"
+              echo "wasm=$wasm"
+              echo "extension=$ext"
+              echo "extension_e2e=$e2e"
+              echo "extension_passkeys=$pk"
+              echo "deny=$deny"
+              echo "machete=$mach"
+              echo "site=$site"
+            } | tee -a "$GITHUB_OUTPUT"
+          }
+
+          all_true() {
+            echo "Running full CI matrix ($1)."
+            emit true true true true true true true true true true true
+            exit 0
+          }
+
+          if [ "$EVENT_NAME" != "pull_request" ] || [ -z "$BASE_REF" ]; then
+            all_true "event=$EVENT_NAME"
+          fi
+
+          if ! git rev-parse --verify "origin/$BASE_REF" >/dev/null 2>&1; then
+            git fetch --no-tags origin "$BASE_REF:refs/remotes/origin/$BASE_REF" || all_true "base fetch failed"
+          fi
+
+          files=$(git diff --name-only "origin/$BASE_REF...HEAD" 2>/dev/null || git diff --name-only "origin/$BASE_REF..HEAD" 2>/dev/null) || all_true "git diff failed"
+
+          rlc=false rmc=false rla=false rma=false wasm=false ext=false e2e=false pk=false deny=false mach=false site=false
+
+          while IFS= read -r f; do
+            [ -n "$f" ] || continue
+            case "$f" in
+              # Workflow, root scripts, and package config affect everything.
+              .github/workflows/ci.yml|package.json|scripts/*)
+                all_true "shared file $f"
+                ;;
+              # Workspace-wide Rust config.
+              Cargo.toml|Cargo.lock|rust-toolchain.toml|clippy.toml)
+                rlc=true; rmc=true; rla=true; rma=true; wasm=true; pk=true; deny=true; mach=true; site=true
+                ;;
+              deny.toml)
+                deny=true
+                ;;
+              # Files in extension/ embedded into Rust via include_str!.
+              extension/manifest-key.txt)
+                ext=true; e2e=true; pk=true; rlc=true; rmc=true; rla=true; rma=true
+                ;;
+              extension/static/site-icons/simple-icons.json)
+                ext=true; e2e=true; pk=true; rla=true; rma=true
+                ;;
+              extension/*)
+                ext=true; e2e=true; pk=true
+                ;;
+              # Embedded by crates/cli/src/update.rs via include_str!.
+              crates/app/update-requirement.txt)
+                rlc=true; rmc=true; rla=true; rma=true; pk=true
+                ;;
+              crates/app/*)
+                rla=true; rma=true
+                ;;
+              crates/enclave/*|crates/ffi/*|crates/mobile/*)
+                rlc=true; rmc=true; rla=true; rma=true
+                ;;
+              crates/cli/*|crates/client/*|crates/os/*)
+                rlc=true; rmc=true; rla=true; rma=true; pk=true
+                ;;
+              crates/proto/*)
+                rlc=true; rla=true; wasm=true; ext=true; e2e=true; pk=true
+                ;;
+              crates/core/*)
+                rlc=true; rla=true; wasm=true; pk=true; site=true
+                ;;
+              crates/engine/*|crates/pack/*)
+                rlc=true; rla=true; wasm=true; pk=true
+                ;;
+              crates/remote/*|crates/send/*)
+                rlc=true; rla=true; wasm=true; site=true
+                ;;
+              crates/send-web/*)
+                rlc=true; wasm=true; site=true
+                ;;
+              crates/net/*|crates/viewer/*)
+                rlc=true; rla=true
+                ;;
+              crates/*)
+                rlc=true; rmc=true; rla=true; rma=true; wasm=true; pk=true
+                ;;
+              ios/*|packaging/*)
+                rmc=true; rma=true
+                ;;
+              site/*|changelog/*)
+                site=true
+                ;;
+            esac
+
+            case "$f" in
+              */Cargo.toml)
+                deny=true; mach=true
+                ;;
+              crates/*.rs)
+                mach=true
+                ;;
+            esac
+
+            # Any cross-platform crate file touching macOS/Apple cfg triggers macOS too.
+            if [ "$rmc" != "true" ] && [[ "$f" == crates/* ]] && [ -f "$f" ]; then
+              if grep -qE 'target_os[[:space:]]*=[[:space:]]*"macos"|target_vendor[[:space:]]*=[[:space:]]*"apple"' "$f"; then
+                rmc=true; rma=true
+              fi
+            fi
+          done <<< "$files"
+
+          emit "$rlc" "$rmc" "$rla" "$rma" "$wasm" "$ext" "$e2e" "$pk" "$deny" "$mach" "$site"
+
+  # Workspace crates excluding deadbolt-app, run in parallel with rust-app below.
+  rust-core:
+    name: Rust core (${{ matrix.os }})
+    needs: changes
+    if: github.event_name != 'schedule' && (needs.changes.outputs.rust_linux_core == 'true' || needs.changes.outputs.rust_macos_core == 'true')
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: ${{ fromJson(needs.changes.outputs.rust_core_os) }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-      # The cheapest gates first, before any install or cache: they need only git
-      # and awk, and `bun run check` runs them before fmt and clippy too.
-      - run: bash scripts/file-size.sh
-      - run: bash scripts/check-ca-roots.sh
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: rust-core
       - if: runner.os == 'Linux'
-        run: sudo apt-get update -q && sudo apt-get install -y -q libxkbcommon-dev
-        timeout-minutes: 10
-      # Same steps as `bun run check`; cargo-deny stays in its dedicated job below.
-      - run: cargo +stable fmt --all -- --check
-      - run: cargo +stable clippy --workspace --all-targets --locked -- -D warnings
+        run: cargo +stable fmt --all -- --check
+      - run: cargo +stable clippy --workspace --exclude deadbolt-app --all-targets --locked -- -D warnings
       # The simulator's feature (per-thread seeded randomness, transport
       # bypasses) is code no default build compiles: keep it warning-free too.
       - run: cargo +stable clippy -p deadbolt-core -p deadbolt-net --features sim --all-targets --locked -- -D warnings
-      - run: cargo +stable test --workspace --locked
+      # Compile all core test binaries once, then overlap `deadbolt-cli --bin`
+      # (which has a long single-threaded tail) with the remaining binaries.
+      - name: Test workspace (excluding deadbolt-app)
+        shell: bash
+        run: |
+          cargo +stable test --workspace --exclude deadbolt-app --no-run --locked
+          cli_log=$(mktemp)
+          rest_log=$(mktemp)
+          trap 'rm -f "$cli_log" "$rest_log"' EXIT
+          cargo +stable test -p deadbolt-cli --bin deadbolt --locked >"$cli_log" 2>&1 &
+          pid_cli=$!
+          (
+            set -eo pipefail
+            cargo +stable test --workspace --exclude deadbolt-app --exclude deadbolt-cli --locked
+            cargo +stable test -p deadbolt-cli --test cli --locked
+          ) >"$rest_log" 2>&1 &
+          pid_rest=$!
+          rc_cli=0
+          rc_rest=0
+          wait "$pid_cli" || rc_cli=$?
+          wait "$pid_rest" || rc_rest=$?
+          echo "::group::deadbolt-cli unit tests (exit $rc_cli)"
+          cat "$cli_log"
+          echo "::endgroup::"
+          echo "::group::workspace + cli integration tests (exit $rc_rest)"
+          cat "$rest_log"
+          echo "::endgroup::"
+          if [ "$rc_cli" -ne 0 ] || [ "$rc_rest" -ne 0 ]; then
+            exit 1
+          fi
       - if: runner.os == 'Linux'
         run: cargo +stable check -p deadbolt-net --features private-relay-fixture --locked
+
+  # The desktop app (deadbolt-app / deadbolt-ui), split out so it runs in
+  # parallel with rust-core and app-only PRs skip non-app tests.
+  rust-app:
+    name: Rust app (${{ matrix.os }})
+    needs: changes
+    if: github.event_name != 'schedule' && (needs.changes.outputs.rust_linux_app == 'true' || needs.changes.outputs.rust_macos_app == 'true')
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJson(needs.changes.outputs.rust_app_os) }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: rust-app
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -q -o Acquire::Retries=3 -o Acquire::http::Timeout=20 && sudo apt-get install -y -q libxkbcommon-dev
+        timeout-minutes: 10
+      # App-only PRs skip rust-core; keep fmt checked on Linux either way.
+      - if: runner.os == 'Linux' && needs.changes.outputs.rust_linux_core != 'true'
+        run: cargo +stable fmt --all -- --check
+      - run: cargo +stable clippy -p deadbolt-app --all-targets --locked -- -D warnings
+      # Prebuild deadbolt once so app integration tests reuse it via DEADBOLT_BIN.
+      - run: cargo +stable build -p deadbolt-cli --locked
+      - run: DEADBOLT_BIN="$PWD/target/debug/deadbolt" cargo +stable test -p deadbolt-app --locked
 
   # The Rust that runs in browsers, or must be able to: the vault core,
   # engine, v2 storage and remote planner, Send, and the wire schemas the
   # extension shares.
   wasm:
     name: Browser cores (wasm32)
-    if: github.event_name != 'schedule'
+    needs: changes
+    if: github.event_name != 'schedule' && needs.changes.outputs.wasm == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: wasm
       - run: rustup target add wasm32-unknown-unknown --toolchain stable
       - run: cargo +stable clippy -p deadbolt-pack -p deadbolt-engine -p deadbolt-proto -p deadbolt-core -p deadbolt-send -p deadbolt-send-web --target wasm32-unknown-unknown --locked -- -D warnings
       # The remote's pure core (ObjStore, planner, SigV4, XML) without the reqwest transport.
@@ -67,7 +301,8 @@ jobs:
 
   extension:
     name: Browser extension
-    if: github.event_name != 'schedule'
+    needs: changes
+    if: github.event_name != 'schedule' && needs.changes.outputs.extension == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -84,57 +319,97 @@ jobs:
 
   # Hidden and covered fields, form swaps, opaque origins, value swaps,
   # navigating mid-fill and the back/forward cache, in headless Chromium with
-  # the fake host (extension/e2e): the fast gate before the full run below.
-  # One build, then the 11 scenarios split over two concurrent processes
-  # (`e2e:parallel --jobs 2`, the `--shard` slices of `--only security`).
+  # the fake host (extension/e2e). Excluded from extension-e2e via `--skip security`.
   extension-security:
-    name: Browser extension security e2e
-    if: github.event_name != 'schedule'
+    name: Browser extension security e2e (shard ${{ matrix.shard }}/3)
+    needs: changes
+    if: github.event_name != 'schedule' && needs.changes.outputs.extension_e2e == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    defaults:
-      run:
-        working-directory: extension
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: 1.4.2
-      - run: bun install --frozen-lockfile
-      - run: bunx playwright-core install --with-deps chromium
-        timeout-minutes: 10
-      - run: bun run e2e:parallel --jobs 2 --only security
-
-  # The whole e2e suite, stills and the passkey run against a real
-  # `deadbolt browser-host` included, in four balanced slices
-  # (`e2e/run.ts --shard`). Locally, `bun run e2e:parallel` runs it the same way.
-  extension-e2e:
-    name: Browser extension e2e (shard ${{ matrix.shard }}/4)
-    if: github.event_name != 'schedule'
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3]
     defaults:
       run:
         shell: bash
         working-directory: extension
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.2
-      # The headless deadbolt only: no app, so no desktop libraries to install.
-      - run: cargo +stable build -p deadbolt-cli --locked
       - run: bun install --frozen-lockfile
-      - run: bunx playwright-core install --with-deps chromium
+      - id: pw-version
+        run: echo "version=$(bun -e 'console.log(require("./package.json").devDependencies["playwright-core"])')" >> "$GITHUB_OUTPUT"
+      - id: pw-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ steps.pw-version.outputs.version }}
+      - run: |
+          if [ "${{ steps.pw-cache.outputs.cache-hit }}" != "true" ]; then
+            bunx playwright-core install chromium --no-shell
+          fi
+          chrome=$(bun -e 'import { chromium } from "playwright-core"; console.log(chromium.executablePath())')
+          if ldd "$chrome" | grep -q 'not found'; then
+            printf 'Acquire::Retries "3";\nAcquire::http::Timeout "20";\nAcquire::https::Timeout "20";\n' | sudo tee /etc/apt/apt.conf.d/99ci-retries >/dev/null
+            bunx playwright-core install-deps chromium
+          fi
         timeout-minutes: 10
       - run: |
           mkdir -p e2e-out
-          bun e2e/run.ts --shard ${{ matrix.shard }}/4 --deadbolt ../target/debug/deadbolt --stills e2e-out/stills 2>&1 | tee e2e-out/run.log
+          bun e2e/run.ts --only security --shard ${{ matrix.shard }}/3 2>&1 | tee e2e-out/run.log
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-security-shard-${{ matrix.shard }}
+          path: extension/e2e-out
+          if-no-files-found: ignore
+
+  # Remaining fake-host e2e scenarios and stills in 7 balanced slices
+  # (security runs above; passkeys runs against the real daemon below).
+  # Together, union(security, passkeys, shards 1..7) covers every scenario once.
+  extension-e2e:
+    name: Browser extension e2e (shard ${{ matrix.shard }}/7)
+    needs: changes
+    if: github.event_name != 'schedule' && needs.changes.outputs.extension_e2e == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7]
+    defaults:
+      run:
+        shell: bash
+        working-directory: extension
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.2
+      - run: bun install --frozen-lockfile
+      - id: pw-version
+        run: echo "version=$(bun -e 'console.log(require("./package.json").devDependencies["playwright-core"])')" >> "$GITHUB_OUTPUT"
+      - id: pw-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ steps.pw-version.outputs.version }}
+      - run: |
+          if [ "${{ steps.pw-cache.outputs.cache-hit }}" != "true" ]; then
+            bunx playwright-core install chromium --no-shell
+          fi
+          chrome=$(bun -e 'import { chromium } from "playwright-core"; console.log(chromium.executablePath())')
+          if ldd "$chrome" | grep -q 'not found'; then
+            printf 'Acquire::Retries "3";\nAcquire::http::Timeout "20";\nAcquire::https::Timeout "20";\n' | sudo tee /etc/apt/apt.conf.d/99ci-retries >/dev/null
+            bunx playwright-core install-deps chromium
+          fi
+        timeout-minutes: 10
+      - run: |
+          mkdir -p e2e-out
+          bun e2e/run.ts --skip security,passkeys --shard ${{ matrix.shard }}/7 --stills e2e-out/stills 2>&1 | tee e2e-out/run.log
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -142,9 +417,60 @@ jobs:
           path: extension/e2e-out
           if-no-files-found: ignore
 
+  # The one e2e scenario that talks to a real `deadbolt browser-host` daemon.
+  # Isolated here so the fake-host shards above never build Rust.
+  extension-passkeys:
+    name: Browser extension passkeys e2e
+    needs: changes
+    if: github.event_name != 'schedule' && needs.changes.outputs.extension_passkeys == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+        working-directory: extension
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: deadbolt-cli
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.2
+      # The headless deadbolt only: no app, so no desktop libraries to install.
+      - run: cargo +stable build -p deadbolt-cli --locked
+      - run: bun install --frozen-lockfile
+      - id: pw-version
+        run: echo "version=$(bun -e 'console.log(require("./package.json").devDependencies["playwright-core"])')" >> "$GITHUB_OUTPUT"
+      - id: pw-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ steps.pw-version.outputs.version }}
+      - run: |
+          if [ "${{ steps.pw-cache.outputs.cache-hit }}" != "true" ]; then
+            bunx playwright-core install chromium --no-shell
+          fi
+          chrome=$(bun -e 'import { chromium } from "playwright-core"; console.log(chromium.executablePath())')
+          if ldd "$chrome" | grep -q 'not found'; then
+            printf 'Acquire::Retries "3";\nAcquire::http::Timeout "20";\nAcquire::https::Timeout "20";\n' | sudo tee /etc/apt/apt.conf.d/99ci-retries >/dev/null
+            bunx playwright-core install-deps chromium
+          fi
+        timeout-minutes: 10
+      - run: |
+          mkdir -p e2e-out
+          bun e2e/run.ts --only passkeys --deadbolt ../target/debug/deadbolt --stills e2e-out/stills 2>&1 | tee e2e-out/run.log
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-passkeys
+          path: extension/e2e-out
+          if-no-files-found: ignore
+
   deny:
     name: cargo-deny
-    if: github.event_name != 'schedule'
+    needs: changes
+    if: github.event_name != 'schedule' && needs.changes.outputs.deny == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -158,7 +484,8 @@ jobs:
   # that crate's [package.metadata.cargo-machete] ignored list, with why.
   machete:
     name: Unused dependencies
-    if: github.event_name != 'schedule'
+    needs: changes
+    if: github.event_name != 'schedule' && needs.changes.outputs.machete == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -170,7 +497,8 @@ jobs:
 
   site:
     name: Site
-    if: github.event_name != 'schedule'
+    needs: changes
+    if: github.event_name != 'schedule' && needs.changes.outputs.site == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     defaults:
@@ -179,9 +507,20 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: site
       - run: rustup target add wasm32-unknown-unknown --toolchain stable
       # The exact wasm-bindgen crates/send-web pins (scripts/wasm.sh checks it).
-      - run: cargo install wasm-bindgen-cli --version "$(sed -n 's/^wasm-bindgen = "=\(.*\)"$/\1/p' ../crates/send-web/Cargo.toml)" --locked
+      # Prefer a prebuilt binary (~2s on cold cache) and fall back to compiling.
+      - id: wb
+        run: echo "version=$(sed -n 's/^wasm-bindgen = \"=\(.*\)\"$/\1/p' ../crates/send-web/Cargo.toml)" >> "$GITHUB_OUTPUT"
+      - id: wb-prebuilt
+        continue-on-error: true
+        uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32 # v2
+        with:
+          tool: wasm-bindgen@${{ steps.wb.outputs.version }}
+      - if: steps.wb-prebuilt.outcome != 'success'
+        run: cargo install wasm-bindgen-cli --version "${{ steps.wb.outputs.version }}" --locked
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.2
