@@ -28,6 +28,10 @@ const $ = <E extends Element>(selector: string) => document.querySelector<E>(sel
 beforeAll(async () => {
   ;(globalThis as unknown as { chrome: unknown }).chrome = {
     runtime: {
+      // An extension that is there: a listener another test file left on the
+      // shared document mustn't take this one for an orphan and retire it,
+      // which ends the recording (content/lifetime.ts).
+      id: "a".repeat(32),
       sendMessage: async (m: { type: string }) => {
         sent.push(m)
         return stepReply

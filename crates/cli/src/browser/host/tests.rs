@@ -7,6 +7,8 @@ use deadbolt_proto::browser::{Account, Change as HostChange};
 use std::sync::atomic::Ordering;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+mod lifecycle;
+
 pub(super) fn json(envelope: &Envelope) -> Value {
     let frame = encode(envelope).unwrap();
     let len = u32::from_ne_bytes(frame[..4].try_into().unwrap()) as usize;
@@ -248,6 +250,8 @@ async fn pushes_with(
         announce.clone(),
         Duration::from_millis(10),
         versions,
+        watch::Binary::current(),
+        InFlight::default(),
     ));
     tokio::time::sleep(run).await;
     watcher.abort();
@@ -267,22 +271,6 @@ async fn next_frame(outbox: &mut mpsc::Receiver<Zeroizing<Vec<u8>>>) -> Value {
         .expect("the watch stopped");
     let body: Value = serde_json::from_slice(&frame[4..]).unwrap();
     body["change"].clone()
-}
-
-/// A daemon that won't be watched (another protocol) or hangs up
-/// before watching isn't one that stopped.
-#[tokio::test]
-async fn a_refused_watch_is_no_change() {
-    let dir = tempfile::tempdir().unwrap();
-    let paths = test_paths(dir.path());
-    let refused = Message::Error {
-        code: ErrorCode::Version,
-        message: "the daemon speaks protocol 6".into(),
-    };
-    fake_daemon(&paths, vec![vec![refused], vec![]], true);
-    let (pushed, announce) = pushes(paths, false, Duration::from_millis(300)).await;
-    assert_eq!(pushed, Vec::<Value>::new());
-    assert!(!announce);
 }
 
 #[tokio::test]
@@ -360,6 +348,8 @@ async fn a_replaced_extensions_manifest_is_announced() {
         announce.clone(),
         Duration::from_millis(10),
         Duration::from_millis(20),
+        watch::Binary::current(),
+        InFlight::default(),
     ));
     assert_eq!(next_frame(&mut outbox).await, Value::from("started"));
     // Replaced while the daemon stays up, then half-written while a poll looks.

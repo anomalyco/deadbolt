@@ -1,5 +1,6 @@
 // Framed-field tracking and provider/chooser ring helpers for the inline menu.
 
+import { ended } from "../lifetime"
 import { provider } from "../../signin"
 import { findAccountTile, findProviderButton } from "../detect"
 import { visibleBox } from "../fill"
@@ -69,7 +70,7 @@ function watchFramed() {
   cancelAnimationFrame(framedRaf)
   const tick = () => {
     onFrameScroll()
-    if (framedFor) framedRaf = requestAnimationFrame(tick)
+    if (framedFor && !ended()) framedRaf = requestAnimationFrame(tick)
   }
   framedRaf = requestAnimationFrame(tick)
 }

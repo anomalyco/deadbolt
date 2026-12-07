@@ -342,6 +342,19 @@ main {
   font-size: 12px;
 }
 
+/* No addresses saved, on a page with an address form: the line, and the way to add one. */
+.empty.empty-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.empty.empty-row .link {
+  flex-shrink: 0;
+  font-size: 12px;
+}
+
 .site .error {
   margin-top: 8px;
 }
@@ -616,6 +629,25 @@ main {
   display: inline-flex;
   overflow: clip visible;
   white-space: nowrap;
+}
+
+/* A tab with no content script answering: one line under the header, and
+   its Refresh tab. */
+.tab-bar {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 10px;
+  min-height: 44px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--border-weak);
+  font-size: 12.5px;
+  font-weight: var(--weight-medium);
+}
+
+.tab-bar .tab-text {
+  flex: 1;
+  min-width: 0;
 }
 
 /* Record: its button in Settings, red while the tab records, and the bar

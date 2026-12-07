@@ -506,7 +506,15 @@ function narrow(text: string) {
   port?.postMessage({ type: "db:matches", count: left.length })
 }
 
+/** Why the unlock this menu asked for didn't happen: kept across the status pushes that follow it, until the next ask or the vault is ready. */
+let unlockSaid = ""
+/** The status this menu last showed, if it showed one. */
+let shownState: Status["state"] | undefined
+
 function showStatus(status: Status, unlock = false, corner = false) {
+  // Locked again after being something else (stopped for an update, then back): what an unlock before that said is about another moment.
+  if (status.state === "locked" && shownState !== undefined && shownState !== "locked") unlockSaid = ""
+  shownState = status.state
   universal = corner
   surface.classList.toggle("universal", universal)
   universalExpanded = false
@@ -519,7 +527,7 @@ function showStatus(status: Status, unlock = false, corner = false) {
     listbox("Deadbolt")
     rowsEl.replaceChildren(...accounts.map(row))
     setSite("")
-    say("")
+    say(unlockSaid)
     highlight()
     if (universal) showUniversal()
     return
@@ -529,14 +537,18 @@ function showStatus(status: Status, unlock = false, corner = false) {
   highlightEl.hidden = true
   if (status.state === "locked") {
     rowsEl.replaceChildren(notice(icon("lock"), "Deadbolt is locked", "Unlock it in the app, then come back"))
-    say("")
+    say(unlockSaid)
   } else if (status.state === "ready") {
     // Deadbolt is fine and the list still didn't load: the load itself failed, so say that, not that it's gone.
     rowsEl.replaceChildren(notice(icon("plug"), "Couldn't load logins", "Try again."))
     say("")
+  } else if (status.state === "stopped") {
+    // Quit, or restarting for an update: nothing here is locked, so nothing offers to unlock.
+    rowsEl.replaceChildren(notice(icon("plug"), "Deadbolt isn't running", "Open it from the toolbar button"))
+    say(unlockSaid)
   } else {
     rowsEl.replaceChildren(notice(icon("plug"), "Deadbolt isn't available", "Open the toolbar button to see why"))
-    say("")
+    say(unlockSaid)
   }
   setSite("")
 }
@@ -591,6 +603,7 @@ async function pick(i: number) {
  * lists the site's logins in place (db:menu-refresh).
  */
 async function unlock(i: number, touchId: boolean) {
+  unlockSaid = ""
   relax()
   const sub = rowsEl.querySelectorAll<HTMLElement>("button.row")[i]?.querySelector<HTMLElement>(".sub")
   if (sub) sub.textContent = touchId ? "Waiting for Touch ID…" : "Opening Deadbolt…"
@@ -599,7 +612,9 @@ async function unlock(i: number, touchId: boolean) {
   relax()
   if (!reply?.ok) {
     if (sub) sub.textContent = touchId ? "Then pick a login here" : "Opens Deadbolt to type your passphrase"
-    return say(reply?.message || "Couldn't unlock. Try again.")
+    // Kept: the host is asked how Deadbolt stands next, and its answer repaints this menu (see showStatus).
+    unlockSaid = reply?.message || "Couldn't unlock. Try again."
+    return say(unlockSaid)
   }
   if (reply.app && sub) sub.textContent = "Type your passphrase in Deadbolt"
   announce(reply.app ? "Type your passphrase in Deadbolt" : "Unlocked")
@@ -716,6 +731,10 @@ function show(reply: MenuLoadReply) {
   clearTimeout(unlisting)
   universalExpanded = false
   surface.classList.remove("expanded")
+  if (reply.kind !== "status") {
+    unlockSaid = ""
+    shownState = undefined
+  }
   if (reply.kind === "passkey") {
     mode = "passkey"
     document.body.dataset.mode = mode

@@ -272,7 +272,11 @@ channel's current release isn't the build it runs, a rollback included.
     new one pins its own helper). A `deadbolt-ui` in the release (glibc Linux)
     is written beside `deadbolt`. The running files are moved into the stage,
     the new ones renamed in, and on any failure the old files come back. If the running daemon is
-    this binary it is stopped and started again from the new one.
+    this binary it is stopped and started again from the new one. A
+    `deadbolt browser-host` still running from the old file steps aside on
+    its own once that daemon has gone (docs/autofill-protocol.md, `changed`),
+    and the extension gives the tabs open before its own update a new content
+    script without a reload (`extension/src/bg/reinject.ts`).
   - npm's package (checked before the bundle, as older darwin packages
     carried Deadbolt.app): a path under `node_modules` whose package (the
     directory under `node_modules/@deadbolt/`) is `@deadbolt/cli` or one of

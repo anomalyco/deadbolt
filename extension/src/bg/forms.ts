@@ -118,19 +118,30 @@ export class Forms {
       if (status.state !== this.lastState) this.lockedShown.clear()
       this.lastState = status.state
       // Locked or gone: no unlocked menu may still pick, and no fill is remembered for a save.
-      // Keep a locked menu waiting on an unlock it triggered open until ready.
       if (status.state !== "ready") {
-        for (const [token, t] of this.tokens) {
-          if (status.state === "locked" && this.unlocker.pending?.token === token) continue
-          this.tokens.delete(token)
-          void sendToFrame(t.owner, { type: "db:close-menu", token })
-          void this.menuGone(t)
-        }
+        this.closeMenus()
         this.filled.clear()
       }
     })
-    // After the listener above, so a menu that unlocked lists afresh.
-    this.unlocker = new Unlocker(host, (p) => this.resumeUnlock(p))
+    // After the listener above, so a menu that unlocked lists afresh. A menu
+    // kept to be read goes once read, unless it's a locked menu again.
+    this.unlocker = new Unlocker(host, (p) => this.resumeUnlock(p), () => {
+      if (this.host.status.state !== "locked") this.closeMenus()
+    })
+  }
+
+  /** Closes the open menus of a vault that isn't ready. Kept: a locked menu waiting on the unlock it asked for, until ready. */
+  private closeMenus() {
+    const state = this.host.status.state
+    if (state === "ready") return
+    for (const [token, t] of this.tokens) {
+      if (state === "locked" && this.unlocker.pending?.token === token) continue
+      // One just told why its unlock failed stays to be read (it has no rows to pick).
+      if (this.unlocker.told(token)) continue
+      this.tokens.delete(token)
+      void sendToFrame(t.owner, { type: "db:close-menu", token })
+      void this.menuGone(t)
+    }
   }
 
   /** The user picked "Unlock Deadbolt" in a locked form menu: quick unlock, or Deadbolt's window (see bg/unlock.ts). */
@@ -411,15 +422,18 @@ export class Forms {
   /**
    * The cards and identities the toolbar popup lists for the tab, and what of
    * them its page shows fields for. Listed for the top page's origin, as its
-   * logins are. Cards list on any page that can be filled, fields or not:
-   * their copy is for the pages whose fields Deadbolt can't write. Nothing
-   * when the vault has none, or can't fill forms.
+   * logins are. Cards and addresses list on any page that can be filled,
+   * fields or not (a card's copy is for the pages whose fields Deadbolt
+   * can't write). Nothing when the vault has none and the page has no
+   * address form, or it can't fill forms.
    */
   async popupState(tabId: number, origin: string, loginForm: boolean): Promise<PopupForms | undefined> {
     if (!this.host.capabilities.includes("forms")) return undefined
     const reply = await this.list(origin).catch(() => null)
-    if (!reply || (!reply.cards.length && !reply.identities.length)) return undefined
     const reports = this.reported(tabId)
+    // An address form with no address saved is said too (the popup's way to add one).
+    const identityFill = reports.some((r) => !r.provider && r.kinds.includes("identity"))
+    if (!reply || (!reply.cards.length && !reply.identities.length && !identityFill)) return undefined
     const cards = reports.filter((r) => r.kinds.includes("card"))
     // A provider's frame is where a fill goes first (see fillFromPopup): say so.
     const into = cards.find((r) => r.provider)?.provider
@@ -428,7 +442,7 @@ export class Forms {
       identities: reply.identities,
       canVerify: reply.canVerify,
       ...(cards.length ? { cardFill: into ? { into } : {} } : {}),
-      ...(reports.some((r) => !r.provider && r.kinds.includes("identity")) ? { identityFill: true } : {}),
+      ...(identityFill ? { identityFill: true } : {}),
       ...(loginForm ? { loginForm: true } : {}),
     }
   }

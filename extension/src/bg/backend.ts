@@ -31,6 +31,8 @@ export interface VaultBackend {
   connect(): Promise<void>
   /** Try again now, e.g. when the popup opens. */
   reconnectNow(): Promise<void>
+  /** Asks again how Deadbolt stands, when what `status` says may be stale. */
+  hello(): Promise<void>
   send<T extends keyof ReplyFor>(body: Extract<RequestBody, { type: T }>, options?: SendOptions): Promise<ReplyFor[T]>
   /** Touch ID, or Deadbolt's window for the passphrase (`unlock-prompt`); hello follows when no `unlocked` push may. */
   unlockPrompt(): Promise<UnlockPromptReply>

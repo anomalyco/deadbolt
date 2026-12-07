@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test"
+import { beforeAll, describe, expect, test } from "bun:test"
 import { fillable, filledByDeadbolt, fillFields, hiddenByStyle, ownValue, renderedParent, setInputValue, trackUserInput, visibleBox } from "../src/content/fill"
 import { ownerOf, type Field } from "../src/content/detect"
 import { tag as digest } from "../src/content/tag"
@@ -7,6 +7,7 @@ import { fillForm, readSubmitted } from "../src/content/formfill"
 import { countryCode, readBirthday, readCardNumber, readExpiry, splitNumber, valueFor } from "../src/content/transform"
 import { cardBrand } from "../src/payments"
 import { fillsWords } from "../src/messages"
+import { installChrome } from "./chrome"
 
 function input(): HTMLInputElement {
   document.body.innerHTML = `<input type="password">`
@@ -670,6 +671,9 @@ describe("form values", () => {
 })
 
 describe("what was submitted, for a save", () => {
+  // Typing is a gesture, and a gesture listener another test file left on the
+  // shared document may send: there must be an extension for it to send to.
+  beforeAll(() => void installChrome())
   /** Types into a field as the user would: a trusted input event after the value. */
   const type = (id: string, value: string) => {
     const el = document.getElementById(id) as HTMLInputElement | HTMLSelectElement

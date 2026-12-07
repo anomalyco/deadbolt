@@ -28,7 +28,9 @@ mod service;
 mod state;
 
 pub use self::extension::extension_dir_ok;
-pub(crate) use self::extension::registered_extension_version;
+pub(crate) use self::extension::{
+    extension_version_in, registered_extension_dirs, registered_extension_version,
+};
 pub use self::install::{Checked, Etags, UpdateArgs, available, run};
 pub use self::notice::notice;
 pub(crate) use self::protocol::build_channel;
