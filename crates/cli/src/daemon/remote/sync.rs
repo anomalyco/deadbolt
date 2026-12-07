@@ -31,7 +31,10 @@ use deadbolt_remote::{
 use deadbolt_client::telemetry::Stage;
 use tracing::{info, warn};
 
-use super::{Daemon, Remote, load, load_anchor, save, save_anchor};
+use super::{
+    Daemon, Remote, TargetKey, ensure_remote_unchanged, load, load_anchor, save, save_anchor,
+    target,
+};
 use crate::config::now;
 use crate::daemon::short_id;
 
@@ -75,15 +78,21 @@ impl Daemon {
     /// Pulls from and pushes to `vault`'s remote, then collects behind its
     /// base checkpoint, and persists the anchor.
     pub(crate) async fn remote_sync(&self, vault: VaultId) -> Result<RemoteReport> {
-        let (saved, mut anchor, me) = self.with(|s| {
+        let lock = self.remote_lock(vault);
+        let _guard = lock.lock().await;
+        let (saved, mut anchor, me, epoch, expected) = self.with(|s| {
             let saved = load(s, &vault)?.ok_or_else(|| {
                 anyhow::anyhow!("no remote for this vault: run `deadbolt remote set`")
             })?;
-            Ok((saved, load_anchor(s, &vault)?, s.id))
+            let expected = target(&vault, &saved);
+            Ok((saved, load_anchor(s, &vault)?, s.id, s.epoch, expected))
         })?;
         let store = Remote::open(&saved.remote)?;
-        let report = self.sync_with(&store, vault, me, &mut anchor).await;
+        let report = self
+            .sync_with_guard(&store, vault, me, &mut anchor, Some((epoch, &expected)))
+            .await;
         self.with(|s| {
+            ensure_remote_unchanged(s, &vault, epoch, &expected)?;
             // Whatever was accepted stays accepted, even when a step failed.
             save_anchor(s, &vault, &anchor)?;
             if report.is_ok()
@@ -97,12 +106,24 @@ impl Daemon {
         report
     }
 
+    #[cfg(test)]
     pub(in crate::daemon) async fn sync_with<S: ObjStore + Sync>(
         &self,
         store: &S,
         vault: VaultId,
         me: DeviceId,
         anchor: &mut SyncAnchor,
+    ) -> Result<RemoteReport> {
+        self.sync_with_guard(store, vault, me, anchor, None).await
+    }
+
+    async fn sync_with_guard<S: ObjStore + Sync>(
+        &self,
+        store: &S,
+        vault: VaultId,
+        me: DeviceId,
+        anchor: &mut SyncAnchor,
+        guard: Option<(u64, &TargetKey)>,
     ) -> Result<RemoteReport> {
         let mut report = RemoteReport {
             vault: vault.to_string(),
@@ -355,7 +376,7 @@ impl Daemon {
                 Ok(withheld(clocks.values(), &index, &anchor.compacted))
             })?);
             let mut gc = Stage::new("daemon.remote.gc");
-            report.collected = self.collect(store, vault, anchor, &index).await?;
+            report.collected = self.collect(store, vault, anchor, &index, guard).await?;
             drop(
                 deadbolt_remote::approve::gc_expired(
                     store,
@@ -529,6 +550,7 @@ impl Daemon {
         vault: VaultId,
         anchor: &mut SyncAnchor,
         index: &deadbolt_remote::RemoteIndex,
+        guard: Option<(u64, &TargetKey)>,
     ) -> Result<usize> {
         let now_ms = now().saturating_mul(1000);
         let packs = store.list(&area_prefix(&vault, Area::Pack), None).await?;
@@ -604,7 +626,12 @@ impl Daemon {
         }
         // And persist it before the first delete: a crash mid-GC must never
         // leave an anchor that still calls the collected frames a rollback.
-        self.with(|s| save_anchor(s, &vault, anchor))?;
+        self.with(|s| {
+            if let Some((epoch, expected)) = guard {
+                ensure_remote_unchanged(s, &vault, epoch, expected)?;
+            }
+            save_anchor(s, &vault, anchor)
+        })?;
         for name in &names {
             store.delete(name).await?;
         }

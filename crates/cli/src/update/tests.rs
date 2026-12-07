@@ -1221,3 +1221,52 @@ fn takes_npm_from_the_release_once_it_lists_it() {
         Decision::None("distribution_pending")
     );
 }
+
+#[test]
+fn verify_cli_signatures_rejects_unsigned_deadbolt_ui() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let cli = dir.path().join("deadbolt");
+    let enclave = dir.path().join("deadbolt-enclave");
+    let ui = dir.path().join("deadbolt-ui");
+    std::fs::write(&cli, "cli").unwrap();
+    std::fs::write(&enclave, "enclave").unwrap();
+    std::fs::write(&ui, "ui").unwrap();
+
+    // Fake codesign that accepts cli + enclave requirements, and only accepts
+    // deadbolt-ui when the file holds "signed-ui" under anomaly.deadbolt.
+    let tool = dir.path().join("fake-codesign.sh");
+    std::fs::write(
+        &tool,
+        r#"#!/bin/sh
+req=''
+for arg in "$@"; do
+  case "$arg" in -R=*) req="${arg#-R=}" ;; esac
+done
+file=""
+for arg in "$@"; do
+  file="$arg"
+done
+base="$(basename "$file")"
+case "$base" in
+  deadbolt) printf '%s' "$req" | grep -q 'identifier "anomaly.deadbolt.cli"' ;;
+  deadbolt-enclave) printf '%s' "$req" | grep -q 'identifier "anomaly.deadbolt.enclave"' ;;
+  deadbolt-ui) printf '%s' "$req" | grep -q 'identifier "anomaly.deadbolt"' && [ "$(cat "$file")" = "signed-ui" ] ;;
+  *) exit 1 ;;
+esac
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let tool_str = tool.to_str().unwrap();
+
+    verify_cli_signatures(tool_str, &cli, Some(&enclave), None).unwrap();
+    let err = verify_cli_signatures(tool_str, &cli, Some(&enclave), Some(&ui))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("deadbolt-ui"), "{err}");
+
+    std::fs::write(&ui, "signed-ui").unwrap();
+    verify_cli_signatures(tool_str, &cli, Some(&enclave), Some(&ui)).unwrap();
+}

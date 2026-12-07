@@ -160,6 +160,45 @@ fn may_decide_ask_blocks_browser_host_and_autofill() {
 }
 
 #[test]
+fn unverified_ask_decider_must_be_canonical_sibling_deadbolt_ui() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin_dir = dir.path().join("bin");
+    let other_dir = dir.path().join("other");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    std::fs::create_dir_all(&other_dir).unwrap();
+
+    let own_exe = bin_dir.join("deadbolt");
+    let sibling_ui = bin_dir.join("deadbolt-ui");
+    let spoof_ui = other_dir.join("deadbolt-ui");
+    let spoof_cap = other_dir.join("Deadbolt");
+    let link_to_sibling = other_dir.join("alias-ui");
+    let link_to_spoof = bin_dir.join("other-link");
+
+    std::fs::write(&own_exe, "cli").unwrap();
+    // Missing sibling deadbolt-ui fails closed.
+    assert!(!is_sibling_ui_exe_of(spoof_ui.to_str().unwrap(), &own_exe));
+
+    std::fs::write(&sibling_ui, "ui").unwrap();
+    std::fs::write(&spoof_ui, "evil").unwrap();
+    std::fs::write(&spoof_cap, "evil").unwrap();
+    std::os::unix::fs::symlink(&sibling_ui, &link_to_sibling).unwrap();
+    std::os::unix::fs::symlink(&spoof_ui, &link_to_spoof).unwrap();
+
+    assert!(is_sibling_ui_exe_of(sibling_ui.to_str().unwrap(), &own_exe));
+    assert!(is_sibling_ui_exe_of(
+        link_to_sibling.to_str().unwrap(),
+        &own_exe
+    ));
+    assert!(!is_sibling_ui_exe_of(spoof_ui.to_str().unwrap(), &own_exe));
+    assert!(!is_sibling_ui_exe_of(spoof_cap.to_str().unwrap(), &own_exe));
+    assert!(!is_sibling_ui_exe_of(
+        link_to_spoof.to_str().unwrap(),
+        &own_exe
+    ));
+    assert!(!is_sibling_ui_exe_of(own_exe.to_str().unwrap(), &own_exe));
+}
+
+#[test]
 fn caller_display_walks_past_deadbolt_and_wrapper_shells() {
     use crate::protocol::Ancestor;
     let mut caller = CallerInfo::unverified("deadbolt");

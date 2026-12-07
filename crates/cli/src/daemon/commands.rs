@@ -319,19 +319,49 @@ impl Daemon {
                 ssh_private,
                 files,
                 deleted,
-            } => Ok(Reply::Item {
-                item: self.with(|s| {
-                    items::get(
+            } => {
+                // Pin the resolved (vault, item) in one lock acquisition so a
+                // non-SSH lookup returns directly without re-resolving and an
+                // SSH export refuses any identity drift while Touch ID is up.
+                let needs_confirm = ssh_private && self.asks_before_ssh_export(ctx.caller);
+                let (vault_id, initial) = self.with(|s| {
+                    let vault_id = s.resolve(vault.as_deref())?;
+                    let item = items::get(
                         s,
                         vault.as_deref(),
                         &query,
                         otp,
-                        ssh_private,
+                        ssh_private && !needs_confirm,
                         &files,
                         deleted,
-                    )
-                })?,
-            }),
+                    )?;
+                    Ok((vault_id, item))
+                })?;
+                if !needs_confirm || initial.kind != "ssh" {
+                    return Ok(Reply::Item { item: initial });
+                }
+                self.confirm_ssh_export(ctx.caller, ctx.conv, &initial.label)
+                    .await?;
+                let item = self.with(|s| {
+                    let fresh_vault = s.resolve(vault.as_deref())?;
+                    if fresh_vault != vault_id {
+                        return Err(super::fail(
+                            ErrorCode::Cancelled,
+                            "an item changed while waiting for Touch ID; try again",
+                        ));
+                    }
+                    let fresh =
+                        items::get(s, vault.as_deref(), &query, otp, true, &files, deleted)?;
+                    if fresh.id != initial.id {
+                        return Err(super::fail(
+                            ErrorCode::Cancelled,
+                            "an item changed while waiting for Touch ID; try again",
+                        ));
+                    }
+                    Ok(fresh)
+                })?;
+                Ok(Reply::Item { item })
+            }
             Command::ItemCode { vault, query } => Ok(Reply::Code {
                 code: self.with(|s| {
                     items::code(s, vault.as_deref(), &query, crate::config::wall_clock())

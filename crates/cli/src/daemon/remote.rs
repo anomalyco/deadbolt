@@ -65,11 +65,10 @@ pub(super) fn save_anchor(s: &Session, vault: &VaultId, anchor: &SyncAnchor) -> 
     s.store().meta_set(&meta(vault, "anchor"), &anchor.encode())
 }
 
+pub(super) type TargetKey = (String, String, Option<String>, Option<String>, String, bool);
+
 /// Which store `saved` names (credentials aside).
-fn target(
-    vault: &VaultId,
-    saved: &Saved,
-) -> (String, String, Option<String>, Option<String>, String, bool) {
+pub(super) fn target(vault: &VaultId, saved: &Saved) -> TargetKey {
     let i = info(vault, saved, &SyncAnchor::default());
     let path_style = matches!(
         &saved.remote,
@@ -79,6 +78,25 @@ fn target(
         }
     );
     (i.kind, i.url, i.bucket, i.region, i.prefix, path_style)
+}
+
+/// Verifies that the active session epoch and stored remote target for `vault`
+/// still match what a sync started with, before persisting `SyncAnchor` or
+/// `last_sync`.
+pub(super) fn ensure_remote_unchanged(
+    s: &Session,
+    vault: &VaultId,
+    epoch: u64,
+    expected: &TargetKey,
+) -> Result<()> {
+    if s.epoch != epoch {
+        bail!("session changed during remote sync; anchor not saved");
+    }
+    let current = load(s, vault)?.map(|saved| target(vault, &saved));
+    if current.as_ref() != Some(expected) {
+        bail!("remote configuration changed during sync; anchor not saved");
+    }
+    Ok(())
 }
 
 /// What `remote show` says: where, never the secrets.
@@ -138,8 +156,13 @@ impl Daemon {
             Command::RemoteSet { vault, remote } => {
                 // Refuse a config no request could be made with, before storing it.
                 Remote::open(&remote)?;
+                let id = self.with(|s| s.resolve(vault.as_deref()))?;
+                let lock = self.remote_lock(id);
+                let _guard = lock.lock().await;
                 self.with(|s| {
-                    let id = s.resolve(vault.as_deref())?;
+                    if s.resolve(vault.as_deref())? != id {
+                        bail!("vault changed while waiting for remote sync; try again");
+                    }
                     let before = load(s, &id)?.map(|old| target(&id, &old));
                     let saved = Saved {
                         remote,
@@ -163,12 +186,19 @@ impl Daemon {
                 let remote = load(s, &id)?.map(|saved| info(&id, &saved, &anchor));
                 Ok(Reply::Remote { remote })
             }),
-            Command::RemoteRemove { vault } => self.with(|s| {
-                let id = s.resolve(vault.as_deref())?;
-                save(s, &id, None)?;
-                save_anchor(s, &id, &SyncAnchor::default())?;
-                Ok(Reply::Remote { remote: None })
-            }),
+            Command::RemoteRemove { vault } => {
+                let id = self.with(|s| s.resolve(vault.as_deref()))?;
+                let lock = self.remote_lock(id);
+                let _guard = lock.lock().await;
+                self.with(|s| {
+                    if s.resolve(vault.as_deref())? != id {
+                        bail!("vault changed while waiting for remote sync; try again");
+                    }
+                    save(s, &id, None)?;
+                    save_anchor(s, &id, &SyncAnchor::default())?;
+                    Ok(Reply::Remote { remote: None })
+                })
+            }
             Command::RemoteSync { vault } => {
                 let id = self.with(|s| s.resolve(vault.as_deref()))?;
                 let report = self.remote_sync(id).await?;

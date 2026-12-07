@@ -966,3 +966,53 @@ async fn poisoned_checkpoint(phantom: bool) {
     })
     .unwrap();
 }
+
+#[tokio::test]
+async fn ensure_remote_unchanged_rejects_epoch_and_target_drift() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = device(dir.path(), 77).await;
+    let vault = d.with(|s| s.create_vault("personal")).unwrap();
+    d.remote_command(Command::RemoteSet {
+        vault: None,
+        remote: webdav("drift-a"),
+    })
+    .await
+    .unwrap();
+    let (epoch, expected) = d
+        .with(|s| {
+            let saved = super::load(s, &vault)?.unwrap();
+            Ok((s.epoch, super::target(&vault, &saved)))
+        })
+        .unwrap();
+
+    // Matches initial epoch and target.
+    d.with(|s| super::ensure_remote_unchanged(s, &vault, epoch, &expected))
+        .unwrap();
+    // Stale session epoch is rejected.
+    assert!(
+        d.with(|s| super::ensure_remote_unchanged(s, &vault, epoch + 1, &expected))
+            .is_err()
+    );
+    // Switched remote target is rejected.
+    d.remote_command(Command::RemoteSet {
+        vault: None,
+        remote: webdav("drift-b"),
+    })
+    .await
+    .unwrap();
+    assert!(
+        d.with(|s| super::ensure_remote_unchanged(s, &vault, epoch, &expected))
+            .is_err()
+    );
+    // Removed remote is rejected.
+    let new_expected = d
+        .with(|s| Ok(super::target(&vault, &super::load(s, &vault)?.unwrap())))
+        .unwrap();
+    d.remote_command(Command::RemoteRemove { vault: None })
+        .await
+        .unwrap();
+    assert!(
+        d.with(|s| super::ensure_remote_unchanged(s, &vault, epoch, &new_expected))
+            .is_err()
+    );
+}
