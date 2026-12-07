@@ -211,6 +211,125 @@ final class DeadboltIOSTests: XCTestCase {
         XCTAssertFalse(VaultName.isValid(""))
     }
 
+    // MARK: Hardening (isolation, backup exclusion, Keychain migration, scrubbing)
+
+    func testProtectDirectoryRecursivelyExcludesFilesFromBackupAndSkipsSymlinks() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        let nested = root.appending(path: "v/abc", directoryHint: .isDirectory)
+        let outside = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+        let file = nested.appending(path: "gen-1.pack")
+        try Data("pack".utf8).write(to: file)
+        try Data("outside".utf8).write(to: outside)
+        let link = root.appending(path: "escape")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: outside)
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: outside)
+        }
+
+        AppGroup.protectDirectoryRecursively(at: root)
+
+        XCTAssertEqual(try root.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
+        XCTAssertEqual(try nested.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
+        XCTAssertEqual(try file.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
+        XCTAssertNotEqual(try outside.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
+    }
+
+    func testKeychainBiometricMigrationIsCrashSafeAndIdempotent() throws {
+        struct Boom: Error {}
+
+        // Same group (unsigned Simulator): never deletes shared item.
+        var deleted = false
+        XCTAssertFalse(try KeychainStore.migrateBiometricKey(
+            hasDistinctGroups: false,
+            privateExists: { true },
+            sharedExists: { true },
+            readShared: { Data([1, 2, 3]) },
+            savePrivate: { _ in },
+            deleteShared: { deleted = true }
+        ))
+        XCTAssertFalse(deleted)
+
+        // Save failure leaves shared item intact.
+        var sharedPresent = true
+        var privateData: Data?
+        XCTAssertThrowsError(try KeychainStore.migrateBiometricKey(
+            hasDistinctGroups: true,
+            privateExists: { privateData != nil },
+            sharedExists: { sharedPresent },
+            readShared: { Data([9, 8, 7]) },
+            savePrivate: { _ in throw Boom() },
+            deleteShared: { sharedPresent = false }
+        ))
+        XCTAssertTrue(sharedPresent)
+        XCTAssertNil(privateData)
+
+        // Verification failure (save returned, private still absent) keeps shared item.
+        XCTAssertFalse(try KeychainStore.migrateBiometricKey(
+            hasDistinctGroups: true,
+            privateExists: { false },
+            sharedExists: { sharedPresent },
+            readShared: { Data([9, 8, 7]) },
+            savePrivate: { _ in },
+            deleteShared: { sharedPresent = false }
+        ))
+        XCTAssertTrue(sharedPresent)
+
+        // Happy path copies, verifies, and deletes shared.
+        XCTAssertTrue(try KeychainStore.migrateBiometricKey(
+            hasDistinctGroups: true,
+            privateExists: { privateData != nil },
+            sharedExists: { sharedPresent },
+            readShared: { Data([9, 8, 7]) },
+            savePrivate: { privateData = $0 },
+            deleteShared: { sharedPresent = false }
+        ))
+        XCTAssertEqual(privateData, Data([9, 8, 7]))
+        XCTAssertFalse(sharedPresent)
+
+        // Crash resume (both exist): deletes stale shared copy without reading.
+        sharedPresent = true
+        var readCalled = false
+        XCTAssertTrue(try KeychainStore.migrateBiometricKey(
+            hasDistinctGroups: true,
+            privateExists: { true },
+            sharedExists: { sharedPresent },
+            readShared: { readCalled = true; return nil },
+            savePrivate: { _ in XCTFail("must not overwrite private copy") },
+            deleteShared: { sharedPresent = false }
+        ))
+        XCTAssertFalse(readCalled)
+        XCTAssertFalse(sharedPresent)
+
+        // Second run: no-op.
+        XCTAssertFalse(try KeychainStore.migrateBiometricKey(
+            hasDistinctGroups: true,
+            privateExists: { true },
+            sharedExists: { sharedPresent },
+            readShared: { nil },
+            savePrivate: { _ in },
+            deleteShared: { XCTFail("nothing to delete") }
+        ))
+    }
+
+    func testScrubbedDataClearsBytes() {
+        let box = ScrubbedData(Data([0xAA, 0xBB, 0xCC, 0xDD]))
+        XCTAssertEqual(box.bytes.count, 4)
+        box.scrub()
+        XCTAssertTrue(box.bytes.isEmpty)
+    }
+
+    @MainActor
+    func testReportSuppressesLockedError() throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let model = AppModel(dataDir: dir)
+        model.report(MobileError.Locked)
+        XCTAssertNil(model.alert)
+    }
+
     // MARK: Helpers
 
     private func identity(

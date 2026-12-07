@@ -41,6 +41,18 @@ pub fn mobile_is_initialized(data_dir: String) -> bool {
     store::is_initialized(Path::new(&data_dir))
 }
 
+/// Crash-safe, idempotent migration moving `device/` and private vault logs
+/// (`members.log`, `wal-*.log`, `local-*.sealed`, `blob/`) from `shared_dir`
+/// into `private_dir` while leaving `vaults.json`, `v/<id>/gen-<n>.pack`, and
+/// `v/<id>/outbox/` intact in `shared_dir`.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn mobile_migrate_to_split(
+    private_dir: String,
+    shared_dir: String,
+) -> Result<bool, MobileError> {
+    store::migrate_to_split(Path::new(&private_dir), Path::new(&shared_dir))
+}
+
 /// Returns the opaque token enrolled alongside `biometric.slot` while locked,
 /// or `None` if Face ID quick unlock is not enrolled.
 #[cfg_attr(feature = "ffi", uniffi::export)]

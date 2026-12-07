@@ -405,14 +405,16 @@ struct PairingView: View {
                 let joined = try await model.run {
                     try $0.acceptQrInvite(qrPayload: payload, selectedVaultIds: ids, nowUnix: 0)
                 }
+                guard attempt == mine, !Task.isCancelled, model.phase == .unlocked else { return }
                 // List the new vaults before leaving, so nothing swaps under the sheet.
                 await model.vaultsAdded(joined)
+                guard attempt == mine, !Task.isCancelled, model.phase == .unlocked else { return }
                 model.show(PairingSummary.added(joined))
                 close()
             } catch MobileError.Locked {
                 reset()
             } catch {
-                guard attempt == mine else { return }
+                guard attempt == mine, !Task.isCancelled else { return }
                 let failure = PairingIssue(error, localNetwork: localNetwork)
                 if !failure.retryable {
                     // Refused for good (declined, conflict, expired): drop the

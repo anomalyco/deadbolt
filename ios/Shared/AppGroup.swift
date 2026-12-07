@@ -1,8 +1,15 @@
 import Foundation
 
-/// The App Group container Deadbolt.app and DeadboltAutoFill.appex share:
-/// the Rust data directory and a secret-free `vaults.json` manifest telling
-/// the extension which vault packs exist.
+/// Deadbolt's on-disk containers:
+/// - `privateDataDirectory()`: `Deadbolt.app`'s private
+///   `Application Support/deadbolt` holding `device/` (`local-*.sealed`,
+///   `biometric-*.slot`) and full vault logs (`members.log`, `wal-*.log`,
+///   `local-*.sealed`). Never accessible to `DeadboltAutoFill.appex`.
+/// - `dataDirectory()`: the shared App Group `<container>/deadbolt` holding
+///   ONLY `vaults.json`, `v/<id>/gen-<n>.pack`, and `v/<id>/outbox/`.
+///
+/// Both directories are created with `FileProtectionType.complete` and
+/// `isExcludedFromBackup = true`.
 enum AppGroup {
     static let identifier = infoString("AppGroupIdentifier") ?? "group.anomaly.deadbolt.ios"
 
@@ -16,11 +23,21 @@ enum AppGroup {
         }
     }
 
-    /// `<container>/deadbolt`: the `dataDir` every `mobile*` call takes.
+    /// `Deadbolt.app`-private `Application Support/deadbolt`.
+    static func privateDataDirectory(fileManager: FileManager = .default) throws -> URL {
+        let support = try fileManager.url(
+            for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
+        )
+        let dir = support.appending(path: "deadbolt", directoryHint: .isDirectory)
+        try createProtectedDirectory(at: dir, fileManager: fileManager)
+        return dir
+    }
+
+    /// `<container>/deadbolt`: shared App Group directory holding `vaults.json`,
+    /// `v/<id>/gen-<n>.pack`, and `v/<id>/outbox/`.
     static func dataDirectory(fileManager: FileManager = .default) throws -> URL {
-        let root = try containerURL(fileManager: fileManager)
-        let dir = root.appending(path: "deadbolt", directoryHint: .isDirectory)
-        try fileManager.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dir = try sharedRootDirectory(fileManager: fileManager)
+        try createProtectedDirectory(at: dir, fileManager: fileManager)
         return dir
     }
 
@@ -32,14 +49,52 @@ enum AppGroup {
         dataDir.appending(path: "vaults.json")
     }
 
-    private static func containerURL(fileManager: FileManager) throws -> URL {
+    /// Applies `NSFileProtectionComplete` and `isExcludedFromBackup = true` to a
+    /// single non-symlink file or directory.
+    static func protectItem(at url: URL, fileManager: FileManager = .default) {
+        let resourceValues = try? url.resourceValues(forKeys: [.isSymbolicLinkKey])
+        if resourceValues?.isSymbolicLink == true { return }
+        let path = url.path(percentEncoded: false)
+        try? fileManager.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: path)
+        var mutable = url
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? mutable.setResourceValues(values)
+    }
+
+    /// Recursively applies `NSFileProtectionComplete` and
+    /// `isExcludedFromBackup = true` to `dir` and every non-symlink entry inside.
+    static func protectDirectoryRecursively(at dir: URL, fileManager: FileManager = .default) {
+        guard fileManager.fileExists(atPath: dir.path(percentEncoded: false)) else { return }
+        protectItem(at: dir, fileManager: fileManager)
+        guard let enumerator = fileManager.enumerator(
+            at: dir, includingPropertiesForKeys: [.isSymbolicLinkKey], options: []
+        ) else { return }
+        for case let item as URL in enumerator {
+            protectItem(at: item, fileManager: fileManager)
+        }
+    }
+
+    private static func createProtectedDirectory(at dir: URL, fileManager: FileManager) throws {
+        try fileManager.createDirectory(
+            at: dir,
+            withIntermediateDirectories: true,
+            attributes: [.protectionKey: FileProtectionType.complete]
+        )
+        protectItem(at: dir, fileManager: fileManager)
+    }
+
+    private static func sharedRootDirectory(fileManager: FileManager) throws -> URL {
         if let url = fileManager.containerURL(forSecurityApplicationGroupIdentifier: identifier) {
-            return url
+            return url.appending(path: "deadbolt", directoryHint: .isDirectory)
         }
         #if targetEnvironment(simulator)
         // An unsigned Simulator build has no App Group: keep the app usable
-        // on its own (AutoFill then sees nothing, which is the honest result).
-        return try fileManager.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+        // on its own while keeping private and shared directories distinct.
+        let support = try fileManager.url(
+            for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
+        )
+        return support.appending(path: "deadbolt-shared", directoryHint: .isDirectory)
         #else
         throw Failure.containerUnavailable(identifier)
         #endif
@@ -82,6 +137,7 @@ struct VaultManifest: Codable, Equatable, Sendable {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .prettyPrinted]
         try encoder.encode(self).write(to: url, options: [.atomic, .completeFileProtection])
+        AppGroup.protectItem(at: url)
     }
 
     /// Inserts or replaces one vault's entry, keeping the list sorted by name.

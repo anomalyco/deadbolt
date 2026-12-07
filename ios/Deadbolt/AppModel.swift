@@ -76,6 +76,7 @@ final class AppModel {
 
     private(set) var session: MobileSession?
     private let dataDir: URL?
+    private let sharedDir: URL?
     private var pollTask: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?
     /// What the next AutoFill refresh covers: these vaults, or nil for all.
@@ -105,10 +106,16 @@ final class AppModel {
     @ObservationIgnored nonisolated(unsafe) private var observers: [NSObjectProtocol] = []
 
     init(
-        dataDir: URL? = nil, preferences: SecurityPreferences = .standard,
+        dataDir: URL? = nil, sharedDir: URL? = nil, preferences: SecurityPreferences = .standard,
         clock: @escaping @Sendable () -> TimeInterval? = AutoLock.now
     ) {
-        self.dataDir = dataDir ?? (try? AppGroup.dataDirectory())
+        if let dataDir {
+            self.dataDir = dataDir
+            self.sharedDir = sharedDir ?? dataDir
+        } else {
+            self.dataDir = try? AppGroup.privateDataDirectory()
+            self.sharedDir = sharedDir ?? (try? AppGroup.dataDirectory())
+        }
         self.preferences = preferences
         self.clock = clock
         autoLock = preferences.autoLock
@@ -122,24 +129,41 @@ final class AppModel {
     }
 
     var dataPath: String { dataDir?.path(percentEncoded: false) ?? "" }
+    var sharedPath: String { sharedDir?.path(percentEncoded: false) ?? "" }
 
     var selectedVault: MobileVaultInfo? {
         vaults.first { $0.id == selectedVaultId } ?? vaults.first { $0.isDefault } ?? vaults.first
     }
 
     private func start() {
-        guard dataDir != nil else {
+        guard let dataDir, let sharedDir else {
             phase = .welcome
             alert = AppGroup.Failure.containerUnavailable(AppGroup.identifier).description
             return
         }
+        var migrationFailed = false
+        if dataPath != sharedPath {
+            do {
+                _ = try mobileMigrateToSplit(privateDir: dataPath, sharedDir: sharedPath)
+            } catch {
+                migrationFailed = true
+                alert = ErrorText.describe(error)
+            }
+        }
+        AppGroup.protectDirectoryRecursively(at: dataDir)
+        if sharedDir.standardizedFileURL != dataDir.standardizedFileURL {
+            AppGroup.protectDirectoryRecursively(at: sharedDir)
+        }
+        KeychainStore.migrateBiometricKeyOnLaunch()
         refreshBiometricState()
-        phase = mobileIsInitialized(dataDir: dataPath) ? .locked : .welcome
+        let initialized = mobileIsInitialized(dataDir: dataPath)
+            || (migrationFailed && mobileIsInitialized(dataDir: sharedPath))
+        phase = initialized ? .locked : .welcome
     }
 
     private func refreshBiometricState() {
         let token = (try? mobileBiometricToken(dataDir: dataPath)) ?? nil
-        biometricEnrolled = token != nil && KeychainStore.exists(account: KeychainStore.Account.biometricKey)
+        biometricEnrolled = token != nil && KeychainStore.biometricKeyExists()
     }
 
     // MARK: - Running FFI calls
@@ -179,10 +203,13 @@ final class AppModel {
     /// that prompt still finishes setup, on the passphrase alone.
     func createDevice(passphrase: String, deviceName: String, enableFaceID: Bool? = nil) async -> Bool {
         let dir = dataPath
+        let shared = sharedPath
         let epoch = lockEpoch
         do {
             let session = try await Self.background {
-                try MobileSession.setup(dataDir: dir, passphrase: passphrase, deviceName: deviceName)
+                try MobileSession.setupSplit(
+                    privateDir: dir, sharedDir: shared, passphrase: passphrase, deviceName: deviceName
+                )
             }
             if let enableFaceID { preferences.faceIDOptedOut = !enableFaceID }
             await didUnlock(session, epoch: epoch, enrollFaceID: enableFaceID == true)
@@ -199,10 +226,13 @@ final class AppModel {
     /// when it wasn't shown. Unchecking it opts out of the offer.
     func unlock(passphrase: String, offerFaceID: Bool? = nil) async -> Bool {
         let dir = dataPath
+        let shared = sharedPath
         let epoch = lockEpoch
         do {
             let session = try await Self.background {
-                try MobileSession.unlockPassphrase(dataDir: dir, passphrase: passphrase)
+                try MobileSession.unlockPassphraseSplit(
+                    privateDir: dir, sharedDir: shared, passphrase: passphrase
+                )
             }
             if offerFaceID == false { preferences.faceIDOptedOut = true }
             return await didUnlock(session, epoch: epoch, enrollFaceID: offerFaceID == true)
@@ -215,14 +245,22 @@ final class AppModel {
     func unlockWithFaceID() async {
         guard biometricEnrolled else { return }
         let dir = dataPath
+        let shared = sharedPath
         let epoch = lockEpoch
         let changed = "\(Biometrics.label) changed on this iPhone. Unlock with your passphrase to turn \(Biometrics.label) back on."
         do {
             let context = try await Biometrics.verify(reason: "Unlock your vaults")
-            guard let key = try KeychainStore.read(account: KeychainStore.Account.biometricKey, context: context) else {
+            guard let rawKey = try KeychainStore.readBiometricKeyMigrating(context: context) else {
                 throw MobileError.InvalidBiometric
             }
-            let session = try await Self.background { try MobileSession.unlockBiometric(dataDir: dir, wrappingKey: key) }
+            let keyBox = ScrubbedData(rawKey)
+            defer { keyBox.scrub() }
+            let session = try await Self.background {
+                defer { keyBox.scrub() }
+                return try MobileSession.unlockBiometricSplit(
+                    privateDir: dir, sharedDir: shared, wrappingKey: keyBox.bytes
+                )
+            }
             await didUnlock(session, epoch: epoch)
         } catch Biometrics.Failure.cancelled, Biometrics.Failure.interrupted {
             return
@@ -237,7 +275,7 @@ final class AppModel {
 
     private func forgetFaceID(reason: String) {
         _ = try? mobileClearBiometric(dataDir: dataPath)
-        try? KeychainStore.delete(account: KeychainStore.Account.biometricKey)
+        try? KeychainStore.deleteBiometricKey()
         biometricEnrolled = false
         alert = reason
     }
@@ -251,11 +289,29 @@ final class AppModel {
             if enabled {
                 let context = try await Biometrics.verify(reason: "Turn on \(Biometrics.label) unlock")
                 let token = context.evaluatedPolicyDomainState ?? Data()
-                let enrolled = try await run { try $0.enrollBiometric(token: token) }
-                try KeychainStore.save(enrolled.wrappingKey, account: KeychainStore.Account.biometricKey)
+                var enrolled = try await run { try $0.enrollBiometric(token: token) }
+                defer {
+                    if !enrolled.wrappingKey.isEmpty {
+                        enrolled.wrappingKey.resetBytes(in: 0..<enrolled.wrappingKey.count)
+                    }
+                }
+                do {
+                    try KeychainStore.save(
+                        enrolled.wrappingKey,
+                        account: KeychainStore.Account.biometricKey,
+                        scope: .appPrivate
+                    )
+                } catch {
+                    let slotId = enrolled.slotId
+                    _ = try? await run { try $0.rollbackBiometric(slotId: slotId) }
+                    throw error
+                }
+                let slotId = enrolled.slotId
+                _ = try? await run { try $0.commitBiometric(slotId: slotId) }
+                KeychainStore.deleteLegacySharedBiometricKey()
             } else {
                 _ = try await run { try $0.clearBiometric() }
-                try KeychainStore.delete(account: KeychainStore.Account.biometricKey)
+                try KeychainStore.deleteBiometricKey()
             }
             preferences.faceIDOptedOut = !enabled
             return .done
@@ -437,13 +493,18 @@ final class AppModel {
     // MARK: - Vaults
 
     func reloadVaults() async {
+        let current = session
+        guard current != nil else { return }
         do {
             let list = try await run { try $0.listVaults() }
+            guard self.session === current else { return }
             vaults = list
             vaultsLoaded = true
             if selectedVaultId == nil || !list.contains(where: { $0.id == selectedVaultId }) {
                 selectedVaultId = (list.first { $0.isDefault } ?? list.first)?.id
             }
+        } catch MobileError.Locked {
+            return
         } catch {
             report(error)
         }
@@ -603,21 +664,30 @@ final class AppModel {
     /// outbox, repacks each vault (or just `only`), stores fresh bundles in
     /// the Keychain and republishes AutoFill identities if they changed.
     func syncNow(remote: Bool = true, quiet: Bool = false, only: Set<String>? = nil) async {
-        guard let session, let dataDir, !isSyncing else { return }
+        guard let session, let sharedDir, !isSyncing else { return }
         isSyncing = true
         defer { isSyncing = false }
         let vaults = self.vaults
+        let privateDir = self.dataDir
         do {
             let outcome = try await Self.background {
-                try AutoFillPublisher.refresh(
-                    session: session, vaults: vaults, dataDir: dataDir, syncRemote: remote, only: only
+                let result = try AutoFillPublisher.refresh(
+                    session: session, vaults: vaults, dataDir: sharedDir, syncRemote: remote, only: only
                 )
+                if let privateDir, privateDir.standardizedFileURL != sharedDir.standardizedFileURL {
+                    AppGroup.protectDirectoryRecursively(at: privateDir)
+                }
+                return result
             }
             // Locked (or relocked) while the refresh ran: publish nothing.
             guard self.session === session else { return }
             if outcome.complete { try? await CredentialStoreSync.publish(outcome.records) }
             syncStatus = outcome.status
-            if outcome.status.drained > 0 { revision += 1 }
+            if outcome.status.pulled > 0 {
+                await reloadVaults()
+                guard self.session === session else { return }
+            }
+            if outcome.status.drained > 0 || outcome.status.pulled > 0 { revision += 1 }
             if !quiet { show(outcome.complete ? "Synced" : "Synced with problems") }
         } catch MobileError.Locked {
             return
@@ -643,6 +713,7 @@ final class AppModel {
     }
 
     func report(_ error: Error) {
+        if case MobileError.Locked = error { return }
         if case Biometrics.Failure.cancelled = error { return }
         if case Biometrics.Failure.interrupted = error { return }
         alert = ErrorText.describe(error)

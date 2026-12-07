@@ -79,13 +79,17 @@ targets:
             CFBundleURLSchemes: [dbjoin1]
         AppGroupIdentifier: group.anomaly.deadbolt.ios
         KeychainAccessGroupSuffix: anomaly.deadbolt.ios.shared
+        PrivateKeychainAccessGroupSuffix: anomaly.deadbolt.ios
         AppIdentifierPrefix: $(AppIdentifierPrefix)
     entitlements:
       path: Deadbolt/Deadbolt.entitlements
       properties:
         com.apple.security.application-groups: [group.anomaly.deadbolt.ios]
-        keychain-access-groups: [$(AppIdentifierPrefix)anomaly.deadbolt.ios.shared]
+        keychain-access-groups:
+          - $(AppIdentifierPrefix)anomaly.deadbolt.ios
+          - $(AppIdentifierPrefix)anomaly.deadbolt.ios.shared
         com.apple.developer.authentication-services.autofill-credential-provider: true
+        com.apple.developer.default-data-protection: NSFileProtectionComplete
 
   DeadboltAutoFill:
     type: app-extension
@@ -130,6 +134,7 @@ targets:
         com.apple.security.application-groups: [group.anomaly.deadbolt.ios]
         keychain-access-groups: [$(AppIdentifierPrefix)anomaly.deadbolt.ios.shared]
         com.apple.developer.authentication-services.autofill-credential-provider: true
+        com.apple.developer.default-data-protection: NSFileProtectionComplete
 
   DeadboltTests:
     type: bundle.unit-test

@@ -85,26 +85,54 @@ final class AutoFillModel {
             let dataDir = try AppGroup.dataDirectory()
             let manifest = try VaultManifest.load(from: AppGroup.manifestURL(in: dataDir))
             let now = UInt64(Date().timeIntervalSince1970)
-            var bundles: [(VaultManifest.Entry, Data)] = []
+            var opened: [(VaultManifest.Entry, ViewerHandle)] = []
             var expired = false
+            var firstError: Error?
             for entry in manifest.vaults {
-                guard let bundle = try KeychainStore.read(account: KeychainStore.Account.viewerBundle(entry.id), context: context) else {
+                let rawBundle: Data
+                do {
+                    guard let read = try KeychainStore.read(
+                        account: KeychainStore.Account.viewerBundle(entry.id),
+                        scope: .shared,
+                        context: context
+                    ) else {
+                        continue
+                    }
+                    rawBundle = read
+                } catch {
+                    if firstError == nil { firstError = error }
                     continue
                 }
-                if viewerBundleUsable(bundle: bundle, nowUnix: now) { bundles.append((entry, bundle)) } else { expired = true }
-            }
-            let opened = try await Task.detached(priority: .userInitiated) {
-                try bundles.map { entry, bundle in
-                    (entry, try ViewerHandle.open(vaultDir: entry.directory(in: dataDir).path(percentEncoded: false), bundle: bundle, nowUnix: now))
+                let bundleBox = ScrubbedData(rawBundle)
+                defer { bundleBox.scrub() }
+                guard viewerBundleUsable(bundle: bundleBox.bytes, nowUnix: now) else {
+                    expired = true
+                    continue
                 }
-            }.value
+                let vaultPath = entry.directory(in: dataDir).path(percentEncoded: false)
+                do {
+                    let handle = try await Task.detached(priority: .userInitiated) {
+                        defer { bundleBox.scrub() }
+                        return try ViewerHandle.open(vaultDir: vaultPath, bundle: bundleBox.bytes, nowUnix: now)
+                    }.value
+                    opened.append((entry, handle))
+                } catch ViewerError.Expired {
+                    expired = true
+                } catch {
+                    if firstError == nil { firstError = error }
+                }
+            }
             vaults = opened.map(\.0)
             handles = Dictionary(uniqueKeysWithValues: opened.map { ($0.0.id, $0.1) })
             registrationVaultId = (vaults.first { $0.isDefault } ?? vaults.first)?.id
             guard !handles.isEmpty else {
-                phase = .unavailable(expired
-                    ? "AutoFill's keys expired. Open Deadbolt once to renew them."
-                    : "No vaults yet. Open Deadbolt to add one.")
+                if let firstError {
+                    phase = .unavailable(Self.describe(firstError))
+                } else {
+                    phase = .unavailable(expired
+                        ? "AutoFill's keys expired. Open Deadbolt once to renew them."
+                        : "No vaults yet. Open Deadbolt to add one.")
+                }
                 return
             }
             if try matchesExcludedCredential() {

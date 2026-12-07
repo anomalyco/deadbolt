@@ -788,6 +788,7 @@ fn self_rollback_is_truly_non_signing_even_with_checkpoint_due_tail_and_disputab
     // detects `SelfRollback`, and signs ZERO local frames (neither outbox `Data`, nor
     // `maybe_checkpoint` `Checkpoint`, nor `judge_checkpoints` `Dispute`!).
     let rb_report = restored.sync_and_repack(None, NOW + 30).unwrap();
+    assert!(rb_report.self_rolled_back);
     assert!(rb_report.pulled >= 2);
     assert_eq!(rb_report.drained_outbox, 0);
     assert_eq!(rb_report.pushed, 0);
@@ -826,6 +827,60 @@ fn self_rollback_is_truly_non_signing_even_with_checkpoint_due_tail_and_disputab
             "rolled-back replica MUST NOT author any local frames!"
         );
     }
+    // Follow-up repack_for_autofill MUST refuse with Forbidden and sign zero frames.
+    assert!(matches!(
+        restored.repack_for_autofill(None, NOW + 35),
+        Err(MobileError::Forbidden { .. })
+    ));
+    // Guard persists across lock/unlock and across a second sync pass.
+    restored.lock();
+    let reopened = crate::MobileSession::unlock_passphrase(
+        backup_dir.path().display().to_string(),
+        PASS.into(),
+    )
+    .unwrap();
+    let own_frames_of = |sess: &crate::MobileSession| -> Vec<(
+        deadbolt_core::v2::FrameId,
+        deadbolt_core::v2::FrameKind,
+        u64,
+    )> {
+        let guard = sess.inner.lock().unwrap();
+        guard
+            .as_ref()
+            .unwrap()
+            .engine
+            .vault(&vid)
+            .frames()
+            .filter(|f| f.header().author == phone_id)
+            .map(|f| (f.id(), f.header().kind, f.header().seq))
+            .collect()
+    };
+    let after_unlock = own_frames_of(&reopened);
+    assert_eq!(
+        after_unlock
+            .iter()
+            .map(|(id, _, _)| *id)
+            .collect::<Vec<_>>(),
+        before_own_frames,
+        "after unlock frames: {after_unlock:?}"
+    );
+    assert!(matches!(
+        reopened.repack_for_autofill(None, NOW + 40),
+        Err(MobileError::Forbidden { .. })
+    ));
+    let second_rb = reopened.sync_and_repack(None, NOW + 45).unwrap();
+    assert!(second_rb.self_rolled_back);
+    assert!(second_rb.repack.is_none());
+    assert_eq!(second_rb.drained_outbox, 0);
+    let after_second_sync = own_frames_of(&reopened);
+    assert_eq!(
+        after_second_sync
+            .iter()
+            .map(|(id, _, _)| *id)
+            .collect::<Vec<_>>(),
+        before_own_frames,
+        "after second sync frames: {after_second_sync:?}"
+    );
     assert_eq!(blocks.list_prefix("outbox/").unwrap(), vec![outbox_name]);
 }
 

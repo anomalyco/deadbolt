@@ -221,6 +221,9 @@ fn biometric_slot_framing_recovers_torn_newest_and_never_falls_back_across_aead_
     let enrolled_v2 = session
         .enroll_biometric(b"lacontext-domain-state-v2".to_vec())
         .unwrap();
+    assert!(dir.path().join("device/biometric-1.slot").exists());
+    session.commit_biometric(enrolled_v2.slot_id).unwrap();
+    assert!(!dir.path().join("device/biometric-1.slot").exists());
     let bytes_v2 = dev_blocks.read_all("biometric-2.slot").unwrap();
     session.lock();
 

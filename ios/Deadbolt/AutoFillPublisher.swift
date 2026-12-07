@@ -34,7 +34,7 @@ enum AutoFillPublisher {
                 continue
             }
             do {
-                let repack: MobileRepackResult
+                var repack: MobileRepackResult
                 if syncRemote, vault.hasRemote {
                     let report = try session.syncAndRepack(vault: vault.id, nowUnix: 0)
                     status.drained += report.drainedOutbox
@@ -42,13 +42,34 @@ enum AutoFillPublisher {
                     status.pulled += report.pulled
                     status.pushed += report.pushed
                     status.anomalies += report.anomalies.map { "\(vault.name): \($0)" }
-                    // No repack: this device was removed or the vault is parked,
-                    // which repackForAutofill confirms with Forbidden.
-                    repack = try report.repack ?? session.repackForAutofill(vault: vault.id, nowUnix: 0)
+                    // Never sign new frames or repack after self-rollback.
+                    if report.selfRolledBack { continue }
+                    if let built = report.repack {
+                        repack = built
+                    } else {
+                        // No repack: this device was removed or the vault is parked,
+                        // which repackForAutofill confirms with Forbidden.
+                        let built = try session.repackForAutofill(vault: vault.id, nowUnix: 0)
+                        status.drained += built.drainedOutbox
+                        status.rejected += built.rejectedOutbox
+                        repack = built
+                    }
                 } else {
-                    repack = try session.repackForAutofill(vault: vault.id, nowUnix: 0)
+                    let built = try session.repackForAutofill(vault: vault.id, nowUnix: 0)
+                    status.drained += built.drainedOutbox
+                    status.rejected += built.rejectedOutbox
+                    repack = built
                 }
-                try KeychainStore.save(repack.bundle, account: KeychainStore.Account.viewerBundle(vault.id))
+                defer {
+                    if !repack.bundle.isEmpty {
+                        repack.bundle.resetBytes(in: 0..<repack.bundle.count)
+                    }
+                }
+                try KeychainStore.save(
+                    repack.bundle,
+                    account: KeychainStore.Account.viewerBundle(vault.id),
+                    scope: .shared
+                )
                 manifest.upsert(
                     VaultManifest.Entry(
                         id: vault.id, name: vault.name,
@@ -71,9 +92,10 @@ enum AutoFillPublisher {
         // Vaults this device lost or no longer holds take their bundles with them.
         let kept = Set(vaults.map(\.id)).subtracting(gone)
         for id in manifest.retain(ids: kept).union(gone) {
-            try? KeychainStore.delete(account: KeychainStore.Account.viewerBundle(id))
+            try? KeychainStore.delete(account: KeychainStore.Account.viewerBundle(id), scope: .shared)
         }
         try manifest.save(to: manifestURL)
+        AppGroup.protectDirectoryRecursively(at: dataDir)
 
         let records = try session.listAutofillIdentities().flatMap(Self.records(for:))
         status.packExpiry = manifest.vaults.map(\.expiresUnix).min().map { Date(timeIntervalSince1970: TimeInterval($0)) }

@@ -412,47 +412,69 @@ impl MobileSession {
             (g, me, targets)
         };
 
+        let target_count = targets.len();
         let fetched = self.run_net(g, POLL_PASS_BUDGET, async move {
             let now_ms = now.saturating_mul(1000);
             let mut set = JoinSet::new();
             for (vid, epoch_key, remote, due_gc, inv) in targets {
                 set.spawn(async move {
-                    tokio::time::timeout(per_vault_budget, async move {
-                        // 1 full-prefix LIST on `<vault>/a/` per vault (plus `<req_id>.r.`
-                        // response LISTs only when live pending requests exist).
-                        let listing = mailbox::list_mailbox(&remote, vid, now_ms).await.ok()?;
-                        if due_gc && !listing.expired.is_empty() {
-                            drop(mailbox::delete_expired(&remote, listing.expired).await);
-                        }
-                        let mut reqs = Vec::new();
-                        for req_id in listing.pending.into_iter().take(16) {
-                            if inv.contains(&req_id) {
-                                continue;
+                    let res: std::result::Result<(VaultId, Vec<_>), String> =
+                        match tokio::time::timeout(per_vault_budget, async move {
+                            // 1 full-prefix LIST on `<vault>/a/` per vault (plus `<req_id>.r.`
+                            // response LISTs only when live pending requests exist).
+                            let listing = mailbox::list_mailbox(&remote, vid, now_ms)
+                                .await
+                                .map_err(|e| format!("{e:#}"))?;
+                            if due_gc && !listing.expired.is_empty() {
+                                drop(mailbox::delete_expired(&remote, listing.expired).await);
                             }
-                            let Ok(Some(signed)) =
-                                mailbox::get_request(&remote, vid, &epoch_key, req_id, now).await
-                            else {
-                                continue;
-                            };
-                            if signed.verify(now).is_ok_and(|r| r.origin_device != me) {
-                                let responded = mailbox::list_responses(&remote, vid, req_id)
-                                    .await
-                                    .is_ok_and(|r| r.contains(&me));
-                                reqs.push((req_id, signed, responded));
+                            let mut reqs = Vec::new();
+                            for req_id in listing.pending.into_iter().take(16) {
+                                if inv.contains(&req_id) {
+                                    continue;
+                                }
+                                let Ok(Some(signed)) =
+                                    mailbox::get_request(&remote, vid, &epoch_key, req_id, now)
+                                        .await
+                                else {
+                                    continue;
+                                };
+                                if signed.verify(now).is_ok_and(|r| r.origin_device != me) {
+                                    let responded = mailbox::list_responses(&remote, vid, req_id)
+                                        .await
+                                        .is_ok_and(|r| r.contains(&me));
+                                    reqs.push((req_id, signed, responded));
+                                }
                             }
-                        }
-                        Some((vid, reqs))
-                    })
-                    .await
-                    .ok()
-                    .flatten()
+                            Ok((vid, reqs))
+                        })
+                        .await
+                        {
+                            Ok(inner) => inner,
+                            Err(_) => Err("approval mailbox poll timed out".into()),
+                        };
+                    (vid, res)
                 });
             }
             let mut out = Vec::new();
+            let mut errors: Vec<(VaultId, String)> = Vec::new();
             while let Some(joined) = set.join_next().await {
-                if let Ok(Some(res)) = joined {
-                    out.push(res);
+                match joined {
+                    Ok((_, Ok(res))) => out.push(res),
+                    Ok((vid, Err(err))) => errors.push((vid, err)),
+                    Err(join_err) => {
+                        errors.push((VaultId::from_bytes([0; 32]), join_err.to_string()));
+                    }
                 }
+            }
+            if target_count > 0 && out.is_empty() {
+                errors.sort_by_key(|(vid, _)| *vid);
+                let message = errors
+                    .into_iter()
+                    .next()
+                    .map(|(_, msg)| msg)
+                    .unwrap_or_else(|| "approval mailbox poll failed".into());
+                return Err(MobileError::Network { message });
             }
             out.sort_by_key(|(vid, _)| *vid);
             Ok(out)

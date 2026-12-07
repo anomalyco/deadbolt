@@ -218,7 +218,7 @@ impl MobileSession {
         let words = Zeroizing::new(words);
         let vid = VaultId::from_hex(&vault_id.trim().to_ascii_lowercase()).ok_or_else(|| {
             MobileError::InvalidInput {
-                message: "vault_id must be 32 hex digits".into(),
+                message: "vault_id must be 64 hex digits".into(),
             }
         })?;
         let (g, author) = {
@@ -258,7 +258,7 @@ pub(super) fn vault_info_of(
     let vid = VaultId::from_hex(&info.id).ok_or_else(|| MobileError::Corrupt {
         message: "invalid vault id".into(),
     })?;
-    let vault_dir = s.store.vault_path(vid).display().to_string();
+    let vault_dir = s.store.shared_vault_path(vid).display().to_string();
     let generation = s.store.pack_generation(vid).ok().flatten();
     let has_remote = load_saved(s.engine.store(), &vid)?.is_some();
     let parked_reasons = s

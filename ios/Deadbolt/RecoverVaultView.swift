@@ -103,6 +103,7 @@ struct RemoteFields: View {
 struct RecoverVaultView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     @State private var vaultId = ""
     @State private var words = ""
     @State private var remote = RemoteDraft()
@@ -119,7 +120,7 @@ struct RecoverVaultView: View {
                 )
                 VStack(alignment: .leading, spacing: 8) {
                     SectionLabel("Vault ID")
-                    PlainField(title: "32 hex digits from your recovery kit", text: $vaultId)
+                    PlainField(title: "64 hex digits from your recovery kit", text: $vaultId)
                         .font(.code(.callout))
                 }
                 VStack(alignment: .leading, spacing: 8) {
@@ -162,6 +163,10 @@ struct RecoverVaultView: View {
         .background(Theme.background)
         .navigationBarTitleDisplayMode(.inline)
         .interactiveDismissDisabled(busy)
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background { words = "" }
+        }
+        .onDisappear { words = "" }
     }
 
     private func recover() {

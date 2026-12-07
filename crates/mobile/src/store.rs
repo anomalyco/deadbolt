@@ -1,26 +1,32 @@
 //! On-disk `deadbolt-pack` storage for `deadbolt-mobile`.
 //!
-//! Layout inside `data_dir` (e.g. `<AppGroup>/deadbolt`):
-//! - `device/local-<m>.sealed`: device seed + per-vault rollback anchors,
-//!   wrapped under Argon2id passphrase slot.
-//! - `device/biometric.slot`: device root wrapped under a 32-byte key stored
-//!   in iOS Keychain (`.biometryCurrentSet`).
-//! - `v/<vault_id>/`: `members.log`, `wal-<n>.log`, `gen-<n>.pack`,
-//!   `local-<m>.sealed`, and `outbox/<id>.wrap` (`DeadboltAutoFill` queue).
+//! Split layout (iOS) separates `private_dir` (`Application Support/deadbolt`)
+//! from `shared_dir` (`<AppGroup>/deadbolt`):
+//! - `<private_dir>/device/local-<m>.sealed`: device seed + per-vault rollback
+//!   anchors, wrapped under Argon2id passphrase slot.
+//! - `<private_dir>/device/biometric-<n>.slot`: device root wrapped under a
+//!   32-byte key stored in `Deadbolt.app`'s private iOS Keychain group.
+//! - `<private_dir>/v/<vault_id>/`: `members.log`, `wal-<n>.log`,
+//!   `local-<m>.sealed`, `LOCK`, and any private `activity-*.log` / `blob/*`.
+//! - `<shared_dir>/v/<vault_id>/`: ONLY `gen-<n>.pack` and `outbox/<id>.wrap`
+//!   (`DeadboltAutoFill` queue), alongside `<shared_dir>/vaults.json`.
+//!
+//! Single-directory mode (`shared_dir = None`) stores everything under `dir`.
 
 mod kdf;
 mod packs;
+mod split;
 
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use deadbolt_core::VaultId;
-use deadbolt_core::v2::{Frame, LogKind};
+use deadbolt_core::v2::{DeviceKeys, Frame, LogKind};
+use deadbolt_core::{DeviceId, VaultId};
 use deadbolt_engine::{PackStore, VaultStore};
 use deadbolt_pack::local::{self, LocalState};
 use deadbolt_pack::{
@@ -36,12 +42,14 @@ use kdf::{
     seal_biometric_slot, split_committed_biometric,
 };
 pub use packs::open_sealed_pack;
+pub use split::migrate_to_split;
+use split::{VaultBlocks, normalize_shared_dir};
 
 use crate::types::{MobileError, Result};
 
 const NO_VAULT: [u8; 32] = [0; 32];
-const DEVICE_DIR: &str = "device";
-const VAULTS_DIR: &str = "v";
+pub(super) const DEVICE_DIR: &str = "device";
+pub(super) const VAULTS_DIR: &str = "v";
 const BIOMETRIC_PREFIX: &str = "biometric-";
 const BIOMETRIC_SUFFIX: &str = ".slot";
 const BIOMETRIC_TMP_SUFFIX: &str = ".tmp";
@@ -90,6 +98,7 @@ fn clear_all_biometric_slots(blocks: &FsBlocks) -> Result<bool> {
     Ok(deleted_any)
 }
 const APPEND_UNCERTAIN_PREFIX: &str = "mobile-append-uncertain:";
+const SELF_ROLLED_BACK_FIELD: &str = "self_rolled_back";
 
 type MetaMap = BTreeMap<String, Zeroizing<Vec<u8>>>;
 
@@ -130,7 +139,7 @@ fn decode_meta(mut bytes: &[u8]) -> Result<MetaMap> {
     Ok(meta)
 }
 
-fn create_private_dir(dir: &Path) -> Result<()> {
+pub(super) fn create_private_dir(dir: &Path) -> Result<()> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
@@ -173,6 +182,15 @@ pub(crate) fn pack_err(err: deadbolt_pack::Error) -> MobileError {
             message: other.to_string(),
         },
     }
+}
+
+pub(super) fn sync_dir_path(dir: &Path) -> Result<()> {
+    let dir_handle = fs::File::open(dir).map_err(|e| MobileError::Io {
+        message: format!("opening directory {} for fsync failed: {e}", dir.display()),
+    })?;
+    dir_handle.sync_all().map_err(|e| MobileError::Io {
+        message: format!("fsyncing directory {} failed: {e}", dir.display()),
+    })
 }
 
 fn device_blocks(dir: &Path) -> Result<FsBlocks> {
@@ -259,7 +277,7 @@ fn vault_meta_key(name: &str) -> Result<Option<(VaultId, &str)>> {
 }
 
 pub(super) struct HeldVault {
-    pub(super) dir: VaultDir<FsBlocks>,
+    pub(super) dir: VaultDir<VaultBlocks>,
     local: Option<LocalState>,
     meta: MetaMap,
 }
@@ -269,11 +287,14 @@ pub(super) struct StoreInner {
     local: LocalState,
     meta: MetaMap,
     vaults: BTreeMap<VaultId, HeldVault>,
+    self_rolled_back: BTreeSet<VaultId>,
 }
 
 /// Unlocked mobile store holding `root` and `seed` in `Zeroizing` memory.
 pub struct MobileStore {
     dir: PathBuf,
+    shared_dir: Option<PathBuf>,
+    device_id: DeviceId,
     root: SecretKey,
     seed: SecretKey,
     pub(super) inner: Mutex<StoreInner>,
@@ -287,8 +308,22 @@ pub struct MobileStore {
 
 impl MobileStore {
     pub fn init(dir: &Path, passphrase: &[u8], seed: &[u8; 32], params: KdfParams) -> Result<Self> {
-        create_private_dir(dir)?;
-        let (device, _) = VaultDir::open(device_blocks(dir)?).map_err(pack_err)?;
+        Self::init_split(dir, None, passphrase, seed, params)
+    }
+
+    pub fn init_split(
+        private_dir: &Path,
+        shared_dir: Option<&Path>,
+        passphrase: &[u8],
+        seed: &[u8; 32],
+        params: KdfParams,
+    ) -> Result<Self> {
+        create_private_dir(private_dir)?;
+        let shared = normalize_shared_dir(private_dir, shared_dir);
+        if let Some(ref sp) = shared {
+            create_private_dir(sp)?;
+        }
+        let (device, _) = VaultDir::open(device_blocks(private_dir)?).map_err(pack_err)?;
         if local::peek_slots(device.blocks())
             .map_err(pack_err)?
             .is_some()
@@ -317,7 +352,8 @@ impl MobileStore {
         )
         .map_err(pack_err)?;
         Ok(Self::new(
-            dir,
+            private_dir,
+            shared,
             device,
             root,
             Zeroizing::new(*seed),
@@ -327,7 +363,15 @@ impl MobileStore {
     }
 
     pub fn unlock_passphrase(dir: &Path, passphrase: &[u8]) -> Result<Self> {
-        Self::open_with(dir, |device| {
+        Self::unlock_passphrase_split(dir, None, passphrase)
+    }
+
+    pub fn unlock_passphrase_split(
+        private_dir: &Path,
+        shared_dir: Option<&Path>,
+        passphrase: &[u8],
+    ) -> Result<Self> {
+        Self::open_with(private_dir, shared_dir, |device| {
             let slots = local::peek_slots(device.blocks())
                 .map_err(pack_err)?
                 .ok_or(MobileError::NotInitialized)?;
@@ -336,10 +380,18 @@ impl MobileStore {
     }
 
     pub fn unlock_biometric(dir: &Path, wrapping_key: &[u8]) -> Result<Self> {
+        Self::unlock_biometric_split(dir, None, wrapping_key)
+    }
+
+    pub fn unlock_biometric_split(
+        private_dir: &Path,
+        shared_dir: Option<&Path>,
+        wrapping_key: &[u8],
+    ) -> Result<Self> {
         let key: &[u8; KEY_LEN] = wrapping_key
             .try_into()
             .map_err(|_| MobileError::InvalidBiometric)?;
-        Self::open_with(dir, |device| {
+        Self::open_with(private_dir, shared_dir, |device| {
             let file = read_newest_biometric_slot(device.blocks())?
                 .ok_or(MobileError::InvalidBiometric)?;
             open_biometric_slot(&file, key)
@@ -347,13 +399,18 @@ impl MobileStore {
     }
 
     fn open_with(
-        dir: &Path,
+        private_dir: &Path,
+        shared_dir: Option<&Path>,
         unseal: impl FnOnce(&VaultDir<FsBlocks>) -> Result<SecretKey>,
     ) -> Result<Self> {
-        if !is_initialized(dir) {
+        if !is_initialized(private_dir) {
             return Err(MobileError::NotInitialized);
         }
-        let (device, _) = VaultDir::open(device_blocks(dir)?).map_err(pack_err)?;
+        let shared = normalize_shared_dir(private_dir, shared_dir);
+        if let Some(ref sp) = shared {
+            create_private_dir(sp)?;
+        }
+        let (device, _) = VaultDir::open(device_blocks(private_dir)?).map_err(pack_err)?;
         let root = unseal(&device)?;
         let state = local::open(
             device.blocks(),
@@ -372,7 +429,8 @@ impl MobileStore {
                 })?;
         let meta = decode_meta(meta_bytes)?;
         Ok(Self::new(
-            dir,
+            private_dir,
+            shared,
             device,
             root,
             Zeroizing::new(*seed_bytes),
@@ -383,14 +441,18 @@ impl MobileStore {
 
     fn new(
         dir: &Path,
+        shared_dir: Option<PathBuf>,
         device: VaultDir<FsBlocks>,
         root: SecretKey,
         seed: SecretKey,
         local: LocalState,
         meta: MetaMap,
     ) -> Self {
+        let device_id = DeviceKeys::from_seed(&seed).device_id();
         Self {
             dir: dir.to_path_buf(),
+            shared_dir,
+            device_id,
             root,
             seed,
             inner: Mutex::new(StoreInner {
@@ -398,6 +460,7 @@ impl MobileStore {
                 local,
                 meta,
                 vaults: BTreeMap::new(),
+                self_rolled_back: BTreeSet::new(),
             }),
             #[cfg(test)]
             fail_meta_substr: Mutex::new(None),
@@ -408,13 +471,54 @@ impl MobileStore {
         }
     }
 
-    pub fn vault_path(&self, vault: VaultId) -> PathBuf {
+    /// Private directory holding `members.log`, `wal-*.log`, `local-*.sealed`, and `LOCK`.
+    pub fn private_vault_path(&self, vault: VaultId) -> PathBuf {
         self.dir.join(VAULTS_DIR).join(vault.to_string())
+    }
+
+    /// Shared directory holding `gen-<n>.pack` and `outbox/` for `DeadboltAutoFill`
+    /// (equals `private_vault_path` in single-directory mode).
+    pub fn shared_vault_path(&self, vault: VaultId) -> PathBuf {
+        self.shared_dir
+            .as_deref()
+            .unwrap_or(&self.dir)
+            .join(VAULTS_DIR)
+            .join(vault.to_string())
+    }
+
+    /// Viewer-visible vault directory (`gen-<n>.pack` and `outbox/`).
+    pub fn vault_path(&self, vault: VaultId) -> PathBuf {
+        self.shared_vault_path(vault)
     }
 
     pub fn pack_generation(&self, vault: VaultId) -> Result<Option<u64>> {
         let mut inner = lock(&self.inner);
         Ok(self.held(&mut inner, vault)?.dir.generation())
+    }
+
+    pub(super) fn is_rolled_back_locked(&self, inner: &mut StoreInner, vault: VaultId) -> bool {
+        if inner.self_rolled_back.contains(&vault) {
+            return true;
+        }
+        let persisted = self.held(inner, vault).is_ok_and(|h| {
+            h.meta
+                .get(SELF_ROLLED_BACK_FIELD)
+                .is_some_and(|v| v.as_slice() == b"true")
+        });
+        if persisted {
+            inner.self_rolled_back.insert(vault);
+        }
+        persisted
+    }
+
+    pub(crate) fn is_self_rolled_back(&self, vault: VaultId) -> bool {
+        let mut inner = lock(&self.inner);
+        self.is_rolled_back_locked(&mut inner, vault)
+    }
+
+    pub(crate) fn mark_self_rolled_back(&self, vault: VaultId) {
+        lock(&self.inner).self_rolled_back.insert(vault);
+        drop(self.meta_set(&format!("vault/{vault}/{SELF_ROLLED_BACK_FIELD}"), b"true"));
     }
 
     pub fn verify_passphrase(&self, passphrase: &[u8]) -> bool {
@@ -444,15 +548,14 @@ impl MobileStore {
                 message: "simulated parent directory fsync failure".into(),
             });
         }
-        let dir_handle = fs::File::open(dir).map_err(|e| MobileError::Io {
-            message: format!("opening directory {} for fsync failed: {e}", dir.display()),
-        })?;
-        dir_handle.sync_all().map_err(|e| MobileError::Io {
-            message: format!("fsyncing directory {} failed: {e}", dir.display()),
-        })
+        sync_dir_path(dir)
     }
 
-    pub fn enroll_biometric(&self, token: &[u8]) -> Result<SecretKey> {
+    /// Writes a new `biometric-<slot_id>.slot` durably without deleting prior
+    /// slots. Callers MUST save the returned key to the Keychain first and then
+    /// call `commit_biometric(slot_id)` to prune older slots, or
+    /// `rollback_biometric(slot_id)` if the Keychain save fails.
+    pub fn enroll_biometric(&self, token: &[u8]) -> Result<(u64, SecretKey)> {
         let (key, file) = seal_biometric_slot(&self.root, token)?;
         let inner = lock(&self.inner);
         let blocks = inner.device.blocks();
@@ -464,24 +567,47 @@ impl MobileStore {
         let tmp_name = format!("{BIOMETRIC_PREFIX}{next_gen}{BIOMETRIC_TMP_SUFFIX}");
         let next_name = format!("{BIOMETRIC_PREFIX}{next_gen}{BIOMETRIC_SUFFIX}");
         drop(blocks.delete(&tmp_name));
-        // Durably write + fsync `.tmp`, atomically rename to `.slot` + fsync
-        // parent directory, and only then unlink older slots.
         blocks.create_new(&tmp_name, &file).map_err(pack_err)?;
         let dev_dir = self.dir.join(DEVICE_DIR);
         fs::rename(dev_dir.join(&tmp_name), dev_dir.join(&next_name)).map_err(|e| {
+            drop(blocks.delete(&tmp_name));
             MobileError::Io {
                 message: e.to_string(),
             }
         })?;
         if let Err(err) = self.sync_dir(&dev_dir) {
-            // Retain `prev_slots` untouched until rename durability is confirmed;
-            // remove the unreturned candidate slot so older Keychain keys keep working.
             drop(blocks.delete(&next_name));
             return Err(err);
         }
-        for (_, old_name) in prev_slots {
-            drop(blocks.delete(&old_name));
+        Ok((next_gen, key))
+    }
+
+    /// Prunes every biometric slot older than (or different from) `slot_id`
+    /// once the caller has durably saved `slot_id`'s wrapping key to Keychain.
+    pub fn commit_biometric(&self, slot_id: u64) -> Result<()> {
+        let inner = lock(&self.inner);
+        let blocks = inner.device.blocks();
+        let keep_name = format!("{BIOMETRIC_PREFIX}{slot_id}{BIOMETRIC_SUFFIX}");
+        let bytes = match blocks.read_all(&keep_name) {
+            Ok(b) => b,
+            Err(e) if e.is_not_found() => {
+                return Err(MobileError::NotFound {
+                    message: format!("biometric slot {slot_id} does not exist"),
+                });
+            }
+            Err(e) => return Err(pack_err(e)),
+        };
+        if split_committed_biometric(&bytes).is_none() {
+            return Err(MobileError::Corrupt {
+                message: format!("biometric slot {slot_id} is incomplete"),
+            });
         }
+        for (generation, name) in list_biometric_slots(blocks)? {
+            if generation != slot_id {
+                drop(blocks.delete(&name));
+            }
+        }
+        drop(blocks.delete(LEGACY_BIOMETRIC_FILE));
         if let Ok(all) = blocks.list_prefix(BIOMETRIC_PREFIX) {
             for stale_tmp in all
                 .into_iter()
@@ -490,7 +616,22 @@ impl MobileStore {
                 drop(blocks.delete(&stale_tmp));
             }
         }
-        Ok(key)
+        self.sync_dir(&self.dir.join(DEVICE_DIR))
+    }
+
+    /// Deletes a newly enrolled biometric slot after its Keychain save failed,
+    /// keeping all prior slots intact.
+    pub fn rollback_biometric(&self, slot_id: u64) -> Result<bool> {
+        let inner = lock(&self.inner);
+        let blocks = inner.device.blocks();
+        let slot_name = format!("{BIOMETRIC_PREFIX}{slot_id}{BIOMETRIC_SUFFIX}");
+        let tmp_name = format!("{BIOMETRIC_PREFIX}{slot_id}{BIOMETRIC_TMP_SUFFIX}");
+        let mut removed = blocks.delete(&slot_name).map_err(pack_err)?;
+        removed |= blocks.delete(&tmp_name).map_err(pack_err)?;
+        if removed {
+            self.sync_dir(&self.dir.join(DEVICE_DIR))?;
+        }
+        Ok(removed)
     }
 
     pub fn biometric_token(&self) -> Result<Option<Vec<u8>>> {
@@ -511,10 +652,16 @@ impl MobileStore {
     ) -> Result<&'a mut HeldVault> {
         if !inner.vaults.contains_key(&vault) {
             create_private_dir(&self.dir.join(VAULTS_DIR))?;
-            let path = self.vault_path(vault);
-            create_private_dir(&path)?;
-            let (dir, _) =
-                VaultDir::open(FsBlocks::open(path).map_err(pack_err)?).map_err(pack_err)?;
+            let private_path = self.private_vault_path(vault);
+            let shared_path = match &self.shared_dir {
+                Some(sd) => {
+                    create_private_dir(&sd.join(VAULTS_DIR))?;
+                    Some(sd.join(VAULTS_DIR).join(vault.to_string()))
+                }
+                None => None,
+            };
+            let blocks = VaultBlocks::open(&private_path, shared_path.as_deref())?;
+            let (dir, _) = VaultDir::open(blocks).map_err(pack_err)?;
             let anchor = VaultAnchor::of(&inner.meta, &vault)?;
             let local = local::open(dir.blocks(), &anchor, vault.as_bytes(), &self.device_root())
                 .map_err(pack_err)?;
@@ -622,9 +769,15 @@ impl VaultStore for MobileStore {
         vault: VaultId,
         frames: &mut dyn Iterator<Item = &Frame>,
     ) -> anyhow::Result<()> {
+        let batch: Vec<&Frame> = frames.collect();
         let mut inner = lock(&self.inner);
+        if self.is_rolled_back_locked(&mut inner, vault)
+            && batch.iter().any(|f| f.header().author == self.device_id)
+        {
+            anyhow::bail!("vault detected self-rollback; refusing to append self-authored frame");
+        }
         let held = self.held(&mut inner, vault)?;
-        for frame in frames {
+        for frame in batch {
             let bytes = frame.encode();
             let res = match frame.header().kind.log_kind() {
                 LogKind::Member => held.dir.append_member(&bytes),
