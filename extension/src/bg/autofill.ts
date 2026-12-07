@@ -873,6 +873,7 @@ export class Autofill {
   }
 
   automatic(tabId: number): boolean { return this.flows.automatic(tabId) }
+  isAutomatic(tabId: number): Promise<boolean> { return this.flows.isAutomatic(tabId) }
   async signingIn(tabId: number): Promise<boolean> { return !!await this.flows.get(tabId) }
   async stopAutomatic(tabId: number) { if ((await this.flows.get(tabId))?.automatic) await this.cancel(tabId) }
 

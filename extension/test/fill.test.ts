@@ -852,9 +852,31 @@ describe("stacked filter and wide wrapper shadow hardening", () => {
     expect(obscuringFilter("contrast(0.4) contrast(0.4)")).toBe(true)
     expect(obscuringFilter("contrast(3) contrast(3)")).toBe(true)
     expect(obscuringFilter("invert(1) hue-rotate(180deg)")).toBe(false)
+    // Partial invert() compresses contrast by |1 - 2 * min(1, p)|.
+    expect(obscuringFilter("invert(0.35)")).toBe(false)
+    expect(obscuringFilter("invert(0.35) invert(0.35)")).toBe(true)
+    expect(obscuringFilter("invert(0.35) contrast(0.5)")).toBe(true)
+    expect(obscuringFilter("invert(0.65) invert(0.65)")).toBe(true)
   })
 
-  test("overflowPaintAt detects text-shadow and drop-shadow painted inside a wide transparent wrapper", () => {
+  test("hiddenByStyle accumulates blur, brightness, and contrast across nested ancestors", () => {
+    const check = (outer: string, inner: string) => {
+      document.body.innerHTML = `<div id="o" style="filter:${outer}"><div id="i" style="filter:${inner}"><input id="pw" type="password"></div></div>`
+      return hiddenByStyle(document.getElementById("pw")!)
+    }
+    try {
+      expect(check("blur(0.4px)", "blur(0.4px)")).toBe(false)
+      expect(check("blur(0.7px)", "blur(0.7px)")).toBe(true)
+      expect(check("brightness(0.4)", "brightness(0.4)")).toBe(true)
+      expect(check("contrast(0.4)", "contrast(0.4)")).toBe(true)
+      expect(check("invert(0.35)", "invert(0.35)")).toBe(true)
+      expect(check("invert(1)", "hue-rotate(180deg)")).toBe(false)
+    } finally {
+      document.body.replaceChildren()
+    }
+  })
+
+  test("shadow paint inside a wrapper blocks only when stacked above the field, not when behind it", () => {
     document.body.innerHTML = `<input id="pw" type="password"><div id="wrap" style="pointer-events:none;background-color:rgba(0, 0, 0, 0)"><span>hi</span></div>`
     const pw = document.getElementById("pw") as HTMLInputElement
     const wrap = document.getElementById("wrap") as HTMLDivElement
@@ -862,14 +884,22 @@ describe("stacked filter and wide wrapper shadow hardening", () => {
     pw.getBoundingClientRect = () => rect(200, 200, 200, 32)
     wrap.getBoundingClientRect = () => rect(0, 0, 800, 600)
     const prevAll = document.elementsFromPoint
-    document.elementsFromPoint = () => [wrap, pw]
     try {
+      // Stacked above the field: text-shadow and drop-shadow block.
+      document.elementsFromPoint = () => [wrap, pw]
       expect(paintedOver(pw, document, 300, 216, null)).toBe(false)
       wrap.style.textShadow = "250px 200px 0px rgb(255, 255, 255)"
       expect(paintedOver(pw, document, 300, 216, null)).toBe(true)
       wrap.style.textShadow = "none"
       wrap.style.filter = "drop-shadow(250px 200px 0px rgb(255, 255, 255))"
       expect(paintedOver(pw, document, 300, 216, null)).toBe(true)
+
+      // Stacked behind the field (e.g. z-index: -1 card with drop-shadow or inherited text-shadow): does NOT block.
+      document.elementsFromPoint = () => [pw, wrap]
+      expect(paintedOver(pw, document, 300, 216, null)).toBe(false)
+      wrap.style.filter = "none"
+      wrap.style.textShadow = "0px 1px 2px rgb(0, 0, 0)"
+      expect(paintedOver(pw, document, 300, 216, null)).toBe(false)
     } finally {
       document.elementsFromPoint = prevAll
       document.body.replaceChildren()

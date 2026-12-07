@@ -500,6 +500,16 @@ describe("provider chain, page side", () => {
       Object.defineProperty(press, "isTrusted", { value: true })
       window.dispatchEvent(press)
       expect(fake.sent.slice(before)).toContainEqual({ type: "db:signin-stop" })
+      // In an armed subframe for an automatic flow, clicking the form's own submit button spares it.
+      state.rescan()
+      const frameBtn = document.querySelector("button")!
+      await Bun.sleep(350)
+      expect(await deliver<boolean>({ type: "db:signin-active", on: true })).toBe(true)
+      const subSubmitBefore = fake.sent.length
+      const subPress = new Event("pointerdown", { bubbles: true, composed: true })
+      Object.defineProperty(subPress, "isTrusted", { value: true })
+      frameBtn.dispatchEvent(subPress)
+      expect(fake.sent.slice(subSubmitBefore)).toEqual([])
       expect(await deliver<boolean>({ type: "db:signin-active", on: false })).toBe(true)
       // Focus leaving (a provider popup opening) is no stop.
       window.dispatchEvent(new FocusEvent("blur"))

@@ -58,7 +58,7 @@ const watchSignIn = (tabId: number, on: boolean, chain: boolean, frameId?: numbe
   void (frameId === undefined ? chrome.tabs.sendMessage(tabId, msg) : chrome.tabs.sendMessage(tabId, msg, { frameId })).catch(() => {})
 }
 providers.onActive = (tabId, on) => watchSignIn(tabId, on || autofill.automatic(tabId), on)
-autofill.onAutomatic = (tabId, on) => watchSignIn(tabId, on || providers.active(tabId), providers.active(tabId))
+autofill.onAutomatic = (tabId, on) => watchSignIn(tabId, on || providers.armed(tabId), providers.armed(tabId))
 providers.onStart = (tabId) => {
   sso.forgetTab(tabId)
   void autofill.stopAutomatic(tabId)
@@ -337,9 +337,8 @@ chrome.webNavigation.onCommitted.addListener((d) => {
   providers.navigated(d)
   void autofill.navigated(d)
   forms.navigated(d)
-  void learner.navigated(d)
-  // A page back from the back/forward cache has no DOMContentLoaded: it's told here.
-  void learner.loaded(d)
+  // A page back from the back/forward cache has no DOMContentLoaded: wait for navigated so a by-hand exit stops before loaded broadcasts.
+  void learner.navigated(d).then(() => learner.loaded(d))
   if (d.frameId === 0) {
     pages.committed(d.tabId, d.url)
     recipes.forgetTab(d.tabId)
@@ -357,11 +356,13 @@ chrome.webNavigation.onCreatedNavigationTarget.addListener((d) => {
 })
 chrome.webNavigation.onDOMContentLoaded.addListener((d) => {
   void learner.loaded(d)
-  if (providers.active(d.tabId)) {
+  if (providers.armed(d.tabId)) {
     watchSignIn(d.tabId, true, true, d.frameId)
-    void providers.loaded(d)
+    if (providers.active(d.tabId)) void providers.loaded(d)
   } else {
-    if (autofill.automatic(d.tabId)) watchSignIn(d.tabId, true, false, d.frameId)
+    void autofill.isAutomatic(d.tabId).then((on) => {
+      if (on && !providers.armed(d.tabId)) watchSignIn(d.tabId, true, false, d.frameId)
+    })
     void signInWith.loaded(d)
   }
 })

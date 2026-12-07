@@ -385,7 +385,7 @@ export class Learner {
       const site = siteOf(url.hostname) ?? url.hostname
       // Back or forward is by hand too, whatever took the entry there first.
       const byHand = BY_HAND.has(d.transitionType ?? "") || !!d.transitionQualifiers?.some((q) => q === "from_address_bar" || q === "forward_back")
-      if (site !== a.top && byHand) return void (await this.stop(d.tabId, "left"))
+      if (site !== a.top && byHand) return void (await this.stopReady(d.tabId, "left"))
       a.top = site
       this.badge(d.tabId)
     }
@@ -415,6 +415,10 @@ export class Learner {
 
   async stop(tabId: number, reason: LearnEnd): Promise<LearnReply> {
     await this.ready
+    return this.stopReady(tabId, reason)
+  }
+
+  private async stopReady(tabId: number, reason: LearnEnd): Promise<LearnReply> {
     const a = this.tabs.get(tabId)
     if (!a) return { ok: true }
     this.tabs.delete(tabId)

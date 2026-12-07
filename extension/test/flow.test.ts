@@ -297,4 +297,45 @@ describe("Autofill follows a flow across its steps", () => {
     await autofill.page(at("https://www.example.com/password", "pw-doc"), "login", ["password"], 2)
     expect(fills()).toEqual([["username"]])
   })
+
+  test("AuthFlows hydrates automatic tabs after worker restart so endAll/endAutomatic disarm and isAutomatic is accurate", async () => {
+    const liveFlow: AuthFlow = {
+      ref: "r1",
+      site: "example.com",
+      origin: "https://www.example.com",
+      documentId: "d1",
+      filled: ["username"],
+      filledAt: Date.now(),
+      startedAt: Date.now(),
+      until: Date.now() + 60_000,
+      automatic: true,
+      automaticSubmits: 1,
+    }
+    fake.session["session:7"] = liveFlow
+    const seen: Array<[number, boolean]> = []
+    const restarted = new AuthFlows((tabId, on) => seen.push([tabId, on]))
+    expect(await restarted.isAutomatic(7)).toBe(true)
+    // Ending right after a cold restart must fire onAutomatic(7, false).
+    fake.session["session:8"] = { ...liveFlow }
+    const seen2: Array<[number, boolean]> = []
+    const cold = new AuthFlows((tabId, on) => seen2.push([tabId, on]))
+    await cold.endAll()
+    expect(seen2).toContainEqual([7, false])
+    expect(seen2).toContainEqual([8, false])
+
+    // endAutomatic also disarms persisted automatic flows after restart.
+    fake.session["session:9"] = { ...liveFlow }
+    const seen3: Array<[number, boolean]> = []
+    const cold2 = new AuthFlows((tabId, on) => seen3.push([tabId, on]))
+    await cold2.endAutomatic()
+    await new Promise((r) => setTimeout(r, 0))
+    expect(seen3).toContainEqual([9, false])
+
+    // Expired persisted automatic flow reports false and disarms when checked.
+    fake.session["session:10"] = { ...liveFlow, until: Date.now() - 1 }
+    const seen4: Array<[number, boolean]> = []
+    const cold3 = new AuthFlows((tabId, on) => seen4.push([tabId, on]))
+    expect(await cold3.isAutomatic(10)).toBe(false)
+    expect(seen4).toContainEqual([10, false])
+  })
 })

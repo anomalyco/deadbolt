@@ -727,7 +727,7 @@ function onGesture(event: Event) {
   if (top && active && session && holding && !(event instanceof KeyboardEvent)) return
   if (top && active && session) return stopHere(false)
   if (!armed) return
-  const ownSubmit = top && isOwnSubmit(event)
+  const ownSubmit = isOwnSubmit(event)
   if (ownSubmit && !chainArmed) return
   if (performance.now() - stopSentAt < STOP_EVERY_MS) return
   stopSentAt = performance.now()

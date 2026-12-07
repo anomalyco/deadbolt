@@ -233,11 +233,35 @@ export class AuthFlows {
   private submits = new Map<number, { documentId: string; at: number }>()
   /** Tabs currently known to have an active automatic flow (for arming gesture stops). */
   private autoTabs = new Set<number>()
+  /** Tabs written or forgotten before initial session-storage hydration finished. */
+  private touched = new Set<number>()
+  private ready: Promise<void>
 
-  constructor(private onAutomatic?: (tabId: number, on: boolean) => void) {}
+  constructor(private onAutomatic?: (tabId: number, on: boolean) => void) {
+    this.ready = this.hydrate()
+  }
+
+  private async hydrate() {
+    try {
+      const all = (await chrome.storage?.session?.get(null)) as Record<string, unknown> | undefined
+      const now = Date.now()
+      for (const [key, value] of Object.entries(all ?? {})) {
+        if (!key.startsWith(KEY)) continue
+        const tabId = Number(key.slice(KEY.length))
+        if (this.touched.has(tabId)) continue
+        const flow = transition(value as AuthFlow | undefined, { type: "tick", now })
+        if (flow?.automatic) this.autoTabs.add(tabId)
+      }
+    } catch {}
+  }
 
   automatic(tabId: number): boolean {
     return this.autoTabs.has(tabId)
+  }
+
+  async isAutomatic(tabId: number): Promise<boolean> {
+    await this.ready
+    return !!(await this.get(tabId))?.automatic
   }
 
   private markAutomatic(tabId: number, on: boolean) {
@@ -249,12 +273,14 @@ export class AuthFlows {
 
   /** The tab's flow, if it hasn't run out. */
   async get(tabId: number): Promise<AuthFlow | undefined> {
+    await this.ready
     const key = KEY + tabId
     const stored = (await chrome.storage.session.get(key))[key] as AuthFlow | undefined
     const flow = transition(stored, { type: "tick", now: Date.now() })
     if (stored && !flow) {
       this.cancels.set(tabId, (this.cancels.get(tabId) ?? 0) + 1)
       await chrome.storage.session.remove(key)
+      if (stored.automatic) this.autoTabs.add(tabId)
       this.markAutomatic(tabId, false)
     } else if (flow?.automatic) {
       this.markAutomatic(tabId, true)
@@ -263,9 +289,11 @@ export class AuthFlows {
   }
 
   async set(tabId: number, flow: AuthFlow | undefined) {
+    if (!flow?.automatic) await this.ready
     const key = KEY + tabId
     clearTimeout(this.timers.get(tabId))
     this.timers.delete(tabId)
+    this.touched.add(tabId)
     this.markAutomatic(tabId, !!flow?.automatic)
     if (!flow) return chrome.storage.session.remove(key)
     await chrome.storage.session.set({ [key]: flow })
@@ -328,6 +356,7 @@ export class AuthFlows {
 
   forget(tabId: number) {
     this.submits.delete(tabId)
+    this.touched.add(tabId)
     this.autoTabs.delete(tabId)
     return this.cancel(tabId)
   }

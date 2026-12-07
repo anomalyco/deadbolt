@@ -183,9 +183,23 @@ function plainTranslate(s: CSSStyleDeclaration): { tx: number; ty: number } | nu
   return Number.isFinite(tx) && Number.isFinite(ty) ? { tx, ty } : null
 }
 
+const FLOW_HOST = new Set(["block", "flow-root", "inline-block"])
+
+function clipsBoth(st: CSSStyleDeclaration): boolean {
+  const ox = (st.overflowX || st.getPropertyValue("overflow-x")).trim()
+  const oy = (st.overflowY || st.getPropertyValue("overflow-y")).trim()
+  if ((ox !== "hidden" && ox !== "clip") || (oy !== "hidden" && oy !== "clip")) return false
+  if (ox === "clip" || oy === "clip") {
+    const ocm = st.getPropertyValue("overflow-clip-margin").trim()
+    if (ocm && ocm !== "0px" && ocm !== "0") return false
+  }
+  return true
+}
+
 /** Exact viewport box of a drawing ::before/::after when provably bounded; null (fails closed to EVERYWHERE) otherwise. */
-function pseudoBox(s: CSSStyleDeclaration, ps: CSSStyleDeclaration, hostRect: DOMRect, parentReach: number, zoom: number): Box | null {
+function pseudoBox(el: Element, pseudo: "::before" | "::after", s: CSSStyleDeclaration, ps: CSSStyleDeclaration, hostRect: DOMRect, parentReach: number, zoom: number): Box | null {
   if (s.display === "contents") return null
+  if ((ps.position === "static" || ps.position === "relative") && clipsBoth(s)) return grow(hostRect, parentReach)
   const tr = plainTranslate(ps)
   if (!tr) return null
   const pReach = reachOf(ps, zoom)
@@ -207,7 +221,23 @@ function pseudoBox(s: CSSStyleDeclaration, ps: CSSStyleDeclaration, hostRect: DO
   const sbl = optPx(s.borderLeftWidth), sbr = optPx(s.borderRightWidth)
   const sbt = optPx(s.borderTopWidth), sbb = optPx(s.borderBottomWidth)
   if (sbl === null || sbr === null || sbt === null || sbb === null) return null
+  const content = ps.getPropertyValue("content").trim()
+  const emptyContent = content === '""' || content === "''"
+  const psClipped = clipsBoth(ps)
+  if (!emptyContent && !psClipped) return null
   if (ps.position === "static" || ps.position === "relative") {
+    // Only a lone non-floated block pseudo in an empty LTR horizontal-tb block container is provably unshifted inside hostRect.
+    if (!FLOW_HOST.has(s.display.trim()) || ps.display.trim() !== "block") return null
+    const pfl = (ps.getPropertyValue("float") || ps.cssFloat || "none").trim()
+    if (pfl && pfl !== "none") return null
+    if (optPx(s.textIndent) !== 0) return null
+    if ((s.getPropertyValue("writing-mode") || s.writingMode || "horizontal-tb").trim() !== "horizontal-tb") return null
+    if ((s.getPropertyValue("direction") || s.direction || "ltr").trim() !== "ltr") return null
+    if (el.childNodes.length !== 0) return null
+    if (pseudo === "::after") {
+      const bc = getComputedStyle(el, "::before").getPropertyValue("content").trim()
+      if (bc && bc !== "none" && bc !== "normal") return null
+    }
     // Non-zero margins (negative or positive) can shift a flow pseudo outside hostRect.
     if (ml !== 0 || mr !== 0 || mt !== 0 || mb !== 0) return null
     const spl = optPx(s.paddingLeft), spr = optPx(s.paddingRight)
@@ -216,10 +246,8 @@ function pseudoBox(s: CSSStyleDeclaration, ps: CSSStyleDeclaration, hostRect: DO
     const pw = insetPx(ps.width)
     const ph = insetPx(ps.height)
     if (pw === null || ph === null) return null
-    const content = ps.getPropertyValue("content").trim()
-    const emptyContent = content === '""' || content === "''"
     const hasBgImage = (ps.backgroundImage || "none") !== "none"
-    // Auto-sized text, image, counter, or attr pseudos can overflow hostRect.
+    // Auto-sized text, image, counter, or attr pseudos can overflow hostRect even when clipped.
     if ((pw === "auto" || ph === "auto") && (!emptyContent || hasBgImage)) return null
     const w = (pw === "auto" ? bw : ps.boxSizing === "border-box" ? Math.max(pw, bw) : pw + bw) * zoom
     const h = (ph === "auto" ? bh : ps.boxSizing === "border-box" ? Math.max(ph, bh) : ph + bh) * zoom
@@ -318,10 +346,10 @@ export function paintReach(top: Element): Box[] | null {
           if (child.nodeType === Node.TEXT_NODE && child.textContent?.trim()) addTextRects(child, tPad, out)
         }
       }
-      for (const p of ["::before", "::after"]) {
+      for (const p of ["::before", "::after"] as const) {
         const ps = getComputedStyle(el, p)
         if (!pseudoDraws(ps)) continue
-        const pb = pseudoBox(s, ps, el.getBoundingClientRect(), reach, z)
+        const pb = pseudoBox(el, p, s, ps, el.getBoundingClientRect(), reach, z)
         if (!pb) return [EVERYWHERE]
         out.push(pb)
       }
@@ -378,16 +406,21 @@ function strictlyBefore(el: Element, frame: Element, s: CSSStyleDeclaration): bo
   const pos = el.compareDocumentPosition(frame)
   if (!(pos & Node.DOCUMENT_POSITION_FOLLOWING)) return false
   // An ancestor with a stacking context, float, z-index, or flex/grid order could put `el` ahead of `frame`.
+  // Any slot projection / shadow crossing (renderedParent !== parentElement) invalidates light-DOM document order.
   let lca: Element | null = null
-  for (let node = renderedParent(el); node; node = renderedParent(node)) {
-    if (holds(node, frame, false)) {
-      lca = node
+  for (let node: Element | null | undefined = el; node; ) {
+    const next = renderedParent(node)
+    if (next === undefined || next !== node.parentElement) return false
+    if (!next) break
+    if (holds(next, frame, false)) {
+      lca = next
       break
     }
-    if (createsStacking(getComputedStyle(node))) return false
+    if (createsStacking(getComputedStyle(next))) return false
+    node = next
   }
   if (!lca) return false
-  // A negative z-index or reordered ancestor on `frame`'s side below the LCA puts `frame` behind `el`.
+  // A negative z-index, reordered, floated, or slotted ancestor on `frame`'s side below the LCA puts `frame` behind `el`.
   for (let node: Element | null | undefined = frame; node && node !== lca; ) {
     const fs = getComputedStyle(node)
     const zi = (fs.zIndex || "auto").trim()
@@ -397,8 +430,10 @@ function strictlyBefore(el: Element, frame: Element, s: CSSStyleDeclaration): bo
     }
     const order = fs.getPropertyValue("order").trim()
     if (order && order !== "0") return false
+    const fl = (fs.getPropertyValue("float") || fs.cssFloat || "none").trim()
+    if (fl && fl !== "none") return false
     const next = renderedParent(node)
-    if (next === undefined) return false
+    if (next === undefined || next !== node.parentElement) return false
     node = next
   }
   return true
@@ -545,10 +580,10 @@ function obscuredByPage(frame: Element, boxes: Box[], topList: Element[]): boole
       const rects = Array.from(el.getClientRects())
       const hits = rects.some((rect) => (rect.width > 0 || rect.height > 0 || reach > 0) && boxes.some((b) => overlaps(grow(rect, reach), b)))
       if (hits && drawsAnything(el, s, boxes, z)) return true
-      for (const p of ["::before", "::after"]) {
+      for (const p of ["::before", "::after"] as const) {
         const ps = getComputedStyle(el, p)
         if (!pseudoDraws(ps)) continue
-        const pb = pseudoBox(s, ps, el.getBoundingClientRect(), reach, z)
+        const pb = pseudoBox(el, p, s, ps, el.getBoundingClientRect(), reach, z)
         if (!pb || boxes.some((b) => overlaps(pb, b))) return true
       }
     }

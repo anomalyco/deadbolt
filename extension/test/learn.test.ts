@@ -507,4 +507,29 @@ describe("Learner", () => {
       .flatMap((l) => (l.line as { events: Array<{ type: string }> }).events.map((e) => e.type))
     expect(types).toEqual(["navigate", "popup"])
   })
+
+  test("by-hand cross-site navigated followed synchronously by loaded never sends db:learn to the destination site", async () => {
+    await learner.start(1)
+    fake.frames["1:0"] = { url: "https://other.example.net/inbox", documentId: "dest-doc", parentFrameId: -1 }
+    const before = fake.delivered.length
+    const d = { tabId: 1, frameId: 0, url: "https://other.example.net/inbox", transitionType: "typed", transitionQualifiers: ["from_address_bar"] }
+    await Promise.all([learner.navigated(d), learner.loaded(d)])
+    const sentToDest = fake.delivered.slice(before).filter((m) => m.message.type === "db:learn" && m.message.session !== null && (m.options as { documentId?: string })?.documentId === "dest-doc")
+    expect(sentToDest).toEqual([])
+    expect(fake.badges[1]).toBe("")
+    expect(await learner.status(1)).toMatchObject({ state: "done" })
+
+    // Same ordering guarantee right after an MV3 worker restart.
+    fake.frames["1:0"] = { url: "https://www.example.com/login", documentId: "top-doc", parentFrameId: -1 }
+    await learner.start(1)
+    kill(learner)
+    const cold = new Learner(h.host)
+    fake.frames["1:0"] = { url: "https://bank.other.net/", documentId: "bank-doc", parentFrameId: -1 }
+    const beforeCold = fake.delivered.length
+    const d2 = { tabId: 1, frameId: 0, url: "https://bank.other.net/", transitionType: "typed", transitionQualifiers: ["from_address_bar"] }
+    await Promise.all([cold.navigated(d2), cold.loaded(d2)])
+    const sentToBank = fake.delivered.slice(beforeCold).filter((m) => m.message.type === "db:learn" && m.message.session !== null && (m.options as { documentId?: string })?.documentId === "bank-doc")
+    expect(sentToBank).toEqual([])
+    expect(fake.badges[1]).toBe("")
+  })
 })

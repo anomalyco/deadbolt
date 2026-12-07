@@ -632,4 +632,49 @@ describe("provider chain authority", () => {
     expect(chain.active(2)).toBe(true)
     expect(fills()).toHaveLength(1)
   })
+
+  test("armed stays true during start() signInEnabled await across stopAutomatic and concurrent start() calls", async () => {
+    const events: boolean[] = []
+    chain.onActive = (_tab, on) => events.push(on)
+    const origGet = chrome.storage.local.get
+    const gates: Array<() => void> = []
+    chrome.storage.local.get = ((keys: unknown) =>
+      new Promise<Record<string, unknown>>((resolve) => {
+        gates.push(() => resolve({ [SIGNIN_SETTING]: true }))
+        void keys
+      })) as unknown as typeof chrome.storage.local.get
+    try {
+      let armedDuringStopAuto = false
+      chain.onStart = (tabId) => {
+        queueMicrotask(() => {
+          armedDuringStopAuto = chain.armed(tabId)
+        })
+      }
+      const p1 = chain.start(home, linked)
+      expect(chain.active(1)).toBe(false)
+      expect(chain.armed(1)).toBe(true)
+      await Promise.resolve()
+      expect(armedDuringStopAuto).toBe(true)
+
+      // Overlapping second start cancels the first while both are awaiting signInEnabled.
+      const p2 = chain.start(home, linked)
+      expect(chain.armed(1)).toBe(true)
+      // Resolve the superseded first call first: must NOT emit onActive(1, false).
+      gates.shift()!()
+      await p1
+      expect(chain.armed(1)).toBe(true)
+      expect(events).not.toContain(false)
+
+      // Restore storage.local.get for advance()'s own signInEnabled() calls, then resolve p2.
+      chrome.storage.local.get = origGet
+      gates.shift()!()
+      await p2
+      expect(chain.active(1)).toBe(true)
+      expect(chain.armed(1)).toBe(true)
+      expect(events.at(-1)).toBe(true)
+      expect(events).not.toContain(false)
+    } finally {
+      chrome.storage.local.get = origGet
+    }
+  })
 })
