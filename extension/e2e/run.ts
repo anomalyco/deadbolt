@@ -4381,7 +4381,7 @@ async function appleWidget(scheme: "light" | "dark" = "light") {
     await close(run)
   }
 
-  // The corner offer, on a page whose only sign-in is the frame's: a pick fills the frame and submits nothing.
+  // The corner offer, on a verified login frame with a matching saved URL: fills and auto-submits both steps.
   const offerRun = await launch({ scheme, saved: "https://apple.com", offerToSignIn: true })
   const offerPage = await offerRun.context.newPage()
   try {
@@ -4396,17 +4396,43 @@ async function appleWidget(scheme: "light" | "dark" = "light") {
       return null
     }, 15_000)
     if (!offer) return void (await diagnose(offerRun, offerPage, "appleWidget corner offer"))
-    check(((await offer.locator("button.row").first().textContent()) ?? "").includes("Fills the sign-in form"), "the corner offer says it fills the sign-in form, not that it signs in")
+    check(((await offer.locator("button.row").first().textContent()) ?? "").includes("Fills and submits this sign-in"), "the corner offer says it fills and submits a qualifying framed sign-in")
     await settled(offer)
     await offer.locator("button.row").first().click()
-    check(!!(await until("the corner pick fills the frame", async () => (await inner.inputValue("#account_name_text_field")) === "alex@acme.test")), "picking in the corner offer fills the frame's username")
-    await Bun.sleep(1200)
-    check(offerPage.url().includes("/apple/login") && (await inner.inputValue("#password_text_field")) === "", "and submits nothing")
+    check(!!(await until("the corner pick completes the 2-step framed sign-in", async () => offerPage.url().includes("/apple/apps?u=alex%40acme.test"), 10_000)), "picking in the corner offer auto-submits email, fills password, and signs in")
   } catch (err) {
     check(false, `appleWidget corner offer threw: ${(err as Error).message.split("\n")[0]}`)
     await diagnose(offerRun, offerPage, "appleWidget corner offer")
   } finally {
     await close(offerRun)
+  }
+
+  // With a login saved only for an unrelated subdomain, the corner offer stays fills-only and submits nothing.
+  const fillsRun = await launch({ scheme, saved: "https://unrelated.apple.test", offerToSignIn: true })
+  const fillsPage = await fillsRun.context.newPage()
+  try {
+    await fillsPage.goto(`${top}/apple/login`)
+    await until("the host connects", async () => (await hostLog(fillsRun)).some((r) => r.type === "hello"), 10_000)
+    await Bun.sleep(500)
+    await forgetSignIns(fillsRun)
+    const inner = await open(fillsPage, fillsRun)
+    if (!inner) return
+    const offer = await until("the fills-only corner offer for an unrelated subdomain", async () => {
+      for (const m of menus(fillsPage)) if ((await m.locator(".universal button.row").count()) > 0) return m
+      return null
+    }, 15_000)
+    if (!offer) return void (await diagnose(fillsRun, fillsPage, "appleWidget fills-only offer"))
+    check(((await offer.locator("button.row").first().textContent()) ?? "").includes("Fills the sign-in form"), "a mismatched subdomain keeps the corner offer fills-only")
+    await settled(offer)
+    await offer.locator("button.row").first().click()
+    check(!!(await until("the fills-only pick fills the frame", async () => (await inner.inputValue("#account_name_text_field")) === "alex@acme.test")), "picking fills the frame's username")
+    await Bun.sleep(1200)
+    check(fillsPage.url().includes("/apple/login") && (await inner.inputValue("#password_text_field")) === "", "and submits nothing for an unrelated subdomain")
+  } catch (err) {
+    check(false, `appleWidget fills-only offer threw: ${(err as Error).message.split("\n")[0]}`)
+    await diagnose(fillsRun, fillsPage, "appleWidget fills-only offer")
+  } finally {
+    await close(fillsRun)
   }
 }
 

@@ -419,3 +419,91 @@ test("accept ignores untrusted synthetic MessageEvents and still takes the first
   forged.close()
   real.close()
 })
+
+test.each([false, true])("skips a non-configurable PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable (writable: %s) and installs remaining hooks", async (writable) => {
+  const g = globalThis as { PublicKeyCredential?: any }
+  const old = g.PublicKeyCredential
+  const frozen = async () => false
+  class FakePKC {
+    static isUserVerifyingPlatformAuthenticatorAvailable: () => Promise<boolean>
+    static async isConditionalMediationAvailable() { return false }
+    static async getClientCapabilities(): Promise<Record<string, unknown>> { return {} }
+    static async signalUnknownCredential() {}
+  }
+  Object.defineProperty(FakePKC, "isUserVerifyingPlatformAuthenticatorAvailable", {
+    value: frozen,
+    writable,
+    enumerable: true,
+    configurable: false,
+  })
+  g.PublicKeyCredential = FakePKC
+  try {
+    const { credentials, offer } = await hooked()
+    const port = offer()
+    const ops: string[] = []
+    port.onmessage = (e) => {
+      if (e.data.op === "ack") return
+      ops.push(e.data.op)
+      if (e.data.op === "capabilities") return port.postMessage({ id: e.data.id, ok: true, result: { ready: true } })
+      port.postMessage({ id: e.data.id, ok: true, result: { fallback: true } })
+    }
+    // The non-configurable method was left untouched without throwing.
+    expect(FakePKC.isUserVerifyingPlatformAuthenticatorAvailable).toBe(frozen)
+    expect(await FakePKC.isUserVerifyingPlatformAuthenticatorAvailable()).toBe(false)
+    // Remaining static hooks and CredentialsContainer.prototype hooks all installed.
+    expect(await FakePKC.isConditionalMediationAvailable()).toBe(true)
+    expect((await FakePKC.getClientCapabilities()).passkeyPlatformAuthenticator).toBe(true)
+    expect(await credentials.get({ publicKey: { challenge: CHALLENGE } })).toBe("native")
+    expect(await credentials.create({ publicKey: { challenge: CHALLENGE, user, pubKeyCredParams: [{ type: "public-key", alg: -7 }] } })).toBe("native")
+    expect(ops).toEqual(["capabilities", "capabilities", "get", "create"])
+    port.close()
+  } finally {
+    g.PublicKeyCredential = old
+  }
+})
+
+test("installMethod hooks read-only/configurable and getter-only CredentialsContainer.prototype.get, and tolerates non-extensible prototype", async () => {
+  const g = globalThis as { CredentialsContainer?: any }
+  const nativeGet = async () => "native-get"
+  const nativeCreate = async () => "native-create"
+
+  // Case 1: { writable: false, configurable: true } get + getter-only configurable create.
+  class ReadOnlyCC {}
+  Object.defineProperty(ReadOnlyCC.prototype, "get", { value: nativeGet, writable: false, enumerable: true, configurable: true })
+  Object.defineProperty(ReadOnlyCC.prototype, "create", { get: () => nativeCreate, enumerable: true, configurable: true })
+  g.CredentialsContainer = ReadOnlyCC
+  await import(`../src/passkey-hook.ts?copy=${++copies}`)
+  delete g.CredentialsContainer
+  const roChannel = new MessageChannel()
+  const roEv = new MessageEvent("message", { data: { deadbolt: "passkey-port" }, source: window, ports: [roChannel.port2] })
+  Object.defineProperty(roEv, "isTrusted", { value: true })
+  window.dispatchEvent(roEv)
+  const ops: string[] = []
+  roChannel.port1.onmessage = (e) => {
+    if (e.data.op === "ack") return
+    ops.push(e.data.op)
+    roChannel.port1.postMessage({ id: e.data.id, ok: true, result: { fallback: true } })
+  }
+  const ro = new ReadOnlyCC() as any
+  expect(await ro.get({ publicKey: { challenge: CHALLENGE } })).toBe("native-get")
+  expect(await ro.create({ publicKey: { challenge: CHALLENGE, user, pubKeyCredParams: [{ type: "public-key", alg: -7 }] } })).toBe("native-create")
+  expect(ops).toEqual(["get", "create"])
+  expect(Object.getOwnPropertyDescriptor(ReadOnlyCC.prototype, "get")?.enumerable).toBe(true)
+  roChannel.port1.close()
+
+  // Case 2: Non-extensible CredentialsContainer.prototype does not throw on marker installation.
+  class SealedCC {
+    async get() { return "sealed-get" }
+    async create() { return "sealed-create" }
+  }
+  Object.preventExtensions(SealedCC.prototype)
+  g.CredentialsContainer = SealedCC
+  await import(`../src/passkey-hook.ts?copy=${++copies}`)
+  delete g.CredentialsContainer
+  const sChannel = new MessageChannel()
+  const sEv = new MessageEvent("message", { data: { deadbolt: "passkey-port" }, source: window, ports: [sChannel.port2] })
+  Object.defineProperty(sEv, "isTrusted", { value: true })
+  window.dispatchEvent(sEv)
+  sChannel.port1.close()
+  expect(typeof (new SealedCC() as any).get).toBe("function")
+})

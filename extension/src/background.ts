@@ -42,9 +42,10 @@ const forms = new Forms(host)
 const siteIcons = new SiteIcons(host)
 const sso = new ManualSso(host, providers, saver)
 autofill.notedFill = (tabId, origin, account) => sso.notedFill(tabId, origin, account)
-const universal = new UniversalSignIn(host, autofill, (tabId) => saver.pending(tabId) !== undefined, providers)
-autofill.signedOut = (target) => universal.signedOutNow(target)
+const universal = new UniversalSignIn(host, autofill, (tabId) => saver.pending(tabId) !== undefined || autofill.menuOpen(tabId), providers)
+autofill.signedOut = (target, framed) => universal.signedOutNow(target, framed)
 autofill.framedReported = (tabId) => void universal.recheck(tabId)
+autofill.onMenuClosed = (tabId) => universal.menuClosed(tabId)
 autofill.onListInvalidated = (origin) => universal.forgetList(origin)
 // An app's own navigation (history.pushState) is a new page without a
 // document load: the corner offer and the capture belong to the one before it.
@@ -78,7 +79,7 @@ saver.signedIn = (tabId, site) => {
   void siteIcons.used(tabId, site)
 }
 // After a fill (or a sign-in, above), the site's own icon, kept for the rows (bg/site-icons.ts).
-autofill.filled = (tabId, site) => void siteIcons.used(tabId, site)
+autofill.filled = (tabId, site) => { universal.clearPendingRecheck(tabId); void siteIcons.used(tabId, site) }
 passkeys.listen()
 listenFillDoors((tabId, frameId) => recipes.allow(tabId, frameId))
 

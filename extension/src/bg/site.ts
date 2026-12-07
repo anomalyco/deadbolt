@@ -100,7 +100,7 @@ export function loginFrameChain(chain: URL[]): boolean {
     chain.slice(firstParent).every((url) => trustedAuthEmbed(chain[0], url))
 }
 
-function trustedAuthEmbed(frame: URL, top: URL): boolean {
+export function trustedAuthEmbed(frame: URL, top: URL): boolean {
   return frame.protocol === "https:" && top.protocol === "https:" && frame.origin === "https://idmsa.apple.com" &&
     (top.origin === "https://www.icloud.com" || top.origin === "https://icloud.com")
 }

@@ -32,13 +32,15 @@ import { closeMenu, send, type PageState } from "./inline"
 import { atEnd, scoped } from "./lifetime"
 import { important } from "./inline/dom"
 import { deepActiveElement, deepQueryAll, markOwnHost, openRoots } from "./shadow"
-import { holdNativeSubmit, scriptHandled, searchLike, SUBMIT_LABEL } from "./signin-submit"
+import { holdNativeSubmit, noteStop, scriptHandled, searchLike, SUBMIT_LABEL } from "./signin-submit"
 
 export interface ChainHooks {
   /** The top page, with "Offer to sign in" on. */
   enabled(): boolean
   /** Submits after a complete fill, as the guarded db:signin-submit does: `form` is null for a form-less step. */
   submit(form: HTMLFormElement | null, button: HTMLElement): void
+  /** Detected submit control (including form-less steps such as Apple's widget). */
+  submitControl?(): Element | undefined
 }
 
 type Reason = NonNullable<ProviderReport["reason"]>
@@ -701,10 +703,12 @@ function isOwnSubmit(event: Event): boolean {
   if (event.type !== "pointerdown" && event.type !== "click") return false
   const raw = event.composedPath?.()[0] ?? event.target
   if (!(raw instanceof Element)) return false
-  const btn = raw.closest(OWN_SUBMIT) as (HTMLElement & { form?: HTMLFormElement | null }) | null
-  if (!btn) return false
   const targets = page?.targets() ?? []
   if (!targets.length) return false
+  const detected = hooks.submitControl?.()
+  if (detected && (raw === detected || detected.contains(raw))) return true
+  const btn = raw.closest(OWN_SUBMIT) as (HTMLElement & { form?: HTMLFormElement | null }) | null
+  if (!btn) return false
   const form = btn.form ?? btn.closest("form")
   return !!form && targets.some((f) => f.el.form === form || form.contains(f.el))
 }
@@ -766,6 +770,7 @@ export function initProviderChain(state: PageState, chainHooks: ChainHooks) {
       if (!fromWorker) return void respond(false)
       armed = message.on === true
       chainArmed = armed && message.chain === true
+      if (!armed) noteStop()
       return void respond(true)
     }
     if (!fromWorker || window !== window.top || typeof message.session !== "string" || !message.session) return void respond(type === "db:provider-probe" ? stop("unknown") : false)

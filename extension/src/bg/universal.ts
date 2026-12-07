@@ -43,6 +43,9 @@ const MAX_OFFERED = 500
 export class UniversalSignIn {
   private offers = new Map<string, Offer>()
   private checking = new Set<number>()
+  /** Tabs whose framed recheck deferred while an inline fill menu was open, keyed to the page URL. */
+  private pendingRecheck = new Map<number, string>()
+  private recheckSeq = new Map<number, number>()
   private lists = new Map<string, { at: number; accounts: Account[] }>()
   /** Pages (by what of a sign-in they show, URL included, see content.ts) that got no offer: not probed again until the vault changes, or ten minutes. */
   private nothing = new Map<string, number>()
@@ -70,6 +73,7 @@ export class UniversalSignIn {
       this.nothing.clear()
       this.lockedSkipped.clear()
       if (status.state !== "ready") {
+        this.pendingRecheck.clear()
         this.closeOffers()
         if (connected && status.state === "locked" && this.host.capabilities.includes("unlock-prompt")) {
           for (const target of this.waitingTabs.values()) void sendToFrame(target, { type: "db:signin-retry" })
@@ -93,6 +97,8 @@ export class UniversalSignIn {
         this.offered.clear()
         this.lockedSkipped.clear()
         this.lockedShown.clear()
+        this.pendingRecheck.clear()
+        this.recheckSeq.clear()
         void this.closeAll()
       }
     })
@@ -145,12 +151,13 @@ export class UniversalSignIn {
    * For a pick that would sign in (Autofill.signedOut): a fresh probe of the
    * top page finds it signed out, and no sign-in is remembered there lately.
    */
-  async signedOutNow(target: FrameTarget): Promise<boolean> {
+  async signedOutNow(target: FrameTarget, framed = false): Promise<boolean> {
     if (target.frameId !== 0) return false
     const facts = await this.probe(target, true)
     if (!facts) return false
     const memory = await this.memory(target.origin)
-    return authState(facts, Date.now() - (memory.signedIn ?? 0) < SIGNED_IN_MS) === "signed-out"
+    const recent = this.quiet(memory)
+    return framed ? !recent && framedSignedOut(facts, true) : authState(facts, recent) === "signed-out"
   }
 
   /** The existing save/outcome judge confirmed a sign-in; no new heuristic. */
@@ -240,6 +247,7 @@ export class UniversalSignIn {
       }
       o.cancelled = true
       this.providers.stop(o.tabId)
+      this.autofill.clearCornerPill(o.tabId, token)
       this.offers.delete(token)
       void sendToFrame(o, { type: "db:close-menu", token })
     }
@@ -286,12 +294,38 @@ export class UniversalSignIn {
    * again (see Autofill.framedLogin).
    */
   async recheck(tabId: number) {
+    this.pendingRecheck.delete(tabId)
+    const seq = (this.recheckSeq.get(tabId) ?? 0) + 1
+    this.recheckSeq.set(tabId, seq)
     // A check already under way may have looked before the frame reported: try again once it's done.
     for (let tries = 0; tries < 4; tries++) {
       const { target, url } = await topTarget(tabId)
-      if (!target || !url || (await this.checkTarget(target, pageOf(url.href), undefined, false, true)) !== "retry") return
-      await new Promise((r) => setTimeout(r, 400))
+      if (!target || !url || this.recheckSeq.get(tabId) !== seq) return
+      const page = pageOf(url.href)
+      const res = await this.checkTarget(target, page, undefined, false, true)
+      if (this.recheckSeq.get(tabId) !== seq) return
+      if (res !== "retry") {
+        this.pendingRecheck.delete(tabId)
+        return
+      }
+      if (this.autofill.menuOpen(tabId)) {
+        this.pendingRecheck.set(tabId, page)
+        return
+      }
+      if (tries < 3) await new Promise((r) => setTimeout(r, 400))
     }
+  }
+
+  /** An inline menu closed without a pick: run one deferred framed recheck if waiting. */
+  menuClosed(tabId: number) {
+    if (!this.pendingRecheck.delete(tabId)) return
+    void this.recheck(tabId)
+  }
+
+  /** Drops any deferred framed recheck for `tabId` (e.g. after a fill). */
+  clearPendingRecheck(tabId: number) {
+    this.pendingRecheck.delete(tabId)
+    this.recheckSeq.set(tabId, (this.recheckSeq.get(tabId) ?? 0) + 1)
   }
 
   /** Whether the tab shows a corner offer now (not one picked or put away). */
@@ -410,16 +444,22 @@ export class UniversalSignIn {
    */
   async navigated(tabId: number, url?: string) {
     if (url === undefined) {
+      this.clearPendingRecheck(tabId)
       this.offered.delete(tabId)
       this.lockedSkipped.delete(tabId)
       return this.closeTab(tabId)
     }
     const page = pageOf(url)
+    if (this.pendingRecheck.has(tabId) && this.pendingRecheck.get(tabId) !== page) this.clearPendingRecheck(tabId)
     const offered = this.offered.get(tabId)
-    if (offered !== undefined && offered.slice(offered.indexOf("\n") + 1) !== page) this.offered.delete(tabId)
+    if (offered !== undefined && offered.slice(offered.indexOf("\n") + 1) !== page) {
+      this.clearPendingRecheck(tabId)
+      this.offered.delete(tabId)
+    }
     const skipped = this.lockedSkipped.get(tabId)
     if (skipped !== undefined && skipped.slice(skipped.indexOf("\n") + 1) !== page) this.lockedSkipped.delete(tabId)
     for (const [token, o] of this.offers) if (o.tabId === tabId && o.page !== page) {
+      this.autofill.clearCornerPill(o.tabId, token)
       this.offers.delete(token)
       await sendToFrame(o, { type: "db:close-menu", token })
     }
@@ -427,6 +467,8 @@ export class UniversalSignIn {
 
   /** The tab closed: nothing of it is kept. */
   forgetTab(tabId: number) {
+    this.pendingRecheck.delete(tabId)
+    this.recheckSeq.delete(tabId)
     this.offered.delete(tabId)
     this.lockedSkipped.delete(tabId)
     void this.closeTab(tabId)
@@ -566,7 +608,10 @@ export class UniversalSignIn {
       return { kind: "status", status: this.host.status, unlock: true, universal: true }
     if (!(o && !o.locked && !o.picked && await this.enabled() && this.host.status.state === "ready")) return null
     const icons = (await iconSettings()).menu ? await menuIcons(o.accounts) : undefined
-    return { kind: "accounts", site: new URL((o.frame ?? o).origin).hostname, accounts: o.accounts, focused: "username", universal: true, ...(o.frame ? { fillsOnly: true } : {}), ...(icons ? { icons } : {}) }
+    const allowed = o.frame ? await Promise.all(o.accounts.map((a) => this.autofill.signInAllowed(o.frame!, a))) : null
+    const signsInRefs = allowed ? o.accounts.filter((_, i) => allowed[i]).map((a) => a.ref) : undefined
+    const fillsOnly = !!o.frame && !signsInRefs?.length
+    return { kind: "accounts", site: new URL((o.frame ?? o).origin).hostname, accounts: o.accounts, focused: "username", universal: true, ...(fillsOnly ? { fillsOnly: true } : signsInRefs && signsInRefs.length < o.accounts.length ? { signsIn: signsInRefs } : {}), ...(icons ? { icons } : {}) }
   }
   async pick(token: string, ref: string, sender: chrome.runtime.MessageSender, provider = false): Promise<PickReply> {
     return this.duringPick(() => this.pickOffered(token, ref, sender, provider))
@@ -631,7 +676,9 @@ export class UniversalSignIn {
     const memory = await this.memory(o.origin)
     if (o.cancelled || !framed || framed.frame.documentId !== o.frame?.documentId || !facts || !framedSignedOut(facts, framed) || Date.now() - (memory.signedIn ?? 0) < SIGNED_IN_MS) return changed
     if (!o.accounts.some((a) => a.ref === ref) || !framed.accounts.some((a) => a.ref === ref)) return changed
-    return this.autofill.fillFramed(o, framed.frame, ref, token)
+    const reply = await this.autofill.fillFramed(o, framed.frame, ref, token, () => !!o.cancelled)
+    if (o.cancelled) await this.autofill.stopAutomatic(o.tabId)
+    return reply
   }
 
   async provider(token: string, ref: string, sender: chrome.runtime.MessageSender): Promise<SignInReply> {
@@ -661,11 +708,13 @@ export class UniversalSignIn {
         void this.autofill.stopAutomatic(o.tabId)
       }
       if (this.unlocker.pending?.token === token) this.unlocker.pending = null
+      this.autofill.clearCornerPill(o.tabId, token)
       this.offers.delete(token)
     }
   }
   async closeTab(tabId: number) {
     this.waitingTabs.delete(tabId)
+    this.autofill.clearCornerPill(tabId)
     if (this.unlocker.pending?.tabId === tabId) this.unlocker.pending = null
     for (const [token, o] of this.offers) if (o.tabId === tabId) {
       this.offers.delete(token)
@@ -677,7 +726,8 @@ export class UniversalSignIn {
     const open = [...this.offers.entries()]
     this.offers.clear()
     this.unlocker.pending = null
-    for (const [, o] of open) {
+    for (const [token, o] of open) {
+      this.autofill.clearCornerPill(o.tabId, token)
       // Put away under the person, not by them: its page load may be offered again.
       if (!o.picked && !o.cancelled) {
         this.offered.delete(o.tabId)
@@ -697,7 +747,7 @@ export class UniversalSignIn {
  * and no challenge. The top page's own words can't say more: its form isn't
  * its own.
  */
-function framedSignedOut(facts: AuthReport, framed: { accounts: Account[] } | null): boolean {
+function framedSignedOut(facts: AuthReport, framed: unknown): boolean {
   return !!framed && !facts.signOut && !facts.accountMenu && !facts.appShell && !facts.challenge && !facts.uncertain
 }
 

@@ -34,13 +34,30 @@ const REGION = "dialog, [role=dialog], main, [role=main]"
 const BUTTONS = "button, input[type=submit], input[type=button], input[type=image], [role=button]"
 /** How long a filled step settles before its submit: the page may still be taking the values in, or swapping the step away. */
 export const SETTLE_MS = 150
+/** How long a freshly filled step waits for a `:disabled` submit button to enable asynchronously (e.g. Apple's `#sign-in`). */
+export const ENABLE_WAIT_MS = 400
+const ENABLE_POLL_MS = 25
 
-/** How many times the user pressed Esc in this page (see noteStop). */
+/** How many times the user pressed Esc or the background cancelled an automatic flow (see noteStop). */
 let stops = 0
+const stopWaiters = new Set<() => void>()
 
-/** The user pressed Esc themselves (a trusted keydown): a submit waiting out its settle doesn't go. */
+/** Wakes any pending submit wait immediately so Esc or cross-frame cancellation aborts without delay. */
 export function noteStop() {
   stops++
+  for (const wake of [...stopWaiters]) wake()
+}
+
+function sleepStoppable(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer)
+      stopWaiters.delete(done)
+      resolve()
+    }
+    const timer = setTimeout(done, ms)
+    stopWaiters.add(done)
+  })
 }
 
 /**
@@ -50,10 +67,31 @@ export function noteStop() {
  */
 export async function settledPlan(before: SubmitPlan, plan: () => SubmitPlan | null): Promise<SubmitPlan | null> {
   const seen = stops
-  await new Promise((resolve) => setTimeout(resolve, SETTLE_MS))
+  await sleepStoppable(SETTLE_MS)
   if (stops !== seen) return null
   const after = plan()
   return after && after.button === before.button && stops === seen ? after : null
+}
+
+const disabledSubmitButton = (el: Element | undefined, first: boolean): boolean =>
+  el instanceof HTMLElement && isVisible(el) && el.matches(":disabled, [aria-disabled=true]") && !el.closest("a[href]") && (first ? FIRST_LABEL : SUBMIT_LABEL).test(visibleLabel(el))
+
+/**
+ * Computes `submitPlan` for a filled step; when refused solely because the
+ * matching submit button is still `:disabled`, polls briefly (up to `waitMs`)
+ * while aborting immediately on Esc or `db:signin-active { on: false }` (`stops`).
+ */
+export async function readyPlan(step: () => SubmitStep | null, waitMs = ENABLE_WAIT_MS): Promise<SubmitPlan | Refusal | null> {
+  const seen = stops
+  const deadline = performance.now() + waitMs
+  for (;;) {
+    const s = step()
+    if (!s || stops !== seen) return null
+    const p = submitPlan(s)
+    if (p !== "button" || !disabledSubmitButton(s.submit, s.first) || performance.now() >= deadline) return p
+    await sleepStoppable(Math.min(ENABLE_POLL_MS, Math.max(1, deadline - performance.now())))
+    if (stops !== seen) return null
+  }
 }
 
 /** Whether the scope, or the page's title and headings, say it's for something other than signing in. */

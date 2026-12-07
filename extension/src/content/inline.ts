@@ -808,7 +808,7 @@ function pillSettled(ms: number): Promise<void> {
   return new Promise((resolve) => {
     const check = () => {
       const still = mode === "pill" && !curtain && Object.values(offset).every((s) => Math.abs(s.value - s.target) < 1) && ownPill() !== null
-      if (still || !host || performance.now() > until) return resolve()
+      if (still || !host || closing || performance.now() > until) return resolve()
       requestAnimationFrame(check)
     }
     check()
@@ -1307,7 +1307,12 @@ export function initMenu(page: PageState) {
         }
         if (!message.hold) return void respond(hold(false))
         pillSettled(900).then(() => {
-          const ok = hold(true)
+          if (!host) return respond(true)
+          if (closing && !token) {
+            closeMenu()
+            return document.hidden ? respond(true) : requestAnimationFrame(() => requestAnimationFrame(() => respond(!host)))
+          }
+          const ok = message.token === token && hold(true)
           if (!ok || document.hidden) return respond(ok)
           requestAnimationFrame(() => requestAnimationFrame(() => respond(ok)))
         })
