@@ -751,3 +751,180 @@ fn reveal_on_a_cached_page_reports_only_once_its_values_land() {
         .collect();
     assert_eq!(reports, [(AppAction::Reveal, "password".into())]);
 }
+
+#[test]
+fn submit_unlock_is_gated_while_touch_id_is_in_flight() {
+    use crate::daemon::{Daemon, Failure, Job};
+    use deadbolt_proto::daemon::ErrorCode;
+
+    let mut rt = main("locked-touch-id");
+    let (daemon, jobs, _replies) = Daemon::scripted();
+    rt.state.daemon = daemon;
+    let locked_status = rt.state.status.clone().unwrap();
+
+    rt.update(|s, _| {
+        s.unlock_touch_id();
+        s.passphrase.replace_text("my-secret-passphrase");
+    });
+    assert!(rt.state.touch_id_unlocking);
+    assert!(rt.state.busy_unlocking());
+    assert!(jobs.try_iter().any(|j| matches!(j, Job::UnlockBiometric)));
+
+    // Submitting while Touch ID is in flight must neither queue Job::Unlock
+    // behind the single-threaded worker nor consume the passphrase.
+    rt.update(|s, _| s.submit_unlock());
+    assert!(!rt.state.unlocking);
+    assert_eq!(rt.state.passphrase.text, "my-secret-passphrase");
+    assert!(
+        !jobs.try_iter().any(|j| matches!(j, Job::Unlock(_))),
+        "passphrase unlock must not queue behind Touch ID"
+    );
+
+    // Once Touch ID resolves/cancels, submitting the passphrase proceeds normally.
+    rt.update(|s, tx| {
+        s.apply(
+            Done::UnlockedBiometric(Err((
+                Failure {
+                    code: Some(ErrorCode::Cancelled),
+                    message: "cancelled".into(),
+                },
+                Some(Box::new(locked_status)),
+            ))),
+            tx,
+        );
+    });
+    assert!(!rt.state.busy_unlocking());
+    rt.update(|s, _| s.submit_unlock());
+    assert!(rt.state.unlocking);
+    assert!(rt.state.passphrase.text.is_empty());
+    assert!(jobs.try_iter().any(|j| matches!(j, Job::Unlock(_))));
+}
+
+#[test]
+fn on_ssh_generated_locked_error_transitions_to_locked() {
+    use crate::daemon::{Daemon, Failure, Job};
+    use deadbolt_proto::daemon::ErrorCode;
+
+    let mut rt = main("vault");
+    let (daemon, jobs, _replies) = Daemon::scripted();
+    rt.state.daemon = daemon;
+
+    rt.update(|s, _| {
+        s.new_item();
+        s.choose_type("ssh");
+        s.generate_ssh_key();
+    });
+    let seq = jobs
+        .try_iter()
+        .find_map(|j| match j {
+            Job::SshGenerate { seq, .. } => Some(seq),
+            _ => None,
+        })
+        .expect("SshGenerate queued");
+    rt.update(|s, tx| {
+        s.apply(
+            Done::SshGenerated {
+                seq,
+                result: Err(Failure {
+                    code: Some(ErrorCode::Locked),
+                    message: "locked".into(),
+                }),
+            },
+            tx,
+        );
+    });
+    assert_eq!(rt.state.screen, Screen::Locked);
+    assert!(rt.state.edit.form.is_none());
+}
+
+#[test]
+fn on_generated_error_targets_active_generated_field_name() {
+    use crate::daemon::{Daemon, Failure, Job};
+
+    let mut rt = main("vault");
+    let (daemon, jobs, _replies) = Daemon::scripted();
+    rt.state.daemon = daemon;
+
+    // Open an SSH item form in fixing mode so `generates()` points to `passphrase`,
+    // not `password`.
+    rt.update(|s, _| {
+        s.new_item();
+        s.choose_type("ssh");
+        let form = s.edit.form.as_mut().unwrap();
+        form.fixing = true;
+        assert_eq!(
+            form.generates().map(|i| form.fields[i].name.as_str()),
+            Some("passphrase")
+        );
+        s.generate();
+    });
+    let seq = jobs
+        .try_iter()
+        .find_map(|j| match j {
+            Job::Generate { seq, .. } => Some(seq),
+            _ => None,
+        })
+        .expect("Generate queued");
+    rt.update(|s, tx| {
+        s.apply(
+            Done::Generated {
+                seq,
+                result: Err(Failure::new("generator unavailable")),
+            },
+            tx,
+        );
+    });
+    let problem = rt
+        .state
+        .edit
+        .form
+        .as_ref()
+        .unwrap()
+        .problem
+        .as_ref()
+        .expect("generation error recorded");
+    assert_eq!(problem.field.as_deref(), Some("passphrase"));
+}
+
+#[test]
+fn ask_verifying_clears_on_lock_and_disconnect() {
+    use crate::daemon::{Daemon, Failure};
+    use deadbolt_proto::daemon::AskDecision;
+
+    // Lock clears `ask.deciding` so `Esc` can still deny/dismiss while locked.
+    let mut rt = panel("ask-remote-exact");
+    let (daemon, _jobs, _replies) = Daemon::scripted();
+    rt.state.daemon = daemon;
+    rt.update(|s, _| {
+        let ask = s.ask.as_mut().unwrap();
+        ask.id = Some("ask-lock-test".into());
+        ask.deciding = Some(AskDecision::AllowOnce);
+    });
+    assert!(rt.state.ask_verifying());
+    rt.update(|s, tx| s.on_locked(tx));
+    assert_eq!(rt.state.screen, Screen::Locked);
+    assert!(!rt.state.ask_verifying());
+    assert_eq!(rt.state.ask.as_ref().and_then(|a| a.deciding), None);
+
+    // Non-ask screens (even with a leftover deciding flag) never report verifying.
+    rt.update(|s, _| {
+        if let Some(ask) = &mut s.ask {
+            ask.deciding = Some(AskDecision::AllowOnce);
+        }
+        s.screen = Screen::Connecting;
+    });
+    assert!(!rt.state.ask_verifying());
+
+    // Disconnect (`fail`) clears `self.ask` completely.
+    let mut rt = panel("ask-remote-exact");
+    rt.update(|s, _| {
+        let ask = s.ask.as_mut().unwrap();
+        ask.id = Some("ask-fail-test".into());
+        ask.deciding = Some(AskDecision::AllowOnce);
+    });
+    assert!(rt.state.ask_verifying());
+    rt.update(|s, tx| s.apply(Done::Connected(Err(Failure::new("disconnected"))), tx));
+    assert_eq!(rt.state.screen, Screen::Failed("disconnected".into()));
+    assert!(rt.state.ask.is_none());
+    assert!(!rt.state.ask_verifying());
+}

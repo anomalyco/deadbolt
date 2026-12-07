@@ -364,8 +364,19 @@ async fn run(paths: &Paths, launch: &Launch, job: Job) -> Done {
                 result: item(paths, command).await,
             }
         }
-        Job::SaveFile { id, field, path } => {
-            Done::FileSaved(save_file(paths, id, &field, &path).await)
+        Job::SaveFile {
+            id,
+            title,
+            field,
+            path,
+        } => {
+            let result = save_file(paths, id.clone(), &field, &path).await;
+            Done::FileSaved {
+                id,
+                title,
+                field,
+                result,
+            }
         }
         Job::Remove { id, seq } => {
             let command = Command::ItemRemove {
@@ -402,9 +413,7 @@ async fn run(paths: &Paths, launch: &Launch, job: Job) -> Done {
         }
         Job::SshImportFile { path, comment, seq } => {
             let result = async {
-                let raw = Zeroizing::new(
-                    std::fs::read_to_string(&path).map_err(|e| Failure::new(e.to_string()))?,
-                );
+                let raw = read_ssh_key_file(&path)?;
                 let command = Command::SshInspect {
                     private_key: Secret::new(raw.as_str()),
                     passphrase: None,
@@ -579,6 +588,101 @@ async fn code(paths: &Paths, id: String) -> Result<Code, Failure> {
     .await
 }
 
+/// Maximum size accepted for an imported SSH private key file (256 KiB).
+const MAX_SSH_KEY_BYTES: usize = 256 * 1024;
+
+/// Reads a regular UTF-8 SSH private key file up to [`MAX_SSH_KEY_BYTES`].
+/// Uses `O_NONBLOCK` before `fstat` so opening a FIFO never blocks the
+/// single-threaded daemon worker, and zeroizes temporary buffers on drop.
+fn read_ssh_key_file(path: &Path) -> Result<Zeroizing<String>, Failure> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    use zeroize::Zeroize;
+
+    let err = |e: std::io::Error| Failure::new(e.to_string());
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
+        .open(path)
+        .map_err(err)?;
+    let metadata = file.metadata().map_err(err)?;
+    if !metadata.is_file() {
+        return Err(Failure::new(format!(
+            "{} is not a regular file",
+            path.display()
+        )));
+    }
+    if metadata.len() > MAX_SSH_KEY_BYTES as u64 {
+        return Err(Failure::new(format!(
+            "{} is larger than {} KiB",
+            path.display(),
+            MAX_SSH_KEY_BYTES >> 10
+        )));
+    }
+    let mut bytes = Zeroizing::new(Vec::with_capacity(metadata.len() as usize));
+    file.take(MAX_SSH_KEY_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(err)?;
+    if bytes.len() > MAX_SSH_KEY_BYTES {
+        return Err(Failure::new(format!(
+            "{} is larger than {} KiB",
+            path.display(),
+            MAX_SSH_KEY_BYTES >> 10
+        )));
+    }
+    String::from_utf8(std::mem::take(&mut *bytes))
+        .map(Zeroizing::new)
+        .map_err(|e| {
+            let mut invalid = e.into_bytes();
+            invalid.zeroize();
+            Failure::new("SSH key file is not valid UTF-8")
+        })
+}
+
 fn unexpected() -> Failure {
     Failure::new("unexpected reply from the daemon")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_ssh_key_file_reads_valid_file_up_to_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let small = dir.path().join("id_ed25519");
+        std::fs::write(&small, "key-data\n").unwrap();
+        assert_eq!(read_ssh_key_file(&small).unwrap().as_str(), "key-data\n");
+
+        let exact = dir.path().join("exact");
+        std::fs::write(&exact, vec![b'a'; MAX_SSH_KEY_BYTES]).unwrap();
+        assert_eq!(read_ssh_key_file(&exact).unwrap().len(), MAX_SSH_KEY_BYTES);
+    }
+
+    #[test]
+    fn read_ssh_key_file_rejects_oversized_directory_invalid_utf8_and_fifo() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let big = dir.path().join("big");
+        std::fs::write(&big, vec![b'a'; MAX_SSH_KEY_BYTES + 1]).unwrap();
+        let err = read_ssh_key_file(&big).unwrap_err();
+        assert!(err.message.contains("256 KiB"), "{err:?}");
+
+        let err = read_ssh_key_file(dir.path()).unwrap_err();
+        assert!(err.message.contains("regular file"), "{err:?}");
+
+        let bad_utf8 = dir.path().join("bad");
+        std::fs::write(&bad_utf8, [0xff, 0xfe, 0xfd]).unwrap();
+        let err = read_ssh_key_file(&bad_utf8).unwrap_err();
+        assert!(err.message.contains("UTF-8"), "{err:?}");
+
+        let fifo = dir.path().join("pipe");
+        let status = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .expect("mkfifo");
+        assert!(status.success());
+        let err = read_ssh_key_file(&fifo).unwrap_err();
+        assert!(err.message.contains("regular file"), "{err:?}");
+    }
 }

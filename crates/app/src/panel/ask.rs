@@ -71,6 +71,11 @@ impl Ask {
             .candidates
             .into_iter()
             .take(MAX_SHOWN_CANDIDATES)
+            .map(|mut cand| {
+                cand.title = sanitize_untrusted_text(&cand.title, 80);
+                cand.vault_name = sanitize_untrusted_text(&cand.vault_name, 80);
+                cand
+            })
             .collect();
         let service = sanitize_untrusted_text(&prompt.service, 80);
         let items: Vec<AskPromptItem> = prompt
@@ -239,7 +244,7 @@ impl Ask {
 impl App {
     /// True while an interactive Touch ID / UV approval is mid-flight on the worker.
     pub(crate) fn ask_verifying(&self) -> bool {
-        self.ask.as_ref().is_some_and(|a| a.deciding.is_some())
+        self.shown_ask().is_some_and(|a| a.deciding.is_some())
     }
 
     /// The Ask the card shows: over the vault, or waiting on an unlock.

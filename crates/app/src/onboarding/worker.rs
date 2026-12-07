@@ -90,14 +90,26 @@ pub struct NewDevice {
     pub passphrase: Zeroizing<String>,
 }
 
+/// Posts progress tagged with the onboarding generation `seq` that started the job.
+struct JobPoster {
+    post: Poster<(Option<u64>, Progress)>,
+    seq: u64,
+}
+
+impl JobPoster {
+    fn send(&self, progress: Progress) {
+        self.post.send((Some(self.seq), progress));
+    }
+}
+
 pub struct Worker {
     daemon: Option<(Paths, Launch)>,
-    inbox: Inbox<Progress>,
+    inbox: Inbox<(Option<u64>, Progress)>,
     cancel: Option<oneshot::Sender<()>>,
     /// The running request's thread, so one runs at a time and close can wait for it.
     thread: Option<JoinHandle<()>>,
     /// Progress to deliver at set times, for scenes (no daemon).
-    script: Vec<(f64, Progress)>,
+    script: Vec<(f64, Option<u64>, Progress)>,
     /// The device name lookup has started.
     naming: bool,
 }
@@ -122,11 +134,26 @@ impl Worker {
         }
     }
 
-    /// No daemon; `script` arrives at the given seconds on the app's clock.
-    pub fn scripted(mut script: Vec<(f64, Progress)>) -> Worker {
-        script.sort_by(|a, b| a.0.total_cmp(&b.0));
+    /// No daemon; `script` arrives at the given seconds on the app's clock,
+    /// tagged with onboarding generation `0` (except `DeviceName`, which is
+    /// untagged).
+    pub fn scripted(script: Vec<(f64, Progress)>) -> Worker {
+        Worker::scripted_with_seq(0, script)
+    }
+
+    /// No daemon; `script` arrives tagged with onboarding generation `seq`
+    /// (except `DeviceName`, which is untagged).
+    pub fn scripted_with_seq(seq: u64, script: Vec<(f64, Progress)>) -> Worker {
+        let mut tagged: Vec<(f64, Option<u64>, Progress)> = script
+            .into_iter()
+            .map(|(at, p)| {
+                let tag = (!matches!(p, Progress::DeviceName(_))).then_some(seq);
+                (at, tag, p)
+            })
+            .collect();
+        tagged.sort_by(|a, b| a.0.total_cmp(&b.0));
         Worker {
-            script,
+            script: tagged,
             ..Worker::offline()
         }
     }
@@ -135,12 +162,17 @@ impl Worker {
         self.inbox.set_waker(waker);
     }
 
-    /// Progress so far, and the time of the next scripted delivery.
-    pub fn drain(&mut self, now: f64) -> (Vec<Progress>, Option<f64>) {
+    /// Progress so far (each tagged with its job `seq`, or `None` for
+    /// `DeviceName`), and the time of the next scripted delivery.
+    pub fn drain(&mut self, now: f64) -> (Vec<(Option<u64>, Progress)>, Option<f64>) {
         let mut out = self.inbox.drain();
-        let due = self.script.iter().take_while(|(at, _)| *at <= now).count();
-        out.extend(self.script.drain(..due).map(|(_, p)| p));
-        (out, self.script.first().map(|(at, _)| *at))
+        let due = self
+            .script
+            .iter()
+            .take_while(|(at, _, _)| *at <= now)
+            .count();
+        out.extend(self.script.drain(..due).map(|(_, seq, p)| (seq, p)));
+        (out, self.script.first().map(|(at, _, _)| *at))
     }
 
     /// Looks up what this computer calls itself on a thread (`scutil` can
@@ -155,28 +187,36 @@ impl Worker {
         self.inbox
             .poster()
             .spawn("deadbolt-device-name", |post| {
-                post.send(Progress::DeviceName(super::default_device_name()));
+                post.send((None, Progress::DeviceName(super::default_device_name())));
             })
             .ok();
     }
 
     /// Sets up this device if `device` is given, then creates `vault`.
-    pub fn create(&mut self, device: Option<NewDevice>, vault: String) {
-        self.start(Progress::Created, move |paths, launch, post| async move {
-            let result = create(&paths, &launch, device, vault, &post).await;
-            post.send(Progress::Created(result));
-        });
+    pub fn create(&mut self, seq: u64, device: Option<NewDevice>, vault: String) {
+        self.start(
+            seq,
+            Progress::Created,
+            move |paths, launch, post| async move {
+                let result = create(&paths, &launch, device, vault, &post).await;
+                post.send(Progress::Created(result));
+            },
+        );
     }
 
     /// Sets up this device if `device` is given, then shows a code and waits
     /// for another device to pair.
-    pub fn join(&mut self, device: Option<NewDevice>) {
+    pub fn join(&mut self, seq: u64, device: Option<NewDevice>) {
         let (cancel, cancelled) = oneshot::channel();
         self.cancel = Some(cancel);
-        self.start(Progress::Joined, move |paths, launch, post| async move {
-            let result = join(&paths, &launch, device, cancelled, &post).await;
-            post.send(Progress::Joined(result));
-        });
+        self.start(
+            seq,
+            Progress::Joined,
+            move |paths, launch, post| async move {
+                let result = join(&paths, &launch, device, cancelled, &post).await;
+                post.send(Progress::Joined(result));
+            },
+        );
     }
 
     /// Hangs up a pending join. A device setup already sent finishes first:
@@ -196,9 +236,13 @@ impl Worker {
     }
 
     /// Runs `run` on its own thread; `done` reports a thread that couldn't start.
-    fn start<R: 'static, F, Fut>(&mut self, done: fn(Result<R, Failure>) -> Progress, run: F)
-    where
-        F: FnOnce(Paths, Launch, Poster<Progress>) -> Fut + Send + 'static,
+    fn start<R: 'static, F, Fut>(
+        &mut self,
+        seq: u64,
+        done: fn(Result<R, Failure>) -> Progress,
+        run: F,
+    ) where
+        F: FnOnce(Paths, Launch, JobPoster) -> Fut + Send + 'static,
         Fut: Future<Output = ()>,
     {
         let Some((paths, launch)) = self.daemon.clone() else {
@@ -210,9 +254,12 @@ impl Worker {
             previous.join().ok();
         }
         let fail = move |error| {
-            done(Err(Failure::new(format!(
-                "starting the request thread: {error}"
-            ))))
+            (
+                Some(seq),
+                done(Err(Failure::new(format!(
+                    "starting the request thread: {error}"
+                )))),
+            )
         };
         let post = self.inbox.poster();
         let spawned = post.clone().spawn("deadbolt-onboarding", move |post| {
@@ -220,7 +267,7 @@ impl Worker {
                 .enable_all()
                 .build()
             {
-                Ok(runtime) => runtime.block_on(run(paths, launch, post)),
+                Ok(runtime) => runtime.block_on(run(paths, launch, JobPoster { post, seq })),
                 Err(error) => post.send(fail(error)),
             }
         });
@@ -235,7 +282,7 @@ impl Worker {
 pub const ALREADY_SET_UP: &str = "this device is already set up";
 
 /// Starts the daemon and reads its status.
-async fn start(paths: &Paths, launch: &Launch, post: &Poster<Progress>) -> Result<Status, Failure> {
+async fn start(paths: &Paths, launch: &Launch, post: &JobPoster) -> Result<Status, Failure> {
     post.send(Progress::Stage(Stage::Starting));
     Ok(deadbolt_client::ensure_running(paths, launch).await?)
 }
@@ -248,7 +295,7 @@ async fn set_up(
     paths: &Paths,
     status: &Status,
     device: Option<NewDevice>,
-    post: &Poster<Progress>,
+    post: &JobPoster,
 ) -> Result<(), Failure> {
     let set_up = !status.initialized;
     match (status.initialized, device) {
@@ -277,7 +324,7 @@ async fn create(
     launch: &Launch,
     device: Option<NewDevice>,
     vault: String,
-    post: &Poster<Progress>,
+    post: &JobPoster,
 ) -> Result<Created, Failure> {
     let status = start(paths, launch, post).await?;
     set_up(paths, &status, device, post).await?;
@@ -304,7 +351,7 @@ async fn join(
     launch: &Launch,
     device: Option<NewDevice>,
     mut cancelled: oneshot::Receiver<()>,
-    post: &Poster<Progress>,
+    post: &JobPoster,
 ) -> Result<VaultInfo, Failure> {
     let cancel = || Failure::new("cancelled");
     let status = tokio::select! {
@@ -322,7 +369,7 @@ async fn join(
 
 /// Shows a code and receives the vault once the other device pairs. The
 /// device is set up already, so the daemon never asks for a passphrase.
-async fn pair(paths: &Paths, post: &Poster<Progress>) -> Result<VaultInfo, Failure> {
+async fn pair(paths: &Paths, post: &JobPoster) -> Result<VaultInfo, Failure> {
     post.send(Progress::Stage(Stage::MakingCode));
     let command = Command::Join {
         device_name: None,

@@ -18,7 +18,7 @@ pub use otp::{CODE_BAR, CODE_SLACK, Otp, group_code, has_code};
 pub use pane::VaultPane;
 pub use selection::HOLD;
 
-use deadbolt_proto::daemon::{Change, FieldInfo, ItemInfo, Status, code_field};
+use deadbolt_proto::daemon::{AppAction, Change, FieldInfo, ItemInfo, Status, code_field};
 use rune::{TextEdit, Tx};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -290,11 +290,19 @@ impl App {
             Done::Favorited { seq, result } => self.on_favorited(seq, result, tx),
             Done::Removed { seq, result } => self.on_removed(seq, result, tx),
             Done::Generated { seq, result } => self.on_generated(seq, result, tx),
-            Done::SshGenerated { seq, result } => self.on_ssh_generated(seq, result),
-            Done::FileSaved(result) => match result {
+            Done::SshGenerated { seq, result } => self.on_ssh_generated(seq, result, tx),
+            Done::FileSaved {
+                id,
+                title,
+                field,
+                result,
+            } => match result {
                 Err(failure) if failure.locked() => self.on_locked(tx),
                 _ if !self.accepts_vault_replies() => {}
-                Ok(name) => self.notice = Some(format!("Saved {name}")),
+                Ok(name) => {
+                    self.report_item(AppAction::Reveal, &id, &title, &field);
+                    self.notice = Some(format!("Saved {name}"));
+                }
                 Err(failure) => self.notice = Some(crate::onboarding::sentence(&failure.message)),
             },
             Done::Activity { seq, result } => self.on_activity(seq, result, tx),
@@ -585,6 +593,7 @@ impl App {
         // Nothing on this screen is waiting for a daemon thread that died.
         self.unlocking = false;
         self.touch_id_unlocking = false;
+        self.ask = None;
         self.forget_vault(tx);
         self.forget_onboarding();
         self.show(Screen::Failed(message));
@@ -618,6 +627,9 @@ impl App {
         self.unlocking = false;
         self.unlock_error = None;
         self.touch_id_unlocking = false;
+        if let Some(ask) = &mut self.ask {
+            ask.deciding = None;
+        }
         // A lock drops the replies these switches waited on: a busy switch
         // left set would never take another change.
         self.health.setting_busy = false;

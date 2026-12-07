@@ -316,6 +316,7 @@ public final class AutoFillRootView: NSView, NSSearchFieldDelegate, NSTextFieldD
     }
 
     override public func cancelOperation(_ sender: Any?) {
+        clearSecrets()
         model.cancelByUser()
     }
 
@@ -478,6 +479,7 @@ public final class AutoFillRootView: NSView, NSSearchFieldDelegate, NSTextFieldD
     }
 
     private func clearBody() {
+        clearSecrets()
         for subview in bodyContainer.subviews {
             subview.removeFromSuperview()
         }
@@ -921,6 +923,7 @@ public final class AutoFillRootView: NSView, NSSearchFieldDelegate, NSTextFieldD
         doCommandBy commandSelector: Selector
     ) -> Bool {
         if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+            clearSecrets()
             model.cancelByUser()
             return true
         }

@@ -107,7 +107,12 @@ impl App {
         self.daemon.send(Job::SshImportFile { path, comment, seq });
     }
 
-    pub(crate) fn on_ssh_generated(&mut self, seq: u64, result: Result<SshGeneratedKey, Failure>) {
+    pub(crate) fn on_ssh_generated(
+        &mut self,
+        seq: u64,
+        result: Result<SshGeneratedKey, Failure>,
+        tx: &mut Tx,
+    ) {
         let Some(form) = self
             .edit
             .form
@@ -142,6 +147,7 @@ impl App {
                 form.problem = None;
                 form.nudge = false;
             }
+            Err(failure) if failure.locked() => self.on_locked(tx),
             Err(failure) => {
                 form.problem = Some(Problem {
                     field: Some("private-key".into()),

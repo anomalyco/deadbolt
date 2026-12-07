@@ -6,7 +6,7 @@ use deadbolt_proto::daemon::AppAction;
 use rune::{SecretCopy, SecretState, Tx};
 use zeroize::Zeroize;
 
-use super::App;
+use super::{App, Screen};
 
 /// How long a copied secret stays on the clipboard, by default.
 pub const CLEAR_AFTER: f64 = 30.0;
@@ -123,10 +123,15 @@ impl App {
         };
         let (id, title, field) = (item.id.clone(), item.label.clone(), field.to_owned());
         tx.save_file(options, move |s: &mut App, result, _| {
-            if let Ok(Some(path)) = result {
-                s.report_item(AppAction::Reveal, &id, &title, &field);
-                s.daemon
-                    .send(crate::daemon::Job::SaveFile { id, field, path });
+            if s.screen == Screen::Vault
+                && let Ok(Some(path)) = result
+            {
+                s.daemon.send(crate::daemon::Job::SaveFile {
+                    id,
+                    title,
+                    field,
+                    path,
+                });
             }
         });
     }
