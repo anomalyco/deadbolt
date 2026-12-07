@@ -657,8 +657,8 @@ impl App {
                     .map(|b| (b.0.id.clone(), b.0.label.clone()));
                 let input = &mut form.fields[at];
                 let field_name = input.name.clone();
-                let generated_text = std::mem::take(&mut *password);
-                input.edit.replace_text(generated_text.clone());
+                let copy_text = copy_once.then(|| Zeroizing::new((*password).clone()));
+                input.edit.replace_text(std::mem::take(&mut *password));
                 // A password the person didn't type shows, so they see what they got.
                 input.edit.set_revealed(true);
                 form.auto_revealed = true;
@@ -667,14 +667,14 @@ impl App {
                 if form.problem_for(&field_name).is_some() {
                     form.problem = None;
                 }
-                if copy_once {
-                    self.copy_value(saved, field_name, generated_text, tx);
+                if let Some(mut text) = copy_text {
+                    self.copy_value(saved, field_name, std::mem::take(&mut *text), tx);
                 }
             }
             Err(failure) if failure.locked() => self.on_locked(tx),
             Err(failure) => {
                 form.problem = Some(Problem {
-                    field: Some("password".into()),
+                    field: Some(form.fields[at].name.clone()),
                     message: format!("Couldn't generate a password: {}", failure.message),
                 })
             }

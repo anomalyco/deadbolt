@@ -141,6 +141,9 @@ pub struct Onboarding {
     cancelled: bool,
     /// The running request set this device up (it wasn't before).
     set_up_now: bool,
+    /// Monotonic generation tagging create/join worker jobs so stale progress
+    /// arriving after a lock, reset, or screen change is dropped.
+    seq: u64,
 }
 
 impl Onboarding {
@@ -170,16 +173,24 @@ impl Onboarding {
             device_edited: false,
             cancelled: false,
             set_up_now: false,
+            seq: 0,
         }
+    }
+
+    /// Current onboarding job generation, for tagging scripted progress in tests.
+    pub fn seq(&self) -> u64 {
+        self.seq
     }
 
     /// Back to the welcome screen with empty fields; keeps the worker. Only
     /// through [`App::reset_onboarding`], which clears a copied code first.
     fn reset(&mut self, device_ready: bool) {
         let worker = std::mem::replace(&mut self.worker, Worker::offline());
+        let seq = self.seq.wrapping_add(1);
         *self = Onboarding {
             device_ready,
             suggested_device: self.suggested_device.take(),
+            seq,
             ..Onboarding::new(worker)
         };
     }
@@ -377,11 +388,21 @@ impl App {
     /// off the clipboard if it's still there, wipes both, the passphrases and
     /// any held 24 words, and hangs up a join.
     pub(crate) fn forget_onboarding(&mut self) {
+        self.onboarding.seq = self.onboarding.seq.wrapping_add(1);
         self.forget_code();
         self.onboarding.worker.cancel();
         self.onboarding.forget();
         // The words live here only until the step closes.
         self.onboarding.forget_recovery();
+        self.onboarding.done_at = None;
+        self.onboarding.phase = 0;
+        if self.onboarding.busy() {
+            self.onboarding.step = Step::Welcome;
+            self.onboarding.stage = None;
+            self.onboarding.pairing = None;
+            self.onboarding.cancelled = false;
+            self.onboarding.set_up_now = false;
+        }
     }
 
     pub fn choose(&mut self, flow: Flow) {
@@ -463,9 +484,11 @@ impl App {
         o.step = Step::Working(flow);
         let device = o.new_device();
         o.repeat.clear();
+        o.seq = o.seq.wrapping_add(1);
+        let seq = o.seq;
         match flow {
-            Flow::Create => o.worker.create(device, o.vault.text.trim().to_owned()),
-            Flow::Join => o.worker.join(device),
+            Flow::Create => o.worker.create(seq, device, o.vault.text.trim().to_owned()),
+            Flow::Join => o.worker.join(seq, device),
         }
     }
 
@@ -536,26 +559,38 @@ impl App {
         }
         let mut changed = self.check_code_copy();
         changed |= self.poll_recovery(now, tx);
-        changed |= !progress.is_empty();
         changed |= self
             .onboarding
             .copied_command
             .take_if(|(_, at)| at.is_some_and(|at| now - at >= COPIED_FOR - 1e-3))
             .is_some();
-        for p in progress {
-            self.on_progress(p, now);
+        for (seq, p) in progress {
+            if self.screen != Screen::Onboarding {
+                continue;
+            }
+            if seq.is_some_and(|id| id != self.onboarding.seq) {
+                continue;
+            }
+            changed = true;
+            self.on_progress(p, now, tx);
         }
-        if let Some(at) = next {
+        if self.screen == Screen::Onboarding
+            && let Some(at) = next
+        {
             tx.wake_after(Duration::from_secs_f64((at - now).max(0.0)));
         }
-        if let Some(done) = self.onboarding.done_at {
+        if self.screen == Screen::Onboarding
+            && let Some(done) = self.onboarding.done_at
+        {
             let age = now - done;
             // The view draws each phase; wake for the next.
             let phase = moment::PHASES.iter().filter(|p| age >= **p).count();
             if age >= moment::OPEN {
                 // A created vault with words to save hands off to the step
                 // that holds them; the vault opens when they say they're saved.
-                if matches!(self.onboarding.step, Step::Done { kit: Some(_), .. }) {
+                if !self.onboarding_unlocked() {
+                    self.on_locked(tx);
+                } else if matches!(self.onboarding.step, Step::Done { kit: Some(_), .. }) {
                     self.begin_recovery();
                 } else {
                     self.open_vault(tx);
@@ -577,7 +612,18 @@ impl App {
         changed
     }
 
-    fn on_progress(&mut self, progress: Progress, now: f64) {
+    /// Whether onboarding may hold a recovery kit or transition into the vault:
+    /// requires an unlocked daemon status (or an uninitialized device whose
+    /// setup just succeeded in this flow before the fresh `Status` arrived;
+    /// offline fixture scenes have no daemon status).
+    fn onboarding_unlocked(&self) -> bool {
+        match &self.status {
+            Some(status) => status.unlocked || (!status.initialized && self.onboarding.set_up_now),
+            None => !self.daemon.is_live(),
+        }
+    }
+
+    fn on_progress(&mut self, progress: Progress, now: f64, tx: &mut Tx) {
         let o = &mut self.onboarding;
         match progress {
             Progress::Stage(stage) => {
@@ -609,6 +655,14 @@ impl App {
             }
             Progress::Created(result) => match result {
                 Ok(created) => {
+                    if !self.onboarding_unlocked() {
+                        if created.kit.is_some() {
+                            self.recovery_lost = true;
+                        }
+                        drop(created);
+                        self.on_locked(tx);
+                        return;
+                    }
                     self.done(Flow::Create, created.vault, None, created.kit, now);
                 }
                 Err(failure) => self.onboarding_failed(Flow::Create, failure),
@@ -617,6 +671,10 @@ impl App {
                 self.forget_code();
                 match result {
                     Ok(vault) => {
+                        if !self.onboarding_unlocked() {
+                            self.on_locked(tx);
+                            return;
+                        }
                         let from = self.onboarding.pairing.take().map(|p| p.inviter);
                         self.done(Flow::Join, vault, from, None, now);
                     }

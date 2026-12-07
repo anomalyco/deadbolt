@@ -748,7 +748,15 @@ fn a_lock_wipes_the_recovery_kit_on_screen() {
         code: Some(ErrorCode::Locked),
         message: "locked".into(),
     };
-    for done in [Done::Locked(Ok(())), Done::FileSaved(Err(locked()))] {
+    for done in [
+        Done::Locked(Ok(())),
+        Done::FileSaved {
+            id: "doc-1".into(),
+            title: "Document".into(),
+            field: "file".into(),
+            result: Err(locked()),
+        },
+    ] {
         let mut rt = runtime("recovery", true);
         rt.frame(FRAME);
         assert!(matches!(rt.state.onboarding.step, Step::Recovery(_)));
@@ -955,4 +963,99 @@ fn a_tall_step_stays_under_the_title_bar_and_scrolls() {
         "scrolled to the button: {submit:?}"
     );
     assert_eq!(rect(&rt, "back"), back, "Back stays in the band");
+}
+
+#[test]
+fn onboarding_progress_drops_stale_seq_wrong_screen_and_locked_recovery_kit() {
+    const WORDS: &str = "abandon ability able about above absent absorb abstract absurd \
+                         abuse access accident across act action actor adapt add address \
+                         admit adult advance advice aerobic";
+    let make_created = || Created {
+        vault: deadbolt_proto::daemon::VaultInfo {
+            id: "b3f9c21a1d4e".into(),
+            name: "personal".into(),
+            default: true,
+            members: 1,
+            member: true,
+            error: None,
+        },
+        kit: Some(RecoveryKit::new(WORDS)),
+    };
+    let locked_status = || {
+        let mut st = runtime("locked", false).state.status.unwrap();
+        st.vaults.clear();
+        st
+    };
+
+    // 1. Stale progress arriving while on Screen::Locked is dropped: no RecoveryKit retained, no screen hijack.
+    let mut rt = runtime("creating", true);
+    let stale_seq = rt.state.onboarding.seq();
+    rt.update(|s, tx| s.apply(Done::Locked(Ok(())), tx));
+    assert_eq!(rt.state.screen, Screen::Locked);
+    assert_ne!(rt.state.onboarding.seq(), stale_seq);
+    rt.update(|s, _| {
+        s.onboarding.worker = Worker::scripted_with_seq(
+            stale_seq,
+            vec![(0.0, Progress::Created(Ok(make_created())))],
+        );
+    });
+    settle(&mut rt, moment::OPEN + 0.4);
+    assert_eq!(rt.state.screen, Screen::Locked);
+    assert_eq!(rt.state.onboarding.step, Step::Welcome);
+
+    // 2. Stale seq progress is dropped even after returning to Screen::Onboarding.
+    let mut rt = runtime("creating", true);
+    let old_seq = rt.state.onboarding.seq();
+    rt.update(|s, tx| {
+        s.apply(Done::Locked(Ok(())), tx);
+        let mut unlocked_empty = locked_status();
+        unlocked_empty.unlocked = true;
+        s.apply(Done::Status(Some(unlocked_empty)), tx);
+        s.onboarding.worker =
+            Worker::scripted_with_seq(old_seq, vec![(0.0, Progress::Created(Ok(make_created())))]);
+    });
+    assert_eq!(rt.state.screen, Screen::Onboarding);
+    assert_ne!(rt.state.onboarding.seq(), old_seq);
+    settle(&mut rt, moment::OPEN + 0.4);
+    assert_eq!(rt.state.screen, Screen::Onboarding);
+    assert_eq!(rt.state.onboarding.step, Step::Welcome);
+
+    // 3. Created(Ok(kit)) arriving on Screen::Onboarding while status is locked
+    //    must drop the RecoveryKit, note recovery_lost, and transition to Locked.
+    let mut rt = runtime("creating", true);
+    let seq = rt.state.onboarding.seq();
+    rt.update(|s, tx| {
+        s.apply(Done::Status(Some(locked_status())), tx);
+        s.onboarding.worker =
+            Worker::scripted_with_seq(seq, vec![(0.0, Progress::Created(Ok(make_created())))]);
+    });
+    assert_eq!(rt.state.screen, Screen::Onboarding);
+    settle(&mut rt, 0.2);
+    assert_eq!(rt.state.screen, Screen::Locked);
+    assert_eq!(rt.state.onboarding.step, Step::Welcome);
+    assert!(rt.state.recovery_lost);
+
+    // 4. Joined(Ok(vault)) arriving while locked transitions to Locked, never Vault.
+    let mut rt = runtime("joining", true);
+    let seq = rt.state.onboarding.seq();
+    rt.update(|s, tx| {
+        s.apply(Done::Status(Some(locked_status())), tx);
+        s.onboarding.worker = Worker::scripted_with_seq(
+            seq,
+            vec![(
+                0.0,
+                Progress::Joined(Ok(deadbolt_proto::daemon::VaultInfo {
+                    id: "v-1".into(),
+                    name: "personal".into(),
+                    default: true,
+                    members: 2,
+                    member: true,
+                    error: None,
+                })),
+            )],
+        );
+    });
+    settle(&mut rt, moment::OPEN + 0.4);
+    assert_eq!(rt.state.screen, Screen::Locked);
+    assert_eq!(rt.state.onboarding.step, Step::Welcome);
 }

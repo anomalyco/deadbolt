@@ -2270,3 +2270,118 @@ fn a_remote_card_splits_caller_claims_and_closes_when_withdrawn() {
     });
     assert!(matches!(phase(&rt), Phase::Closing { .. }));
 }
+
+/// Locking while a remote Touch ID approval is in flight clears `ask.deciding`
+/// so Escape still denies and dismisses the card; disconnecting clears `ask`
+/// so the panel is never trapped.
+#[test]
+fn ask_deciding_does_not_trap_panel_on_lock_or_disconnect() {
+    use deadbolt_app::daemon::{Done, Job};
+    use deadbolt_proto::daemon::AskDecision;
+
+    let mut rt = runtime("ask-remote-exact", true);
+    let (daemon, jobs, _replies) = Daemon::scripted();
+    rt.state.daemon = daemon;
+    rt.update(|s, _| s.ask.as_mut().unwrap().id = Some("ask-lock-esc".into()));
+    frames(&mut rt, 2);
+
+    press(&mut rt, Key::Enter);
+    assert!(shows(&rt, "Verifying Touch ID…"));
+    let _ = jobs.try_iter().count();
+
+    // Daemon locks mid-UV: deciding clears and Esc denies + dismisses cleanly.
+    rt.update(|s, tx| s.apply(Done::Locked(Ok(())), tx));
+    frames(&mut rt, 2);
+    assert_eq!(rt.state.screen, Screen::Locked);
+    assert_eq!(rt.state.ask.as_ref().and_then(|a| a.deciding), None);
+    press(&mut rt, Key::Escape);
+    assert!(matches!(phase(&rt), Phase::Closing { .. }));
+    assert!(jobs.try_iter().any(|j| matches!(
+        j,
+        Job::AskDecide {
+            id,
+            decision: AskDecision::Deny,
+            ..
+        } if id == "ask-lock-esc"
+    )));
+
+    // Daemon stops mid-UV: `fail` clears `ask` so Esc closes the panel.
+    let mut rt = runtime("ask-remote-exact", true);
+    let (daemon, _jobs, _replies) = Daemon::scripted();
+    rt.state.daemon = daemon;
+    rt.update(|s, _| s.ask.as_mut().unwrap().id = Some("ask-stop-esc".into()));
+    frames(&mut rt, 2);
+    press(&mut rt, Key::Enter);
+    rt.update(|s, tx| s.apply(Done::Status(None), tx));
+    frames(&mut rt, 2);
+    assert!(matches!(rt.state.screen, Screen::Failed(_)));
+    assert!(rt.state.ask.is_none());
+    press(&mut rt, Key::Escape);
+    assert!(matches!(phase(&rt), Phase::Closing { .. }));
+}
+
+/// Fuzzy candidate display fields are sanitized against control/bidi injection
+/// while the raw `ChosenTarget` stays intact when sent in `AskDecide`.
+#[test]
+fn ask_candidates_sanitize_display_but_keep_raw_chosen_target() {
+    use deadbolt_app::daemon::Job;
+    use deadbolt_proto::daemon::{AskCandidate, AskDecision, AskPrompt, ChosenTarget};
+
+    let mut rt = runtime("empty", true);
+    let (daemon, jobs, _replies) = Daemon::scripted();
+    rt.state.daemon = daemon;
+    let raw_field = "api\u{202e}_key\nspoof";
+    let prompt = AskPrompt {
+        id: "ask-sanitize".into(),
+        origin_device: Some("devbox".into()),
+        remote: false,
+        candidates: vec![AskCandidate {
+            target: ChosenTarget {
+                vault: "v-raw\n1".into(),
+                item_id: "i-raw\t1".into(),
+                field: raw_field.into(),
+            },
+            title: "Prod\u{202e}Key\nEvil".into(),
+            vault_name: "Ops\x1b[31mVault".into(),
+        }],
+        caller: "OpenCode".into(),
+        purpose: String::new(),
+        service: "Choose credential".into(),
+        items: Vec::new(),
+        vault: String::new(),
+        destination: "api.example.com".into(),
+        carried: "Bearer header".into(),
+        command: String::new(),
+        expires_secs: 60,
+    };
+    rt.update(move |s, tx| s.summon_ask(prompt, tx));
+    frames(&mut rt, 2);
+
+    let cand = &rt.state.ask.as_ref().unwrap().candidates[0];
+    assert!(!cand.title.contains('\u{202e}') && !cand.title.contains('\n'));
+    assert!(!cand.vault_name.contains('\x1b'));
+    assert_eq!(cand.target.field, raw_field);
+    // Rendered element text contains no bidi/control chars from target.field.
+    assert!(rt.elements().iter().all(|e| {
+        e.text
+            .as_deref()
+            .is_none_or(|t| !t.contains('\u{202e}') && !t.contains('\x1b'))
+    }));
+
+    press(&mut rt, Key::Enter);
+    let chosen = jobs
+        .try_iter()
+        .find_map(|j| match j {
+            Job::AskDecide {
+                decision: AskDecision::AllowOnce,
+                chosen,
+                ..
+            } => Some(chosen),
+            _ => None,
+        })
+        .expect("AskDecide sent");
+    assert_eq!(chosen.len(), 1);
+    assert_eq!(chosen[0].vault, "v-raw\n1");
+    assert_eq!(chosen[0].item_id, "i-raw\t1");
+    assert_eq!(chosen[0].field, raw_field);
+}

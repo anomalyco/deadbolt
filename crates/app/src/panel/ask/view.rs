@@ -1,4 +1,4 @@
-use deadbolt_proto::daemon::{AskDecision, UnlockMethod};
+use deadbolt_proto::daemon::{AskDecision, UnlockMethod, sanitize_untrusted_text};
 use rune::{Anim, Cursor, El, Shadow, col, icon, row, spacer, text};
 use rune_kit::{Badge, Button, ButtonVariant, ControlSize, Kit};
 
@@ -178,10 +178,13 @@ fn candidate_picker(s: &App, k: &Kit, ask: &Ask) -> El {
                 } else {
                     k.c.layer_03
                 }));
+            let field = sanitize_untrusted_text(&cand.target.field, 64);
             let meta = if cand.vault_name.is_empty() {
-                cand.target.field.clone()
+                field
+            } else if field.is_empty() {
+                cand.vault_name.clone()
             } else {
-                format!("{} · {}", cand.vault_name, cand.target.field)
+                format!("{} · {field}", cand.vault_name)
             };
             let mut r = row()
                 .key(format!("cand-{idx}"))

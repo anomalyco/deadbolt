@@ -203,7 +203,7 @@ fn unlock(s: &App, k: &Kit) -> El {
     let unlock_button = Button::new(label)
         .variant(ButtonVariant::Contrast)
         .control_size(ControlSize::Large)
-        .disabled(s.unlocking || s.passphrase.text.is_empty())
+        .disabled(s.busy_unlocking() || s.passphrase.text.is_empty())
         .on_press(|s: &mut App| s.submit_unlock())
         .build(k)
         .key("unlock");
@@ -241,7 +241,7 @@ pub(crate) fn passphrase_field(s: &App, k: &Kit) -> El {
         .large()
         .width(None)
         .invalid(s.unlock_error.is_some())
-        .disabled(s.unlocking)
+        .disabled(s.busy_unlocking())
         .on_edit(|s: &mut App| &mut s.passphrase)
         .on_key(|s: &mut App, ev, tx| s.panel_shortcut(ev, tx) || s.panel_escape(ev, tx))
         .on_change(|s: &mut App, _| s.passphrase_changed())

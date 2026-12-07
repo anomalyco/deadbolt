@@ -113,6 +113,7 @@ pub enum Job {
     /// (`ItemGet` with `files`), written readable only by the owner.
     SaveFile {
         id: String,
+        title: String,
         field: String,
         path: PathBuf,
     },
@@ -255,7 +256,12 @@ pub enum Done {
         result: Result<crate::ssh::SshGeneratedKey, Failure>,
     },
     /// A file saved (its name), or why not.
-    FileSaved(Result<String, Failure>),
+    FileSaved {
+        id: String,
+        title: String,
+        field: String,
+        result: Result<String, Failure>,
+    },
     Activity {
         seq: u64,
         result: Result<Vec<ActivityEntry>, Failure>,

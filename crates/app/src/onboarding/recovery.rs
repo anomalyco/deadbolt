@@ -181,9 +181,15 @@ impl App {
             return;
         }
         // Dropping the step drops the kit, and with it the only copy of the
-        // words in this process.
+        // words in this process. A v1-upgrade flow without a follow-up status
+        // still carries the pre-unlock `status`; `open_vault` refreshes it.
+        let is_upgrade = recovery.moved.is_some();
         o.forget_recovery();
         tx.animated();
+        if !is_upgrade && !self.onboarding_unlocked() {
+            self.on_locked(tx);
+            return;
+        }
         self.open_vault(tx);
     }
 

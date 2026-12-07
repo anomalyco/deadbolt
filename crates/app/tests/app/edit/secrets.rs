@@ -14,17 +14,65 @@ const NEW_KEY: &str =
 
 #[test]
 fn late_file_save_completion_after_lock_does_not_show_a_notice() {
+    let file_saved = |result| Done::FileSaved {
+        id: "doc-1".into(),
+        title: "Tax Return".into(),
+        field: "file".into(),
+        result,
+    };
     let mut r = rig("vault");
-    r.reply(Done::FileSaved(Ok("document.pdf".into())));
+    r.sent();
+    // Failed file save must NOT report AppAction::Reveal.
+    r.reply(file_saved(Err(Failure {
+        code: None,
+        message: "disk full".into(),
+    })));
+    assert_eq!(r.rt.state.notice.as_deref(), Some("Disk full."));
+    assert!(
+        !r.sent().iter().any(|j| matches!(
+            j,
+            Job::Report {
+                action: AppAction::Reveal,
+                ..
+            }
+        )),
+        "failed file save must not record a reveal"
+    );
+
+    // Successful file save in Vault reports AppAction::Reveal with item metadata.
+    r.reply(file_saved(Ok("document.pdf".into())));
     assert_eq!(r.rt.state.notice.as_deref(), Some("Saved document.pdf"));
-    r.reply(Done::FileSaved(Err(Failure {
+    let reports: Vec<_> = r
+        .sent()
+        .into_iter()
+        .filter_map(|j| match j {
+            Job::Report {
+                action: AppAction::Reveal,
+                item,
+                title,
+                field,
+            } => Some((item, title, field)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        reports,
+        vec![("doc-1".into(), "Tax Return".into(), "file".into())]
+    );
+
+    r.reply(file_saved(Err(Failure {
         code: Some(ErrorCode::Locked),
         message: "Locked".into(),
     })));
     assert_eq!(r.rt.state.screen, Screen::Locked);
-    r.reply(Done::FileSaved(Ok("document.pdf".into())));
+    r.sent();
+    r.reply(file_saved(Ok("document.pdf".into())));
     assert!(r.rt.state.notice.is_none());
-    r.reply(Done::FileSaved(Err(Failure {
+    assert!(
+        !r.sent().iter().any(|j| matches!(j, Job::Report { .. })),
+        "late file save after lock must not record a reveal"
+    );
+    r.reply(file_saved(Err(Failure {
         code: None,
         message: "Couldn't write document.pdf".into(),
     })));

@@ -205,9 +205,7 @@ pub fn menu(shortcut: Option<&Shortcut>) -> Vec<MenuItem<App>> {
         .id("dock-quick")
         .dock();
     let import = MenuItem::new(crate::import::MENU, |s: &mut App, _| {
-        if let Some(windows) = &s.windows {
-            windows.show_import();
-        }
+        windows(s, Windows::show_import)
     })
     .menu("File")
     .key_equivalent(import_shortcut());

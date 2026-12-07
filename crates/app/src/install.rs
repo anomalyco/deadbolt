@@ -123,14 +123,31 @@ pub fn install(source: &Path, destination: &Path) -> Result<(), InstallError> {
         Some(Existing::Ours) => Ok(()),
         // Link beside it, then rename over it: the command never goes missing.
         Some(Existing::Moved(_)) => {
-            let fresh = destination.with_file_name(format!(".deadbolt-{}", std::process::id()));
-            match fs::remove_file(&fresh) {
-                Err(e) if e.kind() != io::ErrorKind::NotFound => {
-                    return Err(InstallError::Link(fresh, e));
-                }
-                _ => {}
-            }
-            link(&fresh)?;
+            const MAX_ATTEMPTS: u32 = 8;
+            let fresh = (0..MAX_ATTEMPTS)
+                .find_map(|attempt| {
+                    let candidate = temp_link_path(destination, attempt);
+                    match std::os::unix::fs::symlink(source, &candidate) {
+                        Ok(()) => Some(Ok(candidate)),
+                        Err(e)
+                            if e.kind() == io::ErrorKind::AlreadyExists
+                                && attempt + 1 < MAX_ATTEMPTS =>
+                        {
+                            None
+                        }
+                        Err(e) => Some(Err(InstallError::Link(candidate, e))),
+                    }
+                })
+                .transpose()?
+                .ok_or_else(|| {
+                    InstallError::Link(
+                        destination.into(),
+                        io::Error::new(
+                            io::ErrorKind::AlreadyExists,
+                            "couldn't allocate a unique temporary symlink name",
+                        ),
+                    )
+                })?;
             fs::rename(&fresh, destination).map_err(|e| {
                 fs::remove_file(&fresh).ok();
                 InstallError::Link(destination.into(), e)
@@ -143,6 +160,45 @@ pub fn install(source: &Path, destination: &Path) -> Result<(), InstallError> {
             link(destination)
         }
     }
+}
+
+fn unique_nonce(attempt: u32) -> [u8; 16] {
+    let mut bytes = [0u8; 16];
+    if let Ok(mut f) = fs::File::open("/dev/urandom")
+        && io::Read::read_exact(&mut f, &mut bytes).is_ok()
+    {
+        return bytes;
+    }
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let mut h1 = RandomState::new().build_hasher();
+    h1.write_u32(std::process::id());
+    h1.write_u64(n);
+    let mut h2 = RandomState::new().build_hasher();
+    h2.write_u32(attempt);
+    h2.write_u64(n);
+    bytes[..8].copy_from_slice(&h1.finish().to_le_bytes());
+    bytes[8..].copy_from_slice(&h2.finish().to_le_bytes());
+    bytes
+}
+
+fn temp_link_path(destination: &Path, attempt: u32) -> PathBuf {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let nonce = unique_nonce(attempt);
+    let mut name = format!(".deadbolt-{}-", std::process::id());
+    for b in nonce {
+        name.push(HEX[usize::from(b >> 4)] as char);
+        name.push(HEX[usize::from(b & 0x0f)] as char);
+    }
+    destination.with_file_name(name)
+}
+
+fn source_for_exe(exe: PathBuf) -> Option<PathBuf> {
+    let resolved = binary::resolved(exe);
+    binary::bundled(&resolved)
 }
 
 fn writable(path: &Path) -> bool {
@@ -271,10 +327,7 @@ pub struct Installer {
 impl Installer {
     /// An installer for this process when running from a macOS `.app` bundle.
     pub fn from_env(paths: &Paths) -> Option<Self> {
-        let source = std::env::current_exe()
-            .ok()
-            .as_deref()
-            .and_then(binary::bundled)?;
+        let source = std::env::current_exe().ok().and_then(source_for_exe)?;
         let home = std::env::var_os("HOME")?;
         Some(Self::live(
             source,
@@ -762,5 +815,56 @@ mod tests {
         });
         assert!(state.poll(0.0));
         assert!(!state.busy && state.installed());
+    }
+
+    #[test]
+    fn source_for_exe_canonicalizes_symlinks_before_checking_bundle() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = dir.path().join("bin/deadbolt-ui");
+        fs::create_dir_all(outside.parent().unwrap()).unwrap();
+        fs::write(&outside, b"").unwrap();
+
+        // A symlink shaped like a macOS app bundle pointing outside must NOT be treated as bundled.
+        let fake_exe = dir.path().join("Fake.app/Contents/MacOS/Deadbolt");
+        let fake_helper = dir.path().join("Fake.app/Contents/Helpers/deadbolt");
+        fs::create_dir_all(fake_exe.parent().unwrap()).unwrap();
+        fs::create_dir_all(fake_helper.parent().unwrap()).unwrap();
+        fs::write(&fake_helper, b"").unwrap();
+        symlink(&outside, &fake_exe).unwrap();
+        assert_eq!(source_for_exe(fake_exe), None);
+
+        // A symlink outside pointing into a real bundle resolves to the real bundle's helper.
+        let real_exe = dir.path().join("Real.app/Contents/MacOS/Deadbolt");
+        let real_helper = dir.path().join("Real.app/Contents/Helpers/deadbolt");
+        fs::create_dir_all(real_exe.parent().unwrap()).unwrap();
+        fs::create_dir_all(real_helper.parent().unwrap()).unwrap();
+        fs::write(&real_exe, b"").unwrap();
+        fs::write(&real_helper, b"").unwrap();
+        let alias = dir.path().join("deadbolt-ui-link");
+        symlink(&real_exe, &alias).unwrap();
+        assert_eq!(
+            source_for_exe(alias),
+            Some(fs::canonicalize(&real_helper).unwrap())
+        );
+    }
+
+    #[test]
+    fn install_replaces_moved_link_with_unique_temp_name_without_touching_pid_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = helper(dir.path(), "Old/Deadbolt.app");
+        let new = helper(dir.path(), "New/Deadbolt.app");
+        let bin = dir.path().join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let destination = bin.join("deadbolt");
+        symlink(&old, &destination).unwrap();
+
+        // Pre-plant the old predictable temp path `.deadbolt-<pid>`: atomic
+        // replacement must use a unique nonce and leave it untouched.
+        let predictable = bin.join(format!(".deadbolt-{}", std::process::id()));
+        fs::write(&predictable, b"keep-me").unwrap();
+
+        install(&new, &destination).unwrap();
+        assert_eq!(fs::read_link(&destination).unwrap(), new);
+        assert_eq!(fs::read(&predictable).unwrap(), b"keep-me");
     }
 }
