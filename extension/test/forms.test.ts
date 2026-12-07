@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, jest, test } from "bun:test"
+import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test"
 import { Forms } from "../src/bg/forms"
 import type { Status } from "../src/messages"
 import { HostError } from "../src/bg/backend"
@@ -16,6 +16,10 @@ beforeEach(() => {
     if (m.type === "db:forms-fill") return { filled: ["given-name"] }
     return true
   }
+})
+
+afterEach(() => {
+  forms.unlocker.clear()
 })
 
 /** Opens the identity menu on the top page's name field; its token. */

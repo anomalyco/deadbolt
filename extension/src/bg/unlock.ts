@@ -89,6 +89,7 @@ export class Unlocker {
     private over: (token: string) => void = () => {},
   ) {
     host.onChange((status) => {
+      if (status.state === "ready") this.clear()
       const p = this.pending
       if (!p) return
       if (Date.now() - p.at > UNLOCK_WAIT_MS) {
@@ -100,6 +101,13 @@ export class Unlocker {
       this.pending = null
       void this.resume(p)
     })
+  }
+
+  /** Clears any active post-failure reading window and its timer. */
+  clear() {
+    this.said = null
+    clearTimeout(this.reading)
+    this.reading = undefined
   }
 
   /** Whether an unlock prompt is still active within its wait window (optionally for one menu token). */

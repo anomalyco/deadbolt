@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, jest, test } from "bun:test"
+import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test"
 import { Autofill } from "../src/bg/autofill"
 import { HostError } from "../src/bg/backend"
 import { TOLD_MS, unlockFailure } from "../src/bg/unlock"
@@ -24,6 +24,10 @@ beforeEach(() => {
   }) as typeof host.host.send
   autofill = new Autofill(host.host)
   host.setStatus({ state: "locked", touchId: true })
+})
+
+afterEach(() => {
+  autofill.unlocker.clear()
 })
 
 const prompts = () => host.requests.filter((r) => r.type === "unlock-prompt")
