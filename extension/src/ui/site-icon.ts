@@ -319,6 +319,18 @@ function paint(tile: Tile, canvas: HTMLCanvasElement) {
   return true
 }
 
+/** Repaints a live site-icon tile (e.g. after moving it onto a chip whose tone differs from the OS scheme). */
+export function repaintTile(el: Element) {
+  for (const t of live) {
+    if (!t.el.isConnected) live.delete(t)
+    else if (t.el === el) {
+      const c = t.el.querySelector("canvas")
+      if (c) paint(t, c)
+      return
+    }
+  }
+}
+
 // Light or dark: an icon drawn in the tile's ink follows it.
 if (typeof matchMedia === "function")
   matchMedia("(prefers-color-scheme: dark)").addEventListener?.("change", () => {

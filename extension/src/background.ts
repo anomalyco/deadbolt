@@ -130,8 +130,8 @@ async function handle(message: ToBackground, sender: chrome.runtime.MessageSende
       return
     case "db:query":
       if (sender.tab?.id !== undefined && providers.active(sender.tab.id)) return { rows: 0 }
-      // A frame's field doesn't take the page's one surface from its corner offer unless the user asks for the list itself (the keyhole, ↓).
-      if (sender.tab?.id !== undefined && sender.frameId !== 0 && message.force !== true && universal.showing(sender.tab.id)) return { rows: 0 }
+      // A frame's field doesn't take the page's one surface from its corner offer unless the user asks for the list itself (the keyhole, ↓, shortcut, re-click).
+      if (sender.tab?.id !== undefined && sender.frameId !== 0 && message.force !== true && universal.showing(sender.tab.id)) return { rows: 0, deferred: true }
       return autofill.query(sender, message.roles, message.focused, message.form, message.explicit === true, message.identifier, message.again === true, message.kind, message.rules, message.pageAccount, message.box, message.asksNew, message.teach === true)
     case "db:page":
       if (Array.isArray(message.roles)) saver.page(sender, message.kind, message.roles)

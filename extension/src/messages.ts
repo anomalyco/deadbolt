@@ -384,7 +384,7 @@ export type ToContent =
    * element says it's unobscured; with `unsandboxed`, only if that element
    * has no `sandbox` attribute.
    */
-  | { type: "db:frame-child"; nonce: string; boxes: Box[]; track?: boolean; unsandboxed?: boolean; place?: boolean }
+  | { type: "db:frame-child"; nonce: string; boxes: Box[]; track?: boolean; unsandboxed?: boolean; place?: boolean; allowTopLayer?: boolean }
   /** To the frame below: tell the frame above which element you're in. */
   | { type: "db:frame-announce"; nonce: string }
   /** To every frame of a tab: the learning session it joins, or null when it ends. */
@@ -492,6 +492,8 @@ export interface QueryReply {
   token?: string
   /** Rows the menu will show, so the frame can be sized before it loads. */
   rows: number
+  /** True when deferred to an active corner offer (caller should not cache as empty). */
+  deferred?: boolean
 }
 
 export type MenuLoadReply =

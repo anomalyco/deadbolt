@@ -113,14 +113,23 @@ export function createPillController(p: PillHost) {
    * measured then, the frame would keep its old width round the new words and
    * cut off their start. So it waits until the pill is drawn.
    */
-  function settle(label: HTMLElement, text: string, ok: boolean, waited = false) {
+  function settle(label: HTMLElement, text: string, ok: boolean, onShown?: () => void, waited = false) {
     const pill = label.parentElement
-    if (!pill) return
-    if (!waited && !(pill.getBoundingClientRect().width > 0)) return whenDrawn(pill, () => settle(label, text, ok, true))
+    if (!pill?.isConnected) return
+    if (!(pill.getBoundingClientRect().width > 0)) {
+      if (!waited) return whenDrawn(pill, () => settle(label, text, ok, onShown, true))
+      // Still hidden at timeout: start any dismissal timer so the pill can't stick, and wait to morph/report if it draws before closing.
+      onShown?.()
+      whenDrawn(pill, () => {
+        if (pill.isConnected && pill.getBoundingClientRect().width > 0) settle(label, text, ok, undefined, true)
+      }, FAILED_STAYS_MS)
+      return
+    }
     const mark = ok ? pill.querySelector<HTMLElement>(".pill-mark") : null
     const grow = widthOf(label, text) - label.getBoundingClientRect().width + (mark ? MARK_ROOM * pillBox.k : 0)
     const width = Math.ceil(pill.getBoundingClientRect().width + grow)
     const say = () => {
+      if (!pill.isConnected) return
       const mark = pill.querySelector<HTMLElement>(".pill-mark")
       if (mark && !reducedMotion()) {
         const { easing, duration } = spring(MENU_MOTION.frameSize)
@@ -130,6 +139,7 @@ export function createPillController(p: PillHost) {
       p.relax()
       pill.classList.toggle("ok", ok)
       pill.classList.toggle("failed", !ok)
+      onShown?.()
     }
     if (grow < 0) {
       say()
@@ -179,8 +189,13 @@ export function createPillController(p: PillHost) {
     console.info(`Deadbolt: couldn't fill. ${message}`)
     chip.label.title = message
     if (corner) land(false)
-    settle(chip.label, "Couldn't fill", false)
-    setTimeout(() => p.done(), FAILED_STAYS_MS)
+    let doneArmed = false
+    const armDone = () => {
+      if (doneArmed) return
+      doneArmed = true
+      setTimeout(() => p.done(), FAILED_STAYS_MS)
+    }
+    settle(chip.label, "Couldn't fill", false, armDone)
   }
 
   return { fold, settle, settlePick }
@@ -197,7 +212,7 @@ export function whenDrawn(el: HTMLElement, go: () => void, ms = DRAWN_WAITS_MS) 
     ran = true
     observer?.disconnect()
     clearTimeout(timer)
-    go()
+    if (el.isConnected) go()
   }
   let observer: ResizeObserver | undefined
   try {

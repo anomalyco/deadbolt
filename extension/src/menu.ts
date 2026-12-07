@@ -20,7 +20,7 @@ import type { CurtainPlan, FoldPlan } from "./ui/curtain"
 import { animateTo, epochNow, MENU_MOTION, MORPH_CSS, reducedMotion, spring, Spring, timing } from "./ui/motion"
 import { iconKey, onIconSettings, type StoredIcon } from "./ui/icon-store"
 import { chipLabelMax, onFold, pillBox, placePill, setPillGeometry } from "./ui/pill-frame"
-import { siteTile } from "./ui/site-icon"
+import { repaintTile, siteTile } from "./ui/site-icon"
 import { COLLAPSE_GRACE_MS, FILLED_STAYS_MS, renderOffer, REPLAY_MS, ROW, type OfferState } from "./menu/offer"
 import { lift, onCurtain, onCurtainEnd, type LiftHost } from "./menu/curtain-view"
 import { CORNER_WIDTH, dismissButton, LISTED_HEIGHT, type Dismiss } from "./menu/corner"
@@ -786,8 +786,8 @@ function show(reply: MenuLoadReply) {
   }
   listbox(reply.kind === "generate" ? "Passwords" : "Logins")
   siteIcons = reply.kind === "accounts" ? (reply.icons ?? null) : null
-  // The corner offer always shows each account's mark: the provider's, or the site's tile.
-  bare = reply.kind === "accounts" && !siteIcons && !universal
+  // With site icons off (no icons map from background), show only bundled brand marks (including on corner offers).
+  bare = reply.kind === "accounts" && !siteIcons
   revealable = new Set(reply.kind === "accounts" ? (reply.reveal ?? []) : [])
   listedAt = performance.now()
   manyVaults = new Set(accounts.flatMap((a) => ("account" in a ? [a.account.vault] : []))).size > 1
@@ -1054,6 +1054,8 @@ function applyPillGeometry(data: Parameters<typeof setPillGeometry>[0]) {
   if (!pill) return
   pill.classList.toggle("tone-light", pillBox.tone === "light")
   pill.classList.toggle("tone-dark", pillBox.tone === "dark")
+  const chipTile = pill.querySelector(".avatar.site")
+  if (chipTile) repaintTile(chipTile)
   const label = pill.querySelector<HTMLElement>(".pill-label")
   if (label) label.style.maxWidth = chipLabelMax(!!pill.querySelector(".pill-mark"))
   placePill()

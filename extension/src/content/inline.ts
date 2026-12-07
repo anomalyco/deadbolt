@@ -878,7 +878,7 @@ async function maybeOpen(el: FormControl, how: Asked = "focus", scanned = false)
       rules === null
         ? null
         : await send<QueryReply>({ type: "db:query", roles, focused: t.role, form: state.form(), kind, rules, explicit, again, ...(force ? { force } : {}), ...(named ? { identifier: named } : {}), ...(onPage ? { pageAccount: onPage } : {}), ...(at ? { box: at } : {}), ...(asksNewPassword(state.targets()) ? { asksNew: true } : {}), ...(state.teaching?.() ? { teach: true } : {}) })
-    if (!reply?.rows) emptyUntil.set(el, Date.now() + 15_000)
+    if (!reply?.rows) { if (!reply?.deferred) emptyUntil.set(el, Date.now() + 15_000) }
     else if (!isTop) trackFramed(el)
     else if (reply.token && deepActiveElement() === el) openMenu(el, reply.token, reply.rows)
   })().finally(() => (querying = null))
@@ -913,7 +913,7 @@ async function maybeOpenForms(el: FormControl, explicit: boolean) {
  * (`force`, past a corner offer), or puts that list away.
  */
 function syncKeyhole(el: Element | null = deepActiveElement()) {
-  const role = el instanceof HTMLInputElement && !learning() ? targetFor(el)?.role : undefined
+  const role = el instanceof HTMLInputElement && !el.readOnly && !el.disabled && !learning() ? targetFor(el)?.role : undefined
   if (role && MENU_ROLES.includes(role)) showKeyhole(el as HTMLInputElement, keyholePressed, () => isTop && !!host && mode === "pill")
   else hideKeyhole()
 }
@@ -1030,7 +1030,7 @@ function onPointerDown(event: PointerEvent) {
   // (Not a frame's field the top page's menu is open for: it's open already.)
   if (isControl(target) && target === deepActiveElement() && (!host || closing) && getFramedFor() !== target) {
     if (dismissedFor === target) dismissedFor = null
-    void maybeOpen(target, "again")
+    void maybeOpen(target, "force")
   }
   if (!host || closing) return
   // A click in the page while the offer shows: the user is getting on with
@@ -1262,7 +1262,7 @@ export function initMenu(page: PageState) {
   const leave = () => {
     closeMenu()
     flushRetiring()
-    hideKeyhole()
+    hideKeyhole(true)
     hideRing()
     clearTileTimer()
     dismissedFor = null
@@ -1423,7 +1423,7 @@ function manualOpen(at: EventTarget | null, fromContext: boolean): boolean {
   quiet.delete(el)
   if (el instanceof HTMLInputElement) byHand.delete(formOf(el))
   emptyUntil.delete(el)
-  void maybeOpen(el, "again")
+  void maybeOpen(el, "force")
   return true
 }
 

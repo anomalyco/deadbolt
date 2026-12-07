@@ -362,12 +362,13 @@ const PROBE_CSS = `@layer deadbolt-probe {
 let probeSheet: CSSStyleSheet | null = null
 
 /** The alpha of a computed colour; 1 (fails closed) for one it can't read. */
-function alpha(color: string): number {
+export function alpha(color: string): number {
   if (!color || color === "transparent") return 0
-  const legacy = /^rgba\([^,]+,[^,]+,[^,]+,\s*([\d.]+)\s*\)$/.exec(color)
-  if (legacy) return Number(legacy[1])
-  const slash = /\/\s*([\d.]+)(%?)\s*\)$/.exec(color)
-  if (slash) return Number(slash[1]) / (slash[2] ? 100 : 1)
+  const clamp = (n: number) => (Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : 1)
+  const legacy = /^rgba\([^,]+,[^,]+,[^,]+,\s*((?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(%?)\s*\)$/i.exec(color)
+  if (legacy) return clamp(Number(legacy[1]) / (legacy[2] ? 100 : 1))
+  const slash = /\/\s*((?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(%?)\s*\)$/i.exec(color)
+  if (slash) return clamp(Number(slash[1]) / (slash[2] ? 100 : 1))
   return 1
 }
 
@@ -513,16 +514,33 @@ function textAt(h: Element, x: number, y: number, style: CSSStyleDeclaration): b
   return false
 }
 
-/** Whether the element's computed opacity, up the rendered tree, leaves it (nearly) invisible, or it's hidden. */
-function faded(h: Element, own: CSSStyleDeclaration): boolean {
-  if (own.visibility === "hidden" || own.visibility === "collapse") return true
+/** Effective computed opacity up the rendered tree (0 when hidden). */
+function effectiveOpacity(h: Element, own: CSSStyleDeclaration): number {
+  if (own.visibility === "hidden" || own.visibility === "collapse") return 0
   let opacity = 1
   for (let node: Element | null | undefined = h; node; node = renderedParent(node)) {
     const style = node === h ? own : getComputedStyle(node)
     opacity *= cssNumber(style.opacity) * filterOpacity(style.getPropertyValue("filter"))
-    if (opacity < 0.1) return true
+    if (opacity <= 0) return 0
   }
-  return false
+  return Math.max(0, Math.min(1, opacity))
+}
+
+/** Whether the element's computed opacity, up the rendered tree, leaves it (nearly) invisible, or it's hidden. */
+function faded(h: Element, own: CSSStyleDeclaration): boolean {
+  return effectiveOpacity(h, own) < 0.1
+}
+
+/** Subtle alpha contributed by a single sub-threshold overlay layer at (x, y), to catch stacked low-alpha veils. */
+function veilAlpha(h: Element, x: number, y: number): number {
+  const own = getComputedStyle(h)
+  const op = effectiveOpacity(h, own)
+  if (op <= 0) return 0
+  if (GRAPHIC.has(h.tagName) || h instanceof SVGElement || (own.backgroundImage || "none") !== "none") return op
+  const bg = alpha(own.backgroundColor)
+  if (bg > 0) return op * bg
+  if (textAt(h, x, y, own)) return op * alpha(own.color)
+  return 0
 }
 
 /**
@@ -603,8 +621,8 @@ function overflowPaintAt(e: Element, style: CSSStyleDeclaration, r: DOMRect, x: 
   if (within(r, x, y)) return false
   for (const s of shadows(style.boxShadow)) {
     if (s.inset || s.alpha < 0.1) continue
-    const [ox = 0, oy = 0, , spread = 0] = s.lengths
-    if (within({ left: r.left + ox, right: r.right + ox, top: r.top + oy, bottom: r.bottom + oy }, x, y, spread)) return true
+    const [ox = 0, oy = 0, blur = 0, spread = 0] = s.lengths
+    if (within({ left: r.left + ox, right: r.right + ox, top: r.top + oy, bottom: r.bottom + oy }, x, y, spread + Math.max(0, blur) * 2)) return true
   }
   const reach: Array<{ alpha: number; lengths: number[] }> = shadows(style.getPropertyValue("text-shadow"))
   const filter = style.getPropertyValue("filter")
@@ -824,6 +842,8 @@ export function paintedOver(el: Element, root: Document | ShadowRoot, x: number,
     // `stop` is the field, in the list of what's at the point in its own
     // root; null for the list inside a shadow host above it, of which only
     // that root's elements count (the rest are in the outer list).
+    // Cumulative transparency across sub-threshold translucent layers stacked over the point.
+    let transmitted = 1
     const above = (list: Element[], stop: Element | null, scope: Document | ShadowRoot): boolean => {
       for (const h of list) {
         if (h === stop) return false
@@ -843,6 +863,11 @@ export function paintedOver(el: Element, root: Document | ShadowRoot, x: number,
         const inner = shadowRootOf(h)
         if (inner && above(inner.elementsFromPoint(x, y), null, inner)) return true
         if (paints(h, x, y)) return true
+        const va = veilAlpha(h, x, y)
+        if (va > 0) {
+          transmitted *= 1 - va
+          if (1 - transmitted >= 0.1) return true
+        }
       }
       // The field itself never came up: fail closed.
       return stop !== null

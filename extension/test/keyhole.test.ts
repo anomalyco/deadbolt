@@ -80,15 +80,49 @@ describe("its host", () => {
     expect(onKeyhole({ composedPath: () => [input, document.body, document] } as unknown as Event)).toBe(false)
     input.remove()
   })
+
+  test("does not show on readOnly or disabled inputs", () => {
+    const input = document.createElement("input")
+    input.readOnly = true
+    document.body.append(input)
+    showKeyhole(input, () => {})
+    expect(keyholeHost()?.isConnected ?? false).toBe(false)
+    input.readOnly = false
+    input.disabled = true
+    showKeyhole(input, () => {})
+    expect(keyholeHost()?.isConnected ?? false).toBe(false)
+    input.remove()
+  })
+
+  test("hideKeyhole(true) resets stuck holds from teardown", () => {
+    const input = document.createElement("input")
+    document.body.append(input)
+    showKeyhole(input, () => {})
+    holdKeyhole()
+    hideKeyhole(true)
+    showKeyhole(input, () => {})
+    expect(keyholeHost()?.isConnected).toBe(true)
+    input.remove()
+  })
 })
 
 describe("a pill that isn't laid out", () => {
   test("waits to be drawn before it says how it went, and goes ahead after a while anyway", async () => {
     const pill = document.createElement("div")
+    document.body.append(pill)
     let ran = 0
     whenDrawn(pill, () => ran++, 30)
     expect(ran).toBe(0)
     await new Promise((r) => setTimeout(r, 60))
     expect(ran).toBe(1)
+    pill.remove()
+  })
+
+  test("does not run if the pill was detached before drawing", async () => {
+    const pill = document.createElement("div")
+    let ran = 0
+    whenDrawn(pill, () => ran++, 20)
+    await new Promise((r) => setTimeout(r, 50))
+    expect(ran).toBe(0)
   })
 })

@@ -4,7 +4,8 @@ import { Unlocker, type PendingUnlock } from "./unlock"
 import type { ProviderChain } from "./provider-chain"
 import type { MenuLoadReply, PickReply, SignInReply, UnlockReply } from "../messages"
 import type { Account } from "../protocol"
-import { Autofill, fillError, oneRowEach, resizeMessage } from "./autofill"
+import { Autofill, fillError, menuIcons, oneRowEach, resizeMessage } from "./autofill"
+import { iconSettings } from "../ui/icon-store"
 import { HostError, type VaultBackend } from "./backend"
 import { menuFrameOf, sendToFrame, targetFor, topTarget, type FrameTarget } from "./frames"
 import { pageOf } from "./pages"
@@ -282,7 +283,7 @@ export class UniversalSignIn {
     // A check already under way may have looked before the frame reported: try again once it's done.
     for (let tries = 0; tries < 4; tries++) {
       const { target, url } = await topTarget(tabId)
-      if (!target || !url || (await this.checkTarget(target, pageOf(url.href))) !== "retry") return
+      if (!target || !url || (await this.checkTarget(target, pageOf(url.href), undefined, false, true)) !== "retry") return
       await new Promise((r) => setTimeout(r, 400))
     }
   }
@@ -292,7 +293,7 @@ export class UniversalSignIn {
     return [...this.offers.values()].some((o) => o.tabId === tabId && !o.picked && !o.cancelled)
   }
 
-  private async checkTarget(target: FrameTarget, page: string, signal?: unknown, provider = false): Promise<"retry" | undefined> {
+  private async checkTarget(target: FrameTarget, page: string, signal?: unknown, provider = false, fromFrame = false): Promise<"retry" | undefined> {
     const key = offerKey(target.documentId, page)
     // A page load the browser hasn't told of yet (an app's move can be
     // reported after its own first check, see navigated): the one before it
@@ -315,31 +316,35 @@ export class UniversalSignIn {
       if (!shown || (this.nothing.get(shown) ?? 0) <= Date.now()) await this.offerLocked(target, page, key, shown)
       return
     }
-    // A page as it is that got no offer before isn't probed again (see nothing).
-    if (shown && (this.nothing.get(shown) ?? 0) > Date.now()) return
+    // A page as it is that got no offer before isn't probed again (see nothing),
+    // unless a login frame just reported its form after the top page's first check.
+    if (shown && !fromFrame && (this.nothing.get(shown) ?? 0) > Date.now()) return
+    if (shown && fromFrame) this.nothing.delete(shown)
     this.checking.add(target.tabId)
     try {
       if (!await this.enabled() || this.quiet(await this.memory(target.origin))) return
       if (await this.autofill.signingIn(target.tabId)) return "retry"
       const own = await this.accounts(target.origin)
-      // None saved for the top page itself: its sign-in may be in a login frame (Apple's in App Store Connect).
-      const framed = own.length ? null : await this.autofill.framedLogin(target)
-      // Nothing saved for the site: only a provider button could offer anything, so no probe without one.
+      // A page may also host its sign-in inside a verified login frame (even when a login is saved for the top origin).
+      const framed = await this.autofill.framedLogin(target)
+      // Nothing saved for the site: only a provider button or framed login could offer anything, so no probe without one.
       if (own.length > 50 || (!own.length && !provider && !framed?.accounts.length)) return
       const facts = await this.probe(target)
       if (!facts) return
       // This page as it is got no offer: don't probe it again (see nothing).
       const none = () => { if (shown) this.rememberNothing(shown); return undefined }
       if (facts.signOut) await this.remember(target.origin, { signedIn: Date.now() })
-      if (!framedSignedOut(facts, framed) && (authState(facts) !== "signed-out" || !facts.action)) return none()
+      const useFramed = !facts.loginForm && !!framed?.accounts.length && framedSignedOut(facts, framed)
+      if (!useFramed && (authState(facts) !== "signed-out" || !facts.action)) return none()
       if (this.open(target.tabId)) return
       // The site's own logins first, then the person's provider accounts for its provider buttons; at most 50.
       const providers = await this.allowedProviders(target.origin, facts.providers)
-      // A provider account the site isn't linked to never stands in for one of the site's logins: both rows show.
-      let accounts = [...oneRowEach(own, target.origin), ...(await this.providerAccounts(providers, own, target.origin))].slice(0, 50)
-      // Else the framed sign-in's logins: a pick fills that frame (see pickOffered).
-      const frame = !accounts.length && framed?.accounts.length && framedSignedOut(facts, framed) ? framed.frame : undefined
-      if (frame) accounts = framed!.accounts.slice(0, 50)
+      // When the top page has no login form of its own and a verified login frame is open, offer framed fill directly
+      // rather than attempting top-page automatic sign-in against a missing top form.
+      const frame = useFramed ? framed!.frame : undefined
+      const accounts = frame
+        ? framed!.accounts.slice(0, 50)
+        : [...oneRowEach(own, target.origin), ...(await this.providerAccounts(providers, own, target.origin))].slice(0, 50)
       if (!accounts.length) return none()
       if (this.open(target.tabId) || this.offered.get(target.tabId) === key) return
       if (!await this.enabled() || this.host.status.state !== "ready" || this.quiet(await this.memory(target.origin))) return
@@ -528,13 +533,15 @@ export class UniversalSignIn {
       const memory = await this.memory(o.origin)
       const recent = Date.now() - (memory.signedIn ?? 0) < SIGNED_IN_MS
       const own = await this.accounts(o.origin, true)
-      const framed = own.length ? null : await this.autofill.framedLogin(o)
-      if (!facts || recent || (!framedSignedOut(facts, framed) && (!facts.action || authState(facts) !== "signed-out"))) return false
+      const framed = await this.autofill.framedLogin(o)
+      const useFramed = !!facts && !facts.loginForm && !!framed?.accounts.length && framedSignedOut(facts, framed)
+      if (!facts || recent || (!useFramed && (!facts.action || authState(facts) !== "signed-out"))) return false
       if (o.locked) o.providers = await this.allowedProviders(o.origin, facts.providers)
-      let accounts = [...oneRowEach(own, o.origin), ...(await this.providerAccounts(o.providers, own, o.origin, true))].slice(0, 50)
-      // A locked offer on a page whose sign-in is framed lists that frame's logins once unlocked.
-      o.frame = !accounts.length && framed?.accounts.length && framedSignedOut(facts, framed) ? framed.frame : undefined
-      if (o.frame) accounts = framed!.accounts.slice(0, 50)
+      // A locked offer on a page whose sign-in is framed (with no top login form) lists that frame's logins once unlocked.
+      o.frame = useFramed ? framed!.frame : undefined
+      const accounts = o.frame
+        ? framed!.accounts.slice(0, 50)
+        : [...oneRowEach(own, o.origin), ...(await this.providerAccounts(o.providers, own, o.origin, true))].slice(0, 50)
       if (!accounts.length || o.cancelled || this.host.status.state !== "ready") return false
       o.accounts = accounts
       o.at = Date.now()
@@ -551,9 +558,9 @@ export class UniversalSignIn {
     }
     if (o?.locked && !o.picked && await this.enabled() && this.host.status.state === "locked")
       return { kind: "status", status: this.host.status, unlock: true, universal: true }
-    return o && !o.locked && !o.picked && await this.enabled() && this.host.status.state === "ready"
-      ? { kind: "accounts", site: new URL((o.frame ?? o).origin).hostname, accounts: o.accounts, focused: "username", universal: true, ...(o.frame ? { fillsOnly: true } : {}) }
-      : null
+    if (!(o && !o.locked && !o.picked && await this.enabled() && this.host.status.state === "ready")) return null
+    const icons = (await iconSettings()).menu ? await menuIcons(o.accounts) : undefined
+    return { kind: "accounts", site: new URL((o.frame ?? o).origin).hostname, accounts: o.accounts, focused: "username", universal: true, ...(o.frame ? { fillsOnly: true } : {}), ...(icons ? { icons } : {}) }
   }
   async pick(token: string, ref: string, sender: chrome.runtime.MessageSender, provider = false): Promise<PickReply> {
     return this.duringPick(() => this.pickOffered(token, ref, sender, provider))

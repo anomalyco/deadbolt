@@ -102,9 +102,70 @@ describe("a frame's fields with something in the top layer", () => {
     const backdrop = (props: Record<string, string>) =>
       ({ display: "block", backgroundColor: "rgba(0, 0, 0, 0)", backgroundImage: "none", filter: "none", boxShadow: "none", ...props, getPropertyValue: (p: string) => props[p] ?? "" }) as unknown as CSSStyleDeclaration
     expect(backdropDraws(toast, backdrop({}))).toBe(false)
+    expect(backdropDraws(toast, backdrop({ backgroundColor: "rgba(0, 0, 0, 0.01)" }))).toBe(true)
+    expect(backdropDraws(toast, backdrop({ backgroundColor: "rgb(0 0 0 / .01)" }))).toBe(true)
     expect(backdropDraws(toast, backdrop({ backgroundColor: "rgba(0, 0, 0, 0.3)" }))).toBe(true)
     expect(backdropDraws(toast, backdrop({ "backdrop-filter": "blur(4px)" }))).toBe(true)
     expect(backdropDraws(toast, backdrop({ display: "none", backgroundColor: "rgb(0, 0, 0)" }))).toBe(false)
+  })
+
+  test("an active view transition fails closed even with an unrelated popover", () => {
+    popover([8, 8, 40, 40])
+    const d = document as unknown as Record<string, unknown>
+    d.activeViewTransition = {}
+    try {
+      expect(clearOfTopLayer(frame, [FIELD])).toBe(false)
+    } finally {
+      delete d.activeViewTransition
+    }
+  })
+
+  test("a non-top-layer overlay between the 5 sample points still fails closed", () => {
+    popover([8, 8, 40, 40])
+    const strip = document.createElement("div")
+    strip.style.cssText = "position: fixed; background: rgba(0, 0, 0, 0.05)"
+    document.body.append(strip)
+    // Covers x in [15%, 45%] of FIELD, missing all 5 POINTS (0.1, 0.5, 0.9).
+    rect(strip, [440, 272, 130, 56])
+    try {
+      expect(clearOfTopLayer(frame, [FIELD])).toBe(false)
+    } finally {
+      strip.remove()
+    }
+  })
+
+  test("a zoomed frame element never clears", () => {
+    popover([8, 8, 40, 40])
+    const f = frame as unknown as Record<string, unknown>
+    f.currentCSSZoom = 0.5
+    try {
+      expect(clearOfTopLayer(frame, [FIELD])).toBe(false)
+    } finally {
+      delete f.currentCSSZoom
+    }
+  })
+
+  test("a light-DOM decoy slotted into a shadow-DOM popover fails closed", () => {
+    const host = document.createElement("div")
+    const root = host.attachShadow({ mode: "open" })
+    const pop = document.createElement("div")
+    pop.setAttribute("popover", "manual")
+    const slot = document.createElement("slot")
+    pop.append(slot)
+    root.append(pop)
+    const decoy = document.createElement("div")
+    host.append(decoy)
+    document.documentElement.append(host)
+    rect(host, [8, 8, 40, 40])
+    rect(pop, [8, 8, 40, 40])
+    rect(decoy, [420, 280, 200, 40])
+    slot.assignedNodes = (() => [decoy]) as typeof slot.assignedNodes
+    layer.push(pop)
+    try {
+      expect(clearOfTopLayer(frame, [FIELD])).toBe(false)
+    } finally {
+      host.remove()
+    }
   })
 
   test("a faded, filtered or scaled frame element never clears (what the reading itself requires)", () => {
@@ -141,12 +202,15 @@ describe("how far a box paints past itself", () => {
   test("outlines, shadows, drop-shadows and blurs reach by their sizes", () => {
     expect(reachOf(style({}))).toBe(0)
     expect(reachOf(style({ "outline-style": "solid", "outline-width": "3px", "outline-offset": "2px" }))).toBe(5)
-    expect(reachOf(style({ "box-shadow": "rgb(0 0 0 / 0.3) 0px 4px 8px 2px" }))).toBe(14)
-    expect(reachOf(style({ filter: "drop-shadow(rgb(0 0 0) 2px 2px 4px)" }))).toBe(8)
+    expect(reachOf(style({ "box-shadow": "rgb(0 0 0 / 0.3) 0px 4px 8px 2px" }))).toBe(22)
+    expect(reachOf(style({ filter: "drop-shadow(rgb(0 0 0) 2px 2px 4px)" }))).toBe(12)
     expect(reachOf(style({ filter: "blur(3px)" }))).toBe(9)
+    expect(reachOf(style({ "outline-style": "solid", "outline-width": "3px", "outline-offset": "2px" }), 2)).toBe(10)
   })
   test("what it can't bound reaches everywhere", () => {
     expect(reachOf(style({ filter: "url(#x)" }))).toBe(Infinity)
     expect(reachOf(style({ "-webkit-box-reflect": "below 0px" }))).toBe(Infinity)
+    expect(reachOf(style({ "box-shadow": "rgb(0 0 0) 0px 0px 10px 0px", transform: "scale(10)" }))).toBe(Infinity)
+    expect(reachOf(style({ "box-shadow": "rgb(0 0 0) 0px 0px 4px 0px", transform: "matrix(1, 0, 0, 1, 0, -6.5)" }))).toBe(8)
   })
 })

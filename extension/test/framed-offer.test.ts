@@ -110,3 +110,42 @@ test("a locked offer on such a page lists the frame's logins once unlocked", asy
   const load = await universal.load(token(), menuSender(), TOP)
   expect(load).toMatchObject({ kind: "accounts", fillsOnly: true })
 })
+
+test("a login saved for the top origin still offers a fills-only framed offer when the top page has no login form", async () => {
+  const topSaved: Account = { ...APPLE, urls: [TOP] }
+  const send = host.host.send.bind(host.host)
+  host.host.send = (async (req: RequestBody) => (req.type === "list" ? { type: "list", site: "apple.com", accounts: [topSaved] } : send(req))) as typeof host.host.send
+  report = { ...TOP_REPORT, entry: false, action: undefined }
+  await autofill.page(frame(), "login", ["email"], 1)
+  await settle()
+  expect(offers()).toHaveLength(1)
+  const load = await universal.load(token(), menuSender(), TOP)
+  expect(load).toMatchObject({ kind: "accounts", site: "idmsa.apple.com", universal: true, fillsOnly: true })
+  expect(load && "icons" in load ? load.icons : undefined).toBeUndefined()
+  expect(await universal.pick(token(), topSaved.ref, menuSender())).toEqual({ ok: true })
+  expect(fake.delivered.some((d) => d.message.type === "db:hold")).toBe(true)
+  expect(fake.delivered.some((d) => d.message.type === "db:frame-child" && d.message.allowTopLayer === true)).toBe(true)
+})
+
+test("a late frame report clears an earlier nothing-to-offer cache entry", async () => {
+  const topSaved: Account = { ...APPLE, urls: [TOP] }
+  const send = host.host.send.bind(host.host)
+  host.host.send = (async (req: RequestBody) => (req.type === "list" ? { type: "list", site: "apple.com", accounts: [topSaved] } : send(req))) as typeof host.host.send
+  report = { ...TOP_REPORT, entry: false, action: undefined }
+  await universal.check(top(), "initial")
+  expect(offers()).toHaveLength(0)
+  await autofill.page(frame(), "login", ["email"], 1)
+  await settle()
+  expect(offers()).toHaveLength(1)
+})
+
+test("a username-only login without a password is still offered for a framed email step", async () => {
+  const userOnly: Account = { ...APPLE, hasPassword: false, hasTotp: true }
+  const send = host.host.send.bind(host.host)
+  host.host.send = (async (req: RequestBody) => (req.type === "list" ? { type: "list", site: "apple.com", accounts: [userOnly] } : send(req))) as typeof host.host.send
+  await autofill.page(frame(), "login", ["email"], 1)
+  await settle()
+  expect(offers()).toHaveLength(1)
+  expect(await universal.load(token(), menuSender(), TOP)).not.toBeNull()
+  expect(await universal.pick(token(), userOnly.ref, menuSender())).toEqual({ ok: true })
+})

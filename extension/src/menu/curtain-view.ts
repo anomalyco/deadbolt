@@ -11,6 +11,7 @@ import { CHIP, CURTAIN_MS, curtainAt, ease, lerp, type Box, type CurtainPlan, ty
 import { avatar, h, icon } from "../ui/dom"
 import { epochNow, inFrame, reducedMotion, spring } from "../ui/motion"
 import { chipLabelMax, pillBox, placePill } from "../ui/pill-frame"
+import { repaintTile } from "../ui/site-icon"
 
 /** A pick's chip or corner pill: the tile and the title, lifted out of their row. */
 export interface Chip {
@@ -202,7 +203,10 @@ export function lift(host: LiftHost, row: HTMLElement, tile: HTMLElement | null,
     }
     t.classList.add("chip-tile")
     slot.replaceWith(t)
-    if (pillBox.tone) pill.classList.add(`tone-${pillBox.tone}`)
+    if (pillBox.tone) {
+      pill.classList.add(`tone-${pillBox.tone}`)
+      repaintTile(t)
+    }
     if (title) title.style.visibility = "hidden"
     host.highlight.style.opacity = "0"
     pill.classList.remove("waiting")

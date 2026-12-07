@@ -33,7 +33,7 @@ export function fieldChip(el: Element | null, r: { left: number; top: number; wi
  * eye, a clear button, a spinner), or null: what the chip moves left of.
  */
 export function endButton(el: Element, r: { left: number; top: number; width: number; height: number }): number | null {
-  const scope = el.parentElement?.parentElement ?? el.parentElement
+  const scope = el.parentElement?.parentElement ?? el.parentElement ?? (el.parentNode instanceof ShadowRoot ? el.parentNode : null)
   if (!scope) return null
   let left: number | null = null
   const candidates = Array.from(scope.querySelectorAll('button, [role="button"], a, svg, img, [aria-label]')).slice(0, 40)

@@ -135,9 +135,12 @@ export function initFrameChecks(state: PageState) {
           const ours = message.place === true && message.track !== true ? menuHost() : null
           const boxes = el ? throughFrame(el, message.boxes, message.unsandboxed === true, ours) : null
           // The frame element may be taller than the viewport: unobscured and on screen is enough (the fields' boxes are cut to what shows).
-          // A reading that fails only because something else is in the top layer, nowhere over the fields, stands (see toplayer.ts).
-          const seen = !boxes || !el || message.track !== true || (await visibleNow(1000, el, true)) || clearOfTopLayer(el, boxes)
-          respond(reply(seen ? boxes : null))
+          // A reading that fails only because something else is in the top layer, nowhere over the fields, stands for login frames (see toplayer.ts).
+          // Re-measure throughFrame synchronously after visibleNow resolves to close any TOCTOU window during the async wait.
+          if (!boxes || !el || message.track !== true || (await visibleNow(1000, el, true))) return void respond(reply(boxes))
+          if (message.allowTopLayer !== true) return void respond(null)
+          const fresh = throughFrame(el, message.boxes, message.unsandboxed === true, ours)
+          respond(reply(fresh && clearOfTopLayer(el, fresh) ? fresh : null))
         }, () => respond(null))
         return true
       case "db:frame-announce":
