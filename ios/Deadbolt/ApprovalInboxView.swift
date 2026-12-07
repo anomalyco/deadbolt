@@ -37,7 +37,7 @@ struct ApprovalInboxView: View {
         } description: {
             VStack(spacing: 10) {
                 Text("When an agent on one of your devices asks for a secret that needs approval, the request appears here.")
-                Text("You'll see which device asked, the vault, and the only host the secret may go to. Allow takes Face ID; Deny is instant.")
+                Text("You'll see which device asked, the vault, and the only host the secret may go to. Allow takes \(Biometrics.label); Deny is instant.")
                 Text("Requests arrive while Deadbolt is open and unlocked. There are no notifications yet, so keep it open when you expect one.")
                 if let error = model.approvalsError {
                     Text(error).font(.footnote).foregroundStyle(.tertiary)

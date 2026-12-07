@@ -9,6 +9,8 @@ struct SettingsView: View {
     @State private var deviceId = ""
     /// Checked on load and on each return to the foreground, not per render.
     @State private var faceIDAvailable = false
+    @State private var faceIDBusy = false
+    @State private var faceIDError: String?
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
@@ -23,19 +25,7 @@ struct SettingsView: View {
             }
             syncSection
             if let health { Section("Password health") { HealthSummary(counts: health) } }
-            Section {
-                Toggle(isOn: Binding(get: { model.biometricEnrolled }, set: { on in Task { await model.setFaceID(on) } })) {
-                    Label("Unlock with Face ID", systemImage: "faceid")
-                }
-                .disabled(!faceIDAvailable && !model.biometricEnrolled)
-                Button(role: .destructive) { model.lock() } label: {
-                    Label("Lock now", systemImage: "lock")
-                }
-            } header: {
-                Text("Security")
-            } footer: {
-                Text("Deadbolt locks whenever it leaves the screen. Approving a request always asks for Face ID.")
-            }
+            securitySection
             autofillSection
             Section("This iPhone") {
                 LabeledContent("Name", value: deviceName)
@@ -71,6 +61,41 @@ struct SettingsView: View {
             ].compactMap { $0 }.joined(separator: " · "))
             .font(.subheadline)
             .foregroundStyle(vault.error == nil ? Color.secondary : Theme.red)
+        }
+    }
+
+    private var securitySection: some View {
+        Section {
+            Toggle(isOn: Binding(get: { model.biometricEnrolled }, set: { setFaceID($0) })) {
+                Label("Unlock with \(Biometrics.label)", systemImage: Biometrics.symbol)
+            }
+            .disabled(faceIDBusy || (!faceIDAvailable && !model.biometricEnrolled))
+            if let faceIDError {
+                InlineError(message: faceIDError)
+                    .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+            }
+            Picker(selection: Binding(get: { model.autoLock }, set: { model.setAutoLock($0) })) {
+                ForEach(AutoLockTimeout.allCases) { Text($0.title).tag($0) }
+            } label: {
+                Label("Auto-lock", systemImage: "timer")
+            }
+            Button(role: .destructive) { model.lock() } label: {
+                Label("Lock now", systemImage: "lock")
+            }
+        } header: {
+            Text("Security")
+        } footer: {
+            Text(model.autoLock.footer(biometry: Biometrics.label))
+        }
+    }
+
+    private func setFaceID(_ on: Bool) {
+        guard !faceIDBusy else { return }
+        faceIDBusy = true
+        faceIDError = nil
+        Task {
+            if case let .failed(message) = await model.setFaceID(on) { faceIDError = message }
+            faceIDBusy = false
         }
     }
 
@@ -123,7 +148,7 @@ struct SettingsView: View {
         } header: {
             Text("AutoFill")
         } footer: {
-            Text("Turn on Deadbolt in Settings › General › AutoFill & Passwords. Every fill asks for Face ID; AutoFill can read your vaults but never sync or change them.")
+            Text("Turn on Deadbolt in Settings › General › AutoFill & Passwords. Every fill asks for \(Biometrics.label); AutoFill can read your vaults but never sync or change them.")
         }
     }
 
