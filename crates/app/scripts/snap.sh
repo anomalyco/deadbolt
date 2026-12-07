@@ -78,7 +78,7 @@ done
 # card number, the delete confirm, and an edit another device changed
 # meanwhile.
 for theme in dark light; do
-  for scene in new-login picker-open picker-key new-card new-note new-ssh new-identity new-api new-database new-wifi new-document edit edit-ssh edit-ssh-revealed edit-invalid delete-confirm edit-conflict; do
+  for scene in new-login new-login-generated picker-open picker-key new-card new-note new-ssh new-identity new-api new-database new-wifi new-document edit edit-ssh edit-ssh-revealed edit-invalid delete-confirm edit-conflict; do
     app --scene "$scene" --theme "$theme" --snap "$out/$scene-$theme.png" "$@"
   done
 done

@@ -8,7 +8,7 @@ use rune::{El, SecretCopy, SecretState, Shadow, TextStyle, Transition, col, row,
 use rune_kit::{Button, ButtonVariant, Checkbox, ControlSize, Kit};
 
 use super::Step;
-use super::view::{PANEL_W, muted, page, title};
+use super::view::{PANEL_W, muted, page, step_of, title};
 use super::worker::RecoveryKit;
 use crate::model::App;
 use crate::view::{Notice, Paged, Severity, banner, copy_button, tnum};
@@ -245,21 +245,22 @@ pub(super) fn recovery(s: &App, k: &Kit, r: &Recovery) -> Paged {
                  Deadbolt won’t show them again."
             .into(),
     };
+    let mut head = col().key("head").w_full().gap(6.0);
+    // A new vault's second step, after the create form; an upgrade counts its own.
+    if r.moved.is_none() {
+        head = head.child(step_of(k, 2, 2));
+    }
     let mut panel = col()
         .key("panel")
         .w(PANEL_W)
         .gap(24.0)
         .items_start()
         .child(
-            col()
-                .key("head")
-                .w_full()
-                .gap(6.0)
-                .child(
-                    title(k, "title-Save your recovery kit", "Save your recovery kit")
-                        .transition(Transition::blur_replace()),
-                )
-                .child(muted(k, "about-recovery", about).transition(Transition::blur_replace())),
+            head.child(
+                title(k, "title-Save your recovery kit", "Save your recovery kit")
+                    .transition(Transition::blur_replace()),
+            )
+            .child(muted(k, "about-recovery", about).transition(Transition::blur_replace())),
         )
         .child(
             col()

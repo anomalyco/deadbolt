@@ -239,6 +239,9 @@ fn rows_of(s: &App, k: &Kit, visible: &[usize]) -> El {
         );
     }
     // The keys change only when the visible ids do (a search, a sync, a sort).
+    // Each row's look is memoised on what it draws (`rune::memo` below), so
+    // a lit row, a new item's form or a page landing in the cache redraws
+    // only the rows it touches.
     let version = Ids(visible.iter().map(|&at| s.items[at].id.as_str()));
     let keys: Rc<[usize]> = visible.into();
     let items = keys.clone();
@@ -257,9 +260,15 @@ fn rows_of(s: &App, k: &Kit, visible: &[usize]) -> El {
             let Some(item) = items.get(i).and_then(|&at| s.items.get(at)) else {
                 return el();
             };
-            let on = !s.pane.replaces_item() && s.selected.as_deref() == Some(item.id.as_str());
+            // A new item's form isn't the selected item: no row is lit
+            // while it's open, and Cancel lights the selection again.
+            let creating = s.edit.form.as_ref().is_some_and(crate::edit::Form::is_new);
+            let on = !s.pane.replaces_item()
+                && !creating
+                && s.selected.as_deref() == Some(item.id.as_str());
             let jump = if i < 9 && on { i + 1 } else { 0 };
             let risk = s.health.risk_for(&item.id);
+            let url = row_url(s, item);
             rune::memo(
                 format!("item-{}", item.id),
                 (
@@ -270,8 +279,9 @@ fn rows_of(s: &App, k: &Kit, visible: &[usize]) -> El {
                     on,
                     jump,
                     risk,
+                    url,
                 ),
-                || list_row(&k, item, i, on, risk),
+                || list_row(&k, item, i, on, risk, url),
             )
         },
     )
@@ -308,14 +318,26 @@ fn empty(k: &Kit, key: &str, title: &str, body: &str) -> El {
         )
 }
 
-/// A row's 16 pt icon: the mark of the site its name gives, else its kind's
-/// glyph. Rows carry no fields, so only the name can say (`github.com`,
-/// `GitHub`).
-fn row_icon(k: &Kit, item: &ItemInfo, on: bool) -> El {
+/// The item's URL, once its values are here: the selected item's own, else
+/// its page in the cache (as `App::page` picks them). Listed rows carry no
+/// fields, so until then only the name can name its site.
+fn row_url<'a>(s: &'a App, item: &ItemInfo) -> Option<&'a str> {
+    s.detail
+        .as_ref()
+        .filter(|d| d.id == item.id)
+        .or_else(|| s.cache.get(&item.id))
+        .and_then(|page| crate::view::brand::url(&page.fields))
+}
+
+/// A row's 16 pt icon: the mark of its site, by its URL when known (an
+/// item named "Work" at github.com) or else its name (`github.com`,
+/// `GitHub`), and otherwise its kind's glyph.
+fn row_icon(k: &Kit, item: &ItemInfo, on: bool, url: Option<&str>) -> El {
     let ink = if on { k.c.icon_base } else { k.c.icon_muted };
-    match crate::view::brand::for_item(&item.label, None) {
+    match crate::view::brand::for_item(&item.label, url) {
         Some(brand) => icon(brand.icon, 16.0)
             .key("icon")
+            .test_id(brand.icon.name)
             .color(crate::view::brand::ink(brand, k.c.bg_base, ink)),
         None => icon(kind_icon(&item.kind), 16.0).key("icon").color(ink),
     }
@@ -330,6 +352,7 @@ fn list_row(
     i: usize,
     on: bool,
     risk: Option<deadbolt_proto::daemon::RiskLevel>,
+    url: Option<&str>,
 ) -> El {
     let id = item.id.clone();
     let label = text(item.label.clone())
@@ -389,7 +412,7 @@ fn list_row(
                 .fill(k.c.pressed)
                 .transition(instant())
         }))
-        .child(row_icon(k, item, on))
+        .child(row_icon(k, item, on, url))
         .child(lines)
         .children(crate::health::view::row_dot(k, risk))
         .children((i < 9 && on).then(|| {

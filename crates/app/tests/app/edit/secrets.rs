@@ -71,6 +71,7 @@ fn a_shown_password_never_lingers_in_plain_text() {
     let mut r = rig("vault");
     r.sent();
     r.new_item();
+    r.rt.update(|s, _| s.generate());
     generate(&mut r, "first-Generated-1");
     assert!(r.plaintext("first-Generated-1").is_empty(), "shown");
     let form = r.rt.state.edit.form.as_ref().unwrap();
@@ -95,6 +96,7 @@ fn a_shown_password_never_lingers_in_plain_text() {
     assert!(r.plaintext("second-Generated-2").is_empty(), "cancelled");
 
     r.new_item();
+    r.rt.update(|s, _| s.generate());
     generate(&mut r, "third-Generated-3");
     let revealed = |r: &Rig| r.input("password").edit.is_revealed();
     r.rt.update(|s, _| s.toggle_shown(1));
@@ -108,6 +110,74 @@ fn a_shown_password_never_lingers_in_plain_text() {
     r.rt.frame(FRAME);
     assert_eq!(r.rt.state.screen, Screen::Locked);
     assert!(r.plaintext("third-Generated-3").is_empty(), "locked");
+}
+
+/// A generated password shows; typing over it masks it again, unless the
+/// person pressed Show themselves, which keeps it as they left it.
+#[test]
+fn typing_over_a_generated_password_masks_it_unless_shown_by_hand() {
+    let mut r = rig("vault");
+    let generate = |r: &mut Rig, password: &str| {
+        r.sent();
+        r.rt.update(|s, _| s.generate());
+        let seq = r.take_generate();
+        r.reply(Done::Generated {
+            seq,
+            result: Ok(Zeroizing::new(password.into())),
+        });
+    };
+    let revealed = |r: &Rig| r.input("password").edit.is_revealed();
+    r.new_item();
+    generate(&mut r, "auto-Generated-1");
+    assert!(revealed(&r), "a generated password shows");
+    r.focus("password");
+    r.command('a');
+    r.type_text("mine");
+    assert!(!revealed(&r), "typed over, it's masked");
+    assert!(r.plaintext("mine").is_empty());
+
+    // Shown by hand (hidden, then shown), typing keeps it shown.
+    generate(&mut r, "auto-Generated-2");
+    r.rt.update(|s, _| s.toggle_shown(1));
+    r.rt.update(|s, _| s.toggle_shown(1));
+    r.settle(0.05);
+    assert!(revealed(&r));
+    r.focus("password");
+    r.type_text("-more");
+    assert_eq!(r.value("password"), "auto-Generated-2-more");
+    assert!(revealed(&r), "Show was pressed: it stays shown");
+}
+
+/// A generated (and so shown) password carried into another type starts
+/// masked there, and back again.
+#[test]
+fn a_shown_password_is_masked_when_the_type_changes() {
+    let mut r = rig("vault");
+    r.new_item();
+    r.sent();
+    r.rt.update(|s, _| s.generate());
+    let seq = r.take_generate();
+    r.reply(Done::Generated {
+        seq,
+        result: Ok(Zeroizing::new("carry-Generated-4".into())),
+    });
+    assert!(r.input("password").edit.is_revealed());
+    r.rt.update(|s, _| s.choose_type("database"));
+    r.settle(0.05);
+    assert_eq!(r.rt.state.edit.form.as_ref().unwrap().kind, "database");
+    assert_eq!(r.value("password"), "carry-Generated-4");
+    assert!(
+        !r.input("password").edit.is_revealed(),
+        "masked in a database"
+    );
+    r.rt.update(|s, _| s.choose_type("login"));
+    r.settle(0.05);
+    assert_eq!(r.value("password"), "carry-Generated-4");
+    assert!(
+        !r.input("password").edit.is_revealed(),
+        "and back in a login"
+    );
+    assert!(r.plaintext("carry-Generated-4").is_empty());
 }
 
 /// ⌘C in a password field copies through the secret path: concealed, and

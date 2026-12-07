@@ -319,25 +319,31 @@ pub(crate) const SCENES: &[Scene] = &[
         vault(s);
         s.show_import();
     }),
-    // ⌘N: a new login, with a password from the generator (its type list
-    // closed).
+    // ⌘N: a new login, its password empty and the generator folded away
+    // (its type list closed).
     ("new-login", |s| {
         vault(s);
         s.new_item();
         s.close_types();
+    }),
+    // Generate pressed: a password from the generator, shown, with its
+    // length and symbols under it.
+    ("new-login-generated", |s| {
+        vault(s);
+        s.new_item();
+        s.close_types();
+        s.generate();
         generated(s);
     }),
     // ⌘N as it opens: the type list, unfiltered, its filter focused.
     ("picker-open", |s| {
         vault(s);
         s.new_item();
-        generated(s);
     }),
     // The type list filtered by "key": SSH key, then API credential.
     ("picker-key", |s| {
         vault(s);
         s.new_item();
-        generated(s);
         s.edit.types.filter.replace_text("key");
         s.types_filtered();
     }),

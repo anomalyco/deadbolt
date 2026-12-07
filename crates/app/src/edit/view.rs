@@ -4,8 +4,9 @@
 //! replacement. The delete button grows into its confirm, a dim red surface,
 //! on one spring (.3, no bounce) and shrinks back into it on cancel; with
 //! Reduce Motion they fade in place (.2). A generated password replaces the
-//! last one with the app's blur replacement. Problems, the conflict notice and
-//! the nudge fade in where they show.
+//! last one with the app's blur replacement, and the generator's controls
+//! fade in under it. A new item's type changes at once. Problems, the
+//! conflict notice and the nudge fade in where they show.
 
 use rune::{El, Shadow, Spring, SpringPair, Transition, col, el, icon, row, spacer, text};
 use rune_kit::{
@@ -214,7 +215,8 @@ fn type_list(s: &App, k: &Kit, f: &Form) -> El {
                 )
                 .child(check)
                 .on_hover(move |s: &mut App| s.hover_type(i))
-                .on_press(move |s: &mut App| s.choose_type(kind)),
+                // The form becomes the type at once (`App::pick_kind`).
+                .on_press_tx(move |s: &mut App, tx| s.choose_type_tx(kind, tx)),
         );
     }
     if found.is_empty() {
@@ -436,8 +438,12 @@ fn field(s: &App, k: &Kit, f: &Form, i: usize) -> El {
             .placeholder(placeholder(&f.kind, input))
             .invalid(invalid)
             .on_edit(move |s: &mut App| s.input_mut(i))
-            .on_change(|s: &mut App, _| s.form_changed())
             .on_submit(|s: &mut App, _| s.save());
+        t = if generates {
+            t.on_change(move |s: &mut App, _| s.password_typed(i))
+        } else {
+            t.on_change(|s: &mut App, _| s.form_changed())
+        };
         if input.secret() {
             t = t
                 .on_key(move |s: &mut App, ev, tx| {
@@ -467,12 +473,15 @@ fn field(s: &App, k: &Kit, f: &Form, i: usize) -> El {
         .min_w(0.0)
         .gap(6.0)
         .child(control);
-    // An edit keeps its password until asked for a new one; then the controls show.
-    if generates && (f.is_new() || f.fixing || f.generated > 0) {
+    // The controls show once Generate is pressed, and fold away when the
+    // person types their own; a Fix opens with them, its candidate generated.
+    if generates && (f.fixing || f.generator) {
         value = value.child(generator(s, k, f.saving));
-        if f.has_base_password() {
-            value = value.child(fix_actions(s, k, f));
-        }
+    }
+    // Copy current password and the site's page stay once a new one is
+    // under way, typed over or not.
+    if generates && f.has_base_password() && (f.fixing || f.generated > 0) {
+        value = value.child(fix_actions(s, k, f));
     }
     if let Some(p) = problem_text {
         value = value.child(problem(k, "problem", p));
@@ -512,12 +521,17 @@ fn secret_actions(k: &Kit, input: &Input, i: usize, generates: bool, saving: boo
     let noun = title_case(&input.name);
     let mut actions = row().key("actions").gap(2.0).pr(2.0).center_y();
     if generates {
+        let label = if input.edit.text.is_empty() {
+            "Generate password"
+        } else {
+            "Generate a new password"
+        };
         actions = actions.child(
             IconButton::new(&REGENERATE)
                 .variant(IconButtonVariant::GhostMuted)
                 .control_size(ControlSize::Small)
-                .label("Generate a new password")
-                .help("Generate a new password")
+                .label(label)
+                .help(label)
                 .disabled(saving)
                 .on_press(|s: &mut App| s.generate())
                 .build(k)

@@ -353,8 +353,10 @@ fn form_fields_are_named_for_assistive_tech() {
     assert!(!labels.iter().any(|l| l == "Required"), "{labels:?}");
 }
 
+/// ⌘N opens a new login with its password empty and masked and the
+/// generator folded away: nothing is generated until Generate is pressed.
 #[test]
-fn cmd_n_opens_a_new_login_with_a_generated_password() {
+fn cmd_n_opens_a_new_login_with_an_empty_password_until_generate() {
     let mut r = rig("vault");
     r.sent();
     r.command('n');
@@ -362,6 +364,27 @@ fn cmd_n_opens_a_new_login_with_a_generated_password() {
     assert!(form.is_new() && form.kind == "login");
     // The type list opens with it, its filter focused.
     assert!(r.rt.state.types_open() && r.rt.state.edit.types.filter.focused);
+    assert!(
+        !r.sent().iter().any(|j| matches!(j, Job::Generate { .. })),
+        "nothing generated on open"
+    );
+    assert!(r.shows("Login") && r.shows("Card"));
+    r.tap(Key::Escape);
+    let password = r.input("password");
+    assert!(password.edit.text.is_empty() && password.edit.is_secure());
+    assert!(!password.edit.is_revealed(), "masked like any password");
+    assert!(r.at("generator").is_none(), "no Length or Symbols yet");
+
+    // Generate, beside the field, fills one and opens the controls.
+    let labels = |r: &Rig| -> Vec<String> {
+        r.rt.elements()
+            .into_iter()
+            .filter_map(|e| e.label)
+            .collect()
+    };
+    assert!(labels(&r).iter().any(|l| l == "Generate password"));
+    r.click_at("regenerate");
+    r.settle(0.05);
     let seq = match r.sent().as_slice() {
         [
             Job::Generate {
@@ -373,8 +396,6 @@ fn cmd_n_opens_a_new_login_with_a_generated_password() {
         ] => *seq,
         _ => panic!("expected one generate"),
     };
-    assert!(r.shows("Login") && r.shows("Card"));
-    r.tap(Key::Escape);
 
     r.reply(Done::Generated {
         seq,
@@ -384,6 +405,8 @@ fn cmd_n_opens_a_new_login_with_a_generated_password() {
     let password = r.input("password");
     assert!(password.edit.is_secure() && password.edit.is_revealed());
     assert!(!r.shows("Vq7#mRz2!pKx9@wLt4&nBe8z"), "never as text");
+    assert!(r.at("generator").is_some() && r.shows("Length"));
+    assert!(labels(&r).iter().any(|l| l == "Symbols"));
 
     // A new length and no symbols ask again; the older answer is dropped.
     r.rt.update(|s, _| s.set_length(32));
@@ -414,6 +437,16 @@ fn cmd_n_opens_a_new_login_with_a_generated_password() {
     });
     assert_eq!(r.value("password"), "abcdefghijklmnopqrstuvwxyzABCDEF");
 
+    // Typing their own folds the controls away; Generate stays beside it.
+    r.focus("password");
+    r.command('a');
+    r.type_text("own-pass");
+    r.settle(0.5);
+    assert_eq!(r.value("password"), "own-pass");
+    assert!(r.at("generator").is_none(), "the controls fold away");
+    assert!(labels(&r).iter().any(|l| l == "Generate a new password"));
+    assert!(r.sent().iter().all(|j| !matches!(j, Job::Generate { .. })));
+
     // A card has nothing to generate.
     r.rt.update(|s, _| s.choose_type("card"));
     assert!(r.sent().is_empty());
@@ -436,6 +469,154 @@ fn switching_a_new_items_type_keeps_focus_and_ctrl_tab_working() {
     r.rt.update(|s, _| s.edit.form.as_mut().unwrap().name.focused = false);
     r.press(Key::Tab, ctrl());
     assert_eq!(r.rt.state.edit.form.as_ref().unwrap().kind, "card");
+}
+
+/// A new item's type changes at once, from ⌃⇥ or the list: the trigger
+/// and the fields land on the frame, with nothing fading out or sliding.
+#[test]
+fn a_new_items_type_changes_at_once() {
+    let mut r = rig("vault");
+    r.new_item();
+    r.settle(1.0);
+    let landed = |r: &Rig, step: &str| {
+        for e in r.rt.elements() {
+            assert!(!e.exiting, "{step}: {} still leaving", e.path);
+            let key = e.key.as_deref().unwrap_or("");
+            if key.starts_with("field-") || matches!(key, "type" | "fields" | "foot") {
+                assert_eq!(e.rect, e.target, "{step}: {} still moving", e.path);
+                assert_eq!(e.opacity, 1.0, "{step}: {} still fading", e.path);
+            }
+        }
+    };
+    for step in ["note", "card", "identity"] {
+        r.rt.key(KeyEvent {
+            key: Key::Tab,
+            mods: ctrl(),
+        });
+        r.rt.frame(FRAME);
+        assert_eq!(r.rt.state.edit.form.as_ref().unwrap().kind, step);
+        landed(&r, step);
+    }
+    // Picked from the list with ⏎.
+    r.command('t');
+    r.type_text("login");
+    r.rt.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods::default(),
+    });
+    r.rt.frame(FRAME);
+    assert_eq!(r.rt.state.edit.form.as_ref().unwrap().kind, "login");
+    landed(&r, "login");
+}
+
+/// While a new item's form is open no row is lit: it isn't the selected
+/// item. Cancel lights the selection again; editing an item keeps its row lit.
+#[test]
+fn a_new_items_form_lights_no_row() {
+    let lit = |r: &Rig| {
+        r.rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some("highlight"))
+    };
+    let mut r = rig("vault");
+    let selected = r.rt.state.selected.clone();
+    assert!(selected.is_some() && lit(&r));
+    r.new_item();
+    assert!(!lit(&r), "no row is lit while creating");
+    assert_eq!(r.rt.state.selected, selected, "the selection is kept");
+    r.tap(Key::Escape);
+    assert!(!r.rt.state.editing());
+    assert!(lit(&r), "Cancel lights it again");
+    r.command('e');
+    assert!(r.rt.state.editing() && lit(&r), "an edit keeps its row lit");
+}
+
+/// A password typed while a generated one is on its way keeps: the late
+/// answer is dropped rather than replacing what was typed.
+#[test]
+fn a_password_typed_while_one_generates_keeps() {
+    let mut r = rig("vault");
+    r.sent();
+    r.new_item();
+    r.rt.update(|s, _| s.generate());
+    let pending = r.take_generate();
+    r.focus("password");
+    r.type_text("typed-by-hand");
+    assert!(r.rt.state.generating().is_none(), "the request is dropped");
+    r.reply(Done::Generated {
+        seq: pending,
+        result: Ok(Zeroizing::new("late-Generated-7".into())),
+    });
+    assert_eq!(r.value("password"), "typed-by-hand");
+    assert!(!r.input("password").edit.is_revealed());
+    assert!(r.at("generator").is_none());
+}
+
+/// Editing an item's password: once a new one is generated, Copy current
+/// password stays beside it, even after typing over it folds the generator.
+#[test]
+fn an_edits_fix_actions_stay_after_typing_over_a_generated_password() {
+    let mut r = rig("vault");
+    r.command('e');
+    assert!(r.at("fix-actions").is_none(), "nothing until a new one");
+    r.sent();
+    r.rt.update(|s, _| s.generate());
+    let seq = r.take_generate();
+    r.reply(Done::Generated {
+        seq,
+        result: Ok(Zeroizing::new("Edit-Generated-3".into())),
+    });
+    assert!(r.at("generator").is_some() && r.at("fix-actions").is_some());
+    r.focus("password");
+    r.type_text("-tweaked");
+    assert_eq!(r.value("password"), "Edit-Generated-3-tweaked");
+    assert!(r.at("generator").is_none(), "the generator folds");
+    assert!(r.at("fix-actions").is_some(), "Copy current password stays");
+}
+
+/// A row's site mark follows its URL once its values land, in the cache or
+/// as the selected item's own: an item whose name names no site gets its
+/// site's mark. Nothing asks the network.
+#[test]
+fn a_rows_site_mark_follows_its_url_once_its_values_land() {
+    let (work, side) = (
+        "a1a10000000000000000000000000000",
+        "b2b20000000000000000000000000000",
+    );
+    let mark = |r: &Rig, id: &str| {
+        let row = format!("item-{id}");
+        r.rt.elements()
+            .into_iter()
+            .filter(|e| e.path.contains(&row))
+            .find_map(|e| e.test_id)
+    };
+    let at = |id: &str, label: &str, url: &str| {
+        let mut item = info(id, "login", label);
+        item.fields = vec![FieldInfo {
+            name: "url".into(),
+            kind: "url".into(),
+            value: url.into(),
+        }];
+        item
+    };
+    let mut r = rig("vault");
+    r.rt.update(move |s, _| {
+        s.items.push(info(work, "login", "Work account"));
+        s.items.push(info(side, "login", "Side project"));
+    });
+    r.settle(0.1);
+    assert_eq!(mark(&r, work), None, "the name names no site");
+    assert_eq!(mark(&r, side), None);
+
+    let page = at(work, "Work account", "https://github.com/login");
+    r.rt.update(move |s, _| s.cache.insert(&page, None, 0.0));
+    r.settle(0.1);
+    assert_eq!(mark(&r, work).as_deref(), Some("brand-github"));
+
+    let full = at(side, "Side project", "https://gitlab.com");
+    r.rt.update(move |s, _| s.detail = Some(full));
+    r.settle(0.1);
+    assert_eq!(mark(&r, side).as_deref(), Some("brand-gitlab"));
 }
 
 /// ⌃⇥ while the type list is open closes it: its filter and the row it was
@@ -522,8 +703,9 @@ fn a_new_login_saves_and_is_selected() {
 fn save_new_login(r: &mut Rig, password: Option<&str>) -> u64 {
     r.sent();
     r.new_item();
-    let generate = r.take_generate();
     if let Some(password) = password {
+        r.rt.update(|s, _| s.generate());
+        let generate = r.take_generate();
         r.reply(Done::Generated {
             seq: generate,
             result: Ok(Zeroizing::new(password.into())),
@@ -631,6 +813,7 @@ fn a_password_generated_after_save_is_dropped() {
     let mut r = rig("vault");
     r.sent();
     r.new_item();
+    r.rt.update(|s, _| s.generate());
     let pending = r.take_generate();
     r.fill("password", "typed-password");
     r.command('s');

@@ -86,6 +86,13 @@ pub struct Form {
     pub(super) generating: Option<u64>,
     /// Passwords generated so far, so each one swaps in (`view`).
     pub generated: u64,
+    /// The generator's length and symbols show under the password: one was
+    /// generated, and nothing typed over it since. A new login starts
+    /// without them, its password empty, until Generate is pressed.
+    pub generator: bool,
+    /// The generated password shows because it was generated, not because
+    /// the person pressed Show: typing over it masks it again.
+    pub(super) auto_revealed: bool,
     /// Opened from a password-health `Fix` action.
     pub fixing: bool,
     /// Copy the first generated Fix candidate to the concealed clipboard.
@@ -341,6 +348,8 @@ impl Form {
             nudge: false,
             generating: None,
             generated: 0,
+            generator: false,
+            auto_revealed: false,
             fixing: false,
             copy_generated_once: false,
         }
