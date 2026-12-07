@@ -2,6 +2,8 @@ import SwiftUI
 
 /// First run: what Deadbolt is, then this iPhone's device passphrase.
 struct OnboardingView: View {
+    @Environment(AppModel.self) private var model
+
     var body: some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 28) {
@@ -21,6 +23,12 @@ struct OnboardingView: View {
                     feature("key.viewfinder", "AutoFill everywhere", "Passwords, passkeys and one-time codes in every app.")
                 }
                 Spacer()
+                if model.pairingLink != nil {
+                    PendingPairingNote(
+                        message: "Pairing code received. Set up this iPhone first, then check the code with your Mac.",
+                        onDismiss: { model.endPairing() }
+                    )
+                }
                 NavigationLink("Set up this iPhone") { CreatePassphraseView() }
                     .buttonStyle(PrimaryButtonStyle())
             }

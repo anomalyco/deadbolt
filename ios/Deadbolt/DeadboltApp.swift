@@ -17,6 +17,7 @@ struct DeadboltApp: App {
             RootView()
                 .environment(model)
                 .toggleStyle(SwitchToggleStyle(tint: Color(uiColor: .systemGreen)))
+                .onOpenURL { model.handleIncomingURL($0) }
         }
         .onChange(of: scenePhase) { _, phase in
             model.scenePhaseChanged(active: phase == .active, background: phase == .background)
@@ -54,6 +55,12 @@ struct RootView: View {
             }
         }
         .animation(.snappy, value: model.toast)
+        // A `dbjoin1:` link opens the pairing check once unlocked, including
+        // right after first-run setup.
+        .sheet(item: Binding(get: { model.presentedPairing }, set: { if $0 == nil { model.endPairing() } })) { _ in
+            NavigationStack { PairingView(fromLink: true) }
+                .environment(model)
+        }
         .alert(
             "Deadbolt",
             isPresented: Binding(get: { model.alert != nil }, set: { if !$0 { model.alert = nil } }),

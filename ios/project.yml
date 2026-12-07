@@ -68,6 +68,15 @@ targets:
         NSFaceIDUsageDescription: Deadbolt uses Face ID to unlock your vaults and to approve requests from your other devices.
         NSCameraUsageDescription: Deadbolt uses the camera only to scan the pairing code your Mac shows.
         NSLocalNetworkUsageDescription: Deadbolt pairs with your Mac over your local network when the pairing code says so.
+        # LAN pairing fetches http://<private IPv4>:<port>/ from the Mac; what it
+        # carries is sealed under the QR code's 256-bit key. Remote stores stay HTTPS.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+        # The Camera app opens a scanned dbjoin1: code in Deadbolt, which only
+        # previews it: joining always waits for the user to check the code.
+        CFBundleURLTypes:
+          - CFBundleURLName: anomaly.deadbolt.ios.pair
+            CFBundleURLSchemes: [dbjoin1]
         AppGroupIdentifier: group.anomaly.deadbolt.ios
         KeychainAccessGroupSuffix: anomaly.deadbolt.ios.shared
         AppIdentifierPrefix: $(AppIdentifierPrefix)

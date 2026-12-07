@@ -48,12 +48,35 @@ App Group `group.anomaly.deadbolt.ios`, Keychain group
 
 ## Getting a vault onto the phone
 
-- **Pair with a Mac (the normal path).** `deadbolt pair --qr` on the Mac
-  shows a `dbjoin1:` QR code and an 8-character code. The app scans it (or
-  takes it pasted, for the Simulator), and `inspectQrInvite` checks the invite
-  and writes nothing. The app shows the vault, the inviting device and the
-  code; only after the user confirms they match does `acceptQrInvite` add the
-  phone. For a Simulator on the same Mac: `deadbolt pair --qr --local 127.0.0.1:0`.
+- **Pair with a Mac (the normal path).** One scan joins any number of
+  vaults. On the Mac, open Deadbolt › Settings › Devices › **Pair iPhone**
+  and pick vaults, or run `deadbolt pair --qr --all` (or `--vault a,b`,
+  repeatable). It shows a `dbjoin1:` QR code and an 8-character safety
+  code. The app scans it (or takes it pasted, for the Simulator), and
+  `inspectQrInvite` checks the invite and writes nothing. The app shows the
+  code as `XXXX-XXXX`, the inviting device, the transport (Local Wi-Fi or
+  Remote) and a checklist of the offered vaults: every vault not yet on the
+  phone starts checked (Select all / None when there's more than one), and
+  vaults already here are dimmed and can't be picked. Only after the user
+  confirms the codes match does `acceptQrInvite` join the checked vaults;
+  the Mac then asks to add the iPhone. An invite that expires mid-check
+  offers **Scan another code** instead of Join. For a Simulator on the same
+  Mac: `deadbolt pair --qr --local 127.0.0.1:0`.
+- **From the Camera app.** `Deadbolt.app` registers the `dbjoin1` URL
+  scheme, so pointing the iPhone's Camera at the Mac's QR code opens
+  Deadbolt. The invite waits in memory only (never `UserDefaults` or disk)
+  until the app is unlocked, or set up on first run, then opens the same
+  check; a link never joins on its own. Cancelling, locking, backgrounding
+  or a malformed link forgets it.
+- **Local network pairing.** A LAN invite fetches
+  `http://<private IPv4>:<port>/` from the Mac, allowed by
+  `NSAllowsLocalNetworking` (remote stores stay HTTPS; the exchange is
+  sealed under the QR code's 256-bit key either way). The first fetch
+  triggers iOS's Local Network prompt and often fails while it's up. The
+  pairing screen shows the OS cause inline (`No route to host`, a timeout),
+  the same-Wi-Fi and Local Network hint, **Open Settings**, and **Retry**,
+  which reuses the invite still in memory, so allowing access never needs a
+  second scan.
 - **Create a vault.** The 24-word recovery kit is shown once, with an "I've
   stored these" confirmation. It has no copy button and can't be selected:
   the recovery root goes on paper, never on the clipboard.

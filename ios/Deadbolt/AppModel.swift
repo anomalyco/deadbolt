@@ -43,6 +43,10 @@ final class AppModel {
     private(set) var revision = 0
     var toast: Toast?
     var alert: String?
+    /// A `dbjoin1:` link waiting to be checked, in memory only (never
+    /// UserDefaults or disk): it carries the invite's key. Shown as the
+    /// pairing sheet once unlocked; never joined without the user.
+    private(set) var pairingLink: PairingLink?
 
     private(set) var session: MobileSession?
     private let dataDir: URL?
@@ -197,6 +201,7 @@ final class AppModel {
     /// Drops the session and zeroizes its keys in Rust inside a UIKit
     /// background task, so the wipe finishes even if iOS suspends the app.
     func lock() {
+        pairingLink = nil
         guard let session else { return }
         self.session = nil
         phase = .locked
@@ -251,10 +256,47 @@ final class AppModel {
 
     /// After a vault is created, joined or recovered: list it and publish its pack.
     func vaultAdded(_ vault: MobileVaultInfo) async {
-        selectedVaultId = vault.id
+        await vaultsAdded([vault])
+    }
+
+    /// After pairing joins one or more vaults: select the first, list them
+    /// and publish their packs.
+    func vaultsAdded(_ added: [MobileVaultInfo]) async {
+        if let first = added.first { selectedVaultId = first.id }
         revision += 1
         await reloadVaults()
         scheduleAutofillRefresh(syncRemote: true)
+    }
+
+    // MARK: - Pairing links
+
+    /// The waiting link, only while unlocked: the root view's pairing sheet.
+    var presentedPairing: PairingLink? { phase == .unlocked ? pairingLink : nil }
+
+    /// A `dbjoin1:` link from the Camera app. Holds it until the user has
+    /// unlocked (or set up this iPhone) and checked its code; never joins.
+    /// Other schemes are ignored; a malformed invite is dropped.
+    func handleIncomingURL(_ url: URL) {
+        guard url.scheme?.lowercased() == PairingLink.scheme else { return }
+        guard let payload = PairingLink.payload(from: url) else {
+            pairingLink = nil
+            alert = "That link isn't a Deadbolt pairing code. Make a new one on your Mac."
+            return
+        }
+        pairingLink = PairingLink(payload: payload)
+    }
+
+    /// Hands the waiting invite to the pairing screen once, leaving only the
+    /// sheet's identity behind.
+    func takePairingPayload() -> String? {
+        guard let link = pairingLink, !link.payload.isEmpty else { return nil }
+        pairingLink = PairingLink(payload: "", id: link.id)
+        return link.payload
+    }
+
+    /// Cancelled, finished or dismissed: forget the link.
+    func endPairing() {
+        pairingLink = nil
     }
 
     // MARK: - Approvals

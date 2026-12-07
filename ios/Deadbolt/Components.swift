@@ -238,6 +238,36 @@ struct ExpiryCountdown<Content: View>: View {
     }
 }
 
+/// A `dbjoin1:` link waiting for setup or unlock: says what happens next,
+/// and lets the user drop it.
+struct PendingPairingNote: View {
+    let message: String
+    let onDismiss: @MainActor () -> Void
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: "qrcode.viewfinder")
+                .font(.system(size: 17, weight: .medium))
+                .foregroundStyle(Theme.accent)
+            Text(message)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button { onDismiss() } label: {
+                Image(systemName: "xmark")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 28, height: 28)
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Forget pairing code")
+        }
+        .padding(14)
+        .cardSurface()
+    }
+}
+
 /// An error shown inside a sheet, where the root view's alert can't appear.
 struct InlineError: View {
     let message: String
