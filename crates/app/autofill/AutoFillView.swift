@@ -923,6 +923,7 @@ public final class AutoFillRootView: NSView, NSSearchFieldDelegate, NSTextFieldD
         doCommandBy commandSelector: Selector
     ) -> Bool {
         if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+            clearSecrets()
             model.cancelByUser()
             return true
         }

@@ -396,12 +396,12 @@ impl App {
         self.onboarding.forget_recovery();
         self.onboarding.done_at = None;
         self.onboarding.phase = 0;
+        self.onboarding.stage = None;
+        self.onboarding.pairing = None;
+        self.onboarding.cancelled = false;
+        self.onboarding.set_up_now = false;
         if self.onboarding.busy() {
             self.onboarding.step = Step::Welcome;
-            self.onboarding.stage = None;
-            self.onboarding.pairing = None;
-            self.onboarding.cancelled = false;
-            self.onboarding.set_up_now = false;
         }
     }
 

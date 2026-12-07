@@ -1042,6 +1042,111 @@ private actor RaceMockClient: AutofillDaemonClient {
     }
 }
 
+private final class CountingLauncher: DaemonLaunching, @unchecked Sendable {
+    private let lock = NSLock()
+    private var starts = 0
+
+    func startInBackground() async -> Bool {
+        lock.withLock { starts += 1 }
+        return false
+    }
+
+    func openContainingApp() async -> Bool { false }
+
+    func startCount() -> Int {
+        lock.withLock { starts }
+    }
+}
+
+private actor SuspendableStatusClient: AutofillDaemonClient {
+    private var statusCont: CheckedContinuation<AutofillReply, any Error>?
+    private var identitiesCont: CheckedContinuation<AutofillReply, any Error>?
+    private var fillCont: CheckedContinuation<AutofillReply, any Error>?
+    private var unlockCont: CheckedContinuation<AutofillReply, any Error>?
+    var listReply: AutofillListReply?
+    var autoUnlocked = false
+    var autoTouchIdReady = false
+
+    func send(
+        _ command: AutofillCommand,
+        timeout: TimeInterval,
+        handle: CallHandle?
+    ) async throws -> AutofillReply {
+        switch command {
+        case .autofillStatus:
+            if autoUnlocked {
+                return .autofillStatus(
+                    AutofillStatusReply(
+                        initialized: true,
+                        unlocked: true,
+                        touchIdReady: autoTouchIdReady
+                    )
+                )
+            }
+            return try await withCheckedThrowingContinuation { cont in
+                statusCont = cont
+            }
+        case .autofillIdentities:
+            return try await withCheckedThrowingContinuation { cont in
+                identitiesCont = cont
+            }
+        case .autofillList:
+            if let listReply {
+                return .autofillList(listReply)
+            }
+            throw DaemonCallError.daemonError(code: .forbidden, message: "unexpected list")
+        case .autofillFill:
+            return try await withCheckedThrowingContinuation { cont in
+                fillCont = cont
+            }
+        case .unlock:
+            return try await withCheckedThrowingContinuation { cont in
+                unlockCont = cont
+            }
+        default:
+            throw DaemonCallError.daemonError(code: .forbidden, message: "unexpected")
+        }
+    }
+
+    func configurePicker(list: AutofillListReply) {
+        self.listReply = list
+        self.autoUnlocked = true
+    }
+
+    func configureSync() {
+        self.autoUnlocked = true
+    }
+
+    func hasStatusWaiter() -> Bool { statusCont != nil }
+    func hasIdentitiesWaiter() -> Bool { identitiesCont != nil }
+    func hasFillWaiter() -> Bool { fillCont != nil }
+    func hasUnlockWaiter() -> Bool { unlockCont != nil }
+
+    func failStatus(_ err: any Error) {
+        let c = statusCont
+        statusCont = nil
+        c?.resume(throwing: err)
+    }
+
+    func resolveIdentities() {
+        let c = identitiesCont
+        identitiesCont = nil
+        c?.resume(returning: .autofillIdentities(AutofillIdentitiesReply(identitiesHash: "h-sync", passwords: [])))
+    }
+
+    func failFill(_ err: any Error) {
+        let c = fillCont
+        fillCont = nil
+        c?.resume(throwing: err)
+    }
+
+    func resolveUnlock() {
+        let c = unlockCont
+        unlockCont = nil
+        c?.resume(returning: .done)
+    }
+}
+
 @MainActor
 private func findSecureTextField(in root: NSView) -> NSSecureTextField? {
     if let field = root as? NSSecureTextField {
@@ -1137,6 +1242,135 @@ private func testCancellationGuardsAndViewSecretClearing() async throws {
     try? await Task.sleep(nanoseconds: 20_000_000)
     if case .failed = cancelModel.screen {
         throw TestFailure("cancelled biometric must not move to .failed")
+    }
+
+    // 1. Escape while passphraseField has focus (`control(_:textView:doCommandBy:)`) clears secrets.
+    let escClient = RaceMockClient()
+    let escModel = AutoFillControllerModel(
+        client: escClient,
+        launcher: NoopLauncher(),
+        identitySyncer: nil,
+        completer: RecordingCompleter()
+    )
+    let escView = AutoFillRootView(model: escModel)
+    escModel.onChange = { [weak escView] in escView?.render(focusIfChanged: false) }
+    escModel.beginCredentialList(services: [AutofillService(identifier: "example.com", kind: .domain)])
+    try await waitAsync("escClient bio waiter") { await escClient.hasBiometricWaiter() }
+    guard let escField = findSecureTextField(in: escView) else {
+        throw TestFailure("expected NSSecureTextField on escView")
+    }
+    escField.stringValue = "focused-secret"
+    let handled = escView.control(
+        escField,
+        textView: NSTextView(),
+        doCommandBy: #selector(NSResponder.cancelOperation(_:))
+    )
+    try check(handled, "delegate cancelOperation should return true")
+    try check(escField.stringValue.isEmpty, "delegate cancelOperation must clear passphraseField")
+
+    // 2. `submitPassphrase` local cancel redraws locked screen with `unlocking == false` and no error.
+    let localCancelClient = RaceMockClient()
+    let localCancelModel = AutoFillControllerModel(
+        client: localCancelClient,
+        launcher: NoopLauncher(),
+        identitySyncer: nil,
+        completer: RecordingCompleter()
+    )
+    localCancelModel.beginCredentialList(services: [AutofillService(identifier: "example.com", kind: .domain)])
+    try await waitAsync("localCancel bio waiter") { await localCancelClient.hasBiometricWaiter() }
+    localCancelModel.submitPassphrase("secret-pass")
+    try await waitAsync("localCancel unlock waiter") { await localCancelClient.hasUnlockWaiter() }
+    await localCancelClient.failUnlock(DaemonCallError.cancelled)
+    try await waitUntil("unlocking cleared after local cancel") {
+        if case let .locked(_, _, unlocking, _, error) = localCancelModel.screen {
+            return !unlocking && error == nil
+        }
+        return false
+    }
+
+    // 3. `connectAndFetchStatus` cancelled before `.daemonUnavailable` lands does not launch daemon or fail.
+    let statusClient = SuspendableStatusClient()
+    let launcher = CountingLauncher()
+    let statusModel = AutoFillControllerModel(
+        client: statusClient,
+        launcher: launcher,
+        identitySyncer: nil,
+        completer: RecordingCompleter(),
+        pollIntervalsMS: [10]
+    )
+    statusModel.beginCredentialList(services: [AutofillService(identifier: "example.com", kind: .domain)])
+    try await waitAsync("status waiter") { await statusClient.hasStatusWaiter() }
+    statusModel.handleViewDisappearing()
+    await statusClient.failStatus(DaemonCallError.daemonUnavailable(reason: "down"))
+    try? await Task.sleep(nanoseconds: 30_000_000)
+    try check(launcher.startCount() == 0, "cancelled connectAndFetchStatus must not start launcher")
+    if case .failed = statusModel.screen {
+        throw TestFailure("cancelled connectAndFetchStatus must not show .failed")
+    }
+
+    // 4. `syncConfigurationAndFinish` cancelled mid-sync must not call completeExtensionConfiguration.
+    let syncDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: syncDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: syncDir) }
+    let syncClient = SuspendableStatusClient()
+    await syncClient.configureSync()
+    let syncCompleter = RecordingCompleter()
+    let syncer = IdentitySyncer(
+        store: MockIdentityStore(),
+        hashStore: FileIdentityHashStore(fileURL: syncDir.appendingPathComponent("identities.hash"))
+    )
+    let syncModel = AutoFillControllerModel(
+        client: syncClient,
+        launcher: NoopLauncher(),
+        identitySyncer: syncer,
+        completer: syncCompleter
+    )
+    syncModel.beginExtensionConfiguration()
+    try await waitAsync("identities waiter") { await syncClient.hasIdentitiesWaiter() }
+    syncModel.handleViewDisappearing()
+    await syncClient.resolveIdentities()
+    try? await Task.sleep(nanoseconds: 30_000_000)
+    try check(
+        syncCompleter.configurationCompletedCount == 0,
+        "cancelled syncConfigurationAndFinish must not complete configuration"
+    )
+
+    // 5. `resumeAfterUnlock` with `pendingPickerFill` transitions to `.picker` before retrying fill,
+    //    so a failed retry shows `.picker` + `pickerError` instead of sticking on `.locked`.
+    let login = SiteLogin(
+        login: LoginRef(vault: String(repeating: "a", count: 64), item: String(repeating: "b", count: 32)),
+        vault: "personal",
+        title: "Example",
+        username: "alice@example.com",
+        hasPassword: true
+    )
+    let retryClient = SuspendableStatusClient()
+    await retryClient.configurePicker(
+        list: AutofillListReply(logins: [login], passkeys: [], unassociated: false, identitiesHash: "h1")
+    )
+    let retryModel = AutoFillControllerModel(
+        client: retryClient,
+        launcher: NoopLauncher(),
+        identitySyncer: nil,
+        completer: RecordingCompleter()
+    )
+    retryModel.beginCredentialList(services: [AutofillService(identifier: "example.com", kind: .domain)])
+    try await waitUntil("retry picker ready") { retryModel.screen == .picker }
+    retryModel.fillSelected()
+    try await waitAsync("initial fill waiter") { await retryClient.hasFillWaiter() }
+    await retryClient.failFill(DaemonCallError.daemonError(code: .locked, message: "locked"))
+    try await waitUntil("locked after fill returned .locked") {
+        if case .locked = retryModel.screen { return true }
+        return false
+    }
+    retryModel.submitPassphrase("secret-pass")
+    try await waitAsync("retry unlock waiter") { await retryClient.hasUnlockWaiter() }
+    await retryClient.resolveUnlock()
+    try await waitAsync("retry fill waiter") { await retryClient.hasFillWaiter() }
+    try check(retryModel.screen == .picker, "resumeAfterUnlock must move to .picker before retrying fill")
+    await retryClient.failFill(DaemonCallError.daemonError(code: .forbidden, message: "denied"))
+    try await waitUntil("retry pickerError shown") {
+        retryModel.screen == .picker && retryModel.pickerError != nil && !retryModel.filling
     }
 }
 

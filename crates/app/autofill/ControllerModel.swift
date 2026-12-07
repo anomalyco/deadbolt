@@ -468,7 +468,10 @@ public final class AutoFillControllerModel {
             } catch let err as DaemonCallError {
                 guard !Task.isCancelled, !self.finished else { return }
                 self.unlocking = false
-                if err.isLocalCancelled { return }
+                if err.isLocalCancelled {
+                    self.refreshLockedScreen()
+                    return
+                }
                 self.unlockError = err.userFacingUnlockMessage
                 self.refreshLockedScreen()
             } catch {
@@ -645,6 +648,7 @@ public final class AutoFillControllerModel {
         case let .picker(services):
             if let pending = pendingPickerFill {
                 pendingPickerFill = nil
+                setScreen(.picker)
                 fillPickerLogin(pending)
             } else {
                 await loadPickerItems(services: services)
@@ -663,7 +667,7 @@ public final class AutoFillControllerModel {
                 timeout: 10.0
             )
         }
-        guard !finished else { return }
+        guard !Task.isCancelled, !finished else { return }
         finished = true
         completer?.completeExtensionConfiguration()
     }
@@ -786,33 +790,34 @@ public final class AutoFillControllerModel {
 
     private func connectAndFetchStatus() async -> AutofillStatusReply? {
         do {
-            if case let .autofillStatus(st) = try await callDaemon(
+            let reply = try await callDaemon(
                 .autofillStatus,
                 timeout: Self.statusTimeout
-            ) {
+            )
+            guard !Task.isCancelled, !finished else { return nil }
+            if case let .autofillStatus(st) = reply {
                 return st
             }
         } catch let err as DaemonCallError {
+            guard !Task.isCancelled, !finished else { return nil }
             if case .cancelled = err {
                 return nil
             }
             if case .daemonUnavailable = err {
                 setScreen(.connecting("Starting Deadbolt…"))
                 _ = await launcher.startInBackground()
+                guard !Task.isCancelled, !finished else { return nil }
                 for waitMS in pollIntervalsMS {
-                    if Task.isCancelled || finished {
-                        return nil
-                    }
+                    guard !Task.isCancelled, !finished else { return nil }
                     try? await Task.sleep(nanoseconds: waitMS * 1_000_000)
-                    if Task.isCancelled || finished {
-                        return nil
-                    }
-                    if let reply = try? await callDaemon(.autofillStatus, timeout: 1.0),
-                       case let .autofillStatus(st) = reply
-                    {
+                    guard !Task.isCancelled, !finished else { return nil }
+                    let reply = try? await callDaemon(.autofillStatus, timeout: 1.0)
+                    guard !Task.isCancelled, !finished else { return nil }
+                    if let reply, case let .autofillStatus(st) = reply {
                         return st
                     }
                 }
+                guard !Task.isCancelled, !finished else { return nil }
                 setScreen(
                     .failed("Can't reach Deadbolt. Open Deadbolt to start its background daemon.")
                 )
@@ -821,9 +826,11 @@ public final class AutoFillControllerModel {
             setScreen(.failed(err.userFacingUnlockMessage))
             return nil
         } catch {
+            guard !Task.isCancelled, !finished else { return nil }
             setScreen(.failed("Can't reach Deadbolt."))
             return nil
         }
+        guard !Task.isCancelled, !finished else { return nil }
         setScreen(.failed("Unexpected status reply from Deadbolt."))
         return nil
     }

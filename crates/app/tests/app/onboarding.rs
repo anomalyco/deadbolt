@@ -1035,6 +1035,26 @@ fn onboarding_progress_drops_stale_seq_wrong_screen_and_locked_recovery_kit() {
     assert_eq!(rt.state.onboarding.step, Step::Welcome);
     assert!(rt.state.recovery_lost);
 
+    // 3b. Locking while Step::Recovery shows (where forget_recovery resets step
+    //     to Welcome before busy() runs) still clears stage, pairing, done_at, and phase.
+    let mut rt = runtime("recovery", true);
+    rt.update(|s, _| {
+        s.onboarding.stage = Some(Stage::CreatingVault);
+        s.onboarding.pairing = Some(deadbolt_app::onboarding::Pairing {
+            vault: "personal".into(),
+            inviter: "studio".into(),
+        });
+        s.onboarding.done_at = Some(1.0);
+        s.onboarding.phase = 2;
+    });
+    rt.update(|s, tx| s.apply(Done::Locked(Ok(())), tx));
+    assert_eq!(rt.state.screen, Screen::Locked);
+    assert_eq!(rt.state.onboarding.step, Step::Welcome);
+    assert_eq!(rt.state.onboarding.stage, None);
+    assert_eq!(rt.state.onboarding.pairing, None);
+    assert_eq!(rt.state.onboarding.done_at, None);
+    assert_eq!(rt.state.onboarding.phase, 0);
+
     // 4. Joined(Ok(vault)) arriving while locked transitions to Locked, never Vault.
     let mut rt = runtime("joining", true);
     let seq = rt.state.onboarding.seq();
