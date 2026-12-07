@@ -1,5 +1,6 @@
 {
   "name": "@deadbolt/extension",
+  "license": "MIT",
   "private": true,
   "version": "0.1.0",
   "description": "Deadbolt's browser extension: fill and save logins through the local Deadbolt daemon.",
