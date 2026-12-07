@@ -21,6 +21,7 @@ const FIELD = { left: 370, top: 272, right: 830, bottom: 328 }
 let frame: HTMLElement
 let layer: Element[]
 const saved = { qsa: document.querySelectorAll, one: document.elementFromPoint, all: document.elementsFromPoint }
+let prevChrome: unknown
 
 function popover(box: Rect, css = "", tag = "x-toast"): HTMLElement {
   const el = document.createElement(tag)
@@ -33,6 +34,10 @@ function popover(box: Rect, css = "", tag = "x-toast"): HTMLElement {
 }
 
 beforeEach(() => {
+  const g = globalThis as unknown as Record<string, unknown>
+  prevChrome = g.chrome
+  delete g.chrome
+  document.body.replaceChildren()
   layer = []
   frame = document.createElement("div")
   document.body.append(frame)
@@ -47,6 +52,9 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  const g = globalThis as unknown as Record<string, unknown>
+  if (prevChrome === undefined) delete g.chrome
+  else g.chrome = prevChrome
   delete (document as { querySelectorAll?: unknown }).querySelectorAll
   Object.assign(document, { elementFromPoint: saved.one, elementsFromPoint: saved.all })
   for (const el of [frame, ...layer]) el.remove()
@@ -132,6 +140,15 @@ describe("a frame's fields with something in the top layer", () => {
     } finally {
       strip.remove()
     }
+  })
+
+  test("an extension runtime without chrome.dom.openOrClosedShadowRoot fails closed", () => {
+    popover([8, 8, 40, 40])
+    const g = globalThis as unknown as Record<string, unknown>
+    g.chrome = { runtime: { id: "test-ext-id" } }
+    expect(clearOfTopLayer(frame, [FIELD])).toBe(false)
+    g.chrome = { runtime: { id: "test-ext-id" }, dom: { openOrClosedShadowRoot: () => null } }
+    expect(clearOfTopLayer(frame, [FIELD])).toBe(true)
   })
 
   test("a zoomed frame element never clears", () => {
