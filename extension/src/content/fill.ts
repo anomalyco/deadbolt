@@ -999,7 +999,7 @@ export function fits(el: HTMLInputElement, role: FieldRole, value: string): bool
  * as many boxes as digits, all in the same form and all fillable, and none
  * moved before each digit goes in.
  */
-export async function fillFields(fields: Field[], values: FillValues, check: (el: HTMLInputElement) => boolean = fillable): Promise<{ filled: FieldRole[]; last?: HTMLInputElement; written: HTMLInputElement[] }> {
+export async function fillFields(fields: Field[], values: FillValues, check: (el: HTMLInputElement) => boolean = fillable, intoPassword = false): Promise<{ filled: FieldRole[]; last?: HTMLInputElement; written: HTMLInputElement[] }> {
   const filled: FieldRole[] = []
   let last: HTMLInputElement | undefined
   const written: HTMLInputElement[] = []
@@ -1009,7 +1009,7 @@ export async function fillFields(fields: Field[], values: FillValues, check: (el
   // now. Pages re-render after the write returns (a microtask, a batched
   // update), so it's the last write's start that's compared, at the field's
   // turn. Its successor has to sit where the field was when the fill began.
-  const single = (f: Field) => !f.split && f.role !== "new-password"
+  const single = (f: Field) => !f.split && f.role !== "new-password" && !(intoPassword && f.role === "password")
   const was = new Map(fields.filter((f) => f.el.isConnected && single(f)).map((f) => [f.el, f.el.getBoundingClientRect()]))
   let liveAtLastWrite = new Set<HTMLInputElement>()
   const now = (f: Field): Field => {
@@ -1055,12 +1055,13 @@ export async function fillFields(fields: Field[], values: FillValues, check: (el
   // its confirmation, and only when every one can take it.
   if (values.newPassword) {
     await pause()
-    const boxes = fields.filter((t) => t.role === "new-password")
-    if (boxes.length && boxes.every((b) => check(b.el))) {
+    const targetRole: FieldRole = intoPassword ? "password" : "new-password"
+    const boxes = fields.filter((t) => t.role === targetRole)
+    if (boxes.length && (!intoPassword || boxes.length === 1) && boxes.every((b) => check(b.el))) {
       let i = 0
       while (i < boxes.length && write(boxes[i], values.newPassword, boxes)) i++
       if (i === boxes.length) {
-        filled.push("new-password")
+        filled.push(targetRole)
         last = boxes[i - 1].el
       }
     }

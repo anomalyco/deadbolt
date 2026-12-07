@@ -296,7 +296,7 @@ export type ToContent =
    * daemon once the page has it. `notice`: a sign-in session's step filled
    * without a pick shows a pill on the field, with this token for its frame.
    */
-  | { type: "db:fill"; values: FillValues; form: number; approval: string; generated?: string; notice?: string; automatic?: true }
+  | { type: "db:fill"; values: FillValues; form: number; approval: string; generated?: string; intoPassword?: true; notice?: string; automatic?: true }
   /** The daemon kept the generated password filled under this id: a submit names it by id from now on. */
   | { type: "db:generated"; generated: string }
   /**

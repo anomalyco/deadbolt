@@ -661,6 +661,58 @@ describe("generated passwords", () => {
     expect(await autofill.menuPick(generator.token!, ACCOUNTS[0].ref, menuSender())).toEqual({ ok: false, message: "This menu has expired." })
     expect(fills()).toEqual([])
   })
+
+  test("re-opened empty top-frame password menu (and unlock-to-empty) offers generation into password box without firing on first click", async () => {
+    const baseSend = host.host.send.bind(host.host)
+    let saved: typeof ACCOUNTS = []
+    let checks = 0
+    host.host.send = (async (req: Parameters<typeof baseSend>[0]) => {
+      if (req.type === "list") return { type: "list", site: "example.com", accounts: saved }
+      if (req.type === "generate-check") checks++
+      return baseSend(req)
+    }) as typeof host.host.send
+
+    // Passive focus AND first mouse click (explicit=true, again=false) stay quiet with nothing saved.
+    expect(await autofill.query(pageSender(), ["email", "password"], "password", 1, false, "new@acme.test", false, "login", {})).toEqual({ rows: 0 })
+    expect(await autofill.query(pageSender(), ["email", "password"], "password", 1, true, "new@acme.test", false, "login", {})).toEqual({ rows: 0 })
+
+    // Explicit re-open (again=true: keyhole, ↓, re-click, shortcut) mints a dedicated generator token.
+    const opened = await autofill.query(pageSender(), ["email", "password"], "password", 1, true, "new@acme.test", true, "login", { minLength: 12 })
+    expect(opened.rows).toBe(1)
+    expect(await autofill.menuLoad(opened.token!, menuSender(), SITE)).toEqual({ kind: "generate", site: "www.example.com" })
+    expect(await autofill.menuPick(opened.token!, ACCOUNTS[0].ref, menuSender())).toEqual({ ok: false, message: "This menu has expired." })
+
+    fake.answer = (m) => (m.type === "db:approve" ? { approval: "pw-app", roles: ["email", "password"] } : m.type === "db:fill" ? { filled: ["password"] } : true)
+    expect(await autofill.menuGenerate(opened.token!, menuSender())).toEqual({ ok: true })
+    expect(delivered("db:fill").at(-1)?.message).toMatchObject({ values: { newPassword: "generated 1" }, intoPassword: true, approval: "pw-app", generated: "g1" })
+    expect(host.requests.at(-1)).toEqual({ type: "generate-keep", origin: SITE, generated: "g1" })
+
+    // Concurrent menuLoad calls on unlock share one generate-check and both return generate (no race to empty accounts).
+    host.setStatus({ state: "locked" })
+    const locked = await autofill.query(pageSender(), ["email", "password"], "password", 1, true, "", true, "login", {})
+    expect(locked.rows).toBe(1)
+    host.setStatus({ state: "ready", version: "0.0.0" })
+    const before = checks
+    const [r1, r2] = await Promise.all([
+      autofill.menuLoad(locked.token!, menuSender(), SITE),
+      autofill.menuLoad(locked.token!, menuSender(), SITE),
+    ])
+    expect(r1).toEqual({ kind: "generate", site: "www.example.com" })
+    expect(r2).toEqual({ kind: "generate", site: "www.example.com" })
+    expect(checks - before).toBe(1)
+
+    // Unlocking a locked password menu when saved logins exist clears fallbackRules permanently.
+    saved = ACCOUNTS
+    autofill.forgetList(SITE)
+    host.setStatus({ state: "locked" })
+    const lockedWith = await autofill.query(pageSender(), ["email", "password"], "password", 1, true, "", true, "login", {})
+    host.setStatus({ state: "ready", version: "0.0.0" })
+    expect((await autofill.menuLoad(lockedWith.token!, menuSender(), SITE))?.kind).toBe("accounts")
+    saved = []
+    autofill.forgetList(SITE)
+    expect((await autofill.menuLoad(lockedWith.token!, menuSender(), SITE))?.kind).toBe("accounts")
+    expect(await autofill.menuGenerate(lockedWith.token!, menuSender())).toMatchObject({ ok: false })
+  })
 })
 
 /**

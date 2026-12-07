@@ -67,8 +67,9 @@ export async function applyFill(h: FillHost, message: Extract<ToContent, { type:
   state.rescan()
   if (state.form() !== message.form) return { filled: [] }
   // A generated password the boxes' pattern won't take (the page changed it since the menu opened).
+  const genRole = message.intoPassword === true ? "password" : "new-password"
   const approved = approvals.get(String(message.approval), message.form)
-  if (message.values.newPassword && approved && !fitsPattern(approved, message.values.newPassword)) return { filled: [], rejected: true }
+  if (message.values.newPassword && approved && !fitsPattern(approved, message.values.newPassword, genRole)) return { filled: [], rejected: true }
   // Only the fields approved for this fill, never one that became fillable since.
   const targets = approvals.take(String(message.approval), message.form, state.targets())
   if (!targets?.length) return { filled: [] }
@@ -77,8 +78,8 @@ export async function applyFill(h: FillHost, message: Extract<ToContent, { type:
   // (see ownPill). Each write checks again.
   if (h.mode() === "pill") await h.pillSettled(700)
   if (state.form() !== message.form) return { filled: [] }
-  const { filled, last, written } = await fillFields(targets, message.values, (el) => (!message.automatic || !document.hidden) && fillable(el, h.ownPill()))
-  if (filled.includes("new-password") && message.values.newPassword && typeof message.generated === "string")
+  const { filled, last, written } = await fillFields(targets, message.values, (el) => (!message.automatic || !document.hidden) && fillable(el, h.ownPill()), message.intoPassword === true)
+  if (filled.includes(genRole) && message.values.newPassword && typeof message.generated === "string")
     rememberGenerated(message.generated, message.values.newPassword)
   if (filled.length) {
     chooserSubmitted = false

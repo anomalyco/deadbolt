@@ -632,7 +632,7 @@ export class Saver {
         username: from?.username,
         usernameOrigin: from?.usernameOrigin,
         usernameStep: from?.usernameStep,
-        password: password ?? kept?.password,
+        password: generated && !password && !submitted.secrets.includes("new-password") ? undefined : (password ?? kept?.password),
         newPassword: fresh ? newPassword : kept?.newPassword,
         generated: fresh ? generated : kept?.generated,
       })

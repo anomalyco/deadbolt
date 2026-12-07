@@ -43,8 +43,13 @@ interface MenuToken extends FrameTarget {
   createdAt: number
   /** The menu document that first loaded the token; only it may use it after. */
   menuDocumentId?: string
-  /** On a sign-up or change-password form's new-password box: what the page asks of a generated password. */
+  /** On a sign-up/change-password box (or an explicit empty top-frame password box): generator rules. */
   generate?: FieldRules
+  /** Which field role a generator token fills (defaults to "new-password"). */
+  generateRole?: "new-password" | "password"
+  /** Validated password-box rules held across a locked menu opened with `again`. */
+  fallbackRules?: FieldRules
+  fallbackCheck?: Promise<boolean>
   /** Only these logins: the one the form's username names (see query). */
   only?: string[]
   /** A pill showing that a session's step filled, not a menu: it picks nothing. */
@@ -237,8 +242,33 @@ export class Autofill {
     if (!t || t.picked || t.tabId !== p.tabId || Date.now() - t.createdAt > TOKEN_TTL_MS) return
     t.createdAt = Date.now()
     const reply = await this.list(t.origin, true).catch(() => null)
+    await this.promoteFallback(t, reply)
     await chrome.runtime.sendMessage({ type: "db:menu-refresh", token: p.token } satisfies MenuRefresh).catch(() => {})
     if (t.generate || this.menuRows(t, reply) > 0) await sendToFrame(t.owner ?? t, { type: "db:menu-resumed", token: p.token })
+  }
+
+  /** One-way, deduplicated unlock promotion for an explicit empty top-frame password menu. */
+  private async promoteFallback(t: MenuToken, reply: ListReply | null): Promise<boolean> {
+    if (t.generate) return true
+    if (t.fallbackCheck) return t.fallbackCheck
+    const rules = t.fallbackRules
+    if (!rules || !reply || t.frameId !== 0 || t.focused !== "password" || t.kind !== "login") return false
+    if (reply.accounts.length > 0 || (this.passkeys?.menuPasskeys(t, t.focused).length ?? 0) > 0) {
+      t.fallbackRules = undefined
+      return false
+    }
+    const check = this.host
+      .send({ type: "generate-check", origin: t.origin, ...rules })
+      .then(() => {
+        if (t.picked) return false
+        t.generate = rules
+        t.generateRole = "password"
+        t.teach = undefined
+        return true
+      }, () => false)
+      .finally(() => { t.fallbackRules = undefined; t.fallbackCheck = undefined })
+    t.fallbackCheck = check
+    return check
   }
 
   /** How many rows menu `t` lists from `reply`, as menuLoad shows them. */
@@ -399,7 +429,10 @@ export class Autofill {
       if (s && !s.filled.includes(focused) && siteOf(new URL(target.origin).hostname) === s.site) return { rows: 0 }
     }
     await this.host.connect()
-    const generate = generating ? fieldRules(rules) : undefined
+    let generate = generating ? fieldRules(rules) : undefined
+    let generateRole: "new-password" | "password" | undefined = generate ? "new-password" : undefined
+    const mayFallback = !generating && again && target.frameId === 0 && focused === "password" && kind === "login" && !!rules && typeof rules === "object" && !Array.isArray(rules)
+    const fallbackRules = mayFallback ? fieldRules(rules) : undefined
     const site = siteOf(new URL(target.origin).hostname) ?? target.origin
     let rows = 0
     let only: string[] | undefined
@@ -439,14 +472,25 @@ export class Autofill {
         }
       }
       rows = menuRowCount(shown, focused as FieldRole) + (this.passkeys?.menuPasskeys(target, focused as FieldRole).length ?? 0)
+      // Explicitly opened on a top-frame password box with nothing saved for the site at all:
+      // offer a generated password (minting a dedicated generator token) instead of a dead end.
+      if (!rows && again && fallbackRules && reply && reply.accounts.length === 0) {
+        const ok = await this.host.send({ type: "generate-check", origin: target.origin, ...fallbackRules }).then(() => true, () => false)
+        if (ok) {
+          generate = fallbackRules
+          generateRole = "password"
+          rows = 1
+        }
+      }
     }
     if (!rows) return { rows: 0 }
     this.sweep()
     const token = newToken()
     // Teaching takes the browser's own fill door, raised in this top page just now: never a content script's word alone.
-    teach = teach && !owner && !!this.mayTeach?.(target)
+    teach = teach && !owner && !generate && !!this.mayTeach?.(target)
     const step = kind === "login" ? { kind: "login" as const, ...(asksNew === true ? { asksNew: true } : {}) } : {}
-    this.tokens.set(token, { ...target, ...(owner ? { owner } : {}), roles: clean, focused: focused as FieldRole, form: form as number, ...step, createdAt: Date.now(), ...(generate ? { generate } : {}), ...(only ? { only } : {}), ...(teach ? { teach: true as const } : {}) })
+    const keepFallback = state === "locked" && again && fallbackRules ? { fallbackRules } : {}
+    this.tokens.set(token, { ...target, ...(owner ? { owner } : {}), roles: clean, focused: focused as FieldRole, form: form as number, ...step, createdAt: Date.now(), ...(generate ? { generate, generateRole } : {}), ...keepFallback, ...(only ? { only } : {}), ...(teach ? { teach: true as const } : {}) })
     if (!owner || !at) return { token, rows }
     const opened = await sendToFrame<boolean>(owner, { type: "db:open-at", token, rows, box: at })
     if (!opened) this.tokens.delete(token)
@@ -463,6 +507,7 @@ export class Autofill {
       const reply = await this.list(t.origin)
       const passkeys = this.passkeys?.menuPasskeys(t, t.focused)
       const accounts = menuAccounts(IDENTIFIER_ROLES.includes(t.focused) ? oneRowEach(reply.accounts, t.origin) : reply.accounts, t.focused, t.roles).filter((a) => !t.only || t.only.includes(a.ref))
+      if (await this.promoteFallback(t, reply)) return { kind: "generate", site: new URL(t.origin).hostname }
       // One login on a site that asks for the username first: "Continue as …".
       const flow = IDENTIFIER_ROLES.includes(t.focused) && accounts.length === 1 ? await flowFor(siteOf(new URL(t.origin).hostname) ?? "") : undefined
       const icons = (await iconSettings()).menu ? await menuIcons(accounts) : undefined
@@ -538,8 +583,9 @@ export class Autofill {
     if (!t?.generate) return { ok: false, message: "This menu has expired." }
     t.picked = true
     const generation = this.generation(t.tabId)
+    const targetRole = t.generateRole ?? "new-password"
     const approved = cleanApproved(await sendToFrame(t, { type: "db:approve", form: t.form, measure: false }))
-    if (!approved?.roles.includes("new-password")) return { ok: false, message: "The page changed. Try again." }
+    if (!approved?.roles.includes(targetRole)) return { ok: false, message: "The page changed. Try again." }
     let generated: string
     let filled: FieldRole[] = []
     try {
@@ -548,11 +594,11 @@ export class Autofill {
       try {
         if (generation !== this.generation(t.tabId)) return { ok: false, message: "" }
         const values: FillValues = { newPassword: reply.password }
-        const ack = await sendToFrame<FillAck>(t, { type: "db:fill", values, form: t.form, approval: approved.approval, generated })
+        const ack = await sendToFrame<FillAck>(t, { type: "db:fill", values, form: t.form, approval: approved.approval, generated, ...(targetRole === "password" ? { intoPassword: true as const } : {}) })
         if (ack?.rejected) return { ok: false, message: NO_FIT }
         filled = cleanRoles<FieldRole>(ack?.filled, FIELD_ROLES)
       } finally {
-        if (!filled.includes("new-password")) await this.host.send({ type: "generate-drop", origin: t.origin, generated }).catch(() => {})
+        if (!filled.includes(targetRole)) await this.host.send({ type: "generate-drop", origin: t.origin, generated }).catch(() => {})
         // Only once the daemon holds it may the page name it by id. If it
         // can't (locked, gone, disconnected), a submit sends it as typed.
         else if (await this.host.send({ type: "generate-keep", origin: t.origin, generated }).then(() => true, () => false))
@@ -561,7 +607,7 @@ export class Autofill {
     } catch (err) {
       return { ok: false, message: generateError(err) }
     }
-    return filled.includes("new-password") ? { ok: true } : { ok: false, message: "The page changed. Try again." }
+    return filled.includes(targetRole) ? { ok: true } : { ok: false, message: "The page changed. Try again." }
   }
 
   async menuSignIn(token: string, ref: string, sender: chrome.runtime.MessageSender): Promise<SignInReply> {

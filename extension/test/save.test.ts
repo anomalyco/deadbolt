@@ -1524,3 +1524,15 @@ test.each(["https://example.com", "example.com", "https://other.test"])("a provi
   expect(fake.delivered.some((d) => d.message.type === "db:surface")).toBe(!duplicate)
   saver.forgetAll()
 })
+
+test("retrying a lone password form with a generated password drops any held typed password", async () => {
+  await saver.capture(pageSender(), { username: "new@example.com", password: "old-typed-password", kind: "login", roles: ["email", "password"], title: "Example", submission: 1 })
+  await saver.capture(pageSender(), { username: "new@example.com", generated: "g1", kind: "login", roles: ["email", "password"], title: "Example", submission: 2 })
+  fake.frames["1:0"] = HOME
+  await saver.settled(pageSender(HOME))
+  const checks = requests("check")
+  expect(checks).toHaveLength(1)
+  expect(checks[0]).toMatchObject({ type: "check", username: "new@example.com", generated: "g1" })
+  expect((checks[0] as Record<string, unknown>).password).toBeUndefined()
+  saver.forgetAll()
+})

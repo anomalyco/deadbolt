@@ -873,7 +873,7 @@ async function maybeOpen(el: FormControl, how: Asked = "focus", scanned = false)
     // and never hides the menu for it.
     const onPage = later && !named ? pageAccount(el, box) : undefined
     // A pattern outside what generate.ts reads, or lengths that can't meet: no generated password.
-    const rules = generating ? fieldRules(state.targets()) : undefined
+    const rules = generating ? fieldRules(state.targets()) : isTop && again && t.role === "password" && kind === "login" && state.targets().filter((x) => x.role === "password").length === 1 ? (fieldRules(state.targets(), "password") ?? undefined) : undefined
     const reply =
       rules === null
         ? null
