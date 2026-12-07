@@ -158,6 +158,10 @@ fn report_problem(
 impl SyncHandler for Handler {
     type ReceiveState = deadbolt_net::application::ReceiveStream;
 
+    fn reset_stream(&self, state: &mut Self::ReceiveState) {
+        state.next_stream();
+    }
+
     async fn heads(&self, peer: PeerId) -> Result<Vec<u8>, HandlerError> {
         let guard = self.state.lock().unwrap();
         let s = guard.as_ref().ok_or("locked")?;

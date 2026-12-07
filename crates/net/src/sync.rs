@@ -18,7 +18,7 @@
 //! An inbound session must finish within [`crate::NodeConfig::inbound_sync_timeout`].
 //! The same timeout independently bounds idle waits for the first or next stream.
 
-use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
+use std::{any::Any, future::Future, pin::Pin, sync::Arc, time::Duration};
 
 use iroh::endpoint::{Connection, RecvStream, SendStream};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
@@ -43,7 +43,7 @@ pub const INBOUND_SYNC_TIMEOUT: Duration = Duration::from_secs(60);
 pub trait SyncHandler: Send + Sync + 'static {
     /// Local to one incoming entry stream, including when the same peer syncs
     /// concurrently. Dropped if the exchange fails or is cancelled before DONE.
-    type ReceiveState: Default + Send;
+    type ReceiveState: Default + Send + 'static;
 
     /// A summary of what this device has (e.g. the heads of each device log).
     fn heads(&self, peer: PeerId) -> impl Future<Output = Result<Vec<u8>, HandlerError>> + Send;
@@ -60,6 +60,13 @@ pub trait SyncHandler: Send + Sync + 'static {
     /// this several times, with consecutive batches; the last call (after the peer's
     /// `DONE`, possibly with no entries) sets `done`. An interrupted stream need
     /// never reach that call; commit and enforce authority on each batch.
+    /// Resets per-stream fields of `state` before a new stream starts on the
+    /// same connection, preserving any per-connection budgets (such as the
+    /// removed-peer frame cap). Defaults to replacing `state` with `Default`.
+    fn reset_stream(&self, state: &mut Self::ReceiveState) {
+        *state = Default::default();
+    }
+
     fn receive(
         &self,
         peer: PeerId,
@@ -71,6 +78,10 @@ pub trait SyncHandler: Send + Sync + 'static {
 
 impl<T: SyncHandler> SyncHandler for Arc<T> {
     type ReceiveState = T::ReceiveState;
+
+    fn reset_stream(&self, state: &mut Self::ReceiveState) {
+        (**self).reset_stream(state);
+    }
 
     fn heads(&self, peer: PeerId) -> impl Future<Output = Result<Vec<u8>, HandlerError>> + Send {
         (**self).heads(peer)
@@ -100,6 +111,8 @@ type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 // Erase the concrete application at the QUIC session boundary, not at each
 // batch. The stream loop can then own the handler's typed receive state.
 pub(crate) trait DynSyncHandler: Send + Sync + 'static {
+    fn new_state(&self) -> Box<dyn Any + Send>;
+
     fn session<'a>(
         &'a self,
         peer: PeerId,
@@ -107,10 +120,15 @@ pub(crate) trait DynSyncHandler: Send + Sync + 'static {
         recv: &'a mut RecvStream,
         max: usize,
         initiator: bool,
+        state: &'a mut (dyn Any + Send),
     ) -> BoxFuture<'a, Result<SyncOutcome>>;
 }
 
 impl<T: SyncHandler> DynSyncHandler for T {
+    fn new_state(&self) -> Box<dyn Any + Send> {
+        Box::new(T::ReceiveState::default())
+    }
+
     fn session<'a>(
         &'a self,
         peer: PeerId,
@@ -118,8 +136,15 @@ impl<T: SyncHandler> DynSyncHandler for T {
         recv: &'a mut RecvStream,
         max: usize,
         initiator: bool,
+        state: &'a mut (dyn Any + Send),
     ) -> BoxFuture<'a, Result<SyncOutcome>> {
-        Box::pin(run_session(self, peer, send, recv, max, initiator))
+        Box::pin(async move {
+            let Some(typed) = state.downcast_mut::<T::ReceiveState>() else {
+                return Err(Error::Protocol("sync receive state mismatch".into()));
+            };
+            self.reset_stream(typed);
+            run_session_with_state(self, peer, send, recv, max, initiator, typed).await
+        })
     }
 }
 
@@ -141,6 +166,7 @@ pub struct SyncConnection {
     conn: Connection,
     handler: Arc<dyn DynSyncHandler>,
     max_frame_len: usize,
+    state: tokio::sync::Mutex<Box<dyn Any + Send>>,
 }
 
 impl std::fmt::Debug for SyncConnection {
@@ -157,10 +183,12 @@ impl SyncConnection {
         handler: Arc<dyn DynSyncHandler>,
         max_frame_len: usize,
     ) -> Self {
+        let state = tokio::sync::Mutex::new(handler.new_state());
         Self {
             conn,
             handler,
             max_frame_len,
+            state,
         }
     }
 
@@ -174,9 +202,17 @@ impl SyncConnection {
             Ok(streams) => streams,
             Err(e) => return Err(settle(&self.conn, Error::Closed(e.to_string())).await),
         };
+        let mut state = self.state.lock().await;
         let result = self
             .handler
-            .session(self.peer(), &mut send, &mut recv, self.max_frame_len, true)
+            .session(
+                self.peer(),
+                &mut send,
+                &mut recv,
+                self.max_frame_len,
+                true,
+                state.as_mut(),
+            )
             .await;
         match result {
             Ok(outcome) => Ok(outcome),
@@ -211,6 +247,7 @@ pub(crate) async fn serve_sync(
     timeout: Duration,
 ) {
     let peer = *conn.remote_id().as_bytes();
+    let mut state = handler.new_state();
     loop {
         let (mut send, mut recv) = match n0_future::time::timeout(timeout, conn.accept_bi()).await {
             Ok(Ok(streams)) => streams,
@@ -221,16 +258,25 @@ pub(crate) async fn serve_sync(
                 break;
             }
         };
-        let session = handler.session(peer, &mut send, &mut recv, max_frame_len, false);
+        let session = handler.session(
+            peer,
+            &mut send,
+            &mut recv,
+            max_frame_len,
+            false,
+            state.as_mut(),
+        );
         match n0_future::time::timeout(timeout, session).await {
             Ok(Ok(outcome)) => debug!(peer = %fmt_id(&peer), ?outcome, "served sync session"),
             Ok(Err(err)) => {
                 let err = close_with(&conn, err).await;
                 debug!(peer = %fmt_id(&peer), "sync session failed: {err}");
+                break;
             }
             Err(_) => {
                 conn.close(close::PROTOCOL, b"timeout");
                 debug!(peer = %fmt_id(&peer), "sync session timed out");
+                break;
             }
         }
     }
@@ -247,16 +293,18 @@ pub async fn run_sync_session(
     max: usize,
     initiator: bool,
 ) -> Result<SyncOutcome> {
-    run_session(handler, peer, send, recv, max, initiator).await
+    let mut state = Default::default();
+    run_session_with_state(handler, peer, send, recv, max, initiator, &mut state).await
 }
 
-async fn run_session(
-    handler: &impl SyncHandler,
+async fn run_session_with_state<H: SyncHandler>(
+    handler: &H,
     peer: PeerId,
     send: &mut (impl AsyncWrite + Unpin),
     recv: &mut (impl AsyncRead + Unpin),
     max: usize,
     initiator: bool,
+    state: &mut H::ReceiveState,
 ) -> Result<SyncOutcome> {
     // A handler's refusal goes back as RESULT, in place of the frame it won't
     // send: the peer reads why on the stream, where a close would race it (see
@@ -280,7 +328,7 @@ async fn run_session(
     };
     let (sent, (received, local)) = tokio::try_join!(
         frame::write_entries(send, missing),
-        receive_entries(handler, peer, recv, max),
+        receive_entries(handler, peer, recv, max, state),
     )?;
     let outcome = SyncOutcome { sent, received };
 
@@ -306,13 +354,13 @@ async fn run_session(
 /// session never buffers more than one batch. Once a batch fails, the rest are read
 /// and dropped, so the failure is reported in `RESULT` as before. Returns how many
 /// entries were read and the handler's result.
-async fn receive_entries(
-    handler: &impl SyncHandler,
+async fn receive_entries<H: SyncHandler>(
+    handler: &H,
     peer: PeerId,
     recv: &mut (impl AsyncRead + Unpin),
     max: usize,
+    state: &mut H::ReceiveState,
 ) -> Result<(usize, Result<(), HandlerError>)> {
-    let mut state = Default::default();
     let mut received = 0;
     let mut result = Ok(());
     // Do not wait for DONE or a full-size batch before acknowledging *any* prefix
@@ -326,7 +374,7 @@ async fn receive_entries(
         entry_limit = (entry_limit * 2).min(frame::BATCH_ENTRIES);
         received += batch.len();
         if result.is_ok() {
-            result = handler.receive(peer, batch, &mut state, done).await;
+            result = handler.receive(peer, batch, state, done).await;
         }
         if done {
             return Ok((received, result));

@@ -54,6 +54,11 @@ pub struct Receiving {
 impl SyncHandler for Handler {
     type ReceiveState = Receiving;
 
+    fn reset_stream(&self, state: &mut Receiving) {
+        state.stream.next_stream();
+        state.pending_forward = false;
+    }
+
     async fn heads(&self, peer: PeerId) -> Result<Vec<u8>, HandlerError> {
         self.0
             .with(|s| hello(s, &s.device_of(&peer)?, Some(s.own_addr())))
@@ -108,7 +113,11 @@ impl SyncHandler for Handler {
                 if !s.changes.devices.is_empty() || (done && received.is_ok() && *pending_forward) {
                     daemon.sync_now.notify_one();
                 }
-                received.map(drop)
+                received?;
+                if stream.from_removed_exhausted() {
+                    anyhow::bail!("removed peer exceeded sync frame limit");
+                }
+                Ok(())
             })
             .map_err(handler_error)
     }
