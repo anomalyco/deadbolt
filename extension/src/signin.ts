@@ -261,6 +261,15 @@ export function providerOrigins(p: Provider): string[] {
   return p.hosts.flatMap((h) => [`https://${h}`, ...(e2e && h.endsWith(".com") ? [`http://${h.slice(0, -4)}.test`] : [])])
 }
 
+/** First-party origin at which an unlinked provider account is saved, for local usage recording. */
+export function providerOriginOf(p: Provider, urls: readonly string[]): string {
+  for (const raw of urls) {
+    if (!savedAtProvider(p, raw)) continue
+    try { return new URL(raw.includes("://") ? raw : `https://${raw}`).origin } catch {}
+  }
+  return providerOrigins(p)[0] ?? `https://${p.hosts[0]}`
+}
+
 /** Deduplicated first-party accounts saved at `p` across its sign-in origins. */
 export async function listAtProvider(
   p: Provider,

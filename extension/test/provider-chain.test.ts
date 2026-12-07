@@ -489,4 +489,84 @@ describe("provider chain authority", () => {
     await restarted.check(commit())
     expect(actions()).toHaveLength(1)
   })
+  test("unlinked chain continues across opaque follow-up steps after verified home entry, while rejecting unverified entry or foreign return", async () => {
+    const own = { ...providerAccount, signIn: { provider: "google", account: providerAccount.username! } }
+    const used: Array<{ origin: string; ref: string; provider?: string }> = []
+    chain.onUsed = (origin, ref, p) => used.push({ origin, ref, provider: p?.id })
+
+    // Entry with no return URL is still rejected for an unlinked chain.
+    await chain.start(home, own, true)
+    expect(used).toEqual([{ origin: GOOGLE, ref: own.ref, provider: "google" }])
+    report = { kind: "form", form: 1, roles: ["password"], action: "pwd" }
+    await chain.check(commit(GOOGLE, "opaque-entry", 1, "/o/saml2/idp?SAMLRequest=abc"))
+    expect(chain.active(1)).toBe(false)
+    expect(fills()).toHaveLength(0)
+
+    // Verified home entry on chooser -> user picks tile -> SPA step with opaque TL token continues and fills password.
+    fake.frames["1:0"] = { url: SITE, documentId: "top-doc", parentFrameId: -1 }
+    report = { kind: "entry", action: "go" }
+    await chain.start(home, own, true)
+    report = { kind: "stop", reason: "choose" }
+    const entryPath = "/v3/signin/accountchooser?redirect_uri=" + encodeURIComponent(SITE + "/cb")
+    await chain.check(commit(GOOGLE, "chooser-doc", 1, entryPath))
+    expect(chain.active(1)).toBe(true)
+
+    report = { kind: "form", form: 2, roles: ["password"], action: "pwd-after-choose" }
+    await chain.check(commit(GOOGLE, "chooser-doc", 1, "/v3/signin/challenge/pwd?TL=opaque-token"))
+    expect(fills()).toHaveLength(1)
+    const probeMsg = fake.delivered.filter((d) => d.message.type === "db:provider-probe").at(-1)?.message
+    expect(probeMsg).toMatchObject({ verifiedHome: true })
+
+    // A foreign step still stops even after verifiedHome.
+    report = { kind: "form", form: 3, roles: ["otp"], action: "otp" }
+    await chain.check(commit(GOOGLE, "foreign-doc", 1, "/v3/signin/challenge/totp?redirect_uri=https%3A%2F%2Fevil.test%2Fcb"))
+    expect(chain.active(1)).toBe(false)
+  })
+  test("unlinked verifiedHome rejects popup cross-document opaque hijack, return->provider bounce, and post-transit opaque re-entry", async () => {
+    const own = { ...providerAccount, signIn: { provider: "google", account: providerAccount.username! } }
+    const entryPath = "/v3/signin/identifier?redirect_uri=" + encodeURIComponent(SITE + "/cb")
+
+    // 1. Popup opener hijack: cross-document link navigation to opaque SAML2 URL inside popup stops.
+    fake.frames["1:0"] = { url: SITE, documentId: "top-doc", parentFrameId: -1 }
+    report = { kind: "entry", action: "go" }
+    await chain.start(home, own, true)
+    fake.frames["2:0"] = { url: GOOGLE + entryPath, documentId: "popup-doc-1", parentFrameId: -1 }
+    await chain.opened({ sourceTabId: 1, sourceFrameId: 0, tabId: 2 })
+    expect(chain.active(2)).toBe(true)
+    report = { kind: "form", form: 1, roles: ["password"], action: "pwd" }
+    await chain.check(commit(GOOGLE, "popup-doc-2", 2, "/o/saml2/idp?SAMLRequest=victim"))
+    expect(chain.active(2)).toBe(false)
+    expect(fills()).toHaveLength(0)
+
+    // 2. Same-tab bounce: provider (verifiedHome) -> return (home) -> provider stops.
+    fake.frames["1:0"] = { url: SITE, documentId: "top-doc", parentFrameId: -1 }
+    report = { kind: "entry", action: "go" }
+    await chain.start(home, own, true)
+    report = { kind: "stop", reason: "choose" }
+    await chain.check(commit(GOOGLE, "g-doc", 1, entryPath))
+    expect(chain.active(1)).toBe(true)
+    commit(SITE, "return-doc", 1, "/cb")
+    commit(GOOGLE, "g-doc-2", 1, "/o/saml2/idp?SAMLRequest=victim", ["server_redirect"])
+    expect(chain.active(1)).toBe(false)
+
+    // 3. Transit bounce clears verifiedHome before re-entering provider on an opaque URL.
+    fake.frames["1:0"] = { url: SITE, documentId: "top-doc", parentFrameId: -1 }
+    report = { kind: "entry", action: "go" }
+    await chain.start(home, own, true)
+    commit("https://sso.example.com", "hop-1", 1, "/start", ["server_redirect"])
+    report = { kind: "stop", reason: "choose" }
+    await chain.check(commit(GOOGLE, "g-doc-3", 1, "/v3/signin/accountchooser?redirect_uri=" + encodeURIComponent("https://sso.example.com/cb")))
+    expect(chain.active(1)).toBe(true)
+    commit("https://sso.example.com", "hop-2", 1, "/bounce", ["server_redirect"])
+    commit(GOOGLE, "g-doc-4", 1, "/o/saml2/idp?SAMLRequest=victim", ["server_redirect"])
+    expect(chain.active(1)).toBe(false)
+  })
+  test("onUsed does not fire when a chain stops immediately without acting", async () => {
+    const used: string[] = []
+    chain.onUsed = (_origin, ref) => used.push(ref)
+    report = { kind: "stop", reason: "unknown" }
+    await chain.start(home, linked)
+    expect(chain.active(1)).toBe(false)
+    expect(used).toHaveLength(0)
+  })
 })

@@ -996,7 +996,9 @@ mod tests {
         let listed = |origin: &str| {
             let page = Site::from_origin(origin).unwrap();
             let mut items: Vec<_> = v.site_logins(&page).collect();
-            items.sort_by_cached_key(|item| crate::autofill::rank(origin, item, 0));
+            items.sort_by_cached_key(|item| {
+                crate::autofill::rank(origin, item, crate::autofill::Usage::default(), 0)
+            });
             items
                 .into_iter()
                 .map(|item| item.name.unwrap())

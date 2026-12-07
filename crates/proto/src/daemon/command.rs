@@ -397,6 +397,13 @@ pub enum Command {
         login: LoginRef,
         recipe: Option<String>,
     },
+    /// Browser autofill: records a local on-device use of `login` for `origin`
+    /// (for example, a provider sign-in or chooser tile pick that completes via
+    /// cookies without calling `site-fill`). Replies `done`.
+    SiteUsed {
+        origin: String,
+        login: LoginRef,
+    },
     /// Passkeys: those in every vault for the relying party `rp_id` (the
     /// host of the page at `origin` when `None`), refused unless it is that
     /// host or a parent of it on the same site. Says whether a sign-in or
@@ -789,6 +796,7 @@ impl Command {
             | Self::SiteGenerateKeep { .. }
             | Self::SiteLink { .. }
             | Self::SiteRecipe { .. }
+            | Self::SiteUsed { .. }
             | Self::FormFill { .. }
             | Self::ActivityList { .. }
             | Self::ActivityReport { .. }
@@ -870,6 +878,7 @@ impl Command {
             Self::SiteSave { .. } => "site-save",
             Self::SiteLink { .. } => "site-link",
             Self::SiteRecipe { .. } => "site-recipe",
+            Self::SiteUsed { .. } => "site-used",
             Self::PasskeyList { .. } => "passkey-list",
             Self::PasskeyCreate { .. } => "passkey-create",
             Self::PasskeyGet { .. } => "passkey-get",

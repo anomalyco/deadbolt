@@ -9,7 +9,7 @@ import { cleanRoles, FIELD_ROLES, GENERATE_KINDS, IDENTIFIER_ROLES, MENU_ROLES, 
 import type { Account, FieldRules, ListReply, Want } from "../protocol"
 import { boxesInTop, cleanApproved, cleanBox, LOGIN_FRAME_PLACE, menuFrameOf, newToken, refreshReports, loginFrameTop, sendToFrame, shownInPage, stillShown, targetFor, topTarget, type FrameTarget } from "./frames"
 import { HostError, type VaultBackend } from "./backend"
-import { isAccountPage, isChooserPage, isProviderPage, listAtProvider, pageAccountOf, provider as providerOf, providerForPage, savedForSignInOrigin } from "../signin"
+import { isAccountPage, isChooserPage, isProviderPage, listAtProvider, pageAccountOf, provider as providerOf, providerForPage, providerOriginOf, providerOrigins, savedForSignInOrigin } from "../signin"
 import type { ProviderChain } from "./provider-chain"
 import type { SignInWith } from "./signinwith"
 import { fillableOrigin, loginFrame, ownsProviderSite, siteOf } from "./site"
@@ -250,10 +250,23 @@ export class Autofill {
     return menuRowCount(accounts, t.focused) + passkeys
   }
 
-  /** Drops an origin's cached logins: one of them changed here (bg/recipes.ts). */
+  /** Notified when an origin's cached list should be dropped (e.g. UniversalSignIn's cache). */
+  onListInvalidated?: (origin: string) => void
+
+  /** Drops an origin's cached logins: one of them changed here (bg/recipes.ts, noteUsed, fill). */
   forgetList(origin: string) {
     this.listGen.set(origin, (this.listGen.get(origin) ?? 0) + 1)
     this.lists.delete(origin)
+    this.onListInvalidated?.(origin)
+  }
+
+  /** Best-effort local frecency bump for a guarded pick that may finish without a daemon `fill`. */
+  noteUsed(origin: string, ref: string, extraOrigins: readonly string[] = []) {
+    const clear = () => {
+      for (const o of new Set([origin, ...extraOrigins])) this.forgetList(o)
+    }
+    clear()
+    void this.host.send({ type: "note-used", origin, ref }).then(clear, () => {})
   }
 
   async list(origin: string, fresh = false): Promise<ListReply> {
@@ -584,7 +597,7 @@ export class Autofill {
     // A sign-in with a provider isn't the session's step-by-step fill.
     await this.cancel(t.tabId)
     const found = (await sendToFrame<boolean>(t, { type: "db:point", provider: account.signIn.provider })) === true
-    if (found) this.tokens.delete(token)
+    if (found) { this.tokens.delete(token); this.noteUsed(t.origin, account.ref) }
     return { ok: true, found, provider: account.signIn.provider }
   }
 
@@ -764,6 +777,7 @@ export class Autofill {
       return { reply: { ok: false, message: fillError(err) } }
     }
     if (!filled.length) return { reply: { ok: false, message: "The page changed. Try again." } }
+    this.forgetList(target.origin)
     if (target.frameId === 0) this.notedFill?.(target.tabId, target.origin, account)
     if (target.frameId !== 0 && !(await loginFrameTop(target))) return { reply: { ok: true } }
     const site = siteOf(new URL(target.origin).hostname)
@@ -855,30 +869,36 @@ export class Autofill {
     if (provider && account.signIn) {
       this.signInWith?.start(target.tabId, account.signIn, site)
       const found = await sendToFrame(target, { type: "db:point", provider: account.signIn.provider })
+      if (found) this.noteUsed(target.origin, account.ref)
       return found ? { ok: true } : { ok: false, message: "Open the site's provider sign-in to continue." }
     }
     if (typeof entry !== "string") return this.serial(target.tabId, () => this.pickSignIn(target, account, entry.form, entry.roles, site, generation))
     const action = entry
-    const now = Date.now()
-    if (this.host.status.state !== "ready" || generation !== this.generation(target.tabId)) return { ok: false, message: "Sign-in stopped." }
-    await this.flows.set(target.tabId, { ref: account.ref, site, origin: target.origin, documentId: target.documentId,
-      filled: [], filledAt: now, startedAt: now, until: now + AUTOMATIC_ENTRY_MS, automatic: true, automaticSubmits: 0 })
-    if (this.host.status.state !== "ready" || generation !== this.generation(target.tabId)) {
-      await this.cancel(target.tabId)
-      return { ok: false, message: "Sign-in stopped." }
-    }
-    const p = providerForPage(target.origin)
-    const chooser = p && isChooserPage(p, target.origin)
-    const started = await sendToFrame(target, { type: "db:signin-go", action, ...(chooser ? { account: account.username } : {}) })
-    if (started === "tile") await this.serial(target.tabId, async () => {
-      if (generation !== this.generation(target.tabId) || this.host.status.state !== "ready") return
-      this.notedFill?.(target.tabId, target.origin, account)
-      this.flows.noteSubmit(target.tabId, target.documentId, now)
+    return this.serial(target.tabId, async () => {
+      if (this.host.status.state !== "ready" || generation !== this.generation(target.tabId)) return { ok: false, message: "Sign-in stopped." }
+      const now = Date.now()
       await this.flows.set(target.tabId, { ref: account.ref, site, origin: target.origin, documentId: target.documentId,
-        filled: ["username"], filledAt: now, startedAt: now, until: now + SESSION_TTL_MS + SESSION_GRACE_MS, automatic: true, automaticSubmits: 0 })
+        filled: [], filledAt: now, startedAt: now, until: now + AUTOMATIC_ENTRY_MS, automatic: true, automaticSubmits: 0 })
+      const p = providerForPage(target.origin)
+      const chooser = p && isChooserPage(p, target.origin)
+      const started = await sendToFrame(target, { type: "db:signin-go", action, ...(chooser ? { account: account.username } : {}) })
+      if (generation !== this.generation(target.tabId) || this.host.status.state !== "ready") {
+        if (generation === this.generation(target.tabId)) await this.flows.end(target.tabId)
+        else await this.flows.set(target.tabId, undefined)
+        return { ok: false, message: "Sign-in stopped." }
+      }
+      if (started === "tile") {
+        const tileAt = Date.now()
+        this.noteUsed(target.origin, account.ref, p ? providerOrigins(p) : [])
+        this.notedFill?.(target.tabId, target.origin, account)
+        this.flows.noteSubmit(target.tabId, target.documentId, tileAt)
+        await this.flows.set(target.tabId, { ref: account.ref, site, origin: target.origin, documentId: target.documentId,
+          filled: ["username"], filledAt: tileAt, startedAt: tileAt, until: tileAt + SESSION_TTL_MS + SESSION_GRACE_MS, automatic: true, automaticSubmits: 0 })
+      } else if (!started) {
+        await this.flows.end(target.tabId)
+      }
+      return started ? { ok: true } : { ok: false, message: "The page changed. Try again." }
     })
-    if (!started) await this.cancel(target.tabId)
-    return started ? { ok: true } : { ok: false, message: "The page changed. Try again." }
   }
 
   /**
@@ -1263,6 +1283,7 @@ export class Autofill {
       if (site) this.signInWith?.start(tabId, account.signIn, site)
       await this.cancel(tabId)
       const found = await sendToFrame(top, { type: "db:point", provider: p.id })
+      if (found) this.noteUsed(unlinked ? providerOriginOf(p, account.urls) : top.origin, account.ref, unlinked ? providerOrigins(p) : [])
       return found ? { ok: true } : { ok: false, message: "Open the site's provider sign-in to continue." }
     })
   }

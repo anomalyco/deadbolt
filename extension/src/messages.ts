@@ -282,7 +282,7 @@ export type ToContent =
   /** Deadbolt is ready: the document's autofill sign-in the browser got while it wasn't asks again (see Passkeys.later). */
   | { type: "db:passkey-retry" }
   /** `home`: a chain from a provider account on an unlinked site, held to these origins of its home's site (see ProviderChain). */
-  | { type: "db:provider-probe"; session: string; provider: string; site: string; account?: string; entry?: boolean; home?: string[] }
+  | { type: "db:provider-probe"; session: string; provider: string; site: string; account?: string; entry?: boolean; home?: string[]; verifiedHome?: true }
   | { type: "db:provider-act"; session: string; action: string; values?: FillValues }
   /** `hold`: the chain waits for the person (to pick their account); their clicks don't stop it, and the pill fades. */
   | { type: "db:provider-status"; session: string; label: string; done?: boolean; hold?: true }

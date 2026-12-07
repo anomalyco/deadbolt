@@ -803,6 +803,18 @@ impl Serial {
                 )?;
                 Ok(Body::SaveRecipe)
             }
+            Request::NoteUsed { origin, login } => {
+                site(&origin)?;
+                let login = parse_ref(&login)?;
+                if !self.checks.take(Instant::now()) {
+                    return Err(Refusal::slow_down());
+                }
+                done(
+                    call(&self.paths, Command::SiteUsed { origin, login }).await?,
+                    "note-used",
+                )?;
+                Ok(Body::NoteUsed)
+            }
         }
     }
 }

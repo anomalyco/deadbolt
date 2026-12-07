@@ -64,8 +64,9 @@ pub(super) fn list_for_picker(
         .filter(|svc| svc.kind != AutofillServiceKind::App)
         .collect();
 
+    let now = s.now();
     let (logins, unassociated) = if web_services.is_empty() {
-        let filled = s.filled();
+        let usage = s.usage();
         let mut all = Vec::new();
         for (vault_id, vault) in &s.vaults {
             // Logins only, and never a file's contents: the picker lists a
@@ -85,12 +86,16 @@ pub(super) fn list_for_picker(
                 if !usable_for_picker(&login, for_otp) {
                     continue;
                 }
-                let used = filled.get(&login.login.to_string()).copied().unwrap_or(0);
-                all.push((used, item.favorite, login));
+                let u = usage
+                    .get(&login.login.to_string())
+                    .copied()
+                    .unwrap_or_default();
+                all.push((u.decayed_at(now), u.last_at, item.favorite, login));
             }
         }
-        all.sort_by_cached_key(|(used, favorite, login)| {
+        all.sort_by_cached_key(|(frecency, used, favorite, login)| {
             (
+                Reverse(*frecency),
                 Reverse(*used),
                 Reverse(*favorite),
                 login.title.to_lowercase(),
@@ -98,7 +103,7 @@ pub(super) fn list_for_picker(
                 (login.login.vault.clone(), login.login.item.clone()),
             )
         });
-        (all.into_iter().map(|(_, _, l)| l).collect(), true)
+        (all.into_iter().map(|(_, _, _, l)| l).collect(), true)
     } else {
         let mut resolved = Vec::new();
         let mut first_err = None;
@@ -120,14 +125,14 @@ pub(super) fn list_for_picker(
             }));
         }
 
-        let filled = s.filled();
+        let usage = s.usage();
         let mut best: HashMap<(String, String), (usize, core_autofill::Rank, SiteLogin)> =
             HashMap::new();
         for (idx, site, origin) in &resolved {
             for (vault_id, item) in autofill::logins(s, site) {
                 let lref = login_ref(&vault_id, &item.id);
-                let used = filled.get(&lref.to_string()).copied().unwrap_or(0);
-                let rank = core_autofill::rank(origin, &item, used);
+                let used = usage.get(&lref.to_string()).copied().unwrap_or_default();
+                let rank = core_autofill::rank(origin, &item, used, now);
                 let login = SiteLogin {
                     login: lref.clone(),
                     vault: s.vault(&vault_id).name().to_string(),

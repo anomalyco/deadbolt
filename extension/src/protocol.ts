@@ -35,6 +35,7 @@ export type LearnDeletedReply = ReplyOf<"learn-deleted">
 export type UnlockPromptReply = ReplyOf<"unlock-prompt">
 export type OpenAppReply = ReplyOf<"open-app">
 export type SaveRecipeReply = ReplyOf<"save-recipe">
+export type NoteUsedReply = ReplyOf<"note-used">
 export type ErrorReply = ReplyOf<"error">
 
 /** What a request of each type is answered with, besides an error. */
@@ -63,6 +64,7 @@ export interface ReplyFor {
   "unlock-prompt": UnlockPromptReply
   "open-app": OpenAppReply
   "save-recipe": SaveRecipeReply
+  "note-used": NoteUsedReply
 }
 
 /** The reply type each request expects. */
@@ -91,6 +93,7 @@ export const REPLY_TYPE: { [K in keyof ReplyFor]: ReplyFor[K]["type"] } = {
   "unlock-prompt": "unlock-prompt",
   "open-app": "open-app",
   "save-recipe": "save-recipe",
+  "note-used": "note-used",
 }
 
 export type HostMessage =
@@ -322,6 +325,8 @@ export function parseReply(raw: Record<string, unknown>): Reply | null {
       return { type: "open-app" }
     case "save-recipe":
       return { type: "save-recipe" }
+    case "note-used":
+      return { type: "note-used" }
     case "error": {
       return { type: "error", code: isCode(raw.code) ? raw.code : "failed", message: str(raw.message, 1000) ?? "" }
     }

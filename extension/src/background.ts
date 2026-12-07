@@ -23,6 +23,7 @@ import { ProviderChain } from "./bg/provider-chain"
 import { SiteIcons } from "./bg/site-icons"
 import { UniversalSignIn } from "./bg/universal"
 import type { PopupForms, PopupReply, Status, StatusChanged, ToBackground } from "./messages"
+import { providerOrigins } from "./signin"
 
 const host = new Host()
 const saver = new Saver(host)
@@ -44,6 +45,7 @@ autofill.notedFill = (tabId, origin, account) => sso.notedFill(tabId, origin, ac
 const universal = new UniversalSignIn(host, autofill, (tabId) => saver.pending(tabId) !== undefined, providers)
 autofill.signedOut = (target) => universal.signedOutNow(target)
 autofill.framedReported = (tabId) => void universal.recheck(tabId)
+autofill.onListInvalidated = (origin) => universal.forgetList(origin)
 // An app's own navigation (history.pushState) is a new page without a
 // document load: the corner offer and the capture belong to the one before it.
 const pages = new TopPages({
@@ -55,6 +57,10 @@ providers.onStart = (tabId) => {
   sso.forgetTab(tabId)
   void autofill.stopAutomatic(tabId)
 }
+providers.onUsed = (origin, ref, p) => {
+  autofill.noteUsed(origin, ref, p ? providerOrigins(p) : [])
+}
+providers.onFilled = (origin) => autofill.forgetList(origin)
 saver.formFrames = (tabId) => forms.reported(tabId)
 saver.formFilledFrom = (tabId) => forms.filledFrom(tabId)
 saver.signedIn = (tabId, site) => {

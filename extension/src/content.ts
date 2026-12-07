@@ -15,7 +15,7 @@ import { scanGraph, type FormGraph } from "./content/graph"
 import { applySiteRecipes, buildSiteRecipe, RecipeAsks, recipeSubmit } from "./content/recipe"
 import { readSubmitted } from "./content/formfill"
 import { manualFields, withManual } from "./content/manual"
-import { ownValue, rendered, trackUserInput } from "./content/fill"
+import { fillable, ownValue, rendered, trackUserInput } from "./content/fill"
 import { generatedId } from "./content/generate"
 import { closeMenu, initMenu, markSubmitted, menuHost, noteSubmitGesture, ownPill, refreshMenu, send, stepped } from "./content/inline"
 import { arrive, arrivedLate, atEnd, ended, scoped } from "./content/lifetime"
@@ -277,12 +277,14 @@ async function report(always: boolean) {
   // (a "Use a different account" step ends a sign-in session).
   const identifier = fields.find((f) => IDENTIFIER_ROLES.includes(f.role))
   const idEmpty = !!identifier && !identifier.el.value
-  // Which of them are drawn, wherever the page is scrolled: a password box a step uncollapses in place (Apple's) is news.
+  // Which of them are drawn AND currently fillable without running the costly paint walk:
+  // a sliding/fading password step (e.g. Google v3) may read rendered() before landing on-screen/on-top.
   const shown = fields.map((f) => rendered(f.el))
+  const ready = fields.map((f, i) => shown[i] && fillable(f.el, ownPill(), false, false, false))
   // A password box that says it wants a new password (autocomplete), whatever
   // the detector made of the form: a sign-in session doesn't fill it (see Autofill.page).
   const asksNew = asksNewPassword(fields)
-  const signature = JSON.stringify([location.href, kind, roles, formId, moved, idEmpty, shown, asksNew])
+  const signature = JSON.stringify([location.href, kind, roles, formId, moved, idEmpty, shown, ready, asksNew])
   const tell = always || (kind ? signature !== lastSignature : reported)
   lastSignature = kind ? signature : ""
   reported = !!kind
@@ -632,7 +634,11 @@ async function sessionSubmit(message: Extract<ToContent, { type: "db:signin-subm
     refresh()
     if (!isTop || !offerSignIn || document.hidden || formId !== message.form || sessionSubmitted === formId) return null
     const p = submitPlan({ kind, fields, submit: submitControl, first: message.first === true, account: message.account, ours: ownPill() })
-    return typeof p === "string" ? null : p
+    if (typeof p === "string") {
+      console.info(`Deadbolt: sign-in submit skipped (${p})`)
+      return null
+    }
+    return p
   }
   const before = plan()
   if (!before) return false
@@ -768,7 +774,27 @@ if (arrive()) {
   if (isTop) followSignInSetting()
   chrome.runtime.onMessage.addListener(onMessage)
   initMenu(state)
-  initFrameChecks(state)
+  let unreadyKey = ""
+  let unreadyTries = 0
+  let unreadyTimer: ReturnType<typeof setTimeout> | undefined
+  atEnd(() => clearTimeout(unreadyTimer))
+  window.addEventListener("pagehide", () => clearTimeout(unreadyTimer), scoped())
+  window.addEventListener("pageshow", (event) => { if (event.persisted) { unreadyKey = ""; unreadyTries = 0 } }, scoped())
+  initFrameChecks(state, () => {
+    // Re-report once a sliding/fading step finishes transitioning into view (bounded per form).
+    const key = `${location.href}#${formId}`
+    if (key !== unreadyKey) {
+      unreadyKey = key
+      unreadyTries = 0
+    }
+    if (unreadyTries >= 8) return
+    unreadyTries++
+    lastSignature = ""
+    clearTimeout(unreadyTimer)
+    unreadyTimer = setTimeout(() => {
+      if (!ended()) scheduleScan()
+    }, 250)
+  })
   // A provider sign-in chain's submit: what db:signin-submit does after its checks.
   initProviderChain(state, {
     enabled: () => isTop && offerSignIn,

@@ -294,6 +294,8 @@ while True:
         write({"id": rid, "type": "list", "site": site(req["origin"]), "accounts": ACCOUNTS})
     elif kind in RATE_LIMIT.split(","):
         write({"id": rid, "type": "error", "code": "rate_limited", "message": "Too many requests."})
+    elif kind == "note-used":
+        write({"id": rid, "type": "note-used"})
     elif kind == "fill":
         time.sleep(FILL_DELAY)
         values = {k: v for k, v in VALUES.get(req["ref"], {}).items() if k in req["want"]}

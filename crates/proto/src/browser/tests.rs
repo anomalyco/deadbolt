@@ -248,6 +248,13 @@ fn requests() {
             },
             json!({"type": "save-recipe", "origin": "https://bank.example", "ref": REF}),
         ),
+        (
+            Request::NoteUsed {
+                origin: s("https://accounts.google.com"),
+                login: s(REF),
+            },
+            json!({"type": "note-used", "origin": "https://accounts.google.com", "ref": REF}),
+        ),
     ];
     for (request, wire) in cases {
         golden(request.clone(), wire.clone());
@@ -547,6 +554,7 @@ fn replies() {
             json!({"type": "unlock-prompt", "app": true}),
         ),
         (Body::SaveRecipe, json!({"type": "save-recipe"})),
+        (Body::NoteUsed, json!({"type": "note-used"})),
     ];
     for (body, wire) in cases {
         golden(body, wire);
