@@ -4337,6 +4337,19 @@ async function appleWidget(scheme: "light" | "dark" = "light") {
       await shotAround(page, "apple-widget-keyhole", (await list(page)) ?? opened, "#aid-auth-widget-iFrame")
     }
 
+    // A single tiny trailing top-layer badge (e.g. another extension's inline field icon during migration) still fills.
+    inner = await open(page, run)
+    if (!inner) return
+    const badgeAt = await inner.locator("#account_name_text_field").boundingBox()
+    if (badgeAt) await popover(page, [badgeAt.x + badgeAt.width - 58, badgeAt.y + Math.round((badgeAt.height - 22) / 2), 44, 22])
+    await inner.click("#account_name_text_field")
+    const badged = await until("the menu opens with a tiny trailing badge", () => list(page), 15_000)
+    if (badged) {
+      await settled(badged)
+      await badged.locator("button.row", { hasText: "alex@acme.test" }).click()
+      check(!!(await until("the frame's username fills past a tiny trailing badge", async () => (await inner!.inputValue("#account_name_text_field")) === "alex@acme.test")), "a single compact trailing badge at the field's far right end doesn't stop the pick")
+    }
+
     // A popover over the field's right end, in the top layer: nothing fills, and the pill says so in full.
     inner = await open(page, run)
     if (!inner) return

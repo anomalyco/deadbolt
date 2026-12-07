@@ -88,12 +88,12 @@ export function topLayer(): Element[] | null {
   return found
 }
 
-/** Whether `outer` is `inner` or holds it in the flat rendered tree (including slot projection). Undefined parent fails closed (returns true). */
-function holds(outer: Element, inner: Element): boolean {
+/** Whether `outer` is `inner` or holds it in the flat rendered tree (including slot projection). `onUnknown` sets the fail-closed result when a parent cannot be read. */
+function holds(outer: Element, inner: Element, onUnknown = true): boolean {
   for (let node: Element | null | undefined = inner; node; ) {
     if (node === outer) return true
     const next = renderedParent(node)
-    if (next === undefined) return true
+    if (next === undefined) return onUnknown
     node = next
   }
   return false
@@ -368,20 +368,100 @@ function drawsAnything(el: Element, s: CSSStyleDeclaration, boxes: Box[], zoom: 
   return false
 }
 
+/** Bounds of a single small inline extension icon at the far-right edge of a wide login input. */
+const BADGE_MAX_W = 64
+const BADGE_MAX_H = 34
+const BADGE_MIN_FIELD_W = 220
+const BADGE_MIN_FIELD_H = 28
+const BADGE_MAX_AREA_SHARE = 0.1
+const BADGE_MIN_RAW_X = 0.72
+const BADGE_MIN_PAINT_X = 0.65
+
+function unionBoxes(list: Box[]): Box | null {
+  let out: Box | null = null
+  for (const b of list) {
+    if (![b.left, b.top, b.right, b.bottom].every(Number.isFinite)) return null
+    if (b.right <= b.left && b.bottom <= b.top) continue
+    out = out
+      ? { left: Math.min(out.left, b.left), top: Math.min(out.top, b.top), right: Math.max(out.right, b.right), bottom: Math.max(out.bottom, b.bottom) }
+      : { ...b }
+  }
+  return out
+}
+
+/**
+ * Whether an overlapping non-modal top-layer popover is solely a single small
+ * trailing badge (e.g. another password manager's or spell-checker's inline
+ * field icon during migration) confined to the rightmost 28% of one wide field
+ * (<= 10% of its area, shadows staying right of 65%).
+ */
+function rawRectsUnion(top: Element): Box | null {
+  const rects: Box[] = []
+  const seen = new Set<Node>()
+  const scopes: Array<Element | ShadowRoot> = [top]
+  let count = 0
+  for (let i = 0; i < scopes.length; i++) {
+    const scope = scopes[i]
+    if (seen.has(scope)) continue
+    seen.add(scope)
+    const all = scope instanceof Element ? [scope, ...Array.from(scope.querySelectorAll("*"))] : Array.from(scope.querySelectorAll("*"))
+    for (const el of all) {
+      if (el !== scope && seen.has(el)) continue
+      seen.add(el)
+      if (++count > MAX_ELEMENTS) return null
+      const inner = shadowRootOf(el)
+      if (inner) scopes.push(inner)
+      if (getComputedStyle(el).display === "none") continue
+      if (el instanceof HTMLSlotElement) {
+        for (const assigned of el.assignedNodes({ flatten: true })) {
+          if (assigned instanceof Element) scopes.push(assigned)
+        }
+      }
+      for (const r of Array.from(el.getClientRects())) {
+        if (r.width > 0 && r.height > 0) rects.push({ left: r.left, top: r.top, right: r.right, bottom: r.bottom })
+      }
+    }
+  }
+  return unionBoxes(rects)
+}
+
+function trailingBadgeIndex(top: Element, reach: Box[], boxes: Box[]): { index: number; paint: Box } | null {
+  if (isOwnHost(top)) return null
+  const paint = unionBoxes(reach)
+  if (!paint) return null
+  const hitIndices = boxes.map((b, i) => (overlaps(paint, b) ? i : -1)).filter((i) => i >= 0)
+  if (hitIndices.length !== 1) return null
+  const index = hitIndices[0]
+  const b = boxes[index]
+  const bw = b.right - b.left
+  const bh = b.bottom - b.top
+  if (bw < BADGE_MIN_FIELD_W || bh < BADGE_MIN_FIELD_H) return null
+  // Union every rendered element rect inside `top` (supports 0x0 wrapper popovers and rejects tiny wrappers holding wide children).
+  const raw = rawRectsUnion(top)
+  if (!raw) return null
+  const rw = raw.right - raw.left
+  const rh = raw.bottom - raw.top
+  if (rw <= 0 || rh <= 0 || rw > BADGE_MAX_W || rh > BADGE_MAX_H) return null
+  if (rw * rh > bw * bh * BADGE_MAX_AREA_SHARE) return null
+  if (raw.left < b.left + bw * BADGE_MIN_RAW_X || raw.right > b.right + 4 || raw.top < b.top - 4 || raw.bottom > b.bottom + 4) return null
+  if (paint.left < b.left + bw * BADGE_MIN_PAINT_X || paint.right > b.right + 24 || paint.top < b.top - 24 || paint.bottom > b.bottom + 24) return null
+  return { index, paint }
+}
+
 /**
  * Full-box sweep across the document when falling back from IOv2: rejects
  * any non-ancestor element that could paint at or above `frame` whose visual
  * reach overlaps any field box while drawing any non-zero ink/veil (closes
  * 5-point pinhole gaps, stacked low-alpha covers, and blurred shadow veils).
  */
-function obscuredByPage(frame: Element, boxes: Box[], topSet: Set<Element>): boolean {
+function obscuredByPage(frame: Element, boxes: Box[], topList: Element[]): boolean {
   const roots = openRoots(document, MAX_ROOTS)
   if (roots.length >= MAX_ROOTS) return true
   let count = 0
   for (const r of roots) {
     for (const el of Array.from(r.querySelectorAll("*"))) {
       if (++count > MAX_ELEMENTS) return true
-      if (el === frame || frame.contains(el) || topSet.has(el)) continue
+      if (el === frame || frame.contains(el) || topList.some((t) => t === el || holds(t, el, false))) continue
       const s = getComputedStyle(el)
       if (s.display === "none" || s.visibility === "hidden" || s.visibility === "collapse") continue
       const z = cssZoom(el)
@@ -427,20 +507,32 @@ export function clearOfTopLayer(frame: Element, boxes: Box[]): boolean {
   if (!layer?.length) return false
   if (layer.some((t) => t.matches("dialog:modal, :fullscreen") || holds(t, frame))) return false
   if (!untouched(frame)) return false
-  const topSet = new Set<Element>()
+  const allowedBadge = new Map<number, Box>()
   for (const t of layer) {
-    topSet.add(t)
     if (backdropDraws(t)) return false
     const reach = paintReach(t)
-    if (!reach || reach.some((r) => boxes.some((b) => overlaps(r, b)))) return false
+    if (!reach) return false
+    if (reach.some((r) => boxes.some((b) => overlaps(r, b)))) {
+      const badge = trailingBadgeIndex(t, reach, boxes)
+      // At most one compact trailing badge per wide field (never allow tiling multiple small covers).
+      if (!badge || allowedBadge.has(badge.index)) return false
+      allowedBadge.set(badge.index, badge.paint)
+    }
   }
-  if (obscuredByPage(frame, boxes, topSet)) return false
+  if (obscuredByPage(frame, boxes, layer)) return false
   const root = frame.getRootNode() as Document | ShadowRoot
-  for (const b of boxes)
+  for (let i = 0; i < boxes.length; i++) {
+    const b = boxes[i]
+    const badge = allowedBadge.get(i)
     for (const [fx, fy] of POINTS) {
-      const x = b.left + (b.right - b.left) * fx
+      let x = b.left + (b.right - b.left) * fx
       const y = b.top + (b.bottom - b.top) * fy
+      if (badge && x >= badge.left && x <= badge.right && y >= badge.top && y <= badge.bottom) {
+        // Shift sample just left of the trailing-badge zone so all 5 points still probe unobstructed frame.
+        x = b.left + (b.right - b.left) * (BADGE_MIN_PAINT_X - 0.02)
+      }
       if (root.elementFromPoint?.(x, y) !== frame || paintedOver(frame, root, x, y, null)) return false
     }
+  }
   return true
 }

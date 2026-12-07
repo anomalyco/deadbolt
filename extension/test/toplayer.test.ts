@@ -79,6 +79,40 @@ describe("a frame's fields with something in the top layer", () => {
     expect(clearOfTopLayer(frame, [FIELD])).toBe(false)
   })
 
+  test("a single tiny trailing field badge (<= 64x34, right 28%, <= 10% area) clears, while tiled/centered/shadowed/narrow ones fail closed", () => {
+    // 44x22 inline extension icon at right end of 460x56 input (x = 732..776, ~79%..88%, 3.8% area).
+    const badge = popover([732, 289, 44, 22])
+    document.elementFromPoint = (x: number, y: number) => (x >= 732 && x <= 776 && y >= 289 && y <= 311 ? badge : frame)
+    expect(clearOfTopLayer(frame, [FIELD])).toBe(true)
+
+    // Second trailing badge on the same field (tiling attack) fails closed.
+    const badge2 = popover([780, 289, 36, 22])
+    expect(clearOfTopLayer(frame, [FIELD])).toBe(false)
+    badge2.remove()
+    layer = [badge]
+
+    // Same badge centered over the input label/text fails closed.
+    rect(badge, [570, 289, 44, 22])
+    expect(clearOfTopLayer(frame, [FIELD])).toBe(false)
+
+    // Same badge with a wide blurred shadow crossing past 65% fails closed.
+    rect(badge, [732, 289, 44, 22])
+    badge.style.cssText = "box-shadow: 0 0 80px 0 rgb(0 0 0 / 0.5)"
+    expect(clearOfTopLayer(frame, [FIELD])).toBe(false)
+    badge.style.cssText = ""
+
+    // Same badge on a narrow field (< 220px wide) fails closed.
+    const narrow = { left: 620, top: 272, right: 800, bottom: 328 }
+    expect(clearOfTopLayer(frame, [narrow])).toBe(false)
+
+    // Tiny popover wrapper holding a wide child (> 64px) fails closed.
+    const wideChild = document.createElement("div")
+    badge.append(wideChild)
+    rect(wideChild, [690, 289, 120, 22])
+    expect(clearOfTopLayer(frame, [FIELD])).toBe(false)
+    wideChild.remove()
+  })
+
   test("a popover's descendant reaching over the field never clears, though the popover itself is far away", () => {
     const toast = popover([8, 8, 40, 40])
     const child = document.createElement("div")
