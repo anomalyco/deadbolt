@@ -419,7 +419,9 @@ function collectControls(cluster: FormCluster | undefined, graph: FormGraph, fie
       }
     }
   }
-  return { submit: submit ?? fallback ?? external, buttonText, provider, near, nearSignup: near && signinNear === 0 && signupNear > 0 }
+  const ownPrimary = root ? (submit ?? fallback) : undefined
+  const primaryText = ownPrimary ? controlText(ownPrimary) : root && buttonText.length === 1 ? buttonText[0] : ""
+  return { submit: submit ?? fallback ?? external, primaryText, buttonText, provider, near, nearSignup: near && signinNear === 0 && signupNear > 0 }
 }
 
 /**
@@ -474,6 +476,13 @@ function decideKind(fields: ScannedField[], otpBoxes: number, text: string, cont
   const url = location.pathname
 
   const score = scoreFormText(text + words(buttonText.join(" ")))
+  const primaryScore = controls.primaryText ? scoreFormText(words(controls.primaryText)) : null
+  // A bare form whose own primary submit button says "Sign up" / "Create account" / "Register"
+  // (with an identifier, no login/change-password wording, and not on a login URL) is creating an account.
+  if (pw === 1 && npw === 0 && ident > 0 && !LOGIN_URL.test(url) && primaryScore && primaryScore.signup >= FORM_THRESHOLD && primaryScore.login <= 0 && score.login <= 0 && score["change-password"] <= 0) {
+    score.signup += 6
+    if (ac.has("current-password")) score.signup += 3
+  }
   // A box whose own words ask for a new password ("Create a password", "Confirm password").
   const created = fields.some((f) => f.role === "new-password" && namesRole(f.facts, ["new-password"]))
   // The form's words say sign in and nothing of signing up: two masked boxes are a password and a PIN, not a confirmation.

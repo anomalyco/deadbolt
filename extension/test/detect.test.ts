@@ -764,4 +764,64 @@ describe("identity and payment forms", () => {
     expect(login.kind).toBe("login")
     expect(login.fields.map((f) => f.role)).toEqual(["email", "password"])
   })
+
+  test("bare two-field email + password form whose own primary button says Sign up classifies as signup without false positives", () => {
+    page(
+      `<form method="post">
+        <label for="e">Email</label><input id="e" type="email" autocomplete="email">
+        <label for="p">Password</label><input id="p" type="password">
+        <button type="submit">Sign up</button>
+      </form>`,
+      "/",
+    )
+    const bare = scanPage()
+    expect(bare.kind).toBe("signup")
+    expect(bare.fields.map((f) => f.role)).toEqual(["email", "new-password"])
+
+    // Even when copy-pasting current-password onto a bare form whose own primary button says Create account.
+    page(
+      `<form method="post">
+        <label for="e">Email</label><input id="e" type="email" autocomplete="email">
+        <label for="p">Password</label><input id="p" type="password" autocomplete="current-password">
+        <button type="submit">Create account</button>
+      </form>`,
+      "/",
+    )
+    const create = scanPage()
+    expect(create.kind).toBe("signup")
+    expect(create.fields.map((f) => f.role)).toEqual(["email", "new-password"])
+
+    // Secondary Create account button beside a Continue submit stays login on /login.
+    page(
+      `<form method="post">
+        <input type="email" autocomplete="email">
+        <input type="password" autocomplete="current-password">
+        <button type="submit">Continue</button>
+        <button type="button">Create account</button>
+      </form>`,
+      "/login",
+    )
+    expect(scanPage().kind).toBe("login")
+
+    // Password-only confirmation prompt with no identifier field stays login, not signup.
+    page(
+      `<form method="post">
+        <input type="password" autocomplete="current-password">
+        <button type="submit">Register</button>
+      </form>`,
+      "/confirm",
+    )
+    expect(scanPage().kind).toBe("login")
+
+    // A login form whose own button says Sign in stays login even next to a Sign up link.
+    page(
+      `<form method="post">
+        <input type="email" autocomplete="email">
+        <input type="password" autocomplete="current-password">
+        <button type="submit">Sign in</button>
+      </form><a href="/signup">Sign up</a>`,
+      "/",
+    )
+    expect(scanPage().kind).toBe("login")
+  })
 })

@@ -5,6 +5,7 @@
 // the field is light or dark, so the chip and the hairline read on it.
 
 import { chipHeight } from "../../ui/curtain"
+import { isOwnHost, shadowRootOf } from "../shadow"
 
 export type Tone = "light" | "dark"
 
@@ -44,6 +45,45 @@ export function endButton(el: Element, r: { left: number; top: number; width: nu
     if (b.width < 6 || b.height < 6 || b.width > 44 || b.height > r.height + 4) continue
     if (mid < r.top || mid > r.top + r.height || b.left < r.left + r.width * 0.55 || b.right > r.left + r.width + 2) continue
     left = left === null ? b.left : Math.min(left, b.left)
+  }
+  // Also dodge compact trailing overlays painted above the field's right end
+  // (for example, another password manager's top-layer or body-mounted badge).
+  // Pure geometry, never trusting tag names; skip Deadbolt's own shadow hosts.
+  const mid = r.top + r.height / 2
+  if (r.width >= 120 && r.height >= 20 && mid >= 0 && mid <= innerHeight && typeof document.elementsFromPoint === "function") {
+    let docEl: Element = el
+    for (let d = 0; d < 16; d++) {
+      const root = docEl.getRootNode()
+      if (!(root instanceof ShadowRoot)) break
+      docEl = root.host
+    }
+    const minX = r.left + r.width * 0.55
+    const right = r.left + r.width
+    const maxH = Math.max(36, r.height + 4)
+    const seen = new Set<Element>()
+    const consider = (node: Element) => {
+      if (seen.has(node)) return
+      seen.add(node)
+      const b = node.getBoundingClientRect()
+      if (b.width < 8 || b.height < 8 || b.width > 64 || b.height > maxH) return
+      if (b.left < minX || b.right > right + 6) return
+      const cs = getComputedStyle(node)
+      if (cs.visibility === "hidden" || parseFloat(cs.opacity) < 0.05) return
+      left = left === null ? b.left : Math.min(left, b.left)
+    }
+    for (const inset of [12, 28, 44, 60, 76, 92]) {
+      const x = right - inset
+      if (x < minX || x < 0 || x >= innerWidth) continue
+      for (const h of document.elementsFromPoint(x, mid)) {
+        if (h === docEl || h.contains(docEl)) break
+        if (isOwnHost(h)) continue
+        consider(h)
+        const sr = shadowRootOf(h)
+        if (sr && typeof sr.elementsFromPoint === "function") {
+          for (const inner of sr.elementsFromPoint(x, mid)) consider(inner)
+        }
+      }
+    }
   }
   return left
 }

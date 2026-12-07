@@ -192,8 +192,8 @@ const limit = (n: number) => (n > 0 && n < 1000 ? n : undefined)
  * null when no generated password should be offered: a box's `pattern` is
  * outside the subset or needs a mix, or the lengths they allow don't meet.
  */
-export function fieldRules(fields: Field[]): FieldRules | null {
-  const boxes = fields.filter((f) => f.role === "new-password").map((f) => f.el)
+export function fieldRules(fields: Field[], role: "new-password" | "password" = "new-password"): FieldRules | null {
+  const boxes = fields.filter((f) => f.role === role).map((f) => f.el)
   const rules: FieldRules = {}
   let lo = 0
   let hi = Infinity
@@ -218,9 +218,9 @@ export function fieldRules(fields: Field[]): FieldRules | null {
 }
 
 /** Every new-password box's `pattern` takes `value`. One outside the subset takes nothing. */
-export function fitsPattern(fields: Field[], value: string): boolean {
+export function fitsPattern(fields: Field[], value: string, role: "new-password" | "password" = "new-password"): boolean {
   return fields
-    .filter((f) => f.role === "new-password")
+    .filter((f) => f.role === role)
     .every((f) => {
       const pattern = f.el.getAttribute("pattern")
       if (pattern === null || pattern === "") return true

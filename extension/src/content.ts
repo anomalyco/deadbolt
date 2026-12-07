@@ -465,14 +465,16 @@ async function submitted() {
   // before the password, and no check runs without one.
   if (!username && !password && !newPassword) return
   const roles = [...new Set(fields.map((f) => f.role))]
-  // A generated password stays with the daemon: name it instead.
-  const generated = generatedId(newPassword)
+  // A generated password stays with the daemon: name it instead (including when filled into a lone password box).
+  const generatedNew = generatedId(newPassword)
+  const generatedPw = !newPassword ? generatedId(password) : undefined
+  const generated = generatedNew ?? generatedPw
   const effectiveKind = kind ?? (manual.length ? "login" : null)
   const attempt = ++submission
   // This submit's sign-in is its own: whatever the page settles as next is
   // news, even on a URL a sign-in here settled for already.
   settledFor = null
-  send({ type: "db:capture", username, password, newPassword: generated ? undefined : newPassword, generated, title: document.title, kind: effectiveKind, roles, submission: attempt })
+  send({ type: "db:capture", username, password: generatedPw ? undefined : password, newPassword: generatedNew ? undefined : newPassword, generated, title: document.title, kind: effectiveKind, roles, submission: attempt })
   watchForFailure(effectiveKind, roles, attempt)
 }
 

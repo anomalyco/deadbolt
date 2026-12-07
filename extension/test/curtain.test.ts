@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { colorOf, darkGround, endButton, fieldChip, toneOf } from "../src/content/inline/chip"
+import { markOwnHost } from "../src/content/shadow"
 import { boxed } from "../src/content/sweep"
 import { CURTAIN_MS, curtainAt, settled, union, type CurtainPlan } from "../src/ui/curtain"
 
@@ -74,6 +75,48 @@ describe("the chip on its field", () => {
     button.getBoundingClientRect = () => ({ left: 266, top: 8, width: 24, height: 24, right: 290, bottom: 32, x: 266, y: 8, toJSON() {} }) as DOMRect
     expect(endButton(el, r)).toBe(266)
     expect(fieldChip(el, r).end).toBe(300 - 266 + 4)
+  })
+
+  test("it dodges a compact body-mounted trailing badge while ignoring Deadbolt's own host and wide covers", () => {
+    const el = input("", "")
+    const r = box(0, 0, 300, 40)
+    el.getBoundingClientRect = () => ({ ...r, right: 300, bottom: 40, x: 0, y: 0, toJSON() {} }) as DOMRect
+    const badge = document.createElement("div")
+    badge.getBoundingClientRect = () => ({ left: 236, top: 8, width: 28, height: 24, right: 264, bottom: 32, x: 236, y: 8, toJSON() {} }) as DOMRect
+    const own = document.createElement("div")
+    markOwnHost(own)
+    own.getBoundingClientRect = () => ({ left: 200, top: 8, width: 24, height: 24, right: 224, bottom: 32, x: 200, y: 8, toJSON() {} }) as DOMRect
+    const wide = document.createElement("div")
+    wide.getBoundingClientRect = () => ({ left: 0, top: 0, width: 300, height: 40, right: 300, bottom: 40, x: 0, y: 0, toJSON() {} }) as DOMRect
+    const invisible = document.createElement("div")
+    invisible.style.opacity = "0"
+    document.body.append(invisible)
+    invisible.getBoundingClientRect = () => ({ left: 210, top: 8, width: 20, height: 20, right: 230, bottom: 28, x: 210, y: 8, toJSON() {} }) as DOMRect
+    const prev = document.elementsFromPoint
+    document.elementsFromPoint = (x) => (x >= 236 && x <= 264 ? [own, wide, invisible, badge, el] : [own, wide, invisible, el])
+    try {
+      expect(endButton(el, r)).toBe(236)
+      expect(fieldChip(el, r).end).toBe(300 - 236 + 4)
+      // Wide desktop input (460px): badge inset 8px from right edge must still be sampled.
+      const wr = box(0, 0, 460, 40)
+      el.getBoundingClientRect = () => ({ ...wr, right: 460, bottom: 40, x: 0, y: 0, toJSON() {} }) as DOMRect
+      const edgeBadge = document.createElement("div")
+      edgeBadge.getBoundingClientRect = () => ({ left: 428, top: 8, width: 24, height: 24, right: 452, bottom: 32, x: 428, y: 8, toJSON() {} }) as DOMRect
+      document.elementsFromPoint = (x) => (x >= 428 && x <= 452 ? [edgeBadge, el] : [el])
+      expect(endButton(el, wr)).toBe(428)
+      // Shadow DOM input stops at its outermost shadow host and ignores badges stacked behind it.
+      const host = document.createElement("div")
+      document.body.append(host)
+      const sr = host.attachShadow({ mode: "open" })
+      const inner = document.createElement("input")
+      sr.append(inner)
+      const behind = document.createElement("div")
+      behind.getBoundingClientRect = () => ({ left: 240, top: 8, width: 24, height: 24, right: 264, bottom: 32, x: 240, y: 8, toJSON() {} }) as DOMRect
+      document.elementsFromPoint = () => [host, behind]
+      expect(endButton(inner, r)).toBeNull()
+    } finally {
+      document.elementsFromPoint = prev
+    }
   })
 
   test("its tone is the field's own ground, or what shows through it", () => {
