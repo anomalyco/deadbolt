@@ -2,13 +2,13 @@
 //!
 //! Keeps `device/` (`local-*.sealed`, `biometric-*.slot`) and full vault logs
 //! (`members.log`, `wal-*.log`, `local-*.sealed`, `LOCK`, `activity-*.log`,
-//! `blob/*`) in `Deadbolt.app`'s private `Application Support/deadbolt`
-//! directory while exposing ONLY `gen-<n>.pack` and `outbox/*` (plus the Swift
+//! `blob/`) in `Deadbolt.app`'s private `Application Support/deadbolt`
+//! directory while exposing ONLY `gen-<n>.pack` and `outbox/` (plus the Swift
 //! `vaults.json` manifest) in the shared App Group container accessible to
 //! `DeadboltAutoFill.appex`.
 
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use deadbolt_pack::{Blocks, FsBlocks, names};
@@ -41,7 +41,33 @@ fn is_vault_dir_name(name: &str) -> bool {
             .is_ok_and(|bytes| bytes.len() == 32)
 }
 
+fn is_symlink_loop(err: &io::Error) -> bool {
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd"))]
+    {
+        err.raw_os_error() == Some(62)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        err.raw_os_error() == Some(40)
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "linux"
+    )))]
+    {
+        let _ = err;
+        false
+    }
+}
+
 fn io_err(err: io::Error) -> MobileError {
+    if is_symlink_loop(&err) {
+        return MobileError::Corrupt {
+            message: format!("refusing symbolic link: {err}"),
+        };
+    }
     MobileError::Io {
         message: err.to_string(),
     }
@@ -56,6 +82,22 @@ fn refuse_symlink(path: &Path) -> Result<()> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(io_err(e)),
     }
+}
+
+/// Opens `path` read-only without following symlinks (`O_NOFOLLOW | O_NONBLOCK`),
+/// verifies the opened descriptor refers to a regular file, and returns its bytes
+/// alongside the open `File` handle so callers can `sync_file` the same inode.
+fn read_regular_no_follow(path: &Path) -> Result<(Vec<u8>, File)> {
+    let mut file = deadbolt_os::fs::open_read_no_follow(path).map_err(io_err)?;
+    let meta = file.metadata().map_err(io_err)?;
+    if !meta.is_file() {
+        return Err(MobileError::Corrupt {
+            message: format!("{} is not a regular file", path.display()),
+        });
+    }
+    let mut bytes = Vec::with_capacity(meta.len().min(64 * 1024 * 1024) as usize);
+    file.read_to_end(&mut bytes).map_err(io_err)?;
+    Ok((bytes, file))
 }
 
 /// Returns whether two paths refer to the same directory (resolving symlinks
@@ -82,6 +124,54 @@ pub(super) fn normalize_shared_dir(
     } else {
         Some(shared.to_path_buf())
     }
+}
+
+/// Returns `true` when `shared_dir` still contains any unmigrated private state
+/// (`device/` dir/entry/symlink or any `v/<vault_id>/` holding a non-shared top
+/// entry). Used by `MobileStore::open_with` and `init_split` to refuse opening
+/// or initializing in split mode over a half-migrated store.
+pub(super) fn has_unmigrated_private_files(shared_dir: &Path) -> Result<bool> {
+    refuse_symlink(shared_dir)?;
+    match fs::symlink_metadata(shared_dir) {
+        Ok(meta) if meta.is_dir() => {}
+        Ok(_) => return Ok(false),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(io_err(e)),
+    }
+
+    let shared_device = shared_dir.join(DEVICE_DIR);
+    match fs::symlink_metadata(&shared_device) {
+        Ok(_) => return Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(io_err(e)),
+    }
+
+    let shared_vaults = shared_dir.join(VAULTS_DIR);
+    match fs::symlink_metadata(&shared_vaults) {
+        Ok(meta) if meta.file_type().is_symlink() => return Ok(true),
+        Ok(meta) if meta.is_dir() => {
+            for entry in fs::read_dir(&shared_vaults).map_err(io_err)? {
+                let entry = entry.map_err(io_err)?;
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if !is_vault_dir_name(&name) {
+                    continue;
+                }
+                let path = entry.path();
+                let emeta = fs::symlink_metadata(&path).map_err(io_err)?;
+                if emeta.file_type().is_symlink() {
+                    return Ok(true);
+                }
+                if emeta.is_dir() && has_matching_entry(&path, |n| !is_shared_top_entry(n))? {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(io_err(e)),
+    }
+
+    Ok(false)
 }
 
 /// Per-vault [`Blocks`] adapter routing `gen-<n>.pack` and `outbox/` to
@@ -170,10 +260,13 @@ impl Blocks for VaultBlocks {
 /// `activity-*.log`, `blob/`) live in `private_dir` while `vaults.json`,
 /// `v/<id>/gen-<n>.pack`, and `v/<id>/outbox/` remain in `shared_dir`.
 ///
-/// Every file is copied to a temporary file, fsynced, BLAKE3-verified, and
-/// atomically renamed into `private_dir` (followed by parent-dir fsync) before
-/// any old copy is deleted from `shared_dir`. Returns `true` if any file or
-/// directory was migrated or cleaned up.
+/// All `v/<id>/` vaults are migrated **first**, and `device/` is migrated
+/// **last** so `private_dir/device/` is the final initialization commit point.
+/// Every file is read via `O_NOFOLLOW`, copied to a temporary file, synced with
+/// `F_FULLFSYNC`, BLAKE3-verified, and atomically renamed into `private_dir`
+/// (followed by parent-dir `F_FULLFSYNC`) before any old copy is deleted from
+/// `shared_dir`. Returns `true` if any file or directory was migrated or
+/// cleaned up.
 pub fn migrate_to_split(private_dir: &Path, shared_dir: &Path) -> Result<bool> {
     if paths_equal(private_dir, shared_dir) {
         return Ok(false);
@@ -186,19 +279,8 @@ pub fn migrate_to_split(private_dir: &Path, shared_dir: &Path) -> Result<bool> {
 
     let mut migrated = false;
 
-    let shared_device = shared_dir.join(DEVICE_DIR);
-    refuse_symlink(&shared_device)?;
-    if shared_device.is_dir() {
-        create_private_dir(private_dir)?;
-        let private_device = private_dir.join(DEVICE_DIR);
-        migrated |= migrate_dir_entries(&shared_device, &private_device, |_| true)?;
-        if is_dir_empty(&shared_device)? {
-            fs::remove_dir(&shared_device).map_err(io_err)?;
-            sync_dir_path(shared_dir)?;
-            migrated = true;
-        }
-    }
-
+    // 1. Migrate all vault private files FIRST so a partial failure never
+    //    leaves `private_dir/device/` initialized without its vaults.
     let shared_vaults = shared_dir.join(VAULTS_DIR);
     refuse_symlink(&shared_vaults)?;
     if shared_vaults.is_dir() {
@@ -221,7 +303,22 @@ pub fn migrate_to_split(private_dir: &Path, shared_dir: &Path) -> Result<bool> {
             create_private_dir(private_dir)?;
             create_private_dir(&private_dir.join(VAULTS_DIR))?;
             let dst_vault = private_dir.join(VAULTS_DIR).join(&name);
-            migrated |= migrate_dir_entries(&src_vault, &dst_vault, |n| !is_shared_top_entry(n))?;
+            migrated |=
+                migrate_dir_entries(&src_vault, &dst_vault, |n| !is_shared_top_entry(n), true)?;
+        }
+    }
+
+    // 2. Migrate `device/` LAST as the final initialization commit point.
+    let shared_device = shared_dir.join(DEVICE_DIR);
+    refuse_symlink(&shared_device)?;
+    if shared_device.is_dir() {
+        create_private_dir(private_dir)?;
+        let private_device = private_dir.join(DEVICE_DIR);
+        migrated |= migrate_dir_entries(&shared_device, &private_device, |_| true, false)?;
+        if is_dir_empty(&shared_device)? {
+            fs::remove_dir(&shared_device).map_err(io_err)?;
+            sync_dir_path(shared_dir)?;
+            migrated = true;
         }
     }
 
@@ -265,6 +362,7 @@ fn migrate_dir_entries(
     src_dir: &Path,
     dst_dir: &Path,
     should_move: impl Fn(&str) -> bool,
+    allow_log_extension: bool,
 ) -> Result<bool> {
     let mut entries = Vec::new();
     for entry in fs::read_dir(src_dir).map_err(io_err)? {
@@ -286,16 +384,31 @@ fn migrate_dir_entries(
     let mut dirs_to_delete: Vec<PathBuf> = Vec::new();
     let mut synced_sub_dirs: Vec<PathBuf> = Vec::new();
 
-    // Phase 1: copy, fsync, BLAKE3-verify, and atomically rename every file
-    // into `dst_dir` before deleting anything from `src_dir`.
+    // Phase 1: copy, F_FULLFSYNC, BLAKE3-verify, and atomically rename every
+    // file into `dst_dir` before deleting anything from `src_dir`.
     for (name, src_path) in &entries {
         let meta = fs::symlink_metadata(src_path).map_err(io_err)?;
-        if meta.file_type().is_symlink() {
+        let ftype = meta.file_type();
+        if ftype.is_symlink() {
             return Err(MobileError::Corrupt {
                 message: format!("{} is a symbolic link", src_path.display()),
             });
         }
-        if meta.file_type().is_dir() {
+        if name == names::LOCK {
+            if !ftype.is_file() {
+                return Err(MobileError::Corrupt {
+                    message: format!("{} is not a regular lock file", src_path.display()),
+                });
+            }
+            files_to_delete.push(src_path.clone());
+        } else if name.ends_with(MIGRATE_TMP_SUFFIX) {
+            if !ftype.is_file() {
+                return Err(MobileError::Corrupt {
+                    message: format!("unexpected temp entry {}", src_path.display()),
+                });
+            }
+            files_to_delete.push(src_path.clone());
+        } else if ftype.is_dir() {
             let dst_sub = dst_dir.join(name);
             create_private_dir(&dst_sub)?;
             clean_stale_temps(&dst_sub)?;
@@ -312,17 +425,24 @@ fn migrate_dir_entries(
                         message: format!("unexpected entry {}", sub_src.display()),
                     });
                 }
-                copy_verify_sync_file(&sub_src, &dst_sub.join(&sub_name), &sub_name)?;
+                if sub_name.ends_with(MIGRATE_TMP_SUFFIX) {
+                    files_to_delete.push(sub_src);
+                    continue;
+                }
+                // Never treat files inside subdirectories (e.g. `blob/`) as append-only logs.
+                copy_verify_sync_file(&sub_src, &dst_sub.join(&sub_name), &sub_name, false)?;
                 files_to_delete.push(sub_src);
             }
             sync_dir_path(&dst_sub)?;
             synced_sub_dirs.push(src_path.clone());
             dirs_to_delete.push(src_path.clone());
-        } else if name == names::LOCK || name.ends_with(MIGRATE_TMP_SUFFIX) {
+        } else if ftype.is_file() {
+            copy_verify_sync_file(src_path, &dst_dir.join(name), name, allow_log_extension)?;
             files_to_delete.push(src_path.clone());
-        } else if meta.file_type().is_file() {
-            copy_verify_sync_file(src_path, &dst_dir.join(name), name)?;
-            files_to_delete.push(src_path.clone());
+        } else {
+            return Err(MobileError::Corrupt {
+                message: format!("unexpected special file {}", src_path.display()),
+            });
         }
     }
     sync_dir_path(dst_dir)?;
@@ -349,28 +469,27 @@ fn migrate_dir_entries(
     Ok(true)
 }
 
-fn copy_verify_sync_file(src: &Path, dst: &Path, file_name: &str) -> Result<()> {
-    refuse_symlink(src)?;
-    let src_bytes = fs::read(src).map_err(io_err)?;
+fn copy_verify_sync_file(
+    src: &Path,
+    dst: &Path,
+    file_name: &str,
+    allow_log_extension: bool,
+) -> Result<()> {
+    let (src_bytes, _src_file) = read_regular_no_follow(src)?;
     let src_hash = blake3::hash(&src_bytes);
 
-    match fs::symlink_metadata(dst) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() {
-                return Err(MobileError::Corrupt {
-                    message: format!("{} is a symbolic link", dst.display()),
-                });
-            }
-            let dst_bytes = fs::read(dst).map_err(io_err)?;
+    match read_regular_no_follow(dst) {
+        Ok((dst_bytes, dst_file)) => {
             if blake3::hash(&dst_bytes) == src_hash {
-                let handle = fs::File::open(dst).map_err(io_err)?;
-                handle.sync_all().map_err(io_err)?;
+                deadbolt_os::fs::sync_file(&dst_file).map_err(io_err)?;
                 return Ok(());
             }
-            if is_log_file(file_name)
+            if allow_log_extension
+                && is_log_file(file_name)
                 && dst_bytes.len() > src_bytes.len()
                 && dst_bytes.starts_with(&src_bytes)
             {
+                deadbolt_os::fs::sync_file(&dst_file).map_err(io_err)?;
                 return Ok(());
             }
             return Err(MobileError::Conflict {
@@ -379,8 +498,12 @@ fn copy_verify_sync_file(src: &Path, dst: &Path, file_name: &str) -> Result<()> 
                 ),
             });
         }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => return Err(io_err(e)),
+        Err(MobileError::Io { .. })
+            if matches!(
+                fs::symlink_metadata(dst),
+                Err(ref e) if e.kind() == io::ErrorKind::NotFound
+            ) => {}
+        Err(err) => return Err(err),
     }
 
     let parent = dst.parent().ok_or_else(|| MobileError::Io {
@@ -394,12 +517,12 @@ fn copy_verify_sync_file(src: &Path, dst: &Path, file_name: &str) -> Result<()> 
         opts.write(true).create_new(true);
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
-        let mut tmp = opts.open(&tmp_path).map_err(io_err)?;
+        let mut tmp = deadbolt_os::fs::open_no_follow(&mut opts, &tmp_path).map_err(io_err)?;
         tmp.write_all(&src_bytes).map_err(io_err)?;
-        tmp.sync_all().map_err(io_err)?;
+        deadbolt_os::fs::sync_file(&tmp).map_err(io_err)?;
         drop(tmp);
 
-        let verified = fs::read(&tmp_path).map_err(io_err)?;
+        let (verified, _ver_file) = read_regular_no_follow(&tmp_path)?;
         if blake3::hash(&verified) != src_hash {
             return Err(MobileError::Corrupt {
                 message: format!("migrated file {file_name} failed hash verification"),

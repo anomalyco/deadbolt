@@ -164,9 +164,16 @@ struct RecoverVaultView: View {
         .navigationBarTitleDisplayMode(.inline)
         .interactiveDismissDisabled(busy)
         .onChange(of: scenePhase) { _, phase in
-            if phase == .background { words = "" }
+            if phase == .background { clearSecrets() }
         }
-        .onDisappear { words = "" }
+        .onDisappear { clearSecrets() }
+    }
+
+    private func clearSecrets() {
+        words = ""
+        remote.secretAccessKey = ""
+        remote.sessionToken = ""
+        remote.password = ""
     }
 
     private func recover() {
@@ -178,7 +185,7 @@ struct RecoverVaultView: View {
             defer { busy = false }
             do {
                 let vault = try await model.mutate { try $0.recoverVault(vaultId: id, words: phrase, config: config) }
-                words = ""
+                clearSecrets()
                 await model.vaultAdded(vault)
                 model.show("Recovered \(vault.name)")
                 dismiss()

@@ -1,5 +1,7 @@
+import Darwin
 import Foundation
 import LocalAuthentication
+import os
 import Security
 
 /// A Keychain call that failed, with Security's own message for the status.
@@ -16,19 +18,61 @@ struct KeychainError: LocalizedError, Equatable, CustomStringConvertible {
     var errorDescription: String? { description }
 }
 
-/// Reference-counted holder for sensitive raw `Data` buffers passed across
-/// async/actor boundaries, ensuring in-place zeroization without COW clones.
-final class ScrubbedData: @unchecked Sendable {
-    var bytes: Data
+/// Thread-safe holder for sensitive raw secret bytes backed by a privately
+/// owned heap buffer, scrubbed in place with `memset_s` without Swift `Data`
+/// copy-on-write leaks.
+final class ScrubbedData: Sendable {
+    private struct Storage: @unchecked Sendable {
+        var buffer: UnsafeMutableRawBufferPointer?
+    }
 
-    init(_ bytes: Data) {
-        self.bytes = bytes
+    private let state: OSAllocatedUnfairLock<Storage>
+
+    init(_ source: Data) {
+        if source.isEmpty {
+            state = OSAllocatedUnfairLock(initialState: Storage(buffer: nil))
+            return
+        }
+        let buf = UnsafeMutableRawBufferPointer.allocate(
+            byteCount: source.count,
+            alignment: MemoryLayout<UInt8>.alignment
+        )
+        source.copyBytes(to: buf)
+        state = OSAllocatedUnfairLock(initialState: Storage(buffer: buf))
+    }
+
+    var count: Int {
+        state.withLock { $0.buffer?.count ?? 0 }
+    }
+
+    var isEmpty: Bool {
+        count == 0
+    }
+
+    /// Borrows the privately owned buffer as a non-owning `Data` strictly
+    /// within `body` while holding the lock, preventing concurrent `scrub()`
+    /// races and COW clones. Do not escape the `Data` argument beyond `body`.
+    func withData<R>(_ body: (Data) throws -> R) rethrows -> R {
+        try state.withLockUnchecked { storage in
+            guard let buf = storage.buffer, let base = buf.baseAddress else {
+                return try body(Data())
+            }
+            let view = Data(bytesNoCopy: base, count: buf.count, deallocator: .none)
+            return try body(view)
+        }
+    }
+
+    static func zeroize(_ buf: UnsafeMutableRawBufferPointer) {
+        guard let base = buf.baseAddress, buf.count > 0 else { return }
+        _ = memset_s(base, buf.count, 0, buf.count)
     }
 
     func scrub() {
-        if !bytes.isEmpty {
-            bytes.resetBytes(in: 0..<bytes.count)
-            bytes = Data()
+        state.withLock { storage in
+            guard let buf = storage.buffer else { return }
+            Self.zeroize(buf)
+            buf.deallocate()
+            storage.buffer = nil
         }
     }
 
@@ -83,16 +127,19 @@ enum KeychainStore {
         }
     }
 
-    /// False on unsigned Simulator builds where both scopes resolve to the
-    /// default group (`nil`); migration MUST NOT delete the shared entry then.
+    /// True only when both private and shared Keychain access groups are
+    /// configured and distinct; migration MUST NOT delete the shared entry when
+    /// either is nil (e.g. unsigned Simulator builds or missing plist keys).
     static var hasDistinctKeychainGroups: Bool {
-        privateAccessGroup != sharedAccessGroup
+        guard let priv = privateAccessGroup, let shared = sharedAccessGroup else { return false }
+        return priv != shared
     }
 
     /// Stores `data` as `account`'s item in `scope`, protected by Face ID.
-    /// The new item is added first; only a duplicate is deleted and re-added,
-    /// so a failed save never leaves the account empty.
-    static func save(_ data: Data, account: String, scope: Scope) throws {
+    /// On `errSecDuplicateItem`, when `context` is provided, updates the item
+    /// in place with `SecItemUpdate` so a failed update never destroys the prior
+    /// key; without `context`, replaces via delete + add to avoid prompting.
+    static func save(_ data: Data, account: String, scope: Scope, context: LAContext? = nil) throws {
         var error: Unmanaged<CFError>?
         guard let access = SecAccessControlCreateWithFlags(
             nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly, .biometryCurrentSet, &error
@@ -104,10 +151,17 @@ enum KeychainStore {
         query[kSecAttrAccessControl as String] = access
         var status = SecItemAdd(query as CFDictionary, nil)
         if status == errSecDuplicateItem {
-            // Updating a biometry-protected item would prompt for Face ID;
-            // replacing it does not.
-            try delete(account: account, scope: scope)
-            status = SecItemAdd(query as CFDictionary, nil)
+            if let context {
+                var match = base(account, scope: scope)
+                match[kSecUseAuthenticationContext as String] = context
+                let update: [String: Any] = [kSecValueData as String: data]
+                status = SecItemUpdate(match as CFDictionary, update as CFDictionary)
+            } else {
+                // Updating a biometry-protected item without an evaluated
+                // context would prompt for Face ID; replacing it does not.
+                try delete(account: account, scope: scope)
+                status = SecItemAdd(query as CFDictionary, nil)
+            }
         }
         guard status == errSecSuccess else { throw KeychainError(status: status, operation: "save") }
     }
@@ -126,6 +180,13 @@ enum KeychainStore {
         case errSecItemNotFound: return nil
         default: throw KeychainError(status: status, operation: "read")
         }
+    }
+
+    /// Reads `account` directly into a privately owned `ScrubbedData` buffer
+    /// so callers never hold a lingering `Data` reference that defeats wiping.
+    static func readScrubbed(account: String, scope: Scope, context: LAContext) throws -> ScrubbedData? {
+        guard let raw = try read(account: account, scope: scope, context: context) else { return nil }
+        return ScrubbedData(raw)
     }
 
     /// Whether `account` has an item in `scope`, without prompting for Face ID.
@@ -177,18 +238,20 @@ enum KeychainStore {
 
     /// Reads `biometric-wrapping-key` from `.appPrivate`, or migrates a legacy
     /// copy from `.shared` (copy -> verify saved -> delete shared) using the
-    /// already-evaluated biometric `context`. Caller must scrub the returned `Data`.
-    static func readBiometricKeyMigrating(context: LAContext) throws -> Data? {
-        if let key = try read(account: Account.biometricKey, scope: .appPrivate, context: context) {
+    /// already-evaluated biometric `context`. Caller must call `scrub()` on exit.
+    static func readBiometricKeyMigrating(context: LAContext) throws -> ScrubbedData? {
+        if let key = try readScrubbed(account: Account.biometricKey, scope: .appPrivate, context: context) {
             deleteLegacySharedBiometricKey()
             return key
         }
         guard hasDistinctKeychainGroups else { return nil }
-        guard let legacy = try read(account: Account.biometricKey, scope: .shared, context: context) else {
+        guard let legacy = try readScrubbed(account: Account.biometricKey, scope: .shared, context: context) else {
             return nil
         }
         do {
-            try save(legacy, account: Account.biometricKey, scope: .appPrivate)
+            try legacy.withData { data in
+                try save(data, account: Account.biometricKey, scope: .appPrivate, context: context)
+            }
             if exists(account: Account.biometricKey, scope: .appPrivate) {
                 try? delete(account: Account.biometricKey, scope: .shared)
             }

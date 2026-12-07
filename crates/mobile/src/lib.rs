@@ -67,6 +67,20 @@ pub fn mobile_clear_biometric(data_dir: String) -> Result<bool, MobileError> {
     store::clear_biometric_at(Path::new(&data_dir))
 }
 
+/// Promotes a pending biometric slot to `.slot` and prunes older slots while
+/// locked (e.g. if the session locked immediately after Keychain save).
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn mobile_commit_biometric(data_dir: String, slot_id: u64) -> Result<(), MobileError> {
+    store::commit_biometric_at(Path::new(&data_dir), slot_id)
+}
+
+/// Deletes an uncommitted pending biometric slot while locked (never deleting
+/// an already-committed `.slot`).
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn mobile_rollback_biometric(data_dir: String, slot_id: u64) -> Result<bool, MobileError> {
+    store::rollback_biometric_at(Path::new(&data_dir), slot_id)
+}
+
 /// Evaluates a candidate master passphrase's strength (`zxcvbn` + minimum length)
 /// before onboarding accepts it.
 #[cfg_attr(feature = "ffi", uniffi::export)]

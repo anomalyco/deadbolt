@@ -827,7 +827,9 @@ fn self_rollback_is_truly_non_signing_even_with_checkpoint_due_tail_and_disputab
             "rolled-back replica MUST NOT author any local frames!"
         );
     }
-    // Follow-up repack_for_autofill MUST refuse with Forbidden and sign zero frames.
+    // Follow-up repack_for_autofill MUST refuse with Forbidden and sign zero frames,
+    // and list_autofill_identities must omit the rolled-back vault.
+    assert!(restored.list_autofill_identities().unwrap().is_empty());
     assert!(matches!(
         restored.repack_for_autofill(None, NOW + 35),
         Err(MobileError::Forbidden { .. })

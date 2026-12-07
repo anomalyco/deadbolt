@@ -89,23 +89,22 @@ final class AutoFillModel {
             var expired = false
             var firstError: Error?
             for entry in manifest.vaults {
-                let rawBundle: Data
+                let bundleBox: ScrubbedData
                 do {
-                    guard let read = try KeychainStore.read(
+                    guard let read = try KeychainStore.readScrubbed(
                         account: KeychainStore.Account.viewerBundle(entry.id),
                         scope: .shared,
                         context: context
                     ) else {
                         continue
                     }
-                    rawBundle = read
+                    bundleBox = read
                 } catch {
                     if firstError == nil { firstError = error }
                     continue
                 }
-                let bundleBox = ScrubbedData(rawBundle)
                 defer { bundleBox.scrub() }
-                guard viewerBundleUsable(bundle: bundleBox.bytes, nowUnix: now) else {
+                guard bundleBox.withData({ viewerBundleUsable(bundle: $0, nowUnix: now) }) else {
                     expired = true
                     continue
                 }
@@ -113,7 +112,9 @@ final class AutoFillModel {
                 do {
                     let handle = try await Task.detached(priority: .userInitiated) {
                         defer { bundleBox.scrub() }
-                        return try ViewerHandle.open(vaultDir: vaultPath, bundle: bundleBox.bytes, nowUnix: now)
+                        return try bundleBox.withData { data in
+                            try ViewerHandle.open(vaultDir: vaultPath, bundle: data, nowUnix: now)
+                        }
                     }.value
                     opened.append((entry, handle))
                 } catch ViewerError.Expired {

@@ -77,6 +77,9 @@ final class AppModel {
     private(set) var session: MobileSession?
     private let dataDir: URL?
     private let sharedDir: URL?
+    /// True when legacy single-directory -> split migration failed on launch;
+    /// retried before any unlock/setup, refusing to open a half-migrated store.
+    private var migrationPending = false
     private var pollTask: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?
     /// What the next AutoFill refresh covers: these vaults, or nil for all.
@@ -136,19 +139,31 @@ final class AppModel {
     }
 
     private func start() {
-        guard let dataDir, let sharedDir else {
+        guard dataDir != nil, sharedDir != nil else {
             phase = .welcome
             alert = AppGroup.Failure.containerUnavailable(AppGroup.identifier).description
             return
         }
-        var migrationFailed = false
+        let migratedOk = ensureSplitMigrated()
+        let initialized = mobileIsInitialized(dataDir: dataPath)
+            || (!migratedOk && mobileIsInitialized(dataDir: sharedPath))
+        phase = initialized ? .locked : .welcome
+    }
+
+    @discardableResult
+    private func ensureSplitMigrated() -> Bool {
+        guard let dataDir, let sharedDir else { return false }
         if dataPath != sharedPath {
             do {
                 _ = try mobileMigrateToSplit(privateDir: dataPath, sharedDir: sharedPath)
+                migrationPending = false
             } catch {
-                migrationFailed = true
-                alert = ErrorText.describe(error)
+                migrationPending = true
+                report(error)
+                return false
             }
+        } else {
+            migrationPending = false
         }
         AppGroup.protectDirectoryRecursively(at: dataDir)
         if sharedDir.standardizedFileURL != dataDir.standardizedFileURL {
@@ -156,9 +171,7 @@ final class AppModel {
         }
         KeychainStore.migrateBiometricKeyOnLaunch()
         refreshBiometricState()
-        let initialized = mobileIsInitialized(dataDir: dataPath)
-            || (migrationFailed && mobileIsInitialized(dataDir: sharedPath))
-        phase = initialized ? .locked : .welcome
+        return true
     }
 
     private func refreshBiometricState() {
@@ -202,6 +215,7 @@ final class AppModel {
     /// (nil: biometrics weren't offered, so nothing is opted out). Cancelling
     /// that prompt still finishes setup, on the passphrase alone.
     func createDevice(passphrase: String, deviceName: String, enableFaceID: Bool? = nil) async -> Bool {
+        guard !migrationPending || ensureSplitMigrated() else { return false }
         let dir = dataPath
         let shared = sharedPath
         let epoch = lockEpoch
@@ -225,6 +239,7 @@ final class AppModel {
     /// `offerFaceID` is the unlock screen's "Turn on Face ID" box, or nil
     /// when it wasn't shown. Unchecking it opts out of the offer.
     func unlock(passphrase: String, offerFaceID: Bool? = nil) async -> Bool {
+        guard !migrationPending || ensureSplitMigrated() else { return false }
         let dir = dataPath
         let shared = sharedPath
         let epoch = lockEpoch
@@ -243,6 +258,7 @@ final class AppModel {
     }
 
     func unlockWithFaceID() async {
+        guard !migrationPending || ensureSplitMigrated() else { return }
         guard biometricEnrolled else { return }
         let dir = dataPath
         let shared = sharedPath
@@ -250,16 +266,17 @@ final class AppModel {
         let changed = "\(Biometrics.label) changed on this iPhone. Unlock with your passphrase to turn \(Biometrics.label) back on."
         do {
             let context = try await Biometrics.verify(reason: "Unlock your vaults")
-            guard let rawKey = try KeychainStore.readBiometricKeyMigrating(context: context) else {
+            guard let keyBox = try KeychainStore.readBiometricKeyMigrating(context: context) else {
                 throw MobileError.InvalidBiometric
             }
-            let keyBox = ScrubbedData(rawKey)
             defer { keyBox.scrub() }
             let session = try await Self.background {
                 defer { keyBox.scrub() }
-                return try MobileSession.unlockBiometricSplit(
-                    privateDir: dir, sharedDir: shared, wrappingKey: keyBox.bytes
-                )
+                return try keyBox.withData { keyData in
+                    try MobileSession.unlockBiometricSplit(
+                        privateDir: dir, sharedDir: shared, wrappingKey: keyData
+                    )
+                }
             }
             await didUnlock(session, epoch: epoch)
         } catch Biometrics.Failure.cancelled, Biometrics.Failure.interrupted {
@@ -287,6 +304,8 @@ final class AppModel {
         defer { refreshBiometricState() }
         do {
             if enabled {
+                let currentSession = session
+                let dir = dataPath
                 let context = try await Biometrics.verify(reason: "Turn on \(Biometrics.label) unlock")
                 let token = context.evaluatedPolicyDomainState ?? Data()
                 var enrolled = try await run { try $0.enrollBiometric(token: token) }
@@ -295,19 +314,37 @@ final class AppModel {
                         enrolled.wrappingKey.resetBytes(in: 0..<enrolled.wrappingKey.count)
                     }
                 }
+                let slotId = enrolled.slotId
+                guard self.session === currentSession else {
+                    _ = try? await Self.background {
+                        try mobileRollbackBiometric(dataDir: dir, slotId: slotId)
+                    }
+                    return .interrupted
+                }
                 do {
                     try KeychainStore.save(
                         enrolled.wrappingKey,
                         account: KeychainStore.Account.biometricKey,
-                        scope: .appPrivate
+                        scope: .appPrivate,
+                        context: context
                     )
                 } catch {
-                    let slotId = enrolled.slotId
-                    _ = try? await run { try $0.rollbackBiometric(slotId: slotId) }
+                    do {
+                        _ = try await run { try $0.rollbackBiometric(slotId: slotId) }
+                    } catch MobileError.Locked {
+                        _ = try? await Self.background {
+                            try mobileRollbackBiometric(dataDir: dir, slotId: slotId)
+                        }
+                    } catch {}
                     throw error
                 }
-                let slotId = enrolled.slotId
-                _ = try? await run { try $0.commitBiometric(slotId: slotId) }
+                do {
+                    try await run { try $0.commitBiometric(slotId: slotId) }
+                } catch MobileError.Locked {
+                    try await Self.background {
+                        try mobileCommitBiometric(dataDir: dir, slotId: slotId)
+                    }
+                }
                 KeychainStore.deleteLegacySharedBiometricKey()
             } else {
                 _ = try await run { try $0.clearBiometric() }

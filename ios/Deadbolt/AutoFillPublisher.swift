@@ -42,8 +42,12 @@ enum AutoFillPublisher {
                     status.pulled += report.pulled
                     status.pushed += report.pushed
                     status.anomalies += report.anomalies.map { "\(vault.name): \($0)" }
-                    // Never sign new frames or repack after self-rollback.
-                    if report.selfRolledBack { continue }
+                    // Never sign new frames or repack after self-rollback; drop
+                    // the vault from AutoFill consistently with Forbidden.
+                    if report.selfRolledBack {
+                        gone.insert(vault.id)
+                        continue
+                    }
                     if let built = report.repack {
                         repack = built
                     } else {
@@ -81,9 +85,9 @@ enum AutoFillPublisher {
                 )
             } catch MobileError.Locked {
                 throw MobileError.Locked
-            } catch MobileError.Forbidden {
+            } catch let MobileError.Forbidden(message) {
                 gone.insert(vault.id)
-                status.anomalies.append("\(vault.name): this iPhone can no longer open it; AutoFill dropped it")
+                status.anomalies.append("\(vault.name): \(message)")
             } catch {
                 status.failures.append("\(vault.name): \(ErrorText.describe(error))")
             }

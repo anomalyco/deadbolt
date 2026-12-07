@@ -137,8 +137,8 @@ impl SessionInner {
         self.store.is_self_rolled_back(vault)
     }
 
-    pub(crate) fn mark_self_rolled_back(&mut self, vault: VaultId) {
-        self.store.mark_self_rolled_back(vault);
+    pub(crate) fn mark_self_rolled_back(&mut self, vault: VaultId) -> Result<()> {
+        self.store.mark_self_rolled_back(vault)
     }
 
     pub(crate) fn remote_rev(&self, vault: VaultId) -> u64 {

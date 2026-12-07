@@ -215,6 +215,7 @@ fn biometric_slot_framing_recovers_torn_newest_and_never_falls_back_across_aead_
     let enrolled_v1 = session
         .enroll_biometric(b"lacontext-domain-state-v1".to_vec())
         .unwrap();
+    session.commit_biometric(enrolled_v1.slot_id).unwrap();
     let dev_blocks = FsBlocks::open(dir.path().join("device")).unwrap();
     let bytes_v1 = dev_blocks.read_all("biometric-1.slot").unwrap();
 
@@ -630,6 +631,7 @@ fn biometric_parent_dir_fsync_failure_propagates_and_preserves_previous_slot() {
     session.create_vault("personal".into()).unwrap();
 
     let enroll1 = session.enroll_biometric(b"tok-gen-1".to_vec()).unwrap();
+    session.commit_biometric(enroll1.slot_id).unwrap();
     assert_eq!(
         session.biometric_token().unwrap(),
         Some(b"tok-gen-1".to_vec())

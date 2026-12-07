@@ -52,8 +52,7 @@ enum AppGroup {
     /// Applies `NSFileProtectionComplete` and `isExcludedFromBackup = true` to a
     /// single non-symlink file or directory.
     static func protectItem(at url: URL, fileManager: FileManager = .default) {
-        let resourceValues = try? url.resourceValues(forKeys: [.isSymbolicLinkKey])
-        if resourceValues?.isSymbolicLink == true { return }
+        guard (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink == false else { return }
         let path = url.path(percentEncoded: false)
         try? fileManager.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: path)
         var mutable = url

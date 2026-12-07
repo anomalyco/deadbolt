@@ -136,17 +136,15 @@ fn record_quarantined(
     if !quarantined.iter().any(|id| id == hex_id) {
         quarantined.push(hex_id.to_owned());
     }
-    let evicted: Vec<String> = if quarantined.len() > cap {
-        let excess = quarantined.len() - cap;
-        quarantined.drain(..excess).collect()
-    } else {
-        Vec::new()
-    };
-    set_json(store, quarantined_key, quarantined).map_err(MobileError::from_anyhow)?;
-    for old_id in evicted {
+    let excess = quarantined.len().saturating_sub(cap);
+    for old_id in &quarantined[..excess] {
         let old_name = format!("{OUTBOX_DIR}{old_id}{OUTBOX_SUFFIX}");
-        drop(delete_outbox_file(blocks, &old_name));
+        delete_outbox_file(blocks, &old_name)?;
     }
+    if excess > 0 {
+        quarantined.drain(..excess);
+    }
+    set_json(store, quarantined_key, quarantined).map_err(MobileError::from_anyhow)?;
     Ok(())
 }
 
