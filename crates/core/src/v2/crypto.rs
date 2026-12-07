@@ -483,6 +483,38 @@ fn aead_seal_with_nonce(
     Ok(out)
 }
 
+/// Opens an `XChaCha20-Poly1305` ciphertext (`ct || tag`) in place, truncating
+/// the trailing 16-byte authentication tag on success and zeroizing `buffer` on failure.
+pub fn aead_open_in_place(
+    key: &[u8; 32],
+    nonce: &[u8; NONCE_LEN],
+    aad: &[u8],
+    buffer: &mut Vec<u8>,
+) -> Result<(), CryptoError> {
+    if buffer.len() < TAG_LEN {
+        buffer.zeroize();
+        buffer.clear();
+        return Err(CryptoError::DecryptFailed);
+    }
+    let ct_len = buffer.len() - TAG_LEN;
+    let Ok(tag) = <[u8; TAG_LEN]>::try_from(&buffer[ct_len..]) else {
+        buffer.zeroize();
+        buffer.clear();
+        return Err(CryptoError::DecryptFailed);
+    };
+    buffer.truncate(ct_len);
+    let cipher = XChaCha20Poly1305::new(key.into());
+    if cipher
+        .decrypt_inout_detached(nonce.into(), aad, buffer.as_mut_slice().into(), &tag.into())
+        .is_err()
+    {
+        buffer.zeroize();
+        buffer.clear();
+        return Err(CryptoError::DecryptFailed);
+    }
+    Ok(())
+}
+
 /// Opens an `XChaCha20-Poly1305` ciphertext (`ct || tag`).
 pub fn aead_open(
     key: &[u8; 32],
@@ -490,18 +522,8 @@ pub fn aead_open(
     aad: &[u8],
     ciphertext: &[u8],
 ) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
-    if ciphertext.len() < TAG_LEN {
-        return Err(CryptoError::DecryptFailed);
-    }
-    let (ct, tag_slice) = ciphertext.split_at(ciphertext.len() - TAG_LEN);
-    let tag: [u8; TAG_LEN] = tag_slice
-        .try_into()
-        .map_err(|_| CryptoError::DecryptFailed)?;
-    let cipher = XChaCha20Poly1305::new(key.into());
-    let mut buf = Zeroizing::new(ct.to_vec());
-    cipher
-        .decrypt_inout_detached(nonce.into(), aad, buf.as_mut_slice().into(), &tag.into())
-        .map_err(|_| CryptoError::DecryptFailed)?;
+    let mut buf = Zeroizing::new(ciphertext.to_vec());
+    aead_open_in_place(key, nonce, aad, &mut buf)?;
     Ok(buf)
 }
 

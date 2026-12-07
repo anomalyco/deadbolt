@@ -852,7 +852,7 @@ fn qr_pairing_cleans_up_join_object_on_lock_cancellation_and_outer_budget_expiry
     struct ResetPairBudget;
     impl Drop for ResetPairBudget {
         fn drop(&mut self) {
-            crate::session::set_pair_pass_budget_ms_for_test(60_000);
+            crate::session::set_pair_pass_budget_ms_for_test(95_000);
         }
     }
     let _reset = ResetPairBudget;
@@ -972,7 +972,7 @@ fn qr_pairing_cleans_up_join_object_on_lock_cancellation_and_outer_budget_expiry
     .unwrap();
 
     // (c) Explicit `AlreadyExists` on `.j` must NEVER delete the legitimate joiner's `.j`.
-    crate::session::set_pair_pass_budget_ms_for_test(60_000);
+    crate::session::set_pair_pass_budget_ms_for_test(95_000);
     let (store3, cfg3) = faulty_remote("qr-pair-already-exists-preserved");
     let invite3 = QrInvite::generate(
         vault.id(),

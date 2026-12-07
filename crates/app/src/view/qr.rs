@@ -66,12 +66,30 @@ impl QrMatrix {
     }
 }
 
-/// Renders `qr` at an integer point-per-module multiple near `target_pt`, with
-/// horizontally contiguous dark modules coalesced into crisp axis-aligned `Shape::rect`s.
-pub fn view(qr: &QrMatrix, target_pt: f32) -> El {
-    let total = qr.total_modules();
-    let cell = (target_pt / total as f32).floor().max(3.0);
-    let side = cell * total as f32;
+/// Computes `(cell_pt, side_pt, corner_radius_pt)` so modules snap to crisp
+/// Retina half-point boundaries (`0.5 pt` = 1 px at `2x`), never overflow
+/// `max_side_pt` even for 1,600-char remote S3 URIs, and never clip the
+/// 4-module quiet zone at rounded corners.
+pub fn metrics(total_modules: usize, max_side_pt: f32) -> (f32, f32, f32) {
+    let total = total_modules.max(1) as f32;
+    let budget = max_side_pt.max(1.0);
+    let raw = budget / total;
+    let cell = if raw >= 2.0 {
+        raw.floor()
+    } else if raw >= 0.5 {
+        (raw * 2.0).floor() * 0.5
+    } else {
+        raw
+    };
+    let side = cell * total;
+    let radius = (cell * 2.0).min(10.0);
+    (cell, side, radius)
+}
+
+/// Renders `qr` within `max_side_pt` with horizontally contiguous dark modules
+/// coalesced into crisp axis-aligned `Shape::rect`s.
+pub fn view(qr: &QrMatrix, max_side_pt: f32) -> El {
+    let (cell, side, radius) = metrics(qr.total_modules(), max_side_pt);
 
     let mut shape = Shape::new().rect([0.0, 0.0, side, side], Color::WHITE);
     for y in 0..qr.width {
@@ -95,9 +113,9 @@ pub fn view(qr: &QrMatrix, target_pt: f32) -> El {
 
     el().key("qr-frame")
         .size(side, side)
-        .radius(10.0)
+        .radius(radius)
         .continuous_corners()
-        .clip_rounded(10.0)
+        .clip_rounded(radius)
         .fill(Color::WHITE)
         .child(
             canvas(shape)
@@ -135,5 +153,22 @@ mod tests {
         }
         // Top-left QR finder pattern corner at `(0, 0)` inside the quiet zone is always dark.
         assert!(qr.is_dark_in_padded(QUIET_MODULES, QUIET_MODULES));
+    }
+
+    #[test]
+    fn long_1600_char_remote_uri_fits_sheet_width_without_clipping_quiet_zone() {
+        let payload = format!("dbjoin1:{}", "A".repeat(1592));
+        assert_eq!(payload.len(), 1600);
+        let qr = QrMatrix::encode(&payload).unwrap();
+        let (cell, side, radius) = super::metrics(qr.total_modules(), 240.0);
+        assert!(
+            (150.0..=240.0).contains(&side),
+            "1600-char QR side {side} pt must fit inside 240 pt target and 380 pt sheet inner width"
+        );
+        assert!(
+            radius <= cell * (QUIET_MODULES as f32),
+            "corner radius {radius} must never clip the {QUIET_MODULES}-module quiet zone ({} pt)",
+            cell * (QUIET_MODULES as f32)
+        );
     }
 }

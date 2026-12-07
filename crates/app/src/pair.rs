@@ -119,10 +119,10 @@ impl PairIphone {
     }
 }
 
-/// Formats an 8-char hex safety fingerprint as `XXXX-XXXX`.
+/// Formats an 8-char ASCII hex safety fingerprint as `XXXX-XXXX`.
 pub fn format_safety_code(fingerprint: &str) -> String {
     let upper = fingerprint.trim().to_ascii_uppercase();
-    if upper.len() == 8 {
+    if upper.is_ascii() && upper.len() == 8 {
         format!("{}-{}", &upper[..4], &upper[4..])
     } else {
         upper
@@ -395,6 +395,15 @@ impl App {
             return None;
         }
         if ev.key == Key::Escape {
+            if matches!(
+                self.pair_iphone.step,
+                Some(Step::Confirm {
+                    approving: true,
+                    ..
+                })
+            ) {
+                return Some(true);
+            }
             tx.instant();
             self.close_pair_iphone();
             return Some(true);

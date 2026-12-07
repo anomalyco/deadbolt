@@ -697,7 +697,7 @@ fn qr_ready_event_redacts_uri_in_debug_and_roundtrips_json() {
         uri: Secret::new("dbjoin1:super-secret-key"),
         fingerprint: "a1b2c3d4".into(),
         transport_label: "Local Wi-Fi".into(),
-        listen_hint: "Same Wi-Fi · 192.168.4.50:51234".into(),
+        listen_hint: "Same Wi-Fi · 192.168.1.42:51234".into(),
         vaults: vec!["personal".into(), "work".into()],
         total_member_vaults: 3,
         expires_unix: 1_800_000_300,

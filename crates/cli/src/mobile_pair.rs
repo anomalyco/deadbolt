@@ -10,7 +10,7 @@ use self::lan::{LanPairServer, detect_lan_ip, spawn_lan_server_with_invite};
 
 use std::collections::{HashMap, HashSet};
 use std::io::IsTerminal;
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -19,6 +19,7 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use deadbolt_client::paths::Paths;
 use deadbolt_core::VaultId;
 use deadbolt_core::approve::sanitize_untrusted_text;
+use deadbolt_engine::fail;
 use deadbolt_mobile::pair::{
     INVITE_TTL_SECS, INVITE_VERSION, MAX_PAIR_VAULTS, PairJoin, PairOffer, PairTransport,
     PairWelcome, QrInvite, VaultOffer, VaultWelcome, cleanup_invite, fetch_join, publish_offer,
@@ -28,11 +29,10 @@ use deadbolt_mobile::remote::is_allowed_lan_ip;
 use deadbolt_mobile::{MobileError, MobileRemoteConfig};
 use deadbolt_net::{QrStyle, render_qr};
 use deadbolt_proto::daemon::{
-    Answer, Command, DeviceInfo, Event, QrConfirmEvent, QrPairMode, QrReadyEvent, RemoteInput,
-    Reply, Secret, VaultInfo,
+    Answer, Command, DeviceInfo, ErrorCode, Event, QrConfirmEvent, QrPairMode, QrReadyEvent,
+    RemoteInput, Reply, Secret, VaultInfo,
 };
 use deadbolt_remote::ObjStore;
-#[cfg(test)]
 use tokio::sync::watch;
 use tracing::info;
 use zeroize::Zeroizing;
@@ -67,9 +67,10 @@ impl ActiveTransport {
         now_unix: u64,
         ttl_secs: u64,
     ) -> Result<(Self, QrInvite)> {
+        let lan_ip = detect_lan_ip()?;
         let (srv, inv) = spawn_lan_server_with_invite(
-            SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)),
-            Some(detect_lan_ip()?),
+            SocketAddr::new(lan_ip, 0),
+            Some(lan_ip),
             primary_vault,
             now_unix,
             ttl_secs,
@@ -169,11 +170,15 @@ fn listen_hint_for(transport: &PairTransport) -> String {
 
 fn format_safety_code(fp: &str) -> String {
     let upper = fp.trim().to_ascii_uppercase();
-    if upper.len() == 8 {
+    if upper.is_ascii() && upper.len() == 8 {
         format!("{}-{}", &upper[..4], &upper[4..])
     } else {
         upper
     }
+}
+
+fn locked_err() -> anyhow::Error {
+    fail(ErrorCode::Locked, "locked: run `deadbolt unlock`")
 }
 
 fn ensure_interactive_qr_terminal(
@@ -269,7 +274,7 @@ pub async fn run(
                     .iter()
                     .map(|v| format!("\"{}\"", sanitize_untrusted_text(v, 64)))
                     .collect();
-                let short_dev = &device_id[..device_id.len().min(8)];
+                let short_dev: String = device_id.chars().take(8).collect();
                 let vault_noun = if clean_vaults.len() == 1 {
                     "vault"
                 } else {
@@ -359,6 +364,7 @@ pub async fn daemon_qr_pair(
         .try_lock()
         .map_err(|_| anyhow!("another pairing is already running on this device"))?;
 
+    let mut interrupts = daemon.interrupts.subscribe();
     let started = Instant::now();
     let now_unix = now();
     let ttl_secs = crate::config::test_env("DEADBOLT_TEST_QR_TTL_SECS")
@@ -377,6 +383,7 @@ pub async fn daemon_qr_pair(
             bail!("the pairing QR code expired while waiting for daemon readiness");
         }
         _ = conv.closed() => bail!("cancelled"),
+        _ = interrupts.changed() => return Err(locked_err()),
     }
 
     let (selected, inviter_id, inviter_name, total_member_vaults) = daemon.with_data(|s| {
@@ -512,10 +519,14 @@ pub async fn daemon_qr_pair(
         if offer_rem.is_zero() {
             bail!("the pairing QR code expired before offer could be published");
         }
-        match tokio::time::timeout(offer_rem, transport.publish_offer(&invite, &offer))
-            .await
-            .map_err(|_| anyhow!("timed out publishing pairing offer"))?
-        {
+        let pub_res: std::result::Result<(), MobileError> = tokio::select! {
+            res = tokio::time::timeout(offer_rem, transport.publish_offer(&invite, &offer)) => {
+                res.map_err(|_| anyhow!("timed out publishing pairing offer"))?
+            }
+            _ = conv.closed() => bail!("cancelled"),
+            _ = interrupts.changed() => return Err(locked_err()),
+        };
+        match pub_res {
             Ok(()) => {}
             Err(err @ MobileError::Conflict { .. }) => {
                 offer_already_existed = true;
@@ -527,6 +538,7 @@ pub async fn daemon_qr_pair(
         run_inviter_exchange(
             daemon,
             conv,
+            &mut interrupts,
             &transport,
             &invite,
             &selected,
@@ -576,6 +588,7 @@ pub async fn daemon_qr_pair(
 async fn run_inviter_exchange(
     daemon: &Arc<Daemon>,
     conv: &Conversation,
+    interrupts: &mut watch::Receiver<u64>,
     transport: &ActiveTransport,
     invite: &QrInvite,
     offered: &[OfferedVaultEntry],
@@ -596,22 +609,26 @@ async fn run_inviter_exchange(
     if ev_rem.is_zero() || live_now() >= invite.expires_unix {
         bail!("the pairing QR code expired before it could be displayed");
     }
-    tokio::time::timeout(
-        ev_rem,
-        conv.event(Event::QrReady(Box::new(QrReadyEvent {
-            uri: Secret::from(qr_uri),
-            fingerprint: invite.fingerprint(),
-            transport_label: invite.transport.label().to_owned(),
-            listen_hint: listen_hint_for(&invite.transport),
-            vaults: offered.iter().map(|v| v.name.clone()).collect(),
-            total_member_vaults,
-            expires_unix: invite.expires_unix,
-        }))),
-    )
-    .await
-    .map_err(|_| anyhow!("the pairing QR code expired while sending code to client"))??;
+    tokio::select! {
+        res = tokio::time::timeout(
+            ev_rem,
+            conv.event(Event::QrReady(Box::new(QrReadyEvent {
+                uri: Secret::from(qr_uri),
+                fingerprint: invite.fingerprint(),
+                transport_label: invite.transport.label().to_owned(),
+                listen_hint: listen_hint_for(&invite.transport),
+                vaults: offered.iter().map(|v| v.name.clone()).collect(),
+                total_member_vaults,
+                expires_unix: invite.expires_unix,
+            }))),
+        ) => {
+            res.map_err(|_| anyhow!("the pairing QR code expired while sending code to client"))??;
+        }
+        _ = conv.closed() => bail!("cancelled"),
+        _ = interrupts.changed() => return Err(locked_err()),
+    }
 
-    let join = wait_for_join(transport, invite, conv, &live_now, deadline).await?;
+    let join = wait_for_join(transport, invite, conv, interrupts, &live_now, deadline).await?;
 
     if let ActiveTransport::Remote(rem) = transport {
         for p in [invite.offer_path(), invite.join_path()] {
@@ -652,6 +669,7 @@ async fn run_inviter_exchange(
             bail!("the pairing QR code expired while waiting for confirmation");
         }
         _ = conv.closed() => bail!("cancelled"),
+        _ = interrupts.changed() => return Err(locked_err()),
     };
     match answer {
         Some(Answer { answer: true, .. }) => {}
@@ -726,17 +744,12 @@ async fn run_inviter_exchange(
                     .map(|sealed| (ckpt_id.to_string(), sealed)),
                 _ => None,
             };
-            let entry = offered_by_id
-                .get(vid)
-                .ok_or_else(|| anyhow!("missing offered vault entry"))?;
-            if entry.saved_remote.is_some() {
+            let fresh_remote = remote::load(s, vid)?;
+            if fresh_remote.is_some() {
                 sync_vaults.push(*vid);
             }
-            vault_welcomes.push(VaultWelcome::from_vault(
-                held,
-                base_pack,
-                entry.mobile_remote.clone(),
-            ));
+            let mobile_remote = fresh_remote.as_ref().map(|sv| to_mobile_remote(&sv.remote));
+            vault_welcomes.push(VaultWelcome::from_vault(held, base_pack, mobile_remote));
             vault_infos.push(s.vault_info(vid));
         }
         let dev_info: DeviceInfo = s.device_info(&joiner_id, &Default::default());
@@ -757,10 +770,17 @@ async fn run_inviter_exchange(
         let rem_sync = deadline
             .saturating_duration_since(Instant::now())
             .min(Duration::from_secs(10));
-        if !rem_sync.is_zero()
-            && let Ok(Err(error)) = tokio::time::timeout(rem_sync, daemon.remote_sync(vid)).await
-        {
-            tracing::warn!(vault = %vid, "syncing new mobile member to remote failed: {error:#}");
+        if rem_sync.is_zero() {
+            break;
+        }
+        tokio::select! {
+            res = tokio::time::timeout(rem_sync, daemon.remote_sync(vid)) => {
+                if let Ok(Err(error)) = res {
+                    tracing::warn!(vault = %vid, "syncing new mobile member to remote failed: {error:#}");
+                }
+            }
+            _ = conv.closed() => bail!("cancelled"),
+            _ = interrupts.changed() => return Err(locked_err()),
         }
     }
 
@@ -768,10 +788,14 @@ async fn run_inviter_exchange(
     if rem_put.is_zero() || live_now() >= invite.expires_unix {
         bail!("the pairing QR code expired before welcome could be published");
     }
-    tokio::time::timeout(rem_put, transport.publish_welcome(invite, &welcome))
-        .await
-        .map_err(|_| anyhow!("timed out publishing pairing welcome"))?
-        .map_err(|e| anyhow!(e.to_string()))?;
+    tokio::select! {
+        res = tokio::time::timeout(rem_put, transport.publish_welcome(invite, &welcome)) => {
+            res.map_err(|_| anyhow!("timed out publishing pairing welcome"))?
+                .map_err(|e| anyhow!(e.to_string()))?;
+        }
+        _ = conv.closed() => bail!("cancelled"),
+        _ = interrupts.changed() => return Err(locked_err()),
+    }
 
     if let ActiveTransport::Lan(srv) = transport {
         let wait_welcome = deadline
@@ -791,6 +815,7 @@ async fn run_inviter_exchange(
                 } => {}
                 () = tokio::time::sleep(wait_welcome) => {}
                 _ = conv.closed() => {}
+                _ = interrupts.changed() => return Err(locked_err()),
             }
         }
     }
@@ -822,6 +847,7 @@ async fn wait_for_join(
     transport: &ActiveTransport,
     invite: &QrInvite,
     conv: &Conversation,
+    interrupts: &mut watch::Receiver<u64>,
     live_now: &(dyn Fn() -> u64 + Sync),
     deadline: Instant,
 ) -> Result<PairJoin> {
@@ -835,9 +861,13 @@ async fn wait_for_join(
         let fetched = match transport {
             ActiveTransport::Lan(srv) => fetch_join(&srv.state.store, invite).await,
             ActiveTransport::Remote(rem) => {
-                tokio::time::timeout(rem_get, fetch_join(&**rem, invite))
-                    .await
-                    .map_err(|_| anyhow!("{expired_msg}"))?
+                tokio::select! {
+                    res = tokio::time::timeout(rem_get, fetch_join(&**rem, invite)) => {
+                        res.map_err(|_| anyhow!("{expired_msg}"))?
+                    }
+                    _ = conv.closed() => bail!("cancelled"),
+                    _ = interrupts.changed() => return Err(locked_err()),
+                }
             }
         };
         match fetched {
@@ -849,7 +879,7 @@ async fn wait_for_join(
             }
             Ok(None) => {
                 if let ActiveTransport::Lan(srv) = transport
-                    && srv.state.join_burned.load(Ordering::SeqCst)
+                    && srv.state.join_put_failed.load(Ordering::SeqCst)
                 {
                     bail!("pairing failed (invite burned)");
                 }
@@ -866,12 +896,14 @@ async fn wait_for_join(
                     () = srv.state.join_arrived.notified() => {}
                     () = tokio::time::sleep(remaining.min(Duration::from_millis(200))) => {}
                     _ = conv.closed() => bail!("cancelled"),
+                    _ = interrupts.changed() => return Err(locked_err()),
                 }
             }
             ActiveTransport::Remote(_) => {
                 tokio::select! {
                     () = tokio::time::sleep(remaining.min(Duration::from_millis(250))) => {}
                     _ = conv.closed() => bail!("cancelled"),
+                    _ = interrupts.changed() => return Err(locked_err()),
                 }
             }
         }

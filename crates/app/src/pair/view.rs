@@ -9,7 +9,7 @@ use crate::view::theme::{CARD_RADIUS, CARD_TITLE, card, card_rule, instant, tnum
 use crate::view::{qr, scroll_col};
 
 const SHEET_W: f32 = 420.0;
-const QR_TARGET_PT: f32 = 220.0;
+const QR_TARGET_PT: f32 = 240.0;
 fn mono_code(k: &Kit, size: f32, lh: f32) -> TextStyle {
     tnum(
         TextStyle {
@@ -401,7 +401,7 @@ fn confirm_step(
     approving: bool,
 ) -> El {
     let safety = format_safety_code(fingerprint);
-    let short_id = &device_id[..device_id.len().min(8)];
+    let short_id: String = device_id.chars().take(8).collect();
     let vaults_joined = vaults.join(", ");
 
     let facts = card(k, "pair-confirm-card")
@@ -465,7 +465,7 @@ fn confirm_step(
         .gap(14.0)
         .child(head(k, "pair-confirm-title", format!("Add {device_name}?")))
         .child(
-            text("Confirm this safety code matches what Deadbolt on iPhone displays before approving.")
+            text("Check that the safety code, device name and ID, and vaults below match your iPhone before approving.")
                 .key("pair-confirm-about")
                 .font(k.ty.text_small)
                 .color(k.c.text_muted)

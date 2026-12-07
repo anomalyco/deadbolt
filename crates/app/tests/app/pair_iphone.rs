@@ -149,8 +149,15 @@ fn settings_devices_pair_iphone_sheet_selects_vaults_counts_down_and_wipes_on_lo
     ));
     assert!(qr_rt.find("pair-retry").is_some());
 
+    // Non-ASCII 8-byte string never panics in `format_safety_code`.
+    assert_eq!(
+        deadbolt_app::pair::format_safety_code("é123456"),
+        "é123456".to_ascii_uppercase()
+    );
+
     // Confirm step renders "Add Sam's iPhone?", safety code, and selected vaults;
-    // clicking backdrop does NOT dismiss Confirm, while ⌘L locks and wipes pairing state.
+    // clicking backdrop does NOT dismiss Confirm, Esc is ignored once Approve is
+    // in flight (`approving: true`), and ⌘L still locks and wipes pairing state.
     let mut confirm_rt = scene_runtime("pair-iphone-confirm");
     assert!(has_text(&confirm_rt, "Add Sam's iPhone?"));
     assert!(has_text(&confirm_rt, "A1B2-C3D4"));
@@ -159,6 +166,21 @@ fn settings_devices_pair_iphone_sheet_selects_vaults_counts_down_and_wipes_on_lo
     assert!(
         confirm_rt.state.pair_iphone.is_open(),
         "backdrop click must not dismiss Confirm"
+    );
+
+    let (apx, apy) = confirm_rt.find("pair-approve").expect("Approve button");
+    click_at(&mut confirm_rt, apx, apy);
+    assert!(matches!(
+        confirm_rt.state.pair_iphone.step,
+        Some(Step::Confirm {
+            approving: true,
+            ..
+        })
+    ));
+    tap(&mut confirm_rt, Key::Escape);
+    assert!(
+        confirm_rt.state.pair_iphone.is_open(),
+        "Esc must be ignored while approving is in flight"
     );
 
     command(&mut confirm_rt, 'l');

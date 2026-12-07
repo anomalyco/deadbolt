@@ -474,8 +474,19 @@ async fn desktop_pre_put_lost_offer_response_cleans_up_and_deadline_inside_lock_
         saved_remote: None,
         mobile_remote: None,
     }];
+    let mut interrupts = daemon.interrupts.subscribe();
     let res = run_inviter_exchange(
-        &daemon, &conv, &transport, &invite, &offered, inviter_id, 1, started, now_u, deadline,
+        &daemon,
+        &conv,
+        &mut interrupts,
+        &transport,
+        &invite,
+        &offered,
+        inviter_id,
+        1,
+        started,
+        now_u,
+        deadline,
     )
     .await;
     if let ActiveTransport::Lan(ref mut srv) = transport {
@@ -570,6 +581,9 @@ async fn lan_server_enforces_headerless_create_only_forbids_join_delete_and_allo
     assert_eq!(statuses.iter().filter(|&&c| c == 201).count(), 1);
     assert_eq!(statuses.iter().filter(|&&c| c == 412).count(), 2);
 
+    // GET on `.j` over HTTP is forbidden (only the local inviter reads `.j` in memory).
+    assert_eq!(raw_http(addr, "GET", &join_url_path, "", b"").await, 403);
+
     let offer_url_path = format!("/{}", invite.offer_path());
     assert_eq!(raw_http(addr, "DELETE", &join_url_path, "", b"").await, 403);
     assert_eq!(
@@ -626,4 +640,116 @@ fn auto_mode_only_uses_remote_when_all_selected_vaults_share_identical_remote() 
     assert!(shared_remote_for(&[with_rem(1, "a", url_a), no_rem(2, "b")]).is_none());
     // 2 vaults with different remotes -> falls back to LAN HTTP
     assert!(shared_remote_for(&[with_rem(1, "a", url_a), with_rem(2, "b", url_b)]).is_none());
+}
+
+#[test]
+fn select_lan_ipv4_prefers_physical_lan_over_vpn_tailscale_and_vm_bridges() {
+    use super::lan::select_lan_ipv4;
+    use std::net::Ipv4Addr;
+
+    let ip = |a, b, c, d| Ipv4Addr::new(a, b, c, d);
+
+    // 1. Behind a Tailscale exit node (no RFC 1918 route hint) + macOS VM `bridge100`:
+    //    picks physical `en0` rather than `bridge100`.
+    let ifaces = vec![
+        ("bridge100".into(), ip(192, 168, 64, 1)),
+        ("en0".into(), ip(192, 168, 1, 42)),
+    ];
+    assert_eq!(select_lan_ipv4(&ifaces, None), Some(ip(192, 168, 1, 42)));
+
+    // 2. Corporate VPN `utun6` / `tun0` overriding default route with RFC 1918 `10.50.0.9`:
+    //    rejects virtual VPN route hint and picks `en0`.
+    let vpn_ifaces = vec![
+        ("tun0".into(), ip(10, 50, 0, 9)),
+        ("en0".into(), ip(192, 168, 1, 42)),
+    ];
+    assert_eq!(
+        select_lan_ipv4(&vpn_ifaces, Some(ip(10, 50, 0, 9))),
+        Some(ip(192, 168, 1, 42))
+    );
+
+    // 3. Dual-NIC host (`en0` + `en1`): honours default-route hint when it sits on a physical NIC.
+    let dual = vec![
+        ("en0".into(), ip(192, 168, 1, 10)),
+        ("en1".into(), ip(192, 168, 2, 20)),
+    ];
+    assert_eq!(
+        select_lan_ipv4(&dual, Some(ip(192, 168, 2, 20))),
+        Some(ip(192, 168, 2, 20))
+    );
+
+    // 4. Offline Wi-Fi router with no internet default route (`route_hint = None`) + `docker0`:
+    let linux_offline = vec![
+        ("docker0".into(), ip(172, 17, 0, 1)),
+        ("wlan0".into(), ip(192, 168, 8, 50)),
+    ];
+    assert_eq!(
+        select_lan_ipv4(&linux_offline, None),
+        Some(ip(192, 168, 8, 50))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn daemon_lock_cancels_active_qr_pair_and_tears_down_lan_listener() {
+    let mac_dir = tempfile::tempdir().unwrap();
+    let daemon = test_mac_daemon(mac_dir.path()).await;
+    daemon.with(|s| s.create_vault("personal")).unwrap();
+
+    let (srv_sock, client_sock) = tokio::net::UnixStream::pair().unwrap();
+    let (_, write_half) = srv_sock.into_split();
+    let (_closed_tx, closed_rx) = watch::channel(false);
+    let (_ans_tx, ans_rx) = mpsc::channel(2);
+    let conv = Conversation {
+        write: tokio::sync::Mutex::new(write_half),
+        answers: tokio::sync::Mutex::new(ans_rx),
+        closed: closed_rx,
+    };
+
+    let daemon_bg = daemon.clone();
+    let pair_task = tokio::spawn(async move {
+        daemon_qr_pair(
+            &daemon_bg,
+            &conv,
+            vec!["personal".into()],
+            false,
+            QrPairMode::Local {
+                addr: "127.0.0.1:0".into(),
+            },
+        )
+        .await
+    });
+
+    let mut lines = tokio::io::BufReader::new(client_sock).lines();
+    let first_line = lines.next_line().await.unwrap().unwrap();
+    let Message::Event {
+        event: Event::QrReady(ready),
+    } = serde_json::from_str(&first_line).unwrap()
+    else {
+        panic!("expected Event::QrReady");
+    };
+    let listen_addr: SocketAddr = ready
+        .listen_hint
+        .strip_prefix("Localhost · ")
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(tokio::net::TcpStream::connect(listen_addr).await.is_ok());
+
+    // Locking the daemon while QR is waiting immediately cancels `daemon_qr_pair` with Locked!
+    daemon.lock().await;
+    let err = tokio::time::timeout(Duration::from_secs(2), pair_task)
+        .await
+        .expect("daemon_qr_pair must abort promptly on daemon.lock()")
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(crate::daemon::error_code(&err), ErrorCode::Locked.name());
+
+    let closed_deadline = Instant::now() + Duration::from_secs(2);
+    while tokio::net::TcpStream::connect(listen_addr).await.is_ok() {
+        assert!(
+            Instant::now() < closed_deadline,
+            "LAN listener still bound after lock()"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }

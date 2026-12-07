@@ -18,14 +18,14 @@ use std::time::Duration;
 use data_encoding::BASE64URL_NOPAD;
 use deadbolt_core::approve::{new_request_id, request_unix_ms, sanitize_untrusted_text};
 use deadbolt_core::v2::{
-    DeviceKeys, Frame, FrameKind, JoinConsent, KemPublic, LogKind, NONCE_LEN, NetPublic, aead_open,
-    aead_seal, padme_pad, padme_unpad,
+    DeviceKeys, Frame, FrameKind, JoinConsent, KemPublic, LogKind, NONCE_LEN, NetPublic, TAG_LEN,
+    aead_open_in_place, aead_seal, padme_pad, padme_unpad,
 };
 use deadbolt_core::{DeviceId, Signature, Vault, VaultId, valid_name};
 use deadbolt_remote::path::area_prefix;
 use deadbolt_remote::{Area, ByteRange, ObjStore, PutOutcome};
 use serde::{Deserialize, Serialize};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::remote::{RemoteBackend, remote_err, validate_lan_pair_url};
 use crate::types::{MobileError, MobileRemoteConfig, Result};
@@ -34,6 +34,8 @@ pub const QR_PREFIX: &str = "dbjoin1:";
 pub const INVITE_VERSION: u8 = 2;
 pub const INVITE_TTL_SECS: u64 = 300;
 pub const MAX_PAIR_VAULTS: usize = 64;
+/// Upper bound on raw `dbjoin1:` QR string length accepted before base64 decoding.
+pub const MAX_QR_PAYLOAD_BYTES: usize = 8 * 1024;
 const INVITE_GC_TTL_MS: u64 = 600_000;
 pub(super) const MAX_JOINER_EXCHANGE_SECS: u64 = 90;
 pub(super) const CLEANUP_BUDGET: Duration = Duration::from_secs(3);
@@ -42,7 +44,7 @@ pub(super) const JOIN_TAG: &[u8] = b"deadbolt/v2 qr pair join\0";
 pub(super) const WELCOME_TAG: &[u8] = b"deadbolt/v2 qr pair welcome\0";
 pub const MAX_OFFER_BYTES: u64 = 8 * 1024 * 1024;
 pub const MAX_JOIN_BYTES: u64 = 256 * 1024;
-pub const MAX_WELCOME_BYTES: u64 = 128 * 1024 * 1024;
+pub const MAX_WELCOME_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "kebab-case")]
@@ -154,8 +156,22 @@ impl QrInvite {
     }
 
     pub fn decode(raw: &str) -> Result<Self> {
-        let body = raw
-            .trim()
+        if raw.len() > MAX_QR_PAYLOAD_BYTES + 256 {
+            return Err(MobileError::InvalidInput {
+                message: format!(
+                    "pairing QR payload exceeds maximum length of {MAX_QR_PAYLOAD_BYTES} bytes"
+                ),
+            });
+        }
+        let trimmed = raw.trim();
+        if trimmed.len() > MAX_QR_PAYLOAD_BYTES {
+            return Err(MobileError::InvalidInput {
+                message: format!(
+                    "pairing QR payload exceeds maximum length of {MAX_QR_PAYLOAD_BYTES} bytes"
+                ),
+            });
+        }
+        let body = trimmed
             .strip_prefix(QR_PREFIX)
             .ok_or_else(|| MobileError::InvalidInput {
                 message: "not a Deadbolt pairing QR code (expected dbjoin1:...)".into(),
@@ -241,12 +257,88 @@ impl QrInvite {
     }
 }
 
+mod b64_vec_bytes {
+    use data_encoding::BASE64URL_NOPAD;
+    use serde::de::{Error as _, SeqAccess, Visitor};
+    use serde::{Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(
+        items: &[Vec<u8>],
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        serializer.collect_seq(items.iter().map(|b| BASE64URL_NOPAD.encode(b)))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Vec<Vec<u8>>, D::Error> {
+        struct SeqVisitor;
+        impl<'de> Visitor<'de> for SeqVisitor {
+            type Value = Vec<Vec<u8>>;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a sequence of base64url byte strings")
+            }
+            fn visit_seq<A: SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                let mut out = Vec::with_capacity(seq.size_hint().unwrap_or(0).min(1024));
+                while let Some(s) = seq.next_element::<std::borrow::Cow<'de, str>>()? {
+                    let bytes = BASE64URL_NOPAD
+                        .decode(s.as_bytes())
+                        .map_err(|_| A::Error::custom("invalid base64url byte field"))?;
+                    out.push(bytes);
+                }
+                Ok(out)
+            }
+        }
+        deserializer.deserialize_seq(SeqVisitor)
+    }
+}
+
+mod b64_opt_named_bytes {
+    use std::borrow::Cow;
+
+    use data_encoding::BASE64URL_NOPAD;
+    use serde::de::Error as _;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(
+        val: &Option<(String, Vec<u8>)>,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        match val {
+            Some((id, bytes)) => {
+                let encoded = BASE64URL_NOPAD.encode(bytes);
+                Some((id.as_str(), encoded.as_str())).serialize(serializer)
+            }
+            None => serializer.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Option<(String, Vec<u8>)>, D::Error> {
+        let opt: Option<(String, Cow<'de, str>)> = Option::deserialize(deserializer)?;
+        match opt {
+            Some((id, s)) => {
+                let bytes = BASE64URL_NOPAD
+                    .decode(s.as_bytes())
+                    .map_err(|_| D::Error::custom("invalid base64url base_pack bytes"))?;
+                Ok(Some((id, bytes)))
+            }
+            None => Ok(None),
+        }
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct VaultOffer {
     pub vault: String,
     pub vault_name: String,
     /// Signed `Member` frames from genesis so the joiner verifies inviter
     /// lineage back to this vault's `class = 0` recovery root BEFORE sending consent!
+    #[serde(with = "b64_vec_bytes")]
     pub member_frames: Vec<Vec<u8>>,
     pub has_remote: bool,
 }
@@ -367,11 +459,17 @@ impl PairJoin {
 pub struct VaultWelcome {
     pub vault: String,
     pub vault_name: String,
+    #[serde(with = "b64_vec_bytes")]
     pub member_frames: Vec<Vec<u8>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "b64_opt_named_bytes"
+    )]
     pub base_pack: Option<(String, Vec<u8>)>,
+    #[serde(with = "b64_vec_bytes")]
     pub tail_frames: Vec<Vec<u8>>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty", with = "b64_vec_bytes")]
     pub proofs: Vec<Vec<u8>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_config: Option<MobileRemoteConfig>,
@@ -449,25 +547,55 @@ pub(super) fn seal_envelope<T: Serialize>(
     Ok([nonce.as_slice(), &ct].concat())
 }
 
+pub(super) async fn get_capped_object(
+    store: &impl ObjStore,
+    path: &str,
+    cap: u64,
+    label: &'static str,
+) -> Result<Option<Vec<u8>>> {
+    // `ByteRange::new(0, cap)` is inclusive (`0..=cap`, up to `cap + 1` bytes),
+    // and we request `cap.saturating_add(1)` so any object exceeding `cap`
+    // returns `> cap` bytes and fails explicitly before AEAD verification.
+    let Some(bytes) = store
+        .get(path, Some(ByteRange::new(0, cap.saturating_add(1))))
+        .await
+        .map_err(remote_err)?
+    else {
+        return Ok(None);
+    };
+    if bytes.len() as u64 > cap {
+        return Err(MobileError::InvalidInput {
+            message: format!("{label} exceeds maximum size of {cap} bytes"),
+        });
+    }
+    Ok(Some(bytes))
+}
+
 fn open_envelope<T: serde::de::DeserializeOwned>(
     tag: &[u8],
     invite: &QrInvite,
-    sealed: &[u8],
+    mut sealed: Vec<u8>,
 ) -> Result<T> {
-    let (nonce, ct) = sealed
-        .split_at_checked(NONCE_LEN)
-        .ok_or_else(|| MobileError::Corrupt {
+    if sealed.len() < NONCE_LEN + TAG_LEN {
+        sealed.zeroize();
+        return Err(MobileError::Corrupt {
             message: "truncated pairing envelope".into(),
-        })?;
-    let nonce: &[u8; NONCE_LEN] = nonce.try_into().map_err(|_| MobileError::Corrupt {
-        message: "invalid pairing nonce".into(),
-    })?;
+        });
+    }
+    let Ok(nonce) = <[u8; NONCE_LEN]>::try_from(&sealed[..NONCE_LEN]) else {
+        sealed.zeroize();
+        return Err(MobileError::Corrupt {
+            message: "invalid pairing nonce".into(),
+        });
+    };
+    sealed.drain(..NONCE_LEN);
+    let mut padded = Zeroizing::new(sealed);
     let aad = envelope_aad(tag, invite);
-    let padded = Zeroizing::new(aead_open(&invite.key, nonce, &aad, ct).map_err(|_| {
+    aead_open_in_place(&invite.key, &nonce, &aad, &mut padded).map_err(|_| {
         MobileError::Forbidden {
             message: "pairing envelope failed authentication (wrong or tampered QR code)".into(),
         }
-    })?);
+    })?;
     let json = padme_unpad(&padded).map_err(|_| MobileError::Corrupt {
         message: "invalid pairing padding".into(),
     })?;
@@ -571,16 +699,40 @@ pub(super) fn verify_offer_lineage(
     Ok((inviter, verified))
 }
 
+enum OutboundEnvelope {
+    Offer,
+    Welcome,
+}
+
 async fn put_sealed_once<T: Serialize>(
     store: &impl ObjStore,
-    tag: &[u8],
-    path: &str,
+    kind: OutboundEnvelope,
     invite: &QrInvite,
     val: &T,
-    conflict_msg: &'static str,
 ) -> Result<()> {
+    let (tag, path, cap, label, conflict_msg) = match kind {
+        OutboundEnvelope::Offer => (
+            OFFER_TAG,
+            invite.offer_path(),
+            MAX_OFFER_BYTES,
+            "pairing offer",
+            "pairing offer id collided",
+        ),
+        OutboundEnvelope::Welcome => (
+            WELCOME_TAG,
+            invite.welcome_path(),
+            MAX_WELCOME_BYTES,
+            "pairing welcome",
+            "pairing welcome already written",
+        ),
+    };
     let sealed = seal_envelope(tag, invite, val)?;
-    match store.put(path, &sealed, true).await.map_err(remote_err)? {
+    if sealed.len() as u64 > cap {
+        return Err(MobileError::InvalidInput {
+            message: format!("{label} exceeds maximum size of {cap} bytes"),
+        });
+    }
+    match store.put(&path, &sealed, true).await.map_err(remote_err)? {
         PutOutcome::Created => Ok(()),
         PutOutcome::AlreadyExists => Err(MobileError::Conflict {
             message: conflict_msg.into(),
@@ -593,26 +745,16 @@ pub async fn publish_offer(
     invite: &QrInvite,
     offer: &PairOffer,
 ) -> Result<()> {
-    put_sealed_once(
-        store,
-        OFFER_TAG,
-        &invite.offer_path(),
-        invite,
-        offer,
-        "pairing offer id collided",
-    )
-    .await
+    put_sealed_once(store, OutboundEnvelope::Offer, invite, offer).await
 }
 
 pub async fn fetch_join(store: &impl ObjStore, invite: &QrInvite) -> Result<Option<PairJoin>> {
-    let Some(bytes) = store
-        .get(&invite.join_path(), Some(ByteRange::new(0, MAX_JOIN_BYTES)))
-        .await
-        .map_err(remote_err)?
+    let Some(bytes) =
+        get_capped_object(store, &invite.join_path(), MAX_JOIN_BYTES, "pairing join").await?
     else {
         return Ok(None);
     };
-    open_envelope(JOIN_TAG, invite, &bytes).map(Some)
+    open_envelope(JOIN_TAG, invite, bytes).map(Some)
 }
 
 pub async fn publish_welcome(
@@ -620,15 +762,7 @@ pub async fn publish_welcome(
     invite: &QrInvite,
     welcome: &PairWelcome,
 ) -> Result<()> {
-    put_sealed_once(
-        store,
-        WELCOME_TAG,
-        &invite.welcome_path(),
-        invite,
-        welcome,
-        "pairing welcome already written",
-    )
-    .await
+    put_sealed_once(store, OutboundEnvelope::Welcome, invite, welcome).await
 }
 
 pub async fn cleanup_invite(store: &impl ObjStore, invite: &QrInvite) {

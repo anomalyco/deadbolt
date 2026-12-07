@@ -5,7 +5,6 @@
 //! and human confirmation. Cancelling drops the socket immediately so the
 //! daemon tears down the 1-shot LAN listener or deletes remote `.o`/`.j` blobs.
 
-use std::convert::Infallible;
 use std::thread::JoinHandle;
 
 use deadbolt_client::{Launch, Paths};
@@ -47,6 +46,7 @@ pub struct Worker {
     inbox: Inbox<Progress>,
     cancel: Option<oneshot::Sender<()>>,
     thread: Option<JoinHandle<()>>,
+    current_seq: u64,
     busy: bool,
 }
 
@@ -65,6 +65,7 @@ impl Worker {
             inbox: Inbox::new(),
             cancel: None,
             thread: None,
+            current_seq: 0,
             busy: false,
         }
     }
@@ -83,7 +84,11 @@ impl Worker {
 
     pub(super) fn drain(&mut self) -> Vec<Progress> {
         let out = self.inbox.drain();
-        if out.iter().any(|p| matches!(p, Progress::Finished { .. })) {
+        let current = self.current_seq;
+        if out
+            .iter()
+            .any(|p| matches!(p, Progress::Finished { seq, .. } if *seq == current))
+        {
             self.busy = false;
         }
         out
@@ -99,6 +104,7 @@ impl Worker {
         }
         let (cancel_tx, cancel_rx) = oneshot::channel();
         self.cancel = Some(cancel_tx);
+        self.current_seq = seq;
         self.busy = true;
         let mode = self.mode.clone();
         let post = self.inbox.poster();
@@ -164,32 +170,25 @@ async fn run_pair(
         all: false,
         mode,
     };
-    let qr_encode_err = std::cell::RefCell::new(None::<String>);
 
     let converse_fut = deadbolt_client::converse(paths, command, |event| {
         let post = post.clone();
-        if let Event::QrReady(ref ready) = event
-            && let Err(err) = QrMatrix::encode(ready.uri.expose())
-        {
-            *qr_encode_err.borrow_mut() = Some(err);
-        }
         async move {
             match event {
                 Event::QrReady(ready) => {
-                    if let Ok(qr) = QrMatrix::encode(ready.uri.expose()) {
-                        let now = crate::activity::now();
-                        let ttl_secs = ready.expires_unix.saturating_sub(now).clamp(1, 3600) as u32;
-                        post.send(Progress::Ready {
-                            seq,
-                            qr,
-                            fingerprint: ready.fingerprint,
-                            transport_label: ready.transport_label,
-                            listen_hint: ready.listen_hint,
-                            vaults: ready.vaults,
-                            ttl_secs,
-                        });
-                    }
-                    Ok::<_, Infallible>(None)
+                    let qr = QrMatrix::encode(ready.uri.expose())?;
+                    let now = crate::activity::now();
+                    let ttl_secs = ready.expires_unix.saturating_sub(now).clamp(1, 3600) as u32;
+                    post.send(Progress::Ready {
+                        seq,
+                        qr,
+                        fingerprint: ready.fingerprint,
+                        transport_label: ready.transport_label,
+                        listen_hint: ready.listen_hint,
+                        vaults: ready.vaults,
+                        ttl_secs,
+                    });
+                    Ok::<_, String>(None)
                 }
                 Event::QrConfirm(confirm) => {
                     let device_id = confirm.device_id;
@@ -220,12 +219,7 @@ async fn run_pair(
     let reply = tokio::select! {
         biased;
         _ = &mut cancelled => return Err(cancel_err()),
-        res = converse_fut => {
-            if let Some(err) = qr_encode_err.into_inner() {
-                return Err(Failure::new(err));
-            }
-            res?
-        }
+        res = converse_fut => res?,
     };
 
     match reply {

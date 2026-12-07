@@ -16,6 +16,8 @@ pub mod clipboard;
 pub mod code;
 pub mod fs;
 #[cfg(unix)]
+pub mod ifaddrs;
+#[cfg(unix)]
 pub mod mem;
 #[cfg(unix)]
 pub mod net;

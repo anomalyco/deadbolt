@@ -11,13 +11,13 @@ use deadbolt_core::v2::{
 };
 use deadbolt_core::{DeviceId, PackSite, Vault, VaultId, valid_name};
 use deadbolt_engine::Engine;
-use deadbolt_remote::{ByteRange, ObjStore, PutOutcome, SyncAnchor};
+use deadbolt_remote::{ObjStore, PutOutcome, SyncAnchor};
 
 use super::{
-    INVITE_VERSION, JOIN_TAG, MAX_JOINER_EXCHANGE_SECS, MAX_OFFER_BYTES, MAX_WELCOME_BYTES,
-    OFFER_TAG, PairJoin, PairOffer, PairTransport, PairWelcome, QrInvite, VaultJoinConsent,
-    VaultWelcome, VerifiedVaultOffer, WELCOME_TAG, open_envelope, seal_envelope,
-    verify_offer_lineage,
+    INVITE_VERSION, JOIN_TAG, MAX_JOIN_BYTES, MAX_JOINER_EXCHANGE_SECS, MAX_OFFER_BYTES,
+    MAX_WELCOME_BYTES, OFFER_TAG, PairJoin, PairOffer, PairTransport, PairWelcome, QrInvite,
+    VaultJoinConsent, VaultWelcome, VerifiedVaultOffer, WELCOME_TAG, get_capped_object,
+    open_envelope, seal_envelope, verify_offer_lineage,
 };
 use crate::remote::{RemoteBackend, SavedRemote, remote_err, run_async, save_anchor, save_saved};
 use crate::store::open_sealed_pack;
@@ -176,15 +176,15 @@ async fn fetch_verified_offer(
     deadline: Instant,
 ) -> Result<(PairOffer, DeviceId, Vec<VerifiedVaultOffer>)> {
     invite.check_live(live_now(started, base_now_unix))?;
-    let bytes = within_deadline(deadline, async {
-        store
-            .get(
-                &invite.offer_path(),
-                Some(ByteRange::new(0, MAX_OFFER_BYTES)),
-            )
-            .await
-            .map_err(remote_err)
-    })
+    let bytes = within_deadline(
+        deadline,
+        get_capped_object(
+            store,
+            &invite.offer_path(),
+            MAX_OFFER_BYTES,
+            "pairing offer",
+        ),
+    )
     .await?
     .ok_or_else(|| MobileError::NotFound {
         message: "pairing invite not found or already completed".into(),
@@ -196,7 +196,7 @@ async fn fetch_verified_offer(
         });
     }
     invite.check_live(now_after)?;
-    let offer: PairOffer = open_envelope(OFFER_TAG, invite, &bytes)?;
+    let offer: PairOffer = open_envelope(OFFER_TAG, invite, bytes)?;
     let (inviter, verified) = verify_offer_lineage(invite, &offer, now_after)?;
     Ok((offer, inviter, verified))
 }
@@ -232,7 +232,7 @@ pub async fn inspect_invite(
         vaults,
         inviter_device: inviter.to_string(),
         inviter_name: if inviter_name.is_empty() {
-            inviter.to_string()[..8].to_string()
+            inviter.to_string().chars().take(8).collect()
         } else {
             inviter_name
         },
@@ -311,6 +311,11 @@ pub(crate) async fn prepare_accept_invite(
         vault_consents,
     };
     let sealed_join = seal_envelope(JOIN_TAG, &invite, &join)?;
+    if sealed_join.len() as u64 > MAX_JOIN_BYTES {
+        return Err(MobileError::InvalidInput {
+            message: format!("pairing join exceeds maximum size of {MAX_JOIN_BYTES} bytes"),
+        });
+    }
 
     cleanup.put_started.store(true, Ordering::SeqCst);
     let outcome: Result<PreparedMultiJoin> = async {
@@ -443,15 +448,15 @@ async fn verify_welcome_after_join(
             deadline,
             "timed out waiting for inviter welcome",
         )?;
-        if let Some(bytes) = within_deadline(deadline, async {
-            store
-                .get(
-                    &invite.welcome_path(),
-                    Some(ByteRange::new(0, MAX_WELCOME_BYTES)),
-                )
-                .await
-                .map_err(remote_err)
-        })
+        if let Some(bytes) = within_deadline(
+            deadline,
+            get_capped_object(
+                store,
+                &invite.welcome_path(),
+                MAX_WELCOME_BYTES,
+                "pairing welcome",
+            ),
+        )
         .await?
         {
             break bytes;
@@ -473,7 +478,7 @@ async fn verify_welcome_after_join(
         "pairing invite expired before welcome could be verified",
     )?;
 
-    let welcome: PairWelcome = open_envelope(WELCOME_TAG, invite, &welcome_bytes)?;
+    let welcome: PairWelcome = open_envelope(WELCOME_TAG, invite, welcome_bytes)?;
     if welcome.v != INVITE_VERSION || welcome.inviter != inviter.to_string() {
         return Err(MobileError::Forbidden {
             message: "welcome envelope does not match expected inviter or version".into(),
@@ -686,20 +691,12 @@ fn verify_single_vault_welcome(
         None => None,
     };
 
-    if verified_base.is_none()
-        && vault.checkpoints().any(|(f, p)| {
-            if vault.is_disputed(&f.id) {
-                return false;
-            }
-            let fr: std::collections::BTreeMap<DeviceId, (u64, FrameId)> =
-                p.frontier.iter().map(|&(d, s, id)| (d, (s, id))).collect();
-            !vault.holds_frontier(&fr)
-        })
-    {
-        return Err(MobileError::Forbidden {
-            message: "welcome omitted checkpoint base pack for compacted history".into(),
-        });
-    }
+    verify_checkpoint_frontier_completeness(
+        &vault,
+        verified_base
+            .as_ref()
+            .map(|(pack, _, _)| &pack.meta.frontier),
+    )?;
 
     if let Some(cfg) = &vw.remote_config {
         RemoteBackend::open(cfg)?;
@@ -712,4 +709,70 @@ fn verify_single_vault_welcome(
         verified_base,
         remote_cfg: vw.remote_config.clone(),
     })
+}
+
+fn verify_checkpoint_frontier_completeness(
+    vault: &Vault,
+    base_frontier: Option<&std::collections::BTreeMap<DeviceId, (u64, FrameId)>>,
+) -> Result<()> {
+    let mut held_data: HashMap<(DeviceId, u64), HashSet<FrameId>> = HashMap::new();
+    let mut total_data_frames: u64 = 0;
+    for frame in vault.frames() {
+        let h = frame.header();
+        if h.kind.log_kind() == LogKind::Data {
+            total_data_frames = total_data_frames.saturating_add(1);
+            held_data
+                .entry((h.author, h.seq))
+                .or_default()
+                .insert(frame.id());
+        }
+    }
+
+    for (f, p) in vault.checkpoints() {
+        if vault.is_disputed(&f.id) {
+            continue;
+        }
+        for &(author, seq, expected_id) in &p.frontier {
+            let start_seq = match base_frontier.and_then(|bf| bf.get(&author)) {
+                Some(&(base_seq, base_id)) => {
+                    if seq < base_seq {
+                        continue;
+                    }
+                    if seq == base_seq {
+                        if expected_id != base_id {
+                            return Err(MobileError::Forbidden {
+                                message:
+                                    "welcome checkpoint frontier conflicts with installed base pack"
+                                        .into(),
+                            });
+                        }
+                        continue;
+                    }
+                    base_seq + 1
+                }
+                None => 0,
+            };
+            let span = (seq - start_seq).saturating_add(1);
+            if span > total_data_frames {
+                return Err(MobileError::Forbidden {
+                    message: "welcome omitted frames required by an undisputed checkpoint".into(),
+                });
+            }
+            for s in start_seq..=seq {
+                let Some(ids) = held_data.get(&(author, s)) else {
+                    return Err(MobileError::Forbidden {
+                        message: "welcome omitted frames required by an undisputed checkpoint"
+                            .into(),
+                    });
+                };
+                if s == seq && !ids.contains(&expected_id) {
+                    return Err(MobileError::Forbidden {
+                        message: "welcome tail frame does not match undisputed checkpoint frontier"
+                            .into(),
+                    });
+                }
+            }
+        }
+    }
+    Ok(())
 }

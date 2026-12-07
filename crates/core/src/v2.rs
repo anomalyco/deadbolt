@@ -44,10 +44,10 @@ pub use codec::{
 pub use crypto::{
     BACK_LINK_LEN, CryptoError, DeviceKeys, EpochId, EpochKey, FrameId, KemPublic, KemSecret,
     NONCE_LEN, NetPublic, NetSecret, PADME_FLOOR, RecoverySecret, SUITE_X25519_WRAP,
-    SUITE_XWING_RESERVED, TAG_LEN, WRAP_LEN, aead_open, aead_seal, derive_frame_id,
-    derive_vault_id, open_back_link, padme_pad, padme_padded_len, padme_unpad, seal_back_link,
-    sign, unwrap_epoch_key, verify_net, verify_recovery_wrap, verify_strict, wrap_epoch_key,
-    wrap_info, wrap_recovery_epoch_key,
+    SUITE_XWING_RESERVED, TAG_LEN, WRAP_LEN, aead_open, aead_open_in_place, aead_seal,
+    derive_frame_id, derive_vault_id, open_back_link, padme_pad, padme_padded_len, padme_unpad,
+    seal_back_link, sign, unwrap_epoch_key, verify_net, verify_recovery_wrap, verify_strict,
+    wrap_epoch_key, wrap_info, wrap_recovery_epoch_key,
 };
 pub use data::{
     DataBody, DataFrame, DataOp, DataPayload, FieldValue, MAX_FIELD_VALUE_LEN, MAX_LABEL_LEN,

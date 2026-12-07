@@ -38,7 +38,7 @@ pub const VIEWER_BUNDLE_TTL_SECS: u64 = 30 * 86_400;
 
 pub(crate) const POLL_PASS_BUDGET: Duration = Duration::from_secs(15);
 pub(crate) const DECIDE_PASS_BUDGET: Duration = Duration::from_secs(20);
-const DEFAULT_PAIR_PASS_BUDGET_MS: u64 = 60_000;
+const DEFAULT_PAIR_PASS_BUDGET_MS: u64 = 95_000;
 
 #[cfg(test)]
 thread_local! {
@@ -540,6 +540,7 @@ impl MobileSession {
         qr_payload: String,
         now_unix: u64,
     ) -> Result<MobilePairPreview> {
+        let qr_payload = Zeroizing::new(qr_payload);
         let now = resolve_now(now_unix);
         let (held_vaults, g) = {
             let (s, g) = self.lock_gen()?;
@@ -571,6 +572,7 @@ impl MobileSession {
         selected_vault_ids: Vec<String>,
         now_unix: u64,
     ) -> Result<Vec<MobileVaultInfo>> {
+        let qr_payload = Zeroizing::new(qr_payload);
         let now = resolve_now(now_unix);
         if selected_vault_ids.is_empty() || selected_vault_ids.len() > pair::MAX_PAIR_VAULTS {
             return Err(MobileError::InvalidInput {

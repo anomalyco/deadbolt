@@ -95,9 +95,19 @@ fn transport_detail(err: &dyn std::error::Error) -> String {
     }
 }
 
-/// Strips control characters, `http(s)://…` URLs, query strings (`?a=b`), and
-/// credential/header tokens from one error segment.
+/// Strips control characters, `http(s)://…` URLs, query strings (`?a=b`),
+/// `user:pass@host` proxy tokens, and credential/cookie/SigV4 header tokens
+/// from one error segment.
 fn sanitize_error_segment(raw: &str) -> String {
+    const HEADER_PREFIXES: &[&str] = &[
+        "authorization:",
+        "proxy-authorization:",
+        "cookie:",
+        "set-cookie:",
+        "x-amz-security-token:",
+        "x-amz-credential:",
+        "x-amz-signature:",
+    ];
     let single_line: String = raw
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
@@ -105,29 +115,74 @@ fn sanitize_error_segment(raw: &str) -> String {
     let mut kept = Vec::new();
     let mut skip_next_secret = false;
     for tok in single_line.split_whitespace() {
-        let clean = tok.trim_matches(|c: char| matches!(c, '"' | '\'' | '<' | '>'));
+        let trailing_semi = tok.ends_with(';');
+        let clean = tok.trim_matches(|c: char| {
+            matches!(
+                c,
+                '"' | '\'' | '<' | '>' | '(' | ')' | '[' | ']' | ',' | ';'
+            )
+        });
         let lower = clean.to_ascii_lowercase();
+
+        if let Some(after) = HEADER_PREFIXES
+            .iter()
+            .find_map(|pfx| lower.strip_prefix(pfx))
+        {
+            skip_next_secret = after.is_empty()
+                || trailing_semi
+                || matches!(after, "bearer" | "basic" | "digest" | "aws4-hmac-sha256");
+            continue;
+        }
         if matches!(
-            lower.trim_end_matches(':'),
-            "authorization" | "proxy-authorization" | "bearer" | "basic"
+            lower.as_str(),
+            "authorization"
+                | "proxy-authorization"
+                | "cookie"
+                | "set-cookie"
+                | "x-amz-security-token"
+                | "x-amz-credential"
+                | "x-amz-signature"
+                | "bearer"
+                | "basic"
+                | "aws4-hmac-sha256"
+                | "digest"
         ) {
-            if lower.ends_with(':') || matches!(lower.as_str(), "bearer" | "basic") {
+            if matches!(
+                lower.as_str(),
+                "authorization"
+                    | "proxy-authorization"
+                    | "bearer"
+                    | "basic"
+                    | "aws4-hmac-sha256"
+                    | "digest"
+            ) {
                 skip_next_secret = true;
             }
             continue;
         }
-        if skip_next_secret {
-            skip_next_secret = false;
-            continue;
-        }
+        let has_user_pass_host = clean
+            .split_once('@')
+            .is_some_and(|(userinfo, host)| !host.is_empty() && userinfo.contains(':'));
         if lower.starts_with("http://")
             || lower.starts_with("https://")
             || (clean.contains("://") && clean.contains('/'))
             || (clean.contains('?') && clean.contains('='))
+            || has_user_pass_host
             || lower.contains("x-amz-signature")
             || lower.contains("x-amz-credential")
             || lower.contains("x-amz-security-token")
+            || lower.contains("credential=")
+            || lower.contains("signature=")
+            || lower.contains("signedheaders=")
+            || lower.contains("token=")
+            || lower.contains("password=")
+            || lower.contains("secret=")
         {
+            skip_next_secret = trailing_semi;
+            continue;
+        }
+        if skip_next_secret {
+            skip_next_secret = trailing_semi;
             continue;
         }
         kept.push(tok);
@@ -448,5 +503,38 @@ mod tests {
         assert!(!detail.contains(&addr.port().to_string()));
         assert!(!detail.contains("secret-vault"));
         assert!(!detail.contains("tok=abc"));
+    }
+
+    #[test]
+    fn sanitize_error_segment_strips_sigv4_amz_headers_cookies_nospace_auth_and_proxy_creds() {
+        let cases = [
+            (
+                "request failed Authorization: AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20261206/us-east-1/s3/aws4_request, SignedHeaders=host;x-amz-date, Signature=fe5f80f77d5fa3beca038a248ff027d0445342fe2855ddc963176630326f1024 broken pipe",
+                "request failed broken pipe",
+            ),
+            (
+                "header X-Amz-Security-Token: FwoGZXIvYXdzEBYaD... X-Amz-Credential: AKIA123 X-Amz-Signature: deadbeef999 rejected",
+                "header rejected",
+            ),
+            (
+                "upstream Authorization:Bearer tok-no-space Proxy-Authorization:Basic dXNlcjpwYXNz denied",
+                "upstream denied",
+            ),
+            (
+                "session Cookie: token=secret123; csrf=tok456 Set-Cookie: auth=xyz789; HttpOnly expired",
+                "session expired",
+            ),
+            (
+                "header Authorization secret-api-key-999 Proxy-Authorization proxy-tok-888 rejected",
+                "header rejected",
+            ),
+            (
+                "proxy connect proxyuser:proxypass123@corp-proxy.example.internal:8080 timed out",
+                "proxy connect timed out",
+            ),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(sanitize_error_segment(input), expected, "input: {input}");
+        }
     }
 }
