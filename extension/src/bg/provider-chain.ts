@@ -94,6 +94,8 @@ export class ProviderChain {
   submitIdentifier?: (target: FrameTarget, username: string, form: number, signal?: AbortSignal) => Promise<boolean>
   /** Cancels any ordinary AuthFlow in this tab when a provider chain starts. */
   onStart?: (tabId: number) => void
+  /** Notifies when a tab gains or loses an active (or starting) provider chain, to arm content-script gesture stops. */
+  onActive?: (tabId: number, on: boolean) => void
   /** Records a local on-device use once a provider chain engages (so cookie-only sign-ins update frecency). */
   onUsed?: (origin: string, ref: string, provider?: Provider) => void
   /** Drops cached login lists for `origin` after a direct provider fill updates daemon frecency. */
@@ -163,9 +165,12 @@ export class ProviderChain {
     if (s.popup !== undefined) this.linked.end(s.popup)
     // Linked only after a sign-in that went through the provider and came back home from it.
     if (how.kind === "signed-in" && s.link && s.returnedHome) void this.link(s, s.link).catch(() => {})
-    for (const tab of new Set([s.home.tabId, s.tab])) void topTarget(tab).then(({ target }) => {
-      if (target && this.allowed(s, target.origin)) void sendToFrame(target, { type: "db:provider-status", session: s.id, label, done: true })
-    })
+    for (const tab of new Set([s.home.tabId, s.tab])) {
+      this.onActive?.(tab, false)
+      void topTarget(tab).then(({ target }) => {
+        if (target && this.allowed(s, target.origin)) void sendToFrame(target, { type: "db:provider-status", session: s.id, label, done: true })
+      })
+    }
   }
 
   /**
@@ -189,8 +194,12 @@ export class ProviderChain {
     // A provider account never signs in to a site of the provider's own (gist.github.com, sites.google.com): those pages are the provider's.
     const ownSite = unlinked && !!p && ownsProviderSite(p, site)
     if (!p?.hosts.length || !username || !site || target.frameId !== 0 || !saved || ownSite ||
-        this.host.status.state !== "ready" || !(await signInEnabled())) return { ok: true }
-    if (generation !== this.generations.get(target.tabId) || this.host.status.state !== "ready") return { ok: true }
+        this.host.status.state !== "ready") return { ok: true }
+    this.onActive?.(target.tabId, true)
+    if (!(await signInEnabled()) || generation !== this.generations.get(target.tabId) || this.host.status.state !== "ready") {
+      if (!this.active(target.tabId)) this.onActive?.(target.tabId, false)
+      return { ok: true }
+    }
     const s: Chain = { id: crypto.randomUUID(), home: target, site, origins: new Set([target.origin]), tab: target.tabId, provider: p, username,
       phase: "entry", until: Date.now() + PROVIDER_CHAIN_TTL_MS, actions: 0, providerActions: 0, hops: 0, busy: false, again: false,
       used: new Set(), filled: new Set(), stop: new AbortController(), ...(unlinked ? { ref: account.ref, link: account.ref } : {}) }
@@ -378,6 +387,7 @@ export class ProviderChain {
     s.popup = d.tabId
     s.tab = d.tabId
     s.phase = "provider"
+    this.onActive?.(d.tabId, true)
     this.linked.opened(d.sourceTabId, d.tabId)
     // The first committed document may have arrived while provenance was checked.
     const current = await topTarget(d.tabId)
@@ -385,7 +395,7 @@ export class ProviderChain {
     if (current.target && current.url && this.hop(s, current.url, true)) return
     if (current.target && (!isProviderPage(s.provider, current.target.origin) || !current.url || !this.step(s, current.url.href))) return this.end(s)
     s.documentId = current.target?.documentId
-    s.lastProviderUrl = current.url?.href
+    s.lastProviderUrl = current.target ? current.url?.href : undefined
     // A content-script scan / DOMContentLoaded drives the first action, not an about:blank popup.
   }
 
@@ -416,10 +426,11 @@ export class ProviderChain {
       if (s.phase === "return") return this.end(s)
       // On an unlinked chain, opaque follow-up steps (returnsTo === "none") are permitted only
       // within the verified provider flow: same-document SPA transitions (e.g. pushState to
-      // challenge/pwd?TL=...), or non-popup form submissions / redirects (never a cross-document
-      // popup navigation that an opener could drive via w.location).
+      // challenge/pwd?TL=...), or non-popup form submissions / server redirects without
+      // client_redirect (never a script-driven client_redirect or cross-document popup navigation).
       const sameDoc = !!d.documentId && d.documentId === s.documentId
-      const allowOpaque = s.phase === "provider" && (sameDoc || (d.tabId !== s.popup && (d.transitionType === "form_submit" || redirect)))
+      const serverRedirect = !!d.transitionQualifiers?.includes("server_redirect") && !d.transitionQualifiers?.includes("client_redirect")
+      const allowOpaque = s.phase === "provider" && (sameDoc || (d.tabId !== s.popup && (d.transitionType === "form_submit" || serverRedirect)))
       // Off the provider's sign-in pages, or sending the person anywhere but home: stop, untouched.
       if (!this.step(s, d.url, allowOpaque)) return this.end(s)
       s.phase = "provider"

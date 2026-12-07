@@ -1555,4 +1555,25 @@ describe("sign in with a provider", () => {
     host.setStatus({ state: "locked" })
     expect(withs.accountFor(2, "https://accounts.google.com")).toBeUndefined()
   })
+
+  test("navigating a subframe closes its open top-frame login menu", async () => {
+    fake.frames["1:0"] = { url: "https://www.example.com/login", documentId: "top-doc", parentFrameId: -1 }
+    fake.frames["1:3"] = { url: "https://auth.example.com/embed", documentId: "sub-doc", parentFrameId: 0 }
+    const box = { left: 10, top: 20, right: 210, bottom: 50 }
+    fake.answer = (m) => {
+      if (m.type === "db:frame-child") return { boxes: [box] }
+      if (m.type === "db:frame-announce") return true
+      return true
+    }
+    const sub = pageSender({ frameId: 3, url: "https://auth.example.com/embed", origin: "https://auth.example.com", documentId: "sub-doc" })
+    const reply = await autofill.query(sub, ["email", "password"], "email", 1, true, undefined, false, "login", undefined, undefined, box)
+    expect(reply.rows).toBeGreaterThan(0)
+    const opened = delivered("db:open-at").at(-1)
+    const token = opened?.message.token as string
+    expect(token).toBeTruthy()
+    const before = fake.delivered.length
+    await autofill.navigated({ tabId: 1, frameId: 3, url: "https://auth.example.com/other" })
+    await new Promise((r) => setTimeout(r, 0))
+    expect(fake.delivered.slice(before).some((d) => d.message.type === "db:close-menu" && d.message.token === token && (d.options as { documentId: string }).documentId === "top-doc")).toBe(true)
+  })
 })

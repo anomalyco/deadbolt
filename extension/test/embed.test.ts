@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test"
-import { Announcements } from "../src/content/embed"
+import { Announcements, initFrameChecks } from "../src/content/embed"
 import { placeBoxes, throughFrame } from "../src/content/fill"
+import type { PageState } from "../src/content/inline"
+import { installChrome } from "./chrome"
 
 describe("Announcements", () => {
   test("names the window that announced the nonce, once", async () => {
@@ -104,5 +106,68 @@ describe("throughFrame", () => {
     const el = frame()
     document.elementFromPoint = () => document.body
     expect(throughFrame(el, [field])).toBeNull()
+  })
+})
+
+describe("db:frame-child TOCTOU re-measurement", () => {
+  test("recomputes throughFrame synchronously after visibleNow resolves true", async () => {
+    const g = globalThis as unknown as { chrome?: unknown; IntersectionObserver?: unknown }
+    const prevChrome = g.chrome
+    const prevIO = g.IntersectionObserver
+    const prevHit = document.elementFromPoint
+    const prevAll = document.elementsFromPoint
+    const prevUrl = location.href
+    ;(window as unknown as { happyDOM?: { setURL(u: string): void } }).happyDOM?.setURL("https://www.example.com/")
+    const fake = installChrome()
+    let left = 100
+    let fireIO: (() => void) | undefined
+    g.IntersectionObserver = class {
+      constructor(private cb: (entries: Array<{ isIntersecting: boolean; intersectionRatio: number; isVisible: boolean; target: Element }>) => void) {}
+      observe(target: Element) {
+        fireIO = () => this.cb([{ isIntersecting: true, intersectionRatio: 1, isVisible: true, target }])
+      }
+      disconnect() {}
+    }
+    const iframe = document.createElement("frame")
+    const fakeWin = {}
+    Object.defineProperty(iframe, "contentWindow", { value: fakeWin, configurable: true })
+    iframe.getBoundingClientRect = () => ({ left, top: 50, width: 300, height: 200, right: left + 300, bottom: 250, x: left, y: 50, toJSON() {} }) as DOMRect
+    Object.defineProperty(iframe, "offsetWidth", { value: 300, configurable: true })
+    Object.defineProperty(iframe, "offsetHeight", { value: 200, configurable: true })
+    document.body.replaceChildren(iframe)
+    document.elementFromPoint = () => iframe
+    document.elementsFromPoint = () => [iframe]
+    const state: PageState = { targets: () => [], form: () => 0, kind: () => null, rescan() {}, formFields: () => [], formsForm: () => 0 }
+    initFrameChecks(state)
+    const ask = (nonce: string) =>
+      new Promise<unknown>((resolve) => {
+        const msg = { type: "db:frame-child", nonce, boxes: [{ left: 10, top: 20, right: 210, bottom: 50 }], track: true, unsandboxed: true }
+        for (const l of fake.listeners) l(msg, {} as chrome.runtime.MessageSender, resolve)
+        window.dispatchEvent(new MessageEvent("message", { data: { type: "db:frame-here", nonce }, source: fakeWin as Window }))
+      })
+    try {
+      // Frame shifts while IOv2 is pending: returns the post-await box, not the stale pre-await one.
+      const p1 = ask("nonce-move")
+      await new Promise((r) => setTimeout(r, 0))
+      left = 240
+      fireIO!()
+      expect(await p1).toEqual({ boxes: [{ left: 250, top: 70, right: 450, bottom: 100 }] })
+
+      // Frame becomes sandboxed while IOv2 is pending: fails closed to null.
+      const p2 = ask("nonce-sandbox")
+      await new Promise((r) => setTimeout(r, 0))
+      iframe.setAttribute("sandbox", "allow-scripts")
+      fireIO!()
+      expect(await p2).toBeNull()
+    } finally {
+      document.body.replaceChildren()
+      document.elementFromPoint = prevHit
+      document.elementsFromPoint = prevAll
+      ;(window as unknown as { happyDOM?: { setURL(u: string): void } }).happyDOM?.setURL(prevUrl)
+      if (prevChrome === undefined) delete g.chrome
+      else g.chrome = prevChrome
+      if (prevIO === undefined) delete g.IntersectionObserver
+      else g.IntersectionObserver = prevIO
+    }
   })
 })

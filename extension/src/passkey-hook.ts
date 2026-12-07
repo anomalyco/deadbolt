@@ -33,7 +33,7 @@ const lent = new Set<() => void>()
 window.addEventListener(
   "message",
   function accept(event) {
-    if (port || event.source !== window || event.data?.deadbolt !== "passkey-port" || !event.ports?.[0]) return
+    if (!event.isTrusted || port || event.source !== window || event.data?.deadbolt !== "passkey-port" || !event.ports?.[0]) return
     event.stopImmediatePropagation()
     window.removeEventListener("message", accept, true)
     port = event.ports[0]

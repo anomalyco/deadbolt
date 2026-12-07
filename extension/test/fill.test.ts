@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, test } from "bun:test"
-import { fillable, filledByDeadbolt, fillFields, hiddenByStyle, ownValue, renderedParent, setInputValue, trackUserInput, visibleBox } from "../src/content/fill"
+import { fillable, filledByDeadbolt, fillFields, hiddenByStyle, obscuringFilter, ownValue, paintedOver, renderedParent, setInputValue, trackUserInput, visibleBox } from "../src/content/fill"
 import { ownerOf, type Field } from "../src/content/detect"
 import { tag as digest } from "../src/content/tag"
 import { scanForms } from "../src/content/forms"
@@ -772,5 +772,107 @@ describe("what was submitted, for a save", () => {
     document.body.innerHTML = `<input id="b" placeholder="MM/DD/YYYY">`
     type("b", "07/04/1990")
     expect(readBirthday(document.getElementById("b") as HTMLInputElement)).toBe("1990-07-04")
+  })
+
+  test("composite fields are marked typed only when every companion element is typed or Deadbolt-filled, and hidden unverified companions are dropped", async () => {
+    // Hidden companion cc-exp-year planted by the page: typing cc-exp-month must NOT classify expiry as typed or keep it.
+    document.body.innerHTML = `<form>
+      <input id="m" autocomplete="cc-exp-month"><input id="y" autocomplete="cc-exp-year">
+      <input id="fn" autocomplete="cc-given-name"><input id="ln" autocomplete="cc-family-name">
+    </form>`
+    type("m", "05")
+    ;(document.getElementById("y") as HTMLInputElement).value = "2029"
+    type("fn", "Ada")
+    ;(document.getElementById("ln") as HTMLInputElement).value = "Planted"
+    const got = await readSubmitted(scanForms())
+    expect(got.card?.expiry).toBeUndefined()
+    expect(got.card?.cardholder).toBeUndefined()
+    expect(got.typed ?? []).not.toContain("expiry")
+    expect(got.typed ?? []).not.toContain("cardholder")
+
+    // Visible companion planted by the page: kept in values, NOT marked typed.
+    const rectOf = (left: number, top: number) => ({ left, top, width: 80, height: 24, right: left + 80, bottom: top + 24, x: left, y: top, toJSON() {} }) as DOMRect
+    const mEl = document.getElementById("m") as HTMLInputElement
+    const yEl = document.getElementById("y") as HTMLInputElement
+    mEl.getBoundingClientRect = () => rectOf(10, 10)
+    yEl.getBoundingClientRect = () => rectOf(100, 10)
+    const prevHit = document.elementFromPoint
+    const prevAll = document.elementsFromPoint
+    document.elementFromPoint = (x: number) => (x < 95 ? mEl : yEl)
+    document.elementsFromPoint = (x: number) => (x < 95 ? [mEl] : [yEl])
+    try {
+      const visibleGot = await readSubmitted(scanForms())
+      expect(visibleGot.card?.expiry).toBe("2029-05")
+      expect(visibleGot.typed).not.toContain("expiry")
+
+      // Deadbolt filled cc-exp-year and user typed cc-exp-month: composite IS typed.
+      await fillForm(scanForms().filter((f) => f.role === "cc-exp-year"), { expiry: "2030-08" }, () => true)
+      const mixed = await readSubmitted(scanForms())
+      expect(mixed.card?.expiry).toBe("2030-05")
+      expect(mixed.typed).toContain("expiry")
+    } finally {
+      document.elementFromPoint = prevHit
+      document.elementsFromPoint = prevAll
+    }
+  })
+
+  test("readSubmitted snapshots control values synchronously before awaiting provenance checks", async () => {
+    document.body.innerHTML = `<form><input id="n" autocomplete="cc-name"><input id="e" autocomplete="cc-exp"></form>`
+    type("n", "Ada Lovelace")
+    type("e", "08/29")
+    const fields = scanForms()
+    const pending = readSubmitted(fields)
+    // Mutate immediately in the same turn, after readSubmitted started.
+    ;(document.getElementById("n") as HTMLInputElement).value = "Tampered"
+    ;(document.getElementById("e") as HTMLInputElement).value = "01/99"
+    const got = await pending
+    expect(got.card).toEqual({ cardholder: "Ada Lovelace", expiry: "2029-08" })
+    expect(got.typed?.sort()).toEqual(["cardholder", "expiry"])
+  })
+
+  test("honorific-suffix and cc-additional-name autocomplete tokens are not aliased to wrong roles", () => {
+    document.body.innerHTML = `<form>
+      <input id="suf" autocomplete="honorific-suffix">
+      <input id="ccm" autocomplete="cc-additional-name">
+    </form>`
+    const roles = scanForms().map((f) => [f.el.id, f.role])
+    expect(roles).toEqual([])
+  })
+})
+
+describe("stacked filter and wide wrapper shadow hardening", () => {
+  test("obscuringFilter accumulates blur sums and multiplicative brightness/contrast products", () => {
+    expect(obscuringFilter("blur(0.8px)")).toBe(false)
+    expect(obscuringFilter("blur(0.8px) blur(0.8px)")).toBe(true)
+    expect(obscuringFilter("brightness(0.4)")).toBe(false)
+    expect(obscuringFilter("brightness(0.4) brightness(0.4)")).toBe(true)
+    expect(obscuringFilter("brightness(0.4) brightness(0.4) brightness(5)")).toBe(true)
+    expect(obscuringFilter("brightness(3) brightness(3)")).toBe(true)
+    expect(obscuringFilter("contrast(0.4)")).toBe(false)
+    expect(obscuringFilter("contrast(0.4) contrast(0.4)")).toBe(true)
+    expect(obscuringFilter("contrast(3) contrast(3)")).toBe(true)
+    expect(obscuringFilter("invert(1) hue-rotate(180deg)")).toBe(false)
+  })
+
+  test("overflowPaintAt detects text-shadow and drop-shadow painted inside a wide transparent wrapper", () => {
+    document.body.innerHTML = `<input id="pw" type="password"><div id="wrap" style="pointer-events:none;background-color:rgba(0, 0, 0, 0)"><span>hi</span></div>`
+    const pw = document.getElementById("pw") as HTMLInputElement
+    const wrap = document.getElementById("wrap") as HTMLDivElement
+    const rect = (l: number, t: number, w: number, h: number) => ({ left: l, top: t, width: w, height: h, right: l + w, bottom: t + h, x: l, y: t, toJSON() {} }) as DOMRect
+    pw.getBoundingClientRect = () => rect(200, 200, 200, 32)
+    wrap.getBoundingClientRect = () => rect(0, 0, 800, 600)
+    const prevAll = document.elementsFromPoint
+    document.elementsFromPoint = () => [wrap, pw]
+    try {
+      expect(paintedOver(pw, document, 300, 216, null)).toBe(false)
+      wrap.style.textShadow = "250px 200px 0px rgb(255, 255, 255)"
+      expect(paintedOver(pw, document, 300, 216, null)).toBe(true)
+      wrap.style.textShadow = "none"
+      wrap.style.filter = "drop-shadow(250px 200px 0px rgb(255, 255, 255))"
+      expect(paintedOver(pw, document, 300, 216, null)).toBe(true)
+    } finally {
+      document.elementsFromPoint = prevAll
+      document.body.replaceChildren()
+    }
   })
 })

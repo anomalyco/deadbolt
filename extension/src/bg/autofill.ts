@@ -140,7 +140,7 @@ export class Autofill {
   private listGen = new Map<string, number>()
   private pages = new Map<number, Map<number, PageReport>>()
   /** Each tab's sign-in, step by step (see bg/flow.ts). */
-  private flows = new AuthFlows()
+  private flows = new AuthFlows((tabId, on) => this.onAutomatic?.(tabId, on))
   /** What each tab's top page and login frames have shown of its sign-in, to learn the site's flow from. */
   private learner = new FlowLearner()
   /** Sites whose fields already showed the locked row on focus since Deadbolt last locked or unlocked. */
@@ -161,6 +161,7 @@ export class Autofill {
   signedOut?: (target: FrameTarget) => Promise<boolean>
   /** A login frame of the tab reported a sign-in form (UniversalSignIn.recheck). */
   framedReported?: (tabId: number) => void
+  onAutomatic?: (tabId: number, on: boolean) => void
 
   constructor(
     private host: VaultBackend,
@@ -871,6 +872,7 @@ export class Autofill {
     return this.flows.serial(tabId, work)
   }
 
+  automatic(tabId: number): boolean { return this.flows.automatic(tabId) }
   async signingIn(tabId: number): Promise<boolean> { return !!await this.flows.get(tabId) }
   async stopAutomatic(tabId: number) { if ((await this.flows.get(tabId))?.automatic) await this.cancel(tabId) }
 
@@ -1207,7 +1209,7 @@ export class Autofill {
       this.pages.delete(d.tabId)
       this.cornerPills.delete(d.tabId)
     } else this.pages.get(d.tabId)?.delete(d.frameId)
-    for (const [token, t] of this.tokens) if (t.tabId === d.tabId && (d.frameId === 0 || t.frameId === d.frameId)) this.tokens.delete(token)
+    for (const [token, t] of this.tokens) if (t.tabId === d.tabId && (d.frameId === 0 || t.frameId === d.frameId)) { this.tokens.delete(token); if (d.frameId !== 0 && t.owner) void sendToFrame(t.owner, { type: "db:close-menu", token }) }
     if (d.frameId !== 0) return
     this.learner.navigated(d.tabId, d.url)
     const event = { type: "navigate" as const, url: d.url, transitionType: d.transitionType, transitionQualifiers: d.transitionQualifiers }

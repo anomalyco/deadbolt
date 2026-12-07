@@ -158,6 +158,14 @@ const overlaps = (a: Box, b: Box) => a.left < b.right && a.right > b.left && a.t
 const EVERYWHERE: Box = { left: -Infinity, top: -Infinity, right: Infinity, bottom: Infinity }
 
 const px = (v: string): number | null => (/^-?(?:\d+\.?\d*|\.\d+)px$/.test(v.trim()) ? parseFloat(v) : null)
+const optPx = (v: string): number | null => {
+  const t = v.trim()
+  return !t || t === "0" ? 0 : px(t)
+}
+const insetPx = (v: string): number | "auto" | null => {
+  const t = v.trim()
+  return !t || t === "auto" ? "auto" : t === "0" ? 0 : px(t)
+}
 const TRANSLATE_2D = /^matrix\(1, 0, 0, 1, (-?[\d.e+-]+), (-?[\d.e+-]+)\)$/
 
 /** Pure 2D translation offset of `s`, or null for any scale/rotate/skew/3D/individual transform property. */
@@ -184,18 +192,45 @@ function pseudoBox(s: CSSStyleDeclaration, ps: CSSStyleDeclaration, hostRect: DO
   if (!Number.isFinite(pReach)) return null
   const pad = parentReach + pReach
   const shift = (b: Box): Box => ({ left: b.left + tr.tx * zoom, top: b.top + tr.ty * zoom, right: b.right + tr.tx * zoom, bottom: b.bottom + tr.ty * zoom })
-  const ml = px(ps.marginLeft) ?? 0
-  const mr = px(ps.marginRight) ?? 0
-  const mt = px(ps.marginTop) ?? 0
-  const mb = px(ps.marginBottom) ?? 0
+  const ml = optPx(ps.marginLeft)
+  const mr = optPx(ps.marginRight)
+  const mt = optPx(ps.marginTop)
+  const mb = optPx(ps.marginBottom)
+  if (ml === null || mr === null || mt === null || mb === null) return null
+  const bwl = optPx(ps.borderLeftWidth), bwr = optPx(ps.borderRightWidth)
+  const bwt = optPx(ps.borderTopWidth), bwb = optPx(ps.borderBottomWidth)
+  const pdl = optPx(ps.paddingLeft), pdr = optPx(ps.paddingRight)
+  const pdt = optPx(ps.paddingTop), pdb = optPx(ps.paddingBottom)
+  if (bwl === null || bwr === null || bwt === null || bwb === null || pdl === null || pdr === null || pdt === null || pdb === null) return null
+  const bw = bwl + bwr + pdl + pdr
+  const bh = bwt + bwb + pdt + pdb
+  const sbl = optPx(s.borderLeftWidth), sbr = optPx(s.borderRightWidth)
+  const sbt = optPx(s.borderTopWidth), sbb = optPx(s.borderBottomWidth)
+  if (sbl === null || sbr === null || sbt === null || sbb === null) return null
   if (ps.position === "static" || ps.position === "relative") {
-    if (ml < 0 || mr < 0 || mt < 0 || mb < 0) return null
-    const pw = px(ps.width)
-    const ph = px(ps.height)
-    if ((pw !== null && pw * zoom > hostRect.width + 1) || (ph !== null && ph * zoom > hostRect.height + 1)) return null
+    // Non-zero margins (negative or positive) can shift a flow pseudo outside hostRect.
+    if (ml !== 0 || mr !== 0 || mt !== 0 || mb !== 0) return null
+    const spl = optPx(s.paddingLeft), spr = optPx(s.paddingRight)
+    const spt = optPx(s.paddingTop), spb = optPx(s.paddingBottom)
+    if (spl === null || spr === null || spt === null || spb === null) return null
+    const pw = insetPx(ps.width)
+    const ph = insetPx(ps.height)
+    if (pw === null || ph === null) return null
+    const content = ps.getPropertyValue("content").trim()
+    const emptyContent = content === '""' || content === "''"
+    const hasBgImage = (ps.backgroundImage || "none") !== "none"
+    // Auto-sized text, image, counter, or attr pseudos can overflow hostRect.
+    if ((pw === "auto" || ph === "auto") && (!emptyContent || hasBgImage)) return null
+    const w = (pw === "auto" ? bw : ps.boxSizing === "border-box" ? Math.max(pw, bw) : pw + bw) * zoom
+    const h = (ph === "auto" ? bh : ps.boxSizing === "border-box" ? Math.max(ph, bh) : ph + bh) * zoom
+    const maxW = hostRect.width - (sbl + sbr + spl + spr) * zoom + 1
+    const maxH = hostRect.height - (sbt + sbb + spt + spb) * zoom + 1
+    if (w > maxW || h > maxH) return null
     if (ps.position === "static") return shift(grow(hostRect, pad))
-    const dx = px(ps.left) ?? (px(ps.right) !== null ? -px(ps.right)! : 0)
-    const dy = px(ps.top) ?? (px(ps.bottom) !== null ? -px(ps.bottom)! : 0)
+    const pl = insetPx(ps.left), pr = insetPx(ps.right), pt = insetPx(ps.top), pb = insetPx(ps.bottom)
+    if (pl === null || pr === null || pt === null || pb === null) return null
+    const dx = pl !== "auto" ? pl : pr !== "auto" ? -pr : 0
+    const dy = pt !== "auto" ? pt : pb !== "auto" ? -pb : 0
     return shift(grow({ left: hostRect.left + dx * zoom, top: hostRect.top + dy * zoom, right: hostRect.right + dx * zoom, bottom: hostRect.bottom + dy * zoom }, pad))
   }
   if (ps.position === "absolute" && s.position !== "static") {
@@ -203,14 +238,12 @@ function pseudoBox(s: CSSStyleDeclaration, ps: CSSStyleDeclaration, hostRect: DO
     const pw = px(ps.width)
     const ph = px(ps.height)
     if (pw === null || ph === null) return null
-    const bw = (px(ps.borderLeftWidth) ?? 0) + (px(ps.borderRightWidth) ?? 0) + (px(ps.paddingLeft) ?? 0) + (px(ps.paddingRight) ?? 0)
-    const bh = (px(ps.borderTopWidth) ?? 0) + (px(ps.borderBottomWidth) ?? 0) + (px(ps.paddingTop) ?? 0) + (px(ps.paddingBottom) ?? 0)
-    const w = (ps.boxSizing === "border-box" ? pw : pw + bw) * zoom
-    const h = (ps.boxSizing === "border-box" ? ph : ph + bh) * zoom
-    const bl = (px(s.borderLeftWidth) ?? 0) * zoom
-    const br = (px(s.borderRightWidth) ?? 0) * zoom
-    const bt = (px(s.borderTopWidth) ?? 0) * zoom
-    const bb = (px(s.borderBottomWidth) ?? 0) * zoom
+    const w = (ps.boxSizing === "border-box" ? Math.max(pw, bw) : pw + bw) * zoom
+    const h = (ps.boxSizing === "border-box" ? Math.max(ph, bh) : ph + bh) * zoom
+    const bl = sbl * zoom
+    const br = sbr * zoom
+    const bt = sbt * zoom
+    const bb = sbb * zoom
     const pl = px(ps.left)
     const pr = px(ps.right)
     const pt = px(ps.top)
@@ -323,6 +356,11 @@ export function untouched(el: Element): boolean {
 
 function createsStacking(s: CSSStyleDeclaration): boolean {
   if (s.position !== "static") return true
+  if ((s.zIndex || "auto").trim() !== "auto") return true
+  const order = s.getPropertyValue("order").trim()
+  if (order && order !== "0") return true
+  const fl = (s.getPropertyValue("float") || s.cssFloat || "none").trim()
+  if (fl && fl !== "none") return true
   if (parseFloat(s.opacity || "1") < 1) return true
   if ((s.filter || "none") !== "none" || (s.getPropertyValue("backdrop-filter") || "none") !== "none") return true
   if ((s.getPropertyValue("mix-blend-mode") || "normal") !== "normal" || (s.getPropertyValue("isolation") || "auto") !== "auto") return true
@@ -339,12 +377,31 @@ function strictlyBefore(el: Element, frame: Element, s: CSSStyleDeclaration): bo
   if (createsStacking(s)) return false
   const pos = el.compareDocumentPosition(frame)
   if (!(pos & Node.DOCUMENT_POSITION_FOLLOWING)) return false
-  // An ancestor with a stacking context could still put `el` ahead of `frame`.
+  // An ancestor with a stacking context, float, z-index, or flex/grid order could put `el` ahead of `frame`.
+  let lca: Element | null = null
   for (let node = renderedParent(el); node; node = renderedParent(node)) {
-    if (holds(node, frame)) return true
+    if (holds(node, frame, false)) {
+      lca = node
+      break
+    }
     if (createsStacking(getComputedStyle(node))) return false
   }
-  return false
+  if (!lca) return false
+  // A negative z-index or reordered ancestor on `frame`'s side below the LCA puts `frame` behind `el`.
+  for (let node: Element | null | undefined = frame; node && node !== lca; ) {
+    const fs = getComputedStyle(node)
+    const zi = (fs.zIndex || "auto").trim()
+    if (zi !== "auto") {
+      const n = Number(zi)
+      if (!Number.isFinite(n) || n < 0) return false
+    }
+    const order = fs.getPropertyValue("order").trim()
+    if (order && order !== "0") return false
+    const next = renderedParent(node)
+    if (next === undefined) return false
+    node = next
+  }
+  return true
 }
 
 function drawsAnything(el: Element, s: CSSStyleDeclaration, boxes: Box[], zoom: number): boolean {
@@ -443,6 +500,10 @@ function trailingBadgeIndex(top: Element, reach: Box[], boxes: Box[]): { index: 
   const rh = raw.bottom - raw.top
   if (rw <= 0 || rh <= 0 || rw > BADGE_MAX_W || rh > BADGE_MAX_H) return null
   if (rw * rh > bw * bh * BADGE_MAX_AREA_SHARE) return null
+  const pw = paint.right - paint.left
+  const ph = paint.bottom - paint.top
+  if (pw <= 0 || ph <= 0 || pw > BADGE_MAX_W || ph > BADGE_MAX_H) return null
+  if (pw * ph > bw * bh * BADGE_MAX_AREA_SHARE) return null
   if (raw.left < b.left + bw * BADGE_MIN_RAW_X || raw.right > b.right + 4 || raw.top < b.top - 4 || raw.bottom > b.bottom + 4) return null
   if (paint.left < b.left + bw * BADGE_MIN_PAINT_X || paint.right > b.right + 24 || paint.top < b.top - 24 || paint.bottom > b.bottom + 24) return null
   return { index, paint }

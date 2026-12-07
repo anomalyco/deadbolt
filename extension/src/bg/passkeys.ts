@@ -167,10 +167,22 @@ export function parseOptions(kind: "get" | "create", raw: unknown): GetOptions |
   return exclude && algorithms && { kind, ...common, user: { id: user.id, name: user.name }, algorithms, exclude, attachment: optional(o.attachment), attestation: optional(o.attestation) }
 }
 
-/** Canonical base64url of any length, as WebAuthn's signal methods decode it. */
-const canonicalB64url = (v: unknown): v is string => {
-  if (!isB64url(v, Infinity)) return false
-  try { return btoa(atob(v.replace(/-/g, "+").replace(/_/g, "/"))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "") === v } catch { return false }
+/** Upper bounds on WebAuthn signal inputs checked in the worker to prevent unbounded CPU/memory DoS. */
+const MAX_SIGNAL_B64 = 1 << 16
+const MAX_SIGNAL_IDS = 1024
+const MAX_SIGNAL_TOTAL = 1 << 18
+/** Canonical unpadded base64url trailing characters whose unused low bits are all zero (RFC 4648 §5). */
+const B64_TAIL_2 = /[AQgw]$/
+const B64_TAIL_3 = /[AEIMQUYcgkosw048]$/
+
+/** Canonical unpadded base64url within `max`, checked without decoding or copying the string. */
+const canonicalB64url = (v: unknown, max = MAX_SIGNAL_B64): v is string => {
+  if (!isB64url(v, max)) return false
+  const rem = v.length & 3
+  if (rem === 1) return false
+  if (rem === 2) return B64_TAIL_2.test(v)
+  if (rem === 3) return B64_TAIL_3.test(v)
+  return true
 }
 
 /**
@@ -186,12 +198,20 @@ export function signalOptions(raw: unknown): { signal: CredentialSignal; fits: b
     return canonicalB64url(o.credentialId) ? { signal: { kind: o.kind, rpId: o.rpId, credentialId: o.credentialId }, fits: o.credentialId.length <= MAX_CREDENTIAL_ID } : null
   if (!canonicalB64url(o.userId)) return null
   const user = o.userId.length <= MAX_USER_ID
-  if (o.kind === "accepted" && Array.isArray(o.allAcceptedCredentialIds) && o.allAcceptedCredentialIds.every(canonicalB64url)) {
+  if (o.kind === "accepted" && Array.isArray(o.allAcceptedCredentialIds) && o.allAcceptedCredentialIds.length <= MAX_SIGNAL_IDS) {
+    let total = 0
+    for (const id of o.allAcceptedCredentialIds) {
+      if (!canonicalB64url(id)) return null
+      total += id.length
+      if (total > MAX_SIGNAL_TOTAL) return null
+    }
     const ids = o.allAcceptedCredentialIds as string[]
     return { signal: { kind: o.kind, rpId: o.rpId, userId: o.userId, allAcceptedCredentialIds: ids }, fits: user && ids.length <= MAX_LISTED && ids.every((id) => id.length <= MAX_CREDENTIAL_ID) }
   }
-  if (o.kind === "details" && typeof o.name === "string" && typeof o.displayName === "string")
-    return { signal: { kind: o.kind, rpId: o.rpId, userId: o.userId, name: o.name, displayName: o.displayName }, fits: user && UTF8.encode(o.name).length <= MAX_USER_NAME && UTF8.encode(o.displayName).length <= MAX_USER_NAME }
+  if (o.kind === "details" && typeof o.name === "string" && typeof o.displayName === "string") {
+    const fitsText = (s: string) => s.length <= MAX_USER_NAME && UTF8.encode(s).length <= MAX_USER_NAME
+    return { signal: { kind: o.kind, rpId: o.rpId, userId: o.userId, name: o.name, displayName: o.displayName }, fits: user && fitsText(o.name) && fitsText(o.displayName) }
+  }
   return null
 }
 

@@ -53,6 +53,12 @@ const pages = new TopPages({
   visited: (tabId, url) => saver.navigated(tabId, url),
 })
 providers.submitIdentifier = (target, username, form, signal) => autofill.submitIdentifier(target, username, form, signal)
+const watchSignIn = (tabId: number, on: boolean, chain: boolean, frameId?: number) => {
+  const msg = { type: "db:signin-active" as const, on, ...(on && chain ? { chain: true as const } : {}) }
+  void (frameId === undefined ? chrome.tabs.sendMessage(tabId, msg) : chrome.tabs.sendMessage(tabId, msg, { frameId })).catch(() => {})
+}
+providers.onActive = (tabId, on) => watchSignIn(tabId, on || autofill.automatic(tabId), on)
+autofill.onAutomatic = (tabId, on) => watchSignIn(tabId, on || providers.active(tabId), providers.active(tabId))
 providers.onStart = (tabId) => {
   sso.forgetTab(tabId)
   void autofill.stopAutomatic(tabId)
@@ -132,7 +138,7 @@ async function handle(message: ToBackground, sender: chrome.runtime.MessageSende
       return universal.signedOut(sender)
     case "db:signin-stop":
       if (sender.tab?.id !== undefined) providers.stop(sender.tab.id)
-      if (sender.tab?.id !== undefined) return autofill.stopAutomatic(sender.tab.id)
+      if (sender.tab?.id !== undefined && message.chainOnly !== true) return autofill.stopAutomatic(sender.tab.id)
       return
     case "db:query":
       if (sender.tab?.id !== undefined && providers.active(sender.tab.id)) return { rows: 0 }
@@ -331,7 +337,7 @@ chrome.webNavigation.onCommitted.addListener((d) => {
   providers.navigated(d)
   void autofill.navigated(d)
   forms.navigated(d)
-  learner.navigated(d)
+  void learner.navigated(d)
   // A page back from the back/forward cache has no DOMContentLoaded: it's told here.
   void learner.loaded(d)
   if (d.frameId === 0) {
@@ -345,17 +351,22 @@ chrome.webNavigation.onCommitted.addListener((d) => {
 // A sign-in with a provider: its popup follows it, and its pages get told the account to point at.
 chrome.webNavigation.onCreatedNavigationTarget.addListener((d) => {
   sso.opened(d)
-  learner.opened(d)
+  void learner.opened(d)
   if (providers.active(d.sourceTabId)) void providers.opened(d)
   else signInWith.opened(d.sourceTabId, d.tabId)
 })
 chrome.webNavigation.onDOMContentLoaded.addListener((d) => {
   void learner.loaded(d)
-  if (providers.active(d.tabId)) void providers.loaded(d)
-  else void signInWith.loaded(d)
+  if (providers.active(d.tabId)) {
+    watchSignIn(d.tabId, true, true, d.frameId)
+    void providers.loaded(d)
+  } else {
+    if (autofill.automatic(d.tabId)) watchSignIn(d.tabId, true, false, d.frameId)
+    void signInWith.loaded(d)
+  }
 })
 chrome.webNavigation.onHistoryStateUpdated.addListener((d) => {
-  learner.navigated(d)
+  void learner.navigated(d)
   if (providers.active(d.tabId)) { providers.navigated(d); void providers.loaded(d) }
   else void signInWith.loaded(d)
   // The top page moved without loading a document: its corner offer and any

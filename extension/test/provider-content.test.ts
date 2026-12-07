@@ -320,13 +320,53 @@ describe("provider chain, page side", () => {
     expect(await probe(s)).toEqual({ kind: "stop", reason: "unknown" })
   })
 
-  test("a press before the first status still stops the pick", async () => {
+  test("idle clicks do not wake the worker; armed tabs stop before first status, and submit clicks spare automatic flows", async () => {
     await Bun.sleep(350)
-    const before = fake.sent.length
-    const press = new Event("pointerdown")
-    Object.defineProperty(press, "isTrusted", { value: true })
-    window.dispatchEvent(press)
-    expect(fake.sent.slice(before)).toContainEqual({ type: "db:signin-stop" })
+    const trusted = (type: string) => {
+      const ev = new Event(type, { bubbles: true, composed: true })
+      Object.defineProperty(ev, "isTrusted", { value: true })
+      return ev
+    }
+    // Idle tab: no db:signin-stop sent on trusted pointerdown/click.
+    const idleBefore = fake.sent.length
+    window.dispatchEvent(trusted("pointerdown"))
+    expect(fake.sent.slice(idleBefore)).toEqual([])
+
+    // Armed for a provider chain (before first db:provider-status): stops the pick.
+    expect(await deliver<boolean>({ type: "db:signin-active", on: true, chain: true })).toBe(true)
+    const chainBefore = fake.sent.length
+    window.dispatchEvent(trusted("pointerdown"))
+    expect(fake.sent.slice(chainBefore)).toContainEqual({ type: "db:signin-stop" })
+
+    // Armed for an automatic flow (not a chain): clicking the form's own submit button does NOT cancel it.
+    await Bun.sleep(350)
+    page(LOGIN)
+    state.rescan()
+    const submitBtn = document.querySelector("button")!
+    expect(await deliver<boolean>({ type: "db:signin-active", on: true })).toBe(true)
+    const autoSubmitBefore = fake.sent.length
+    submitBtn.dispatchEvent(trusted("pointerdown"))
+    submitBtn.dispatchEvent(trusted("click"))
+    expect(fake.sent.slice(autoSubmitBefore)).toEqual([])
+
+    // Clicking outside the submit button DOES cancel the automatic flow.
+    window.dispatchEvent(trusted("pointerdown"))
+    expect(fake.sent.slice(autoSubmitBefore)).toContainEqual({ type: "db:signin-stop" })
+
+    // Armed for a pre-status provider chain: clicking the form's submit button sends chainOnly so automatic flow isn't killed.
+    await Bun.sleep(350)
+    expect(await deliver<boolean>({ type: "db:signin-active", on: true, chain: true })).toBe(true)
+    const chainSubmitBefore = fake.sent.length
+    submitBtn.dispatchEvent(trusted("pointerdown"))
+    expect(fake.sent.slice(chainSubmitBefore)).toContainEqual({ type: "db:signin-stop", chainOnly: true })
+
+    // Disarming returns to quiet idle behavior, and non-worker senders cannot arm it.
+    expect(await deliver<boolean>({ type: "db:signin-active", on: false })).toBe(true)
+    expect(await deliver<boolean>({ type: "db:signin-active", on: true, chain: true }, { id: "other" } as chrome.runtime.MessageSender)).toBe(false)
+    await Bun.sleep(350)
+    const afterOff = fake.sent.length
+    window.dispatchEvent(trusted("pointerdown"))
+    expect(fake.sent.slice(afterOff)).toEqual([])
   })
 
   test("Google's sign-in disclosure is not consent when the chooser returns home; a consent control still is", async () => {
@@ -448,11 +488,19 @@ describe("provider chain, page side", () => {
       expect(await probe(s)).toEqual({ kind: "stop", reason: "unknown" })
       expect(pill()).toBeUndefined()
       await Bun.sleep(350)
+      // Idle frame stays quiet until the worker arms the tab.
+      const idleBefore = fake.sent.length
+      const idlePress = new Event("click")
+      Object.defineProperty(idlePress, "isTrusted", { value: true })
+      window.dispatchEvent(idlePress)
+      expect(fake.sent.slice(idleBefore)).toEqual([])
+      expect(await deliver<boolean>({ type: "db:signin-active", on: true, chain: true })).toBe(true)
       const before = fake.sent.length
       const press = new Event("click")
       Object.defineProperty(press, "isTrusted", { value: true })
       window.dispatchEvent(press)
       expect(fake.sent.slice(before)).toContainEqual({ type: "db:signin-stop" })
+      expect(await deliver<boolean>({ type: "db:signin-active", on: false })).toBe(true)
       // Focus leaving (a provider popup opening) is no stop.
       window.dispatchEvent(new FocusEvent("blur"))
       await Bun.sleep(350)

@@ -340,8 +340,8 @@ export interface Submitted {
 const inOrder = (a: FormField, b: FormField) => (a.el.compareDocumentPosition(b.el) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1)
 
 /** How many of `fields` hold what the user typed or chose themselves. */
-async function typedIn(fields: FormField[]): Promise<number> {
-  return (await Promise.all(fields.map((f) => typedByUser(f.el, f.el.value)))).filter(Boolean).length
+async function typedIn(fields: FormField[], val: (el: FormControl) => string): Promise<number> {
+  return (await Promise.all(fields.map((f) => typedByUser(f.el, val(f.el))))).filter(Boolean).length
 }
 
 /** Each value read, with the fields it came from (a full name gives a given and a family name). */
@@ -361,43 +361,47 @@ type Read<K extends string> = { values: Partial<Record<K, string>>; from: Map<K,
  * surface, which covers nothing. Read in memory, for the background only.
  */
 export async function readSubmitted(fields: FormField[], ours?: Element | null): Promise<Submitted> {
-  // As the page stands now, before any await lets it change.
+  // Snapshot visibility, values, and parsed drafts synchronously before any await lets the page mutate them.
   const shown = new Set(fields.filter((f) => fillCheck(f.kind, ours)(f.el)).map((f) => f.el))
+  const snap = new Map(fields.map((f) => [f.el, f.el.value]))
+  const val = (el: FormControl) => snap.get(el) ?? ""
+  const cards = fields.filter((f) => f.kind === "card" && f.role !== "cc-csc")
+  const cardDraft = cards.length ? snapshotCard(cards, val) : null
+  const sections = new Map<string, FormField[]>()
+  for (const f of fields) if (f.kind === "identity") sections.set(f.section, [...(sections.get(f.section) ?? []), f])
+  const identityDrafts = [...sections.values()].map((list) => ({ list, read: readIdentity(list) }))
   const out: Submitted = {}
   const typed: string[] = []
   const filled: string[] = []
   const keep = async <K extends string>(read: Read<K>) => {
     for (const [key, els] of read.from) {
       if (read.values[key] === undefined) continue
-      if ((await Promise.all(els.map((el) => typedByUser(el, el.value)))).some(Boolean)) typed.push(key)
-      else if ((await Promise.all(els.map((el) => filledByDeadbolt(el, el.value)))).every(Boolean)) filled.push(key)
+      const wasTyped = await Promise.all(els.map((el) => typedByUser(el, val(el))))
+      const wasFilled = await Promise.all(els.map((el) => filledByDeadbolt(el, val(el))))
+      if (wasTyped.some(Boolean) && els.every((_, i) => wasTyped[i] || wasFilled[i])) typed.push(key)
+      else if (wasFilled.every(Boolean)) filled.push(key)
       else if (!els.every((el) => shown.has(el))) delete read.values[key]
     }
     return Object.keys(read.values).length ? read.values : undefined
   }
-  const cards = fields.filter((f) => f.kind === "card" && f.role !== "cc-csc")
-  if (cards.length && (await typedIn(cards))) out.card = await keep(await readCard(cards))
-  const sections = new Map<string, FormField[]>()
-  for (const f of fields) if (f.kind === "identity") sections.set(f.section, [...(sections.get(f.section) ?? []), f])
-  let best: FormField[] | undefined
+  if (cardDraft && (await typedIn(cards, val))) out.card = await keep(await finishCard(cardDraft, val))
+  let best: Read<IdentityField> | undefined
   let most = 0
-  for (const list of sections.values()) {
-    const n = await typedIn(list)
-    if (n > most) [best, most] = [list, n]
+  for (const { list, read } of identityDrafts) {
+    const n = await typedIn(list, val)
+    if (n > most) [best, most] = [read, n]
   }
-  if (best) out.identity = await keep(readIdentity(best))
+  if (best) out.identity = await keep(best)
   if (!out.card) delete out.card
   if (!out.identity) delete out.identity
   if (out.card || out.identity) Object.assign(out, { typed, filled })
   return out
 }
 
-/**
- * A card's values. The number: every box of one split over several, else
- * the first box with one, only as typed or filled by Deadbolt. Its brand
- * only from the number's digits, never from the page's own card type select.
- */
-async function readCard(cards: FormField[]): Promise<Read<Exclude<CardField, "cvv">>> {
+type CardDraft = { read: Read<Exclude<CardField, "cvv">>; boxes: FormControl[] }
+
+/** Synchronous snapshot of a card's fields before awaiting provenance checks on its number boxes. */
+function snapshotCard(cards: FormField[], val: (el: FormControl) => string): CardDraft {
   const read: Read<Exclude<CardField, "cvv">> = { values: {}, from: new Map() }
   const set = (key: Exclude<CardField, "cvv">, value: string | undefined, from: Array<FormControl | undefined>) => {
     const els = from.filter((el): el is FormControl => !!el)
@@ -407,22 +411,40 @@ async function readCard(cards: FormField[]): Promise<Read<Exclude<CardField, "cv
   }
   const numbers = cards.filter((f) => f.role === "cc-number").sort(inOrder)
   const split = numbers.filter((f) => f.split)
-  const boxes = (split.length ? split : numbers.filter((f) => f.el.value).slice(0, 1)).map((f) => f.el)
-  const own = await Promise.all(boxes.map((b) => ownValue(b, b.value)))
-  const number = boxes.length && own.every((v) => v !== undefined) ? readCardNumber(own.join("")) : undefined
-  set("number", number, boxes)
-  set("brand", number && cardBrand(number), boxes)
-  const first = (role: FormRole) => cards.find((f) => f.role === role && f.el.value.trim())?.el
+  const boxes = (split.length ? split : numbers.filter((f) => val(f.el)).slice(0, 1)).map((f) => f.el)
+  const first = (role: FormRole) => cards.find((f) => f.role === role && val(f.el).trim())?.el
   const exp = first("cc-exp")
   const month = first("cc-exp-month")
   const year = first("cc-exp-year")
-  if (exp) set("expiry", readExpiry(exp.value), [exp])
-  else if (month && year) set("expiry", readExpiryParts(monthOf(month), year instanceof HTMLSelectElement ? year.value || shownText(year) : year.value), [month, year])
+  if (exp) set("expiry", readExpiry(val(exp)), [exp])
+  else if (month && year) set("expiry", readExpiryParts(monthOf(month), year instanceof HTMLSelectElement ? val(year) || shownText(year) : val(year)), [month, year])
   const name = first("cc-name")
-  if (name) set("cardholder", name.value.trim(), [name])
+  if (name) set("cardholder", val(name).trim(), [name])
   else {
     const parts = [first("cc-given-name"), first("cc-family-name")]
-    set("cardholder", parts.map((el) => el?.value.trim()).filter(Boolean).join(" "), parts)
+    set("cardholder", parts.map((el) => (el ? val(el).trim() : "")).filter(Boolean).join(" "), parts)
+  }
+  return { read, boxes }
+}
+
+/**
+ * A card's number and brand: every box of one split over several, else the
+ * first box with one, only as typed or filled by Deadbolt. Its brand only from
+ * the number's digits, never from the page's own card type select.
+ */
+async function finishCard(draft: CardDraft, val: (el: FormControl) => string): Promise<Read<Exclude<CardField, "cvv">>> {
+  const own = await Promise.all(draft.boxes.map((b) => ownValue(b, val(b))))
+  const number = draft.boxes.length && own.every((v) => v !== undefined) ? readCardNumber(own.join("")) : undefined
+  if (!number) return draft.read
+  const read: Read<Exclude<CardField, "cvv">> = { values: { number }, from: new Map([["number", draft.boxes]]) }
+  const brand = cardBrand(number)
+  if (brand) {
+    read.values.brand = brand
+    read.from.set("brand", draft.boxes)
+  }
+  for (const [k, els] of draft.read.from) {
+    read.values[k] = draft.read.values[k]
+    read.from.set(k, els)
   }
   return read
 }

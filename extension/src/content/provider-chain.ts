@@ -657,6 +657,8 @@ function status(message: Status): boolean {
     // An older session's end never takes down a newer one's pill.
     if (message.session !== session) return true
     active = false
+    armed = false
+    chainArmed = false
     generation++
     handles.clear()
     if (message.label) showPill(message.label, true)
@@ -687,14 +689,34 @@ let stopSentAt = -Infinity
  * frame. A frame never takes status, probes or acts.
  */
 let frameOffer = false
+/** Whether the background currently has an active chain or automatic flow on this tab. */
+let armed = false
+/** Whether `armed` includes an active (or starting) provider chain, not only an automatic form flow. */
+let chainArmed = false
+
+const OWN_SUBMIT = 'button:not([type]), button[type="submit"], input[type="submit"], input[type="image"]'
+
+/** Whether a pointer gesture targets the submit control of a detected login form on this page. */
+function isOwnSubmit(event: Event): boolean {
+  if (event.type !== "pointerdown" && event.type !== "click") return false
+  const raw = event.composedPath?.()[0] ?? event.target
+  if (!(raw instanceof Element)) return false
+  const btn = raw.closest(OWN_SUBMIT) as (HTMLElement & { form?: HTMLFormElement | null }) | null
+  if (!btn) return false
+  const targets = page?.targets() ?? []
+  if (!targets.length) return false
+  const form = btn.form ?? btn.closest("form")
+  return !!form && targets.some((f) => f.el.form === form || form.contains(f.el))
+}
 
 /**
  * The person's own press, click, typing or Escape, in this page or a frame
- * of it: an active chain stops here first, then in the background. With
- * none active yet (or in a frame), the background still hears it, so a pick
- * whose first status is still on its way is stopped too. The event itself
- * goes on to the page untouched. Focus moving away (a provider's popup) is
- * not a stop.
+ * of it: an active chain stops here first, then in the background. When the
+ * background has armed this tab (a pick starting before its first status, an
+ * automatic flow, or a subframe of an active tab), the background hears it;
+ * idle tabs never send `db:signin-stop` so clicks never wake the service
+ * worker. A click on the login form's own submit button never cancels an
+ * automatic flow. Focus moving away (a provider's popup) is not a stop.
  */
 function onGesture(event: Event) {
   if (!event.isTrusted) return
@@ -704,15 +726,20 @@ function onGesture(event: Event) {
   // Waiting on the person's own pick: only Escape stops it.
   if (top && active && session && holding && !(event instanceof KeyboardEvent)) return
   if (top && active && session) return stopHere(false)
+  if (!armed) return
+  const ownSubmit = top && isOwnSubmit(event)
+  if (ownSubmit && !chainArmed) return
   if (performance.now() - stopSentAt < STOP_EVERY_MS) return
   stopSentAt = performance.now()
-  void send({ type: "db:signin-stop" })
+  void send(ownSubmit ? { type: "db:signin-stop", chainOnly: true } : { type: "db:signin-stop" })
 }
 
 /** Ends the active session here at once, then tells the background; `fade` lets the pill fade rather than vanish. */
 function stopHere(fade: boolean) {
   if (session) cancelled.add(session)
   active = false
+  armed = false
+  chainArmed = false
   generation++
   handles.clear()
   if (fade) fadePill()
@@ -732,9 +759,15 @@ export function initProviderChain(state: PageState, chainHooks: ChainHooks) {
   })
   chrome.runtime.onMessage.addListener((message: ToContent, sender, respond) => {
     const type = message?.type
-    if (type !== "db:provider-probe" && type !== "db:provider-act" && type !== "db:provider-status") return
+    if (type !== "db:provider-probe" && type !== "db:provider-act" && type !== "db:provider-status" && type !== "db:signin-active") return
     // Only the service worker drives a chain: not a page's frame or an extension page.
     const fromWorker = sender.id === chrome.runtime.id && !sender.tab && sender.url === chrome.runtime.getURL("background.js")
+    if (message.type === "db:signin-active") {
+      if (!fromWorker) return void respond(false)
+      armed = message.on === true
+      chainArmed = armed && message.chain === true
+      return void respond(true)
+    }
     if (!fromWorker || window !== window.top || typeof message.session !== "string" || !message.session) return void respond(type === "db:provider-probe" ? stop("unknown") : false)
     if (message.type === "db:provider-status") return void respond(status(message))
     if (message.type === "db:provider-probe") {

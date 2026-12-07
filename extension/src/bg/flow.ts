@@ -231,6 +231,21 @@ export class AuthFlows {
   private epoch = 0
   /** The last time the user themselves (or an automatic flow) submitted a login form in each tab, and in which document. */
   private submits = new Map<number, { documentId: string; at: number }>()
+  /** Tabs currently known to have an active automatic flow (for arming gesture stops). */
+  private autoTabs = new Set<number>()
+
+  constructor(private onAutomatic?: (tabId: number, on: boolean) => void) {}
+
+  automatic(tabId: number): boolean {
+    return this.autoTabs.has(tabId)
+  }
+
+  private markAutomatic(tabId: number, on: boolean) {
+    const had = this.autoTabs.has(tabId)
+    if (on) this.autoTabs.add(tabId)
+    else this.autoTabs.delete(tabId)
+    if (had !== on) this.onAutomatic?.(tabId, on)
+  }
 
   /** The tab's flow, if it hasn't run out. */
   async get(tabId: number): Promise<AuthFlow | undefined> {
@@ -240,6 +255,9 @@ export class AuthFlows {
     if (stored && !flow) {
       this.cancels.set(tabId, (this.cancels.get(tabId) ?? 0) + 1)
       await chrome.storage.session.remove(key)
+      this.markAutomatic(tabId, false)
+    } else if (flow?.automatic) {
+      this.markAutomatic(tabId, true)
     }
     return flow
   }
@@ -248,6 +266,7 @@ export class AuthFlows {
     const key = KEY + tabId
     clearTimeout(this.timers.get(tabId))
     this.timers.delete(tabId)
+    this.markAutomatic(tabId, !!flow?.automatic)
     if (!flow) return chrome.storage.session.remove(key)
     await chrome.storage.session.set({ [key]: flow })
     this.timers.set(tabId, setTimeout(() => void this.cancel(tabId), Math.max(0, flow.until - Date.now())))
@@ -309,6 +328,7 @@ export class AuthFlows {
 
   forget(tabId: number) {
     this.submits.delete(tabId)
+    this.autoTabs.delete(tabId)
     return this.cancel(tabId)
   }
 }

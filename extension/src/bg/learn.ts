@@ -371,7 +371,8 @@ export class Learner {
    * bar, a bookmark) ends the recording; links and redirects, a provider's
    * sign-in among them, don't.
    */
-  navigated(d: { tabId: number; frameId: number; url: string; transitionType?: string; transitionQualifiers?: string[] }) {
+  async navigated(d: { tabId: number; frameId: number; url: string; transitionType?: string; transitionQualifiers?: string[] }) {
+    await this.ready
     const a = this.tabs.get(d.tabId)
     if (!a) return
     let url: URL
@@ -384,7 +385,7 @@ export class Learner {
       const site = siteOf(url.hostname) ?? url.hostname
       // Back or forward is by hand too, whatever took the entry there first.
       const byHand = BY_HAND.has(d.transitionType ?? "") || !!d.transitionQualifiers?.some((q) => q === "from_address_bar" || q === "forward_back")
-      if (site !== a.top && byHand) return void this.stop(d.tabId, "left")
+      if (site !== a.top && byHand) return void (await this.stop(d.tabId, "left"))
       a.top = site
       this.badge(d.tabId)
     }
@@ -392,7 +393,8 @@ export class Learner {
   }
 
   /** A recording tab opened a window or tab (a provider's sign-in, usually). */
-  opened(d: { sourceTabId: number; sourceFrameId: number; url: string }) {
+  async opened(d: { sourceTabId: number; sourceFrameId: number; url: string }) {
+    await this.ready
     const a = this.tabs.get(d.sourceTabId)
     if (!a) return
     let url: URL

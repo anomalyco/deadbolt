@@ -153,7 +153,10 @@ export function obscuringFilter(filter: string): boolean {
   if (!filter || filter === "none") return false
   const fns = filterFunctions(filter)
   if (!fns) return true
-  return !fns.every(({ name, arg }) => {
+  let blur = 0
+  let brightness = 1
+  let contrast = 1
+  for (const { name, arg } of fns) {
     const n = amount(arg)
     switch (name) {
       case "opacity":
@@ -162,20 +165,32 @@ export function obscuringFilter(filter: string): boolean {
       case "saturate":
       case "sepia":
       case "grayscale":
-        return true
+        break
       case "blur": {
         const m = /^([\d.]+)px$/.exec(arg || "0px")
-        return !!m && Number(m[1]) <= MAX_BLUR_PX
+        if (!m) return true
+        blur += Number(m[1])
+        if (!Number.isFinite(blur) || blur > MAX_BLUR_PX) return true
+        break
       }
       case "invert":
-        return n <= 0.35 || n >= 0.65
+        if (!(n <= 0.35 || n >= 0.65)) return true
+        break
       case "brightness":
+        if (!(n >= 0.2 && n <= 5)) return true
+        brightness *= n
+        if (!(brightness >= 0.2 && brightness <= 5)) return true
+        break
       case "contrast":
-        return n >= 0.2 && n <= 5
+        if (!(n >= 0.2 && n <= 5)) return true
+        contrast *= n
+        if (!(contrast >= 0.2 && contrast <= 5)) return true
+        break
       default:
-        return false
+        return true
     }
-  })
+  }
+  return false
 }
 
 /** Whether a box with this style is painted through a mask: any mask image or mask border, which can make it transparent. */
@@ -618,12 +633,7 @@ function overflowPaintAt(e: Element, style: CSSStyleDeclaration, r: DOMRect, x: 
   if (/url\(/.test(style.getPropertyValue("filter")) && r.width > 0 && r.height > 0 && !clippedAwayFrom(e, x, y)) return true
   const reflect = reflection(style.getPropertyValue("-webkit-box-reflect"), r)
   if (reflect && within(reflect, x, y)) return true
-  if (within(r, x, y)) return false
-  for (const s of shadows(style.boxShadow)) {
-    if (s.inset || s.alpha < 0.1) continue
-    const [ox = 0, oy = 0, blur = 0, spread = 0] = s.lengths
-    if (within({ left: r.left + ox, right: r.right + ox, top: r.top + oy, bottom: r.bottom + oy }, x, y, spread + Math.max(0, blur) * 2)) return true
-  }
+  // text-shadow and drop-shadow() paint inside a wide transparent wrapper's own rect too, unlike outer box-shadow.
   const reach: Array<{ alpha: number; lengths: number[] }> = shadows(style.getPropertyValue("text-shadow"))
   const filter = style.getPropertyValue("filter")
   if (filter && filter !== "none") for (const f of filterFunctions(filter) ?? []) if (f.name === "drop-shadow") reach.push(...shadows(f.arg))
@@ -631,6 +641,12 @@ function overflowPaintAt(e: Element, style: CSSStyleDeclaration, r: DOMRect, x: 
     if (s.alpha < 0.1) continue
     const [ox = 0, oy = 0, blur = 0] = s.lengths
     if (within({ left: r.left + ox, right: r.right + ox, top: r.top + oy, bottom: r.bottom + oy }, x, y, blur)) return true
+  }
+  if (within(r, x, y)) return false
+  for (const s of shadows(style.boxShadow)) {
+    if (s.inset || s.alpha < 0.1) continue
+    const [ox = 0, oy = 0, blur = 0, spread = 0] = s.lengths
+    if (within({ left: r.left + ox, right: r.right + ox, top: r.top + oy, bottom: r.bottom + oy }, x, y, spread + Math.max(0, blur) * 2)) return true
   }
   if ((style.getPropertyValue("border-image-source") || "none") !== "none") {
     const widths = ["top", "right", "bottom", "left"].map((s) => parseFloat(style.getPropertyValue(`border-${s}-width`)) || 0)
