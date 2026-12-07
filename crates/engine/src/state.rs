@@ -718,10 +718,10 @@ impl Engine {
             .filter(|l| !l.is_empty())
     }
 
-    /// Finds a member of `vault` by name or id prefix.
+    /// Finds a removable device of `vault` (active or data-fork-ejected) by name or id prefix.
     pub fn resolve_device(&self, vault: &VaultId, query: &str) -> Result<DeviceId> {
         let matches = resolve_by_name_or_id(
-            self.vaults[vault].members().map(|id| {
+            self.vaults[vault].removable_devices().map(|id| {
                 let name = if id == self.id {
                     Some(self.meta.device_name.as_str())
                 } else {
