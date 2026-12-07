@@ -2,7 +2,7 @@
 //! with no daemon to watch, and its own program replaced under it.
 
 use super::*;
-use watch::{Binary, End};
+use watch::{Binary, End, program, refusing, registered_version};
 
 /// A program no update touches.
 fn untouched() -> Binary {
@@ -288,13 +288,159 @@ async fn a_replaced_binary_ends_the_watch_once_no_daemon_is_watched() {
         false,
     );
     let mut watcher = start(paths, Binary::at(program.clone()));
+    // Watching by now.
+    tokio::time::sleep(Duration::from_millis(100)).await;
     replace(&program);
     assert_eq!(
         watcher.pushed(Duration::from_millis(150)).await,
         Vec::<Value>::new()
     );
     assert!(!watcher.task.is_finished());
+    assert!(!watcher.in_flight.leaving());
     watcher.task.abort();
+}
+
+/// An app update stops the daemon, replaces the program, then starts the
+/// daemon again: one this old host could watch. The program is looked at
+/// before the daemon is, so the host goes instead of settling in with it.
+#[tokio::test]
+async fn a_replaced_binary_never_meets_the_daemon_that_replaced_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = test_paths(dir.path());
+    let program = dir.path().join("deadbolt");
+    std::fs::write(&program, b"this build").unwrap();
+    let binary = Binary::at(program.clone());
+    replace(&program);
+    // The new build's daemon, of this protocol, already up.
+    fake_daemon(
+        &paths,
+        vec![vec![Message::Change {
+            change: Change::Watching,
+        }]],
+        false,
+    );
+    let mut watcher = start(paths, binary);
+    assert_eq!(
+        watcher.pushed(Duration::from_millis(100)).await,
+        Vec::<Value>::new()
+    );
+    assert!(watcher.in_flight.leaving(), "the host is told to go");
+    assert_eq!(watcher.ended().await, End::Replaced);
+
+    // The same after a daemon it watched has gone: stopped, replaced, and
+    // the next daemon is never looked for.
+    let dir = tempfile::tempdir().unwrap();
+    let paths = test_paths(dir.path());
+    let program = dir.path().join("deadbolt");
+    std::fs::write(&program, b"this build").unwrap();
+    fake_daemon(
+        &paths,
+        vec![
+            vec![Message::Change {
+                change: Change::Watching,
+            }],
+            vec![Message::Change {
+                change: Change::Watching,
+            }],
+        ],
+        false,
+    );
+    // Slow to look again, so the program is replaced between its two looks.
+    let (frames, mut outbox) = mpsc::channel(1024);
+    let task = tokio::spawn(watch(
+        paths,
+        frames,
+        Arc::new(Announce::new(false)),
+        Duration::from_millis(200),
+        Duration::from_secs(60),
+        Binary::at(program.clone()),
+        InFlight::default(),
+    ));
+    assert_eq!(next_frame(&mut outbox).await, Value::from("stopped"));
+    replace(&program);
+    let end = tokio::time::timeout(Duration::from_secs(5), task)
+        .await
+        .expect("the watch didn't end")
+        .unwrap();
+    assert_eq!(end, End::Replaced);
+    assert!(
+        outbox.try_recv().is_err(),
+        "the next daemon isn't announced"
+    );
+}
+
+/// An install that is a link to a versioned file (Homebrew's): an update
+/// points the link at the next version and leaves the old file where it
+/// was. The host goes by the path it was started from, the link.
+#[tokio::test]
+async fn a_relinked_binary_is_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = dir.path().join("deadbolt-1");
+    let new = dir.path().join("deadbolt-2");
+    std::fs::write(&old, b"this build").unwrap();
+    std::fs::write(&new, b"the next build").unwrap();
+    let link = dir.path().join("deadbolt");
+    std::os::unix::fs::symlink(&old, &link).unwrap();
+
+    // By the versioned file, as the system may name a running program:
+    // nothing ever replaces it.
+    let by_target = start(test_paths(dir.path()), Binary::at(old.clone()));
+    let by_link = start(test_paths(dir.path()), Binary::at(link.clone()));
+    let next = dir.path().join("deadbolt.next");
+    std::os::unix::fs::symlink(&new, &next).unwrap();
+    std::fs::rename(&next, &link).unwrap();
+    assert_eq!(by_link.ended().await, End::Replaced);
+    assert!(!by_target.task.is_finished());
+    by_target.task.abort();
+
+    // The path the browser started the host by wins when it's absolute.
+    let exe = Some(old.clone());
+    assert_eq!(
+        program(Some(link.clone().into()), exe.clone()),
+        Some(link.clone())
+    );
+    assert_eq!(program(Some("deadbolt".into()), exe.clone()), exe);
+    assert_eq!(program(None, exe.clone()), exe);
+    assert_eq!(program(None, None), None);
+}
+
+/// A daemon that isn't this host's own (another build's) is one it can't
+/// watch, as one of another protocol is: announced by the same rule.
+#[test]
+fn an_unverified_daemon_refuses_the_watch() {
+    assert!(refusing(&deadbolt_client::Error::UnverifiedDaemon(
+        "the daemon (pid 1) runs another program".into()
+    )));
+    assert!(!refusing(&deadbolt_client::Error::Closed));
+}
+
+/// A config that registers no extension isn't read again until it changes.
+#[test]
+fn a_config_registering_no_extension_is_read_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = test_paths(dir.path());
+    // No config at all: nothing to remember it by.
+    assert_eq!(registered_version(&paths.config, None), (None, None));
+
+    std::fs::create_dir_all(paths.config.parent().unwrap()).unwrap();
+    std::fs::write(&paths.config, "").unwrap();
+    let (version, unregistered) = registered_version(&paths.config, None);
+    assert_eq!(version, None);
+    assert!(unregistered.is_some());
+    assert_eq!(
+        registered_version(&paths.config, unregistered),
+        (None, unregistered),
+        "the same file"
+    );
+
+    // Registered now (a longer file): read, and read at every look after,
+    // as its manifest may change without the config doing so.
+    let write = registered_extension(dir.path(), &paths);
+    write("0.0.0.288");
+    assert_eq!(
+        registered_version(&paths.config, unregistered),
+        (Some("0.0.0.288".into()), None)
+    );
 }
 
 /// The update's own daemon refuses the old host: the host leaves without a
@@ -326,16 +472,91 @@ async fn a_replaced_binary_waits_for_work_under_way() {
     let program = dir.path().join("deadbolt");
     std::fs::write(&program, b"this build").unwrap();
     let watcher = start(paths, Binary::at(program.clone()));
-    let ceremony = watcher.in_flight.enter();
-    let request = watcher.in_flight.enter();
+    let in_flight = watcher.in_flight.clone();
+    let ceremony = in_flight.enter();
+    let request = in_flight.enter();
     replace(&program);
     tokio::time::sleep(Duration::from_millis(150)).await;
     assert!(!watcher.task.is_finished(), "two under way");
     drop(ceremony);
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(!watcher.task.is_finished(), "one under way");
+    assert!(!in_flight.leaving(), "still reading");
     drop(request);
     assert_eq!(watcher.ended().await, End::Replaced);
+    assert!(in_flight.leaving());
+}
+
+/// A request is under way from when it's read to when its answer is the
+/// writer's, so a host told to leave never drops one: it stops reading
+/// between requests, answers what it read, and `serve` ends with the
+/// browser's pipe still open.
+#[tokio::test]
+async fn a_leaving_host_answers_what_it_read_then_stops_reading() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::new(test_paths(dir.path()));
+    let in_flight = host.serial.in_flight.clone();
+    // A writer that is behind: the answer has nowhere to go yet.
+    let (frames, mut outbox) = mpsc::channel(1);
+    frames.send(Zeroizing::new(Vec::new())).await.unwrap();
+    let (mut browser, input) = tokio::io::duplex(4096);
+    let serve = host.serve(input, &frames);
+    tokio::pin!(serve);
+    // Answered without a daemon: the session isn't a UUID.
+    let request = serde_json::json!({"id": 1, "type": "learn-delete", "session": "x"});
+    browser.write_all(&framed(request)).await.unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), &mut serve)
+            .await
+            .is_err()
+    );
+    assert!(!in_flight.idle(), "answered, and not yet handed over");
+    let leave = in_flight.leave_when_idle();
+    tokio::pin!(leave);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), &mut leave)
+            .await
+            .is_err(),
+        "not from under an answer"
+    );
+    assert!(!in_flight.leaving());
+
+    outbox.recv().await.unwrap();
+    let (served, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(&mut serve, &mut leave)
+    })
+    .await
+    .expect("the host didn't stop reading");
+    served.unwrap();
+    let answer: Value = serde_json::from_slice(&outbox.recv().await.unwrap()[4..]).unwrap();
+    assert_eq!(answer["id"], 1, "{answer}");
+    assert!(in_flight.idle() && in_flight.leaving());
+    // The browser never hung up.
+    browser
+        .write_all(&framed(serde_json::json!({"id": 2, "type": "hello"})))
+        .await
+        .ok();
+}
+
+/// What a request answers with no daemon at the socket: `locked`, in the
+/// words the extension knows not to answer by starting one.
+#[tokio::test]
+async fn a_request_with_no_daemon_says_it_isnt_running() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::new(test_paths(dir.path()));
+    let (frames, _outbox) = mpsc::channel(16);
+    let list = serde_json::json!({"id": 1, "type": "list", "origin": "https://example.com"});
+    let reply = host
+        .answer(&serde_json::to_vec(&list).unwrap(), &frames)
+        .await
+        .unwrap();
+    let reply = json(&reply);
+    assert_eq!(reply["code"], "locked", "{reply}");
+    assert_eq!(reply["message"], "Deadbolt isn't running", "{reply}");
+    assert!(
+        *host.serial.announce.lock().await,
+        "the next daemon found is said"
+    );
 }
 
 /// A ceremony counts as under way from its start to its answer, an abort

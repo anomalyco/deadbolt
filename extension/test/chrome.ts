@@ -31,7 +31,12 @@ export interface FakeChrome {
   popups: number[]
   session: Record<string, unknown>
   local: Record<string, unknown>
-  tabs: Record<number, { active: boolean; windowId: number; discarded?: boolean }>
+  tabs: Record<number, { active: boolean; windowId: number; discarded?: boolean; status?: string }>
+  /** chrome.tabs.onUpdated listeners, and the browser saying a tab changed. */
+  tabListeners: Array<(tabId: number, change: { status?: string }) => void>
+  tabUpdated: (tabId: number, change: { status?: string }) => void
+  /** What a tab's probe answers, frame by frame, in place of `needsScript`: none is a top document no script runs in (a PDF viewer). */
+  probes?: (tabId: number) => Array<{ documentId: string; frameId: number; result: boolean }>
   /** What chrome.tabs.query was asked. */
   queries: unknown[]
   /** Every chrome.scripting.executeScript: a probe (its `func`'s args) or files, and where. */
@@ -98,6 +103,11 @@ export function installChrome(): FakeChrome {
     local: {},
     tabs: { 1: { active: true, windowId: 7 } },
     queries: [],
+    tabListeners: [],
+    tabUpdated: (tabId, change) => {
+      if (fake.tabs[tabId] && change.status) fake.tabs[tabId].status = change.status
+      for (const l of [...fake.tabListeners]) l(tabId, change)
+    },
     injected: [],
     needsScript: () => [],
     reloadedTabs: [],
@@ -151,6 +161,10 @@ export function installChrome(): FakeChrome {
       },
       create: async ({ url }: { url: string }) => void fake.opened.push(url),
       reload: async (tabId: number) => void fake.reloadedTabs.push(tabId),
+      onUpdated: {
+        addListener: (l: (tabId: number, change: { status?: string }) => void) => void fake.tabListeners.push(l),
+        removeListener: (l: (tabId: number, change: { status?: string }) => void) => void (fake.tabListeners = fake.tabListeners.filter((x) => x !== l)),
+      },
     },
     scripting: {
       executeScript: async ({ target, files, args }: { target: { tabId: number; allFrames?: boolean; documentIds?: string[] }; files?: string[]; args?: unknown[] }) => {
@@ -159,7 +173,10 @@ export function installChrome(): FakeChrome {
           if (fake.injectFails) throw new Error("No document with that id")
           return (target.documentIds ?? []).map((documentId) => ({ documentId, frameId: 0, result: undefined }))
         }
-        return fake.needsScript(target.tabId).map((documentId) => ({ documentId, frameId: 0, result: true }))
+        if (fake.probes) return fake.probes(target.tabId)
+        // The first is the top document; with none in need, the top document's live script answers for itself.
+        const needs = fake.needsScript(target.tabId)
+        return needs.length ? needs.map((documentId, frameId) => ({ documentId, frameId, result: true })) : [{ documentId: "live-doc", frameId: 0, result: false }]
       },
     },
     storage: {

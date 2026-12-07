@@ -6256,15 +6256,26 @@ async function lifecycle() {
   const menus = () => page.frames().filter((f) => f.url().includes("/menu.html"))
   const hosts = () => page.evaluate(() => document.querySelectorAll("[popover=manual]").length)
   const menuText = async () => (await Promise.all(menus().map((f) => f.locator("body").innerText().catch(() => "")))).join("\n")
-  /** A click elsewhere first: a menu opens on a field only right after a click on it. */
+  /**
+   * A click elsewhere first: a menu opens on a field only right after a click
+   * on it. Clicked again after a beat while no menu shows: a click that lands
+   * before the page's new script has arrived (it's injected a moment after
+   * the extension reloads, later on a slow machine) opens nothing.
+   */
   const openOn = async (selector: string, what: string, has: string) => {
-    await page.click("h1")
-    await page.click(selector)
+    let clicked = 0
     return until(what, async () => {
       const f = menus().at(-1)
-      return f && (await f.locator(has).count().catch(() => 0)) > 0 ? f : null
-    }, 15_000)
+      if (f && (await f.locator(has).count().catch(() => 0)) > 0) return f
+      if (Date.now() - clicked > 2500) {
+        await page.click("h1")
+        await page.click(selector)
+        clicked = Date.now()
+      }
+      return null
+    }, 30_000)
   }
+  let cdp: { send: unknown; detach(): Promise<void> } | undefined
   try {
     await page.goto(`${site}/forms/claim`)
     const first = await formsMenu(run, page, "#first", "/forms/claim")
@@ -6274,7 +6285,7 @@ async function lifecycle() {
     const old = run.worker
     // Loaded again over CDP, as the Reload button on chrome://extensions does it:
     // chrome.runtime.reload() leaves an extension loaded from the command line off in headless Chromium.
-    const cdp = await run.context.browser()!.newBrowserCDPSession()
+    cdp = await run.context.browser()!.newBrowserCDPSession()
     await (cdp.send as unknown as (method: string, params: unknown) => Promise<unknown>)("Extensions.loadUnpacked", { path: dist })
     const fresh = await until("the reloaded extension's worker", async () => {
       const worker = run.context.serviceWorkers().filter((w) => w !== old && w.url().startsWith(`chrome-extension://${ID}/`)).at(-1)
@@ -6334,20 +6345,31 @@ async function lifecycle() {
     check(!!locked && /Unlock Deadbolt/.test((await locked.locator("button.row").first().innerText()) ?? ""), "locked, the menu offers Unlock Deadbolt")
     if (locked) {
       await settled(locked)
+      // What hello answers once the unlock has failed: the daemon is one this helper can't use.
+      await hostControl(run, { status: "unavailable" })
+      await Bun.sleep(1000)
       await locked.locator("button.row").first().click()
       const said = await until("the menu says why", async () => {
         const text = await footText(locked)
         return /newer Deadbolt/.test(text) ? text : null
       })
       check(said === "A newer Deadbolt is running than this browser helper. Update Deadbolt, then try again.", `a failed unlock says why, not "pick again" (${said ?? (await footText(locked))})`)
-      await Bun.sleep(1500)
+      // The failure asks the host how Deadbolt stands (hello), and the menu follows the answer with its reason still said.
+      const settledOn = await until("the menu follows the status the host gives next", async () => (/isn't available/.test(await menuText()) ? await menuText() : null), 10_000)
+      check(!!settledOn && !/Unlock Deadbolt/.test(settledOn), "the failed unlock asks how Deadbolt stands: locked becomes unavailable in the open menu, with no unlock offered")
       check(menus().length === 1 && /newer Deadbolt/.test(await footText(locked)), "and the menu stays up to be read while the status settles")
       check((await hostLog(run)).filter((r) => r.type === "unlock-prompt").length === 1, "one unlock was asked of the host")
+      const q = await popup(run, site)
+      check(/Deadbolt couldn't start/.test((await q.locator("#app").innerText().catch(() => "")) ?? ""), "the popup says the same")
+      await q.close()
+      // Read, it goes: a menu over a daemon that can't be used holds nothing open (nor an update's reload).
+      check(!!(await until("the read menu goes", async () => menus().length === 0 && (await hosts()) === 0, 15_000)), "once read, the menu closes by itself")
     }
   } catch (err) {
     check(false, `lifecycle threw: ${(err as Error).message.split("\n")[0]}`)
     await diagnose(run, page, "lifecycle")
   } finally {
+    await cdp?.detach().catch(() => {})
     await close(run)
   }
 }

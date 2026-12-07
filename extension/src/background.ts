@@ -5,14 +5,14 @@
 import { Autofill } from "./bg/autofill"
 import { listenFillDoors } from "./bg/doors"
 import { Forms } from "./bg/forms"
-import { fromExtensionPage, refreshReports, topTarget } from "./bg/frames"
+import { fromExtensionPage, topTarget } from "./bg/frames"
 import { HostError } from "./bg/backend"
 import { Host } from "./bg/host"
 import { Learner } from "./bg/learn"
 import { TopPages } from "./bg/pages"
 import { Passkeys } from "./bg/passkeys"
 import { Recipes } from "./bg/recipes"
-import { reinject, reinjectOnce } from "./bg/reinject"
+import { reinjectOnce, unreachableTab } from "./bg/reinject"
 import { Reloader } from "./bg/reload"
 import { reconcile, unlockFailure } from "./bg/unlock"
 import { ManualSso } from "./bg/sso"
@@ -115,18 +115,6 @@ host.onChange((status, change) => {
   void chrome.action.setTitle({ title: title(status) }).catch(() => {})
 })
 
-/**
- * Whether the tab's page has no content script answering, even after being
- * given one: a tab open since before this build loaded is injected into
- * again here (bg/reinject.ts), and only one that still can't answer is
- * the popup's to say (its "Refresh tab").
- */
-async function unreachableTab(tabId: number): Promise<boolean> {
-  if ((await refreshReports(tabId)) !== false) return false
-  await reinject()
-  return (await refreshReports(tabId)) === false
-}
-
 async function handle(message: ToBackground, sender: chrome.runtime.MessageSender): Promise<unknown> {
   switch (message.type) {
     case "db:provider-check":
@@ -227,11 +215,12 @@ async function handle(message: ToBackground, sender: chrome.runtime.MessageSende
       if (!fromExtensionPage(sender, "popup.html")) return null
       // Its cards and addresses load beside its logins, for the origin the logins did.
       await host.reconnectNow()
+      // First: a tab given its script here has reported its forms by the time they're read below, so this very popup offers to fill them.
+      const unreachable = await unreachableTab(message.tabId, host.status.state)
       const origin = host.status.state === "ready" ? (await topTarget(message.tabId)).target?.origin : undefined
-      const [reply, formItems, unreachable]: [PopupReply, PopupForms | undefined, boolean] = await Promise.all([
+      const [reply, formItems]: [PopupReply, PopupForms | undefined] = await Promise.all([
         autofill.popupLoad(message.tabId),
         origin ? forms.popupState(message.tabId, origin, autofill.showsLogin(message.tabId)) : undefined,
-        unreachableTab(message.tabId),
       ])
       if (unreachable && !reply.unfillable) reply.unreachable = true
       if (origin && reply.accounts && reply.status.state === "ready") reply.accounts = [...reply.accounts, ...(await universal.popupProviderAccounts(message.tabId, origin, reply.accounts))]

@@ -1,7 +1,7 @@
 //! The unpacked browser extension `deadbolt update` keeps current, for the
 //! directories registered with `deadbolt browser install --extension-dir`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use url::Url;
@@ -81,11 +81,21 @@ pub(crate) fn manifest_version(dir: &Path) -> Option<String> {
 /// manifest: the first registered directory that does. None when none is
 /// registered, the config cannot be read, or no manifest can.
 pub(crate) fn registered_extension_version(config: &Path) -> Option<String> {
-    let config = crate::config::Config::load(config).ok()?;
-    config
-        .extensions
-        .iter()
-        .find_map(|registered| manifest_version(&registered.dir))
+    extension_version_in(&registered_extension_dirs(config))
+}
+
+/// The unpacked extension directories `config` registers: none when it
+/// registers none or cannot be read.
+pub(crate) fn registered_extension_dirs(config: &Path) -> Vec<PathBuf> {
+    crate::config::Config::load(config).map_or_else(
+        |_| Vec::new(),
+        |config| config.extensions.into_iter().map(|e| e.dir).collect(),
+    )
+}
+
+/// The manifest version of the first of `dirs` that has one.
+pub(crate) fn extension_version_in(dirs: &[PathBuf]) -> Option<String> {
+    dirs.iter().find_map(|dir| manifest_version(dir))
 }
 
 /// Whether `dir` may be replaced by Deadbolt's extension: an absolute path

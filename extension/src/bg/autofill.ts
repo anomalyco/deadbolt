@@ -5,7 +5,7 @@
 // Ryan Vogel), and so is the start of the sign-in session (its email-first
 // continuation), which here follows a login through every step of a sign-in.
 
-import { cleanRoles, FIELD_ROLES, GENERATE_KINDS, IDENTIFIER_ROLES, MENU_ROLES, phoneLike, type MenuRefresh, type ToContent, type SignInReply, type UnlockReply, type Approved, type Box, type FieldRole, type FillAck, type FillValues, type MenuLoadReply, type MenuPasskey, type PickReply, type PopupReply, type QueryReply, type SurfaceKind } from "../messages"
+import { cleanRoles, FIELD_ROLES, GENERATE_KINDS, IDENTIFIER_ROLES, MENU_ROLES, phoneLike, type MenuRefresh, type ToContent, type SignInReply, type UnlockReply, type Approved, type Box, type FieldRole, type FillAck, type FillValues, type MenuLoadReply, type MenuPasskey, type PickReply, type PopupReply, type QueryReply, type Status, type SurfaceKind } from "../messages"
 import type { Account, FieldRules, ListReply, Want } from "../protocol"
 import { boxesInTop, cleanApproved, cleanBox, LOGIN_FRAME_PLACE, menuFrameOf, newToken, refreshReports, loginFrameTop, sendToFrame, shownInPage, stillShown, targetFor, topTarget, type FrameTarget } from "./frames"
 import { HostError, type VaultBackend } from "./backend"
@@ -140,7 +140,7 @@ export class Autofill {
   private learner = new FlowLearner()
   /** Sites whose fields already showed the locked row on focus since Deadbolt last locked or unlocked. */
   private lockedShown = new Set<string>()
-  private lastState: string
+  private lastState: Status["state"]
   /** A picked login was filled in `tabId` on `site` (bg/site-icons.ts reads the site's icon then). */
   filled?: (tabId: number, site: string) => void
   notedFill?: (tabId: number, origin: string, account: Account) => void
@@ -171,13 +171,41 @@ export class Autofill {
     })
     host.onChange((status) => {
       this.lists.clear()
-      if (status.state !== this.lastState) this.lockedShown.clear()
+      const was = this.lastState
+      if (status.state !== was) this.lockedShown.clear()
       this.lastState = status.state
+      if (status.state === "ready") return
       // Locked or gone: no session goes on, including ones kept from before a service worker restart.
-      if (status.state !== "ready") void this.flows.endAll()
+      void this.flows.endAll()
+      this.closeMenus(was)
     })
-    // After the listener above, so a menu that unlocked lists afresh.
-    this.unlocker = new Unlocker(host, (p) => this.resumeUnlock(p))
+    // After the listener above, so a menu that unlocked lists afresh. A menu
+    // kept to be read goes once read, unless it's a locked menu again.
+    this.unlocker = new Unlocker(host, (p) => this.resumeUnlock(p), () => {
+      if (this.host.status.state !== "locked") this.closeMenus()
+    })
+  }
+
+  /**
+   * Locked or gone: the open menus go, as a form menu does (bg/forms.ts). One
+   * left up over a daemon that stopped would say so to nobody and hold a
+   * reload for as long as its token lasts (bg/reload.ts). Kept: a locked
+   * menu through another `locked` (it offers to unlock, and `was` says it
+   * already did), the one waiting on the unlock it asked for, one just told
+   * why its unlock failed (bg/unlock.ts told), and a pick's pill.
+   */
+  private closeMenus(was?: Status["state"]) {
+    const state = this.host.status.state
+    if (state === "ready") return
+    for (const [token, t] of this.tokens) {
+      if (t.notice || t.picked) continue
+      if (state === "locked" && (was === "locked" || this.unlocker.pending?.token === token)) continue
+      if (this.unlocker.told(token)) continue
+      this.tokens.delete(token)
+      void sendToFrame(t.owner ?? t, { type: "db:close-menu", token })
+      // A frame's field: its frame hears the menu went (see db:menu-gone).
+      if (t.owner) void sendToFrame(t, { type: "db:menu-gone" })
+    }
   }
 
   /** The menu waiting on an unlock it asked for (see bg/unlock.ts). */

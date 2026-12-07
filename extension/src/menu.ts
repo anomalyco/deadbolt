@@ -508,8 +508,13 @@ function narrow(text: string) {
 
 /** Why the unlock this menu asked for didn't happen: kept across the status pushes that follow it, until the next ask or the vault is ready. */
 let unlockSaid = ""
+/** The status this menu last showed, if it showed one. */
+let shownState: Status["state"] | undefined
 
 function showStatus(status: Status, unlock = false, corner = false) {
+  // Locked again after being something else (stopped for an update, then back): what an unlock before that said is about another moment.
+  if (status.state === "locked" && shownState !== undefined && shownState !== "locked") unlockSaid = ""
+  shownState = status.state
   universal = corner
   surface.classList.toggle("universal", universal)
   universalExpanded = false
@@ -726,7 +731,10 @@ function show(reply: MenuLoadReply) {
   clearTimeout(unlisting)
   universalExpanded = false
   surface.classList.remove("expanded")
-  if (reply.kind !== "status") unlockSaid = ""
+  if (reply.kind !== "status") {
+    unlockSaid = ""
+    shownState = undefined
+  }
   if (reply.kind === "passkey") {
     mode = "passkey"
     document.body.dataset.mode = mode

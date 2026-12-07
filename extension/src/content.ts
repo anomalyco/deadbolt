@@ -206,7 +206,7 @@ function reportForms() {
 }
 
 function scan() {
-  if (document.hidden || !document.body) return
+  if (ended() || document.hidden || !document.body) return
   if (location.href !== lastUrl) {
     lastUrl = location.href
     lastSignature = ""
@@ -363,11 +363,12 @@ const onMessage = (message: ToContent, _sender: chrome.runtime.MessageSender, re
 
 let scheduled = false
 let lastScanAt = 0
+let scanTimer: number | undefined
 function scheduleScan() {
   if (scheduled || ended()) return
   scheduled = true
   const wait = Math.max(0, SCAN_INTERVAL_MS - (Date.now() - lastScanAt))
-  window.setTimeout(() => {
+  scanTimer = window.setTimeout(() => {
     scheduled = false
     lastScanAt = Date.now()
     scan()
@@ -391,8 +392,11 @@ function start() {
     if (location.href !== lastUrl) scheduleScan()
   }, 1000)
   // A script whose extension has gone watches nothing and waits on nothing (content/lifetime.ts).
+  // The scan already on its way too: it would watch new shadow roots again.
   atEnd(() => {
     observer?.disconnect()
+    observer = null
+    window.clearTimeout(scanTimer)
     window.clearInterval(moves)
     for (const timer of [quietTimer, afterSubmitTimer, failureTimer]) window.clearTimeout(timer)
     clearTimeout(retryTimer)
@@ -538,7 +542,7 @@ function watchFormOutcome(attempt: number, fields: FormField[], form: HTMLFormEl
   if (!els.length) return
   const started = Date.now()
   const look = () => {
-    if (attempt !== formsSubmission || document.hidden) return
+    if (ended() || attempt !== formsSubmission || document.hidden) return
     if (!els.some((el) => el.isConnected && rendered(el))) return void send({ type: "db:form-outcome", submission: attempt, ok: true })
     if (Date.now() - started >= FAILED_AFTER_MS && formFailed(els, form)) return void send({ type: "db:form-outcome", submission: attempt, ok: false })
     if (Date.now() - started < FORM_WATCH_MS) window.setTimeout(look, QUIET_AFTER_MS)

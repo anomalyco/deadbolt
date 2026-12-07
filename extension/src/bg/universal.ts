@@ -67,17 +67,7 @@ export class UniversalSignIn {
       this.nothing.clear()
       this.lockedSkipped.clear()
       if (status.state !== "ready") {
-        for (const [token, o] of this.offers) {
-          if (o.locked && (status.state === "locked" || this.unlocker.waiting(token) || this.unlocker.told(token))) continue
-          if (!o.picked && !o.cancelled) {
-            this.offered.delete(o.tabId)
-            if (o.locked) this.lockedShown.delete(siteOf(new URL(o.origin).hostname)!)
-          }
-          o.cancelled = true
-          this.providers.stop(o.tabId)
-          this.offers.delete(token)
-          void sendToFrame(o, { type: "db:close-menu", token })
-        }
+        this.closeOffers()
         if (connected && status.state === "locked" && this.host.capabilities.includes("unlock-prompt")) {
           for (const target of this.waitingTabs.values()) void sendToFrame(target, { type: "db:signin-retry" })
         }
@@ -89,7 +79,10 @@ export class UniversalSignIn {
       for (const [token, o] of this.offers) if (o.locked) void this.resumeUnlock({ token, tabId: o.tabId, at: Date.now() })
     })
     // Refresh the offer before Unlocker resumes the menu that requested focus.
-    this.unlocker = new Unlocker(host, (p) => this.resumeUnlock(p, true))
+    // An offer kept to be read goes once read, unless it's a locked one again.
+    this.unlocker = new Unlocker(host, (p) => this.resumeUnlock(p, true), () => {
+      if (this.host.status.state !== "locked") this.closeOffers()
+    })
     chrome.storage.onChanged?.addListener((changes, area) => {
       if (area !== "local" || !(SIGNIN_SETTING in changes)) return
       this.on = undefined
@@ -222,6 +215,27 @@ export class UniversalSignIn {
     this.nothing.set(signal, Date.now() + 10 * 60_000)
   }
   private open(tabId: number) { return [...this.offers.values()].some((o) => o.tabId === tabId) }
+  /**
+   * Closes the offers of a vault that isn't ready. Kept: a locked offer
+   * while the vault is locked, while it waits on the unlock it asked for, or
+   * just told why that failed (bg/unlock.ts told).
+   */
+  private closeOffers() {
+    const state = this.host.status.state
+    if (state === "ready") return
+    for (const [token, o] of this.offers) {
+      if (o.locked && (state === "locked" || this.unlocker.waiting(token) || this.unlocker.told(token))) continue
+      if (!o.picked && !o.cancelled) {
+        this.offered.delete(o.tabId)
+        if (o.locked) this.lockedShown.delete(siteOf(new URL(o.origin).hostname)!)
+      }
+      o.cancelled = true
+      this.providers.stop(o.tabId)
+      this.offers.delete(token)
+      void sendToFrame(o, { type: "db:close-menu", token })
+    }
+  }
+
   private remembered(tabId: number, key: string) {
     this.offered.delete(tabId)
     if (this.offered.size >= MAX_OFFERED) this.offered.delete(this.offered.keys().next().value!)

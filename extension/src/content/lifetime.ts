@@ -52,7 +52,7 @@ export function retire() {
 interface Claim {
   alive(): boolean
 }
-type Mark = Claim | "late" | undefined
+type Mark = Claim | "late" | null | undefined
 let late = false
 
 /**
@@ -63,7 +63,7 @@ let late = false
 export function arrive(): boolean {
   const world = globalThis as { __deadbolt?: Mark }
   const was = world.__deadbolt
-  if (typeof was === "object" && was.alive()) return false
+  if (was !== null && typeof was === "object" && was.alive()) return false
   late = was === "late"
   world.__deadbolt = { alive: () => !ended() && !orphaned() }
   window.addEventListener(RETIRE, () => orphaned() && retire(), scoped())

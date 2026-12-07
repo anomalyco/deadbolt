@@ -1,7 +1,7 @@
-import { beforeEach, describe, expect, test } from "bun:test"
+import { beforeEach, describe, expect, jest, test } from "bun:test"
 import { Autofill } from "../src/bg/autofill"
 import { HostError } from "../src/bg/backend"
-import { unlockFailure } from "../src/bg/unlock"
+import { TOLD_MS, unlockFailure } from "../src/bg/unlock"
 import type { RequestBody } from "../src/protocol"
 import { ACCOUNTS, fakeHost, installChrome, menuSender, pageSender, settle, SITE, type FakeChrome, type FakeHost } from "./chrome"
 
@@ -127,6 +127,11 @@ describe("an unlock that didn't happen says why, and asks how Deadbolt stands", 
     [failed("failed", "a newer Deadbolt daemon is running (protocol 9, this is 8)"), "A newer Deadbolt is running than this browser helper. Update Deadbolt, then try again."],
     [failed("failed", "a daemon of another build is running"), "Another build of Deadbolt is running. Quit it, then try again."],
     [failed("failed", "couldn't open Deadbolt: no such app"), "Couldn't open Deadbolt. Open it yourself, then unlock it there."],
+    [failed("locked", "Deadbolt isn't running"), "Deadbolt isn't running. Open Deadbolt, then unlock it there."],
+    [failed("failed", "not talking to the daemon: the daemon (pid 7) runs another program"), "Another copy of Deadbolt is running. Quit it, then try again."],
+    [failed("failed", "the Deadbolt daemon running here (pid 7) serves another store: a, not b"), "Deadbolt is running for another vault here. Quit it, then try again."],
+    [failed("failed", "the daemon did not start; see the log"), "Deadbolt couldn't start. Open Deadbolt, then try again."],
+    [failed("failed", "starting the daemon from a path: no such file"), "Deadbolt couldn't start. Open Deadbolt, then try again."],
     [failed("failed", "something else"), "Couldn't unlock here. Open Deadbolt to unlock it."],
     [new Error("not the host's"), "Couldn't unlock here. Open Deadbolt to unlock it."],
   ])("%p", (err, message) => {
@@ -160,5 +165,102 @@ describe("an unlock that didn't happen says why, and asks how Deadbolt stands", 
     }
     await autofill.menuUnlock(token, menuSender())
     expect(host.asked).toEqual(["reconnect"])
+  })
+})
+
+describe("a menu over a vault that went away", () => {
+  const closed = () => delivered("db:close-menu").map((d) => (d.message as { token?: string }).token)
+  /** Lets what was sent land, with the clock held still. */
+  const ticks = async () => {
+    for (let i = 0; i < 50; i++) await Promise.resolve()
+  }
+
+  test("an open list closes when Deadbolt locks or stops, and holds no reload", async () => {
+    for (const status of [{ state: "locked", touchId: true }, { state: "stopped" }, { state: "unavailable", detail: "gone" }, { state: "disconnected", message: "gone" }] as const) {
+      host.setStatus({ state: "ready", version: "0.0.0" })
+      const { token } = await autofill.query(pageSender(), ["email", "password"], "email", 1, true)
+      expect(autofill.busy()).toBe(true)
+      host.setStatus(status)
+      await settle()
+      expect(closed()).toContain(token)
+      expect(autofill.busy()).toBe(false)
+      expect(autofill.menuOpen()).toBe(false)
+    }
+  })
+
+  test("a locked menu stays through another locked, and goes when Deadbolt stops", async () => {
+    const token = await lockedMenu()
+    await autofill.menuLoad(token, menuSender(), SITE)
+    // Hello answered again, or Touch ID became ready: still locked, still its menu.
+    host.setStatus({ state: "locked" })
+    await settle()
+    expect(closed()).toEqual([])
+    expect(autofill.busy()).toBe(true)
+    host.setStatus({ state: "stopped" })
+    await settle()
+    expect(closed()).toEqual([token])
+    expect(autofill.busy()).toBe(false)
+  })
+
+  test("the menu waiting on its own unlock stays while locked, and goes with the helper", async () => {
+    const token = await lockedMenu()
+    await autofill.menuLoad(token, menuSender(), SITE)
+    prompted = () => ({ type: "unlock-prompt", app: true })
+    await autofill.menuUnlock(token, menuSender())
+    expect(autofill.unlocker.waiting(token)).toBe(true)
+    host.setStatus({ state: "locked" })
+    await settle()
+    expect(closed()).toEqual([])
+    host.setStatus({ state: "disconnected", message: "restarting" })
+    await settle()
+    expect(closed()).toEqual([token])
+  })
+
+  test("a menu told why its unlock failed is read, then goes: it never sits open holding a reload", async () => {
+    jest.useFakeTimers()
+    try {
+      const token = await lockedMenu()
+      await autofill.menuLoad(token, menuSender(), SITE)
+      prompted = () => {
+        throw new HostError("failed", "a newer Deadbolt daemon is running (protocol 9, this is 8)")
+      }
+      await autofill.menuUnlock(token, menuSender())
+      // Hello's answer: this helper can't use the daemon that is there.
+      host.setStatus({ state: "unavailable", detail: "a newer Deadbolt daemon is running" })
+      expect(closed()).toEqual([])
+      expect(autofill.busy()).toBe(true)
+      jest.advanceTimersByTime(TOLD_MS - 100)
+      await ticks()
+      expect(closed()).toEqual([])
+      jest.advanceTimersByTime(200)
+      await ticks()
+      expect(closed()).toEqual([token])
+      expect(autofill.unlocker.told(token)).toBe(false)
+      expect(autofill.busy()).toBe(false)
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  test("read, and Deadbolt is locked again: the menu still offers to unlock, so it stays", async () => {
+    jest.useFakeTimers()
+    try {
+      const token = await lockedMenu()
+      await autofill.menuLoad(token, menuSender(), SITE)
+      prompted = () => {
+        throw new HostError("rate_limited", "slow down")
+      }
+      await autofill.menuUnlock(token, menuSender())
+      host.setStatus({ state: "locked", touchId: true })
+      jest.advanceTimersByTime(TOLD_MS + 100)
+      await ticks()
+      expect(closed()).toEqual([])
+      expect(autofill.unlocker.told(token)).toBe(false)
+      // A second ask starts the reading time afresh: the first one's timer says nothing.
+      await autofill.menuUnlock(token, menuSender())
+      expect(autofill.unlocker.told(token)).toBe(true)
+    } finally {
+      jest.useRealTimers()
+    }
   })
 })

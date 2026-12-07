@@ -263,10 +263,17 @@ values) on `login`'s `autofill-recipe` field.
   and says which), and when the registered extension's version changes,
   with or without a daemon running.
 - A host whose own binary was replaced (`deadbolt update`) exits with status
-  0 once no daemon is being watched and no request or passkey ceremony is
-  under way, with the browser's pipe still open: the extension reconnects,
-  and the browser starts the new binary.
+  0 with the browser's pipe still open: the extension reconnects, and the
+  browser starts the new binary. It looks at its binary (the path it was
+  started by, links followed) before each look for a daemon and after one
+  goes, never while it watches one. Once no request or passkey ceremony is
+  under way it stops reading; a request is under way from when it is read
+  until its answer has been written, so none is dropped.
 - `error`: `{ "id": …, "type": "error", "code": …, "message": "…" }` where
   `code` is one of `locked`, `not_found`, `domain_mismatch`, `bad_request`,
   `rate_limited`, `weak`, `wrong_passphrase`, `cancelled`, `exists`,
-  `forbidden`, or `failed`. `message` never contains secrets.
+  `forbidden`, or `failed`. `message` never contains secrets. A request that
+  finds no daemon at the socket answers `locked` with the message
+  `Deadbolt isn't running`: the extension takes that for `stopped` (it sends
+  no `hello`, which would start the daemon again), and the host says
+  `started` for the next daemon it finds.

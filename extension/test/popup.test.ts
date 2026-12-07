@@ -334,6 +334,36 @@ describe("a tab or a daemon the popup can't reach", () => {
     expect(root.textContent).toContain("Not running")
   })
 
+  test("why an unlock failed stays through the status push that follows it, and goes when Deadbolt moves on", async () => {
+    const locked = { state: "locked", detail: "Unlock Deadbolt" } as const
+    reply = loaded({ status: locked })
+    answers = { "db:popup-record": { state: "off" }, "db:popup-unlock": { ok: false, app: false, message: "Another build of Deadbolt is running. Quit it, then try again." } }
+    await push()
+    expect(root.querySelector("#open-help")).toBeNull()
+    await click(root.querySelector(".state .btn"))
+    const note = () => root.querySelector(".body #open-help")?.textContent ?? ""
+    expect(note()).toContain("Another build of Deadbolt is running.")
+    // The background asked the host how Deadbolt stands; its answer repaints the popup. Still locked: still said.
+    reply = loaded({ status: { ...locked, touchId: true } })
+    await push()
+    expect(note()).toContain("Another build of Deadbolt is running.")
+    expect(root.querySelectorAll("#open-help")).toHaveLength(1)
+    // The next ask takes it down before it answers; a cancel says nothing new.
+    answers["db:popup-unlock"] = { ok: false, app: false, cancelled: true }
+    await click(root.querySelector(".state .btn"))
+    expect(root.querySelector("#open-help")).toBeNull()
+    // Said again, then Deadbolt stops: the note was about a locked vault.
+    answers["db:popup-unlock"] = { ok: false, app: false, message: "Couldn't open Deadbolt. Open it yourself, then unlock it there." }
+    await click(root.querySelector(".state .btn"))
+    expect(note()).toContain("Couldn't open Deadbolt.")
+    reply = loaded({ status: { state: "stopped" } })
+    await push()
+    expect(root.querySelector("#open-help")).toBeNull()
+    reply = loaded({ status: locked })
+    await push()
+    expect(root.querySelector("#open-help")).toBeNull()
+  })
+
   test("a page with an address form and no address saved says so, with the way to add one", async () => {
     reply = loaded({ site: "claims.example", accounts: [], forms: forms({ identities: [], identityFill: true }) })
     await push()

@@ -2,14 +2,13 @@
 //! messages themselves are [`deadbolt_proto::browser`]'s.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use zeroize::Zeroizing;
 
 use crate::client;
@@ -69,27 +68,80 @@ impl Bucket {
 }
 
 /// The requests and passkey ceremonies a connection has under way, counted
-/// so the host never exits from under one (see `watch`).
-#[derive(Clone, Default)]
-pub(crate) struct InFlight(Arc<AtomicUsize>);
+/// so the host never exits from under one, and whether the host is leaving
+/// (see `watch`): once it is, nothing more is read from the browser.
+#[derive(Clone)]
+pub(crate) struct InFlight(Arc<watch::Sender<Work>>);
 
-impl InFlight {
-    /// One more under way, until the guard drops (an aborted task's too).
-    pub(crate) fn enter(&self) -> Entered {
-        self.0.fetch_add(1, Ordering::SeqCst);
-        Entered(self.0.clone())
-    }
+#[derive(Clone, Copy, Default)]
+struct Work {
+    under_way: usize,
+    leaving: bool,
+}
 
-    pub(crate) fn idle(&self) -> bool {
-        self.0.load(Ordering::SeqCst) == 0
+impl Default for InFlight {
+    fn default() -> Self {
+        Self(Arc::new(watch::Sender::new(Work::default())))
     }
 }
 
-pub(crate) struct Entered(Arc<AtomicUsize>);
+impl InFlight {
+    /// One more under way, until the guard drops (an aborted task's too). A
+    /// request is under way from when it is read to when its answer has been
+    /// handed to the writer.
+    pub(crate) fn enter(&self) -> Entered {
+        self.0.send_modify(|work| work.under_way += 1);
+        Entered(self.0.clone())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn idle(&self) -> bool {
+        self.0.borrow().under_way == 0
+    }
+
+    /// Whether the host is leaving: it reads no more requests.
+    pub(crate) fn leaving(&self) -> bool {
+        self.0.borrow().leaving
+    }
+
+    /// Says the host is leaving, at a moment nothing is under way: both in
+    /// one step, so a request read just then is either counted first (and
+    /// waited for) or never read.
+    pub(crate) async fn leave_when_idle(&self) {
+        let mut work = self.0.subscribe();
+        loop {
+            let left = self.0.send_if_modified(|work| {
+                work.leaving |= work.under_way == 0;
+                work.leaving
+            });
+            // The sender is ours: it can't have gone.
+            if left || work.changed().await.is_err() {
+                return;
+            }
+        }
+    }
+
+    /// Resolves once the host is leaving.
+    pub(crate) async fn left(&self) {
+        drop(self.0.subscribe().wait_for(|work| work.leaving).await);
+    }
+
+    /// Resolves once nothing is under way.
+    pub(crate) async fn drained(&self) {
+        drop(
+            self.0
+                .subscribe()
+                .wait_for(|work| work.under_way == 0)
+                .await,
+        );
+    }
+}
+
+pub(crate) struct Entered(Arc<watch::Sender<Work>>);
 
 impl Drop for Entered {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
+        self.0.send_modify(|work| work.under_way -= 1);
     }
 }
 
@@ -203,6 +255,10 @@ impl Refusal {
     }
 }
 
+/// What a request answers when no daemon is at the socket. The extension
+/// goes by these words (extension/src/bg/host.ts `NOT_RUNNING`).
+pub(in super::super) const NOT_RUNNING: &str = "Deadbolt isn't running";
+
 impl From<anyhow::Error> for Refusal {
     fn from(error: anyhow::Error) -> Self {
         let code = match client::code(&error) {
@@ -230,9 +286,13 @@ impl From<anyhow::Error> for Refusal {
                 Some(deadbolt_client::Error::Connect(..))
             ) =>
             {
+                // No daemon at the socket. `locked` is the nearest code the
+                // browser knows; the words are what tell it nothing is there
+                // to unlock, so it doesn't ask hello to start one that was
+                // stopped on purpose (extension/src/bg/host.ts).
                 return Self {
                     code: Code::Locked,
-                    message: "Deadbolt isn't running: unlock it".into(),
+                    message: NOT_RUNNING.into(),
                 };
             }
             None => Code::Failed,

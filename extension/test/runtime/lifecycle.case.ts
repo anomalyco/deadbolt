@@ -40,6 +40,11 @@ test("a live script claims its document once; an orphan retires and leaves nothi
   await scanned()
   expect(pages(fake.sent)).toBe(2)
 
+  // A change the scan hasn't got to yet: its timer is still waiting when the script retires.
+  document.querySelector("#code")!.remove()
+  await Promise.resolve()
+  expect(pages(fake.sent)).toBe(2)
+
   // The extension reloads: this script is cut off, and the next build says it has arrived.
   ;(chrome.runtime as unknown as { id?: string }).id = undefined
   expect(mark.alive()).toBe(false)
@@ -49,13 +54,14 @@ test("a live script claims its document once; an orphan retires and leaves nothi
   // a change, a resize, a tab coming forward, a click, a submit or a key.
   ;(chrome.runtime as unknown as { id?: string }).id = ID
   const before = fake.sent.length
-  document.querySelector("#code")!.remove()
   document.querySelector("form")!.append(document.createElement("input"))
   for (const type of ["resize", "pageshow", "click", "submit", "keydown", "input", "pointermove", "pagehide"]) window.dispatchEvent(new Event(type, { bubbles: true }))
   for (const type of ["visibilitychange", "focusin", "pointerdown", "transitionend"]) document.dispatchEvent(new Event(type, { bubbles: true }))
   document.querySelector<HTMLInputElement>("#email")!.focus()
   await scanned()
   await settle()
+  // Not the scan that was waiting either: it would have reported the form without its code field.
   expect(fake.sent.length).toBe(before)
+  expect(pages(fake.sent)).toBe(2)
   expect(mark.alive()).toBe(false)
 }, 10_000)

@@ -118,21 +118,30 @@ export class Forms {
       if (status.state !== this.lastState) this.lockedShown.clear()
       this.lastState = status.state
       // Locked or gone: no unlocked menu may still pick, and no fill is remembered for a save.
-      // Keep a locked menu waiting on an unlock it triggered open until ready.
       if (status.state !== "ready") {
-        for (const [token, t] of this.tokens) {
-          if (status.state === "locked" && this.unlocker.pending?.token === token) continue
-          // One just told why its unlock failed stays to be read (it has no rows to pick).
-          if (this.unlocker.told(token)) continue
-          this.tokens.delete(token)
-          void sendToFrame(t.owner, { type: "db:close-menu", token })
-          void this.menuGone(t)
-        }
+        this.closeMenus()
         this.filled.clear()
       }
     })
-    // After the listener above, so a menu that unlocked lists afresh.
-    this.unlocker = new Unlocker(host, (p) => this.resumeUnlock(p))
+    // After the listener above, so a menu that unlocked lists afresh. A menu
+    // kept to be read goes once read, unless it's a locked menu again.
+    this.unlocker = new Unlocker(host, (p) => this.resumeUnlock(p), () => {
+      if (this.host.status.state !== "locked") this.closeMenus()
+    })
+  }
+
+  /** Closes the open menus of a vault that isn't ready. Kept: a locked menu waiting on the unlock it asked for, until ready. */
+  private closeMenus() {
+    const state = this.host.status.state
+    if (state === "ready") return
+    for (const [token, t] of this.tokens) {
+      if (state === "locked" && this.unlocker.pending?.token === token) continue
+      // One just told why its unlock failed stays to be read (it has no rows to pick).
+      if (this.unlocker.told(token)) continue
+      this.tokens.delete(token)
+      void sendToFrame(t.owner, { type: "db:close-menu", token })
+      void this.menuGone(t)
+    }
   }
 
   /** The user picked "Unlock Deadbolt" in a locked form menu: quick unlock, or Deadbolt's window (see bg/unlock.ts). */

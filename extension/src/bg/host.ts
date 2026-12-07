@@ -20,6 +20,13 @@ interface Pending {
   timer: ReturnType<typeof setTimeout>
 }
 
+/**
+ * What the host answers a request that found no daemon at the socket
+ * (crates/cli's browser/host/protocol.rs NOT_RUNNING): `locked` by code,
+ * since the protocol has no nearer one, and these words.
+ */
+const NOT_RUNNING = /^Deadbolt isn't running/
+
 /** The browser's message when no manifest for the host is installed. */
 const NOT_FOUND = /native messaging host not found/i
 
@@ -150,8 +157,14 @@ export class Host implements VaultBackend {
     })
     if (reply.type === "error") {
       const error = reply as ErrorReply
-      // A locked reply means the vault locked under us; follow it.
-      if (error.code === "locked" && this.status.state === "ready") void this.hello()
+      if (error.code === "locked" && this.status.state === "ready") {
+        // No daemon: the request beat the host's `stopped` here. Hello would
+        // start again one that was stopped on purpose (an update's, a quit),
+        // so this is that `stopped`, and the host says `started` for the next.
+        if (NOT_RUNNING.test(error.message)) this.changed("stopped")
+        // Else the vault locked under us; follow it.
+        else void this.hello()
+      }
       throw new HostError(error.code, error.message)
     }
     const expected = REPLY_TYPE[body.type as T]
@@ -200,7 +213,7 @@ export class Host implements VaultBackend {
       case "stopped":
         // Hello would start the daemon again; wait for `started`, which the
         // host sends once a daemon runs again. A host that couldn't watch the
-        // daemon never says `stopped`; a `locked` error then asks hello (send).
+        // daemon never says `stopped`; a request's answer does then (send).
         // Never `locked`: no vault is waiting on a passphrase, and a menu
         // offering to unlock one would be lying through a one-second update.
         this.setStatus({ state: "stopped" }, change)

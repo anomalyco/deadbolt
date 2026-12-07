@@ -292,6 +292,35 @@ describe("Host", () => {
     expect(err.code).toBe("timeout")
   })
 
+  test("a request that finds no daemon is the daemon stopping: no hello, which would start it again", async () => {
+    const ready = host.connect()
+    ports[0].push(hello(1))
+    await ready
+    expect(host.status.state).toBe("ready")
+    const changes: Array<string | undefined> = []
+    host.onChange((_s, change) => changes.push(change))
+    // The request beat the host's `stopped` push here.
+    const list = host.send({ type: "list", origin: "https://github.com" }).catch((e: HostError) => e.code)
+    ports[0].push({ id: ports[0].sent[1].id, type: "error", code: "locked", message: "Deadbolt isn't running" })
+    expect(await list).toBe("locked")
+    expect(host.status).toEqual({ state: "stopped" })
+    expect(changes).toEqual(["stopped"])
+    expect(ports[0].sent.map((m) => m.type)).toEqual(["hello", "list"])
+    // The daemon is back: the host says so, and only then is it asked.
+    ports[0].push({ type: "changed", change: "started" })
+    expect(ports[0].sent.map((m) => m.type)).toEqual(["hello", "list", "hello"])
+  })
+
+  test("a locked answer from a daemon that is there is followed with a hello", async () => {
+    const ready = host.connect()
+    ports[0].push(hello(1))
+    await ready
+    const list = host.send({ type: "list", origin: "https://github.com" }).catch((e: HostError) => e.code)
+    ports[0].push({ id: ports[0].sent[1].id, type: "error", code: "locked", message: "the vault is locked" })
+    expect(await list).toBe("locked")
+    expect(ports[0].sent.map((m) => m.type)).toEqual(["hello", "list", "hello"])
+  })
+
   test("changed pushes: locked, items, stopped, unlocked", async () => {
     const ready = host.connect()
     ports[0].push(hello(1))

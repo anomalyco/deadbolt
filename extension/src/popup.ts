@@ -119,6 +119,10 @@ async function openApp() {
 async function unlockFromPopup() {
   if (openingApp) return
   openingApp = true
+  // The next ask: what the last one said goes.
+  // Taken off in place: a repaint would take the button's focus mid-click.
+  openHelp = null
+  document.getElementById("open-help")?.remove()
   announce("Unlocking Deadbolt.")
   try {
     const res = await send<{ ok: boolean; app: boolean; cancelled?: boolean; message?: string }>({ type: "db:popup-unlock" })
@@ -140,17 +144,26 @@ async function unlockFromPopup() {
   }
 }
 
-/** Where to find Deadbolt, said once: the note stays put while it applies. `why`: what went wrong, said first (bg/unlock.ts unlockFailure). */
+/**
+ * Where to find Deadbolt, and `why` it's being said (bg/unlock.ts
+ * unlockFailure), for as long as the status it was said in lasts. Part of
+ * what's painted: a failed unlock is followed by a status push (the host is
+ * asked how Deadbolt stands), and that repaint keeps the note.
+ */
+let openHelp: { why?: string; state: Status["state"] } | null = null
+
 function showOpenHelp(why?: string) {
   announce(`${why ? `${why} ` : ""}Open Deadbolt from Applications or Spotlight, or run deadbolt unlock.`)
-  document.getElementById("open-help")?.remove()
-  document.querySelector(".body")?.append(
-    h(
-      "section",
-      { class: "open-help", id: "open-help" },
-      why ? para(why) : null,
-      para("Open ", h("strong", {}, "Deadbolt"), " from Applications or Spotlight. From a terminal, ", code("deadbolt unlock"), " unlocks it too."),
-    ),
+  openHelp = { ...(why ? { why } : {}), state: paintedState }
+  paint(painted, false)
+}
+
+function openHelpNote(why?: string): HTMLElement {
+  return h(
+    "section",
+    { class: "open-help", id: "open-help" },
+    why ? para(why) : null,
+    para("Open ", h("strong", {}, "Deadbolt"), " from Applications or Spotlight. From a terminal, ", code("deadbolt unlock"), " unlocks it too."),
   )
 }
 
@@ -424,14 +437,22 @@ async function render(changed = false) {
   paint(reply, changed)
 }
 
+/** What was last painted, for a repaint that asks the background nothing. */
+let painted: PopupReply | null = null
+let paintedState: Status["state"] = "connecting"
+
 function paint(reply: PopupReply | null, changed: boolean) {
   const status: Status = reply?.status ?? { state: "disconnected", message: "The extension's background worker didn't answer." }
+  painted = reply
+  paintedState = status.state
+  // Said of another state: Deadbolt has moved on since.
+  if (openHelp && openHelp.state !== status.state) openHelp = null
   const body = settingsOpen ? settingsBody() : (statusBody(status) ?? (reply ? siteBody(reply) : null))
 
   // Status pushes re-render; skip it when nothing visible changed. The tab and
   // the page's host count: switching tabs, or a host-only page (no site yet),
   // is another popup's worth of rows.
-  const key = JSON.stringify([tabId, status, reply?.site, reply?.host, reply?.accounts, reply?.forms, reply?.unfillable, reply?.unreachable, reply?.error, reply?.offer, reply?.passkey, reply?.savingOff, settingsOpen, icons.menu, icons.vault])
+  const key = JSON.stringify([tabId, status, reply?.site, reply?.host, reply?.accounts, reply?.forms, reply?.unfillable, reply?.unreachable, reply?.error, reply?.offer, reply?.passkey, reply?.savingOff, settingsOpen, icons.menu, icons.vault, openHelp])
   if (key === rendered && !changed) return
   const first = rendered === ""
   rendered = key
@@ -458,6 +479,7 @@ function paint(reply: PopupReply | null, changed: boolean) {
             reply?.offer ? offerCard(reply.offer, tabId, () => void render(true)) : null,
             body,
             reply?.savingOff && !reply.offer ? savingOffLine(reply.savingOff, tabId, () => void render(true)) : null,
+            openHelp ? openHelpNote(openHelp.why) : null,
           ]),
   )
   const extVer = chrome.runtime.getManifest().version

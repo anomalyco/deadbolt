@@ -1,7 +1,8 @@
-import { beforeEach, describe, expect, test } from "bun:test"
+import { beforeEach, describe, expect, jest, test } from "bun:test"
 import { Forms } from "../src/bg/forms"
 import type { Status } from "../src/messages"
 import { HostError } from "../src/bg/backend"
+import { TOLD_MS } from "../src/bg/unlock"
 import { CARDS, HOME_REF, IDENTITIES, SITE, VISA_REF, fakeHost, installChrome, menuSender, pageSender, type FakeChrome, type FakeHost } from "./chrome"
 
 let fake: FakeChrome, host: FakeHost, forms: Forms
@@ -495,5 +496,24 @@ describe("a daemon that isn't running", () => {
     expect(forms.owns(token)).toBe(true)
     expect(fake.delivered.slice(sent).some((d) => d.message.type === "db:close-menu")).toBe(false)
     expect(await forms.menuLoad(token, menuSender(), SITE)).toEqual({ kind: "status", status: { state: "stopped" } })
+  })
+
+  test("a menu kept to be read goes once read, so it holds no reload", async () => {
+    unlockable()
+    host.setStatus({ state: "locked", touchId: true })
+    const token = await menu()
+    await forms.menuLoad(token, menuSender(), SITE)
+    jest.useFakeTimers()
+    try {
+      await forms.menuUnlock(token, menuSender())
+      host.setStatus({ state: "stopped" })
+      expect(forms.owns(token)).toBe(true)
+      expect(forms.busy()).toBe(true)
+      jest.advanceTimersByTime(TOLD_MS + 100)
+      expect(forms.owns(token)).toBe(false)
+      expect(forms.busy()).toBe(false)
+    } finally {
+      jest.useRealTimers()
+    }
   })
 })

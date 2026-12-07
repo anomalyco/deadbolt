@@ -56,6 +56,34 @@ fn browser_host_names_a_daemon_newer_than_itself() {
     host.close();
 }
 
+/// A daemon of this protocol from another copy of the program: the host
+/// talks only to its own, so it says the daemon is there once, and hello
+/// says why it's no use, where the host used to sit on its first answer.
+#[test]
+fn browser_host_names_a_daemon_of_another_build() {
+    let a = Device::new();
+    a.run(&["init", "--device-name", "alpha"]);
+    let pid = a.daemon_pid().unwrap();
+    let copy = a.path("bin/deadbolt");
+    std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+    std::fs::copy(BIN, &copy).unwrap();
+
+    let mut host = Host::start_of(&a, &copy);
+    let pushed = host.pushed(Duration::from_secs(30)).expect("a push");
+    assert_eq!(pushed["change"], "started", "{pushed}");
+    if let Some(message) = host.pushed(Duration::from_secs(6)) {
+        panic!("pushed {message}");
+    }
+    let hello = host.ask(serde_json::json!({"type": "hello"}));
+    assert_eq!(hello["status"], "unavailable", "{hello}");
+    assert!(
+        hello.to_string().contains("not talking to the daemon"),
+        "{hello}"
+    );
+    assert_eq!(a.daemon_pid().unwrap(), pid);
+    host.close();
+}
+
 /// `deadbolt update` renames a new binary over this one. The host a browser
 /// started from the old one steps aside once no daemon is left to watch, so
 /// the browser starts the new one; its stdin never closes.

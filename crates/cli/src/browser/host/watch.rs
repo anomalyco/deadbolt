@@ -1,8 +1,9 @@
 //! Daemon status handshake and change-stream watcher for the native messaging host.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use tokio::sync::mpsc;
 use zeroize::Zeroizing;
@@ -80,21 +81,59 @@ pub(super) async fn hello(paths: &Paths) -> (Body, bool) {
 /// `started` so it reloads onto the new files. None
 /// (nothing registered, or a manifest half-written) says nothing; only a new
 /// version is news.
+///
+/// `seen` is the version the browser already knows of. Each look reads
+/// files, so it runs off the async workers.
 async fn extension_versions(config: PathBuf, seen: Option<String>, poll: Duration) -> String {
+    let mut unregistered = None;
+    let look = async |unregistered: &mut Option<Stamp>| {
+        let (config, was) = (config.clone(), *unregistered);
+        let (version, now) = tokio::task::spawn_blocking(move || registered_version(&config, was))
+            .await
+            .unwrap_or((None, was));
+        *unregistered = now;
+        version
+    };
     let mut ticker = tokio::time::interval(poll);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    // The first tick is immediate: the version at start is the baseline.
+    // The first tick is immediate: `seen` is the baseline.
     ticker.tick().await;
     loop {
         ticker.tick().await;
-        let now = crate::update::registered_extension_version(&config);
-        if let Some(version) = now
+        if let Some(version) = look(&mut unregistered).await
             && Some(&version) != seen.as_ref()
         {
             // The caller arms the next look with this as its baseline.
             return version;
         }
     }
+}
+
+/// A config file as it was when read: when it was written and how long it is.
+type Stamp = (SystemTime, u64);
+
+fn stamp(config: &Path) -> Option<Stamp> {
+    let file = std::fs::metadata(config).ok()?;
+    Some((file.modified().ok()?, file.len()))
+}
+
+/// The registered extension's version, and the config's stamp if it
+/// registers none. Most installs register none (the store's extension needs
+/// no directory), and `unregistered` is that answer from the last look: the
+/// same file isn't read and parsed again to learn it.
+pub(super) fn registered_version(
+    config: &Path,
+    unregistered: Option<Stamp>,
+) -> (Option<String>, Option<Stamp>) {
+    let now = stamp(config);
+    if now.is_some() && now == unregistered {
+        return (None, unregistered);
+    }
+    let dirs = crate::update::registered_extension_dirs(config);
+    if dirs.is_empty() {
+        return (None, now);
+    }
+    (crate::update::extension_version_in(&dirs), None)
 }
 
 /// This host's own program file, as it was when the host started. An update
@@ -107,10 +146,11 @@ pub(super) struct Binary {
 }
 
 impl Binary {
-    /// The program this process runs.
+    /// The program this process runs, by the path the browser started it
+    /// from.
     pub(super) fn current() -> Self {
         // Nowhere to look is never replaced.
-        std::env::current_exe().map_or(
+        program(std::env::args_os().next(), std::env::current_exe().ok()).map_or(
             Self {
                 path: PathBuf::new(),
                 started: None,
@@ -135,6 +175,18 @@ impl Binary {
     }
 }
 
+/// Where to look for this program: the path it was started by (`arg0`) when
+/// that is absolute, as a browser's is (its manifest names one), else where
+/// the system says it runs from (`exe`). An install is often a link to a
+/// versioned file (Homebrew's `bin/deadbolt`), and an update points the link
+/// at the next version: the system's answer may be the old target, which no
+/// update touches, where the link is what the browser will start next.
+pub(super) fn program(arg0: Option<OsString>, exe: Option<PathBuf>) -> Option<PathBuf> {
+    arg0.map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or(exe)
+}
+
 /// The file at `path`, links followed: its device and inode.
 fn identity(path: &Path) -> Option<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;
@@ -152,9 +204,23 @@ pub(super) enum End {
     Replaced,
 }
 
-/// Whether the daemon refused the watch because it speaks another protocol.
-fn another_protocol(error: &deadbolt_client::Error) -> bool {
+/// Whether a daemon is there and this host can't watch it: it speaks another
+/// protocol, or it isn't this host's own (another build's, which fails the
+/// client's check before anything is sent).
+pub(super) fn refusing(error: &deadbolt_client::Error) -> bool {
     error.code() == Some(ErrorCode::Version)
+        || matches!(error, deadbolt_client::Error::UnverifiedDaemon(_))
+}
+
+/// Whether `binary` was replaced. If so the host is told it is leaving, once
+/// nothing is under way: never from under a ceremony or a request, as Touch
+/// ID may be up.
+async fn replaced(binary: &Binary, in_flight: &InFlight) -> bool {
+    if !binary.replaced() {
+        return false;
+    }
+    in_flight.leave_when_idle().await;
+    true
 }
 
 /// Pushes the daemon's changes. While no daemon runs it looks for one every
@@ -167,12 +233,15 @@ fn another_protocol(error: &deadbolt_client::Error) -> bool {
 /// extension has to hear of the new one even when this host can't talk to
 /// the daemon that came with it.
 ///
-/// A daemon of another protocol refuses the watch. That is said once, as a
+/// A daemon this host can't watch ([`refusing`]) is said once, as a
 /// `started`, each time one is found: the browser's hello then gets the real
 /// answer (`unavailable`, naming the daemon) instead of sitting on what the
-/// daemon before it said. And whenever no daemon is being watched, `binary`
-/// is looked at: an update replaced this host's program, so the watch ends
-/// with [`End::Replaced`] once `in_flight` is idle.
+/// daemon before it said. And `binary` is looked at before each look for a
+/// daemon and after each one goes: an update replaced this host's program,
+/// so the watch ends with [`End::Replaced`] once `in_flight` is idle, having
+/// told the host it is leaving. Before, because an update that stops the
+/// daemon, replaces the program and starts the daemon again would otherwise
+/// hand this old host a daemon it can watch, and it would never go.
 pub(super) async fn watch(
     paths: Paths,
     frames: mpsc::Sender<Zeroizing<Vec<u8>>>,
@@ -206,11 +275,15 @@ pub(super) async fn watch(
             }
         }
     };
-    let mut extension = Box::pin(extension_versions(
-        paths.config.clone(),
-        crate::update::registered_extension_version(&paths.config),
-        versions,
-    ));
+    // The version as the watch starts is the baseline: read before anything
+    // is pushed, off the async workers as every later look is.
+    let config = paths.config.clone();
+    let seen =
+        tokio::task::spawn_blocking(move || crate::update::registered_extension_version(&config))
+            .await
+            .ok()
+            .flatten();
+    let mut extension = Box::pin(extension_versions(paths.config.clone(), seen, versions));
     // A new manifest in the registered directory: the same word a daemon
     // coming back gives, so the browser asks hello and reloads onto it.
     macro_rules! new_extension {
@@ -228,7 +301,24 @@ pub(super) async fn watch(
     // Whether the daemon found last refused the watch for its protocol: said
     // once per daemon found, not at every look.
     let mut refused = false;
+    // Said once for the daemon found, and never by a host that is on its way
+    // out: the new one says hello itself.
+    macro_rules! refusal {
+        () => {{
+            if !std::mem::replace(&mut refused, true) && !binary.replaced() {
+                // The daemon that answers when one this host can watch comes
+                // back is news too.
+                *announce.lock().await = true;
+                if !push(Change::Started).await {
+                    return End::Gone;
+                }
+            }
+        }};
+    }
     loop {
+        if replaced(&binary, &in_flight).await {
+            return End::Replaced;
+        }
         match deadbolt_client::watch(&paths, false).await {
             Ok(mut stream) => {
                 let mut watching = false;
@@ -263,15 +353,8 @@ pub(super) async fn watch(
                                 return End::Gone;
                             }
                         }
-                        Err(error) if !watching && another_protocol(&error) => {
-                            if !std::mem::replace(&mut refused, true) && !binary.replaced() {
-                                // The daemon that answers when one of this
-                                // protocol comes back is news too.
-                                *announce.lock().await = true;
-                                if !push(Change::Started).await {
-                                    return End::Gone;
-                                }
-                            }
+                        Err(error) if !watching && refusing(&error) => {
+                            refusal!();
                             break;
                         }
                         Ok(None) | Err(_) => break,
@@ -286,13 +369,10 @@ pub(super) async fn watch(
             }
             // Nothing at the socket: the next daemon found is another one.
             Err(deadbolt_client::Error::Connect(..)) => refused = false,
+            Err(error) if refusing(&error) => refusal!(),
             Err(_) => {}
         }
-        if binary.replaced() {
-            // Never from under a ceremony or a request: Touch ID may be up.
-            while !in_flight.idle() {
-                tokio::time::sleep(reconnect).await;
-            }
+        if replaced(&binary, &in_flight).await {
             return End::Replaced;
         }
         tokio::select! {

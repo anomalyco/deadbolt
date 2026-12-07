@@ -44,10 +44,15 @@ export function unlockFailure(err: unknown): string {
     case "timeout":
       return "Deadbolt didn't answer in time. Try again."
     case "locked":
-      return /set up/i.test(err.message) ? "Deadbolt isn't set up yet. Open Deadbolt to set it up." : GENERIC
+      if (/set up/i.test(err.message)) return "Deadbolt isn't set up yet. Open Deadbolt to set it up."
+      return /isn't running/i.test(err.message) ? "Deadbolt isn't running. Open Deadbolt, then unlock it there." : GENERIC
   }
   if (/newer Deadbolt daemon/i.test(err.message)) return "A newer Deadbolt is running than this browser helper. Update Deadbolt, then try again."
   if (/daemon of another build/i.test(err.message)) return "Another build of Deadbolt is running. Quit it, then try again."
+  // A daemon that isn't this helper's own (another copy of the program), or one serving another vault's store.
+  if (/not talking to the daemon/i.test(err.message)) return "Another copy of Deadbolt is running. Quit it, then try again."
+  if (/serves another store/i.test(err.message)) return "Deadbolt is running for another vault here. Quit it, then try again."
+  if (/daemon did not start|starting the daemon/i.test(err.message)) return "Deadbolt couldn't start. Open Deadbolt, then try again."
   if (/couldn't open Deadbolt/i.test(err.message)) return "Couldn't open Deadbolt. Open it yourself, then unlock it there."
   return GENERIC
 }
@@ -69,11 +74,19 @@ export class Unlocker {
   private inFlight = new Map<string, Promise<UnlockReply>>()
   /** The menu last told why its unlock failed, and when. */
   private said: { token: string; at: number } | null = null
+  /** Ends the reading time of the menu last told (see `over`). */
+  private reading: ReturnType<typeof setTimeout> | undefined
 
   constructor(
     private host: VaultBackend,
     /** The vault is ready for the menu that asked: it lists the site's logins. */
     private resume: (pending: PendingUnlock) => Promise<void>,
+    /**
+     * Menu `token`'s time to be read is up (TOLD_MS after it was told): its
+     * owner closes it now if the status it was kept through would have
+     * closed it, so it never sits open, holding a reload, until its token expires.
+     */
+    private over: (token: string) => void = () => {},
   ) {
     host.onChange((status) => {
       const p = this.pending
@@ -107,6 +120,7 @@ export class Unlocker {
     if (existing) return existing
     this.pending = { ...target, at: Date.now() }
     this.said = null
+    clearTimeout(this.reading)
     const req = (async (): Promise<UnlockReply> => {
       try {
         const reply = await this.host.unlockPrompt()
@@ -115,6 +129,12 @@ export class Unlocker {
         if (this.pending?.token === target.token) this.pending = null
         // Before the status moves: the menu that hears why is kept through it.
         this.said = { token: target.token, at: Date.now() }
+        clearTimeout(this.reading)
+        this.reading = setTimeout(() => {
+          if (this.said?.token !== target.token) return
+          this.said = null
+          this.over(target.token)
+        }, TOLD_MS + 1)
         reconcile(this.host, err)
         return { ok: false, message: unlockFailure(err) }
       } finally {
