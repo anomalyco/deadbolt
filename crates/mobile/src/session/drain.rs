@@ -10,7 +10,7 @@ use deadbolt_engine::store::{get_json, set_json};
 use deadbolt_pack::names::{OUTBOX_DIR, OUTBOX_SUFFIX};
 use deadbolt_pack::{Blocks, FsBlocks};
 use deadbolt_proto::daemon::LoginRef;
-use deadbolt_viewer::{OutboxMutation, open_entry};
+use deadbolt_viewer::{OutboxMutation, ViewerError, open_entry, read_entry};
 use p256::ecdsa::SigningKey;
 use p256::pkcs8::DecodePrivateKey;
 use zeroize::Zeroizing;
@@ -203,10 +203,27 @@ pub(crate) fn drain_vault_outbox(
             continue;
         }
 
-        let entry = match blocks.read_all(&name) {
-            Ok(bytes) => bytes,
-            Err(e) if e.is_not_found() => continue,
-            Err(e) => return Err(crate::store::pack_err(e)),
+        let entry = match read_entry(&blocks, &name) {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => continue,
+            Err(ViewerError::Corrupt { .. }) => {
+                record_quarantined(
+                    s.engine.store(),
+                    &blocks,
+                    &quarantined_key,
+                    &mut quarantined,
+                    hex_id,
+                    max_quarantined,
+                )?;
+                rejected_count += 1;
+                continue;
+            }
+            Err(ViewerError::Io { message }) => return Err(MobileError::Io { message }),
+            Err(err) => {
+                return Err(MobileError::Corrupt {
+                    message: err.to_string(),
+                });
+            }
         };
 
         let mutation = match open_entry(vault.as_bytes(), keys.kem_key(), &name, &entry) {
