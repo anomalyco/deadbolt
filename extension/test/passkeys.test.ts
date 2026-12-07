@@ -1233,7 +1233,9 @@ describe("the page channel", () => {
       const channel = new MessageChannel()
       const acks: unknown[] = []
       channel.port1.onmessage = (e) => acks.push(e.data)
-      window.dispatchEvent(new MessageEvent("message", { data: { deadbolt: "passkey-port" }, source: window, ports: [channel.port2] }))
+      const ev = new MessageEvent("message", { data: { deadbolt: "passkey-port" }, source: window, ports: [channel.port2] })
+      Object.defineProperty(ev, "isTrusted", { value: true })
+      window.dispatchEvent(ev)
       return { acks, channel }
     }
     const seen: unknown[] = []
@@ -1309,6 +1311,29 @@ describe("L3 capabilities and signals", () => {
     expect(h.requests).toEqual([])
     // Another site's rpId is still refused.
     expect(await passkeys.handle({ type: "pk:signal", options: { ...unknown, rpId: "example.net" } }, pageSender())).toMatchObject({ error: { name: "SecurityError" } })
+  })
+
+  test("canonical base64url matches atob/btoa for all trailing chars and bounds oversized signal inputs", async () => {
+    const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+    const refCanonical = (v: string) => {
+      try {
+        return btoa(atob(v.replace(/-/g, "+").replace(/_/g, "/"))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "") === v
+      } catch {
+        return false
+      }
+    }
+    for (const prefix of ["", "A", "AA", "AAA"]) {
+      for (const ch of alphabet) {
+        const id = prefix + ch
+        const res = await passkeys.handle({ type: "pk:signal", options: { kind: "unknown", rpId: "example.com", credentialId: id } }, pageSender())
+        if (refCanonical(id)) expect(res).toEqual({})
+        else expect(res).toMatchObject({ error: { name: "TypeError" } })
+      }
+    }
+    // Oversized credentialId / userId / array length / total length fail fast with TypeError without decoding.
+    expect(await passkeys.handle({ type: "pk:signal", options: { kind: "unknown", rpId: "example.com", credentialId: "A".repeat((1 << 16) + 4) } }, pageSender())).toMatchObject({ error: { name: "TypeError" } })
+    expect(await passkeys.handle({ type: "pk:signal", options: { kind: "accepted", rpId: "example.com", userId: "YQ", allAcceptedCredentialIds: Array(1025).fill("Y3JlZA") } }, pageSender())).toMatchObject({ error: { name: "TypeError" } })
+    expect(await passkeys.handle({ type: "pk:signal", options: { kind: "accepted", rpId: "example.com", userId: "YQ", allAcceptedCredentialIds: Array(10).fill("A".repeat(40_000)) } }, pageSender())).toMatchObject({ error: { name: "TypeError" } })
   })
 
   test("direct and enterprise attestation fall back without listing or saving", async () => {

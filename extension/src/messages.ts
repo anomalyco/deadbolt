@@ -241,7 +241,7 @@ export type ToBackground =
   /** `signal`: what of a sign-in the page shows (content.ts askAboutSignIn); `provider`: a provider button among it. */
   | { type: "db:signin-check"; signal?: string; provider?: boolean }
   | { type: "db:signin-signout" }
-  | { type: "db:signin-stop" }
+  | { type: "db:signin-stop"; chainOnly?: true }
   // popup
   | { type: "db:popup-load"; tabId: number }
   | { type: "db:popup-signin"; tabId: number; ref: string }
@@ -286,6 +286,8 @@ export type ToContent =
   | { type: "db:provider-act"; session: string; action: string; values?: FillValues }
   /** `hold`: the chain waits for the person (to pick their account); their clicks don't stop it, and the pill fades. */
   | { type: "db:provider-status"; session: string; label: string; done?: boolean; hold?: true }
+  /** Arms or disarms content-script gesture stops for this tab so idle tabs never wake the service worker on clicks. */
+  | { type: "db:signin-active"; on: boolean; chain?: true }
   /**
    * `form` is the form snapshot the fill was chosen for; a changed form gets
    * nothing. `approval` names the fields db:approve said may be filled: only

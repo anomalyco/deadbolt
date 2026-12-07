@@ -241,10 +241,12 @@ export async function frameChain(target: FrameTarget): Promise<FrameTarget[] | n
   const frames = await chrome.webNavigation.getAllFrames({ tabId: target.tabId }).catch(() => null)
   if (!frames) return null
   const byId = new Map(frames.map((f) => [f.frameId, f]))
+  const seen = new Set<number>()
   const chain: FrameTarget[] = []
   for (let id: number | undefined = target.frameId; ; id = byId.get(id)?.parentFrameId) {
     const info = id === undefined ? undefined : byId.get(id)
-    if (id === undefined || !info?.documentId || chain.length > MAX_DEPTH) return null
+    if (id === undefined || seen.has(id) || !info?.documentId || chain.length > MAX_DEPTH) return null
+    seen.add(id)
     if (chain.length === 0 && info.documentId !== target.documentId) return null
     let origin: string
     try {

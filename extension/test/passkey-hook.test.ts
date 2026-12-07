@@ -44,9 +44,11 @@ async function hooked(nativeGet?: (o: any) => Promise<unknown>) {
   const path = `../src/passkey-hook.ts?copy=${++copies}`
   await import(path)
   delete g.CredentialsContainer
-  const offer = () => {
+  const offer = (trusted = true) => {
     const channel = new MessageChannel()
-    window.dispatchEvent(new MessageEvent("message", { data: { deadbolt: "passkey-port" }, source: window, ports: [channel.port2] }))
+    const event = new MessageEvent("message", { data: { deadbolt: "passkey-port" }, source: window, ports: [channel.port2] })
+    if (trusted) Object.defineProperty(event, "isTrusted", { value: true })
+    window.dispatchEvent(event)
     return channel.port1
   }
   copiesListening.push(offer)
@@ -399,4 +401,21 @@ test("left locked, a lent autofill sign-in is the browser's to the end: its answ
   expect(await aborted).toBe(why)
   expect(calls[1].signal.aborted).toBe(true)
   port.close()
+})
+
+test("accept ignores untrusted synthetic MessageEvents and still takes the first trusted port", async () => {
+  const { offer } = await hooked()
+  const forged = offer(false)
+  const forgedAcks: unknown[] = []
+  forged.onmessage = (e) => forgedAcks.push(e.data)
+  await Bun.sleep(5)
+  expect(forgedAcks).toEqual([])
+
+  const real = offer(true)
+  const realAcks: unknown[] = []
+  real.onmessage = (e) => realAcks.push(e.data)
+  await Bun.sleep(5)
+  expect(realAcks).toEqual([{ op: "ack" }])
+  forged.close()
+  real.close()
 })

@@ -143,10 +143,12 @@ export function initFrameChecks(state: PageState, onUnready?: () => void) {
           // Only placing a surface (`place`, never a fill's check): Deadbolt's own surface here isn't a cover.
           const ours = message.place === true && message.track !== true ? menuHost() : null
           const boxes = el ? throughFrame(el, message.boxes, message.unsandboxed === true, ours) : null
+          if (!boxes || !el || message.track !== true) return void respond(reply(boxes))
           // The frame element may be taller than the viewport: unobscured and on screen is enough (the fields' boxes are cut to what shows).
           // A reading that fails only because something else is in the top layer, nowhere over the fields, stands for login frames (see toplayer.ts).
           // Re-measure throughFrame synchronously after visibleNow resolves to close any TOCTOU window during the async wait.
-          if (!boxes || !el || message.track !== true || (await visibleNow(1000, el, true))) return void respond(reply(boxes))
+          const visible = await visibleNow(1000, el, true)
+          if (visible) return void respond(reply(throughFrame(el, message.boxes, message.unsandboxed === true, ours)))
           if (message.allowTopLayer !== true) return void respond(null)
           const fresh = throughFrame(el, message.boxes, message.unsandboxed === true, ours)
           respond(reply(fresh && clearOfTopLayer(el, fresh) ? fresh : null))

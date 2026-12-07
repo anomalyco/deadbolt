@@ -183,8 +183,8 @@ describe("Learner", () => {
     const { id, salt } = broadcast()[0]!
     const typed = await wordDigest(salt, "Kittens")
     expect(await learner.events(pageSender(), id, [{ t: 1, type: "key", key: "Enter" }], [typed, "not-a-digest"])).toBe(true)
-    learner.navigated({ tabId: 1, frameId: 0, url: "https://www.example.com/search/kittens?kittens=1&page=2", transitionType: "form_submit" })
-    learner.navigated({ tabId: 1, frameId: 0, url: "https://www.example.com/reset/Zm9vYmFy0123/confirm", transitionType: "link" })
+    await learner.navigated({ tabId: 1, frameId: 0, url: "https://www.example.com/search/kittens?kittens=1&page=2", transitionType: "form_submit" })
+    await learner.navigated({ tabId: 1, frameId: 0, url: "https://www.example.com/reset/Zm9vYmFy0123/confirm", transitionType: "link" })
     expect((await joins(learner))?.words).toEqual([typed])
     await learner.stop(1, "stopped")
     const navs = lines.filter((l) => (l.line as { event: string }).event === "timeline").flatMap((l) => (l.line as { events: Array<{ type: string; frame?: { path: string; queryKeys: string[] } }> }).events.filter((e) => e.type === "navigate"))
@@ -199,11 +199,11 @@ describe("Learner", () => {
 
   test("a page taken to another site by hand ends the recording; a provider's redirect doesn't", async () => {
     await learner.start(1)
-    learner.navigated({ tabId: 1, frameId: 0, url: "https://accounts.google.com/o/oauth2/auth", transitionType: "link", transitionQualifiers: ["server_redirect"] })
-    learner.navigated({ tabId: 1, frameId: 0, url: "https://www.example.com/callback", transitionType: "link", transitionQualifiers: ["client_redirect"] })
-    learner.navigated({ tabId: 1, frameId: 0, url: "https://www.example.com/home", transitionType: "typed" })
+    await learner.navigated({ tabId: 1, frameId: 0, url: "https://accounts.google.com/o/oauth2/auth", transitionType: "link", transitionQualifiers: ["server_redirect"] })
+    await learner.navigated({ tabId: 1, frameId: 0, url: "https://www.example.com/callback", transitionType: "link", transitionQualifiers: ["client_redirect"] })
+    await learner.navigated({ tabId: 1, frameId: 0, url: "https://www.example.com/home", transitionType: "typed" })
     expect(await learner.status(1)).toMatchObject({ state: "on" })
-    learner.navigated({ tabId: 1, frameId: 0, url: "https://news.other.net/", transitionType: "typed", transitionQualifiers: ["from_address_bar"] })
+    await learner.navigated({ tabId: 1, frameId: 0, url: "https://news.other.net/", transitionType: "typed", transitionQualifiers: ["from_address_bar"] })
     await new Promise((r) => setTimeout(r, 10))
     expect(await learner.status(1)).toMatchObject({ state: "done" })
     expect(lines.at(-1)?.line).toMatchObject({ event: "end", reason: "left" })
@@ -212,11 +212,11 @@ describe("Learner", () => {
 
   test("going back to another site ends it, however that entry was reached", async () => {
     await learner.start(1)
-    learner.navigated({ tabId: 1, frameId: 0, url: "https://www.example.com/next", transitionType: "link" })
+    await learner.navigated({ tabId: 1, frameId: 0, url: "https://www.example.com/next", transitionType: "link" })
     // Back within the site goes on; back to the page before it, on another site, doesn't.
-    learner.navigated({ tabId: 1, frameId: 0, url: "https://www.example.com/login", transitionType: "link", transitionQualifiers: ["forward_back"] })
+    await learner.navigated({ tabId: 1, frameId: 0, url: "https://www.example.com/login", transitionType: "link", transitionQualifiers: ["forward_back"] })
     expect(await learner.status(1)).toMatchObject({ state: "on" })
-    learner.navigated({ tabId: 1, frameId: 0, url: "https://search.other.net/results", transitionType: "link", transitionQualifiers: ["forward_back"] })
+    await learner.navigated({ tabId: 1, frameId: 0, url: "https://search.other.net/results", transitionType: "link", transitionQualifiers: ["forward_back"] })
     await new Promise((r) => setTimeout(r, 10))
     expect(lines.at(-1)?.line).toMatchObject({ event: "end", reason: "left" })
   })
@@ -225,7 +225,7 @@ describe("Learner", () => {
     await learner.start(1)
     const { id, salt } = broadcast()[0]!
     await learner.events(pageSender(), id, [], [await wordDigest(salt, "kv")])
-    learner.navigated({ tabId: 1, frameId: 0, url: "https://www.example.com/u/kv/settings/en", transitionType: "link" })
+    await learner.navigated({ tabId: 1, frameId: 0, url: "https://www.example.com/u/kv/settings/en", transitionType: "link" })
     await learner.stop(1, "stopped")
     const nav = lines.filter((l) => (l.line as { event: string }).event === "timeline").flatMap((l) => (l.line as { events: Array<{ type: string; frame?: { path: string } }> }).events).find((e) => e.type === "navigate")
     expect(nav?.frame?.path).toBe("/u/<seg>/settings/en")
@@ -366,8 +366,8 @@ describe("Learner", () => {
         { t: 50, type: "not-a-thing" },
       ]),
     ).toBe(true)
-    learner.navigated({ tabId: 1, frameId: 0, url: "https://www.example.com/next?token=s3cr3t&step=2#frag", transitionType: "form_submit" })
-    learner.opened({ sourceTabId: 1, sourceFrameId: 0, url: "https://accounts.google.com/o/oauth2?client_id=quietzone" })
+    await learner.navigated({ tabId: 1, frameId: 0, url: "https://www.example.com/next?token=s3cr3t&step=2#frag", transitionType: "form_submit" })
+    await learner.opened({ sourceTabId: 1, sourceFrameId: 0, url: "https://accounts.google.com/o/oauth2?client_id=quietzone" })
     await learner.signedIn(1, "example.com")
     expect(await learner.events(pageSender({ tab: { id: 2 } as chrome.tabs.Tab }), id, [{ t: 1, type: "click" }])).toBe(false)
     await learner.stop(1, "stopped")
@@ -490,5 +490,46 @@ describe("Learner", () => {
       expect(await learner.status(2)).toMatchObject({ state: "blocked" })
       expect((await learner.start(2)).ok).toBe(false)
     }
+  })
+
+  test("navigated and opened await restored session state after an MV3 worker restart", async () => {
+    await learner.start(1)
+    kill(learner)
+    const restarted = new Learner(h.host)
+    // Call immediately on the cold Learner before chrome.storage.session restores.
+    await Promise.all([
+      restarted.navigated({ tabId: 1, frameId: 0, url: "https://www.example.com/step2", transitionType: "form_submit" }),
+      restarted.opened({ sourceTabId: 1, sourceFrameId: 0, url: "https://accounts.google.com/o/oauth2" }),
+    ])
+    await restarted.stop(1, "stopped")
+    const types = lines
+      .filter((l) => (l.line as { event: string }).event === "timeline")
+      .flatMap((l) => (l.line as { events: Array<{ type: string }> }).events.map((e) => e.type))
+    expect(types).toEqual(["navigate", "popup"])
+  })
+
+  test("by-hand cross-site navigated followed synchronously by loaded never sends db:learn to the destination site", async () => {
+    await learner.start(1)
+    fake.frames["1:0"] = { url: "https://other.example.net/inbox", documentId: "dest-doc", parentFrameId: -1 }
+    const before = fake.delivered.length
+    const d = { tabId: 1, frameId: 0, url: "https://other.example.net/inbox", transitionType: "typed", transitionQualifiers: ["from_address_bar"] }
+    await Promise.all([learner.navigated(d), learner.loaded(d)])
+    const sentToDest = fake.delivered.slice(before).filter((m) => m.message.type === "db:learn" && m.message.session !== null && (m.options as { documentId?: string })?.documentId === "dest-doc")
+    expect(sentToDest).toEqual([])
+    expect(fake.badges[1]).toBe("")
+    expect(await learner.status(1)).toMatchObject({ state: "done" })
+
+    // Same ordering guarantee right after an MV3 worker restart.
+    fake.frames["1:0"] = { url: "https://www.example.com/login", documentId: "top-doc", parentFrameId: -1 }
+    await learner.start(1)
+    kill(learner)
+    const cold = new Learner(h.host)
+    fake.frames["1:0"] = { url: "https://bank.other.net/", documentId: "bank-doc", parentFrameId: -1 }
+    const beforeCold = fake.delivered.length
+    const d2 = { tabId: 1, frameId: 0, url: "https://bank.other.net/", transitionType: "typed", transitionQualifiers: ["from_address_bar"] }
+    await Promise.all([cold.navigated(d2), cold.loaded(d2)])
+    const sentToBank = fake.delivered.slice(beforeCold).filter((m) => m.message.type === "db:learn" && m.message.session !== null && (m.options as { documentId?: string })?.documentId === "bank-doc")
+    expect(sentToBank).toEqual([])
+    expect(fake.badges[1]).toBe("")
   })
 })

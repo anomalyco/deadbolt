@@ -40,8 +40,6 @@ const LOGIN_TOKENS = new Set(["username", "current-password", "new-password", "o
 const TOKEN_ALIAS: Record<string, FormRole> = {
   "country-name": "country",
   "tel-local": "tel-national",
-  "honorific-suffix": "honorific-prefix",
-  "cc-additional-name": "cc-name",
   "cc-exp-year": "cc-exp-year",
 }
 const KNOWN = new Set<string>(FORM_ROLES)

@@ -13,7 +13,7 @@
 import { cleanRoles, FORM_ROLES, fieldsFor, fillsWords, shortExpiry, VERIFIED_FIELDS, type Box, type CopyReply, type FormRole, type FormsAck, type FormsApproved, type FormsChanged, type MenuLoadReply, type MenuRefresh, type PickReply, type PopupForms, type QueryReply, type UnlockReply } from "../messages"
 import type { CardCopyField, FormCard, FormIdentity, FormKind, FormsReply } from "../protocol"
 import { paymentProvider, securePage } from "../payments"
-import { boxesInTop, cleanBox, FORM_FRAME, isBoxes, LOGIN_FRAME_PLACE, menuFrameOf, newToken, sendToFrame, topTarget, type FrameTarget } from "./frames"
+import { boxesInTop, cleanBox, FORM_FRAME, frameChain, isBoxes, LOGIN_FRAME_PLACE, menuFrameOf, newToken, sendToFrame, topTarget, type FrameTarget } from "./frames"
 import { fillError, resizeMessage } from "./autofill"
 import { HostError, type VaultBackend } from "./backend"
 import { fillableOrigin, sameSite, senderOrigin, siteOf } from "./site"
@@ -69,6 +69,37 @@ export interface Placed extends FrameTarget {
  * provider's frame on an https page. Origins come from the browser's record
  * of the sender; sandboxed and opaque frames get nothing, as do incognito tabs.
  */
+/**
+ * The top frame's origin URL for subframe `target`, when the full
+ * browser-recorded ancestor chain is intact, acyclic, fillable, and every
+ * intermediate frame strictly between leaf and top is same-site with top.
+ */
+async function formsAncestorsTop(target: FrameTarget): Promise<URL | null> {
+  const chain = await frameChain(target)
+  if (!chain || chain[0].origin !== target.origin) return null
+  try {
+    const topUrl = new URL(chain[chain.length - 1].origin)
+    for (const ancestor of chain.slice(1, -1)) {
+      if (!sameSite(new URL(ancestor.origin), topUrl)) return null
+    }
+    return topUrl
+  } catch {
+    return null
+  }
+}
+
+/** Whether a previously placed subframe still passes ancestor-chain and site/provider rules. */
+async function placedAllowed(target: Placed, kind: FormKind): Promise<boolean> {
+  const topUrl = await formsAncestorsTop(target)
+  if (!topUrl) return false
+  if (target.provider) return kind === "card" && securePage(topUrl)
+  try {
+    return sameSite(new URL(target.origin), topUrl)
+  } catch {
+    return false
+  }
+}
+
 export async function formsTargetFor(sender: chrome.runtime.MessageSender, kind: FormKind): Promise<Placed | null> {
   const tabId = sender.tab?.id
   if (tabId === undefined || sender.tab?.incognito || sender.id !== chrome.runtime.id || !sender.documentId) return null
@@ -77,14 +108,8 @@ export async function formsTargetFor(sender: chrome.runtime.MessageSender, kind:
   const frameId = sender.frameId ?? 0
   const target = { tabId, frameId, documentId: sender.documentId, origin: url.origin }
   if (frameId === 0) return target
-  const top = await chrome.webNavigation.getFrame({ tabId, frameId: 0 }).catch(() => null)
-  let topUrl: URL
-  try {
-    topUrl = new URL(top?.url ?? "")
-  } catch {
-    return null
-  }
-  if (!fillableOrigin(topUrl)) return null
+  const topUrl = await formsAncestorsTop(target)
+  if (!topUrl) return null
   if (sameSite(url, topUrl)) return target
   const provider = kind === "card" && securePage(topUrl) ? paymentProvider(url) : null
   return provider ? { ...target, provider: provider.name } : null
@@ -216,7 +241,8 @@ export class Forms {
   /** A content script reported which kinds of form its frame has now. */
   async page(sender: chrome.runtime.MessageSender, kinds: unknown, form: unknown) {
     const clean = Array.isArray(kinds) ? (["identity", "card"] as const).filter((k) => kinds.includes(k)) : []
-    const target = await formsTargetFor(sender, clean.includes("card") ? "card" : "identity")
+    // An empty report clears a frame's prior entry; pass "card" so payment-provider frames can clear theirs too.
+    const target = await formsTargetFor(sender, !clean.length || clean.includes("card") ? "card" : "identity")
     if (!target || !Number.isSafeInteger(form)) return
     const frames = this.pages.get(target.tabId) ?? new Map<number, FormsReport>()
     if (!clean.length) frames.delete(target.frameId)
@@ -382,7 +408,7 @@ export class Forms {
     let shown: typeof approved
     try {
       shown = []
-      for (const a of approved) if (a.target.frameId === 0 || (await stillShown(a.target, a.approved))) shown.push(a)
+      for (const a of approved) if (a.target.frameId === 0 || (await stillShown(a.target, a.approved, t.kind))) shown.push(a)
     } finally {
       await hold(false)
     }
@@ -411,6 +437,7 @@ export class Forms {
     const approved: Approval[] = []
     for (const x of targets) {
       const framed = x.target.frameId !== 0
+      if (framed && !(await placedAllowed(x.target, kind))) continue
       const a = cleanApproved(await sendToFrame(x.target, { type: "db:forms-approve", form: x.form, kind, ...(x.section !== undefined ? { section: x.section } : {}), measure: framed }))
       if (!a) continue
       if (framed && !(a.boxes && (await boxesInTop(x.target, a.boxes, FORM_FRAME)))) continue
@@ -486,7 +513,7 @@ export class Forms {
     }
     let filled = 0
     for (const a of approved) {
-      if (a.target.frameId !== 0 && !(await stillShown(a.target, a.approved))) continue
+      if (a.target.frameId !== 0 && !(await stillShown(a.target, a.approved, kind))) continue
       const mine = fieldsFor(a.approved.roles)
       const own = Object.fromEntries(Object.entries(values).filter(([k]) => (mine as string[]).includes(k)))
       const ack = await sendToFrame<FormsAck>(a.target, { type: "db:forms-fill", values: own, form: a.form, approval: a.approved.approval })
@@ -631,7 +658,11 @@ export class Forms {
   navigated(d: { tabId: number; frameId: number }) {
     if (d.frameId === 0) this.pages.delete(d.tabId)
     else this.pages.get(d.tabId)?.delete(d.frameId)
-    for (const [token, t] of this.tokens) if (t.owner.tabId === d.tabId && (d.frameId === 0 || t.source.frameId === d.frameId)) this.tokens.delete(token)
+    for (const [token, t] of this.tokens) {
+      if (t.owner.tabId !== d.tabId || (d.frameId !== 0 && t.source.frameId !== d.frameId)) continue
+      this.tokens.delete(token)
+      if (d.frameId !== 0) void sendToFrame(t.owner, { type: "db:close-menu", token })
+    }
   }
 
   forgetTab(tabId: number) {
@@ -641,7 +672,8 @@ export class Forms {
   }
 }
 
-async function stillShown(target: FrameTarget, approved: FormsApproved): Promise<boolean> {
+async function stillShown(target: Placed, approved: FormsApproved, kind: FormKind): Promise<boolean> {
+  if (!(await placedAllowed(target, kind))) return false
   const boxes = (await sendToFrame<{ boxes: Box[] }>(target, { type: "db:forms-approved", approval: approved.approval }))?.boxes
   return isBoxes(boxes) && !!(await boxesInTop(target, boxes, FORM_FRAME))
 }

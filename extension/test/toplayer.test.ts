@@ -265,3 +265,284 @@ describe("how far a box paints past itself", () => {
     expect(reachOf(style({ "box-shadow": "rgb(0 0 0) 0px 0px 4px 0px", transform: "matrix(1, 0, 0, 1, 0, -6.5)" }))).toBe(8)
   })
 })
+
+describe("top-layer fallback hardening", () => {
+  test("strictlyBefore fails closed on z-index, flex/grid order, float, and negative z-index frame ancestors", () => {
+    popover([8, 8, 40, 40])
+    const before = document.createElement("div")
+    document.body.insertBefore(before, frame)
+    rect(before, [440, 272, 130, 56])
+    // Plain static sibling before frame does not obscure it.
+    before.style.cssText = "position: static; background: rgb(255, 0, 0)"
+    expect(clearOfTopLayer(frame, [FIELD])).toBe(true)
+
+    // Non-auto z-index (e.g. static flex/grid item) fails closed.
+    before.style.cssText = "position: static; background: rgb(255, 0, 0); z-index: 1"
+    expect(clearOfTopLayer(frame, [FIELD])).toBe(false)
+
+    // Non-zero flex/grid order fails closed.
+    before.style.cssText = "position: static; background: rgb(255, 0, 0); order: 2"
+    expect(clearOfTopLayer(frame, [FIELD])).toBe(false)
+
+    // Float paints above normal-flow blocks: fails closed.
+    before.style.cssText = "position: static; background: rgb(255, 0, 0); float: left"
+    expect(clearOfTopLayer(frame, [FIELD])).toBe(false)
+
+    // Frame with negative z-index stacking ancestor below LCA fails closed.
+    before.style.cssText = "position: static; background: rgb(255, 0, 0)"
+    const wrap = document.createElement("div")
+    wrap.style.cssText = "position: relative; z-index: -1"
+    document.body.append(wrap)
+    wrap.append(frame)
+    rect(wrap, FRAME)
+    try {
+      expect(clearOfTopLayer(frame, [FIELD])).toBe(false)
+    } finally {
+      document.body.append(frame)
+      wrap.remove()
+      before.remove()
+    }
+  })
+
+  test("strictlyBefore fails closed on floated frame/ancestor and Shadow DOM slot reordering", () => {
+    popover([8, 8, 40, 40])
+    const before = document.createElement("div")
+    before.style.cssText = "position: static; background: rgb(255, 0, 0)"
+    document.body.insertBefore(before, frame)
+    rect(before, [440, 272, 130, 56])
+    expect(clearOfTopLayer(frame, [FIELD])).toBe(true)
+
+    // Floated frame paints behind in-flow inline/text content: fails closed.
+    frame.style.cssText = "float: left"
+    expect(clearOfTopLayer(frame, [FIELD])).toBe(false)
+    frame.style.cssText = ""
+
+    // Floated ancestor of frame below LCA fails closed.
+    const floatWrap = document.createElement("div")
+    floatWrap.style.cssText = "position: static; float: left"
+    document.body.append(floatWrap)
+    floatWrap.append(frame)
+    rect(floatWrap, FRAME)
+    expect(clearOfTopLayer(frame, [FIELD])).toBe(false)
+    document.body.append(frame)
+    floatWrap.remove()
+    before.remove()
+
+    // Shadow DOM <slot> projection reversing light-DOM order fails closed.
+    const host = document.createElement("div")
+    const root = host.attachShadow({ mode: "open" })
+    const slotFirst = document.createElement("slot")
+    slotFirst.name = "first"
+    const slotSecond = document.createElement("slot")
+    slotSecond.name = "second"
+    root.append(slotFirst, slotSecond)
+    const slottedBefore = document.createElement("div")
+    slottedBefore.slot = "second"
+    slottedBefore.style.cssText = "position: static; background: rgb(255, 0, 0)"
+    frame.slot = "first"
+    host.append(slottedBefore, frame)
+    document.body.append(host)
+    rect(host, FRAME)
+    rect(slottedBefore, [440, 272, 130, 56])
+    Object.defineProperty(slottedBefore, "assignedSlot", { value: slotSecond, configurable: true })
+    Object.defineProperty(frame, "assignedSlot", { value: slotFirst, configurable: true })
+    try {
+      expect(clearOfTopLayer(frame, [FIELD])).toBe(false)
+    } finally {
+      delete (frame as { assignedSlot?: unknown }).assignedSlot
+      frame.removeAttribute("slot")
+      document.body.append(frame)
+      host.remove()
+    }
+  })
+
+  test("pseudoBox static/relative fails closed on non-px insets/margins, positive margins, content-box overflow, and auto-sized text/image", () => {
+    const toast = popover([8, 8, 40, 40], "display: block")
+    const origGetCS = globalThis.getComputedStyle
+    const basePseudo = (overrides: Record<string, string>) => {
+      const props: Record<string, string> = {
+        display: "block",
+        position: "static",
+        content: '""',
+        backgroundColor: "rgb(255, 0, 0)",
+        backgroundImage: "none",
+        boxShadow: "none",
+        filter: "none",
+        transform: "none",
+        marginLeft: "0px",
+        marginRight: "0px",
+        marginTop: "0px",
+        marginBottom: "0px",
+        borderLeftWidth: "0px",
+        borderRightWidth: "0px",
+        borderTopWidth: "0px",
+        borderBottomWidth: "0px",
+        paddingLeft: "0px",
+        paddingRight: "0px",
+        paddingTop: "0px",
+        paddingBottom: "0px",
+        boxSizing: "content-box",
+        width: "20px",
+        height: "20px",
+        left: "auto",
+        right: "auto",
+        top: "auto",
+        bottom: "auto",
+        ...overrides,
+      }
+      const kebab = (p: string) => p.replace(/-([a-z])/g, (_, c: string) => c.toUpperCase())
+      return new Proxy(props, {
+        get: (t, k: string) => (k === "getPropertyValue" ? (p: string) => t[p] ?? t[kebab(p)] ?? "" : t[k] ?? ""),
+      }) as unknown as CSSStyleDeclaration
+    }
+    let pseudo: CSSStyleDeclaration = basePseudo({})
+    globalThis.getComputedStyle = ((el: Element, p?: string | null) => {
+      if (el === toast && p === "::before") return pseudo
+      if (el === toast && p === "::backdrop") return basePseudo({ display: "none", content: "none", backgroundColor: "rgba(0,0,0,0)" })
+      return origGetCS(el, p)
+    }) as typeof getComputedStyle
+    try {
+      // Bounded static empty pseudo fits inside toast far from field.
+      expect(clearOfTopLayer(frame, [FIELD])).toBe(true)
+      // Non-px margin fails closed.
+      pseudo = basePseudo({ marginLeft: "50%" })
+      expect(clearOfTopLayer(frame, [FIELD])).toBe(false)
+      // Non-px relative inset fails closed.
+      pseudo = basePseudo({ position: "relative", left: "50%" })
+      expect(clearOfTopLayer(frame, [FIELD])).toBe(false)
+      // Positive margin shifting outside hostRect fails closed.
+      pseudo = basePseudo({ marginLeft: "400px" })
+      expect(clearOfTopLayer(frame, [FIELD])).toBe(false)
+      // content-box padding overflow fails closed.
+      pseudo = basePseudo({ width: "30px", paddingLeft: "20px", boxSizing: "content-box" })
+      expect(clearOfTopLayer(frame, [FIELD])).toBe(false)
+      // Auto-sized text pseudo fails closed.
+      pseudo = basePseudo({ content: '"████████"', width: "auto", height: "auto" })
+      expect(clearOfTopLayer(frame, [FIELD])).toBe(false)
+      // Auto-sized image pseudo fails closed.
+      pseudo = basePseudo({ content: "url(https://example.com/cover.png)", width: "auto", height: "auto" })
+      expect(clearOfTopLayer(frame, [FIELD])).toBe(false)
+      // Explicit-sized non-empty content with overflow: visible fails closed (static and absolute).
+      pseudo = basePseudo({ content: '"████"', width: "20px", height: "20px", overflowX: "visible", overflowY: "visible" })
+      expect(clearOfTopLayer(frame, [FIELD])).toBe(false)
+      pseudo = basePseudo({ content: '"████"', width: "20px", height: "20px", overflowX: "hidden", overflowY: "hidden" })
+      expect(clearOfTopLayer(frame, [FIELD])).toBe(true)
+      toast.style.cssText = "display: block; position: relative"
+      pseudo = basePseudo({ position: "absolute", left: "0px", top: "0px", content: '"████"', width: "20px", height: "20px", overflowX: "visible", overflowY: "visible" })
+      expect(clearOfTopLayer(frame, [FIELD])).toBe(false)
+      pseudo = basePseudo({ position: "absolute", left: "0px", top: "0px", content: '"████"', width: "20px", height: "20px", overflowX: "hidden", overflowY: "hidden" })
+      expect(clearOfTopLayer(frame, [FIELD])).toBe(true)
+      // Layout displacement hazards on unclipped host fail closed; overflow: hidden host clips safely.
+      pseudo = basePseudo({})
+      toast.style.cssText = "display: grid"
+      expect(clearOfTopLayer(frame, [FIELD])).toBe(false)
+      toast.style.cssText = "display: block; text-indent: 400px"
+      expect(clearOfTopLayer(frame, [FIELD])).toBe(false)
+      toast.style.cssText = "display: block; direction: rtl"
+      expect(clearOfTopLayer(frame, [FIELD])).toBe(false)
+      toast.style.cssText = "display: block"
+      const child = document.createElement("span")
+      toast.append(child)
+      expect(clearOfTopLayer(frame, [FIELD])).toBe(false)
+      // Host clipping both axes keeps a flow pseudo bounded inside hostRect even with children/grid.
+      toast.style.cssText = "display: grid; overflow-x: hidden; overflow-y: hidden"
+      expect(clearOfTopLayer(frame, [FIELD])).toBe(true)
+      child.remove()
+    } finally {
+      globalThis.getComputedStyle = origGetCS
+    }
+  })
+
+  test("pseudoBox rejects ::after when unclipped host also generates ::before", () => {
+    const toast = popover([8, 8, 40, 40], "display: block")
+    const origGetCS = globalThis.getComputedStyle
+    const mk = (props: Record<string, string>) => {
+      const kebab = (p: string) => p.replace(/-([a-z])/g, (_, c: string) => c.toUpperCase())
+      return new Proxy(props, {
+        get: (t, k: string) => (k === "getPropertyValue" ? (p: string) => t[p] ?? t[kebab(p)] ?? "" : t[k] ?? ""),
+      }) as unknown as CSSStyleDeclaration
+    }
+    const base = {
+      display: "block", position: "static", content: '""', backgroundColor: "rgb(255, 0, 0)", backgroundImage: "none",
+      boxShadow: "none", filter: "none", transform: "none", width: "20px", height: "20px", boxSizing: "content-box",
+      marginLeft: "0px", marginRight: "0px", marginTop: "0px", marginBottom: "0px",
+      borderLeftWidth: "0px", borderRightWidth: "0px", borderTopWidth: "0px", borderBottomWidth: "0px",
+      paddingLeft: "0px", paddingRight: "0px", paddingTop: "0px", paddingBottom: "0px",
+    }
+    let beforeContent = "none"
+    globalThis.getComputedStyle = ((el: Element, p?: string | null) => {
+      if (el === toast && p === "::before") return mk({ ...base, content: beforeContent, backgroundColor: "rgba(0,0,0,0)" })
+      if (el === toast && p === "::after") return mk(base)
+      if (el === toast && p === "::backdrop") return mk({ display: "none", content: "none", backgroundColor: "rgba(0,0,0,0)" })
+      return origGetCS(el, p)
+    }) as typeof getComputedStyle
+    try {
+      expect(clearOfTopLayer(frame, [FIELD])).toBe(true)
+      beforeContent = '""'
+      expect(clearOfTopLayer(frame, [FIELD])).toBe(false)
+    } finally {
+      globalThis.getComputedStyle = origGetCS
+    }
+  })
+
+  test("trailingBadgeIndex rejects a tiny popover whose box-shadow or ::before paint exceeds badge size/area bounds", () => {
+    // 2x2 popover at far right of 460x56 FIELD (x=370..830, 65% mark = 669).
+    const tiny = popover([810, 299, 2, 2])
+    // Without shadow/pseudo, it clears.
+    expect(clearOfTopLayer(frame, [FIELD])).toBe(true)
+    // box-shadow staying right of 65% (paint width > 64, height > 34) must fail closed.
+    tiny.style.cssText = "box-shadow: -20px 0 0 22px rgb(255, 255, 255)"
+    expect(clearOfTopLayer(frame, [FIELD])).toBe(false)
+    tiny.style.cssText = ""
+
+    // Tiny popover with a wide absolute ::before staying right of 65% (~34% field width) fails closed.
+    tiny.style.cssText = "position: relative"
+    const origGetCS = globalThis.getComputedStyle
+    globalThis.getComputedStyle = ((el: Element, p?: string | null) => {
+      if (el === tiny && p === "::before") {
+        const props: Record<string, string> = {
+          display: "block",
+          position: "absolute",
+          content: '""',
+          backgroundColor: "rgb(255, 255, 255)",
+          backgroundImage: "none",
+          boxShadow: "none",
+          filter: "none",
+          transform: "none",
+          left: "-130px",
+          top: "-20px",
+          right: "auto",
+          bottom: "auto",
+          width: "140px",
+          height: "44px",
+          boxSizing: "border-box",
+          marginLeft: "0px",
+          marginRight: "0px",
+          marginTop: "0px",
+          marginBottom: "0px",
+          borderLeftWidth: "0px",
+          borderRightWidth: "0px",
+          borderTopWidth: "0px",
+          borderBottomWidth: "0px",
+          paddingLeft: "0px",
+          paddingRight: "0px",
+          paddingTop: "0px",
+          paddingBottom: "0px",
+        }
+        const kebab = (k: string) => k.replace(/-([a-z])/g, (_, c: string) => c.toUpperCase())
+        return new Proxy(props, {
+          get: (t, k: string) => (k === "getPropertyValue" ? (q: string) => t[q] ?? t[kebab(q)] ?? "" : t[k] ?? ""),
+        }) as unknown as CSSStyleDeclaration
+      }
+      if (el === tiny && p === "::backdrop") {
+        return { display: "none", getPropertyValue: () => "" } as unknown as CSSStyleDeclaration
+      }
+      return origGetCS(el, p)
+    }) as typeof getComputedStyle
+    try {
+      expect(clearOfTopLayer(frame, [FIELD])).toBe(false)
+    } finally {
+      globalThis.getComputedStyle = origGetCS
+    }
+  })
+})

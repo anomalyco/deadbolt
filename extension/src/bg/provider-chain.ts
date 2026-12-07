@@ -94,6 +94,8 @@ export class ProviderChain {
   submitIdentifier?: (target: FrameTarget, username: string, form: number, signal?: AbortSignal) => Promise<boolean>
   /** Cancels any ordinary AuthFlow in this tab when a provider chain starts. */
   onStart?: (tabId: number) => void
+  /** Notifies when a tab gains or loses an active (or starting) provider chain, to arm content-script gesture stops. */
+  onActive?: (tabId: number, on: boolean) => void
   /** Records a local on-device use once a provider chain engages (so cookie-only sign-ins update frecency). */
   onUsed?: (origin: string, ref: string, provider?: Provider) => void
   /** Drops cached login lists for `origin` after a direct provider fill updates daemon frecency. */
@@ -112,8 +114,11 @@ export class ProviderChain {
     }
   }
 
+  private starting = new Map<number, number>()
   private chain(tab: number) { return [...this.chains].find((s) => s.home.tabId === tab || s.popup === tab) }
   active(tab: number) { return !!this.chain(tab) }
+  /** Whether a tab has an active chain or one currently starting (awaiting signInEnabled). */
+  armed(tab: number) { return this.active(tab) || (this.starting.get(tab) ?? 0) > 0 }
   /** Whether a provider sign-in chain is going in any tab: a reload waits for it (bg/reload.ts). */
   busy(): boolean { return this.chains.size > 0 }
   private ownsProvider(s: Chain, target: FrameTarget) {
@@ -163,9 +168,12 @@ export class ProviderChain {
     if (s.popup !== undefined) this.linked.end(s.popup)
     // Linked only after a sign-in that went through the provider and came back home from it.
     if (how.kind === "signed-in" && s.link && s.returnedHome) void this.link(s, s.link).catch(() => {})
-    for (const tab of new Set([s.home.tabId, s.tab])) void topTarget(tab).then(({ target }) => {
-      if (target && this.allowed(s, target.origin)) void sendToFrame(target, { type: "db:provider-status", session: s.id, label, done: true })
-    })
+    for (const tab of new Set([s.home.tabId, s.tab])) {
+      if (!this.armed(tab)) this.onActive?.(tab, false)
+      void topTarget(tab).then(({ target }) => {
+        if (target && this.allowed(s, target.origin)) void sendToFrame(target, { type: "db:provider-status", session: s.id, label, done: true })
+      })
+    }
   }
 
   /**
@@ -189,12 +197,24 @@ export class ProviderChain {
     // A provider account never signs in to a site of the provider's own (gist.github.com, sites.google.com): those pages are the provider's.
     const ownSite = unlinked && !!p && ownsProviderSite(p, site)
     if (!p?.hosts.length || !username || !site || target.frameId !== 0 || !saved || ownSite ||
-        this.host.status.state !== "ready" || !(await signInEnabled())) return { ok: true }
-    if (generation !== this.generations.get(target.tabId) || this.host.status.state !== "ready") return { ok: true }
-    const s: Chain = { id: crypto.randomUUID(), home: target, site, origins: new Set([target.origin]), tab: target.tabId, provider: p, username,
-      phase: "entry", until: Date.now() + PROVIDER_CHAIN_TTL_MS, actions: 0, providerActions: 0, hops: 0, busy: false, again: false,
-      used: new Set(), filled: new Set(), stop: new AbortController(), ...(unlinked ? { ref: account.ref, link: account.ref } : {}) }
-    this.chains.add(s)
+        this.host.status.state !== "ready") return { ok: true }
+    this.starting.set(target.tabId, (this.starting.get(target.tabId) ?? 0) + 1)
+    let s: Chain | undefined
+    try {
+      this.onActive?.(target.tabId, true)
+      if (!(await signInEnabled()) || generation !== this.generations.get(target.tabId) || this.host.status.state !== "ready") {
+        return { ok: true }
+      }
+      s = { id: crypto.randomUUID(), home: target, site, origins: new Set([target.origin]), tab: target.tabId, provider: p, username,
+        phase: "entry", until: Date.now() + PROVIDER_CHAIN_TTL_MS, actions: 0, providerActions: 0, hops: 0, busy: false, again: false,
+        used: new Set(), filled: new Set(), stop: new AbortController(), ...(unlinked ? { ref: account.ref, link: account.ref } : {}) }
+      this.chains.add(s)
+    } finally {
+      const left = (this.starting.get(target.tabId) ?? 1) - 1
+      if (left > 0) this.starting.set(target.tabId, left)
+      else this.starting.delete(target.tabId)
+      if (!s && !this.armed(target.tabId)) this.onActive?.(target.tabId, false)
+    }
     s.timer = setTimeout(() => this.end(s), PROVIDER_CHAIN_TTL_MS)
     this.linked.start(target.tabId, { provider: p.id, account: username }, site)
     await this.advance(s, target)
@@ -378,6 +398,7 @@ export class ProviderChain {
     s.popup = d.tabId
     s.tab = d.tabId
     s.phase = "provider"
+    this.onActive?.(d.tabId, true)
     this.linked.opened(d.sourceTabId, d.tabId)
     // The first committed document may have arrived while provenance was checked.
     const current = await topTarget(d.tabId)
@@ -385,7 +406,7 @@ export class ProviderChain {
     if (current.target && current.url && this.hop(s, current.url, true)) return
     if (current.target && (!isProviderPage(s.provider, current.target.origin) || !current.url || !this.step(s, current.url.href))) return this.end(s)
     s.documentId = current.target?.documentId
-    s.lastProviderUrl = current.url?.href
+    s.lastProviderUrl = current.target ? current.url?.href : undefined
     // A content-script scan / DOMContentLoaded drives the first action, not an about:blank popup.
   }
 
@@ -416,10 +437,11 @@ export class ProviderChain {
       if (s.phase === "return") return this.end(s)
       // On an unlinked chain, opaque follow-up steps (returnsTo === "none") are permitted only
       // within the verified provider flow: same-document SPA transitions (e.g. pushState to
-      // challenge/pwd?TL=...), or non-popup form submissions / redirects (never a cross-document
-      // popup navigation that an opener could drive via w.location).
+      // challenge/pwd?TL=...), or non-popup form submissions / server redirects without
+      // client_redirect (never a script-driven client_redirect or cross-document popup navigation).
       const sameDoc = !!d.documentId && d.documentId === s.documentId
-      const allowOpaque = s.phase === "provider" && (sameDoc || (d.tabId !== s.popup && (d.transitionType === "form_submit" || redirect)))
+      const serverRedirect = !!d.transitionQualifiers?.includes("server_redirect") && !d.transitionQualifiers?.includes("client_redirect")
+      const allowOpaque = s.phase === "provider" && (sameDoc || (d.tabId !== s.popup && (d.transitionType === "form_submit" || serverRedirect)))
       // Off the provider's sign-in pages, or sending the person anywhere but home: stop, untouched.
       if (!this.step(s, d.url, allowOpaque)) return this.end(s)
       s.phase = "provider"
