@@ -17,9 +17,9 @@ use deadbolt_core::v2::{
     EpochKey, KemPublic, KemSecret, SUITE_X25519_WRAP, WRAP_LEN, aead_open, aead_seal, padme_pad,
     padme_unpad, unwrap_epoch_key, wrap_epoch_key,
 };
-use deadbolt_pack::Blocks;
 use deadbolt_pack::names::{self, OUTBOX_DIR, OUTBOX_SUFFIX};
 use deadbolt_pack::objects::list_outbox;
+use deadbolt_pack::{BlockReader, Blocks};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
@@ -30,11 +30,11 @@ const VERSION: u8 = 1;
 const AAD_DOMAIN: &[u8] = b"deadbolt/v2 outbox\0";
 const PREFIX_LEN: usize = 6;
 const NONCE_LEN: usize = 24;
-const BODY_OFF: usize = PREFIX_LEN + WRAP_LEN + NONCE_LEN;
+pub(crate) const BODY_OFF: usize = PREFIX_LEN + WRAP_LEN + NONCE_LEN;
 /// The largest mutation the viewer queues, as JSON.
 pub const MAX_MUTATION_LEN: usize = 64 * 1024;
 /// The largest entry the app reads back.
-const MAX_ENTRY_LEN: usize = 128 * 1024;
+pub(crate) const MAX_ENTRY_LEN: usize = 128 * 1024;
 
 /// Something the extension did that the app applies on its next unlock.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -209,6 +209,35 @@ pub struct Drained {
     pub rejected: Vec<(String, ViewerError)>,
 }
 
+/// Reads one outbox entry within `BODY_OFF..=MAX_ENTRY_LEN` without buffering
+/// oversized files. Returns `Ok(None)` if another drain deleted `name` first.
+pub fn read_entry<B: Blocks>(blocks: &B, name: &str) -> Result<Option<Vec<u8>>> {
+    let reader = match blocks.open_read(name) {
+        Ok(reader) => reader,
+        Err(deadbolt_pack::Error::NotFound { .. }) => return Ok(None),
+        Err(err) => return Err(err.into()),
+    };
+    let size = match reader.size() {
+        Ok(size) => size,
+        Err(deadbolt_pack::Error::NotFound { .. }) => return Ok(None),
+        Err(err) => return Err(err.into()),
+    };
+    let Ok(len) = usize::try_from(size) else {
+        return Err(ViewerError::corrupt("outbox entry size"));
+    };
+    if !(BODY_OFF..=MAX_ENTRY_LEN).contains(&len) {
+        return Err(ViewerError::corrupt("outbox entry size"));
+    }
+    match reader.read_range(0, len) {
+        Ok(entry) => Ok(Some(entry)),
+        Err(deadbolt_pack::Error::NotFound { .. }) => Ok(None),
+        Err(deadbolt_pack::Error::OutOfRange { .. }) => {
+            Err(ViewerError::corrupt("outbox entry size"))
+        }
+        Err(err) => Err(err.into()),
+    }
+}
+
 /// The app's side: opens every entry, oldest name first, hands each to
 /// `apply`, and deletes it once `apply` succeeds. An `apply` error stops
 /// the drain with that entry (and every later one) still queued.
@@ -220,11 +249,15 @@ pub fn drain_outbox<B: Blocks>(
 ) -> Result<Drained> {
     let mut drained = Drained::default();
     for name in list_outbox(blocks)? {
-        let entry = match blocks.read_all(&name) {
-            Ok(entry) => entry,
+        let entry = match read_entry(blocks, &name) {
+            Ok(Some(entry)) => entry,
             // Another drain got there first.
-            Err(deadbolt_pack::Error::NotFound { .. }) => continue,
-            Err(err) => return Err(err.into()),
+            Ok(None) => continue,
+            Err(err @ ViewerError::Corrupt { .. }) => {
+                drained.rejected.push((name, err));
+                continue;
+            }
+            Err(err) => return Err(err),
         };
         match open_entry(vault, device_kem, &name, &entry) {
             Ok(mutation) => {

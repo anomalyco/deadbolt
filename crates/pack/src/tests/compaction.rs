@@ -449,6 +449,95 @@ fn a_corrupt_committed_pack_beneath_a_torn_newer_one_refuses_an_empty_open() {
 }
 
 #[test]
+fn a_missing_committed_pack_with_its_wal_refuses_an_empty_open() {
+    let (blocks, _) = base(true);
+    // Deleting gen-1.pack while wal-1.log remains must fail closed instead of
+    // opening with an empty base and silently dropping compacted history.
+    assert!(blocks.delete("gen-1.pack").unwrap());
+    assert!(matches!(
+        VaultDir::open(blocks.clone()),
+        Err(Error::CorruptPack { ref file, .. }) if file == "gen-1.pack"
+    ));
+    assert!(matches!(
+        VaultReader::open(&blocks),
+        Err(Error::CorruptPack { ref file, .. }) if file == "gen-1.pack"
+    ));
+
+    // Even with a torn newer step-1 pack above it, the missing committed base
+    // is still refused.
+    blocks.create_new("gen-2.pack", b"torn").unwrap();
+    assert!(matches!(
+        VaultDir::open(blocks.clone()),
+        Err(Error::CorruptPack { ref file, .. }) if file == "gen-1.pack"
+    ));
+    assert!(matches!(
+        VaultReader::open(&blocks),
+        Err(Error::CorruptPack { ref file, .. }) if file == "gen-1.pack"
+    ));
+
+    // An uncompacted directory (only wal-0.log, no pack) still opens cleanly.
+    let fresh = MemBlocks::new();
+    let (dir, _) = VaultDir::open(fresh.clone()).unwrap();
+    dir.append_wal(&frame(0)).unwrap();
+    drop(dir);
+    assert!(VaultDir::open(fresh.clone()).is_ok());
+    assert!(VaultReader::open(&fresh).is_ok());
+}
+
+#[test]
+fn a_stale_older_pack_never_masks_a_missing_or_corrupt_committed_pack() {
+    let (gen1_blocks, _) = base(true);
+    let gen1_bytes = gen1_blocks.read_all("gen-1.pack").unwrap();
+    let wal1_bytes = gen1_blocks.read_all("wal-1.log").unwrap();
+
+    // Compact to gen-2 + wal-2.
+    let blocks = gen1_blocks.reboot();
+    compact_all(&blocks).unwrap();
+    assert_eq!(blocks.names(), ["gen-2.pack", "members.log", "wal-2.log"]);
+
+    // Case 1: valid gen-1 alongside wal-2 with gen-2 deleted.
+    let stale_missing = blocks.reboot();
+    stale_missing.create_new("gen-1.pack", &gen1_bytes).unwrap();
+    assert!(stale_missing.delete("gen-2.pack").unwrap());
+    assert!(matches!(
+        VaultDir::open(stale_missing.clone()),
+        Err(Error::CorruptPack { ref file, .. }) if file == "gen-2.pack"
+    ));
+    assert!(matches!(
+        VaultReader::open(&stale_missing),
+        Err(Error::CorruptPack { ref file, .. }) if file == "gen-2.pack"
+    ));
+
+    // Case 2: valid gen-1 + wal-1 alongside corrupt gen-2 + wal-2.
+    let stale_corrupt = blocks.reboot();
+    stale_corrupt.create_new("gen-1.pack", &gen1_bytes).unwrap();
+    stale_corrupt.create_new("wal-1.log", &wal1_bytes).unwrap();
+    stale_corrupt.flip_bit("gen-2.pack", 200, 0);
+    assert!(matches!(
+        VaultDir::open(stale_corrupt.clone()),
+        Err(Error::CorruptPack { ref file, .. }) if file == "gen-2.pack"
+    ));
+    assert!(matches!(
+        VaultReader::open(&stale_corrupt),
+        Err(Error::CorruptPack { ref file, .. }) if file == "gen-2.pack"
+    ));
+
+    // Case 3: corrupt gen-1 + missing gen-2 with wal-2 reports gen-2.pack.
+    let both_bad = blocks.reboot();
+    both_bad.create_new("gen-1.pack", &gen1_bytes).unwrap();
+    both_bad.flip_bit("gen-1.pack", 200, 0);
+    assert!(both_bad.delete("gen-2.pack").unwrap());
+    assert!(matches!(
+        VaultDir::open(both_bad.clone()),
+        Err(Error::CorruptPack { ref file, .. }) if file == "gen-2.pack"
+    ));
+    assert!(matches!(
+        VaultReader::open(&both_bad),
+        Err(Error::CorruptPack { ref file, .. }) if file == "gen-2.pack"
+    ));
+}
+
+#[test]
 fn a_corrupt_activity_log_never_stops_an_open() {
     let blocks = MemBlocks::new();
     let (dir, _) = VaultDir::open(blocks.clone()).unwrap();

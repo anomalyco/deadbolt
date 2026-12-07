@@ -154,10 +154,11 @@ mod imp {
 
 #[cfg(all(unix, not(target_os = "macos")))]
 mod imp {
-    use std::io::{self, Write};
+    use std::io::{self, Read, Write};
     use std::process::{Command, Stdio};
 
     use sha2::{Digest, Sha256};
+    use zeroize::Zeroizing;
 
     /// A clipboard program: how it takes text on stdin, prints what the
     /// clipboard holds, and empties it.
@@ -195,6 +196,7 @@ mod imp {
     #[derive(Debug)]
     pub struct Lease {
         tool: usize,
+        len: usize,
         digest: [u8; 32],
     }
 
@@ -208,6 +210,7 @@ mod imp {
                 Ok(()) => {
                     return Ok(Lease {
                         tool,
+                        len: text.len(),
                         digest: Sha256::digest(text.as_bytes()).into(),
                     });
                 }
@@ -221,15 +224,55 @@ mod imp {
         let Some(tool) = TOOLS.get(lease.tool) else {
             return false;
         };
-        let Ok(held) = command(tool.paste).stderr(Stdio::null()).output() else {
+        let Ok(mut child) = command(tool.paste)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+        else {
             return false;
         };
-        let same: [u8; 32] = Sha256::digest(&held.stdout).into();
-        if !held.status.success() || same != lease.digest {
+        let Some(stdout) = child.stdout.take() else {
+            drop(child.kill());
+            drop(child.wait());
+            return false;
+        };
+        let digest = digest_bounded(stdout, lease.len);
+        // `stdout` is closed before `wait`; if we stopped early, kill the tool
+        // so a process ignoring SIGPIPE cannot block reaping.
+        if digest.is_none() {
+            drop(child.kill());
+        }
+        let Ok(status) = child.wait() else {
+            return false;
+        };
+        let Some(same) = digest else {
+            return false;
+        };
+        if !status.success() || same != lease.digest {
             return false;
         }
         // xclip has no clear of its own: an empty copy stands in when xsel is missing.
         run(tool.clear).is_ok() || feed(tool.copy, b"").is_ok()
+    }
+
+    fn digest_bounded(mut reader: impl Read, max_bytes: usize) -> Option<[u8; 32]> {
+        let mut hasher = Sha256::new();
+        let mut buf = Zeroizing::new([0u8; 4096]);
+        let mut total: usize = 0;
+        loop {
+            let want = (max_bytes - total).saturating_add(1).min(buf.len());
+            let n = match reader.read(&mut buf[..want]) {
+                Ok(0) => return Some(hasher.finalize().into()),
+                Ok(n) => n,
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => return None,
+            };
+            total = total.checked_add(n)?;
+            if total > max_bytes {
+                return None;
+            }
+            hasher.update(&buf[..n]);
+        }
     }
 
     fn command(argv: &[&str]) -> Command {
@@ -269,6 +312,64 @@ mod imp {
             Ok(())
         } else {
             Err(io::Error::other(format!("{} failed", argv[0])))
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        struct CountingReader<R> {
+            inner: R,
+            read: usize,
+        }
+
+        impl<R: Read> Read for CountingReader<R> {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                let n = self.inner.read(buf)?;
+                self.read += n;
+                Ok(n)
+            }
+        }
+
+        #[test]
+        fn digest_bounded_matches_lease_len_and_stops_at_len_plus_one() {
+            let empty: [u8; 32] = Sha256::digest(b"").into();
+            assert_eq!(digest_bounded(b"".as_slice(), 0), Some(empty));
+
+            let mut over_empty = CountingReader {
+                inner: io::repeat(b'x'),
+                read: 0,
+            };
+            assert_eq!(digest_bounded(&mut over_empty, 0), None);
+            assert_eq!(over_empty.read, 1);
+
+            let mut over_short = CountingReader {
+                inner: io::repeat(b'y'),
+                read: 0,
+            };
+            assert_eq!(digest_bounded(&mut over_short, 16), None);
+            assert_eq!(over_short.read, 17);
+
+            // Secrets larger than 1 MiB still match when lease.len matches.
+            let large_len = 1024 * 1024 + 37;
+            let mut hasher = Sha256::new();
+            let chunk = [b'z'; 4096];
+            let mut rem = large_len;
+            while rem > 0 {
+                let take = rem.min(chunk.len());
+                hasher.update(&chunk[..take]);
+                rem -= take;
+            }
+            let expected: [u8; 32] = hasher.finalize().into();
+            assert_eq!(
+                digest_bounded(io::repeat(b'z').take(large_len as u64), large_len),
+                Some(expected)
+            );
+            assert_eq!(
+                digest_bounded(io::repeat(b'z').take((large_len + 1) as u64), large_len),
+                None
+            );
         }
     }
 }

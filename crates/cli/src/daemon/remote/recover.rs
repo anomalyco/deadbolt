@@ -115,15 +115,18 @@ impl Daemon {
             let consent = author.join_consent(&vault, &root.recovery_id());
             // An earlier attempt's push may have admitted this device already.
             let admitted = v.is_member(&me);
-            let old: Vec<_> = v.members().filter(|d| *d != me).collect();
+            let old: Vec<_> = v.removable_devices().filter(|d| *d != me).collect();
             let mut made = Vec::new();
             v.transact(
                 |w| {
-                    if !admitted {
-                        w.add_signed(&root.signing_key(), me, kem, consent)?;
-                    }
+                    // Remove old devices first (data-fork-ejected before active) so
+                    // `add_signed` never mints a standalone `Rotate` omitting a
+                    // data-forked device before its explicit `Remove`.
                     for device in old {
                         w.remove_by_root(&root, device)?;
+                    }
+                    if !admitted {
+                        w.add_signed(&root.signing_key(), me, kem, consent)?;
                     }
                     // Every epoch this device must read, from the root
                     // (several concurrent tips when no member was left).

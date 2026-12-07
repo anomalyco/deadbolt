@@ -12,7 +12,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::id::{DeviceId, ItemId};
 
@@ -492,7 +492,8 @@ impl FoldedState {
 
 /// `BLAKE3::keyed_hash(K_mac(epoch), canonical_bytes(state))`.
 pub fn state_mac(k_mac: &[u8; 32], state: &FoldedState) -> Result<[u8; 32], PayloadError> {
-    Ok(blake3::keyed_hash(k_mac, &state.encode()?).into())
+    let encoded = Zeroizing::new(state.encode()?);
+    Ok(blake3::keyed_hash(k_mac, &encoded).into())
 }
 
 pub(crate) fn non_empty<V>(reg: Register<V>) -> Result<Register<V>, PayloadError> {

@@ -91,7 +91,7 @@ pub fn plan_recovery_bootstrap(
     let index = RemoteIndex::from_names(vault, listed_m.iter().chain(listed_d).chain(listed_x));
     let mut plan = RecoveryPlan {
         vault: Some(*vault),
-        frauds: index.frauds.clone(),
+        frauds: index.frauds.iter().copied().collect(),
         ..RecoveryPlan::default()
     };
     for (&(log, author), seqs) in &index.streams {

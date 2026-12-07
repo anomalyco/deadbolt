@@ -68,15 +68,18 @@ pub(crate) async fn prepare_recover(
     let kem = author.keys().kem_public();
     let consent = author.join_consent(&vault, &root.recovery_id());
     let admitted = v.is_member(&me);
-    let old: Vec<_> = v.members().filter(|d| *d != me).collect();
+    let old: Vec<_> = v.removable_devices().filter(|d| *d != me).collect();
     let mut root_frames = Vec::new();
     v.transact(
         |w| {
-            if !admitted {
-                w.add_signed(&root.signing_key(), me, kem, consent)?;
-            }
+            // Remove old devices first (data-fork-ejected before active) so
+            // `add_signed` never mints a standalone `Rotate` omitting a
+            // data-forked device before its explicit `Remove`.
             for dev in old {
                 w.remove_by_root(&root, dev)?;
+            }
+            if !admitted {
+                w.add_signed(&root.signing_key(), me, kem, consent)?;
             }
             w.root_reader_duty(&root)?;
             Ok::<_, deadbolt_core::Error>(())

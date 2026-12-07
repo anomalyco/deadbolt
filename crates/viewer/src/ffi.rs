@@ -204,6 +204,7 @@ impl ViewerHandle {
 
 impl ViewerHandle {
     fn queue(&self, mutation: &OutboxMutation, now_ms: u64) -> Result<String> {
+        self.viewer.ensure_live()?;
         let blocks = FsBlocks::open(&self.dir)?;
         let kem = deadbolt_core::v2::KemPublic::from_bytes(*self.viewer.device_kem());
         queue_save(&blocks, self.viewer.vault(), &kem, mutation, now_ms)
@@ -227,4 +228,50 @@ impl ViewerSecret {
 pub fn viewer_bundle_usable(bundle: Vec<u8>, now_unix: u64) -> bool {
     let bundle = Zeroizing::new(bundle);
     ViewerKeyBundle::decode(&bundle).is_ok_and(|bundle| !bundle.is_expired(now_unix))
+}
+
+#[cfg(test)]
+mod tests {
+    use deadbolt_pack::FsBlocks;
+    use deadbolt_pack::objects::list_outbox;
+
+    use super::*;
+    use crate::error::ViewerError;
+    use crate::tests::{EXPIRES, NOW, bundle_for, item_id, write_pack};
+
+    #[test]
+    fn expired_viewer_handle_refuses_queue_login_and_touch_used() {
+        let dir = tempfile::tempdir().unwrap();
+        let blocks = FsBlocks::open(dir.path()).unwrap();
+        let bundle = bundle_for(&write_pack(&blocks, 2, 1));
+        let viewer = PackViewer::open_dir(dir.path(), &bundle, NOW)
+            .unwrap()
+            .with_clock(|| EXPIRES);
+        let handle = ViewerHandle {
+            viewer,
+            dir: dir.path().to_path_buf(),
+        };
+        let expired = ViewerError::Expired {
+            expires_unix: EXPIRES,
+        };
+        assert_eq!(
+            handle
+                .queue_login(
+                    OutboxLogin {
+                        url: "https://example.com".into(),
+                        username: "alex".into(),
+                        password: "pw".into(),
+                        title: None,
+                    },
+                    NOW * 1000,
+                )
+                .unwrap_err(),
+            expired
+        );
+        assert_eq!(
+            handle.touch_used(item_id(0), NOW, NOW * 1000).unwrap_err(),
+            expired
+        );
+        assert!(list_outbox(&blocks).unwrap().is_empty());
+    }
 }

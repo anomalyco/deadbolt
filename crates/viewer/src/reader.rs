@@ -160,16 +160,24 @@ impl<R: BlockReader> PackViewer<R> {
     /// is offered here too (`x.com` gets `twitter.com`'s, core's rule).
     pub fn lookup_site(&self, query: &str) -> Result<Vec<ViewerHit>> {
         self.ensure_live()?;
-        let host = query_host(query)?;
+        let (page, host) = query_origin_host(query)?;
         let domain = site::registrable_domain(&host);
         let mut refs = self.refs(&site_key(&domain));
-        refs.extend(self.refs(&rp_key(&host)));
-        if host != domain {
-            refs.extend(self.refs(&rp_key(&domain)));
+        if site::rp_id(&page, None).is_ok() {
+            let mut cursor = host.as_str();
+            loop {
+                refs.extend(self.refs(&rp_key(cursor)));
+                if cursor == domain {
+                    break;
+                }
+                let Some((_, parent)) = cursor.split_once('.') else {
+                    break;
+                };
+                cursor = parent;
+            }
         }
         refs.sort_by_key(|item| item.item);
         refs.dedup();
-        let page = format!("https://{host}");
         let mut hits = Vec::with_capacity(refs.len());
         for item in &refs {
             let Some(hit) = self.head(item)? else {
@@ -180,7 +188,7 @@ impl<R: BlockReader> PackViewer<R> {
                 || hit
                     .passkey_rp_id
                     .as_deref()
-                    .is_some_and(|rp| site::registrable_domain(rp) == domain);
+                    .is_some_and(|rp| site::rp_id(&page, Some(rp)).is_ok());
             if !on_site {
                 continue;
             }
@@ -392,19 +400,27 @@ fn corrupt(err: impl std::fmt::Display) -> ViewerError {
     ViewerError::corrupt(err.to_string())
 }
 
-/// The host of a lookup query: a page URL Deadbolt fills (https, or http on
-/// a local host, [`site::Site::from_origin`]'s rule), or a bare host or
-/// domain read as https.
-fn query_host(query: &str) -> Result<String> {
+fn has_scheme(raw: &str) -> bool {
+    raw.split_once("://").is_some_and(|(scheme, _)| {
+        let mut bytes = scheme.bytes();
+        bytes.next().is_some_and(|b| b.is_ascii_alphabetic())
+            && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+    })
+}
+
+/// The canonical origin and host of a lookup query: a page URL Deadbolt fills
+/// (https, or http on a local host, [`site::Site::from_origin`]'s rule), or a
+/// bare host or domain read as https.
+fn query_origin_host(query: &str) -> Result<(String, String)> {
     let raw = query.trim();
-    let origin = match raw.contains("://") {
+    let origin = match has_scheme(raw) {
         true => raw.to_owned(),
         false => format!("https://{raw}"),
     };
     site::Site::from_origin(&origin)
         .map_err(|_| ViewerError::invalid("not a secure page or site"))?;
     let host = site::url_host(&origin).ok_or_else(|| ViewerError::invalid("not a URL or host"))?;
-    Ok(host.strip_suffix('.').unwrap_or(&host).to_owned())
+    Ok((origin, host.strip_suffix('.').unwrap_or(&host).to_owned()))
 }
 
 /// Unix seconds now: the extension's clock for the key bundle's expiry.
@@ -413,9 +429,15 @@ fn query_host(query: &str) -> Result<String> {
     reason = "the extension's default clock; tests install their own"
 )]
 fn wall_clock() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
+    unix_secs_or_expired(std::time::SystemTime::now())
+}
+
+/// Converts a wall-clock reading to Unix seconds, failing closed (`u64::MAX`)
+/// when the system clock sits before the Unix epoch so bundles expire instead
+/// of staying valid indefinitely.
+pub(crate) fn unix_secs_or_expired(now: std::time::SystemTime) -> u64 {
+    now.duration_since(std::time::UNIX_EPOCH)
+        .map_or(u64::MAX, |d| d.as_secs())
 }
 
 /// The newest `gen-<n>.pack` whose header hashes to `pack_id`. Reads 136

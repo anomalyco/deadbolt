@@ -325,26 +325,32 @@ pub(crate) async fn get(
         (200, Some(range)) => Ok(Some(slice_of_whole(response, name, range).await?)),
         (206, Some(range)) => {
             let cap = range_len(range);
-            let header = response
-                .headers()
-                .get("content-range")
-                .and_then(|v| v.to_str().ok())
-                .map(str::to_owned);
-            let (first, last) =
-                header
-                    .as_deref()
-                    .and_then(parse_content_range)
-                    .ok_or_else(|| {
-                        RemoteError::Protocol(format!(
-                            "GET {name}: 206 without a valid Content-Range"
-                        ))
-                    })?;
+            let header = single_header(response.headers(), "content-range").map_err(|()| {
+                RemoteError::Protocol(format!("GET {name}: 206 without a valid Content-Range"))
+            })?;
+            let Some(ContentRange::Range { first, last, total }) =
+                header.and_then(parse_content_range)
+            else {
+                return Err(RemoteError::Protocol(format!(
+                    "GET {name}: 206 without a valid Content-Range"
+                )));
+            };
             if first != range.start || range.end.is_some_and(|end| last > end) {
                 return Err(RemoteError::Protocol(format!(
                     "GET {name}: 206 Content-Range {first}-{last} is not the range asked for"
                 )));
             }
-            let want = last - first + 1;
+            if let Some(total) = total {
+                let expected_last = range.end.map_or(total - 1, |end| end.min(total - 1));
+                if last != expected_last {
+                    return Err(RemoteError::Protocol(format!(
+                        "GET {name}: 206 Content-Range {first}-{last}/{total} is shorter than the range asked for"
+                    )));
+                }
+            }
+            let want = (last - first)
+                .checked_add(1)
+                .ok_or_else(|| too_big(VERB, name, cap))?;
             if want > cap {
                 return Err(too_big(VERB, name, cap));
             }
@@ -360,7 +366,26 @@ pub(crate) async fn get(
             "GET {name}: 206 to a request without Range"
         ))),
         (404, _) => Ok(None),
-        (416, _) => Ok(Some(Vec::new())),
+        (416, Some(range)) => {
+            let header = single_header(response.headers(), "content-range").map_err(|()| {
+                RemoteError::Protocol(format!("GET {name}: 416 with an invalid Content-Range"))
+            })?;
+            if let Some(raw) = header {
+                let Some(ContentRange::Unsatisfied { total }) = parse_content_range(raw) else {
+                    return Err(RemoteError::Protocol(format!(
+                        "GET {name}: 416 with an invalid Content-Range"
+                    )));
+                };
+                let unsatisfiable =
+                    total <= range.start || range.end.is_some_and(|end| end < range.start);
+                if !unsatisfiable {
+                    return Err(RemoteError::Protocol(format!(
+                        "GET {name}: 416 Content-Range */{total} contradicts requested range"
+                    )));
+                }
+            }
+            Ok(Some(Vec::new()))
+        }
         (status, _) => Err(unexpected(VERB, name, status)),
     }
 }
@@ -374,13 +399,63 @@ fn range_len(range: ByteRange) -> u64 {
     }
 }
 
-/// `bytes first-last/total` (or `/*`) to `(first, last)`.
-fn parse_content_range(header: &str) -> Option<(u64, u64)> {
-    let spec = header.trim().strip_prefix("bytes ")?;
-    let (span, _total) = spec.split_once('/')?;
+/// Parsed RFC 9110 `Content-Range` with unit `bytes`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ContentRange {
+    Range {
+        first: u64,
+        last: u64,
+        total: Option<u64>,
+    },
+    Unsatisfied {
+        total: u64,
+    },
+}
+
+/// Returns `Ok(None)` when absent, `Ok(Some(value))` when exactly one valid
+/// UTF-8 header is present, and `Err(())` for duplicates or non-UTF-8 bytes.
+fn single_header<'a>(
+    headers: &'a reqwest::header::HeaderMap,
+    name: &str,
+) -> Result<Option<&'a str>, ()> {
+    let mut values = headers.get_all(name).iter();
+    let Some(first) = values.next() else {
+        return Ok(None);
+    };
+    if values.next().is_some() {
+        return Err(());
+    }
+    first.to_str().map(Some).map_err(|_| ())
+}
+
+/// `bytes first-last/total`, `bytes first-last/*`, or `bytes */total`.
+fn parse_content_range(header: &str) -> Option<ContentRange> {
+    let (unit, rest) = header.trim().split_once(' ')?;
+    if !unit.eq_ignore_ascii_case("bytes") {
+        return None;
+    }
+    let (span, total_str) = rest.trim().split_once('/')?;
+    let span = span.trim();
+    let total_str = total_str.trim();
+    if span == "*" {
+        let total = total_str.parse::<u64>().ok()?;
+        return Some(ContentRange::Unsatisfied { total });
+    }
     let (first, last) = span.split_once('-')?;
-    let (first, last) = (first.trim().parse().ok()?, last.trim().parse().ok()?);
-    (first <= last).then_some((first, last))
+    let (first, last): (u64, u64) = (first.trim().parse().ok()?, last.trim().parse().ok()?);
+    if first > last {
+        return None;
+    }
+    let total = if total_str == "*" {
+        None
+    } else {
+        let total = total_str.parse::<u64>().ok()?;
+        if last >= total {
+            return None;
+        }
+        Some(total)
+    };
+    Some(ContentRange::Range { first, last, total })
 }
 
 /// A store that ignored `Range` sent the whole object: stream it, skip to
@@ -535,6 +610,200 @@ mod tests {
         ];
         for (input, expected) in cases {
             assert_eq!(sanitize_error_segment(input), expected, "input: {input}");
+        }
+    }
+
+    async fn serve_once(
+        response: &'static [u8],
+    ) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            drop(stream.read(&mut buf).await);
+            drop(stream.write_all(response).await);
+            drop(stream.shutdown().await);
+        });
+        (addr, handle)
+    }
+
+    #[tokio::test]
+    async fn get_206_content_range_u64_overflow_returns_too_large() {
+        let raw = b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-18446744073709551615/*\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let (addr, server) = serve_once(raw).await;
+        let cli = client(false).unwrap();
+        let range = ByteRange {
+            start: 0,
+            end: None,
+        };
+        let err = get(
+            cli.get(format!("http://{addr}/obj"))
+                .header("range", range.header()),
+            "obj",
+            Some(range),
+        )
+        .await
+        .unwrap_err();
+        server.await.unwrap();
+        assert_eq!(err, too_big("GET", "obj", OBJECT_BODY));
+    }
+
+    #[tokio::test]
+    async fn get_416_is_rejected_without_range_and_empty_with_range() {
+        let raw =
+            b"HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let cli = client(false).unwrap();
+
+        let (addr, server) = serve_once(raw).await;
+        let err = get(cli.get(format!("http://{addr}/obj")), "obj", None)
+            .await
+            .unwrap_err();
+        server.await.unwrap();
+        assert!(
+            matches!(
+                err,
+                RemoteError::Status {
+                    verb: "GET",
+                    status: 416,
+                    ..
+                }
+            ),
+            "expected Status 416 on non-ranged GET, got {err:?}"
+        );
+
+        let (addr, server) = serve_once(raw).await;
+        let range = ByteRange {
+            start: 10,
+            end: None,
+        };
+        let body = get(
+            cli.get(format!("http://{addr}/obj"))
+                .header("range", range.header()),
+            "obj",
+            Some(range),
+        )
+        .await
+        .unwrap();
+        server.await.unwrap();
+        assert_eq!(body, Some(Vec::new()));
+    }
+
+    #[tokio::test]
+    async fn get_206_validates_complete_length_case_and_single_header() {
+        let cli = client(false).unwrap();
+        let bad_cases: &[(&'static [u8], ByteRange)] = &[
+            // Truncated partial response where total declares more bytes exist.
+            (
+                b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-9/100\r\nContent-Length: 10\r\nConnection: close\r\n\r\n0123456789",
+                ByteRange::new(0, 99),
+            ),
+            (
+                b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-9/100\r\nContent-Length: 10\r\nConnection: close\r\n\r\n0123456789",
+                ByteRange::from(0),
+            ),
+            // Impossible last >= total.
+            (
+                b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-5/5\r\nContent-Length: 6\r\nConnection: close\r\n\r\n012345",
+                ByteRange::new(0, 5),
+            ),
+            // Garbage complete-length.
+            (
+                b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-4/bad\r\nContent-Length: 5\r\nConnection: close\r\n\r\n01234",
+                ByteRange::new(0, 4),
+            ),
+            // Duplicate Content-Range headers.
+            (
+                b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-4/5\r\nContent-Range: bytes 0-4/5\r\nContent-Length: 5\r\nConnection: close\r\n\r\n01234",
+                ByteRange::new(0, 4),
+            ),
+        ];
+        for (raw, range) in bad_cases {
+            let (addr, server) = serve_once(raw).await;
+            let err = get(
+                cli.get(format!("http://{addr}/obj"))
+                    .header("range", range.header()),
+                "obj",
+                Some(*range),
+            )
+            .await
+            .unwrap_err();
+            server.await.unwrap();
+            assert!(
+                matches!(err, RemoteError::Protocol(_)),
+                "expected Protocol error, got {err:?}"
+            );
+        }
+
+        // Case-insensitive unit and clamped EOF end are accepted.
+        let ok_raw = b"HTTP/1.1 206 Partial Content\r\nContent-Range: BYTES 0-4/5\r\nContent-Length: 5\r\nConnection: close\r\n\r\n01234";
+        let (addr, server) = serve_once(ok_raw).await;
+        let range = ByteRange::new(0, 100);
+        let got = get(
+            cli.get(format!("http://{addr}/obj"))
+                .header("range", range.header()),
+            "obj",
+            Some(range),
+        )
+        .await
+        .unwrap();
+        server.await.unwrap();
+        assert_eq!(got.as_deref(), Some(b"01234".as_slice()));
+    }
+
+    #[tokio::test]
+    async fn get_416_checks_content_range_consistency() {
+        let cli = client(false).unwrap();
+        // Contradictory total > range.start and malformed / duplicate headers rejected.
+        let bad_416: &[&'static [u8]] = &[
+            b"HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */1000\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            b"HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */*\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            b"HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes 0-4/5\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            b"HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */0\r\nContent-Range: bytes */0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        ];
+        for raw in bad_416 {
+            let (addr, server) = serve_once(raw).await;
+            let range = ByteRange::new(0, 65536);
+            let err = get(
+                cli.get(format!("http://{addr}/obj"))
+                    .header("range", range.header()),
+                "obj",
+                Some(range),
+            )
+            .await
+            .unwrap_err();
+            server.await.unwrap();
+            assert!(
+                matches!(err, RemoteError::Protocol(_)),
+                "expected Protocol error for 416, got {err:?}"
+            );
+        }
+
+        // Valid total <= range.start accepted.
+        let ok_416: &[(&'static [u8], u64)] = &[
+            (
+                b"HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                0,
+            ),
+            (
+                b"HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */10\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                10,
+            ),
+        ];
+        for (raw, start) in ok_416 {
+            let (addr, server) = serve_once(raw).await;
+            let range = ByteRange::from(*start);
+            let got = get(
+                cli.get(format!("http://{addr}/obj"))
+                    .header("range", range.header()),
+                "obj",
+                Some(range),
+            )
+            .await
+            .unwrap();
+            server.await.unwrap();
+            assert_eq!(got, Some(Vec::new()));
         }
     }
 }
