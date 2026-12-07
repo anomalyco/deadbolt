@@ -1,7 +1,8 @@
-import { beforeEach, describe, expect, test } from "bun:test"
+import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test"
 import { Forms } from "../src/bg/forms"
 import type { Status } from "../src/messages"
 import { HostError } from "../src/bg/backend"
+import { TOLD_MS } from "../src/bg/unlock"
 import { CARDS, HOME_REF, IDENTITIES, SITE, VISA_REF, fakeHost, installChrome, menuSender, pageSender, type FakeChrome, type FakeHost } from "./chrome"
 
 let fake: FakeChrome, host: FakeHost, forms: Forms
@@ -15,6 +16,10 @@ beforeEach(() => {
     if (m.type === "db:forms-fill") return { filled: ["given-name"] }
     return true
   }
+})
+
+afterEach(() => {
+  forms.unlocker.clear()
 })
 
 /** Opens the identity menu on the top page's name field; its token. */
@@ -452,5 +457,67 @@ describe("from the popup", () => {
       }) as typeof host.host.send
       expect(await forms.popupCopyCard(1, VISA_REF, "number")).toEqual({ ok: false, message: "Touch ID didn't confirm it's you. Nothing was copied." })
     })
+  })
+})
+
+describe("a daemon that isn't running", () => {
+  const unlockable = () => {
+    host.host.capabilities.push("unlock-prompt")
+    const send = host.host.send.bind(host.host)
+    host.host.send = (async (req: Parameters<typeof send>[0], options?: Parameters<typeof send>[1]) => {
+      if (req.type !== "unlock-prompt") return send(req, options)
+      host.requests.push(req)
+      throw new HostError("failed", "a newer Deadbolt daemon is running (protocol 9, this is 8)")
+    }) as typeof host.host.send
+  }
+
+  test("is not a locked vault: its menu offers no unlock, and none is asked of the host", async () => {
+    unlockable()
+    host.setStatus({ state: "stopped" })
+    const reply = await forms.query(pageSender(), "identity", 0, "s0", true, undefined, ["given-name"])
+    if (reply.token) {
+      expect(await forms.menuLoad(reply.token, menuSender(), SITE)).toEqual({ kind: "status", status: { state: "stopped" } })
+      expect(await forms.menuUnlock(reply.token, menuSender())).toMatchObject({ ok: false })
+    }
+    expect(host.requests.some((r) => r.type === "unlock-prompt")).toBe(false)
+  })
+
+  test("closes an open list, but a menu just told why its unlock failed stays to be read", async () => {
+    unlockable()
+    const open = await menu()
+    host.setStatus({ state: "locked", touchId: true })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(forms.owns(open)).toBe(false)
+
+    const token = await menu()
+    expect(await forms.menuLoad(token, menuSender(), SITE)).toMatchObject({ kind: "status", unlock: true })
+    expect(await forms.menuUnlock(token, menuSender())).toEqual({ ok: false, message: "A newer Deadbolt is running than this browser helper. Update Deadbolt, then try again." })
+    expect(host.asked).toEqual(["hello"])
+    const sent = fake.delivered.length
+    // hello's answer: the daemon this helper could unlock has gone.
+    host.setStatus({ state: "stopped" })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(forms.owns(token)).toBe(true)
+    expect(fake.delivered.slice(sent).some((d) => d.message.type === "db:close-menu")).toBe(false)
+    expect(await forms.menuLoad(token, menuSender(), SITE)).toEqual({ kind: "status", status: { state: "stopped" } })
+  })
+
+  test("a menu kept to be read goes once read, so it holds no reload", async () => {
+    unlockable()
+    host.setStatus({ state: "locked", touchId: true })
+    const token = await menu()
+    await forms.menuLoad(token, menuSender(), SITE)
+    jest.useFakeTimers()
+    try {
+      await forms.menuUnlock(token, menuSender())
+      host.setStatus({ state: "stopped" })
+      expect(forms.owns(token)).toBe(true)
+      expect(forms.busy()).toBe(true)
+      jest.advanceTimersByTime(TOLD_MS + 100)
+      expect(forms.owns(token)).toBe(false)
+      expect(forms.busy()).toBe(false)
+    } finally {
+      jest.useRealTimers()
+    }
   })
 })

@@ -10,7 +10,7 @@ mkdir -p "$out"
 bin=$(cargo build --release --quiet -p deadbolt-app --bin deadbolt-ui --message-format=json | sed -n 's/.*"executable":"\([^"]*\/deadbolt-ui\)".*/\1/p' | tail -1)
 app() { "$bin" "$@"; }
 for scene in command-offer install-command command-installed locked locked-error vault search revealed code-copied empty failed \
-  welcome welcome-set-up create create-typing create-ready create-invalid create-failed \
+  welcome welcome-set-up create create-typing create-ready create-shown create-invalid create-failed \
   join code join-wrong-code join-cancelled join-failed; do
   app --scene "$scene" --snap "$out/$scene.png" "$@"
 done
@@ -78,7 +78,7 @@ done
 # card number, the delete confirm, and an edit another device changed
 # meanwhile.
 for theme in dark light; do
-  for scene in new-login picker-open picker-key new-card new-note new-ssh new-identity new-api new-database new-wifi new-document edit edit-ssh edit-ssh-revealed edit-invalid delete-confirm edit-conflict; do
+  for scene in new-login new-login-generated picker-open picker-key new-card new-note new-ssh new-identity new-api new-database new-wifi new-document edit edit-ssh edit-ssh-revealed edit-invalid delete-confirm edit-conflict; do
     app --scene "$scene" --theme "$theme" --snap "$out/$scene-$theme.png" "$@"
   done
 done

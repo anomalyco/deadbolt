@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test } from "bun:test"
+import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { SIGNIN_SETTING, type AuthReport } from "../src/auth-state"
 import { HostError } from "../src/bg/backend"
 import { Autofill } from "../src/bg/autofill"
@@ -37,6 +37,10 @@ beforeEach(() => {
   const providers = new ProviderChain(host.host, keys, new SignInWith(host.host))
   const autofill = new Autofill(host.host)
   universal = new UniversalSignIn(host.host, autofill, () => false, providers)
+})
+
+afterEach(() => {
+  universal.unlocker.clear()
 })
 
 describe("what a reload waits for", () => {

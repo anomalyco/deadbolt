@@ -18,7 +18,9 @@ use tokio::sync::mpsc;
 use tokio::task::AbortHandle;
 use zeroize::Zeroizing;
 
-use super::host::{Body, Bucket, Code, Envelope, Refusal, call, encode, parse_ref, unexpected};
+use super::host::{
+    Body, Bucket, Code, Envelope, InFlight, Refusal, call, encode, parse_ref, unexpected,
+};
 use crate::paths::Paths;
 use crate::protocol::{Command, Reply, Secret};
 
@@ -378,13 +380,16 @@ async fn ceremony(paths: &Paths, command: Command) -> Result<Body, Refusal> {
 pub struct Ceremonies {
     running: HashMap<String, AbortHandle>,
     bucket: Bucket,
+    /// Each ceremony counts as under way until it answers or is aborted.
+    in_flight: InFlight,
 }
 
 impl Ceremonies {
-    pub fn new(now: Instant) -> Self {
+    pub fn new(now: Instant, in_flight: InFlight) -> Self {
         Self {
             running: HashMap::new(),
             bucket: Bucket::new(CEREMONIES, now),
+            in_flight,
         }
     }
 
@@ -412,7 +417,9 @@ impl Ceremonies {
         // The connection's span carries into the task, so the ceremony's
         // daemon request joins its trace.
         let ctx = deadbolt_client::telemetry::current();
+        let under_way = self.in_flight.enter();
         let task = tokio::spawn(deadbolt_client::telemetry::scope(ctx, async move {
+            let _under_way = under_way;
             let body = ceremony(&paths, command)
                 .await
                 .unwrap_or_else(Refusal::body);
@@ -618,7 +625,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_connection_that_goes_away_aborts_its_ceremonies() {
-        let mut ceremonies = Ceremonies::new(Instant::now());
+        let mut ceremonies = Ceremonies::new(Instant::now(), InFlight::default());
         // A ceremony waiting on the user at Touch ID, as one does.
         let task = tokio::spawn(std::future::pending::<()>());
         ceremonies

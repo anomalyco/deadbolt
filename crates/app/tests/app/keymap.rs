@@ -955,3 +955,23 @@ fn enter_on_the_shortcut_row_focuses_the_recorder_until_it_ends() {
     assert!(rt.state.settings_open());
     assert_eq!(rt.state.nav.row, shortcut);
 }
+
+/// Devices' commands read as code: the words show without their backticks,
+/// and the update row's command reads the same way.
+#[test]
+fn settings_commands_drop_their_backticks() {
+    let mut rt = scene("settings");
+    rt.update(|s, _| {
+        let status = s.status.as_mut().unwrap();
+        status.peers = 0;
+        status.peers_online = 0;
+    });
+    settle(&mut rt, 0.2);
+    let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(
+        texts.iter().any(|t| t
+            == "No other devices yet. Pair an iPhone below, or run deadbolt join on another Mac, then deadbolt approve here, in Terminal."),
+        "{texts:?}"
+    );
+    assert!(!texts.iter().any(|t| t.contains('`')), "{texts:?}");
+}

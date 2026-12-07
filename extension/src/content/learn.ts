@@ -20,6 +20,7 @@
 // password boxes also go to the background as salted digests, so it, and
 // the pages that load after, scrub addresses and titles of them.
 
+import { atEnd } from "./lifetime"
 import type { LearnSession, LearnStep, LearnInput, LearnTaken, LearnTrigger, SubmitBy, Target, TimelineEvent, TimelineType, Typed, Words } from "../learn"
 import { BATCH_MS, clip, EVENTS_PER_BATCH, frameOf, keyName, keypadText, lengthBand, MAX_FRAMES, MAX_INPUTS, modsOf, noDigits, scrubber, scrubWords, sha256, shapeOf, shortWordsOf, truthOf, usernameDigest, wordDigest, wordsOf } from "../learn"
 import type { ToBackground, ToContent } from "../messages"
@@ -829,6 +830,8 @@ function end() {
  * nobody records sends no message.
  */
 export function initLearn() {
+  // A recording ends with the script that was making it.
+  atEnd(end)
   chrome.runtime.onMessage.addListener((message: ToContent) => {
     if (message?.type !== "db:learn") return
     const s = message.session

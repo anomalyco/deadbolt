@@ -1,6 +1,8 @@
 // Stateless DOM, geometry, and messaging helpers for the inline menu host.
 
-import type { Box } from "../../messages"
+import type { Box, ToBackground } from "../../messages"
+import { send as sendToBackground } from "../../ui/dom"
+import { orphaned, retire } from "../lifetime"
 import { isAccountPage, pageAccountOf } from "../../signin"
 import type { FormControl } from "../detect"
 
@@ -79,7 +81,18 @@ export const formOf = (el: FormControl): Node => el.form ?? el.closest("form") ?
 export const isControl = (el: unknown): el is FormControl =>
   el instanceof HTMLInputElement || el instanceof HTMLSelectElement || el instanceof HTMLTextAreaElement
 
-export { send } from "../../ui/dom"
+/**
+ * One message to the background, as ui/dom.ts sends it. A script whose
+ * extension has gone has no one to ask: it retires instead, and takes its
+ * listeners and its menu off the page (content/lifetime.ts).
+ */
+export function send<T>(message: ToBackground): Promise<T | null> {
+  if (orphaned()) {
+    retire()
+    return Promise.resolve(null)
+  }
+  return sendToBackground<T>(message)
+}
 
 /** Where a frame's field is in this page now (see anchorBox). */
 export function boxNow(anchorBox: AnchorBox | null): DOMRect | null {

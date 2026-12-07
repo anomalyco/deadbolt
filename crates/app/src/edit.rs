@@ -169,7 +169,8 @@ impl App {
     }
 
     /// ⌘N: a form for a new login, with its type list open and the filter
-    /// focused, so typing picks the type. A form already open stays.
+    /// focused, so typing picks the type. Its password starts empty and
+    /// masked; Generate beside it fills one. A form already open stays.
     pub fn new_item(&mut self) {
         if !self.edits() || !self.loaded || !self.leave_edit() {
             return;
@@ -178,12 +179,13 @@ impl App {
         self.edit.delete = None;
         self.edit.form = Some(Form::new("login", "", None));
         self.search.focused = false;
-        self.generate();
         self.open_types();
     }
 
     /// The new item's type picker: the form changes to that type, keeping
-    /// its name and any field both types have.
+    /// its name and any field both types have. Interactive callers land the
+    /// change at once (`step_kind`, `choose_type_tx`): the form is the same
+    /// form, only its fields differ, so nothing crossfades or slides.
     pub fn pick_kind(&mut self, kind: &str) {
         let Some(form) = self.edit.form.as_mut().filter(|f| f.is_new() && !f.saving) else {
             return;
@@ -207,7 +209,9 @@ impl App {
             }
             std::mem::swap(&mut input.edit, &mut old.edit);
             if input.secret() {
+                // A password shown in the last type starts masked in this one.
                 input.edit.set_secure(true);
+                input.edit.set_revealed(false);
             }
         }
         if !next.name.focused
@@ -217,13 +221,11 @@ impl App {
             next.name.focused = true;
         }
         *form = next;
-        if form.generates().is_some() {
-            self.generate();
-        }
     }
 
-    /// ⌃⇥ and ⌃⇧⇥ in a new item's form: the next or last type, round from the ends.
-    fn step_kind(&mut self, by: isize) {
+    /// ⌃⇥ and ⌃⇧⇥ in a new item's form: the next or last type, round from
+    /// the ends, landing at once.
+    fn step_kind(&mut self, by: isize, tx: &mut Tx) {
         let Some(at) = self
             .edit
             .form
@@ -236,6 +238,7 @@ impl App {
         // The picker's filter holds a caret of its own: stepping the type
         // from the form closes it first, so only one field is ever focused.
         self.close_types();
+        tx.instant();
         self.pick_kind(KINDS[next]);
     }
 
@@ -396,6 +399,31 @@ impl App {
         }
     }
 
+    /// The generated field typed or pasted into: the person is setting their
+    /// own password. A password still on its way is dropped, so it can't
+    /// replace what they typed; the generator's controls fold away (Generate
+    /// stays beside the field), and a password shown only because it was
+    /// generated is masked again. A Fix keeps its controls: it's there to
+    /// rotate the password.
+    pub fn password_typed(&mut self, field: usize) {
+        if let Some(form) = &mut self.edit.form
+            && form.generates() == Some(field)
+        {
+            form.generating = None;
+            form.copy_generated_once = false;
+            let folds = !form.fixing && form.generator;
+            if folds {
+                form.generator = false;
+            }
+            let input = &mut form.fields[field];
+            if form.auto_revealed && (folds || input.edit.text.is_empty()) {
+                input.edit.set_revealed(false);
+                form.auto_revealed = false;
+            }
+        }
+        self.form_changed();
+    }
+
     /// A wrapping one-line field changed: it keeps to one line.
     pub fn wrapped_changed(&mut self, field: usize) {
         if let Some(input) = self
@@ -428,6 +456,10 @@ impl App {
         };
         if !form.fields.get(field).is_some_and(Input::secret) {
             return;
+        }
+        // Shown or hidden by hand, it stays as the person left it.
+        if form.generates() == Some(field) {
+            form.auto_revealed = false;
         }
         let saved = form
             .base
@@ -629,7 +661,9 @@ impl App {
                 input.edit.replace_text(generated_text.clone());
                 // A password the person didn't type shows, so they see what they got.
                 input.edit.set_revealed(true);
+                form.auto_revealed = true;
                 form.generated += 1;
+                form.generator = true;
                 if form.problem_for(&field_name).is_some() {
                     form.problem = None;
                 }
@@ -862,7 +896,7 @@ impl App {
                 _ if chord('o') => self.open_fix_site(tx),
                 Key::Escape => self.cancel_edit(),
                 Key::Tab if ev.mods.ctrl && !ev.mods.cmd && !ev.mods.alt => {
-                    self.step_kind(if ev.mods.shift { -1 } else { 1 });
+                    self.step_kind(if ev.mods.shift { -1 } else { 1 }, tx);
                 }
                 _ if chord('s') => self.save(),
                 // Every Enter is the form's: ⌘⏎ saves, and ⏎ does outside the
@@ -957,7 +991,7 @@ impl App {
         match (&ev.key, field) {
             (Key::Escape, _) => self.cancel_edit(),
             (Key::Tab, _) if ev.mods.ctrl && !ev.mods.cmd && !ev.mods.alt => {
-                self.step_kind(if ev.mods.shift { -1 } else { 1 })
+                self.step_kind(if ev.mods.shift { -1 } else { 1 }, tx)
             }
             // A secret's text area submits ⌘⏎ itself (its `on_submit` saves);
             // other ⌘ and ⌃ chords would submit too, so they do nothing.

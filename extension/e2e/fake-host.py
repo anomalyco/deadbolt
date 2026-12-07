@@ -26,13 +26,22 @@ Touch ID is turned down; DEADBOLT_FAKE_FILL_DELAY holds fill-form too.
 `save-form` keeps a new identity or card, or changes one listed, by the
 daemon's rules: only form fields, never a security code, a new card needs
 its number and an update never changes one. Later lists and fills have it.
+
+DEADBOLT_FAKE_CONTROL names a file the run appends JSON lines to while this
+host is up: {"push": {...}} is written to the browser as it is (a `changed`),
+and {"status": "locked"} is what hello answers from then on. Lines written
+before this process started are another process's. DEADBOLT_FAKE_UNLOCK adds
+the `unlock-prompt` capability, answered `failed` with that message.
 """
-import json, math, os, pathlib, re, secrets, string, struct, sys, time
+import json, math, os, pathlib, re, secrets, string, struct, sys, threading, time
 
 _PROTO_TS = (pathlib.Path(__file__).resolve().parent.parent / "src/gen/proto.ts").read_text()
 PROTOCOL = int(re.search(r"^export const PROTOCOL = (\d+)\b", _PROTO_TS, re.M).group(1))
 STATUS = os.environ.get("DEADBOLT_FAKE_STATUS", "ready")
 LOG = os.environ.get("DEADBOLT_FAKE_LOG")
+CONTROL = os.environ.get("DEADBOLT_FAKE_CONTROL")
+UNLOCK = os.environ.get("DEADBOLT_FAKE_UNLOCK", "")
+WRITING = threading.Lock()
 # Each learning session's lines, for learn-read.
 LEARNED = {}
 RATE_LIMIT = os.environ.get("DEADBOLT_FAKE_RATE_LIMIT", "")
@@ -119,8 +128,34 @@ def read():
 
 def write(msg):
     data = json.dumps(msg).encode()
-    sys.stdout.buffer.write(struct.pack("<I", len(data)) + data)
-    sys.stdout.buffer.flush()
+    with WRITING:
+        sys.stdout.buffer.write(struct.pack("<I", len(data)) + data)
+        sys.stdout.buffer.flush()
+
+
+def control():
+    """Follows the control file from where it ended when this host started."""
+    global STATUS
+    at = os.path.getsize(CONTROL) if os.path.exists(CONTROL) else 0
+    while True:
+        time.sleep(0.1)
+        if not os.path.exists(CONTROL) or os.path.getsize(CONTROL) <= at:
+            continue
+        with open(CONTROL) as f:
+            f.seek(at)
+            text = f.read()
+        whole = text[: text.rfind("\n") + 1]
+        at += len(whole.encode())
+        for line in filter(None, whole.split("\n")):
+            word = json.loads(line)
+            if "status" in word:
+                STATUS = word["status"]
+            if "push" in word:
+                write(word["push"])
+
+
+if CONTROL:
+    threading.Thread(target=control, daemon=True).start()
 
 
 def site(origin):
@@ -237,7 +272,7 @@ while True:
         why = refusal(req)
         write({"id": rid, "type": "error", "code": why, "message": "No strong password fits."} if why else {"id": rid, "type": "generate-check"})
     elif kind == "hello":
-        write({"id": rid, "type": "hello", "protocol": PROTOCOL, "version": "0.0.0-e2e", "status": STATUS, "capabilities": ["list", "fill", "check", "save", "generate", "forms", "save-form", "learn", "learn-files"]})
+        write({"id": rid, "type": "hello", "protocol": PROTOCOL, "version": "0.0.0-e2e", "status": STATUS, "capabilities": ["list", "fill", "check", "save", "generate", "forms", "save-form", "learn", "learn-files"] + (["unlock-prompt"] if UNLOCK else [])})
     elif kind == "learn":
         # As the host: it works locked too, and keeps no values (the log has the line).
         LEARNED.setdefault(req.get("session"), []).append(json.dumps(req.get("line")))
@@ -250,6 +285,8 @@ while True:
             write({"id": rid, "type": "learn-text", "text": "".join(l + "\n" for l in lines), "next": None})
     elif kind == "learn-delete":
         write({"id": rid, "type": "learn-deleted", "found": LEARNED.pop(req.get("session"), None) is not None})
+    elif kind == "unlock-prompt" and UNLOCK:
+        write({"id": rid, "type": "error", "code": "failed", "message": UNLOCK})
     elif STATUS != "ready":
         write({"id": rid, "type": "error", "code": "locked", "message": "Deadbolt is locked."})
     elif kind == "list":

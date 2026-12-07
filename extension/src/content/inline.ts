@@ -37,6 +37,7 @@ import { asksNewPassword, ownerOf, type Field, type FieldOwner, type FormControl
 import { approvedForms, approveForms, offScreen, onScreen } from "./formfill"
 import { sectionFields, type FormField } from "./forms"
 import { hideRing } from "./ring"
+import { atEnd, scoped } from "./lifetime"
 import { readPageIcon } from "./site-icon"
 import { fillable, ownValue, successor, visibleBox } from "./fill"
 import { fieldRules, keptGenerated } from "./generate"
@@ -1226,26 +1227,28 @@ function onFullscreen() {
 export function initMenu(page: PageState) {
   state = page
   // Before any page script: see onHostToggle.
-  window.addEventListener("beforetoggle", guard.onHostToggle, true)
-  window.addEventListener("toggle", guard.onHostToggle, true)
+  window.addEventListener("beforetoggle", guard.onHostToggle, scoped(true))
+  window.addEventListener("toggle", guard.onHostToggle, scoped(true))
   if (isTop) {
-    document.addEventListener("beforetoggle", onBeforeToggle, true)
-    addEventListener("resize", guard.onResize, true)
-    addEventListener("blur", onWindowBlur)
-    document.addEventListener("fullscreenchange", onFullscreen)
-    new MutationObserver(onDialogs).observe(document, { subtree: true, attributes: true, attributeFilter: ["open"] })
+    document.addEventListener("beforetoggle", onBeforeToggle, scoped(true))
+    addEventListener("resize", guard.onResize, scoped(true))
+    addEventListener("blur", onWindowBlur, scoped())
+    document.addEventListener("fullscreenchange", onFullscreen, scoped())
+    const dialogs = new MutationObserver(onDialogs)
+    dialogs.observe(document, { subtree: true, attributes: true, attributeFilter: ["open"] })
+    atEnd(() => dialogs.disconnect())
   }
-  window.addEventListener("message", onMenuReady, true)
-  document.addEventListener("focusin", onFocusIn, true)
-  document.addEventListener("pointerdown", onPointerDown, true)
-  document.addEventListener("keydown", onKeyDown, true)
-  document.addEventListener("input", onInput, true)
-  document.addEventListener("contextmenu", onContextMenu, true)
-  window.addEventListener("pointermove", onPointerMove, { capture: true, passive: true })
-  if (!isTop) window.addEventListener("scroll", onFrameScroll, { capture: true, passive: true })
+  window.addEventListener("message", onMenuReady, scoped(true))
+  document.addEventListener("focusin", onFocusIn, scoped(true))
+  document.addEventListener("pointerdown", onPointerDown, scoped(true))
+  document.addEventListener("keydown", onKeyDown, scoped(true))
+  document.addEventListener("input", onInput, scoped(true))
+  document.addEventListener("contextmenu", onContextMenu, scoped(true))
+  window.addEventListener("pointermove", onPointerMove, scoped(true, true))
+  if (!isTop) window.addEventListener("scroll", onFrameScroll, scoped(true, true))
   // Leaving the page (or entering the back/forward cache) takes the menu
-  // along; coming back is a new visit.
-  window.addEventListener("pagehide", () => {
+  // along; coming back is a new visit. So does this script retiring.
+  const leave = () => {
     closeMenu()
     flushRetiring()
     hideRing()
@@ -1254,7 +1257,9 @@ export function initMenu(page: PageState) {
     lastGestureAt = 0
     lastPointer = null
     resetFillState()
-  })
+  }
+  window.addEventListener("pagehide", leave, scoped())
+  atEnd(leave)
   // Answering tells the background the message reached a live document.
   chrome.runtime.onMessage.addListener((message: ToContent, _sender, respond) => {
     switch (message?.type) {
@@ -1279,8 +1284,14 @@ export function initMenu(page: PageState) {
         // whether nothing of Deadbolt's shows, which the measuring needs.
         if (message.token !== token) {
           // One fading out is still in the top layer: it goes now, so the measuring sees nothing of Deadbolt's.
-          if (closing) closeMenu()
-          return void respond(!host)
+          // Told to clear, so does a menu or offer of Deadbolt's own (one a restarted worker forgot too).
+          const clear = !!message.clear && !!host && (mode === "accounts" || mode === "signin" || (mode === "save" && message.clear === "all"))
+          if (!closing && !clear) return void respond(!host)
+          if (!closing && mode === "accounts") dismissedFor = anchor
+          closeMenu()
+          if (!message.clear || document.hidden) return void respond(true)
+          requestAnimationFrame(() => requestAnimationFrame(() => respond(!host)))
+          return true
         }
         if (!message.hold) return void respond(hold(false))
         pillSettled(900).then(() => {

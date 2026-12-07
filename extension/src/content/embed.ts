@@ -5,6 +5,7 @@
 // popup, or a pick in the menu the top page opened for it) only when every
 // frame above it says yes.
 
+import { scoped } from "./lifetime"
 import type { Approved, Box, FrameBoxes, ToContent } from "../messages"
 import { visibleNow } from "../ui/dom"
 import type { FormControl } from "./detect"
@@ -102,7 +103,7 @@ export function initFrameChecks(state: PageState) {
       e.stopImmediatePropagation()
       announcements.hear(e.data.nonce, e.source, Date.now())
     },
-    true,
+    scoped(true),
   )
   chrome.runtime.onMessage.addListener((message: ToContent, _sender, respond) => {
     switch (message?.type) {

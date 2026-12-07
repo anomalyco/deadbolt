@@ -149,7 +149,7 @@ pub(crate) fn ink(brand: &Brand, surface: Color, ink: Color) -> Color {
 }
 
 /// The first web address among an item's `fields`: a login's site.
-fn url(fields: &[FieldInfo]) -> Option<&str> {
+pub(crate) fn url(fields: &[FieldInfo]) -> Option<&str> {
     fields
         .iter()
         .find(|f| f.kind == "url")
@@ -208,6 +208,34 @@ mod tests {
         assert_eq!(slug("", None), None);
         // The URL wins over the name.
         assert_eq!(slug("GitHub", Some("https://gitlab.com")), Some("gitlab"));
+        // A bare host, a subdomain or a path in the URL name the site too.
+        assert_eq!(slug("Work", Some("github.com")), Some("github"));
+        assert_eq!(
+            slug("Work", Some("https://gist.github.com/x")),
+            Some("github")
+        );
+        // A URL the subset doesn't know falls back to the name.
+        assert_eq!(
+            slug("GitHub", Some("https://intranet.acme.test")),
+            Some("github")
+        );
+        assert_eq!(slug("Work", Some("https://intranet.acme.test")), None);
+    }
+
+    #[test]
+    fn a_pages_url_is_its_first_url_field() {
+        let field = |name: &str, kind: &str, value: &str| FieldInfo {
+            name: name.into(),
+            kind: kind.into(),
+            value: value.into(),
+        };
+        let fields = [
+            field("username", "text", "alex@acme.test"),
+            field("url", "url", "https://github.com"),
+            field("admin-console", "url", "https://gitlab.com"),
+        ];
+        assert_eq!(url(&fields), Some("https://github.com"));
+        assert_eq!(url(&fields[..1]), None);
     }
 
     #[test]

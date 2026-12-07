@@ -7,7 +7,7 @@
 //! table. The fill is the text colour at a low alpha, so caps keep one
 //! neutral temperature on any surface.
 
-use rune::{Direction, El, TextStyle, row, text};
+use rune::{Color, Direction, El, TextStyle, row, text};
 use rune_kit::Kit;
 
 /// A cap's side, and a wide cap's height.
@@ -49,6 +49,12 @@ fn face(key: &str) -> String {
     }
 }
 
+/// The caps' fill: the text colour at a low alpha, one neutral temperature
+/// on any surface. Settings' inline commands sit on it too.
+pub(crate) fn fill(k: &Kit) -> Color {
+    k.c.text_base.alpha(if k.dark { 0.082 } else { 0.062 })
+}
+
 /// One cap.
 fn cap(k: &Kit, key: &str) -> El {
     let face = face(key);
@@ -63,7 +69,7 @@ fn cap(k: &Kit, key: &str) -> El {
     cap.h(SIDE)
         .center()
         .radius(RADIUS)
-        .fill(k.c.text_base.alpha(if k.dark { 0.082 } else { 0.062 }))
+        .fill(fill(k))
         .child(glyph)
         .a11y_hidden()
 }

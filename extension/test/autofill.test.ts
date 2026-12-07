@@ -945,7 +945,7 @@ describe("filling a frame's form", () => {
     expect(asked("frame-doc").filter((m) => m.type === "db:approve")).toEqual([])
     expect(fills()).toEqual([])
     // It was asked to put away this pick's own pill, by its token.
-    expect(delivered("db:hold")[0].message).toEqual({ type: "db:hold", token, hold: true })
+    expect(delivered("db:hold")[0].message).toEqual({ type: "db:hold", token, hold: true, clear: "menus" })
   })
 
   test("the frame hears when the top page closes its menu", async () => {

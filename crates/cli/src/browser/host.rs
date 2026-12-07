@@ -6,7 +6,10 @@
 //! Requests are answered in order, but for passkey ceremonies, which answer
 //! when done ([`super::passkeys`]), and their cancels, which answer at once
 //! however busy the daemon is; `changed` messages from the daemon's watch
-//! stream are pushed in between. It exits when stdin closes.
+//! stream are pushed in between. It exits when stdin closes, or once an
+//! update has replaced its own program and nothing waits on it ([`watch`]):
+//! it stops reading, what it had read is answered and written, and the
+//! browser then starts the new one.
 //!
 //! The host only checks requests' shape and turns them into daemon commands:
 //! the daemon finds a page's site from its origin and decides what it gets.
@@ -37,14 +40,15 @@ use crate::client;
 use crate::paths::Paths;
 use crate::protocol::{Command, FieldInput, FormKind, LoginRef, Reply};
 use learn::{learn, learn_read, learn_session};
-pub(crate) use protocol::Bucket;
 use protocol::MAX_REQUEST;
 pub(super) use protocol::{Body, Code, Envelope, Refusal, encode, parse_ref};
+pub(crate) use protocol::{Bucket, InFlight};
+use protocol::{Entered, NOT_RUNNING};
 use protocol::{
     Head, MAX_TITLE, MAX_URL, Request, check_login, field_rules, form_fields, form_kinds,
     generated_id, invalid, refuse, site, write_frames,
 };
-use watch::{Announce, EXTENSION_POLL, RECONNECT, hello, watch};
+use watch::{Announce, Binary, EXTENSION_POLL, RECONNECT, hello, watch};
 
 /// Checks are a password oracle and fills hand out secrets, so a runaway
 /// or hostile caller gets them slowly: a burst, then one per interval.
@@ -65,6 +69,8 @@ pub async fn run(paths: Paths, origin: &str) -> Result<()> {
     let input = stdin()?;
     let (frames, outbox) = mpsc::channel(16);
     let mut writer = tokio::spawn(write_frames(tokio::io::stdout(), outbox));
+    // Before anything is served: the program as the browser started it.
+    let binary = Binary::current();
     let mut host = Host::new(paths);
     let watcher = tokio::spawn(watch(
         host.serial.paths.clone(),
@@ -72,6 +78,8 @@ pub async fn run(paths: Paths, origin: &str) -> Result<()> {
         host.serial.announce.clone(),
         RECONNECT,
         EXTENSION_POLL,
+        binary,
+        host.serial.in_flight.clone(),
     ));
     // One span for this browser session, and the trace every daemon command
     // it makes hangs from: the extension's work reads as one trace end to end.
@@ -92,11 +100,25 @@ pub async fn run(paths: Paths, origin: &str) -> Result<()> {
     }
     span.end();
     watcher.abort();
+    // The watch found this program replaced, with nothing under way, and
+    // `serve` stopped reading for it: what it had read is answered by now.
+    let replaced = host.serial.in_flight.leaving();
+    if replaced {
+        // A ceremony begun as the host was told: it ends as it would have.
+        let in_flight = host.serial.in_flight.clone();
+        in_flight.drained().await;
+    }
     // Stdin EOF ends every ceremony this connection had going: Touch ID
     // mustn't stay up for a browser that has gone.
     drop(host);
     drop(frames);
     let written = writer.await?;
+    if replaced && served.is_ok() && written.is_ok() {
+        // Everything answered and pushed is written. Then out, whatever
+        // stdin is doing: the browser sees the port close and connects
+        // again, which runs the program that replaced this one.
+        std::process::exit(0);
+    }
     served.and(written)
 }
 
@@ -159,6 +181,8 @@ struct Serial {
     open_app: unlock::OpenApp,
     /// What `copy-card` put on the clipboard and has yet to clear.
     copies: clipboard::Copies,
+    /// What this connection has under way, ceremonies included.
+    in_flight: InFlight,
 }
 
 /// Where a request goes once read.
@@ -177,7 +201,9 @@ const QUEUED: usize = 64;
 impl Host {
     fn new(paths: Paths) -> Self {
         let now = Instant::now();
+        let in_flight = InFlight::default();
         Self {
+            ceremonies: Ceremonies::new(now, in_flight.clone()),
             serial: Serial {
                 paths,
                 announce: Arc::new(Announce::new(false)),
@@ -188,8 +214,8 @@ impl Host {
                 unlocks: Bucket::new(UNLOCKS, now),
                 open_app: None,
                 copies: clipboard::Copies::system(),
+                in_flight,
             },
-            ceremonies: Ceremonies::new(now),
         }
     }
 
@@ -198,13 +224,18 @@ impl Host {
         mut input: impl AsyncRead + Unpin,
         frames: &mpsc::Sender<Zeroizing<Vec<u8>>>,
     ) -> Result<()> {
-        let (queue, mut queued) = mpsc::channel::<(Value, Request)>(QUEUED);
+        let (queue, mut queued) = mpsc::channel::<(Value, Request, Entered)>(QUEUED);
         let Self { serial, ceremonies } = self;
         let paths = serial.paths.clone();
+        let in_flight = serial.in_flight.clone();
         let answering = async {
-            while let Some((id, request)) = queued.recv().await {
+            // Under way until its answer is the writer's: the host never
+            // leaves between an answer and its frame.
+            while let Some((id, request, under_way)) = queued.recv().await {
                 let envelope = serial.answer(id, request).await;
-                if frames.send(encode(&envelope)?).await.is_err() {
+                let sent = frames.send(encode(&envelope)?).await;
+                drop(under_way);
+                if sent.is_err() {
                     break;
                 }
             }
@@ -213,7 +244,15 @@ impl Host {
         let reading = async move {
             loop {
                 let mut prefix = [0u8; 4];
-                match input.read_exact(&mut prefix).await {
+                // A host that is leaving reads no more: the queue closes
+                // behind what was read, and `answering` ends once it's
+                // answered. Only between requests, so none is cut short.
+                let read = tokio::select! {
+                    biased;
+                    () = in_flight.left() => return Ok(()),
+                    read = input.read_exact(&mut prefix) => read,
+                };
+                match read {
                     Ok(_) => {}
                     Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(()),
                     Err(e) => return Err(e.into()),
@@ -242,13 +281,15 @@ impl Host {
                     match triage(&paths, ceremonies, &body, frames).await {
                         Triage::Now(envelope) => envelope,
                         Triage::Later => continue,
-                        Triage::Queue(id, request) => match queue.try_send((id, request)) {
-                            Ok(()) => continue,
-                            Err(mpsc::error::TrySendError::Full((id, _))) => {
-                                refuse(id, Refusal::slow_down())
+                        Triage::Queue(id, request) => {
+                            match queue.try_send((id, request, in_flight.enter())) {
+                                Ok(()) => continue,
+                                Err(mpsc::error::TrySendError::Full((id, ..))) => {
+                                    refuse(id, Refusal::slow_down())
+                                }
+                                Err(mpsc::error::TrySendError::Closed(_)) => return Ok(()),
                             }
-                            Err(mpsc::error::TrySendError::Closed(_)) => return Ok(()),
-                        },
+                        }
                     }
                 };
                 if frames.send(encode(&envelope)?).await.is_err() {
@@ -321,7 +362,15 @@ impl Serial {
     async fn answer(&mut self, id: Value, request: Request) -> Envelope {
         match self.handle(request).await {
             Ok(body) => Envelope { id: Some(id), body },
-            Err(refusal) => refuse(id, refusal),
+            Err(refusal) => {
+                // No daemon, and the watch may not have had one to see go:
+                // the browser takes this for `stopped`, so the next daemon
+                // found has to be said.
+                if refusal.message == NOT_RUNNING {
+                    *self.announce.lock().await = true;
+                }
+                refuse(id, refusal)
+            }
         }
     }
 

@@ -15,7 +15,7 @@ use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant
 
 use super::{Flow, Step, Strength};
 use crate::model::App;
-use crate::view::{Paged, banner};
+use crate::view::{Paged, banner, reveal_button};
 
 pub(crate) const PANEL_W: f32 = 400.0;
 
@@ -67,6 +67,14 @@ pub(crate) fn title(k: &Kit, key: &str, s: impl Into<String>) -> El {
         .key(key)
         .font(TextStyle::new(17.0, 500.0).lh(22.0))
         .color(k.c.text_strong)
+}
+
+/// "Step 1 of 2", quiet over a step's title.
+pub(crate) fn step_of(k: &Kit, n: usize, of: usize) -> El {
+    text(format!("Step {n} of {of}"))
+        .key("step")
+        .font(crate::view::tnum(k.ty.text_xsmall))
+        .color(k.c.text_faint)
 }
 
 /// A step: the panel centred in the page, with an optional button in the
@@ -269,19 +277,21 @@ fn form(s: &App, k: &Kit, flow: Flow) -> Paged {
         (Flow::Create, true) => (
             "create",
             "Create a vault",
-            "Pick a passphrase for this device. There's no reset, so make it one you'll remember.",
+            "Pick a passphrase for this device. There's no reset, so make it one you'll remember. \
+             Next, you'll save a 24-word recovery kit.",
             "Create vault",
         ),
         (Flow::Create, false) => (
             "create",
             "Create a vault",
-            "This device is set up. Name the new vault.",
+            "This device is set up. Name the new vault, then save its recovery kit.",
             "Create vault",
         ),
         (Flow::Join, true) => (
             "join",
             "Join from another device",
-            "This device gets its own passphrase. There's no reset, so make it one you'll remember.",
+            "This device gets its own passphrase. There's no reset, so make it one you'll remember. \
+             Your vault keeps the recovery kit you already saved.",
             "Continue",
         ),
         (Flow::Join, false) => (
@@ -291,12 +301,13 @@ fn form(s: &App, k: &Kit, flow: Flow) -> Paged {
             "Make a pairing code",
         ),
     };
+    // Creating is two steps: this form, then the recovery kit (`recovery`).
+    let mut head = col().key("head").w_full().gap(6.0);
+    if flow == Flow::Create {
+        head = head.child(step_of(k, 1, 2));
+    }
     let mut panel = col().key("panel").w(PANEL_W).gap(16.0).items_start().child(
-        col()
-            .key("head")
-            .w_full()
-            .gap(6.0)
-            .child(title(k, "title", heading))
+        head.child(title(k, "title", heading))
             .child(muted(k, "about", about)),
     );
     if let Some(n) = &o.notice {
@@ -414,6 +425,10 @@ fn passphrase_field(s: &App, k: &Kit, flow: Flow) -> El {
     let strength = o.strength();
     let short = strength == Strength::TooShort;
     let input = text_field(&o.passphrase, "Passphrase", o.attempted && short)
+        .revealed(o.passphrase_shown)
+        .trailing(reveal(k, o.passphrase_shown, |s| {
+            &mut s.onboarding.passphrase_shown
+        }))
         .on_edit(|s: &mut App| &mut s.onboarding.passphrase)
         .on_submit(move |s: &mut App, _| {
             if s.onboarding.repeat_matches() == Some(true) {
@@ -432,6 +447,19 @@ fn passphrase_field(s: &App, k: &Kit, flow: Flow) -> El {
         input,
         Some(strength_hint(k, &o.passphrase, strength, o.attempted)),
     )
+}
+
+/// The eye at a passphrase field's end: a press, click or key, shows the
+/// passphrase or hides it again, as in the item editor.
+fn reveal(k: &Kit, shown: bool, flag: fn(&mut App) -> &mut bool) -> El {
+    reveal_button(k, "passphrase", shown)
+        .control_size(ControlSize::Small)
+        .on_press(move |s: &mut App| {
+            let shown = flag(s);
+            *shown = !*shown;
+        })
+        .build(k)
+        .key("reveal")
 }
 
 /// A three-step meter and a word. The line is always there, so typing never
@@ -485,6 +513,10 @@ fn repeat_field(s: &App, k: &Kit, flow: Flow) -> El {
     let o = &s.onboarding;
     let matches = o.repeat_matches();
     let input = text_field(&o.repeat, "Passphrase again", matches == Some(false))
+        .revealed(o.repeat_shown)
+        .trailing(reveal(k, o.repeat_shown, |s| {
+            &mut s.onboarding.repeat_shown
+        }))
         .on_edit(|s: &mut App| &mut s.onboarding.repeat)
         .on_submit(move |s: &mut App, _| s.submit_onboarding(flow))
         .build(k)
@@ -497,7 +529,7 @@ fn repeat_field(s: &App, k: &Kit, flow: Flow) -> El {
             .gap(6.0)
             .center_y()
             .transition(Transition::blur_replace())
-            .child(icon(k.glyph.check_small, 14.0).color(k.c.icon_base))
+            .child(icon(k.glyph.check_small, 14.0).color(k.c.success.fg))
             .child(text("Matches").font(k.ty.text_xsmall).color(k.c.text_muted)),
         Some(false) => hint(
             k,

@@ -12,7 +12,9 @@ import { Learner } from "./bg/learn"
 import { TopPages } from "./bg/pages"
 import { Passkeys } from "./bg/passkeys"
 import { Recipes } from "./bg/recipes"
+import { reinjectOnce, unreachableTab } from "./bg/reinject"
 import { Reloader } from "./bg/reload"
+import { reconcile, unlockFailure } from "./bg/unlock"
 import { ManualSso } from "./bg/sso"
 import { Saver } from "./bg/save"
 import { SignInWith } from "./bg/signinwith"
@@ -79,6 +81,8 @@ function title(status: Status): string {
       return "Deadbolt: run `deadbolt browser install`"
     case "unavailable":
       return "Deadbolt couldn't start"
+    case "stopped":
+      return "Deadbolt isn't running"
     default:
       return "Deadbolt isn't connected"
   }
@@ -211,11 +215,14 @@ async function handle(message: ToBackground, sender: chrome.runtime.MessageSende
       if (!fromExtensionPage(sender, "popup.html")) return null
       // Its cards and addresses load beside its logins, for the origin the logins did.
       await host.reconnectNow()
+      // First: a tab given its script here has reported its forms by the time they're read below, so this very popup offers to fill them.
+      const unreachable = await unreachableTab(message.tabId, host.status.state)
       const origin = host.status.state === "ready" ? (await topTarget(message.tabId)).target?.origin : undefined
       const [reply, formItems]: [PopupReply, PopupForms | undefined] = await Promise.all([
         autofill.popupLoad(message.tabId),
         origin ? forms.popupState(message.tabId, origin, autofill.showsLogin(message.tabId)) : undefined,
       ])
+      if (unreachable && !reply.unfillable) reply.unreachable = true
       if (origin && reply.accounts && reply.status.state === "ready") reply.accounts = [...reply.accounts, ...(await universal.popupProviderAccounts(message.tabId, origin, reply.accounts))]
       if (formItems && reply.status.state === "ready" && !reply.unfillable && !reply.error) reply.forms = formItems
       const offer = reply.status.state === "ready" ? saver.pending(message.tabId) : undefined
@@ -259,7 +266,10 @@ async function handle(message: ToBackground, sender: chrome.runtime.MessageSende
       if (host.capabilities.includes("unlock-prompt")) {
         return host.unlockPrompt().then(
           (reply) => ({ ok: true, app: reply.app }),
-          (err) => ({ ok: false, app: false, cancelled: err instanceof HostError && err.code === "cancelled" }),
+          (err) => {
+            reconcile(host, err)
+            return { ok: false, app: false, cancelled: err instanceof HostError && err.code === "cancelled", message: unlockFailure(err) }
+          },
         )
       }
       return host.openApp().then(
@@ -345,3 +355,5 @@ chrome.webNavigation.onHistoryStateUpdated.addListener((d) => {
 })
 
 void host.connect()
+// The tabs open before this build loaded get its content script (bg/reinject.ts).
+void reinjectOnce()

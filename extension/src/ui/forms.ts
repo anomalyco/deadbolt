@@ -105,6 +105,16 @@ export function cardRow(host: FormRowHost, card: FormCard, options: RowOptions):
   )
 }
 
+/**
+ * The page has an address form and the vault has no address: said in the
+ * list's place, with the one way to add one (in Deadbolt, where items are made).
+ */
+export function noAddressesRow(open: () => void): HTMLElement {
+  const add = h("button", { class: "link", type: "button" }, "Open Deadbolt")
+  add.addEventListener("click", open)
+  return h("div", { class: "empty empty-row" }, h("span", {}, "No addresses saved yet."), add)
+}
+
 export function identityRow(host: FormRowHost, identity: FormIdentity, options: RowOptions): HTMLElement {
   return h(
     "div",

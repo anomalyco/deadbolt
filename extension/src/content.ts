@@ -18,6 +18,7 @@ import { manualFields, withManual } from "./content/manual"
 import { ownValue, rendered, trackUserInput } from "./content/fill"
 import { generatedId } from "./content/generate"
 import { closeMenu, initMenu, markSubmitted, menuHost, noteSubmitGesture, ownPill, refreshMenu, send, stepped } from "./content/inline"
+import { arrive, arrivedLate, atEnd, ended, scoped } from "./content/lifetime"
 import { initLearn, learnScanned } from "./content/learn"
 import { formFailed, noteSubmitShell, pageFacts } from "./content/outcome"
 import { initPasskeyChannel } from "./content/passkeys"
@@ -30,7 +31,8 @@ import { paymentProvider } from "./payments"
 
 const isTop = window === window.top
 let offerSignIn = false
-if (isTop) {
+/** The top page follows "Offer to sign in" (see the start of this script, at the end of the file). */
+function followSignInSetting() {
   void chrome.storage.local.get(SIGNIN_SETTING).then((s) => { offerSignIn = signInOn(s[SIGNIN_SETTING]); if (offerSignIn) scheduleScan() })
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area === "local" && SIGNIN_SETTING in changes) { offerSignIn = signInOn(changes[SIGNIN_SETTING].newValue); signalSent = ""; retriedSignal = ""; scheduleScan() }
@@ -204,7 +206,7 @@ function reportForms() {
 }
 
 function scan() {
-  if (document.hidden || !document.body) return
+  if (ended() || document.hidden || !document.body) return
   if (location.href !== lastUrl) {
     lastUrl = location.href
     lastSignature = ""
@@ -287,7 +289,8 @@ async function report(always: boolean) {
   if (tell) await send({ type: "db:page", kind, roles, form: formId, stepped: moved, idEmpty, asksNew })
 }
 
-chrome.runtime.onMessage.addListener((message: ToContent, _sender, respond) => {
+/** The background's messages to this frame's page scan (the menu, the frame checks and the rest hear their own). */
+const onMessage = (message: ToContent, _sender: chrome.runtime.MessageSender, respond: (reply?: unknown) => void): true | void => {
   if ((message?.type === "db:fill" && message.automatic) || message?.type === "db:provider-act") submittedForm = undefined
   if (message?.type === "db:auth-probe") {
     if (!isTop || !offerSignIn) return void respond(null)
@@ -354,17 +357,18 @@ chrome.runtime.onMessage.addListener((message: ToContent, _sender, respond) => {
   askRecipes()
   report(true).then(() => respond(true), () => respond(false))
   return true
-})
+}
 
 // ---- Scheduling -------------------------------------------------------------
 
 let scheduled = false
 let lastScanAt = 0
+let scanTimer: number | undefined
 function scheduleScan() {
-  if (scheduled) return
+  if (scheduled || ended()) return
   scheduled = true
   const wait = Math.max(0, SCAN_INTERVAL_MS - (Date.now() - lastScanAt))
-  window.setTimeout(() => {
+  scanTimer = window.setTimeout(() => {
     scheduled = false
     lastScanAt = Date.now()
     scan()
@@ -384,21 +388,31 @@ function start() {
   observer = new MutationObserver(scheduleScan)
   observer.observe(document.documentElement, OBSERVE)
   // SPA navigations that don't touch the DOM much.
-  window.setInterval(() => {
+  const moves = window.setInterval(() => {
     if (location.href !== lastUrl) scheduleScan()
   }, 1000)
-  window.addEventListener("pagehide", () => clearTimeout(retryTimer))
-  document.addEventListener("visibilitychange", scheduleScan)
+  // A script whose extension has gone watches nothing and waits on nothing (content/lifetime.ts).
+  // The scan already on its way too: it would watch new shadow roots again.
+  atEnd(() => {
+    observer?.disconnect()
+    observer = null
+    window.clearTimeout(scanTimer)
+    window.clearInterval(moves)
+    for (const timer of [quietTimer, afterSubmitTimer, failureTimer]) window.clearTimeout(timer)
+    clearTimeout(retryTimer)
+  })
+  window.addEventListener("pagehide", () => clearTimeout(retryTimer), scoped())
+  document.addEventListener("visibilitychange", scheduleScan, scoped())
   // A frame can be scanned before the page above has given it its size: its
   // fields aren't drawn yet, and nothing in it changes when they are.
-  window.addEventListener("resize", scheduleScan)
+  window.addEventListener("resize", scheduleScan, scoped())
   // A box that slides open (Apple's password box) is drawn in full only once
   // its transition ends, which no mutation says: scan again then.
   const moved = (e: Event) => {
     if (e.target instanceof HTMLInputElement || (e.target instanceof Element && e.target.querySelector("input"))) scheduleScan()
   }
-  document.addEventListener("transitionend", moved, true)
-  document.addEventListener("animationend", moved, true)
+  document.addEventListener("transitionend", moved, scoped(true))
+  document.addEventListener("animationend", moved, scoped(true))
   // Back from the back/forward cache: the background forgot this document's form.
   window.addEventListener("pageshow", (event) => {
     if (!event.persisted) return
@@ -407,7 +421,7 @@ function start() {
     signalSent = ""
     retriedSignal = ""
     scheduleScan()
-  })
+  }, scoped())
 }
 
 // Shadow roots need their own observer, and their own submit listener:
@@ -418,7 +432,7 @@ function watchShadowRoots(roots: Array<Document | ShadowRoot>) {
     if (!(root instanceof ShadowRoot) || watchedRoots.has(root)) continue
     watchedRoots.add(root)
     observer?.observe(root, OBSERVE)
-    root.addEventListener("submit", onSubmit, true)
+    root.addEventListener("submit", onSubmit, scoped(true))
   }
 }
 
@@ -528,7 +542,7 @@ function watchFormOutcome(attempt: number, fields: FormField[], form: HTMLFormEl
   if (!els.length) return
   const started = Date.now()
   const look = () => {
-    if (attempt !== formsSubmission || document.hidden) return
+    if (ended() || attempt !== formsSubmission || document.hidden) return
     if (!els.some((el) => el.isConnected && rendered(el))) return void send({ type: "db:form-outcome", submission: attempt, ok: true })
     if (Date.now() - started >= FAILED_AFTER_MS && formFailed(els, form)) return void send({ type: "db:form-outcome", submission: attempt, ok: false })
     if (Date.now() - started < FORM_WATCH_MS) window.setTimeout(look, QUIET_AFTER_MS)
@@ -709,8 +723,6 @@ function onKeydown(event: KeyboardEvent) {
   stepSubmitted()
 }
 
-// First, while it's still document_start: the hook is waiting for its port.
-initPasskeyChannel(send)
 /** The user asked to fill `el` (see content/manual.ts): whether it's a login field now. */
 function adopt(el: HTMLInputElement): boolean {
   refresh()
@@ -742,23 +754,37 @@ function teach() {
 let teachable = false
 
 const state = { targets: () => fields, form: () => formId, kind: () => kind, rescan: refresh, formFields: () => formFields, formsForm: () => formsId, manual: adopt, teaching: () => teachable && manual.length > 0 && fields === manual }
-initMenu(state)
-initFrameChecks(state)
-// A provider sign-in chain's submit: what db:signin-submit does after its checks.
-initProviderChain(state, {
-  enabled: () => isTop && offerSignIn,
-  submit(form, button) {
-    captured()
-    stepSubmitted()
-    if (!form || submittedForm !== form) button.click()
-  },
-})
-initLearn()
-// On window, in the capture phase, from document_start: these run before any
-// listener a page script can add, so a page can't swap a value in first.
-window.addEventListener("input", trackUserInput, true)
-window.addEventListener("click", onClick, true)
-window.addEventListener("submit", onSubmit, true)
-window.addEventListener("keydown", onKeydown, true)
-if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start, { once: true })
-else start()
+
+// One script a document. A second copy in a page that has a live one (the
+// background injecting into tabs open before it started, bg/reinject.ts)
+// does nothing; an orphan of an earlier build has retired by now, or does
+// the moment it's told (content/lifetime.ts).
+if (arrive()) {
+  // First, while it's still document_start: the hook is waiting for its
+  // port. Never for a script injected after the page's own ran: the page
+  // could take the port (content/passkeys.ts), so its passkeys stay the
+  // browser's until it reloads.
+  if (!arrivedLate()) initPasskeyChannel(send)
+  if (isTop) followSignInSetting()
+  chrome.runtime.onMessage.addListener(onMessage)
+  initMenu(state)
+  initFrameChecks(state)
+  // A provider sign-in chain's submit: what db:signin-submit does after its checks.
+  initProviderChain(state, {
+    enabled: () => isTop && offerSignIn,
+    submit(form, button) {
+      captured()
+      stepSubmitted()
+      if (!form || submittedForm !== form) button.click()
+    },
+  })
+  initLearn()
+  // On window, in the capture phase, from document_start: these run before any
+  // listener a page script can add, so a page can't swap a value in first.
+  window.addEventListener("input", trackUserInput, scoped(true))
+  window.addEventListener("click", onClick, scoped(true))
+  window.addEventListener("submit", onSubmit, scoped(true))
+  window.addEventListener("keydown", onKeydown, scoped(true))
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start, { once: true, signal: scoped().signal })
+  else start()
+}
