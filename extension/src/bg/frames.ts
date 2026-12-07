@@ -4,7 +4,8 @@
 
 import { toHex } from "../hex"
 import { cleanRoles, FIELD_ROLES, type Approved, type Box, type FieldRole, type FrameBoxes, type ToContent } from "../messages"
-import { fillableOrigin, loginFrame, loginFrameChain, sameSiteChain, senderOrigin } from "./site"
+import { savedForSignInOrigin } from "../signin"
+import { fillableOrigin, loginFrame, loginFrameChain, sameSite, sameSiteChain, senderOrigin } from "./site"
 
 export interface FrameTarget {
   tabId: number
@@ -318,6 +319,69 @@ export const FORM_FRAME = { track: true, unsandboxed: true } as const satisfies 
 export const LOGIN_FRAME_PLACE = { unsandboxed: true, place: true } as const satisfies FramePolicy
 /** Only that the boxes show through each frame element, none of them sandboxed: shownInPage's checks without `sameSite`. */
 export const UNSANDBOXED_FRAME = { unsandboxed: true } as const satisfies FramePolicy
+
+/** Delay before one strict retry when a framed login's first-pick check hits a mid-transition fade-in. */
+export const SHOWN_RETRY_MS = 300
+
+/**
+ * Runs a strict visibility check (`measure`) for a framed first pick, retrying
+ * once after `delayMs` if a transient fade-in returns `null` while `stillValid()`
+ * remains true. Never relaxes visibility or occlusion checks.
+ */
+export async function shownWithRetry(measure: () => Promise<Approved | null>, stillValid: () => boolean, delayMs = SHOWN_RETRY_MS): Promise<Approved | null> {
+  const first = await measure()
+  if (first || !stillValid()) return first
+  await new Promise((resolve) => setTimeout(resolve, delayMs))
+  return stillValid() ? measure() : null
+}
+
+/**
+ * Whether a login saved at `saved` may sign in on `origin`: the same host
+ * over the same scheme and port, whatever the path; its `www.` twin; or an
+ * explicit first-party saved host of a provider's sign-in page (`google.com`
+ * on accounts.google.com, `icloud.com` on idmsa.apple.com). Never a
+ * user-content or sibling subdomain.
+ */
+export function signInHost(saved: string, origin: string): boolean {
+  try {
+    const s = new URL(saved.includes("://") ? saved : `https://${saved}`)
+    const o = new URL(origin)
+    const bare = (host: string) => host.toLowerCase().replace(/^www\./, "")
+    if (s.protocol === o.protocol && s.port === o.port && bare(s.hostname) === bare(o.hostname)) return true
+    return savedForSignInOrigin(saved, origin)
+  } catch {
+    return false
+  }
+}
+
+/** Whether saved URL `url` names exactly the host (and scheme, and port if it has one) of `origin`. */
+export function sameHost(url: string, origin: string): boolean {
+  try {
+    const u = new URL(url.includes("://") ? url : `https://${url}`)
+    const o = new URL(origin)
+    return u.protocol === o.protocol && u.hostname === o.hostname && (!u.port || u.port === o.port)
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Whether a login with saved `urls` may auto-submit inside verified login frame
+ * `target`: requires the full `loginFrameChain` (`loginFrameTop`) and a saved
+ * URL matching `target.origin`, or matching `top.origin` when frame and top are
+ * same-site (never arbitrary cross-site subdomains).
+ */
+export async function framedSignInHost(target: FrameTarget, urls: readonly string[]): Promise<boolean> {
+  const top = await loginFrameTop(target)
+  if (!top) return false
+  let same = false
+  try {
+    same = sameSite(new URL(target.origin), new URL(top.origin))
+  } catch {
+    return false
+  }
+  return urls.some((u) => signInHost(u, target.origin) || (same && signInHost(u, top.origin)))
+}
 
 export function newToken(): string {
   return toHex(crypto.getRandomValues(new Uint8Array(16)))

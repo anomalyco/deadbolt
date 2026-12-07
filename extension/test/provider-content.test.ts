@@ -30,6 +30,7 @@ let fake: FakeChrome
 let fields: Field[] = []
 let formId = 0
 let kind: ReturnType<typeof scanPage>["kind"] = null
+let detectedSubmit: Element | undefined
 const submits: Array<{ form: HTMLFormElement | null; button: HTMLElement }> = []
 const state: PageState = {
   targets: () => fields,
@@ -37,6 +38,7 @@ const state: PageState = {
   kind: () => kind,
   rescan() {
     const r = scanPage()
+    detectedSubmit = r.submit
     const next = r.kind && r.kind !== "reset" ? r.fields : []
     if (next.length !== fields.length || next.some((f, i) => f.el !== fields[i].el)) formId++
     fields = next
@@ -74,7 +76,7 @@ beforeAll(() => {
   document.elementsFromPoint = (x, y) => [at(x, y)].filter((e): e is Element => !!e)
   fake = installChrome()
   fake.local[SIGNIN_SETTING] = true
-  initProviderChain(state, { enabled: () => true, submit: (form, button) => void submits.push({ form, button }) })
+  initProviderChain(state, { enabled: () => true, submit: (form, button) => void submits.push({ form, button }), submitControl: () => detectedSubmit })
 })
 afterAll(() => {
   ;(window as unknown as { happyDOM: { setURL(u: string): void } }).happyDOM.setURL("https://example.com/login")
@@ -510,6 +512,18 @@ describe("provider chain, page side", () => {
       Object.defineProperty(subPress, "isTrusted", { value: true })
       frameBtn.dispatchEvent(subPress)
       expect(fake.sent.slice(subSubmitBefore)).toEqual([])
+      // Form-less subframe step (e.g. Apple widget): clicking the detected submit control spares it, while Escape cancels.
+      page(`<div data-box="0 100 400 200"><input id="acct" type="email" autocomplete="username" data-box="10 120 300 32"><button type="submit" id="sign-in" data-box="10 170 100 32"><span data-box="20 175 60 20">Continue</span></button></div>`)
+      state.rescan()
+      const formlessBefore = fake.sent.length
+      const spanPress = new Event("pointerdown", { bubbles: true, composed: true })
+      Object.defineProperty(spanPress, "isTrusted", { value: true })
+      document.querySelector("#sign-in span")!.dispatchEvent(spanPress)
+      expect(fake.sent.slice(formlessBefore)).toEqual([])
+      const esc = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, composed: true })
+      Object.defineProperty(esc, "isTrusted", { value: true })
+      window.dispatchEvent(esc)
+      expect(fake.sent.slice(formlessBefore)).toContainEqual({ type: "db:signin-stop" })
       expect(await deliver<boolean>({ type: "db:signin-active", on: false })).toBe(true)
       // Focus leaving (a provider popup opening) is no stop.
       window.dispatchEvent(new FocusEvent("blur"))

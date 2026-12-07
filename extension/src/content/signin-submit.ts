@@ -34,6 +34,9 @@ const REGION = "dialog, [role=dialog], main, [role=main]"
 const BUTTONS = "button, input[type=submit], input[type=button], input[type=image], [role=button]"
 /** How long a filled step settles before its submit: the page may still be taking the values in, or swapping the step away. */
 export const SETTLE_MS = 150
+/** How long a freshly filled step waits for a `:disabled` submit button to enable asynchronously (e.g. Apple's `#sign-in`). */
+export const ENABLE_WAIT_MS = 400
+const ENABLE_POLL_MS = 25
 
 /** How many times the user pressed Esc in this page (see noteStop). */
 let stops = 0
@@ -54,6 +57,27 @@ export async function settledPlan(before: SubmitPlan, plan: () => SubmitPlan | n
   if (stops !== seen) return null
   const after = plan()
   return after && after.button === before.button && stops === seen ? after : null
+}
+
+const disabledSubmitButton = (el: Element | undefined): boolean =>
+  el instanceof HTMLElement && isVisible(el) && el.matches(":disabled, [aria-disabled=true]") && !el.closest("a[href]") && SUBMIT_LABEL.test(visibleLabel(el))
+
+/**
+ * Computes `submitPlan` for a filled step; when refused solely because the
+ * matching submit button is still `:disabled`, polls briefly (up to `waitMs`)
+ * while aborting immediately on Esc (`stops`).
+ */
+export async function readyPlan(step: () => SubmitStep | null, waitMs = ENABLE_WAIT_MS): Promise<SubmitPlan | Refusal | null> {
+  const seen = stops
+  const deadline = performance.now() + waitMs
+  for (;;) {
+    const s = step()
+    if (!s || stops !== seen) return null
+    const p = submitPlan(s)
+    if (p !== "button" || !disabledSubmitButton(s.submit) || performance.now() >= deadline) return p
+    await new Promise((resolve) => setTimeout(resolve, Math.min(ENABLE_POLL_MS, Math.max(1, deadline - performance.now()))))
+    if (stops !== seen) return null
+  }
 }
 
 /** Whether the scope, or the page's title and headings, say it's for something other than signing in. */

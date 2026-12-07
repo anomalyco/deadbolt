@@ -25,7 +25,7 @@ import { initPasskeyChannel } from "./content/passkeys"
 import { chainActive, initProviderChain } from "./content/provider-chain"
 import { deepActiveElement, eventTarget, openRoots } from "./content/shadow"
 import { settleDue, settleStep, type Settle } from "./content/settled"
-import { noteStop, settledPlan, submitPlan, type SubmitPlan } from "./content/signin-submit"
+import { noteStop, readyPlan, settledPlan, submitPlan, type SubmitPlan, type SubmitStep } from "./content/signin-submit"
 import { IDENTIFIER_ROLES, type SurfaceKind, type ToContent } from "./messages"
 import { paymentProvider } from "./payments"
 
@@ -632,28 +632,36 @@ let sessionSubmitting = -1
  */
 async function sessionSubmit(message: Extract<ToContent, { type: "db:signin-submit" }>): Promise<boolean> {
   if (sessionSubmitting === message.form) return false
-  const plan = (): SubmitPlan | null => {
+  const currentStep = (): SubmitStep | null => {
     refresh()
-    if (!isTop || !offerSignIn || document.hidden || formId !== message.form || sessionSubmitted === formId) return null
-    const p = submitPlan({ kind, fields, submit: submitControl, first: message.first === true, account: message.account, ours: ownPill() })
+    if (!offerSignIn || document.hidden || formId !== message.form || sessionSubmitted === formId) return null
+    return { kind, fields, submit: submitControl, first: message.first === true, account: message.account, ours: ownPill() }
+  }
+  const plan = (): SubmitPlan | null => {
+    const s = currentStep()
+    if (!s) return null
+    const p = submitPlan(s)
     if (typeof p === "string") {
       console.info(`Deadbolt: sign-in submit skipped (${p})`)
       return null
     }
     return p
   }
-  const before = plan()
-  if (!before) return false
-  // The page submitted the form itself as the last value went in: that's the step's submit.
-  if (before.form && submittedForm === before.form) {
-    sessionSubmitted = formId
-    stepSubmitted()
-    return true
-  }
   sessionSubmitting = message.form
   try {
+    const first = await readyPlan(currentStep)
+    if (!first || typeof first === "string") {
+      if (typeof first === "string") console.info(`Deadbolt: sign-in submit skipped (${first})`)
+      return false
+    }
+    // The page submitted the form itself as the last value went in: that's the step's submit.
+    if (first.form && submittedForm === first.form) {
+      sessionSubmitted = formId
+      stepSubmitted()
+      return true
+    }
     // Esc during the settle, or the step changing, stops it (see settledPlan).
-    const after = await settledPlan(before, plan)
+    const after = await settledPlan(first, plan)
     if (!after) return false
     sessionSubmitted = formId
     captured()
@@ -773,7 +781,7 @@ if (arrive()) {
   // could take the port (content/passkeys.ts), so its passkeys stay the
   // browser's until it reloads.
   if (!arrivedLate()) initPasskeyChannel(send)
-  if (isTop) followSignInSetting()
+  followSignInSetting()
   chrome.runtime.onMessage.addListener(onMessage)
   initMenu(state)
   let unreadyKey = ""
@@ -805,6 +813,7 @@ if (arrive()) {
       stepSubmitted()
       if (!form || submittedForm !== form) button.click()
     },
+    submitControl: () => submitControl,
   })
   initLearn()
   // On window, in the capture phase, from document_start: these run before any

@@ -50,7 +50,7 @@ export function formsStateOf(state: PageState): FormsState {
  * background's db:approve fixed for this fill. Answers with what was written.
  */
 export async function applyFill(h: FillHost, message: Extract<ToContent, { type: "db:fill" }>): Promise<FillAck> {
-  if (message.automatic && (!h.isTop || document.hidden || !(await signInEnabled()))) return { filled: [] }
+  if (message.automatic && (document.hidden || !(await signInEnabled()))) return { filled: [] }
   // A sign-in session's step (no pick) fills nothing while the tab learns: the user signs in by hand.
   if (message.notice && learning()) return { filled: [] }
   // A pick from the menu folded it into a pill on the field, which stays to

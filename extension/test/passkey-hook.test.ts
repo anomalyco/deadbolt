@@ -419,3 +419,45 @@ test("accept ignores untrusted synthetic MessageEvents and still takes the first
   forged.close()
   real.close()
 })
+
+test.each([false, true])("skips a non-configurable PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable (writable: %s) and installs remaining hooks", async (writable) => {
+  const g = globalThis as { PublicKeyCredential?: any }
+  const old = g.PublicKeyCredential
+  const frozen = async () => false
+  class FakePKC {
+    static isUserVerifyingPlatformAuthenticatorAvailable: () => Promise<boolean>
+    static async isConditionalMediationAvailable() { return false }
+    static async getClientCapabilities(): Promise<Record<string, unknown>> { return {} }
+    static async signalUnknownCredential() {}
+  }
+  Object.defineProperty(FakePKC, "isUserVerifyingPlatformAuthenticatorAvailable", {
+    value: frozen,
+    writable,
+    enumerable: true,
+    configurable: false,
+  })
+  g.PublicKeyCredential = FakePKC
+  try {
+    const { credentials, offer } = await hooked()
+    const port = offer()
+    const ops: string[] = []
+    port.onmessage = (e) => {
+      if (e.data.op === "ack") return
+      ops.push(e.data.op)
+      if (e.data.op === "capabilities") return port.postMessage({ id: e.data.id, ok: true, result: { ready: true } })
+      port.postMessage({ id: e.data.id, ok: true, result: { fallback: true } })
+    }
+    // The non-configurable method was left untouched without throwing.
+    expect(FakePKC.isUserVerifyingPlatformAuthenticatorAvailable).toBe(frozen)
+    expect(await FakePKC.isUserVerifyingPlatformAuthenticatorAvailable()).toBe(false)
+    // Remaining static hooks and CredentialsContainer.prototype hooks all installed.
+    expect(await FakePKC.isConditionalMediationAvailable()).toBe(true)
+    expect((await FakePKC.getClientCapabilities()).passkeyPlatformAuthenticator).toBe(true)
+    expect(await credentials.get({ publicKey: { challenge: CHALLENGE } })).toBe("native")
+    expect(await credentials.create({ publicKey: { challenge: CHALLENGE, user, pubKeyCredParams: [{ type: "public-key", alg: -7 }] } })).toBe("native")
+    expect(ops).toEqual(["capabilities", "capabilities", "get", "create"])
+    port.close()
+  } finally {
+    g.PublicKeyCredential = old
+  }
+})

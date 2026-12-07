@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test"
 import { fillable } from "../src/content/fill"
 import { scanPage } from "../src/content/detect"
-import { accountChip, HOLD_MS, holdNativeSubmit, noteStop, scriptHandled, searchLike, settledPlan, submitPlan } from "../src/content/signin-submit"
+import { accountChip, HOLD_MS, holdNativeSubmit, noteStop, readyPlan, scriptHandled, searchLike, settledPlan, submitPlan } from "../src/content/signin-submit"
 
 // happy-dom does no hit testing: the box last measured is on top there.
 const rect = Element.prototype.getBoundingClientRect
@@ -464,5 +464,50 @@ describe("fillable passive scroll guard", () => {
     expect(scrolls).toBe(0)
     expect(fillable(el, null, false, false, true)).toBe(true)
     expect(scrolls).toBe(1)
+  })
+})
+
+describe("readyPlan async disabled submit button wait", () => {
+  test("waits briefly when a matching submit button starts disabled and enables asynchronously", async () => {
+    page(`<div class="signin"><input id="account" type="email" autocomplete="username"><button type="submit" id="sign-in" disabled>Continue</button></div>`)
+    fill("#account", "alex@acme.test")
+    const btn = document.getElementById("sign-in") as HTMLButtonElement
+    setTimeout(() => { btn.disabled = false }, 55)
+    const p = await readyPlan(() => {
+      const scan = scanPage()
+      return { kind: scan.kind, fields: scan.fields, submit: scan.submit, first: true }
+    }, 300)
+    expect(typeof p === "object" && p !== null && p.button === btn).toBe(true)
+  })
+
+  test("aborts immediately on Esc (noteStop) while waiting for a disabled button", async () => {
+    page(`<div class="signin"><input id="account" type="email" autocomplete="username"><button type="submit" id="sign-in" disabled>Continue</button></div>`)
+    fill("#account", "alex@acme.test")
+    const start = performance.now()
+    const waiting = readyPlan(() => {
+      const scan = scanPage()
+      return { kind: scan.kind, fields: scan.fields, submit: scan.submit, first: true }
+    }, 400)
+    setTimeout(() => noteStop(), 20)
+    expect(await waiting).toBeNull()
+    expect(performance.now() - start).toBeLessThan(250)
+  })
+
+  test("refuses as button if a disabled button stays disabled past waitMs, or immediately for non-submit labels", async () => {
+    page(`<div class="signin"><input id="account" type="email" autocomplete="username"><button type="submit" id="sign-in" disabled>Continue</button></div>`)
+    fill("#account", "alex@acme.test")
+    expect(await readyPlan(() => {
+      const scan = scanPage()
+      return { kind: scan.kind, fields: scan.fields, submit: scan.submit, first: true }
+    }, 60)).toBe("button")
+
+    page(`<div class="signin"><input id="account" type="email" autocomplete="username"><button type="button" id="cancel" disabled>Cancel</button></div>`)
+    fill("#account", "alex@acme.test")
+    const t0 = performance.now()
+    expect(await readyPlan(() => {
+      const scan = scanPage()
+      return { kind: scan.kind, fields: scan.fields, submit: document.getElementById("cancel")!, first: true }
+    }, 400)).toBe("button")
+    expect(performance.now() - t0).toBeLessThan(100)
   })
 })

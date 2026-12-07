@@ -39,6 +39,8 @@ export interface ChainHooks {
   enabled(): boolean
   /** Submits after a complete fill, as the guarded db:signin-submit does: `form` is null for a form-less step. */
   submit(form: HTMLFormElement | null, button: HTMLElement): void
+  /** Detected submit control (including form-less steps such as Apple's widget). */
+  submitControl?(): Element | undefined
 }
 
 type Reason = NonNullable<ProviderReport["reason"]>
@@ -701,10 +703,12 @@ function isOwnSubmit(event: Event): boolean {
   if (event.type !== "pointerdown" && event.type !== "click") return false
   const raw = event.composedPath?.()[0] ?? event.target
   if (!(raw instanceof Element)) return false
-  const btn = raw.closest(OWN_SUBMIT) as (HTMLElement & { form?: HTMLFormElement | null }) | null
-  if (!btn) return false
   const targets = page?.targets() ?? []
   if (!targets.length) return false
+  const detected = hooks.submitControl?.()
+  if (detected && (raw === detected || detected.contains(raw))) return true
+  const btn = raw.closest(OWN_SUBMIT) as (HTMLElement & { form?: HTMLFormElement | null }) | null
+  if (!btn) return false
   const form = btn.form ?? btn.closest("form")
   return !!form && targets.some((f) => f.el.form === form || form.contains(f.el))
 }

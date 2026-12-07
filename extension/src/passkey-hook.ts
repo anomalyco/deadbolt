@@ -108,6 +108,18 @@ const define = (target: object, props: Record<string, unknown>) => {
   return target
 }
 
+/** Installs a hook on a shared global/constructor, skipping non-configurable properties instead of aborting later hooks. */
+const tryDefine = (target: object, key: string, value: unknown): boolean => {
+  const desc = Object.getOwnPropertyDescriptor(target, key)
+  if (desc && desc.configurable === false) return false
+  try {
+    Object.defineProperty(target, key, { value, writable: typeof value === "function", enumerable: false, configurable: true })
+    return true
+  } catch {
+    return false
+  }
+}
+
 const TRANSPORTS = ["internal"]
 
 function credential(kind: "create" | "get", r: any, credProps: boolean): PublicKeyCredential {
@@ -180,20 +192,20 @@ if (proto && !proto[marker]) {
     }
     for (const name of ["isUserVerifyingPlatformAuthenticatorAvailable", "isConditionalMediationAvailable"]) {
       const native = PKC[name]
-      define(PKC, { [name]: async () => await ready() || (typeof native === "function" ? await native.call(PKC) : false) })
+      tryDefine(PKC, name, async () => await ready() || (typeof native === "function" ? await native.call(PKC) : false))
     }
     const capabilities = PKC.getClientCapabilities
-    define(PKC, { getClientCapabilities: async () => {
+    tryDefine(PKC, "getClientCapabilities", async () => {
       const native = typeof capabilities === "function" ? await capabilities.call(PKC) : {}
       if (!await ready()) return native
       return { ...native, conditionalGet: true, passkeyPlatformAuthenticator: true,
         userVerifyingPlatformAuthenticator: true, signalUnknownCredential: true,
         signalAllAcceptedCredentials: true, signalCurrentUserDetails: true,
         relatedOrigins: false }
-    } })
+    })
     for (const [name, kind] of [["signalUnknownCredential", "unknown"], ["signalAllAcceptedCredentials", "accepted"], ["signalCurrentUserDetails", "details"]]) {
       const native = PKC[name!]
-      define(PKC, { [name!]: async (options: any) => {
+      tryDefine(PKC, name!, async (options: any) => {
         if (!port || !window.isSecureContext) {
           if (typeof native === "function") return native.call(PKC, options)
           throw new DOMException("No passkey provider is available.", "NotSupportedError")
@@ -214,7 +226,7 @@ if (proto && !proto[marker]) {
         // Only the browser can judge an rpId Deadbolt didn't vouch for.
         if (r?.fallback && typeof native !== "function") throw new DOMException("This relying party ID isn't this site's.", "SecurityError")
         if (typeof native === "function") await native.call(PKC, payload)
-      } })
+      })
     }
   }
   const originalGet = proto.get
@@ -283,11 +295,17 @@ if (proto && !proto[marker]) {
     }
   }
 
-  proto.get = function (this: CredentialsContainer, options?: any) {
-    return hook("get", originalGet, this, options)
+  const installMethod = (name: "get" | "create", original: (options?: any) => Promise<unknown>) => {
+    const fn = function (this: CredentialsContainer, options?: any) {
+      return hook(name, original, this, options)
+    }
+    try {
+      proto[name] = fn
+    } catch {
+      tryDefine(proto, name, fn)
+    }
   }
 
-  proto.create = function (this: CredentialsContainer, options?: any) {
-    return hook("create", originalCreate, this, options)
-  }
+  installMethod("get", originalGet)
+  installMethod("create", originalCreate)
 }
