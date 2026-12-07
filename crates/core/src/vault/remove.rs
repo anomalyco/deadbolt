@@ -52,7 +52,7 @@ impl VaultWrite<'_> {
         device: DeviceId,
         stolen: Option<Option<u64>>,
     ) -> Result<FrameId, Error> {
-        if !self.is_member(&device) {
+        if !self.can_remove(&device) {
             return Err(Error::RemoveNonMember);
         }
         // Frames behind the base checkpoint may be gone (a store collected

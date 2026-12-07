@@ -135,7 +135,7 @@ pub fn summary(item: &Item) -> String {
         .join(" · ")
 }
 
-/// The last four digits of the normalized card number.
+/// The last four characters (digits of a normalized card number).
 pub fn last_four(item: &Item) -> Option<&str> {
     let number = item
         .fields
@@ -143,7 +143,8 @@ pub fn last_four(item: &Item) -> Option<&str> {
         .filter(|f| f.kind != FieldType::File)?
         .value
         .as_str();
-    Some(&number[number.len().saturating_sub(4)..])
+    let start = number.char_indices().rev().nth(3).map_or(0, |(i, _)| i);
+    Some(&number[start..])
 }
 
 /// An identity or card's name, else the native label derived from its fields.
@@ -658,5 +659,33 @@ mod tests {
         let mut first = [a, b];
         first.sort();
         assert_eq!(&ids[..2], &first);
+    }
+
+    #[test]
+    fn last_four_handles_multibyte_utf8_without_panicking() {
+        let secret = author(1);
+        let (mut vault, _) = new_vault(&secret, "personal");
+        let id = add(
+            &mut vault,
+            &secret,
+            "card",
+            None,
+            &[("number", "4242424242424242")],
+        );
+        let base = vault.item(&id).unwrap();
+        for (raw, expected) in [
+            ("😀😁😂🤣😃", "😁😂🤣😃"),
+            ("a😀", "a😀"),
+            ("一二三四五", "二三四五"),
+            ("123", "123"),
+            ("1234", "1234"),
+            ("4242424242429876", "9876"),
+            ("", ""),
+        ] {
+            let mut item = base.clone();
+            item.fields
+                .insert("number".into(), Field::new(FieldType::Secret, raw));
+            assert_eq!(last_four(&item), Some(expected), "raw={raw:?}");
+        }
     }
 }

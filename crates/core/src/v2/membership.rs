@@ -25,6 +25,10 @@ pub struct ResolvedMembership {
     pub recovery_frozen: bool,
     /// Removed ordinary devices and the highest data seq of theirs that still counts.
     pub removed: BTreeMap<DeviceId, Option<u64>>,
+    /// Admitted ordinary devices ejected from `devices` solely by a `Data` fork and not
+    /// yet cut by a chosen `MemberOp::Remove`. They are still removable so their `Member`
+    /// authority can be revoked.
+    pub data_fork_ejected: BTreeSet<DeviceId>,
     /// Canonical X25519 KEM public keys for active devices and the active recovery root.
     pub kem_keys: BTreeMap<DeviceId, KemPublic>,
     /// Every admitted device's transport key (`D_net`), removed ones included, from its
@@ -53,6 +57,22 @@ pub struct ResolvedMembership {
 impl ResolvedMembership {
     pub fn is_active_device(&self, device: &DeviceId) -> bool {
         self.devices.contains(device)
+    }
+
+    /// True iff `device` is an admitted ordinary member whose `Member` authority
+    /// has not yet been cut by a chosen `MemberOp::Remove` (active members plus
+    /// devices ejected only by a `Data` fork).
+    pub fn can_remove(&self, device: &DeviceId) -> bool {
+        self.devices.contains(device) || self.data_fork_ejected.contains(device)
+    }
+
+    /// Admitted ordinary devices not yet cut by a chosen `MemberOp::Remove`:
+    /// active devices followed by data-fork-ejected devices (disjoint sets).
+    pub fn removable_devices(&self) -> impl Iterator<Item = DeviceId> + '_ {
+        self.devices
+            .iter()
+            .chain(self.data_fork_ejected.iter())
+            .copied()
     }
 
     /// Returns `members_now ∪ {recovery_now}` (eligible epoch wrap recipient set for E4).
@@ -292,11 +312,16 @@ fn resolve_checked<'a>(
         }
     }
 
+    let mut data_fork_ejected: BTreeSet<DeviceId> = BTreeSet::new();
     for (&author, &fork_seq) in &data_fork_seq {
         if lineage.contains(&author) {
             continue;
         }
-        if devices.remove(&author) || removed.contains_key(&author) {
+        let was_active = devices.remove(&author);
+        if was_active {
+            data_fork_ejected.insert(author);
+        }
+        if was_active || removed.contains_key(&author) {
             let fork_cap = fork_seq.checked_sub(1);
             removed
                 .entry(author)
@@ -346,6 +371,7 @@ fn resolve_checked<'a>(
         recovery_lineage: lineage.order,
         recovery_frozen,
         removed,
+        data_fork_ejected,
         kem_keys,
         nets: authority.nets,
         authorized_frames,

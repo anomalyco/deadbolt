@@ -163,3 +163,186 @@ fn one_batch_admits_the_signers_its_own_adds_name() {
     }
     assert!(a.v.is_member(&c.a.id()) && a.v.is_member(&did));
 }
+
+fn fork_data(peer: &mut Peer) -> FraudProof {
+    let mut twin = Vault::open(peer.a.keys(), peer.v.frames().cloned()).unwrap();
+    let (_, x) = peer
+        .v
+        .create_item(&peer.a, "login", Some("x".into()), login("u", "p"))
+        .unwrap();
+    let (_, y) = twin
+        .create_item(&peer.a, "login", Some("y".into()), login("u", "q"))
+        .unwrap();
+    FraudProof::from_frames(peer.v.frame(&x).unwrap(), twin.frame(&y).unwrap()).unwrap()
+}
+
+#[test]
+fn a_data_forked_device_can_be_removed_and_loses_member_authority() {
+    let mut a = first();
+    let mut b = pair(&mut a, 2);
+    let bid = b.a.id();
+    let aid = a.a.id();
+    let proof = fork_data(&mut b);
+    a.v.add_proofs([proof]);
+
+    assert!(!a.v.is_member(&bid));
+    assert!(a.v.was_removed(&bid));
+    assert!(a.v.membership().data_fork_ejected.contains(&bid));
+    assert!(a.v.can_remove(&bid));
+
+    // Ordinary member removal cuts the data-forked device's Member authority.
+    let _removal_id = remove(&mut a, bid);
+    assert!(!a.v.can_remove(&bid));
+    assert!(!a.v.membership().data_fork_ejected.contains(&bid));
+    let (aa, av) = (&a.a, &mut a.v);
+    assert_eq!(
+        av.transact(|w| w.remove(aa, bid), |_, _| Ok::<_, Error>(())),
+        Err(Error::RemoveNonMember)
+    );
+
+    // Subsequent wire-valid Add and atomic Remove+Rotate frames by B are not authorized.
+    let attacker = author(41);
+    let attacker_id = attacker.id();
+    let consent = attacker.join_consent(&b.v.id(), &bid);
+    let (ba, bv) = (&b.a, &mut b.v);
+    let add_id = bv
+        .transact(
+            |w| w.add(ba, attacker_id, attacker.keys().kem_public(), consent),
+            |_, _| Ok::<_, Error>(()),
+        )
+        .unwrap();
+    let rem_id = bv
+        .transact(|w| w.remove(ba, aid), |_, _| Ok::<_, Error>(()))
+        .unwrap();
+    let add_frame = bv.frame(&add_id).unwrap().clone();
+    let rem_frame = bv.frame(&rem_id).unwrap().clone();
+    offer(&mut a, vec![add_frame, rem_frame]);
+    assert!(!a.v.membership().authorized_frames.contains(&add_id));
+    assert!(!a.v.membership().authorized_frames.contains(&rem_id));
+    assert!(!a.v.is_member(&attacker_id));
+    assert!(a.v.is_member(&aid));
+
+    // Once cut, B's unauthorized Member frames are capped at MAX_REMOVED_UNAUTHORIZED.
+    let mut prev = rem_id;
+    let mut flood = Vec::new();
+    for seq in 2..(MAX_REMOVED_UNAUTHORIZED as u64 + 6) {
+        let f = forged_add(a.v.id(), &b.a, seq, prev, vec![prev], 100 + seq as u32);
+        prev = f.id();
+        flood.push(f);
+    }
+    offer(&mut a, flood);
+    let stored_by_b =
+        a.v.frames()
+            .filter(|f| f.header().kind.log_kind() == LogKind::Member && f.header().author == bid)
+            .count();
+    assert_eq!(stored_by_b, MAX_REMOVED_UNAUTHORIZED);
+}
+
+#[test]
+fn a_data_forked_device_can_be_removed_stolen_cutting_unbuilt_adds() {
+    let mut a = first();
+    let mut b = pair(&mut a, 2);
+    let bid = b.a.id();
+    let proof = fork_data(&mut b);
+    a.v.add_proofs([proof]);
+
+    // B adds an attacker C before A cuts B; nobody else builds on Add(C).
+    let c = pair(&mut b, 3);
+    let cid = c.a.id();
+    let adds: Vec<Frame> =
+        b.v.missing(&a.v.heads(), LogKind::Member)
+            .into_iter()
+            .cloned()
+            .collect();
+    offer(&mut a, adds);
+    assert!(a.v.is_member(&cid));
+
+    let signer = a.a.keys().sign_key();
+    a.v.transact(
+        |w| w.remove_stolen(signer, bid, None),
+        |_, _| Ok::<_, Error>(()),
+    )
+    .unwrap();
+    assert!(!a.v.can_remove(&bid));
+    assert!(!a.v.is_member(&cid));
+}
+
+#[test]
+fn recovery_and_remove_by_root_revoke_data_forked_devices() {
+    let mut a = first();
+    let mut b = pair(&mut a, 2);
+    let c = pair(&mut a, 3);
+    let bid = b.a.id();
+    let proof = fork_data(&mut b);
+    a.v.add_proofs([proof]);
+
+    let root = crate::vault::testing::recovery();
+    let recovered = author(9);
+    let me = recovered.id();
+    let mut v = Vault::open_as(
+        root.recovery_id(),
+        &root.kem_secret(),
+        a.v.frames().cloned(),
+    )
+    .unwrap();
+    v.add_proofs([proof]);
+
+    let old: Vec<_> = v.removable_devices().filter(|d| *d != me).collect();
+    assert!(old.contains(&a.a.id()));
+    assert!(old.contains(&c.a.id()));
+    assert!(
+        old.contains(&bid),
+        "recovery must include data-forked device"
+    );
+
+    let consent = recovered.join_consent(&v.id(), &root.recovery_id());
+    v.transact(
+        |w| {
+            w.add_signed(
+                &root.signing_key(),
+                me,
+                recovered.keys().kem_public(),
+                consent,
+            )?;
+            for device in &old {
+                w.remove_by_root(&root, *device)?;
+            }
+            w.root_reader_duty(&root)
+        },
+        |_, _| Ok::<_, Error>(()),
+    )
+    .unwrap();
+
+    assert!(!v.can_remove(&bid));
+    assert_eq!(
+        v.transact(|w| w.remove_by_root(&root, bid), |_, _| Ok::<_, Error>(())),
+        Err(Error::RemoveNonMember)
+    );
+
+    let attacker = author(77);
+    let attacker_id = attacker.id();
+    let consent = attacker.join_consent(&b.v.id(), &bid);
+    let aid = a.a.id();
+    let (ba, bv) = (&b.a, &mut b.v);
+    let after_add_id = bv
+        .transact(
+            |w| w.add(ba, attacker_id, attacker.keys().kem_public(), consent),
+            |_, _| Ok::<_, Error>(()),
+        )
+        .unwrap();
+    let after_rem_id = bv
+        .transact(|w| w.remove(ba, aid), |_, _| Ok::<_, Error>(()))
+        .unwrap();
+    let after_add = bv.frame(&after_add_id).unwrap().clone();
+    let after_rem = bv.frame(&after_rem_id).unwrap().clone();
+    let kem = recovered.keys().kem_key();
+    v.transact(
+        |w| w.apply(kem, vec![after_add, after_rem]),
+        |_, _| Ok::<_, Error>(()),
+    )
+    .unwrap();
+    assert!(!v.membership().authorized_frames.contains(&after_add_id));
+    assert!(!v.membership().authorized_frames.contains(&after_rem_id));
+    assert!(!v.is_member(&attacker_id));
+    assert!(v.is_member(&me));
+}

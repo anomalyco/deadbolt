@@ -115,7 +115,7 @@ impl Daemon {
             let consent = author.join_consent(&vault, &root.recovery_id());
             // An earlier attempt's push may have admitted this device already.
             let admitted = v.is_member(&me);
-            let old: Vec<_> = v.members().filter(|d| *d != me).collect();
+            let old: Vec<_> = v.removable_devices().filter(|d| *d != me).collect();
             let mut made = Vec::new();
             v.transact(
                 |w| {

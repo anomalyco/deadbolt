@@ -449,6 +449,42 @@ fn a_corrupt_committed_pack_beneath_a_torn_newer_one_refuses_an_empty_open() {
 }
 
 #[test]
+fn a_missing_committed_pack_with_its_wal_refuses_an_empty_open() {
+    let (blocks, _) = base(true);
+    // Deleting gen-1.pack while wal-1.log remains must fail closed instead of
+    // opening with an empty base and silently dropping compacted history.
+    assert!(blocks.delete("gen-1.pack").unwrap());
+    assert!(matches!(
+        VaultDir::open(blocks.clone()),
+        Err(Error::CorruptPack { ref file, .. }) if file == "gen-1.pack"
+    ));
+    assert!(matches!(
+        VaultReader::open(&blocks),
+        Err(Error::CorruptPack { ref file, .. }) if file == "gen-1.pack"
+    ));
+
+    // Even with a torn newer step-1 pack above it, the missing committed base
+    // is still refused.
+    blocks.create_new("gen-2.pack", b"torn").unwrap();
+    assert!(matches!(
+        VaultDir::open(blocks.clone()),
+        Err(Error::CorruptPack { ref file, .. }) if file == "gen-1.pack"
+    ));
+    assert!(matches!(
+        VaultReader::open(&blocks),
+        Err(Error::CorruptPack { ref file, .. }) if file == "gen-1.pack"
+    ));
+
+    // An uncompacted directory (only wal-0.log, no pack) still opens cleanly.
+    let fresh = MemBlocks::new();
+    let (dir, _) = VaultDir::open(fresh.clone()).unwrap();
+    dir.append_wal(&frame(0)).unwrap();
+    drop(dir);
+    assert!(VaultDir::open(fresh.clone()).is_ok());
+    assert!(VaultReader::open(&fresh).is_ok());
+}
+
+#[test]
 fn a_corrupt_activity_log_never_stops_an_open() {
     let blocks = MemBlocks::new();
     let (dir, _) = VaultDir::open(blocks.clone()).unwrap();

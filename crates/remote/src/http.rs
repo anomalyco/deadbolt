@@ -344,7 +344,9 @@ pub(crate) async fn get(
                     "GET {name}: 206 Content-Range {first}-{last} is not the range asked for"
                 )));
             }
-            let want = last - first + 1;
+            let want = (last - first)
+                .checked_add(1)
+                .ok_or_else(|| too_big(VERB, name, cap))?;
             if want > cap {
                 return Err(too_big(VERB, name, cap));
             }
@@ -360,7 +362,7 @@ pub(crate) async fn get(
             "GET {name}: 206 to a request without Range"
         ))),
         (404, _) => Ok(None),
-        (416, _) => Ok(Some(Vec::new())),
+        (416, Some(_)) => Ok(Some(Vec::new())),
         (status, _) => Err(unexpected(VERB, name, status)),
     }
 }
@@ -536,5 +538,82 @@ mod tests {
         for (input, expected) in cases {
             assert_eq!(sanitize_error_segment(input), expected, "input: {input}");
         }
+    }
+
+    async fn serve_once(
+        response: &'static [u8],
+    ) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            drop(stream.read(&mut buf).await);
+            drop(stream.write_all(response).await);
+            drop(stream.shutdown().await);
+        });
+        (addr, handle)
+    }
+
+    #[tokio::test]
+    async fn get_206_content_range_u64_overflow_returns_too_large() {
+        let raw = b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-18446744073709551615/*\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let (addr, server) = serve_once(raw).await;
+        let cli = client(false).unwrap();
+        let range = ByteRange {
+            start: 0,
+            end: None,
+        };
+        let err = get(
+            cli.get(format!("http://{addr}/obj"))
+                .header("range", range.header()),
+            "obj",
+            Some(range),
+        )
+        .await
+        .unwrap_err();
+        server.await.unwrap();
+        assert_eq!(err, too_big("GET", "obj", OBJECT_BODY));
+    }
+
+    #[tokio::test]
+    async fn get_416_is_rejected_without_range_and_empty_with_range() {
+        let raw =
+            b"HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let cli = client(false).unwrap();
+
+        let (addr, server) = serve_once(raw).await;
+        let err = get(cli.get(format!("http://{addr}/obj")), "obj", None)
+            .await
+            .unwrap_err();
+        server.await.unwrap();
+        assert!(
+            matches!(
+                err,
+                RemoteError::Status {
+                    verb: "GET",
+                    status: 416,
+                    ..
+                }
+            ),
+            "expected Status 416 on non-ranged GET, got {err:?}"
+        );
+
+        let (addr, server) = serve_once(raw).await;
+        let range = ByteRange {
+            start: 10,
+            end: None,
+        };
+        let body = get(
+            cli.get(format!("http://{addr}/obj"))
+                .header("range", range.header()),
+            "obj",
+            Some(range),
+        )
+        .await
+        .unwrap();
+        server.await.unwrap();
+        assert_eq!(body, Some(Vec::new()));
     }
 }

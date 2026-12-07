@@ -390,9 +390,21 @@ impl Vault {
         self.resolved.removed.contains_key(device)
     }
 
+    /// Whether `device` can be named by a new `Remove` frame: admitted and not
+    /// yet cut by a chosen `MemberOp::Remove` (includes data-fork-ejected devices).
+    pub fn can_remove(&self, device: &DeviceId) -> bool {
+        self.resolved.can_remove(device)
+    }
+
     /// Current member devices, in id order. The recovery root is not one.
     pub fn members(&self) -> impl Iterator<Item = DeviceId> + '_ {
         self.resolved.devices.iter().copied()
+    }
+
+    /// Admitted ordinary devices not yet cut by a chosen `MemberOp::Remove`:
+    /// active members plus devices ejected only by a `Data` fork.
+    pub fn removable_devices(&self) -> impl Iterator<Item = DeviceId> + '_ {
+        self.resolved.removable_devices()
     }
 
     /// The active recovery root, if the lineage isn't frozen.

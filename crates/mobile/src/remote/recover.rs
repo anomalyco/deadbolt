@@ -68,7 +68,7 @@ pub(crate) async fn prepare_recover(
     let kem = author.keys().kem_public();
     let consent = author.join_consent(&vault, &root.recovery_id());
     let admitted = v.is_member(&me);
-    let old: Vec<_> = v.members().filter(|d| *d != me).collect();
+    let old: Vec<_> = v.removable_devices().filter(|d| *d != me).collect();
     let mut root_frames = Vec::new();
     v.transact(
         |w| {

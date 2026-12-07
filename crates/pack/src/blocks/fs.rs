@@ -379,15 +379,6 @@ fn create_dirs(dir: &Path) -> io::Result<()> {
 }
 
 /// Makes a directory entry (a create or a delete) durable.
-#[cfg(unix)]
 fn sync_dir(dir: &Path, name: &str) -> Result<()> {
-    File::open(dir)
-        .and_then(|dir| deadbolt_os::fs::sync_file(&dir))
-        .map_err(io_error(name))
-}
-
-/// Windows has no directory handle to sync; NTFS journals the entry.
-#[cfg(not(unix))]
-fn sync_dir(_dir: &Path, _name: &str) -> Result<()> {
-    Ok(())
+    deadbolt_os::fs::sync_dir(dir).map_err(io_error(name))
 }

@@ -305,3 +305,116 @@ fn the_app_reads_a_whole_pack_back_into_the_core_pack() {
     let pack = crate::read_pack(&reader, &bundle.pack_keys()).unwrap();
     assert_eq!(pack, core_pack(40));
 }
+
+#[test]
+fn lookup_site_walks_parent_rp_labels_and_preserves_query_origin() {
+    use deadbolt_core::v2::{DeviceKeys, RecoverySecret};
+    use deadbolt_core::{Author, DataOp, Error, Field, FieldType, Vault, webauthn};
+    use deadbolt_pack::{Blocks, pack};
+
+    let author = Author::new(DeviceKeys::from_seed(&[15; 32]), NOW * 1000);
+    let (mut vault, _) =
+        Vault::create(&RecoverySecret::from_bytes([16; 32]), &author, "v", "t").unwrap();
+    let text = |name: &str, value: &str| (name.to_owned(), Field::new(FieldType::Text, value));
+    let secret = |name: &str, value: &str| (name.to_owned(), Field::new(FieldType::Secret, value));
+    let ops = vec![
+        DataOp::create(
+            "passkey",
+            Some("Intermediate RP".into()),
+            vec![
+                text("rp-id", "app.example.com"),
+                text("username", "pk@example.com"),
+                text("credential-id", &webauthn::b64(b"cred-mid")),
+                text("user-handle", &webauthn::b64(b"handle-mid")),
+                secret("private-key", &webauthn::b64(b"pkcs8-mid")),
+            ],
+        ),
+        DataOp::create(
+            "login",
+            Some("Local 3000".into()),
+            vec![
+                (
+                    "url".to_owned(),
+                    Field::new(FieldType::Url, "http://localhost:3000"),
+                ),
+                text("username", "dev3000"),
+                secret("password", "pw3000"),
+            ],
+        ),
+        DataOp::create(
+            "login",
+            Some("Local 5173".into()),
+            vec![
+                (
+                    "url".to_owned(),
+                    Field::new(FieldType::Url, "http://localhost:5173"),
+                ),
+                text("username", "dev5173"),
+                secret("password", "pw5173"),
+            ],
+        ),
+    ];
+    vault
+        .transact(|w| w.create_items(&author, ops), |_, _| Ok::<_, Error>(()))
+        .unwrap();
+    let blocks = MemBlocks::new();
+    let mut bundle = None;
+    vault
+        .transact(
+            |w| {
+                w.checkpoint(&author, |core, site| {
+                    let input = crate::pack_input(core, site, 1).map_err(|e| e.to_string())?;
+                    let encoded =
+                        pack::encode(&input, site.key.as_bytes()).map_err(|e| e.to_string())?;
+                    blocks
+                        .create_new("gen-1.pack", &encoded.bytes)
+                        .map_err(|e| e.to_string())?;
+                    bundle = Some(crate::ViewerKeyBundle::derive_for_pack(
+                        &site.key,
+                        &encoded.summary.header,
+                        &super::device_kem().public_key(),
+                        EXPIRES,
+                    ));
+                    Ok(encoded.bytes)
+                })
+            },
+            |_, _| Ok::<_, Error>(()),
+        )
+        .unwrap();
+    let viewer = PackViewer::open(&blocks, bundle.as_ref().unwrap(), NOW)
+        .unwrap()
+        .with_clock(|| NOW);
+
+    let pk_hits = viewer
+        .lookup_site("https://deep.sub.app.example.com/signin")
+        .unwrap();
+    assert_eq!(pk_hits.len(), 1);
+    assert_eq!(pk_hits[0].title, "Intermediate RP");
+    assert!(
+        viewer
+            .lookup_site("https://other.example.com/signin")
+            .unwrap()
+            .is_empty()
+    );
+
+    let on_5173 = viewer.lookup_site("http://localhost:5173/login").unwrap();
+    assert_eq!(
+        on_5173.iter().map(|h| h.title.as_str()).collect::<Vec<_>>(),
+        ["Local 5173", "Local 3000"]
+    );
+    let on_3000 = viewer.lookup_site("http://localhost:3000/login").unwrap();
+    assert_eq!(
+        on_3000.iter().map(|h| h.title.as_str()).collect::<Vec<_>>(),
+        ["Local 3000", "Local 5173"]
+    );
+}
+
+#[test]
+fn wall_clock_fails_closed_before_unix_epoch() {
+    use std::time::{Duration, SystemTime};
+
+    let before = SystemTime::UNIX_EPOCH - Duration::from_secs(1);
+    assert_eq!(crate::reader::unix_secs_or_expired(before), u64::MAX);
+    let after = SystemTime::UNIX_EPOCH + Duration::from_secs(42);
+    assert_eq!(crate::reader::unix_secs_or_expired(after), 42);
+}

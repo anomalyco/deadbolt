@@ -244,3 +244,34 @@ fn an_out_of_range_timestamp_is_not_silently_truncated() {
     ));
     assert!(list_outbox(&blocks).unwrap().is_empty());
 }
+
+#[test]
+fn drain_outbox_rejects_out_of_bounds_entries_without_reading_bytes() {
+    let blocks = MemBlocks::new();
+    let too_small = format!("outbox/{}.wrap", "1".repeat(32));
+    let too_big = format!("outbox/{}.wrap", "2".repeat(32));
+    blocks
+        .create_new(&too_small, &[0u8; crate::outbox::BODY_OFF - 1])
+        .unwrap();
+    blocks
+        .create_new(&too_big, &vec![0u8; crate::outbox::MAX_ENTRY_LEN + 1])
+        .unwrap();
+    blocks.take_reads();
+
+    let drained = drain_outbox(&blocks, &VAULT, &device_kem(), |_, _| {
+        panic!("out-of-bounds entry must not apply")
+    })
+    .unwrap();
+    assert!(drained.applied.is_empty());
+    assert_eq!(drained.rejected.len(), 2);
+    assert!(
+        drained
+            .rejected
+            .iter()
+            .all(|(_, err)| matches!(err, ViewerError::Corrupt { .. }))
+    );
+    assert!(
+        blocks.take_reads().is_empty(),
+        "drain_outbox must check size before reading file bytes"
+    );
+}

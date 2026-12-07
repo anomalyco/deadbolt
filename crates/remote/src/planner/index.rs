@@ -1,6 +1,6 @@
 //! [`RemoteIndex`]: every frame name a set of LISTs returned, by stream.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use deadbolt_core::v2::{FrameKind, LogKind};
 use deadbolt_core::{DeviceId, VaultId};
@@ -49,8 +49,8 @@ impl Spellings {
 pub struct RemoteIndex {
     /// Listed `seq`s of every stream, with the spellings listed at each.
     pub streams: BTreeMap<StreamKey, BTreeMap<u64, Spellings>>,
-    /// Listed fraud proofs.
-    pub frauds: Vec<RemotePath>,
+    /// Listed fraud proofs, deduplicated in canonical order.
+    pub frauds: BTreeSet<RemotePath>,
     /// Listed names that are not canonical objects of this vault.
     pub ignored: Vec<String>,
 }
@@ -80,7 +80,9 @@ impl RemoteIndex {
                     }
                 }
             }
-            RemotePath::Fraud { .. } => self.frauds.retain(|p| p != path),
+            RemotePath::Fraud { .. } => {
+                self.frauds.remove(path);
+            }
             _ => {}
         }
     }
@@ -113,9 +115,7 @@ impl RemoteIndex {
                 }
             }
             Ok(path @ RemotePath::Fraud { .. }) => {
-                if !self.frauds.contains(&path) {
-                    self.frauds.push(path);
-                }
+                self.frauds.insert(path);
             }
             Ok(_) | Err(_) => self.ignored.push(name.to_owned()),
         }
@@ -169,4 +169,29 @@ pub(crate) fn first_hole(seqs: impl IntoIterator<Item = u64>, from: u64) -> Opti
         expect = seq.checked_add(1)?;
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frauds_are_deduplicated_in_canonical_order_and_removable() {
+        let vault = VaultId::from_bytes([0x11; 32]);
+        let p_hi = RemotePath::Fraud {
+            vault,
+            hash: [0xbb; 32],
+        };
+        let p_lo = RemotePath::Fraud {
+            vault,
+            hash: [0xaa; 32],
+        };
+        let names = vec![p_hi.to_name(), p_lo.to_name(), p_hi.to_name()];
+        let mut index = RemoteIndex::from_names(&vault, &names);
+        let listed: Vec<_> = index.frauds.iter().copied().collect();
+        assert_eq!(listed, vec![p_lo, p_hi]);
+        index.remove(&p_lo);
+        let remaining: Vec<_> = index.frauds.iter().copied().collect();
+        assert_eq!(remaining, vec![p_hi]);
+    }
 }

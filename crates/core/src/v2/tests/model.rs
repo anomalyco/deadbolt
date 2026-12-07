@@ -49,6 +49,7 @@ struct RefState {
     active_recovery: Option<DeviceId>,
     recovery_frozen: bool,
     removed: BTreeMap<DeviceId, Option<u64>>,
+    data_fork_ejected: BTreeSet<DeviceId>,
     authorized_frames: BTreeSet<FrameId>,
 }
 
@@ -527,11 +528,16 @@ impl<'a> RefGraph<'a> {
                 *cutoff = (*cutoff).max(*last_seen_seq);
             }
         }
+        let mut data_fork_ejected: BTreeSet<DeviceId> = BTreeSet::new();
         for (&author, &fork_seq) in &self.data_fork_seq {
             if self.lineage.contains(&author) {
                 continue;
             }
-            if devices.remove(&author) || removed.contains_key(&author) {
+            let was_active = devices.remove(&author);
+            if was_active {
+                data_fork_ejected.insert(author);
+            }
+            if was_active || removed.contains_key(&author) {
                 let cap = fork_seq.checked_sub(1);
                 removed
                     .entry(author)
@@ -566,6 +572,7 @@ impl<'a> RefGraph<'a> {
             active_recovery,
             recovery_frozen,
             removed,
+            data_fork_ejected,
             authorized_frames,
         }
     }
@@ -588,6 +595,10 @@ pub(super) fn assert_matches_ref(
         "recovery_frozen mismatch"
     );
     assert_eq!(got.removed, expected.removed, "removed mismatch");
+    assert_eq!(
+        got.data_fork_ejected, expected.data_fork_ejected,
+        "data_fork_ejected mismatch"
+    );
     assert_eq!(
         got.authorized_frames, expected.authorized_frames,
         "authorized_frames mismatch"

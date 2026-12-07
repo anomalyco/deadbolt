@@ -17,9 +17,9 @@ use deadbolt_core::v2::{
     EpochKey, KemPublic, KemSecret, SUITE_X25519_WRAP, WRAP_LEN, aead_open, aead_seal, padme_pad,
     padme_unpad, unwrap_epoch_key, wrap_epoch_key,
 };
-use deadbolt_pack::Blocks;
 use deadbolt_pack::names::{self, OUTBOX_DIR, OUTBOX_SUFFIX};
 use deadbolt_pack::objects::list_outbox;
+use deadbolt_pack::{BlockReader, Blocks};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
@@ -30,11 +30,11 @@ const VERSION: u8 = 1;
 const AAD_DOMAIN: &[u8] = b"deadbolt/v2 outbox\0";
 const PREFIX_LEN: usize = 6;
 const NONCE_LEN: usize = 24;
-const BODY_OFF: usize = PREFIX_LEN + WRAP_LEN + NONCE_LEN;
+pub(crate) const BODY_OFF: usize = PREFIX_LEN + WRAP_LEN + NONCE_LEN;
 /// The largest mutation the viewer queues, as JSON.
 pub const MAX_MUTATION_LEN: usize = 64 * 1024;
 /// The largest entry the app reads back.
-const MAX_ENTRY_LEN: usize = 128 * 1024;
+pub(crate) const MAX_ENTRY_LEN: usize = 128 * 1024;
 
 /// Something the extension did that the app applies on its next unlock.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -220,10 +220,34 @@ pub fn drain_outbox<B: Blocks>(
 ) -> Result<Drained> {
     let mut drained = Drained::default();
     for name in list_outbox(blocks)? {
-        let entry = match blocks.read_all(&name) {
+        let reader = match blocks.open_read(&name) {
+            Ok(reader) => reader,
+            // Another drain got there first.
+            Err(deadbolt_pack::Error::NotFound { .. }) => continue,
+            Err(err) => return Err(err.into()),
+        };
+        let Ok(len) = usize::try_from(reader.size()?) else {
+            drained
+                .rejected
+                .push((name, ViewerError::corrupt("outbox entry size")));
+            continue;
+        };
+        if !(BODY_OFF..=MAX_ENTRY_LEN).contains(&len) {
+            drained
+                .rejected
+                .push((name, ViewerError::corrupt("outbox entry size")));
+            continue;
+        }
+        let entry = match reader.read_range(0, len) {
             Ok(entry) => entry,
             // Another drain got there first.
             Err(deadbolt_pack::Error::NotFound { .. }) => continue,
+            Err(deadbolt_pack::Error::OutOfRange { .. }) => {
+                drained
+                    .rejected
+                    .push((name, ViewerError::corrupt("outbox entry size")));
+                continue;
+            }
             Err(err) => return Err(err.into()),
         };
         match open_entry(vault, device_kem, &name, &entry) {

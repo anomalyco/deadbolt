@@ -313,7 +313,10 @@ pub fn detail(item: &Item) -> Option<String> {
         }),
         "card" => value(item, "expiry")
             .and_then(|e| e.split_once('-'))
-            .map(|(year, month)| format!("{month}/{}", &year[year.len().saturating_sub(2)..])),
+            .map(|(year, month)| {
+                let start = year.char_indices().rev().nth(1).map_or(0, |(i, _)| i);
+                format!("{month}/{}", &year[start..])
+            }),
         "ssh" => first(&["comment", "fingerprint"]),
         "identity" => first(&["email", "phone"]),
         "passkey" | "server" => first(&["username"]),
@@ -492,5 +495,43 @@ mod provider_hosts_tests {
         assert!(!saved_at_provider("okta", "app.test", false));
         assert!(!saved_at_provider("google", "http://google.test", false));
         assert!(saved_at_provider("google", "http://google.test", true));
+    }
+
+    #[test]
+    fn card_expiry_detail_handles_multibyte_utf8_without_panicking() {
+        use crate::Vault;
+        use crate::item::{Field, FieldType};
+        use crate::vault::testing::{author, recovery};
+
+        let secret = author(1);
+        let (mut vault, _) = Vault::create(&recovery(), &secret, "personal", "t").unwrap();
+        let (id, _) = vault
+            .create_item(
+                &secret,
+                "card",
+                None,
+                vec![(
+                    "number".into(),
+                    Field::new(FieldType::Secret, "4242424242424242"),
+                )],
+            )
+            .unwrap();
+        let base = vault.item(&id).unwrap();
+        for (raw, expected) in [
+            ("2028-08", "08/28"),
+            ("8-08", "08/8"),
+            ("😀-08", "08/😀"),
+            ("令和八年-08", "08/八年"),
+            ("a😀b-12", "12/😀b"),
+        ] {
+            let mut item = base.clone();
+            item.fields
+                .insert("expiry".into(), Field::new(FieldType::Text, raw));
+            assert_eq!(
+                super::detail(&item).as_deref(),
+                Some(expected),
+                "raw={raw:?}"
+            );
+        }
     }
 }

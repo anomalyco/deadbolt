@@ -154,10 +154,16 @@ mod imp {
 
 #[cfg(all(unix, not(target_os = "macos")))]
 mod imp {
-    use std::io::{self, Write};
+    use std::io::{self, Read, Write};
     use std::process::{Command, Stdio};
 
     use sha2::{Digest, Sha256};
+    use zeroize::Zeroizing;
+
+    /// Upper bound on clipboard bytes hashed during `clear`: a secret we put
+    /// there is far smaller, so an oversized paste cannot hold memory or stall
+    /// the read.
+    const MAX_PASTE_BYTES: usize = 1024 * 1024;
 
     /// A clipboard program: how it takes text on stdin, prints what the
     /// clipboard holds, and empties it.
@@ -221,15 +227,54 @@ mod imp {
         let Some(tool) = TOOLS.get(lease.tool) else {
             return false;
         };
-        let Ok(held) = command(tool.paste).stderr(Stdio::null()).output() else {
+        let Ok(mut child) = command(tool.paste)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+        else {
             return false;
         };
-        let same: [u8; 32] = Sha256::digest(&held.stdout).into();
-        if !held.status.success() || same != lease.digest {
+        let Some(stdout) = child.stdout.take() else {
+            drop(child.kill());
+            drop(child.wait());
+            return false;
+        };
+        let digest = digest_bounded(stdout, MAX_PASTE_BYTES);
+        // `stdout` is closed before `wait`; if we stopped early, kill the tool
+        // so a process ignoring SIGPIPE cannot block reaping.
+        if digest.is_none() {
+            drop(child.kill());
+        }
+        let Ok(status) = child.wait() else {
+            return false;
+        };
+        let Some(same) = digest else {
+            return false;
+        };
+        if !status.success() || same != lease.digest {
             return false;
         }
         // xclip has no clear of its own: an empty copy stands in when xsel is missing.
         run(tool.clear).is_ok() || feed(tool.copy, b"").is_ok()
+    }
+
+    fn digest_bounded(mut reader: impl Read, max_bytes: usize) -> Option<[u8; 32]> {
+        let mut hasher = Sha256::new();
+        let mut buf = Zeroizing::new([0u8; 4096]);
+        let mut total: usize = 0;
+        loop {
+            let n = match reader.read(&mut buf[..]) {
+                Ok(0) => return Some(hasher.finalize().into()),
+                Ok(n) => n,
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => return None,
+            };
+            total = total.checked_add(n)?;
+            if total > max_bytes {
+                return None;
+            }
+            hasher.update(&buf[..n]);
+        }
     }
 
     fn command(argv: &[&str]) -> Command {
@@ -269,6 +314,19 @@ mod imp {
             Ok(())
         } else {
             Err(io::Error::other(format!("{} failed", argv[0])))
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn digest_bounded_hashes_up_to_cap_and_rejects_oversized_stream() {
+            let exact = [b'a'; 8192];
+            let expected: [u8; 32] = Sha256::digest(exact.as_slice()).into();
+            assert_eq!(digest_bounded(&exact[..], 8192), Some(expected));
+            assert_eq!(digest_bounded(&exact[..], 8191), None);
         }
     }
 }

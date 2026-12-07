@@ -388,10 +388,17 @@ fn is_bad_pack(err: &Error) -> bool {
 ///
 /// The newest pack may sit above one a WAL commits to (a torn step-1 write
 /// above a corrupt committed pack), so the search walks the generations down
-/// from the newest WAL rather than comparing the two newest files only.
+/// from the newest WAL rather than comparing the two newest files only. When
+/// a compacted WAL (`wal-<n>.log` with `n >= 1`) exists and every committed
+/// pack was deleted or moved away, report `newest_wal` so open fails closed
+/// instead of silently dropping compacted history.
 fn missing_base(gens: &[u64], wals: &[u64]) -> Option<u64> {
     let newest_wal = *wals.last()?;
-    gens.iter().rev().copied().find(|&g| g <= newest_wal)
+    gens.iter()
+        .rev()
+        .copied()
+        .find(|&g| g <= newest_wal)
+        .or_else(|| (newest_wal >= 1).then_some(newest_wal))
 }
 
 /// How many times [`VaultReader::open`] starts over when a compaction
