@@ -31,7 +31,17 @@ export interface FakeChrome {
   popups: number[]
   session: Record<string, unknown>
   local: Record<string, unknown>
-  tabs: Record<number, { active: boolean; windowId: number }>
+  tabs: Record<number, { active: boolean; windowId: number; discarded?: boolean }>
+  /** What chrome.tabs.query was asked. */
+  queries: unknown[]
+  /** Every chrome.scripting.executeScript: a probe (its `func`'s args) or files, and where. */
+  injected: Array<{ tabId: number; allFrames?: boolean; documentIds?: string[]; files?: string[]; probe?: unknown[] }>
+  /** The documents of a tab whose probe says they need a content script (bg/reinject.ts); throwing is a tab that can't be scripted. */
+  needsScript: (tabId: number) => string[]
+  /** Injecting files fails (the documents went meanwhile). */
+  injectFails?: boolean
+  /** Tabs reloaded with chrome.tabs.reload. */
+  reloadedTabs: number[]
   /** Everything sent with chrome.runtime.sendMessage, and what it's answered with (undefined: nobody listens). */
   sent: unknown[]
   runtimeAnswer: (message: unknown) => unknown
@@ -87,6 +97,10 @@ export function installChrome(): FakeChrome {
     session: {},
     local: {},
     tabs: { 1: { active: true, windowId: 7 } },
+    queries: [],
+    injected: [],
+    needsScript: () => [],
+    reloadedTabs: [],
     sent: [],
     runtimeAnswer: () => undefined,
     listeners: [],
@@ -129,11 +143,24 @@ export function installChrome(): FakeChrome {
         return message.type === "db:fill" ? fake.fillAck(message) : fake.answer(message, options.documentId)
       },
       get: async (tabId: number) => ({ id: tabId, ...fake.tabs[tabId] }),
-      query: async ({ active }: { active?: boolean } = {}) =>
-        Object.entries(fake.tabs)
-          .filter(([, tab]) => !active || tab.active)
-          .map(([id, tab]) => ({ id: Number(id), ...tab })),
+      query: async (query: { active?: boolean } = {}) => {
+        fake.queries.push(query)
+        return Object.entries(fake.tabs)
+          .filter(([, tab]) => !query.active || tab.active)
+          .map(([id, tab]) => ({ id: Number(id), ...tab }))
+      },
       create: async ({ url }: { url: string }) => void fake.opened.push(url),
+      reload: async (tabId: number) => void fake.reloadedTabs.push(tabId),
+    },
+    scripting: {
+      executeScript: async ({ target, files, args }: { target: { tabId: number; allFrames?: boolean; documentIds?: string[] }; files?: string[]; args?: unknown[] }) => {
+        fake.injected.push({ ...target, ...(files ? { files } : { probe: args }) })
+        if (files) {
+          if (fake.injectFails) throw new Error("No document with that id")
+          return (target.documentIds ?? []).map((documentId) => ({ documentId, frameId: 0, result: undefined }))
+        }
+        return fake.needsScript(target.tabId).map((documentId) => ({ documentId, frameId: 0, result: true }))
+      },
     },
     storage: {
       session: {
@@ -222,6 +249,8 @@ export const CARDS: FormCard[] = [{ ref: VISA_REF, vault: "Personal", title: "Vi
 export interface FakeHost {
   host: VaultBackend
   requests: Request[]
+  /** Each time the status was asked for again: "hello", or "reconnect" for a port that had gone. */
+  asked: string[]
   setStatus(status: Status): void
   /** Holds the host's fill replies until the returned function is called. */
   holdFills(): () => void
@@ -230,6 +259,7 @@ export interface FakeHost {
 /** A host with two saved logins: alex@example.com / "correct horse" (with a code) and admin / "hunter2". */
 export function fakeHost(): FakeHost {
   const requests: Request[] = []
+  const asked: string[] = []
   const listeners: Array<(s: Status) => void> = []
   let held: Promise<void> | null = null
   const host = {
@@ -237,7 +267,8 @@ export function fakeHost(): FakeHost {
     capabilities: ["list", "fill", "check", "save", "generate", "forms", "save-form", "learn"],
     onChange: (l: (s: Status) => void) => void listeners.push(l),
     connect: async () => {},
-    reconnectNow: async () => {},
+    reconnectNow: async () => void asked.push("reconnect"),
+    hello: async () => void asked.push("hello"),
     // Through `send` as it is when called, which a test may have replaced.
     unlockPrompt: () => host.send({ type: "unlock-prompt" }),
     send: async (req: Request) => {
@@ -286,6 +317,7 @@ export function fakeHost(): FakeHost {
   return {
     host: host as unknown as VaultBackend,
     requests,
+    asked,
     setStatus(status) {
       host.status = status
       for (const l of listeners) l(status)

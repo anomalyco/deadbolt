@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, test } from "bun:test"
 import { Autofill } from "../src/bg/autofill"
 import { HostError } from "../src/bg/backend"
+import { unlockFailure } from "../src/bg/unlock"
 import type { RequestBody } from "../src/protocol"
 import { ACCOUNTS, fakeHost, installChrome, menuSender, pageSender, settle, SITE, type FakeChrome, type FakeHost } from "./chrome"
 
@@ -111,5 +112,53 @@ describe("unlocking from the locked menu", () => {
     expect(await autofill.menuLoad(token, menuSender(), SITE)).toEqual({ kind: "status", status: { state: "locked", touchId: true } })
     expect(await autofill.menuUnlock(token, menuSender())).toEqual({ ok: false, message: "Unlock Deadbolt in its app, then come back." })
     expect(prompts()).toEqual([])
+  })
+})
+
+describe("an unlock that didn't happen says why, and asks how Deadbolt stands", () => {
+  const failed = (code: string, message: string) => new HostError(code as HostError["code"], message)
+
+  test.each([
+    [failed("cancelled", "Touch ID was cancelled"), "Touch ID was cancelled."],
+    [failed("rate_limited", "slow down"), "Too many tries. Wait a moment, then try again."],
+    [failed("disconnected", "Deadbolt's browser helper stopped."), "Deadbolt's browser helper isn't connected. Reconnecting…"],
+    [failed("timeout", "no answer"), "Deadbolt didn't answer in time. Try again."],
+    [failed("locked", "Set up Deadbolt first, in its app"), "Deadbolt isn't set up yet. Open Deadbolt to set it up."],
+    [failed("failed", "a newer Deadbolt daemon is running (protocol 9, this is 8)"), "A newer Deadbolt is running than this browser helper. Update Deadbolt, then try again."],
+    [failed("failed", "a daemon of another build is running"), "Another build of Deadbolt is running. Quit it, then try again."],
+    [failed("failed", "couldn't open Deadbolt: no such app"), "Couldn't open Deadbolt. Open it yourself, then unlock it there."],
+    [failed("failed", "something else"), "Couldn't unlock here. Open Deadbolt to unlock it."],
+    [new Error("not the host's"), "Couldn't unlock here. Open Deadbolt to unlock it."],
+  ])("%p", (err, message) => {
+    expect(unlockFailure(err)).toBe(message)
+  })
+
+  test("a daemon the helper can't talk to: the menu says so, and the status is asked for again", async () => {
+    const token = await lockedMenu()
+    await autofill.menuLoad(token, menuSender(), SITE)
+    prompted = () => {
+      throw failed("failed", "a newer Deadbolt daemon is running (protocol 9, this is 8)")
+    }
+    expect(await autofill.menuUnlock(token, menuSender())).toEqual({ ok: false, message: "A newer Deadbolt is running than this browser helper. Update Deadbolt, then try again." })
+    expect(host.asked).toEqual(["hello"])
+    expect(autofill.unlocker.pending).toBeNull()
+    // The menu that heard why is the one kept through the status that follows.
+    expect(autofill.unlocker.told(token)).toBe(true)
+    expect(autofill.unlocker.told("another")).toBe(false)
+  })
+
+  test("a port that has gone is connected to again; the user's own cancel asks nothing", async () => {
+    const token = await lockedMenu()
+    await autofill.menuLoad(token, menuSender(), SITE)
+    prompted = () => {
+      throw failed("disconnected", "Deadbolt's browser helper stopped.")
+    }
+    expect(await autofill.menuUnlock(token, menuSender())).toMatchObject({ ok: false, message: "Deadbolt's browser helper isn't connected. Reconnecting…" })
+    expect(host.asked).toEqual(["reconnect"])
+    prompted = () => {
+      throw failed("cancelled", "Touch ID was cancelled")
+    }
+    await autofill.menuUnlock(token, menuSender())
+    expect(host.asked).toEqual(["reconnect"])
   })
 })

@@ -125,11 +125,16 @@ export interface FillValues {
   newPassword?: string
 }
 
+/** The window event that tells a content script orphaned by a reload to retire (content/lifetime.ts, bg/reinject.ts). */
+export const RETIRE = "deadbolt:retire"
+
 /** Where the extension stands with Deadbolt, as the popup and menus show it. */
 export type Status =
   | { state: "connecting" }
   | { state: "not-installed" }
   | { state: "disconnected"; message: string }
+  /** The daemon went away (quit, or restarting for an update): nothing is locked, there's nothing to ask. The host says `started` when one is back. */
+  | { state: "stopped" }
   /** `touchId`: locked, and Touch ID can unlock it now. */
   | { state: Exclude<HostStatus, "ready">; detail?: string; touchId?: boolean }
   | { state: "ready"; version: string }
@@ -535,6 +540,8 @@ export interface PopupReply {
   /** The tab's site, from the host; or why the tab gets no logins. */
   site?: string
   unfillable?: "scheme" | "insecure"
+  /** The tab's page has no content script answering, and couldn't be given one: nothing fills there until it reloads. */
+  unreachable?: true
   host?: string
   accounts: Account[]
   error?: string

@@ -6,7 +6,9 @@
 //! Requests are answered in order, but for passkey ceremonies, which answer
 //! when done ([`super::passkeys`]), and their cancels, which answer at once
 //! however busy the daemon is; `changed` messages from the daemon's watch
-//! stream are pushed in between. It exits when stdin closes.
+//! stream are pushed in between. It exits when stdin closes, or once an
+//! update has replaced its own program and nothing waits on it ([`watch`]):
+//! the browser then starts the new one.
 //!
 //! The host only checks requests' shape and turns them into daemon commands:
 //! the daemon finds a page's site from its origin and decides what it gets.
@@ -37,14 +39,14 @@ use crate::client;
 use crate::paths::Paths;
 use crate::protocol::{Command, FieldInput, FormKind, LoginRef, Reply};
 use learn::{learn, learn_read, learn_session};
-pub(crate) use protocol::Bucket;
 use protocol::MAX_REQUEST;
 pub(super) use protocol::{Body, Code, Envelope, Refusal, encode, parse_ref};
+pub(crate) use protocol::{Bucket, InFlight};
 use protocol::{
     Head, MAX_TITLE, MAX_URL, Request, check_login, field_rules, form_fields, form_kinds,
     generated_id, invalid, refuse, site, write_frames,
 };
-use watch::{Announce, EXTENSION_POLL, RECONNECT, hello, watch};
+use watch::{Announce, Binary, EXTENSION_POLL, End, RECONNECT, hello, watch};
 
 /// Checks are a password oracle and fills hand out secrets, so a runaway
 /// or hostile caller gets them slowly: a burst, then one per interval.
@@ -65,14 +67,26 @@ pub async fn run(paths: Paths, origin: &str) -> Result<()> {
     let input = stdin()?;
     let (frames, outbox) = mpsc::channel(16);
     let mut writer = tokio::spawn(write_frames(tokio::io::stdout(), outbox));
+    // Before anything is served: the program as the browser started it.
+    let binary = Binary::current();
     let mut host = Host::new(paths);
-    let watcher = tokio::spawn(watch(
+    let mut watcher = tokio::spawn(watch(
         host.serial.paths.clone(),
         frames.clone(),
         host.serial.announce.clone(),
         RECONNECT,
         EXTENSION_POLL,
+        binary,
+        host.serial.in_flight.clone(),
     ));
+    let watching = watcher.abort_handle();
+    // Only a replaced program ends the host: a watch that stopped because
+    // the browser hung up leaves that to stdin and stdout.
+    let replaced = async {
+        if !matches!((&mut watcher).await, Ok(End::Replaced)) {
+            std::future::pending::<()>().await;
+        }
+    };
     // One span for this browser session, and the trace every daemon command
     // it makes hangs from: the extension's work reads as one trace end to end.
     let mut span = Span::root("browser_host.request").attr("extension", true);
@@ -81,9 +95,20 @@ pub async fn run(paths: Paths, origin: &str) -> Result<()> {
     let served = tokio::select! {
         served = telemetry::scope(ctx, host.serve(input, &frames)) => served,
         written = &mut writer => {
-            watcher.abort();
+            watching.abort();
             span.end();
             return written?;
+        }
+        () = replaced => {
+            span.ok();
+            span.end();
+            drop(host);
+            drop(frames);
+            // What was pushed is written first. Then out, whatever stdin is
+            // doing: the browser sees the port close and connects again,
+            // which runs the program that replaced this one.
+            writer.await??;
+            std::process::exit(0);
         }
     };
     match &served {
@@ -91,7 +116,7 @@ pub async fn run(paths: Paths, origin: &str) -> Result<()> {
         Err(error) => span.fail(Some(crate::daemon::error_code(error))),
     }
     span.end();
-    watcher.abort();
+    watching.abort();
     // Stdin EOF ends every ceremony this connection had going: Touch ID
     // mustn't stay up for a browser that has gone.
     drop(host);
@@ -159,6 +184,8 @@ struct Serial {
     open_app: unlock::OpenApp,
     /// What `copy-card` put on the clipboard and has yet to clear.
     copies: clipboard::Copies,
+    /// What this connection has under way, ceremonies included.
+    in_flight: InFlight,
 }
 
 /// Where a request goes once read.
@@ -177,7 +204,9 @@ const QUEUED: usize = 64;
 impl Host {
     fn new(paths: Paths) -> Self {
         let now = Instant::now();
+        let in_flight = InFlight::default();
         Self {
+            ceremonies: Ceremonies::new(now, in_flight.clone()),
             serial: Serial {
                 paths,
                 announce: Arc::new(Announce::new(false)),
@@ -188,8 +217,8 @@ impl Host {
                 unlocks: Bucket::new(UNLOCKS, now),
                 open_app: None,
                 copies: clipboard::Copies::system(),
+                in_flight,
             },
-            ceremonies: Ceremonies::new(now),
         }
     }
 
@@ -319,6 +348,7 @@ async fn triage(
 
 impl Serial {
     async fn answer(&mut self, id: Value, request: Request) -> Envelope {
+        let _under_way = self.in_flight.enter();
         match self.handle(request).await {
             Ok(body) => Envelope { id: Some(id), body },
             Err(refusal) => refuse(id, refusal),

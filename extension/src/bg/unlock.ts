@@ -4,12 +4,18 @@
 // never typed in the browser: a passphrase box beside a page's own fields is
 // what a phishing page copies. The menu stays open meanwhile, and once the
 // vault is ready it lists the site's logins in place (Autofill.resumeUnlock).
+//
+// An unlock that didn't happen says why (unlockFailure), and asks the host
+// how Deadbolt stands now: a menu that still says "locked" over a daemon
+// that has gone, or one this helper can't talk to, is put right at once.
 
 import type { UnlockReply } from "../messages"
 import { HostError, type VaultBackend } from "./backend"
 
 /** How long the menu waits for the vault to unlock (the passphrase, typed in Deadbolt's window) before it stops waiting. */
 export const UNLOCK_WAIT_MS = 2 * 60_000
+/** How long a menu just told why its unlock failed stays up for the reading, whatever the status turns out to be. */
+export const TOLD_MS = 8_000
 
 /** The open menu that asked to unlock: the tab it's in and its token. */
 export interface PendingUnlock {
@@ -18,10 +24,51 @@ export interface PendingUnlock {
   at: number
 }
 
+const GENERIC = "Couldn't unlock here. Open Deadbolt to unlock it."
+
+/**
+ * Why an unlock asked from the browser didn't happen, as it is. The host's
+ * codes say most of it; a daemon this helper can't talk to and an app that
+ * wouldn't open both come as `failed`, told apart by the daemon's own words
+ * (crates/client's errors, crates/cli's `unlock::open`).
+ */
+export function unlockFailure(err: unknown): string {
+  if (!(err instanceof HostError)) return GENERIC
+  switch (err.code) {
+    case "cancelled":
+      return "Touch ID was cancelled."
+    case "rate_limited":
+      return "Too many tries. Wait a moment, then try again."
+    case "disconnected":
+      return "Deadbolt's browser helper isn't connected. Reconnecting…"
+    case "timeout":
+      return "Deadbolt didn't answer in time. Try again."
+    case "locked":
+      return /set up/i.test(err.message) ? "Deadbolt isn't set up yet. Open Deadbolt to set it up." : GENERIC
+  }
+  if (/newer Deadbolt daemon/i.test(err.message)) return "A newer Deadbolt is running than this browser helper. Update Deadbolt, then try again."
+  if (/daemon of another build/i.test(err.message)) return "Another build of Deadbolt is running. Quit it, then try again."
+  if (/couldn't open Deadbolt/i.test(err.message)) return "Couldn't open Deadbolt. Open it yourself, then unlock it there."
+  return GENERIC
+}
+
+/**
+ * After an unlock that failed for any reason but the user's own cancel: the
+ * status the menus go by may be stale, so the host is asked again (hello), or
+ * connected to again when its port has gone.
+ */
+export function reconcile(host: VaultBackend, err: unknown) {
+  if (err instanceof HostError && err.code === "cancelled") return
+  if (err instanceof HostError && err.code === "disconnected") void host.reconnectNow().catch(() => {})
+  else void host.hello().catch(() => {})
+}
+
 export class Unlocker {
   /** The menu waiting on the unlock it asked for; the latest ask wins. */
   pending: PendingUnlock | null = null
   private inFlight = new Map<string, Promise<UnlockReply>>()
+  /** The menu last told why its unlock failed, and when. */
+  private said: { token: string; at: number } | null = null
 
   constructor(
     private host: VaultBackend,
@@ -48,20 +95,28 @@ export class Unlocker {
     return this.pending !== null && (token === undefined || this.pending.token === token)
   }
 
+  /** Whether menu `token` was just told why its unlock failed: it stays to be read while the status settles (see reconcile). */
+  told(token: string): boolean {
+    return this.said?.token === token && Date.now() - this.said.at <= TOLD_MS
+  }
+
   /** Asks the host to unlock for the menu `target`, deduplicating concurrent clicks on the same token. */
   async prompt(target: Omit<PendingUnlock, "at">): Promise<UnlockReply> {
     if (!this.host.capabilities.includes("unlock-prompt")) return { ok: false, message: "Unlock Deadbolt in its app, then come back." }
     const existing = this.inFlight.get(target.token)
     if (existing) return existing
     this.pending = { ...target, at: Date.now() }
+    this.said = null
     const req = (async (): Promise<UnlockReply> => {
       try {
         const reply = await this.host.unlockPrompt()
         return { ok: true, app: reply.app }
       } catch (err) {
         if (this.pending?.token === target.token) this.pending = null
-        if (err instanceof HostError && err.code === "cancelled") return { ok: false, message: "Touch ID was cancelled." }
-        return { ok: false, message: "Couldn't unlock here. Open Deadbolt to unlock it." }
+        // Before the status moves: the menu that hears why is kept through it.
+        this.said = { token: target.token, at: Date.now() }
+        reconcile(this.host, err)
+        return { ok: false, message: unlockFailure(err) }
       } finally {
         this.inFlight.delete(target.token)
       }

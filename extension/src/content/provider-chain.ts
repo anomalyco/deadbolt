@@ -29,6 +29,7 @@ import { BUSY, CAPTCHA, controlText, deliveredCode, findAccountTile, findProvide
 import { clippedBox, fillable, fillFields, fits, hiddenByStyle } from "./fill"
 import { newId } from "./id"
 import { closeMenu, send, type PageState } from "./inline"
+import { atEnd, scoped } from "./lifetime"
 import { important } from "./inline/dom"
 import { deepActiveElement, deepQueryAll, markOwnHost, openRoots } from "./shadow"
 import { holdNativeSubmit, scriptHandled, searchLike, SUBMIT_LABEL } from "./signin-submit"
@@ -706,7 +707,8 @@ function stopHere(fade: boolean) {
 export function initProviderChain(state: PageState, chainHooks: ChainHooks) {
   page = state
   hooks = chainHooks
-  for (const type of ["pointerdown", "click", "keydown", "input"]) window.addEventListener(type, onGesture, true)
+  for (const type of ["pointerdown", "click", "keydown", "input"]) window.addEventListener(type, onGesture, scoped(true))
+  atEnd(removePill)
   void chrome.storage.local.get(SIGNIN_SETTING).then((s) => { frameOffer = signInOn(s[SIGNIN_SETTING]) }, () => {})
   chrome.storage.onChanged?.addListener((changes, area) => {
     if (area === "local" && SIGNIN_SETTING in changes) frameOffer = signInOn(changes[SIGNIN_SETTING].newValue)

@@ -201,7 +201,9 @@ export class Host implements VaultBackend {
         // Hello would start the daemon again; wait for `started`, which the
         // host sends once a daemon runs again. A host that couldn't watch the
         // daemon never says `stopped`; a `locked` error then asks hello (send).
-        this.setStatus({ state: "locked", detail: "Deadbolt isn't running" }, change)
+        // Never `locked`: no vault is waiting on a passphrase, and a menu
+        // offering to unlock one would be lying through a one-second update.
+        this.setStatus({ state: "stopped" }, change)
         break
       case "unlocked":
       case "started":

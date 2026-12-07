@@ -1939,8 +1939,13 @@ struct Host {
 
 impl Host {
     fn start(device: &Device) -> Self {
+        Self::start_of(device, BIN.as_ref())
+    }
+
+    /// `start` with another copy of deadbolt as the host.
+    fn start_of(device: &Device, program: &std::path::Path) -> Self {
         let mut child = device
-            .cmd(&[EXTENSION])
+            .cmd_of(program, &[EXTENSION])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -4662,6 +4667,8 @@ fn ssh_key_items() {
 mod broker;
 #[path = "cli/health.rs"]
 mod health;
+#[path = "cli/lifecycle.rs"]
+mod lifecycle;
 #[path = "cli/mcp.rs"]
 mod mcp;
 // DELETABLE(v1-migrate): remove once existing v1 users have migrated to v2.

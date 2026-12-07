@@ -31,7 +31,7 @@
 
 import { generateAuthenticationOptions, generateRegistrationOptions, verifyAuthenticationResponse, verifyRegistrationResponse, type WebAuthnCredential } from "@simplewebauthn/server"
 import { chromium, type BrowserContext, type Frame, type Page, type Worker } from "playwright-core"
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises"
+import { appendFile, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { axe, describe } from "./axe"
@@ -637,6 +637,14 @@ const FORMS: Record<string, string> = {
     <label for="exp">Expiration</label><input id="exp" autocomplete="cc-exp" placeholder="MM / YY">
     <label for="cvc">CVC</label><input id="cvc" autocomplete="cc-csc" inputmode="numeric">
     <button type="submit">Pay</button></form>`,
+  // An insurance claim's address, by its labels only, required ones starred.
+  claim: `<h1>Your details</h1><form>
+    <label for="first">*First Name</label><input id="first" name="first"><label for="last">*Last Name</label><input id="last" name="last">
+    <label for="a1">*Current Address</label><input id="a1" name="a1"><label for="a2">Current Address Continued</label><input id="a2" name="a2">
+    <label for="city">*City</label><input id="city" name="city">
+    ${sel("country", "*Country", countries)}${sel("state", "*State", states)}
+    <label for="zip">*Zip Code</label><input id="zip" name="zip">
+    <button type="button">Continue</button></form>`,
   // A shipping address that goes on in place: the form goes once it's sent.
   ship: `<h1>Shipping</h1><form id="ship">
     <label for="n">Full name</label><input id="n" autocomplete="shipping name">
@@ -1272,6 +1280,8 @@ interface Run {
   context: BrowserContext
   worker: Worker
   log: string
+  /** The fake host's control file (see fake-host.py). */
+  control: string
   dir: string
 }
 
@@ -1318,11 +1328,16 @@ interface LaunchOptions {
   oneLine?: boolean
   /** http origins the browser treats as secure contexts, which WebAuthn needs. */
   secure?: string[]
+  /** The extension can be loaded again over CDP (Extensions.loadUnpacked), as its Reload button does. */
+  reloadable?: boolean
+  /** The fake host can be asked to unlock, and turns it down with this message. */
+  unlock?: string
 }
 
 async function launch(options: LaunchOptions = {}): Promise<Run> {
   const dir = await mkdtemp(join(tmpdir(), "deadbolt-e2e-"))
   const log = join(dir, "host.log")
+  const control = join(dir, "host.control")
   if (options.host !== false) {
     await mkdir(join(dir, "NativeMessagingHosts"))
     await writeFile(
@@ -1346,7 +1361,7 @@ async function launch(options: LaunchOptions = {}): Promise<Run> {
     // *.acme.test is one site on this machine: two origins of it for the sign-in session runs; *.apple.test for Apple's sign-in frame.
     // CDP DPR emulation alone does not change ResizeObserver device pixels
     // or an extension OOPIF's DPR. Scale the renderer too, as a real display does.
-    args: [`--force-device-scale-factor=${options.scale ?? 2}`, `--disable-extensions-except=${dist}`, `--load-extension=${dist}`, "--host-resolver-rules=MAP *.acme.test 127.0.0.1, MAP *.apple.test 127.0.0.1, MAP *.schwab.test 127.0.0.1, MAP *.google.test 127.0.0.1, MAP *.stripe.test 127.0.0.1, MAP *.braintreegateway.test 127.0.0.1, MAP *.evilpay.test 127.0.0.1, MAP intranet.example 127.0.0.1", ...(options.secure ? [`--unsafely-treat-insecure-origin-as-secure=${options.secure.join(",")}`] : [])],
+    args: [`--force-device-scale-factor=${options.scale ?? 2}`, `--disable-extensions-except=${dist}`, `--load-extension=${dist}`, "--host-resolver-rules=MAP *.acme.test 127.0.0.1, MAP *.apple.test 127.0.0.1, MAP *.schwab.test 127.0.0.1, MAP *.google.test 127.0.0.1, MAP *.stripe.test 127.0.0.1, MAP *.braintreegateway.test 127.0.0.1, MAP *.evilpay.test 127.0.0.1, MAP intranet.example 127.0.0.1", ...(options.secure ? [`--unsafely-treat-insecure-origin-as-secure=${options.secure.join(",")}`] : []), ...(options.reloadable ? ["--enable-unsafe-extension-debugging"] : [])],
     ignoreDefaultArgs: [...(options.bfcache ? ["--disable-back-forward-cache"] : []), ...(options.scrollbars ? ["--hide-scrollbars"] : [])],
     ...(options.record ? { recordVideo: { dir: options.record, size: { width: 900, height: 640 } } } : {}),
     env: {
@@ -1363,6 +1378,8 @@ async function launch(options: LaunchOptions = {}): Promise<Run> {
       DEADBOLT_FAKE_KEYLOGIN: options.keyLogin ? "1" : "",
       DEADBOLT_FAKE_TOUCHID: options.touchId ?? "",
       DEADBOLT_FAKE_ONE_LINE: options.oneLine ? "1" : "",
+      DEADBOLT_FAKE_CONTROL: control,
+      DEADBOLT_FAKE_UNLOCK: options.unlock ?? "",
       ...options.realHost,
     },
   })
@@ -1371,7 +1388,14 @@ async function launch(options: LaunchOptions = {}): Promise<Run> {
   const worker = context.serviceWorkers()[0] ?? (await context.waitForEvent("serviceworker"))
   check(worker.url().startsWith(`chrome-extension://${ID}/`), `extension id is ${ID}`)
   if (options.offerToSignIn !== "default") await worker.evaluate((on) => chrome.storage.local.set({ offerToSignIn: on }), options.offerToSignIn ?? false)
-  // A probe: every content-script message the worker receives, for diagnosis.
+  await installProbe(worker)
+  const run = { context, worker, log, control, dir }
+  runs.set(context, run)
+  return run
+}
+
+/** A probe in the worker: every content-script message it receives, for diagnosis. A worker of a reloaded extension needs its own. */
+async function installProbe(worker: Worker) {
   await worker.evaluate(() => {
     const seen: string[] = []
     ;(globalThis as unknown as { __seen: string[] }).__seen = seen
@@ -1404,9 +1428,6 @@ async function launch(options: LaunchOptions = {}): Promise<Run> {
       if (m?.type === "db:menu-load" && m.token) tokens.push(m.token)
     })
   })
-  const run = { context, worker, log, dir }
-  runs.set(context, run)
-  return run
 }
 
 /** The one-time password the fake host's Acme login has. */
@@ -1626,7 +1647,7 @@ async function fillAndTotp(scheme: Scheme) {
     check((await p.locator(".top .pill").count()) === 0 && (await p.locator(".top button").count()) === 1, "unlocked, the header is the mark, the name and Settings")
     check(!((await p.locator("#app").textContent()) ?? "").includes("never copies"), "and nothing lectures about the clipboard")
     // The vault's card is there to copy from, under the logins, with no Fill: this page has no card fields.
-    check((await p.locator(".site .section-head .label").allTextContents()).join(",") === "Logins,Cards", "the vault's cards list under the logins")
+    check((await p.locator(".site .section-head .label").allTextContents()).join(",") === "Logins,Cards,Addresses", "the vault's cards and addresses list under the logins")
     check((await p.locator(".card-row .copy-pill").allTextContents()).join(",") === "Number,Expiry,CVV" && (await p.locator(".card-row .btn").count()) === 0, "each with its copies, and no Fill where the page has no card fields")
   } catch (err) {
     check(false, `fill scenario threw: ${(err as Error).message.split("\n")[0]}`)
@@ -5595,7 +5616,7 @@ async function formsFrames() {
     if (checkout) {
       await formsFound(run, page, "/forms/card-frame")
       const p = await popup(run, site, "popup-checkout-light")
-      check((await p.locator(".site .section-head .label").allTextContents()).join(",") === "Cards,Logins", "on a checkout with no login form, the popup lists cards first")
+      check((await p.locator(".site .section-head .label").allTextContents()).join(",") === "Cards,Logins,Addresses", "on a checkout with no login form, the popup lists cards first, and addresses (no fields for one) last")
       check(((await p.locator("#cards-aside").textContent()) ?? "") === "Into Stripe", "and names the provider the card would go to")
       check((await p.locator(POPUP_TITLE).allTextContents()).join(",") === "Acme,Acme admin", "the logins under them are only logins")
       check((await p.locator(".btn.primary").count()) === 1 && (await p.locator(".card-row .btn.primary").count()) === 1, "the card's Fill is the one primary button")
@@ -6221,6 +6242,115 @@ async function chooserEntry(mode: "offer" | "popup" | "narrow" | "manual") {
   } finally { await close(run) }
 }
 
+/** Tells the fake host something through its control file: a push to send, or a status to answer hello with from now on. */
+const hostControl = (run: Run, line: Record<string, unknown>) => appendFile(run.control, `${JSON.stringify(line)}\n`)
+
+/**
+ * The update a person lives through with a tab open: the extension reloads
+ * under a page (its content script orphaned), the daemon goes away and comes
+ * back locked, and the helper can't talk to the daemon that's running.
+ */
+async function lifecycle() {
+  const run = await launch({ reloadable: true, unlock: "a newer Deadbolt daemon is running (protocol 9, this is 8)" })
+  const page = await run.context.newPage()
+  const menus = () => page.frames().filter((f) => f.url().includes("/menu.html"))
+  const hosts = () => page.evaluate(() => document.querySelectorAll("[popover=manual]").length)
+  const menuText = async () => (await Promise.all(menus().map((f) => f.locator("body").innerText().catch(() => "")))).join("\n")
+  /** A click elsewhere first: a menu opens on a field only right after a click on it. */
+  const openOn = async (selector: string, what: string, has: string) => {
+    await page.click("h1")
+    await page.click(selector)
+    return until(what, async () => {
+      const f = menus().at(-1)
+      return f && (await f.locator(has).count().catch(() => 0)) > 0 ? f : null
+    }, 15_000)
+  }
+  try {
+    await page.goto(`${site}/forms/claim`)
+    const first = await formsMenu(run, page, "#first", "/forms/claim")
+    check(!!first && (await first.locator("button.row", { hasText: "Home" }).count()) === 1, "a claim form's First Name lists the saved addresses")
+
+    // The extension reloads (an update, or off and on) with the tab open and its menu up.
+    const old = run.worker
+    // Loaded again over CDP, as the Reload button on chrome://extensions does it:
+    // chrome.runtime.reload() leaves an extension loaded from the command line off in headless Chromium.
+    const cdp = await run.context.browser()!.newBrowserCDPSession()
+    await (cdp.send as unknown as (method: string, params: unknown) => Promise<unknown>)("Extensions.loadUnpacked", { path: dist })
+    const fresh = await until("the reloaded extension's worker", async () => {
+      const worker = run.context.serviceWorkers().filter((w) => w !== old && w.url().startsWith(`chrome-extension://${ID}/`)).at(-1)
+      return worker && (await worker.evaluate(() => true).catch(() => false)) ? worker : null
+    }, 20_000)
+    if (!fresh) return
+    run.worker = fresh
+    await installProbe(fresh)
+    check(!!(await until("the orphan's menu goes", async () => menus().length === 0 && (await hosts()) === 0)), "the script the reload cut off takes its menu off the page")
+    // No reload of the tab: the new build's script is injected, and the field has its menu again.
+    const again = await openOn("#last", "the menu reopens with no tab reload", "button.row")
+    check(!!again, "after the extension reloads, a field in the open tab gets its menu with no tab reload")
+    if (again) {
+      await settled(again)
+      check(menus().length === 1 && (await hosts()) === 1, `exactly one menu, from one script (${menus().length} menus, ${await hosts()} hosts)`)
+    }
+
+    // The popup lists the addresses and fills, with the page's own menu still up (no Escape first).
+    const p = await popup(run, site)
+    check((await p.locator(".tab-bar").count()) === 0, "the popup reaches the tab: no Refresh tab bar")
+    const home = p.locator(".identity-row").filter({ hasText: "Home" })
+    const fill = home.getByRole("button", { name: "Fill Home", exact: true })
+    check((await fill.count()) === 1, "the popup lists Addresses with Fill on an address form")
+    if (await fill.count()) {
+      await page.bringToFront()
+      await fill.evaluate((el) => (el as HTMLButtonElement).click())
+      await until("the popup's Fill lands", async () => (await page.inputValue("#zip")) === "11201")
+      const got = (await values(page, ["first", "last", "a1", "a2", "city", "country", "state", "zip"])).join("|")
+      check(got === "Alex|Mercer|123 Main St|Apt 4|Brooklyn|US|NY|11201", `the popup's Fill fills the claim form (${got})`)
+    }
+    await p.close()
+
+    // The daemon stops (quit, or restarting for an update): nothing is locked, so nothing offers to unlock.
+    await hostControl(run, { push: { type: "changed", change: "stopped" } })
+    const stopped = await until("the popup says Deadbolt isn't running", async () => {
+      const q = await popup(run, site)
+      const text = (await q.locator("#app").innerText().catch(() => "")) ?? ""
+      await q.close()
+      return text.includes("Deadbolt isn't running") ? text : null
+    }, 15_000)
+    check(!!stopped && !/unlock/i.test(stopped), "a stopped daemon is said as that in the popup, with no Unlock")
+    await page.click("h1")
+    await page.click("#city")
+    await Bun.sleep(1500)
+    check(!/Unlock Deadbolt/.test(await menuText()), "and no menu on a field offers to unlock it")
+
+    // A daemon runs again, locked, and it's one this helper can't talk to: the unlock says exactly that.
+    await hostControl(run, { status: "locked" })
+    await hostControl(run, { push: { type: "changed", change: "started" } })
+    await until("the popup says Deadbolt is locked", async () => {
+      const q = await popup(run, site)
+      const text = (await q.locator("#app").innerText().catch(() => "")) ?? ""
+      await q.close()
+      return text.includes("Unlock Deadbolt")
+    }, 15_000)
+    const locked = await openOn("#first", "the locked menu offers to unlock", "button.row")
+    check(!!locked && /Unlock Deadbolt/.test((await locked.locator("button.row").first().innerText()) ?? ""), "locked, the menu offers Unlock Deadbolt")
+    if (locked) {
+      await settled(locked)
+      await locked.locator("button.row").first().click()
+      const said = await until("the menu says why", async () => {
+        const text = await footText(locked)
+        return /newer Deadbolt/.test(text) ? text : null
+      })
+      check(said === "A newer Deadbolt is running than this browser helper. Update Deadbolt, then try again.", `a failed unlock says why, not "pick again" (${said ?? (await footText(locked))})`)
+      await Bun.sleep(1500)
+      check(menus().length === 1 && /newer Deadbolt/.test(await footText(locked)), "and the menu stays up to be read while the status settles")
+      check((await hostLog(run)).filter((r) => r.type === "unlock-prompt").length === 1, "one unlock was asked of the host")
+    }
+  } catch (err) {
+    check(false, `lifecycle threw: ${(err as Error).message.split("\n")[0]}`)
+    await diagnose(run, page, "lifecycle")
+  } finally {
+    await close(run)
+  }
+}
 const scenarios: Record<string, (scheme: Scheme) => Promise<void>> = { fillAndTotp, savePrompt, savedInPage, generator, signInWith, locked, notInstalled, formsSurface, a11y, a11yStates }
 const once: Record<string, () => Promise<void>> = {
   chooserSignIn: () => chooserEntry("offer"),
@@ -6271,6 +6401,7 @@ const once: Record<string, () => Promise<void>> = {
   formsFrames,
   formsTouchId,
   learnAndNever,
+  lifecycle,
 }
 const gauntletRun = gauntletScenarios<Run>({ site, port: server.port!, launch, close, check, settled, hostLog, isCode, diagnose, popup, video })
 Object.assign(once, gauntletRun.scenarios)
@@ -6290,7 +6421,7 @@ const cost: Record<string, number> = {
   coldSave: 8, backForward: 7, narrowing: 6, googleAccount: 8, midFill: 6, coveredPill: 5, viewportResize: 15, locked: 2, notInstalled: 1,
   formsSurface: 50, formsShapes: 50, formsFrames: 28, formsTouchId: 9, learnAndNever: 35, a11y: 18, a11yStates: 4,
   menuReveal: 2, menuScale: 115, menuPosition: 169, menuPositionDpr: 247,
-  pageZoom: 11,
+  pageZoom: 11, lifecycle: 25,
   pageDismiss: 6,
   escInDialog: 6,
   ...gauntletRun.cost,

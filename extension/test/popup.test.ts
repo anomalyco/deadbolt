@@ -193,14 +193,17 @@ describe("cards and addresses", () => {
   const forms = (over: Partial<PopupForms> = {}): PopupForms => ({ cards: CARDS, identities: IDENTITIES, canVerify: true, ...over })
   const heads = () => texts(".site .section-head .label")
 
-  test("cards list under the logins on any page, to copy from; addresses only where the page has fields for one", async () => {
+  test("cards and addresses list under the logins on any page; each gets Fill only where the page has fields for it", async () => {
     answers = { "db:popup-record": { state: "off" } }
     reply = loaded({ site: "example.com", accounts: ACCOUNTS, forms: forms() })
     await push()
-    expect(heads()).toEqual(["Logins", "Cards"])
+    expect(heads()).toEqual(["Logins", "Cards", "Addresses"])
+    // What the vault has is always there to see; with no address form, no Fill for it.
+    expect(texts(".identity-row .form-sub")).toEqual(["Alex Mercer · 123 Main St, Brooklyn"])
+    expect(root.querySelector(".identity-row .btn")).toBeNull()
     // A login's classes stay a login's.
     expect(texts(".account-title")).toEqual(ACCOUNTS.map((a) => a.title))
-    expect(texts(".form-title")).toEqual(["Visa •••• 4242"])
+    expect(texts(".form-title")).toEqual(["Visa •••• 4242", "Home"])
     expect(texts(".card-row .form-sub")).toEqual(["08/28"])
     expect(texts(".copy-pill")).toEqual(["Number", "Expiry", "CVV"])
     // The card has no security code: nothing to copy there.
@@ -219,6 +222,11 @@ describe("cards and addresses", () => {
     expect(document.getElementById("cards-aside")?.textContent).toBe("Into Stripe")
     expect(texts(".identity-row .form-sub")).toEqual(["Alex Mercer · 123 Main St, Brooklyn"])
     expect([...root.querySelectorAll(".btn.primary")].map((b) => b.getAttribute("aria-label"))).toEqual(["Fill Visa •••• 4242"])
+    // A card-only checkout: the addresses it has no fields for go under the logins.
+    reply = loaded({ site: "example.com", accounts: ACCOUNTS, forms: forms({ cardFill: {} }) })
+    await push()
+    expect(heads()).toEqual(["Cards", "Logins", "Addresses"])
+    expect(root.querySelector(".identity-row .btn")).toBeNull()
     // With a login form showing too, the logins keep their place.
     reply = loaded({ site: "example.com", accounts: ACCOUNTS, forms: forms({ cardFill: {}, identityFill: true, loginForm: true }) })
     await push()
@@ -230,12 +238,12 @@ describe("cards and addresses", () => {
   test("a guest checkout shows its cards at once, with no box about logins", async () => {
     reply = loaded({ site: "shop.example", accounts: [], forms: forms({ cardFill: {} }) })
     await push()
-    expect(heads()).toEqual(["Cards"])
+    expect(heads()).toEqual(["Cards", "Addresses"])
     expect(root.querySelector(".empty")).toBeNull()
     // Without a checkout, a site with no logins still says so, above the cards.
     reply = loaded({ site: "shop.example", accounts: [], forms: forms() })
     await push()
-    expect(heads()).toEqual(["Logins", "Cards"])
+    expect(heads()).toEqual(["Logins", "Cards", "Addresses"])
     expect(root.querySelector(".empty")?.textContent).toContain("No logins saved for shop.example")
   })
 
@@ -310,4 +318,53 @@ test("a passwordless provider row offers Sign in through its dedicated message",
   expect(!!signIn).toBe(true)
   await click(signIn)
   expect(fake.sent.some((m) => (m as { type: string }).type === "db:popup-signin")).toBe(true)
+})
+
+describe("a tab or a daemon the popup can't reach", () => {
+  const forms = (over: Partial<PopupForms> = {}): PopupForms => ({ cards: CARDS, identities: IDENTITIES, canVerify: true, ...over })
+
+  test("Deadbolt not running is said as that, with one button, and nothing to unlock", async () => {
+    answers = { "db:popup-record": { state: "off" } }
+    reply = loaded({ status: { state: "stopped" } })
+    await push()
+    expect(root.querySelector(".state")?.textContent).toContain("Deadbolt isn't running")
+    expect(root.textContent).not.toMatch(/unlock/i)
+    expect(texts(".state .btn")).toEqual(["Open Deadbolt"])
+    expect(openLink()).toBeNull()
+    expect(root.textContent).toContain("Not running")
+  })
+
+  test("a page with an address form and no address saved says so, with the way to add one", async () => {
+    reply = loaded({ site: "claims.example", accounts: [], forms: forms({ identities: [], identityFill: true }) })
+    await push()
+    expect(texts(".site .section-head .label")).toContain("Addresses")
+    expect(root.querySelector(".empty-row")?.textContent).toContain("No addresses saved yet.")
+    expect(root.querySelector(".identity-row")).toBeNull()
+    await click(root.querySelector(".empty-row .link"))
+    expect(sentOf("db:open-app").length).toBeGreaterThan(0)
+    // No address form and none saved: nothing about addresses at all.
+    reply = loaded({ site: "claims.example", accounts: [], forms: forms({ identities: [] }) })
+    await push()
+    expect(texts(".site .section-head .label")).not.toContain("Addresses")
+    expect(root.querySelector(".empty-row")).toBeNull()
+  })
+
+  test("a tab with no content script offers to refresh it, and does", async () => {
+    reply = loaded({ site: "claims.example", accounts: ACCOUNTS })
+    await push()
+    expect(root.querySelector(".tab-bar")).toBeNull()
+    reply = loaded({ site: "claims.example", accounts: ACCOUNTS, unreachable: true })
+    await push()
+    expect(root.querySelector(".tab-bar .tab-text")?.textContent).toBe("Refresh this tab so Deadbolt can fill here.")
+    const close = window.close
+    let closed = 0
+    window.close = () => void closed++
+    try {
+      await click(root.querySelector(".tab-bar .btn"))
+    } finally {
+      window.close = close
+    }
+    expect(fake.reloadedTabs).toEqual([1])
+    expect(closed).toBe(1)
+  })
 })

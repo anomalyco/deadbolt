@@ -256,6 +256,16 @@ values) on `login`'s `autofill-recipe` field.
 ### `changed` (pushed) and `error`
 
 - `changed`: `{ "type": "changed", "change": "locked" | "unlocked" | "items" | "stopped" | "started", "touchIdReady"?: true }`.
+  `stopped` is not `locked`: the extension shows "Deadbolt isn't running"
+  and offers no unlock until `started`, on which it asks `hello` again.
+  `started` is also sent once for each daemon found that this host can't
+  talk to (another protocol or build; `hello` then answers `unavailable`
+  and says which), and when the registered extension's version changes,
+  with or without a daemon running.
+- A host whose own binary was replaced (`deadbolt update`) exits with status
+  0 once no daemon is being watched and no request or passkey ceremony is
+  under way, with the browser's pipe still open: the extension reconnects,
+  and the browser starts the new binary.
 - `error`: `{ "id": …, "type": "error", "code": …, "message": "…" }` where
   `code` is one of `locked`, `not_found`, `domain_mismatch`, `bad_request`,
   `rate_limited`, `weak`, `wrong_passphrase`, `cancelled`, `exists`,

@@ -68,7 +68,7 @@ export class UniversalSignIn {
       this.lockedSkipped.clear()
       if (status.state !== "ready") {
         for (const [token, o] of this.offers) {
-          if (o.locked && (status.state === "locked" || this.unlocker.waiting(token))) continue
+          if (o.locked && (status.state === "locked" || this.unlocker.waiting(token) || this.unlocker.told(token))) continue
           if (!o.picked && !o.cancelled) {
             this.offered.delete(o.tabId)
             if (o.locked) this.lockedShown.delete(siteOf(new URL(o.origin).hostname)!)

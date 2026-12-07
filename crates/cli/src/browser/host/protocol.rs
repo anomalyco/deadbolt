@@ -1,6 +1,8 @@
 //! Native messaging host framing, rate limiting, and validation. The
 //! messages themselves are [`deadbolt_proto::browser`]'s.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
@@ -63,6 +65,31 @@ impl Bucket {
         }
         self.tokens -= 1;
         true
+    }
+}
+
+/// The requests and passkey ceremonies a connection has under way, counted
+/// so the host never exits from under one (see `watch`).
+#[derive(Clone, Default)]
+pub(crate) struct InFlight(Arc<AtomicUsize>);
+
+impl InFlight {
+    /// One more under way, until the guard drops (an aborted task's too).
+    pub(crate) fn enter(&self) -> Entered {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Entered(self.0.clone())
+    }
+
+    pub(crate) fn idle(&self) -> bool {
+        self.0.load(Ordering::SeqCst) == 0
+    }
+}
+
+pub(crate) struct Entered(Arc<AtomicUsize>);
+
+impl Drop for Entered {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
     }
 }
 

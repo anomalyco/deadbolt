@@ -302,8 +302,9 @@ describe("Host", () => {
     ports[0].push({ type: "changed", change: "locked" })
     expect(host.status.state).toBe("locked")
 
+    // A daemon that went away isn't a locked vault: nothing offers to unlock it.
     ports[0].push({ type: "changed", change: "stopped" })
-    expect(host.status).toEqual({ state: "locked", detail: "Deadbolt isn't running" })
+    expect(host.status).toEqual({ state: "stopped" })
     // Stopped must not send hello: hello would start the daemon again.
     expect(ports[0].sent).toHaveLength(1)
 

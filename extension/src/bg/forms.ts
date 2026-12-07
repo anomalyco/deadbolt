@@ -122,6 +122,8 @@ export class Forms {
       if (status.state !== "ready") {
         for (const [token, t] of this.tokens) {
           if (status.state === "locked" && this.unlocker.pending?.token === token) continue
+          // One just told why its unlock failed stays to be read (it has no rows to pick).
+          if (this.unlocker.told(token)) continue
           this.tokens.delete(token)
           void sendToFrame(t.owner, { type: "db:close-menu", token })
           void this.menuGone(t)
@@ -411,15 +413,18 @@ export class Forms {
   /**
    * The cards and identities the toolbar popup lists for the tab, and what of
    * them its page shows fields for. Listed for the top page's origin, as its
-   * logins are. Cards list on any page that can be filled, fields or not:
-   * their copy is for the pages whose fields Deadbolt can't write. Nothing
-   * when the vault has none, or can't fill forms.
+   * logins are. Cards and addresses list on any page that can be filled,
+   * fields or not (a card's copy is for the pages whose fields Deadbolt
+   * can't write). Nothing when the vault has none and the page has no
+   * address form, or it can't fill forms.
    */
   async popupState(tabId: number, origin: string, loginForm: boolean): Promise<PopupForms | undefined> {
     if (!this.host.capabilities.includes("forms")) return undefined
     const reply = await this.list(origin).catch(() => null)
-    if (!reply || (!reply.cards.length && !reply.identities.length)) return undefined
     const reports = this.reported(tabId)
+    // An address form with no address saved is said too (the popup's way to add one).
+    const identityFill = reports.some((r) => !r.provider && r.kinds.includes("identity"))
+    if (!reply || (!reply.cards.length && !reply.identities.length && !identityFill)) return undefined
     const cards = reports.filter((r) => r.kinds.includes("card"))
     // A provider's frame is where a fill goes first (see fillFromPopup): say so.
     const into = cards.find((r) => r.provider)?.provider
@@ -428,7 +433,7 @@ export class Forms {
       identities: reply.identities,
       canVerify: reply.canVerify,
       ...(cards.length ? { cardFill: into ? { into } : {} } : {}),
-      ...(reports.some((r) => !r.provider && r.kinds.includes("identity")) ? { identityFill: true } : {}),
+      ...(identityFill ? { identityFill: true } : {}),
       ...(loginForm ? { loginForm: true } : {}),
     }
   }
