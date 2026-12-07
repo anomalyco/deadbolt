@@ -69,6 +69,7 @@ struct VaultSettingsView: View {
         .task { await load() }
         .sheet(isPresented: $editingRemote) {
             RemoteSheet(vaultId: vaultId, existing: remote) { saved in remote = saved }
+                .trackedSheet()
         }
     }
 

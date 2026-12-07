@@ -96,6 +96,8 @@ final class PairingTests: XCTestCase {
         }
         let oversized = "dbjoin1:" + String(repeating: "A", count: PairingLink.maxLength)
         XCTAssertNil(PairingLink.normalize(oversized))
+        let padded = "dbjoin1:AAAA" + String(repeating: " ", count: PairingLink.maxLength)
+        XCTAssertNil(PairingLink.normalize(padded), "oversized input is refused before trimming")
         XCTAssertEqual(PairingLink.normalize("  \(invite)\n"), invite, "a pasted code keeps working with stray whitespace")
         XCTAssertNil(PairingLink.normalize("not a code"))
     }
@@ -103,6 +105,7 @@ final class PairingTests: XCTestCase {
     func testTransportIsReadForTheLocalNetworkHint() {
         XCTAssertEqual(PairingLink.isLocalNetwork(Self.invite(mode: "lan-http")), true)
         XCTAssertEqual(PairingLink.isLocalNetwork(Self.invite(mode: "remote")), false)
+        XCTAssertNil(PairingLink.isLocalNetwork(Self.invite(mode: "carrier-pigeon")), "an unknown transport isn't guessed")
         XCTAssertNil(PairingLink.isLocalNetwork("dbjoin1:AAAA"))
         XCTAssertNil(PairingLink.isLocalNetwork("https://example.com"))
     }
@@ -133,6 +136,59 @@ final class PairingTests: XCTestCase {
         model.handleIncomingURL(try XCTUnwrap(URL(string: "dbjoin1:a.b")))
         XCTAssertNil(model.pairingLink, "an invalid link replaces and drops the waiting one")
         XCTAssertNotNil(model.alert)
+
+        model.handleIncomingURL(try XCTUnwrap(URL(string: invite)))
+        XCTAssertNil(model.alert, "a valid link clears the alert so its sheet can show")
+        let first = try XCTUnwrap(model.pairingLink)
+        model.endPairing(UUID())
+        XCTAssertEqual(model.pairingLink, first, "ending another link leaves this one")
+        model.endPairing(first.id)
+        XCTAssertNil(model.pairingLink)
+    }
+
+    @MainActor
+    func testLinksAreIgnoredWhileAJoinIsInFlight() throws {
+        let model = AppModel(dataDir: dir)
+        let invite = Self.invite(mode: "lan-http")
+        model.handleIncomingURL(try XCTUnwrap(URL(string: invite)))
+        let joining = try XCTUnwrap(model.pairingLink)
+        model.isJoining = true
+
+        model.handleIncomingURL(try XCTUnwrap(URL(string: Self.invite(mode: "remote"))))
+        XCTAssertEqual(model.pairingLink, joining, "a second link never replaces the join in flight")
+        model.handleIncomingURL(try XCTUnwrap(URL(string: "dbjoin1:a.b")))
+        XCTAssertEqual(model.pairingLink, joining, "nor does a malformed one dismiss it")
+        XCTAssertNil(model.alert)
+
+        model.lock()
+        XCTAssertFalse(model.isJoining, "locking ends the join")
+        XCTAssertNil(model.pairingLink)
+    }
+
+    func testPairingSheetWaitsForOtherSheetsAndAlerts() {
+        let a = PairingLink(payload: "dbjoin1:AAAA"), b = PairingLink(payload: "dbjoin1:BBBB")
+        func present(_ link: PairingLink?, shown: PairingLink? = nil, unlocked: Bool = true, alert: Bool = false, sheets: Int = 0) -> PairingLink? {
+            AppModel.pairingToPresent(link: link, shown: shown, unlocked: unlocked, alert: alert, openSheets: sheets)
+        }
+        XCTAssertEqual(present(a), a)
+        XCTAssertNil(present(nil))
+        XCTAssertNil(present(a, unlocked: false), "locked or not set up: wait")
+        XCTAssertNil(present(a, alert: true), "an alert on screen: wait")
+        XCTAssertNil(present(a, sheets: 1), "another sheet on screen: wait")
+        XCTAssertEqual(present(a, shown: a, alert: true, sheets: 2), a, "the shown sheet stays put")
+        XCTAssertNil(present(b, shown: a, sheets: 1), "a new link first closes the old sheet")
+        XCTAssertEqual(present(b), b, "then shows once it has closed")
+    }
+
+    func testCountdownStopsRedrawingOnceExpired() {
+        let start = Date(timeIntervalSince1970: 1_000)
+        func entries(end: TimeInterval, tick: TimeInterval = 1) -> [TimeInterval] {
+            Array(CountdownSchedule(end: Date(timeIntervalSince1970: end), tick: tick).entries(from: start, mode: .normal))
+                .map(\.timeIntervalSince1970)
+        }
+        XCTAssertEqual(entries(end: 1_003), [1_000, 1_001, 1_002, 1_003])
+        XCTAssertEqual(entries(end: 1_002.5), [1_000, 1_000.5, 1_001.5, 1_002.5], "ticks land on whole seconds before expiry")
+        XCTAssertEqual(entries(end: 990), [1_000], "already expired: one frame, then nothing")
     }
 
     @MainActor
@@ -183,7 +239,10 @@ final class PairingTests: XCTestCase {
         XCTAssertTrue(remoteTimeout.retryable)
         XCTAssertFalse(remoteTimeout.localNetworkHint, "a Remote invite never blames the Wi-Fi")
 
-        for refused in [MobileError.InvalidInput(message: "malformed pairing QR payload"), .Expired(message: "invite expired"), .Conflict(message: "already joined")] {
+        for refused in [
+            MobileError.InvalidInput(message: "malformed pairing QR payload"), .Expired(message: "invite expired"),
+            .Conflict(message: "already joined"), .Forbidden(message: "the Mac declined"),
+        ] {
             let issue = PairingIssue(refused, localNetwork: true)
             XCTAssertFalse(issue.retryable, "\(refused)")
             XCTAssertFalse(issue.localNetworkHint, "\(refused)")

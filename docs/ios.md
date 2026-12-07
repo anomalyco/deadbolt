@@ -75,8 +75,15 @@ App Group `group.anomaly.deadbolt.ios`, Keychain group
   triggers iOS's Local Network prompt and often fails while it's up. The
   pairing screen shows the OS cause inline (`No route to host`, a timeout),
   the same-Wi-Fi and Local Network hint, **Open Settings**, and **Retry**,
-  which reuses the invite still in memory, so allowing access never needs a
-  second scan.
+  which reuses the invite still in memory. Allowing the Local Network prompt
+  inside the app only makes it inactive, so Retry works in place without a
+  second scan. **Open Settings** sends the app to the background, which
+  locks it and forgets the invite as usual: unlock and scan again after.
+- **While a join runs** (up to 90 seconds while the Mac asks to add the
+  iPhone), Back, swipe-to-dismiss and new `dbjoin1:` links are ignored. A
+  refusal (declined, expired, already joined) drops the invite and offers a
+  new scan. A link that arrives while another sheet is open closes that sheet
+  first (an approval being decided finishes first), then shows the check.
 - **Create a vault.** The 24-word recovery kit is shown once, with an "I've
   stored these" confirmation. It has no copy button and can't be selected:
   the recovery root goes on paper, never on the clipboard.

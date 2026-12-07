@@ -4,9 +4,10 @@ import SwiftUI
 /// nothing; only after the user matches the safety code with their Mac and
 /// picks vaults does `acceptQrInvite` add this iPhone to them.
 struct PairingView: View {
-    /// Opened for a `dbjoin1:` link: takes the waiting invite from the model
-    /// and checks it at once, with a Cancel button for the sheet.
-    var fromLink = false
+    /// Opened for a `dbjoin1:` link (the root's pairing sheet): takes the
+    /// waiting invite from the model and checks it at once, with a Cancel
+    /// button for the sheet.
+    var linkId: UUID?
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     /// The last invite scanned, pasted or linked, in memory only, so Retry
@@ -17,6 +18,11 @@ struct PairingView: View {
     @State private var sheet: Sheet?
     @State private var busy = Busy.idle
     @State private var issue: PairingIssue?
+    /// The running inspect or join, cancelled when the screen goes away.
+    @State private var task: Task<Void, Never>?
+    /// Bumped by every inspect, join and reset, so a stale result never
+    /// lands on a newer invite.
+    @State private var attempt = 0
 
     /// One sheet slot: scanning hands off to pasting without two sheets racing.
     enum Sheet: String, Identifiable {
@@ -46,16 +52,23 @@ struct PairingView: View {
         .navigationTitle("Pair with Mac")
         .navigationBarTitleDisplayMode(.inline)
         .interactiveDismissDisabled(busy == .joining)
+        .navigationBarBackButtonHidden(busy == .joining)
         .toolbar {
-            if fromLink {
+            if linkId != nil {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { close() }.disabled(busy == .joining)
                 }
             }
         }
-        .task {
-            guard fromLink, let linked = model.takePairingPayload() else { return }
-            inspect(linked)
+        .task(id: linkId) {
+            guard linkId != nil else { return }
+            task?.cancel()
+            reset()
+            if let linked = model.takePairingPayload() { inspect(linked) }
+        }
+        .onDisappear {
+            task?.cancel()
+            reset()
         }
         .sheet(item: $sheet) { sheet in
             switch sheet {
@@ -66,11 +79,13 @@ struct PairingView: View {
                 } onPaste: {
                     self.sheet = .paste
                 }
+                .trackedSheet()
             case .paste:
                 PasteInviteSheet { pasted in
                     self.sheet = nil
                     inspect(pasted)
                 }
+                .trackedSheet()
             }
         }
     }
@@ -140,7 +155,7 @@ struct PairingView: View {
                 }
                 .buttonStyle(SecondaryButtonStyle())
             }
-            Button("Scan another code") { scanAnother() }
+            Button("Scan another code") { scanAnother(openScanner: true) }
                 .buttonStyle(SecondaryButtonStyle())
         }
     }
@@ -151,7 +166,8 @@ struct PairingView: View {
     /// opened already expired can't be joined either.
     private func confirm(_ preview: MobilePairPreview, payload: String) -> some View {
         ExpiryCountdown(expires: preview.expiresUnix) { left in
-            confirm(preview, payload: payload, secondsLeft: Int(left))
+            // Rounded up: Join stays until the invite has really expired.
+            confirm(preview, payload: payload, secondsLeft: Int(left.rounded(.up)))
         }
     }
 
@@ -181,6 +197,7 @@ struct PairingView: View {
                 .font(.footnote.monospacedDigit())
                 .foregroundStyle(left > 30 ? Color.secondary : Theme.warning)
         }
+        .padding(.horizontal, 16)
         .frame(maxWidth: .infinity)
         .padding(.vertical, 24)
         .cardSurface()
@@ -315,11 +332,14 @@ struct PairingView: View {
                     .opacity(joining ? 0 : 1)
                 if joining { ProgressView() }
             }
+            .padding(.horizontal, 16)
         }
         .buttonStyle(PrimaryButtonStyle())
         .disabled(selection.selectedIds.isEmpty)
         .allowsHitTesting(!joining)
         .accessibilityLabel(joining ? "Joining" : selection.joinTitle)
+        .accessibilityRemoveTraits(joining ? .isButton : [])
+        .accessibilityAddTraits(joining ? .updatesFrequently : [])
     }
 
     private var cancelButton: some View {
@@ -344,16 +364,18 @@ struct PairingView: View {
         payload = normalized
         issue = nil
         busy = .checking
-        Task {
-            defer { busy = .idle }
+        attempt += 1
+        let mine = attempt
+        task = Task {
+            defer { if attempt == mine { busy = .idle } }
             do {
                 let checked = try await model.run { try $0.inspectQrInvite(qrPayload: normalized, nowUnix: 0) }
-                guard payload == normalized else { return }
+                guard attempt == mine, !Task.isCancelled else { return }
                 preview = checked
                 selection = VaultSelection(checked.vaults)
             } catch MobileError.Locked {
             } catch {
-                guard payload == normalized else { return }
+                guard attempt == mine, !Task.isCancelled else { return }
                 let failure = PairingIssue(error, localNetwork: PairingLink.isLocalNetwork(normalized))
                 issue = failure
                 // A code Rust refused stays refused: forget it.
@@ -365,20 +387,41 @@ struct PairingView: View {
     private func accept(_ payload: String) {
         let ids = selection.selectedIds
         guard !ids.isEmpty, busy == .idle else { return }
+        // The transport Rust verified, not a second decode of the payload.
+        let localNetwork = preview.map { $0.transport == "Local Wi-Fi" }
         busy = .joining
+        model.isJoining = true
         issue = nil
-        Task {
-            defer { busy = .idle }
+        attempt += 1
+        let mine = attempt
+        task = Task {
+            defer {
+                if attempt == mine {
+                    busy = .idle
+                    model.isJoining = false
+                }
+            }
             do {
                 let joined = try await model.run {
                     try $0.acceptQrInvite(qrPayload: payload, selectedVaultIds: ids, nowUnix: 0)
                 }
-                close()
+                // List the new vaults before leaving, so nothing swaps under the sheet.
                 await model.vaultsAdded(joined)
                 model.show(PairingSummary.added(joined))
+                close()
             } catch MobileError.Locked {
+                reset()
             } catch {
-                issue = PairingIssue(error, localNetwork: PairingLink.isLocalNetwork(payload))
+                guard attempt == mine else { return }
+                let failure = PairingIssue(error, localNetwork: localNetwork)
+                if !failure.retryable {
+                    // Refused for good (declined, conflict, expired): drop the
+                    // invite and its key, and offer a new scan instead of Join.
+                    self.payload = nil
+                    preview = nil
+                    selection = VaultSelection()
+                }
+                issue = failure
             }
         }
     }
@@ -389,17 +432,22 @@ struct PairingView: View {
         if openScanner { sheet = .scan }
     }
 
+    /// Forgets the invite and its key, and orphans any running work.
     private func reset() {
+        attempt += 1
         payload = nil
         preview = nil
         selection = VaultSelection()
         issue = nil
+        busy = .idle
+        model.isJoining = false
     }
 
     /// Cancel, Done or joined: forget the invite and leave.
     private func close() {
+        let link = linkId
         reset()
-        if fromLink { model.endPairing() }
+        if let link { model.endPairing(link) }
         dismiss()
     }
 }

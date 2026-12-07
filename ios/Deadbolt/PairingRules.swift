@@ -12,9 +12,9 @@ struct PairingLink: Identifiable, Equatable, Sendable {
     }
 
     static let scheme = "dbjoin1"
-    /// Far above any QR code's capacity (2,953 bytes at most), far below
-    /// anything that could hurt to hold or hand to Rust.
-    static let maxLength = 8_192
+    /// Rust's `MAX_QR_PAYLOAD_BYTES`: far above any QR code's capacity
+    /// (2,953 bytes at most), far below anything that could hurt to hold.
+    static let maxLength = 8 * 1024
 
     /// The `dbjoin1:` payload in a link, or nil for any other scheme or a
     /// malformed body. Never logs or stores the link: it carries the
@@ -26,9 +26,11 @@ struct PairingLink: Identifiable, Equatable, Sendable {
 
     /// A scanned, pasted or linked invite as Rust expects it: `dbjoin1:`
     /// (lowercase) and a non-empty base64url body, nothing else.
+    /// Oversized input is refused before anything is copied.
     static func normalize(_ raw: String) -> String? {
+        guard raw.utf8.count <= maxLength else { return nil }
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.utf8.count <= maxLength, let colon = trimmed.firstIndex(of: ":"),
+        guard let colon = trimmed.firstIndex(of: ":"),
               trimmed[..<colon].lowercased() == scheme
         else { return nil }
         let body = trimmed[trimmed.index(after: colon)...]
@@ -43,17 +45,23 @@ struct PairingLink: Identifiable, Equatable, Sendable {
         }
     }
 
-    /// Whether the invite says to fetch over the local network (`lan-http`),
-    /// read without Rust so a failed fetch can still say why. Nil when the
-    /// payload doesn't decode; Rust stays the judge of everything else.
+    /// Whether the invite says to fetch over the local network (`lan-http`)
+    /// or a remote store (`remote`), read without Rust so a failed fetch can
+    /// still say why. Nil when the payload doesn't decode or names another
+    /// transport; Rust stays the judge of everything else. The decoded bytes
+    /// hold the invite's key, so they're wiped before returning.
     static func isLocalNetwork(_ payload: String) -> Bool? {
         guard let body = normalize(payload)?.dropFirst(scheme.count + 1) else { return nil }
         var base64 = body.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
         base64 += String(repeating: "=", count: (4 - base64.count % 4) % 4)
-        guard let data = Data(base64Encoded: base64),
-              let wire = try? JSONDecoder().decode(Wire.self, from: data)
-        else { return nil }
-        return wire.t.mode == "lan-http"
+        guard var data = Data(base64Encoded: base64) else { return nil }
+        defer { data.resetBytes(in: 0..<data.count) }
+        guard let wire = try? JSONDecoder().decode(Wire.self, from: data) else { return nil }
+        switch wire.t.mode {
+        case "lan-http": return true
+        case "remote": return false
+        default: return nil
+        }
     }
 
     private struct Wire: Decodable {

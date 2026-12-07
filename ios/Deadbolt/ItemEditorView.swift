@@ -86,6 +86,7 @@ struct ItemEditorView: View {
             GeneratorSheet(site: values["url"]) { generated in
                 values[target.id] = generated
             }
+            .trackedSheet()
         }
     }
 
