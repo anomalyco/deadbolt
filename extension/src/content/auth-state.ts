@@ -2,6 +2,7 @@
 // data. Only boolean evidence and an opaque action handle go back to the
 // background. No cookies are inspected.
 import { authState, type AuthReport, type AuthSignals } from "../auth-state"
+import { IDENTIFIER_ROLES } from "../messages"
 import { isChooserPage, isSignInPage, provider as providerOf, providerForPage } from "../signin"
 import { controlText, isVisible, LOGIN_URL, providerForControl } from "./detect"
 import { chooserHit, findAccountTile, findAnotherAccountControl, hasChooserTile } from "./chooser"
@@ -13,6 +14,8 @@ import type { PageState } from "./inline"
 const ENTRY = /^(sign\s?in|log\s?in|login)(?:\s+to\s+.{1,60})?$/i
 export const SIGN_OUT = /^(sign\s?out|log\s?out|logout|signout|sign off|log off|se déconnecter|déconnexion|abmelden|ausloggen|cerrar sesión)\b/i
 const ACCOUNT = /^(my account|your account|account menu|profile menu|user menu|avatar)$/i
+/** Of those, the labels a site's own navigation wears signed out too (a bank's header menu). */
+const ACCOUNT_NAV = /^(my|your) account$/i
 /** How long a page's scan answers repeat checks while its URL and form stay put. */
 const REPORT_MS = 2000
 const actions = new Map<string, { element?: HTMLElement; chooser?: string; form: number; url: string; at: number }>()
@@ -45,13 +48,19 @@ function scan(state: PageState): { signals: AuthSignals; entry?: HTMLElement; ch
   const deadline = performance.now() + 25
   const controls = deepQueryAll("a, button, [role=button], [role=menuitem], [aria-label], img[alt]", openRoots())
   let entry: HTMLElement | undefined
+  /** An account control that only a signed-in app shell shows (a profile or user menu, an avatar). */
+  let shellMenu = false
   /** A visible "Continue with <known provider>" button: an entry, though not one the opaque go action clicks. */
   let providerEntry = false
   /** Which known providers' buttons show (the corner offer lists their saved accounts, see bg/universal.ts). */
   const providers = new Set<string>()
   for (const el of controls.slice(0, 800)) {
     if (performance.now() > deadline) { signals.uncertain = true; break }
-    if (!signals.accountMenu && ACCOUNT.test(controlText(el).trim()) && shown(el)) signals.accountMenu = true
+    const text = controlText(el).trim()
+    if ((!signals.accountMenu || !shellMenu) && ACCOUNT.test(text) && shown(el)) {
+      signals.accountMenu = true
+      shellMenu ||= !ACCOUNT_NAV.test(text)
+    }
     if (!entry && safeEntry(el)) entry = el
     if (el.matches("a, button, [role=button]")) {
       const p = providerForControl(el, controlText(el))
@@ -67,7 +76,21 @@ function scan(state: PageState): { signals: AuthSignals; entry?: HTMLElement; ch
   const chooser = !!chooserPage && isChooserPage(chooserPage, location.href) && isSignInPage(chooserPage, location.href) && hasChooserTile(openRoots(), shown)
   // A dashboard's stray provider button is not a sign-in entry.
   signals.entry = !!entry || (!signals.signOut && !signals.accountMenu && (providerEntry || chooser))
-  return { signals, entry, chooser: chooser ? chooserPage.id : undefined, providers: signals.signOut || signals.accountMenu ? [] : [...providers].sort() }
+  const shownProviders = signals.signOut || signals.accountMenu ? [] : [...providers].sort()
+  // "My Account" in a site's navigation, signed out as well (a bank's
+  // header), is outweighed by its login page's own form: an empty, editable
+  // username box and a password box on a login route. Not a profile menu or
+  // an avatar, a locked or filled username (a signed-in "confirm it's you"),
+  // or a password box alone; and provider buttons and entries stay unheard.
+  if (signals.accountMenu && !shellMenu && signals.loginForm && signals.loginRoute && freshLogin(state)) signals.accountMenu = false
+  return { signals, entry, chooser: chooser ? chooserPage.id : undefined, providers: shownProviders }
+}
+
+/** The login form shows an empty username box it may write and a password box. */
+function freshLogin(state: PageState): boolean {
+  const targets = state.targets()
+  return targets.some((f) => f.role === "password" && shown(f.el)) &&
+    targets.some((f) => IDENTIFIER_ROLES.includes(f.role) && shown(f.el) && !f.el.disabled && !f.el.readOnly && !f.el.value)
 }
 
 /**
