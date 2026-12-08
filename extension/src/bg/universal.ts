@@ -42,9 +42,10 @@ const MAX_OFFERED = 500
 /** The corner offer, with "Offer to sign in" on. */
 export class UniversalSignIn {
   private offers = new Map<string, Offer>()
-  private checking = new Set<number>()
-  /** Tabs whose framed recheck deferred while an inline fill menu was open, keyed to the page URL. */
-  private pendingRecheck = new Map<number, string>()
+  /** Each tab's check under way: one at a time, and a check that comes meanwhile waits for it (see checkTarget). */
+  private checking = new Map<number, Promise<void>>()
+  /** Tabs whose check (a frame's recheck, or the page's own) deferred while an inline fill menu was open: the page URL, and whether it showed a provider button. */
+  private pendingRecheck = new Map<number, { page: string; provider: boolean }>()
   private recheckSeq = new Map<number, number>()
   private lists = new Map<string, { at: number; accounts: Account[] }>()
   /** Pages (by what of a sign-in they show, URL included, see content.ts) that got no offer: not probed again until the vault changes, or ten minutes. */
@@ -293,7 +294,9 @@ export class UniversalSignIn {
    * the top page's own check found nothing to offer: the top page is checked
    * again (see Autofill.framedLogin).
    */
-  async recheck(tabId: number) {
+  async recheck(tabId: number, provider = false) {
+    // A check deferred meanwhile that saw a provider button keeps saying so.
+    provider ||= this.pendingRecheck.get(tabId)?.provider === true
     this.pendingRecheck.delete(tabId)
     const seq = (this.recheckSeq.get(tabId) ?? 0) + 1
     this.recheckSeq.set(tabId, seq)
@@ -302,14 +305,14 @@ export class UniversalSignIn {
       const { target, url } = await topTarget(tabId)
       if (!target || !url || this.recheckSeq.get(tabId) !== seq) return
       const page = pageOf(url.href)
-      const res = await this.checkTarget(target, page, undefined, false, true)
+      const res = await this.checkTarget(target, page, undefined, provider, true)
       if (this.recheckSeq.get(tabId) !== seq) return
       if (res !== "retry") {
         this.pendingRecheck.delete(tabId)
         return
       }
       if (this.autofill.menuOpen(tabId)) {
-        this.pendingRecheck.set(tabId, page)
+        this.pendingRecheck.set(tabId, { page, provider })
         return
       }
       if (tries < 3) await new Promise((r) => setTimeout(r, 400))
@@ -318,8 +321,10 @@ export class UniversalSignIn {
 
   /** An inline menu closed without a pick: run one deferred framed recheck if waiting. */
   menuClosed(tabId: number) {
-    if (!this.pendingRecheck.delete(tabId)) return
-    void this.recheck(tabId)
+    const pending = this.pendingRecheck.get(tabId)
+    if (!pending) return
+    this.pendingRecheck.delete(tabId)
+    void this.recheck(tabId, pending.provider)
   }
 
   /** Drops any deferred framed recheck for `tabId` (e.g. after a fill). */
@@ -333,7 +338,19 @@ export class UniversalSignIn {
     return [...this.offers.values()].some((o) => o.tabId === tabId && !o.picked && !o.cancelled)
   }
 
-  private async checkTarget(target: FrameTarget, page: string, signal?: unknown, provider = false, fromFrame = false): Promise<"retry" | undefined> {
+  private async checkTarget(target: FrameTarget, page: string, signal?: unknown, provider = false, fromFrame = false, waited = false): Promise<"retry" | undefined> {
+    // Another check of the tab under way (the locked offer's probe as the
+    // vault unlocks, a frame's recheck): this one looks again once it's done,
+    // rather than answering "retry" and leaving the page to ask in five seconds.
+    const running = this.checking.get(target.tabId)
+    if (running) {
+      if (waited) return "retry"
+      await running
+      // Unless the tab has moved on meanwhile (an app's route): this check is for the page it was asked for.
+      const now = await topTarget(target.tabId)
+      if (now.target?.documentId !== target.documentId || !now.url || pageOf(now.url.href) !== page) return "retry"
+      return this.checkTarget(target, page, signal, provider, fromFrame, true)
+    }
     const key = offerKey(target.documentId, page)
     // A page load the browser hasn't told of yet (an app's move can be
     // reported after its own first check, see navigated): the one before it
@@ -347,20 +364,26 @@ export class UniversalSignIn {
     }
     // Cheapest first. An open offer stays until navigation, pick, dismissal,
     // lock or the setting going off; it is never re-probed, and its page load gets no other.
-    if (this.open(target.tabId) || this.offered.get(target.tabId) === key) return
-    if (this.checking.has(target.tabId) || this.occupied(target.tabId) || this.providers.active(target.tabId)) return "retry"
+    if (this.showing(target.tabId) || this.offered.get(target.tabId) === key) return
+    // A pick's pill from the page before (an app's move, see navigated) is still saying how it went: ask again once it's gone.
+    if (this.open(target.tabId) || this.checking.has(target.tabId)) return "retry"
+    if (this.occupied(target.tabId) || this.providers.active(target.tabId)) {
+      // An inline menu open (its own Unlock row, say): the page is checked again the moment it closes unpicked (menuClosed).
+      if (this.autofill.menuOpen(target.tabId)) this.pendingRecheck.set(target.tabId, { page, provider: provider || this.pendingRecheck.get(target.tabId)?.provider === true })
+      return "retry"
+    }
     const shown = typeof signal === "string" && signal.length <= 4096 ? signal : undefined
     if (this.host.status.state !== "ready") {
       if (this.waitingTabs.size >= 100) this.waitingTabs.delete(this.waitingTabs.keys().next().value!)
       this.waitingTabs.set(target.tabId, target)
-      if (!shown || (this.nothing.get(shown) ?? 0) <= Date.now()) await this.offerLocked(target, page, key, shown)
+      if (!shown || (this.nothing.get(shown) ?? 0) <= Date.now()) await this.offerLocked(target, page, key, shown, fromFrame)
       return
     }
     // A page as it is that got no offer before isn't probed again (see nothing),
     // unless a login frame just reported its form after the top page's first check.
     if (shown && !fromFrame && (this.nothing.get(shown) ?? 0) > Date.now()) return
     if (shown && fromFrame) this.nothing.delete(shown)
-    this.checking.add(target.tabId)
+    const done = this.startCheck(target.tabId)
     try {
       if (!await this.enabled() || this.quiet(await this.memory(target.origin))) return
       if (await this.autofill.signingIn(target.tabId)) return "retry"
@@ -399,7 +422,18 @@ export class UniversalSignIn {
         // Put away while it was on its way: the page takes it down again.
         await sendToFrame(target, { type: "db:close-menu", token })
       }
-    } finally { this.checking.delete(target.tabId) }
+    } finally { done() }
+  }
+
+  /** Marks the tab's check under way until the returned function says it's done. */
+  private startCheck(tabId: number): () => void {
+    let finish!: () => void
+    const running = new Promise<void>((r) => (finish = r))
+    this.checking.set(tabId, running)
+    return () => {
+      if (this.checking.get(tabId) === running) this.checking.delete(tabId)
+      finish()
+    }
   }
 
   /**
@@ -450,7 +484,7 @@ export class UniversalSignIn {
       return this.closeTab(tabId)
     }
     const page = pageOf(url)
-    if (this.pendingRecheck.has(tabId) && this.pendingRecheck.get(tabId) !== page) this.clearPendingRecheck(tabId)
+    if (this.pendingRecheck.has(tabId) && this.pendingRecheck.get(tabId)?.page !== page) this.clearPendingRecheck(tabId)
     const offered = this.offered.get(tabId)
     if (offered !== undefined && offered.slice(offered.indexOf("\n") + 1) !== page) {
       this.clearPendingRecheck(tabId)
@@ -459,6 +493,9 @@ export class UniversalSignIn {
     const skipped = this.lockedSkipped.get(tabId)
     if (skipped !== undefined && skipped.slice(skipped.indexOf("\n") + 1) !== page) this.lockedSkipped.delete(tabId)
     for (const [token, o] of this.offers) if (o.tabId === tabId && o.page !== page) {
+      // A pick's pill rides out the move its sign-in made (an app going from
+      // /login to /apps): it ends itself as the sign-in does (bg/corner-pill.ts).
+      if (o.picked && !o.cancelled) continue
       this.autofill.clearCornerPill(o.tabId, token)
       this.offers.delete(token)
       await sendToFrame(o, { type: "db:close-menu", token })
@@ -494,27 +531,40 @@ export class UniversalSignIn {
     return account ? this.autofill.popupSignIn(tabId, account, !own.some((a) => a.ref === ref)) : { ok: false, message: "That login isn't here anymore." }
   }
 
-  private async offerLocked(target: FrameTarget, page: string, key: string, shown?: string) {
-    if (this.lockedSkipped.get(target.tabId) === key) return
+  /**
+   * The locked offer, "Unlock Deadbolt": on a sign-in page that looks signed
+   * out, once per site until the vault unlocks. A page whose sign-in is in a
+   * login frame (Apple's, in App Store Connect) qualifies once that frame
+   * reports its form (`fromFrame`, see recheck), even a page load already
+   * skipped as no sign-in page before it did: the frame is the sign-in.
+   */
+  private async offerLocked(target: FrameTarget, page: string, key: string, shown?: string, fromFrame = false) {
+    if (this.lockedSkipped.get(target.tabId) === key && !fromFrame) return
     const site = siteOf(new URL(target.origin).hostname)
-    if (!site || this.lockedShown.has(site) || this.host.status.state !== "locked" || !this.host.capabilities.includes("unlock-prompt") || !await this.enabled() || this.quiet(await this.memory(target.origin))) return
-    this.checking.add(target.tabId)
+    if (!site || this.lockedShown.has(site) || this.host.status.state !== "locked" || !this.host.capabilities.includes("unlock-prompt")) return
+    // Marked before anything is awaited: a frame's recheck coming meanwhile waits for this one.
+    const done = this.startCheck(target.tabId)
     try {
+      if (!await this.enabled() || this.quiet(await this.memory(target.origin))) return
       const facts = await this.probe(target)
-      if (!facts) return
       const p = providerForPage(page)
       const provider = !!p && isSignInPage(p, page)
-      if (!(facts.loginRoute || provider)) {
+      // As an open vault's offer would list that frame's logins (see checkTarget): its form, and no session showing round it.
+      const framed = !!facts && !facts.loginForm && framedSignedOut(facts, await this.autofill.loginFrameOf(target))
+      // Unlocked meanwhile: what a locked look found says nothing of the open vault's offer, which the check waiting on this one makes.
+      if (!facts || this.host.status.state !== "locked") return
+      if (!(facts.loginRoute || provider || framed)) {
         this.lockedSkipped.delete(target.tabId)
         if (this.lockedSkipped.size >= MAX_OFFERED) this.lockedSkipped.delete(this.lockedSkipped.keys().next().value!)
         this.lockedSkipped.set(target.tabId, key)
         if (shown) this.rememberNothing(shown)
         return
       }
-      if (!facts.action || authState(facts) !== "signed-out" || !(facts.loginForm || facts.providers?.length || provider)) {
+      if (!framed && (!facts.action || authState(facts) !== "signed-out" || !(facts.loginForm || facts.providers?.length || provider))) {
         if (shown) this.rememberNothing(shown)
         return
       }
+      if (this.lockedSkipped.get(target.tabId) === key) this.lockedSkipped.delete(target.tabId)
       if (this.host.status.state !== "locked" || !await this.enabled() || this.open(target.tabId) || this.lockedShown.has(site)) return
       if (this.lockedShown.size >= 100) this.lockedShown.delete(this.lockedShown.values().next().value!)
       this.lockedShown.add(site)
@@ -528,7 +578,7 @@ export class UniversalSignIn {
       } else if (!this.offers.has(token)) {
         await sendToFrame(target, { type: "db:close-menu", token })
       }
-    } finally { this.checking.delete(target.tabId) }
+    } finally { done() }
   }
 
   async menuUnlock(token: string, sender: chrome.runtime.MessageSender): Promise<UnlockReply> {
@@ -605,7 +655,7 @@ export class UniversalSignIn {
       o = this.offers.get(token) ?? null
     }
     if (o?.locked && !o.picked && await this.enabled() && this.host.status.state === "locked")
-      return { kind: "status", status: this.host.status, unlock: true, universal: true }
+      return { kind: "status", status: this.host.status, unlock: true, universal: true, site: new URL(o.origin).hostname }
     if (!(o && !o.locked && !o.picked && await this.enabled() && this.host.status.state === "ready")) return null
     const icons = (await iconSettings()).menu ? await menuIcons(o.accounts) : undefined
     const allowed = o.frame ? await Promise.all(o.accounts.map((a) => this.autofill.signInAllowed(o.frame!, a))) : null

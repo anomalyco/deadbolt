@@ -4411,7 +4411,8 @@ async function appleWidget(scheme: "light" | "dark" = "light") {
       return null
     }, 15_000)
     if (!offer) return void (await diagnose(offerRun, offerPage, "appleWidget corner offer"))
-    check(((await offer.locator("button.row").first().textContent()) ?? "").includes("Fills and submits this sign-in"), "the corner offer says it fills and submits a qualifying framed sign-in")
+    const offerRow = { title: (await offer.locator("button.row .title").first().textContent()) ?? "", sub: (await offer.locator("button.row .sub").first().textContent()) ?? "" }
+    check(offerRow.title === "alex@acme.test" && !/Fill only|Fills and submits|Sign in as/.test(offerRow.sub), `the corner offer leads its row with the account, and a qualifying framed sign-in says no more (${JSON.stringify(offerRow)})`)
     await settled(offer)
     // Motion lint: report events synchronously out of the page/iframe so navigation never drops a late glitch.
     let visibleSeen = false
@@ -4505,7 +4506,8 @@ async function appleWidget(scheme: "light" | "dark" = "light") {
       return null
     }, 15_000)
     if (!offer) return void (await diagnose(fillsRun, fillsPage, "appleWidget fills-only offer"))
-    check(((await offer.locator("button.row").first().textContent()) ?? "").includes("Fills the sign-in form"), "a mismatched subdomain keeps the corner offer fills-only")
+    const fillsSub = (await offer.locator("button.row .sub").first().textContent()) ?? ""
+    check(fillsSub.startsWith("Fill only"), `a mismatched subdomain keeps the corner offer fills-only, and its row says so (${fillsSub})`)
     await settled(offer)
     await offer.locator("button.row").first().click()
     check(!!(await until("the fills-only pick fills the frame", async () => (await inner.inputValue("#account_name_text_field")) === "alex@acme.test")), "picking fills the frame's username")
@@ -4700,14 +4702,14 @@ async function corner() {
 }
 
 /**
- * The corner sign-in offer is the account list's own shell in the top right
- * corner: the band (Deadbolt, the site, and a × on the chevron's centre
- * line) over the tray with the top login's row. The × lights with the
- * pointer on it while the band keeps naming the site. The pointer leaving
- * for the page, which the frame itself never hears of, puts the × out and
- * folds the listed accounts away. The × waits out the dwell as a pick does,
- * then puts the offer away for this page load; a reload brings it back. A
- * pick folds into a pill with no ring, and its check pops onto the tile.
+ * The corner sign-in offer is a card in the top right corner: the band
+ * (Deadbolt, the site, and a × on the rows' arrows' axis) over every login
+ * up front, in two rows' room. The × lights with the pointer on it while the band keeps its
+ * words, and nothing grows. The pointer leaving for the page, which the
+ * frame itself never hears of, puts the × out and the rows quiet. The ×
+ * waits out the dwell as a pick does, then puts the offer away for this
+ * page load; a reload brings it back. A pick folds into a pill with no
+ * ring, and its check pops onto the tile.
  */
 async function signInOffer() {
   const run = await launch({ universal: "both", offerToSignIn: true })
@@ -4720,13 +4722,6 @@ async function signInOffer() {
   const centreX = async (f: Frame, selector: string) => {
     const b = await f.locator(selector).boundingBox()
     return b ? b.x + b.width / 2 : NaN
-  }
-  /** Onto the top row from beside it, as a hand would: the others list. */
-  const list = async (f: Frame) => {
-    const row = (await f.locator("button.row").first().boundingBox())!
-    await page.mouse.move(row.x + 40, row.y + row.height / 2, { steps: 4 })
-    await page.mouse.move(row.x + 90, row.y + row.height / 2 + 1, { steps: 6 })
-    return until("the pointer moving onto the row lists the accounts", async () => (await f.locator("button.row").count()) > 1, 4000)
   }
   try {
     // The host connects on first use, and a page asks about its sign-in once: let the host
@@ -4742,13 +4737,13 @@ async function signInOffer() {
     const view = page.viewportSize() ?? { width: 900, height: 640 }
     const inCorner = (b: { x: number; y: number; width: number }) => Math.abs(b.x + b.width - (view.width - 12)) <= 1.5 && Math.abs(b.y - 12) <= 1.5
     const rest = await frameBox(menu)
-    check(inCorner(rest) && rest.width === 300 && rest.height === 81, `at rest it's the list's shell round one row, in the top right corner (${JSON.stringify(rest)})`)
-    check((await (await menu.frameElement()).evaluate((el) => getComputedStyle(el as Element).borderRadius)) === "12px", "with the list's corners")
+    check(inCorner(rest) && rest.width === 300 && rest.height === 130 && (await menu.locator("button.row").count()) >= 2, `at rest it's the card round its logins, two rows' room, in the top right corner (${JSON.stringify(rest)})`)
+    check((await (await menu.frameElement()).evaluate((el) => getComputedStyle(el as Element).borderRadius)) === "14px", "with the card's corners")
     check((await menu.locator(".band .brand").innerText()).trim() === "Deadbolt" && (await caption(menu)) === "localhost", "its band says Deadbolt and names the site")
     const x = menu.locator(".band .signin-dismiss")
     check((await x.count()) === 1 && (await x.locator("svg").count()) === 1 && (await x.innerText()).trim() === "" && (await x.getAttribute("aria-label")) === "Dismiss", "the band ends in a drawn ×, named Dismiss")
-    const [cross, chevron] = [await centreX(menu, ".signin-dismiss"), await centreX(menu, ".row .more")]
-    check(Math.abs(cross - chevron) < 0.5 && Math.abs(rest.x + rest.width - cross - 23) < 0.5, `on the chevron's centre line, 23 px in (${cross} and ${chevron})`)
+    const [cross, arrow] = [await centreX(menu, ".signin-dismiss"), await centreX(menu, "button.row:first-child .go")]
+    check(Math.abs(cross - arrow) < 0.5 && Math.abs(rest.x + rest.width - cross - 21) < 0.5, `on the rows' arrows' axis, 21 px in (${cross} and ${arrow})`)
     await shotAround(page, "signin-offer-rest", menu)
 
     // The × lights, and nothing else moves: the band still names the site.
@@ -4766,22 +4761,14 @@ async function signInOffer() {
     await page.mouse.move(80, 520, { steps: 2 })
     check(!!(await until("the × goes out", async () => (await menu.locator(".signin-dismiss.over").count()) === 0, 3000)) && (await caption(menu)) === "localhost", "the pointer leaving for the page puts the × out")
 
-    // Listed: one fixed height, the band and its × where they were.
-    check(!!(await list(menu)), "the pointer moving onto the row lists the accounts")
-    const listed = await until("the frame has grown", async () => {
-      const b = await frameBox(menu)
-      return b.height === 173 ? b : null
-    }, 3000)
-    check(!!listed && inCorner(listed) && listed.width === 300 && (await menu.locator(".more").count()) === 0 && Math.abs((await centreX(menu, ".signin-dismiss")) - cross) < 0.5, `listed it's three rows tall, from the same corner (${JSON.stringify(listed)})`)
-    await shotAround(page, "signin-offer-listed", menu)
-    // The × right as the list grew is refused, as a pick is.
-    await page.mouse.move(at.x + at.width / 2, at.y + at.height / 2, { steps: 3 })
-    await page.mouse.down()
-    await page.mouse.up()
-    await Bun.sleep(900)
-    check(!!extensionFrame(page, "menu.html") && (await caption(menu)) === "localhost", "the × right as the list grew is refused: the offer stays")
+    // Every login is up front: the second row lights under the pointer, and the frame doesn't grow.
+    const second = (await menu.locator("button.row").nth(1).boundingBox())!
+    await page.mouse.move(second.x + 60, second.y + second.height / 2, { steps: 4 })
+    await page.mouse.move(second.x + 90, second.y + second.height / 2 + 1, { steps: 4 })
+    check(!!(await until("the second row lights", async () => (await menu.locator("button.row.active").getAttribute("id")) === "row-1" && (await menu.locator("#highlight").isVisible()), 2000)), "the pointer on the second login lights it, with nothing to open first")
+    check(JSON.stringify(await frameBox(menu)) === JSON.stringify(rest) && (await menu.locator(".more").count()) === 0, "and the frame holds its size")
     await page.mouse.move(80, 520, { steps: 2 })
-    check(!!(await until("leaving folds the accounts away", async () => (await frameBox(menu)).height === 81 && (await menu.locator("button.row").count()) === 1, 4000)), "the pointer leaving for the page folds the accounts away")
+    check(!!(await until("the rows go quiet", () => menu.locator("#highlight").isHidden(), 3000)), "the pointer leaving for the page puts the rows quiet")
     check((await caption(menu)) === "localhost" && (await menu.locator(".band .signin-dismiss").count()) === 1, "with the band as it was")
 
     // After the dwell, the × puts it away for this page load.
@@ -4795,6 +4782,15 @@ async function signInOffer() {
     await page.reload()
     const back = await offer()
     check(!!back && (await caption(back)) === "localhost", "and reloading the page brings it back")
+    // The × right as the offer came in is refused, as a pick is.
+    if (back) {
+      const bx = (await back.locator(".signin-dismiss").boundingBox())!
+      await page.mouse.move(bx.x + bx.width / 2, bx.y + bx.height / 2, { steps: 2 })
+      await page.mouse.down()
+      await page.mouse.up()
+      await Bun.sleep(900)
+      check(!!extensionFrame(page, "menu.html") && (await caption(back)) === "localhost", "the × right as the offer came in is refused: the offer stays")
+    }
 
     // A pick folds into a pill: its tile and name, then the check on its tile. No ring.
     await forgetSignIns(run)
@@ -6167,7 +6163,9 @@ async function learnAndNever() {
     const plain = await popup(run, "http://intranet.example")
     check((await plain.locator("button.record").count()) === 0, "the header has no unexplained Record dot")
     await plain.locator('.top button[aria-label="Settings"]').click()
-    check((await plain.locator(".settings button.record:not([disabled])").count()) === 1, "Record is a named row in Settings on a plain-http page, where Learn this site was hidden")
+    // Settings renders after the click, and its Record row enables once the popup knows the tab: wait for it rather than count at once.
+    const record = await plain.locator(".settings button.record:not([disabled])").waitFor({ timeout: 5000 }).then(() => true, () => false)
+    check(record && (await plain.locator(".settings button.record").count()) === 1, "Record is a named row in Settings on a plain-http page, where Learn this site was hidden")
     check(((await plain.locator(".settings .action-row .title").textContent()) ?? "") === "Record this tab", "and says what it records")
     await plain.close()
     const shortcut = (await run.worker.evaluate(() => chrome.commands.getAll())).find((c) => c.name === "record")?.shortcut ?? ""

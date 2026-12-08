@@ -1,19 +1,43 @@
 // The corner sign-in offer's own parts. The offer is the account list's
 // shell in the top right corner (menu.ts showUniversal); what it adds is a ×
-// at the end of its band that puts it away for this page load, while a pick
-// folds the offer into a pill (menu/fold-view.ts).
+// at the end of its band that puts it away for this page load, and its rows'
+// words, while a pick folds the offer into a pill (menu/fold-view.ts).
 
+import type { Account } from "../protocol"
 import { h, svg } from "../ui/dom"
 
 /** The offer's width (content/inline/dom.ts SIGNIN_GUESS guesses the same before the frame says it). */
 export const CORNER_WIDTH = 300
+/** The card's corners (menu.css .surface.universal; content/inline/dom.ts CORNER_RADIUS rounds the frame the same): its rows' 8px plus its 6px inset. */
+export const CORNER_RADIUS = 14
+/** A row, and the gap between two (menu.css .universal .row, .rows). */
+export const CORNER_ROW = 44
+export const ROW_GAP = 2
 /**
- * The listed accounts' height, whatever their count (three rows and the
- * list's padding, menu.css .universal.expanded .list): it scrolls inside, so
- * the frame's size says nothing of how many accounts there are.
+ * Two logins or more: the list's height whatever their count, two rows and
+ * the gap between them, scrolling inside past the second. The page can
+ * measure the frame: sized to the count, it would tell the page how many
+ * logins the person keeps for its site. This way it tells only whether
+ * there's more than one.
  */
-export const LISTED_HEIGHT = 3 * 46 + 2 * 3
-/** The chevron's own stroke (menu/rows.ts CHEVRON), crossed. */
+export const LISTED_HEIGHT = 2 * CORNER_ROW + ROW_GAP
+
+/**
+ * A login's row in the corner offer: who it signs in as, over the login's
+ * own name, after its vault when the list spans several. A row that only
+ * fills where the others sign in says so first.
+ */
+export function cornerWords(account: Account, o: { fillsOnly?: boolean; vault?: boolean } = {}): [title: string, sub: string] {
+  const name = account.username?.trim()
+  const title = account.title.trim()
+  const sub = [o.fillsOnly ? "Fill only" : "", o.vault ? account.vault : "", name ? title : "No username"]
+  return [name || title || "Login", sub.filter(Boolean).join(" · ")]
+}
+
+/** Where a click on a row goes: a right arrow, in the list's line-icon stroke. */
+export const ARROW = `<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M3 8h9.5M8.75 4.25 12.5 8l-3.75 3.75" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`
+
+/** A crossed stroke, 1.5 wide with round caps, as the list's other line icons. */
 const CLOSE = `<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>`
 
 export interface DismissHost {

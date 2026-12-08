@@ -637,7 +637,7 @@ describe("motion lint: continuous corner pill flow & CornerPills tracker", () =>
 
 describe("motion lint: corner fold vertical alignment and containment", () => {
   test("pill name stays optically locked to tile centre and header fades cleanly before p = 0.28", () => {
-    document.body.innerHTML = `<div id="stage"><main id="surface" class="surface universal"><header class="band"><span class="site">idmsa.apple.com</span><button class="signin-dismiss"></button></header><div class="tray"><button class="row"><span class="avatar">A</span><span class="text"><span class="title">Sign in as alex@acme.test</span><span class="sub">Fills and submits this sign-in</span></span></button></div></main></div>`
+    document.body.innerHTML = `<div id="stage"><main id="surface" class="surface universal"><header class="band"><span class="site">idmsa.apple.com</span><button class="signin-dismiss"></button></header><div class="tray"><button class="row"><span class="avatar">A</span><span class="text"><span class="title">alex@acme.test</span><span class="sub">Acme</span></span></button></div></main></div>`
     const surface = document.getElementById("surface")!
     const stage = document.getElementById("stage")!
     const row = surface.querySelector<HTMLElement>(".row")!

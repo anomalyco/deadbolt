@@ -525,8 +525,8 @@ export type MenuLoadReply =
   | { kind: "forms"; form: FormKind; site: string; identities: FormIdentity[]; cards: FormCard[]; into?: string; verify: boolean; passphrase?: boolean; fills?: Record<string, string[]> }
   /** A pill on a field a sign-in session's step just filled ("Password filled"). */
   | { kind: "notice"; label: string; title: string }
-  /** `unlock`: the row unlocks from here ("Unlock Deadbolt", see bg/unlock.ts) rather than only saying it's locked. */
-  | { kind: "status"; status: Status; unlock?: boolean; universal?: boolean }
+  /** `unlock`: the row unlocks from here ("Unlock Deadbolt", see bg/unlock.ts) rather than only saying it's locked. `site`: the corner offer's page, which its locked row names. */
+  | { kind: "status"; status: Status; unlock?: boolean; universal?: boolean; site?: string }
   /**
    * The save offer's surface: what it may show. Never the password, a card's
    * number beyond its last four digits, or its code. `what`: a card or an

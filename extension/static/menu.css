@@ -18,6 +18,8 @@
   --tag: #0000000b;
   --tag-text: #5c5c62;
   --chip: var(--tray);
+  /* The corner offer's Unlock button at rest: a step off the card's white. */
+  --unlock-fill: var(--layer-02);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -30,6 +32,7 @@
     --band-site: #8e8e94;
     --tag: #ffffff0f;
     --tag-text: #b8b8be;
+    --unlock-fill: var(--button);
   }
 }
 
@@ -61,7 +64,7 @@ body {
   padding: 0;
   border-radius: 9px;
   background: var(--chip);
-  /* A pill's only edge is the frame's hairline: no shell rim inside it (menu/fold-view.ts fades it as it folds). */
+  /* A pill's only edge is the frame's hairline: no shell rim inside it. */
   box-shadow: none;
 }
 
@@ -802,26 +805,200 @@ body[data-offer="dot"] .offer {
 
 /* ---- The corner sign-in offer ---- */
 
-/* The corner sign-in offer: the list's own shell, pinned to the corner by
-   inline.ts, 300px wide. Its band says Deadbolt and the site, and ends in
-   a ×; the tray under it holds the top account's row, and the others
-   list below it on hover. */
+/* One flat card, 300px wide, pinned to the corner by inline.ts (which draws
+   its hairline and shadow round the frame): a 28px band (Deadbolt, the
+   host, ×) over the logins, all inside one 6px inset. Its 14px corners are
+   concentric with the rows' 8px (menu/corner.ts CORNER_RADIUS).
+   One login is one 44px row; two or more take two rows' room, scrolling
+   inside past the second (LISTED_HEIGHT). */
 
-/* The keyhole's ink sits over the tiles' left edge, and the × over the chevron under it. */
-.universal .band {
-  gap: 6px;
-  padding: 0 10px 0 5px;
+/* It fills its frame, whatever size the frame is on its way to (menu.ts
+   cornerHeight says the size it needs), so its corners and bottom ride the
+   frame's edge as it springs, never cut off flat by it. */
+html:has(.surface.universal),
+html:has(.surface.universal) body,
+html:has(.surface.universal) .stage {
+  height: 100%;
 }
 
-/* The band's caption takes all the room between the brand and the ×,
-   ending at the ×, so a long hostname ends in an ellipsis rather than
-   pushing either aside. */
+.surface.universal {
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  height: 100%;
+}
+
+/* The card; folded, it is the pill, with .surface.folded's corners and
+   ground. Its one edge is the frame's hairline (inline.ts SHADOW): the
+   shell's inset rim would draw a second ring just inside it. */
+.surface.universal:not(.folded) {
+  padding: 6px;
+  border-radius: 14px;
+  background: var(--tray);
+  box-shadow: none;
+}
+
+/* The keyhole's ink sits over the tiles' left edge (14px in), and the ×
+   centres on the rows' trailing arrows (21px in). */
+.universal .band {
+  flex: none;
+  gap: 6px;
+  height: 28px;
+  padding: 0 5px 2px 4px;
+}
+
+/* The band's caption, the host, takes all the room between the brand and
+   the ×, so a long one ends in an ellipsis rather than pushing either aside. */
 .universal .band .site {
   flex: 1;
   text-align: right;
 }
 
-/* The ×, which puts the offer away for this page load: the chevron's stroke, in the band's ink. */
+.surface.universal .tray {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  overflow: visible;
+}
+
+.surface.universal .list {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+  padding: 0;
+}
+
+.universal .rows {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* A list that scrolls rests on a row's top (.list below). */
+.universal .row {
+  height: 44px;
+  padding: 0 8px;
+  border-radius: 8px;
+  scroll-snap-align: start;
+}
+
+.universal .highlight {
+  left: 0;
+  right: 0;
+  border-radius: 8px;
+}
+
+.universal .row .avatar {
+  width: 28px;
+  height: 28px;
+  transition:
+    background-color 120ms ease-out,
+    box-shadow 120ms ease-out;
+}
+
+/* On the lit row the tile rises off the highlight as a key does (the
+   button's ground and edge), so it never melts into it in either theme; a
+   site's own icon keeps the edge round it. */
+.universal .list:has(.highlight:not([hidden])) .row.active .avatar {
+  background-color: var(--button);
+  box-shadow: var(--elevation-button);
+}
+
+/* A quiet arrow at each row's end: where a click goes. On the row the
+   pointer or keyboard has lit it turns green and leans the way it points. */
+.universal .row .go {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  color: var(--icon-faint);
+  transition:
+    color 120ms ease-out,
+    transform 160ms var(--settle);
+}
+
+.universal .list:has(.highlight:not([hidden])) .row.active .go {
+  color: var(--text-success);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .universal .list:has(.highlight:not([hidden])) .row.active .go {
+    transform: translateX(1.5px);
+  }
+}
+
+.universal .foot {
+  flex: none;
+  margin: 4px 8px 2px;
+}
+
+/* Locked: one row, no band. Deadbolt's keyhole, the host, an Unlock button
+   (the row's own label: the whole row unlocks), and beside it the ×. */
+.universal.locked .band {
+  display: none;
+}
+
+/* Room for the × beside the row; the foot under it takes the card's width. */
+.universal.locked .list {
+  margin-right: 26px;
+}
+
+.universal.locked .row {
+  height: 40px;
+}
+
+/* Deadbolt's keyhole, in its red: the band that would say Deadbolt is gone. */
+.universal.locked .row .avatar {
+  color: var(--brand);
+}
+
+.universal.locked .row .avatar svg {
+  width: 16px;
+  height: 16px;
+}
+
+/* Filled, so it reads as a button on the card's ground; on the lit row it
+   rises as the tile does, and a press darkens it with the highlight. */
+.unlock-chip {
+  flex: none;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 6px;
+  background-color: var(--unlock-fill);
+  box-shadow: var(--elevation-button);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 24px;
+  font-weight: var(--weight-medium);
+  transition: background-color 120ms ease-out;
+}
+
+.universal .list:has(.highlight:not([hidden])) .row.active .unlock-chip {
+  background-color: var(--button);
+}
+
+.universal .list:has(.highlight.pressing) .row.active .unlock-chip {
+  background-image: linear-gradient(var(--pressed), var(--pressed));
+}
+
+/* Centred on the row (6px inset, 40px row), however tall the foot under it makes the card. */
+.universal.locked .signin-dismiss {
+  position: absolute;
+  top: 16px;
+  right: 8px;
+}
+
+/* Out to the card's edge, and in only as far as the row's end: a press by the row unlocks, never dismisses. */
+.universal.locked .signin-dismiss::before {
+  inset: -4px -8px -4px -4px;
+}
+
+/* The ×, which puts the offer away for this page load: a line glyph in the band's ink. */
 .signin-dismiss {
   all: unset;
   box-sizing: border-box;
@@ -836,11 +1013,11 @@ body[data-offer="dot"] .offer {
   cursor: pointer;
 }
 
-/* Easier to hit than it looks, out to the shell's edge. */
+/* Easier to hit than it looks, out to the card's edge. */
 .signin-dismiss::before {
   content: "";
   position: absolute;
-  inset: -3px -13px -3px -6px;
+  inset: -4px -11px -4px -6px;
 }
 
 /* The pointer on it, as the frame knows it (menu/corner.ts): `:hover` goes
@@ -855,41 +1032,45 @@ body[data-offer="dot"] .offer {
   color: var(--text);
 }
 
-/* It fills its frame, whatever size the frame is on its way to (menu.ts
-   cornerHeight says the size it needs), so its shell's corners and bottom
-   ride the frame's edge as it springs, never cut off flat by it. */
-html:has(.surface.universal),
-html:has(.surface.universal) body,
-html:has(.surface.universal) .stage {
-  height: 100%;
+/* Three logins or more scroll inside two rows' room, coming to rest on
+   whole rows: none is cut at either edge, nor faded, so the second never
+   reads as disabled. In passing, the edge a row is cut at fades over 8px,
+   and a thin thumb in the card's right inset says how far down the list is
+   (menu.ts fadeEdges). Masks, not overlays: they fade to whatever is under
+   them, in either theme. */
+.universal .list {
+  --fade: 8px;
+  scroll-snap-type: y mandatory;
 }
 
-.surface.universal {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
+.universal .list.more-below {
+  mask-image: linear-gradient(#000 calc(100% - var(--fade)), #000b calc(100% - var(--fade) / 2), #0000);
 }
 
-.surface.universal > .band,
-.surface.universal .foot {
-  flex: none;
+.universal .list.more-above {
+  mask-image: linear-gradient(#0000, #000b calc(var(--fade) / 2), #000 var(--fade));
 }
 
-.surface.universal .tray {
-  display: flex;
-  flex: 1 1 auto;
-  flex-direction: column;
-  min-height: 0;
+.universal .list.more-above.more-below {
+  mask-image: linear-gradient(#0000, #000b calc(var(--fade) / 2), #000 var(--fade), #000 calc(100% - var(--fade)), #000b calc(100% - var(--fade) / 2), #0000);
 }
 
-.surface.universal .list {
-  flex: 1 1 auto;
-  min-height: 0;
-  max-height: none;
+.scroll-thumb {
+  position: absolute;
+  top: 0;
+  right: -4px;
+  width: 2px;
+  border-radius: 1px;
+  background: color-mix(in srgb, var(--text) 24%, transparent);
+  pointer-events: none;
+}
+
+.scroll-thumb[hidden] {
+  display: none;
 }
 
 /* A pick folds it into its pill in this same corner (menu/fold-view.ts): the
-   shell's ground closes onto the pill and what goes into it travels there,
+   card's ground closes onto the pill and what goes into it travels there,
    each placed frame by frame. */
 .fold-ground,
 .fold-travel {
@@ -905,24 +1086,6 @@ html:has(.surface.universal) .stage {
   position: absolute;
   margin: 0;
   white-space: nowrap;
-}
-
-/* Listed, one fixed height whatever the count (three rows; it scrolls
-   inside), so the frame's size says nothing of how many accounts there are. */
-.universal.expanded .list {
-  height: 144px;
-  max-height: none;
-}
-
-/* More accounts: a quiet chevron at the top row's end, its centre under the ×'s. */
-.universal .row .more {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: 22px;
-  height: 22px;
-  margin: 0 -4px 0 auto;
-  color: var(--text-faint);
 }
 
 /* Modal ceremonies use the same guarded frame, with the shared passkey card. */

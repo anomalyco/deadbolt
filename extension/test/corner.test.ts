@@ -5,8 +5,8 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
-import { MENU_CHROME, MENU_ROW, RADIUS, SIGNIN_GUESS } from "../src/content/inline/dom"
-import { CORNER_WIDTH, dismissButton, LISTED_HEIGHT, type DismissHost } from "../src/menu/corner"
+import { CORNER_RADIUS as DOM_CORNER_RADIUS, RADIUS, SIGNIN_GUESS } from "../src/content/inline/dom"
+import { CORNER_RADIUS, CORNER_ROW, CORNER_WIDTH, cornerWords, dismissButton, LISTED_HEIGHT, ROW_GAP, type DismissHost } from "../src/menu/corner"
 import { onCurtain, onCurtainEnd } from "../src/menu/curtain-view"
 import { foldInto, type FoldViewHost } from "../src/menu/fold-view"
 import { createPillController } from "../src/menu/pill"
@@ -32,43 +32,95 @@ describe("the shell's sizes", () => {
   const rule = (selector: string) => css.match(new RegExp(`(?:^|\\n)${selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\{([^}]*)\\}`))?.[1] ?? ""
   const px = (text: string, prop: string) => Number(text.match(new RegExp(`(?:^|\\s)${prop}: (-?\\d+)px`))?.[1])
 
-  test("the content script guesses the offer at rest: the shell round one row, as wide as the frame asks for", () => {
-    expect(SIGNIN_GUESS).toEqual({ width: CORNER_WIDTH, height: MENU_ROW + MENU_CHROME })
-    expect(SIGNIN_GUESS).toEqual({ width: 300, height: 81 })
+  test("the content script guesses the offer at rest: the card round one row, as wide and as round as the frame asks for", () => {
+    const card = rule(".surface.universal:not(.folded)")
+    expect(SIGNIN_GUESS).toEqual({ width: CORNER_WIDTH, height: 2 * px(card, "padding") + px(rule(".universal .band"), "height") + CORNER_ROW })
+    expect(SIGNIN_GUESS).toEqual({ width: 300, height: 84 })
+    expect(px(card, "border-radius")).toBe(CORNER_RADIUS)
+    expect(DOM_CORNER_RADIUS).toBe(CORNER_RADIUS)
+    // The account list under a field keeps its own shell.
     expect(px(rule(".surface"), "border-radius")).toBe(RADIUS)
   })
 
-  test("listed, it's three rows tall whatever the count", () => {
-    const list = rule(".universal.expanded .list")
-    expect(px(list, "height")).toBe(3 * MENU_ROW + 2 * px(rule(".list"), "padding"))
-    expect(px(list, "height")).toBe(LISTED_HEIGHT)
-    expect(list).toContain("max-height: none")
+  test("its corners are concentric: the card's 14px is its rows' 8px plus its 6px inset, and the highlight is the rows' shape", () => {
+    expect(px(rule(".universal .row"), "border-radius") + px(rule(".surface.universal:not(.folded)"), "padding")).toBe(CORNER_RADIUS)
+    expect(px(rule(".universal .highlight"), "border-radius")).toBe(px(rule(".universal .row"), "border-radius"))
+    expect(px(rule(".universal .row"), "height")).toBe(CORNER_ROW)
+    expect(px(rule(".universal .rows"), "gap")).toBe(ROW_GAP)
   })
 
-  test("it keeps the shell's band and tray: nothing of them is hidden or restyled, only laid out to fill the frame", () => {
-    expect(css).not.toMatch(/\.universal \.band \{[^}]*display: none/)
-    for (const part of [".highlight", ".row"]) expect(css).not.toContain(`.universal ${part} {`)
-    // The shell fills its frame as it springs: only how it's laid out changes, never how it looks.
-    const layout = /^\s*(display: flex|flex: [^;]+|flex-direction: column|height: 100%|min-height: 0|max-height: none);$/
-    for (const selector of [".surface.universal", ".surface.universal > .band,\n.surface.universal .foot", ".surface.universal .tray", ".surface.universal .list"]) {
-      const decls = rule(selector).split("\n").filter((l) => l.trim())
-      expect(decls.length).toBeGreaterThan(0)
-      for (const d of decls) expect(d).toMatch(layout)
-    }
+  test("two logins or more take two rows' room whatever their count: the frame tells the page only one from more", () => {
+    expect(LISTED_HEIGHT).toBe(2 * CORNER_ROW + ROW_GAP)
+    expect(rule(".surface.universal .list")).toContain("padding: 0;")
+    // Nothing in the stylesheet sizes the list by its rows: the frame does, from LISTED_HEIGHT (menu.ts cornerHeight).
+    expect(css).not.toMatch(/\.universal[^{]*\.list[^{]*\{[^}]*(?:^|\s)height:/m)
   })
 
-  test("the × and the chevron under it share one centre line, 23px in from the shell's edge", () => {
-    const [, bandRight] = rule(".universal .band").match(/padding: 0 (\d+)px 0 \d+px/) ?? []
-    const [, rowRight] = rule(".row").match(/padding: 0 (\d+)px 0 \d+px/) ?? []
-    const [, shellSide] = rule(".surface").match(/padding: 0 (\d+)px \d+px/) ?? []
+  test("a login's row leads with who it signs in as, over the login's own name; the vault and a fill-only row say so", () => {
+    const login = { ref: "r", vault: "Personal", title: "Acme", username: "alex@acme.test", hasPassword: true, hasTotp: false, urls: ["https://acme.test"] }
+    expect(cornerWords(login)).toEqual(["alex@acme.test", "Acme"])
+    expect(cornerWords(login, { vault: true })).toEqual(["alex@acme.test", "Personal · Acme"])
+    expect(cornerWords(login, { fillsOnly: true })).toEqual(["alex@acme.test", "Fill only · Acme"])
+    expect(cornerWords({ ...login, username: " " })).toEqual(["Acme", "No username"])
+    expect(cornerWords({ ...login, title: " " }, { fillsOnly: true })).toEqual(["alex@acme.test", "Fill only"])
+    expect(cornerWords(login).join(" ")).not.toMatch(/Fills and submits|Sign in as/)
+  })
+
+  test("it fills its frame as it springs, a band over its rows; locked, one row with the × beside it", () => {
+    expect(rule(".surface.universal")).toContain("height: 100%")
+    for (const selector of [".surface.universal .tray", ".surface.universal .list"]) expect(rule(selector)).toContain("min-height: 0")
+    expect(rule(".universal .band")).not.toContain("display: none")
+    expect(rule(".universal.locked .band")).toContain("display: none")
+    expect(rule(".universal.locked .signin-dismiss")).toContain("position: absolute")
+    // The locked row stops short of the ×'s target, out to its hit area (both measured from the card's edge): a click on one never lands on the other.
+    const pad = px(rule(".surface.universal:not(.folded)"), "padding")
+    const rowEnds = pad + px(rule(".universal.locked .list"), "margin-right")
+    const x = rule(".universal.locked .signin-dismiss")
+    const [, , , , reach] = rule(".universal.locked .signin-dismiss::before").match(/inset: (-?\d+)px (-?\d+)px (-?\d+)px (-?\d+)px/)!.map(Number)
+    expect(rowEnds).toBeGreaterThanOrEqual(px(x, "right") + px(rule(".signin-dismiss"), "width") - reach)
+    // Centred on the row, not on the card, which a foot under the row makes taller.
+    expect(px(x, "top")).toBe(pad + (px(rule(".universal.locked .row"), "height") - px(rule(".signin-dismiss"), "height")) / 2)
+    expect(x).not.toContain("50%")
+  })
+
+  test("its one edge is the frame's hairline: no shell rim inside it to draw a second ring", () => {
+    expect(rule(".surface.universal:not(.folded)")).toContain("box-shadow: none")
+  })
+
+  test("folded into its pill, it keeps the pill's corners and ground: the card's own apply only unfolded", () => {
+    for (const prop of ["padding", "border-radius", "background", "box-shadow"]) expect(rule(".surface.universal")).not.toContain(`${prop}:`)
+  })
+
+  test("a list that scrolls rests on whole rows, and fades only the last few pixels of an edge it cuts in passing", () => {
+    expect(rule(".universal .list")).toContain("scroll-snap-type: y mandatory")
+    expect(rule(".universal .row")).toContain("scroll-snap-align: start")
+    expect(px(rule(".universal .list"), "--fade")).toBeLessThanOrEqual(8)
+    expect(rule(".universal .list.more-below")).toContain("var(--fade)")
+  })
+
+  test("on the lit row the tile rises off the highlight, and the arrow leans only with motion allowed", () => {
+    expect(rule(".universal .list:has(.highlight:not([hidden])) .row.active .avatar")).toContain("box-shadow: var(--elevation-button)")
+    expect(css).toMatch(/@media \(prefers-reduced-motion: no-preference\) \{\s*\.universal \.list:has\(\.highlight:not\(\[hidden\]\)\) \.row\.active \.go \{\s*transform: translateX\(1\.5px\);/)
+  })
+
+  test("the × centres on the rows' trailing arrows, 21px in from the card's edge, and the keyhole's ink sits on the tiles' left edge", () => {
+    const pad = px(rule(".surface.universal:not(.folded)"), "padding")
+    const [, bandRight, bandLeft] = rule(".universal .band").match(/padding: 0 (\d+)px \d+px (\d+)px/) ?? []
+    const [, rowSide] = rule(".universal .row").match(/padding: 0 (\d+)px/) ?? []
     const x = rule(".signin-dismiss")
-    const more = rule(".universal .row .more")
-    const [, moreRight] = more.match(/margin: 0 (-?\d+)px 0 auto/) ?? []
-    const cross = Number(shellSide) + Number(bandRight) + px(x, "width") / 2
-    const chevron = Number(shellSide) + px(rule(".list"), "padding") + Number(rowRight) + Number(moreRight) + px(more, "width") / 2
-    expect(cross).toBe(23)
-    expect(chevron).toBe(cross)
+    const cross = pad + Number(bandRight) + px(x, "width") / 2
+    const arrow = pad + Number(rowSide) + px(rule(".universal .row .go"), "width") / 2
+    expect(cross).toBe(21)
+    expect(arrow).toBe(cross)
+    // The keyhole's circle starts 7.9 units into its 24-unit box, drawn 12px wide.
+    expect(Math.abs(pad + Number(bandLeft) + (7.9 * 12) / 24 - (pad + Number(rowSide)))).toBeLessThan(0.1)
     expect([px(x, "width"), px(x, "height"), px(x, "border-radius")]).toEqual([20, 20, 6])
+  })
+
+  test("the lit row's arrow turns green, keyed to the highlight showing, not to :hover", () => {
+    expect(css).toContain(".universal .list:has(.highlight:not([hidden])) .row.active .go")
+    expect(rule(".universal .list:has(.highlight:not([hidden])) .row.active .go")).toContain("var(--text-success)")
+    expect(css).not.toContain(".row:hover")
   })
 
   test("folding into its pill, nothing in the band is cut at once: it fades with the shell (menu/fold-view.ts)", () => {
