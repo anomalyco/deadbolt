@@ -6,10 +6,15 @@
 import type { Status } from "../messages"
 import { NATIVE_HOST, parseHostMessage, PROTOCOL, REPLY_TYPE, type Capability, type Change, type ErrorReply, type HelloReply, type Reply, type ReplyFor, type RequestBody, type UnlockPromptReply } from "../protocol"
 import { cancelled, HostError, type Listener, type SendOptions, type VaultBackend } from "./backend"
+import { installSecret } from "./profile"
 
 const TIMEOUT_MS = 30_000
-/** `unlock-prompt` waits on the user at Touch ID, which the daemon gives 60 s (biometric::PROMPT_TIMEOUT), then on the host. */
-export const UNLOCK_TIMEOUT_MS = 90_000
+/**
+ * `unlock-prompt` waits on the user at Touch ID, which the daemon gives 60 s
+ * (biometric::PROMPT_TIMEOUT), then, for a profile not yet connected, at
+ * Touch ID or Deadbolt's approval card again (60 s), then on the host.
+ */
+export const UNLOCK_TIMEOUT_MS = 150_000
 /** `open-app` starts Deadbolt when it isn't running, as `deadbolt app` does. */
 export const OPEN_APP_TIMEOUT_MS = 30_000
 const BACKOFF_MS = [1_000, 2_000, 5_000, 10_000, 30_000, 60_000]
@@ -46,8 +51,18 @@ export class Host implements VaultBackend {
   private seq = 0
   /** The `seq` of the newest status: a hello that went out before it is the older word, and says nothing. */
   private statusAt = 0
+  /**
+   * Settles once the hello under way has been written. The host pins this
+   * profile from it, so every other request waits for it: one written first
+   * (while hello reads the profile from storage, on a cold start) would
+   * name no profile, and get nothing.
+   */
+  private helloWritten: Promise<void> | null = null
 
-  constructor(private connectNative: (name: string) => chrome.runtime.Port = (name) => chrome.runtime.connectNative(name)) {}
+  constructor(
+    private connectNative: (name: string) => chrome.runtime.Port = (name) => chrome.runtime.connectNative(name),
+    private profile: () => string | Promise<string> = installSecret,
+  ) {}
 
   onChange(listener: Listener): () => void {
     this.listeners.add(listener)
@@ -105,8 +120,20 @@ export class Host implements VaultBackend {
     // written: two hellos overlapping (a `started` and an `unlocked`) are
     // answered in whatever order, and only the newer hello's word counts.
     let at = ++this.seq
+    let written!: () => void
+    const writing = new Promise<void>((resolve) => (written = resolve))
+    this.helloWritten = writing
     try {
-      const reply = await this.send({ type: "hello" }, { onId: () => { at = ++this.seq } })
+      // Which browser profile this is: the host sends it with every daemon request.
+      const known = this.profile()
+      const profile = typeof known === "string" ? known : await known
+      const reply = await this.send({ type: "hello", profile }, {
+        onId: () => {
+          at = ++this.seq
+          // Posted in the same turn as onId: what waits on it is written after.
+          queueMicrotask(written)
+        },
+      })
       this.attempt = 0
       this.capabilities = reply.capabilities
       for (const listener of this.hellos) listener(reply)
@@ -118,12 +145,15 @@ export class Host implements VaultBackend {
         const detail = `This extension speaks protocol ${PROTOCOL}, but Deadbolt speaks ${reply.protocol}. Update both.`
         this.setStatus({ state: "unavailable", detail }, change, at)
       } else if (reply.status === "ready") this.setStatus({ state: "ready", version: reply.version }, change, at)
-      else this.setStatus({ state: reply.status, detail: reply.detail, ...(reply.touchIdReady ? { touchId: true } : {}) }, change, at)
+      else this.setStatus({ state: reply.status, detail: reply.detail, ...(reply.touchIdReady ? { touchId: true } : {}), ...(reply.enroll ? { enroll: true as const } : {}) }, change, at)
     } catch (err) {
       if (err instanceof HostError && err.code === "disconnected") return
       // So must a failure that a newer hello, or the port's own going away, has already answered.
       if (at < this.statusAt) return
       this.setStatus({ state: "unavailable", detail: (err as Error).message }, change, at)
+    } finally {
+      written()
+      if (this.helloWritten === writing) this.helloWritten = null
     }
   }
 
@@ -134,6 +164,7 @@ export class Host implements VaultBackend {
    */
   async send<T extends keyof ReplyFor>(body: Extract<RequestBody, { type: T }>, { timeout = TIMEOUT_MS, onId, signal }: SendOptions = {}): Promise<ReplyFor[T]> {
     if (signal?.aborted) throw cancelled()
+    if (body.type !== "hello" && this.helloWritten) await this.helloWritten
     if (!this.port) await this.connect()
     const port = this.port
     if (!port) throw new HostError("disconnected", disconnectedMessage(this.status))
@@ -165,6 +196,10 @@ export class Host implements VaultBackend {
         // Else the vault locked under us; follow it.
         else void this.hello()
       }
+      // This profile isn't connected (forgotten, say): hello says so, and the menu offers to connect it.
+      // Once: a status that already offers that needs no second hello.
+      const offered = this.status.state === "locked" && this.status.enroll === true
+      if (error.code === "not_enrolled" && body.type !== "hello" && !offered) void this.hello()
       throw new HostError(error.code, error.message)
     }
     const expected = REPLY_TYPE[body.type as T]

@@ -60,6 +60,8 @@ pub(in crate::panel) fn card(s: &App, k: &Kit) -> Option<(El, El)> {
 
     let badge_label = if ask.remote {
         "Cross-device"
+    } else if ask.confirm.is_some() {
+        "Approval"
     } else {
         "Local broker"
     };
@@ -109,9 +111,12 @@ pub(in crate::panel) fn card(s: &App, k: &Kit) -> Option<(El, El)> {
         if !ask.candidates.is_empty() {
             unlocked_body = unlocked_body.child(candidate_picker(s, k, ask));
         }
-        unlocked_body = unlocked_body
-            .child(group_card(k, "what", scope_rows))
-            .child(caller_supplied(k, ask));
+        unlocked_body = unlocked_body.child(group_card(k, "what", scope_rows));
+        // A card that brokers nothing says only what the daemon wrote, and
+        // a purpose when the caller gave one.
+        if ask.confirm.is_none() || !ask.purpose.is_empty() {
+            unlocked_body = unlocked_body.child(caller_supplied(k, ask));
+        }
         if let Some(err) = &ask.error {
             unlocked_body = unlocked_body.child(
                 row().key("ask-error").w_full().px(2.0).child(
@@ -126,6 +131,8 @@ pub(in crate::panel) fn card(s: &App, k: &Kit) -> Option<(El, El)> {
         } else {
             let note_copy = if ask.remote {
                 "Touch ID confirms this approval — key stays in Deadbolt's broker on your other device."
+            } else if let Some(confirm) = &ask.confirm {
+                confirm.note.as_str()
             } else {
                 "Key stays in Deadbolt — process only gets a localhost placeholder."
             };
@@ -379,12 +386,14 @@ fn caller_supplied(k: &Kit, ask: &Ask) -> El {
     let via_name = if ask.remote { "Caller" } else { "Carried" };
     // Compact rows keep the split card inside the panel beside a candidate list.
     let compact = |key: &str, name: &str, value: El| field_row(k, key, name, value).min_h(28.0);
-    rows.push(compact("fact-Caller", via_name, via));
-    rows.push(compact(
-        "fact-Command",
-        "Command",
-        untrusted_box(k, ask.command.clone(), true),
-    ));
+    if ask.confirm.is_none() {
+        rows.push(compact("fact-Caller", via_name, via));
+        rows.push(compact(
+            "fact-Command",
+            "Command",
+            untrusted_box(k, ask.command.clone(), true),
+        ));
+    }
     if !ask.purpose.is_empty() {
         rows.push(compact(
             "fact-Purpose",
@@ -435,6 +444,8 @@ pub(in crate::panel) fn footer(s: &App, k: &Kit, ask: &Ask) -> El {
         }
     } else if verifying {
         "Verifying Touch ID…"
+    } else if let Some(confirm) = &ask.confirm {
+        confirm.allow.as_str()
     } else {
         "Allow once"
     };
@@ -496,7 +507,7 @@ pub(in crate::panel) fn footer(s: &App, k: &Kit, ask: &Ask) -> El {
 
     foot = foot.child(spacer()).child(deny);
 
-    if !waiting {
+    if !waiting && ask.confirm.is_none() {
         let (session_shortcut, session_glyph) = if cfg!(target_os = "macos") {
             ("cmd+enter", "⌘⏎")
         } else {

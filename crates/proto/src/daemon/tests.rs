@@ -205,6 +205,7 @@ fn app_activate_and_its_replies_are_flat_json_lines() {
     let request = serde_json::to_string(&Request {
         v: PROTOCOL_VERSION,
         trace: None,
+        profile: None,
         command: Command::AppActivate {
             token: Some("launcher-token".into()),
         },
@@ -232,6 +233,7 @@ fn watch_round_trips_as_flat_json_lines() {
     let request = serde_json::to_string(&Request {
         v: PROTOCOL_VERSION,
         trace: None,
+        profile: None,
         command: Command::Watch { app: true },
     })
     .unwrap();
@@ -289,6 +291,7 @@ fn a_status_request_is_just_its_version_and_command() {
     let line = serde_json::to_string(&Request {
         v: PROTOCOL_VERSION,
         trace: None,
+        profile: None,
         command: Command::Status,
     })
     .unwrap();
@@ -326,6 +329,7 @@ fn generate_round_trips() {
     let request = serde_json::to_string(&Request {
         v: PROTOCOL_VERSION,
         trace: None,
+        profile: None,
         command: Command::Generate {
             length: 20,
             symbols: false,
@@ -576,6 +580,7 @@ fn a_trace_parent_round_trips_and_stays_optional() {
     let request = serde_json::to_string(&Request {
         v: PROTOCOL_VERSION,
         trace: Some(parent.clone()),
+        profile: None,
         command: Command::Status,
     })
     .unwrap();
@@ -587,6 +592,7 @@ fn a_trace_parent_round_trips_and_stays_optional() {
     let plain = serde_json::to_string(&Request {
         v: PROTOCOL_VERSION,
         trace: None,
+        profile: None,
         command: Command::Status,
     })
     .unwrap();
@@ -631,6 +637,7 @@ fn names_match_the_wire() {
         ErrorCode::RateLimited,
         ErrorCode::InteractionRequired,
         ErrorCode::Cancelled,
+        ErrorCode::NotEnrolled,
         ErrorCode::Failed,
     ] {
         assert_eq!(serde_json::to_value(code).unwrap(), code.name());
@@ -651,6 +658,9 @@ fn names_match_the_wire() {
         r#"{"cmd":"unlock","passphrase":"hunter22","timeout_secs":null}"#,
         r#"{"cmd":"autofill-status"}"#,
         r#"{"cmd":"send-list"}"#,
+        r#"{"cmd":"browser-enroll"}"#,
+        r#"{"cmd":"browser-profile"}"#,
+        r#"{"cmd":"browser-forget","id":"ab12"}"#,
     ] {
         let command: Command = serde_json::from_str(json).unwrap();
         let tag = serde_json::from_str::<serde_json::Value>(json).unwrap()["cmd"].clone();

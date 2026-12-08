@@ -557,7 +557,7 @@ describe("a ceremony waiting on a reconnect", () => {
         const port = new NativePort(ports.length > 0)
         ports.push(port)
         return port as unknown as chrome.runtime.Port
-      })
+      }, () => "ab".repeat(32))
       passkeys = new Passkeys(host, { openPopup: async () => {} })
       const reply = call(kind, pageSender(), 1, kind === "create" ? create() : get())
       const prompt = await prompted()

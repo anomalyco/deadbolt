@@ -7,7 +7,7 @@
 // adds the TypeScript-only helpers and the checks on what the host sends.
 
 export const NATIVE_HOST = "anomaly.deadbolt.browser"
-export const PROTOCOL = 4
+export const PROTOCOL = 5
 
 /** What a host can say it does, in `hello`. A feature is offered only when the host names it. */
 export const CAPABILITIES = ["list", "fill", "check", "save", "generate", "passkeys", "learn", "learn-files", "forms", "save-form", "unlock-prompt", "open-app", "site-recipe", "card-copy"] as const
@@ -57,6 +57,7 @@ export type ErrorCode =
   | "cancelled"
   | "weak"
   | "wrong_passphrase"
+  | "not_enrolled"
   | "failed"
 
 /**
@@ -187,7 +188,10 @@ export type CredentialSignal =
 
 /** A message from the extension, after its `id`. */
 export type RequestBody =
-  | { type: "hello" }
+  | {
+      type: "hello"
+      profile?: Secret
+    }
   | {
       type: "list"
       origin: string
@@ -406,6 +410,13 @@ export type Body =
       capabilities: Capability[]
       /** Locked, and Touch ID can unlock it now (`unlock-prompt` asks for it). */
       touchIdReady?: boolean
+      /**
+       * With `locked`: Deadbolt is unlocked, but this browser profile
+       * isn't enrolled yet, so it gets no vault data. `unlock-prompt`
+       * asks the person to connect it (Touch ID when `touchIdReady`,
+       * else Deadbolt's approval card).
+       */
+      enroll?: boolean
       /**
        * The version of the unpacked extension `deadbolt update` keeps
        * current, from the manifest of a directory registered with

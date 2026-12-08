@@ -145,7 +145,7 @@ async fn a_daemon_of_another_protocol_is_announced_once() {
     );
     assert!(!watcher.task.is_finished());
 
-    let (body, reached) = hello(&paths).await;
+    let (body, reached) = hello(&paths, true).await;
     assert!(!reached);
     let hello = json(&Envelope { id: None, body });
     assert_eq!(hello["status"], "unavailable");

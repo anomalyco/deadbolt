@@ -38,7 +38,7 @@ use super::passkeys::{self, Ceremonies};
 use super::{EXTENSION_ID, extension_origin};
 use crate::client;
 use crate::paths::Paths;
-use crate::protocol::{Command, FieldInput, FormKind, LoginRef, Reply};
+use crate::protocol::{Command, FieldInput, FormKind, LoginRef, Reply, Secret};
 use learn::{learn, learn_read, learn_session};
 use protocol::MAX_REQUEST;
 pub(super) use protocol::{Body, Code, Envelope, Refusal, encode, parse_ref};
@@ -46,7 +46,7 @@ pub(crate) use protocol::{Bucket, InFlight};
 use protocol::{Entered, NOT_RUNNING};
 use protocol::{
     Head, MAX_TITLE, MAX_URL, Request, check_login, field_rules, form_fields, form_kinds,
-    generated_id, invalid, refuse, site, write_frames,
+    generated_id, invalid, profile_secret, refuse, site, write_frames,
 };
 use watch::{Announce, Binary, EXTENSION_POLL, RECONNECT, hello, watch};
 
@@ -164,6 +164,52 @@ struct Host {
     ceremonies: Ceremonies,
 }
 
+/// This connection's browser profile, pinned by the first hello that names
+/// one, as it's read: a passkey ceremony read right behind it carries it.
+#[derive(Clone, Default)]
+struct Pin(Arc<std::sync::Mutex<Option<Secret>>>);
+
+impl Pin {
+    /// Pins `profile`, which every daemon request carries from then on. A
+    /// hello naming another later is refused: one profile per connection.
+    fn set(&self, profile: &Secret) -> Result<(), Refusal> {
+        let secret = profile_secret(profile)?;
+        let mut held = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        match &*held {
+            Some(known) if *known != secret => {
+                Err(Refusal::bad("this connection already has a profile"))
+            }
+            Some(_) => Ok(()),
+            None => {
+                deadbolt_client::carry_profile(secret.clone());
+                *held = Some(secret);
+                Ok(())
+            }
+        }
+    }
+
+    fn is_set(&self) -> bool {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+    }
+}
+
+/// What the host answers before the extension names its profile: hello,
+/// and what never reaches the vault (unlocking, the app, recording a site,
+/// a generator's rules, a cancel).
+fn open_without_profile(request: &Request) -> bool {
+    matches!(
+        request,
+        Request::Hello { .. }
+            | Request::UnlockPrompt
+            | Request::OpenApp
+            | Request::Learn { .. }
+            | Request::LearnRead { .. }
+            | Request::LearnDelete { .. }
+            | Request::GenerateCheck { .. }
+            | Request::PasskeyCancel(_)
+    )
+}
+
 /// The state of requests answered in order.
 struct Serial {
     paths: Paths,
@@ -183,6 +229,12 @@ struct Serial {
     copies: clipboard::Copies,
     /// What this connection has under way, ceremonies included.
     in_flight: InFlight,
+    /// The browser profile its extension named in hello.
+    pin: Pin,
+    /// Whether a request that reaches the vault needs that profile first.
+    /// Always, but for tests of requests themselves (and a debug build's
+    /// `DEADBOLT_TEST_UNPROFILED_HOST=1`).
+    require_profile: bool,
 }
 
 /// Where a request goes once read.
@@ -215,6 +267,10 @@ impl Host {
                 open_app: None,
                 copies: clipboard::Copies::system(),
                 in_flight,
+                pin: Pin::default(),
+                require_profile: !cfg!(test)
+                    && crate::config::test_env("DEADBOLT_TEST_UNPROFILED_HOST").as_deref()
+                        != Some("1"),
             },
         }
     }
@@ -227,6 +283,7 @@ impl Host {
         let (queue, mut queued) = mpsc::channel::<(Value, Request, Entered)>(QUEUED);
         let Self { serial, ceremonies } = self;
         let paths = serial.paths.clone();
+        let pin = (serial.pin.clone(), serial.require_profile);
         let in_flight = serial.in_flight.clone();
         let answering = async {
             // Under way until its answer is the writer's: the host never
@@ -278,7 +335,7 @@ impl Host {
                         Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(()),
                         Err(e) => return Err(e.into()),
                     }
-                    match triage(&paths, ceremonies, &body, frames).await {
+                    match triage(&paths, &pin, ceremonies, &body, frames).await {
                         Triage::Now(envelope) => envelope,
                         Triage::Later => continue,
                         Triage::Queue(id, request) => {
@@ -309,7 +366,8 @@ impl Host {
         body: &[u8],
         frames: &mpsc::Sender<Zeroizing<Vec<u8>>>,
     ) -> Option<Envelope> {
-        match triage(&self.serial.paths, &mut self.ceremonies, body, frames).await {
+        let pin = (self.serial.pin.clone(), self.serial.require_profile);
+        match triage(&self.serial.paths, &pin, &mut self.ceremonies, body, frames).await {
             Triage::Now(envelope) => Some(envelope),
             Triage::Later => None,
             Triage::Queue(id, request) => Some(self.serial.answer(id, request).await),
@@ -317,10 +375,13 @@ impl Host {
     }
 }
 
-/// Reads one request: answers it at once if it's malformed or a passkey
-/// cancel, starts it if it's a passkey ceremony, else queues it.
+/// Reads one request: answers it at once if it's malformed, a passkey
+/// cancel or one that needs a profile none named, starts it if it's a
+/// passkey ceremony, else queues it. `pin`: the connection's profile, and
+/// whether one is needed.
 async fn triage(
     paths: &Paths,
+    (pin, require_profile): &(Pin, bool),
     ceremonies: &mut Ceremonies,
     body: &[u8],
     frames: &mpsc::Sender<Zeroizing<Vec<u8>>>,
@@ -343,6 +404,24 @@ async fn triage(
         Ok(request) => request,
         Err(e) => return Triage::Now(refuse(id, Refusal::bad(invalid(&e)))),
     };
+    if let Request::Hello {
+        profile: Some(profile),
+    } = &request
+        && let Err(refusal) = pin.set(profile)
+    {
+        return Triage::Now(refuse(id, refusal));
+    }
+    // The daemon holds a profile to its enrollment; a request naming none
+    // would be any caller's, so the extension has to name one.
+    if *require_profile && !pin.is_set() && !open_without_profile(&request) {
+        return Triage::Now(refuse(
+            id,
+            Refusal {
+                code: Code::NotEnrolled,
+                message: "Update Deadbolt's browser extension: this one doesn't say which browser profile it is".into(),
+            },
+        ));
+    }
     let ceremony = match request {
         Request::PasskeyCreate(create) => passkeys::create_command(create),
         Request::PasskeyGet(get) => passkeys::get_command(get),
@@ -376,13 +455,16 @@ impl Serial {
 
     async fn handle(&mut self, request: Request) -> Result<Body, Refusal> {
         match request {
-            Request::Hello => {
+            // Its profile was pinned as it was read (`triage`).
+            Request::Hello { .. } => {
                 // Held across the call: the daemon this hello may start is
                 // announced only once hello knows whether one answered, and
                 // the watcher can't read the answer mid-flight.
                 let mut announce = self.announce.lock().await;
                 *announce = false;
-                let (body, reached) = hello(&self.paths).await;
+                // A host that needs no profile (a test's) is served as one that has it.
+                let profiled = self.pin.is_set() || !self.require_profile;
+                let (body, reached) = hello(&self.paths, profiled).await;
                 *announce = !reached;
                 Ok(body)
             }
@@ -764,7 +846,7 @@ impl Serial {
                 if !self.unlocks.take(Instant::now()) {
                     return Err(Refusal::slow_down());
                 }
-                unlock::prompt(&self.paths, self.open_app).await
+                unlock::prompt(&self.paths, self.open_app, self.pin.is_set()).await
             }
             // Starting the app takes as long as an unlock prompt: same burst.
             Request::OpenApp => {

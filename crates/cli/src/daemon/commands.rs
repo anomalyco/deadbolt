@@ -23,6 +23,8 @@ pub(super) struct ReqCtx<'a> {
     pub caller: &'a CallerInfo,
     /// Whether this caller may be shown recovery kits.
     pub can_show_kits: bool,
+    /// The browser profile the request carries (`Request::profile`).
+    pub profile: Option<&'a crate::protocol::Secret>,
     /// Where the client's span sits, when the request carried one: the
     /// command's span is its child, so one trace spans both processes.
     pub trace: Option<Ctx>,
@@ -39,6 +41,7 @@ impl<'a> ReqCtx<'a> {
             conv,
             caller: CALLER.get_or_init(|| CallerInfo::unverified("test")),
             can_show_kits: true,
+            profile: None,
             trace: None,
             socket: "control",
         }
@@ -649,6 +652,10 @@ impl Daemon {
                 self.ask_decide(ctx.caller, ctx.conv, &id, decision, chosen)
                     .await
             }
+            Command::BrowserEnroll => self.browser_enroll(ctx.caller, ctx.conv, ctx.profile).await,
+            Command::BrowserProfile => self.browser_profile(ctx.caller, ctx.profile),
+            Command::BrowserProfiles => self.browser_profiles(),
+            Command::BrowserForget { id } => self.browser_forget(&id),
             command @ (Command::Health { .. }
             | Command::HealthIgnore { .. }
             | Command::BreachChecksSet { .. }) => self.health_command(command).await,

@@ -55,7 +55,7 @@ mod wire;
 mod tests;
 
 pub use ask::{
-    AskBroker, AskCandidate, AskDecision, AskPrompt, AskPromptItem, AskTargetSpec,
+    AskBroker, AskCandidate, AskConfirm, AskDecision, AskPrompt, AskPromptItem, AskTargetSpec,
     CanonicalDestination, ChosenTarget, display_destination_host, parse_destination,
     parse_destinations, sanitize_untrusted_text,
 };
@@ -89,8 +89,8 @@ pub use status::{
     MAX_SESSION_PASSPHRASE_AFTER_SECS, PeerSync, Status, UnlockMethod, UpdateInfo, VaultInfo,
 };
 pub use wire::{
-    Answer, Change, CreatedVault, ErrorCode, Event, Message, MigratedVault, QrConfirmEvent,
-    QrPairMode, QrReadyEvent, Reply, Secret,
+    Answer, BrowserProfileInfo, Change, CreatedVault, ErrorCode, Event, Message, MigratedVault,
+    QrConfirmEvent, QrPairMode, QrReadyEvent, Reply, Secret,
 };
 
 // `tests.rs` reads these through `super::*`.

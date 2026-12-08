@@ -12,7 +12,7 @@ mod view;
 use std::time::Duration;
 
 use deadbolt_proto::daemon::{
-    AskCandidate, AskDecision, AskPrompt, AskPromptItem, ChosenTarget, ErrorCode,
+    AskCandidate, AskConfirm, AskDecision, AskPrompt, AskPromptItem, ChosenTarget, ErrorCode,
     display_destination_host, sanitize_untrusted_text,
 };
 use rune::{Key, KeyEvent, Tx};
@@ -58,6 +58,9 @@ pub struct Ask {
     pub carried: String,
     /// Command that will run with placeholders (sanitized; shown in an untrusted code box).
     pub command: String,
+    /// A yes-or-no approval that brokers nothing: its own headline, note and
+    /// allow button, and no 15-minute lease.
+    pub confirm: Option<AskConfirm>,
     /// The whole seconds left, as the footer shows them.
     pub left: u32,
     /// When it lapses on Rune's clock.
@@ -106,6 +109,11 @@ impl Ask {
             destination: sanitize_untrusted_text(&prompt.destination, 160),
             carried: sanitize_untrusted_text(&prompt.carried, 64),
             command: sanitize_untrusted_text(&prompt.command, 160),
+            confirm: prompt.confirm.map(|c| AskConfirm {
+                title: sanitize_untrusted_text(&c.title, 80),
+                note: sanitize_untrusted_text(&c.note, 160),
+                allow: sanitize_untrusted_text(&c.allow, 24),
+            }),
             left,
             until: Some(now + f64::from(left)),
         }
@@ -131,6 +139,9 @@ impl Ask {
         // Incoming requests only reach an unlocked device.
         if let Some(device) = self.origin_device.as_deref().filter(|_| self.remote) {
             return format!("Approve from {device}");
+        }
+        if let Some(confirm) = &self.confirm {
+            return confirm.title.clone();
         }
         let item_label = self
             .active_candidate()
@@ -171,6 +182,7 @@ impl Ask {
             destination: "api.openai.com/v1".into(),
             carried: "Bearer header".into(),
             command: "python eval.py".into(),
+            confirm: None,
             left: 58,
             until: None,
         }
@@ -198,6 +210,7 @@ impl Ask {
             destination: "api.openai.com/v1".into(),
             carried: "Bearer header".into(),
             command: "python bench.py".into(),
+            confirm: None,
             left: 72,
             until: None,
         }
@@ -235,6 +248,7 @@ impl Ask {
             destination: "api.openai.com/v1".into(),
             carried: "Bearer header".into(),
             command: "curl https://api.openai.com/v1/models".into(),
+            confirm: None,
             left: 84,
             until: None,
         }
@@ -481,7 +495,10 @@ impl App {
                     tx.instant();
                 }
             }
-            Key::Enter if session_mod => self.decide_ask(AskDecision::AllowSession, tx),
+            // A card that brokers nothing has no lease to give.
+            Key::Enter if session_mod && self.ask.as_ref().is_some_and(|a| a.confirm.is_none()) => {
+                self.decide_ask(AskDecision::AllowSession, tx)
+            }
             Key::Enter => self.decide_ask(AskDecision::AllowOnce, tx),
             _ => {}
         }

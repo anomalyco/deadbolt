@@ -1689,6 +1689,7 @@ fn live_ask_prompt(id: &str) -> deadbolt_proto::daemon::AskPrompt {
         carried: "Bearer header".into(),
         command: "python eval.py".into(),
         expires_secs: 58,
+        confirm: None,
     }
 }
 
@@ -2163,6 +2164,7 @@ fn remote_exact_and_fuzzy_asks_render_trusted_fields_and_survive_touch_id_retry(
         carried: "Bearer header".into(),
         command: "curl\u{200f} https://api.example.com".into(),
         expires_secs: 60,
+        confirm: None,
     };
     rt.update(move |s, tx| s.summon_ask(prompt, tx));
     frames(&mut rt, 2);
@@ -2224,6 +2226,7 @@ fn remote_exact_and_fuzzy_asks_render_trusted_fields_and_survive_touch_id_retry(
         carried: "Bearer header".into(),
         command: "python deploy.py".into(),
         expires_secs: 60,
+        confirm: None,
     };
     multi_rt.update(move |s, tx| s.summon_ask(multi_prompt, tx));
     frames(&mut multi_rt, 2);
@@ -2353,6 +2356,7 @@ fn ask_candidates_sanitize_display_but_keep_raw_chosen_target() {
         carried: "Bearer header".into(),
         command: String::new(),
         expires_secs: 60,
+        confirm: None,
     };
     rt.update(move |s, tx| s.summon_ask(prompt, tx));
     frames(&mut rt, 2);

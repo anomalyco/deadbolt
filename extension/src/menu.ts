@@ -256,6 +256,11 @@ function rowWords(item: Row, i: number): [HTMLElement, string, string] {
   if ("unlock" in item) {
     const { unlock } = item
     // The corner offer's one row while locked: Deadbolt's keyhole for its tile (it has no band to say Deadbolt), what's locked, and where (its Unlock button says the rest, see row).
+    if (unlock.enroll) {
+      const how = unlock.touchId ? "Touch ID approves it" : "Approve it in Deadbolt"
+      if (universal) return [avatar("", icon("keyhole")), "Connect this browser", lockedSite || how]
+      return [avatar("", icon("lock")), unlock.touchId ? "Connect this browser · Touch ID" : "Connect this browser", `${how}, then pick a login here`]
+    }
     if (universal) return [avatar("", icon("keyhole")), "Deadbolt is locked", lockedSite || (unlock.touchId ? "Touch ID unlocks it" : "Deadbolt unlocks it")]
     return [
       avatar("", icon("lock")),
@@ -542,7 +547,7 @@ function showStatus(status: Status, unlock = false, corner = false, site = "") {
   surface.classList.toggle("locked", universal && status.state === "locked" && unlock)
   // Locked, with a host that unlocks from here: one row that does it, a pick like any other.
   if (status.state === "locked" && unlock) {
-    accounts = [{ unlock: { touchId: status.touchId === true } }]
+    accounts = [{ unlock: { touchId: status.touchId === true, ...(status.enroll ? { enroll: true as const } : {}) } }]
     active = 0
     bare = false
     listbox("Deadbolt")
@@ -605,7 +610,7 @@ async function pick(i: number) {
   }
   // "Sign in with …" fills nothing: the page's own button for it gets a ring, and the user clicks it.
   if ("provider" in a) return signInWith(i, a.provider)
-  if ("unlock" in a) return unlock(i, a.unlock.touchId)
+  if ("unlock" in a) return unlock(i, a.unlock.touchId, a.unlock.enroll === true)
   // Checked: now it may move.
   document.body.classList.remove("held")
   highlightEl.classList.remove("pressing")
@@ -631,12 +636,12 @@ async function pick(i: number) {
  * row says which to answer. The menu stays; once the vault is ready, it
  * lists the site's logins in place (db:menu-refresh).
  */
-async function unlock(i: number, touchId: boolean) {
+async function unlock(i: number, touchId: boolean, enroll = false) {
   unlockSaid = ""
   relax()
   const sub = rowsEl.querySelectorAll<HTMLElement>("button.row")[i]?.querySelector<HTMLElement>(".sub")
   const was = sub?.textContent ?? ""
-  if (sub) sub.textContent = touchId ? "Waiting for Touch ID…" : "Opening Deadbolt…"
+  if (sub) sub.textContent = touchId ? "Waiting for Touch ID…" : enroll ? "Approve it in Deadbolt…" : "Opening Deadbolt…"
   const reply = await send<UnlockReply>({ type: "db:menu-unlock", token })
   idle()
   relax()
@@ -647,7 +652,7 @@ async function unlock(i: number, touchId: boolean) {
     return say(unlockSaid)
   }
   if (reply.app && sub) sub.textContent = "Type your passphrase in Deadbolt"
-  announce(reply.app ? "Type your passphrase in Deadbolt" : "Unlocked")
+  announce(reply.app ? "Type your passphrase in Deadbolt" : enroll ? "Connected" : "Unlocked")
 }
 
 /**

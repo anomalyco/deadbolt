@@ -550,6 +550,7 @@ mod tests {
             conv: &conv,
             caller: &caller,
             can_show_kits: true,
+            profile: None,
             trace: None,
             socket: "control",
         };
@@ -623,6 +624,7 @@ mod tests {
                     Request {
                         v: PROTOCOL_VERSION,
                         trace: None,
+                        profile: None,
                         command,
                     },
                     &conv,

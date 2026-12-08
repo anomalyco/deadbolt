@@ -3,7 +3,7 @@
 Deadbolt fills and saves logins, passkeys, identities, and payment cards in
 Chromium browsers (`extension/`) via `deadbolt browser-host` and on macOS via
 `DeadboltAutoFill.appex` (`crates/app/autofill/`). For the native messaging wire
-schema (`BROWSER_PROTOCOL_VERSION = 3`, `DAEMON_PROTOCOL_VERSION = 38`), see
+schema (`BROWSER_PROTOCOL_VERSION = 5`, `DAEMON_PROTOCOL_VERSION = 42`), see
 [`docs/autofill-protocol.md`](autofill-protocol.md).
 
 ```text
@@ -37,6 +37,50 @@ extension ID `jhocodkhpifjndffenppfmdkmiolngal`, enforced in both
 `allowed_origins` and `browser-host`. For local development, build with
 `cd extension && bun install && bun run build` and load `extension/dist`
 unpacked in `chrome://extensions`.
+
+## Enrolled profiles
+
+A browser profile gets nothing from the vault until you connect it once.
+The extension makes a 32-byte install secret the first time it runs and keeps
+it in that profile's `chrome.storage.local` (`extension/src/bg/profile.ts`);
+`hello` sends it, and the host carries it on every daemon request it makes
+for that connection (`Request.profile`). The daemon keeps only a keyed BLAKE3
+hash of each approved secret in this device's sealed local state
+(`cli/browser-profiles`, at most 64, newest first) and refuses
+`not-enrolled` to a browser host whose profile isn't on that list
+(`crates/cli/src/daemon/browser.rs`). Status, Touch ID unlock, watching,
+opening the app, and enrolling stay open, so the menu still works.
+
+- **Connecting:** unlocked, an unenrolled profile's `hello` answers `locked`
+  with `enroll: true`, and the menu and popup show "Connect this browser".
+  Picking it sends `unlock-prompt`, which asks the daemon to enroll: Touch ID
+  when it's on for this store, otherwise an approval card in the Deadbolt app
+  (any refusal blocks enrolling any profile for a minute, so a script can't
+  re-ask with a fresh secret). An existing install connects with one click:
+  one prompt if the vault is unlocked, or a Touch ID unlock followed by the
+  connect prompt if it's locked. The card says what connecting does and
+  offers only Connect or Deny, never a 15-minute lease.
+- **Before hello:** the host refuses (`not_enrolled`) every request that
+  reaches the vault until the extension's hello names its profile, so a
+  modified extension that names none gets nothing, whichever browser runs
+  it.
+- **What it stops:** a script that starts a browser on a fresh profile with
+  the extension loaded (`--load-extension`) can't list or fill your logins,
+  because its profile has a new secret that you never approved. It doesn't
+  stop a process running as you that reads the profile's own files (`docs/design.md`,
+  "Callers").
+- **Managing:** `deadbolt browser profiles [--json]` lists the connected
+  profiles by id (the hash, never the secret) and label; `deadbolt browser
+  forget <id-prefix>` disconnects one.
+- **Who is held to it:** a caller that presents a profile is always held to
+  it, and on macOS a browser host the daemon verifies by its code signature
+  is held to one even if it presents none. Any caller may ask to enroll (the
+  daemon can't verify browsers it doesn't list, such as Chrome Canary); the
+  card names who asks.
+- **Known limits:** with `unlock_method = "device-session"`, an unenrolled
+  browser's `unlock-prompt` can unlock a locked vault with no prompt, as any
+  process running as you can; enrollment can't be checked until the sealed
+  state is open.
 
 ## Which logins a page gets
 
@@ -307,7 +351,8 @@ The identity-cache version changes so existing installations repopulate it.
 - **Same-user local processes** have the same access while unlocked as CLI
   callers (`docs/design.md`, "Callers"); lock the vault when away. While locked,
   every host request except `hello`, `generate-check`, `learn*`,
-  `unlock-prompt`, and `open-app` fails with `locked`.
+  `unlock-prompt`, and `open-app` fails with `locked`. A profile you haven't
+  connected gets `not_enrolled` for the same requests ("Enrolled profiles").
 - **Untrusted web pages** cannot reach `browser-host`, forge `sender.origin`, or
   read closed shadow-root iframes. Visibility sampling (`<= 100 ms` cadence),
   same-site frame restrictions, and the 1-per-10-minute corner-offer budget cap

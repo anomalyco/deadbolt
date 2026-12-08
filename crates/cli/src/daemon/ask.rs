@@ -17,6 +17,7 @@
 //!
 //! Lock ordering: `Daemon::session` is ALWAYS acquired before `AskHub::state`.
 
+mod confirm;
 mod fanout;
 mod flow;
 mod fuzzy;
@@ -57,6 +58,7 @@ use crate::protocol::{
     Reference, Reply, ResolvedSecret, Tier, Verify,
 };
 
+pub(in crate::daemon) use confirm::Confirm;
 use hub::*;
 
 /// How long an `Ask` waits for the person to answer.
@@ -331,6 +333,7 @@ impl Card {
             carried: self.carried.clone(),
             command: self.command.clone(),
             expires_secs: self.expires_secs,
+            confirm: None,
         }
     }
 

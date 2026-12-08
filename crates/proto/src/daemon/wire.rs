@@ -169,6 +169,9 @@ pub enum ErrorCode {
     /// The `ask` being answered is no longer pending: settled elsewhere,
     /// withdrawn by its origin, or expired.
     Withdrawn,
+    /// A browser host asked for vault data for a browser profile the person
+    /// hasn't enrolled (`browser-enroll`), or for none.
+    NotEnrolled,
     /// Anything else, and any code this build doesn't know (a newer
     /// daemon's): take it as the daemon's word that the request failed,
     /// never as success.
@@ -195,6 +198,7 @@ impl ErrorCode {
             Self::Denied => "denied",
             Self::Busy => "busy",
             Self::Withdrawn => "withdrawn",
+            Self::NotEnrolled => "not-enrolled",
             Self::Failed => "failed",
         }
     }
@@ -292,6 +296,18 @@ pub struct MigratedVault {
     /// Live items moved; the trash moved too.
     pub items: usize,
     pub recovery_kit: Secret,
+}
+
+/// A browser profile enrolled on this device (`browser-profiles`): never
+/// its secret, only the hash's hex id the daemon keeps.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrowserProfileInfo {
+    /// The hex of the hash of its install secret.
+    pub id: String,
+    /// The browser and the browser and the profile's short id, as the daemon named it, as approved.
+    pub label: String,
+    /// When it was approved, Unix seconds.
+    pub enrolled_unix: u64,
 }
 
 /// A vault an import created (`by_vault`), and its recovery kit, shown once.
@@ -534,6 +550,15 @@ pub enum Reply {
         secrets: Vec<ResolvedSecret>,
         #[serde(default)]
         auto_approved: bool,
+    },
+    /// `browser-enroll` and `browser-profile`: whether the request's
+    /// browser profile is enrolled now.
+    BrowserProfile {
+        enrolled: bool,
+    },
+    /// `browser-profiles`.
+    BrowserProfiles {
+        profiles: Vec<BrowserProfileInfo>,
     },
 }
 

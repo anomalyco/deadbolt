@@ -48,6 +48,7 @@ async fn send_on(
     let mut raw = serde_json::to_vec(&Request {
         v: PROTOCOL_VERSION,
         trace: None,
+        profile: None,
         command,
     })
     .unwrap();
@@ -109,6 +110,7 @@ async fn app_group_socket_checks_permissions_and_rejects_other_callers() {
     let mut req = serde_json::to_vec(&Request {
         v: PROTOCOL_VERSION,
         trace: None,
+        profile: None,
         command: Command::Status,
     })
     .unwrap();
@@ -907,6 +909,7 @@ async fn passkey_hash_ceremonies_verify_signatures_coalesce_locked_touch_id_and_
     let mut raw = serde_json::to_vec(&Request {
         v: PROTOCOL_VERSION,
         trace: None,
+        profile: None,
         command: Command::AutofillPasskeyGet {
             rp_id: "example.com".into(),
             passkey,
@@ -961,6 +964,7 @@ async fn passkey_hash_ceremonies_verify_signatures_coalesce_locked_touch_id_and_
     let mut raw = serde_json::to_vec(&Request {
         v: PROTOCOL_VERSION,
         trace: None,
+        profile: None,
         command: Command::UnlockBiometric { timeout_secs: None },
     })
     .unwrap();
