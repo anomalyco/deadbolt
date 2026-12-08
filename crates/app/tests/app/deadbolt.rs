@@ -19,13 +19,41 @@ pub fn deadbolt() -> PathBuf {
     BUILT.get_or_init(find_deadbolt).clone()
 }
 
+fn profile_dir_of_test(exe: &Path) -> Option<&Path> {
+    let parent = exe.parent()?;
+    // Classic layout: `target/<profile>/deps/<test>`.
+    if parent.file_name().is_some_and(|n| n == "deps") {
+        return parent.parent();
+    }
+    // New Cargo build-dir layout: `target/<profile>/build/<pkg>/<hash>/out/<test>`.
+    if parent.file_name().is_some_and(|n| n == "out") {
+        let build_dir = parent.parent()?.parent()?.parent()?;
+        if build_dir.file_name().is_some_and(|n| n == "build") {
+            return build_dir.parent();
+        }
+    }
+    None
+}
+
 fn find_deadbolt() -> PathBuf {
     if let Some(bin) = std::env::var_os("DEADBOLT_BIN") {
-        return bin.into();
+        let path = PathBuf::from(bin);
+        assert!(
+            path.is_file(),
+            "DEADBOLT_BIN does not point to an existing file: {}",
+            path.display()
+        );
+        return path;
+    }
+    let ui_sibling = Path::new(env!("CARGO_BIN_EXE_deadbolt-ui"))
+        .parent()
+        .map(|dir| dir.join("deadbolt"));
+    if let Some(bin) = ui_sibling.filter(|bin| bin.is_file()) {
+        return bin;
     }
     let sibling = std::env::current_exe()
         .ok()
-        .and_then(|exe| Some(exe.parent()?.parent()?.join("deadbolt")));
+        .and_then(|exe| Some(profile_dir_of_test(&exe)?.join("deadbolt")));
     if let Some(bin) = sibling.filter(|bin| bin.is_file()) {
         return bin;
     }

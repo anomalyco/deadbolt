@@ -5,7 +5,7 @@
 // real browser profile or vault: each run uses a fresh profile directory with
 // the fake host's manifest in it.
 //
-//   bun run e2e [--stills <dir>] [--video <dir>] [--only <scenario>,<scenario>] [--shard <i>/<n>] [--list] [--dist <dir>]
+//   bun run e2e [--stills <dir>] [--video <dir>] [--only <scenario>,<scenario>] [--skip <scenario>,<scenario>] [--shard <i>/<n>] [--list] [--dist <dir>]
 //
 // `--video <dir>` records the `film` run (the menu, a fill, a sign-in and
 // the save offer in the page) to <dir>/deadbolt-surface.webm, and
@@ -45,16 +45,31 @@ const arg = (name: string) => {
   const i = process.argv.indexOf(name)
   return i > 0 ? process.argv[i + 1] : undefined
 }
+const uniqueArg = (name: string) => {
+  let found: string | undefined
+  for (let i = 2; i < process.argv.length; i++) {
+    if (process.argv[i] !== name) continue
+    if (found !== undefined) throw new Error(`Duplicate ${name} flag (combine values with commas)`)
+    const next = process.argv[i + 1]
+    if (next === undefined || next.startsWith("--")) throw new Error(`${name} requires a value`)
+    found = next
+    i++
+  }
+  return found
+}
+const listOnly = process.argv.includes("--list")
+// Validate --only/--skip up front before spending time on the e2e build.
+const only = uniqueArg("--only")
+const skip = uniqueArg("--skip")
 // An e2e build of its own (DEADBOLT_E2E: provider pages on .test hosts), never dist/.
 const prebuilt = arg("--dist")
-const dist = prebuilt ?? (await mkdtemp(join(tmpdir(), "deadbolt-e2e-dist-")))
-if (!prebuilt) {
+const dist = listOnly ? "" : (prebuilt ?? (await mkdtemp(join(tmpdir(), "deadbolt-e2e-dist-"))))
+if (!listOnly && !prebuilt) {
   const built = Bun.spawnSync(["bun", join(root, "scripts", "build.ts"), "--e2e", dist], { stdout: "inherit", stderr: "inherit" })
   if (!built.success) throw new Error("the e2e build failed")
 }
 const stills = arg("--stills")
 const video = arg("--video")
-const only = arg("--only")
 // Absolute: Chromium reads a relative host path in the manifest as relative to the manifest.
 const deadbolt = arg("--deadbolt") && resolve(arg("--deadbolt")!)
 if (stills) await mkdir(stills, { recursive: true })
@@ -6620,8 +6635,16 @@ const once: Record<string, () => Promise<void>> = {
 const gauntletRun = gauntletScenarios<Run>({ site, port: server.port!, launch, close, check, settled, hostLog, isCode, diagnose, popup, video })
 Object.assign(once, gauntletRun.scenarios)
 const groups: Record<string, string[]> = { gauntlet: Object.keys(gauntletRun.scenarios), forms: ["formsSurface", "formsShapes", "formsFrames", "formsTouchId"], security: ["securityPage", "keyboardEntry", "coveredMenu", "menuScale", "menuPosition", "topLayer", "viewportResize", "occlusionSweep", "midFill", "coveredPill", "backForward"] }
-const picked = only?.split(",").flatMap((name) => groups[name] ?? [name])
-const unknown = picked?.filter((name) => !(name in scenarios) && !(name in once)) ?? []
+const expand = (flag: string, raw: string) => {
+  const parts = raw.split(",")
+  if (parts.length === 0 || parts.some((p) => p.length === 0)) {
+    throw new Error(`${flag} contains an empty scenario name: ${JSON.stringify(raw)}`)
+  }
+  return parts.flatMap((name) => groups[name] ?? [name])
+}
+const picked = only !== undefined ? expand("--only", only) : undefined
+const skipped = new Set(skip !== undefined ? expand("--skip", skip) : [])
+const unknown = [...(picked ?? []), ...skipped].filter((name) => !(name in scenarios) && !(name in once))
 if (unknown.length) throw new Error(`Unknown E2E scenarios: ${unknown.join(", ")}`)
 
 // `--shard <i>/<n>` runs the i-th of n deterministic slices of the units below
@@ -6630,14 +6653,14 @@ if (unknown.length) throw new Error(`Unknown E2E scenarios: ${unknown.join(", ")
 // unlisted ones count 10); `--list`
 // prints the units and their shards.
 const cost: Record<string, number> = {
-  detection: 111, occlusionSweep: 55, signInSessions: 53, pickSignsIn: 65, googleSignIn: 30, quietPages: 50, signUpStep: 19, frameLogins: 34, appleWidget: 12, frameMoves: 2, conditionalHeld: 10, savedInPage: 46, securityPage: 164, coveredMenu: 56, generator: 43, signInOutcomes: 39,
-  signInShapes: 34, savePrompt: 20, topLayer: 18, keyboardEntry: 14, corner: 13, passkeys: 11, rateLimited: 12, signInWith: 8, fillAndTotp: 7, signInOffer: 25,
-  coldSave: 8, backForward: 7, narrowing: 6, googleAccount: 8, midFill: 6, coveredPill: 5, viewportResize: 15, locked: 2, notInstalled: 1,
-  formsSurface: 50, formsShapes: 50, formsFrames: 28, formsTouchId: 9, learnAndNever: 35, a11y: 18, a11yStates: 4,
-  menuReveal: 2, menuScale: 115, menuPosition: 169, menuPositionDpr: 247,
-  pageZoom: 11, lifecycle: 25,
-  pageDismiss: 6,
-  escInDialog: 6,
+  detection: 111, occlusionSweep: 54, signInSessions: 47, pickSignsIn: 59, googleSignIn: 41, quietPages: 67, signUpStep: 16, frameLogins: 38, appleWidget: 14, frameMoves: 2, conditionalHeld: 9, savedInPage: 46, securityPage: 183, coveredMenu: 52, generator: 42, signInOutcomes: 39,
+  signInShapes: 34, savePrompt: 19, topLayer: 15, keyboardEntry: 14, corner: 12, passkeys: 13, rateLimited: 11, signInWith: 7, fillAndTotp: 6, signInOffer: 11,
+  coldSave: 7, backForward: 6, narrowing: 5, googleAccount: 7, midFill: 6, coveredPill: 5, viewportResize: 13, locked: 2, notInstalled: 1,
+  formsSurface: 42, formsShapes: 47, formsFrames: 28, formsTouchId: 8, learnAndNever: 25, a11y: 15, a11yStates: 3,
+  menuReveal: 1, menuScale: 102, menuPosition: 155, menuPositionDpr: 223,
+  pageZoom: 9, lifecycle: 18,
+  pageDismiss: 5,
+  escInDialog: 5,
   ...gauntletRun.cost,
 }
 const units = [
@@ -6646,7 +6669,10 @@ const units = [
   ),
   ...Object.entries(once).map(([name, run]) => ({ key: name, name, run })),
   // The recording runs only when asked for.
-].filter((u) => (!picked || picked.includes(u.key)) && (u.key !== "film" || video))
+].filter((u) => (!picked || picked.includes(u.key)) && !skipped.has(u.key) && (u.key !== "film" || video))
+if (!listOnly && units.length === 0) {
+  throw new Error("No E2E scenarios matched the given --only/--skip filters")
+}
 const [part, parts] = (arg("--shard") ?? "1/1").split("/").map(Number)
 if (!(parts >= 1 && part >= 1 && part <= parts)) throw new Error("--shard wants <i>/<n> with 1 <= i <= n")
 const load = Array<number>(parts).fill(0)
