@@ -62,7 +62,7 @@ the console is screen-locked or the boot session UUID has changed (a restart).
 3. **With this Mac trusts the Mac's own login.** Its key has no biometric requirement and unseals
    without a prompt. Anyone who can unlock this Mac's console session (its login password, a
    borrowed unlocked session) can reopen Deadbolt until `passphrase_after` runs out or the Mac
-   restarts. For that reason it forces `lock_on_sleep = true`, and the per-use Touch ID checks (a
+   restarts. For that reason it forces `lock_on_sleep = true` and `lock_on_screen_lock = true`, and the per-use Touch ID checks (a
    card's number in the browser, SSH key export, passkey deletion and verification) only run when
    `unlock_method = "touch-id"`.
 
@@ -137,7 +137,7 @@ passphrase_after = "14d"
 
 A `touch_id = true` from older builds reads as `unlock_method = "touch-id"` and is replaced on the
 next write. Changing `unlock_method` resets `passphrase_after` to the new mode's default, and
-choosing With this Mac sets `lock_on_sleep = true`, which can't be turned off while it's on.
+choosing With this Mac sets `lock_on_sleep = true` and `lock_on_screen_lock = true`, neither of which can be turned off while it's on.
 
 ### 2. Helper authentication and packaging
 
@@ -231,7 +231,7 @@ choosing With this Mac sets `lock_on_sleep = true`, which can't be turned off wh
     immediately re-prompting; programmatic cancellations do not arm the cooldown.
 - **Sleep and screen lock:** `deadbolt-enclave watch` reports sleep, screen lock and unlock, session
   resign and HID idle time to the daemon (`crates/cli/src/daemon/system.rs`). Sleep and screen lock
-  lock the vault when `lock_on_sleep` is on; screen unlock is passed to the app as
+  lock the vault according to `lock_on_sleep` and `lock_on_screen_lock`; screen unlock is passed to the app as
   `Change::ScreenUnlocked`.
 - **CLI (`crates/cli`):**
   - `deadbolt touchid on` / `deadbolt touchid off` / `deadbolt touchid status`.

@@ -188,6 +188,7 @@ impl Daemon {
             Command::SettingsSet {
                 unlock_timeout_secs,
                 lock_on_sleep,
+                lock_on_screen_lock,
                 clipboard_clear_secs,
                 unlock_method,
                 passphrase_after_secs,
@@ -195,6 +196,7 @@ impl Daemon {
                 self.set_settings(crate::config::SettingsPatch {
                     unlock_timeout_secs,
                     lock_on_sleep,
+                    lock_on_screen_lock,
                     clipboard_clear_secs,
                     unlock_method,
                     passphrase_after_secs,

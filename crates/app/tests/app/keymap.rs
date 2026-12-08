@@ -586,6 +586,15 @@ fn auto_lock_and_lock_on_sleep_follow_the_status() {
     let before = rt.state.lock_on_sleep();
     tap(&mut rt, Key::Enter);
     assert_eq!(rt.state.lock_on_sleep(), !before);
+
+    let screen_lock = rows
+        .iter()
+        .position(|r| *r == deadbolt_app::settings::Row::LockOnScreenLock)
+        .unwrap();
+    rt.update(move |s, _| s.nav.row = screen_lock);
+    let before_screen = rt.state.lock_on_screen_lock();
+    tap(&mut rt, Key::Enter);
+    assert_eq!(rt.state.lock_on_screen_lock(), !before_screen);
 }
 
 #[test]
@@ -599,6 +608,7 @@ fn quick_unlock_rows_disclose_passphrase_cadence_and_lock_sleep_for_device_sessi
             st.enclave_available = true;
             st.unlock_method = deadbolt_proto::daemon::UnlockMethod::Passphrase;
             st.lock_on_sleep = false;
+            st.lock_on_screen_lock = false;
         }
     });
     command(&mut rt, ',');
@@ -619,6 +629,7 @@ fn quick_unlock_rows_disclose_passphrase_cadence_and_lock_sleep_for_device_sessi
     );
     assert_eq!(rt.state.passphrase_after_secs(), Some(8 * 3600));
     assert!(rt.state.lock_on_sleep());
+    assert!(rt.state.lock_on_screen_lock());
     let rows = deadbolt_app::settings::rows(&rt.state);
     assert_eq!(rows[1], deadbolt_app::settings::Row::PassphraseAfter);
 
@@ -637,6 +648,14 @@ fn quick_unlock_rows_disclose_passphrase_cadence_and_lock_sleep_for_device_sessi
     rt.update(move |s, _| s.nav.row = sleep_idx);
     tap(&mut rt, Key::Enter);
     assert!(rt.state.lock_on_sleep());
+
+    let screen_idx = rows
+        .iter()
+        .position(|r| *r == deadbolt_app::settings::Row::LockOnScreenLock)
+        .unwrap();
+    rt.update(move |s, _| s.nav.row = screen_idx);
+    tap(&mut rt, Key::Enter);
+    assert!(rt.state.lock_on_screen_lock());
 }
 
 /// The breach switch's own failure shows under it; a failed Security report
@@ -711,6 +730,8 @@ fn clicking_the_shortcut_recorder_syncs_row_selection_and_clears_focus() {
     assert!(rt.state.settings_open());
     assert_eq!(rt.state.nav.row, 0);
 
+    rt.update(|_, tx| tx.scroll_into_view("recorder"));
+    rt.frame(FRAME);
     let (x, y) = rt.find("recorder").expect("the shortcut recorder");
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);

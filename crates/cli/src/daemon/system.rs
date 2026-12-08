@@ -37,6 +37,13 @@ pub enum SystemEvent {
         expect(dead_code, reason = "only the macOS observer reports it")
     )]
     ScreenUnlocked,
+    /// Initial screen-lock snapshot emitted when the macOS watcher connects or
+    /// reconnects: syncs `screen_locked` without broadcasting `ScreenUnlocked`.
+    #[cfg_attr(
+        not(any(target_os = "macos", test)),
+        expect(dead_code, reason = "only the macOS observer reports it")
+    )]
+    ScreenState { locked: bool },
     /// Seconds since the last macOS keyboard/mouse/trackpad input event.
     #[cfg_attr(
         not(any(target_os = "macos", test)),
@@ -105,10 +112,11 @@ mod macos {
     use super::SystemEvent;
 
     const SCREEN_LOCKED: &str = "com.apple.screenIsLocked";
+    const SCREEN_UNLOCKED: &str = "com.apple.screenIsUnlocked";
     const RETRY: Duration = Duration::from_secs(5);
     const RETRY_MAX: Duration = Duration::from_secs(300);
-    /// Prints `sleep` or `lock` per notification, and exits once its parent
-    /// (the daemon) is gone.
+    /// Prints `sleep`, `lock`, or `unlock` per notification, and exits once its
+    /// parent (the daemon) is gone.
     const HELPER: &str = r#"
 ObjC.import('AppKit');
 ObjC.import('stdlib');
@@ -124,6 +132,7 @@ function run(argv) {
     methods: {
       'sleep:': { types: ['void', ['id']], implementation: function () { say('sleep'); } },
       'lock:': { types: ['void', ['id']], implementation: function () { say('lock'); } },
+      'unlock:': { types: ['void', ['id']], implementation: function () { say('unlock'); } },
       'tick:': {
         types: ['void', ['id']],
         implementation: function () { if ($.getppid() != parent) { $.exit(0); } },
@@ -135,6 +144,8 @@ function run(argv) {
     observer, 'sleep:', $.NSWorkspaceWillSleepNotification, $());
   $.NSDistributedNotificationCenter.defaultCenter.addObserverSelectorNameObject(
     observer, 'lock:', argv[0], $());
+  $.NSDistributedNotificationCenter.defaultCenter.addObserverSelectorNameObject(
+    observer, 'unlock:', argv[1], $());
   $.NSTimer.scheduledTimerWithTimeIntervalTargetSelectorUserInfoRepeats(5, observer, 'tick:', $(), true);
   say('ready');
   $.NSRunLoop.currentRunLoop.run;
@@ -142,6 +153,9 @@ function run(argv) {
 "#;
 
     pub async fn run(events: mpsc::Sender<SystemEvent>) {
+        if crate::config::test_env("DEADBOLT_TEST_CONSOLE_UNLOCKED").as_deref() == Some("1") {
+            return;
+        }
         let mut retry = RETRY;
         loop {
             let mut was_ready = false;
@@ -182,7 +196,14 @@ function run(argv) {
             Err(_) => (
                 "osascript",
                 tokio::process::Command::new("/usr/bin/osascript")
-                    .args(["-l", "JavaScript", "-e", HELPER, SCREEN_LOCKED])
+                    .args([
+                        "-l",
+                        "JavaScript",
+                        "-e",
+                        HELPER,
+                        SCREEN_LOCKED,
+                        SCREEN_UNLOCKED,
+                    ])
                     .stdin(Stdio::null())
                     .stdout(Stdio::piped())
                     .kill_on_drop(true)
@@ -203,6 +224,8 @@ function run(argv) {
                 "sleep" => SystemEvent::Sleep,
                 "lock" => SystemEvent::ScreenLocked,
                 "unlock" => SystemEvent::ScreenUnlocked,
+                "state=locked" => SystemEvent::ScreenState { locked: true },
+                "state=unlocked" => SystemEvent::ScreenState { locked: false },
                 other => {
                     if let Some(secs) = other
                         .strip_prefix("idle=")

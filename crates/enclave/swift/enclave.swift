@@ -324,6 +324,7 @@ private func runWatch() -> Never {
     }
     RunLoop.current.add(timer, forMode: .default)
     say("ready")
+    say(lastLocked ? "state=locked" : "state=unlocked")
     withExtendedLifetime((_sleepObs, _resignObs, _lockObs, _unlockObs, timer)) {
         RunLoop.current.run()
     }

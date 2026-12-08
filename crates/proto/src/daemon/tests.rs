@@ -440,7 +440,7 @@ fn every_command_has_a_policy() {
     // Settings changes are use, and a field left out keeps its setting:
     // `Some(0)` is how "never" travels.
     let settings: Command = serde_json::from_str(
-        r#"{"cmd":"settings-set","unlock_timeout_secs":0,"lock_on_sleep":false}"#,
+        r#"{"cmd":"settings-set","unlock_timeout_secs":0,"lock_on_sleep":false,"lock_on_screen_lock":false}"#,
     )
     .unwrap();
     assert!(matches!(
@@ -448,6 +448,7 @@ fn every_command_has_a_policy() {
         Command::SettingsSet {
             unlock_timeout_secs: Some(0),
             lock_on_sleep: Some(false),
+            lock_on_screen_lock: Some(false),
             clipboard_clear_secs: None,
             unlock_method: None,
             passphrase_after_secs: None,
@@ -461,6 +462,7 @@ fn every_command_has_a_policy() {
         Command::SettingsSet {
             unlock_timeout_secs: None,
             lock_on_sleep: None,
+            lock_on_screen_lock: None,
             clipboard_clear_secs: None,
             unlock_method: None,
             passphrase_after_secs: None,

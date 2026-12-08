@@ -241,6 +241,7 @@ impl Daemon {
                 .map(|d| d.saturating_duration_since(Instant::now()).as_secs()),
             unlock_timeout_secs,
             lock_on_sleep: config.lock_on_sleep(),
+            lock_on_screen_lock: config.lock_on_screen_lock(),
             breach_checks_enabled: config.breach_checks(),
             clipboard_clear_secs: config.clipboard_clear_secs(),
             auto_approve_vaults: config.auto_approve_vaults.clone(),

@@ -432,6 +432,34 @@ async fn untruncated_fuzzy_scope_and_blind_pre_approval_errors() {
         Message::Ok { .. }
     ));
 
+    // While the OS screen is locked, that same `q1` lease must not bypass prompting:
+    daemon
+        .screen_locked
+        .store(true, std::sync::atomic::Ordering::Release);
+    let d_locked = daemon.clone();
+    let q1_locked = q1.clone();
+    let t_locked = tokio::spawn(async move {
+        send_cmd(
+            &d_locked,
+            fuzzy_ask(&q1_locked, "api.stripe.com", "api.stripe.com"),
+        )
+        .await
+    });
+    let p_locked = next_ask(&mut app_lines).await;
+    send_cmd(
+        &daemon,
+        Command::AskDecide {
+            id: p_locked.id,
+            decision: AskDecision::AllowOnce,
+            chosen: vec![p_locked.candidates[0].target.clone()],
+        },
+    )
+    .await;
+    assert!(matches!(t_locked.await.unwrap(), Message::Ok { .. }));
+    daemon
+        .screen_locked
+        .store(false, std::sync::atomic::Ordering::Release);
+
     // `q2` differs ONLY past char 184 -> MUST NOT match `q1`'s lease!
     let d2 = daemon.clone();
     let t2 = tokio::spawn(async move {

@@ -118,11 +118,18 @@ pub(crate) async fn daemon_status(paths: &Paths, json: bool) -> Result<ExitCode>
             device.id.get(..8).unwrap_or(&device.id)
         )?;
     }
-    if status.lock_on_sleep || status.breach_checks_enabled || status.v1_store {
+    if status.lock_on_sleep
+        || status.lock_on_screen_lock
+        || status.breach_checks_enabled
+        || status.v1_store
+    {
         writeln!(
             out,
-            "  settings\tlock on sleep {}, breach checks {}, v1 store {}",
-            status.lock_on_sleep, status.breach_checks_enabled, status.v1_store
+            "  settings\tlock on sleep {}, lock on screen lock {}, breach checks {}, v1 store {}",
+            status.lock_on_sleep,
+            status.lock_on_screen_lock,
+            status.breach_checks_enabled,
+            status.v1_store
         )?;
     }
     if !status.auto_approve_vaults.is_empty() {

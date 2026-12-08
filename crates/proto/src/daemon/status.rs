@@ -34,6 +34,10 @@ pub enum UnlockMethod {
     DeviceSession,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 fn default_clipboard_clear_secs() -> u64 {
     DEFAULT_CLIPBOARD_CLEAR_SECS
 }
@@ -56,9 +60,12 @@ pub struct Status {
     /// changes it, and the daemon applies it to the open vault at once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unlock_timeout_secs: Option<u64>,
-    /// Whether the vault locks when this computer sleeps or its screen locks.
+    /// Whether the vault locks when this computer sleeps.
     #[serde(default)]
     pub lock_on_sleep: bool,
+    /// Whether the vault locks when this computer's screen locks.
+    #[serde(default = "default_true")]
+    pub lock_on_screen_lock: bool,
     /// Whether opt-in Have I Been Pwned breach checks are on.
     #[serde(default)]
     pub breach_checks_enabled: bool,

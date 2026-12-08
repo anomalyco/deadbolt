@@ -6,10 +6,15 @@
 //! # daemon stop. Units: s, m, h, d.
 //! unlock_timeout = "10m"
 //!
-//! # Lock when this computer sleeps or its screen locks (default true; always
-//! # true when `unlock_method = "device-session"`).
-//! # macOS sees both as they happen; Linux sees sleep on wake.
+//! # Lock when this computer sleeps (default true; always true when
+//! # `unlock_method = "device-session"`). macOS sees sleep as it happens;
+//! # Linux sees it on wake.
 //! lock_on_sleep = true
+//!
+//! # Lock when this computer's screen locks (default true; always true when
+//! # `unlock_method = "device-session"`). While false and the screen is locked,
+//! # `auto_approve_vaults` and cached ask leases are paused.
+//! lock_on_screen_lock = true
 //!
 //! # Quick unlock on macOS: "passphrase" (default), "touch-id", or
 //! # "device-session" (With this Mac, resets on restart).
@@ -169,6 +174,8 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lock_on_sleep: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lock_on_screen_lock: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unlock_method: Option<UnlockMethod>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub passphrase_after: Option<String>,
@@ -294,6 +301,15 @@ impl Config {
             return true;
         }
         self.lock_on_sleep.unwrap_or(true)
+    }
+
+    /// Whether the daemon locks when the OS screen locks. Defaults to `true`
+    /// and stays `true` while `With this Mac` (`device-session`) is active.
+    pub fn lock_on_screen_lock(&self) -> bool {
+        if self.unlock_method() == UnlockMethod::DeviceSession {
+            return true;
+        }
+        self.lock_on_screen_lock.unwrap_or(true)
     }
 
     /// The active quick-unlock method on this device.
@@ -437,6 +453,7 @@ pub fn set_unlock_method(path: &Path, method: UnlockMethod) -> Result<()> {
         }
         if method == UnlockMethod::DeviceSession {
             cfg.lock_on_sleep = Some(true);
+            cfg.lock_on_screen_lock = Some(true);
         }
     })
 }
@@ -469,6 +486,7 @@ pub fn set_telemetry(path: &Path, enabled: bool) -> Result<()> {
 pub struct SettingsPatch {
     pub unlock_timeout_secs: Option<u64>,
     pub lock_on_sleep: Option<bool>,
+    pub lock_on_screen_lock: Option<bool>,
     pub clipboard_clear_secs: Option<u64>,
     pub unlock_method: Option<UnlockMethod>,
     pub passphrase_after_secs: Option<u64>,
@@ -478,6 +496,7 @@ impl SettingsPatch {
     pub fn is_empty(&self) -> bool {
         self.unlock_timeout_secs.is_none()
             && self.lock_on_sleep.is_none()
+            && self.lock_on_screen_lock.is_none()
             && self.clipboard_clear_secs.is_none()
             && self.unlock_method.is_none()
             && self.passphrase_after_secs.is_none()
@@ -504,6 +523,9 @@ pub fn set_settings(path: &Path, patch: SettingsPatch) -> Result<()> {
     if target_method == UnlockMethod::DeviceSession && patch.lock_on_sleep == Some(false) {
         bail!("lock on sleep must stay on while With this Mac is enabled");
     }
+    if target_method == UnlockMethod::DeviceSession && patch.lock_on_screen_lock == Some(false) {
+        bail!("lock on screen lock must stay on while With this Mac is enabled");
+    }
     if let Some(secs) = patch.passphrase_after_secs {
         validate_passphrase_after_secs(target_method, secs)?;
     }
@@ -520,10 +542,14 @@ pub fn set_settings(path: &Path, patch: SettingsPatch) -> Result<()> {
             }
             if method == UnlockMethod::DeviceSession {
                 cfg.lock_on_sleep = Some(true);
+                cfg.lock_on_screen_lock = Some(true);
             }
         }
         if let Some(on) = patch.lock_on_sleep {
             cfg.lock_on_sleep = Some(on);
+        }
+        if let Some(on) = patch.lock_on_screen_lock {
+            cfg.lock_on_screen_lock = Some(on);
         }
         if let Some(secs) = patch.passphrase_after_secs {
             cfg.passphrase_after = Some(format_passphrase_after(target_method, secs));
@@ -898,6 +924,18 @@ mod tests {
         assert!(parse(""));
         assert!(parse("lock_on_sleep = true"));
         assert!(!parse("lock_on_sleep = false\nunlock_timeout = \"8h\""));
+
+        let parse_screen = |text: &str| {
+            toml::from_str::<Config>(text)
+                .unwrap()
+                .lock_on_screen_lock()
+        };
+        assert!(parse_screen(""));
+        assert!(parse_screen("lock_on_sleep = false"));
+        assert!(parse_screen("lock_on_screen_lock = true"));
+        assert!(!parse_screen(
+            "lock_on_screen_lock = false\nunlock_timeout = \"1d\""
+        ));
     }
 
     #[test]
@@ -1065,13 +1103,15 @@ mod tests {
             &path,
             SettingsPatch {
                 lock_on_sleep: Some(false),
+                lock_on_screen_lock: Some(false),
                 ..SettingsPatch::default()
             },
         )
         .unwrap();
         assert!(!Config::load(&path).unwrap().lock_on_sleep());
+        assert!(!Config::load(&path).unwrap().lock_on_screen_lock());
 
-        // Refuses enabling DeviceSession with lock_on_sleep = false.
+        // Refuses enabling DeviceSession with lock_on_sleep or lock_on_screen_lock = false.
         assert!(
             set_settings(
                 &path,
@@ -1083,8 +1123,19 @@ mod tests {
             )
             .is_err()
         );
+        assert!(
+            set_settings(
+                &path,
+                SettingsPatch {
+                    unlock_method: Some(UnlockMethod::DeviceSession),
+                    lock_on_screen_lock: Some(false),
+                    ..SettingsPatch::default()
+                },
+            )
+            .is_err()
+        );
 
-        // Enabling DeviceSession flips lock_on_sleep on and defaults passphrase_after to 8h.
+        // Enabling DeviceSession flips both lock toggles on and defaults passphrase_after to 8h.
         set_settings(
             &path,
             SettingsPatch {
@@ -1096,6 +1147,7 @@ mod tests {
         let cfg = Config::load(&path).unwrap();
         assert_eq!(cfg.unlock_method(), UnlockMethod::DeviceSession);
         assert!(cfg.lock_on_sleep());
+        assert!(cfg.lock_on_screen_lock());
         assert_eq!(
             cfg.passphrase_after().unwrap(),
             Some(Duration::from_secs(DEFAULT_SESSION_PASSPHRASE_AFTER_SECS))

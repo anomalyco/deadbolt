@@ -68,6 +68,7 @@ pub enum Row {
     PassphraseAfter,
     AutoLock,
     LockOnSleep,
+    LockOnScreenLock,
     Clear,
     Breaches,
     Shortcut,
@@ -83,6 +84,7 @@ impl Row {
             Row::PassphraseAfter => "passphrase-after",
             Row::AutoLock => "auto-lock",
             Row::LockOnSleep => "lock-on-sleep",
+            Row::LockOnScreenLock => "lock-on-screen-lock",
             Row::Clear => "clear",
             Row::Breaches => "breaches",
             Row::Shortcut => "shortcut",
@@ -112,6 +114,7 @@ pub fn rows(s: &App) -> Vec<Row> {
     }
     rows.push(Row::AutoLock);
     rows.push(Row::LockOnSleep);
+    rows.push(Row::LockOnScreenLock);
     rows.push(Row::Clear);
     rows.push(Row::Breaches);
     rows.push(Row::Shortcut);
@@ -325,6 +328,7 @@ impl App {
                 self.nav.menu = Some(row);
             }
             Some(Row::LockOnSleep) => self.toggle_lock_on_sleep(),
+            Some(Row::LockOnScreenLock) => self.toggle_lock_on_screen_lock(),
             Some(Row::Breaches) => self.toggle_breach_checks(),
             // The recorder takes the keys' focus, as a press on it does, so
             // the chord comes from the physical keyboard either way.
@@ -399,6 +403,7 @@ impl App {
             key: Row::Clear.key(),
             unlock_timeout_secs: None,
             lock_on_sleep: None,
+            lock_on_screen_lock: None,
             clipboard_clear_secs: Some(next),
             unlock_method: None,
             passphrase_after_secs: None,
@@ -432,6 +437,7 @@ impl App {
             };
             if next == UnlockMethod::DeviceSession {
                 status.lock_on_sleep = true;
+                status.lock_on_screen_lock = true;
             }
         }
         self.settings_error = None;
@@ -439,6 +445,7 @@ impl App {
             key: Row::QuickUnlock.key(),
             unlock_timeout_secs: None,
             lock_on_sleep: None,
+            lock_on_screen_lock: None,
             clipboard_clear_secs: None,
             unlock_method: Some(next),
             passphrase_after_secs: None,
@@ -468,6 +475,7 @@ impl App {
             key: Row::PassphraseAfter.key(),
             unlock_timeout_secs: None,
             lock_on_sleep: None,
+            lock_on_screen_lock: None,
             clipboard_clear_secs: None,
             unlock_method: None,
             passphrase_after_secs: Some(next.unwrap_or(0)),
@@ -494,13 +502,14 @@ impl App {
             key: Row::AutoLock.key(),
             unlock_timeout_secs: Some(next.unwrap_or(0)),
             lock_on_sleep: None,
+            lock_on_screen_lock: None,
             clipboard_clear_secs: None,
             unlock_method: None,
             passphrase_after_secs: None,
         });
     }
 
-    /// Whether the vaults lock when this Mac sleeps or its screen locks.
+    /// Whether the vaults lock when this Mac sleeps.
     pub fn toggle_lock_on_sleep(&mut self) {
         if self.unlock_method() == UnlockMethod::DeviceSession {
             return;
@@ -514,6 +523,28 @@ impl App {
             key: Row::LockOnSleep.key(),
             unlock_timeout_secs: None,
             lock_on_sleep: Some(next),
+            lock_on_screen_lock: None,
+            clipboard_clear_secs: None,
+            unlock_method: None,
+            passphrase_after_secs: None,
+        });
+    }
+
+    /// Whether the vaults lock when this Mac's screen locks.
+    pub fn toggle_lock_on_screen_lock(&mut self) {
+        if self.unlock_method() == UnlockMethod::DeviceSession {
+            return;
+        }
+        let next = !self.lock_on_screen_lock();
+        if let Some(status) = &mut self.status {
+            status.lock_on_screen_lock = next;
+        }
+        self.settings_error = None;
+        self.daemon.send(crate::daemon::Job::SettingsSet {
+            key: Row::LockOnScreenLock.key(),
+            unlock_timeout_secs: None,
+            lock_on_sleep: None,
+            lock_on_screen_lock: Some(next),
             clipboard_clear_secs: None,
             unlock_method: None,
             passphrase_after_secs: None,
@@ -528,6 +559,11 @@ impl App {
     /// Whether the vaults lock on sleep; on unless the daemon says off.
     pub fn lock_on_sleep(&self) -> bool {
         self.status.as_ref().is_none_or(|s| s.lock_on_sleep)
+    }
+
+    /// Whether the vaults lock on screen lock; on unless the daemon says off.
+    pub fn lock_on_screen_lock(&self) -> bool {
+        self.status.as_ref().is_none_or(|s| s.lock_on_screen_lock)
     }
 
     /// How long a copied secret stays on the clipboard, from the daemon.

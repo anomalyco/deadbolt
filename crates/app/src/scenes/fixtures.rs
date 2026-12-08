@@ -204,6 +204,7 @@ pub(super) fn status(unlocked: bool) -> Status {
         locks_in_secs: None,
         unlock_timeout_secs: Some(8 * 3600),
         lock_on_sleep: true,
+        lock_on_screen_lock: true,
         breach_checks_enabled: false,
         clipboard_clear_secs: 30,
         auto_approve_vaults: vec![],

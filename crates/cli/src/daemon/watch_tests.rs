@@ -312,15 +312,105 @@ async fn system_events_lock_unless_lock_on_sleep_is_off() {
     assert!(unlocked());
     assert!(daemon.status().locks_in_secs.is_some_and(|s| s >= 55));
 
+    // Disabling only lock_on_sleep keeps sleep unlocked while screen lock still locks.
     std::fs::write(&daemon.paths.config, "lock_on_sleep = false\n").unwrap();
     daemon.unlock(passphrase(), None).await.unwrap();
     deliver(&[
         SystemEvent::Sleep,
-        SystemEvent::ScreenLocked,
         SystemEvent::Slept(Duration::from_secs(60)),
     ])
     .await;
-    assert!(unlocked(), "turned off, nothing locks");
+    assert!(unlocked(), "sleep does not lock when lock_on_sleep = false");
+    deliver(&[SystemEvent::ScreenLocked]).await;
+    assert!(!unlocked(), "screen lock still locks by default");
+    deliver(&[SystemEvent::ScreenUnlocked]).await;
+
+    // Disabling only lock_on_screen_lock keeps the vault open behind the lock screen
+    // while tracking screen_locked = true; sleep and WatcherLost still lock.
+    std::fs::write(&daemon.paths.config, "lock_on_screen_lock = false\n").unwrap();
+    daemon.unlock(passphrase(), None).await.unwrap();
+    deliver(&[SystemEvent::ScreenLocked]).await;
+    assert!(
+        unlocked(),
+        "screen lock stays unlocked when lock_on_screen_lock = false"
+    );
+    assert!(
+        daemon
+            .screen_locked
+            .load(std::sync::atomic::Ordering::Acquire)
+    );
+    deliver(&[SystemEvent::ScreenUnlocked]).await;
+    assert!(
+        !daemon
+            .screen_locked
+            .load(std::sync::atomic::Ordering::Acquire)
+    );
+    deliver(&[SystemEvent::Sleep]).await;
+    assert!(
+        !unlocked(),
+        "sleep still locks when only lock_on_screen_lock = false"
+    );
+
+    daemon.unlock(passphrase(), None).await.unwrap();
+    deliver(&[SystemEvent::WatcherLost]).await;
+    assert!(
+        !unlocked(),
+        "WatcherLost still locks while lock_on_sleep is true"
+    );
+
+    // While screen_locked = true with lock_on_screen_lock = false, HidIdle
+    // must not refresh the idle deadline.
+    std::fs::write(&daemon.paths.config, "lock_on_screen_lock = false\n").unwrap();
+    daemon.unlock(passphrase(), Some(120)).await.unwrap();
+    deliver(&[SystemEvent::ScreenLocked]).await;
+    let epoch = crate::lock(&daemon.session).as_ref().unwrap().epoch;
+    daemon.advance_idle(Duration::from_secs(40), epoch);
+    let before_idle = daemon.status().locks_in_secs.unwrap();
+    deliver(&[SystemEvent::HidIdle(Duration::from_secs(1))]).await;
+    let after_idle = daemon.status().locks_in_secs.unwrap();
+    assert!(
+        after_idle <= before_idle,
+        "HidIdle must not extend idle deadline while screen is locked ({before_idle} -> {after_idle})"
+    );
+    deliver(&[SystemEvent::ScreenUnlocked]).await;
+
+    // Both off: sleep, screen lock, and WatcherLost all stay unlocked, but
+    // WatcherLost fails closed on screen_locked until ScreenState resyncs it
+    // without emitting a spurious Change::ScreenUnlocked.
+    std::fs::write(
+        &daemon.paths.config,
+        "lock_on_sleep = false\nlock_on_screen_lock = false\n",
+    )
+    .unwrap();
+    daemon.unlock(passphrase(), None).await.unwrap();
+    deliver(&[
+        SystemEvent::Sleep,
+        SystemEvent::Slept(Duration::from_secs(60)),
+        SystemEvent::WatcherLost,
+    ])
+    .await;
+    assert!(unlocked(), "with both off, nothing locks");
+    assert!(
+        daemon.is_screen_locked(),
+        "WatcherLost fails closed on screen_locked while watcher is down"
+    );
+    let (mut resync_lines, _resync_w) = subscribe(&daemon, &mut connections).await;
+    deliver(&[SystemEvent::ScreenState { locked: false }]).await;
+    assert!(
+        !daemon.is_screen_locked(),
+        "ScreenState(false) clears screen_locked on watcher reconnect"
+    );
+    if let Ok(line) =
+        tokio::time::timeout(Duration::from_millis(50), resync_lines.next_line()).await
+    {
+        panic!("ScreenState(false) must not emit a watcher change, got {line:?}");
+    }
+    deliver(&[SystemEvent::ScreenState { locked: true }]).await;
+    assert!(
+        daemon.is_screen_locked(),
+        "ScreenState(true) records locked console at startup/reconnect"
+    );
+    assert!(unlocked(), "ScreenState(true) does not lock when off");
 
     // A config that doesn't parse locks: failing safe beats failing open.
     std::fs::write(&daemon.paths.config, "lock_on_sleep = \"sometimes\"\n").unwrap();
