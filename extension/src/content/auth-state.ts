@@ -2,6 +2,7 @@
 // data. Only boolean evidence and an opaque action handle go back to the
 // background. No cookies are inspected.
 import { authState, type AuthReport, type AuthSignals } from "../auth-state"
+import { IDENTIFIER_ROLES } from "../messages"
 import { isChooserPage, isSignInPage, provider as providerOf, providerForPage } from "../signin"
 import { controlText, isVisible, LOGIN_URL, providerForControl } from "./detect"
 import { chooserHit, findAccountTile, findAnotherAccountControl, hasChooserTile } from "./chooser"
@@ -62,6 +63,10 @@ function scan(state: PageState): { signals: AuthSignals; entry?: HTMLElement; ch
     }
   }
   if (controls.length > 800) signals.uncertain = true
+  // A "My Account" menu is often the site's navigation, signed out as well
+  // (a bank's header): a login form showing its username box outweighs it.
+  // A password box alone (a signed-in page's "confirm your password") doesn't.
+  if (signals.accountMenu && signals.loginForm && state.targets().some((f) => IDENTIFIER_ROLES.includes(f.role) && shown(f.el))) signals.accountMenu = false
   // A known provider's own account chooser, by its tiles' attributes only: no username is read or compared.
   const chooserPage = providerForPage(location.href)
   const chooser = !!chooserPage && isChooserPage(chooserPage, location.href) && isSignInPage(chooserPage, location.href) && hasChooserTile(openRoots(), shown)

@@ -36,6 +36,23 @@ describe("auth state (suppression, not an authentication oracle)", () => {
     for (const origin of ["https://accounts.example.com", "http://example.com", "https://example.com:444", "https://examp1e.com", "https://example.com.evil"])
       expect(exactSignInOrigin("https://example.com/login", origin)).toBe(false)
   })
+  test("a login form with a username box outweighs a My Account menu; a password box alone or a Sign in link doesn't", () => {
+    // A bank's signed-out login page: its header's "My Account" menu beside the form.
+    document.body.innerHTML = '<nav><button>My Account</button><a href="/login">Log In</a></nav><form><input id="u" autocomplete="username"><input id="p" type="password"><button>Log In</button></form>'
+    const field = (id: string, role: "username" | "password") => {
+      const el = document.getElementById(id) as HTMLInputElement
+      return { el, role, owner: { form: el.form, parent: el.parentNode } }
+    }
+    const login = (fields: ReturnType<PageState["targets"]>): PageState => ({ ...state, kind: () => "login", targets: () => fields })
+    const both = authReport(login([field("u", "username"), field("p", "password")]), true)
+    expect(both.accountMenu).toBe(false)
+    expect(authState(both)).toBe("signed-out")
+    // A signed-in page's "confirm your password" stays quiet.
+    expect(authState(authReport(login([field("p", "password")]), true))).toBe("unknown")
+    // So does a page whose only sign-in is a link beside the menu.
+    document.body.innerHTML = '<nav><button>My Account</button><a href="/login">Log In</a></nav>'
+    expect(authState(authReport(state, true))).toBe("unknown")
+  })
   test("a dashboard's stray provider button is not a sign-in entry", () => {
     document.body.innerHTML = '<h1>Dashboard</h1><button>Sign in with Google</button><button>Sign out</button>'
     const facts = authReport(state, true)
