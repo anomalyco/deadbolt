@@ -940,6 +940,7 @@ fn locked(paths: &Paths, touch_id_ready: bool) -> Message {
             locks_in_secs: None,
             unlock_timeout_secs: None,
             lock_on_sleep: true,
+            lock_on_screen_lock: true,
             breach_checks_enabled: false,
             clipboard_clear_secs: 30,
             auto_approve_vaults: vec![],

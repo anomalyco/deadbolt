@@ -853,6 +853,7 @@ async fn settings_set_writes_config_and_applies_the_timeout() {
         .set_settings(crate::config::SettingsPatch {
             unlock_timeout_secs: Some(3600),
             lock_on_sleep: Some(false),
+            lock_on_screen_lock: Some(false),
             clipboard_clear_secs: Some(90),
             ..Default::default()
         })
@@ -864,10 +865,12 @@ async fn settings_set_writes_config_and_applies_the_timeout() {
         Some(Duration::from_secs(3600))
     );
     assert!(!cfg.lock_on_sleep());
+    assert!(!cfg.lock_on_screen_lock());
     assert_eq!(cfg.clipboard_clear_secs(), 90);
     let st = daemon.status();
     assert_eq!(st.unlock_timeout_secs, Some(3600));
     assert!(!st.lock_on_sleep);
+    assert!(!st.lock_on_screen_lock);
     assert_eq!(st.clipboard_clear_secs, 90);
     let locks = st.locks_in_secs.unwrap();
     assert!(locks <= 3600 && locks > 3500, "{locks}");
@@ -921,6 +924,38 @@ async fn settings_set_writes_config_and_applies_the_timeout() {
             .clipboard_clear_secs(),
         90
     );
+
+    // Pre-validation rejects DeviceSession + lock_on_screen_lock = false before
+    // touching any biometric slot or config.
+    let err = daemon
+        .set_settings(crate::config::SettingsPatch {
+            unlock_method: Some(crate::protocol::UnlockMethod::DeviceSession),
+            lock_on_screen_lock: Some(false),
+            ..Default::default()
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("lock on screen lock"),
+        "unexpected error: {err:#}"
+    );
+    assert!(!daemon.status().quick_unlock_ready);
+
+    // Re-enabling lock_on_screen_lock while the screen is already locked locks immediately.
+    daemon
+        .screen_locked
+        .store(true, std::sync::atomic::Ordering::Release);
+    daemon
+        .set_settings(crate::config::SettingsPatch {
+            lock_on_screen_lock: Some(true),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(
+        !daemon.status().unlocked,
+        "enabling lock_on_screen_lock while screen is locked must lock at once"
+    );
 }
 
 /// A locked or quarantined vault can't have its own lock weakened from
@@ -941,6 +976,7 @@ async fn locked_settings_changes_are_refused_without_writing_config() {
         crate::config::SettingsPatch {
             unlock_timeout_secs: Some(8 * 3600),
             lock_on_sleep: Some(true),
+            lock_on_screen_lock: Some(true),
             ..Default::default()
         },
     )
@@ -950,6 +986,7 @@ async fn locked_settings_changes_are_refused_without_writing_config() {
         .set_settings(crate::config::SettingsPatch {
             unlock_timeout_secs: Some(0),
             lock_on_sleep: Some(false),
+            lock_on_screen_lock: Some(false),
             ..Default::default()
         })
         .await
@@ -963,6 +1000,7 @@ async fn locked_settings_changes_are_refused_without_writing_config() {
         "the file keeps the timeout the lock was taken under"
     );
     assert!(cfg.lock_on_sleep(), "and lock-on-sleep");
+    assert!(cfg.lock_on_screen_lock(), "and lock-on-screen-lock");
 }
 
 /// Turning Touch ID off wipes the enrolled slot before it touches
@@ -1426,6 +1464,7 @@ async fn device_session_enforces_lock_on_sleep_and_never_claims_passkey_uv() {
         crate::protocol::UnlockMethod::DeviceSession
     );
     assert!(st.lock_on_sleep);
+    assert!(st.lock_on_screen_lock);
     assert_eq!(
         st.passphrase_after_secs,
         Some(crate::protocol::DEFAULT_SESSION_PASSPHRASE_AFTER_SECS)
@@ -1437,11 +1476,20 @@ async fn device_session_enforces_lock_on_sleep_and_never_claims_passkey_uv() {
         "With this Mac must never claim WebAuthn UV"
     );
 
-    // Cannot disable lock_on_sleep while DeviceSession is active.
+    // Cannot disable lock_on_sleep or lock_on_screen_lock while DeviceSession is active.
     assert!(
         daemon
             .set_settings(crate::config::SettingsPatch {
                 lock_on_sleep: Some(false),
+                ..Default::default()
+            })
+            .await
+            .is_err()
+    );
+    assert!(
+        daemon
+            .set_settings(crate::config::SettingsPatch {
+                lock_on_screen_lock: Some(false),
                 ..Default::default()
             })
             .await

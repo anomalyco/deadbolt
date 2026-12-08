@@ -67,13 +67,16 @@ impl Daemon {
         let mut locked_start = false;
         let initial = match self.inspect_broker_refs(&parsed) {
             Ok(info) => {
-                let leased = self.ask.has_live_lease(
-                    &key,
-                    info.session_epoch,
-                    &info.canonical_targets,
-                    Instant::now(),
-                );
-                if info.auto_approved || leased {
+                let screen_locked = self.is_screen_locked();
+                if !screen_locked
+                    && (info.auto_approved
+                        || self.ask.has_live_lease(
+                            &key,
+                            info.session_epoch,
+                            &info.canonical_targets,
+                            Instant::now(),
+                        ))
+                {
                     return Ok(Reply::Asked {
                         secrets: info.secrets,
                         auto_approved: info.auto_approved,
@@ -288,14 +291,17 @@ impl Daemon {
         if !self.ask.take_unlock_refresh(id, Some(info.pairs.clone())) {
             return Ok(());
         }
-        if info.auto_approved {
+        let screen_locked = self.is_screen_locked();
+        if !screen_locked && info.auto_approved {
             self.settle_ask(id, Outcome::AutoApproved);
-        } else if self.ask.has_live_lease(
-            r.key,
-            info.session_epoch,
-            &info.canonical_targets,
-            Instant::now(),
-        ) {
+        } else if !screen_locked
+            && self.ask.has_live_lease(
+                r.key,
+                info.session_epoch,
+                &info.canonical_targets,
+                Instant::now(),
+            )
+        {
             self.settle_ask(id, Outcome::Decided(AskDecision::AllowOnce));
         } else {
             self.watchers.send_ask(r.card.exact(&info));

@@ -227,7 +227,8 @@ impl Daemon {
         };
         self.ask.ensure_not_cooling(&scope)?;
         let now = Instant::now();
-        if let Ok(epoch) = self.with(|s| Ok(s.epoch))
+        if !self.is_screen_locked()
+            && let Ok(epoch) = self.with(|s| Ok(s.epoch))
             && let Some(leased) = self.ask.leased_targets(&key, epoch, now)
         {
             let pairs: Vec<(Reference, ResolvedTarget)> = leased

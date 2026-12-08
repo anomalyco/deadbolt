@@ -507,6 +507,107 @@ async fn auto_approve_vault_brokers_without_prompting() {
     };
     assert!(auto_approved);
     assert_eq!(secrets[0].value.expose(), "sk-dev-123");
+
+    // While the OS screen is locked, auto_approve_vaults must pause and require
+    // an explicit approval decision instead of returning immediately.
+    daemon
+        .screen_locked
+        .store(true, std::sync::atomic::Ordering::Release);
+    let mut conns = JoinSet::new();
+    let (mut app_lines, _app_w) = watch_app(&daemon, &mut conns).await;
+    let d_locked = daemon.clone();
+    let task = tokio::spawn(async move {
+        send_cmd(
+            &d_locked,
+            broker_ask(
+                "deadbolt://agent/Dev OpenAI/credential",
+                "api.openai.com/v1",
+            ),
+        )
+        .await
+    });
+    let prompt = next_ask(&mut app_lines).await;
+    send_cmd(
+        &daemon,
+        Command::AskDecide {
+            chosen: vec![],
+            id: prompt.id,
+            decision: AskDecision::AllowSession,
+        },
+    )
+    .await;
+    let Message::Ok {
+        reply: Reply::Asked { auto_approved, .. },
+    } = task.await.unwrap()
+    else {
+        panic!("expected approved Reply::Asked while screen locked");
+    };
+    assert!(!auto_approved);
+
+    // Even a freshly recorded AllowSession lease must not bypass prompting while
+    // the screen remains locked.
+    let d_leased = daemon.clone();
+    let task2 = tokio::spawn(async move {
+        send_cmd(
+            &d_leased,
+            broker_ask(
+                "deadbolt://agent/Dev OpenAI/credential",
+                "api.openai.com/v1",
+            ),
+        )
+        .await
+    });
+    let prompt2 = next_ask(&mut app_lines).await;
+    send_cmd(
+        &daemon,
+        Command::AskDecide {
+            chosen: vec![],
+            id: prompt2.id,
+            decision: AskDecision::AllowOnce,
+        },
+    )
+    .await;
+    let _ = task2.await.unwrap();
+
+    // Locked-start ask on an auto-approve vault must also keep prompting on
+    // unlock (replan_unlocked) while the screen remains locked.
+    daemon.lock().await;
+    let d_relock = daemon.clone();
+    let task3 = tokio::spawn(async move {
+        send_cmd(
+            &d_relock,
+            broker_ask(
+                "deadbolt://agent/Dev OpenAI/credential",
+                "api.openai.com/v1",
+            ),
+        )
+        .await
+    });
+    let locked_prompt = next_ask(&mut app_lines).await;
+    assert_eq!(locked_prompt.vault, "");
+    daemon
+        .unlock(Zeroizing::new("pass".into()), None)
+        .await
+        .unwrap();
+    let replanned = next_ask(&mut app_lines).await;
+    assert_eq!(replanned.id, locked_prompt.id);
+    assert_eq!(replanned.vault, "agent");
+    send_cmd(
+        &daemon,
+        Command::AskDecide {
+            chosen: vec![],
+            id: replanned.id,
+            decision: AskDecision::AllowOnce,
+        },
+    )
+    .await;
+    let Message::Ok {
+        reply: Reply::Asked { auto_approved, .. },
+    } = task3.await.unwrap()
+    else {
+        panic!("expected approved Reply::Asked after unlock while screen locked");
+    };
+    assert!(!auto_approved);
 }
 
 #[tokio::test]

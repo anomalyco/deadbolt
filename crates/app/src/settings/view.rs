@@ -88,10 +88,32 @@ pub fn page(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         if with_this_mac {
             "Always on while this Mac unlocks the vaults."
         } else {
-            "Locks when this Mac sleeps or its screen locks."
+            "Locks when this Mac sleeps."
         },
         Vec::new(),
         sleep,
+    ));
+    let screen_lock = Switch::new(s.lock_on_screen_lock())
+        .label("Lock on screen lock")
+        .hide_label()
+        .disabled(with_this_mac)
+        .on_toggle(|s: &mut App| {
+            s.press_setting(Row::LockOnScreenLock);
+            s.toggle_lock_on_screen_lock();
+        })
+        .build(k)
+        .key("lock-on-screen-lock-switch")
+        .focusable(false);
+    locking.push(p.row(
+        Row::LockOnScreenLock,
+        "Lock on screen lock",
+        if with_this_mac {
+            "Always on while this Mac unlocks the vaults."
+        } else {
+            "Locks when this Mac's screen locks. While off, auto-approve pauses until unlocked."
+        },
+        Vec::new(),
+        screen_lock,
     ));
 
     let control = choice(s, k, layer, Row::Clear, "Clear copied secrets");
@@ -480,8 +502,13 @@ fn foot(s: &App, k: &Kit) -> El {
         if let Some(r) = s.keyed_row() {
             let does = match r {
                 r if r.is_choice() => Some("Choose"),
-                Row::LockOnSleep if s.unlock_method() == UnlockMethod::DeviceSession => None,
+                Row::LockOnSleep | Row::LockOnScreenLock
+                    if s.unlock_method() == UnlockMethod::DeviceSession =>
+                {
+                    None
+                }
                 Row::LockOnSleep => Some(turn(s.lock_on_sleep())),
+                Row::LockOnScreenLock => Some(turn(s.lock_on_screen_lock())),
                 // Its switch is off limits while a change is on its way.
                 Row::Breaches if s.health.setting_busy => None,
                 Row::Breaches => Some(turn(s.breach_checks_enabled())),

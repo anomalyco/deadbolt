@@ -627,6 +627,8 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         lock_on_sleep: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        lock_on_screen_lock: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         clipboard_clear_secs: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         unlock_method: Option<UnlockMethod>,

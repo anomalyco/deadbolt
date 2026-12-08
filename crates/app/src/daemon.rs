@@ -148,6 +148,7 @@ pub enum Job {
         key: &'static str,
         unlock_timeout_secs: Option<u64>,
         lock_on_sleep: Option<bool>,
+        lock_on_screen_lock: Option<bool>,
         clipboard_clear_secs: Option<u64>,
         unlock_method: Option<deadbolt_proto::daemon::UnlockMethod>,
         passphrase_after_secs: Option<u64>,

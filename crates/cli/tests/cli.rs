@@ -47,6 +47,7 @@ impl Device {
             .env_remove("DEADBOLT_TEST_UI")
             .env("DEADBOLT_NET", "local")
             .env("DEADBOLT_KDF", "fast")
+            .env("DEADBOLT_TEST_CONSOLE_UNLOCKED", "1")
             .env("DEADBOLT_PASSPHRASE", PASSPHRASE)
             // Never the real 1Password CLI: a test writes a fake one here.
             .env("DEADBOLT_OP", self.path("op"))

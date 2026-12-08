@@ -268,6 +268,9 @@ pub struct Daemon {
     /// Hands each opened session its own epoch, never reused, so an event
     /// captured for one session can't act on a later one.
     session_epochs: AtomicU64,
+    /// Set while the OS screen is locked; suppresses `auto_approve_vaults` and
+    /// cached ask leases when `lock_on_screen_lock = false`.
+    pub(crate) screen_locked: AtomicBool,
     /// Sync membership gate: active members plus removed sync-repair peers.
     members: Arc<RwLock<HashSet<PeerId>>>,
     /// Approval membership gate: strictly active co-members only.
@@ -348,6 +351,7 @@ impl Daemon {
             kdf,
             session: Mutex::default(),
             session_epochs: AtomicU64::new(0),
+            screen_locked: AtomicBool::new(false),
             members: Arc::default(),
             approve_members: Arc::default(),
             ready: watch::channel(false).0,
@@ -474,29 +478,47 @@ fn wrong_passphrase(error: &anyhow::Error) -> bool {
 }
 
 impl Daemon {
-    /// Locks on each sleep or screen-lock event unless `lock_on_sleep` is
-    /// off. With it off, time asleep still counts against the idle timeout:
-    /// the monotonic clock the timeout runs on stops while the machine
-    /// sleeps, the wall clock doesn't, and the difference is the sleep.
+    /// Whether the OS screen is currently reported as locked.
+    pub(crate) fn is_screen_locked(&self) -> bool {
+        self.screen_locked.load(Ordering::Acquire)
+    }
+
+    /// Locks on sleep (`lock_on_sleep`) and screen lock (`lock_on_screen_lock`).
+    /// With `lock_on_sleep` off, time asleep still counts against the idle
+    /// timeout: the monotonic clock stops while asleep, the wall clock doesn't.
+    /// `WatcherLost` fails closed unless both settings are explicitly off.
     async fn follow_system(self: Arc<Self>, mut events: mpsc::Receiver<SystemEvent>) {
         while let Some(event) = events.recv().await {
             match event {
                 SystemEvent::ScreenUnlocked => {
+                    self.screen_locked.store(false, Ordering::Release);
                     self.watchers.screen_unlocked();
                     continue;
                 }
+                SystemEvent::ScreenState { locked } => {
+                    self.screen_locked.store(locked, Ordering::Release);
+                    continue;
+                }
+                SystemEvent::ScreenLocked => {
+                    self.screen_locked.store(true, Ordering::Release);
+                }
+                SystemEvent::WatcherLost => {
+                    // Fail closed while the screen-lock watcher is down; cleared
+                    // on reconnect when the watcher reports `state=unlocked`.
+                    self.screen_locked.store(true, Ordering::Release);
+                }
                 SystemEvent::HidIdle(idle) => {
-                    // Active Mac keyboard/mouse input resets the idle timer so
-                    // Deadbolt never locks while you are actively working.
-                    if idle < Duration::from_secs(5) && lock(&self.session).is_some() {
+                    // Active Mac keyboard/mouse input resets the idle timer only
+                    // while the screen is unlocked.
+                    if idle < Duration::from_secs(5)
+                        && !self.is_screen_locked()
+                        && lock(&self.session).is_some()
+                    {
                         self.touch();
                     }
                     continue;
                 }
-                SystemEvent::Sleep
-                | SystemEvent::Slept(_)
-                | SystemEvent::ScreenLocked
-                | SystemEvent::WatcherLost => {}
+                SystemEvent::Sleep | SystemEvent::Slept(_) => {}
             }
             // The session the event is about, read before anything waits:
             // `transition` can let a lock and a fresh unlock go by, and both
@@ -506,7 +528,16 @@ impl Daemon {
                 continue;
             };
             let enabled = match Config::load(&self.paths.config) {
-                Ok(config) => config.lock_on_sleep(),
+                Ok(config) => match event {
+                    SystemEvent::ScreenLocked => config.lock_on_screen_lock(),
+                    SystemEvent::Sleep | SystemEvent::Slept(_) => config.lock_on_sleep(),
+                    SystemEvent::WatcherLost => {
+                        config.lock_on_sleep() || config.lock_on_screen_lock()
+                    }
+                    SystemEvent::ScreenUnlocked
+                    | SystemEvent::ScreenState { .. }
+                    | SystemEvent::HidIdle(_) => false,
+                },
                 Err(error) => {
                     warn!("{error:#}; locking anyway");
                     true
@@ -1244,7 +1275,7 @@ impl Daemon {
         // or quarantined store can't have its idle timeout or lock-on-sleep
         // changed behind its back.
         self.cancel_biometric_prompt();
-        let _transition = self.transition.lock().await;
+        let transition = self.transition.lock().await;
         self.with(|_| Ok(()))?;
         let timeout = patch
             .unlock_timeout_secs
@@ -1259,6 +1290,11 @@ impl Daemon {
             && patch.lock_on_sleep == Some(false)
         {
             bail!("lock on sleep must stay on while With this Mac is enabled");
+        }
+        if target_method == crate::protocol::UnlockMethod::DeviceSession
+            && patch.lock_on_screen_lock == Some(false)
+        {
+            bail!("lock on screen lock must stay on while With this Mac is enabled");
         }
         if let Some(secs) = patch.passphrase_after_secs {
             crate::config::validate_passphrase_after_secs(target_method, secs)?;
@@ -1290,6 +1326,14 @@ impl Daemon {
             self.apply_timeout(timeout);
         }
         self.watchers.settings();
+        let enabled_screen_lock = patch.lock_on_screen_lock == Some(true)
+            || patch.unlock_method == Some(crate::protocol::UnlockMethod::DeviceSession);
+        if enabled_screen_lock && self.is_screen_locked() {
+            info!("locking: lock_on_screen_lock enabled while screen is locked");
+            self.interrupt_op();
+            self.close_session(&transition).await;
+            self.cancel_biometric_prompt();
+        }
         Ok(())
     }
 
