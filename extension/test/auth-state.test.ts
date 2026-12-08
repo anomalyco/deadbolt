@@ -36,22 +36,42 @@ describe("auth state (suppression, not an authentication oracle)", () => {
     for (const origin of ["https://accounts.example.com", "http://example.com", "https://example.com:444", "https://examp1e.com", "https://example.com.evil"])
       expect(exactSignInOrigin("https://example.com/login", origin)).toBe(false)
   })
-  test("a login form with a username box outweighs a My Account menu; a password box alone or a Sign in link doesn't", () => {
+  test("a login page's own form outweighs a My Account menu in its navigation, and nothing else does", () => {
     // A bank's signed-out login page: its header's "My Account" menu beside the form.
-    document.body.innerHTML = '<nav><button>My Account</button><a href="/login">Log In</a></nav><form><input id="u" autocomplete="username"><input id="p" type="password"><button>Log In</button></form>'
+    const before = location.href
+    history.replaceState(null, "", "/account/login")
+    const page = (menu: string, username = '<input id="u" autocomplete="username">', extra = "") =>
+      (document.body.innerHTML = `<nav>${menu}<a href="/login">Log In</a></nav><form>${username}<input id="p" type="password"><button>Log In</button></form>${extra}`)
     const field = (id: string, role: "username" | "password") => {
       const el = document.getElementById(id) as HTMLInputElement
       return { el, role, owner: { form: el.form, parent: el.parentNode } }
     }
-    const login = (fields: ReturnType<PageState["targets"]>): PageState => ({ ...state, kind: () => "login", targets: () => fields })
-    const both = authReport(login([field("u", "username"), field("p", "password")]), true)
-    expect(both.accountMenu).toBe(false)
-    expect(authState(both)).toBe("signed-out")
-    // A signed-in page's "confirm your password" stays quiet.
-    expect(authState(authReport(login([field("p", "password")]), true))).toBe("unknown")
-    // So does a page whose only sign-in is a link beside the menu.
+    const login = (...roles: Array<"username" | "password">): PageState => ({ ...state, kind: () => "login", targets: () => roles.map((r) => field(r === "username" ? "u" : "p", r)) })
+    page("<button>My Account</button>", undefined, "<button>Continue with Google</button>")
+    const facts = authReport(login("username", "password"), true)
+    expect(facts.accountMenu).toBe(false)
+    expect(authState(facts)).toBe("signed-out")
+    // Provider buttons beside an account menu stay unheard.
+    expect(facts.providers).toBeUndefined()
+    // A signed-in "confirm your password": a password box alone, or the account's username locked or filled in.
+    expect(authState(authReport(login("password"), true))).toBe("unknown")
+    for (const locked of ['<input id="u" autocomplete="username" readonly>', '<input id="u" autocomplete="username" disabled>', '<input id="u" autocomplete="username" value="alex@acme.test">']) {
+      page("<button>My Account</button>", locked)
+      expect(authState(authReport(login("username", "password"), true))).toBe("unknown")
+    }
+    // A signed-in app shell's own menu.
+    for (const shell of ['<button>Profile menu</button>', '<button aria-label="User menu"></button>', '<a href="/me" aria-label="Avatar"></a>']) {
+      page(shell)
+      expect(authState(authReport(login("username", "password"), true))).toBe("unknown")
+    }
+    // A page whose only sign-in is a link beside the menu.
     document.body.innerHTML = '<nav><button>My Account</button><a href="/login">Log In</a></nav>'
     expect(authState(authReport(state, true))).toBe("unknown")
+    // Nor the same form off a login route.
+    history.replaceState(null, "", "/home")
+    page("<button>My Account</button>")
+    expect(authState(authReport(login("username", "password"), true))).toBe("unknown")
+    history.replaceState(null, "", before)
   })
   test("a dashboard's stray provider button is not a sign-in entry", () => {
     document.body.innerHTML = '<h1>Dashboard</h1><button>Sign in with Google</button><button>Sign out</button>'
