@@ -343,8 +343,7 @@ impl App {
         }
         // ⌘K's actions take Esc before it closes the panel.
         if self.nav.palette.is_some() && !self.panel_inert() {
-            self.palette_key(ev, tx);
-            return true;
+            return self.palette_window_key(ev, tx);
         }
         if self.panel_escape(ev, tx) {
             return true;

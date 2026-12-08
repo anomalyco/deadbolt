@@ -36,9 +36,15 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
     let k = rune_theme_opencode::kit(cx.system_dark());
     let inset = cx.titlebar_inset();
     let reduced = cx.is_reduced_motion();
+    // Read only while the vault's ⌘K is open, which places its card by it:
+    // otherwise a resize needn't run the view.
+    let palette = (s.screen == Screen::Vault && !s.installing() && s.nav.palette.is_some())
+        .then(|| cx.window_size().1);
     let mut layer = Vec::new();
     let screen = match &s.screen {
-        Screen::Vault if !s.installing() => crate::vault::view(s, k, inset, reduced, &mut layer),
+        Screen::Vault if !s.installing() => {
+            crate::vault::view(s, k, inset, reduced, palette, &mut layer)
+        }
         Screen::Vault => page(k, inset, crate::install::page(s, k)),
         Screen::Connecting => page(k, inset, connecting(k).into()),
         Screen::Onboarding => page(

@@ -196,11 +196,15 @@ fn card(s: &App, k: &Kit) -> El {
         .child(body_wrap)
         .child(rule("rule-bottom", k))
         .child(footer(s, k));
-    match crate::palette::view(s, k) {
+    match crate::palette::view(s, k, None) {
+        // Over a scrim the card's own corners clip, as the window's is.
         Some(actions) => card.child(
             col()
                 .key("over")
                 .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .radius(CARD_RADIUS)
+                .continuous_corners()
+                .fill(crate::vault::scrim(k))
                 .items_end()
                 .justify_end()
                 .pr(16.0)
@@ -209,7 +213,7 @@ fn card(s: &App, k: &Kit) -> El {
                 .instant_changes()
                 .on_press_tx(|s: &mut App, tx| {
                     tx.instant();
-                    s.close_palette();
+                    s.dismiss_palette(tx);
                 })
                 .child(actions.on_press(|_: &mut App| {})),
         ),

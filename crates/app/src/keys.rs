@@ -129,11 +129,7 @@ impl App {
             return None;
         }
         if self.nav.palette.is_some() {
-            if self.nav.palette_tags {
-                return Some(self.palette_tags_key(ev, tx));
-            }
-            self.palette_key(ev, tx);
-            return Some(true);
+            return Some(self.palette_window_key(ev, tx));
         }
         if self.panel.is_some() {
             return chord(ev, 'k').then(|| {

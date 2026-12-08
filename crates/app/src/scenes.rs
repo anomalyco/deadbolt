@@ -545,6 +545,20 @@ pub(crate) const SCENES: &[Scene] = &[
         vault(s);
         s.open_palette();
     }),
+    // ⌘K with "co" typed: every Copy, best first.
+    ("actions-filtered", |s| {
+        vault(s);
+        s.open_palette();
+        s.palette_query = rune::TextEdit::new("co");
+        s.palette_query.focused = true;
+    }),
+    // ⌘K with nothing matching what's typed.
+    ("actions-none", |s| {
+        vault(s);
+        s.open_palette();
+        s.palette_query = rune::TextEdit::new("zebra");
+        s.palette_query.focused = true;
+    }),
     // ⌘K › Filter by tag….
     ("palette-tags", |s| {
         vault(s);
@@ -652,6 +666,17 @@ pub(crate) const PANEL_SCENES: &[Scene] = &[
         s.search.focused = true;
         s.keep_selection_visible();
         detail_for_selection(s);
+    }),
+    // ⌘K on github.com: the panel's compact actions.
+    ("actions", |s| {
+        panel_vault(s);
+        s.selected = s
+            .items
+            .iter()
+            .find(|i| i.label == "github.com")
+            .map(|i| i.id.clone());
+        detail_for_selection(s);
+        s.open_palette();
     }),
     ("no-match", |s| {
         panel_vault(s);
