@@ -443,7 +443,7 @@ test("stopAutomatic broadcasts onAutomatic(false) immediately while db:signin-su
   expect(fake.session["session:1"]).toBeUndefined()
 })
 
-test("cornerPills is cleared on vault lock (closeOffers) and SPA navigation", async () => {
+test("cornerPills is cleared on vault lock (closeOffers), and once a pick's pill that rode out an SPA navigation closes", async () => {
   await autofill.page(frame(), "login", ["email"], 1)
   await settle()
   const tok = token()
@@ -461,7 +461,7 @@ test("cornerPills is cleared on vault lock (closeOffers) and SPA navigation", as
   const holdsAfterLock = fake.delivered.filter((d) => d.message.type === "db:hold" && d.message.hold === true)
   expect(holdsAfterLock.every((d) => d.message.token !== tok)).toBe(true)
 
-  // SPA navigation -> clears cornerPills.
+  // SPA navigation: the pick's pill rides out the app's move its sign-in made (/login to /apps)...
   await universal.navigated(1)
   autofill.forgetTab(1)
   await autofill.page(frame(), "login", ["email"], 3)
@@ -469,7 +469,11 @@ test("cornerPills is cleared on vault lock (closeOffers) and SPA navigation", as
   const tok2 = token()
   expect(await universal.load(tok2, menuSender(), TOP)).not.toBeNull()
   expect(await universal.pick(tok2, APPLE.ref, menuSender())).toEqual({ ok: true, submitted: true, continues: true })
+  fake.delivered.length = 0
   await universal.navigated(1, `${TOP}/after-spa`)
+  expect(fake.delivered.filter((d) => d.message.type === "db:close-menu" && d.message.token === tok2)).toEqual([])
+  // ...and once it closes, as its sign-in ends, nothing holds it.
+  universal.closed(tok2, top())
   fake.delivered.length = 0
   await autofill.popupFill(1, APPLE.ref)
   const holdsAfterSpa = fake.delivered.filter((d) => d.message.type === "db:hold" && d.message.hold === true)
@@ -534,6 +538,112 @@ test("a locked offer on such a page lists the frame's logins once unlocked", asy
   const load = await universal.load(token(), menuSender(), TOP)
   expect(load).toMatchObject({ kind: "accounts", site: "idmsa.apple.com", universal: true })
   expect(load && "fillsOnly" in load ? load.fillsOnly : undefined).toBeUndefined()
+})
+
+/** The top page as App Store Connect's really is: a sign-in route with nothing of a sign-in of its own, only the login frame. */
+const BARE_TOP: AuthReport = { ...TOP_REPORT, entry: false, providers: [], action: undefined }
+
+test("locked, a page whose only sign-in is its login frame gets the Unlock offer once that frame reports its form", async () => {
+  host.host.capabilities.push("unlock-prompt")
+  host.setStatus({ ...host.host.status, state: "locked" } as typeof host.host.status)
+  report = BARE_TOP
+  // The top page's own check comes first and finds no sign-in of its own...
+  await universal.check(top(), "bare")
+  expect(offers()).toHaveLength(0)
+  // ...then the frame reports its form, and the page gets the Unlock offer, once.
+  await autofill.page(frame(), "login", ["email"], 1)
+  await settle(30)
+  expect(offers()).toHaveLength(1)
+  expect(await universal.load(token(), menuSender(), TOP)).toMatchObject({ kind: "status", unlock: true, universal: true })
+  await autofill.page(frame(), "login", ["email"], 2)
+  await universal.check(top(), "bare")
+  await settle(30)
+  expect(offers()).toHaveLength(1)
+})
+
+test("locked, a framed sign-in still gets no Unlock offer while the page around it shows a session", async () => {
+  host.host.capabilities.push("unlock-prompt")
+  host.setStatus({ ...host.host.status, state: "locked" } as typeof host.host.status)
+  report = { ...BARE_TOP, accountMenu: true }
+  await autofill.page(frame(), "login", ["email"], 1)
+  await universal.check(top(), "signed-in")
+  await settle(30)
+  expect(offers()).toHaveLength(0)
+})
+
+test("locked, a page skipped as no sign-in page still gets the Unlock offer when its login frame reports late", async () => {
+  host.host.capabilities.push("unlock-prompt")
+  host.setStatus({ ...host.host.status, state: "locked" } as typeof host.host.status)
+  report = { ...BARE_TOP, loginRoute: false }
+  await universal.check(top(), "home")
+  expect(offers()).toHaveLength(0)
+  await autofill.page(frame(), "login", ["email"], 1)
+  await settle(30)
+  expect(offers()).toHaveLength(1)
+})
+
+test("unlocking while a locked look is still probing: the check waiting on it offers the open vault's logins", async () => {
+  host.host.capabilities.push("unlock-prompt")
+  host.setStatus({ ...host.host.status, state: "locked" } as typeof host.host.status)
+  setAccounts([{ ...APPLE, urls: [TOP] }])
+  // No sign-in page while locked (no login route), but a login form of its own once unlocked.
+  report = { ...TOP_REPORT, loginRoute: false, loginForm: true, providers: [], action: "form" }
+  let release!: () => void
+  const held = new Promise<void>((r) => (release = r))
+  const answer = fake.answer
+  let first = true
+  fake.answer = async (m, doc) => {
+    if (m.type === "db:auth-probe" && first) {
+      first = false
+      await held
+    }
+    return answer(m, doc)
+  }
+  const locked = universal.check(top(), "own-form")
+  await settle()
+  host.setStatus({ ...host.host.status, state: "ready" } as typeof host.host.status)
+  // The page asks again as the vault unlocks (db:signin-retry), while the locked look still probes.
+  const ready = universal.check(top(), "own-form")
+  await settle()
+  release()
+  await Promise.all([locked, ready])
+  await settle()
+  expect(offers()).toHaveLength(1)
+  expect(await universal.load(token(), menuSender(), TOP)).toMatchObject({ kind: "accounts", universal: true })
+})
+
+test("an app's move while a pick's pill still shows: the new page's check asks again later, not never", async () => {
+  await autofill.page(frame(), "login", ["email"], 1)
+  await settle()
+  const tok = token()
+  expect(await universal.load(tok, menuSender(), TOP)).not.toBeNull()
+  expect(await universal.pick(tok, APPLE.ref, menuSender())).toEqual({ ok: true, submitted: true, continues: true })
+  await universal.navigated(1, `${TOP}/apps`)
+  expect(await universal.check(pageSender({ url: `${TOP}/apps`, origin: TOP, documentId: "top-doc" }), "apps")).toBe("retry")
+  universal.closed(tok, top())
+})
+
+test("a check that comes while another is under way waits for it instead of answering retry", async () => {
+  report = BARE_TOP
+  let release!: () => void
+  const held = new Promise<void>((r) => (release = r))
+  const answer = fake.answer
+  let first = true
+  fake.answer = async (m, doc) => {
+    if (m.type === "db:auth-probe" && first) {
+      first = false
+      await held
+    }
+    return answer(m, doc)
+  }
+  await autofill.page(frame(), "login", ["email"], 1)
+  // The frame's own recheck is probing; the page's check comes meanwhile.
+  const page = universal.check(top(), "framed")
+  await settle()
+  release()
+  expect(await page).toBeUndefined()
+  await settle()
+  expect(offers()).toHaveLength(1)
 })
 
 test("a login saved for the same-site top origin qualifies for framed auto-submit when top page has no login form", async () => {

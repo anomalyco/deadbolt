@@ -1278,19 +1278,21 @@ export class Autofill {
   /**
    * The one sign-in form a login frame of top document `top` reported (a
    * login frame: every frame above it passes the login-frame policy, see
-   * loginFrameTop), with the logins the menu would offer on its first field:
-   * what a corner offer lists on a page whose only sign-in is in such a
-   * frame (Apple's in App Store Connect and iCloud). Null with none, or more
-   * than one.
+   * loginFrameTop), locked or not: Apple's in App Store Connect and iCloud.
+   * Null with none, or more than one.
    */
-  async framedLogin(top: FrameTarget): Promise<{ frame: FrameTarget; accounts: Account[] } | null> {
+  async loginFrameOf(top: FrameTarget): Promise<PageReport | null> {
     const found: PageReport[] = []
     for (const p of this.pages.get(top.tabId)?.values() ?? []) {
       if (p.frameId === 0 || p.kind !== "login" || !signsIn(p.kind, p.roles, p.asksNew)) continue
       if ((await loginFrameTop(p))?.documentId === top.documentId) found.push(p)
     }
-    if (found.length !== 1 || this.host.status.state !== "ready") return null
-    const p = found[0]
+    return found.length === 1 ? found[0] : null
+  }
+  /** That frame (loginFrameOf) with the logins its menu would offer on its first field: what a corner offer lists there. */
+  async framedLogin(top: FrameTarget): Promise<{ frame: FrameTarget; accounts: Account[] } | null> {
+    const p = await this.loginFrameOf(top)
+    if (!p || this.host.status.state !== "ready") return null
     const listed = await this.list(p.origin).catch(() => null)
     const focused = p.roles.find((r) => IDENTIFIER_ROLES.includes(r)) ?? "password"
     const fillableAccount = (a: Account) => a.hasPassword || (!a.signIn && (!!a.username?.trim() || a.hasTotp))
