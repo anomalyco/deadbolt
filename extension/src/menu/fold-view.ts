@@ -203,7 +203,7 @@ function paint(surface: HTMLElement, plan: FoldPlan, parts: Parts, at: Box, ms: 
   place(surface, menu, at)
   surface.style.clipPath = inset(card, menu, radius)
   surface.style.opacity = reduced ? String(out) : ""
-  const away = reduced ? 1 : 1 - ease(0, 0.45, p)
+  const away = reduced ? 1 : 1 - ease(0, 0.28, p)
   for (const el of parts.fading) el.style.opacity = String(away)
   const ground = (el: HTMLElement, box: Box, r: number, k: number, opacity: number) => {
     place(el, box, at)
@@ -218,10 +218,11 @@ function paint(surface: HTMLElement, plan: FoldPlan, parts: Parts, at: Box, ms: 
   ground(parts.ground, card, radius, reduced ? 0 : p, out)
   if (parts.rest) ground(parts.rest, chip, CHIP.radius, 1, into)
   parts.travel.style.clipPath = reduced ? "none" : inset(card, at, radius)
+  const tileBox = between(parts.tileFrom, parts.tileTo, reduced ? 1 : p)
   const tile = parts.travel.querySelector<HTMLElement>(".avatar")
   if (tile) {
     const k = reduced ? 1 : p
-    place(tile, between(parts.tileFrom, parts.tileTo, k), at)
+    place(tile, tileBox, at)
     Object.assign(tile.style, {
       position: "absolute",
       borderRadius: px(lerp(ROW_TILE_RADIUS, CHIP.tileRadius, k)),
@@ -231,7 +232,9 @@ function paint(surface: HTMLElement, plan: FoldPlan, parts: Parts, at: Box, ms: 
   }
   const from = parts.titleFrom ?? parts.nameTo
   const left = lerp(from.left, parts.nameTo.left, p)
-  const cy = lerp(from.top + from.height / 2, parts.nameTo.top + parts.nameTo.height / 2, p)
-  if (parts.title) Object.assign(parts.title.style, { left: px(left - at.left), top: px(cy - from.height / 2 - at.top), opacity: String(reduced ? 0 : 1 - ease(0, 0.4, p)) })
-  Object.assign(parts.name.style, { left: px(left - at.left), top: px(cy - parts.nameTo.height / 2 - at.top), opacity: String(reduced ? into : ease(0.2, 0.7, p)) })
+  const titleCy = lerp(from.top + from.height / 2, parts.nameTo.top + parts.nameTo.height / 2, p)
+  const nameDelta = parts.nameTo.top + parts.nameTo.height / 2 - (parts.tileTo.top + parts.tileTo.height / 2)
+  const nameCy = tileBox.top + tileBox.height / 2 + nameDelta
+  if (parts.title) Object.assign(parts.title.style, { left: px(left - at.left), top: px(titleCy - from.height / 2 - at.top), opacity: String(reduced ? 0 : 1 - ease(0, 0.28, p)) })
+  Object.assign(parts.name.style, { left: px(left - at.left), top: px(nameCy - parts.nameTo.height / 2 - at.top), opacity: String(reduced ? into : ease(0.2, 0.7, p)) })
 }

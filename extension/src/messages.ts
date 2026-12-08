@@ -360,7 +360,7 @@ export type ToContent =
    * offer of Deadbolt's own closes first ("menus"), and a save offer too
    * ("all", the toolbar popup's Fill). Never a passkey prompt, never a pill.
    */
-  | { type: "db:hold"; token: string; hold: boolean; clear?: "menus" | "all" }
+  | { type: "db:hold"; token: string; hold: boolean; clear?: "menus" | "all"; keep?: true }
   /** To a frame: the menu the top page showed for its field went. */
   | { type: "db:menu-gone" }
   /** Open the save offer in the page, with this token for its frame (see bg/save.ts). */

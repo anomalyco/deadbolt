@@ -127,7 +127,7 @@ let raises = 0
 /** Set while Deadbolt itself hides and shows the host. */
 let raising = false
 /** The surface is out of the top layer for a moment, while frames below are measured (see hold). */
-let held = false
+let held = false, unholdTimer: ReturnType<typeof setTimeout> | undefined
 /** Which mode the surface is in, and the size the frame asked for in it. */
 let mode: SurfaceMode = "accounts"
 let wanted = { width: 0, height: 0 }
@@ -642,6 +642,7 @@ function leave(travel = false, dismissed = false) {
   port = null
   guard.reset()
   // Left mid-tuck: the tuck's timer mustn't land a surface that's going.
+  clearTimeout(unholdTimer); unholdTimer = undefined
   clearTimeout(curtain?.timer)
   curtain = null
   revealAnim?.cancel()
@@ -686,19 +687,28 @@ function leave(travel = false, dismissed = false) {
  */
 function hold(on: boolean): boolean {
   if (!host || mode !== "pill" || closing) return false
-  held = on
+  clearTimeout(unholdTimer)
+  unholdTimer = undefined
+  if (!on) {
+    if (!held) return true
+    const target = host
+    unholdTimer = setTimeout(() => {
+      unholdTimer = undefined
+      if (!held || host !== target || mode !== "pill" || closing) return
+      held = false
+      show(target)
+      cancelAnimationFrame(raf)
+      position()
+    }, 60)
+    return true
+  }
+  if (held) return true
+  held = true
   raising = true
   try {
-    if (on) {
-      host.hidePopover()
-      host.style.setProperty("display", "none", "important")
-    }
-  } catch {
-    // Not shown: nothing to put away.
-  } finally {
-    raising = false
-  }
-  if (!on) show(host)
+    host.hidePopover()
+    host.style.setProperty("display", "none", "important")
+  } catch {} finally { raising = false }
   return true
 }
 
@@ -725,7 +735,7 @@ export function closeMenu(refocus = false, dismissed = false) {
   const focused = !!el && el.matches(":focus-within")
   host = frame = anchor = null
   anchorBox = null
-  held = false
+  clearTimeout(unholdTimer); unholdTimer = undefined; held = false
   token = null
   mode = "accounts"
   closing = false
@@ -1292,11 +1302,10 @@ export function initMenu(page: PageState) {
       case "db:move-at":
         return void respond(moveAt(String(message.token), message.box))
       case "db:hold":
+        if (message.keep && message.token !== token) return void respond(false)
         // Only the surface the asker owns. Asked about another, it says
         // whether nothing of Deadbolt's shows, which the measuring needs.
         if (message.token !== token) {
-          // One fading out is still in the top layer: it goes now, so the measuring sees nothing of Deadbolt's.
-          // Told to clear, so does a menu or offer of Deadbolt's own (one a restarted worker forgot too).
           const clear = !!message.clear && !!host && (mode === "accounts" || mode === "signin" || (mode === "save" && message.clear === "all"))
           if (!closing && !clear) return void respond(!host)
           if (!closing && mode === "accounts") dismissedFor = anchor
@@ -1306,14 +1315,23 @@ export function initMenu(page: PageState) {
           return true
         }
         if (!message.hold) return void respond(hold(false))
+        if (message.keep) {
+          const keepable = () => !held && mode === "pill" && !anchor && !anchorBox && !closing
+          if (keepable()) return void respond(true)
+          if (held || mode !== "signin" || closing || anchor || anchorBox || document.hidden) return void respond(false)
+          requestAnimationFrame(() => requestAnimationFrame(() => respond(message.token === token && keepable())))
+          return true
+        }
+        if (held) return void respond(hold(true))
         pillSettled(900).then(() => {
           if (!host) return respond(true)
           if (closing && !token) {
             closeMenu()
             return document.hidden ? respond(true) : requestAnimationFrame(() => requestAnimationFrame(() => respond(!host)))
           }
+          const wasHeld = held
           const ok = message.token === token && hold(true)
-          if (!ok || document.hidden) return respond(ok)
+          if (!ok || wasHeld || document.hidden) return respond(ok)
           requestAnimationFrame(() => requestAnimationFrame(() => respond(ok)))
         })
         return true

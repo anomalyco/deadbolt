@@ -22,8 +22,8 @@ import { MENU_MOTION, reducedMotion } from "./motion"
 
 const SVG = "http://www.w3.org/2000/svg"
 /** The clear gap between the tile and the stroke, and the stroke's width (CSS px). */
-const GAP = 1
-const STROKE = 1.5
+const GAP = 0.75
+const STROKE = 1.25
 /** The stroke thins to this at the tail's end. */
 const TAIL_STROKE = 0.9
 /** One lap of the comet, in seconds. */
@@ -57,9 +57,32 @@ export interface Ring {
 export function ringIfSlow(tile: HTMLElement, landed: Promise<void>, filled = () => false): () => Ring | null {
   let answered = false
   let turning: Ring | null = null
-  void landed.then(() => setTimeout(() => !answered && !filled() && tile.isConnected && (turning = ring(tile)), WAITS_MS))
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let observer: ResizeObserver | undefined
+  const stopWaiting = () => {
+    clearTimeout(timer)
+    timer = undefined
+    observer?.disconnect()
+    observer = undefined
+  }
+  const tryStart = () => {
+    if (answered || turning || filled() || !tile.isConnected) return stopWaiting()
+    if (tile.offsetWidth > 0 && tile.offsetHeight > 0) {
+      stopWaiting()
+      turning = ring(tile)
+      return
+    }
+    if (!observer && typeof ResizeObserver === "function") {
+      observer = new ResizeObserver(tryStart)
+      observer.observe(tile)
+    }
+  }
+  void landed.then(() => {
+    if (!answered) timer = setTimeout(tryStart, WAITS_MS)
+  })
   return () => {
     answered = true
+    stopWaiting()
     return turning
   }
 }
@@ -100,6 +123,7 @@ export function ring(tile: HTMLElement): Ring {
   const reduced = reducedMotion()
   const w = tile.offsetWidth
   const h = tile.offsetHeight
+  if (!(w > 0 && h > 0)) return { close: (then) => { if (tile.isConnected) then?.() }, stop: () => {} }
   const r = Number.parseFloat(getComputedStyle(tile).borderTopLeftRadius) || 0
   // The stroke's centre line: out by the gap and half the stroke, its corners' radius grown by as much.
   const out = GAP + STROKE / 2
@@ -112,7 +136,9 @@ export function ring(tile: HTMLElement): Ring {
   // placed in the tile's own layout px, so it stays concentric with it at any
   // pixel ratio and on a pill drawn scaled on a short field.
   svg.style.cssText = `position:absolute;left:${-pad}px;top:${-pad}px;width:${w + 2 * pad}px;height:${h + 2 * pad}px;overflow:visible`
-  const box = { x: pad - out, y: pad - out, width: w + 2 * out, height: h + 2 * out, rx: r + out, "stroke-width": STROKE }
+  const bw = w + 2 * out
+  const bh = h + 2 * out
+  const box = { x: pad - out, y: pad - out, width: bw, height: bh, rx: Math.min(r + out, bw / 2, bh / 2), "stroke-width": STROKE }
   const d = twiceRound(box.x, box.y, box.x + box.width, box.y + box.height, box.rx)
   const track = svgEl("rect", { ...box, class: "ring-track" })
   const comet = svgEl("g", { class: "ring-comet" })

@@ -247,6 +247,7 @@ describe("a pick from the corner offer", () => {
     document.body.innerHTML = `<div id="stage"><main id="surface" class="surface universal"><header class="band"><span class="site">acme.test</span><button class="signin-dismiss"></button></header><div class="tray"><button class="row"><span class="avatar">A</span><span class="text"><span class="title">Sign in as alex</span></span></button></div></main></div>`
     surface = document.getElementById("surface")!
     tile = surface.querySelector(".avatar")!
+    Object.defineProperties(tile, { offsetWidth: { configurable: true, value: 18 }, offsetHeight: { configurable: true, value: 18 } })
     log = []
     said = []
   })
@@ -440,6 +441,7 @@ describe("a pick from the corner offer", () => {
 
   test("ring.close skips callbacks when detached and removes via fallback timer when animations stall", async () => {
     const detached = document.createElement("span")
+    Object.defineProperties(detached, { offsetWidth: { configurable: true, value: 18 }, offsetHeight: { configurable: true, value: 18 } })
     document.body.append(detached)
     const r1 = mountRing(detached)
     detached.remove()
