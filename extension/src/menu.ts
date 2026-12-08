@@ -255,8 +255,8 @@ function rowWords(item: Row, i: number): [HTMLElement, string, string] {
   if ("generate" in item) return [avatar("", icon("key")), "Use a strong password", "Saved only if you sign up with it"]
   if ("unlock" in item) {
     const { unlock } = item
-    // The corner offer's one row while locked: what's locked, and where (its Unlock button says the rest, see row).
-    if (universal) return [avatar("", icon("lock")), "Deadbolt is locked", lockedSite || (unlock.touchId ? "Touch ID unlocks it" : "Deadbolt unlocks it")]
+    // The corner offer's one row while locked: Deadbolt's keyhole for its tile (it has no band to say Deadbolt), what's locked, and where (its Unlock button says the rest, see row).
+    if (universal) return [avatar("", icon("keyhole")), "Deadbolt is locked", lockedSite || (unlock.touchId ? "Touch ID unlocks it" : "Deadbolt unlocks it")]
     return [
       avatar("", icon("lock")),
       unlock.touchId ? "Unlock Deadbolt · Touch ID" : "Unlock Deadbolt",

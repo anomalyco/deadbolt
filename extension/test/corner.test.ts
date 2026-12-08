@@ -73,8 +73,29 @@ describe("the shell's sizes", () => {
     expect(rule(".universal.locked .band")).toContain("display: none")
     expect(rule(".universal.locked .signin-dismiss")).toContain("position: absolute")
     // The locked row stops short of the × (both measured from the card's edge): a click on one never lands on the other.
-    const rowEnds = px(rule(".surface.universal"), "padding") + px(rule(".universal.locked .tray"), "margin-right")
-    expect(rowEnds).toBeGreaterThan(px(rule(".universal.locked .signin-dismiss"), "right") + px(rule(".signin-dismiss"), "width"))
+    const pad = px(rule(".surface.universal"), "padding")
+    const rowEnds = pad + px(rule(".universal.locked .list"), "margin-right")
+    const x = rule(".universal.locked .signin-dismiss")
+    expect(rowEnds).toBeGreaterThan(px(x, "right") + px(rule(".signin-dismiss"), "width"))
+    // Centred on the row, not on the card, which a foot under the row makes taller.
+    expect(px(x, "top")).toBe(pad + (px(rule(".universal.locked .row"), "height") - px(rule(".signin-dismiss"), "height")) / 2)
+    expect(x).not.toContain("50%")
+  })
+
+  test("its one edge is the frame's hairline: no shell rim inside it to draw a second ring", () => {
+    expect(rule(".surface.universal")).toContain("box-shadow: none")
+  })
+
+  test("a list that scrolls rests on whole rows, and fades only the last few pixels of a cut edge, below the second row's words", () => {
+    expect(rule(".universal .list")).toContain("scroll-snap-type: y mandatory")
+    expect(rule(".universal .row")).toContain("scroll-snap-align: start")
+    expect(px(rule(".universal .list"), "--fade")).toBeLessThanOrEqual(8)
+    expect(rule(".universal .list.more-below")).toContain("var(--fade)")
+  })
+
+  test("on the lit row the tile rises off the highlight, and the arrow leans only with motion allowed", () => {
+    expect(rule(".universal .list:has(.highlight:not([hidden])) .row.active .avatar")).toContain("box-shadow: var(--elevation-button)")
+    expect(css).toMatch(/@media \(prefers-reduced-motion: no-preference\) \{\s*\.universal \.list:has\(\.highlight:not\(\[hidden\]\)\) \.row\.active \.go \{\s*transform: translateX\(1\.5px\);/)
   })
 
   test("the × centres on the rows' trailing arrows, 21px in from the card's edge, and the keyhole's ink sits on the tiles' left edge", () => {

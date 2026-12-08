@@ -32,8 +32,6 @@ interface Parts {
   name: HTMLElement
   /** What fades where it is: the band and the tray. */
   fading: HTMLElement[]
-  /** The shell's own rim, which fades as the card becomes the pill: a pill's only edge is the frame's hairline, so its 9px corner stays even round the ring inside it. */
-  rim: string
   tileFrom: Box
   tileTo: Box
   titleFrom: Box | null
@@ -86,7 +84,7 @@ export function foldInto(host: FoldViewHost, row: HTMLElement, tile: HTMLElement
         el.setAttribute("aria-hidden", "true")
         el.style.pointerEvents = "none"
       }
-      for (const k of ["position", "left", "top", "width", "height", "margin", "clipPath", "background", "boxShadow", "opacity"] as const) surface.style[k] = ""
+      for (const k of ["position", "left", "top", "width", "height", "margin", "clipPath", "background", "opacity"] as const) surface.style[k] = ""
       surface.style.transition = "none"
       surface.classList.add("folded")
       pill.classList.remove("waiting")
@@ -121,7 +119,8 @@ function takeParts(host: FoldViewHost, row: HTMLElement, pill: HTMLElement, slot
     tile.replaceWith(gap)
   } else {
     const r = row.getBoundingClientRect()
-    tileFrom = page({ left: r.left + 12, top: r.top + (r.height - CHIP.tile) / 2, width: CHIP.tile, height: CHIP.tile })
+    // Where the row's tile would be: at its leading padding, centred down it.
+    tileFrom = page({ left: r.left + parseFloat(getComputedStyle(row).paddingLeft), top: r.top + (r.height - CHIP.tile) / 2, width: CHIP.tile, height: CHIP.tile })
   }
   travel.append(tile)
   const rowTitle = row.querySelector<HTMLElement>(".title")
@@ -139,7 +138,6 @@ function takeParts(host: FoldViewHost, row: HTMLElement, pill: HTMLElement, slot
   travel.append(name)
   const ground = h("div", { class: "fold-ground", "aria-hidden": "true" })
   const restGround = plan.reduced ? h("div", { class: "fold-ground", "aria-hidden": "true" }) : null
-  const rim = getComputedStyle(surface).boxShadow
   stage.insertBefore(ground, surface)
   if (restGround) stage.insertBefore(restGround, surface)
   document.body.append(travel)
@@ -148,10 +146,10 @@ function takeParts(host: FoldViewHost, row: HTMLElement, pill: HTMLElement, slot
     el.setAttribute("aria-hidden", "true")
     el.style.pointerEvents = "none"
   }
-  Object.assign(surface.style, { position: "fixed", margin: "0", background: "transparent", boxShadow: "none" })
+  Object.assign(surface.style, { position: "fixed", margin: "0", background: "transparent" })
   const dist = (a: Box | null, b: Box | null) => (a && b ? Math.max(Math.abs(a.left - b.left), Math.abs(a.top - b.top), Math.abs(a.width - b.width)) : 0)
   const far = Math.max(dist(plan.menu, plan.chip), Math.abs(plan.menu.height - plan.chip.height), dist(tileFrom, tileTo), dist(titleFrom, nameTo))
-  return { ground, rest: restGround, travel, title, name, fading, rim, tileFrom, tileTo, titleFrom, nameTo, far }
+  return { ground, rest: restGround, travel, title, name, fading, tileFrom, tileTo, titleFrom, nameTo, far }
 }
 
 /** A still copy of the row's tile, its drawn favicon included (a canvas's bitmap doesn't clone). */
@@ -180,12 +178,6 @@ function place(el: HTMLElement, b: Box, at: Box) {
   Object.assign(el.style, { left: px(b.left - at.left), top: px(b.top - at.top), width: px(b.width), height: px(b.height) })
 }
 
-/** A computed box-shadow with each colour's alpha scaled by `k`. */
-const fadeShadow = (shadow: string, k: number) => shadow.replace(/rgba?\(([^)]+)\)/g, (_, c: string) => {
-  const [r, g, b, a = "1"] = c.trim().split(/[\s,/]+/)
-  return `rgba(${r}, ${g}, ${b}, ${(Number(a) * k).toFixed(4)})`
-})
-
 /** The card's shape as an inset of `box`, for clip-path. */
 function inset(card: Box, box: Box, radius: number): string {
   const r = box.left + box.width - (card.left + card.width)
@@ -207,11 +199,11 @@ function paint(surface: HTMLElement, plan: FoldPlan, parts: Parts, at: Box, ms: 
   for (const el of parts.fading) el.style.opacity = String(away)
   const ground = (el: HTMLElement, box: Box, r: number, k: number, opacity: number) => {
     place(el, box, at)
-    const rim = parts.rim && parts.rim !== "none" && k < 1 ? `${fadeShadow(parts.rim, 1 - k)}, ` : ""
     Object.assign(el.style, {
       borderRadius: px(r),
       background: `color-mix(in srgb, var(--tray), var(--chip) ${Math.round(k * 1000) / 10}%)`,
-      boxShadow: `${rim}${shellShadow(1)}`,
+      // Its one edge, as the card's at rest: the frame's hairline and shadow, which a pill's is too.
+      boxShadow: shellShadow(1),
       opacity: String(opacity),
     })
   }
