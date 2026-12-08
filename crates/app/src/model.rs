@@ -73,6 +73,8 @@ pub struct App {
     /// Touch ID was already auto-prompted for this lock/focus session.
     pub touch_id_prompted: bool,
     pub search: TextEdit,
+    /// What's typed into `⌘K`'s search (`palette`).
+    pub palette_query: TextEdit,
     /// Filter inside `⌘K`'s tag picker (`palette::tags`).
     pub tag_filter: TextEdit,
     pub items: Vec<ItemInfo>,
@@ -152,6 +154,7 @@ impl App {
             touch_id_unlocking: false,
             touch_id_prompted: false,
             search: TextEdit::new(""),
+            palette_query: TextEdit::new(""),
             tag_filter: TextEdit::new(""),
             items: Vec::new(),
             loaded: false,
@@ -677,6 +680,7 @@ impl App {
         self.loaded = false;
         self.selected = None;
         self.search = TextEdit::new("");
+        self.palette_query = TextEdit::new("");
         self.tag_filter = TextEdit::new("");
         self.nav = crate::keys::Nav::default();
         self.pending_copy = None;

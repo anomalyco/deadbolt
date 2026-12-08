@@ -209,7 +209,7 @@ fn card(s: &App, k: &Kit) -> El {
                 .instant_changes()
                 .on_press_tx(|s: &mut App, tx| {
                     tx.instant();
-                    s.close_palette();
+                    s.dismiss_palette();
                 })
                 .child(actions.on_press(|_: &mut App| {})),
         ),

@@ -57,8 +57,8 @@ pub fn view(s: &App, k: &Kit, inset: f32, reduced_motion: bool, layer: &mut Vec<
     if !s.pane.replaces_item() {
         toolbar = toolbar.trailing(page::toolbar(s, k).transition(instant()));
     }
-    layer.extend(crate::palette::view(s, k).map(|card| over("palette-over", card, 72.0)));
-    layer.extend(crate::sheet::view(s, k).map(|card| over("sheet-over", card, 96.0)));
+    layer.extend(crate::palette::view(s, k).map(|card| over(k, "palette-over", card, PALETTE_TOP)));
+    layer.extend(crate::sheet::view(s, k).map(|card| over(k, "sheet-over", card, 96.0)));
     layer.extend(crate::pair::view(s, k));
     let view = SplitView::new(main)
         .sidebar(&s.sidebar, |s: &mut App| &mut s.sidebar, sidebar(s, k))
@@ -81,19 +81,29 @@ pub fn view(s: &App, k: &Kit, inset: f32, reduced_motion: bool, layer: &mut Vec<
     }
 }
 
-/// A card over the whole window, `top` from its top; appears and leaves at
-/// once, and a press beside it closes it, as Esc does.
-fn over(key: &str, card: El, top: f32) -> El {
+/// Where ⌘K's card starts: a fifth of the way down the default window,
+/// clear of the toolbar. Its top stays put as typing shortens it.
+const PALETTE_TOP: f32 = 104.0;
+
+/// A card centred across the whole window (sidebar and page alike), `top`
+/// from its top, over a light scrim; appears and leaves at once, and a press
+/// beside it closes it, as Esc does. A window too short for it scrolls the
+/// card's rows rather than clipping the card.
+fn over(k: &Kit, key: &str, card: El, top: f32) -> El {
     col()
         .key(key)
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .items_center()
         .pt(top)
+        .pb(24.0)
+        .fill(k.c.black.alpha(if k.dark { 0.30 } else { 0.10 }))
         .transition(instant())
         .instant_changes()
         .on_press_tx(|s: &mut App, tx| {
             tx.instant();
-            s.close_palette();
+            if s.nav.palette.is_some() {
+                s.dismiss_palette();
+            }
             s.nav.sheet = false;
         })
         .child(card.on_press(|_: &mut App| {}))

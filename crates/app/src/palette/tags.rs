@@ -1,13 +1,16 @@
 //! `Filter by tag…` inside `⌘K`: narrows the vault's tags and parent prefixes
-//! with item counts, then writes `#<tag> ` into the search.
+//! with item counts, then writes `#<tag> ` into the search. It's the actions'
+//! card with tags for rows; Esc, or ⌫ and ← with nothing typed, step back
+//! to the actions.
 
 use deadbolt_core::tag::{fold_tag, tag_counts};
-use rune::{Color, El, Key, KeyEvent, Tx, col, row, text};
+use rune::{El, Key, KeyEvent, Tx, col, text};
 use rune_kit::{Kit, TextInput};
 
+use super::view::{Shell, card, context, none, row_shell, search};
 use crate::keys::{chord, plain};
 use crate::model::App;
-use crate::view::{scroll_col, tnum};
+use crate::view::{hint, tnum};
 
 /// Tags and parent prefixes in the vault matching `s.tag_filter`, with counts.
 pub fn matching_tags(s: &App) -> Vec<(String, usize)> {
@@ -26,31 +29,49 @@ impl App {
         self.nav.sheet = false;
         self.tag_filter.clear();
         self.tag_filter.focused = true;
+        self.palette_query.focused = false;
         self.search.focused = false;
     }
 
-    pub fn palette_tags_filtered(&mut self) {
+    /// What's typed changed: back to the first tag, scrolled to.
+    pub fn palette_tags_filtered(&mut self, tx: &mut Tx) {
         self.nav.tag_row = 0;
+        if let Some((tag, _)) = matching_tags(self).first() {
+            tx.scroll_into_view(format!("palette-tag-{tag}"));
+        }
+    }
+
+    /// Back from the tags to the actions, their search as it was.
+    fn palette_tags_back(&mut self) {
+        self.nav.palette_tags = false;
+        self.tag_filter.clear();
+        self.tag_filter.focused = false;
+        self.palette_query.focused = true;
     }
 
     /// Keys in `⌘K`'s tag picker (`true` when handled, `false` to let the
     /// filter input edit text).
     pub(crate) fn palette_tags_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        // A key queued behind the one that stepped back, before focus moved
+        // to the actions' search, is theirs.
+        if !self.nav.palette_tags {
+            return self.palette_window_key(ev, tx);
+        }
         if chord(ev, 'k') {
-            self.close_palette();
-            self.search.focused = true;
+            self.dismiss_palette();
             return true;
         }
         if chord(ev, 'l') {
+            tx.blur();
             self.close_palette();
             self.lock();
             return true;
         }
-        if ev.key == Key::Escape {
-            self.nav.palette_tags = false;
-            self.tag_filter.clear();
-            self.tag_filter.focused = false;
-            self.search.focused = true;
+        let empty = self.tag_filter.text.is_empty();
+        if ev.key == Key::Escape
+            || (empty && plain(ev) && matches!(ev.key, Key::Backspace | Key::Left))
+        {
+            self.palette_tags_back();
             return true;
         }
         let found = matching_tags(self);
@@ -65,6 +86,8 @@ impl App {
                 true
             }
             Key::Up | Key::Down if plain(ev) => true,
+            // The card keeps the keys: ⇥ and ⇧⇥ go nowhere behind it.
+            Key::Tab => true,
             Key::Enter if plain(ev) => {
                 if let Some((tag, _)) = found.get(at) {
                     let tag = tag.clone();
@@ -76,51 +99,45 @@ impl App {
             _ => false,
         }
     }
+
+    /// The tag picker's keys when they reach the window rather than its
+    /// search: it takes every key, and one that would type types there.
+    pub(crate) fn palette_tags_window_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        if self.palette_tags_key(ev, tx) || !self.nav.palette_tags {
+            return true;
+        }
+        if super::type_into(&mut self.tag_filter, ev) {
+            self.palette_tags_filtered(tx);
+        }
+        self.tag_filter.focused = true;
+        true
+    }
 }
 
 pub fn view(s: &App, k: &Kit) -> El {
+    let compact = s.panel.is_some();
     let found = matching_tags(s);
     let active = s.nav.tag_row.min(found.len().saturating_sub(1));
-    let filter = TextInput::new(&s.tag_filter)
-        .plain()
-        .placeholder("Filter tags")
-        .leading_icon(k.glyph.search)
-        .leading_icon_size(14.0)
-        .width(None)
+    let input = TextInput::new(&s.tag_filter)
+        .placeholder("Search tags…")
         .on_edit(|s: &mut App| &mut s.tag_filter)
-        .on_change(|s: &mut App, _| s.palette_tags_filtered())
+        .on_change(|s: &mut App, tx| s.palette_tags_filtered(tx))
         .on_key(|s: &mut App, ev, tx| s.palette_tags_key(ev, tx))
-        .build(k)
-        .key("palette-tag-filter")
+        .active_descendant(found.get(active).map(|(t, _)| format!("palette-tag-{t}")))
+        .trailing(context(k, "palette-tag-context", "Filter by tag".into()))
         .label("Filter tags");
+    let search = search(input, compact, k).key("palette-tag-filter");
 
     let mut rows = col()
         .key("palette-tag-rows")
         .role("listbox")
         .label("Tags")
-        .w_full()
-        .gap(1.0)
-        .px(6.0)
-        .pb(6.0);
+        .gap(1.0);
     for (i, (tag, count)) in found.iter().enumerate() {
         let chosen = tag.clone();
         rows = rows.child(
-            row()
-                .key(format!("palette-tag-{tag}"))
-                .role("option")
+            row_shell(format!("palette-tag-{tag}"), i == active, k)
                 .label(format!("#{tag}, {count}"))
-                .w_full()
-                .h(30.0)
-                .px(10.0)
-                .gap(8.0)
-                .radius(6.0)
-                .continuous_corners()
-                .center_y()
-                .fill(if i == active {
-                    k.c.layer_03
-                } else {
-                    Color::TRANSPARENT
-                })
                 .on_hover(move |s: &mut App| s.nav.tag_row = i)
                 .on_press_tx(move |s: &mut App, tx| {
                     s.close_palette();
@@ -143,44 +160,30 @@ pub fn view(s: &App, k: &Kit) -> El {
         );
     }
     if found.is_empty() {
-        rows = rows.child(
-            row()
-                .key("palette-tag-none")
-                .w_full()
-                .h(30.0)
-                .px(10.0)
-                .center_y()
-                .child(text("No matching tags").font(k.ty.ui).color(k.c.text_faint)),
-        );
+        let typed = s.tag_filter.text.trim();
+        rows = rows.child(none(
+            k,
+            "palette-tag-none",
+            format!("No tags match “{typed}”"),
+            compact,
+            "Back",
+        ));
     }
 
-    let card = col()
-        .key("actions")
-        .role("dialog")
-        .label("Filter by tag")
-        .w(300.0)
-        .radius(12.0)
-        .continuous_corners()
-        .fill(k.c.surface_raised)
-        .border(0.5, k.c.border_weak)
-        .child(
-            row()
-                .key("palette-tag-head")
-                .w_full()
-                .h(38.0)
-                .pl(10.0)
-                .pr(12.0)
-                .gap(8.0)
-                .center_y()
-                .child(filter.grow(1.0))
-                .child(crate::view::keycap::keys(k, &["esc"])),
-        )
-        .child(
-            scroll_col("palette-tag-scroll")
-                .w_full()
-                .max_h(256.0)
-                .preserve_focus_on_press(true)
-                .child(rows),
-        );
-    k.elevate(card, &k.elevation.overlay)
+    let hints = vec![
+        hint(k, "h-move", &["↑", "↓"], "Navigate"),
+        hint(k, "h-run", &["↵"], "Filter"),
+        hint(k, "h-esc", &["esc"], "Back"),
+    ];
+    card(
+        k,
+        Shell {
+            label: "Filter by tag",
+            scroll: "palette-tag-scroll",
+            search,
+            rows,
+            hints,
+            compact,
+        },
+    )
 }

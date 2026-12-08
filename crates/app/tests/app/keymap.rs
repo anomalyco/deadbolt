@@ -334,15 +334,21 @@ fn command_k_lists_the_actions_and_runs_one() {
     assert!(rt.find("action-copy").is_some());
     assert!(rt.find("action-edit").is_some());
 
-    // Keys stay in the card: ↓ and J move, typing doesn't search.
+    // Keys stay in the card: ↓ moves, and typing filters its actions
+    // rather than searching the vault (J types too).
     tap(&mut rt, Key::Down);
-    text(&mut rt, "j");
+    tap(&mut rt, Key::Down);
     assert_eq!(rt.state.nav.palette, Some(2));
     text(&mut rt, "x");
     assert_eq!(rt.state.search.text, "");
+    assert_eq!(rt.state.palette_query.text, "x");
     tap(&mut rt, Key::Escape);
-    assert_eq!(rt.state.nav.palette, None, "Esc closes it");
+    assert_eq!(rt.state.nav.palette, Some(0), "Esc clears what's typed");
+    assert_eq!(rt.state.palette_query.text, "");
+    tap(&mut rt, Key::Escape);
+    assert_eq!(rt.state.nav.palette, None, "then closes it");
     assert_eq!(rt.state.search.text, "");
+    assert!(rt.state.search.focused, "with the keys back in the search");
 
     // ↵ runs the row and closes it: the first copies the password.
     command(&mut rt, 'k');
