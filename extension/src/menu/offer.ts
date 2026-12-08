@@ -19,7 +19,7 @@ const DOT = 28
 /** The pointer resting on the pill this long opens it. */
 const OPEN_AFTER_MS = 350
 /** Leaving the open offer closes it after this grace. */
-export const COLLAPSE_GRACE_MS = 300
+const COLLAPSE_GRACE_MS = 300
 /** Reopened from the dot under the pointer, it waits this long before opening further. */
 const REOPEN_SETTLES_MS = 500
 /** Pointer events this soon after the frame changed size may be the browser replaying an old position. */

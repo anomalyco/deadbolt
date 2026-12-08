@@ -808,7 +808,7 @@ body[data-offer="dot"] .offer {
 /* One flat card, 300px wide, pinned to the corner by inline.ts (which draws
    its hairline and shadow round the frame): a 28px band (Deadbolt, the
    host, ×) over the logins, all inside one 6px inset. Its 14px corners are
-   concentric with the rows' 8px (menu/corner.ts CORNER_RADIUS, ROW_RADIUS).
+   concentric with the rows' 8px (menu/corner.ts CORNER_RADIUS).
    One login is one 44px row; two or more take two rows' room, scrolling
    inside past the second (LISTED_HEIGHT). */
 
@@ -821,13 +821,17 @@ html:has(.surface.universal) .stage {
   height: 100%;
 }
 
-/* Its one edge is the frame's hairline (inline.ts SHADOW): the shell's inset
-   rim would draw a second ring just inside it. */
 .surface.universal {
   display: flex;
   flex-direction: column;
   box-sizing: border-box;
   height: 100%;
+}
+
+/* The card; folded, it is the pill, with .surface.folded's corners and
+   ground. Its one edge is the frame's hairline (inline.ts SHADOW): the
+   shell's inset rim would draw a second ring just inside it. */
+.surface.universal:not(.folded) {
   padding: 6px;
   border-radius: 14px;
   background: var(--tray);
@@ -989,6 +993,11 @@ html:has(.surface.universal) .stage {
   right: 8px;
 }
 
+/* Out to the card's edge, and in only as far as the row's end: a press by the row unlocks, never dismisses. */
+.universal.locked .signin-dismiss::before {
+  inset: -4px -8px -4px -4px;
+}
+
 /* The ×, which puts the offer away for this page load: a line glyph in the band's ink. */
 .signin-dismiss {
   all: unset;
@@ -1024,11 +1033,11 @@ html:has(.surface.universal) .stage {
 }
 
 /* Three logins or more scroll inside two rows' room, coming to rest on
-   whole rows (never one cut at either edge). The edge a row is cut at in
-   passing fades out over 8px, at rest all below the second row's words, so
-   it never reads as disabled; a thin thumb in the card's right inset says
-   how far down the list is (menu.ts fadeEdges). Masks, not overlays: they
-   fade to whatever is under them, in either theme. */
+   whole rows: none is cut at either edge, nor faded, so the second never
+   reads as disabled. In passing, the edge a row is cut at fades over 8px,
+   and a thin thumb in the card's right inset says how far down the list is
+   (menu.ts fadeEdges). Masks, not overlays: they fade to whatever is under
+   them, in either theme. */
 .universal .list {
   --fade: 8px;
   scroll-snap-type: y mandatory;

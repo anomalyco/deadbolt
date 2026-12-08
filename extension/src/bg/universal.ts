@@ -295,6 +295,8 @@ export class UniversalSignIn {
    * again (see Autofill.framedLogin).
    */
   async recheck(tabId: number, provider = false) {
+    // A check deferred meanwhile that saw a provider button keeps saying so.
+    provider ||= this.pendingRecheck.get(tabId)?.provider === true
     this.pendingRecheck.delete(tabId)
     const seq = (this.recheckSeq.get(tabId) ?? 0) + 1
     this.recheckSeq.set(tabId, seq)
@@ -344,6 +346,9 @@ export class UniversalSignIn {
     if (running) {
       if (waited) return "retry"
       await running
+      // Unless the tab has moved on meanwhile (an app's route): this check is for the page it was asked for.
+      const now = await topTarget(target.tabId)
+      if (now.target?.documentId !== target.documentId || !now.url || pageOf(now.url.href) !== page) return "retry"
       return this.checkTarget(target, page, signal, provider, fromFrame, true)
     }
     const key = offerKey(target.documentId, page)

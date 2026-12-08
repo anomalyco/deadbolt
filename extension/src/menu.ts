@@ -23,7 +23,7 @@ import { chipLabelMax, onFold, pillBox, placePill, setPillGeometry } from "./ui/
 import { repaintTile, siteTile } from "./ui/site-icon"
 import { FILLED_STAYS_MS, renderOffer, REPLAY_MS, ROW, type OfferState } from "./menu/offer"
 import { lift, onCurtain, onCurtainEnd, type LiftHost } from "./menu/curtain-view"
-import { ARROW, CORNER_WIDTH, cornerWords, dismissButton, LISTED_HEIGHT, type Dismiss } from "./menu/corner"
+import { ARROW, CORNER_ROW, CORNER_WIDTH, cornerWords, dismissButton, LISTED_HEIGHT, ROW_GAP, type Dismiss } from "./menu/corner"
 import { foldInto } from "./menu/fold-view"
 import { createFlowChannel, createPillController, type FlowChannel } from "./menu/pill"
 import { cardLine, matches, notice, pillName, providerMark, type Row } from "./menu/rows"
@@ -289,7 +289,7 @@ function row(item: Row, i: number): HTMLElement {
   // Quiet facts at the row's end: a login with a 2FA code, and its vault when the list spans several (the corner offer's says it under its name).
   const tags = "account" in item ? [item.account.hasTotp ? "2FA" : "", manyVaults && !universal ? item.account.vault : ""].filter(Boolean) : []
   // The corner offer's rows end in where a click goes: an arrow, or the locked row's Unlock.
-  const end = !universal ? null : "unlock" in item ? h("span", { class: "unlock-chip", "aria-hidden": "true" }, "Unlock") : "account" in item || "provider" in item ? h("span", { class: "go", "aria-hidden": "true" }, svg(ARROW)) : null
+  const end = !universal ? null : "unlock" in item ? h("span", { class: "unlock-chip" }, "Unlock") : "account" in item || "provider" in item ? h("span", { class: "go", "aria-hidden": "true" }, svg(ARROW)) : null
   const r = h(
     "button",
     // Rows aren't tab stops: the list is, and says which row is active (see listbox).
@@ -306,8 +306,9 @@ function row(item: Row, i: number): HTMLElement {
   r.addEventListener("pointerdown", (e) => {
     if (!e.isTrusted || e.button !== 0 || busy || mode !== "accounts") return
     active = i
-    highlight()
+    // Held first, so nothing the highlight lights on its way starts to animate while the press is checked.
     press(r)
+    highlight()
   })
   r.addEventListener("pointermove", (e) => {
     // The corner offer's rows light only for the person's own pointer moving, not one resting where it came in, nor replayed as the frame grew.
@@ -433,7 +434,7 @@ function press(el: HTMLElement) {
   relax()
   // Nothing in the frame animates while the press is checked: running
   // animations pause the visibility readings the check relies on.
-  for (const a of surface.getAnimations()) a.cancel()
+  for (const a of surface.getAnimations({ subtree: true })) a.cancel()
   document.body.classList.add("held")
   el.classList.add("pressed")
   if (el.classList.contains("row")) highlightEl.classList.add("pressing")
@@ -874,16 +875,19 @@ rowsEl.parentElement!.after(thumb)
 
 /**
  * A corner list that scrolls inside (three logins or more in two rows'
- * room, see cornerHeight): its cut edge fades out and a thin thumb shows
- * where it is, so the row past the edge reads as more to come. Nothing of
- * it reaches the frame's size.
+ * room, see cornerHeight): a thin thumb shows where it is, and while it's
+ * between rows (it comes to rest on whole ones, menu.css) the edge a row is
+ * cut at fades out. Nothing of it reaches the frame's size.
  */
 function fadeEdges() {
   const list = rowsEl.parentElement!
   const { scrollTop: top, scrollHeight: all, clientHeight: shown } = list
   const scrolls = universal && mode === "accounts" && shown > 0 && all - shown > 1
-  list.classList.toggle("more-below", scrolls && top + shown < all - 1)
-  list.classList.toggle("more-above", scrolls && top > 1)
+  const step = CORNER_ROW + ROW_GAP
+  const off = top % step
+  const between = off > 0.5 && off < step - 0.5
+  list.classList.toggle("more-below", scrolls && between && top + shown < all - 1)
+  list.classList.toggle("more-above", scrolls && between && top > 1)
   thumb.hidden = !scrolls
   if (!scrolls) return
   // Inset as the highlight is from the tray's corners, so it never meets their curve.
@@ -907,12 +911,6 @@ function showUniversal() {
   // It fills its frame, so its rows changing (an unlock listing the logins) resize nothing by themselves: it says its size.
   report()
   fadeEdges()
-  // The × sits at the band's end, or beside the locked row (which has no band), and stays put while the rows change under it.
-  const home = surface.classList.contains("locked") ? surface : band
-  if (dismiss) {
-    if (dismiss.el.parentElement !== home) home.append(dismiss.el)
-    return
-  }
   dismiss = dismissButton({
     busy: () => busy,
     real: moving,
@@ -934,6 +932,8 @@ function showUniversal() {
       return true
     },
   })
+  // At the band's end, or beside the locked row, which has no band.
+  const home = surface.classList.contains("locked") ? surface : band
   home.append(dismiss.el)
 }
 

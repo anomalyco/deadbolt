@@ -33,7 +33,7 @@ describe("the shell's sizes", () => {
   const px = (text: string, prop: string) => Number(text.match(new RegExp(`(?:^|\\s)${prop}: (-?\\d+)px`))?.[1])
 
   test("the content script guesses the offer at rest: the card round one row, as wide and as round as the frame asks for", () => {
-    const card = rule(".surface.universal")
+    const card = rule(".surface.universal:not(.folded)")
     expect(SIGNIN_GUESS).toEqual({ width: CORNER_WIDTH, height: 2 * px(card, "padding") + px(rule(".universal .band"), "height") + CORNER_ROW })
     expect(SIGNIN_GUESS).toEqual({ width: 300, height: 84 })
     expect(px(card, "border-radius")).toBe(CORNER_RADIUS)
@@ -43,7 +43,7 @@ describe("the shell's sizes", () => {
   })
 
   test("its corners are concentric: the card's 14px is its rows' 8px plus its 6px inset, and the highlight is the rows' shape", () => {
-    expect(px(rule(".universal .row"), "border-radius") + px(rule(".surface.universal"), "padding")).toBe(CORNER_RADIUS)
+    expect(px(rule(".universal .row"), "border-radius") + px(rule(".surface.universal:not(.folded)"), "padding")).toBe(CORNER_RADIUS)
     expect(px(rule(".universal .highlight"), "border-radius")).toBe(px(rule(".universal .row"), "border-radius"))
     expect(px(rule(".universal .row"), "height")).toBe(CORNER_ROW)
     expect(px(rule(".universal .rows"), "gap")).toBe(ROW_GAP)
@@ -72,21 +72,26 @@ describe("the shell's sizes", () => {
     expect(rule(".universal .band")).not.toContain("display: none")
     expect(rule(".universal.locked .band")).toContain("display: none")
     expect(rule(".universal.locked .signin-dismiss")).toContain("position: absolute")
-    // The locked row stops short of the × (both measured from the card's edge): a click on one never lands on the other.
-    const pad = px(rule(".surface.universal"), "padding")
+    // The locked row stops short of the ×'s target, out to its hit area (both measured from the card's edge): a click on one never lands on the other.
+    const pad = px(rule(".surface.universal:not(.folded)"), "padding")
     const rowEnds = pad + px(rule(".universal.locked .list"), "margin-right")
     const x = rule(".universal.locked .signin-dismiss")
-    expect(rowEnds).toBeGreaterThan(px(x, "right") + px(rule(".signin-dismiss"), "width"))
+    const [, , , , reach] = rule(".universal.locked .signin-dismiss::before").match(/inset: (-?\d+)px (-?\d+)px (-?\d+)px (-?\d+)px/)!.map(Number)
+    expect(rowEnds).toBeGreaterThanOrEqual(px(x, "right") + px(rule(".signin-dismiss"), "width") - reach)
     // Centred on the row, not on the card, which a foot under the row makes taller.
     expect(px(x, "top")).toBe(pad + (px(rule(".universal.locked .row"), "height") - px(rule(".signin-dismiss"), "height")) / 2)
     expect(x).not.toContain("50%")
   })
 
   test("its one edge is the frame's hairline: no shell rim inside it to draw a second ring", () => {
-    expect(rule(".surface.universal")).toContain("box-shadow: none")
+    expect(rule(".surface.universal:not(.folded)")).toContain("box-shadow: none")
   })
 
-  test("a list that scrolls rests on whole rows, and fades only the last few pixels of a cut edge, below the second row's words", () => {
+  test("folded into its pill, it keeps the pill's corners and ground: the card's own apply only unfolded", () => {
+    for (const prop of ["padding", "border-radius", "background", "box-shadow"]) expect(rule(".surface.universal")).not.toContain(`${prop}:`)
+  })
+
+  test("a list that scrolls rests on whole rows, and fades only the last few pixels of an edge it cuts in passing", () => {
     expect(rule(".universal .list")).toContain("scroll-snap-type: y mandatory")
     expect(rule(".universal .row")).toContain("scroll-snap-align: start")
     expect(px(rule(".universal .list"), "--fade")).toBeLessThanOrEqual(8)
@@ -99,7 +104,7 @@ describe("the shell's sizes", () => {
   })
 
   test("the × centres on the rows' trailing arrows, 21px in from the card's edge, and the keyhole's ink sits on the tiles' left edge", () => {
-    const pad = px(rule(".surface.universal"), "padding")
+    const pad = px(rule(".surface.universal:not(.folded)"), "padding")
     const [, bandRight, bandLeft] = rule(".universal .band").match(/padding: 0 (\d+)px \d+px (\d+)px/) ?? []
     const [, rowSide] = rule(".universal .row").match(/padding: 0 (\d+)px/) ?? []
     const x = rule(".signin-dismiss")
