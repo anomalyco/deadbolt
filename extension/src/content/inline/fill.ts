@@ -85,8 +85,8 @@ export async function applyFill(h: FillHost, message: Extract<ToContent, { type:
     chooserSubmitted = false
     lastFilled = written
     submittedSinceFill = false
-    // A pick's (or the popup's) fill lights the fields it wrote, once.
-    if (!message.automatic && typeof message.notice !== "string") sweep(written)
+    // Every login fill lights the fields it wrote, once (staggered on multi-field steps).
+    sweep(written)
   }
   last?.focus({ preventScroll: true })
   // A sign-in session's step, filled without a pick: a pill on the field

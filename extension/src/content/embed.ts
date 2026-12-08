@@ -15,6 +15,7 @@ import { menuHost, type PageState } from "./inline"
 import { deepQueryAll } from "./shadow"
 import { clearOfTopLayer } from "./toplayer"
 import { holdKeyhole, restKeyhole } from "./inline/keyhole"
+import { holdSweeps } from "./sweep"
 
 const ANNOUNCE_WAIT_MS = 1500
 const KEEP_MS = 10_000
@@ -68,13 +69,15 @@ export async function ownBoxes(fields: Array<{ el: Element & FormControl }>, obs
   const boxes = fields.map((f) => visibleBox(f.el))
   if (boxes.some((b) => !b)) return null
   if (!observe) return boxes as Box[]
-  // Deadbolt's keyhole sits over a focused field: the reading runs with it away (see inline/keyhole.ts).
+  // Deadbolt's keyhole and sweep overlays pause across IOv2 checks so our own chrome never trips occlusion.
+  const releaseSweeps = holdSweeps()
   const release = holdKeyhole()
   try {
     const seen = await Promise.all(fields.map((f) => visibleNow(1000, f.el)))
     return seen.every(Boolean) ? (boxes as Box[]) : null
   } finally {
     release()
+    releaseSweeps()
   }
 }
 
@@ -147,7 +150,13 @@ export function initFrameChecks(state: PageState, onUnready?: () => void) {
           // The frame element may be taller than the viewport: unobscured and on screen is enough (the fields' boxes are cut to what shows).
           // A reading that fails only because something else is in the top layer, nowhere over the fields, stands for login frames (see toplayer.ts).
           // Re-measure throughFrame synchronously after visibleNow resolves to close any TOCTOU window during the async wait.
-          const visible = await visibleNow(1000, el, true)
+          const releaseSweeps = holdSweeps()
+          let visible = false
+          try {
+            visible = await visibleNow(1000, el, true)
+          } finally {
+            releaseSweeps()
+          }
           if (visible) return void respond(reply(throughFrame(el, message.boxes, message.unsandboxed === true, ours)))
           if (message.allowTopLayer !== true) return void respond(null)
           const fresh = throughFrame(el, message.boxes, message.unsandboxed === true, ours)

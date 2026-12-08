@@ -16,6 +16,7 @@ import { fillableOrigin, loginFrame, ownsProviderSite, siteOf } from "./site"
 import { iconKey, iconSettings, storedIcon, type StoredIcon } from "../ui/icon-store"
 import { hostHash } from "./site-icons"
 import { authState, exactSignInOrigin, SIGNIN_SETTING, signInEnabled, signInOn, type AuthReport } from "../auth-state"
+import { CornerPills } from "./corner-pill"
 import { Unlocker, type PendingUnlock } from "./unlock"
 import { AUTOMATIC_ENTRY_MS, AUTOMATIC_STEP_MS, AuthFlows, FlowLearner, flowFor, MAX_AUTOMATIC_SUBMITS, sessionStep, SESSION_TTL_MS, SESSION_GRACE_MS, signsIn, stepLabel, stepRoles, transition, userNavigation, type AuthFlow, type FlowStart } from "./flow"
 
@@ -186,7 +187,7 @@ export class Autofill {
       this.lastState = status.state
       if (status.state === "ready") return
       // Locked or gone: no session goes on, including ones kept from before a service worker restart.
-      this.cornerPills.clear()
+      this.corner.clearAll()
       void this.flows.endAll()
       this.closeMenus(was)
     })
@@ -786,8 +787,7 @@ export class Autofill {
     const { target: top } = await topTarget(tabId)
     if (!top) return fallback
     const token = this.pillIn(top)
-    const corner = this.cornerPills.get(tabId)
-    if (clear === "menus" && token && corner?.documentId === top.documentId && corner.token === token && (await sendToFrame<boolean>(top, { type: "db:hold", token, hold: true, clear, keep: true })) === true) {
+    if (clear === "menus" && token && this.corner.of(top) === token && (await sendToFrame<boolean>(top, { type: "db:hold", token, hold: true, clear, keep: true })) === true) {
       const kept = await measure()
       if (!Array.isArray(kept) && kept) return kept
     }
@@ -810,18 +810,15 @@ export class Autofill {
     )
   }
 
-  /** A corner offer's pill, while its pick fills a framed sign-in (see fillFramed), by tab and top documentId. */
-  private cornerPills = new Map<number, { documentId: string; token: string }>()
+  private corner = new CornerPills()
 
   clearCornerPill(tabId: number, token?: string) {
-    const cur = this.cornerPills.get(tabId)
-    if (cur && (token === undefined || cur.token === token)) this.cornerPills.delete(tabId)
+    this.corner.clear(tabId, token)
   }
 
-  /** The newest login pill (a pick's or a step's, or a corner offer's filling a frame) in the top page document `top`, if any ("" if none). */
+  /** The newest login pill (a pick's or a step's, or a corner offer's) in `top`, if any ("" if none). */
   private pillIn(top: FrameTarget): string {
-    const corner = this.cornerPills.get(top.tabId)
-    let pill = corner && corner.documentId === top.documentId ? corner.token : ""
+    let pill = this.corner.of(top) ?? ""
     for (const [token, t] of this.tokens) {
       const owner = t.owner ?? t
       if ((t.picked || t.notice) && owner.tabId === top.tabId && owner.frameId === 0 && owner.documentId === top.documentId) pill = token
@@ -934,23 +931,26 @@ export class Autofill {
    * submits it and follows the next steps (see submitStep). Nothing a page
    * does can call it.
    */
-  async startAutomatic(target: FrameTarget, account: Account, entry: string | { form: number; roles: FieldRole[] }, provider = false, cancelled?: () => boolean): Promise<PickReply> {
-    // The corner offer's entry (it may click the site's own sign-in link first) keeps its exact-origin rule, as does a provider's button.
-    if (!(await this.signInAllowed(target, account, typeof entry === "string" || (provider && !!account.signIn)))) return { ok: false, message: "This sign-in isn't available here." }
-    await this.cancel(target.tabId)
+  async startAutomatic(target: FrameTarget, account: Account, entry: string | { form: number; roles: FieldRole[] }, provider = false, cancelled?: () => boolean, pill?: { top: FrameTarget; token: string }): Promise<PickReply> {
+    const clear = () => { if (pill) this.corner.clear(pill.top.tabId, pill.token) }
+    const finish = (r: PickReply): PickReply => { if (!r.ok || cancelled?.()) clear(); return r }
+    if (!(await this.signInAllowed(target, account, typeof entry === "string" || (provider && !!account.signIn)))) return finish({ ok: false, message: "This sign-in isn't available here." })
+    await this.cancel(target.tabId, pill?.token)
+    if (cancelled?.()) return finish({ ok: false, message: "Sign-in stopped." })
     const generation = this.generation(target.tabId)
     const site = siteOf(new URL(target.origin).hostname)
-    if (!site) return { ok: false, message: "This sign-in isn't available here." }
+    if (!site) return finish({ ok: false, message: "This sign-in isn't available here." })
     if (provider && account.signIn) {
       this.signInWith?.start(target.tabId, account.signIn, site)
       const found = await sendToFrame(target, { type: "db:point", provider: account.signIn.provider })
       if (found) this.noteUsed(target.origin, account.ref)
-      return found ? { ok: true } : { ok: false, message: "Open the site's provider sign-in to continue." }
+      return finish(found ? { ok: true } : { ok: false, message: "Open the site's provider sign-in to continue." })
     }
-    if (typeof entry !== "string") return this.serial(target.tabId, () => this.pickSignIn(target, account, entry.form, entry.roles, site, generation, cancelled))
+    if (pill) this.corner.set(pill.top.tabId, pill.top.documentId, pill.token)
+    if (typeof entry !== "string") return finish(await this.serial(target.tabId, () => this.pickSignIn(target, account, entry.form, entry.roles, site, generation, cancelled, !!pill)))
     const action = entry
-    return this.serial(target.tabId, async () => {
-      if (this.host.status.state !== "ready" || generation !== this.generation(target.tabId)) return { ok: false, message: "Sign-in stopped." }
+    return finish(await this.serial(target.tabId, async () => {
+      if (cancelled?.() || this.host.status.state !== "ready" || generation !== this.generation(target.tabId)) return { ok: false, message: "Sign-in stopped." }
       const now = Date.now()
       await this.flows.set(target.tabId, { ref: account.ref, site, origin: target.origin, documentId: target.documentId,
         filled: [], filledAt: now, startedAt: now, until: now + AUTOMATIC_ENTRY_MS, automatic: true, automaticSubmits: 0 })
@@ -969,11 +969,9 @@ export class Autofill {
         this.flows.noteSubmit(target.tabId, target.documentId, tileAt)
         await this.flows.set(target.tabId, { ref: account.ref, site, origin: target.origin, documentId: target.documentId,
           filled: ["username"], filledAt: tileAt, startedAt: tileAt, until: tileAt + SESSION_TTL_MS + SESSION_GRACE_MS, automatic: true, automaticSubmits: 0 })
-      } else if (!started) {
-        await this.flows.end(target.tabId)
-      }
-      return started ? { ok: true } : { ok: false, message: "The page changed. Try again." }
-    })
+      } else if (!started) await this.flows.end(target.tabId)
+      return started ? { ok: true, ...(pill ? { continues: true as const } : {}) } : { ok: false, message: "The page changed. Try again." }
+    }))
   }
 
   /**
@@ -982,7 +980,7 @@ export class Autofill {
    * is submitted through the content script's guarded db:signin-submit.
    * Call inside `serial`.
    */
-  private async pickSignIn(target: FrameTarget, account: Account, form: number, roles: FieldRole[], site: string, generation: number, cancelled?: () => boolean): Promise<PickReply> {
+  private async pickSignIn(target: FrameTarget, account: Account, form: number, roles: FieldRole[], site: string, generation: number, cancelled?: () => boolean, hasCorner = false): Promise<PickReply> {
     if (cancelled?.() || this.host.status.state !== "ready" || generation !== this.generation(target.tabId)) return { ok: false, message: "Sign-in stopped." }
     if (target.frameId !== 0 && !(await framedSignInTop(target))) return { ok: false, message: "The page changed. Nothing was filled." }
     if (cancelled?.() || generation !== this.generation(target.tabId)) return { ok: false, message: "Sign-in stopped." }
@@ -1003,7 +1001,8 @@ export class Autofill {
     }
     this.filled?.(target.tabId, site)
     if (generation !== this.generation(target.tabId)) return reply
-    return { ok: true, submitted: await this.submitStep(target, s, roles, form, generation, next, true, account.username) }
+    const submitted = await this.submitStep(target, s, roles, form, generation, next, true, account.username)
+    return { ok: true, submitted, ...(hasCorner && submitted && next ? { continues: true as const } : {}) }
   }
 
   /**
@@ -1045,7 +1044,8 @@ export class Autofill {
   }
 
   /** The tab's flow ends, including fills still on their way. */
-  private cancel(tabId: number) {
+  private cancel(tabId: number, exceptToken?: string) {
+    void this.corner.say(tabId, "stop", undefined, exceptToken)
     return this.flows.cancel(tabId)
   }
 
@@ -1127,6 +1127,7 @@ export class Autofill {
       }
     }
     if (!account || generation !== this.generation(target.tabId) || !(await signInEnabled())) return
+    void this.corner.say(target.tabId, "stop")
     await this.flows.end(target.tabId)
     await this.providers.start(target, account, unlinked)
   }
@@ -1171,8 +1172,10 @@ export class Autofill {
       if (!s || generation !== this.generation(target.tabId) || siteOf(new URL(target.origin).hostname) !== s.site) return
       if (s.automatic && (target.frameId !== (s.frameId ?? 0) || target.origin !== s.origin ||
           (kind !== "login" && kind !== "mfa") || (s.automaticSubmits ?? 0) >= MAX_AUTOMATIC_SUBMITS ||
-          (framed && !(await framedSignInTop(target)))))
+          (framed && !(await framedSignInTop(target))))) {
+        void this.corner.say(target.tabId, "stop")
         return this.flows.end(target.tabId)
+      }
       // A form showing up isn't a step by itself: the user has to have
       // submitted the last one themselves. In the same document, content.ts
       // says so (`stepped`: their own click or Enter, never a page's own
@@ -1181,23 +1184,23 @@ export class Autofill {
       // filled, after it filled.
       const sub = this.flows.lastSubmit(target.tabId)
       const first = s.automatic && s.filled.length === 0
-      if (first && !signsIn(kind, clean, asksNew)) return this.flows.end(target.tabId)
+      if (first && !signsIn(kind, clean, asksNew)) { void this.corner.say(target.tabId, "stop"); return this.flows.end(target.tabId) }
       if (!first && (target.documentId === s.documentId ? !stepped : !sub || sub.documentId !== s.documentId || sub.at < s.filledAt)) return
       // A session fills sign-in steps only (see sessionStep). An address the
       // site doesn't know often gets "Create your account" instead of a
       // password box: a sign-up or change-password form ends the session,
       // and anything else it can't be sure of is left to a pick.
       const allowed = sessionStep(kind, clean, asksNew)
-      if (allowed === "end") return this.flows.end(target.tabId)
+      if (allowed === "end") { void this.corner.say(target.tabId, "stop"); return this.flows.end(target.tabId) }
       const identifierOnly = clean.some((r) => IDENTIFIER_ROLES.includes(r)) && !clean.includes("password") && !clean.includes("otp")
       // "Not you? Use a different account": the username box came back
       // empty. The session ends; whoever signs in now picks again.
       if (identifierOnly && !first) {
-        if (idEmpty) return this.flows.end(target.tabId)
+        if (idEmpty) { void this.corner.say(target.tabId, "stop"); return this.flows.end(target.tabId) }
         // The email shown back, locked, beside a provider's button (email-first single sign-on).
         return this.ssoStep(target, generation)
       }
-      if (s.automatic && !(await signInEnabled())) return this.flows.end(target.tabId)
+      if (s.automatic && !(await signInEnabled())) { void this.corner.say(target.tabId, "stop"); return this.flows.end(target.tabId) }
       if (this.host.status.state !== "ready" || generation !== this.generation(target.tabId)) return
       const reply = await this.list(target.origin).catch(() => null)
       const account = reply?.accounts.find((a) => a.ref === s.ref)
@@ -1222,13 +1225,16 @@ export class Autofill {
       // that shows none of them yet (a password box still collapsed) isn't the
       // step yet: the frame reports again once more of its fields show.
       if (framed && (!shown || !(s.automatic ? step.every((r) => shown.roles.includes(r)) : step.some((r) => shown.roles.includes(r))) || generation !== this.generation(target.tabId))) return
-      // Used once: whatever happens next, this step in this document doesn't fill again.
       await this.flows.set(target.tabId, { ...s, documentId: target.documentId })
-      const { reply: filled, next } = await this.fillStep(target, account, step, form as number, generation, shown ?? undefined, s)
+      const notice = !(s.automatic && (await this.corner.activeIn(target.tabId)))
+      const { reply: filled, next } = await this.fillStep(target, account, step, form as number, generation, shown ?? undefined, s, notice)
       if (generation !== this.generation(target.tabId)) return
       if (!s.automatic) return void (next !== undefined && (await this.arm(target.tabId, generation, next)))
-      if (!filled.ok) return this.flows.end(target.tabId)
-      await this.submitStep(target, s, clean, form as number, generation, next, first, account.username)
+      if (!filled.ok) { void this.corner.say(target.tabId, "failed", filled.message); return this.flows.end(target.tabId) }
+      const finalStep = next === null || step.includes("password") || step.includes("otp") || (s.automaticSubmits ?? 0) + 1 >= MAX_AUTOMATIC_SUBMITS
+      if (finalStep) void this.corner.say(target.tabId, "done")
+      const sent = await this.submitStep(target, s, clean, form as number, generation, next, first, account.username)
+      if (!finalStep) void this.corner.say(target.tabId, sent ? "step" : "done")
     })
   }
 
@@ -1241,7 +1247,7 @@ export class Autofill {
   async navigated(d: { tabId: number; frameId: number; url: string; transitionType?: string; transitionQualifiers?: string[] }) {
     if (d.frameId === 0) {
       this.pages.delete(d.tabId)
-      this.cornerPills.delete(d.tabId)
+      this.corner.clear(d.tabId)
     } else this.pages.get(d.tabId)?.delete(d.frameId)
     for (const [token, t] of this.tokens) if (t.tabId === d.tabId && (d.frameId === 0 || t.frameId === d.frameId)) { this.tokens.delete(token); if (d.frameId !== 0 && t.owner) void sendToFrame(t.owner, { type: "db:close-menu", token }) }
     if (d.frameId !== 0) {
@@ -1263,7 +1269,7 @@ export class Autofill {
 
   forgetTab(tabId: number) {
     this.pages.delete(tabId)
-    this.cornerPills.delete(tabId)
+    this.corner.clear(tabId)
     this.learner.forget(tabId)
     for (const [token, t] of this.tokens) if (t.tabId === tabId) this.tokens.delete(token)
     void this.flows.forget(tabId)
@@ -1300,11 +1306,11 @@ export class Autofill {
    * and arms the session for its later steps. Never submits.
    */
   async fillFramed(top: FrameTarget, frame: FrameTarget, ref: string, pill: string, cancelled?: () => boolean): Promise<PickReply> {
-    this.cornerPills.set(top.tabId, { documentId: top.documentId, token: pill })
-    return this.fillFramedNow(top, frame, ref, cancelled)
+    this.corner.set(top.tabId, top.documentId, pill)
+    return this.fillFramedNow(top, frame, ref, pill, cancelled)
   }
 
-  private async fillFramedNow(top: FrameTarget, frame: FrameTarget, ref: string, cancelled?: () => boolean): Promise<PickReply> {
+  private async fillFramedNow(top: FrameTarget, frame: FrameTarget, ref: string, pill: string, cancelled?: () => boolean): Promise<PickReply> {
     return this.duringFill(async () => {
       const generation = this.generation(top.tabId)
       const stopped: PickReply = { ok: false, message: "Sign-in stopped." }
@@ -1318,7 +1324,7 @@ export class Autofill {
       if (!account || (!account.hasPassword && (account.signIn || (!account.username?.trim() && !account.hasTotp)))) return { ok: false, message: "That login isn't here anymore." }
       const auto = signsIn(page.kind, page.roles, page.asksNew) && (await this.signInAllowed(page, account))
       if (cancelled?.() || generation !== this.generation(top.tabId)) return stopped
-      if (auto) return this.startAutomatic(page, account, { form: page.form, roles: page.roles }, false, cancelled)
+      if (auto) return this.startAutomatic(page, account, { form: page.form, roles: page.roles }, false, cancelled, { top, token: pill })
       const approved = await this.measuredShown(page, page.form, generation, cancelled)
       if (cancelled?.() || generation !== this.generation(top.tabId)) return stopped
       if (!approved) return { ok: false, message: NOT_SHOWN }

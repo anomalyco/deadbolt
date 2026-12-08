@@ -37,6 +37,8 @@ import { asksNewPassword, ownerOf, type Field, type FieldOwner, type FormControl
 import { approvedForms, approveForms, offScreen, onScreen } from "./formfill"
 import { sectionFields, type FormField } from "./forms"
 import { hideRing } from "./ring"
+import { clearSweeps } from "./sweep"
+import { createHoldController } from "./inline/hold"
 import { atEnd, scoped } from "./lifetime"
 import { readPageIcon } from "./site-icon"
 import { fillable, ownValue, successor, visibleBox } from "./fill"
@@ -126,8 +128,19 @@ let curtain: { plan: CurtainPlan | FoldPlan; on: boolean; at: { left: number; to
 let raises = 0
 /** Set while Deadbolt itself hides and shows the host. */
 let raising = false
-/** The surface is out of the top layer for a moment, while frames below are measured (see hold). */
-let held = false, unholdTimer: ReturnType<typeof setTimeout> | undefined
+/** Coalesced top-layer hold while frames below are measured (see inline/hold.ts). */
+const pillHold = createHoldController({
+  host: () => host,
+  mode: () => mode,
+  closing: () => closing,
+  setRaising: (on) => { raising = on },
+  restore: (target) => {
+    show(target)
+    cancelAnimationFrame(raf)
+    position()
+  },
+})
+const hold = (on: boolean) => pillHold.hold(on)
 /** Which mode the surface is in, and the size the frame asked for in it. */
 let mode: SurfaceMode = "accounts"
 let wanted = { width: 0, height: 0 }
@@ -183,7 +196,7 @@ const guard = createPlacementGuard({
   frame: () => frame,
   port: () => port,
   written: () => written,
-  held: () => held,
+  held: () => pillHold.isHeld(),
   closing: () => closing,
   raising: () => raising,
   tellMoved,
@@ -322,7 +335,7 @@ function position() {
   if (!host) return
   // A pill's field re-rendered by the page as it filled: the pill moves to the box now in its place.
   if (anchor instanceof HTMLInputElement && !anchor.isConnected && mode === "pill" && anchorOwner) anchor = successor({ el: anchor, owner: anchorOwner }) ?? anchor
-  if ((anchor && !anchor.isConnected) || !host.isConnected || (!held && !host.matches(":popover-open"))) return closeMenu()
+  if ((anchor && !anchor.isConnected) || !host.isConnected || (!pillHold.isHeld() && !host.matches(":popover-open"))) return closeMenu()
   guard.beforePosition()
   const to = targetRect()
   if (!to) return closeMenu()
@@ -344,7 +357,7 @@ function position() {
     height: `${at.height}px`,
     margin: "0",
     // Held, it isn't drawn at all: it may sit on a frame's field being checked (see hold).
-    display: held ? "none" : "block",
+    display: pillHold.isHeld() ? "none" : "block",
     "z-index": "2147483647",
     // While it fades out, and through a tuck, it lets clicks through: the
     // tuck's box is padded round the list and the chip, over the field's own
@@ -367,7 +380,7 @@ function position() {
   // read as a cover): only a surface still in use goes back on top. The
   // tuck's padded box covers the field round it by design, so it never
   // counts as covered while it plays.
-  if (!closing && !held && !curtain?.on) {
+  if (!closing && !pillHold.isHeld() && !curtain?.on) {
     // A corner surface that has landed, with nothing moving, rests: nothing
     // is written, and it hit-tests itself every IDLE_MS instead of every
     // frame. Its frame is still asked for every time, so it keeps its place
@@ -615,8 +628,11 @@ function endCurtain() {
   port?.postMessage({ type: "db:curtain-end" })
   lastTarget = targetRect()
   if (frame) {
+    const shadow = SHADOW()
     frame.style.borderRadius = `${pillRadius()}px`
-    frame.style.boxShadow = SHADOW()
+    frame.style.boxShadow = shadow
+    if (!reducedMotion() && typeof frame.animate === "function")
+      frame.animate([{ boxShadow: "none" }, { boxShadow: shadow }], { duration: 140, easing: "cubic-bezier(.2,.7,.3,1)" })
   }
   if (host) {
     cancelAnimationFrame(raf)
@@ -642,7 +658,7 @@ function leave(travel = false, dismissed = false) {
   port = null
   guard.reset()
   // Left mid-tuck: the tuck's timer mustn't land a surface that's going.
-  clearTimeout(unholdTimer); unholdTimer = undefined
+  pillHold.reset(false)
   clearTimeout(curtain?.timer)
   curtain = null
   revealAnim?.cancel()
@@ -685,33 +701,6 @@ function leave(travel = false, dismissed = false) {
  * field covers it, so the checks of a frame's fields (see Forms.menuPick and
  * Autofill.measured) run with it put away for a moment. Only a pill.
  */
-function hold(on: boolean): boolean {
-  if (!host || mode !== "pill" || closing) return false
-  clearTimeout(unholdTimer)
-  unholdTimer = undefined
-  if (!on) {
-    if (!held) return true
-    const target = host
-    unholdTimer = setTimeout(() => {
-      unholdTimer = undefined
-      if (!held || host !== target || mode !== "pill" || closing) return
-      held = false
-      show(target)
-      cancelAnimationFrame(raf)
-      position()
-    }, 60)
-    return true
-  }
-  if (held) return true
-  held = true
-  raising = true
-  try {
-    host.hidePopover()
-    host.style.setProperty("display", "none", "important")
-  } catch {} finally { raising = false }
-  return true
-}
-
 /** The element the open menu hangs from, if one is open. */
 export const menuHost = (): HTMLElement | null => host
 
@@ -735,7 +724,7 @@ export function closeMenu(refocus = false, dismissed = false) {
   const focused = !!el && el.matches(":focus-within")
   host = frame = anchor = null
   anchorBox = null
-  clearTimeout(unholdTimer); unholdTimer = undefined; held = false
+  pillHold.reset()
   token = null
   mode = "accounts"
   closing = false
@@ -1274,6 +1263,7 @@ export function initMenu(page: PageState) {
     flushRetiring()
     hideKeyhole(true)
     hideRing()
+    clearSweeps()
     clearTileTimer()
     dismissedFor = null
     lastGestureAt = 0
@@ -1316,20 +1306,20 @@ export function initMenu(page: PageState) {
         }
         if (!message.hold) return void respond(hold(false))
         if (message.keep) {
-          const keepable = () => !held && mode === "pill" && !anchor && !anchorBox && !closing
+          const keepable = () => !pillHold.isHeld() && mode === "pill" && !anchor && !anchorBox && !closing
           if (keepable()) return void respond(true)
-          if (held || mode !== "signin" || closing || anchor || anchorBox || document.hidden) return void respond(false)
+          if (pillHold.isHeld() || mode !== "signin" || closing || anchor || anchorBox || document.hidden) return void respond(false)
           requestAnimationFrame(() => requestAnimationFrame(() => respond(message.token === token && keepable())))
           return true
         }
-        if (held) return void respond(hold(true))
+        if (pillHold.isHeld()) return void respond(hold(true))
         pillSettled(900).then(() => {
           if (!host) return respond(true)
           if (closing && !token) {
             closeMenu()
             return document.hidden ? respond(true) : requestAnimationFrame(() => requestAnimationFrame(() => respond(!host)))
           }
-          const wasHeld = held
+          const wasHeld = pillHold.isHeld()
           const ok = message.token === token && hold(true)
           if (!ok || wasHeld || document.hidden) return respond(ok)
           requestAnimationFrame(() => requestAnimationFrame(() => respond(ok)))
@@ -1340,6 +1330,9 @@ export function initMenu(page: PageState) {
         return void respond(true)
       case "db:menu-gone":
         framedGone(false)
+        return void respond(true)
+      case "db:menu-flow":
+        if (message.token === token && (mode === "pill" || mode === "signin")) port?.postMessage({ type: "db:menu-flow", state: message.state, message: message.message })
         return void respond(true)
       case "db:close-menu":
         if (message.token === token) {

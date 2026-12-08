@@ -370,6 +370,8 @@ export type ToContent =
   /** To the top page: a payment provider's frame below has card fields, so a submit here may carry a card typed there. */
   | { type: "db:forms-frames"; on: boolean }
   | { type: "db:signin-offer"; token: string }
+  /** Multi-step automatic sign-in progress forwarded to the active corner pill (see bg/corner-pill.ts). */
+  | { type: "db:menu-flow"; token: string; state: FlowState; message?: string }
   | { type: "db:auth-probe"; fresh?: boolean }
   | { type: "db:signin-go"; action: string; account?: string }
   | { type: "db:signin-retry" }
@@ -536,7 +538,10 @@ export type MenuLoadReply =
 export type UnlockReply = { ok: true; app: boolean } | { ok: false; message: string }
 
 /** `submitted`: the pick signed in (see Autofill.startAutomatic) and its form went on, beyond a fill. */
-export type PickReply = { ok: true; submitted?: boolean } | { ok: false; message: string }
+/** Progress of a multi-step automatic sign-in reported to the corner pill. */
+export type FlowState = "step" | "done" | "stop" | "failed"
+
+export type PickReply = { ok: true; submitted?: boolean; continues?: true } | { ok: false; message: string }
 
 /** The answer to a "Sign in with …" pick: whether the site's button was found and is being pointed at. */
 export type SignInReply = { ok: true; found: boolean; provider: string } | { ok: false; message: string }

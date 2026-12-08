@@ -33,6 +33,7 @@ import { atEnd, scoped } from "./lifetime"
 import { important } from "./inline/dom"
 import { deepActiveElement, deepQueryAll, markOwnHost, openRoots } from "./shadow"
 import { holdNativeSubmit, noteStop, scriptHandled, searchLike, SUBMIT_LABEL } from "./signin-submit"
+import { tapEcho } from "./sweep"
 
 export interface ChainHooks {
   /** The top page, with "Offer to sign in" on. */
@@ -445,7 +446,10 @@ function actClick(h: Extract<Handle, { kind: "click" }>, gen: number): boolean {
   // Answer before a navigation unloads the asking document. At the click
   // itself, the control is found afresh: still the only one, and fully shown.
   setTimeout(() => {
-    if (gen === generation && live(h.session) && h.find() === el && !(h.provider && consentNow())) el.click()
+    if (gen === generation && live(h.session) && h.find() === el && !(h.provider && consentNow())) {
+      el.click()
+      tapEcho(el)
+    }
   }, 0)
   return true
 }

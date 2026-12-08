@@ -79,11 +79,6 @@ export function foldInto(host: FoldViewHost, row: HTMLElement, tile: HTMLElement
     },
     cleanup() {
       const { surface } = host
-      if (parts) {
-        parts.ground.remove()
-        parts.rest?.remove()
-        parts.travel.remove()
-      }
       for (const k of ["position", "left", "top", "width", "height", "borderRadius", "fontSize", "opacity"] as const) t.style[k] = ""
       slot.replaceWith(t)
       for (const el of Array.from(surface.children) as HTMLElement[]) {
@@ -94,9 +89,14 @@ export function foldInto(host: FoldViewHost, row: HTMLElement, tile: HTMLElement
       for (const k of ["position", "left", "top", "width", "height", "margin", "clipPath", "background", "boxShadow", "opacity"] as const) surface.style[k] = ""
       surface.style.transition = "none"
       surface.classList.add("folded")
+      pill.classList.remove("waiting")
       void surface.offsetWidth
       surface.style.transition = ""
-      pill.classList.remove("waiting")
+      if (parts) {
+        parts.ground.remove()
+        parts.rest?.remove()
+        parts.travel.remove()
+      }
     },
   })
 }

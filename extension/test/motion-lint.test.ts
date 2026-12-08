@@ -1,19 +1,22 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { foldInto } from "../src/menu/fold-view"
+import { CornerPills } from "../src/bg/corner-pill"
+import { isOwnHost } from "../src/content/shadow"
+import { boxed, clearSweeps, ECHO_MS, holdSweeps, shellOf, SWEEP_MS, sweep, sweepStagger, tapEcho, TINT_MS } from "../src/content/sweep"
 import { onCurtain, onCurtainEnd } from "../src/menu/curtain-view"
-import { ring, ringIfSlow } from "../src/ui/ring"
+import { foldInto } from "../src/menu/fold-view"
+import { createFlowChannel, createPillController } from "../src/menu/pill"
+import type { PickReply } from "../src/messages"
+import { ring, ringCloseMs, ringIfSlow, WAITS_MS } from "../src/ui/ring"
 
 const setLayout = (el: HTMLElement, width: number, height: number, rect?: Partial<DOMRect>) => {
   Object.defineProperties(el, {
     offsetWidth: { configurable: true, get: () => width },
     offsetHeight: { configurable: true, get: () => height },
   })
-  if (rect) {
-    const left = rect.left ?? 0
-    const top = rect.top ?? 0
-    el.getBoundingClientRect = () =>
-      ({ x: left, y: top, left, top, width, height, right: left + width, bottom: top + height, toJSON() {} }) as DOMRect
-  }
+  const left = rect?.left ?? 0
+  const top = rect?.top ?? 0
+  el.getBoundingClientRect = () =>
+    ({ x: left, y: top, left, top, width, height, right: left + width, bottom: top + height, toJSON() {} }) as DOMRect
 }
 
 /** Parses `H` and `V` coordinates of `twiceRound` and checks no edge inverts backwards around its corner radius. */
@@ -31,18 +34,35 @@ function assertNonInvertedRoundedRect(d: string) {
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
-const waitFor = async (pred: () => boolean, timeoutMs = 1000) => {
+const waitFor = async (pred: () => boolean, timeoutMs = 1500) => {
   const end = Date.now() + timeoutMs
   while (!pred() && Date.now() < end) await sleep(5)
 }
+
 const origResizeObserver = globalThis.ResizeObserver
+const origMatchMedia = globalThis.matchMedia
+
+function mockReducedMotion(reduced: boolean) {
+  globalThis.matchMedia = ((q: string) =>
+    ({
+      matches: q.includes("prefers-reduced-motion") ? reduced : false,
+      media: q,
+      addEventListener() {},
+      removeEventListener() {},
+    }) as unknown as MediaQueryList) as typeof matchMedia
+}
 
 afterEach(() => {
+  clearSweeps()
   globalThis.ResizeObserver = origResizeObserver
+  globalThis.matchMedia = origMatchMedia
   document.body.innerHTML = ""
+  for (const el of Array.from(document.documentElement.children)) {
+    if (el !== document.head && el !== document.body) el.remove()
+  }
 })
 
-describe("motion lint: ring geometry and visibility guards", () => {
+describe("motion lint: ring geometry, deferral, and close velocity", () => {
   test("ring() on a 0x0 hidden tile mounts no SVG and skips close callbacks once detached", () => {
     const tile = document.createElement("span")
     setLayout(tile, 0, 0)
@@ -82,7 +102,33 @@ describe("motion lint: ring geometry and visibility guards", () => {
     r.stop()
   })
 
-  test("ringIfSlow() defers while 0x0 and mounts a valid concentric ring once ResizeObserver reports layout", async () => {
+  test("ringCloseMs() bounds every comet age: 180ms when young, 240–420ms otherwise, monotonic entry velocity", () => {
+    const TAIL = 0.42
+    const GROW_MS = 450
+    const SPEED = 1 / 800
+    const easeOut = (u: number) => 1 - (1 - u) ** 3
+    for (const age of [0, 50, 130, 300, 450, 1000]) {
+      const len = TAIL * easeOut(Math.min(1, age / GROW_MS))
+      const ms = ringCloseMs(len, false)
+      if (len < 0.12) {
+        expect(ms).toBe(180)
+      } else {
+        expect(ms).toBeGreaterThanOrEqual(240)
+        expect(ms).toBeLessThanOrEqual(420)
+        const gap = 1 - len
+        const k = (SPEED * ms) / gap
+        // Monotonic cubic Hermite requires k <= 3; initial slope dh/dt equals SPEED exactly.
+        expect(k).toBeLessThanOrEqual(3)
+        const eps = 1e-4
+        const glide = (u: number) => (u ** 3 - 2 * u ** 2 + u) * k + (3 * u ** 2 - 2 * u ** 3)
+        const v0 = (gap * glide(eps)) / (eps * ms)
+        expect(Math.abs(v0 - SPEED) / SPEED).toBeLessThanOrEqual(0.05)
+      }
+    }
+    expect(WAITS_MS).toBe(220)
+  })
+
+  test("ringIfSlow() does not mount before WAITS_MS and defers while 0x0 until ResizeObserver reports layout", async () => {
     const holder: { cb?: () => void } = {}
     let disconnected = false
     globalThis.ResizeObserver = class {
@@ -104,6 +150,10 @@ describe("motion lint: ring geometry and visibility guards", () => {
     document.body.append(tile)
 
     const done = ringIfSlow(tile, Promise.resolve())
+    await sleep(60)
+    expect(holder.cb).toBeUndefined()
+    expect(tile.querySelector(".ring")).toBeNull()
+
     await waitFor(() => !!holder.cb)
     expect(tile.querySelector(".ring")).toBeNull()
     expect(holder.cb).toBeDefined()
@@ -140,6 +190,448 @@ describe("motion lint: ring geometry and visibility guards", () => {
     setLayout(tile, 18, 18)
     holder.cb?.()
     expect(tile.querySelector(".ring")).toBeNull()
+  })
+})
+
+describe("motion lint: wrapper shell heuristic (shellOf)", () => {
+  const bareInput = (w = 240, h = 36, left = 20, top = 20, extra = "") => {
+    const el = document.createElement("input")
+    el.type = "text"
+    el.style.cssText = `border: 0; background-color: transparent; ${extra}`
+    setLayout(el, w, h, { left, top })
+    return el
+  }
+
+  test("finds a tight styled shell around a bare input (with optional eye toggle <= 44px)", () => {
+    const shell = document.createElement("div")
+    shell.style.cssText = "border: 1px solid rgb(180, 180, 180); border-radius: 10px"
+    setLayout(shell, 300, 44, { left: 10, top: 16 })
+    const label = document.createElement("span")
+    label.textContent = "Password"
+    const inp = bareInput(220, 36, 20, 20)
+    const eye = document.createElement("button")
+    setLayout(eye, 32, 32, { left: 268, top: 22 })
+    shell.append(label, inp, eye)
+    document.body.append(shell)
+    expect(boxed(inp)).toBe(false)
+    expect(shellOf(inp)).toBe(shell)
+  })
+
+  test("finds a Material-style absolutely positioned sibling fieldset outline", () => {
+    const wrap = document.createElement("div")
+    wrap.style.cssText = "border: 0; background-color: transparent; position: relative"
+    setLayout(wrap, 280, 48, { left: 10, top: 14 })
+    const inp = bareInput(240, 36, 20, 20)
+    const outline = document.createElement("fieldset")
+    outline.style.cssText = "position: absolute; border: 1px solid rgb(150, 150, 150); border-radius: 6px"
+    setLayout(outline, 280, 48, { left: 10, top: 14 })
+    wrap.append(inp, outline)
+    document.body.append(wrap)
+    expect(shellOf(inp)).toBe(outline)
+  })
+
+  test("rejects underline inputs, multi-input cards, forms, wide Sign In buttons, tall wrappers, and verbose cards", () => {
+    // 1. Underline input
+    const uWrap = document.createElement("div")
+    uWrap.style.cssText = "border: 1px solid rgb(180, 180, 180)"
+    setLayout(uWrap, 280, 44, { left: 10, top: 16 })
+    const uInp = bareInput(240, 36, 20, 20, "border-bottom: 1px solid rgb(0, 0, 0)")
+    uWrap.append(uInp)
+    document.body.append(uWrap)
+    expect(shellOf(uInp)).toBeNull()
+
+    // 2. Multi-input card
+    const card = document.createElement("div")
+    card.style.cssText = "border: 1px solid rgb(180, 180, 180)"
+    setLayout(card, 300, 48, { left: 10, top: 14 })
+    const a = bareInput(110, 36, 20, 20)
+    const b = bareInput(110, 36, 150, 20)
+    card.append(a, b)
+    document.body.append(card)
+    expect(shellOf(a)).toBeNull()
+
+    // 3. Whole <form>
+    const form = document.createElement("form")
+    form.style.cssText = "border: 1px solid rgb(180, 180, 180)"
+    setLayout(form, 300, 48, { left: 10, top: 14 })
+    const fInp = bareInput(240, 36, 20, 20)
+    form.append(fInp)
+    document.body.append(form)
+    expect(shellOf(fInp)).toBeNull()
+
+    // 4. Shell with a wide 120px Sign In button
+    const btnShell = document.createElement("div")
+    btnShell.style.cssText = "border: 1px solid rgb(180, 180, 180)"
+    setLayout(btnShell, 380, 44, { left: 10, top: 16 })
+    const bInp = bareInput(220, 36, 20, 20)
+    const submit = document.createElement("button")
+    submit.textContent = "Sign in"
+    setLayout(submit, 120, 36, { left: 250, top: 20 })
+    btnShell.append(bInp, submit)
+    document.body.append(btnShell)
+    expect(shellOf(bInp)).toBeNull()
+
+    // 5. Tall wrapper (> 72px)
+    const tall = document.createElement("div")
+    tall.style.cssText = "border: 1px solid rgb(180, 180, 180)"
+    setLayout(tall, 300, 96, { left: 10, top: 0 })
+    const tInp = bareInput(240, 36, 20, 20)
+    tall.append(tInp)
+    document.body.append(tall)
+    expect(shellOf(tInp)).toBeNull()
+
+    // 6. Verbose text (> 40 chars)
+    const verbose = document.createElement("div")
+    verbose.style.cssText = "border: 1px solid rgb(180, 180, 180)"
+    setLayout(verbose, 300, 48, { left: 10, top: 14 })
+    const help = document.createElement("span")
+    help.textContent = "Enter the primary corporate email address tied to your account"
+    const vInp = bareInput(240, 36, 20, 20)
+    verbose.append(help, vInp)
+    document.body.append(verbose)
+    expect(shellOf(vInp)).toBeNull()
+  })
+})
+
+describe("motion lint: field sweep, submit tapEcho, and clearSweeps", () => {
+  test("sweepStagger matches i * min(90, round(240 / (n - 1)))", () => {
+    expect(sweepStagger(0, 1)).toBe(0)
+    expect([0, 1].map((i) => sweepStagger(i, 2))).toEqual([0, 90])
+    expect([0, 1, 2, 3, 4, 5].map((i) => sweepStagger(i, 6))).toEqual([0, 48, 96, 144, 192, 240])
+  })
+
+  test("sweep mounts closed-shadow own host without mutating the field and clears completely on completion or clearSweeps", () => {
+    mockReducedMotion(false)
+    let fakeNow = 500
+    const origNow = performance.now.bind(performance)
+    const origRaf = globalThis.requestAnimationFrame
+    const origAttach = Element.prototype.attachShadow
+    const roots: { host: Element; mode: string; root: ShadowRoot }[] = []
+    const rafs: FrameRequestCallback[] = []
+    performance.now = () => fakeNow
+    globalThis.requestAnimationFrame = ((fn: FrameRequestCallback) => {
+      rafs.push(fn)
+      return rafs.length
+    }) as typeof requestAnimationFrame
+    Element.prototype.attachShadow = function (init: ShadowRootInit) {
+      const r = origAttach.call(this, init)
+      roots.push({ host: this, mode: init.mode, root: r })
+      return r
+    }
+
+    try {
+      const inp = document.createElement("input")
+      inp.style.cssText = "border: 1px solid rgb(180, 180, 180); background-color: rgb(255, 255, 255); border-radius: 8px"
+      setLayout(inp, 280, 40, { left: 40, top: 80 })
+      document.body.append(inp)
+      const beforeStyle = inp.getAttribute("style")
+
+      sweep([inp])
+      expect(roots.length).toBe(1)
+      const { host, mode, root } = roots[0]
+      expect(mode).toBe("closed")
+      expect(isOwnHost(host)).toBe(true)
+      expect((host as HTMLElement).style.getPropertyValue("pointer-events")).toBe("none")
+      expect((host as HTMLElement).style.getPropertyPriority("pointer-events")).toBe("important")
+      expect(inp.getAttribute("style")).toBe(beforeStyle)
+
+      // Mid-sweep: tint <= 0.045 on light ground, pixel-width linear gradient moving.
+      const tint = root.children[0] as HTMLElement
+      const line = root.children[1] as HTMLElement
+      fakeNow = 500 + 200
+      rafs.shift()?.(fakeNow)
+      expect(Number(tint.style.opacity)).toBeGreaterThan(0)
+      expect(Number(tint.style.opacity)).toBeLessThanOrEqual(0.0451)
+      expect(line.style.background).toContain("px")
+
+      // Past SWEEP_MS (640), hairline fades to 0 while tint finishes cooling until TINT_MS (760).
+      fakeNow = 500 + SWEEP_MS + 20
+      rafs.shift()?.(fakeNow)
+      expect(line.style.opacity).toBe("0")
+      expect(host.isConnected).toBe(true)
+
+      fakeNow = 500 + TINT_MS + 1
+      rafs.shift()?.(fakeNow)
+      expect(host.isConnected).toBe(false)
+
+      // clearSweeps() removes live overlays immediately before visibility checks.
+      sweep([inp])
+      expect(roots[1].host.isConnected).toBe(true)
+      clearSweeps()
+      expect(roots[1].host.isConnected).toBe(false)
+    } finally {
+      performance.now = origNow
+      globalThis.requestAnimationFrame = origRaf
+      Element.prototype.attachShadow = origAttach
+    }
+  })
+
+  test("reduced-motion sweep has no tint element and no moving gradient", () => {
+    mockReducedMotion(true)
+    const origAttach = Element.prototype.attachShadow
+    const roots: ShadowRoot[] = []
+    Element.prototype.attachShadow = function (init: ShadowRootInit) {
+      const r = origAttach.call(this, init)
+      roots.push(r)
+      return r
+    }
+    try {
+      const inp = document.createElement("input")
+      inp.style.cssText = "border: 1px solid rgb(180, 180, 180); background-color: rgb(255, 255, 255)"
+      setLayout(inp, 240, 40, { left: 20, top: 40 })
+      document.body.append(inp)
+      sweep([inp])
+      expect(roots.length).toBe(1)
+      expect(roots[0].children.length).toBe(1)
+      expect((roots[0].children[0] as HTMLElement).style.background).not.toContain("linear-gradient")
+    } finally {
+      Element.prototype.attachShadow = origAttach
+    }
+  })
+
+  test("tapEcho grows outward monotonically with concentric radius, zero transform, and skips oversized cards", () => {
+    mockReducedMotion(false)
+    let fakeNow = 200
+    const origNow = performance.now.bind(performance)
+    const origRaf = globalThis.requestAnimationFrame
+    const origAttach = Element.prototype.attachShadow
+    const roots: { host: Element; root: ShadowRoot }[] = []
+    const rafBox: { fn?: FrameRequestCallback } = {}
+    performance.now = () => fakeNow
+    globalThis.requestAnimationFrame = ((fn: FrameRequestCallback) => {
+      rafBox.fn = fn
+      return 1
+    }) as typeof requestAnimationFrame
+    Element.prototype.attachShadow = function (init: ShadowRootInit) {
+      const r = origAttach.call(this, init)
+      roots.push({ host: this, root: r })
+      return r
+    }
+    try {
+      const card = document.createElement("button")
+      setLayout(card, 520, 140, { left: 10, top: 10 })
+      document.body.append(card)
+      tapEcho(card)
+      expect(roots.length).toBe(0)
+
+      const btn = document.createElement("button")
+      btn.style.cssText = "border-radius: 10px"
+      setLayout(btn, 160, 44, { left: 100, top: 200 })
+      document.body.append(btn)
+      tapEcho(btn)
+      expect(roots.length).toBe(1)
+      const ringEl = roots[0].root.children[0] as HTMLElement
+      let prevD = -1
+      let prevAlpha = 2
+      for (const dt of [0, 40, 100, 180, 280, 380, 440]) {
+        fakeNow = 200 + dt
+        if (dt > 0) {
+          const fn = rafBox.fn
+          rafBox.fn = undefined
+          fn?.(fakeNow)
+        }
+        const d = 100 - parseFloat(ringEl.style.left)
+        const alpha = parseFloat(ringEl.style.opacity)
+        const rad = parseFloat(ringEl.style.borderRadius)
+        expect(ringEl.style.transform).toBe("")
+        expect(d).toBeGreaterThanOrEqual(prevD - 1e-4)
+        expect(d).toBeLessThanOrEqual(6.01)
+        expect(Math.abs(rad - (10 + d))).toBeLessThanOrEqual(0.05)
+        expect(alpha).toBeLessThanOrEqual(prevAlpha + 1e-4)
+        prevD = d
+        prevAlpha = alpha
+      }
+      fakeNow = 200 + ECHO_MS + 1
+      rafBox.fn?.(fakeNow)
+      expect(roots[0].host.isConnected).toBe(false)
+    } finally {
+      performance.now = origNow
+      globalThis.requestAnimationFrame = origRaf
+      Element.prototype.attachShadow = origAttach
+    }
+  })
+})
+
+describe("motion lint: continuous corner pill flow & CornerPills tracker", () => {
+  test("continues holds quiet ring with no premature badge until done, step resets idle timer, timeout exits cleanly", async () => {
+    const origAnimate = Element.prototype.animate
+    Element.prototype.animate = (() => ({ finished: new Promise(() => {}), cancel() {}, finish() {} })) as unknown as typeof origAnimate
+    try {
+      const makeChip = () => {
+        const surface = document.createElement("main")
+        const pill = document.createElement("div")
+        pill.className = "pill corner"
+        const tile = document.createElement("span")
+        tile.className = "avatar"
+        setLayout(tile, 18, 18)
+        const label = document.createElement("span")
+        label.className = "pill-label"
+        label.textContent = "Acme"
+        pill.append(tile, label)
+        surface.append(pill)
+        document.body.append(surface)
+        return { surface, pill, tile, label, landed: Promise.resolve() }
+      }
+
+      // Case 1: continues -> step (resets idle) -> done -> single green badge, NO green .pill-glow
+      const c1 = makeChip()
+      const log1: string[] = []
+      const ctl1 = createPillController({
+        surface: c1.surface,
+        setMode() {},
+        report() {},
+        done: () => log1.push("done"),
+        relax: () => log1.push("relax"),
+      })
+      const flow1 = createFlowChannel()
+      const p1 = ctl1.settlePick(c1, async (): Promise<PickReply> => ({ ok: true, submitted: true, continues: true }), {
+        corner: true,
+        flow: flow1,
+        flowIdleMs: 260,
+        flowMaxMs: 1200,
+      })
+      await sleep(120)
+      expect(c1.tile.querySelector(".ring")).not.toBeNull()
+      expect(c1.tile.querySelector(".pill-badge")).toBeNull()
+      flow1.push({ state: "step" })
+      await sleep(170)
+      // Still turning past the original 260ms idle deadline (290ms elapsed) because "step" reset it.
+      expect(log1).not.toContain("done")
+      expect(c1.tile.querySelector(".pill-badge")).toBeNull()
+      flow1.push({ state: "done" })
+      await p1
+      expect(c1.tile.querySelector(".ring.ok")).not.toBeNull()
+      await waitFor(() => c1.tile.querySelectorAll(".pill-badge").length === 1, 800)
+      expect(c1.tile.querySelectorAll(".pill-badge").length).toBe(1)
+      expect(c1.surface.querySelector(".pill-glow:not(.failed)")).toBeNull()
+      c1.surface.remove()
+
+      // Case 2: idle timeout -> stops ring quietly, calls done(), zero badge, zero red error
+      const c2 = makeChip()
+      const log2: string[] = []
+      const ctl2 = createPillController({
+        surface: c2.surface,
+        setMode() {},
+        report() {},
+        done: () => log2.push("done"),
+        relax() {},
+      })
+      const flow2 = createFlowChannel()
+      await ctl2.settlePick(c2, async (): Promise<PickReply> => ({ ok: true, submitted: true, continues: true }), {
+        corner: true,
+        flow: flow2,
+        flowIdleMs: 40,
+        flowMaxMs: 200,
+      })
+      expect(log2).toEqual(["done"])
+      expect(c2.tile.querySelector(".pill-badge")).toBeNull()
+      expect(c2.surface.querySelector(".pill-glow.failed")).toBeNull()
+
+      // Case 3: failed -> red glow, no badge
+      const c3 = makeChip()
+      const ctl3 = createPillController({
+        surface: c3.surface,
+        setMode() {},
+        report() {},
+        done() {},
+        relax() {},
+      })
+      const flow3 = createFlowChannel()
+      const p3 = ctl3.settlePick(c3, async (): Promise<PickReply> => ({ ok: true, submitted: true, continues: true }), {
+        corner: true,
+        flow: flow3,
+        flowIdleMs: 500,
+      })
+      await sleep(20)
+      flow3.push({ state: "failed", message: "The page changed." })
+      await p3
+      expect(c3.tile.querySelector(".pill-badge")).toBeNull()
+      expect(c3.surface.querySelector(".pill-glow.failed")).not.toBeNull()
+      c3.surface.remove()
+
+      // Case 4: eager continues on a temporarily 0x0 held tile defers via ResizeObserver instead of mounting a no-op ring
+      const holder: { cb?: () => void } = {}
+      globalThis.ResizeObserver = class {
+        constructor(fn: ResizeObserverCallback) { holder.cb = () => fn([], this as unknown as ResizeObserver) }
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      } as unknown as typeof ResizeObserver
+      const c4 = makeChip()
+      let sz = 0
+      Object.defineProperties(c4.tile, {
+        offsetWidth: { configurable: true, get: () => sz },
+        offsetHeight: { configurable: true, get: () => sz },
+      })
+      const ctl4 = createPillController({ surface: c4.surface, setMode() {}, report() {}, done() {}, relax() {} })
+      const flow4 = createFlowChannel()
+      const p4 = ctl4.settlePick(c4, async (): Promise<PickReply> => ({ ok: true, submitted: true, continues: true }), {
+        corner: true,
+        flow: flow4,
+        flowIdleMs: 500,
+      })
+      await waitFor(() => !!holder.cb)
+      expect(c4.tile.querySelector(".ring")).toBeNull()
+      sz = 18
+      holder.cb?.()
+      expect(c4.tile.querySelector(".ring svg")?.getAttribute("viewBox")).toBe("0 0 22 22")
+      flow4.push({ state: "stop" })
+      await p4
+      c4.surface.remove()
+    } finally {
+      Element.prototype.animate = origAnimate
+    }
+  })
+
+  test("holdSweeps clears live overlays and suppresses new sweeps/echoes until released, and deep DOM never overflows shellOf", () => {
+    const inp = document.createElement("input")
+    inp.style.cssText = "border: 1px solid rgb(180, 180, 180); background-color: rgb(255, 255, 255)"
+    setLayout(inp, 240, 40, { left: 20, top: 40 })
+    const btn = document.createElement("button")
+    setLayout(btn, 120, 40, { left: 20, top: 90 })
+    document.body.append(inp, btn)
+    const ownCount = () => Array.from(document.documentElement.children).filter(isOwnHost).length
+    sweep([inp])
+    expect(ownCount()).toBe(1)
+    const release = holdSweeps()
+    expect(ownCount()).toBe(0)
+    sweep([inp])
+    tapEcho(btn)
+    expect(ownCount()).toBe(0)
+    release()
+    release() // idempotent
+    sweep([inp])
+    expect(ownCount()).toBe(1)
+    clearSweeps()
+
+    // 400-node deep wrapper inside a compact box returns null via node budget with zero stack overflow.
+    const shell = document.createElement("div")
+    shell.style.cssText = "border: 1px solid rgb(180, 180, 180)"
+    setLayout(shell, 280, 44, { left: 10, top: 16 })
+    const bare = document.createElement("input")
+    bare.style.cssText = "border: 0; background-color: transparent"
+    setLayout(bare, 220, 36, { left: 20, top: 20 })
+    let deep: HTMLElement = document.createElement("span")
+    shell.append(bare, deep)
+    for (let i = 0; i < 400; i++) {
+      const next = document.createElement("span")
+      deep.append(next)
+      deep = next
+    }
+    document.body.append(shell)
+    expect(shellOf(bare)).toBeNull()
+  })
+
+  test("CornerPills matches only frameId 0 with the exact documentId and clears cleanly", () => {
+    const cp = new CornerPills()
+    cp.set(7, "doc-a", "tok-1")
+    expect(cp.of({ tabId: 7, frameId: 0, documentId: "doc-a" })).toBe("tok-1")
+    expect(cp.of({ tabId: 7, frameId: 1, documentId: "doc-a" })).toBeNull()
+    expect(cp.of({ tabId: 7, frameId: 0, documentId: "doc-b" })).toBeNull()
+    cp.clear(7, "other")
+    expect(cp.of({ tabId: 7, frameId: 0, documentId: "doc-a" })).toBe("tok-1")
+    cp.clear(7, "tok-1")
+    expect(cp.of({ tabId: 7, frameId: 0, documentId: "doc-a" })).toBeNull()
   })
 })
 
@@ -185,7 +677,6 @@ describe("motion lint: corner fold vertical alignment and containment", () => {
         reduced: false,
       }
       onCurtain(plan)
-      // Trigger start via resize event
       Object.defineProperties(window, {
         innerWidth: { configurable: true, value: plan.union.width },
         innerHeight: { configurable: true, value: plan.union.height },
@@ -224,6 +715,7 @@ describe("motion lint: corner fold vertical alignment and containment", () => {
         }
       }
       onCurtainEnd()
+      expect(document.querySelector(".fold-ground, .fold-travel")).toBeNull()
     } finally {
       performance.now = origNow
       globalThis.requestAnimationFrame = origRaf
