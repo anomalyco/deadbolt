@@ -45,7 +45,22 @@ const arg = (name: string) => {
   const i = process.argv.indexOf(name)
   return i > 0 ? process.argv[i + 1] : undefined
 }
+const uniqueArg = (name: string) => {
+  let found: string | undefined
+  for (let i = 2; i < process.argv.length; i++) {
+    if (process.argv[i] !== name) continue
+    if (found !== undefined) throw new Error(`Duplicate ${name} flag (combine values with commas)`)
+    const next = process.argv[i + 1]
+    if (next === undefined || next.startsWith("--")) throw new Error(`${name} requires a value`)
+    found = next
+    i++
+  }
+  return found
+}
 const listOnly = process.argv.includes("--list")
+// Validate --only/--skip up front before spending time on the e2e build.
+const only = uniqueArg("--only")
+const skip = uniqueArg("--skip")
 // An e2e build of its own (DEADBOLT_E2E: provider pages on .test hosts), never dist/.
 const prebuilt = arg("--dist")
 const dist = listOnly ? "" : (prebuilt ?? (await mkdtemp(join(tmpdir(), "deadbolt-e2e-dist-"))))
@@ -55,8 +70,6 @@ if (!listOnly && !prebuilt) {
 }
 const stills = arg("--stills")
 const video = arg("--video")
-const only = arg("--only")
-const skip = arg("--skip")
 // Absolute: Chromium reads a relative host path in the manifest as relative to the manifest.
 const deadbolt = arg("--deadbolt") && resolve(arg("--deadbolt")!)
 if (stills) await mkdir(stills, { recursive: true })
@@ -6622,9 +6635,15 @@ const once: Record<string, () => Promise<void>> = {
 const gauntletRun = gauntletScenarios<Run>({ site, port: server.port!, launch, close, check, settled, hostLog, isCode, diagnose, popup, video })
 Object.assign(once, gauntletRun.scenarios)
 const groups: Record<string, string[]> = { gauntlet: Object.keys(gauntletRun.scenarios), forms: ["formsSurface", "formsShapes", "formsFrames", "formsTouchId"], security: ["securityPage", "keyboardEntry", "coveredMenu", "menuScale", "menuPosition", "topLayer", "viewportResize", "occlusionSweep", "midFill", "coveredPill", "backForward"] }
-const expand = (raw: string) => raw.split(",").filter(Boolean).flatMap((name) => groups[name] ?? [name])
-const picked = only ? expand(only) : undefined
-const skipped = new Set(skip ? expand(skip) : [])
+const expand = (flag: string, raw: string) => {
+  const parts = raw.split(",")
+  if (parts.length === 0 || parts.some((p) => p.length === 0)) {
+    throw new Error(`${flag} contains an empty scenario name: ${JSON.stringify(raw)}`)
+  }
+  return parts.flatMap((name) => groups[name] ?? [name])
+}
+const picked = only !== undefined ? expand("--only", only) : undefined
+const skipped = new Set(skip !== undefined ? expand("--skip", skip) : [])
 const unknown = [...(picked ?? []), ...skipped].filter((name) => !(name in scenarios) && !(name in once))
 if (unknown.length) throw new Error(`Unknown E2E scenarios: ${unknown.join(", ")}`)
 
@@ -6651,6 +6670,9 @@ const units = [
   ...Object.entries(once).map(([name, run]) => ({ key: name, name, run })),
   // The recording runs only when asked for.
 ].filter((u) => (!picked || picked.includes(u.key)) && !skipped.has(u.key) && (u.key !== "film" || video))
+if (!listOnly && units.length === 0) {
+  throw new Error("No E2E scenarios matched the given --only/--skip filters")
+}
 const [part, parts] = (arg("--shard") ?? "1/1").split("/").map(Number)
 if (!(parts >= 1 && part >= 1 && part <= parts)) throw new Error("--shard wants <i>/<n> with 1 <= i <= n")
 const load = Array<number>(parts).fill(0)
