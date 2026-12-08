@@ -1,9 +1,10 @@
 //! ⌘K: a search over what you can do with the selected item, then
 //! everywhere, centred over the window. Typing filters the actions, best
 //! match first (`rank`); ↑↓ move, ↵ runs, and every action's own chord
-//! (⌘E, ⇧↵, ⌘L…) still works while typing. Esc clears what's typed, then
-//! closes; ⌘K again closes at once. The quick panel's has only what it can
-//! do: copy, open and go to Deadbolt.
+//! (⌘E, ⌘O, ⇧↵, ⌘L…) still works while typing, so a row shows only a chord:
+//! a plain letter types. Esc clears what's typed, then closes; ⌘K again
+//! closes at once. The quick panel's has only what it can do: copy, open
+//! and go to Deadbolt.
 
 pub mod rank;
 pub mod tags;
@@ -14,7 +15,7 @@ use rune::{Key, KeyEvent, TextEdit, Tx};
 use crate::keys::{chord, plain};
 use crate::model::{App, VaultPane, copy_label, has_code, is_secret};
 
-pub use view::view;
+pub use view::{top, view};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -61,11 +62,13 @@ impl Action {
 
     fn keys(self) -> &'static [&'static str] {
         match self {
-            Action::Copy => &["↵"],
+            // ↵ runs whichever row is lit (the bar says so), not this one.
+            Action::Copy => &[],
             Action::Username => &["⇧", "↵"],
             Action::Code => &["⌥", "↵"],
             Action::Show => &[],
-            Action::Open => &["O"],
+            // Plain O types into the search here: ⌘O opens, as everywhere.
+            Action::Open => &["⌘", "O"],
             Action::Favorite => &["⌘", "D"],
             Action::Edit => &["⌘", "E"],
             Action::Delete => &["⌘", "⌫"],
@@ -180,6 +183,46 @@ pub fn actions(s: &App) -> Vec<Action> {
     list
 }
 
+/// Whether `list` has the item's actions and the window's both.
+pub(crate) fn two_groups(list: &[Action]) -> bool {
+    list.iter().any(|a| a.on_item()) && list.iter().any(|a| !a.on_item())
+}
+
+/// Whether ⌘K draws `list` (what it shows) in groups, each under its label:
+/// in the window, while nothing's typed and both groups show.
+pub(crate) fn grouped(s: &App, list: &[Action]) -> bool {
+    s.panel.is_none() && s.palette_query.text.trim().is_empty() && two_groups(list)
+}
+
+/// A group's label's key: the item's actions', or Deadbolt's.
+pub(crate) fn heading_key(on_item: bool) -> &'static str {
+    if on_item {
+        "actions-group-item"
+    } else {
+        "actions-group-deadbolt"
+    }
+}
+
+/// Scrolls row `at` of `list` into view, reached moving `down` or up.
+/// Going down to the last row before another group, that group's label
+/// first, so the label never hangs half in view at the fold, then the row
+/// (which a wheel may have put above it). At the top, a stuck label shows
+/// whole already and Rune lands the row under it.
+fn reveal(tx: &mut Tx, list: &[Action], grouped: bool, at: usize, down: bool) {
+    let Some(here) = list.get(at) else {
+        return;
+    };
+    if grouped
+        && down
+        && list
+            .get(at + 1)
+            .is_some_and(|next| next.on_item() != here.on_item())
+    {
+        tx.scroll_into_view(heading_key(!here.on_item()));
+    }
+    tx.scroll_into_view(format!("action-{}", here.key()));
+}
+
 /// What ⌘K lists for what's typed: every action in order, or the ones it
 /// names, best first (ties keep their order).
 pub fn shown(s: &App) -> Vec<Action> {
@@ -269,19 +312,32 @@ impl App {
     }
 
     /// Esc, ⌘K or a press beside the card: closed, with the keys back
-    /// where they were before ⌘K: the search, or the field ⇥ moved into.
-    pub fn dismiss_palette(&mut self) {
+    /// where they were before ⌘K: the search, or the field ⇥ moved into
+    /// (whose keys the window takes, so Rune's focus goes nowhere rather
+    /// than to a button behind the card).
+    pub fn dismiss_palette(&mut self, tx: &mut Tx) {
         self.close_palette();
         self.search.focused = self.nav.field.is_none();
+        if !self.search.focused {
+            tx.blur();
+        }
     }
 
-    /// What's typed changed: back to the best match, scrolled to.
+    /// Something else takes the window while ⌘K is open (a menu's command,
+    /// a dropped export): the card closes first, its search's keys going
+    /// nowhere rather than to a button behind it.
+    pub fn yield_palette(&mut self, tx: &mut Tx) {
+        if self.nav.palette.is_some() {
+            self.close_palette();
+            tx.blur();
+        }
+    }
+
+    /// What's typed changed: back to the best match, at the top.
     pub fn palette_filtered(&mut self, tx: &mut Tx) {
         if self.nav.palette.is_some() {
             self.nav.palette = Some(0);
-            if let Some(a) = shown(self).first() {
-                tx.scroll_into_view(format!("action-{}", a.key()));
-            }
+            tx.scroll_to_instant(view::ACTIONS_SCROLL, 0.0, 0.0);
         }
     }
 
@@ -298,7 +354,7 @@ impl App {
         let at = self.nav.palette.unwrap_or(0).min(last);
         let typed = !self.palette_query.text.is_empty();
         if chord(ev, 'k') {
-            self.dismiss_palette();
+            self.dismiss_palette(tx);
         } else if chord(ev, 'l') {
             tx.blur();
             self.close_palette();
@@ -308,13 +364,13 @@ impl App {
                 self.palette_query.clear();
                 self.palette_filtered(tx);
             } else {
-                self.dismiss_palette();
+                self.dismiss_palette(tx);
             }
         } else if let Some(by) = arrow(ev) {
             if !list.is_empty() {
                 let next = (at as isize + by).clamp(0, last as isize) as usize;
                 self.nav.palette = Some(next);
-                tx.scroll_into_view(format!("action-{}", list[next].key()));
+                reveal(tx, &list, grouped(self, &list), next, by > 0);
             }
         } else if ev.key == Key::Enter && plain(ev) {
             if let Some(&a) = list.get(at) {
@@ -361,7 +417,7 @@ impl App {
             self.open_tag_palette();
             return;
         }
-        self.dismiss_palette();
+        self.dismiss_palette(tx);
         self.run_closed(a, tx);
         // The card's search is gone: with nothing asking for the keys
         // (Settings, Security, Recently deleted, a lock) they go nowhere,
@@ -409,6 +465,7 @@ pub(crate) fn type_into(edit: &mut TextEdit, ev: &KeyEvent) -> bool {
     let mods = ev.mods;
     match &ev.key {
         Key::Text(t) if !mods.cmd && !mods.ctrl && !mods.alt => edit.insert(t),
+        Key::Backspace if edit.text.is_empty() => return false,
         Key::Backspace if plain(ev) || (mods.cmd && !mods.shift && !mods.alt && !mods.ctrl) => {
             let mut text = edit.text.clone();
             if mods.cmd {

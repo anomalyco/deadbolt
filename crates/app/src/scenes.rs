@@ -670,6 +670,11 @@ pub(crate) const PANEL_SCENES: &[Scene] = &[
     // ⌘K on github.com: the panel's compact actions.
     ("actions", |s| {
         panel_vault(s);
+        s.selected = s
+            .items
+            .iter()
+            .find(|i| i.label == "github.com")
+            .map(|i| i.id.clone());
         detail_for_selection(s);
         s.open_palette();
     }),

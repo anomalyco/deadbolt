@@ -132,11 +132,14 @@ impl App {
     }
 
     /// A menu's New Item, Edit Item or Delete Item…: only where ⌘N, ⌘E and
-    /// ⌘⌫ would act, and then with the main window in front.
-    pub fn from_menu(&mut self, act: fn(&mut App)) {
+    /// ⌘⌫ would act, and then with the main window in front. A menu's key
+    /// equivalent comes before the window's keys, so ⌘K's card may be open:
+    /// it closes first rather than staying over the form.
+    pub fn from_menu(&mut self, act: fn(&mut App), tx: &mut rune::Tx) {
         if !self.edits() {
             return;
         }
+        self.yield_palette(tx);
         act(self);
         if let Some(windows) = &self.windows {
             windows.open_main();

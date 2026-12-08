@@ -153,31 +153,40 @@ impl Windows {
         }
     }
 
-    /// "Import Passwords…": the main window, in front, with its import view.
+    /// "Import Passwords…": the main window, in front, with its import view
+    /// (⌘K's card, open under the menu's key equivalent, closed first).
     pub fn show_import(&self) {
-        self.main.update(|s, _| s.show_import());
+        self.main.update(|s, tx| {
+            s.yield_palette(tx);
+            s.show_import();
+        });
         self.open_main();
     }
 
-    /// "Settings…": the main window, in front, on Settings.
+    /// "Settings…": the main window, in front, on Settings (⌘K's card closed
+    /// first, as for Import).
     pub fn show_settings(&self) {
-        self.main.update(|s, _| s.open_settings());
+        self.main.update(|s, tx| {
+            s.yield_palette(tx);
+            s.open_settings();
+        });
         self.open_main();
     }
 
     /// "New Item": the main window, in front, with a form for a new login.
     pub fn new_item(&self) {
-        self.main.update(|s, _| s.from_menu(App::new_item));
+        self.main.update(|s, tx| s.from_menu(App::new_item, tx));
     }
 
     /// "Edit Item": the main window, in front, editing the selected item.
     pub fn edit_item(&self) {
-        self.main.update(|s, _| s.from_menu(App::edit_selected));
+        self.main
+            .update(|s, tx| s.from_menu(App::edit_selected, tx));
     }
 
     /// "Delete Item…": the main window, in front, asking to delete the selected item.
     pub fn delete_item(&self) {
-        self.main.update(|s, _| s.from_menu(App::ask_delete));
+        self.main.update(|s, tx| s.from_menu(App::ask_delete, tx));
     }
 
     /// Quits from the main window through the panel, so the panel clears its copy first.

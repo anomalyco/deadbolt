@@ -1,24 +1,55 @@
 //! `Filter by tag…` inside `⌘K`: narrows the vault's tags and parent prefixes
-//! with item counts, then writes `#<tag> ` into the search. It's the actions'
-//! card with tags for rows; Esc, or ⌫ and ← with nothing typed, step back
-//! to the actions.
+//! with item counts (one starting with what's typed first, then one with a
+//! part that does, then the rest), then writes `#<tag> ` into the search.
+//! It's the actions' card with tags for rows; Esc, or ⌫ and ← with nothing
+//! typed, step back to the actions.
 
 use deadbolt_core::tag::{fold_tag, tag_counts};
 use rune::{El, Key, KeyEvent, Tx, col, text};
 use rune_kit::{Kit, TextInput};
 
-use super::view::{Shell, card, context, none, row_shell, search};
+use super::view::{
+    Line, Shell, TAGS_SCROLL, card, context, keys, lead, none, row_shell, rows_bound, search,
+};
 use crate::keys::{chord, plain};
 use crate::model::App;
 use crate::view::{hint, tnum};
 
-/// Tags and parent prefixes in the vault matching `s.tag_filter`, with counts.
+/// Tags and parent prefixes in the vault matching `s.tag_filter`, with
+/// counts, best first.
 pub fn matching_tags(s: &App) -> Vec<(String, usize)> {
     let needle = fold_tag(s.tag_filter.text.trim().trim_start_matches('#'));
-    tag_counts(s.items.iter().map(|i| i.tags.iter().map(String::as_str)))
+    ranked(
+        &needle,
+        tag_counts(s.items.iter().map(|i| i.tags.iter().map(String::as_str))),
+    )
+}
+
+/// The `tags` (in their order) that hold `needle`, already folded: one
+/// starting with it first (`wo` → work), then one with a part that does
+/// (`aws` → work/aws), then one holding it anywhere, each tier in order.
+fn ranked(needle: &str, tags: Vec<(String, usize)>) -> Vec<(String, usize)> {
+    if needle.is_empty() {
+        return tags;
+    }
+    let mut found: Vec<(u8, (String, usize))> = tags
         .into_iter()
-        .filter(|(tag, _)| needle.is_empty() || fold_tag(tag).contains(&needle))
-        .collect()
+        .filter_map(|(tag, n)| {
+            let folded = fold_tag(&tag);
+            let tier = if folded.starts_with(needle) {
+                0
+            } else if folded.split('/').any(|part| part.starts_with(needle)) {
+                1
+            } else if folded.contains(needle) {
+                2
+            } else {
+                return None;
+            };
+            Some((tier, (tag, n)))
+        })
+        .collect();
+    found.sort_by_key(|(tier, _)| *tier);
+    found.into_iter().map(|(_, tag)| tag).collect()
 }
 
 impl App {
@@ -33,20 +64,23 @@ impl App {
         self.search.focused = false;
     }
 
-    /// What's typed changed: back to the first tag, scrolled to.
+    /// What's typed changed: back to the best tag, at the top.
     pub fn palette_tags_filtered(&mut self, tx: &mut Tx) {
         self.nav.tag_row = 0;
-        if let Some((tag, _)) = matching_tags(self).first() {
-            tx.scroll_into_view(format!("palette-tag-{tag}"));
-        }
+        tx.scroll_to_instant(TAGS_SCROLL, 0.0, 0.0);
     }
 
-    /// Back from the tags to the actions, their search as it was.
-    fn palette_tags_back(&mut self) {
+    /// Back from the tags to the actions, their search as it was, with the
+    /// row it was opened from in view.
+    fn palette_tags_back(&mut self, tx: &mut Tx) {
         self.nav.palette_tags = false;
         self.tag_filter.clear();
         self.tag_filter.focused = false;
         self.palette_query.focused = true;
+        let list = super::shown(self);
+        if let Some(a) = list.get(self.nav.palette.unwrap_or(0)) {
+            tx.scroll_into_view(format!("action-{}", a.key()));
+        }
     }
 
     /// Keys in `⌘K`'s tag picker (`true` when handled, `false` to let the
@@ -58,7 +92,7 @@ impl App {
             return self.palette_window_key(ev, tx);
         }
         if chord(ev, 'k') {
-            self.dismiss_palette();
+            self.dismiss_palette(tx);
             return true;
         }
         if chord(ev, 'l') {
@@ -71,7 +105,7 @@ impl App {
         if ev.key == Key::Escape
             || (empty && plain(ev) && matches!(ev.key, Key::Backspace | Key::Left))
         {
-            self.palette_tags_back();
+            self.palette_tags_back(tx);
             return true;
         }
         let found = matching_tags(self);
@@ -114,7 +148,7 @@ impl App {
     }
 }
 
-pub fn view(s: &App, k: &Kit) -> El {
+pub fn view(s: &App, k: &Kit, window: Option<f32>) -> El {
     let compact = s.panel.is_some();
     let found = matching_tags(s);
     let active = s.nav.tag_row.min(found.len().saturating_sub(1));
@@ -170,20 +204,56 @@ pub fn view(s: &App, k: &Kit) -> El {
         ));
     }
 
-    let hints = vec![
-        hint(k, "h-move", &["↑", "↓"], "Navigate"),
-        hint(k, "h-run", &["↵"], "Filter"),
-        hint(k, "h-esc", &["esc"], "Back"),
-    ];
+    let lines: Vec<Line> = (0..found.len()).map(Line::Row).collect();
     card(
         k,
         Shell {
             label: "Filter by tag",
-            scroll: "palette-tag-scroll",
+            scroll: TAGS_SCROLL,
             search,
             rows,
-            hints,
+            lead: lead(&lines),
+            bound: rows_bound(s, window, &lines),
+            hints: keys(
+                k,
+                !found.is_empty(),
+                "Filter",
+                hint(k, "h-esc", &["esc"], "Back"),
+            ),
             compact,
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ranked;
+
+    fn tags(names: &[&str]) -> Vec<(String, usize)> {
+        names.iter().map(|n| ((*n).to_owned(), 1)).collect()
+    }
+
+    fn names(found: Vec<(String, usize)>) -> Vec<String> {
+        found.into_iter().map(|(t, _)| t).collect()
+    }
+
+    #[test]
+    fn a_start_beats_a_parts_start_beats_anywhere() {
+        let all = tags(&["banking", "dev", "work", "work/aws", "zaws"]);
+        assert_eq!(
+            names(ranked("a", all.clone())),
+            ["work/aws", "banking", "zaws"]
+        );
+        assert_eq!(names(ranked("aws", all.clone())), ["work/aws", "zaws"]);
+        assert_eq!(
+            names(ranked("w", all.clone())),
+            ["work", "work/aws", "zaws"]
+        );
+        assert_eq!(
+            names(ranked("", all.clone())).len(),
+            5,
+            "nothing typed: all"
+        );
+        assert!(ranked("qq", all).is_empty());
+    }
 }

@@ -155,7 +155,7 @@ fn a_passkey_shows_its_site_and_is_only_deleted() {
     assert!(r.rt.find("edit").is_none(), "no Edit button");
     assert!(r.shows("Copy username") && r.rt.find("h-code").is_none());
     r.command('e');
-    r.rt.update(|s, _| s.from_menu(App::edit_selected));
+    r.rt.update(|s, tx| s.from_menu(App::edit_selected, tx));
     r.settle(0.1);
     assert!(r.rt.state.edit.form.is_none());
 
@@ -182,7 +182,7 @@ fn edit_keys_wait_for_the_vault() {
         r.command('e');
         r.press(Key::Backspace, cmd());
         for act in [App::new_item, App::edit_selected, App::ask_delete] {
-            r.rt.update(|s, _| s.from_menu(act));
+            r.rt.update(move |s, tx| s.from_menu(act, tx));
         }
         assert!(r.rt.state.edit.form.is_none() && r.rt.state.edit.delete.is_none());
         assert_eq!(r.rt.state.screen, screen, "{scene}: stays");

@@ -52,6 +52,11 @@ impl App {
             return;
         }
         self.health.pending_fix = None;
+        // ⌘K's card sat over the pane that's going (a menu's Settings…, a
+        // dropped export): it goes too.
+        if self.nav.palette.is_some() {
+            self.close_palette();
+        }
         // The sidebar's search belongs to the item list: a pane that takes
         // the keys takes its caret too, so nothing looks like it's typing
         // while Space acts on a row behind the pane.

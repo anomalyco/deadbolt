@@ -39,8 +39,16 @@ pub(crate) fn fact(item: &ItemInfo) -> String {
 }
 
 /// The vault: the sidebar and the page, with ⌘K's actions and the ? sheet
-/// over it in `layer`.
-pub fn view(s: &App, k: &Kit, inset: f32, reduced_motion: bool, layer: &mut Vec<El>) -> El {
+/// over it in `layer`. `palette` is the window's height while ⌘K is open,
+/// which places its card (`palette::top`).
+pub fn view(
+    s: &App,
+    k: &Kit,
+    inset: f32,
+    reduced_motion: bool,
+    palette: Option<f32>,
+    layer: &mut Vec<El>,
+) -> El {
     let main = match s.pane {
         VaultPane::Settings => crate::settings::page(s, k, layer),
         VaultPane::Trash => crate::trash::page(s, k),
@@ -57,7 +65,12 @@ pub fn view(s: &App, k: &Kit, inset: f32, reduced_motion: bool, layer: &mut Vec<
     if !s.pane.replaces_item() {
         toolbar = toolbar.trailing(page::toolbar(s, k).transition(instant()));
     }
-    layer.extend(crate::palette::view(s, k).map(|card| over(k, "palette-over", card, PALETTE_TOP)));
+    if let Some(height) = palette
+        && let Some(card) = crate::palette::view(s, k, Some(height))
+    {
+        let top = crate::palette::top(s, height);
+        layer.push(over(k, "palette-over", card, top));
+    }
     layer.extend(crate::sheet::view(s, k).map(|card| over(k, "sheet-over", card, 96.0)));
     layer.extend(crate::pair::view(s, k));
     let view = SplitView::new(main)
@@ -81,14 +94,11 @@ pub fn view(s: &App, k: &Kit, inset: f32, reduced_motion: bool, layer: &mut Vec<
     }
 }
 
-/// Where ⌘K's card starts: a fifth of the way down the default window,
-/// clear of the toolbar. Its top stays put as typing shortens it.
-const PALETTE_TOP: f32 = 104.0;
-
 /// A card centred across the whole window (sidebar and page alike), `top`
-/// from its top, over a light scrim; appears and leaves at once, and a press
-/// beside it closes it, as Esc does. A window too short for it scrolls the
-/// card's rows rather than clipping the card.
+/// from its top, over a scrim that sets it apart from what's behind (dark
+/// windows need more of one: a shadow barely shows there); appears and
+/// leaves at once, and a press beside it closes it, as Esc does. A window
+/// too short for it scrolls the card's rows rather than clipping the card.
 fn over(k: &Kit, key: &str, card: El, top: f32) -> El {
     col()
         .key(key)
@@ -96,17 +106,22 @@ fn over(k: &Kit, key: &str, card: El, top: f32) -> El {
         .items_center()
         .pt(top)
         .pb(24.0)
-        .fill(k.c.black.alpha(if k.dark { 0.30 } else { 0.10 }))
+        .fill(scrim(k))
         .transition(instant())
         .instant_changes()
         .on_press_tx(|s: &mut App, tx| {
             tx.instant();
             if s.nav.palette.is_some() {
-                s.dismiss_palette();
+                s.dismiss_palette(tx);
             }
             s.nav.sheet = false;
         })
         .child(card.on_press(|_: &mut App| {}))
+}
+
+/// The dimming under a card over the window, or over the quick panel.
+pub(crate) fn scrim(k: &Kit) -> rune::Color {
+    k.dark_a(if k.dark { 0.5 } else { 0.16 })
 }
 
 fn sidebar(s: &App, k: &Kit) -> El {
