@@ -6163,7 +6163,9 @@ async function learnAndNever() {
     const plain = await popup(run, "http://intranet.example")
     check((await plain.locator("button.record").count()) === 0, "the header has no unexplained Record dot")
     await plain.locator('.top button[aria-label="Settings"]').click()
-    check((await plain.locator(".settings button.record:not([disabled])").count()) === 1, "Record is a named row in Settings on a plain-http page, where Learn this site was hidden")
+    // Settings renders after the click, and its Record row enables once the popup knows the tab: wait for it rather than count at once.
+    const record = await plain.locator(".settings button.record:not([disabled])").waitFor({ timeout: 5000 }).then(() => true, () => false)
+    check(record && (await plain.locator(".settings button.record").count()) === 1, "Record is a named row in Settings on a plain-http page, where Learn this site was hidden")
     check(((await plain.locator(".settings .action-row .title").textContent()) ?? "") === "Record this tab", "and says what it records")
     await plain.close()
     const shortcut = (await run.worker.evaluate(() => chrome.commands.getAll())).find((c) => c.name === "record")?.shortcut ?? ""
