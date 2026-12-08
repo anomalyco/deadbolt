@@ -617,6 +617,40 @@ describe("a corner surface at rest", () => {
       Element.prototype.animate = animate
     }
   })
+  test("db:hold coalesces rapid unhold/rehold without flashing and rejects keep on stale or held hosts", async () => {
+    await toContent({ type: "db:open-at", token: "pill-coal", rows: 0, mode: "pill", box: { left: 40, top: 80, right: 240, bottom: 112 } })
+    const host = menuHost()!
+    expect(host).not.toBeNull()
+    step(2)
+    // Stale token with keep: true returns false without closing the open host.
+    expect(await toContent({ type: "db:hold", token: "wrong", hold: true, keep: true })).toBe(false)
+    expect(menuHost()).toBe(host)
+    // Match written rect so pillSettled() resolves via ownPill().
+    const r = { left: parseFloat(host.style.left) || 0, top: parseFloat(host.style.top) || 0, width: parseFloat(host.style.width) || 0, height: parseFloat(host.style.height) || 0 }
+    host.getBoundingClientRect = () => ({ ...r, x: r.left, y: r.top, right: r.left + r.width, bottom: r.top + r.height, toJSON() {} }) as DOMRect
+    let shows = 0
+    const origShow = host.showPopover?.bind(host)
+    host.showPopover = () => { shows++; origShow?.() }
+    const first = toContent({ type: "db:hold", token: "pill-coal", hold: true })
+    step(2)
+    await settle()
+    step(3)
+    expect(await first).toBe(true)
+    expect(host.style.getPropertyValue("display")).toBe("none")
+    // Unhold enters the 60ms coalescing window; keep: true must refuse while held.
+    expect(await toContent({ type: "db:hold", token: "pill-coal", hold: false })).toBe(true)
+    expect(await toContent({ type: "db:hold", token: "pill-coal", hold: true, keep: true })).toBe(false)
+    // Re-hold inside 60ms coalesces immediately with zero showPopover() flash.
+    expect(await toContent({ type: "db:hold", token: "pill-coal", hold: true })).toBe(true)
+    expect(shows).toBe(0)
+    expect(host.style.getPropertyValue("display")).toBe("none")
+    // Final unhold restores after the 60ms grace window.
+    expect(await toContent({ type: "db:hold", token: "pill-coal", hold: false })).toBe(true)
+    await new Promise((res) => setTimeout(res, 90))
+    expect(shows).toBe(1)
+    expect(host.style.getPropertyValue("display")).toBe("block")
+  })
+
   test("the sign-in offer: a frame the page asks for while it rests runs after Deadbolt's", async () => {
     await landed("db:signin-offer", "signin-1")
     step(6)

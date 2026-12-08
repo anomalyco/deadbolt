@@ -42,7 +42,7 @@ export const MENU_MOTION = {
   /** The list growing in under its field. */
   open: 0.25,
   /** The save offer and the corner offer sliding in from the corner. */
-  openCorner: 0.4,
+  openCorner: 0.24,
   /** Rows sliding into the gap a row left as the list narrows, and the highlight riding on its row. */
   reflow: 0.4,
   /** A row that stops matching fading where it is. */

@@ -155,7 +155,7 @@ async function confirmScale(at: number): Promise<boolean> {
 const entry = new Entry()
 const COVERED = "This menu is covered. Nothing was filled."
 /** The pointer moving onto the corner offer's top account this long lists the others: passing over it doesn't. */
-const EXPAND_AFTER_MS = 150
+const EXPAND_AFTER_MS = 400
 /** How long narrowing's row animations run: the dwell starts again after. */
 const NARROW_SETTLES_MS = 480
 
@@ -572,7 +572,15 @@ async function pick(i: number) {
     return say(pressedScale && dwell.visible ? "Pick again in a moment." : COVERED)
   }
   busy = true
+  const passkey = "passkey" in a
+  const rowFillsOnly = fillsOnly || (universal && signsIn.size > 0 && "account" in a && !signsIn.has(a.account.ref))
+  const signing = passkey || (universal && !rowFillsOnly) || ("account" in a && signsIn.has(a.account.ref))
+  const pendingRow = !("provider" in a) && !("unlock" in a) ? rowsEl.querySelectorAll<HTMLElement>("button.row")[i] : undefined
+  const pendingSub = pendingRow?.querySelector<HTMLElement>(".sub")
+  const prevSub = pendingSub?.textContent ?? null
+  if (pendingSub && universal) pendingSub.textContent = signing ? "Signing in…" : "Filling…"
   if (!(await confirmScale(pressedAt))) {
+    if (pendingSub && prevSub !== null) pendingSub.textContent = prevSub
     idle()
     relax()
     return say(COVERED)
@@ -583,9 +591,6 @@ async function pick(i: number) {
   // Checked: now it may move.
   document.body.classList.remove("held")
   highlightEl.classList.remove("pressing")
-  const passkey = "passkey" in a
-  const rowFillsOnly = fillsOnly || (universal && signsIn.size > 0 && "account" in a && !signsIn.has(a.account.ref))
-  const signing = passkey || (universal && !rowFillsOnly) || ("account" in a && signsIn.has(a.account.ref))
   const rowEl = rowsEl.querySelectorAll<HTMLElement>("button.row")[i]
   if (!rowEl) return idle()
   const tile = rowEl.querySelector<HTMLElement>(".avatar")
@@ -968,10 +973,14 @@ function showUniversal() {
           if (inside && !busy) expandUniversal()
         }, EXPAND_AFTER_MS)
       })
-      top.addEventListener("pointerleave", () => {
-        inside = false
+      const cancelExpand = () => {
         clearTimeout(resting)
         resting = undefined
+      }
+      top.addEventListener("pointerdown", cancelExpand)
+      top.addEventListener("pointerleave", () => {
+        inside = false
+        cancelExpand()
       })
     }
     rowsEl.replaceChildren(top)
@@ -1208,8 +1217,8 @@ async function claim(offered: string, origin: string, channel: MessagePort | und
               ? [{ opacity: 0 }, { opacity: 1 }]
               : corner
                 ? [
-                    { opacity: 0, transform: "scale(0.96)", filter: "blur(3px)" },
-                    { opacity: 1, transform: "none", filter: "none" },
+                    { opacity: 0, transform: "scale(0.96)" },
+                    { opacity: 1, transform: "none" },
                   ]
                 : [
                     { opacity: 0, transform: "scale(0.96)" },

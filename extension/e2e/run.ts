@@ -4398,8 +4398,60 @@ async function appleWidget(scheme: "light" | "dark" = "light") {
     if (!offer) return void (await diagnose(offerRun, offerPage, "appleWidget corner offer"))
     check(((await offer.locator("button.row").first().textContent()) ?? "").includes("Fills and submits this sign-in"), "the corner offer says it fills and submits a qualifying framed sign-in")
     await settled(offer)
+    // Motion lint: report events synchronously out of the page/iframe so navigation never drops a late glitch.
+    let visibleSeen = false
+    let dropouts = 0
+    let badRing = false
+    const onConsole = (msg: { text(): string }) => {
+      const t = msg.text()
+      if (t === "__db_motion:seen") visibleSeen = true
+      else if (t === "__db_motion:dropout") dropouts++
+      else if (t === "__db_motion:badring") badRing = true
+    }
+    offerPage.on("console", onConsole)
+    await offerPage.evaluate(() => {
+      const first = document.querySelector<HTMLElement>('[popover="manual"]')
+      let seen = false
+      let wasVisible = false
+      const step = () => {
+        if (!first?.isConnected) return
+        const vis = first.matches(":popover-open") && getComputedStyle(first).display !== "none"
+        if (vis) {
+          if (!seen) { seen = true; console.debug("__db_motion:seen") }
+          else if (!wasVisible) console.debug("__db_motion:dropout")
+        }
+        wasVisible = vis
+        requestAnimationFrame(step)
+      }
+      step()
+      requestAnimationFrame(step)
+    })
+    await offer.evaluate(() => {
+      let reported = false
+      const watch = () => {
+        if (reported) return
+        const svg = document.querySelector<SVGSVGElement>(".ring svg")
+        if (svg) {
+          const r = svg.getBoundingClientRect()
+          const vb = (svg.getAttribute("viewBox") ?? "").split(" ").map(Number)
+          if ((r.width > 0 && (r.width < 10 || r.height < 10)) || (vb.length === 4 && (vb[2] < 10 || vb[3] < 10))) {
+            reported = true
+            console.debug("__db_motion:badring")
+            return
+          }
+        }
+        requestAnimationFrame(watch)
+      }
+      watch()
+      requestAnimationFrame(watch)
+    })
     await offer.locator("button.row").first().click()
-    check(!!(await until("the corner pick completes the 2-step framed sign-in", async () => offerPage.url().includes("/apple/apps?u=alex%40acme.test"), 10_000)), "picking in the corner offer auto-submits email, fills password, and signs in")
+    const done = await until("the corner pick completes the 2-step framed sign-in", async () => offerPage.url().includes("/apple/apps?u=alex%40acme.test"), 10_000)
+    offerPage.off("console", onConsole)
+    check(!!done, "picking in the corner offer auto-submits email, fills password, and signs in")
+    check(visibleSeen, "corner-offer host was observed visible before pick")
+    check(dropouts === 0, `corner-offer framed 2-step fill had zero pill blink-outs (saw ${dropouts})`)
+    check(!badRing, "corner-offer pill never mounted a degenerate <10px ring SVG")
   } catch (err) {
     check(false, `appleWidget corner offer threw: ${(err as Error).message.split("\n")[0]}`)
     await diagnose(offerRun, offerPage, "appleWidget corner offer")

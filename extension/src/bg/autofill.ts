@@ -786,6 +786,11 @@ export class Autofill {
     const { target: top } = await topTarget(tabId)
     if (!top) return fallback
     const token = this.pillIn(top)
+    const corner = this.cornerPills.get(tabId)
+    if (clear === "menus" && token && corner?.documentId === top.documentId && corner.token === token && (await sendToFrame<boolean>(top, { type: "db:hold", token, hold: true, clear, keep: true })) === true) {
+      const kept = await measure()
+      if (!Array.isArray(kept) && kept) return kept
+    }
     if ((await sendToFrame<boolean>(top, { type: "db:hold", token, hold: true, clear })) !== true) {
       if (token) await sendToFrame(top, { type: "db:hold", token, hold: false })
       return fallback
