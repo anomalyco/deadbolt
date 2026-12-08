@@ -21,10 +21,12 @@ export const MENU_GAP_MAX = 8
 export const SAVE_INSET = 12
 /** The offer's compact pill, before its frame says its size. */
 export const SAVE_GUESS = { width: 220, height: 36 }
-/** The corner sign-in offer at rest, before its frame says its size: the list's shell round one row (menu/corner.ts CORNER_WIDTH). */
-export const SIGNIN_GUESS = { width: 300, height: MENU_ROW + MENU_CHROME }
-/** The shell's corners (menu.css .surface): the account list's, and the corner sign-in offer's. */
+/** The corner sign-in offer at rest, before its frame says its size: its card round one row, a 6px inset round its 28px band and a 44px row (menu/corner.ts CORNER_WIDTH, CORNER_ROW). */
+export const SIGNIN_GUESS = { width: 300, height: 6 + 28 + 44 + 6 }
+/** The shell's corners (menu.css .surface): the account list's. */
 export const RADIUS = 12
+/** The corner sign-in offer's card (menu/corner.ts CORNER_RADIUS). */
+export const CORNER_RADIUS = 14
 const light = () => !matchMedia("(prefers-color-scheme: dark)").matches
 /** Rune's floating elevation (theme.json v2-elevation-floating), as the app's quick panel: a hairline and two soft layers. */
 export const SHADOW = () =>

@@ -104,7 +104,13 @@ unpacked in `chrome://extensions`.
   the top-right corner offer, inline menu, or popup fills and submits verified
   sign-in steps (`extension/src/content/signin-submit.ts`: at most 4 submits,
   20 s step window, blocked on re-auth/destructive headings, CAPTCHAs, errors,
-  or non-same-origin targets).
+  or non-same-origin targets). The corner offer lists every login up front:
+  one row, or two rows' room for two or more, scrolling inside past the
+  second (`LISTED_HEIGHT` in `extension/src/menu/corner.ts`), so a page that
+  measures the frame learns only whether there is more than one login, never
+  how many. While the vault is locked it offers "Unlock Deadbolt" instead, once
+  per site, on a signed-out sign-in page, including one whose only sign-in is a
+  verified login frame (App Store Connect's).
 
 ### Your provider accounts
 

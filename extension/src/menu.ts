@@ -15,18 +15,18 @@ import { passkeyCard, passkeyFocus } from "./ui/passkey"
 import type { FieldRole, MenuLoadReply, MenuRefresh, PasskeyReply, PickReply, SignInReply, Status, StatusChanged, SurfaceMode, UnlockReply } from "./messages"
 import { provider as providerOf } from "./signin"
 import type { Account } from "./protocol"
-import { avatar, confirmPick, Dwell, Entry, h, icon, send, watchVisibility } from "./ui/dom"
+import { avatar, confirmPick, Dwell, Entry, h, icon, send, svg, watchVisibility } from "./ui/dom"
 import type { CurtainPlan, FoldPlan } from "./ui/curtain"
 import { animateTo, epochNow, MENU_MOTION, MORPH_CSS, reducedMotion, spring, Spring, timing } from "./ui/motion"
 import { iconKey, onIconSettings, type StoredIcon } from "./ui/icon-store"
 import { chipLabelMax, onFold, pillBox, placePill, setPillGeometry } from "./ui/pill-frame"
 import { repaintTile, siteTile } from "./ui/site-icon"
-import { COLLAPSE_GRACE_MS, FILLED_STAYS_MS, renderOffer, REPLAY_MS, ROW, type OfferState } from "./menu/offer"
+import { FILLED_STAYS_MS, renderOffer, REPLAY_MS, ROW, type OfferState } from "./menu/offer"
 import { lift, onCurtain, onCurtainEnd, type LiftHost } from "./menu/curtain-view"
-import { CORNER_WIDTH, dismissButton, LISTED_HEIGHT, type Dismiss } from "./menu/corner"
+import { ARROW, CORNER_WIDTH, cornerWords, dismissButton, LISTED_HEIGHT, type Dismiss } from "./menu/corner"
 import { foldInto } from "./menu/fold-view"
 import { createFlowChannel, createPillController, type FlowChannel } from "./menu/pill"
-import { cardLine, CHEVRON, matches, notice, pillName, providerMark, type Row } from "./menu/rows"
+import { cardLine, matches, notice, pillName, providerMark, type Row } from "./menu/rows"
 
 // Set once the background accepts a token from the parent window.
 let token = ""
@@ -76,7 +76,8 @@ let universal = false
 let fillsOnly = false
 /** The logins whose pick here signs in (MenuLoadReply `signsIn`), not only fills. */
 let signsIn = new Set<string>()
-let universalExpanded = false
+/** The page a locked corner offer is on: its one row names it. */
+let lockedSite = ""
 /** When the user last pressed a key or pointer in the menu: what a pick is judged at. */
 let pressedAt = -Infinity
 const dwell = new Dwell(500)
@@ -155,8 +156,6 @@ async function confirmScale(at: number): Promise<boolean> {
 /** Whether the keyboard may pick: see Entry. */
 const entry = new Entry()
 const COVERED = "This menu is covered. Nothing was filled."
-/** The pointer moving onto the corner offer's top account this long lists the others: passing over it doesn't. */
-const EXPAND_AFTER_MS = 400
 /** How long narrowing's row animations run: the dwell starts again after. */
 const NARROW_SETTLES_MS = 480
 
@@ -196,22 +195,27 @@ function report(grow = 0) {
 /**
  * The corner offer's height: what its parts need, not what it is. It fills
  * its frame (menu.css), so its shell's corners and bottom ride the frame's
- * edge as the frame springs to this size, never cut off by it. Listed, the
- * list is one fixed height; otherwise as tall as its rows still listed.
+ * edge as the frame springs to this size, never cut off by it. One row (a
+ * login, or Unlock) is its own height; two logins or more are always two
+ * rows' (LISTED_HEIGHT), scrolling inside past the second.
  */
 function cornerHeight(): number {
   const list = rowsEl.parentElement!
   const box = getComputedStyle(list)
-  const rows = universalExpanded ? LISTED_HEIGHT : rowsEl.offsetHeight + parseFloat(box.paddingTop) + parseFloat(box.paddingBottom)
+  const rows = accounts.length > 1 ? LISTED_HEIGHT : rowsEl.offsetHeight + parseFloat(box.paddingTop) + parseFloat(box.paddingBottom)
   const footStyle = getComputedStyle(foot)
   const footBlock = foot.hidden ? 0 : foot.offsetHeight + parseFloat(footStyle.marginTop) + parseFloat(footStyle.marginBottom)
-  return band.offsetHeight + rows + footBlock + parseFloat(getComputedStyle(surface).paddingBottom)
+  const card = getComputedStyle(surface)
+  return band.offsetHeight + rows + footBlock + parseFloat(card.paddingTop) + parseFloat(card.paddingBottom)
 }
 
 // A pill's size is said once per change (fold, settle), from where it will
 // end up: the frame resizing around it mustn't report it mid-animation and
 // pull the frame back.
-new ResizeObserver(() => mode !== "pill" && report()).observe(surface)
+new ResizeObserver(() => {
+  if (mode !== "pill") report()
+  fadeEdges()
+}).observe(surface)
 
 // ---- The account list ----------------------------------------------------------
 
@@ -251,6 +255,8 @@ function rowWords(item: Row, i: number): [HTMLElement, string, string] {
   if ("generate" in item) return [avatar("", icon("key")), "Use a strong password", "Saved only if you sign up with it"]
   if ("unlock" in item) {
     const { unlock } = item
+    // The corner offer's one row while locked: what's locked, and where (its Unlock button says the rest, see row).
+    if (universal) return [avatar("", icon("lock")), "Deadbolt is locked", lockedSite || (unlock.touchId ? "Touch ID unlocks it" : "Deadbolt unlocks it")]
     return [
       avatar("", icon("lock")),
       unlock.touchId ? "Unlock Deadbolt · Touch ID" : "Unlock Deadbolt",
@@ -260,13 +266,16 @@ function rowWords(item: Row, i: number): [HTMLElement, string, string] {
   if ("passkey" in item) return [avatar("", icon("passkey")), item.passkey.username || "Passkey", `Passkey · ${item.passkey.vault}`]
   if ("provider" in item) {
     // "Sign in with Google · alex@gmail.com": the provider's mark and name, then the account it uses.
+    // The corner offer leads with the account, as its logins' rows do.
     const { signIn, title } = item.provider
-    return [providerMark(signIn!.provider), `Sign in with ${providerOf(signIn!.provider).name}`, signIn!.account || title]
+    const how = `Sign in with ${providerOf(signIn!.provider).name}`
+    return universal ? [providerMark(signIn!.provider), signIn!.account || title, how] : [providerMark(signIn!.provider), how, signIn!.account || title]
   }
   if (universal) {
     const { account } = item
-    const rowFillsOnly = fillsOnly || (signsIn.size > 0 && !signsIn.has(account.ref))
-    return [loginTile(account, i), `Sign in${account.username ? ` as ${account.username}` : ` to ${account.title}`}`, rowFillsOnly ? "Fills the sign-in form" : "Fills and submits this sign-in"]
+    // A row that fills where the others sign in says so, and the vault when the list spans several.
+    const [title, sub] = cornerWords(account, { fillsOnly: fillsOnly || (signsIn.size > 0 && !signsIn.has(account.ref)), vault: manyVaults })
+    return [loginTile(account, i), title, sub]
   }
   if (continueAs && item.account.username) {
     return [loginTile(item.account, i), `Continue as ${item.account.username}`, item.account.title]
@@ -277,8 +286,10 @@ function rowWords(item: Row, i: number): [HTMLElement, string, string] {
 
 function row(item: Row, i: number): HTMLElement {
   const [tile, title, sub] = rowWords(item, i)
-  // Quiet facts at the row's end: a login with a 2FA code, and its vault when the list spans several.
-  const tags = "account" in item && !universal ? [item.account.hasTotp ? "2FA" : "", manyVaults ? item.account.vault : ""].filter(Boolean) : []
+  // Quiet facts at the row's end: a login with a 2FA code, and its vault when the list spans several (the corner offer's says it under its name).
+  const tags = "account" in item ? [item.account.hasTotp ? "2FA" : "", manyVaults && !universal ? item.account.vault : ""].filter(Boolean) : []
+  // The corner offer's rows end in where a click goes: an arrow, or the locked row's Unlock.
+  const end = !universal ? null : "unlock" in item ? h("span", { class: "unlock-chip", "aria-hidden": "true" }, "Unlock") : "account" in item || "provider" in item ? h("span", { class: "go", "aria-hidden": "true" }, svg(ARROW)) : null
   const r = h(
     "button",
     // Rows aren't tab stops: the list is, and says which row is active (see listbox).
@@ -286,6 +297,7 @@ function row(item: Row, i: number): HTMLElement {
     tile,
     h("span", { class: "text" }, h("span", { class: "title" }, title), h("span", { class: "sub" }, sub)),
     tags.length ? h("span", { class: "tags" }, ...tags.map((t) => h("span", { class: "tag" }, t))) : null,
+    end,
   )
   // A pointer's click only: Enter or Space on a focused row clicks it too (detail 0).
   r.addEventListener("click", (e) => e.isTrusted && e.detail > 0 && void pick(i))
@@ -297,7 +309,9 @@ function row(item: Row, i: number): HTMLElement {
     highlight()
     press(r)
   })
-  r.addEventListener("pointermove", () => {
+  r.addEventListener("pointermove", (e) => {
+    // The corner offer's rows light only for the person's own pointer moving, not one resting where it came in, nor replayed as the frame grew.
+    if (universal && !moving(e)) return
     if (active === i && !highlightEl.hidden) return
     active = i
     // The pointer is the user's own hand: the highlight lands under it at once.
@@ -363,6 +377,8 @@ function say(text: string) {
   foot.textContent = text
   foot.hidden = !text
   announce(text)
+  // The corner offer fills its frame, so nothing in it resizes by itself: it says its new size.
+  if (universal) report()
 }
 
 /** The band's right end: the site the list is for, or where a pick goes. */
@@ -514,15 +530,15 @@ let unlockSaid = ""
 /** The status this menu last showed, if it showed one. */
 let shownState: Status["state"] | undefined
 
-function showStatus(status: Status, unlock = false, corner = false) {
+function showStatus(status: Status, unlock = false, corner = false, site = "") {
   // Locked again after being something else (stopped for an update, then back): what an unlock before that said is about another moment.
   if (status.state === "locked" && shownState !== undefined && shownState !== "locked") unlockSaid = ""
   shownState = status.state
   universal = corner
   fillsOnly = false
   surface.classList.toggle("universal", universal)
-  universalExpanded = false
-  surface.classList.remove("expanded")
+  lockedSite = site
+  surface.classList.toggle("locked", universal && status.state === "locked" && unlock)
   // Locked, with a host that unlocks from here: one row that does it, a pick like any other.
   if (status.state === "locked" && unlock) {
     accounts = [{ unlock: { touchId: status.touchId === true } }]
@@ -618,12 +634,13 @@ async function unlock(i: number, touchId: boolean) {
   unlockSaid = ""
   relax()
   const sub = rowsEl.querySelectorAll<HTMLElement>("button.row")[i]?.querySelector<HTMLElement>(".sub")
+  const was = sub?.textContent ?? ""
   if (sub) sub.textContent = touchId ? "Waiting for Touch ID…" : "Opening Deadbolt…"
   const reply = await send<UnlockReply>({ type: "db:menu-unlock", token })
   idle()
   relax()
   if (!reply?.ok) {
-    if (sub) sub.textContent = touchId ? "Then pick a login here" : "Opens Deadbolt to type your passphrase"
+    if (sub) sub.textContent = was
     // Kept: the host is asked how Deadbolt stands next, and its answer repaints this menu (see showStatus).
     unlockSaid = reply?.message || "Couldn't unlock. Try again."
     return say(unlockSaid)
@@ -719,11 +736,6 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Enter" || e.key === " ") e.preventDefault()
   const rows = visible()
   if (!rows.length || mode !== "accounts") return
-  // ↓ or ↑ on the corner offer's top account lists the others; the next ↓ moves in them.
-  if (universal && !universalExpanded && accounts.length > 1 && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
-    e.preventDefault()
-    return expandUniversal()
-  }
   const at = Math.max(0, rows.indexOf(active))
   if (e.key === "ArrowDown") active = rows[Math.min(at + 1, rows.length - 1)]
   else if (e.key === "ArrowUp") active = rows[Math.max(at - 1, 0)]
@@ -738,11 +750,6 @@ document.addEventListener("keydown", (e) => {
 })
 
 function show(reply: MenuLoadReply) {
-  // A fresh list starts collapsed: the last one's expansion isn't this one's,
-  // nor are the rows it was still taking away.
-  clearTimeout(unlisting)
-  universalExpanded = false
-  surface.classList.remove("expanded")
   if (reply.kind !== "status") {
     unlockSaid = ""
     shownState = undefined
@@ -767,7 +774,8 @@ function show(reply: MenuLoadReply) {
   if (mode !== "accounts") return
   dismiss?.el.remove()
   dismiss = null
-  if (reply.kind === "status") return showStatus(reply.status, reply.unlock === true, reply.universal === true)
+  if (reply.kind === "status") return showStatus(reply.status, reply.unlock === true, reply.universal === true, reply.site)
+  surface.classList.remove("locked")
   if (reply.kind === "forms") return showForms(reply)
   universal = reply.kind === "accounts" && reply.universal === true
   fillsOnly = universal && reply.kind === "accounts" && reply.fillsOnly === true
@@ -794,7 +802,8 @@ function show(reply: MenuLoadReply) {
     setSite(reply.site)
     return say("")
   }
-  listbox(reply.kind === "generate" ? "Passwords" : "Logins")
+  // A screen reader hears what the corner offer's rows do, which its arrows show.
+  listbox(reply.kind === "generate" ? "Passwords" : !universal ? "Logins" : fillsOnly ? `Fill on ${reply.site}` : `Sign in to ${reply.site}`)
   siteIcons = reply.kind === "accounts" ? (reply.icons ?? null) : null
   // With site icons off (no icons map from background), show only bundled brand marks (including on corner offers).
   bare = reply.kind === "accounts" && !siteIcons
@@ -814,93 +823,14 @@ function show(reply: MenuLoadReply) {
   if (query) port?.postMessage({ type: "db:matches", count: left.length })
 }
 
-/**
- * The corner offer's other accounts, listed from its top one. Listing picks
- * nothing, and the surface grows: as after any move, a pick waits out the
- * dwell again (see pick). The list is one fixed height, scrolling inside,
- * so the frame's size doesn't tell the page how many accounts there are.
- */
-function expandUniversal() {
-  if (universalExpanded || mode !== "accounts" || accounts.length < 2) return
-  universalExpanded = true
-  surface.classList.add("expanded")
-  clearTimeout(unlisting)
-  // The top account stays where it is, its chevron going; the others come in
-  // under it as the frame grows over them, or come back if they were going.
-  const [top, ...rest] = Array.from(rowsEl.querySelectorAll<HTMLElement>("button.row"))
-  top?.removeAttribute("aria-description")
-  const more = top?.querySelector<HTMLElement>(".more")
-  if (more) animateTo(more, { opacity: "0" }, MENU_MOTION.rowOut)?.finished.then(() => more.remove(), () => {}) ?? more.remove()
-  const back = rest.length === accounts.length - 1
-  const rows = back ? rest : accounts.slice(1).map((a, i) => row(a, i + 1))
-  if (!back) rowsEl.append(...rows)
-  for (const r of rows) {
-    r.classList.remove("leaving")
-    r.style.position = r.style.top = r.style.left = r.style.right = r.style.pointerEvents = ""
-    animateTo(r, { opacity: "1" }, MENU_MOTION.rowIn, back ? {} : { from: { opacity: "0" } })
-  }
-  highlight()
-  dwell.moved(performance.now())
-  report()
-}
-
-/** The rows going as the accounts fold back, till the frame has closed over them. */
-let unlisting: ReturnType<typeof setTimeout> | undefined
-
-/** "More accounts" at the top account's end, coming in where it rests. */
-function moreChevron(fade: boolean): HTMLElement {
-  const more = h("span", { class: "more", "aria-hidden": "true" })
-  more.innerHTML = CHEVRON
-  if (fade) animateTo(more, { opacity: "1" }, MENU_MOTION.rowIn, { from: { opacity: "0" } })
-  return more
-}
-
-/** Back to the top account alone: the pointer left the list and nothing was picked. */
-function collapseUniversal() {
-  // The frame's own idea of the pointer (:hover) is stale once the pointer has left for the page (see cornerAway).
-  if (!universalExpanded || busy || mode !== "accounts" || (!pointerAway && surface.matches(":hover")) || surface.matches(":focus-within")) return
-  universalExpanded = false
-  surface.classList.remove("expanded")
-  // The top account stays; the others fade where they are, out of the list's
-  // flow (so the frame's size comes back to one row) while the frame closes over them.
-  const [top, ...rest] = Array.from(rowsEl.querySelectorAll<HTMLElement>("button.row"))
-  for (const r of rest) {
-    const y = r.offsetTop
-    r.classList.add("leaving")
-    Object.assign(r.style, { position: "absolute", top: `${y}px`, left: "0", right: "0", pointerEvents: "none" })
-    animateTo(r, { opacity: "0" }, MENU_MOTION.rowOut)
-  }
-  rowsEl.parentElement?.scrollTo({ top: 0, behavior: reducedMotion() ? "auto" : "smooth" })
-  active = 0
-  highlightEl.hidden = true
-  if (top) {
-    // Its chevron comes back, or turns back if it was still going.
-    const more = top.querySelector<HTMLElement>(".more")
-    if (more) animateTo(more, { opacity: "1" }, MENU_MOTION.rowIn)
-    else top.append(moreChevron(true))
-    top.setAttribute("aria-description", "More accounts: press ↓")
-  }
-  clearTimeout(unlisting)
-  unlisting = setTimeout(() => {
-    for (const r of Array.from(rowsEl.querySelectorAll(".row.leaving"))) r.remove()
-  }, (MENU_MOTION.frameSize + 0.1) * 1000)
-  dwell.moved(performance.now())
-  report()
-}
-
-let collapsing: ReturnType<typeof setTimeout> | undefined
-/** The listed accounts fold back after a moment's grace, unless the pointer comes back. */
-function collapseSoon() {
-  if (!universal || !universalExpanded || collapsing !== undefined) return
-  collapsing = setTimeout(() => {
-    collapsing = undefined
-    collapseUniversal()
-  }, COLLAPSE_GRACE_MS)
-}
-function stayListed() {
-  clearTimeout(collapsing)
-  collapsing = undefined
-}
+// Into the corner offer, or out of it to the band or the page: the rows only go quiet (see quiet).
+surface.addEventListener("pointerenter", (e) => {
+  if (e.isTrusted && (universal || mode === "save") && e.timeStamp - resizedAt > REPLAY_MS) port?.postMessage({ type: "db:here" })
+})
+surface.addEventListener("pointermove", (e) => {
+  if (!universal || !moving(e)) return
+  pointerHere()
+})
 /** The pointer is inside the frame: cancel any trailing db:away queued as it approached across the page. */
 function pointerHere() {
   if (!pointerAway) return
@@ -908,41 +838,28 @@ function pointerHere() {
   port?.postMessage({ type: "db:here" })
 }
 
-// Leaving the listed accounts folds them back after a moment's grace; coming back keeps them.
-surface.addEventListener("pointerleave", (e) => e.isTrusted && collapseSoon())
-surface.addEventListener("pointerenter", (e) => {
-  stayListed()
-  if (e.isTrusted && (universal || mode === "save") && e.timeStamp - resizedAt > REPLAY_MS) port?.postMessage({ type: "db:here" })
-})
-surface.addEventListener("pointermove", (e) => {
-  if (!universal || !moving(e)) return
-  pointerHere()
-  stayListed()
-})
-
 /** The corner offer's ×, while it shows (menu/corner.ts). */
 let dismiss: Dismiss | null = null
 
 /**
  * The pointer is in the page, not on the corner offer (db:away). The frame
  * hears nothing when the pointer leaves it that way, so its own idea of
- * where the pointer is goes stale: the × and the top account's row go
- * quiet, and the listed accounts fold back.
+ * where the pointer is goes stale: the × and the rows go quiet.
  */
 function cornerAway() {
   pointerAway = true
   dismiss?.away()
-  quietTop()
-  collapseSoon()
+  quiet()
 }
 
-/** The pointer isn't on the top account (it's in the page, or on the band): alone, its row goes quiet again. */
-function quietTop() {
-  if (universal && !universalExpanded) highlightEl.hidden = true
+/** The pointer isn't on a row (it's in the page, or on the band): the corner offer's rows go quiet again, unless the keyboard is in the list. */
+function quiet() {
+  if (universal && !(document.hasFocus() && document.activeElement === rowsEl)) highlightEl.hidden = true
 }
-band.addEventListener("pointermove", (e) => moving(e) && quietTop())
-// Keyboard focus coming into the list (Tab) lists the accounts too; a press takes none (see the mousedown handler).
-rowsEl.addEventListener("focus", (e) => e.isTrusted && universal && expandUniversal())
+band.addEventListener("pointermove", (e) => moving(e) && quiet())
+rowsEl.addEventListener("pointerleave", (e) => e.isTrusted && quiet())
+// Keyboard focus coming into the list (Tab, or ↓ in the field) lights its active row; a press takes none (see the mousedown handler).
+rowsEl.addEventListener("focus", (e) => e.isTrusted && universal && highlight())
 
 /**
  * The person's own pointer moving, not the browser replaying where it was
@@ -951,47 +868,51 @@ rowsEl.addEventListener("focus", (e) => e.isTrusted && universal && expandUniver
  */
 const moving = (e: PointerEvent) => e.isTrusted && (e.movementX !== 0 || e.movementY !== 0) && (!pointerAway || e.timeStamp - resizedAt > REPLAY_MS)
 
+/** Where a corner list that scrolls is in its logins: a thin thumb at the tray's edge (see fadeEdges). */
+const thumb = h("div", { class: "scroll-thumb", "aria-hidden": "true", hidden: "" })
+rowsEl.parentElement!.after(thumb)
 
 /**
- * The corner offer, collapsed: the list's own shell, with its top account's
- * row (the site's first login, else the first provider account), which one
- * click picks with every check a pick has. With more accounts a quiet
- * chevron says so, and the pointer moving onto the row for a moment, focus
- * or ↓ lists them. Its band ends in a × that puts it away for this page load (menu/corner.ts).
+ * A corner list that scrolls inside (three logins or more in two rows'
+ * room, see cornerHeight): its cut edge fades out and a thin thumb shows
+ * where it is, so the row past the edge reads as more to come. Nothing of
+ * it reaches the frame's size.
+ */
+function fadeEdges() {
+  const list = rowsEl.parentElement!
+  const { scrollTop: top, scrollHeight: all, clientHeight: shown } = list
+  const scrolls = universal && mode === "accounts" && shown > 0 && all - shown > 1
+  list.classList.toggle("more-below", scrolls && top + shown < all - 1)
+  list.classList.toggle("more-above", scrolls && top > 1)
+  thumb.hidden = !scrolls
+  if (!scrolls) return
+  // Inset as the highlight is from the tray's corners, so it never meets their curve.
+  const room = Math.max(0, shown - 2 * THUMB_INSET)
+  thumb.style.height = `${Math.round((room * shown) / all)}px`
+  thumb.style.transform = `translateY(${Math.round(THUMB_INSET + (room * top) / all)}px)`
+}
+const THUMB_INSET = 6
+rowsEl.parentElement!.addEventListener("scroll", fadeEdges, { passive: true })
+
+/**
+ * The corner offer: the list's own shell with every login up front, each
+ * one click (with every check a pick has) away. One login is one row; more
+ * take two rows' room whatever their number (see cornerHeight). The rows
+ * stay quiet until the pointer is on one, and its band ends in a × that
+ * puts it away for this page load (menu/corner.ts).
  */
 function showUniversal() {
-  if (!universalExpanded && accounts.length) {
-    active = 0
-    const top = row(accounts[0], 0)
-    if (accounts.length > 1) {
-      top.append(moreChevron(false))
-      top.setAttribute("aria-description", "More accounts: press ↓")
-      let resting: ReturnType<typeof setTimeout> | undefined
-      let inside = false
-      top.addEventListener("pointermove", (e) => {
-        if (!moving(e)) return
-        inside = true
-        if (resting === undefined) resting = setTimeout(() => {
-          resting = undefined
-          if (inside && !busy) expandUniversal()
-        }, EXPAND_AFTER_MS)
-      })
-      const cancelExpand = () => {
-        clearTimeout(resting)
-        resting = undefined
-      }
-      top.addEventListener("pointerdown", cancelExpand)
-      top.addEventListener("pointerleave", () => {
-        inside = false
-        cancelExpand()
-      })
-    }
-    rowsEl.replaceChildren(top)
-    // Quiet until the pointer is on it (the row's own pointermove lights it).
-    highlightEl.hidden = true
+  // Quiet until the pointer is on a row (its own pointermove lights it), or the keyboard is in the list.
+  quiet()
+  // It fills its frame, so its rows changing (an unlock listing the logins) resize nothing by themselves: it says its size.
+  report()
+  fadeEdges()
+  // The × sits at the band's end, or beside the locked row (which has no band), and stays put while the rows change under it.
+  const home = surface.classList.contains("locked") ? surface : band
+  if (dismiss) {
+    if (dismiss.el.parentElement !== home) home.append(dismiss.el)
+    return
   }
-  // The × stays where it is while the accounts list and fold back: the pointer may be on it.
-  if (dismiss) return
   dismiss = dismissButton({
     busy: () => busy,
     real: moving,
@@ -1007,14 +928,13 @@ function showUniversal() {
       if (!(await confirmScale(pressedAt))) {
         idle()
         relax()
-        if (pointerAway) collapseSoon()
         return false
       }
       await send({ type: "db:menu-dismiss", token })
       return true
     },
   })
-  band.append(dismiss.el)
+  home.append(dismiss.el)
 }
 
 // ---- Addresses and cards ------------------------------------------------------------
@@ -1030,8 +950,6 @@ function showUniversal() {
 let fills: Record<string, string[]> = {}
 
 function showForms(reply: Extract<MenuLoadReply, { kind: "forms" }>) {
-  universalExpanded = false
-  surface.classList.remove("expanded")
   fills = reply.fills ?? {}
   accounts = reply.form === "card" ? reply.cards.map((card) => ({ card })) : reply.identities.map((identity) => ({ identity }))
   continueAs = false

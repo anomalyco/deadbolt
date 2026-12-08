@@ -48,7 +48,7 @@ import { deepActiveElement, eventTarget, markOwnHost } from "./shadow"
 import {
   boxNow, canOpenPasskeySurface, corner, covered, flushRetiring, formOf, frameAround, frameStyle, GESTURE_WINDOW_MS, hostTag, important, isControl,
   labelTop, MAX_RAISES, MENU_CHROME, MENU_MARGIN, MENU_MIN_WIDTH, MENU_ROW, menuGap, menuPlace, modalAround, pageAccount, passkeyRect, PILL_MAX,
-  RADIUS, retireHost, REVEAL_LATEST_MS, SAVE_CAP_MS, SAVE_GUESS, SAVE_LOAD_MS, send, SHADOW, SIGNIN_GUESS, unzoom, within,
+  CORNER_RADIUS, RADIUS, retireHost, REVEAL_LATEST_MS, SAVE_CAP_MS, SAVE_GUESS, SAVE_LOAD_MS, send, SHADOW, SIGNIN_GUESS, unzoom, within,
   type AnchorBox, type MenuSide, type Rect,
 } from "./inline/dom"
 import {
@@ -435,7 +435,7 @@ function openMenu(el: FormControl | null, t: string, rows: number, as: SurfaceMo
   root.adoptedStyleSheets = [sheet]
   const cornerOffer = as === "save" || as === "signin"
   // The save offer comes in as its compact pill; the sign-in offer is the list's shell, with the list's corners.
-  const radius = as === "save" ? SAVE_GUESS.height / 2 : RADIUS
+  const radius = as === "save" ? SAVE_GUESS.height / 2 : as === "signin" ? CORNER_RADIUS : RADIUS
   frame = document.createElement("iframe")
   // No token in the URL: the menu asks for it (see onMenuReady).
   frame.src = chrome.runtime.getURL("menu.html")

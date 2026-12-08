@@ -6,7 +6,7 @@
 import { CHIP, ease, lerp, settled, type Box, type FoldPlan } from "../ui/curtain"
 import { avatar, h } from "../ui/dom"
 import { devicePx, MENU_MOTION } from "../ui/motion"
-import { CORNER_WIDTH } from "./corner"
+import { CORNER_RADIUS, CORNER_WIDTH } from "./corner"
 import { pillLabel, pillSlot, px, shellShadow, startCurtainView, type Chip, type CurtainHost } from "./curtain-view"
 
 export type FoldViewHost = CurtainHost
@@ -17,8 +17,8 @@ const REDUCED_MS = 230
 const LANDS_WITHIN = 0.25
 /** The longest a fold draws, whether or not it ever found its box (a tab in the background). */
 const FOLD_LATEST_MS = 1500
-/** The shell's corners (menu.css .surface) and the row tile's (.row .avatar). */
-const SHELL_RADIUS = 12
+/** The card's corners (menu.css .surface.universal) and the row tile's (.row .avatar). */
+const SHELL_RADIUS = CORNER_RADIUS
 const ROW_TILE_RADIUS = 7
 
 /** What the fold draws: the shell's ground, and what travels into the pill. */
@@ -210,7 +210,7 @@ function paint(surface: HTMLElement, plan: FoldPlan, parts: Parts, at: Box, ms: 
     const rim = parts.rim && parts.rim !== "none" && k < 1 ? `${fadeShadow(parts.rim, 1 - k)}, ` : ""
     Object.assign(el.style, {
       borderRadius: px(r),
-      background: `color-mix(in srgb, var(--shell), var(--chip) ${Math.round(k * 1000) / 10}%)`,
+      background: `color-mix(in srgb, var(--tray), var(--chip) ${Math.round(k * 1000) / 10}%)`,
       boxShadow: `${rim}${shellShadow(1)}`,
       opacity: String(opacity),
     })

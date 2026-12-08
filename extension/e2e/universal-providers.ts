@@ -118,14 +118,13 @@ async function still(p: Page, f: Frame, name: string) {
 }
 /**
  * The one trusted pick of the offer's row naming `row`, after the real
- * dwell: its collapsed row when that's the one, else the list the pointer
- * moving onto it opens, after the dwell again.
+ * dwell: scrolled to first when it's past the two rows the offer shows.
  */
 async function pick(p: Page, row = "Google") {
   const f = await offer(p)
   check(await p.evaluate(() => document.activeElement === document.body), "the offer does not move page focus")
   await p.waitForTimeout(1400)
-  if (!await f.locator("button.row", { hasText: row }).count()) await expand(p, f, row)
+  await reveal(p, f, row)
   const button = f.locator("button.row", { hasText: row }).first()
   const target = await button.boundingBox()
   const recording = recordings.find((r) => r.page === p)
@@ -147,12 +146,13 @@ async function pickAgainIfRefused(p: Page, row: string) {
   await p.waitForTimeout(1500)
   await button.click()
 }
-/** The pointer moving onto the offer's top account until the others list, then the dwell; `row`'s shows. */
-async function expand(p: Page, f: Frame, row?: string) {
-  const box = (await f.locator("button.row").first().boundingBox())!
-  await p.mouse.move(box.x + 8, box.y + box.height / 2)
-  await p.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 6 })
-  await until("the other accounts list", async () => await f.locator("button.row").count() > 1 && (!row || await f.locator("button.row", { hasText: row }).count() > 0), 4000)
+/** The offer's list scrolled to `row`'s login when it's past the two rows shown, then the dwell. */
+async function reveal(p: Page, f: Frame, row: string) {
+  const button = f.locator("button.row", { hasText: row }).first()
+  await until(`the offer lists ${row}`, async () => await button.count() > 0, 4000)
+  const [at, list] = [await button.boundingBox(), await f.locator(".list").boundingBox()]
+  if (at && list && at.y >= list.y - 0.5 && at.y + at.height <= list.y + list.height + 0.5) return
+  await button.scrollIntoViewIfNeeded()
   await p.waitForTimeout(1400)
 }
 
@@ -429,7 +429,7 @@ try {
     if (stills) {
       const f = await offer(p)
       await p.waitForTimeout(1400)
-      await still(p, f, `offer-collapsed-one-${scheme}`)
+      await still(p, f, `offer-one-${scheme}`)
     }
     const w = await watch(p)
     await pick(p)
@@ -750,10 +750,9 @@ try {
     await p.close()
   }
 
-  // Acme: its own login first, collapsed as the offer's one row, then the
-  // provider accounts. A resting pointer or the page lists nothing; the
-  // pointer moving onto the row lists them, picking nothing, and a pick right
-  // as the list grows waits out the dwell. The second Gmail isn't linked to
+  // Acme: its own login first, then the provider accounts, all up front in
+  // two rows' room, the third a scroll away. A resting pointer or the page
+  // picks nothing, and the offer never grows. The second Gmail isn't linked to
   // Acme yet: Google's sharing notice is the person's, so they click its tile,
   // and from there Deadbolt signs in and links Acme to it.
   let listed = 0
@@ -768,9 +767,9 @@ try {
     const f = await offer(p)
     await p.waitForTimeout(1400)
     const top = f.locator("button.row").first()
-    check(await rowCount(f) === 1 && /Sign in with Google/.test(await top.textContent() ?? "") && await f.locator(".more").count() === 1, "several accounts: the offer is its top login's own row, with a quiet chevron")
+    check(await rowCount(f) >= 3 && /Sign in with Google/.test(await top.textContent() ?? "") && await f.locator(".more").count() === 0, "several accounts: every one is up front, the site's own first")
     check(!/Sign in with Deadbolt/.test(await f.locator("body").innerText()), "nothing says Sign in with Deadbolt")
-    await still(p, f, `offer-collapsed-several-${scheme}`)
+    await still(p, f, `offer-several-${scheme}`)
     // A page can't list them or pick: synthetic events at the surface's host, and messages to every frame.
     await p.evaluate(() => {
       const host = document.querySelector<HTMLElement>("html > [popover]")
@@ -779,20 +778,14 @@ try {
       for (let i = 0; i < frames.length; i++) for (const type of ["db:menu-enter", "db:menu-moved"]) frames[i].postMessage({ type }, "*")
     })
     await p.waitForTimeout(800)
-    check(await rowCount(f) === 1 && !hits(flow, google).length, "a resting pointer and a page's events neither list the accounts nor pick one")
-    const collapsed = await frameHeight(f)
-    const box = (await top.boundingBox())!
-    await p.mouse.move(box.x + 8, box.y + box.height / 2)
-    await p.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 6 })
+    check(!hits(flow, google).length, "a resting pointer and a page's events pick nothing")
+    const rest = await frameHeight(f)
     const second = f.locator("button.row", { hasText: GOOGLE_OTHER })
-    await until("moving onto the row lists the accounts", async () => await second.count() > 0, 3000)
-    check(!hits(flow, google).length && new URL(p.url()).pathname === "/signin", "the pointer moving onto it lists the accounts and picks nothing")
+    await reveal(p, f, GOOGLE_OTHER)
+    check(!hits(flow, google).length && new URL(p.url()).pathname === "/signin", "scrolling the list to the other account picks nothing")
     const rows = await f.locator("button.row").allTextContents()
     check(rows.findIndex((t) => t.includes(GOOGLE_USER)) >= 0 && rows.findIndex((t) => t.includes(GOOGLE_USER)) < rows.findIndex((t) => t.includes(GOOGLE_OTHER)), `the site's own logins come first, then the provider accounts (${JSON.stringify(rows)})`)
-    await second.click()
-    await p.waitForTimeout(1200)
-    check(!hits(flow, google).length, "a pick right as the list grew is refused until it has sat still")
-    check(await frameHeight(f) > collapsed, "listed, the offer grows")
+    check(await frameHeight(f) === rest, "and the offer keeps its size: two rows' room for three logins")
     listed = (await f.locator(".list").boundingBox())!.height
     await p.waitForTimeout(400)
     const target = await second.boundingBox()
@@ -818,7 +811,7 @@ try {
   }
 
   // A first visit to a site with no saved login: its Google button is enough
-  // to offer both Gmails, listed at the same height as Acme's three rows.
+  // to offer both Gmails, in the same two rows' room as Acme's three.
   // The second, after the person's pick on Google's notice, signs in and
   // links shop.test. The next visit, one click on the offer's row (now
   // shop.test's own login) signs in by itself.
@@ -833,11 +826,11 @@ try {
     await p.goto(`${shop}/signin?flow=${flow}&hl=de`)
     const f = await offer(p)
     await p.waitForTimeout(1400)
-    await expand(p, f, GOOGLE_OTHER)
-    await still(p, f, `offer-expanded-${scheme}`)
-    check(await rowCount(f) === 2 && (await f.locator("button.row .title").allTextContents()).every((t) => t === "Sign in with Google"), "a site with no saved login offers the provider accounts for its Google button")
+    await reveal(p, f, GOOGLE_OTHER)
+    await still(p, f, `offer-two-${scheme}`)
+    check(await rowCount(f) === 2 && (await f.locator("button.row .sub").allTextContents()).every((t) => t === "Sign in with Google"), "a site with no saved login offers the provider accounts for its Google button")
     const height = (await f.locator(".list").boundingBox())!.height
-    check(Math.abs(height - listed) < 1, `the listed accounts take one fixed height, whatever their number (two: ${height}, three: ${listed})`)
+    check(Math.abs(height - listed) < 1, `two logins or more take one height, whatever their number (two: ${height}, three: ${listed})`)
     const second = f.locator("button.row", { hasText: GOOGLE_OTHER })
     const target = await second.boundingBox()
     const recording = recordings.find((r) => r.page === p)
@@ -908,9 +901,9 @@ try {
     const p = await rampPage("ramp-rows", { google: "1" })
     const f = await offer(p)
     await p.waitForTimeout(1400)
-    await expand(p, f, GOOGLE_OTHER)
+    await until("both rows", async () => await rowCount(f) >= 2, 4000)
     const rows = await f.locator("button.row").allTextContents()
-    check(rows.some((t) => t.includes(`Sign in as ${GOOGLE_USER}`)) && rows.some((t) => t.includes("Sign in with Google") && t.includes(GOOGLE_USER)), `a site's password login and a Google account of the same email both show (${JSON.stringify(rows)})`)
+    check(rows.some((t) => t.includes(GOOGLE_USER) && !t.includes("Sign in with")) && rows.some((t) => t.includes("Sign in with Google") && t.includes(GOOGLE_USER)), `a site's password login and a Google account of the same email both show (${JSON.stringify(rows)})`)
     await p.close()
   }
 
