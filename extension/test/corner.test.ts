@@ -281,8 +281,8 @@ describe("a pick from the corner offer", () => {
     expect(pill().classList.contains("waiting")).toBe(false)
     expect(surface.classList.contains("folded")).toBe(true)
     expect(document.querySelector(".fold-ground, .fold-travel")).toBeNull()
-    // Now the fold has landed: its rim lights and a check pops onto the tile's corner, as on a field's chip.
-    expect(surface.querySelector(".pill-glow:not(.failed)")).not.toBeNull()
+    // Now the fold has landed: unified success pops a check onto the tile's corner with no green outer rim flash.
+    expect(surface.querySelector(".pill-glow")).toBeNull()
     expect(pill().classList.contains("ok")).toBe(true)
     expect(tile.querySelector(".pill-badge svg")).not.toBeNull()
     expect(log).toContain("announce Continuing sign-in")
@@ -300,17 +300,15 @@ describe("a pick from the corner offer", () => {
     const picked = pickCorner(tile, "Acme", sendPick)
     onCurtain(plan)
     onCurtainEnd()
-    // Landed, and no answer a beat later: the tile is ringed, a rounded rect round it.
-    await sleep(120)
+    // Landed, and no answer past WAITS_MS (220ms): the tile is ringed, a rounded rect round it.
+    await sleep(270)
     expect(tile.querySelector(".ring:not(.ok) rect.ring-track")).not.toBeNull()
     answer({ ok: true })
     await picked
-    // The ring comes in whole, then closes: no check, no rim, until it's closed.
-    expect(tile.querySelector(".pill-badge")).toBeNull()
-    await sleep(500)
+    // Closes immediately from its current arc length (180–420ms): green frame first, then check badge.
     expect(tile.querySelector(".ring.ok")).not.toBeNull()
     expect(tile.querySelector(".pill-badge")).toBeNull()
-    await sleep(600)
+    await sleep(460)
     expect(tile.querySelector(".pill-badge svg")).not.toBeNull()
     expect(pill().classList.contains("ok")).toBe(true)
     expect(surface.querySelector(".pill-glow")).toBeNull()
@@ -320,7 +318,7 @@ describe("a pick from the corner offer", () => {
     const picked = pickCorner(tile, "Acme", sendPick)
     onCurtain(plan)
     onCurtainEnd()
-    await sleep(120)
+    await sleep(270)
     expect(tile.querySelector(".ring")).not.toBeNull()
     answer(null)
     await picked

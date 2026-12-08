@@ -656,7 +656,7 @@ export class UniversalSignIn {
       }
       try { reply = await this.providers.start(o, account, unlinked) } finally { this.offers.delete(token) }
     } else if (unlinked) return { ok: false, message: "The page changed. Nothing was filled." }
-    else reply = await this.autofill.startAutomatic(o, account, facts.action, provider)
+    else reply = await this.autofill.startAutomatic(o, account, facts.action, provider, () => !!o.cancelled, { top: o, token })
     if (o.cancelled) {
       this.providers.stop(o.tabId)
       await this.autofill.stopAutomatic(o.tabId)

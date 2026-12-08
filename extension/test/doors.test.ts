@@ -644,9 +644,9 @@ describe("a corner surface at rest", () => {
     expect(await toContent({ type: "db:hold", token: "pill-coal", hold: true })).toBe(true)
     expect(shows).toBe(0)
     expect(host.style.getPropertyValue("display")).toBe("none")
-    // Final unhold restores after the 60ms grace window.
+    // Final unhold restores after the 120ms grace window.
     expect(await toContent({ type: "db:hold", token: "pill-coal", hold: false })).toBe(true)
-    await new Promise((res) => setTimeout(res, 90))
+    await new Promise((res) => setTimeout(res, 160))
     expect(shows).toBe(1)
     expect(host.style.getPropertyValue("display")).toBe("block")
   })

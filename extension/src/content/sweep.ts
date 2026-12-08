@@ -1,82 +1,411 @@
-// The filled fields' answer to a pick: a green hairline runs once along each
-// one's edge, and goes. Drawn by Deadbolt on its own element per field (a
-// closed shadow root, transparent, letting every click and hit test through:
-// nothing of the page changes, and no check of the page counts it as a
-// cover), following the field as the page lays out.
+// The filled fields' and submitted buttons' visual answer to a sign-in step:
+// - `sweep(fields)`: a 1 px green hairline comet glides once across each
+//   filled field (or its immediate styled wrapper shell) over a whisper-subtle
+//   ground tint that warms and cools. Staggered gently across multi-field fills.
+// - `tapEcho(button)`: when Deadbolt clicks Continue / Sign In, a concentric
+//   1 px hairline outline grows softly outward from the button's exact box and
+//   corner radius (never transform: scale, so stroke width stays razor-crisp).
+// - `clearSweeps()`: removes every active overlay immediately before an
+//   IntersectionObserver v2 visibility reading so our own visual feedback can
+//   never interfere with occlusion checks.
 //
-// Only round a field that draws a box: one with no border and no ground of
-// its own (an underline, or a bare input inside the site's own wrapper) gets
-// none, so no box appears where the site has none. The chip on the field
-// says it filled either way. The line's corners are the field's own, and its
-// green the one that reads on the field's ground.
+// Drawn on ephemeral random-tag custom elements with closed shadow roots,
+// `pointer-events: none !important`, and CSS zoom correction (`unzoom`): zero
+// page attributes or styles are touched.
 
 import { reducedMotion } from "../ui/motion"
-import { colorOf, toneOf } from "./inline/chip"
+import { colorOf, toneOf, type Tone } from "./inline/chip"
 import { hostTag, important, modalAround, unzoom } from "./inline/dom"
-import { markOwnHost } from "./shadow"
+import { isOwnHost, markOwnHost } from "./shadow"
 
-/** How long the light takes along the field. */
-const SWEEP_MS = 640
-const REDUCED_MS = 360
+/** How long the hairline comet takes across the field (ms). */
+export const SWEEP_MS = 640
+/** How long the soft ground tint runs: 160 ms in, 100 ms hold, 500 ms out. */
+export const TINT_MS = 760
+/** How long a reduced-motion edge glow runs (ms). */
+const REDUCED_SWEEP_MS = 360
+/** How long a submit-button tap echo runs (ms). */
+export const ECHO_MS = 460
+const REDUCED_ECHO_MS = 300
+/** Maximum number of fields swept (and inspected) in a single fill. */
+const MAX_SWEEP_FIELDS = 8
+const MAX_SWEEP_SCAN = 24
+const MAX_SIBLINGS = 32
+const MAX_BUTTONS = 32
+const MAX_WALK_NODES = 256
+const MAX_LABEL_CHARS = 40
+/** Outward spring reach (CSS px) and ω = 2π / 0.42 s for `tapEcho`. */
+const ECHO_REACH = 6
+const ECHO_OMEGA = (2 * Math.PI) / 0.42
 
-const ease = (t: number) => 1 - Math.pow(1 - t, 3)
+const TEXT_CONTROLS =
+  "input:not([type=hidden]):not([type=checkbox]):not([type=radio]):not([type=submit]):not([type=button]):not([type=image]), textarea, select"
+const SUBMIT_LIKE = "button, input[type=submit], input[type=button], input[type=image], [role=button]"
+const STOP_ANCESTOR = "form, fieldset, dialog, [role=dialog], body, html"
 
-/** A hairline sweep along each of `fields` that shows and draws a box. */
-export function sweep(fields: Element[]) {
-  for (const el of fields) if (el.isConnected && boxed(el)) one(el)
+const easeOut = (t: number) => 1 - Math.pow(1 - t, 3)
+const easeInOut = (t: number) => (t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2)
+const rgbOf = (tone: Tone) => (tone === "dark" ? "107, 213, 134" : "22, 122, 59")
+const tintPeak = (tone: Tone) => (tone === "dark" ? 0.07 : 0.045)
+
+/** Stagger offset (ms) for field `index` out of `total` swept fields. */
+export const sweepStagger = (index: number, total: number): number =>
+  total <= 1 ? 0 : index * Math.min(90, Math.round(240 / (total - 1)))
+
+const active = new Set<() => void>()
+let holds = 0
+
+/** Cancels and removes every live field sweep and submit tap echo immediately. */
+export function clearSweeps() {
+  for (const stop of [...active]) stop()
+  active.clear()
+}
+
+/**
+ * Refcounted hold for async IOv2 visibility readings (mirrors `holdKeyhole`):
+ * clears active overlays immediately and suppresses new ones until released.
+ */
+export function holdSweeps(): () => void {
+  holds++
+  clearSweeps()
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    holds = Math.max(0, holds - 1)
+  }
+}
+
+function borderSides(el: Element): number[] {
+  const s = getComputedStyle(el)
+  return ["top", "right", "bottom", "left"].map((side) =>
+    s.getPropertyValue(`border-${side}-style`) === "none" ? 0 : parseFloat(s.getPropertyValue(`border-${side}-width`)) || 0,
+  )
 }
 
 /** Whether the field draws a box of its own: a border all round, or a ground that shows. */
 export function boxed(el: Element): boolean {
   const s = getComputedStyle(el)
-  const width = (side: string) => (s.getPropertyValue(`border-${side}-style`) === "none" ? 0 : parseFloat(s.getPropertyValue(`border-${side}-width`)) || 0)
-  const sides = ["top", "right", "bottom", "left"].map(width)
+  const sides = borderSides(el)
   if (sides.every((w) => w > 0)) return true
   const alpha = colorOf(s.backgroundColor)?.alpha ?? 0
   return alpha >= 0.1 && sides.filter((w) => w > 0).length !== 1
 }
 
-function one(el: Element) {
-  const first = el.getBoundingClientRect()
-  if (first.width < 2 || first.height < 2 || first.bottom < 0 || first.top > innerHeight) return
-  const color = toneOf(el) === "dark" ? "#6bd586" : "#167a3b"
-  const radius = Math.min(parseFloat(getComputedStyle(el).borderTopLeftRadius) || 0, first.height / 2)
-  // A custom element of its own, as the menu's host is: the page has no rule for a name it can't know.
+function fitsShell(candidate: Element, er: DOMRect): boolean {
+  const cr = candidate.getBoundingClientRect()
+  if (cr.width < 2 || cr.height < 2) return false
+  if (cr.left > er.left + 1 || cr.top > er.top + 1 || cr.right < er.right - 1 || cr.bottom < er.bottom - 1) return false
+  if (cr.height > Math.min(72, er.height + 28)) return false
+  if (er.top - cr.top > 14 || cr.bottom - er.bottom > 14) return false
+  if (er.left - cr.left > 64 || cr.right - er.right > 96) return false
+  const vw = typeof innerWidth === "number" && innerWidth > 0 ? innerWidth : 1280
+  return cr.width <= Math.min(640, 0.9 * vw)
+}
+
+function controlsIn(root: Element): Element[] {
+  const found: Element[] = Array.from(root.querySelectorAll(TEXT_CONTROLS))
+  if (root instanceof HTMLElement && root.shadowRoot) {
+    found.push(...Array.from(root.shadowRoot.querySelectorAll(TEXT_CONTROLS)))
+  }
+  return found
+}
+
+function hasWideButton(root: Element, self: Element): boolean {
+  const lists = [root.querySelectorAll(SUBMIT_LIKE)]
+  if (root instanceof HTMLElement && root.shadowRoot) lists.push(root.shadowRoot.querySelectorAll(SUBMIT_LIKE))
+  let seen = 0
+  for (const list of lists) {
+    for (let i = 0; i < list.length; i++) {
+      if (++seen > MAX_BUTTONS) return true
+      const b = list[i]
+      if (b === self) continue
+      const r = b.getBoundingClientRect()
+      if (r.width > 44 && r.height > 0) return true
+    }
+  }
+  return false
+}
+
+/** Iterative, node-budgeted check that non-value visible label text stays within `MAX_LABEL_CHARS`. */
+function labelTooLong(root: Element): boolean {
+  const stack: Node[] = [root]
+  let visited = 0
+  let count = 0
+  let space = false
+  while (stack.length) {
+    if (++visited > MAX_WALK_NODES) return true
+    const node = stack.pop()!
+    if (node.nodeType === 3) {
+      const s = node.nodeValue ?? ""
+      for (let i = 0; i < s.length; i++) {
+        const ch = s.charCodeAt(i)
+        const ws = ch === 32 || ch === 9 || ch === 10 || ch === 13 || ch === 12 || ch === 160
+        if (ws) {
+          if (count > 0) space = true
+        } else {
+          if (space) { count++; space = false }
+          if (++count > MAX_LABEL_CHARS) return true
+        }
+      }
+      continue
+    }
+    if (node.nodeType !== 1) continue
+    const el = node as Element
+    const tag = el.tagName
+    if (tag === "SCRIPT" || tag === "STYLE" || tag === "OPTION" || tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") continue
+    const kids = el.childNodes
+    for (let i = kids.length - 1; i >= 0; i--) stack.push(kids[i])
+  }
+  return false
+}
+
+function parentAcrossShadow(el: Element): Element | null {
+  if (el.parentElement) return el.parentElement
+  const root = el.getRootNode()
+  return root instanceof ShadowRoot ? root.host : null
+}
+
+/**
+ * Finds the tight styled wrapper box around a borderless `<input>` (Apple,
+ * Linear, Chase, Material outlined inputs) without ever boxing an underline
+ * field, a multi-input card, a `<form>`, or a wrapper carrying a wide button.
+ */
+export function shellOf(el: Element): Element | null {
+  if (!el.isConnected) return null
+  // Underline input: intentionally drawn as a single line, never box it.
+  if (borderSides(el).filter((w) => w > 0).length === 1) return null
+  const er = el.getBoundingClientRect()
+  if (er.width < 2 || er.height < 2) return null
+
+  // Material-style absolutely positioned sibling outline (<fieldset> or [aria-hidden="true"]).
+  const parent = el.parentElement
+  if (parent) {
+    const kids = parent.children
+    const limit = Math.min(kids.length, MAX_SIBLINGS)
+    for (let i = 0; i < limit; i++) {
+      const sib = kids[i]
+      if (sib === el || isOwnHost(sib)) continue
+      if (sib.tagName !== "FIELDSET" && sib.getAttribute("aria-hidden") !== "true") continue
+      if (!fitsShell(sib, er)) continue
+      const s = getComputedStyle(sib)
+      if (s.position !== "absolute" || s.display === "contents") continue
+      if (boxed(sib)) return sib
+    }
+  }
+
+  let cur = parentAcrossShadow(el)
+  for (let depth = 0; cur && depth < 3; depth++, cur = parentAcrossShadow(cur)) {
+    if (cur.matches(STOP_ANCESTOR)) return null
+    if (isOwnHost(cur) || !fitsShell(cur, er)) continue
+    if (getComputedStyle(cur).display === "contents" || !boxed(cur)) continue
+    const controls = controlsIn(cur)
+    if (controls.length !== 1 || controls[0] !== el) continue
+    if (hasWideButton(cur, el) || labelTooLong(cur)) continue
+    return cur
+  }
+  return null
+}
+
+function mountOverlayHost(anchor: Element): { host: HTMLElement; root: ShadowRoot } {
   const host = document.createElement(hostTag())
   markOwnHost(host)
   const root = host.attachShadow({ mode: "closed" })
-  const line = document.createElement("div")
-  // A 1px ring inside the field's edge: a box with its middle masked out.
-  line.style.cssText = `position:fixed;box-sizing:border-box;padding:1px;border-radius:${radius}px;pointer-events:none;-webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask:linear-gradient(#000 0 0) content-box exclude,linear-gradient(#000 0 0);`
-  root.append(line)
-  ;(modalAround(el) ?? document.documentElement).append(host)
-  // Fixed, but the page's CSS zoom scales what's fixed too: undo the zoom over
-  // the host, so the box written here each frame, in viewport pixels, lands
-  // where the field is (see unzoom).
-  host.style.cssText = important({ all: "initial", position: "fixed", left: "0", top: "0", width: "0", height: "0", display: "block", background: "transparent", "pointer-events": "none", "z-index": "2147483647", zoom: String(unzoom(host)) })
-  const reduced = reducedMotion()
-  const duration = reduced ? REDUCED_MS : SWEEP_MS
-  const start = performance.now()
-  const step = (now: number) => {
-    const t = Math.min(1, (now - start) / duration)
-    if (!host.isConnected || !el.isConnected || t >= 1) return host.remove()
-    const r = el.getBoundingClientRect()
-    // Gone to nothing (the page hid it, or collapsed it as it filled): no line to draw, and none to leave behind.
-    if (r.width < 2 || r.height < 2) {
-      host.remove()
-      return
+  ;(modalAround(anchor) ?? document.documentElement).append(host)
+  // Undo page CSS zoom so viewport-pixel coordinates match `getBoundingClientRect()`.
+  host.style.cssText = important({
+    all: "initial",
+    position: "fixed",
+    left: "0",
+    top: "0",
+    width: "0",
+    height: "0",
+    display: "block",
+    background: "transparent",
+    "pointer-events": "none",
+    "z-index": "2147483647",
+    zoom: String(unzoom(host)),
+  })
+  return { host, root }
+}
+
+const RING_MASK =
+  "-webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask:linear-gradient(#000 0 0) content-box exclude,linear-gradient(#000 0 0);"
+
+function tintAlpha(elapsed: number, peak: number): number {
+  if (elapsed <= 0 || elapsed >= TINT_MS) return 0
+  if (elapsed < 160) return peak * easeOut(elapsed / 160)
+  if (elapsed < 260) return peak
+  return peak * (1 - easeInOut((elapsed - 260) / (TINT_MS - 260)))
+}
+
+/** A hairline sweep along each of `fields` that shows and has a box or tight wrapper shell. */
+export function sweep(fields: Element[]) {
+  if (document.hidden || holds > 0) return
+  try {
+    const targets: Element[] = []
+    const seen = new Set<Element>()
+    const scanLimit = Math.min(fields.length, MAX_SWEEP_SCAN)
+    for (let i = 0; i < scanLimit; i++) {
+      const el = fields[i]
+      if (!el.isConnected) continue
+      const target = boxed(el) ? el : shellOf(el)
+      if (!target || seen.has(target)) continue
+      seen.add(target)
+      targets.push(target)
+      if (targets.length >= MAX_SWEEP_FIELDS) break
     }
+    const reduced = reducedMotion()
+    const total = targets.length
+    targets.forEach((target, i) => {
+      const delay = reduced ? 0 : sweepStagger(i, total)
+      if (delay <= 0) return startSweep(target, reduced)
+      let cancelRun: (() => void) | null = null
+      const stop = () => {
+        clearTimeout(timer)
+        cancelRun?.()
+        active.delete(stop)
+      }
+      const timer = setTimeout(() => {
+        active.delete(stop)
+        if (!document.hidden && holds === 0 && target.isConnected) cancelRun = startSweep(target, reduced)
+      }, delay)
+      active.add(stop)
+    })
+  } catch {
+    // Visual feedback must never abort post-fill acknowledgement.
+  }
+}
+
+function startSweep(el: Element, reduced: boolean): () => void {
+  const first = el.getBoundingClientRect()
+  const vh = typeof innerHeight === "number" && innerHeight > 0 ? innerHeight : 900
+  if (first.width < 2 || first.height < 2 || first.bottom < 0 || first.top > vh) return () => {}
+  const tone = toneOf(el)
+  const rgb = rgbOf(tone)
+  const radius = Math.min(parseFloat(getComputedStyle(el).borderTopLeftRadius) || 0, first.height / 2)
+  const { host, root } = mountOverlayHost(el)
+  const tint = reduced ? null : document.createElement("div")
+  if (tint) {
+    tint.style.cssText = `position:fixed;box-sizing:border-box;border-radius:${Math.max(0, radius - 1)}px;background:rgb(${rgb});opacity:0;pointer-events:none;`
+    root.append(tint)
+  }
+  const line = document.createElement("div")
+  line.style.cssText = `position:fixed;box-sizing:border-box;padding:1px;border-radius:${radius}px;pointer-events:none;${RING_MASK}`
+  root.append(line)
+
+  const duration = reduced ? REDUCED_SWEEP_MS : Math.max(SWEEP_MS, TINT_MS)
+  const peak = tintPeak(tone)
+  const start = performance.now()
+  let raf = 0
+  let done = false
+  const stop = () => {
+    if (done) return
+    done = true
+    cancelAnimationFrame(raf)
+    host.remove()
+    active.delete(stop)
+  }
+  active.add(stop)
+
+  const step = (now: number) => {
+    const elapsed = Math.max(0, now - start)
+    if (done || document.hidden || !host.isConnected || !el.isConnected || elapsed >= duration) return stop()
+    const r = el.getBoundingClientRect()
+    if (r.width < 2 || r.height < 2) return stop()
     Object.assign(line.style, { left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px` })
     if (reduced) {
-      // No travel: the whole edge lights and fades.
-      line.style.background = color
-      line.style.opacity = String(Math.sin(Math.PI * t) * 0.9)
+      const t = elapsed / duration
+      line.style.background = `rgba(${rgb}, 0.9)`
+      line.style.opacity = String(0.6 * Math.sin(Math.PI * t))
     } else {
-      const at = -30 + 160 * ease(t)
-      line.style.background = `linear-gradient(90deg, transparent ${at - 30}%, ${color} ${at}%, transparent ${at + 30}%)`
-      line.style.opacity = String(t < 0.85 ? 1 : (1 - t) / 0.15)
+      if (tint) {
+        Object.assign(tint.style, {
+          left: `${r.left + 1}px`,
+          top: `${r.top + 1}px`,
+          width: `${Math.max(0, r.width - 2)}px`,
+          height: `${Math.max(0, r.height - 2)}px`,
+          opacity: tintAlpha(elapsed, peak).toFixed(4),
+        })
+      }
+      if (elapsed < SWEEP_MS) {
+        const lt = elapsed / SWEEP_MS
+        const tail = Math.min(160, Math.max(56, 0.38 * r.width))
+        const lead = 10
+        const head = -lead + (r.width + tail + lead) * easeOut(lt)
+        line.style.background = `linear-gradient(90deg, transparent ${(head - tail).toFixed(1)}px, rgba(${rgb}, 0.315) ${(head - 0.45 * tail).toFixed(1)}px, rgba(${rgb}, 0.9) ${head.toFixed(1)}px, transparent ${(head + lead).toFixed(1)}px)`
+        line.style.opacity = (lt < 0.85 ? 1 : (1 - lt) / 0.15).toFixed(4)
+      } else {
+        line.style.opacity = "0"
+      }
     }
-    requestAnimationFrame(step)
+    raf = requestAnimationFrame(step)
+  }
+  step(start)
+  return stop
+}
+
+/**
+ * A concentric 1 px hairline echo growing softly outward from a submit control
+ * right after Deadbolt clicks it. Uses explicit box expansion (never
+ * `transform: scale`) so stroke thickness and corner radii stay crisp.
+ */
+export function tapEcho(button: Element) {
+  if (document.hidden || holds > 0 || !button.isConnected) return
+  try {
+    startTapEcho(button)
+  } catch {
+    // Visual feedback must never disrupt form submission.
+  }
+}
+
+function startTapEcho(button: Element) {
+  const first = button.getBoundingClientRect()
+  const vh = typeof innerHeight === "number" && innerHeight > 0 ? innerHeight : 900
+  if (first.width < 12 || first.height < 12 || first.width > 480 || first.height > 120) return
+  if (first.bottom < 0 || first.top > vh) return
+  const tone = toneOf(button.parentElement ?? button)
+  const rgb = rgbOf(tone)
+  const peak = tone === "dark" ? 0.75 : 0.7
+  const baseRadius = parseFloat(getComputedStyle(button).borderTopLeftRadius) || 0
+  const reduced = reducedMotion()
+  const duration = reduced ? REDUCED_ECHO_MS : ECHO_MS
+  const { host, root } = mountOverlayHost(button)
+  const ring = document.createElement("div")
+  ring.style.cssText = `position:fixed;box-sizing:border-box;padding:1px;background:rgb(${rgb});pointer-events:none;${RING_MASK}`
+  root.append(ring)
+
+  const start = performance.now()
+  let raf = 0
+  let done = false
+  const stop = () => {
+    if (done) return
+    done = true
+    cancelAnimationFrame(raf)
+    host.remove()
+    active.delete(stop)
+  }
+  active.add(stop)
+
+  const step = (now: number) => {
+    const elapsed = Math.max(0, now - start)
+    if (done || document.hidden || !host.isConnected || !button.isConnected || elapsed >= duration) return stop()
+    const r = button.getBoundingClientRect()
+    if (r.width < 12 || r.height < 12) return stop()
+    const u = elapsed / duration
+    const s = elapsed / 1000
+    const d = reduced ? 2 : ECHO_REACH * (1 - (1 + ECHO_OMEGA * s) * Math.exp(-ECHO_OMEGA * s))
+    const radius = Math.min(baseRadius, r.height / 2) + d
+    const alpha = reduced ? 0.6 * (1 - u) : peak * (1 - u) * (1 - u)
+    Object.assign(ring.style, {
+      left: `${(r.left - d).toFixed(2)}px`,
+      top: `${(r.top - d).toFixed(2)}px`,
+      width: `${(r.width + 2 * d).toFixed(2)}px`,
+      height: `${(r.height + 2 * d).toFixed(2)}px`,
+      borderRadius: `${radius.toFixed(2)}px`,
+      opacity: alpha.toFixed(4),
+    })
+    raf = requestAnimationFrame(step)
   }
   step(start)
 }

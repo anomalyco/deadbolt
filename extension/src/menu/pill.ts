@@ -1,10 +1,10 @@
 // Folding the save offer into its status pill, and settling pills and picks.
 
-import type { PickReply, SurfaceMode } from "../messages"
+import type { FlowState, PickReply, SurfaceMode } from "../messages"
 import { h, icon } from "../ui/dom"
 import { animateTo, endMorph, MENU_MOTION, morphLabel, reducedMotion, REDUCED_FADE, SHRINK_WAITS_MS, spring } from "../ui/motion"
 import { folding, host, MARK_ROOM, pillBox, placePill, whenWide } from "../ui/pill-frame"
-import { ringIfSlow } from "../ui/ring"
+import { flashTile, ringIfSlow, type Ring } from "../ui/ring"
 import { badge, pillSlot, type Chip } from "./curtain-view"
 import { FILLED_STAYS_MS } from "./offer"
 
@@ -14,6 +14,69 @@ const PILL_FLASH_MS = 1100
 const FILLED_RESTS_MS = 700
 /** A pill that says a fill failed stays this long, to be read. */
 export const FAILED_STAYS_MS = 1800
+/** How long a continuing corner pill waits between steps, and in total, before quietly stopping. */
+export const FLOW_IDLE_MS = 8_000
+export const FLOW_MAX_MS = 20_000
+
+export interface FlowEvent {
+  state: FlowState
+  message?: string
+}
+
+export interface FlowChannel {
+  push(event: FlowEvent): void
+  peek(): FlowEvent | null
+  wait(idleMs?: number, maxMs?: number): Promise<FlowEvent | null>
+  cancel(): void
+}
+
+/** Buffered channel for multi-step corner pill updates so early terminal events aren't missed during fold. */
+export function createFlowChannel(): FlowChannel {
+  let terminal: FlowEvent | null = null
+  let resolveWait: ((ev: FlowEvent | null) => void) | null = null
+  let idleTimer: ReturnType<typeof setTimeout> | undefined
+  let maxTimer: ReturnType<typeof setTimeout> | undefined
+  let currentIdle = FLOW_IDLE_MS
+  const clear = () => {
+    clearTimeout(idleTimer)
+    clearTimeout(maxTimer)
+    idleTimer = maxTimer = undefined
+  }
+  const finish = (ev: FlowEvent | null) => {
+    clear()
+    const r = resolveWait
+    resolveWait = null
+    r?.(ev)
+  }
+  const armIdle = () => {
+    clearTimeout(idleTimer)
+    idleTimer = setTimeout(() => finish(null), currentIdle)
+  }
+  return {
+    push(event) {
+      if (terminal) return
+      if (event.state === "step") {
+        if (resolveWait) armIdle()
+        return
+      }
+      terminal = event
+      finish(event)
+    },
+    peek: () => terminal,
+    wait(idleMs = FLOW_IDLE_MS, maxMs = FLOW_MAX_MS) {
+      if (terminal) return Promise.resolve(terminal)
+      currentIdle = idleMs
+      return new Promise<FlowEvent | null>((resolve) => {
+        resolveWait = resolve
+        armIdle()
+        maxTimer = setTimeout(() => finish(null), maxMs)
+      })
+    },
+    cancel() {
+      finish(null)
+    },
+  }
+}
 
 export interface PillHost {
   surface: HTMLElement
@@ -156,46 +219,96 @@ export function createPillController(p: PillHost) {
   async function settlePick(
     chip: Chip,
     sendPick: () => Promise<PickReply | null>,
-    { corner = false, fills = false, passkey = false, filled }: { corner?: boolean; fills?: boolean; passkey?: boolean; filled?: () => boolean } = {},
+    {
+      corner = false,
+      fills = false,
+      passkey = false,
+      filled,
+      flow,
+      flowIdleMs,
+      flowMaxMs,
+    }: {
+      corner?: boolean
+      fills?: boolean
+      passkey?: boolean
+      filled?: () => boolean
+      flow?: FlowChannel
+      flowIdleMs?: number
+      flowMaxMs?: number
+    } = {},
   ) {
-    const answered = ringIfSlow(chip.tile, chip.landed, filled)
+    let awaitingFlow = false
+    const answered = ringIfSlow(chip.tile, chip.landed, () => !awaitingFlow && Boolean(filled?.()))
     const reply = await sendPick()
-    const ringed = answered()
+    const keepWaiting = Boolean(corner && reply?.ok && reply.continues && flow && !flow.peek())
+    awaitingFlow = keepWaiting
+    const ringed = keepWaiting ? null : answered()
     p.idle?.()
     if (corner && (!reply || (!reply.ok && !reply.message))) {
-      ringed?.stop()
+      flow?.cancel()
+      ;(ringed ?? answered())?.stop()
       return p.done()
     }
     await chip.landed
-    if (!chip.label.isConnected) return void ringed?.stop()
+    if (!chip.label.isConnected) {
+      flow?.cancel()
+      return void (ringed ?? answered())?.stop()
+    }
+    const showOk = (withFlash: boolean) => {
+      chip.pill.classList.add("ok")
+      badge(chip.tile)
+      if (withFlash) flashTile(chip.tile)
+      setTimeout(() => p.done(), corner ? FILLED_STAYS_MS + 450 : FILLED_RESTS_MS)
+    }
+    const showFailed = (raw?: string, activeRing: Ring | null = ringed) => {
+      const message = raw || "Couldn't fill. Try again."
+      activeRing?.stop()
+      p.say?.(message)
+      p.announce?.(`Couldn't fill. ${message}`)
+      // The reason outlives the pill where someone debugging looks for it (no page data: the background's own words).
+      console.info(`Deadbolt: couldn't fill. ${message}`)
+      chip.label.title = message
+      if (corner) land(false)
+      let doneArmed = false
+      const armDone = () => {
+        if (doneArmed) return
+        doneArmed = true
+        setTimeout(() => p.done(), FAILED_STAYS_MS)
+      }
+      settle(chip.label, "Couldn't fill", false, armDone)
+    }
     if (reply?.ok) {
       if (passkey) return
-      const ok = () => {
-        chip.pill.classList.add("ok")
-        badge(chip.tile)
-        setTimeout(() => p.done(), corner ? FILLED_STAYS_MS + 450 : FILLED_RESTS_MS)
-      }
       p.relax()
       p.announce?.((corner && !fills) || reply.submitted === true ? "Continuing sign-in" : "Filled")
-      if (ringed) return ringed.close(ok)
-      if (corner) land(true)
-      return ok()
+      if (corner && reply.continues && flow) {
+        const early = flow.peek()
+        if (early) {
+          const r = ringed ?? answered()
+          if (early.state === "done") return r ? r.close(() => showOk(false)) : showOk(true)
+          if (early.state === "failed") return showFailed(early.message, r)
+          r?.stop()
+          return p.done()
+        }
+        // Step 1 already submitted with another step pending: mount immediately once tile has non-zero layout.
+        // Entry actions ("form"/"tile") let ringIfSlow hold off WAITS_MS so fast 1-step forms show zero ring.
+        const stopEager = reply.submitted === true ? (() => {
+          const started = answered()
+          return started ? () => started : ringIfSlow(chip.tile, Promise.resolve(), () => false, 0)
+        })() : null
+        const end = await flow.wait(flowIdleMs, flowMaxMs)
+        const activeRing = stopEager ? stopEager() : answered()
+        if (!chip.label.isConnected) return void activeRing?.stop()
+        if (end?.state === "done") return activeRing ? activeRing.close(() => showOk(false)) : showOk(true)
+        if (end?.state === "failed") return showFailed(end.message, activeRing)
+        activeRing?.stop()
+        return p.done()
+      }
+      if (ringed) return ringed.close(() => showOk(false))
+      return showOk(true)
     }
-    const message = reply?.message || "Couldn't fill. Try again."
-    ringed?.stop()
-    p.say?.(message)
-    p.announce?.(`Couldn't fill. ${message}`)
-    // The reason outlives the pill where someone debugging looks for it (no page data: the background's own words).
-    console.info(`Deadbolt: couldn't fill. ${message}`)
-    chip.label.title = message
-    if (corner) land(false)
-    let doneArmed = false
-    const armDone = () => {
-      if (doneArmed) return
-      doneArmed = true
-      setTimeout(() => p.done(), FAILED_STAYS_MS)
-    }
-    settle(chip.label, "Couldn't fill", false, armDone)
+    flow?.cancel()
+    showFailed(reply?.message, ringed)
   }
 
   return { fold, settle, settlePick }

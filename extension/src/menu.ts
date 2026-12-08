@@ -25,7 +25,7 @@ import { COLLAPSE_GRACE_MS, FILLED_STAYS_MS, renderOffer, REPLAY_MS, ROW, type O
 import { lift, onCurtain, onCurtainEnd, type LiftHost } from "./menu/curtain-view"
 import { CORNER_WIDTH, dismissButton, LISTED_HEIGHT, type Dismiss } from "./menu/corner"
 import { foldInto } from "./menu/fold-view"
-import { createPillController } from "./menu/pill"
+import { createFlowChannel, createPillController, type FlowChannel } from "./menu/pill"
 import { cardLine, CHEVRON, matches, notice, pillName, providerMark, type Row } from "./menu/rows"
 
 // Set once the background accepts a token from the parent window.
@@ -33,6 +33,7 @@ let token = ""
 let parentOrigin = ""
 /** The content script's channel: ↓ into the menu one way, "done" the other. */
 let port: MessagePort | undefined
+let activeFlow: FlowChannel | undefined
 const surface = document.getElementById("surface")!
 const rowsEl = document.getElementById("rows")!
 const highlightEl = document.getElementById("highlight")!
@@ -601,9 +602,11 @@ async function pick(i: number) {
   filling = false
   // Said only once the surface has started to move: the pick's own size
   // reaches the content script first, so a fast answer can't land on a list that hasn't moved yet.
+  activeFlow?.cancel()
+  const flow = universal ? (activeFlow = createFlowChannel()) : undefined
   const sendPick = () => send<PickReply>("generate" in a ? { type: "db:menu-generate", token } : { type: "db:menu-pick", token, ref })
   const chip = universal ? foldInto(liftHost, rowEl, tile, name) : lift(liftHost, rowEl, tile, name)
-  return settlePick(chip, sendPick, { corner: universal, fills: rowFillsOnly, passkey, filled: () => filling })
+  return settlePick(chip, sendPick, { corner: universal, fills: rowFillsOnly, passkey, filled: () => filling, flow })
 }
 
 /**
@@ -1253,6 +1256,11 @@ async function claim(offered: string, origin: string, channel: MessagePort | und
         gotPillGeometry = undefined
       } else if (data?.type === "db:fold" && mode === "pill") onFold(e.data as Parameters<typeof onFold>[0])
       else if (data?.type === "db:filling") filling = true
+      else if (data?.type === "db:menu-flow") {
+        const f = data as { state?: unknown; message?: unknown }
+        if (f.state === "step" || f.state === "done" || f.state === "stop" || f.state === "failed")
+          activeFlow?.push({ state: f.state, ...(typeof f.message === "string" ? { message: f.message } : {}) })
+      }
       else if (data?.type === "db:curtain" && mode === "pill") onCurtain((e.data as { plan: CurtainPlan | FoldPlan }).plan)
       else if (data?.type === "db:curtain-end") onCurtainEnd()
       else if (data?.type === "db:filter" && typeof data.query === "string") narrow(data.query)

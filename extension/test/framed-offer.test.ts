@@ -77,7 +77,7 @@ test("qualifying framed corner offer omits fillsOnly, auto-submits email, and co
   expect(load && "fillsOnly" in load ? load.fillsOnly : undefined).toBeUndefined()
   expect(load && "accounts" in load && load.accounts.map((a) => a.username)).toEqual(["alex@acme.test"])
 
-  expect(await universal.pick(tok, APPLE.ref, menuSender())).toEqual({ ok: true, submitted: true })
+  expect(await universal.pick(tok, APPLE.ref, menuSender())).toEqual({ ok: true, submitted: true, continues: true })
   expect(host.requests.filter((r) => r.type === "fill")).toMatchObject([{ origin: AUTH, want: ["username"] }])
   expect(fake.delivered.filter((d) => d.message.type === "db:fill").map((d) => d.options)).toEqual([{ documentId: "auth-doc" }])
   expect(fake.delivered.filter((d) => d.message.type === "db:signin-submit")).toMatchObject([
@@ -99,6 +99,13 @@ test("qualifying framed corner offer omits fillsOnly, auto-submits email, and co
   ])
   expect(fake.delivered.filter((d) => d.message.type === "db:signin-submit").map((d) => d.message.form)).toEqual([1, 2])
   expect(fake.delivered.filter((d) => d.message.type === "db:hold" && d.message.hold === true).every((d) => d.message.token === tok)).toBe(true)
+  // Step 2 stays unified under the single corner pill: no duplicate notice pill, and one terminal "done" flow update.
+  expect(fake.delivered.filter((d) => d.message.type === "db:fill").every((d) => d.message.notice === undefined)).toBe(true)
+  expect(fake.delivered.some((d) => d.message.type === "db:open-at" && d.message.mode === "pill")).toBe(false)
+  await settle()
+  expect(fake.delivered.filter((d) => d.message.type === "db:menu-flow")).toMatchObject([
+    { options: { documentId: "top-doc" }, message: { token: tok, state: "done" } },
+  ])
   universal.closed(tok, top())
 })
 
@@ -139,7 +146,7 @@ test("iCloud trusted cross-site embed allows icloud.com auto-submit but keeps su
   await settle()
   const load = await universal.load(token(), menuSender(), ICLOUD)
   expect(load && "fillsOnly" in load ? load.fillsOnly : undefined).toBeUndefined()
-  expect(await universal.pick(token(), icloudSaved.ref, menuSender())).toEqual({ ok: true, submitted: true })
+  expect(await universal.pick(token(), icloudSaved.ref, menuSender())).toEqual({ ok: true, submitted: true, continues: true })
   expect(fake.delivered.filter((d) => d.message.type === "db:signin-submit")).toHaveLength(1)
 })
 
@@ -147,7 +154,7 @@ test("untrusted intermediate frame inserted mid-flow or frameId mismatch ends au
   await autofill.page(frame(), "login", ["email"], 1)
   await settle()
   expect(await universal.load(token(), menuSender(), TOP)).not.toBeNull()
-  expect(await universal.pick(token(), APPLE.ref, menuSender())).toEqual({ ok: true, submitted: true })
+  expect(await universal.pick(token(), APPLE.ref, menuSender())).toEqual({ ok: true, submitted: true, continues: true })
   expect(fake.delivered.filter((d) => d.message.type === "db:signin-submit")).toHaveLength(1)
 
   // A different frame (top page) reporting a login ends the framed automatic flow.
@@ -215,7 +222,7 @@ test("first-pick retries strict visibility check once when frame is mid-fade-in"
   let tries = 0
   fake.answer = (m, doc) => (m.type === "db:frame-child" && ++tries === 1 ? null : answer(m, doc))
   expect(await universal.load(token(), menuSender(), TOP)).not.toBeNull()
-  expect(await universal.pick(token(), APPLE.ref, menuSender())).toEqual({ ok: true, submitted: true })
+  expect(await universal.pick(token(), APPLE.ref, menuSender())).toEqual({ ok: true, submitted: true, continues: true })
   expect(tries).toBeGreaterThanOrEqual(2)
   expect(fake.delivered.filter((d) => d.message.type === "db:signin-submit")).toHaveLength(1)
 })
@@ -384,7 +391,7 @@ test("subframe reload, cross-origin subframe navigation, and top-frame same-site
   await autofill.page(frame(), "login", ["email"], 1)
   await settle()
   expect(await universal.load(token(), menuSender(), TOP)).not.toBeNull()
-  expect(await universal.pick(token(), APPLE.ref, menuSender())).toEqual({ ok: true, submitted: true })
+  expect(await universal.pick(token(), APPLE.ref, menuSender())).toEqual({ ok: true, submitted: true, continues: true })
   expect(fake.session["session:1"]).toMatchObject({ automatic: true, frameId: 3 })
   await autofill.navigated({ tabId: 1, frameId: 3, url: `${AUTH}/appleauth/auth/signin`, transitionType: "reload" })
   expect(fake.session["session:1"]).toBeUndefined()
@@ -394,7 +401,7 @@ test("subframe reload, cross-origin subframe navigation, and top-frame same-site
   await autofill.page(frame(), "login", ["email"], 2)
   await settle()
   expect(await universal.load(token(), menuSender(), TOP)).not.toBeNull()
-  expect(await universal.pick(token(), APPLE.ref, menuSender())).toEqual({ ok: true, submitted: true })
+  expect(await universal.pick(token(), APPLE.ref, menuSender())).toEqual({ ok: true, submitted: true, continues: true })
   await autofill.navigated({ tabId: 1, frameId: 3, url: "https://other.apple.com/bounce", transitionType: "link" })
   expect(fake.session["session:1"]).toBeUndefined()
 
@@ -403,7 +410,7 @@ test("subframe reload, cross-origin subframe navigation, and top-frame same-site
   await autofill.page(frame(), "login", ["email"], 3)
   await settle()
   expect(await universal.load(token(), menuSender(), TOP)).not.toBeNull()
-  expect(await universal.pick(token(), APPLE.ref, menuSender())).toEqual({ ok: true, submitted: true })
+  expect(await universal.pick(token(), APPLE.ref, menuSender())).toEqual({ ok: true, submitted: true, continues: true })
   await autofill.navigated({ tabId: 1, frameId: 0, url: `${TOP}/other`, transitionType: "link" })
   expect(fake.session["session:1"]).toBeUndefined()
 })
@@ -441,7 +448,7 @@ test("cornerPills is cleared on vault lock (closeOffers) and SPA navigation", as
   await settle()
   const tok = token()
   expect(await universal.load(tok, menuSender(), TOP)).not.toBeNull()
-  expect(await universal.pick(tok, APPLE.ref, menuSender())).toEqual({ ok: true, submitted: true })
+  expect(await universal.pick(tok, APPLE.ref, menuSender())).toEqual({ ok: true, submitted: true, continues: true })
 
   // Vault locks -> closeOffers clears cornerPills.
   host.setStatus({ ...host.host.status, state: "locked" } as typeof host.host.status)
@@ -461,7 +468,7 @@ test("cornerPills is cleared on vault lock (closeOffers) and SPA navigation", as
   await settle()
   const tok2 = token()
   expect(await universal.load(tok2, menuSender(), TOP)).not.toBeNull()
-  expect(await universal.pick(tok2, APPLE.ref, menuSender())).toEqual({ ok: true, submitted: true })
+  expect(await universal.pick(tok2, APPLE.ref, menuSender())).toEqual({ ok: true, submitted: true, continues: true })
   await universal.navigated(1, `${TOP}/after-spa`)
   fake.delivered.length = 0
   await autofill.popupFill(1, APPLE.ref)
@@ -486,7 +493,7 @@ test("automatic framed step waits when only part of a multi-role step (idEmpty +
   await autofill.page(frame(), "login", ["email"], 1)
   await settle()
   expect(await universal.load(token(), menuSender(), TOP)).not.toBeNull()
-  expect(await universal.pick(token(), APPLE.ref, menuSender())).toEqual({ ok: true, submitted: true })
+  expect(await universal.pick(token(), APPLE.ref, menuSender())).toEqual({ ok: true, submitted: true, continues: true })
   expect(host.requests.filter((r) => r.type === "fill")).toHaveLength(1)
 
   // Password is still collapsed while username came back empty (idEmpty = true): must NOT consume the step.
@@ -540,7 +547,7 @@ test("a login saved for the same-site top origin qualifies for framed auto-submi
   expect(load).toMatchObject({ kind: "accounts", site: "idmsa.apple.com", universal: true })
   expect(load && "fillsOnly" in load ? load.fillsOnly : undefined).toBeUndefined()
   expect(load && "icons" in load ? load.icons : undefined).toBeUndefined()
-  expect(await universal.pick(token(), topSaved.ref, menuSender())).toEqual({ ok: true, submitted: true })
+  expect(await universal.pick(token(), topSaved.ref, menuSender())).toEqual({ ok: true, submitted: true, continues: true })
   expect(fake.delivered.some((d) => d.message.type === "db:hold")).toBe(true)
   expect(fake.delivered.some((d) => d.message.type === "db:frame-child" && d.message.allowTopLayer === true)).toBe(true)
   expect(fake.delivered.filter((d) => d.message.type === "db:signin-submit")).toHaveLength(1)
@@ -564,5 +571,5 @@ test("a username-only login without a password is still offered for a framed ema
   await settle()
   expect(offers()).toHaveLength(1)
   expect(await universal.load(token(), menuSender(), TOP)).not.toBeNull()
-  expect(await universal.pick(token(), userOnly.ref, menuSender())).toEqual({ ok: true, submitted: true })
+  expect(await universal.pick(token(), userOnly.ref, menuSender())).toEqual({ ok: true, submitted: true, continues: true })
 })

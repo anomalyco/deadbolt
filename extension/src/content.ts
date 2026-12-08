@@ -26,6 +26,7 @@ import { chainActive, initProviderChain } from "./content/provider-chain"
 import { deepActiveElement, eventTarget, openRoots } from "./content/shadow"
 import { settleDue, settleStep, type Settle } from "./content/settled"
 import { noteStop, readyPlan, settledPlan, submitPlan, type SubmitPlan, type SubmitStep } from "./content/signin-submit"
+import { tapEcho } from "./content/sweep"
 import { IDENTIFIER_ROLES, type SurfaceKind, type ToContent } from "./messages"
 import { paymentProvider } from "./payments"
 
@@ -658,6 +659,7 @@ async function sessionSubmit(message: Extract<ToContent, { type: "db:signin-subm
     if (first.form && submittedForm === first.form) {
       sessionSubmitted = formId
       stepSubmitted()
+      tapEcho(first.button)
       return true
     }
     // Esc during the settle, or the step changing, stops it (see settledPlan).
@@ -667,6 +669,7 @@ async function sessionSubmit(message: Extract<ToContent, { type: "db:signin-subm
     captured()
     stepSubmitted()
     if (!after.form || submittedForm !== after.form) after.button.click()
+    tapEcho(after.button)
     return true
   } finally {
     if (sessionSubmitting === message.form) sessionSubmitting = -1
@@ -812,6 +815,7 @@ if (arrive()) {
       captured()
       stepSubmitted()
       if (!form || submittedForm !== form) button.click()
+      tapEcho(button)
     },
     submitControl: () => submitControl,
   })
