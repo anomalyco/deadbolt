@@ -8,7 +8,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 use deadbolt_core::FieldType;
 use keepass::db::{EntryRef, GroupRef, Value};
 use keepass::{Database, DatabaseKey};
@@ -28,15 +28,23 @@ pub fn is_kdbx(path: &Path) -> bool {
         .is_ok_and(|mut file| file.read_exact(&mut magic).is_ok() && magic == SIGNATURE)
 }
 
-/// Opens `path` with `passphrase` (and `key_file`, when the database needs
-/// one besides the password) and maps every group and entry: a group becomes a
-/// tag, and an entry a login.
+/// Opens `path` with `passphrase` (empty when the database has none) and
+/// `key_file`, when the database protects it with one, and maps every group
+/// and entry: a group becomes a tag, and an entry a login.
 pub fn import(
     path: &Path,
     passphrase: &str,
     key_file: Option<&Path>,
 ) -> Result<(Vec<Imported>, ImportReport)> {
-    let mut key = DatabaseKey::new().with_password(passphrase);
+    if passphrase.is_empty() && key_file.is_none() {
+        bail!("the database needs a passphrase or a key file");
+    }
+    // A key file alone is a complete key: `with_password("")` would add an
+    // empty password element and never open the database.
+    let mut key = DatabaseKey::new();
+    if !passphrase.is_empty() {
+        key = key.with_password(passphrase);
+    }
     if let Some(path) = key_file {
         let mut file = std::fs::File::open(path)
             .with_context(|| format!("opening the key file {}", path.display()))?;
@@ -322,6 +330,72 @@ mod tests {
         assert_eq!(report.new.get("login"), Some(&1));
         assert_eq!(items[0].name.as_deref(), Some("Saved"));
         assert_eq!(items[0].fields["password"].value.as_str(), "hunter2");
+    }
+
+    #[test]
+    fn opens_a_keyfile_only_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let key_path = dir.path().join("test.key");
+        std::fs::write(&key_path, [7u8; 32]).unwrap();
+        let path = dir.path().join("test.kdbx");
+        let mut database = database();
+        {
+            let mut root = database.root_mut();
+            let mut entry = root.add_entry();
+            entry.set_unprotected("Title", "Saved");
+            entry.set_protected("Password", "hunter2");
+        }
+        let mut key_file = std::fs::File::open(&key_path).unwrap();
+        database
+            .save(
+                &mut std::fs::File::create(&path).unwrap(),
+                DatabaseKey::new().with_keyfile(&mut key_file).unwrap(),
+            )
+            .unwrap();
+
+        let (items, report) = import(&path, "", Some(&key_path)).unwrap();
+        assert_eq!(report.new.get("login"), Some(&1));
+        assert_eq!(items[0].name.as_deref(), Some("Saved"));
+        assert_eq!(items[0].fields["password"].value.as_str(), "hunter2");
+    }
+
+    #[test]
+    fn opens_a_database_with_a_passphrase_and_a_key_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let key_path = dir.path().join("test.key");
+        std::fs::write(&key_path, [7u8; 32]).unwrap();
+        let path = dir.path().join("test.kdbx");
+        let mut database = database();
+        {
+            let mut root = database.root_mut();
+            let mut entry = root.add_entry();
+            entry.set_unprotected("Title", "Saved");
+            entry.set_protected("Password", "hunter2");
+        }
+        let mut key_file = std::fs::File::open(&key_path).unwrap();
+        database
+            .save(
+                &mut std::fs::File::create(&path).unwrap(),
+                DatabaseKey::new()
+                    .with_password("pw")
+                    .with_keyfile(&mut key_file)
+                    .unwrap(),
+            )
+            .unwrap();
+
+        let (items, report) = import(&path, "pw", Some(&key_path)).unwrap();
+        assert_eq!(report.new.get("login"), Some(&1));
+        assert_eq!(items[0].fields["password"].value.as_str(), "hunter2");
+    }
+
+    #[test]
+    fn an_empty_passphrase_needs_a_key_file() {
+        let error = import(Path::new("missing.kdbx"), "", None).err().unwrap();
+        assert!(
+            error
+                .to_string()
+                .contains("needs a passphrase or a key file")
+        );
     }
 
     #[test]
