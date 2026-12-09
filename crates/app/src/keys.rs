@@ -4,7 +4,7 @@
 //! Deleted, ⌃1–⌃4 the rail's sections, and Esc backs out of each. `SHORTCUTS` is the map the ? sheet and Settings show.
 
 use deadbolt_proto::daemon::FieldInfo;
-use rune::{Key, KeyEvent, Tx};
+use rune::{Chord, ChordKey, ChordMod, Key, KeyEvent, Mods, Tx};
 
 use crate::daemon::Job;
 use crate::model::{App, Screen, Section, VaultPane, is_secret};
@@ -73,12 +73,27 @@ pub fn shown(kind: &str, field: &str) -> bool {
     }
 }
 
+/// Control held as a key of its own, beside ⌘. Only macOS has one: off it
+/// Ctrl is the command key, and Rune sets `cmd` with it (Ctrl+K arrives as
+/// `{ cmd, ctrl }`), so a ⌘ chord that turned Control away would turn away
+/// every Ctrl chord there.
+pub(crate) fn ctrl(mods: Mods) -> bool {
+    mods.ctrl && cfg!(target_os = "macos")
+}
+
+/// ⌃⇥, or ⌃⇧⇥ back: Control and Tab, without ⌘ on macOS, so Ctrl+Tab
+/// elsewhere.
+pub(crate) fn ctrl_tab(ev: &KeyEvent) -> bool {
+    let tab = Chord::new(ChordKey::Tab).with(ChordMod::Ctrl);
+    tab.matches(ev) || tab.with(ChordMod::Shift).matches(ev)
+}
+
 pub(crate) fn plain(ev: &KeyEvent) -> bool {
-    !ev.mods.cmd && !ev.mods.shift && !ev.mods.alt && !ev.mods.ctrl
+    !ev.mods.cmd && !ev.mods.shift && !ev.mods.alt && !ctrl(ev.mods)
 }
 
 pub(crate) fn chord(ev: &KeyEvent, c: char) -> bool {
-    ev.is_command(c) && !ev.mods.shift && !ev.mods.alt && !ev.mods.ctrl
+    ev.is_command(c) && !ev.mods.shift && !ev.mods.alt && !ctrl(ev.mods)
 }
 
 /// J and K, ↑ and ↓: -1, 1 or none.
@@ -205,6 +220,8 @@ impl App {
             self.nav.sheet = true;
             return Some(true);
         }
+        // ⌘1–9, macOS only: elsewhere Ctrl is ⌘ too, and Ctrl+1–4 are the
+        // sections (`section_shortcut`, ⌃1–4 on macOS).
         if let Key::Command(c @ '1'..='9') = ev.key
             && ev.mods.cmd
             && !ev.mods.shift
@@ -226,7 +243,7 @@ impl App {
         if self.nav.field.is_some() {
             return self.field_key(ev, tx);
         }
-        if ev.key == Key::Tab && !ev.mods.cmd && !ev.mods.alt && !ev.mods.ctrl {
+        if ev.key == Key::Tab && !ev.mods.cmd && !ev.mods.alt && !ctrl(ev.mods) {
             if !ev.mods.shift
                 && let Some(first) = self.shown_fields().first()
             {
@@ -269,7 +286,7 @@ impl App {
             if matches!(ev.key, Key::Tab | Key::Escape)
                 && !ev.mods.cmd
                 && !ev.mods.alt
-                && !ev.mods.ctrl
+                && !ctrl(ev.mods)
             {
                 self.leave_fields();
                 return Some(true);
@@ -288,7 +305,7 @@ impl App {
         }
         let field = self.shown_fields()[at].clone();
         match &ev.key {
-            Key::Tab | Key::Escape if !ev.mods.cmd && !ev.mods.alt && !ev.mods.ctrl => {
+            Key::Tab | Key::Escape if !ev.mods.cmd && !ev.mods.alt && !ctrl(ev.mods) => {
                 tx.instant();
                 self.leave_fields();
             }
@@ -297,13 +314,13 @@ impl App {
                     self.toggle_reveal(&field.name);
                 }
             }
-            Key::Enter if !ev.mods.cmd && !ev.mods.ctrl && (ev.mods.shift || ev.mods.alt) => {
+            Key::Enter if !ev.mods.cmd && !ctrl(ev.mods) && (ev.mods.shift || ev.mods.alt) => {
                 return Some(self.list_key(ev, tx));
             }
             Key::Enter if plain(ev) => self.copy_field(&field.name, tx),
             // Typing goes back to the search with what was typed (`vault_key` / `search`).
             Key::Text(t)
-                if !ev.mods.cmd && !ev.mods.alt && !ev.mods.ctrl && !t.trim().is_empty() =>
+                if !ev.mods.cmd && !ev.mods.alt && !ctrl(ev.mods) && !t.trim().is_empty() =>
             {
                 self.nav.field = None;
                 return None;
@@ -320,7 +337,7 @@ impl App {
                         && ev.mods.cmd
                         && !ev.mods.shift
                         && !ev.mods.alt
-                        && !ev.mods.ctrl)
+                        && !ctrl(ev.mods))
                 {
                     self.nav.field = None;
                 }
@@ -382,7 +399,7 @@ impl App {
         if let Key::Text(t) = &ev.key
             && !ev.mods.cmd
             && !ev.mods.alt
-            && !ev.mods.ctrl
+            && !ctrl(ev.mods)
             && !t.trim().is_empty()
             && !self.search.focused
             && !self.editing()
@@ -405,7 +422,7 @@ impl App {
             return true;
         }
         match ev.key {
-            Key::Enter if !ev.mods.cmd && !ev.mods.ctrl => {
+            Key::Enter if !ev.mods.cmd && !ctrl(ev.mods) => {
                 let field = match (ev.mods.shift, ev.mods.alt) {
                     (false, true) => "otp",
                     (true, false) => "username",
@@ -653,11 +670,11 @@ pub(crate) fn section_shortcut(ev: &KeyEvent) -> Option<Section> {
 
 /// ⇧⌘⌫: Recently Deleted.
 pub(crate) fn is_trash_shortcut(ev: &KeyEvent) -> bool {
-    ev.key == Key::Backspace && ev.mods.cmd && ev.mods.shift && !ev.mods.alt && !ev.mods.ctrl
+    ev.key == Key::Backspace && ev.mods.cmd && ev.mods.shift && !ev.mods.alt && !ctrl(ev.mods)
 }
 
 pub(crate) fn is_question(ev: &KeyEvent) -> bool {
-    matches!(&ev.key, Key::Text(t) if t == "?") && !ev.mods.cmd && !ev.mods.alt && !ev.mods.ctrl
+    matches!(&ev.key, Key::Text(t) if t == "?") && !ev.mods.cmd && !ev.mods.alt && !ctrl(ev.mods)
 }
 
 pub(crate) fn is_letter(ev: &KeyEvent, letter: &str) -> bool {

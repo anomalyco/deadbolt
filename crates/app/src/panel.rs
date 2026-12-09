@@ -17,6 +17,7 @@ use std::time::Duration;
 use rune::{AppSpec, Key, KeyEvent, Tx, Waker};
 
 use crate::daemon::{Daemon, Job};
+use crate::keys::ctrl;
 use crate::model::{App, Screen};
 
 /// The window: the card plus room for its shadow.
@@ -416,7 +417,7 @@ impl App {
                 self.dismiss(tx);
                 return true;
             }
-            if ev.is_command('l') && !ev.mods.shift && !ev.mods.alt && !ev.mods.ctrl {
+            if ev.is_command('l') && !ev.mods.shift && !ev.mods.alt && !ctrl(ev.mods) {
                 self.lock();
                 return true;
             }

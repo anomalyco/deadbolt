@@ -65,7 +65,7 @@ pub(super) fn rotate_actions(s: &App, k: &Kit, f: &Form) -> El {
             .control_size(ControlSize::Small)
             .disabled(f.saving)
             .help("Copy current password")
-            .shortcut("⇧⌘C")
+            .shortcut(crate::view::keycap::shortcut("⇧⌘C"))
             .on_press_tx(|s: &mut App, tx| {
                 s.copy_base_password(tx);
             })
@@ -79,7 +79,7 @@ pub(super) fn rotate_actions(s: &App, k: &Kit, f: &Form) -> El {
                 .control_size(ControlSize::Small)
                 .disabled(f.saving)
                 .help(site_label)
-                .shortcut("⌘O")
+                .shortcut(crate::view::keycap::shortcut("⌘O"))
                 .on_press_tx(|s: &mut App, tx| s.open_form_site(tx))
                 .build(k)
                 .key("open-site"),

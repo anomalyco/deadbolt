@@ -122,16 +122,19 @@ fn vault_keys_work_with_nothing_focused() {
     assert!(!rt.state.search.focused, "nothing took focus");
 
     // Modified chords (⌃L, ⇧⌘L) don't fire ⌘L, and ⌘↑ in the search doesn't move the list.
+    // ⌃L is macOS's alone: elsewhere Ctrl is the command key, and Ctrl+L locks.
     let (daemon, jobs, _) = deadbolt_app::daemon::Daemon::scripted();
     rt.state.daemon = daemon;
-    press(
-        &mut rt,
-        Key::Command('l'),
-        Mods {
-            ctrl: true,
-            ..Mods::default()
-        },
-    );
+    if cfg!(target_os = "macos") {
+        press(
+            &mut rt,
+            Key::Command('l'),
+            Mods {
+                ctrl: true,
+                ..Mods::default()
+            },
+        );
+    }
     press(
         &mut rt,
         Key::Command('l'),

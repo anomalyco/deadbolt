@@ -13,6 +13,7 @@ use deadbolt_proto::daemon::{ErrorCode, ImportReport, Tally, noun};
 use rune::{FileDialogOptions, Key, KeyEvent, Tx};
 
 use crate::daemon::{ImportFailure, Imported, Job};
+use crate::keys::ctrl;
 use crate::model::{App, Screen, VaultPane};
 use crate::onboarding::sentence;
 use crate::view::{Notice, Severity};
@@ -407,7 +408,7 @@ impl App {
 
 /// ⇧⌘I, Import Passwords…'s key.
 pub fn is_shortcut(ev: &KeyEvent) -> bool {
-    ev.is_command('i') && ev.mods.shift && !ev.mods.alt && !ev.mods.ctrl
+    ev.is_command('i') && ev.mods.shift && !ev.mods.alt && !ctrl(ev.mods)
 }
 
 /// Whether the window takes this file from a drag.
