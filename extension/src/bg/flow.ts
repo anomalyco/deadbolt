@@ -56,6 +56,8 @@ export interface AuthFlow {
    * inline menu) or the toolbar popup's Fill. Never by a page's own event.
    */
   automatic?: boolean
+  /** Started by `deadbolt browser-fill` (bg/agent.ts). */
+  agent?: boolean
   /** Submit calls made by this automatic flow, carried across its steps. */
   automaticSubmits?: number
   /** When a password step of this automatic flow was last submitted (by it or the user): a code step may be submitted only soon after. */
@@ -77,7 +79,7 @@ export interface AuthFlow {
 }
 
 /** What a first step's fill needs of the flow it starts. */
-export type FlowStart = Pick<AuthFlow, "ref" | "origin" | "frameId" | "filled" | "startedAt" | "automatic" | "automaticSubmits">
+export type FlowStart = Pick<AuthFlow, "ref" | "origin" | "frameId" | "filled" | "startedAt" | "automatic" | "agent" | "automaticSubmits">
 
 /**
  * Where a flow stands, by what it waits for: identifier, an automatic entry
@@ -134,7 +136,7 @@ export function transition(flow: AuthFlow | FlowStart | undefined, event: FlowEv
       const startedAt = same?.startedAt ?? now
       const until = startedAt + SESSION_TTL_MS + (event.navigates ? SESSION_GRACE_MS : 0)
       // Only the same login's flow carries its automatic submits (and pinned frame) on; another login's fill starts as a fill.
-      const auto = same?.automatic ? { automatic: true, automaticSubmits: same.automaticSubmits ?? 0, ...(same.frameId ? { frameId: same.frameId } : {}) } : {}
+      const auto = same?.automatic ? { automatic: true, ...(same.agent ? { agent: true } : {}), automaticSubmits: same.automaticSubmits ?? 0, ...(same.frameId ? { frameId: same.frameId } : {}) } : {}
       return { ref: account.ref, site: event.site, origin: same?.origin ?? event.target.origin, documentId: event.target.documentId, filledAt: now, filled, startedAt, until, ...auto }
     }
     case "tick":

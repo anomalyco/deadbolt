@@ -11,7 +11,7 @@ threat model.
   `bun run gen:proto` generates `extension/src/gen/proto.ts`; CI fails on drift.
 - **Browser protocol version:** `BROWSER_PROTOCOL_VERSION = 5`
   (`crates/proto/src/lib.rs`), returned as `"protocol": 5` in `hello`.
-- **Daemon control protocol version:** `DAEMON_PROTOCOL_VERSION = 42`
+- **Daemon control protocol version:** `DAEMON_PROTOCOL_VERSION = 43`
   (`crates/proto/src/lib.rs`), spoken between `deadbolt browser-host` and
   `deadbolt daemon` over `daemon.sock`.
 
@@ -65,7 +65,7 @@ daemon.
   "status": "ready", "touchIdReady": false,
   "capabilities": ["list", "fill", "check", "save", "generate", "passkeys",
     "learn", "learn-files", "forms", "save-form", "unlock-prompt",
-    "open-app", "site-recipe", "card-copy"] }
+    "open-app", "site-recipe", "card-copy", "agent-login"] }
 ```
 
 - `status`: `"ready"` | `"locked"` | `"not-set-up"` | `"unavailable"` (with
@@ -280,6 +280,10 @@ values) on `login`'s `autofill-recipe` field.
   goes, never while it watches one. Once no request or passkey ceremony is
   under way it stops reading; a request is under way from when it is read
   until its answer has been written, so none is dropped.
+- `login` (pushed, no `id`): `{ "type": "login", "login": { "step": "preflight" | "go" | "cancel", … } }`
+  forwarded from `browser-watch` once `hello` has named an enrolled profile,
+  paired with `login-report` requests (`{ "id": …, "type": "login-report", "request": "<32 hex>", "report": … }` -> `{ "id": …, "type": "login-report" }`);
+  see [`docs/browser-fill.md`](browser-fill.md).
 - `error`: `{ "id": …, "type": "error", "code": …, "message": "…" }` where
   `code` is one of `locked`, `not_found`, `domain_mismatch`, `bad_request`,
   `rate_limited`, `weak`, `wrong_passphrase`, `cancelled`, `exists`,

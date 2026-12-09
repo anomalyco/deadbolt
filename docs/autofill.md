@@ -3,8 +3,10 @@
 Deadbolt fills and saves logins, passkeys, identities, and payment cards in
 Chromium browsers (`extension/`) via `deadbolt browser-host` and on macOS via
 `DeadboltAutoFill.appex` (`crates/app/autofill/`). For the native messaging wire
-schema (`BROWSER_PROTOCOL_VERSION = 5`, `DAEMON_PROTOCOL_VERSION = 42`), see
-[`docs/autofill-protocol.md`](autofill-protocol.md).
+schema (`BROWSER_PROTOCOL_VERSION = 5`, `DAEMON_PROTOCOL_VERSION = 43`), see
+[`docs/autofill-protocol.md`](autofill-protocol.md); for agent-triggered blind
+browser sign-in (`deadbolt browser-fill`), see
+[`docs/browser-fill.md`](browser-fill.md).
 
 ```text
 web page ─ content script ─ extension ══ native messaging ══ deadbolt browser-host ── daemon

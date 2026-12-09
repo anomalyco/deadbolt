@@ -298,7 +298,7 @@ export type ToContent =
    * daemon once the page has it. `notice`: a sign-in session's step filled
    * without a pick shows a pill on the field, with this token for its frame.
    */
-  | { type: "db:fill"; values: FillValues; form: number; approval: string; generated?: string; intoPassword?: true; notice?: string; automatic?: true }
+  | { type: "db:fill"; values: FillValues; form: number; approval: string; generated?: string; intoPassword?: true; notice?: string; automatic?: true; agent?: true; account?: string }
   /** The daemon kept the generated password filled under this id: a submit names it by id from now on. */
   | { type: "db:generated"; generated: string }
   /**
@@ -317,7 +317,7 @@ export type ToContent =
    * `shell`: the submit hasn't failed and this is the document that made
    * it, so a single-page app's signed-in shell may count (see pageFacts).
    */
-  | { type: "db:probe"; username?: string; shell?: true }
+  | { type: "db:probe"; username?: string; shell?: true; agent?: true }
   /**
    * Point at the site's own "Sign in with <provider>" button, if one shows;
    * answers whether it found one. The user clicks it, never Deadbolt.
@@ -419,6 +419,22 @@ export interface PageFacts {
   signOut: boolean
   /** The URL looks like a sign-in step (see LOGIN_URL). */
   loginish: boolean
+}
+
+/** `db:probe` with `agent: true`: value-free second-factor and safety flags for `bg/agent.ts`. */
+export interface AgentFacts extends PageFacts {
+  /** `document.hidden` in the top document. */
+  hidden: boolean
+  /** A visible one-time code input (`role === "otp"`) shows on the page. */
+  code: boolean
+  /** That code input's prompt describes SMS, email, call or push delivery (`deliveredCode`). */
+  delivered: boolean
+  /** The page asks for an app-push / mobile notification approval rather than SMS/email code entry. */
+  appPush: boolean
+  /** The page asks for a passkey or security-key second factor. */
+  passkey: boolean
+  /** The page or form scope matches `NOT_SIGN_IN` (payment, transfer, delete, disable 2FA, re-authenticate). */
+  notSignIn: boolean
 }
 
 /** A rectangle in a frame's viewport, in CSS pixels. */

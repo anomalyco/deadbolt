@@ -3,7 +3,9 @@
 import { signInEnabled } from "../../auth-state"
 import type { FillAck, FormsAck, SurfaceMode, ToContent } from "../../messages"
 import { approvals } from "../approvals"
+import { deliveredCode } from "../chooser"
 import type { FormControl } from "../detect"
+import { accountChip, formNotSignIn } from "../signin-submit"
 import { fillable, fillFields, visibleBox } from "../fill"
 import { fillCheck, fillForm, offScreen, takeApproved, type FormsState } from "../formfill"
 import { fitsPattern, rememberGenerated } from "../generate"
@@ -73,6 +75,15 @@ export async function applyFill(h: FillHost, message: Extract<ToContent, { type:
   // Only the fields approved for this fill, never one that became fillable since.
   const targets = approvals.take(String(message.approval), message.form, state.targets())
   if (!targets?.length) return { filled: [] }
+  if (message.automatic && message.agent) {
+    if (formNotSignIn(targets)) return { filled: [] }
+    const scope = targets[0].el.form ?? targets[0].el.closest("dialog, [role=dialog], main, [role=main]") ?? document.body
+    if (targets.some((t) => t.role === "otp") && deliveredCode(targets, scope, accountChip(message.account ?? message.values.username))) {
+      const safe = targets.filter((t) => t.role !== "otp")
+      if (!safe.length) return { filled: [] }
+      targets.splice(0, targets.length, ...safe)
+    }
+  }
   // Nothing is written while the surface is still folding over the form:
   // only the settled pill, where this script put it, isn't taken for a cover
   // (see ownPill). Each write checks again.

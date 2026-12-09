@@ -3,7 +3,7 @@
 // crates/proto into ./gen/proto.ts (`bun run gen:proto`); this file adds the
 // TypeScript-only helpers and checks what the host sends.
 
-import type { Account, Body, Capability, CardField, Change, CheckStatus, ErrorCode, FormCard, FormField, FormIdentity, HostStatus, IdentityField, Passkey, SignIn } from "./gen/proto"
+import type { Account, Body, BrowserLogin, Capability, CardField, Change, CheckStatus, ErrorCode, FormCard, FormField, FormIdentity, HostStatus, IdentityField, Passkey, SignIn } from "./gen/proto"
 import { CAPABILITIES, CARD_FIELDS, IDENTITY_FIELDS } from "./gen/proto"
 
 export * from "./gen/proto"
@@ -11,8 +11,8 @@ export * from "./gen/proto"
 /** A submitted password: as typed, or the one `generate` made, by its id (the daemon holds it). */
 export type PasswordValue = { password: string; generated?: never } | { generated: string; password?: never }
 
-/** What the host answers a request with: everything it sends but a pushed `changed`. */
-export type Reply = Exclude<Body, { type: "changed" }>
+/** What the host answers a request with: everything it sends but a pushed `changed` or `login`. */
+export type Reply = Exclude<Body, { type: "changed" } | { type: "login" }>
 /** The reply of one type. */
 export type ReplyOf<T extends Reply["type"]> = Extract<Reply, { type: T }>
 export type HelloReply = ReplyOf<"hello">
@@ -36,6 +36,7 @@ export type UnlockPromptReply = ReplyOf<"unlock-prompt">
 export type OpenAppReply = ReplyOf<"open-app">
 export type SaveRecipeReply = ReplyOf<"save-recipe">
 export type NoteUsedReply = ReplyOf<"note-used">
+export type LoginReportReply = ReplyOf<"login-report">
 export type ErrorReply = ReplyOf<"error">
 
 /** What a request of each type is answered with, besides an error. */
@@ -65,6 +66,7 @@ export interface ReplyFor {
   "open-app": OpenAppReply
   "save-recipe": SaveRecipeReply
   "note-used": NoteUsedReply
+  "login-report": LoginReportReply
 }
 
 /** The reply type each request expects. */
@@ -94,12 +96,14 @@ export const REPLY_TYPE: { [K in keyof ReplyFor]: ReplyFor[K]["type"] } = {
   "open-app": "open-app",
   "save-recipe": "save-recipe",
   "note-used": "note-used",
+  "login-report": "login-report",
 }
 
 export type HostMessage =
   | { kind: "reply"; id: number | null; reply: Reply }
   /** `touchIdReady`: on `locked`, Touch ID can unlock it now. */
   | { kind: "changed"; change: Change; touchIdReady?: true }
+  | { kind: "login"; login: BrowserLogin }
 
 /** A check for a member of a generated union. Each set must name every member, so a new one in crates/proto fails the typecheck until it's listed here. */
 const memberOf =
@@ -220,6 +224,42 @@ function signInOf(v: unknown): { signIn?: SignIn } {
   return { signIn: { provider, ...(account ? { account } : {}) } }
 }
 
+const LOGIN_REQUEST = /^[0-9a-f]{32}$/
+
+function cleanOrigin(v: unknown): string | null {
+  const s = str(v, 512)
+  if (!s) return null
+  try {
+    const u = new URL(s)
+    return (u.protocol === "https:" || u.protocol === "http:") && u.origin === s ? s : null
+  } catch {
+    return null
+  }
+}
+
+function parseBrowserLogin(raw: unknown): BrowserLogin | null {
+  if (!isObject(raw) || typeof raw.step !== "string" || typeof raw.request !== "string" || !LOGIN_REQUEST.test(raw.request)) return null
+  switch (raw.step) {
+    case "preflight": {
+      const origin = cleanOrigin(raw.origin)
+      return origin && typeof raw.conn === "number" && Number.isSafeInteger(raw.conn) && raw.conn >= 1
+        ? { step: "preflight", request: raw.request, origin, conn: raw.conn }
+        : null
+    }
+    case "go": {
+      const origin = cleanOrigin(raw.origin)
+      const document = str(raw.document, 256)
+      return origin && document && isRef(raw.login) && typeof raw.tab === "number" && Number.isSafeInteger(raw.tab)
+        ? { step: "go", request: raw.request, origin, login: raw.login, tab: raw.tab, document }
+        : null
+    }
+    case "cancel":
+      return { step: "cancel", request: raw.request }
+    default:
+      return null
+  }
+}
+
 /**
  * Checks a message from the host and keeps only the documented fields. The
  * host is trusted, but a malformed message should fail here, not deep in the
@@ -229,6 +269,10 @@ export function parseHostMessage(raw: unknown): HostMessage | null {
   if (!isObject(raw) || typeof raw.type !== "string") return null
   if (raw.type === "changed") {
     return isChange(raw.change) ? { kind: "changed", change: raw.change, ...(raw.touchIdReady === true ? { touchIdReady: true as const } : {}) } : null
+  }
+  if (raw.type === "login") {
+    const login = parseBrowserLogin(raw.login)
+    return login ? { kind: "login", login } : null
   }
   const id = typeof raw.id === "number" ? raw.id : raw.id === null ? null : undefined
   if (id === undefined) return null
@@ -330,6 +374,8 @@ export function parseReply(raw: Record<string, unknown>): Reply | null {
       return { type: "save-recipe" }
     case "note-used":
       return { type: "note-used" }
+    case "login-report":
+      return { type: "login-report" }
     case "error": {
       return { type: "error", code: isCode(raw.code) ? raw.code : "failed", message: str(raw.message, 1000) ?? "" }
     }
