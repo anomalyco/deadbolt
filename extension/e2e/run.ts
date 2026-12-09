@@ -5187,9 +5187,13 @@ async function passkeys() {
     await p.close().catch(() => {})
   }
   try {
+    // Connected before any passkey page loads, as a profile that was
+    // connected all along: a page loaded while it wasn't parks its autofill
+    // sign-in, which connecting then retries (see bg/passkeys.ts later).
+    await page.goto(site)
+    if (!(await connectBrowser(run, store, site))) return
     await page.goto(`${site}/passkey`)
     await formFound(page)
-    if (!(await connectBrowser(run, store, site))) return
 
     // Registration, asked in the guarded in-page surface and signed by the daemon.
     const reg = await generateRegistrationOptions({
