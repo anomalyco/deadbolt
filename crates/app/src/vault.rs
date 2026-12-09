@@ -189,7 +189,7 @@ pub(crate) fn scrim(k: &Kit) -> rune::Color {
 fn rail(s: &App, k: &Kit, inset: f32) -> El {
     let on = s.pane.section();
     // The pane's own title bar row is `TITLEBAR` tall; the rail rises into it.
-    let top = if inset > 0.0 { 38.0 } else { 17.0 };
+    let top = if inset > 0.0 { 35.0 } else { 17.0 };
     col()
         .key("rail")
         .w_full()

@@ -196,41 +196,115 @@ pub(crate) async fn report(
     Done::Reported
 }
 
-/// "2m ago · Ghostty › zsh › deadbolt · item-get GitHub (password)": an
-/// entry in one line, as assistive technology reads its row.
+/// "2m · Ghostty › zsh › deadbolt · Read · GitHub": an entry in one line,
+/// as assistive technology reads its row.
 fn line(entry: &ActivityEntry, now: u64) -> String {
-    let (ago, what) = parts(entry, now);
-    format!("{ago} · {} · {what}", entry.caller.label)
+    let item = item(entry);
+    let mut line = format!(
+        "{} · {} · {}",
+        when(entry.time, now),
+        entry.caller.label,
+        action(entry)
+    );
+    if !item.is_empty() {
+        line.push_str(" · ");
+        line.push_str(&item);
+    }
+    line
 }
 
-/// How long ago an entry was, and what was asked for.
-fn parts(entry: &ActivityEntry, now: u64) -> (String, String) {
-    let age = now.saturating_sub(entry.time);
-    let ago = match age {
-        0..60 => "now".to_string(),
-        60..3600 => format!("{}m ago", age / 60),
-        3600..86400 => format!("{}h ago", age / 3600),
-        _ => format!("{}d ago", age / 86400),
-    };
-    let mut what = entry.command.clone();
-    let items: Vec<&str> = entry.items.iter().map(|i| i.title.as_str()).collect();
-    if !items.is_empty() {
-        what.push(' ');
-        what.push_str(&items.join(", "));
+/// How long ago, short: "now", "2m", "3h", "yesterday", "5d".
+fn when(time: u64, now: u64) -> String {
+    match now.saturating_sub(time) {
+        0..60 => "now".into(),
+        age @ 60..3600 => format!("{}m", age / 60),
+        age @ 3600..86400 => format!("{}h", age / 3600),
+        86400..172800 => "yesterday".into(),
+        age => format!("{}d", age / 86400),
     }
-    if !entry.fields.is_empty() {
-        what.push_str(&format!(" ({})", entry.fields.join(", ")));
-    }
+}
+
+/// What happened, in plain words: a refusal says so whatever was asked.
+fn action(entry: &ActivityEntry) -> String {
     match entry.outcome {
+        Outcome::Refused => return "Refused".into(),
+        Outcome::Locked => return "Locked out".into(),
+        Outcome::Failed => return "Failed".into(),
         Outcome::Allowed => {}
-        Outcome::Locked => what.push_str(", locked"),
-        Outcome::Refused => what.push_str(", refused"),
-        Outcome::Failed => what.push_str(", failed"),
+    }
+    let words = match entry.command.as_str() {
+        "copy" => "Copied",
+        "reveal" => "Revealed",
+        "item-get" | "resolve-read" => "Read",
+        "item-code" => "Code",
+        "item-list" | "passkey-list" | "site-logins" | "tag-list" => "Listed",
+        "item-new" => "Added",
+        "item-set" | "item-unset" => "Changed",
+        "item-remove" => "Deleted",
+        "item-restore" => "Restored",
+        "autofill" | "autofill-fill" | "browser-fill" | "site-fill" | "form-fill" => "Autofilled",
+        "autofill-passkey-get" | "passkey-get" => "Signed in",
+        "autofill-passkey-create" | "passkey-create" => "Saved passkey",
+        "site-save" => "Saved",
+        "generate" | "site-generate" | "ssh-generate" => "Generated",
+        "resolve-run" => "Ran with",
+        "resolve-inject" => "Injected",
+        "ask" | "ask-decide" => "Approved",
+        "ask-auto" => "Auto-approved",
+        "import" => "Imported",
+        "send-create" => "Sent",
+        "send-revoke" => "Revoked",
+        "device-remove" | "device-remove-stolen" => "Removed device",
+        "pair" | "qr-pair" | "join" => "Paired",
+        "unlock" | "unlock-biometric" => "Unlocked",
+        "lock" => "Locked",
+        "settings-set" | "breach-checks-set" | "touch-id-set" => "Changed settings",
+        "more-past-limit" | "more-while-locked" | "more-past-budget" => "More",
+        other => return plain(other),
+    };
+    words.into()
+}
+
+/// A command the words above don't know, as words: "vault-rename" is
+/// "Vault rename".
+fn plain(command: &str) -> String {
+    let mut words = command.replace('-', " ");
+    if let Some(first) = words.get(..1) {
+        let upper = first.to_uppercase();
+        words.replace_range(..1, &upper);
+    }
+    words
+}
+
+/// The items named, with the field only when it isn't what the action is
+/// for (a login's password, a code's code), and how many more were folded in.
+fn item(entry: &ActivityEntry) -> String {
+    let mut item = entry
+        .items
+        .iter()
+        .map(|i| i.title.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let obvious = |f: &str| f == "password" || (f == "otp" && entry.command == "item-code");
+    let fields: Vec<&str> = entry
+        .fields
+        .iter()
+        .map(String::as_str)
+        .filter(|f| !obvious(f))
+        .collect();
+    if !fields.is_empty() {
+        if !item.is_empty() {
+            item.push_str(" · ");
+        }
+        item.push_str(&fields.join(", "));
     }
     if entry.more > 0 {
-        what.push_str(&format!(", {} more", entry.more));
+        if !item.is_empty() {
+            item.push(' ');
+        }
+        item.push_str(&format!("+{}", entry.more));
     }
-    (ago, what)
+    item
 }
 
 #[expect(
@@ -284,48 +358,69 @@ pub fn page(s: &App, k: &Kit) -> El {
     )
 }
 
-/// An entry: what was asked for over who asked, and how long ago.
+/// The columns' widths: when, who, and what; the item takes the rest.
+const WHEN_W: f32 = 64.0;
+const APP_W: f32 = 176.0;
+const ACTION_W: f32 = 104.0;
+/// A row: one line.
+const ROW_H: f32 = 32.0;
+
+/// An entry as a table row: when, the app, what it did, and to which item.
 fn entry_row(k: &Kit, entry: &ActivityEntry, now: u64) -> El {
-    let (ago, what) = parts(entry, now);
+    let allowed = entry.outcome == Outcome::Allowed;
+    let cell = |key: &str, words: String, ink| {
+        text(words)
+            .key(key.to_owned())
+            .font(k.ty.text_small)
+            .color(ink)
+            .truncate()
+    };
     row()
         .key(format!("activity-{}", entry.id))
         .role("group")
         .label(line(entry, now))
         .w_full()
-        .py(9.0)
+        .h(ROW_H)
         .gap(12.0)
         .center_y()
         .child(
-            col()
-                .key("words")
-                .w(120.0)
-                .min_w(120.0)
-                .grow(1.0)
-                .gap(2.0)
-                .a11y_hidden()
-                .child(
-                    text(what)
-                        .key("what")
-                        .font(k.ty.ui)
-                        .color(k.c.text_base)
-                        .wrap()
-                        .w_full(),
-                )
-                .child(
-                    text(entry.caller.label.clone())
-                        .key("who")
-                        .font(crate::view::theme::FACT)
-                        .color(k.c.text_faint)
-                        .wrap()
-                        .w_full(),
-                ),
+            cell("when", when(entry.time, now), k.c.text_faint)
+                .font(crate::view::tnum(k.ty.text_small))
+                .w(WHEN_W)
+                .a11y_hidden(),
         )
         .child(
-            text(ago)
-                .key("when")
-                .font(crate::view::tnum(k.ty.small))
-                .color(k.c.text_faint)
+            cell("app", entry.caller.label.clone(), k.c.text_muted)
+                .w(APP_W)
                 .a11y_hidden(),
+        )
+        .child(
+            cell(
+                "action",
+                action(entry),
+                if allowed {
+                    k.c.text_base
+                } else {
+                    k.c.text_faint
+                },
+            )
+            .w(ACTION_W)
+            .a11y_hidden(),
+        )
+        .child(
+            cell(
+                "item",
+                item(entry),
+                if allowed {
+                    k.c.text_strong
+                } else {
+                    k.c.text_muted
+                },
+            )
+            .grow(1.0)
+            .shrink()
+            .min_w(0.0)
+            .a11y_hidden(),
         )
 }
 
@@ -336,7 +431,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_line_says_who_did_what_to_which_field() {
+    fn a_line_says_when_who_did_what_to_which_item() {
         let entry = ActivityEntry {
             id: 3,
             time: 1_000,
@@ -354,8 +449,28 @@ mod tests {
         };
         assert_eq!(
             line(&entry, 1_120),
-            "2m ago · Ghostty › zsh › deadbolt · item-get GitHub (password)"
+            "2m · Ghostty › zsh › deadbolt · Read · GitHub"
         );
+        let username = ActivityEntry {
+            command: "copy".into(),
+            fields: vec!["username".into()],
+            outcome: Outcome::Allowed,
+            ..entry.clone()
+        };
+        assert_eq!(
+            line(&username, 1_000 + 30 * 3600),
+            "yesterday · Ghostty › zsh › deadbolt · Copied · GitHub · username"
+        );
+        let refused = ActivityEntry {
+            outcome: Outcome::Refused,
+            ..entry.clone()
+        };
+        assert_eq!(action(&refused), "Refused");
+        let unknown = ActivityEntry {
+            command: "vault-rename".into(),
+            ..entry.clone()
+        };
+        assert_eq!(action(&unknown), "Vault rename");
         let folded = ActivityEntry {
             command: "more-past-limit".into(),
             items: Vec::new(),
@@ -365,7 +480,7 @@ mod tests {
         };
         assert_eq!(
             line(&folded, 1_120),
-            "2m ago · Ghostty › zsh › deadbolt · more-past-limit, 25 more"
+            "2m · Ghostty › zsh › deadbolt · More · +25"
         );
     }
 
