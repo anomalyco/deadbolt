@@ -124,9 +124,28 @@ pub fn run(argv: Vec<String>) {
                 quick = quick.menu_item(item);
             }
         }
-        let windows = panel::window::Windows::new(main.handle(), quick.handle());
+        // On Linux the panel is an overlay of the main window's App, and the
+        // shortcut registers there (`panel::window::overlay_host`).
+        let overlay = panel::window::overlay_host(live).then(|| {
+            main.overlay(
+                panel::window::overlay(),
+                panel_app(live, true, reduced_motion),
+            )
+        });
+        let windows = match &overlay {
+            Some(panel) => panel::window::Windows::with_overlay(main.handle(), panel.clone()),
+            None => panel::window::Windows::new(main.handle(), quick.handle()),
+        };
+        if let Some(panel) = &overlay {
+            let windows = windows.clone();
+            panel.update(move |s, _| s.windows = Some(windows));
+        }
         let main_windows = windows.clone();
-        let quick_handle = quick.handle();
+        let quick_handle = if overlay.is_some() {
+            main.handle()
+        } else {
+            quick.handle()
+        };
         main = main
             .init(move || {
                 let mut app = if live {
@@ -183,23 +202,10 @@ pub fn run(argv: Vec<String>) {
         let panel_windows = windows.clone();
         let mut quick = quick
             .init(move || {
-                let mut app = if live {
-                    App::panel(Daemon::spawn(
-                        Paths::get(),
-                        daemon::launch(),
-                        daemon::Window::Panel,
-                    ))
-                } else {
-                    App::panel(Daemon::offline())
-                };
+                let mut app = panel_app(live, wired, reduced_motion);
                 if wired {
                     app.windows = Some(panel_windows);
-                    app.window_focused = false;
-                    if let Some(panel) = &mut app.panel {
-                        panel.phase = panel::Phase::Hidden;
-                    }
                 }
-                app.reduced_motion = reduced_motion;
                 app
             })
             .on_focus(|s, focused, tx| s.panel_focus(focused, tx))
@@ -213,14 +219,36 @@ pub fn run(argv: Vec<String>) {
         } else if ask_host {
             main = main.windowless();
         }
-        let specs = vec![
-            rune::WindowSpec::from_app("main", main),
-            panel::window::spec(quick),
-        ];
+        let mut specs = vec![rune::WindowSpec::from_app("main", main)];
+        if overlay.is_none() {
+            specs.push(panel::window::spec(quick));
+        }
         launch.ok();
         launch.end();
         specs
     });
+}
+
+/// The panel's `App`, hidden until summoned when `wired` (its `windows` set
+/// by the caller).
+fn panel_app(live: bool, wired: bool, reduced_motion: bool) -> App {
+    let mut app = if live {
+        App::panel(Daemon::spawn(
+            Paths::get(),
+            daemon::launch(),
+            daemon::Window::Panel,
+        ))
+    } else {
+        App::panel(Daemon::offline())
+    };
+    if wired {
+        app.window_focused = false;
+        if let Some(panel) = &mut app.panel {
+            panel.phase = panel::Phase::Hidden;
+        }
+    }
+    app.reduced_motion = reduced_motion;
+    app
 }
 
 /// True for a plain windowed run: no headless output, no scene, no script.

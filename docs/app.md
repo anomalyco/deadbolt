@@ -186,6 +186,12 @@ of the pointer's display.
 - **Programmatic approvals (`panel/ask.rs`):** Also renders `deadbolt ask`
   confirmation cards (such as brokered command requests, above an inline unlock
   prompt when locked).
+- **Linux:** a launcher panel is an ordinary window there, so the panel is a
+  full-display Rune overlay instead (`window::overlay`: layer-shell on
+  Wayland, override-redirect on X11) with the card in the same place over a
+  clear backdrop. Covering the display keeps focus-follows-mouse from taking
+  its keys; a click on the backdrop closes the search panel, and an approval
+  card lets clicks through to the windows behind it.
 - **`--panel` flag:** Starts hidden without a Dock icon for background shortcut
   use and headless panel tests; opening the main window restores the Dock icon
   and macOS app menu. Off macOS, where native menus are `Unsupported`, the main
