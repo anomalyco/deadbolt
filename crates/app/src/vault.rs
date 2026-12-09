@@ -36,7 +36,7 @@ const ROW_H: f32 = 46.0;
 const ROW_GAP: f32 = 2.0;
 const ROWS_PAD: f32 = 6.0;
 /// A section's row in the rail.
-const SECTION_H: f32 = 30.0;
+const SECTION_H: f32 = 32.0;
 /// The sidebar's title bar row, over the rail: the card's inset and the
 /// toolbar band.
 const TITLEBAR: f32 = 8.0 + rune_kit::shell::TOOLBAR_HEIGHT;
@@ -184,18 +184,17 @@ pub(crate) fn scrim(k: &Kit) -> rune::Color {
     k.dark_a(if k.dark { 0.5 } else { 0.16 })
 }
 
-/// The rail: the sections, its first row level with the toolbar's search,
-/// or just under the traffic lights where there are some (`inset`).
+/// The rail: the sections, as far under the traffic lights as Hex's
+/// (`inset`), or level with the toolbar's search without them.
 fn rail(s: &App, k: &Kit, inset: f32) -> El {
     let on = s.pane.section();
     // The pane's own title bar row is `TITLEBAR` tall; the rail rises into it.
-    let top = if inset > 0.0 { 35.0 } else { 17.0 };
+    let top = if inset > 0.0 { 52.0 } else { 17.0 };
     col()
         .key("rail")
         .w_full()
-        .px(10.0)
+        .px(12.0)
         .mt(top - TITLEBAR)
-        .gap(2.0)
         .children(Section::ALL.map(|section| section_row(k, section, on == section)))
 }
 
@@ -225,13 +224,13 @@ fn section_row(k: &Kit, section: Section, on: bool) -> El {
         .focus_selected(on)
         .w_full()
         .h(SECTION_H)
-        .px(8.0)
-        .gap(9.0)
+        .px(12.0)
+        .gap(8.0)
         .center_y()
-        .radius(7.0)
+        .radius(6.0)
         .continuous_corners()
         .fill(if on { k.c.pressed } else { Color::TRANSPARENT })
-        .child(icon(section_icon(section), 16.0).key("icon").color(if on {
+        .child(icon(section_icon(section), 14.0).key("icon").color(if on {
             k.c.icon_base
         } else {
             k.c.icon_muted
