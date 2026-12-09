@@ -34,6 +34,15 @@ fn staged(s: &mut App, copy: fn(&mut App, &mut Tx)) {
     }
 }
 
+/// Both of the vault's nudges at once: ⇧⌘Space is taken, and there's no
+/// `deadbolt` command yet.
+fn nudges(s: &mut App) {
+    vault(s);
+    s.installer = Some(install::Installer::fixture());
+    s.hotkey = shortcut::Hotkey::new(Some(shortcut::default()), vec![shortcut::default()]);
+    s.start_shortcut(false);
+}
+
 fn failed(s: &mut App) {
     s.screen = Screen::Failed("connecting to the daemon: Connection refused (os error 61)".into());
 }
@@ -474,6 +483,13 @@ pub(crate) const SCENES: &[Scene] = &[
         vault(s);
         s.hotkey = shortcut::Hotkey::new(Some(shortcut::default()), vec![shortcut::default()]);
         s.start_shortcut(false);
+    }),
+    ("nudges", nudges),
+    // ⌘N under both nudges: they wait while the form is open.
+    ("new-login-nudges", |s| {
+        nudges(s);
+        s.new_item();
+        s.close_types();
     }),
     // ⇧⌘Space was taken at launch: Settings says so and offers to try again.
     ("settings-unavailable", |s| {

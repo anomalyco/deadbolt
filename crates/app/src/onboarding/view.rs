@@ -8,8 +8,8 @@
 //! fades (Rune's runtime).
 
 use rune::{
-    Color, Cursor, El, Icon, ScrollSpec, Shadow, TextEdit, TextStyle, Transition, Tx, col, el,
-    icon, row, text,
+    Color, Cursor, Edge, El, Icon, ScrollSpec, Shadow, Spring, TextEdit, TextStyle, Transition, Tx,
+    col, el, icon, row, text,
 };
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, TextInput};
 
@@ -18,6 +18,8 @@ use crate::model::App;
 use crate::view::{Paged, banner, reveal_button};
 
 pub(crate) const PANEL_W: f32 = 400.0;
+/// A nudge's width: `rune_kit::Toast`'s.
+const TOAST_W: f32 = 320.0;
 
 pub static CHEVRON_LEFT: Icon = Icon {
     name: "deadbolt-chevron-left",
@@ -106,7 +108,9 @@ pub(crate) fn bar(k: &Kit, label: &str, glyph: &'static Icon, press: fn(&mut App
         .key("back")
 }
 
-/// A floating vault notice with a primary action and "Not now" (`install`, `shortcut`).
+/// A vault nudge with a primary action and "Not now" (`install`, `shortcut`):
+/// a toast's card (`rune_kit::Toast`'s width, surface and entrance from the
+/// bottom), for the window's corner (`vault::page::nudges`).
 pub(crate) fn offer_card(
     k: &Kit,
     key: &str,
@@ -115,42 +119,54 @@ pub(crate) fn offer_card(
     (action_key, action_label, on_action): (&str, &str, fn(&mut App, &mut Tx)),
     on_dismiss: fn(&mut App),
 ) -> El {
-    let card = crate::view::status_pill(k, key, col().gap(10.0));
-    card.child(
-        col()
-            .key("text")
-            .w_full()
-            .gap(2.0)
-            .child(
-                text(head.into())
-                    .font(k.ty.ui_medium)
-                    .color(k.c.text_strong)
-                    .wrap()
-                    .w_full(),
-            )
-            .child(muted(k, body_key, body)),
-    )
-    .child(
-        row()
-            .key("actions")
-            .gap(8.0)
-            .child(
-                Button::new(action_label)
-                    .variant(ButtonVariant::Neutral)
-                    .control_size(ControlSize::Large)
-                    .on_press_tx(on_action)
-                    .build(k)
-                    .key(action_key),
-            )
-            .child(
-                Button::new("Not now")
-                    .variant(ButtonVariant::Ghost)
-                    .control_size(ControlSize::Large)
-                    .on_press(on_dismiss)
-                    .build(k)
-                    .key("dismiss"),
-            ),
-    )
+    let card = col()
+        .key(key)
+        .role("status")
+        .w(TOAST_W)
+        .padding(12.0)
+        .gap(12.0)
+        .radius(8.0)
+        .fill(k.c.layer_01)
+        // A press on the card stays on it, not on the page under it.
+        .on_press(|_: &mut App| {});
+    k.elevate(card, &k.elevation.floating)
+        .transition(Transition::move_edge(Edge::Bottom))
+        .motion(Spring::new(0.28, 0.0))
+        .child(
+            col()
+                .key("text")
+                .w_full()
+                .gap(2.0)
+                .child(
+                    text(head.into())
+                        .font(k.ty.ui_medium)
+                        .color(k.c.text_strong)
+                        .wrap()
+                        .w_full(),
+                )
+                .child(muted(k, body_key, body)),
+        )
+        .child(
+            row()
+                .key("actions")
+                .gap(8.0)
+                .child(
+                    Button::new(action_label)
+                        .variant(ButtonVariant::Neutral)
+                        .control_size(ControlSize::Regular)
+                        .on_press_tx(on_action)
+                        .build(k)
+                        .key(action_key),
+                )
+                .child(
+                    Button::new("Not now")
+                        .variant(ButtonVariant::Ghost)
+                        .control_size(ControlSize::Regular)
+                        .on_press(on_dismiss)
+                        .build(k)
+                        .key("dismiss"),
+                ),
+        )
 }
 
 // -------------------------------------------------------------------------------------------

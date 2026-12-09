@@ -18,6 +18,7 @@ mod autofill;
 mod budget;
 mod close;
 mod codes;
+mod compact;
 mod daemon;
 mod edit;
 mod health;
