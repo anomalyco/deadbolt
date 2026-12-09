@@ -1305,12 +1305,15 @@ fn leaves_a_daemon_of_a_newer_protocol_running() {
         "a newer Deadbolt daemon is running",
         BIN,
         &format!("pid {pid}"),
-        "deadbolt debug daemon stop",
+        "Update this copy of Deadbolt",
+        "reopen Deadbolt.app",
     ] {
         assert!(error.contains(part), "{error}");
     }
+    assert!(!error.contains("debug daemon stop"), "{error}");
     assert_eq!(a.daemon_pid().unwrap(), pid);
-    // The way out it names works.
+    // Still stoppable by hand, though the error no longer names stopping it:
+    // that advice would lock the vaults of the newer daemon's clients.
     assert_eq!(a.run(&["debug", "daemon", "stop"]), "stopped\n");
     a.run(&["debug", "whoami"]);
     assert_ne!(a.daemon_pid().unwrap(), pid);

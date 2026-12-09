@@ -211,7 +211,7 @@ without fighting:
 | --- | --- |
 | Matches `DAEMON_PROTOCOL_VERSION` | Reuses the running daemon regardless of which install started it |
 | Older | Stops it cleanly, then starts this client's `deadbolt` binary |
-| Newer | Refuses without stopping it and advises updating this client or running `deadbolt debug daemon stop` |
+| Newer | Refuses without stopping it and advises updating or reopening this client |
 
 Once unlocked, if no `deadbolt` CLI is on `PATH` (or a bundle symlink broke
 after moving the app), a quiet card in the vault offers **Install…** /

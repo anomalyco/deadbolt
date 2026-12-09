@@ -15,6 +15,27 @@ use super::{AbortOnDrop, Daemon, ErrorCode, IO_TIMEOUT, fail, macos_autofill};
 use crate::client::{DaemonError, protocol};
 use crate::protocol::{Answer, Command, Event, Message, Reply, Request};
 
+/// What a request in another protocol is told. `ours` is this daemon's and
+/// `theirs` the caller's; which is older decides what has to move. An older
+/// daemon is stopped and started again, which is what `deadbolt debug daemon
+/// stop` is for. An older client is the one that has to update or restart
+/// instead — a `deadbolt mcp` or an app left running across `deadbolt
+/// update` — and stopping the daemon only strands it while it locks the
+/// vaults the newer daemon serves.
+fn protocol_mismatch(ours: u32, theirs: u32) -> String {
+    debug_assert_ne!(ours, theirs);
+    if theirs < ours {
+        // The browser host cuts a detail at 200 characters
+        // (`browser/host/protocol.rs`), so this stays short enough to keep
+        // its point.
+        format!(
+            "the daemon speaks protocol {ours}, not {theirs}: update or restart this client — for `deadbolt mcp`, restart the MCP server; for Deadbolt.app, reopen it"
+        )
+    } else {
+        format!("the daemon speaks protocol {ours}, not {theirs}; run `deadbolt debug daemon stop`")
+    }
+}
+
 /// Limit each line before buffering it, preserving buffered answers for the next read.
 pub(super) async fn request_line(
     read: &mut (impl AsyncBufRead + Unpin),
@@ -183,11 +204,7 @@ impl Daemon {
             {
                 Err(fail(
                     ErrorCode::Version,
-                    format!(
-                        "the daemon speaks protocol {}, not {}; run `deadbolt debug daemon stop`",
-                        protocol(),
-                        request.v
-                    ),
+                    protocol_mismatch(protocol(), request.v),
                 ))
             }
             Ok(Request {
@@ -300,5 +317,39 @@ impl Daemon {
             self.shutdown.notify_one();
         }
         sent
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The daemon is newer than the caller, as right after `deadbolt update`
+    /// leaves a `deadbolt mcp` running: the client is what has to restart,
+    /// and telling the person to stop the daemon strands that client while it
+    /// locks the vaults the newer daemon serves.
+    #[test]
+    fn a_client_older_than_the_daemon_is_told_to_restart_itself() {
+        let message = protocol_mismatch(protocol(), protocol() - 1);
+        assert!(
+            message.contains(&format!("protocol {}, not {}", protocol(), protocol() - 1)),
+            "{message}"
+        );
+        assert!(message.contains("restart the MCP server"), "{message}");
+        assert!(!message.contains("debug daemon stop"), "{message}");
+        // The browser host cuts its detail at 200 characters.
+        assert!(message.chars().count() <= 200, "{message}");
+    }
+
+    /// The daemon is older than the caller: it is the daemon that restarts.
+    #[test]
+    fn a_daemon_older_than_the_client_is_told_to_stop() {
+        let message = protocol_mismatch(protocol(), protocol() + 1);
+        assert!(
+            message.contains(&format!("protocol {}, not {}", protocol(), protocol() + 1)),
+            "{message}"
+        );
+        assert!(message.contains("deadbolt debug daemon stop"), "{message}");
+        assert!(!message.contains("restart"), "{message}");
     }
 }

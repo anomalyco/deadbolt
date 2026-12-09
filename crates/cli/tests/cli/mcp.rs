@@ -316,3 +316,48 @@ fn mcp_tools_show_metadata_and_never_a_value() {
     }
     assert_eq!(a.state(), "locked");
 }
+
+/// Right after `deadbolt update`: the `deadbolt mcp` still running is the
+/// older binary and the daemon it asks is the newer one. The daemon's own
+/// refusal has to send the person back to restart that client; stopping the
+/// daemon would lock the vaults and leave the old process just as old.
+#[test]
+fn a_daemon_of_a_newer_protocol_sends_the_client_back_to_itself() {
+    let a = Device::new();
+    // A daemon newer than this copy, left running as one an update would
+    // leave, then `deadbolt mcp` from this older copy.
+    let newer = a.output(a.cmd(&["debug", "whoami"]).env(
+        "DEADBOLT_TEST_PROTOCOL",
+        (deadbolt_proto::daemon::PROTOCOL_VERSION + 1).to_string(),
+    ));
+    assert!(!newer.status.success());
+    assert!(a.daemon_pid().is_some(), "the newer daemon is left running");
+
+    let (stdout, stderr, replies) = mcp(
+        &a,
+        &[
+            request(
+                1,
+                "initialize",
+                json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}}),
+            ),
+            json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+            request(
+                2,
+                "tools/call",
+                json!({"name": "deadbolt_list_items", "arguments": {}}),
+            ),
+        ],
+    );
+    assert_no_values("a newer daemon's refusal", &format!("{stdout}{stderr}"));
+    let reply = replies
+        .iter()
+        .find(|reply| reply["id"] == 2)
+        .unwrap_or_else(|| panic!("no reply to the tool call: {stdout}{stderr}"));
+    assert_eq!(reply["result"]["isError"], true, "{reply}");
+    let message = reply["result"]["structuredContent"]["message"]
+        .as_str()
+        .unwrap();
+    assert!(message.contains("restart the MCP server"), "{message}");
+    assert!(!message.contains("debug daemon stop"), "{message}");
+}
