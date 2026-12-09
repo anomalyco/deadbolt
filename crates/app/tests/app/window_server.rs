@@ -25,6 +25,9 @@ use deadbolt_app::panel::probe;
 /// What the probe printed (`probe::Report`).
 struct Report {
     has_shadow: bool,
+    level: i64,
+    floating_panel: bool,
+    hides_on_deactivate: bool,
     unframed: (u64, u64),
     framed: (u64, u64),
     perimeter_alpha: u64,
@@ -65,6 +68,11 @@ fn capture(scene: &str, png: &Path) -> Report {
     let json: serde_json::Value = serde_json::from_str(line).expect("the report is JSON");
     Report {
         has_shadow: json["has_shadow"].as_bool().expect("has_shadow"),
+        level: json["level"].as_i64().expect("level"),
+        floating_panel: json["floating_panel"].as_bool().expect("floating_panel"),
+        hides_on_deactivate: json["hides_on_deactivate"]
+            .as_bool()
+            .expect("hides_on_deactivate"),
         unframed: pair(&json["unframed"]),
         framed: pair(&json["framed"]),
         perimeter_alpha: json["perimeter_alpha"].as_u64().expect("perimeter_alpha"),
@@ -87,6 +95,16 @@ fn macos_draws_nothing_around_the_card() {
     assert!(
         !report.has_shadow,
         "the panel's window keeps macOS's shadow"
+    );
+    assert_eq!(
+        report.level,
+        deadbolt_app::panel::window::MACOS_FLOATING_LEVEL as i64,
+        "the panel floats above normal windows"
+    );
+    assert!(report.floating_panel, "the panel is a floating NSPanel");
+    assert!(
+        !report.hides_on_deactivate,
+        "the panel stays visible when Deadbolt is inactive"
     );
     assert_eq!(
         report.framed, report.unframed,

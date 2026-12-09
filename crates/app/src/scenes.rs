@@ -708,6 +708,18 @@ pub(crate) const PANEL_SCENES: &[Scene] = &[
         s.select(None);
     }),
     ("failed", failed),
+    // An agent asks to fill a saved login in the browser without getting the password.
+    ("ask-browser-fill", |s| {
+        panel_vault(s);
+        s.search.focused = false;
+        s.ask = Some(Ask::fixture_browser_fill());
+    }),
+    // A browser profile asks to connect to Deadbolt for the first time.
+    ("ask-browser-enroll", |s| {
+        panel_vault(s);
+        s.search.focused = false;
+        s.ask = Some(Ask::fixture_browser_enroll());
+    }),
     // An agent asks to run one command with the OpenAI key brokered.
     ("ask-broker", |s| {
         panel_vault(s);

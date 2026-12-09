@@ -1,22 +1,68 @@
-use deadbolt_proto::daemon::{AskDecision, UnlockMethod, sanitize_untrusted_text};
-use rune::{Anim, Cursor, El, Shadow, col, icon, row, spacer, text};
-use rune_kit::{Badge, Button, ButtonVariant, ControlSize, Kit};
+//! Single-surface floating approval card (`browser-fill`, `browser-enroll`, and
+//! `deadbolt ask` secret brokering): semantic glyph per request family, flat
+//! hairline sections, deduplicated verified facts on a label column sized to
+//! the labels the card shows, unverified caller claims in one tinted well that
+//! shares the facts' value spine, a thin countdown meter, and a footer whose
+//! default action is as crisp in dark mode as in light.
 
-use super::super::item::{field_row, group_card};
-use super::super::view::bar;
-use super::Ask;
+use deadbolt_proto::daemon::{AskDecision, UnlockMethod, sanitize_untrusted_text};
+use rune::{Anim, Color, Cursor, El, Shadow, TextStyle, col, el, icon, row, spacer, text};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
+
+use super::super::view::ASK_RADIUS;
+use super::{Ask, AskKind};
 use crate::model::{App, Screen};
-use crate::view::theme::{API, PANEL_ITEM_TITLE};
-use crate::view::tnum;
-use crate::view::{passphrase_field, unlock_error};
+use crate::onboarding::view::DEVICES;
+use crate::view::theme::{BROWSER, GLOBE, KEYHOLE, LOGIN, crisp_contrast};
+use crate::view::{keycap, passphrase_field, scroll_col, tnum, unlock_error};
 
 const INSET: f32 = 18.0;
+/// The body's top and bottom padding (the header's too), and the gap between
+/// its sections (candidates, facts, the unverified well, the note). A
+/// three-candidate cross-device card must still fit the body's scroll height
+/// without scrolling (`ask_cards_never_scroll_at_their_standard_size`).
+const BODY_PY: f32 = 12.0;
+const SECTION_GAP: f32 = 12.0;
+/// A fact row's height and the gap between rows: one 24 pt pitch in every block.
+const ROW_H: f32 = 20.0;
+const ROW_GAP: f32 = 4.0;
+/// Between a fact's label column and its value.
+const LABEL_GAP: f32 = 14.0;
+/// The unverified well's side padding (its labels sit this far in, so the
+/// column grows by it and values keep one spine) and its corners, which the
+/// candidate list shares.
+const WELL_PAD: f32 = 10.0;
+const WELL_RADIUS: f32 = 9.0;
+/// A candidate row, and the list's padding around its rows.
+const CAND_H: f32 = 26.0;
+const CAND_PAD: f32 = 3.0;
+
+fn headline_style(dark: bool) -> TextStyle {
+    TextStyle::new(15.0, if dark { 560.0 } else { 600.0 })
+        .lh(20.0)
+        .tracking(-0.15)
+}
+
+const SECTION_EYEBROW: TextStyle = TextStyle::new(11.0, 500.0).lh(14.0).tracking(0.02);
 
 /// The card's header and body for the Ask, if one shows.
 pub(in crate::panel) fn card(s: &App, k: &Kit) -> Option<(El, El)> {
     let ask = s.shown_ask()?;
     let waiting = s.screen == Screen::Locked;
-    let glyph = if waiting { k.glyph.lock } else { &API };
+    let kind = ask.kind();
+
+    let glyph = if waiting {
+        k.glyph.lock
+    } else if ask.remote {
+        &DEVICES
+    } else {
+        match kind {
+            AskKind::BrowserSignIn => &GLOBE,
+            AskKind::BrowserConnect => &BROWSER,
+            AskKind::Confirm => &KEYHOLE,
+            AskKind::Broker => &LOGIN,
+        }
+    };
 
     let tile = row()
         .key("ask-tile")
@@ -24,10 +70,22 @@ pub(in crate::panel) fn card(s: &App, k: &Kit) -> Option<(El, El)> {
         .center()
         .radius(9.0)
         .continuous_corners()
-        .fill(k.c.layer_02)
+        .fill(if k.dark {
+            k.c.layer_02
+        } else {
+            k.dark_a(0.045)
+        })
+        .box_shadow(Shadow {
+            spread: 0.5,
+            color: k.c.border_weak,
+            inset: true,
+            ..Shadow::default()
+        })
         .child(icon(glyph, 17.0).color(k.c.icon_base));
 
-    // A remote headline is verified metadata only: device, vault and host.
+    let title_str = ask.title(waiting);
+    // Remote headlines show verified scope metadata (`Vault · host`); local
+    // cards name the kernel-observed caller once without repeating the title.
     let subtitle = if ask.remote {
         let host = ask.destination_host();
         let active_vault = ask.active_vault();
@@ -39,38 +97,41 @@ pub(in crate::panel) fn card(s: &App, k: &Kit) -> Option<(El, El)> {
         row().key("caller-line").child(
             text(scope_meta)
                 .key("remote-meta")
-                .font(k.ty.small_medium)
-                .color(k.c.text_base)
+                .font(k.ty.text_xsmall_medium)
+                .color(k.c.text_muted)
                 .truncate_fade(),
         )
     } else {
-        row()
+        let (caller_base, caller_unverified) = ask.caller_parts();
+        let mut line = row()
             .key("caller-line")
-            .gap(4.0)
+            .gap(5.0)
             .center_y()
-            .child(text("Requested by").font(k.ty.small).color(k.c.text_muted))
             .child(
-                text(ask.caller.clone())
-                    .key("caller")
-                    .font(k.ty.small_medium)
-                    .color(k.c.text_base)
-                    .truncate_fade(),
+                text("Requested by")
+                    .font(k.ty.text_xsmall)
+                    .color(k.c.text_muted),
             )
+            .child(
+                text(caller_base.to_owned())
+                    .key("caller")
+                    .font(k.ty.text_xsmall_medium)
+                    .color(k.c.text_base)
+                    .shrink()
+                    .min_w(0.0)
+                    .truncate_fade(),
+            );
+        if caller_unverified {
+            line = line.child(quiet_chip(k, "unverified".into()));
+        }
+        line
     };
 
-    let badge_label = if ask.remote {
-        "Cross-device"
-    } else if ask.confirm.is_some() {
-        "Approval"
-    } else {
-        "Local broker"
-    };
-
-    let head = row()
+    let mut head = row()
         .key(if waiting { "ask-locked" } else { "ask" })
         .w_full()
         .px(INSET)
-        .py(12.0)
+        .py(BODY_PY)
         .gap(12.0)
         .center_y()
         .child(tile)
@@ -82,109 +143,292 @@ pub(in crate::panel) fn card(s: &App, k: &Kit) -> Option<(El, El)> {
                 .shrink()
                 .min_w(0.0)
                 .child(
-                    text(ask.title(waiting))
+                    text(title_str)
                         .key("title")
-                        .font(PANEL_ITEM_TITLE)
+                        .font(headline_style(k.dark))
                         .color(k.c.text_strong)
-                        .truncate_fade(),
+                        .wrap(),
                 )
                 .child(subtitle),
-        )
-        .child(Badge::new(badge_label).build(k).key("place"));
+        );
 
-    let scope_rows = scope_lines(k, ask, waiting);
+    // Only cross-device requests carry a tag, in the same chip as the card's
+    // other tags; local cards avoid redundant "Approval" / "Local broker" labels.
+    if ask.remote {
+        head = head.child(quiet_chip(k, "Cross-device".into()));
+    }
+
     let body = if waiting {
-        let mut locked_body = col()
-            .key("ask-locked-body")
-            .w_full()
-            .px(INSET)
-            .py(12.0)
-            .gap(10.0)
-            .child(group_card(k, "what", scope_rows))
-            .child(caller_supplied(k, ask));
-        if !s.quick_unlock_ready() || !s.passphrase.text.is_empty() {
-            locked_body = locked_body.child(passphrase_field(s, k));
-        }
-        locked_body.children(unlock_error(s, k))
+        locked_body(s, k, ask)
+    } else if ask.confirm.is_some() {
+        confirm_body(k, ask)
     } else {
-        let mut unlocked_body = col().key("ask-body").w_full().px(INSET).py(12.0).gap(9.0);
-        if !ask.candidates.is_empty() {
-            unlocked_body = unlocked_body.child(candidate_picker(s, k, ask));
-        }
-        unlocked_body = unlocked_body.child(group_card(k, "what", scope_rows));
-        // A card that brokers nothing says only what the daemon wrote, and
-        // a purpose when the caller gave one.
-        if ask.confirm.is_none() || !ask.purpose.is_empty() {
-            unlocked_body = unlocked_body.child(caller_supplied(k, ask));
-        }
-        if let Some(err) = &ask.error {
-            unlocked_body = unlocked_body.child(
-                row().key("ask-error").w_full().px(2.0).child(
-                    text(err.clone())
-                        .font(k.ty.small)
-                        .color(k.c.danger.fg)
-                        .shrink()
-                        .min_w(0.0)
-                        .wrap(),
-                ),
-            );
-        } else {
-            let note_copy = if ask.remote {
-                "Touch ID confirms this approval — key stays in Deadbolt's broker on your other device."
-            } else if let Some(confirm) = &ask.confirm {
-                confirm.note.as_str()
-            } else {
-                "Key stays in Deadbolt — process only gets a localhost placeholder."
-            };
-            unlocked_body = unlocked_body.child(
-                row()
-                    .key("note-row")
-                    .w_full()
-                    .px(2.0)
-                    .gap(6.0)
-                    .center_y()
-                    .child(icon(k.glyph.lock, 12.0).color(k.c.icon_faint))
-                    .child(
-                        text(note_copy)
-                            .key("note")
-                            .font(k.ty.small)
-                            .color(k.c.text_muted)
-                            .shrink()
-                            .min_w(0.0)
-                            .wrap(),
-                    ),
-            );
-        }
-        unlocked_body
+        broker_body(s, k, ask)
     };
     Some((head, body))
 }
 
+fn hairline(k: &Kit, key: &str) -> El {
+    el().key(key).w_full().h(0.5).fill(k.c.border_weak)
+}
+
+/// One label/value row before layout, so the card can size its label column
+/// to the labels it shows.
+struct Fact {
+    label: &'static str,
+    value: El,
+    /// A value that can wrap (an origin, a credential list, a purpose) hangs
+    /// from the label's line instead of centring on it.
+    top: bool,
+}
+
+impl Fact {
+    fn new(label: &'static str, value: El) -> Fact {
+        Fact {
+            label,
+            value,
+            top: false,
+        }
+    }
+
+    fn hanging(label: &'static str, value: El) -> Fact {
+        Fact {
+            label,
+            value,
+            top: true,
+        }
+    }
+}
+
+/// The label column: as wide as the widest label shown, unverified ones plus
+/// the well's padding, so a lone `Login` sits beside its value while a
+/// `Destination` and a `Command` still share one value spine.
+fn label_column(k: &Kit, verified: &[Fact], claims: &[Fact]) -> f32 {
+    let w = |f: &Fact| rune::text::measure(f.label, &[], k.ty.text_xsmall, None).0;
+    let verified = verified.iter().map(w).fold(0.0, f32::max);
+    let claims = claims.iter().map(|f| w(f) + WELL_PAD).fold(0.0, f32::max);
+    verified.max(claims).ceil()
+}
+
+/// A flat fact row: muted label on the column, value from the shared spine.
+fn fact_row(k: &Kit, fact: Fact, label_w: f32) -> El {
+    let name = text(fact.label)
+        .key("name")
+        .font(k.ty.text_xsmall)
+        .color(k.c.text_muted)
+        .w(label_w)
+        .truncate()
+        .min_w(label_w);
+    let r = row()
+        .key(format!("fact-{}", fact.label))
+        .w_full()
+        .min_h(ROW_H)
+        .gap(LABEL_GAP);
+    let r = if fact.top {
+        r.items_start().child(name.pt(1.0))
+    } else {
+        r.center_y().child(name)
+    };
+    r.child(fact.value.key("value").grow(1.0).shrink().min_w(0.0))
+}
+
+/// The verified facts, one per row, or nothing when there are none.
+fn facts_block(k: &Kit, facts: Vec<Fact>, label_w: f32) -> Option<El> {
+    (!facts.is_empty()).then(|| {
+        col()
+            .key("what")
+            .w_full()
+            .gap(ROW_GAP)
+            .children(facts.into_iter().map(|f| fact_row(k, f, label_w)))
+    })
+}
+
+/// The one fill every unverified block sits on: no rail, no border, so it
+/// reads as apart from the verified facts without a second outline.
+fn well_fill(k: &Kit) -> Color {
+    k.c.text_base.alpha(if k.dark { 0.045 } else { 0.03 })
+}
+
+fn confirm_facts(k: &Kit, ask: &Ask) -> Vec<Fact> {
+    let mut facts = Vec::new();
+    if let Some(login) = ask.browser_login_label() {
+        facts.push(Fact::new(
+            "Login",
+            text(login)
+                .font(k.ty.text_small_medium)
+                .color(k.c.text_strong)
+                .truncate_fade(),
+        ));
+    }
+    if ask.needs_origin_row() {
+        let insecure = ask.is_insecure_http();
+        let origin_text = text(ask.display_origin())
+            .font(k.ty.mono)
+            .color(if insecure {
+                k.c.warning.fg
+            } else {
+                k.c.text_strong
+            })
+            .wrap();
+        let val = if insecure {
+            col()
+                .gap(4.0)
+                .items_start()
+                .child(origin_text)
+                .child(warning_chip(k, "HTTP · not encrypted"))
+        } else {
+            origin_text
+        };
+        facts.push(Fact::hanging("Origin", val));
+    }
+    facts
+}
+
+/// Body for yes/no confirmation cards (`browser-fill`, `browser-enroll`).
+fn confirm_body(k: &Kit, ask: &Ask) -> El {
+    let facts = confirm_facts(k, ask);
+    let label_w = label_column(k, &facts, &[]);
+    let mut sections: Vec<El> = facts_block(k, facts, label_w).into_iter().collect();
+    if !ask.purpose.is_empty() {
+        sections.push(purpose_quote(k, &ask.purpose));
+    }
+    if let Some(err) = &ask.error {
+        sections.push(error_line(k, err));
+    } else if let Some(confirm) = &ask.confirm
+        && !confirm.note.is_empty()
+    {
+        sections.push(note_line(k, &confirm.note, true));
+    }
+    col()
+        .key("ask-body")
+        .w_full()
+        .px(INSET)
+        .py(BODY_PY)
+        .gap(SECTION_GAP)
+        .children(sections)
+}
+
+/// An unverified caller purpose on a `confirm` card: the curly-quoted words
+/// and an `unverified` tag on the well's fill.
+fn purpose_quote(k: &Kit, purpose: &str) -> El {
+    row()
+        .key("caller-supplied")
+        .w_full()
+        .px(WELL_PAD)
+        .py(8.0)
+        .gap(10.0)
+        .radius(WELL_RADIUS)
+        .continuous_corners()
+        .fill(well_fill(k))
+        .items_start()
+        .child(
+            text(format!("“{purpose}”"))
+                .key("purpose-quote")
+                .font(k.ty.text_small)
+                .color(k.c.text_base)
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .wrap(),
+        )
+        .child(quiet_chip(k, "unverified".into()).mt(1.0))
+}
+
+/// Body for `deadbolt ask` secret broker cards (local and cross-device).
+fn broker_body(s: &App, k: &Kit, ask: &Ask) -> El {
+    let scope = scope_facts(k, ask, false);
+    let claims = claim_facts(k, ask);
+    let label_w = label_column(k, &scope, &claims);
+
+    let mut body = col()
+        .key("ask-body")
+        .w_full()
+        .px(INSET)
+        .py(BODY_PY)
+        .gap(SECTION_GAP);
+    if !ask.candidates.is_empty() {
+        body = body.child(candidate_picker(s, k, ask));
+    }
+    body = body
+        .children(facts_block(k, scope, label_w))
+        .children(claims_well(k, claims, label_w));
+
+    if let Some(err) = &ask.error {
+        body.child(error_line(k, err))
+    } else {
+        let note_copy = if ask.remote {
+            "Touch ID required · secret stays in Deadbolt on your other device."
+        } else {
+            "Brokered locally · caller never sees the secret."
+        };
+        body.child(note_line(k, note_copy, false))
+    }
+}
+
+/// Body while Deadbolt is locked and an approval waits on unlock.
+fn locked_body(s: &App, k: &Kit, ask: &Ask) -> El {
+    let mut body = col()
+        .key("ask-locked-body")
+        .w_full()
+        .px(INSET)
+        .py(BODY_PY)
+        .gap(SECTION_GAP);
+
+    if ask.confirm.is_some() {
+        let facts = confirm_facts(k, ask);
+        let label_w = label_column(k, &facts, &[]);
+        body = body.children(facts_block(k, facts, label_w));
+        if !ask.purpose.is_empty() {
+            body = body.child(purpose_quote(k, &ask.purpose));
+        }
+    } else {
+        let scope = scope_facts(k, ask, true);
+        let claims = claim_facts(k, ask);
+        let label_w = label_column(k, &scope, &claims);
+        body = body
+            .children(facts_block(k, scope, label_w))
+            .children(claims_well(k, claims, label_w));
+    }
+
+    if !s.quick_unlock_ready() || !s.passphrase.text.is_empty() {
+        body = body
+            .child(hairline(k, "rule-unlock"))
+            .child(passphrase_field(s, k));
+        if !s.window_focused {
+            body = body.child(
+                text("Click card to enter passphrase")
+                    .key("unfocused-unlock-hint")
+                    .font(k.ty.small)
+                    .color(k.c.text_faint),
+            );
+        }
+    }
+    body.children(unlock_error(s, k))
+}
+
 fn candidate_picker(s: &App, k: &Kit, ask: &Ask) -> El {
     let inert = s.panel_inert() || ask.deciding.is_some();
-    let total = ask.candidates.len();
     let rows: Vec<El> = ask
         .candidates
         .iter()
         .enumerate()
         .map(|(idx, cand)| {
             let active = idx == ask.selected;
-            let r_top = if idx == 0 { 9.0 } else { 0.0 };
-            let r_bot = if idx + 1 == total { 9.0 } else { 0.0 };
-            let dot = row()
-                .size(14.0, 14.0)
-                .center()
-                .radius(7.0)
-                .fill(if active {
-                    k.c.text_accent
-                } else {
-                    k.c.layer_03
+            let dot = if active {
+                row()
+                    .size(14.0, 14.0)
+                    .center()
+                    .radius(7.0)
+                    .fill(k.c.text_accent)
+                    .child(row().size(5.0, 5.0).radius(2.5).fill(k.c.bg_base))
+            } else {
+                row().size(14.0, 14.0).radius(7.0).box_shadow(Shadow {
+                    spread: 1.0,
+                    color: k.c.border_base,
+                    inset: true,
+                    ..Shadow::default()
                 })
-                .child(row().size(5.0, 5.0).radius(2.5).fill(if active {
-                    k.c.bg_base
-                } else {
-                    k.c.layer_03
-                }));
+            };
             let field = sanitize_untrusted_text(&cand.target.field, 64);
             let meta = if cand.vault_name.is_empty() {
                 field
@@ -193,31 +437,28 @@ fn candidate_picker(s: &App, k: &Kit, ask: &Ask) -> El {
             } else {
                 format!("{} · {field}", cand.vault_name)
             };
+            let active_fill = k.c.text_base.alpha(if k.dark { 0.08 } else { 0.055 });
             let mut r = row()
                 .key(format!("cand-{idx}"))
                 .w_full()
-                .min_h(30.0)
-                .px(12.0)
+                .h(CAND_H)
+                .px(10.0)
                 .gap(9.0)
                 .center_y()
-                .corners([r_top, r_top, r_bot, r_bot])
+                .radius(WELL_RADIUS - CAND_PAD)
                 .continuous_corners()
                 .focusable(false)
                 .preserve_focus_on_press(true)
                 .fill(if active {
-                    if k.dark {
-                        k.c.layer_02
-                    } else {
-                        k.dark_a(0.045)
-                    }
+                    active_fill
                 } else {
-                    k.c.bg_base.alpha(0.0)
+                    Color::TRANSPARENT
                 })
                 .child(dot)
                 .child(
                     text(cand.title.clone())
                         .font(if active {
-                            k.ty.small_medium
+                            k.ty.text_small_medium
                         } else {
                             k.ty.text_small
                         })
@@ -243,57 +484,44 @@ fn candidate_picker(s: &App, k: &Kit, ask: &Ask) -> El {
             r
         })
         .collect();
-    group_card(k, "candidates", rows)
-}
 
-/// Visually isolated box for untrusted caller-supplied strings (`command`,
-/// `purpose`) so they never blend into trusted metadata.
-fn untrusted_box(k: &Kit, content: String, mono: bool) -> El {
-    row()
-        .px(7.0)
-        .py(3.0)
-        .radius(5.0)
+    let list = col().w_full().padding(CAND_PAD).gap(1.0).children(rows);
+    let inner = if ask.candidates.len() > 3 {
+        // Exactly three rows show; the rest scroll.
+        scroll_col("ask-cand-scroll")
+            .w_full()
+            .max_h(CAND_H * 3.0 + 2.0 + CAND_PAD * 2.0)
+            .child(list)
+    } else {
+        list
+    };
+
+    col()
+        .key("candidates")
+        .w_full()
+        .radius(WELL_RADIUS)
         .continuous_corners()
-        .fill(if k.dark {
-            k.c.layer_01
-        } else {
-            k.dark_a(0.035)
-        })
+        .fill(k.c.text_base.alpha(if k.dark { 0.025 } else { 0.02 }))
         .box_shadow(Shadow {
-            spread: 1.0,
-            color: if k.dark {
-                k.c.border_weak
-            } else {
-                k.dark_a(0.07)
-            },
+            spread: 0.5,
+            color: k.c.border_weak,
             inset: true,
             ..Shadow::default()
         })
-        .child(
-            text(content)
-                .font(if mono { k.ty.mono } else { k.ty.text_small })
-                .color(if mono {
-                    k.c.text_strong
-                } else {
-                    k.c.text_muted
-                })
-                .shrink()
-                .min_w(0.0)
-                .truncate_fade(),
-        )
+        .child(inner)
 }
 
-fn scope_lines(k: &Kit, ask: &Ask, waiting: bool) -> Vec<El> {
-    let mut rows = Vec::new();
+fn scope_facts(k: &Kit, ask: &Ask, waiting: bool) -> Vec<Fact> {
+    let mut facts = Vec::new();
     // Render every resolved `(title, field)` entry when authorizing multiple
     // exact items, or the single credential row on remote exact asks (whose
     // headline shows `"Approve from <device>"`).
     if !waiting && ask.candidates.is_empty() {
         if ask.items.len() > 1 {
-            let list = crate::view::scroll_col("ask-cred-list")
+            let list = scroll_col("ask-cred-list")
                 .w_full()
-                .max_h(132.0)
-                .gap(4.0)
+                .max_h(88.0)
+                .gap(ROW_GAP)
                 .children(ask.items.iter().enumerate().map(|(idx, item)| {
                     row()
                         .key(format!("cred-{idx}"))
@@ -302,20 +530,15 @@ fn scope_lines(k: &Kit, ask: &Ask, waiting: bool) -> Vec<El> {
                         .center_y()
                         .child(
                             text(item.title.clone())
-                                .font(k.ty.small_medium)
+                                .font(k.ty.text_small_medium)
                                 .color(k.c.text_strong)
                                 .shrink()
                                 .min_w(0.0)
                                 .truncate_fade(),
                         )
-                        .child(pill_badge(k, item.field.clone()))
+                        .child(quiet_chip(k, item.field.clone()))
                 }));
-            rows.push(field_row(
-                k,
-                "fact-Credentials",
-                "Credentials",
-                col().py(6.0).w_full().child(list),
-            ));
+            facts.push(Fact::hanging("Credentials", col().child(list)));
         } else if ask.remote {
             let (title_text, field_text) = match ask.items.first() {
                 Some(item) => (item.title.clone(), Some(item.field.clone())),
@@ -323,54 +546,58 @@ fn scope_lines(k: &Kit, ask: &Ask, waiting: bool) -> Vec<El> {
             };
             let mut cred_val = row().gap(8.0).center_y().child(
                 text(title_text)
-                    .font(k.ty.small_medium)
+                    .font(k.ty.text_small_medium)
                     .color(k.c.text_strong)
                     .shrink()
                     .min_w(0.0)
                     .truncate_fade(),
             );
             if let Some(f) = field_text {
-                cred_val = cred_val.child(pill_badge(k, f));
+                cred_val = cred_val.child(quiet_chip(k, f));
             }
-            rows.push(field_row(k, "fact-Credential", "Credential", cred_val));
+            facts.push(Fact::new("Credential", cred_val));
         }
     }
 
-    rows.push(field_row(
-        k,
-        "fact-Destination",
-        "Destination",
-        text(ask.destination.clone())
-            .font(k.ty.mono)
-            .color(k.c.text_strong)
-            .truncate_fade(),
-    ));
-
-    let active_vault = ask.active_vault();
-    if !waiting && ask.candidates.is_empty() && !active_vault.is_empty() {
-        rows.push(field_row(
-            k,
-            "fact-Vault",
-            "Vault",
-            text(active_vault.to_owned())
-                .font(k.ty.text_small)
-                .color(k.c.text_base)
+    if !ask.destination.is_empty() {
+        facts.push(Fact::new(
+            "Destination",
+            text(ask.destination.clone())
+                .font(k.ty.mono)
+                .color(k.c.text_strong)
                 .truncate_fade(),
         ));
     }
-    rows
+
+    let active_vault = ask.active_vault();
+    if !waiting && ask.candidates.is_empty() && !active_vault.is_empty() {
+        let mut vault_val = row().gap(8.0).center_y().child(
+            text(active_vault.to_owned())
+                .font(k.ty.text_small)
+                .color(k.c.text_base)
+                .shrink()
+                .min_w(0.0)
+                .truncate_fade(),
+        );
+        if !ask.remote
+            && ask.items.len() == 1
+            && let Some(item) = ask.items.first()
+        {
+            vault_val = vault_val.child(quiet_chip(k, item.field.clone()));
+        }
+        facts.push(Fact::new("Vault", vault_val));
+    }
+    facts
 }
 
-/// Everything the requester said about itself, apart from the verified facts:
-/// a remote caller's name, how it carries the key, its command and purpose.
-fn caller_supplied(k: &Kit, ask: &Ask) -> El {
-    let mut rows = Vec::new();
-    let carried = pill_badge(k, ask.carried.clone());
-    let via = if ask.remote {
-        row()
-            .gap(8.0)
-            .center_y()
-            .child(
+/// Unverified caller-supplied claims on a secret broker request (`Caller` on
+/// remote envelopes, `Carried` on local asks, `Command`, and `Purpose`).
+fn claim_facts(k: &Kit, ask: &Ask) -> Vec<Fact> {
+    let mut facts = Vec::new();
+    if ask.remote && (!ask.caller.is_empty() || !ask.carried.is_empty()) {
+        let mut caller_val = row().gap(8.0).center_y();
+        if !ask.caller.is_empty() {
+            caller_val = caller_val.child(
                 text(ask.caller.clone())
                     .key("caller")
                     .font(k.ty.text_small)
@@ -378,62 +605,164 @@ fn caller_supplied(k: &Kit, ask: &Ask) -> El {
                     .shrink()
                     .min_w(0.0)
                     .truncate_fade(),
-            )
-            .child(carried)
-    } else {
-        row().child(carried)
-    };
-    let via_name = if ask.remote { "Caller" } else { "Carried" };
-    // Compact rows keep the split card inside the panel beside a candidate list.
-    let compact = |key: &str, name: &str, value: El| field_row(k, key, name, value).min_h(28.0);
-    if ask.confirm.is_none() {
-        rows.push(compact("fact-Caller", via_name, via));
-        rows.push(compact(
-            "fact-Command",
+            );
+        }
+        if !ask.carried.is_empty() {
+            caller_val = caller_val.child(quiet_chip(k, ask.carried.clone()));
+        }
+        facts.push(Fact::new("Caller", caller_val));
+    } else if !ask.remote && !ask.carried.is_empty() {
+        facts.push(Fact::new(
+            "Carried",
+            text(ask.carried.clone())
+                .font(k.ty.text_small)
+                .color(k.c.text_base)
+                .truncate_fade(),
+        ));
+    }
+    if !ask.command.is_empty() {
+        facts.push(Fact::new(
             "Command",
-            untrusted_box(k, ask.command.clone(), true),
+            text(ask.command.clone())
+                .font(k.ty.mono)
+                .color(k.c.text_base)
+                .truncate_fade(),
         ));
     }
     if !ask.purpose.is_empty() {
-        rows.push(compact(
-            "fact-Purpose",
+        facts.push(Fact::hanging(
             "Purpose",
-            untrusted_box(k, format!("“{}”", ask.purpose), false),
+            text(format!("“{}”", ask.purpose))
+                .font(k.ty.text_small)
+                .color(k.c.text_muted)
+                .wrap(),
         ));
     }
-    col()
-        .key("caller-supplied")
-        .w_full()
-        .gap(4.0)
-        .child(
-            text("Caller-supplied · not verified")
-                .key("caller-supplied-label")
-                .font(k.ty.small)
-                .color(k.c.text_faint)
-                .px(2.0),
-        )
-        .child(group_card(k, "unverified", rows))
+    facts
 }
 
-fn pill_badge(k: &Kit, label: String) -> El {
+/// The caller's claims under a "not verified" eyebrow, in one tinted well
+/// whose labels sit `WELL_PAD` in and whose values keep the facts' spine.
+fn claims_well(k: &Kit, claims: Vec<Fact>, label_w: f32) -> Option<El> {
+    if claims.is_empty() {
+        return None;
+    }
+    Some(
+        col()
+            .key("caller-supplied")
+            .w_full()
+            .px(WELL_PAD)
+            .pt(8.0)
+            .pb(6.0)
+            .gap(ROW_GAP)
+            .radius(WELL_RADIUS)
+            .continuous_corners()
+            .fill(well_fill(k))
+            .child(
+                text("Caller-supplied · not verified")
+                    .key("caller-supplied-label")
+                    .font(SECTION_EYEBROW)
+                    .color(k.c.text_muted),
+            )
+            .children(
+                claims
+                    .into_iter()
+                    .map(|f| fact_row(k, f, label_w - WELL_PAD)),
+            ),
+    )
+}
+
+fn warning_chip(k: &Kit, label: &str) -> El {
     row()
-        .h(19.0)
+        .h(18.0)
         .px(6.0)
         .center_y()
-        .radius(5.0)
+        .radius(4.5)
         .continuous_corners()
-        .fill(if k.dark {
-            k.c.layer_02
-        } else {
-            k.dark_a(0.055)
-        })
+        .fill(k.c.warning.bg)
+        .child(
+            text(label.to_owned())
+                .font(k.ty.small)
+                .color(k.c.warning.fg),
+        )
+}
+
+/// A quiet tag (a field, a carrier, `unverified`, `Cross-device`): one chip
+/// for every tag on the card.
+fn quiet_chip(k: &Kit, label: String) -> El {
+    row()
+        .h(18.0)
+        .px(6.0)
+        .center_y()
+        .radius(4.5)
+        .continuous_corners()
+        .fill(k.c.text_base.alpha(if k.dark { 0.065 } else { 0.05 }))
         .child(text(label).font(k.ty.small).color(k.c.text_muted))
 }
 
-/// Tactile button footer with native inline shortcuts and tabular countdown.
+fn note_line(k: &Kit, copy: &str, prominent: bool) -> El {
+    row().key("note-row").w_full().child(
+        text(copy.to_owned())
+            .key("note")
+            .font(k.ty.text_xsmall.lh(17.0))
+            .color(if prominent {
+                k.c.text_muted
+            } else {
+                k.c.text_faint
+            })
+            .shrink()
+            .min_w(0.0)
+            .wrap(),
+    )
+}
+
+fn error_line(k: &Kit, err: &str) -> El {
+    row().key("ask-error").w_full().child(
+        text(err.to_owned())
+            .font(k.ty.text_xsmall.lh(17.0))
+            .color(k.c.danger.fg)
+            .shrink()
+            .min_w(0.0)
+            .wrap(),
+    )
+}
+
+/// Compact capsule countdown meter paired with tabular remaining seconds.
+fn timer_meter(k: &Kit, ask: &Ask) -> El {
+    const TRACK_W: f32 = 26.0;
+    const TRACK_H: f32 = 3.5;
+    let ratio = (ask.left as f32 / ask.total.max(1) as f32).clamp(0.0, 1.0);
+    let fill_w = if ask.left == 0 {
+        0.0
+    } else {
+        (TRACK_W * ratio).max(TRACK_H)
+    };
+    let track_bg = k.c.text_base.alpha(if k.dark { 0.11 } else { 0.09 });
+    let fill_bg = if ask.left <= 10 {
+        k.c.warning.icon
+    } else {
+        k.c.text_base.alpha(if k.dark { 0.42 } else { 0.36 })
+    };
+    row()
+        .key("timer-track")
+        .w(TRACK_W)
+        .h(TRACK_H)
+        .radius(TRACK_H * 0.5)
+        .fill(track_bg)
+        .child(
+            el().key("timer-fill")
+                .w(fill_w)
+                .h(TRACK_H)
+                .radius(TRACK_H * 0.5)
+                .fill(fill_bg),
+        )
+}
+
+/// Grounded footer with clean countdown timer and tactile dialog buttons.
 pub(in crate::panel) fn footer(s: &App, k: &Kit, ask: &Ask) -> El {
     let waiting = s.screen == Screen::Locked;
     let verifying = ask.deciding.is_some();
+    let inert = s.panel_inert();
     let does = if waiting {
         if s.busy_unlocking() {
             "Unlocking…"
@@ -443,7 +772,7 @@ pub(in crate::panel) fn footer(s: &App, k: &Kit, ask: &Ask) -> El {
             "Unlock"
         }
     } else if verifying {
-        "Verifying Touch ID…"
+        "Touch ID…"
     } else if let Some(confirm) = &ask.confirm {
         confirm.allow.as_str()
     } else {
@@ -453,81 +782,93 @@ pub(in crate::panel) fn footer(s: &App, k: &Kit, ask: &Ask) -> El {
     let deny = Button::new("Deny")
         .variant(ButtonVariant::GhostMuted)
         .control_size(ControlSize::Large)
-        .disabled(verifying)
+        .disabled(inert || verifying)
         .shortcut("esc")
         .on_press_tx(|s: &mut App, tx| s.decide_ask(AskDecision::Deny, tx))
         .build(k)
         .key("h-deny")
-        .focusable(false)
-        .child(
-            text("esc")
-                .font(k.ty.small_medium)
-                .color(k.c.text_faint)
-                .a11y_hidden(),
-        );
+        .focusable(false);
 
-    let primary_disabled = (waiting && s.busy_unlocking()) || verifying;
+    let primary_disabled = inert || (waiting && s.busy_unlocking()) || verifying;
+    let crisp = crisp_contrast(k);
     let primary = Button::new(does)
-        .variant(ButtonVariant::Submit)
+        .variant(ButtonVariant::Contrast)
         .control_size(ControlSize::Large)
         .disabled(primary_disabled)
         .shortcut("enter")
         .on_press_tx(move |s: &mut App, tx| {
+            if s.panel_inert() {
+                return;
+            }
             if s.screen == Screen::Locked {
+                if !s.window_focused {
+                    s.window_focused = true;
+                    s.passphrase.focused = true;
+                    if let Some(windows) = &s.windows {
+                        windows.focus_panel();
+                    }
+                }
                 s.submit_unlock();
             } else {
                 s.decide_ask(AskDecision::AllowOnce, tx);
             }
         })
-        .build(k)
+        .build(&crisp)
         .key("footer-line")
-        .focusable(false)
+        .focusable(false);
+
+    let timer_ink = if ask.left <= 10 {
+        k.c.warning.fg
+    } else {
+        k.c.text_muted
+    };
+
+    let mut lead = row()
+        .key("timer-lead")
+        .gap(7.0)
+        .center_y()
+        .child(timer_meter(k, ask))
         .child(
-            text("⏎")
-                .font(k.ty.small_medium)
-                .color(k.c.submit_icon.alpha(0.65))
-                .a11y_hidden(),
+            text(format!("{}s", ask.left))
+                .key("left")
+                .font(tnum(k.ty.small_medium))
+                .color(timer_ink),
         );
 
-    let mut foot = bar(k).h(48.0).gap(8.0).child(
-        text(format!("{}s", ask.left))
-            .key("left")
-            .font(tnum(k.ty.small_medium))
-            .color(k.c.text_faint),
-    );
-
-    if !waiting && ask.candidates.len() > 1 {
-        foot = foot.child(
-            text("↑↓ select")
-                .key("h-pick")
-                .font(k.ty.small)
-                .color(k.c.text_faint),
-        );
+    if !waiting && !verifying && ask.candidates.len() > 1 {
+        lead = lead.child(keycap::keys(k, &["↑", "↓"]));
     }
 
-    foot = foot.child(spacer()).child(deny);
+    let tray_fill = k.c.text_base.alpha(if k.dark { 0.02 } else { 0.022 });
+    let mut foot = row()
+        .key("footer")
+        .w_full()
+        .h(44.0)
+        .px(INSET)
+        .gap(8.0)
+        .center_y()
+        .corners([0.0, 0.0, ASK_RADIUS, ASK_RADIUS])
+        .continuous_corners()
+        .fill(tray_fill)
+        .child(lead)
+        .child(spacer())
+        .child(deny);
 
     if !waiting && ask.confirm.is_none() {
-        let (session_shortcut, session_glyph) = if cfg!(target_os = "macos") {
-            ("cmd+enter", "⌘⏎")
+        let session_shortcut = if cfg!(target_os = "macos") {
+            "cmd+enter"
         } else {
-            ("ctrl+enter", "⌃⏎")
+            "ctrl+enter"
         };
         let allow_session = Button::new("Allow 15 min")
             .variant(ButtonVariant::Neutral)
             .control_size(ControlSize::Large)
-            .disabled(verifying)
+            .disabled(inert || verifying)
             .shortcut(session_shortcut)
             .on_press_tx(|s: &mut App, tx| s.decide_ask(AskDecision::AllowSession, tx))
             .build(k)
             .key("h-session")
-            .focusable(false)
-            .child(
-                text(session_glyph)
-                    .font(k.ty.small_medium)
-                    .color(k.c.text_muted)
-                    .a11y_hidden(),
-            );
+            .focusable(false);
         foot = foot.child(allow_session);
     }
 

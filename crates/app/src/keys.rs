@@ -474,8 +474,8 @@ impl App {
     /// is the Window menu's Close, which Rune runs once no key handler takes
     /// the key: so none here does, whatever is showing, unless the window
     /// may not close yet (`may_close`). The quick panel has no title bar to
-    /// close; it goes away as a click outside sends it, which cancels an Ask
-    /// it shows rather than denying it. `None` for any other key, and while
+    /// close; `⌘W` explicitly dismisses it, cancelling any pending `Ask`
+    /// rather than denying it. `None` for any other key, and while
     /// Settings records a shortcut, which may be ⌘W.
     pub(crate) fn close_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> Option<bool> {
         if !chord(ev, 'w') || self.hotkey.recorder.is_recording() {

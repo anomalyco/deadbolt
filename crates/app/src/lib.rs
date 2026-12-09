@@ -188,6 +188,7 @@ pub fn run(argv: Vec<String>) {
                 };
                 if wired {
                     app.windows = Some(panel_windows);
+                    app.window_focused = false;
                     if let Some(panel) = &mut app.panel {
                         panel.phase = panel::Phase::Hidden;
                     }
@@ -208,7 +209,7 @@ pub fn run(argv: Vec<String>) {
         }
         let specs = vec![
             rune::WindowSpec::from_app("main", main),
-            rune::WindowSpec::from_app("panel", quick).configured_options(panel::window::options()),
+            panel::window::spec(quick),
         ];
         launch.ok();
         launch.end();

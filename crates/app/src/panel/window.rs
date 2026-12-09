@@ -2,8 +2,9 @@
 //! Quick Panel", `--panel`, the main window's hint off macOS) and how its
 //! window opens, closes and is placed.
 //! The window is Rune's launcher panel: it takes keys without activating
-//! Deadbolt, opens under the pointer, and clicking away dismisses it. The
-//! shortcut itself is `crate::shortcut`.
+//! Deadbolt and opens under the pointer. Clicking away dismisses the search
+//! picker, while pending approval cards stay floating and shrink the window
+//! tightly to the card. The shortcut itself is `crate::shortcut`.
 
 use rune::{
     Align, AppHandle, ConfiguredWindowOptions, DisplayTarget, El, Key, KeyEvent, MenuError,
@@ -52,15 +53,37 @@ fn is_default_shortcut(ev: &KeyEvent, macos: bool) -> bool {
     ev.key == Key::Text(" ".into()) && primary && !other && ev.mods.shift && !ev.mods.alt
 }
 
+/// macOS `NSFloatingWindowLevel` (3): floats above normal app windows when
+/// unfocused while staying below system Touch ID and menu-bar sheets.
+pub const MACOS_FLOATING_LEVEL: isize = 3;
+
+/// Tight window width around a floating `Ask` card (`ASK_W + 2 * MARGIN`), so
+/// transparent side margins don't swallow clicks to windows beside the card.
+pub const ASK_WINDOW_W: f32 = super::view::ASK_W + super::MARGIN * 2.0;
+
 /// Borderless, transparent and non-activating: it takes keys while the app
-/// you were in stays frontmost, and gets them back when it hides.
+/// you were in stays frontmost, and stays floating above normal windows when
+/// an approval card waits on the person while they click elsewhere.
 ///
 /// Without macOS's own window shadow: the window is a transparent margin
 /// around the card, and macOS draws a window's shadow and rim around its
 /// whole frame, a rectangle well outside the card. The card casts its own
 /// (`view::elevate_card`).
 pub fn options() -> ConfiguredWindowOptions {
-    WindowOptions::launcher_panel().macos(|m| m.shadow(false))
+    WindowOptions::launcher_panel().macos(|m| m.shadow(false).level(MACOS_FLOATING_LEVEL))
+}
+
+/// Builds the panel's `WindowSpec` with floating / always-on-top semantics
+/// and content-fitted height (`ResizeAnchor::Top`) so floating approval cards
+/// leave no transparent dead zone below or beside the card.
+pub fn spec(app: rune::App<App>) -> rune::WindowSpec<App> {
+    let mut spec = rune::WindowSpec::from_app("panel", app)
+        .configured_options(options())
+        .fit_content_height()
+        .resize_anchor(rune::ResizeAnchor::Top)
+        .float_on_open();
+    spec.options.always_on_top = true;
+    spec
 }
 
 /// Both windows, so each can reach the other (`App::windows`; in the main
