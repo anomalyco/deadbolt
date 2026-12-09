@@ -346,7 +346,11 @@ fn after_a_pause_escape_and_clicking_away_still_fade() {
     idle(&mut rt);
     rt.update(|s, tx| s.panel_focus(false, tx));
     rt.frame(FRAME);
-    fades_then_hides(&mut rt, "clicking away");
+    if cfg!(target_os = "macos") {
+        fades_then_hides(&mut rt, "clicking away");
+    } else {
+        assert_eq!(phase(&rt), Phase::Open, "losing focus alone leaves it open");
+    }
 }
 
 #[test]
@@ -516,6 +520,7 @@ fn the_username_hint_shows_only_for_logins_with_one() {
 
 /// Clicking away goes as Escape does: the card fades, the window hides, and
 /// what was read and typed is forgotten.
+#[cfg(target_os = "macos")]
 #[test]
 fn clicking_away_closes_it_and_forgets() {
     for scene in ["filtering", "locked"] {
@@ -547,7 +552,27 @@ fn clicking_away_closes_it_and_forgets() {
     }
 }
 
+/// Off macOS the panel is an ordinary window that whatever opened it takes
+/// focus back from, so losing focus leaves it as it was, with nothing typed
+/// dropped.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn losing_focus_leaves_it_open() {
+    let typed = |s: &App| format!("{}|{}", s.search.text, s.passphrase.text.as_str());
+    for scene in ["filtering", "locked"] {
+        let mut rt = runtime(scene, true);
+        rt.key(key(Key::Text("h".into())));
+        frames(&mut rt, 2);
+        let before = typed(&rt.state);
+        rt.update(|s, tx| s.panel_focus(false, tx));
+        frames(&mut rt, 30);
+        assert_eq!(phase(&rt), Phase::Open, "{scene}");
+        assert_eq!(typed(&rt.state), before, "{scene}");
+    }
+}
+
 /// Losing focus to its own copy's close, or once hidden, changes nothing.
+#[cfg(target_os = "macos")]
 #[test]
 fn focus_loss_while_closing_keeps_the_copy() {
     let mut rt = runtime("empty", true);
@@ -2020,16 +2045,21 @@ fn pending_approval_stays_floating_on_blur_and_outside_click_until_answered() {
         "unfocused locked card must not show an active passphrase caret"
     );
 
-    // 4. Normal non-approval Quick Panel screens still dismiss on blur as before.
+    // 4. Normal non-approval Quick Panel screens still dismiss on blur as before,
+    //    on macOS (off it, see `losing_focus_leaves_it_open`).
     for normal_scene in ["empty", "filtering", "locked"] {
         let mut normal = runtime(normal_scene, true);
         frames(&mut normal, 2);
         normal.update(|s, tx| s.panel_focus(false, tx));
         normal.frame(FRAME);
-        assert!(
-            matches!(phase(&normal), Phase::Closing { .. }),
-            "{normal_scene}: non-approval panel dismisses on blur"
-        );
+        if cfg!(target_os = "macos") {
+            assert!(
+                matches!(phase(&normal), Phase::Closing { .. }),
+                "{normal_scene}: non-approval panel dismisses on blur"
+            );
+        } else {
+            assert_eq!(phase(&normal), Phase::Open, "{normal_scene}");
+        }
     }
 
     // 5. Explicit `⌘W` cancels immediately and resists late updates for the closed id;

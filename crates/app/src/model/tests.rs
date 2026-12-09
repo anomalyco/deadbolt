@@ -417,6 +417,7 @@ fn a_status_refresh_on_the_lock_screen_keeps_the_keys_where_they_were() {
     assert!(rt.state.passphrase.focused);
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn quick_panel_touch_id_unlocks_and_dismisses_if_unfocused_on_cancel() {
     use crate::daemon::{Daemon, Failure, Job};
