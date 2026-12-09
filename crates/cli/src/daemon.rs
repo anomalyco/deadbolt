@@ -4,6 +4,7 @@
 mod activity;
 mod ask;
 pub mod biometric;
+mod browser;
 mod caller;
 mod commands;
 mod connection;

@@ -135,8 +135,8 @@ export type Status =
   | { state: "disconnected"; message: string }
   /** The daemon went away (quit, or restarting for an update): nothing is locked, there's nothing to ask. The host says `started` when one is back. */
   | { state: "stopped" }
-  /** `touchId`: locked, and Touch ID can unlock it now. */
-  | { state: Exclude<HostStatus, "ready">; detail?: string; touchId?: boolean }
+  /** `touchId`: locked, and Touch ID can unlock it now. `enroll` (with locked): unlocked, but this browser profile isn't connected yet; the unlock row connects it. */
+  | { state: Exclude<HostStatus, "ready">; detail?: string; touchId?: boolean; enroll?: true }
   | { state: "ready"; version: string }
 
 /** Value-free provider step; its opaque handle fixes the controls before an RPC. */

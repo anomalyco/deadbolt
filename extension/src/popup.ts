@@ -220,8 +220,16 @@ function statusBody(status: Status): HTMLElement | null {
     case "not-set-up":
       return state(icon("keyhole"), "Set up Deadbolt first", para("Create your vault in the Deadbolt app, or run ", code("deadbolt init"), "."), openButton(true))
     case "locked": {
-      const unlockBtn = h("button", { class: "btn primary", type: "button" }, "Unlock Deadbolt")
+      const unlockBtn = h("button", { class: "btn primary", type: "button" }, status.enroll ? "Connect this browser" : "Unlock Deadbolt")
       unlockBtn.addEventListener("click", () => void unlockFromPopup())
+      if (status.enroll) {
+        return state(
+          icon("lock"),
+          "Connect this browser",
+          para(status.touchId ? "Approve this browser once with Touch ID" : "Approve this browser once in the Deadbolt app", ". Until then Deadbolt fills nothing here."),
+          unlockBtn,
+        )
+      }
       return state(
         icon("lock"),
         "Unlock Deadbolt",

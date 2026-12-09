@@ -96,7 +96,16 @@ pub enum CredentialSignal {
 #[serde(tag = "type", rename_all = "kebab-case")]
 #[ts(rename = "RequestBody")]
 pub enum Request {
-    Hello,
+    /// The first message on every connection. `profile` is this browser
+    /// profile's install secret (64 lowercase hex digits), which the
+    /// extension makes once and keeps in `chrome.storage.local`: the host
+    /// sends it with every daemon request it makes from then on, and the
+    /// daemon serves vault data only to a profile the person enrolled.
+    Hello {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        profile: Option<Secret>,
+    },
     /// The logins saved for the page's site, without values.
     List {
         origin: String,
@@ -209,7 +218,9 @@ pub enum Request {
     },
     /// The user clicked "Unlock Deadbolt" in the locked menu: Touch ID when
     /// it's ready, else Deadbolt's own window, where the passphrase is
-    /// typed. The browser never asks for the passphrase.
+    /// typed. The browser never asks for the passphrase. Unlocked but not
+    /// enrolled (hello's `enroll`), it asks the person to connect this
+    /// profile instead, and answers once they have.
     UnlockPrompt,
     /// The user clicked "Open Deadbolt" (the popup's, or a state's): bring
     /// the app's window forward, starting it when it isn't running. Answered
@@ -327,6 +338,13 @@ pub enum Body {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         touch_id_ready: bool,
+        /// With `locked`: Deadbolt is unlocked, but this browser profile
+        /// isn't enrolled yet, so it gets no vault data. `unlock-prompt`
+        /// asks the person to connect it (Touch ID when `touchIdReady`,
+        /// else Deadbolt's approval card).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        enroll: bool,
         /// The version of the unpacked extension `deadbolt update` keeps
         /// current, from the manifest of a directory registered with
         /// `deadbolt browser install --extension-dir`. Left out when none is
@@ -499,6 +517,9 @@ pub enum ErrorCode {
     Weak,
     /// A passkey ceremony's passphrase was wrong: ask for it again.
     WrongPassphrase,
+    /// This browser profile isn't enrolled: say hello again, which tells
+    /// the menu to offer connecting it.
+    NotEnrolled,
     Failed,
 }
 

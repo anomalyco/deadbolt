@@ -120,6 +120,7 @@ const isCode = memberOf<ErrorCode>({
   cancelled: true,
   weak: true,
   wrong_passphrase: true,
+  not_enrolled: true,
   failed: true,
 })
 const REF = /^[0-9a-f]{64}:[0-9a-f]{32}$/
@@ -248,6 +249,8 @@ export function parseReply(raw: Record<string, unknown>): Reply | null {
         // A newer host may name what this extension doesn't know: it has no use for it.
         capabilities: strings(raw.capabilities).filter(isCapability),
         ...(raw.touchIdReady === true ? { touchIdReady: true } : {}),
+        // Unlocked, but this browser profile isn't connected yet.
+        ...(raw.enroll === true ? { enroll: true } : {}),
         // The unpacked extension `deadbolt update` keeps current, when one is registered.
         ...(str(raw.extensionVersion, 64) ? { extensionVersion: raw.extensionVersion as string } : {}),
       }

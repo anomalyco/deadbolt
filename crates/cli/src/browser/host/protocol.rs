@@ -163,6 +163,20 @@ pub(super) fn field_rules(field: FieldRules) -> Result<SiteField, Refusal> {
     Ok(field.into())
 }
 
+/// A browser profile's install secret, as hello carries it: 64 lowercase
+/// hex digits.
+pub(super) fn profile_secret(profile: &Secret) -> Result<Secret, Refusal> {
+    let text = profile.expose();
+    if text.len() != 64
+        || !text
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err(Refusal::bad("profile is 64 lowercase hex digits"));
+    }
+    Ok(profile.clone())
+}
+
 /// A generated password's id, as `generate` gave it.
 pub(super) fn generated_id(id: &str) -> Result<String, Refusal> {
     if id.is_empty() || id.len() > 64 {
@@ -271,6 +285,8 @@ impl From<anyhow::Error> for Refusal {
             // A passkey ceremony's passphrase, which the prompt asks again.
             Some(ErrorCode::WrongPassphrase) => Code::WrongPassphrase,
             Some(ErrorCode::RateLimited) => Code::RateLimited,
+            // This profile isn't enrolled: the extension says hello again.
+            Some(ErrorCode::NotEnrolled) => Code::NotEnrolled,
             // macOS AutoFill only; the browser host never asks for them.
             Some(
                 ErrorCode::Version

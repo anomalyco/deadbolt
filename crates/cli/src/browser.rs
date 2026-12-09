@@ -11,6 +11,7 @@
 
 pub mod host;
 mod passkeys;
+pub mod profiles;
 
 use std::path::{Path, PathBuf};
 

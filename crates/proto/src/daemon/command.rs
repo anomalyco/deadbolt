@@ -16,6 +16,14 @@ pub struct Request {
     /// Additive: a request from or to a build without it drops the field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trace: Option<TraceParent>,
+    /// The browser profile the request is made for: its extension's install
+    /// secret (64 hex digits), which `deadbolt browser-host` sends with
+    /// every request once the extension has said hello. The daemon serves a
+    /// browser host's vault commands only for a profile the person enrolled
+    /// (`browser-enroll`), and keeps only a hash of the secret. Additive: a
+    /// request from or to a build without it drops the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<Secret>,
     #[serde(flatten)]
     pub command: Command,
 }
@@ -675,6 +683,25 @@ pub enum Command {
         decision: AskDecision,
         chosen: Vec<super::ChosenTarget>,
     },
+    /// Browser profiles: lets the profile this request carries
+    /// ([`Request::profile`]) use Deadbolt once the person approves it:
+    /// with Touch ID when it's on, else on Deadbolt's approval card, which
+    /// name the browser and the profile's short id. Only the browser host
+    /// asks. An enrolled profile is kept, as a hash of its secret, in this
+    /// device's sealed local state. Replies `browser-profile`.
+    BrowserEnroll,
+    /// Browser profiles: whether the profile this request carries is
+    /// enrolled. Doesn't count as use for the idle lock. Replies
+    /// `browser-profile`.
+    BrowserProfile,
+    /// Browser profiles: every enrolled one on this device, newest first.
+    /// Replies `browser-profiles`.
+    BrowserProfiles,
+    /// Browser profiles: forgets the enrolled profile `id` (or a unique
+    /// prefix of it), which then has to be approved again. Replies `done`.
+    BrowserForget {
+        id: String,
+    },
 }
 
 /// What the daemon does around a command, decided for every command (see
@@ -753,7 +780,8 @@ impl Command {
             | Self::SendList
             | Self::SendShow { .. }
             | Self::SendRevoke { .. }
-            | Self::SshGenerate { .. } => P::QUIET,
+            | Self::SshGenerate { .. }
+            | Self::BrowserProfile => P::QUIET,
             // A passkey ceremony carries a secret of the client's only when
             // it carries the passphrase: Touch ID asks for none.
             Self::PasskeyCreate { passphrase, .. } | Self::PasskeyGet { passphrase, .. } => {
@@ -812,7 +840,10 @@ impl Command {
             | Self::SettingsSet { .. }
             | Self::RunTaint
             | Self::Ask { .. }
-            | Self::AskDecide { .. } => P::USE,
+            | Self::AskDecide { .. }
+            | Self::BrowserEnroll
+            | Self::BrowserProfiles
+            | Self::BrowserForget { .. } => P::USE,
             // Writes the client's own secrets into the vault.
             Self::ItemNew { .. }
             | Self::ItemSet { .. }
@@ -910,6 +941,10 @@ impl Command {
             Self::RunUntaint { .. } => "run-untaint",
             Self::Ask { .. } => "ask",
             Self::AskDecide { .. } => "ask-decide",
+            Self::BrowserEnroll => "browser-enroll",
+            Self::BrowserProfile => "browser-profile",
+            Self::BrowserProfiles => "browser-profiles",
+            Self::BrowserForget { .. } => "browser-forget",
         }
     }
 }

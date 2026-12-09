@@ -9,9 +9,9 @@ threat model.
 
 - **Source of truth:** `deadbolt_proto::browser` (`crates/proto/src/browser.rs`).
   `bun run gen:proto` generates `extension/src/gen/proto.ts`; CI fails on drift.
-- **Browser protocol version:** `BROWSER_PROTOCOL_VERSION = 4`
-  (`crates/proto/src/lib.rs`), returned as `"protocol": 4` in `hello`.
-- **Daemon control protocol version:** `DAEMON_PROTOCOL_VERSION = 38`
+- **Browser protocol version:** `BROWSER_PROTOCOL_VERSION = 5`
+  (`crates/proto/src/lib.rs`), returned as `"protocol": 5` in `hello`.
+- **Daemon control protocol version:** `DAEMON_PROTOCOL_VERSION = 42`
   (`crates/proto/src/lib.rs`), spoken between `deadbolt browser-host` and
   `deadbolt daemon` over `daemon.sock`.
 
@@ -60,8 +60,8 @@ capabilities. Only `hello`, `unlock-prompt`, and `open-app` auto-start the
 daemon.
 
 ```json
-{ "id": "1", "type": "hello" }
-{ "id": "1", "type": "hello", "protocol": 4, "version": "0.0.0-dev-1",
+{ "id": "1", "type": "hello", "profile": "<64 lowercase hex digits>" }
+{ "id": "1", "type": "hello", "protocol": 5, "version": "0.0.0-dev-1",
   "status": "ready", "touchIdReady": false,
   "capabilities": ["list", "fill", "check", "save", "generate", "passkeys",
     "learn", "learn-files", "forms", "save-form", "unlock-prompt",
@@ -72,6 +72,14 @@ daemon.
   optional `detail`).
 - `touchIdReady`: `true` (omitted when `false`) when locked and Touch ID can
   unlock immediately via `unlock-prompt`.
+- `profile` (request): this browser profile's install secret
+  (`docs/autofill.md`, "Enrolled profiles"). The first one on a connection
+  sticks; a different one later is `bad_request`. The host carries it on every
+  daemon request after that.
+- `enroll`: `true` (omitted when `false`), with `status: "locked"`: the vault
+  is unlocked but this profile isn't connected yet, and `unlock-prompt`
+  connects it. A host the daemon verifies that sends no `profile` hears
+  `unavailable` with a detail asking to update the extension.
 - `extensionVersion`: optional manifest version from a directory registered with
   `deadbolt browser install --extension-dir`, allowing unpacked installs to
   reload after `deadbolt update` once idle.
@@ -243,7 +251,10 @@ locked and without a running daemon.
   when the user picks "Unlock Deadbolt" in the locked inline menu. Starts the
   daemon if needed; uses Touch ID when ready (`app: false`, `cancelled` if the
   user cancels the macOS sheet), and otherwise opens `deadbolt app` so the user
-  types their passphrase in Deadbolt's own window (`app: true`).
+  types their passphrase in Deadbolt's own window (`app: true`). Unlocked,
+  or right after a Touch ID unlock, it also connects this connection's
+  profile if it isn't yet: Touch ID or the app's approval card, `cancelled`
+  if the person cancels or denies.
 - `open-app` -> `{ "type": "open-app" }`: brings Deadbolt's window forward via
   `deadbolt app`.
 
@@ -272,7 +283,8 @@ values) on `login`'s `autofill-recipe` field.
 - `error`: `{ "id": …, "type": "error", "code": …, "message": "…" }` where
   `code` is one of `locked`, `not_found`, `domain_mismatch`, `bad_request`,
   `rate_limited`, `weak`, `wrong_passphrase`, `cancelled`, `exists`,
-  `forbidden`, or `failed`. `message` never contains secrets. A request that
+  `forbidden`, `not_enrolled` (this profile isn't connected; the extension
+  asks `hello` again), or `failed`. `message` never contains secrets. A request that
   finds no daemon at the socket answers `locked` with the message
   `Deadbolt isn't running`: the extension takes that for `stopped` (it sends
   no `hello`, which would start the daemon again), and the host says

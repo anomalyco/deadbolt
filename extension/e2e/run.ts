@@ -5117,7 +5117,51 @@ async function deadboltStore() {
     const r = Bun.spawnSync([deadbolt!, ...args], { env: { ...process.env, ...env }, stdin: "ignore" })
     return { ok: r.exitCode === 0, out: `${r.stdout}${r.stderr}` }
   }
-  return { dir, env, cli }
+  /** `deadbolt debug approve`: answers the next approval card as Deadbolt's app would; resolves to the card once it's answered. */
+  const approve = async (deny = false) => {
+    const child = Bun.spawn([deadbolt!, "debug", "approve", ...(deny ? ["--deny"] : [])], { env: { ...process.env, ...env }, stdin: "ignore", stdout: "pipe", stderr: "inherit" })
+    const lines = child.stdout.pipeThrough(new TextDecoderStream()).getReader()
+    let buffered = ""
+    const line = async () => {
+      while (!buffered.includes("\n")) {
+        const { value, done } = await lines.read()
+        if (done) throw new Error("debug approve ended early")
+        buffered += value
+      }
+      const at = buffered.indexOf("\n")
+      const one = buffered.slice(0, at)
+      buffered = buffered.slice(at + 1)
+      return JSON.parse(one) as Record<string, unknown>
+    }
+    const watching = await line()
+    if (watching.watching !== true) throw new Error(`debug approve said ${JSON.stringify(watching)}`)
+    const card = line().then(async (c) => (await child.exited, c))
+    return { card, kill: () => child.kill() }
+  }
+  return { dir, env, cli, approve }
+}
+
+/**
+ * Connects this run's browser profile (docs/autofill.md, "Enrolled
+ * profiles"): until then the real host serves it nothing. The popup's
+ * "Connect this browser", approved on the card `deadbolt debug approve`
+ * answers as Deadbolt's app.
+ */
+async function connectBrowser(run: Run, store: Awaited<ReturnType<typeof deadboltStore>>, tabPrefix: string) {
+  const approver = await store.approve()
+  try {
+    const p = await popup(run, tabPrefix, "connect-browser")
+    const button = p.locator("button", { hasText: "Connect this browser" })
+    if (!check(await button.count() > 0, "a new browser profile is offered \"Connect this browser\", not logins")) return false
+    await button.first().click()
+    const card = await Promise.race([approver.card, Bun.sleep(30_000).then(() => null)])
+    if (!check(!!card && JSON.stringify(card).includes("profile"), "the approval card names a browser profile")) return false
+    const ready = await until("the popup shows the vault once the profile is connected", async () => (await p.locator("button", { hasText: "Connect this browser" }).count()) === 0 || null)
+    await p.close().catch(() => {})
+    return !!ready
+  } finally {
+    approver.kill()
+  }
 }
 
 async function passkeys() {
@@ -5143,6 +5187,11 @@ async function passkeys() {
     await p.close().catch(() => {})
   }
   try {
+    // Connected before any passkey page loads, as a profile that was
+    // connected all along: a page loaded while it wasn't parks its autofill
+    // sign-in, which connecting then retries (see bg/passkeys.ts later).
+    await page.goto(site)
+    if (!(await connectBrowser(run, store, site))) return
     await page.goto(`${site}/passkey`)
     await formFound(page)
 

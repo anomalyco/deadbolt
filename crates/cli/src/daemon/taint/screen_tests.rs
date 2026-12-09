@@ -42,6 +42,7 @@ async fn ask(
     let request = Request {
         v: PROTOCOL_VERSION,
         trace: None,
+        profile: None,
         command,
     };
     daemon
@@ -184,6 +185,7 @@ async fn another_protocols_request_is_refused_before_the_screen() {
     let request = Request {
         v: PROTOCOL_VERSION + 1,
         trace: None,
+        profile: None,
         command: Command::RunTaint,
     };
     let (read, mut write) = client.into_split();

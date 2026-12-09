@@ -315,6 +315,10 @@ it (or rely on `unlock_timeout`) when away.**
   every request in `deadbolt activity` (item/field names only, never values,
   90-day sealed retention) and gates internal app/browser-host/macOS-AutoFill
   commands by code signature on macOS.
+- **Browser profiles (`crates/cli/src/daemon/browser.rs`, `docs/autofill.md`):**
+  the browser host gets vault data only for a browser profile the person
+  connected once with Touch ID or the app's approval card, named by an
+  install secret the extension keeps; the daemon stores only its keyed hash.
 - **Process taint & capabilities (`TaintTable` / `CapTable`):** `deadbolt run`
   registers its `(pid, start_time)` in `crates/cli/src/daemon/taint.rs` before
   spawning its child; descendants are pinned to that run's `CapTable` capability

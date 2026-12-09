@@ -5,23 +5,24 @@
 // Ryan Vogel), and so is the start of the sign-in session (its email-first
 // continuation), which here follows a login through every step of a sign-in.
 
-import { cleanRoles, FIELD_ROLES, GENERATE_KINDS, IDENTIFIER_ROLES, MENU_ROLES, phoneLike, type MenuRefresh, type ToContent, type SignInReply, type UnlockReply, type Approved, type Box, type FieldRole, type FillAck, type FillValues, type MenuLoadReply, type MenuPasskey, type PickReply, type PopupReply, type QueryReply, type Status, type SurfaceKind } from "../messages"
-import type { Account, FieldRules, ListReply, Want } from "../protocol"
+import { cleanRoles, FIELD_ROLES, GENERATE_KINDS, IDENTIFIER_ROLES, MENU_ROLES, type MenuRefresh, type SignInReply, type UnlockReply, type Approved, type Box, type FieldRole, type FillAck, type FillValues, type MenuLoadReply, type MenuPasskey, type PickReply, type PopupReply, type QueryReply, type Status, type SurfaceKind } from "../messages"
+import type { Account, FieldRules, ListReply } from "../protocol"
 import { boxesInTop, cleanApproved, cleanBox, framedSignInHost, framedSignInTop, LOGIN_FRAME_PLACE, menuFrameOf, newToken, refreshReports, loginFrameTop, sameHost, sendToFrame, shownInPage, shownWithRetry, signInHost, stillShown, targetFor, topTarget, type FrameTarget } from "./frames"
 import { HostError, type VaultBackend } from "./backend"
-import { isAccountPage, isChooserPage, isProviderPage, listAtProvider, pageAccountOf, provider as providerOf, providerForPage, providerOriginOf, providerOrigins, savedForSignInOrigin } from "../signin"
+import { isAccountPage, isChooserPage, listAtProvider, pageAccountOf, provider as providerOf, providerForPage, providerOriginOf, providerOrigins, savedForSignInOrigin } from "../signin"
 import type { ProviderChain } from "./provider-chain"
 import type { SignInWith } from "./signinwith"
 import { fillableOrigin, loginFrame, ownsProviderSite, siteOf } from "./site"
-import { iconKey, iconSettings, storedIcon, type StoredIcon } from "../ui/icon-store"
-import { hostHash } from "./site-icons"
+import { iconSettings } from "../ui/icon-store"
 import { authState, exactSignInOrigin, SIGNIN_SETTING, signInEnabled, signInOn, type AuthReport } from "../auth-state"
 import { CornerPills } from "./corner-pill"
 import { Unlocker, type PendingUnlock } from "./unlock"
 import { AUTOMATIC_ENTRY_MS, AUTOMATIC_STEP_MS, AuthFlows, FlowLearner, flowFor, MAX_AUTOMATIC_SUBMITS, sessionStep, SESSION_TTL_MS, SESSION_GRACE_MS, signsIn, stepLabel, stepRoles, transition, userNavigation, type AuthFlow, type FlowStart } from "./flow"
 
-// provider-chain.ts and tests read these through here.
-export { flowFor, sameHost, signInHost }
+import { fieldRules, fillError, firstReveals, generateError, menuAccounts, menuIcons, menuRowCount, namedBy, NO_FIT, oneRowEach, resizeMessage, wantFor } from "./autofill/helpers"
+
+// provider-chain.ts, universal.ts, forms.ts, save.ts and tests read these through here.
+export { fieldRules, fillError, flowFor, menuAccounts, menuIcons, menuRowCount, namedBy, oneRowEach, resizeMessage, sameHost, signInHost, wantFor }
 
 const TOKEN_TTL_MS = 2 * 60_000
 const LIST_TTL_MS = 30_000
@@ -67,65 +68,6 @@ interface PageReport extends FrameTarget {
   roles: FieldRole[]
   form: number
   asksNew: boolean
-}
-
-export function wantFor(roles: FieldRole[], account: Pick<Account, "hasPassword" | "hasTotp">): Want[] {
-  const want: Want[] = []
-  if (roles.some((r) => IDENTIFIER_ROLES.includes(r))) want.push("username")
-  if (roles.includes("password") && account.hasPassword) want.push("password")
-  if (roles.includes("otp") && account.hasTotp) want.push("totp")
-  return want
-}
-
-/**
- * What the menu offers under a field: on a code field, only logins with a
- * one-time password; on a phone field, only logins whose username is a
- * phone number; on a password field, logins with a password or a
- * "Sign in with …" (which shows as that, never as a fill).
- *
- * A login with no username (a key or a PIN saved as a login, say) can't
- * sign in to a form that asks for one: on a form with a username box
- * (`roles`), it's left out while another login has a username, and
- * anywhere else it comes last.
- */
-export function menuAccounts(accounts: Account[], focused: FieldRole, roles: FieldRole[] = []): Account[] {
-  if (focused === "otp") return accounts.filter((a) => a.hasTotp)
-  // A phone box takes only a phone number: a login saved under an email or a name can't go in it.
-  if (focused === "phone") return accounts.filter((a) => phoneLike(a.username))
-  const offered = focused === "password" ? accounts.filter((a) => a.hasPassword || a.signIn) : accounts
-  // A "Sign in with …" has no username of its own, and isn't one of these.
-  const nameless = (a: Account) => !a.signIn && !a.username?.trim()
-  const named = offered.filter((a) => !nameless(a))
-  if (named.length === offered.length) return offered
-  if (named.length && roles.some((r) => IDENTIFIER_ROLES.includes(r))) return named
-  return [...named, ...offered.filter(nameless)]
-}
-
-/**
- * One row per person: a login of the site whose username is the account a
- * "Sign in with …" login saved for this exact origin signs in with (Ramp's
- * "ryan@" beside "Sign in with Google · ryan@") shows only as that provider
- * row. Not on that provider's own pages, where its own login is the one to
- * fill. The site's logins only: a provider account the site isn't linked
- * to never hides one (see UniversalSignIn).
- */
-export function oneRowEach(accounts: Account[], origin: string): Account[] {
-  const via = new Map<string, string[]>()
-  for (const a of accounts) {
-    const id = a.signIn?.account?.trim().toLowerCase()
-    if (id && a.signIn && !isProviderPage(providerOf(a.signIn.provider), origin) && a.urls.some((u) => exactSignInOrigin(u, origin))) via.set(id, [...(via.get(id) ?? []), a.signIn.provider])
-  }
-  return accounts.filter((a) => a.signIn || !a.username || !via.has(a.username.trim().toLowerCase()))
-}
-
-/** How many rows the menu shows for these logins: a login with both a password and a sign-in-with has two. */
-export const menuRowCount = (accounts: Account[], focused: FieldRole) =>
-  accounts.reduce((n, a) => n + (a.signIn ? (a.hasPassword && focused !== "otp" ? 2 : 1) : 1), 0)
-
-/** Logins whose username is exactly `identifier`, ignoring case. */
-export function namedBy(accounts: Account[], identifier: string): Account[] {
-  const id = identifier.trim().toLowerCase()
-  return id ? accounts.filter((a) => a.username?.trim().toLowerCase() === id) : []
 }
 
 /** Passkeys a waiting autofill sign-in offers in the inline menu (see bg/passkeys.ts). */
@@ -1430,69 +1372,3 @@ export class Autofill {
     return this.fillAndArm(page, account, page.roles, page.form, framed)
   }
 }
-
-const NO_FIT = "No password fits this site's rules."
-
-function generateError(err: unknown): string {
-  if (err instanceof HostError && err.code === "failed") return NO_FIT
-  if (err instanceof HostError && err.code === "weak") return "This site allows only weak passwords. Deadbolt won't make one."
-  return fillError(err)
-}
-
-/**
- * What a surface frame asked for, within bounds: a height of 28 to 400 px,
- * a width of 28 (the save offer's dot) to 420, and the one mode a surface
- * may fold into (a pill).
- */
-export function resizeMessage(token: string, height: number, width?: unknown, mode?: unknown): ToContent {
-  const h = Number.isFinite(height) ? Math.min(Math.max(height, 28), 400) : 40
-  const w = typeof width === "number" && Number.isFinite(width) ? Math.min(Math.max(width, 28), 420) : undefined
-  return { type: "db:resize-menu", token, height: h, ...(w !== undefined ? { width: w } : {}), ...(mode === "pill" ? { mode: "pill" as const } : {}) }
-}
-
-/** The kept site icons for the hosts of `accounts`' first URLs, for the menu (see MenuLoadReply). */
-export async function menuIcons(accounts: Account[]): Promise<Record<string, StoredIcon | null>> {
-  const hosts = new Set<string>()
-  for (const a of accounts) {
-    try {
-      const u = a.urls.find(Boolean)
-      if (u) hosts.add(iconKey(new URL(u.includes("://") ? u : `https://${u}`).hostname))
-    } catch {}
-  }
-  const icons: Record<string, StoredIcon | null> = {}
-  for (const h of hosts) icons[h] = (await storedIcon(h)) ?? null
-  return icons
-}
-
-/** chrome.storage.session: salted hashes of hosts whose icon a menu already dithered in this browser session. */
-const REVEALED_KEY = "siteIconsRevealed"
-
-/** Which of `hosts` no menu has revealed this browser session; they count as revealed from now. */
-async function firstReveals(hosts: string[]): Promise<string[]> {
-  if (!hosts.length) return []
-  const got = (await chrome.storage.session.get(REVEALED_KEY).catch(() => ({}))) as Record<string, unknown>
-  const seen = Array.isArray(got[REVEALED_KEY]) ? (got[REVEALED_KEY] as string[]) : []
-  // Kept as salted hashes (see hostHash): the session store names no sites.
-  const hashes = await Promise.all(hosts.map(hostHash))
-  const fresh = hosts.filter((_, i) => !seen.includes(hashes[i]))
-  const added = hashes.filter((h) => !seen.includes(h))
-  if (added.length) await chrome.storage.session.set({ [REVEALED_KEY]: [...added, ...seen].slice(0, 300) }).catch(() => {})
-  return fresh
-}
-
-/** Rate limiting is the host pacing fills, not a fault: say so calmly. */
-export function fillError(err: unknown): string {
-  if (err instanceof HostError && err.code === "rate_limited") return "Filling too quickly. Try again in a moment."
-  return (err as Error)?.message || "Couldn't fill."
-}
-
-/** A content script's field rules, kept to the documented fields. */
-export function fieldRules(raw: unknown): FieldRules {
-  const r = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>
-  const text = (v: unknown) => (typeof v === "string" && v.length > 0 && v.length <= 1024 ? v : undefined)
-  const length = (v: unknown) => (Number.isSafeInteger(v) && (v as number) > 0 && (v as number) < 1000 ? (v as number) : undefined)
-  const rules: FieldRules = { rules: text(r.rules), minLength: length(r.minLength), maxLength: length(r.maxLength), allowed: text(r.allowed) }
-  return Object.fromEntries(Object.entries(rules).filter(([, v]) => v !== undefined)) as FieldRules
-}
-
-

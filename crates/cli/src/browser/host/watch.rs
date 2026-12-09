@@ -13,7 +13,7 @@ use deadbolt_proto::browser::{CAPABILITIES, Change, HostStatus, PROTOCOL};
 use super::protocol::{Body, Envelope, InFlight, encode};
 use crate::client;
 use crate::paths::Paths;
-use crate::protocol::{Change as DaemonChange, ErrorCode};
+use crate::protocol::{Change as DaemonChange, Command, ErrorCode, Reply};
 
 /// How often to look for a daemon to watch while none runs.
 pub(super) const RECONNECT: Duration = Duration::from_secs(2);
@@ -41,9 +41,14 @@ impl Announce {
 }
 
 /// Starts the daemon if none runs, never unlocking it.
-/// Also whether a daemon answered.
-pub(super) async fn hello(paths: &Paths) -> (Body, bool) {
+/// Also whether a daemon answered. `profile`: the extension's hello carried
+/// its profile, which the host now sends with every request; unlocked, an
+/// unenrolled one hears `locked` with `enroll`, so its menu offers to
+/// connect it. One that doesn't name one hears `unavailable`: the host
+/// serves it nothing from the vault.
+pub(super) async fn hello(paths: &Paths, profile: bool) -> (Body, bool) {
     let mut touch_id_ready = false;
+    let mut enroll = false;
     let (status, detail) = match client::ensure_running(paths).await {
         Ok(status) if !status.initialized => (
             HostStatus::NotSetUp,
@@ -56,7 +61,31 @@ pub(super) async fn hello(paths: &Paths) -> (Body, bool) {
                 Some("Unlock Deadbolt to fill passwords".to_string()),
             )
         }
-        Ok(_) => (HostStatus::Ready, None),
+        // The host serves nothing from the vault to an extension that
+        // doesn't name its profile.
+        Ok(_) if !profile => (
+            HostStatus::Unavailable,
+            Some("Update Deadbolt's browser extension: this one doesn't say which browser profile it is".into()),
+        ),
+        Ok(status) => match client::simple(paths, Command::BrowserProfile).await {
+            Ok(Reply::BrowserProfile { enrolled: true }) => (HostStatus::Ready, None),
+            Ok(Reply::BrowserProfile { enrolled: false }) => {
+                enroll = true;
+                // What `browser-enroll` asks with: Touch ID once its slot is good.
+                touch_id_ready = status.touch_id_ready;
+                (
+                    HostStatus::Locked,
+                    Some("Connect this browser to Deadbolt to fill passwords".into()),
+                )
+            }
+            // Locked between the two: say so, as the status would have.
+            Err(error) if error.code() == Some(ErrorCode::Locked) => (
+                HostStatus::Locked,
+                Some("Unlock Deadbolt to fill passwords".to_string()),
+            ),
+            Ok(_) => (HostStatus::Unavailable, Some("unexpected reply from the daemon".into())),
+            Err(error) => (HostStatus::Unavailable, Some(format!("{error:#}"))),
+        },
         Err(error) => (HostStatus::Unavailable, Some(format!("{error:#}"))),
     };
     let body = Body::Hello {
@@ -66,6 +95,7 @@ pub(super) async fn hello(paths: &Paths) -> (Body, bool) {
         detail,
         capabilities: CAPABILITIES.map(String::from).to_vec(),
         touch_id_ready,
+        enroll,
         // Read-only, and None unless an unpacked copy is registered with a
         // readable manifest: a Chrome Web Store install ignores it.
         extension_version: crate::update::registered_extension_version(&paths.config),

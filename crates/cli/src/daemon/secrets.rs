@@ -550,6 +550,7 @@ mod tests {
             conv: &conv,
             caller: &caller,
             can_show_kits: true,
+            profile: None,
             trace: None,
             socket: "control",
         };
@@ -623,6 +624,7 @@ mod tests {
                     Request {
                         v: PROTOCOL_VERSION,
                         trace: None,
+                        profile: None,
                         command,
                     },
                     &conv,
@@ -704,7 +706,15 @@ mod tests {
             assert!(info.identified);
             assert_eq!(info.class, class);
             f.daemon.callers.cache_for_test(peer, info);
-            answer(peer, command, socket).await.unwrap();
+            let answered = answer(peer, command, socket).await;
+            if class == CallerClass::BrowserHost {
+                // Identified, and held to an enrolled browser profile
+                // (daemon/browser.rs), which this request names none of.
+                let error = answered.unwrap_err();
+                assert_eq!(crate::client::code(&error), Some(ErrorCode::NotEnrolled));
+            } else {
+                answered.unwrap();
+            }
         }
     }
 }

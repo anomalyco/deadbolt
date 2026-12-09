@@ -47,6 +47,9 @@ impl Device {
             .env_remove("DEADBOLT_TEST_UI")
             .env("DEADBOLT_NET", "local")
             .env("DEADBOLT_KDF", "fast")
+            // A browser host serves a test's requests without a profile
+            // (`cli/enroll.rs` tests the one that needs it).
+            .env("DEADBOLT_TEST_UNPROFILED_HOST", "1")
             .env("DEADBOLT_TEST_CONSOLE_UNLOCKED", "1")
             .env("DEADBOLT_PASSPHRASE", PASSPHRASE)
             // Never the real 1Password CLI: a test writes a fake one here.
@@ -1945,8 +1948,19 @@ impl Host {
 
     /// `start` with another copy of deadbolt as the host.
     fn start_of(device: &Device, program: &std::path::Path) -> Self {
-        let mut child = device
-            .cmd_of(program, &[EXTENSION])
+        Self::spawn(device.cmd_of(program, &[EXTENSION]))
+    }
+
+    /// `start`, as a browser runs it: it serves nothing from the vault
+    /// until the extension names its profile.
+    fn start_profiled(device: &Device) -> Self {
+        let mut cmd = device.cmd(&[EXTENSION]);
+        cmd.env_remove("DEADBOLT_TEST_UNPROFILED_HOST");
+        Self::spawn(cmd)
+    }
+
+    fn spawn(mut cmd: Command) -> Self {
+        let mut child = cmd
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -4666,6 +4680,8 @@ fn ssh_key_items() {
 }
 #[path = "cli/broker.rs"]
 mod broker;
+#[path = "cli/enroll.rs"]
+mod enroll;
 #[path = "cli/health.rs"]
 mod health;
 #[path = "cli/lifecycle.rs"]

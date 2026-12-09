@@ -62,6 +62,7 @@ impl Daemon {
             .unwrap_or_else(|_| caller::nobody());
         let draft = draft(&request.command, caller.class);
         let command = request.command;
+        let profile = request.profile;
         // Fixed labels only (the command's name, the caller's class, the
         // socket, the code): never a value the request carried.
         let name = command.name();
@@ -78,7 +79,8 @@ impl Daemon {
         let mut recorded = true;
         // DELETABLE(v1-migrate): the `and_then`.
         let access = super::macos_autofill::check_access(socket, &caller, &command)
-            .and_then(|()| self.refuse_autofill_upgrade(&caller, &command));
+            .and_then(|()| self.refuse_autofill_upgrade(&caller, &command))
+            .and_then(|()| self.check_profile(&caller, &command, profile.as_ref()));
         let screened = match access {
             Err(error) => Some(Err(error)),
             Ok(()) => self.screen(kernel.as_ref(), &command).inspect(|screened| {
@@ -89,6 +91,7 @@ impl Daemon {
             conv,
             caller: &caller,
             can_show_kits: caller.class != CallerClass::AutoFill,
+            profile: profile.as_ref(),
             trace,
             socket: socket.label(),
         };
@@ -301,6 +304,7 @@ mod tests {
         let mut line = serde_json::to_vec(&Request {
             v: PROTOCOL_VERSION,
             trace: None,
+            profile: None,
             command,
         })
         .unwrap();
@@ -686,6 +690,7 @@ mod tests {
         let mut line = serde_json::to_vec(&Request {
             v: PROTOCOL_VERSION,
             trace: None,
+            profile: None,
             command: Command::ItemNew {
                 vault: None,
                 kind: "note".into(),
@@ -712,6 +717,7 @@ mod tests {
         let mut line = serde_json::to_vec(&Request {
             v: PROTOCOL_VERSION,
             trace: None,
+            profile: None,
             command: Command::ItemGet {
                 vault: None,
                 query: vec!["big".into()],

@@ -23,6 +23,46 @@ use crate::{TelemetryCommand, duration_words};
 /// the whole of a rotated 8 MiB file.
 const TAIL_BYTES: u64 = 128 * 1024;
 
+/// `deadbolt debug approve`: watches as the app, and answers the next
+/// `count` approval cards, allowing each once (or denying), printing each
+/// card as a JSON line first. For tests: a release daemon takes answers
+/// only from Deadbolt's app.
+pub(crate) async fn approve(paths: &Paths, deny: bool, count: usize) -> Result<()> {
+    use crate::protocol::{AskDecision, Change, Command};
+    client::ensure_running(paths).await?;
+    let mut changes = deadbolt_client::watch(paths, true).await?;
+    // Watching now: a card asked for from here on reaches this.
+    println!("{}", serde_json::json!({ "watching": true }));
+    std::io::stdout().flush()?;
+    let mut answered = 0;
+    while answered < count {
+        let Some(change) = changes.next().await? else {
+            anyhow::bail!("the daemon stopped");
+        };
+        let Change::Ask { prompt } = change else {
+            continue;
+        };
+        println!("{}", serde_json::to_string(&prompt)?);
+        std::io::stdout().flush()?;
+        let decision = if deny {
+            AskDecision::Deny
+        } else {
+            AskDecision::AllowOnce
+        };
+        client::simple(
+            paths,
+            Command::AskDecide {
+                id: prompt.id.clone(),
+                decision,
+                chosen: Vec::new(),
+            },
+        )
+        .await?;
+        answered += 1;
+    }
+    Ok(())
+}
+
 /// `deadbolt debug daemon status [--json]`: whether the daemon runs, what it
 /// says about itself, and where its socket, log and traces are. Exits 1 when
 /// none runs, like `debug daemon stop` reporting `not running`.

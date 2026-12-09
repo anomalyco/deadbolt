@@ -36,6 +36,9 @@ export function unlockFailure(err: unknown): string {
   if (!(err instanceof HostError)) return GENERIC
   switch (err.code) {
     case "cancelled":
+      // Connecting this profile asks on Touch ID or Deadbolt's card (crates/cli's browser/host/unlock.rs).
+      if (/turned down/i.test(err.message)) return "Connecting this browser was turned down. Try again in a minute."
+      if (/Connecting this browser/i.test(err.message)) return "Connecting this browser was cancelled."
       return "Touch ID was cancelled."
     case "rate_limited":
       return "Too many tries. Wait a moment, then try again."

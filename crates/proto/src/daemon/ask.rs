@@ -68,6 +68,23 @@ pub struct AskPrompt {
     pub command: String,
     /// Seconds remaining until the prompt expires on its own.
     pub expires_secs: u32,
+    /// A yes-or-no approval that hands out no credential (connecting a
+    /// browser profile), shown as this says instead of as a brokered secret.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm: Option<AskConfirm>,
+}
+
+/// The words of an approval card that brokers nothing. The daemon writes
+/// all of them; the app offers only `allow` and Deny (never a 15-minute
+/// lease).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AskConfirm {
+    /// The headline ("Connect Brave Browser · profile 1a2b3c").
+    pub title: String,
+    /// What allowing it does, under the facts.
+    pub note: String,
+    /// The allow button ("Connect").
+    pub allow: String,
 }
 
 /// How the person answered (or dismissed) an `Ask` card.

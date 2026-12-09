@@ -398,6 +398,18 @@ enum DebugCommand {
     /// Print what changes in the daemon as JSON lines: lock state, items,
     /// vaults and devices, never values. Ends when the daemon stops.
     Watch,
+    /// For tests: answer the next approval cards as Deadbolt's app would,
+    /// printing each as a JSON line. Only a debug build's daemon takes an
+    /// answer from anything but the app.
+    #[command(hide = true)]
+    Approve {
+        /// Deny instead of allowing once.
+        #[arg(long)]
+        deny: bool,
+        /// How many cards to answer before exiting.
+        #[arg(long, default_value_t = 1)]
+        count: usize,
+    },
     /// Show whether the background daemon is running and locked, or stop it.
     Daemon {
         #[command(subcommand)]
@@ -448,6 +460,17 @@ enum BrowserCommand {
         #[arg(long, value_name = "DIR")]
         extension_dir: Option<PathBuf>,
     },
+    /// List the browser profiles connected to this computer's Deadbolt:
+    /// each one asked to fill, and you approved it (Touch ID or Deadbolt's
+    /// approval card).
+    Profiles {
+        /// One JSON object per line.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Disconnect a browser profile, by its id or the first characters of
+    /// it: it fills nothing until you approve it again.
+    Forget { id: String },
     /// Stop the extension reaching Deadbolt (default: in every browser).
     Uninstall {
         #[arg(long, value_enum, conflicts_with = "extension_dir")]
@@ -675,7 +698,7 @@ fn notices_updates(command: &Commands) -> bool {
             | Commands::OldDaemon
             | Commands::BrowserHost { .. }
             | Commands::Update(_)
-            | Commands::Debug(DebugCommand::Watch)
+            | Commands::Debug(DebugCommand::Watch | DebugCommand::Approve { .. })
             | Commands::App
             | Commands::Run(_)
             | Commands::Ask(_)
@@ -772,6 +795,12 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             extension_dir,
         }) => browser::install(&browser, extension_dir.as_deref(), &paths.config)?,
         Commands::Update(args) => return update::run(&paths, args).await,
+        Commands::Browser(BrowserCommand::Profiles { json }) => {
+            browser::profiles::list(&paths, json).await?;
+        }
+        Commands::Browser(BrowserCommand::Forget { id }) => {
+            browser::profiles::forget(&paths, &id).await?;
+        }
         Commands::Browser(BrowserCommand::Uninstall {
             browser,
             extension_dir: None,
@@ -1008,6 +1037,9 @@ async fn run(cli: Cli) -> Result<ExitCode> {
         Commands::Debug(DebugCommand::Whoami { json }) => caller::whoami(&paths, json).await?,
         Commands::Activity { since, limit, json } => {
             caller::activity(&paths, since, limit, json, from_stdin).await?;
+        }
+        Commands::Debug(DebugCommand::Approve { deny, count }) => {
+            debug::approve(&paths, deny, count).await?;
         }
         Commands::Debug(DebugCommand::Watch) => {
             client::ensure_running(&paths).await?;

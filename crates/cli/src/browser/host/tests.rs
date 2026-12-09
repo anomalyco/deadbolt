@@ -978,7 +978,7 @@ async fn hello_says_touch_id_is_ready() {
     let dir = tempfile::tempdir().unwrap();
     let paths = test_paths(dir.path());
     fake_daemon(&paths, vec![vec![locked(&paths, true)]], false);
-    let (body, reached) = hello(&paths).await;
+    let (body, reached) = hello(&paths, true).await;
     assert!(reached);
     let hello = json(&Envelope { id: None, body });
     assert_eq!(hello["status"], "locked");
@@ -1003,7 +1003,7 @@ async fn hello_names_the_registered_extensions_version() {
         vec![vec![locked(&paths, false)], vec![locked(&paths, false)]],
         false,
     );
-    let (body, _) = hello(&paths).await;
+    let (body, _) = hello(&paths, true).await;
     assert_eq!(
         json(&Envelope { id: None, body })["extensionVersion"],
         Value::Null
@@ -1022,7 +1022,7 @@ async fn hello_names_the_registered_extensions_version() {
         format!("[[extensions]]\ndir = {:?}\n", ext.display().to_string()),
     )
     .unwrap();
-    let (body, _) = hello(&paths).await;
+    let (body, _) = hello(&paths, true).await;
     assert_eq!(
         json(&Envelope { id: None, body })["extensionVersion"],
         "0.0.0.253"

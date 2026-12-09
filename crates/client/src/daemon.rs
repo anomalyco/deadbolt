@@ -16,7 +16,7 @@ use zeroize::Zeroizing;
 
 use deadbolt_proto::daemon::{
     Answer, Change, Command, ErrorCode, Event, MAX_LINE, Message, PROTOCOL_VERSION, Reply, Request,
-    Status, TraceParent,
+    Secret, Status, TraceParent,
 };
 
 use crate::{Paths, append, log, peer, telemetry};
@@ -40,6 +40,29 @@ pub fn set_daemon_check(check: DaemonCheck) {
     drop(DAEMON_CHECK.set(check));
 }
 
+/// The browser profile every request carries ([`Request::profile`]), once
+/// set: `deadbolt browser-host` serves one extension, one profile, per
+/// process.
+static PROFILE: Mutex<Option<Secret>> = Mutex::new(None);
+
+/// Makes every request this process sends from now on carry `profile`, a
+/// browser profile's install secret: only `deadbolt browser-host` calls
+/// it, when its extension says hello. A request that carries one is a
+/// secret of the client's, so it only goes to a daemon that passed the
+/// [`DaemonCheck`].
+pub fn carry_profile(profile: Secret) {
+    *PROFILE.lock().unwrap_or_else(|e| e.into_inner()) = Some(profile);
+}
+
+/// The profile `command` carries: none on `status` or `stop`, which go to
+/// whatever daemon holds the socket, checked or not, and need none.
+fn profile_for(command: &Command) -> Option<Secret> {
+    if matches!(command, Command::Status | Command::Stop) {
+        return None;
+    }
+    PROFILE.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
 fn request(command: Command) -> Request {
     Request {
         v: PROTOCOL_VERSION,
@@ -49,6 +72,7 @@ fn request(command: Command) -> Request {
             let (trace, span) = ctx.parts();
             TraceParent::new(trace, span)
         }),
+        profile: profile_for(&command),
         command,
     }
 }
@@ -94,7 +118,11 @@ async fn check_for(stream: &UnixStream, command: &Command) -> Result<(), Error> 
         return Ok(());
     }
     let secret = command.carries_client_secret();
-    check_daemon(stream, secret).await.map_err(|why| {
+    // A browser profile's secret goes only to a checked daemon too, but
+    // this is the browser host talking to a daemon it can't use: said as
+    // such, so it announces it and the extension names it.
+    let required = secret || profile_for(command).is_some();
+    check_daemon(stream, required).await.map_err(|why| {
         if secret {
             Error::UncheckedDaemon(why)
         } else {
