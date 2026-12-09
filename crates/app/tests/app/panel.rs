@@ -2141,6 +2141,65 @@ fn browser_confirm_cards_render_clean_facts_and_enforce_confirm_invariants() {
     assert_eq!(phase(&rt), Phase::Open);
 }
 
+/// (label rect, value rect) of the Ask fact row keyed `row`.
+fn fact(rt: &Runtime<App>, row: &str) -> ([f32; 4], [f32; 4]) {
+    let elements = rt.elements();
+    let at = elements
+        .iter()
+        .rposition(|e| e.key.as_deref() == Some(row))
+        .unwrap_or_else(|| panic!("missing {row}"));
+    let child = |key: &str| {
+        elements
+            .iter()
+            .find(|e| e.parent == Some(at) && e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("{row} has no {key}"))
+            .rect
+    };
+    (child("name"), child("value"))
+}
+
+/// An Ask card's label column fits the labels it shows: a lone `Login` sits
+/// beside its value instead of a fixed column away, no label is cut (the
+/// unverified ones are set in by their well's padding), and verified and
+/// unverified values share one spine.
+#[test]
+fn ask_facts_fit_their_labels_and_share_one_value_spine() {
+    let k = rune_theme_opencode::kit(true);
+    let width = |label: &str| rune::text::measure(label, &[], k.ty.text_xsmall, None).0;
+    for dark in [true, false] {
+        let mut fill = runtime("ask-browser-fill", dark);
+        frames(&mut fill, 40);
+        let (name, value) = fact(&fill, "fact-Login");
+        assert!(name[2] + 0.5 >= width("Login"), "Login is never cut");
+        assert!(
+            value[0] - name[0] <= width("Login") + 16.0,
+            "the value sits beside a lone short label ({name:?} {value:?})"
+        );
+
+        let mut broker = runtime("ask-broker", dark);
+        frames(&mut broker, 40);
+        let (_, spine) = fact(&broker, "fact-Destination");
+        for row in ["fact-Vault", "fact-Carried", "fact-Command", "fact-Purpose"] {
+            let (name, value) = fact(&broker, row);
+            assert!(
+                (value[0] - spine[0]).abs() < 0.5,
+                "{row} shares the value spine ({value:?} vs {spine:?})"
+            );
+            let label = row.trim_start_matches("fact-");
+            assert!(
+                name[2] + 0.5 >= width(label),
+                "{label} is never cut ({name:?})"
+            );
+        }
+        let (command, _) = fact(&broker, "fact-Command");
+        let (destination, _) = fact(&broker, "fact-Destination");
+        assert!(
+            command[0] > destination[0],
+            "unverified labels sit inside their well"
+        );
+    }
+}
+
 /// Covers unverified non-browser callers on `browser-enroll`, 65+ character
 /// phishing hostnames preserving the registrable `eTLD+1`, plain HTTP warning
 /// badges, timed pop-up / card-swap / post-unlock `ARM_DELAY` guards, and max

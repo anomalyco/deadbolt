@@ -1,5 +1,7 @@
 //! Shared typography, geometry, motion presets and icons across views.
 
+use std::borrow::Cow;
+
 use rune::{Chrome, Color, El, Icon, TextStyle, Transition, icon, row};
 use rune_kit::Kit;
 
@@ -58,6 +60,25 @@ pub(crate) fn card(k: &Kit, key: &str) -> El {
             inset: true,
             ..rune::Shadow::default()
         })
+}
+
+/// `k` for a floating card's default action (`ButtonVariant::Contrast`). In
+/// dark mode the theme's `bg_contrast` is a mid gray that reads as half
+/// disabled beside light mode's near-black button, so the action inverts the
+/// card instead, as the extension popup's primary does: a `text_strong` fill
+/// with `bg_base` ink, brightening on hover and dimming on press. Light mode
+/// keeps the theme's own button.
+pub(crate) fn crisp_contrast(k: &Kit) -> Cow<'_, Kit> {
+    if !k.dark {
+        return Cow::Borrowed(k);
+    }
+    let mut crisp = k.clone();
+    crisp.c.bg_contrast = k.c.text_strong;
+    crisp.c.text_contrast = k.c.bg_base;
+    crisp.c.icon_contrast = k.c.bg_base;
+    crisp.c.contrast_hover = k.c.white.alpha(0.5);
+    crisp.c.contrast_pressed = k.c.black.alpha(0.1);
+    Cow::Owned(crisp)
 }
 
 /// Tabular figures so counts and countdown digits hold one width.
@@ -307,4 +328,44 @@ pub(crate) fn icon_tile(k: &Kit, glyph: &'static Icon, color: Color, size: f32, 
 /// A tile with the item's kind glyph: quiet, one tone, as Seer's glyphs.
 pub(crate) fn glyph_tile(k: &Kit, kind: &str, size: f32, radius: f32) -> El {
     icon_tile(k, kind_icon(kind), k.c.icon_base, size, radius)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// WCAG contrast between two opaque linear-sRGB colours.
+    fn contrast(a: Color, b: Color) -> f32 {
+        let l = |c: Color| 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+        let (hi, lo) = (l(a).max(l(b)), l(a).min(l(b)));
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    #[test]
+    fn the_default_action_reads_as_crisply_in_dark_mode_as_in_light() {
+        let light = rune_theme_opencode::kit(false);
+        assert!(
+            matches!(crisp_contrast(light), Cow::Borrowed(_)),
+            "light mode keeps the theme's button"
+        );
+        let light_ratio = contrast(light.c.bg_contrast, light.c.text_contrast);
+
+        let dark = rune_theme_opencode::kit(true);
+        let crisp = crisp_contrast(dark);
+        let ink = contrast(crisp.c.bg_contrast, crisp.c.text_contrast);
+        assert!(
+            ink >= 7.0,
+            "AAA ink on the dark-mode default action ({ink:.1})"
+        );
+        assert!(
+            ink >= light_ratio * 0.9,
+            "dark ({ink:.1}) is as crisp as light ({light_ratio:.1})"
+        );
+        let lift = contrast(crisp.c.bg_contrast, dark.c.bg_base);
+        let theme = contrast(dark.c.bg_contrast, dark.c.bg_base);
+        assert!(
+            lift > theme * 2.0,
+            "stands off the card ({lift:.1}) far more than the theme's mid gray ({theme:.1})"
+        );
+    }
 }
