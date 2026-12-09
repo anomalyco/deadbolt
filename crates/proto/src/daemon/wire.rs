@@ -130,6 +130,11 @@ pub enum Change {
     AskGone {
         id: String,
     },
+    /// Only to a browser watcher (`browser-watch`): a step of an agent's
+    /// sign-in (`browser-fill`).
+    BrowserLogin {
+        login: crate::daemon::BrowserLogin,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -559,6 +564,10 @@ pub enum Reply {
     /// `browser-profiles`.
     BrowserProfiles {
         profiles: Vec<BrowserProfileInfo>,
+    },
+    /// `browser-fill` and `browser-fill-status`.
+    BrowserFill {
+        status: crate::daemon::FillStatus,
     },
 }
 

@@ -358,6 +358,11 @@ enum Commands {
     /// Connect Deadbolt's browser extension to this computer's Deadbolt.
     #[command(subcommand)]
     Browser(BrowserCommand),
+    /// Ask Deadbolt to sign in to ORIGIN in your visible browser tab, printing
+    /// only how it went (never a credential, title or username).
+    BrowserFill(browser::fill::BrowserFillArgs),
+    /// Check where a `deadbolt browser-fill` sign-in stands.
+    BrowserFillStatus(browser::fill::BrowserFillStatusArgs),
     /// Update this Deadbolt from its release channel: Deadbolt.app when
     /// this is its `deadbolt`, else this standalone `deadbolt`, plus an
     /// unpacked extension registered with `browser install --extension-dir`.
@@ -681,6 +686,7 @@ fn takes_vault(command: &Commands) -> bool {
         | Commands::Devices(_)
         | Commands::Health(_)
         | Commands::Ask(_)
+        | Commands::BrowserFill(_)
         | Commands::Vault(VaultCommand::ConfirmReinstated { .. }) => true,
         Commands::Send(args) => !args.manages(),
         _ => false,
@@ -702,6 +708,8 @@ fn notices_updates(command: &Commands) -> bool {
             | Commands::App
             | Commands::Run(_)
             | Commands::Ask(_)
+            | Commands::BrowserFill(_)
+            | Commands::BrowserFillStatus(_)
             | Commands::Mcp
     )
 }
@@ -809,6 +817,8 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             browser: _,
             extension_dir: Some(dir),
         }) => browser::unregister_extension_dir(&dir, &paths.config)?,
+        Commands::BrowserFill(args) => return browser::fill::run(&paths, args, vault).await,
+        Commands::BrowserFillStatus(args) => return browser::fill::status(&paths, args).await,
         Commands::BrowserHost { origin } => browser::host::run(paths, &origin).await?,
         Commands::Debug(DebugCommand::Daemon {
             command: Some(DaemonCommand::Stop),

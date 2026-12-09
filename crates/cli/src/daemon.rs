@@ -317,6 +317,8 @@ pub struct Daemon {
     watchers: Watchers,
     /// Coordinates pending `deadbolt ask` prompts, deny cooldowns, and 15m leases.
     ask: ask::AskHub,
+    /// Agents' browser sign-ins (`browser-fill`) under way or just ended.
+    logins: browser::Logins,
     /// Who connections come from.
     callers: caller::Callers,
     /// The `deadbolt run`s going on, whose processes get nothing.
@@ -375,6 +377,7 @@ impl Daemon {
             shutdown: Notify::new(),
             watchers: Watchers::default(),
             ask: ask::AskHub::default(),
+            logins: browser::Logins::default(),
             callers: caller::Callers::new(),
             taints: Mutex::default(),
             activity: Mutex::default(),
@@ -1445,6 +1448,7 @@ impl Daemon {
         let session = lock(&self.session).take();
         self.ready.send_replace(false);
         self.retire_asks_on_lock(session.as_ref()).await;
+        self.logins.on_lock(&self.watchers);
         self.members
             .write()
             .unwrap_or_else(|e| e.into_inner())

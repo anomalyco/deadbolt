@@ -9,6 +9,7 @@
 //! `chrome-extension://…` as `deadbolt browser-host <origin>`: no launcher
 //! script to keep in step with the binary.
 
+pub mod fill;
 pub mod host;
 mod passkeys;
 pub mod profiles;

@@ -39,7 +39,9 @@ pub fn tier(command: &Command) -> Tier {
         | C::RunTaint
         | C::RunUntaint { .. }
         | C::AskDecide { .. }
-        | C::BrowserProfile => Tier::Always,
+        | C::BrowserProfile
+        | C::BrowserFillStatus { .. }
+        | C::BrowserWatch => Tier::Always,
         C::Setup { .. }
         | C::Unlock { .. }
         | C::UnlockBiometric { .. }
@@ -103,12 +105,13 @@ pub fn tier(command: &Command) -> Tier {
         | C::AutofillList { .. }
         | C::AutofillFill { .. }
         | C::AutofillPasskeyGet { .. }
-        | C::AutofillPasskeyCreate { .. } => Tier::Browser,
+        | C::AutofillPasskeyCreate { .. }
+        | C::BrowserLoginReport { .. } => Tier::Browser,
         C::Resolve { purpose, .. } => match purpose {
             Purpose::Run | Purpose::Inject => Tier::Use,
             Purpose::Read => Tier::Read,
         },
-        C::Ask { .. } => Tier::Use,
+        C::Ask { .. } | C::BrowserFill { .. } => Tier::Use,
     }
 }
 
@@ -215,6 +218,8 @@ pub fn draft(command: &Command, class: CallerClass) -> Option<Draft> {
                 | Command::SiteGenerateCheck { .. }
                 | Command::SiteGenerateDrop { .. }
                 | Command::BrowserProfile
+                | Command::BrowserWatch
+                | Command::BrowserLoginReport { .. }
         ),
         CallerClass::AutoFill => matches!(
             command,
@@ -231,6 +236,7 @@ pub fn draft(command: &Command, class: CallerClass) -> Option<Draft> {
                 | Command::Watch { .. }
                 | Command::AppActivate { .. }
                 | Command::BrowserProfile
+                | Command::BrowserFillStatus { .. }
         ),
     };
     if quiet && !daemon {
@@ -419,7 +425,8 @@ pub fn draft(command: &Command, class: CallerClass) -> Option<Draft> {
         Command::SiteGenerate { origin, .. }
         | Command::SiteGenerateKeep { origin, .. }
         | Command::SiteGenerateCheck { origin, .. }
-        | Command::SiteGenerateDrop { origin, .. } => (titled(origin), vec!["password".into()]),
+        | Command::SiteGenerateDrop { origin, .. }
+        | Command::BrowserFill { origin, .. } => (titled(origin), vec!["password".into()]),
         _ => (Vec::new(), Vec::new()),
     };
     Some(Draft {
@@ -454,6 +461,15 @@ impl Draft {
         result: &Result<Reply>,
     ) -> ActivityEntry {
         let outcome = match result {
+            Ok(Reply::BrowserFill { status })
+                if status.state == deadbolt_proto::daemon::FillState::Refused =>
+            {
+                match status.reason {
+                    Some(deadbolt_proto::daemon::FillReason::Locked) => Outcome::Locked,
+                    Some(deadbolt_proto::daemon::FillReason::Denied) => Outcome::Refused,
+                    _ => Outcome::Failed,
+                }
+            }
             Ok(reply) => {
                 self.learn(reply);
                 Outcome::Allowed

@@ -42,7 +42,7 @@ use deadbolt_core::{
     },
     v2,
 };
-use deadbolt_engine::secrets::find;
+use deadbolt_engine::secrets::lookup;
 use deadbolt_net::PeerAddr;
 use tokio::sync::{Notify, watch};
 use tokio::time::Instant;

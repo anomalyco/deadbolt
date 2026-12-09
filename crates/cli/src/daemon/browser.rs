@@ -239,6 +239,7 @@ impl Daemon {
                 title: &title,
                 note: "This browser profile can list and fill your logins until you run deadbolt browser forget.",
                 allow: "Connect",
+                purpose: "",
             },
         )
         .await
@@ -278,8 +279,9 @@ impl Daemon {
                 .collect();
             match matching.as_slice() {
                 [one] => {
-                    list.remove(*one);
+                    let removed = list.remove(*one);
                     set_json(s.store(), META, &list)?;
+                    self.watchers.drop_browser_profile(&removed.id);
                     Ok(Reply::Done)
                 }
                 [] => Err(fail(
@@ -294,6 +296,10 @@ impl Daemon {
         })
     }
 }
+
+mod login;
+
+pub(super) use login::Logins;
 
 #[cfg(test)]
 mod tests;

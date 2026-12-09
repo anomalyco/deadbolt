@@ -386,7 +386,10 @@ impl App {
                     }
                 }
             }
-            Change::Locked | Change::Unlocked | Change::Items { .. } => {}
+            Change::Locked
+            | Change::Unlocked
+            | Change::Items { .. }
+            | Change::BrowserLogin { .. } => {}
         }
     }
 

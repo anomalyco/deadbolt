@@ -13,7 +13,10 @@ use crate::browser::{
     FieldRules, FormCard, FormIdentity, HostStatus, Passkey, PasskeyAssertion, PasskeyCancel,
     PasskeyCreate, PasskeyCreated, PasskeyGet, PasskeyList, PasskeyUser, Passkeys, Request,
 };
-use crate::daemon::{Fill, FormKind, Secret, SignIn, SiteStatus, SiteValues, Verify};
+use crate::daemon::{
+    BrowserLogin, CandidateState, Fill, FillReason, FillState, FormKind, LoginCandidate,
+    LoginReport, Secret, SignIn, SiteStatus, SiteValues, Verify,
+};
 
 mod format;
 
@@ -82,6 +85,12 @@ export type FormField = IdentityField | CardField
     types.add::<PasskeyGet>();
     types.add::<PasskeyCancel>();
     types.add::<browser::CredentialSignal>();
+    types.add::<FillState>();
+    types.add::<FillReason>();
+    types.add::<CandidateState>();
+    types.add::<LoginCandidate>();
+    types.add::<LoginReport>();
+    types.add::<BrowserLogin>();
     types.add::<Request>();
     types.add::<Account>();
     types.add::<SiteValues>();

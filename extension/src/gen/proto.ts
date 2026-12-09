@@ -10,7 +10,7 @@ export const NATIVE_HOST = "anomaly.deadbolt.browser"
 export const PROTOCOL = 5
 
 /** What a host can say it does, in `hello`. A feature is offered only when the host names it. */
-export const CAPABILITIES = ["list", "fill", "check", "save", "generate", "passkeys", "learn", "learn-files", "forms", "save-form", "unlock-prompt", "open-app", "site-recipe", "card-copy"] as const
+export const CAPABILITIES = ["list", "fill", "check", "save", "generate", "passkeys", "learn", "learn-files", "forms", "save-form", "unlock-prompt", "open-app", "site-recipe", "card-copy", "agent-login"] as const
 export type Capability = (typeof CAPABILITIES)[number]
 
 /** An identity's fields a form may ask for, named after the HTML autocomplete tokens (`city` is `address-level2`, `region` `address-level1`). */
@@ -186,6 +186,78 @@ export type CredentialSignal =
       displayName: string
     }
 
+/** Where a browser sign-in stands, as its caller hears it. */
+export type FillState = "pending" | "filled" | "submitted" | "signed_in" | "needs_2fa" | "captcha" | "refused"
+
+/** Why a sign-in needs more, or was refused. */
+export type FillReason =
+  | "delivered_code"
+  | "app_push"
+  | "passkey"
+  | "denied"
+  | "expired"
+  | "no_tab"
+  | "tab_hidden"
+  | "ambiguous_tab"
+  | "already_signed_in"
+  | "extension_asleep_reload_tab"
+  | "origin_mismatch"
+  | "locked"
+  | "not_sign_in"
+  | "no_login"
+  | "ambiguous_login"
+  | "sign_in_off"
+  | "failed"
+
+/** What a candidate tab shows. */
+export type CandidateState = "ready" | "hidden" | "signed_in" | "no_sign_in" | "sign_in_off"
+
+/** One tab whose top page is on the origin a preflight named. */
+export type LoginCandidate = {
+  tab: number
+  /** The top document's id, which `go` must find still there. */
+  document: string
+  state: CandidateState
+}
+
+/** A browser's answer about one sign-in. */
+export type LoginReport =
+  | {
+      kind: "candidates"
+      conn: number
+      candidates: LoginCandidate[]
+      truncated?: boolean
+    }
+  | {
+      kind: "status"
+      state: FillState
+      reason?: FillReason | null
+    }
+
+/**
+ * What the daemon tells a browser watcher (`browser-watch`) about an agent
+ * sign-in.
+ */
+export type BrowserLogin =
+  | {
+      step: "preflight"
+      request: string
+      origin: string
+      conn: number
+    }
+  | {
+      step: "go"
+      request: string
+      origin: string
+      login: string
+      tab: number
+      document: string
+    }
+  | {
+      step: "cancel"
+      request: string
+    }
+
 /** A message from the extension, after its `id`. */
 export type RequestBody =
   | {
@@ -295,6 +367,11 @@ export type RequestBody =
       type: "note-used"
       origin: string
       ref: string
+    }
+  | {
+      type: "login-report"
+      request: string
+      report: LoginReport
     }
 
 /** A login saved for the site, without values. */
@@ -464,6 +541,11 @@ export type Body =
       code: ErrorCode
       message: string
     }
+  | {
+      type: "login"
+      login: BrowserLogin
+    }
+  | { type: "login-report" }
   | {
       type: "changed"
       change: Change

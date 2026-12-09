@@ -9,7 +9,7 @@
 //! window waits for that app instead of starting another.
 
 use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -19,7 +19,7 @@ use tokio::time::Instant;
 
 use super::session::Changes;
 use crate::lock;
-use crate::protocol::{AskPrompt, Change};
+use crate::protocol::{AskPrompt, BrowserLogin, Change};
 
 /// How long a woken watcher gathers changes before sending them.
 pub const COALESCE: Duration = Duration::from_millis(25);
@@ -29,6 +29,8 @@ pub const SEND_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_PENDING: usize = 64;
 /// How long a `no-app` reply holds the place of the app its caller starts.
 pub const STARTING: Duration = Duration::from_secs(5);
+/// Most sign-in steps a browser watcher holds before the oldest go.
+const MAX_LOGINS: usize = 32;
 
 #[derive(Default)]
 pub struct Watchers {
@@ -41,14 +43,28 @@ pub struct Watchers {
     starting: Mutex<Option<Instant>>,
     /// Woken when an app watcher subscribes.
     attached: Notify,
+    /// Woken when a browser watcher subscribes.
+    browsers: Notify,
+    /// The last browser watcher's `conn`.
+    conns: AtomicU64,
 }
 
 #[derive(Default)]
 struct Watcher {
     /// The desktop app's main window.
     app: bool,
+    /// A browser agents' sign-ins can reach (`browser-watch`).
+    browser: Option<Browser>,
     pending: Mutex<Pending>,
     wake: Notify,
+}
+
+/// A browser watcher: its connection's number, which a sign-in pins, and
+/// the enrolled profile it watches for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Browser {
+    pub conn: u64,
+    pub profile: [u8; 32],
 }
 
 /// What a watcher hasn't been told yet.
@@ -77,6 +93,8 @@ struct Pending {
     ask: Option<AskPrompt>,
     /// Only for an app watcher: a pending `ask` ended.
     ask_gone: Option<String>,
+    /// Only for a browser watcher: steps of agents' sign-ins, in order.
+    logins: Vec<BrowserLogin>,
 }
 
 impl Pending {
@@ -95,6 +113,7 @@ impl Pending {
             && self.activate.is_none()
             && self.ask.is_none()
             && self.ask_gone.is_none()
+            && self.logins.is_empty()
     }
 
     fn changed(&mut self, changes: &Changes) {
@@ -155,6 +174,12 @@ impl Pending {
                 prompt: Box::new(prompt),
             });
         }
+        out.extend(
+            pending
+                .logins
+                .into_iter()
+                .map(|login| Change::BrowserLogin { login }),
+        );
         if pending.stopping {
             out.push(Change::Stopping);
         }
@@ -188,6 +213,97 @@ impl Watchers {
         }
     }
 
+    /// A browser watcher for an enrolled `profile`, with a `conn` of its own.
+    pub fn subscribe_browser(&self, profile: [u8; 32]) -> Subscription<'_> {
+        let conn = self.conns.fetch_add(1, Ordering::SeqCst) + 1;
+        let watcher = Arc::new(Watcher {
+            browser: Some(Browser { conn, profile }),
+            ..Watcher::default()
+        });
+        let mut list = lock(&self.list);
+        if self.stopped.load(Ordering::SeqCst) {
+            lock(&watcher.pending).stopping = true;
+            watcher.wake.notify_one();
+        }
+        list.push(watcher.clone());
+        drop(list);
+        self.browsers.notify_waiters();
+        Subscription {
+            watchers: self,
+            watcher,
+        }
+    }
+
+    /// The browser watchers now.
+    pub fn browsers(&self) -> Vec<Browser> {
+        lock(&self.list).iter().filter_map(|w| w.browser).collect()
+    }
+
+    /// Ends every `browser-watch` subscription for a forgotten profile hex id.
+    pub fn drop_browser_profile(&self, id_hex: &str) {
+        let mut list = lock(&self.list);
+        list.retain(|w| {
+            let drop_it = w
+                .browser
+                .is_some_and(|b| deadbolt_engine::hex(&b.profile) == id_hex);
+            if drop_it {
+                lock(&w.pending).stopping = true;
+                w.wake.notify_one();
+            }
+            !drop_it
+        });
+    }
+
+    /// Waits up to `timeout` for a browser watcher (an extension waking up
+    /// connects), true once there is one.
+    pub async fn wait_for_browser(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let attached = self.browsers.notified();
+            tokio::pin!(attached);
+            attached.as_mut().enable();
+            if lock(&self.list).iter().any(|w| w.browser.is_some()) {
+                return true;
+            }
+            tokio::select! {
+                () = &mut attached => {}
+                () = tokio::time::sleep_until(deadline) => {
+                    return lock(&self.list).iter().any(|w| w.browser.is_some());
+                }
+            }
+        }
+    }
+
+    /// Sends each browser watcher (just `conn`'s, when named) the step
+    /// `login` makes for it. How many it reached.
+    pub fn send_login(&self, conn: Option<u64>, login: impl Fn(Browser) -> BrowserLogin) -> usize {
+        let list = lock(&self.list);
+        let mut sent = 0;
+        for watcher in list.iter() {
+            let Some(browser) = watcher.browser else {
+                continue;
+            };
+            if conn.is_some_and(|c| c != browser.conn) {
+                continue;
+            }
+            let mut pending = lock(&watcher.pending);
+            if pending.logins.len() >= MAX_LOGINS {
+                // Drop an older preflight first so a pinned Go or Cancel is never evicted.
+                let pos = pending
+                    .logins
+                    .iter()
+                    .position(|l| matches!(l, BrowserLogin::Preflight { .. }))
+                    .unwrap_or(0);
+                pending.logins.remove(pos);
+            }
+            pending.logins.push(login(browser));
+            drop(pending);
+            watcher.wake.notify_one();
+            sent += 1;
+        }
+        sent
+    }
+
     #[cfg(test)]
     pub fn len(&self) -> usize {
         lock(&self.list).len()
@@ -214,6 +330,7 @@ impl Watchers {
                 activate: p.activate.take(),
                 ask: p.ask.take(),
                 ask_gone: p.ask_gone.take(),
+                logins: std::mem::take(&mut p.logins),
                 ..Pending::default()
             };
         });

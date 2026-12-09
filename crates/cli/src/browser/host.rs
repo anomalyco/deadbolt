@@ -19,6 +19,7 @@
 
 mod clipboard;
 mod learn;
+mod logins;
 mod protocol;
 mod unlock;
 mod watch;
@@ -140,7 +141,7 @@ pub(super) async fn call(paths: &Paths, command: Command) -> Result<Reply, Refus
 }
 
 /// The daemon answered `request`, so it must have said `done`.
-fn done(reply: Reply, request: &'static str) -> Result<(), Refusal> {
+pub(super) fn done(reply: Reply, request: &'static str) -> Result<(), Refusal> {
     match reply {
         Reply::Done => Ok(()),
         _ => Err(unexpected(request)),
@@ -166,30 +167,54 @@ struct Host {
 
 /// This connection's browser profile, pinned by the first hello that names
 /// one, as it's read: a passkey ceremony read right behind it carries it.
+#[derive(Default)]
+struct PinInner {
+    secret: Option<Secret>,
+    logins: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl Drop for PinInner {
+    fn drop(&mut self) {
+        if let Some(task) = self.logins.take() {
+            task.abort();
+        }
+    }
+}
+
 #[derive(Clone, Default)]
-struct Pin(Arc<std::sync::Mutex<Option<Secret>>>);
+struct Pin(Arc<std::sync::Mutex<PinInner>>);
 
 impl Pin {
-    /// Pins `profile`, which every daemon request carries from then on. A
-    /// hello naming another later is refused: one profile per connection.
-    fn set(&self, profile: &Secret) -> Result<(), Refusal> {
+    /// Pins `profile`, which every daemon request carries from then on, and
+    /// spawns `start` once when new. A hello naming another later is refused:
+    /// one profile per connection.
+    fn set(
+        &self,
+        profile: &Secret,
+        start: impl FnOnce() -> tokio::task::JoinHandle<()>,
+    ) -> Result<(), Refusal> {
         let secret = profile_secret(profile)?;
         let mut held = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        match &*held {
+        match &held.secret {
             Some(known) if *known != secret => {
                 Err(Refusal::bad("this connection already has a profile"))
             }
             Some(_) => Ok(()),
             None => {
                 deadbolt_client::carry_profile(secret.clone());
-                *held = Some(secret);
+                held.secret = Some(secret);
+                held.logins = Some(start());
                 Ok(())
             }
         }
     }
 
     fn is_set(&self) -> bool {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .secret
+            .is_some()
     }
 }
 
@@ -407,7 +432,10 @@ async fn triage(
     if let Request::Hello {
         profile: Some(profile),
     } = &request
-        && let Err(refusal) = pin.set(profile)
+        && let Err(refusal) = pin.set(profile, || {
+            // Named: agents' sign-ins can reach this browser now.
+            tokio::spawn(logins::forward(paths.clone(), frames.downgrade()))
+        })
     {
         return Triage::Now(refuse(id, refusal));
     }
@@ -896,6 +924,10 @@ impl Serial {
                     "note-used",
                 )?;
                 Ok(Body::NoteUsed)
+            }
+            Request::LoginReport { request, report } => {
+                logins::report(&self.paths, request, report).await?;
+                Ok(Body::LoginReport)
             }
         }
     }
