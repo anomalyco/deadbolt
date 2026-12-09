@@ -2200,6 +2200,35 @@ fn ask_facts_fit_their_labels_and_share_one_value_spine() {
     }
 }
 
+/// Every Ask card at its standard size (a three-candidate cross-device pick
+/// is the tallest) fits the body's scroll height, so none scrolls or fades its
+/// last line under the footer.
+#[test]
+fn ask_cards_never_scroll_at_their_standard_size() {
+    for scene in [
+        "ask-browser-fill",
+        "ask-browser-enroll",
+        "ask-broker",
+        "ask-remote-exact",
+        "ask-remote-fuzzy",
+        "ask-locked",
+    ] {
+        let mut rt = runtime(scene, true);
+        frames(&mut rt, 40);
+        let viewport = find(&rt, "ask-body-scroll").expect("the body's scroll").0;
+        let body = find(&rt, "ask-body")
+            .or_else(|| find(&rt, "ask-locked-body"))
+            .expect("the body")
+            .0;
+        assert!(
+            body[3] <= viewport[3] + 0.5,
+            "{scene}: body {} pt overflows its {} pt scroll",
+            body[3],
+            viewport[3]
+        );
+    }
+}
+
 /// Covers unverified non-browser callers on `browser-enroll`, 65+ character
 /// phishing hostnames preserving the registrable `eTLD+1`, plain HTTP warning
 /// badges, timed pop-up / card-swap / post-unlock `ARM_DELAY` guards, and max

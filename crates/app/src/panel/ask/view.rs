@@ -17,9 +17,11 @@ use crate::view::theme::{BROWSER, GLOBE, KEYHOLE, LOGIN, crisp_contrast};
 use crate::view::{keycap, passphrase_field, scroll_col, tnum, unlock_error};
 
 const INSET: f32 = 18.0;
-/// The body's top and bottom padding, and the gap between its sections
-/// (candidates, facts, the unverified well, the note).
-const BODY_PY: f32 = 14.0;
+/// The body's top and bottom padding (the header's too), and the gap between
+/// its sections (candidates, facts, the unverified well, the note). A
+/// three-candidate cross-device card must still fit the body's scroll height
+/// without scrolling (`ask_cards_never_scroll_at_their_standard_size`).
+const BODY_PY: f32 = 12.0;
 const SECTION_GAP: f32 = 12.0;
 /// A fact row's height and the gap between rows: one 24 pt pitch in every block.
 const ROW_H: f32 = 20.0;
@@ -31,6 +33,9 @@ const LABEL_GAP: f32 = 14.0;
 /// candidate list shares.
 const WELL_PAD: f32 = 10.0;
 const WELL_RADIUS: f32 = 9.0;
+/// A candidate row, and the list's padding around its rows.
+const CAND_H: f32 = 26.0;
+const CAND_PAD: f32 = 3.0;
 
 fn headline_style(dark: bool) -> TextStyle {
     TextStyle::new(15.0, if dark { 560.0 } else { 600.0 })
@@ -126,7 +131,7 @@ pub(in crate::panel) fn card(s: &App, k: &Kit) -> Option<(El, El)> {
         .key(if waiting { "ask-locked" } else { "ask" })
         .w_full()
         .px(INSET)
-        .py(12.0)
+        .py(BODY_PY)
         .gap(12.0)
         .center_y()
         .child(tile)
@@ -150,7 +155,7 @@ pub(in crate::panel) fn card(s: &App, k: &Kit) -> Option<(El, El)> {
     // Only cross-device requests carry a tag, in the same chip as the card's
     // other tags; local cards avoid redundant "Approval" / "Local broker" labels.
     if ask.remote {
-        head = head.child(quiet_chip(k, "Cross-device".into()).key("place"));
+        head = head.child(quiet_chip(k, "Cross-device".into()));
     }
 
     let body = if waiting {
@@ -212,7 +217,8 @@ fn fact_row(k: &Kit, fact: Fact, label_w: f32) -> El {
         .font(k.ty.text_xsmall)
         .color(k.c.text_muted)
         .w(label_w)
-        .truncate();
+        .truncate()
+        .min_w(label_w);
     let r = row()
         .key(format!("fact-{}", fact.label))
         .w_full()
@@ -435,11 +441,11 @@ fn candidate_picker(s: &App, k: &Kit, ask: &Ask) -> El {
             let mut r = row()
                 .key(format!("cand-{idx}"))
                 .w_full()
-                .h(28.0)
+                .h(CAND_H)
                 .px(10.0)
                 .gap(9.0)
                 .center_y()
-                .radius(WELL_RADIUS - 3.0)
+                .radius(WELL_RADIUS - CAND_PAD)
                 .continuous_corners()
                 .focusable(false)
                 .preserve_focus_on_press(true)
@@ -479,11 +485,12 @@ fn candidate_picker(s: &App, k: &Kit, ask: &Ask) -> El {
         })
         .collect();
 
-    let list = col().w_full().padding(3.0).gap(1.0).children(rows);
+    let list = col().w_full().padding(CAND_PAD).gap(1.0).children(rows);
     let inner = if ask.candidates.len() > 3 {
+        // Exactly three rows show; the rest scroll.
         scroll_col("ask-cand-scroll")
             .w_full()
-            .max_h(92.0)
+            .max_h(CAND_H * 3.0 + 2.0 + CAND_PAD * 2.0)
             .child(list)
     } else {
         list
