@@ -16,18 +16,22 @@ import type { BrowserLogin, CandidateState, FillReason, FillState, LoginCandidat
 import type { Autofill } from "./autofill"
 import type { VaultBackend } from "./backend"
 import { SESSION_TTL_MS, userNavigation } from "./flow"
-import { loginFrameTop, refreshReports, sendToFrame, topTarget, type FrameTarget } from "./frames"
+import { refreshReports, sendToFrame, topTarget, type FrameTarget } from "./frames"
 import { unreachableTab } from "./reinject"
 import { cleanFacts, judge } from "./save"
-import { fillableOrigin, loginFrame, siteOf } from "./site"
+import { fillableOrigin, loginFrameChain, siteOf } from "./site"
 
 const MAX_CANDIDATES = 16
 const MAX_LOGIN_SUBFRAMES = 4
+const MAX_FRAME_DEPTH = 8
 const DEFAULT_POLL_MS = 400
 const DEFAULT_STEP_WATCH_MS = 30_000
 const DEFAULT_FAILED_SETTLE_MS = 1_200
 
-type ProbeMode = "auto" | { kind: "top" } | { kind: "frame"; frameId: number; origin: string }
+type ProbeMode =
+  | "auto"
+  | { kind: "top" }
+  | { kind: "frame"; frameId: number; origin: string; topDocumentId: string }
 
 export interface AgentOptions {
   hasPasskeyPrompt?: (tabId: number) => boolean
@@ -42,6 +46,7 @@ export interface AgentOptions {
 interface Flight {
   request: string
   tabId: number
+  pinnedFrameId?: number
   cancelled: boolean
   closed: boolean
   userMoved: boolean
@@ -65,70 +70,94 @@ export function cleanAgentFacts(raw: unknown): AgentFacts | null {
   }
 }
 
-function mergeAgentFacts(top: AgentFacts, sub: AgentFacts): AgentFacts {
-  const code = top.code || sub.code
+export function mergeAgentFacts(top: AgentFacts, subs: readonly AgentFacts[]): AgentFacts {
+  if (!subs.length) return top
+  const subLoginForm = subs.some((s) => s.loginForm)
+  const subPasswordEmpty = subs.some((s) => s.loginForm && s.passwordEmpty)
+  const subCode = subs.some((s) => s.code)
+  const subDelivered = subs.some((s) => s.code && s.delivered)
+  const subAppPush = subs.some((s) => s.appPush)
+  const subPasskey = subs.some((s) => s.passkey)
   return {
-    loginForm: top.loginForm || sub.loginForm,
-    passwordEmpty: top.loginForm ? top.passwordEmpty : top.passwordEmpty || (sub.loginForm && sub.passwordEmpty),
-    mfa: top.mfa || sub.mfa,
-    error: top.error || sub.error,
-    challenge: top.challenge || sub.challenge,
+    loginForm: top.loginForm || subLoginForm,
+    passwordEmpty: top.loginForm ? top.passwordEmpty : subPasswordEmpty,
+    mfa: top.mfa || subs.some((s) => s.mfa),
+    error: top.error || subs.some((s) => s.error),
+    challenge: top.challenge || subs.some((s) => s.challenge),
     // Signed-in confirmation (`account` / `signOut`) comes only from the top page, never an auth iframe's chip or link.
     account: top.account,
     signOut: top.signOut,
-    loginish: top.loginish || sub.loginish,
+    loginish: top.loginish || subs.some((s) => s.loginish),
     hidden: top.hidden,
-    code,
-    delivered: (top.code && top.delivered) || (sub.code && sub.delivered),
-    appPush: top.appPush || (!top.loginForm && sub.appPush),
-    passkey: top.passkey || (!top.loginForm && sub.passkey),
-    notSignIn: top.notSignIn || sub.notSignIn,
+    code: top.code || subCode,
+    delivered: (top.code && top.delivered) || subDelivered,
+    appPush: top.appPush || (!top.loginForm && subAppPush),
+    passkey: top.passkey || (!top.loginForm && subPasskey),
+    notSignIn: top.notSignIn || subs.some((s) => s.notSignIn),
   }
 }
 
-async function childLoginFrames(top: FrameTarget, mode: ProbeMode): Promise<FrameTarget[]> {
-  if (mode !== "auto" && mode.kind === "top") return []
-  if (mode !== "auto" && mode.kind === "frame") {
-    const frame = await chrome.webNavigation.getFrame({ tabId: top.tabId, frameId: mode.frameId }).catch(() => null)
-    if (!frame?.url || !frame.documentId || frame.errorOccurred) return []
-    let origin: string
+interface RawFrame {
+  frameId: number
+  parentFrameId: number
+  url: string
+  documentId?: string
+  errorOccurred?: boolean
+}
+
+function verifiedSubframe(
+  tabId: number,
+  frameId: number,
+  byId: ReadonlyMap<number, RawFrame>,
+  topDocumentId: string,
+): FrameTarget | null {
+  if (frameId === 0) return null
+  const leaf = byId.get(frameId)
+  if (!leaf?.documentId || leaf.errorOccurred) return null
+  const seen = new Set<number>()
+  const urls: URL[] = []
+  let leafOrigin = ""
+  for (let id: number | undefined = frameId; ; id = byId.get(id)?.parentFrameId) {
+    const info = id === undefined ? undefined : byId.get(id)
+    if (id === undefined || seen.has(id) || !info?.documentId || urls.length > MAX_FRAME_DEPTH) return null
+    if (id !== 0 && info.errorOccurred) return null
+    if (id === 0 && info.documentId !== topDocumentId) return null
+    seen.add(id)
+    let u: URL
     try {
-      const u = new URL(frame.url)
-      if (!fillableOrigin(u) || u.origin !== mode.origin) return []
-      origin = u.origin
+      u = new URL(info.url)
+      if (!fillableOrigin(u)) return null
     } catch {
-      return []
+      return null
     }
-    const target: FrameTarget = { tabId: top.tabId, frameId: mode.frameId, documentId: frame.documentId, origin }
-    return (await loginFrameTop(target))?.documentId === top.documentId ? [target] : []
+    if (urls.length === 0) leafOrigin = u.origin
+    urls.push(u)
+    if (id === 0) break
   }
-  let topUrl: URL
-  try {
-    topUrl = new URL(top.origin)
-  } catch {
-    return []
-  }
-  const frames = await chrome.webNavigation.getAllFrames({ tabId: top.tabId }).catch(() => null)
-  if (!frames) return []
-  const candidates: FrameTarget[] = []
+  return loginFrameChain(urls) ? { tabId, frameId, documentId: leaf.documentId, origin: leafOrigin } : null
+}
+
+function discoverLoginFrames(
+  top: FrameTarget,
+  frames: readonly RawFrame[],
+  preferred?: ReadonlySet<number>,
+): FrameTarget[] {
+  const byId = new Map(frames.map((f) => [f.frameId, f]))
+  const all: FrameTarget[] = []
   for (const frame of frames) {
-    if (frame.frameId === 0 || !frame.documentId || frame.errorOccurred) continue
-    try {
-      const u = new URL(frame.url)
-      if (!fillableOrigin(u) || !loginFrame(u, topUrl)) continue
-      const target: FrameTarget = { tabId: top.tabId, frameId: frame.frameId, documentId: frame.documentId, origin: u.origin }
-      if ((await loginFrameTop(target))?.documentId === top.documentId) {
-        candidates.push(target)
-        if (candidates.length >= MAX_LOGIN_SUBFRAMES) break
-      }
-    } catch {}
+    if (frame.frameId === 0) continue
+    const verified = verifiedSubframe(top.tabId, frame.frameId, byId, top.documentId)
+    if (verified) all.push(verified)
   }
-  return candidates
+  if (preferred?.size) {
+    all.sort((a, b) => Number(preferred.has(b.frameId)) - Number(preferred.has(a.frameId)))
+  }
+  return all.slice(0, MAX_LOGIN_SUBFRAMES)
 }
 
 async function probeTab(
   top: FrameTarget,
-  opts: { username?: string; shell?: boolean; mode?: ProbeMode } = {},
+  opts: { username?: string; shell?: boolean; mode?: ProbeMode; preferred?: ReadonlySet<number> } = {},
 ): Promise<AgentFacts | null> {
   const mode = opts.mode ?? "auto"
   const topFacts = cleanAgentFacts(
@@ -140,18 +169,35 @@ async function probeTab(
     }),
   )
   if (!topFacts) return null
-  if (mode === "auto" && (topFacts.loginForm || topFacts.signOut)) return topFacts
-  const subs = await childLoginFrames(top, mode)
-  if (!subs.length) return topFacts
+  if (mode !== "auto" && mode.kind === "top") return topFacts
+
   const subMsg = {
     type: "db:probe" as const,
     ...(opts.username ? { username: opts.username } : {}),
     agent: true as const,
   }
+
+  const frames = (await chrome.webNavigation.getAllFrames({ tabId: top.tabId }).catch(() => null)) as RawFrame[] | null
+  if (!frames) return topFacts
+
+  if (mode !== "auto" && mode.kind === "frame" && top.documentId === mode.topDocumentId) {
+    const byId = new Map(frames.map((f) => [f.frameId, f]))
+    const pinned = verifiedSubframe(top.tabId, mode.frameId, byId, top.documentId)
+    if (pinned && pinned.origin === mode.origin) {
+      const sub = cleanAgentFacts(await sendToFrame(pinned, subMsg))
+      // If the pinned auth frame is still mounted on `mode.origin` but mid-commit / loading its script,
+      // skip judging this tick rather than evaluating the top shell in isolation.
+      return sub ? mergeAgentFacts(topFacts, [sub]) : null
+    }
+  }
+
+  if (topFacts.loginForm || topFacts.signOut) return topFacts
+  const subs = discoverLoginFrames(top, frames, opts.preferred)
+  if (!subs.length) return topFacts
   const subFacts = (await Promise.all(subs.map((s) => sendToFrame(s, subMsg).then(cleanAgentFacts)))).filter(
     (f): f is AgentFacts => f !== null,
   )
-  return subFacts.reduce(mergeAgentFacts, topFacts)
+  return mergeAgentFacts(topFacts, subFacts)
 }
 
 async function windowVisible(windowId: number | undefined): Promise<boolean> {
@@ -216,9 +262,12 @@ export class AgentLogins {
     }
   }
 
-  settled(tabId: number): void {
+  settled(tabId: number, frameId = 0): void {
     const flight = this.tabFlights.get(tabId)
-    flight?.wake?.()
+    if (!flight) return
+    if (frameId === 0 || flight.pinnedFrameId === undefined || frameId === flight.pinnedFrameId) {
+      flight.wake?.()
+    }
   }
 
   signedIn(tabId: number): void {
@@ -233,7 +282,9 @@ export class AgentLogins {
     const flight = this.tabFlights.get(d.tabId)
     if (!flight) return
     if (d.frameId !== 0) {
-      flight.wake?.()
+      if (flight.pinnedFrameId !== undefined && d.frameId === flight.pinnedFrameId) {
+        flight.wake?.()
+      }
       return
     }
     // A page's own `location.reload()` has no address-bar or back/forward qualifier.
@@ -272,9 +323,10 @@ export class AgentLogins {
             const { target: current } = await topTarget(tab.id)
             if (!current || current.origin !== origin) return null
             const tabVisible = tab.active === true && (await windowVisible(tab.windowId))
+            const preferred = this.autofill.reportedFrameIds(tab.id)
             const [auth, probe] = await Promise.all([
               enabled ? sendToFrame<AuthReport>(current, { type: "db:auth-probe", fresh: true }) : Promise.resolve(null),
-              probeTab(current, { shell: true }),
+              probeTab(current, { shell: true, preferred }),
             ])
             const state = classifyCandidate(enabled, tabVisible, this.autofill.showsLogin(tab.id), auth, probe)
             return { tab: tab.id, document: current.documentId, state }
@@ -398,7 +450,12 @@ export class AgentLogins {
       }
 
       let probeMode: ProbeMode = "auto"
-      const pre = await probeTab(top, { username: account.username, shell: true, mode: probeMode })
+      const pre = await probeTab(top, {
+        username: account.username,
+        shell: true,
+        mode: probeMode,
+        preferred: this.autofill.reportedFrameIds(login.tab),
+      })
       if (flight.cancelled) return
       if (!pre) return await report("refused", "failed")
       if (pre.hidden) return await report("refused", "tab_hidden")
@@ -430,10 +487,11 @@ export class AgentLogins {
           documentId: login.document,
           agent: true,
           onTarget: (target) => {
+            flight.pinnedFrameId = target.frameId
             probeMode =
               target.frameId === 0
                 ? { kind: "top" }
-                : { kind: "frame", frameId: target.frameId, origin: target.origin }
+                : { kind: "frame", frameId: target.frameId, origin: target.origin, topDocumentId: login.document }
           },
         })
         if (flight.cancelled) return
@@ -447,6 +505,7 @@ export class AgentLogins {
             username: account.username,
             shell: currentTop.documentId === login.document,
             mode: probeMode,
+            preferred: this.autofill.reportedFrameIds(login.tab),
           }))
         if (!pick.ok) {
           if (currentTop && (currentTop.origin !== login.origin || currentTop.documentId !== login.document)) {
@@ -478,6 +537,7 @@ export class AgentLogins {
 
       let seenPostSubmit = false
       let likelyHits = 0
+      let likelySince: number | null = null
       let lastPhase = await this.autofill.flowPhase(login.tab, account)
       while (!flight.cancelled && Date.now() < deadline) {
         if (hostState() === "locked") {
@@ -514,6 +574,7 @@ export class AgentLogins {
               username: account.username,
               shell: currentTop.documentId === login.document,
               mode: probeMode,
+              preferred: this.autofill.reportedFrameIds(login.tab),
             })
             if (facts) {
               if (facts.notSignIn && (facts.loginForm || facts.code)) {
@@ -535,6 +596,7 @@ export class AgentLogins {
                   await report("needs_2fa", "app_push")
                 }
                 likelyHits = 0
+                likelySince = null
               } else if (facts.code && facts.delivered) {
                 await stopOwnSession()
                 return await report("needs_2fa", "delivered_code")
@@ -548,6 +610,7 @@ export class AgentLogins {
                   deadline = Math.max(deadline, Date.now() + Math.min(15_000, this.stepWatchMs))
                 }
                 likelyHits = 0
+                likelySince = null
               } else {
                 // Only count `account` once off login-like surfaces on a new document,
                 // so "Check your inbox, alex@…" or a login account chip never self-confirms.
@@ -572,6 +635,7 @@ export class AgentLogins {
                     return await report("refused", "failed")
                   }
                   likelyHits = 0
+                  likelySince = null
                 } else if (
                   !facts.loginForm &&
                   !facts.loginish &&
@@ -579,16 +643,19 @@ export class AgentLogins {
                   !awaitingCredential &&
                   currentTop.documentId !== login.document
                 ) {
+                  const now = Date.now()
                   seenPostSubmit = true
+                  likelySince ??= now
                   if (judged === "likely") {
                     likelyHits++
-                    if (likelyHits >= 2) {
+                    if (likelyHits >= 2 && now - likelySince >= this.pollMs) {
                       await stopOwnSession()
                       return await report("signed_in")
                     }
                   }
                 } else {
                   likelyHits = 0
+                  likelySince = null
                 }
               }
             }

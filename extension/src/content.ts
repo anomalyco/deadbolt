@@ -344,7 +344,11 @@ const onMessage = (message: ToContent, _sender: chrome.runtime.MessageSender, re
     return true
   }
   if (message?.type === "db:probe") {
-    if (!isTop && (message.agent !== true || innerWidth <= 0 || innerHeight <= 0)) return void respond(null)
+    let sandboxed = self.origin === "null"
+    if (!sandboxed && !isTop) {
+      try { sandboxed = window.frameElement?.hasAttribute("sandbox") === true } catch {}
+    }
+    if (sandboxed || (!isTop && (message.agent !== true || innerWidth <= 0 || innerHeight <= 0))) return void respond(null)
     try {
       refresh()
       const effectiveKind = kind ?? (manual.length ? "login" : null)

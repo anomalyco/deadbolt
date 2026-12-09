@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { SIGNIN_SETTING, type AuthReport } from "../src/auth-state"
-import { AgentLogins } from "../src/bg/agent"
+import { AgentLogins, mergeAgentFacts } from "../src/bg/agent"
 import { Autofill } from "../src/bg/autofill"
 import { approvals } from "../src/content/approvals"
 import { scanPage } from "../src/content/detect"
@@ -582,6 +582,80 @@ describe("AgentLogins preflight and go", () => {
       { state: "submitted" },
       { state: "refused", reason: "failed" },
     ])
+
+    // 4. Transient null probe from the pinned auth frame (mid-commit) never false-confirms an SPA top shell;
+    //    and a re-mounted auth iframe (new frameId, same origin) showing SMS 2FA still settles to delivered_code.
+    await resetFramed()
+    let pinnedNull = false
+    let topSignOut = false
+    fake.answer = (msg, doc) => {
+      if (msg.type === "db:signin-submit") {
+        pinnedNull = true
+        topSignOut = true
+        return true
+      }
+      if (msg.type === "db:probe") {
+        if (doc === "asc-doc") return { ...NO_FACTS, loginish: true, signOut: topSignOut }
+        if (doc === "idmsa-doc") return pinnedNull ? null : { ...NO_FACTS, ...iframeFacts }
+        if (doc === "idmsa-remount-doc") return { ...NO_FACTS, mfa: true, code: true, delivered: true }
+      }
+      return origAnswer(msg, doc)
+    }
+    const transientRun = agent.handle({ step: "go", request: "req-framed-transient", origin: ASC, login: APPLE_OTP.ref, tab: 1, document: "asc-doc" })
+    await new Promise((r) => setTimeout(r, 35))
+    // While idmsa-doc is still mounted on IDMSA and transiently returning null, top's signOut must NOT confirm signed_in!
+    expect(statusesOf(host, "req-framed-transient")).toEqual([{ state: "submitted" }])
+    // Site re-mounts the auth iframe element (frameId 3 removed, frameId 4 mounted with SMS code).
+    topSignOut = false
+    delete fake.frames["1:3"]
+    fake.frames["1:4"] = { url: `${IDMSA}/appleauth/auth/verify/phone`, documentId: "idmsa-remount-doc", parentFrameId: 0 }
+    agent.settled(1)
+    await transientRun
+    expect(statusesOf(host, "req-framed-transient")).toEqual([
+      { state: "submitted" },
+      { state: "needs_2fa", reason: "delivered_code" },
+    ])
+  })
+
+  test("burst subframe wakes cannot bypass pollMs on likely confirmation, and mergeAgentFacts is order-independent", async () => {
+    const base: AgentFacts = {
+      ...NO_FACTS,
+      hidden: false,
+      code: false,
+      delivered: false,
+      appPush: false,
+      passkey: false,
+      notSignIn: false,
+    }
+    const subLogin: AgentFacts = { ...base, loginForm: true, passwordEmpty: true }
+    const subPush: AgentFacts = { ...base, appPush: true, passkey: true }
+    expect(mergeAgentFacts(base, [subLogin, subPush])).toEqual(mergeAgentFacts(base, [subPush, subLogin]))
+    expect(mergeAgentFacts(base, [subLogin, subPush]).appPush).toBe(true)
+
+    // Burst subframe commits on a new top document must still wait >= pollMs before confirming via `likely`.
+    fake.frames = { "1:0": { url: `${SITE}/login`, documentId: "top-burst", parentFrameId: -1 } }
+    await autofill.page(pageSender({ documentId: "top-burst" }), "login", ["email", "password"], 1)
+    fake.answer = (msg) => {
+      if (msg.type === "db:approve") return { approval: `ok-${msg.form}`, roles: ["email", "password"] }
+      if (msg.type === "db:signin-submit") {
+        fake.frames["1:0"] = { url: `${SITE}/home`, documentId: "home-burst", parentFrameId: -1 }
+        return true
+      }
+      if (msg.type === "db:probe") return { ...NO_FACTS }
+      return true
+    }
+    const agent = new AgentLogins(host.host, autofill, { pollMs: 60, stepWatchMs: 500 })
+    const running = agent.handle({ step: "go", request: "req-burst", origin: SITE, login: ACCOUNT.ref, tab: 1, document: "top-burst" })
+    await new Promise((r) => setTimeout(r, 10))
+    // Spam rapid subframe commits and top settled wakes within <25ms (well below pollMs = 60ms):
+    for (let i = 0; i < 6; i++) {
+      agent.navigated({ tabId: 1, frameId: 9 + i, url: "https://ads.example.net/pixel", transitionType: "auto_subframe" })
+      agent.settled(1, 0)
+      await new Promise((r) => setTimeout(r, 2))
+    }
+    expect(statusesOf(host, "req-burst")).toEqual([{ state: "submitted" }])
+    await running
+    expect(statusesOf(host, "req-burst")).toEqual([{ state: "submitted" }, { state: "signed_in" }])
   })
 })
 

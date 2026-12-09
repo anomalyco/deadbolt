@@ -1094,11 +1094,11 @@ export class Autofill {
    * A content script found a login form: remember it, and fill the tab's
    * sign-in flow's next step into it (see AuthFlow, bg/flow.ts).
    */
-  async page(sender: chrome.runtime.MessageSender, kind: SurfaceKind | null, roles: unknown, form: unknown, stepped = false, idEmpty = false, asksNew = false) {
+  async page(sender: chrome.runtime.MessageSender, kind: SurfaceKind | null, roles: unknown, form: unknown, stepped = false, idEmpty = false, asksNew = false): Promise<boolean> {
     // Taken before any await: a cancel from here on wins, even one queued behind this.
     const generation = sender.tab?.id === undefined ? 0 : this.generation(sender.tab.id)
     const target = await targetFor(sender)
-    if (!target || !Number.isSafeInteger(form)) return
+    if (!target || !Number.isSafeInteger(form)) return false
     const clean = cleanRoles<FieldRole>(roles, FIELD_ROLES)
     const frames = this.pages.get(target.tabId) ?? new Map<number, PageReport>()
     // No form (any more): forget the frame's, so the popup looks elsewhere.
@@ -1108,7 +1108,7 @@ export class Autofill {
     if (!kind) {
       // An automatic session's email went and the next step has no login form at all: maybe only a provider's button.
       if (target.frameId === 0) await this.serial(target.tabId, () => this.ssoStep(target, generation))
-      return
+      return true
     }
     const framed = target.frameId !== 0
     this.learner.track(target, clean)
@@ -1184,6 +1184,7 @@ export class Autofill {
       const sent = await this.submitStep(target, s, clean, form as number, generation, next, first, account.username)
       if (!finalStep) void this.corner.say(target.tabId, sent ? "step" : "done")
     })
+    return true
   }
 
   /**
@@ -1285,6 +1286,11 @@ export class Autofill {
   /** Whether a frame of the tab last reported a login form: the popup lists its logins first then. */
   showsLogin(tabId: number): boolean {
     return [...(this.pages.get(tabId)?.values() ?? [])].some((p) => p.kind && p.kind !== "reset" && p.roles.length > 0)
+  }
+
+  /** Frame ids in `tabId` that currently hold a verified form report. */
+  reportedFrameIds(tabId: number): ReadonlySet<number> {
+    return new Set(this.pages.get(tabId)?.keys())
   }
 
   async popupLoad(tabId: number): Promise<PopupReply> {
