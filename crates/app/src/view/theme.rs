@@ -1,11 +1,24 @@
 //! Shared typography, geometry, motion presets and icons across views.
 
 use std::borrow::Cow;
+use std::sync::OnceLock;
 
 use rune::{Chrome, Color, El, Icon, TextStyle, Transition, icon, row};
 use rune_kit::Kit;
 
 use crate::model::BAR_W;
+
+/// The theme's kit without keyboard focus rings: the app marks the keyboard's
+/// place with row fills, never an outline.
+pub(crate) fn kit(dark: bool) -> &'static Kit {
+    static LIGHT: OnceLock<Kit> = OnceLock::new();
+    static DARK: OnceLock<Kit> = OnceLock::new();
+    (if dark { &DARK } else { &LIGHT }).get_or_init(|| {
+        let mut k = rune_theme_opencode::kit(dark).clone();
+        k.c.border_focus = Color::TRANSPARENT;
+        k
+    })
+}
 
 /// The main window: content under a transparent title bar, with the traffic
 /// lights centred in the shell's 48 pt band.
