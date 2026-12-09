@@ -398,7 +398,7 @@ pub fn page(s: &App, k: &Kit) -> El {
                     .key("trash-page")
                     .w_full()
                     .items_center()
-                    .px(40.0)
+                    .px(28.0)
                     .pt(6.0)
                     .pb(32.0)
                     .child(body),
@@ -416,11 +416,16 @@ fn quiet(key: &str, words: String, ink: Color) -> El {
         .transition(Transition::opacity())
 }
 
+/// Restore: compact in the list, so names keep the row's width.
 fn restore_button(s: &App, k: &Kit, id: &str, keys: bool) -> El {
     let busy = s.trash.restoring.as_deref() == Some(id);
     let mut button = Button::new(if busy { "Restoring…" } else { "Restore" })
         .variant(ButtonVariant::Neutral)
-        .control_size(ControlSize::Regular)
+        .control_size(if keys {
+            ControlSize::Regular
+        } else {
+            ControlSize::Small
+        })
         .disabled(s.trash.restoring.is_some())
         .help("Restore");
     if keys {
@@ -470,13 +475,6 @@ fn listing(s: &App, k: &Kit, now: u64) -> El {
         .key("trash-col")
         .w_full()
         .max_w(PAGE_W)
-        .child(
-            text("Recently Deleted")
-                .key("title")
-                .font(TITLE)
-                .color(k.c.text_strong)
-                .pb(16.0),
-        )
         .children(
             summary.map(|summary| col().key("trash-summary").w_full().pb(12.0).child(summary)),
         )
@@ -521,7 +519,8 @@ fn deleted_row(s: &App, k: &Kit, item: &ItemInfo, on: bool, now: u64) -> El {
                         .key("label")
                         .font(k.ty.ui_medium)
                         .color(k.c.text_strong)
-                        .truncate_fade(),
+                        .wrap()
+                        .w_full(),
                 )
                 .child(
                     text(when(item, now))

@@ -69,8 +69,8 @@ pub fn view(
         }
     }
     .transition(instant());
-    // The other sections are titled in the toolbar, as a Mac's settings
-    // are, centred over their centred pages.
+    // The other sections have no toolbar of their own: their pages rise
+    // into its band, the rail saying where they are.
     let toolbar = if section == Section::Items {
         let toolbar = Toolbar::new();
         let toolbar = if lists(s) {
@@ -84,7 +84,12 @@ pub fn view(
             toolbar.trailing(page::toolbar(s, k).transition(instant()))
         }
     } else {
-        Toolbar::new().title(section.label())
+        Toolbar::new()
+    };
+    let main = if section == Section::Items {
+        main
+    } else {
+        main.mt(-rune_kit::shell::TOOLBAR_HEIGHT)
     };
     if let Some(height) = palette
         && let Some(card) = crate::palette::view(s, k, Some(height))
@@ -113,15 +118,6 @@ pub fn view(
     } else {
         view
     }
-}
-
-/// The hairline under a titled section's toolbar, which holds still while
-/// the page scrolls.
-pub(crate) fn toolbar_rule(k: &Kit) -> El {
-    el().key("toolbar-rule")
-        .h(1.0)
-        .w_full()
-        .fill(k.c.border_weak)
 }
 
 /// Whether Items shows its list: not in an empty vault, whose page is the

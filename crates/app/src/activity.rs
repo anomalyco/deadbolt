@@ -265,29 +265,23 @@ pub fn page(s: &App, k: &Kit) -> El {
             .w_full()
             .children(a.entries.iter().map(|entry| entry_row(k, entry, now)))
     };
-    col()
-        .key("activity")
-        .w_full()
-        .h_full()
-        .min_h(0.0)
-        .child(crate::vault::toolbar_rule(k))
-        .child(
-            scroll_col("activity-scroll")
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .scroll_margin(LIST_EDGE)
-                .child(
-                    col()
-                        .key("activity-page")
-                        .w_full()
-                        .items_center()
-                        .px(40.0)
-                        .pt(12.0)
-                        .pb(32.0)
-                        .child(col().key("activity-col").w_full().max_w(PAGE_W).child(list)),
-                ),
-        )
+    col().key("activity").w_full().h_full().min_h(0.0).child(
+        scroll_col("activity-scroll")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .scroll_margin(LIST_EDGE)
+            .child(
+                col()
+                    .key("activity-page")
+                    .w_full()
+                    .items_center()
+                    .px(40.0)
+                    .pt(14.0)
+                    .pb(32.0)
+                    .child(col().key("activity-col").w_full().max_w(PAGE_W).child(list)),
+            ),
+    )
 }
 
 /// An entry: what was asked for over who asked, and how long ago.

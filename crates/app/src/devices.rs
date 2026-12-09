@@ -78,27 +78,21 @@ pub fn page(s: &App, k: &Kit) -> El {
         .max_w(PAGE_W)
         .gap(22.0)
         .children((!rows.is_empty()).then(|| group(k, "", rows)));
-    col()
-        .key("devices")
-        .w_full()
-        .h_full()
-        .min_h(0.0)
-        .child(crate::vault::toolbar_rule(k))
-        .child(
-            scroll_col("devices-scroll")
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .scroll_margin(LIST_EDGE)
-                .child(
-                    col()
-                        .key("devices-page")
-                        .w_full()
-                        .items_center()
-                        .px(40.0 - 14.0)
-                        .pt(20.0)
-                        .pb(32.0)
-                        .child(body),
-                ),
-        )
+    col().key("devices").w_full().h_full().min_h(0.0).child(
+        scroll_col("devices-scroll")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .scroll_margin(LIST_EDGE)
+            .child(
+                col()
+                    .key("devices-page")
+                    .w_full()
+                    .items_center()
+                    .px(40.0 - 14.0)
+                    .pt(22.0)
+                    .pb(32.0)
+                    .child(body),
+            ),
+    )
 }

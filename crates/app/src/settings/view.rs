@@ -1,6 +1,5 @@
-//! Settings' page: titled cards of rows under the window's toolbar, which
-//! titles the page (`crate::vault::view`) and holds still above a hairline
-//! while the cards scroll. A row says what it does under its label only
+//! Settings' page: titled cards of rows from the top of the card, as every
+//! section's page starts (`crate::vault::view`). A row says what it does under its label only
 //! where the label can't: what a choice gives away, or why it's off. Each card's heading
 //! and every row's words start on one line down the page; the cards hang
 //! outward from it by the rows' padding.
@@ -147,29 +146,23 @@ pub fn page(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .child(group(k, "Locking", locking))
         .child(group(k, "Privacy", vec![clear]))
         .child(group(k, "Quick access", access));
-    col()
-        .key("settings")
-        .w_full()
-        .h_full()
-        .min_h(0.0)
-        .child(crate::vault::toolbar_rule(k))
-        .child(
-            scroll_col("settings-scroll")
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .scroll_margin(LIST_EDGE)
-                .child(
-                    col()
-                        .key("settings-page")
-                        .w_full()
-                        .items_center()
-                        .px(40.0 - ROW_PX)
-                        .pt(20.0)
-                        .pb(32.0)
-                        .child(body),
-                ),
-        )
+    col().key("settings").w_full().h_full().min_h(0.0).child(
+        scroll_col("settings-scroll")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .scroll_margin(LIST_EDGE)
+            .child(
+                col()
+                    .key("settings-page")
+                    .w_full()
+                    .items_center()
+                    .px(40.0 - ROW_PX)
+                    .pt(22.0)
+                    .pb(32.0)
+                    .child(body),
+            ),
+    )
 }
 
 /// What every row is drawn with.
