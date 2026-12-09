@@ -559,7 +559,7 @@ export type UnlockReply = { ok: true; app: boolean } | { ok: false; message: str
 /** Progress of a multi-step automatic sign-in reported to the corner pill. */
 export type FlowState = "step" | "done" | "stop" | "failed"
 
-export type PickReply = { ok: true; submitted?: boolean; continues?: true } | { ok: false; message: string }
+export type PickReply = { ok: true; submitted?: boolean; continues?: true; warning?: string } | { ok: false; message: string }
 
 /** The answer to a "Sign in with …" pick: whether the site's button was found and is being pointed at. */
 export type SignInReply = { ok: true; found: boolean; provider: string } | { ok: false; message: string }

@@ -794,7 +794,7 @@ export class Autofill {
     if (!filled.length) return { reply: { ok: false, message: warning ?? "The page changed. Try again." } }
     this.forgetList(target.origin)
     if (target.frameId === 0) this.notedFill?.(target.tabId, target.origin, account)
-    if (warning) return { reply: { ok: false, message: warning }, next: null }
+    if (warning) return { reply: { ok: true, warning }, next: null }
     if (target.frameId !== 0 && !(await loginFrameTop(target))) return { reply: { ok: true } }
     const site = siteOf(new URL(target.origin).hostname)
     if (!site) return { reply: { ok: true }, next: null }
@@ -955,6 +955,10 @@ export class Autofill {
     }
     this.filled?.(target.tabId, site)
     if (generation !== this.generation(target.tabId)) return reply
+    if (reply.warning) {
+      await this.flows.end(target.tabId)
+      return { ok: true, submitted: false, warning: reply.warning }
+    }
     const submitted = await this.submitStep(target, s, roles, form, generation, next, true, account.username)
     return { ok: true, submitted, ...(hasCorner && submitted && next ? { continues: true as const } : {}) }
   }
@@ -1398,8 +1402,10 @@ export class Autofill {
       return { ok: false, message: "The page changed. Nothing was filled." }
     expected?.onTarget?.(page)
     const canAuto = !framed || (framed.sameSite === true && page.roles.every((r) => framed.roles.includes(r)))
-    if (canAuto && (await this.signInAllowed(page, account)) && (await this.signsInHere(page.frameId === 0 ? page : { ...page, owner: currentTop })))
-      return this.startAutomatic(page, account, { form: page.form, roles: page.roles }, false, undefined, undefined, expected?.agent === true, expected?.documentId)
-    return this.fillAndArm(page, account, page.roles, page.form, framed, undefined, expected?.agent === true)
+    const res =
+      canAuto && (await this.signInAllowed(page, account)) && (await this.signsInHere(page.frameId === 0 ? page : { ...page, owner: currentTop }))
+        ? await this.startAutomatic(page, account, { form: page.form, roles: page.roles }, false, undefined, undefined, expected?.agent === true, expected?.documentId)
+        : await this.fillAndArm(page, account, page.roles, page.form, framed, undefined, expected?.agent === true)
+    return !expected?.agent && res.ok && res.warning ? { ok: false, message: res.warning } : res
   }
 }

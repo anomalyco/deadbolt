@@ -777,7 +777,7 @@ test("explicit first click in a verified login subframe dismisses the corner off
   expect(fake.delivered.some((d) => d.message.type === "db:open-at" && (d.options as { documentId?: string })?.documentId === "top-doc")).toBe(true)
 })
 
-test("maxlength password skip surfaces a non-secret warning and aborts automatic sign-in without submitting an empty password", async () => {
+test("maxlength password/PIN skip succeeds on username with a non-secret warning, fails when nothing filled, and never auto-submits", async () => {
   fake.frames = { "1:0": { url: `${TOP}/login`, documentId: "top-doc", parentFrameId: -1 } }
   const topAccount: Account = { ...APPLE, urls: [TOP] }
   setAccounts([topAccount])
@@ -787,24 +787,44 @@ test("maxlength password skip surfaces a non-secret warning and aborts automatic
     if (m.type === "db:approve") return { approval: "both", roles: ["username", "password"] }
     return true
   }
-  fake.fillAck = () => ({ filled: ["username"], tooLong: { role: "password", maxLength: 20 } })
 
-  // 1. Inline menu pick on a top-level login form warns and never auto-submits.
-  await autofill.page(top(), "login", ["username", "password"], 1)
-  const q = await autofill.query(top(), ["username", "password"], "username", 1, true, undefined, false, "login")
-  expect(q.rows).toBe(1)
-  await autofill.menuLoad(q.token!, menuSender(), TOP)
-  expect(await autofill.menuPick(q.token!, topAccount.ref, menuSender())).toEqual({
+  // 1a. Combined username + 6-digit PIN (maxlength=6) or 20-char password: username fills (ok: true with warning), auto-submit is skipped.
+  for (const maxLength of [6, 20]) {
+    fake.fillAck = () => ({ filled: ["username"], tooLong: { role: "password", maxLength } })
+    await autofill.page(top(), "login", ["username", "password"], maxLength)
+    const q = await autofill.query(top(), ["username", "password"], "username", maxLength, true, undefined, false, "login")
+    expect(q.rows).toBe(1)
+    await autofill.menuLoad(q.token!, menuSender(), TOP)
+    expect(await autofill.menuPick(q.token!, topAccount.ref, menuSender())).toEqual({
+      ok: true,
+      submitted: false,
+      warning: `Password is longer than this site's ${maxLength}-character limit.`,
+    })
+    expect(fake.delivered.filter((d) => d.message.type === "db:signin-submit")).toEqual([])
+    expect(fake.session["session:1"]).toBeUndefined()
+  }
+
+  // 1b. Password-only form where nothing fills returns ok: false with the warning.
+  fake.fillAck = () => ({ filled: [], tooLong: { role: "password", maxLength: 20 } })
+  await autofill.page(top(), "login", ["password"], 21)
+  const qPw = await autofill.query(top(), ["password"], "password", 21, true, undefined, false, "login")
+  await autofill.menuLoad(qPw.token!, menuSender(), TOP)
+  expect(await autofill.menuPick(qPw.token!, topAccount.ref, menuSender())).toEqual({
     ok: false,
     message: "Password is longer than this site's 20-character limit.",
   })
-  expect(fake.delivered.filter((d) => d.message.type === "db:signin-submit")).toEqual([])
-  expect(fake.session["session:1"]).toBeUndefined()
 
-  // 2. Popup fill warns and never auto-submits.
+  // 2. Toolbar popup fill surfaces the warning in #error (ok: false so popup doesn't auto-close) and never auto-submits; agent fill gets ok: true + warning.
+  fake.fillAck = () => ({ filled: ["username"], tooLong: { role: "password", maxLength: 20 } })
+  await autofill.page(top(), "login", ["username", "password"], 22)
   expect(await autofill.popupFill(1, topAccount.ref)).toEqual({
     ok: false,
     message: "Password is longer than this site's 20-character limit.",
+  })
+  expect(await autofill.popupFill(1, topAccount.ref, { origin: TOP, documentId: "top-doc", agent: true })).toEqual({
+    ok: true,
+    submitted: false,
+    warning: "Password is longer than this site's 20-character limit.",
   })
   expect(fake.delivered.filter((d) => d.message.type === "db:signin-submit")).toEqual([])
 

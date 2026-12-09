@@ -508,4 +508,21 @@ describe("a pick from the corner offer", () => {
     expect(closed).toBe(true)
     expect(tile.querySelector(".ring")).toBeNull()
   })
+
+  test("partial fill with a maxlength warning settles as .pill.ok while morphing the label and title to the warning", async () => {
+    const warning = "Password is longer than this site's 6-character limit."
+    const picked = pickCorner(tile, "Acme", sendPick)
+    onCurtain(plan)
+    answer({ ok: true, submitted: false, warning })
+    onCurtainEnd()
+    await picked
+    expect(pill().classList.contains("ok")).toBe(true)
+    expect(pill().classList.contains("failed")).toBe(false)
+    expect(document.querySelector(".pill-badge")).not.toBeNull()
+    expect(log).toContain(`say ${warning}`)
+    await sleep(350)
+    const label = pill().querySelector<HTMLElement>(".pill-label")!
+    expect(label.dataset.text).toBe(warning)
+    expect(label.title).toBe(warning)
+  })
 })
