@@ -9,11 +9,18 @@ mkdir -p "$out"
 # The app is its own program, `deadbolt-ui`.
 bin=$(cargo build --release --quiet -p deadbolt-app --bin deadbolt-ui --message-format=json | sed -n 's/.*"executable":"\([^"]*\/deadbolt-ui\)".*/\1/p' | tail -1)
 app() { "$bin" "$@"; }
-for scene in command-offer install-command command-installed locked locked-error vault search revealed code-copied empty failed \
+for scene in command-offer install-command locked locked-error vault search revealed code-copied empty failed \
   welcome welcome-set-up create create-typing create-ready create-shown create-invalid create-failed \
   join code join-wrong-code join-cancelled join-failed; do
   app --scene "$scene" --snap "$out/$scene.png" "$@"
 done
+# The command raised from ember and ash: the rise, the settled mark, light, and the
+# smallest window.
+app --scene command-installed --at 0.2 --snap "$out/command-installed-rise.png" "$@"
+app --scene command-installed --at 2.5 --snap "$out/command-installed.png" "$@"
+app --scene command-installed --at 2.5 --theme light --snap "$out/command-installed-light.png" "$@"
+app --scene command-installed --at 2.5 --size 700x450 --snap "$out/command-installed-compact.png" "$@"
+
 # The moment: working, the bolt at contact, cooling, and joined.
 app --scene creating --at 0.5 --snap "$out/creating.png" "$@"
 app --scene creating --at 1.34 --snap "$out/created-contact.png" "$@"

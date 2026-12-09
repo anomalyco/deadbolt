@@ -113,6 +113,7 @@ pub fn run(argv: Vec<String>) {
         // still get macOS Edit/Window shortcuts (⌘V paste in passphrase, ⌘A, ⌘W).
         let mut main = rune::App::new(spec())
             .chrome(view::CHROME)
+            .compositor(install::ashes::Ashes::default())
             .standard_menus()
             .gpu_backend(rune::GpuBackend::Metal);
         let mut quick = rune::App::new(panel::spec()).standard_menus().windowless();

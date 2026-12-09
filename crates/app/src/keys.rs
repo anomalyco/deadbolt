@@ -554,6 +554,13 @@ impl App {
         }
         match ev.key {
             Key::Escape => self.close_installer(),
+            // An installed command is the page's end: ↵ leads back, as the button says.
+            Key::Enter
+                if pane == VaultPane::Install
+                    && self.installer.as_ref().is_some_and(|i| i.installed()) =>
+            {
+                self.close_installer()
+            }
             Key::Tab => return Some(false),
             _ => {}
         }

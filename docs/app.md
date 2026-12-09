@@ -82,6 +82,7 @@ Deadbolt's desktop UI (`crates/app`, binary `deadbolt-ui`), built in
   1Password `.1pux`/`.csv` (including idempotent in-place re-import updates),
   Apple Passwords `.csv`, or Bitwarden `.json` with a secret-free dry-run
   preview before committing.
+- **Install the command (`crates/app/src/install.rs`):** links the bundle's helper and, once linked, raises a WGSL `>_` out of ember and ash; **Back to Vault** (`↵` or `Esc`) returns.
 - **Security (`crates/app/src/health.rs`, [`docs/password-health.md`](password-health.md)):**
   `⇧⌘H`, `⌘K › Security`, or the header risk count swaps in category tabs
   (`1`–`6` plus `7 Ignored`: Risks, Breached, Reused, Weak, 2FA, Passkeys),
