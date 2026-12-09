@@ -418,6 +418,7 @@ mod tests {
                 file: false,
             },
             ssh_private: field != "public-key",
+            otp: false,
         };
         assert_eq!(ssh_export_title(&[]), "");
         let one = [

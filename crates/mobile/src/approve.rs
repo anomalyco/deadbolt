@@ -200,7 +200,7 @@ fn ingest_polled_request(
         }
         (None, Vec::new(), cands)
     } else {
-        let Ok(exact) = resolve_exact_specs(engine, &shared, &req.specs, now) else {
+        let Ok(exact) = resolve_exact_specs(engine, &shared, &req.specs) else {
             inv_existing(state);
             return None;
         };
@@ -283,7 +283,6 @@ fn build_allow_payload(
     shared: &[VaultId],
     allow_session: bool,
     chosen: &[MobileApprovalChoice],
-    now: u64,
 ) -> Result<DecisionPayload> {
     let entry_exp = entry.signed.request.expires_unix;
     let inv_err = |st: &mut ApprovalState, err: MobileError| -> MobileError {
@@ -332,7 +331,7 @@ fn build_allow_payload(
                 },
             ));
         };
-        let secret = secret_for_field(&item, &choice.field, now).map_err(|e| inv_err(state, e))?;
+        let secret = secret_for_field(&item, &choice.field).map_err(|e| inv_err(state, e))?;
         Ok(DecisionPayload::Allow {
             lease: allow_session,
             grants: vec![ApprovedGrant {
@@ -353,7 +352,7 @@ fn build_allow_payload(
             ));
         };
         let exact =
-            resolve_exact_specs(engine, shared, &req.specs, now).map_err(|e| inv_err(state, e))?;
+            resolve_exact_specs(engine, shared, &req.specs).map_err(|e| inv_err(state, e))?;
         if expected != &exact.pairs {
             return Err(inv_err(
                 state,
@@ -708,7 +707,6 @@ impl MobileSession {
                     &shared,
                     allow_session,
                     &chosen,
-                    now,
                 )?
             };
             let signed_resp = SignedResponse::seal(req, &payload, s.engine.keys().sign_key(), now)

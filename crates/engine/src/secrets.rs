@@ -66,6 +66,29 @@ pub struct Found {
     /// The private half of an SSH key ([`crate::ssh_keys::private`]): the
     /// same value `ItemGet` withholds without `ssh_private`.
     pub ssh_private: bool,
+    /// A live one-time password code computed from an `otp` field: never
+    /// brokered over HTTP (`deadbolt ask`).
+    pub otp: bool,
+}
+
+impl Found {
+    /// Refuses fields an HTTP broker (`deadbolt ask`) must never hand out:
+    /// file attachments and live one-time password codes (`FieldType::Otp`).
+    pub fn ensure_brokerable(&self) -> Result<()> {
+        if self.secret.file {
+            return Err(fail(
+                ErrorCode::Failed,
+                "requested credential cannot be brokered; file fields are not supported",
+            ));
+        }
+        if self.otp {
+            return Err(fail(
+                ErrorCode::Forbidden,
+                "requested credential cannot be brokered; one-time password codes are not supported",
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// The value `reference` names at `now`: a one-time password field gives
@@ -113,6 +136,7 @@ pub fn lookup(s: &Engine, reference: &Reference, now: Duration) -> Result<Found>
     }
     Ok(Found {
         ssh_private: crate::ssh_keys::private(&item, &reference.field),
+        otp: field.kind == FieldType::Otp,
         secret: ResolvedSecret {
             vault: s.vault(&vault).name().into(),
             item: item.id.to_string(),

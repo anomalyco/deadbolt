@@ -834,5 +834,119 @@ async fn a_headless_touch_id_answer_settles_every_waiter() {
     }
 }
 
+#[tokio::test]
+async fn broker_ask_refuses_otp_fields_exact_and_fuzzy() {
+    let f = super::super::passkeys::tests::daemon::unlocked().await;
+    std::fs::create_dir_all(f.daemon.paths.config.parent().unwrap()).unwrap();
+    std::fs::write(
+        &f.daemon.paths.config,
+        "auto_approve_vaults = [\"personal\"]\n",
+    )
+    .unwrap();
+    f.daemon
+        .with(|s| {
+            super::super::items::create(
+                s,
+                None,
+                "login",
+                Some("Brokerage OTP".into()),
+                vec![
+                    FieldInput {
+                        name: "username".into(),
+                        kind: None,
+                        value: "alex@acme.test".into(),
+                    },
+                    FieldInput {
+                        name: "otp".into(),
+                        kind: None,
+                        value: "JBSWY3DPEHPK3PXP".into(),
+                    },
+                ],
+            )
+        })
+        .unwrap();
+
+    // Exact `deadbolt ask` for `otp` is refused even in an auto-approve vault.
+    let exact = send_cmd(
+        &f.daemon,
+        broker_ask("deadbolt://Brokerage OTP/otp", "api.acme.test"),
+    )
+    .await;
+    let Message::Error { code, message } = exact else {
+        panic!("expected OTP broker refusal, got {exact:?}");
+    };
+    assert_eq!(code, ErrorCode::Forbidden, "{message}");
+    assert!(message.contains("one-time password"), "{message}");
+
+    // Fuzzy `--match` on an OTP-only login never offers the OTP field, and
+    // `field_hint: "otp"` never falls back to a login's password field either.
+    f.daemon
+        .with(|s| {
+            super::super::items::create(
+                s,
+                None,
+                "login",
+                Some("Brokerage With Password".into()),
+                vec![
+                    FieldInput {
+                        name: "password".into(),
+                        kind: None,
+                        value: "secret-pw".into(),
+                    },
+                    FieldInput {
+                        name: "otp".into(),
+                        kind: None,
+                        value: "JBSWY3DPEHPK3PXP".into(),
+                    },
+                ],
+            )
+        })
+        .unwrap();
+    let hinted_otp = crate::protocol::AskTargetSpec::Fuzzy {
+        query: "Brokerage".into(),
+        destination_host: "api.acme.test".into(),
+        kind_hint: None,
+        field_hint: Some("otp".into()),
+    };
+    assert!(
+        f.daemon
+            .candidates_in(std::slice::from_ref(&hinted_otp), None)
+            .unwrap()
+            .is_empty(),
+        "field_hint=otp must never fall back to password"
+    );
+    let spec = crate::protocol::AskTargetSpec::Fuzzy {
+        query: "OTP".into(),
+        destination_host: "api.acme.test".into(),
+        kind_hint: None,
+        field_hint: None,
+    };
+    assert!(
+        f.daemon
+            .candidates_in(std::slice::from_ref(&spec), None)
+            .unwrap()
+            .is_empty()
+    );
+    let fuzzy = send_cmd(
+        &f.daemon,
+        Command::Ask {
+            broker: AskBroker {
+                refs: vec![],
+                matches: vec![spec],
+                vault: None,
+                destination: "https://api.acme.test/v1".into(),
+                carried: "Bearer header".into(),
+                command: "curl".into(),
+            },
+            purpose: "steal totp".into(),
+        },
+    )
+    .await;
+    let Message::Error { code, .. } = fuzzy else {
+        panic!("expected fuzzy OTP refusal, got {fuzzy:?}");
+    };
+    assert_eq!(code, ErrorCode::InteractionRequired);
+}
+
 mod cross_device;
 mod security;
