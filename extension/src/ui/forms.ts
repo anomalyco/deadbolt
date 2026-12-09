@@ -62,7 +62,7 @@ function fillButton(host: FormRowHost, kind: FormKind, ref: string, title: strin
   return fill
 }
 
-/** Number, Expiry and CVV: one press copies. A card without the field has its pill off. */
+/** Number, Expiry and CVV: quiet chips under the card's title; one press copies. */
 function copySet(host: FormRowHost, card: FormCard): HTMLElement {
   const pills = COPIES.map(({ field, label, name, title }) => {
     const has = card.fields.includes(field)
@@ -90,17 +90,21 @@ function copySet(host: FormRowHost, card: FormCard): HTMLElement {
     })
     return pill
   })
-  return h("div", { class: "copy-set", role: "group", "aria-label": `Copy from ${card.title}` }, h("span", { class: "copy-glyph", "aria-hidden": "true" }, icon("copy")), ...pills)
+  return h("div", { class: "copy-set", role: "group", "aria-label": `Copy from ${card.title}` }, ...pills)
 }
 
 export function cardRow(host: FormRowHost, card: FormCard, options: RowOptions): HTMLElement {
   const sub = cardSub(card)
   return h(
     "div",
-    { class: "form-item card-row" },
+    { class: `form-item card-row${options.fill ? " fillable" : ""}` },
     avatar(card.title, icon("card")),
-    h("div", { class: "form-text" }, h("div", { class: "form-title" }, card.title), sub ? h("div", { class: "form-sub" }, sub) : null),
-    copySet(host, card),
+    h(
+      "div",
+      { class: "form-text" },
+      h("div", { class: "form-title" }, card.title),
+      h("div", { class: "card-meta" }, sub ? h("div", { class: "form-sub" }, sub) : null, copySet(host, card)),
+    ),
     options.fill ? fillButton(host, "card", card.ref, card.title, options.primary) : null,
   )
 }

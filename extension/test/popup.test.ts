@@ -126,20 +126,32 @@ const click = async (el: Element | null | undefined) => {
 }
 
 describe("the popup's chrome", () => {
-  test("says nothing in the header while it works, and what's wrong when it doesn't", async () => {
+  test("names the site in the header while ready, tucks version into Settings, and says what's wrong when not ready", async () => {
     fake.tabs = { 1: { active: true, windowId: 7 } }
     reply = loaded({ site: "example.com", accounts: ACCOUNTS })
     await push()
     expect(root.querySelector(".top .pill")).toBeNull()
-    // Settings is the header's one control; nothing unexplained beside it.
+    expect(texts(".top .top-site")).toEqual(["example.com"])
+    // Settings is the header's one control; the footer carries only Open Deadbolt, never version clutter.
     expect([...root.querySelectorAll(".top button")].map((b) => b.getAttribute("aria-label"))).toEqual(["Settings"])
     expect(root.textContent).not.toContain("never copies passwords")
-    expect(texts(".bottom .mono")).toEqual(["1.0.0 · host 0.4.0"])
-    for (const [status, said] of [[{ state: "locked", detail: "Unlock Deadbolt" }, "Locked"], [{ state: "not-installed" }, "Not connected"], [{ state: "not-set-up" }, "Not set up"]] as const) {
+    expect(root.querySelector(".bottom .mono")).toBeNull()
+    expect(openLink()).not.toBeNull()
+    // Version lives quietly inside Settings beside Done.
+    await click(root.querySelector('.top button[aria-label="Settings"]'))
+    expect(root.querySelector(".top .top-site")).toBeNull()
+    expect(texts(".settings-version")).toEqual(["1.0.0 · host 0.4.0"])
+    await click([...root.querySelectorAll(".settings .btn")].find((b) => b.textContent === "Done"))
+    for (const [status, said] of [
+      [{ state: "locked", detail: "Unlock Deadbolt" }, "Locked"],
+      [{ state: "locked", enroll: true, touchId: true }, "New browser"],
+      [{ state: "not-installed" }, "Not connected"],
+      [{ state: "not-set-up" }, "Not set up"],
+    ] as const) {
       reply = loaded({ status })
       await push()
       expect(texts(".top .pill")).toEqual([said])
-      // Nothing to open and no version to name: no empty bar under the state.
+      // Nothing to open: no empty footer bar under the state.
       expect(root.querySelector(".bottom")).toBeNull()
     }
   })
@@ -244,7 +256,8 @@ describe("cards and addresses", () => {
     reply = loaded({ site: "shop.example", accounts: [], forms: forms() })
     await push()
     expect(heads()).toEqual(["Logins", "Cards", "Addresses"])
-    expect(root.querySelector(".empty")?.textContent).toContain("No logins saved for shop.example")
+    expect(texts(".top .top-site")).toEqual(["shop.example"])
+    expect(root.querySelector(".empty")?.textContent).toBe("None saved")
   })
 
   test("Fill asks the background for the card or the identity, and says why it couldn't", async () => {
