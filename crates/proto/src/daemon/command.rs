@@ -683,6 +683,8 @@ pub enum Command {
     Ask {
         broker: AskBroker,
         purpose: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        no_ui: bool,
     },
     /// Answers a pending `ask` from Deadbolt's desktop app.
     AskDecide {
@@ -727,6 +729,8 @@ pub enum Command {
         purpose: String,
         #[serde(default)]
         wait: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        no_ui: bool,
     },
     /// Where the sign-in `request` stands, or with `wait` once it ends.
     /// Replies `browser-fill`.

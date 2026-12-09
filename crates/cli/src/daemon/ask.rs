@@ -121,6 +121,7 @@ enum Outcome {
 #[derive(Debug, Clone)]
 struct Settled {
     outcome: Outcome,
+    locked_start: bool,
     expected: Option<Vec<(Reference, ResolvedTarget)>>,
     chosen: Vec<ChosenTarget>,
     remote_granted: Option<RemoteGranted>,
@@ -129,6 +130,7 @@ struct Settled {
 impl Settled {
     const CANCELLED: Self = Self {
         outcome: Outcome::Cancelled,
+        locked_start: false,
         expected: None,
         chosen: Vec::new(),
         remote_granted: None,
@@ -214,6 +216,7 @@ impl LocalAsk {
         });
         self.tx.send_replace(Some(Settled {
             outcome,
+            locked_start: self.locked_start,
             expected: self.expected,
             chosen: self.chosen,
             remote_granted: granted,
@@ -323,6 +326,7 @@ impl Card {
             id: self.id.clone(),
             origin_device: self.origin_device.clone(),
             remote: self.origin_device.is_some(),
+            locked: false,
             candidates,
             caller: self.caller.clone(),
             purpose: self.purpose.clone(),

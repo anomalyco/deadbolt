@@ -121,6 +121,7 @@ fn broker_ask(reference: &str, destination: &str) -> Command {
             command: "python eval.py".into(),
         },
         purpose: "run changelog eval".into(),
+        no_ui: false,
     }
 }
 
@@ -584,9 +585,29 @@ async fn auto_approve_vault_brokers_without_prompting() {
     .await;
     let _ = task2.await.unwrap();
 
-    // Locked-start ask on an auto-approve vault must also keep prompting on
-    // unlock (replan_unlocked) while the screen remains locked.
+    // When the OS screen is already locked, a locked-start ask fails fast with
+    // `ErrorCode::Locked` instead of prompting behind the lock screen.
     daemon.lock().await;
+    assert!(matches!(
+        send_cmd(
+            &daemon,
+            broker_ask(
+                "deadbolt://agent/Dev OpenAI/credential",
+                "api.openai.com/v1",
+            ),
+        )
+        .await,
+        Message::Error {
+            code: ErrorCode::Locked,
+            ..
+        }
+    ));
+
+    // If a locked-start ask opened while the screen was unlocked and the screen
+    // reports locked before `replan_unlocked`, auto-approve remains suppressed.
+    daemon
+        .screen_locked
+        .store(false, std::sync::atomic::Ordering::Release);
     let d_relock = daemon.clone();
     let task3 = tokio::spawn(async move {
         send_cmd(
@@ -599,6 +620,9 @@ async fn auto_approve_vault_brokers_without_prompting() {
         .await
     });
     let locked_prompt = next_ask(&mut app_lines).await;
+    daemon
+        .screen_locked
+        .store(true, std::sync::atomic::Ordering::Release);
     assert_eq!(locked_prompt.vault, "");
     daemon
         .unlock(Zeroizing::new("pass".into()), None)
@@ -953,6 +977,7 @@ async fn broker_ask_refuses_otp_fields_exact_and_fuzzy() {
                 command: "curl".into(),
             },
             purpose: "steal totp".into(),
+            no_ui: false,
         },
     )
     .await;
@@ -964,3 +989,4 @@ async fn broker_ask_refuses_otp_fields_exact_and_fuzzy() {
 
 mod cross_device;
 mod security;
+mod unlock;

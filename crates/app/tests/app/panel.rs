@@ -1702,6 +1702,7 @@ fn live_ask_prompt(id: &str) -> deadbolt_proto::daemon::AskPrompt {
     deadbolt_proto::daemon::AskPrompt {
         origin_device: None,
         remote: false,
+        locked: false,
         candidates: vec![],
         id: id.into(),
         caller: "OpenCode".into(),
@@ -2265,6 +2266,7 @@ fn ask_arming_origin_overflow_and_enroll_caller_security_guards() {
         id: "enroll-script".into(),
         origin_device: None,
         remote: false,
+        locked: false,
         candidates: vec![],
         caller: "python3 · unverified".into(),
         purpose: String::new(),
@@ -2301,6 +2303,7 @@ fn ask_arming_origin_overflow_and_enroll_caller_security_guards() {
         id: "phish-fill".into(),
         origin_device: None,
         remote: false,
+        locked: false,
         candidates: vec![],
         caller: "OpenCode".into(),
         purpose: String::new(),
@@ -2445,6 +2448,7 @@ fn ask_arming_origin_overflow_and_enroll_caller_security_guards() {
         id: "tall-fuzzy".into(),
         origin_device: Some("workstation".into()),
         remote: true,
+        locked: false,
         candidates: cands,
         caller: "OpenCode".into(),
         purpose: "Deploy production edge worker across us-east, eu-west, and ap-northeast regions and verify canary health checks before promoting traffic".into(),
@@ -2748,6 +2752,7 @@ fn remote_exact_and_fuzzy_asks_render_trusted_fields_and_survive_touch_id_retry(
         id: "ask-remote-2".into(),
         origin_device: Some("iphone".into()),
         remote: true,
+        locked: false,
         candidates: vec![
             AskCandidate {
                 target: ChosenTarget {
@@ -2831,6 +2836,7 @@ fn remote_exact_and_fuzzy_asks_render_trusted_fields_and_survive_touch_id_retry(
         id: "ask-multi-10".into(),
         origin_device: Some("workstation".into()),
         remote: true,
+        locked: false,
         candidates: vec![],
         caller: "OpenCode".into(),
         purpose: String::new(),
@@ -2953,6 +2959,7 @@ fn ask_candidates_sanitize_display_but_keep_raw_chosen_target() {
         id: "ask-sanitize".into(),
         origin_device: Some("devbox".into()),
         remote: false,
+        locked: false,
         candidates: vec![AskCandidate {
             target: ChosenTarget {
                 vault: "v-raw\n1".into(),
@@ -3059,6 +3066,7 @@ fn browser_fill_card_brand_monogram_saved_host_and_non_approving_open_tab() {
         id: "spoof-title".into(),
         origin_device: None,
         remote: false,
+        locked: false,
         candidates: vec![],
         caller: "OpenCode · unverified".into(),
         purpose: "Sign in".into(),
@@ -3169,6 +3177,7 @@ fn browser_fill_login_picker_selects_candidate_and_preserves_confirm_invariants(
         id: "fill-picker-1".into(),
         origin_device: None,
         remote: false,
+        locked: false,
         candidates: vec![
             AskCandidate {
                 target: ChosenTarget {
@@ -3323,4 +3332,218 @@ fn browser_fill_login_picker_selects_candidate_and_preserves_confirm_invariants(
     assert_eq!(decisions[0].2.len(), 1);
     assert_eq!(decisions[0].2[0].vault, "v-work");
     assert_eq!(decisions[0].2[0].item_id, "i-work");
+}
+/// A `browser-fill` prompt arriving while Deadbolt is locked renders the
+/// zero-leak `Unlock to sign in to <host>` card without auto-prompting Touch ID,
+/// sends `Deny` on `Esc`, holds `Allow` disabled (`Checking…`) across unlock
+/// until preflight delivers the resolved `Sign in` card, resets the 60s timer
+/// and 400ms `ARM_DELAY` on that swap, and then dispatches `AllowOnce`.
+#[test]
+fn locked_browser_fill_card_waits_for_human_unlock_then_transitions_to_sign_in() {
+    use deadbolt_proto::daemon::{AskConfirm, AskDecision, AskPrompt, AskPromptItem};
+
+    let locked_prompt = |id: &str, dest: &str, host: &str| AskPrompt {
+        id: id.into(),
+        origin_device: None,
+        remote: false,
+        locked: true,
+        candidates: Vec::new(),
+        caller: "OpenCode".into(),
+        purpose: "Verify staging deployment".into(),
+        service: host.into(),
+        items: Vec::new(),
+        vault: String::new(),
+        destination: dest.into(),
+        carried: String::new(),
+        command: String::new(),
+        expires_secs: 60,
+        confirm: Some(AskConfirm {
+            title: format!("Unlock to sign in to {host}"),
+            note: "Unlock Deadbolt to check your browser tab and review this sign-in.".into(),
+            allow: "Sign in".into(),
+            username: None,
+            saved_host: None,
+            open_tab: None,
+        }),
+    };
+
+    // 1. `Esc` on a locked `browser-fill` card dispatches `AskDecision::Deny`.
+    let mut deny_rt = runtime("locked", true);
+    let (daemon, deny_jobs, _replies) = Daemon::scripted();
+    deny_rt.state.daemon = daemon;
+    let p_deny = locked_prompt(
+        "fill-locked-deny",
+        "http://staging.example:8080",
+        "staging.example",
+    );
+    deny_rt.update(move |s, tx| s.summon_ask(p_deny, tx));
+    frames(&mut deny_rt, 2);
+    assert!(shows(&deny_rt, "Unlock to sign in to staging.example"));
+    assert!(shows(&deny_rt, "http://staging.example:8080"));
+    assert!(shows(&deny_rt, "HTTP · not encrypted"));
+    assert!(
+        !deny_rt.state.should_auto_prompt_touch_id(),
+        "locked browser-fill card never auto-prompts Touch ID without human action"
+    );
+    press(&mut deny_rt, Key::Escape);
+    let denied: Vec<_> = deny_jobs
+        .try_iter()
+        .filter_map(|j| match j {
+            Job::AskDecide { id, decision, .. } => Some((id, decision)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        denied,
+        vec![("fill-locked-deny".to_owned(), AskDecision::Deny)]
+    );
+
+    // 2. Locked -> human unlock -> `Checking…` preflight guard -> resolved `Sign in` card.
+    let mut rt = runtime("locked", true);
+    let (daemon, jobs, _replies) = Daemon::scripted();
+    rt.state.daemon = daemon;
+    let p_locked = locked_prompt("fill-locked-1", "https://example.com", "example.com");
+    rt.update(move |s, tx| s.summon_ask(p_locked, tx));
+    frames(&mut rt, 2);
+    assert!(shows(&rt, "Unlock to sign in to example.com"));
+    assert!(shows(&rt, "Requested by"));
+    assert!(shows(&rt, "OpenCode"));
+    assert!(shows(&rt, "“Verify staging deployment”"));
+    assert!(
+        find(&rt, "fact-Origin").is_none(),
+        "normal https://example.com omits redundant Origin row while locked"
+    );
+    assert!(
+        find(&rt, "fact-Login").is_none(),
+        "zero saved login titles shown while locked"
+    );
+    assert_eq!(footer(&rt), "Unlock");
+
+    // Quick unlock (`With this Mac`) on `ask-locked` enforces focus-first when unfocused
+    // and ARM_DELAY when newly focused so a card popping under the cursor cannot auto-unseal.
+    rt.update(|s, tx| {
+        if let Some(st) = &mut s.status {
+            st.quick_unlock_ready = true;
+        }
+        s.panel_focus(false, tx);
+    });
+    rt.frame(FRAME);
+    let (unlock_btn, _) = find(&rt, "footer-line").expect("Unlock button");
+    let (ux, uy) = (
+        unlock_btn[0] + unlock_btn[2] / 2.0,
+        unlock_btn[1] + unlock_btn[3] / 2.0,
+    );
+    rt.pointer_down(ux, uy);
+    rt.pointer_up(ux, uy);
+    rt.frame(FRAME);
+    assert!(
+        rt.state.window_focused,
+        "first click on unfocused ask-locked focuses the card"
+    );
+    assert_eq!(
+        jobs.try_iter()
+            .filter(|j| matches!(j, Job::UnlockBiometric))
+            .count(),
+        0,
+        "unfocused click must not unseal quick unlock"
+    );
+    press(&mut rt, Key::Enter);
+    assert_eq!(
+        jobs.try_iter()
+            .filter(|j| matches!(j, Job::UnlockBiometric))
+            .count(),
+        0,
+        "Enter inside ARM_DELAY after focus must not unseal quick unlock"
+    );
+
+    // Late unlock at 58s resets the countdown immediately on `Locked -> Vault`,
+    // so a multi-second browser preflight during `Checking…` never self-cancels.
+    rt.frame(58.0);
+    assert!(rt.state.ask.as_ref().unwrap().left <= 3);
+
+    let mut unlocked_status = rt.state.status.clone().unwrap();
+    unlocked_status.unlocked = true;
+    rt.update(move |s, tx| s.apply(Done::Status(Some(unlocked_status)), tx));
+    frames(&mut rt, 2);
+    assert_eq!(rt.state.screen, Screen::Vault);
+    assert!(shows(&rt, "Sign in to example.com"));
+    assert_eq!(footer(&rt), "Checking…");
+    assert!(
+        rt.state.ask.as_ref().unwrap().left >= 59,
+        "timer resets on Locked -> Vault before multi-second preflight"
+    );
+
+    // Even after 1.0s of browser preflight (past the initial 400ms), Enter cannot
+    // approve before the resolved `Sign in` card naming the saved login arrives.
+    rt.frame(1.0);
+    press(&mut rt, Key::Enter);
+    assert_eq!(
+        jobs.try_iter()
+            .filter(|j| matches!(j, Job::AskDecide { .. }))
+            .count(),
+        0,
+        "cannot approve before preflight delivers the resolved login card"
+    );
+
+    // Daemon delivers the post-preflight resolved `Sign in` card on the same id.
+    let p_unlocked = AskPrompt {
+        id: "fill-locked-1".into(),
+        origin_device: None,
+        remote: false,
+        locked: false,
+        candidates: Vec::new(),
+        caller: "OpenCode".into(),
+        purpose: "Verify staging deployment".into(),
+        service: "Acme Work".into(),
+        items: vec![AskPromptItem {
+            title: "Acme Work".into(),
+            field: "sign-in".into(),
+        }],
+        vault: String::new(),
+        destination: "https://example.com".into(),
+        carried: String::new(),
+        command: String::new(),
+        expires_secs: 60,
+        confirm: Some(AskConfirm {
+            title: "Sign in to example.com".into(),
+            note: "Fills in your browser · caller gets the signed-in tab, never the password."
+                .into(),
+            allow: "Sign in".into(),
+            username: Some("alex@acme.test".into()),
+            saved_host: None,
+            open_tab: Some("fill-locked-1".into()),
+        }),
+    };
+    rt.update(move |s, tx| s.summon_ask(p_unlocked, tx));
+    frames(&mut rt, 2);
+    assert_eq!(footer(&rt), "Sign in");
+    assert!(shows(&rt, "Acme Work"));
+    assert!(
+        rt.state.ask.as_ref().unwrap().left >= 59,
+        "post-unlock approval card gets a fresh 60s review timer"
+    );
+
+    // Immediate Enter right after the resolved card swaps in is blocked by ARM_DELAY.
+    press(&mut rt, Key::Enter);
+    assert_eq!(
+        jobs.try_iter()
+            .filter(|j| matches!(j, Job::AskDecide { .. }))
+            .count(),
+        0,
+        "fresh ARM_DELAY protects the newly swapped post-unlock card"
+    );
+
+    rt.frame(0.5);
+    press(&mut rt, Key::Enter);
+    let approved: Vec<_> = jobs
+        .try_iter()
+        .filter_map(|j| match j {
+            Job::AskDecide { id, decision, .. } => Some((id, decision)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        approved,
+        vec![("fill-locked-1".to_owned(), AskDecision::AllowOnce)]
+    );
 }

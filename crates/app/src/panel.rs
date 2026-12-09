@@ -139,7 +139,9 @@ impl App {
         }
         self.forget_items();
         self.search.focused = self.screen == Screen::Vault && self.ask.is_none();
-        let target_w = if self.shown_ask().is_some() {
+        let target_w = if self.shown_ask().is_some()
+            || (self.ask.is_some() && self.screen == Screen::Connecting)
+        {
             window::ASK_WINDOW_W
         } else {
             SIZE.0
@@ -319,10 +321,12 @@ impl App {
     pub fn panel_focus(&mut self, focused: bool, tx: &mut Tx) {
         let was_focused = self.window_focused;
         self.window_focused = focused;
+        let pending_ask =
+            self.shown_ask().is_some() || (self.ask.is_some() && self.screen == Screen::Connecting);
         if !focused {
-            if !self.touch_id_unlocking && self.shown_ask().is_none() {
+            if !self.touch_id_unlocking && !pending_ask {
                 self.dismiss(tx);
-            } else if self.shown_ask().is_some() {
+            } else if pending_ask {
                 self.passphrase.focused = false;
                 self.search.focused = false;
                 tx.instant();

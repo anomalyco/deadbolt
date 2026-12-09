@@ -297,6 +297,10 @@ impl AskHub {
         self.unlocked.send_modify(|n| *n = n.wrapping_add(1));
     }
 
+    pub(in crate::daemon) fn subscribe_unlocked(&self) -> watch::Receiver<u64> {
+        self.unlocked.subscribe()
+    }
+
     pub(super) fn ensure_not_cooling(&self, scope: &str) -> Result<()> {
         let now = Instant::now();
         let mut state = lock(&self.state);
@@ -553,7 +557,9 @@ impl Daemon {
             self.watchers.clear_ask(id.to_owned());
             if let Some(meta) = meta {
                 let reason = match outcome {
-                    Outcome::Cancelled => WithdrawReason::Cancelled,
+                    Outcome::Cancelled | Outcome::Decided(AskDecision::Cancel) => {
+                        WithdrawReason::Cancelled
+                    }
                     _ => WithdrawReason::Settled,
                 };
                 self.retire_flight(meta, reason);

@@ -659,6 +659,7 @@ async fn browser_fill(paths: &Paths, args: &Args<'_>) -> Result<Value, Failure> 
         match_query,
         purpose,
         wait: args.flag("wait"),
+        no_ui: crate::app::no_ui(),
     };
     let Reply::BrowserFill { status } = ask(paths, command).await? else {
         return Err(unexpected());

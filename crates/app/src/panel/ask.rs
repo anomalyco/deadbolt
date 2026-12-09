@@ -53,6 +53,9 @@ pub struct Ask {
     /// True when answering signs a cross-device `ApprovalResponse`, whose
     /// `Allow` requires interactive Touch ID verification.
     pub remote: bool,
+    /// True while this prompt is a locked-start placeholder awaiting vault
+    /// unlock and post-unlock resolution before `Allow` may be decided.
+    pub locked: bool,
     /// In-flight interactive UV decision (`AllowOnce` / `AllowSession`) awaiting daemon reply.
     pub deciding: Option<AskDecision>,
     /// Error from the last Touch ID / decision attempt so the person can retry or deny.
@@ -122,6 +125,7 @@ impl Ask {
                 .origin_device
                 .map(|d| sanitize_untrusted_text(&d, 48)),
             remote: prompt.remote,
+            locked: prompt.locked,
             deciding: None,
             error: None,
             candidates,
@@ -206,7 +210,11 @@ impl Ask {
         let title_host = self
             .confirm
             .as_ref()
-            .and_then(|c| c.title.strip_prefix("Sign in to "))
+            .and_then(|c| {
+                c.title
+                    .strip_prefix("Sign in to ")
+                    .or_else(|| c.title.strip_prefix("Unlock to sign in to "))
+            })
             .map(str::trim)
             .unwrap_or_default();
         let parsed_host = url::Url::parse(&self.destination)
@@ -274,6 +282,8 @@ impl Ask {
                 !self.confirm.as_ref().is_some_and(|c| {
                     c.title == format!("Sign in to {host}")
                         || c.title == format!("Sign in to {clean}")
+                        || c.title == format!("Unlock to sign in to {host}")
+                        || c.title == format!("Unlock to sign in to {clean}")
                 })
             }
             AskKind::Confirm => !self.destination.is_empty() && self.destination != "this computer",
@@ -361,6 +371,20 @@ impl Ask {
                 .is_some_and(|r| !r.is_empty())
     }
 
+    /// True while a live locked-start prompt is waiting for the daemon's
+    /// post-unlock preflight or resolved card update.
+    pub(crate) fn awaiting_unlock_refresh(&self) -> bool {
+        self.locked
+    }
+
+    /// Resets the countdown to a fresh `self.total` window once the vault
+    /// unlocks under a locked-start prompt, so preflight or cross-device waits
+    /// cannot expire on the locked card's elapsed clock.
+    pub(crate) fn reset_timer(&mut self, now: f64) {
+        self.left = self.total.max(1);
+        self.until = Some(now + f64::from(self.left));
+    }
+
     /// Trusted headline constructed strictly from verified device/vault metadata
     /// and local unlocked item titles (never untrusted caller strings).
     pub(super) fn title(&self, locked: bool) -> String {
@@ -369,6 +393,21 @@ impl Ask {
             return format!("Approve from {device}");
         }
         if let Some(confirm) = &self.confirm {
+            if locked {
+                if confirm.title.starts_with("Unlock ") {
+                    return confirm.title.clone();
+                }
+                if let Some(host) = confirm.title.strip_prefix("Sign in to ") {
+                    return format!("Unlock to sign in to {host}");
+                }
+                if let Some(rest) = confirm.title.strip_prefix("Connect ") {
+                    return format!("Unlock to connect {rest}");
+                }
+                return format!("Unlock to {}", confirm.title);
+            }
+            if let Some(host) = confirm.title.strip_prefix("Unlock to sign in to ") {
+                return format!("Sign in to {host}");
+            }
             return confirm.title.clone();
         }
         let item_label = self
@@ -395,6 +434,7 @@ impl Ask {
             id: None,
             origin_device: None,
             remote: false,
+            locked: false,
             deciding: None,
             error: None,
             candidates: Vec::new(),
@@ -425,6 +465,7 @@ impl Ask {
             id: None,
             origin_device: None,
             remote: false,
+            locked: false,
             deciding: None,
             error: None,
             candidates: Vec::new(),
@@ -528,6 +569,7 @@ impl Ask {
             id: None,
             origin_device: None,
             remote: false,
+            locked: false,
             deciding: None,
             error: None,
             candidates: vec![
@@ -566,6 +608,7 @@ impl Ask {
             id: None,
             origin_device: None,
             remote: false,
+            locked: false,
             deciding: None,
             error: None,
             candidates: Vec::new(),
@@ -603,6 +646,7 @@ impl Ask {
             id: None,
             origin_device: Some("workstation".into()),
             remote: true,
+            locked: false,
             deciding: None,
             error: None,
             candidates: Vec::new(),
@@ -643,6 +687,7 @@ impl Ask {
             id: None,
             origin_device: Some("devbox".into()),
             remote: true,
+            locked: false,
             deciding: None,
             error: None,
             candidates: vec![
@@ -713,6 +758,7 @@ impl App {
         if let Some(current) = &mut self.ask
             && current.id.as_deref() == Some(prompt.id.as_str())
         {
+            let was_awaiting_unlock = current.awaiting_unlock_refresh();
             let until = current.until;
             let total = current.total;
             let left = current.left;
@@ -720,13 +766,25 @@ impl App {
             let prev_deciding = current.deciding;
             let prev_error = current.error.take();
             let prev_armed = current.armed_at;
-            *current = Ask::from_prompt(prompt, self.clock);
-            current.until = until;
-            current.total = total;
-            current.left = left;
+            let next = Ask::from_prompt(prompt, self.clock);
+            let target_changed = was_awaiting_unlock != next.awaiting_unlock_refresh()
+                || current.service != next.service
+                || current.vault != next.vault
+                || current.items != next.items
+                || current.candidates != next.candidates;
+            *current = next;
+            if !was_awaiting_unlock || current.awaiting_unlock_refresh() {
+                current.until = until;
+                current.total = total;
+                current.left = left;
+            }
+            if !target_changed {
+                current.armed_at = prev_armed;
+            } else {
+                tx.wake_after(Duration::from_secs_f64(ARM_DELAY + 1e-3));
+            }
             current.deciding = prev_deciding;
             current.error = prev_error;
-            current.armed_at = prev_armed;
             if !current.candidates.is_empty() {
                 current.selected = prev_selected.min(current.candidates.len() - 1);
             }
@@ -816,6 +874,28 @@ impl App {
         self.daemon.send(Job::BrowserFillFocus { request });
     }
 
+    /// Submits an unlock from a pending `ask-locked` card, enforcing focus-first
+    /// on unfocused floating cards and `ARM_DELAY` on empty-passphrase quick unlock
+    /// so a card popping up under the cursor cannot unseal `With this Mac`.
+    pub(super) fn unlock_for_ask(&mut self, tx: &mut Tx) {
+        if self.panel_inert() {
+            return;
+        }
+        if !self.window_focused {
+            self.focus_unfocused_ask(tx);
+            return;
+        }
+        if self.passphrase.text.is_empty()
+            && self
+                .ask
+                .as_ref()
+                .is_some_and(|a| !a.allow_armed(self.clock))
+        {
+            return;
+        }
+        self.submit_unlock();
+    }
+
     pub(super) fn decide_ask(&mut self, decision: AskDecision, tx: &mut Tx) {
         if self.panel_inert() || self.ask_verifying() {
             return;
@@ -829,7 +909,7 @@ impl App {
             if self
                 .ask
                 .as_ref()
-                .is_some_and(|a| !a.allow_armed(self.clock))
+                .is_some_and(|a| a.awaiting_unlock_refresh() || !a.allow_armed(self.clock))
             {
                 return;
             }
@@ -936,7 +1016,7 @@ impl App {
             }
             if ev.key == Key::Enter && self.quick_unlock_ready() && self.passphrase.text.is_empty()
             {
-                self.submit_unlock();
+                self.unlock_for_ask(tx);
                 return true;
             }
             return false;

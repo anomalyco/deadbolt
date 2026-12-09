@@ -84,6 +84,7 @@ async fn multiple_logins_offer_picker_card_validate_choice_and_leak_nothing() {
                 None,
                 "upload TestFlight build",
                 false,
+                false,
             )
             .await
         }
@@ -256,6 +257,7 @@ async fn multiple_logins_offer_picker_card_validate_choice_and_leak_nothing() {
                 Some("ops"),
                 "ops sign-in",
                 false,
+                false,
             )
             .await
             .map(fill_status)
@@ -322,6 +324,7 @@ async fn multiple_logins_offer_picker_card_validate_choice_and_leak_nothing() {
                 None,
                 None,
                 "lock mid-picker",
+                false,
                 false,
             )
             .await
@@ -394,6 +397,7 @@ async fn picker_denial_starts_cooldown_and_over_cap_refuses_ambiguous_login() {
                 None,
                 "deny picker",
                 false,
+                false,
             )
             .await
             .map(fill_status)
@@ -430,6 +434,7 @@ async fn picker_denial_starts_cooldown_and_over_cap_refuses_ambiguous_login() {
             None,
             None,
             "retry in cooldown",
+            false,
             false,
         )
         .await
@@ -476,6 +481,7 @@ async fn picker_denial_starts_cooldown_and_over_cap_refuses_ambiguous_login() {
             None,
             None,
             "too many accounts",
+            false,
             false,
         )
         .await

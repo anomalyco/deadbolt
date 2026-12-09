@@ -500,6 +500,17 @@ impl Daemon {
         self.screen_locked.load(Ordering::Acquire)
     }
 
+    /// Whether a locked store may open Deadbolt's `ask-locked` card and wait
+    /// for the person to unlock (never while the OS screen is locked, when the
+    /// caller or daemon opted out with `DEADBOLT_NO_UI`, or before a v2 store
+    /// is initialized).
+    pub(crate) fn can_prompt_unlock(&self, caller_no_ui: bool) -> bool {
+        !caller_no_ui
+            && crate::disk::is_initialized(&self.paths.data)
+            && !self.is_screen_locked()
+            && !crate::app::no_ui()
+    }
+
     /// Locks on sleep (`lock_on_sleep`) and screen lock (`lock_on_screen_lock`).
     /// With `lock_on_sleep` off, time asleep still counts against the idle
     /// timeout: the monotonic clock stops while asleep, the wall clock doesn't.
@@ -542,6 +553,10 @@ impl Daemon {
             // a lock and a sleep must never act on a session newer than the
             // event that asked.
             let Some(epoch) = lock(&self.session).as_ref().map(|s| s.epoch) else {
+                // Store is already locked: if an `ask-locked` prompt is open and
+                // the OS screen locks or the machine sleeps, dismiss it at once so
+                // the waiting caller fails fast with `locked` instead of hanging 60s.
+                self.retire_asks_for_shutdown().await;
                 continue;
             };
             let enabled = match Config::load(&self.paths.config) {
