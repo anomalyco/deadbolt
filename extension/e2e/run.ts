@@ -2259,7 +2259,7 @@ async function locked(scheme: Scheme) {
       await shotAround(page, `menu-locked-${scheme}`, menu, "#email")
     }
     const p = await popup(run, site, `popup-locked-${scheme}`)
-    check(((await p.locator("h2").textContent()) ?? "") === "Unlock Deadbolt", "popup says Unlock Deadbolt")
+    check(((await p.locator("h2").textContent()) ?? "") === "Deadbolt is locked", "popup says Deadbolt is locked")
     check(!(await p.locator("input[type=password]").count()), "popup never asks for the passphrase")
   } catch (err) {
     check(false, `locked threw: ${(err as Error).message.split("\n")[0]}`)
@@ -6895,7 +6895,7 @@ async function lifecycle() {
       const q = await popup(run, site)
       const text = (await q.locator("#app").innerText().catch(() => "")) ?? ""
       await q.close()
-      return text.includes("Unlock Deadbolt")
+      return text.includes("Deadbolt is locked")
     }, 15_000)
     const locked = await openOn("#first", "the locked menu offers to unlock", "button.row")
     check(!!locked && /Unlock Deadbolt/.test((await locked.locator("button.row").first().innerText()) ?? ""), "locked, the menu offers Unlock Deadbolt")

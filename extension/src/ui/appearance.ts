@@ -10,7 +10,7 @@ export function appearanceRows(icons: IconSettings, announce: (message: string) 
     const id = `icons-${which}-hint`
     // The switch's name is the title alone; the hint is a description, so a
     // screen reader doesn't read the whole paragraph as its label.
-    const input = h("input", { type: "checkbox", role: "switch", "aria-label": title, "aria-describedby": id, ...(icons[which] ? { checked: "" } : {}) })
+    const input = h("input", { type: "checkbox", role: "switch", "aria-label": title, "aria-describedby": id, "data-focus": `icons-${which}`, ...(icons[which] ? { checked: "" } : {}) })
     input.addEventListener("change", async () => {
       const next = input.checked
       if (!(await setIconSetting(which, next))) {

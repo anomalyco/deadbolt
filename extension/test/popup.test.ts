@@ -126,20 +126,38 @@ const click = async (el: Element | null | undefined) => {
 }
 
 describe("the popup's chrome", () => {
-  test("says nothing in the header while it works, and what's wrong when it doesn't", async () => {
+  test("names the site in the header while ready, tucks version into Settings, and lets the body's title say any other status", async () => {
     fake.tabs = { 1: { active: true, windowId: 7 } }
     reply = loaded({ site: "example.com", accounts: ACCOUNTS })
     await push()
     expect(root.querySelector(".top .pill")).toBeNull()
-    // Settings is the header's one control; nothing unexplained beside it.
+    expect(texts(".top .top-site")).toEqual(["example.com"])
+    // Settings is the header's one control; the footer carries only Open Deadbolt, never version clutter.
     expect([...root.querySelectorAll(".top button")].map((b) => b.getAttribute("aria-label"))).toEqual(["Settings"])
     expect(root.textContent).not.toContain("never copies passwords")
-    expect(texts(".bottom .mono")).toEqual(["1.0.0 · host 0.4.0"])
-    for (const [status, said] of [[{ state: "locked", detail: "Unlock Deadbolt" }, "Locked"], [{ state: "not-installed" }, "Not connected"], [{ state: "not-set-up" }, "Not set up"]] as const) {
+    expect(root.querySelector(".bottom .mono")).toBeNull()
+    expect(openLink()).not.toBeNull()
+    // Version lives quietly inside Settings beside Done.
+    await click(root.querySelector('.top button[aria-label="Settings"]'))
+    expect(root.querySelector(".top .top-site")).toBeNull()
+    expect(texts(".settings-version")).toEqual(["1.0.0 · host 0.4.0"])
+    // Settings ends in its own Done: no second footer under it.
+    expect(openLink()).toBeNull()
+    await click([...root.querySelectorAll(".settings .btn")].find((b) => b.textContent === "Done"))
+    expect(openLink()).not.toBeNull()
+    for (const [status, said, action] of [
+      [{ state: "locked", detail: "Unlock Deadbolt" }, "Deadbolt is locked", "Unlock"],
+      [{ state: "locked", enroll: true, touchId: true }, "This browser is new to Deadbolt", "Connect this browser"],
+      [{ state: "not-installed" }, "Connect Deadbolt to this browser", null],
+      [{ state: "not-set-up" }, "Set up Deadbolt first", "Open Deadbolt"],
+    ] as const) {
       reply = loaded({ status })
       await push()
-      expect(texts(".top .pill")).toEqual([said])
-      // Nothing to open and no version to name: no empty bar under the state.
+      // Said once: the body's title is the status, and the header repeats nothing of it.
+      expect(texts(".state h2")).toEqual([said])
+      expect(texts(".state .btn")).toEqual(action ? [action] : [])
+      expect(root.querySelector(".top .top-site, .top .pill")).toBeNull()
+      // Nothing to open: no empty footer bar under the state.
       expect(root.querySelector(".bottom")).toBeNull()
     }
   })
@@ -158,6 +176,9 @@ describe("the popup's chrome", () => {
     const row = root.querySelector(".settings .action-row")
     expect(row?.querySelector(".title")?.textContent).toBe("Record this tab")
     expect(row?.querySelector("button.record")?.textContent).toBe("Record")
+    // A status push that changes nothing leaves Settings as it is, Record's row and all.
+    await push()
+    expect(root.querySelector(".settings .action-row")).toBe(row)
     // Open, Settings says nothing about the vault's state in the header.
     expect(root.querySelector(".top .pill")).toBeNull()
     await click(row?.querySelector("button.record"))
@@ -205,9 +226,9 @@ describe("cards and addresses", () => {
     expect(texts(".account-title")).toEqual(ACCOUNTS.map((a) => a.title))
     expect(texts(".form-title")).toEqual(["Visa •••• 4242", "Home"])
     expect(texts(".card-row .form-sub")).toEqual(["08/28"])
-    expect(texts(".copy-pill")).toEqual(["Number", "Expiry", "CVV"])
-    // The card has no security code: nothing to copy there.
-    expect([...root.querySelectorAll<HTMLButtonElement>(".copy-pill")].map((b) => b.disabled)).toEqual([false, false, true])
+    // The card has no security code: no key for it, only its unseen place, so the keys line up row to row.
+    expect(texts(".copy-pill")).toEqual(["Number", "Expiry"])
+    expect([...root.querySelectorAll(".copy-set > *")].map((k) => k.getAttribute("aria-hidden"))).toEqual([null, null, "true"])
     // No fields on the page: no Fill for the card, and the login's stays the primary one.
     expect(root.querySelector(".card-row .btn")).toBeNull()
     expect(root.querySelectorAll(".btn.primary").length).toBe(1)
@@ -244,7 +265,13 @@ describe("cards and addresses", () => {
     reply = loaded({ site: "shop.example", accounts: [], forms: forms() })
     await push()
     expect(heads()).toEqual(["Logins", "Cards", "Addresses"])
-    expect(root.querySelector(".empty")?.textContent).toContain("No logins saved for shop.example")
+    expect(texts(".top .top-site")).toEqual(["shop.example"])
+    expect(root.querySelector(".empty")?.textContent).toBe("None saved")
+    expect(root.querySelector(".empty-hint")).toBeNull()
+    // Alone in the popup, the line says what saving one takes.
+    reply = loaded({ site: "shop.example", accounts: [] })
+    await push()
+    expect(texts(".group-empty .empty, .empty-hint")).toEqual(["None saved", "Sign in and Deadbolt offers to save it."])
   })
 
   test("Fill asks the background for the card or the identity, and says why it couldn't", async () => {
@@ -331,7 +358,7 @@ describe("a tab or a daemon the popup can't reach", () => {
     expect(root.textContent).not.toMatch(/unlock/i)
     expect(texts(".state .btn")).toEqual(["Open Deadbolt"])
     expect(openLink()).toBeNull()
-    expect(root.textContent).toContain("Not running")
+    expect(texts(".state h2")).toEqual(["Deadbolt isn't running"])
   })
 
   test("why an unlock failed stays through the status push that follows it, and goes when Deadbolt moves on", async () => {

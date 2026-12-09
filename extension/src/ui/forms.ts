@@ -62,12 +62,18 @@ function fillButton(host: FormRowHost, kind: FormKind, ref: string, title: strin
   return fill
 }
 
-/** Number, Expiry and CVV: one press copies. A card without the field has its pill off. */
-function copySet(host: FormRowHost, card: FormCard): HTMLElement {
-  const pills = COPIES.map(({ field, label, name, title }) => {
-    const has = card.fields.includes(field)
-    const pill = h("button", { class: "copy-pill", type: "button", title: has ? title : `No ${name}`, "aria-label": has ? `${title} for ${card.title}` : `No ${name} for ${card.title}` }, label)
-    pill.disabled = !has
+/**
+ * Number, Expiry and CVV: quiet keys under the card's title; one press
+ * copies. A copy the card has nothing for (one saved without its CVV) is no
+ * key at all, only its unseen place, so the keys line up row to row.
+ */
+function copySet(host: FormRowHost, card: FormCard): HTMLElement | null {
+  const keys = COPIES.map((copy) => (card.fields.includes(copy.field) ? copyKey(copy) : h("span", { class: "copy-gap", "aria-hidden": "true" }, copy.label)))
+  const pills = keys.filter((k): k is HTMLButtonElement => k instanceof HTMLButtonElement)
+  if (!pills.length) return null
+
+  function copyKey({ field, label, name, title }: (typeof COPIES)[number]): HTMLButtonElement {
+    const pill = h("button", { class: "copy-pill", type: "button", title, "aria-label": `${title} for ${card.title}` }, label)
     pill.addEventListener("click", async () => {
       const tabId = host.tab()
       if (tabId === undefined) return
@@ -89,18 +95,22 @@ function copySet(host: FormRowHost, card: FormCard): HTMLElement {
       host.announce(`Copied the ${name}${reply.clearSecs ? `. The clipboard clears in ${reply.clearSecs} seconds` : ""}`)
     })
     return pill
-  })
-  return h("div", { class: "copy-set", role: "group", "aria-label": `Copy from ${card.title}` }, h("span", { class: "copy-glyph", "aria-hidden": "true" }, icon("copy")), ...pills)
+  }
+  return h("div", { class: "copy-set", role: "group", "aria-label": `Copy from ${card.title}` }, ...keys)
 }
 
 export function cardRow(host: FormRowHost, card: FormCard, options: RowOptions): HTMLElement {
   const sub = cardSub(card)
   return h(
     "div",
-    { class: "form-item card-row" },
+    { class: `form-item card-row${options.fill ? " fillable" : ""}` },
     avatar(card.title, icon("card")),
-    h("div", { class: "form-text" }, h("div", { class: "form-title" }, card.title), sub ? h("div", { class: "form-sub" }, sub) : null),
-    copySet(host, card),
+    h(
+      "div",
+      { class: "form-text" },
+      h("div", { class: "form-title" }, card.title),
+      h("div", { class: "card-meta" }, sub ? h("div", { class: "form-sub" }, sub) : null, copySet(host, card)),
+    ),
     options.fill ? fillButton(host, "card", card.ref, card.title, options.primary) : null,
   )
 }

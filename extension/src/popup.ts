@@ -9,7 +9,7 @@
 import type { FormsChanged, PickReply, PopupForms, PopupReply, Status, StatusChanged } from "./messages"
 import type { Account } from "./protocol"
 import { provider } from "./signin"
-import { h, icon, ICONS, monogram, send, svg } from "./ui/dom"
+import { h, icon, monogram, send } from "./ui/dom"
 import { offerCard } from "./ui/offer"
 import { passkeyCard } from "./ui/passkey"
 import { recordControl, savingOffLine } from "./ui/site-notes"
@@ -48,14 +48,24 @@ function tileFor(a: Account, index: number): HTMLElement {
   return siteTile(a.title, url, { reveal: true, once: url, delay: Math.min(index, 8) * 28 })
 }
 
-/** The popup's settings: signing in, Appearance, Record, and a way back. */
-function settingsBody(): HTMLElement {
+/** The build's readable version, naming the host's too only when they differ. */
+function versionText(status: Status): string {
+  const manifest = chrome.runtime.getManifest() as chrome.runtime.Manifest & { version_name?: string }
+  const extVer = manifest.version_name || manifest.version || ""
+  const hostVer = status.state === "ready" ? status.version.split("+")[0] : ""
+  if (extVer && hostVer && extVer !== hostVer) return `${extVer} · host ${hostVer}`
+  return hostVer || extVer
+}
+
+/** The popup's settings: signing in, Appearance, Record, quiet version caption, and Done. */
+function settingsBody(status: Status): HTMLElement {
   const done = h("button", { class: "btn", type: "button" }, "Done")
   done.addEventListener("click", () => {
     settingsOpen = false
     refocus = "settings"
     void render(true)
   })
+  const ver = versionText(status)
   return h(
     "section",
     { class: "site settings" },
@@ -66,7 +76,7 @@ function settingsBody(): HTMLElement {
     h("p", { class: "hint" }, "Well-known sites' marks come from Simple Icons, bundled; they're their owners' trademarks."),
     h("div", { class: "section-head" }, h("span", { class: "label" }, "Troubleshooting")),
     record.row,
-    h("div", { class: "buttons" }, done),
+    h("div", { class: "buttons settings-foot" }, ver ? h("span", { class: "mono faint settings-version" }, ver) : h("span"), done),
   )
 }
 
@@ -167,24 +177,9 @@ function openHelpNote(why?: string): HTMLElement {
   )
 }
 
-/** What's wrong, in the header. Unlocked and working says nothing: the logins say it. */
-function pill(status: Status): HTMLElement | null {
-  if (status.state === "ready" || settingsOpen) return null
-  const [label, tone] =
-    status.state === "locked"
-      ? ["Locked", "warn"]
-      : status.state === "connecting"
-        ? ["Connecting", ""]
-        : status.state === "not-set-up"
-          ? ["Not set up", ""]
-          : status.state === "stopped"
-            ? ["Not running", ""]
-            : ["Not connected", "bad"]
-  return h("span", { class: `pill ${tone}` }, label)
-}
-
-function state(glyph: Element, title: string, ...body: Array<Node | string | null>): HTMLElement {
-  return h("section", { class: "state" }, h("span", { class: "state-icon" }, glyph), h("h2", {}, title), ...body.filter((b): b is Node | string => b !== null))
+/** A screen for a status that isn't ready: its title says the status (the header doesn't repeat it), a line, and its one action. */
+function state(title: string, ...body: Array<Node | string | null>): HTMLElement {
+  return h("section", { class: "state" }, h("h2", {}, title), ...body.filter((b): b is Node | string => b !== null))
 }
 
 function para(...parts: Array<Node | string>): HTMLElement {
@@ -196,44 +191,42 @@ function para(...parts: Array<Node | string>): HTMLElement {
 function statusBody(status: Status): HTMLElement | null {
   switch (status.state) {
     case "connecting":
-      return state(icon("keyhole"), "Connecting to Deadbolt…")
+      return state("Connecting to Deadbolt…")
     case "not-installed":
       return state(
-        icon("plug"),
         "Connect Deadbolt to this browser",
         para("Deadbolt's browser helper isn't installed. Run this in a terminal, then open this menu again:"),
         commandBlock("deadbolt browser install"),
       )
     case "disconnected":
       return state(
-        icon("plug"),
         "Reconnecting to Deadbolt…",
         para(status.message || "Deadbolt is restarting or not reachable right now."),
         para("If you moved Deadbolt and this doesn't recover, run:"),
         commandBlock("deadbolt browser install"),
       )
     case "unavailable":
-      return state(icon("plug"), "Deadbolt couldn't start", para(status.detail || "The daemon didn't answer."))
+      return state("Deadbolt couldn't start", para(status.detail || "The daemon didn't answer."))
     // Quit, or restarting for an update: nothing to unlock, one thing to do.
     case "stopped":
-      return state(icon("plug"), "Deadbolt isn't running", para("If it's updating, it'll be back in a moment. Otherwise, open it to start it again."), openButton(true))
+      return state("Deadbolt isn't running", para("If it's updating, it'll be back in a moment. Otherwise, open it to start it again."), openButton(true))
     case "not-set-up":
-      return state(icon("keyhole"), "Set up Deadbolt first", para("Create your vault in the Deadbolt app, or run ", code("deadbolt init"), "."), openButton(true))
+      return state("Set up Deadbolt first", para("Create your vault in the Deadbolt app, or run ", code("deadbolt init"), "."), openButton(true))
+    // Said once each: the title is the status, the line is how, the button acts.
     case "locked": {
-      const unlockBtn = h("button", { class: "btn primary", type: "button" }, status.enroll ? "Connect this browser" : "Unlock Deadbolt")
+      const unlockBtn = h("button", { class: "btn primary", type: "button" }, status.enroll ? "Connect this browser" : "Unlock")
       unlockBtn.addEventListener("click", () => void unlockFromPopup())
       if (status.enroll) {
         return state(
-          icon("lock"),
-          "Connect this browser",
-          para(status.touchId ? "Approve this browser once with Touch ID" : "Approve this browser once in the Deadbolt app", ". Until then Deadbolt fills nothing here."),
+          "This browser is new to Deadbolt",
+          para(status.touchId ? "Approve it once with Touch ID" : "Approve it once in the Deadbolt app", ". Until then, nothing fills here."),
           unlockBtn,
         )
       }
       return state(
-        icon("lock"),
-        "Unlock Deadbolt",
-        para("Unlock with quick unlock or in the Deadbolt app. The browser never asks for your passphrase."),
+        "Deadbolt is locked",
+        // `touchId` is quick unlock: Touch ID, or "With this Mac" on a Mac without it.
+        para(status.touchId ? "Quick unlock works here, or open the Deadbolt app." : "Deadbolt opens for your passphrase. The browser never asks for it."),
         unlockBtn,
       )
     }
@@ -248,7 +241,7 @@ function openButton(primary: boolean): HTMLElement {
   return b
 }
 
-function accountRow(a: Account, primary: () => boolean, index = 0): HTMLElement {
+function accountRow(a: Account, primary: () => boolean, index = 0, multiVault = false): HTMLElement {
   // One that signs in with another account and has no password has nothing to fill.
   const fillable = a.hasPassword || !a.signIn
   const fill = h("button", { class: `btn${primary() ? " primary" : ""}`, type: "button" }, fillable ? "Fill" : "Sign in")
@@ -265,7 +258,8 @@ function accountRow(a: Account, primary: () => boolean, index = 0): HTMLElement 
   if (!a.username) copy.setAttribute("disabled", "")
   // "Sign in with Google · alex@gmail.com" for a login that signs in with another account.
   const via = a.signIn ? `Sign in with ${provider(a.signIn.provider).name}${a.signIn.account ? ` · ${a.signIn.account}` : ""}` : ""
-  const sub = via && !a.hasPassword ? via : [a.username || "No username", a.hasTotp ? "2FA code" : "", via].filter(Boolean).join(" · ")
+  const vault = multiVault ? a.vault : ""
+  const sub = via && !a.hasPassword ? [vault, via].filter(Boolean).join(" · ") : [a.username || "No username", vault, a.hasTotp ? "2FA" : "", via].filter(Boolean).join(" · ")
   const row = h(
     "div",
     { class: "account" },
@@ -320,12 +314,18 @@ const formRows: FormRowHost = {
 }
 let copiedTimer: ReturnType<typeof setTimeout> | undefined
 
-/** A named list of rows; `aside`: what its head says on the right (a site, "Into Stripe"). */
+/** A named list of rows; `aside`: what its head says on the right ("Into Stripe"). */
 function group(label: string, aside: string, rows: HTMLElement[], asideId?: string): HTMLElement {
+  const showAside = Boolean(aside || asideId)
   return h(
     "div",
     { class: "group" },
-    h("div", { class: "section-head" }, h("span", { class: "label" }, label), h("span", { class: "mono muted", ...(asideId ? { id: asideId, "data-rest": aside } : {}) }, aside)),
+    h(
+      "div",
+      { class: "section-head" },
+      h("span", { class: "label" }, label),
+      showAside ? h("span", { class: "mono muted", ...(asideId ? { id: asideId, "data-rest": aside } : {}) }, aside) : null,
+    ),
     h("div", { class: "list" }, ...rows),
   )
 }
@@ -339,19 +339,20 @@ function group(label: string, aside: string, rows: HTMLElement[], asideId?: stri
  * so, with a way to add one. With an offer showing, its Save is the one
  * primary button; else the first Fill is.
  */
-function siteBody(reply: PopupReply): HTMLElement {
-  if (reply.unfillable === "scheme") return state(icon("keyhole"), "Nothing to fill here", para("Open a website to see its logins."))
+function siteBody(reply: PopupReply): HTMLElement | null {
+  if (reply.unfillable === "scheme") return state("Nothing to fill here", para("Open a website to see its logins."))
   if (reply.unfillable === "insecure")
-    return state(icon("lock"), "Not a secure page", para(`Deadbolt fills only on https pages and local dev hosts. ${reply.host ?? "This page"} uses plain http.`))
+    return state("Not a secure page", para(`Deadbolt fills only on https pages and local dev hosts. ${reply.host ?? "This page"} uses plain http.`))
   const error = h("p", { class: "error", id: "error", role: "status" })
   error.hidden = !reply.error
   if (reply.error) error.textContent = reply.error
-  const site = reply.site || reply.host || ""
   const forms: PopupForms | undefined = reply.forms
   const cardFill = !!forms?.cardFill && forms.cards.length > 0
   // The page has an address form, with or without an address saved to fill it.
   const identityFill = !!forms?.identityFill
   const checkout = cardFill || identityFill
+  const hasForms = Boolean(forms?.cards.length || forms?.identities.length)
+  const multiVault = new Set(reply.accounts.map((a) => a.vault).filter(Boolean)).size > 1
   let free = !reply.offer
   const primary = () => {
     const mine = free
@@ -360,16 +361,17 @@ function siteBody(reply: PopupReply): HTMLElement {
   }
   const logins = () =>
     reply.accounts.length
-      ? [group("Logins", site, reply.accounts.map((a, i) => accountRow(a, primary, i))), reply.accounts.some((a) => a.recipe) ? resetLearnedButton() : null]
-      : // A checkout's cards say enough: no box about logins a guest never had.
-        checkout
+      ? [group("Logins", "", reply.accounts.map((a, i) => accountRow(a, primary, i, multiVault))), reply.accounts.some((a) => a.recipe) ? resetLearnedButton() : null]
+      : // A checkout's cards or an active first-login save offer say enough on their own.
+        checkout || reply.offer
         ? []
         : [
             h(
               "div",
-              { class: "group" },
-              h("div", { class: "section-head" }, h("span", { class: "label" }, "Logins"), h("span", { class: "mono muted" }, site)),
-              h("div", { class: "empty" }, `No logins saved for ${site}. Sign in and Deadbolt offers to save it.`),
+              { class: "group group-empty" },
+              h("div", { class: "section-head" }, h("span", { class: "label" }, "Logins"), h("span", { class: "empty" }, "None saved")),
+              // Alone in the popup, it says what saving one takes; over cards and addresses, the line is enough.
+              hasForms ? null : h("p", { class: "empty-hint" }, "Sign in and Deadbolt offers to save it."),
             ),
           ]
   const cards = () =>
@@ -388,6 +390,7 @@ function siteBody(reply: PopupReply): HTMLElement {
   const sections = first
     ? [...(cardFill ? cards() : []), ...(identityFill ? addresses() : []), ...logins(), ...(cardFill ? [] : cards()), ...(identityFill ? [] : addresses())]
     : [...logins(), ...cards(), ...addresses()]
+  if (!sections.length && !reply.error) return null
   return h("section", { class: "site" }, ...sections, error)
 }
 
@@ -455,7 +458,6 @@ function paint(reply: PopupReply | null, changed: boolean) {
   paintedState = status.state
   // Said of another state: Deadbolt has moved on since.
   if (openHelp && openHelp.state !== status.state) openHelp = null
-  const body = settingsOpen ? settingsBody() : (statusBody(status) ?? (reply ? siteBody(reply) : null))
 
   // Status pushes re-render; skip it when nothing visible changed. The tab and
   // the page's host count: switching tabs, or a host-only page (no site yet),
@@ -464,21 +466,28 @@ function paint(reply: PopupReply | null, changed: boolean) {
   if (key === rendered && !changed) return
   const first = rendered === ""
   rendered = key
+  // Built only for a paint that happens: Settings takes Record's one row, and a login's tile its one reveal.
+  const body = settingsOpen ? settingsBody(status) : (statusBody(status) ?? (reply ? siteBody(reply) : null))
 
   // "Open Deadbolt" asks the host over its native port, which a missing or
   // unreachable helper never answers (bg/host.ts openApp): those states say
   // how to install it instead. Locked and not set up have their own button.
-  const canOpen = status.state !== "not-installed" && status.state !== "disconnected" && status.state !== "locked" && status.state !== "not-set-up" && status.state !== "stopped"
+  // Settings ends in its own Done: one footer at a time.
+  const canOpen = !settingsOpen && status.state !== "not-installed" && status.state !== "disconnected" && status.state !== "locked" && status.state !== "not-set-up" && status.state !== "stopped"
   const open = canOpen ? h("button", { class: "link", type: "button" }, "Open Deadbolt", icon("arrow")) : null
   open?.addEventListener("click", () => void openApp())
+  // The header names the site while ready; any other status is the body's title.
+  const hostLabel = !settingsOpen && status.state === "ready" && !reply?.unfillable && !reply?.passkey ? reply?.site || reply?.host || "" : ""
+  const topAside = hostLabel ? h("span", { class: "top-site" }, hostLabel) : null
+
   const oldBody = root.querySelector<HTMLElement>(".body")
   const oldTop = oldBody?.offsetTop ?? 0
   const body2 = h(
-      "div",
-      { class: "body" },
-      ...(settingsOpen
-        ? [body]
-        : reply?.passkey
+    "div",
+    { class: "body" },
+    ...(settingsOpen
+      ? [body]
+      : reply?.passkey
         ? [
             // Touch ID, or the page, takes it from here.
             passkeyCard(reply.passkey, tabId, { chosen: () => window.close(), ended: () => void render(true) }),
@@ -490,16 +499,12 @@ function paint(reply: PopupReply | null, changed: boolean) {
             openHelp ? openHelpNote(openHelp.why) : null,
           ]),
   )
-  const extVer = chrome.runtime.getManifest().version
-  const hostVer = status.state === "ready" ? status.version.split("+")[0] : ""
-  const version = status.state === "ready" ? h("span", { class: "mono faint" }, extVer && hostVer && extVer !== hostVer ? `${extVer} · host ${hostVer}` : hostVer || extVer) : null
   root.replaceChildren(
-    h("header", { class: "top" }, h("span", { class: "logo" }, svg(ICONS.deadbolt)), h("h1", { class: "brand" }, "Deadbolt"), pill(status), settingsButton()),
+    h("header", { class: "top" }, h("span", { class: "logo", "aria-hidden": "true" }, icon("keyhole")), h("h1", { class: "brand" }, "Deadbolt"), topAside, settingsButton()),
     record.bar,
     ...(reply?.unreachable && !settingsOpen ? [refreshBar()] : []),
     body2,
-    // Nothing to open and no version to name: no bar at all.
-    ...(open || version ? [h("footer", { class: "bottom" }, open ?? h("span"), version)] : []),
+    ...(open ? [h("footer", { class: "bottom" }, open)] : []),
   )
   // Keyboard focus stays on the button that repainted the popup, not on the page's body.
   if (refocus) root.querySelector<HTMLElement>(`[data-focus="${refocus}"]`)?.focus({ preventScroll: true })
@@ -525,9 +530,10 @@ function paint(reply: PopupReply | null, changed: boolean) {
   )
 }
 
-// The settings, here or in another popup, show at once.
+// The settings, here or in another popup, show at once; a switch toggled here keeps its focus through the repaint.
 onIconSettings((now) => {
   icons = now
+  refocus ??= (document.activeElement as HTMLElement | null)?.dataset.focus ?? null
   void render()
 })
 // And the page's fields: a card form a checkout draws while the popup is open gets its Fill.
