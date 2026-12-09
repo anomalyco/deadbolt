@@ -12,7 +12,7 @@ use rune_kit::{Kit, Select, SelectAppearance, Switch};
 use super::{Row, picked, picks};
 use crate::model::App;
 use crate::view::theme::{PAGE_W, card, card_rule};
-use crate::view::{LIST_EDGE, device_name, scroll_col};
+use crate::view::{LIST_EDGE, scroll_col};
 
 /// A row's padding either side, and how far the cards hang out from the
 /// page's text.
@@ -146,8 +146,7 @@ pub fn page(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .children(update(s, k).map(|row| group(k, "Updates", vec![row])))
         .child(group(k, "Locking", locking))
         .child(group(k, "Privacy", vec![clear]))
-        .child(group(k, "Quick access", access))
-        .children(devices(s, k, &p, &shown).map(|rows| group(k, "Devices", rows)));
+        .child(group(k, "Quick access", access));
     col()
         .key("settings")
         .w_full()
@@ -194,11 +193,7 @@ impl Paint<'_> {
             .as_ref()
             .filter(|(key, _)| *key == r.key())
             .map(|(_, message)| problem(k, "setting-error", message));
-        let tint = if k.dark {
-            k.light(0.05)
-        } else {
-            k.dark_a(0.04)
-        };
+        let tint = keyed_tint(k);
         row()
             .key(format!("set-{}", r.key()))
             .role("group")
@@ -220,6 +215,37 @@ impl Paint<'_> {
             })
             .child(words(k, label, about).children(failed).children(problems))
             .child(control)
+    }
+}
+
+/// A row with only a label and its control, outside Settings' rows: lit
+/// while the keys are on it.
+pub(crate) fn control_row(k: &Kit, key: &str, label: &str, control: El, lit: bool) -> El {
+    row()
+        .key(key.to_owned())
+        .role("group")
+        .label(label.to_owned())
+        .w_full()
+        .min_h(52.0)
+        .px(ROW_PX)
+        .py(10.0)
+        .gap(16.0)
+        .center_y()
+        .fill(if lit {
+            keyed_tint(k)
+        } else {
+            Color::TRANSPARENT
+        })
+        .child(words(k, label, ""))
+        .child(control)
+}
+
+/// The tint under the row the keys are on.
+fn keyed_tint(k: &Kit) -> Color {
+    if k.dark {
+        k.light(0.05)
+    } else {
+        k.dark_a(0.04)
     }
 }
 
@@ -333,9 +359,9 @@ fn choice(s: &App, k: &Kit, layer: &mut Vec<El>, r: Row, label: &str) -> El {
     field
 }
 
-/// A titled card: its heading on the page's text line, its rows parted by
-/// hairlines that stop short of the card's edges.
-fn group(k: &Kit, title: &str, rows: Vec<El>) -> El {
+/// A titled card: its heading (if any) on the page's text line, its rows
+/// parted by hairlines that stop short of the card's edges.
+pub(crate) fn group(k: &Kit, title: &str, rows: Vec<El>) -> El {
     let mut surface = card(k, "card").clip_rounded(crate::view::theme::CARD_RADIUS);
     for (i, r) in rows.into_iter().enumerate() {
         if i > 0 {
@@ -355,45 +381,15 @@ fn group(k: &Kit, title: &str, rows: Vec<El>) -> El {
         .label(title.to_owned())
         .w_full()
         .gap(7.0)
-        .child(
+        .children((!title.is_empty()).then(|| {
             text(title.to_owned())
                 .key("heading")
                 .font(k.ty.small_medium)
                 .color(k.c.text_muted)
                 .px(ROW_PX)
-                .a11y_hidden(),
-        )
+                .a11y_hidden()
+        }))
         .child(surface)
-}
-
-/// This device, how many others share the vault, and the **Pair iPhone** sheet trigger.
-fn devices(s: &App, k: &Kit, p: &Paint<'_>, shown: &[Row]) -> Option<Vec<El>> {
-    let mut rows = Vec::new();
-    if let Some(device) = device_name(s) {
-        let peers = s.status.as_ref().map_or(0, |st| st.peers);
-        let online = s.status.as_ref().map_or(0, |st| st.peers_online);
-        let shares = match peers {
-            0 => {
-                "No other devices yet. Pair an iPhone below, or run `deadbolt join` on another Mac, then `deadbolt approve` here, in Terminal."
-                    .to_owned()
-            }
-            1 => format!("Shares with 1 other device, {online} online."),
-            n => format!("Shares with {n} other devices, {online} online."),
-        };
-        rows.push(info(k, "devices", device, &shares));
-    }
-    if shown.contains(&Row::PairIphone) {
-        let pair_btn = crate::settings::button("Pair…")
-            .on_press_tx(|s: &mut App, tx| {
-                s.press_setting(Row::PairIphone);
-                s.open_pair_iphone(tx);
-            })
-            .build(k)
-            .key("pair-iphone-button")
-            .focusable(false);
-        rows.push(p.row(Row::PairIphone, "iPhone", "", Vec::new(), pair_btn));
-    }
-    (!rows.is_empty()).then_some(rows)
 }
 
 /// A newer Deadbolt the daemon's background check found, quietly: nothing
@@ -410,7 +406,7 @@ fn update(s: &App, k: &Kit) -> Option<El> {
 }
 
 /// An information row: a label over its line, and no control.
-fn info(k: &Kit, key: &str, label: &str, detail: &str) -> El {
+pub(crate) fn info(k: &Kit, key: &str, label: &str, detail: &str) -> El {
     row()
         .key(format!("info-{key}"))
         .role("group")

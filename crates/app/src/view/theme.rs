@@ -222,6 +222,11 @@ glyph!(
     r#"<path d="M2.75 5h6M11.75 5h1.5M2.75 11h1.5M7.25 11h6" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/><circle cx="10.25" cy="5" r="1.5" stroke="currentColor" stroke-width="1.25"/><circle cx="5.75" cy="11" r="1.5" stroke="currentColor" stroke-width="1.25"/>"#
 );
 glyph!(
+    pub(crate) DEVICES,
+    "deadbolt-devices",
+    r#"<path d="M10.25 4.25V3.5c0-.41-.34-.75-.75-.75h-6.5c-.41 0-.75.34-.75.75v5.75M1.25 11.25h8" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/><rect x="11" y="5.75" width="3.75" height="7.5" rx="0.9" stroke="currentColor" stroke-width="1.25"/>"#
+);
+glyph!(
     pub(crate) ACTIVITY,
     "deadbolt-activity",
     r#"<circle cx="8" cy="8" r="5.75" stroke="currentColor" stroke-width="1.25"/><path d="M8 4.75V8l2.25 1.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>"#

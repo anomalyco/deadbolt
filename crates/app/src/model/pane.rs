@@ -1,12 +1,13 @@
 //! What the vault shows beside the rail: one pane at a time, so two can
 //! never be open together. Every view, key and drop check reads `App::pane`.
 //! The rail lists the panes as sections (`Section`), and ⌃1–⌃4 go to them.
+//! Recently Deleted is in Items, in the item page's place.
 
 use crate::model::{App, Screen};
 
-/// The pane beside the rail. Settings, Recently Deleted and Activity fill
-/// it; the install page covers the whole vault; Import is the import view
-/// in the item's place.
+/// The pane beside the rail. Devices, Activity and Settings fill it;
+/// Recently Deleted and the import view take the item page's place; the
+/// install page covers the whole vault.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum VaultPane {
     /// The selected item (or the list's empty state).
@@ -16,6 +17,8 @@ pub enum VaultPane {
     Settings,
     /// Recently Deleted (⇧⌘⌫).
     Trash,
+    /// This device, the others, and Pair iPhone (`devices`).
+    Devices,
     /// What callers asked the vaults for (`activity`).
     Activity,
     /// The command installer's page.
@@ -25,28 +28,30 @@ pub enum VaultPane {
 }
 
 impl VaultPane {
-    /// Settings, Recently Deleted and Activity take the list's and the item
-    /// page's place, and the toolbar's; the item, the import view and the
-    /// install page don't.
+    /// Recently Deleted takes the item page's place and its toolbar, and
+    /// Devices, Activity and Settings the list's too; the item, the import
+    /// view and the install page don't.
     pub fn replaces_item(self) -> bool {
         matches!(
             self,
-            VaultPane::Settings | VaultPane::Trash | VaultPane::Activity
+            VaultPane::Settings | VaultPane::Trash | VaultPane::Devices | VaultPane::Activity
         )
     }
 
     /// The rail's section this pane is in.
     pub fn section(self) -> Section {
         match self {
-            VaultPane::Item | VaultPane::Import | VaultPane::Install => Section::Items,
-            VaultPane::Trash => Section::Trash,
+            VaultPane::Item | VaultPane::Import | VaultPane::Install | VaultPane::Trash => {
+                Section::Items
+            }
+            VaultPane::Devices => Section::Devices,
             VaultPane::Activity => Section::Activity,
             VaultPane::Settings => Section::Settings,
         }
     }
 
-    /// Whether this pane takes the search away: Settings, Recently Deleted,
-    /// Activity and the install page own the keys, while the item and the
+    /// Whether this pane takes the search away: Recently Deleted, Devices,
+    /// Activity, Settings and the install page own the keys, while the item and the
     /// import view leave the search usable.
     pub fn blocks_search(self) -> bool {
         self.replaces_item() || self == VaultPane::Install
@@ -87,9 +92,9 @@ impl App {
                 self.nav.menu = None;
                 self.hotkey.recorder.cancel();
                 self.hotkey.reset_error = None;
-                self.pair_iphone.cancel();
             }
             VaultPane::Trash => self.trash.forget(),
+            VaultPane::Devices => self.pair_iphone.cancel(),
             VaultPane::Activity => self.activity.forget(),
             // Having seen the page answers the vault's offer.
             VaultPane::Install => {
@@ -119,18 +124,27 @@ impl App {
         self.pane == VaultPane::Activity
     }
 
+    pub fn devices_open(&self) -> bool {
+        self.pane == VaultPane::Devices
+    }
+
     /// A section of the rail, pressed or ⌃1–⌃4: Items puts the keys back in
-    /// the search, and the others open as their own shortcuts do.
+    /// the search (Recently Deleted gives way to the item), and the others
+    /// open as their own shortcuts do.
     pub(crate) fn open_section(&mut self, section: Section) {
+        if section == Section::Items {
+            if self.pane.replaces_item() {
+                self.set_pane(VaultPane::Item);
+            }
+            self.search.focused = true;
+            return;
+        }
         if self.pane.section() == section {
             return;
         }
         match section {
-            Section::Items => {
-                self.set_pane(VaultPane::Item);
-                self.search.focused = true;
-            }
-            Section::Trash => self.open_trash(),
+            Section::Items => {}
+            Section::Devices => self.open_devices(),
             Section::Activity => self.open_activity(),
             Section::Settings => self.open_settings(),
         }
@@ -153,7 +167,7 @@ impl App {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Section {
     Items,
-    Trash,
+    Devices,
     Activity,
     Settings,
 }
@@ -162,7 +176,7 @@ impl Section {
     /// The rail's order, which ⌃1–⌃4 follow.
     pub const ALL: [Section; 4] = [
         Section::Items,
-        Section::Trash,
+        Section::Devices,
         Section::Activity,
         Section::Settings,
     ];
@@ -170,7 +184,7 @@ impl Section {
     pub fn label(self) -> &'static str {
         match self {
             Section::Items => "Items",
-            Section::Trash => "Recently Deleted",
+            Section::Devices => "Devices",
             Section::Activity => "Activity",
             Section::Settings => "Settings",
         }

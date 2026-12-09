@@ -59,9 +59,9 @@ Deadbolt's desktop UI (`crates/app`, binary `deadbolt-ui`), built in
   an explicit `⌘L` or frontmost idle lock. Explains expired or reset slots in
   place.
 - **Rail:** A fixed column of sections (`model/pane.rs` `Section`): Items,
-  Recently Deleted, Activity, and Settings at its foot over Lock; `⌃1–⌃4` go
-  to them. Items shows its list beside the item's page; the others fill the
-  card, titled in its toolbar.
+  Devices, Activity and Settings; `⌃1–⌃4` go to them. Items shows its list
+  beside the item's page (or Recently Deleted in its place); the others fill
+  the card, titled in its toolbar.
 - **List & search:** Search-first, the search in Items' toolbar. With nothing
   typed it lists only Favorites and Recent (`App::recent`: the items Activity
   named at unlock, then each selection the search is cleared on); typing lists
@@ -98,9 +98,12 @@ Deadbolt's desktop UI (`crates/app`, binary `deadbolt-ui`), built in
   Locking (Quick unlock: Off / Touch ID / With this Mac, Ask for passphrase,
   Auto-lock, Lock on sleep), Privacy (Clear copied secrets, HIBP breach
   checks), Quick access (the quick panel's shortcut recorder,
-  `shortcut/recorder.rs`, and the `deadbolt` command), Devices and Updates. A choice is a field with a menu
+  `shortcut/recorder.rs`, and the `deadbolt` command) and Updates. A choice is a field with a menu
   (`↵` opens it, `←→` step it closed); only the keys draw the row they're on.
-- **Recently Deleted (`crates/app/src/trash.rs`):** `⇧⌘⌫` lists soft-deleted
+- **Devices (`crates/app/src/devices.rs`):** This device, how many others
+  share its vaults, and Pair iPhone (`↵`).
+- **Recently Deleted (`crates/app/src/trash.rs`):** `⇧⌘⌫`, `⌘K`, or the quiet row
+  under Items' list (nothing typed) shows, in the item page's place, soft-deleted
   items newest first, opens them read-only, and restores with `⌘R` across all
   synced devices.
 - **Activity (`crates/app/src/activity.rs`):** What callers asked the vaults
@@ -123,7 +126,7 @@ regardless of which control holds focus:
 | `⌘D` | Toggle favorite on selected item or open form |
 | `⌘K` / `?` | Open Actions palette (including `Filter by tag…`) / shortcut sheet |
 | `⇧⌘H` / `⌘,` / `⇧⌘⌫` | Security / Settings / Recently Deleted |
-| `⌃1–4` | Items / Recently Deleted / Activity / Settings |
+| `⌃1–4` | Items / Devices / Activity / Settings |
 | `⇧⌘B`, `⌃⌘S` | Toggle the rail |
 | `⇧⌘I` | Import Passwords… |
 | `⌘N` / `⌘E` / `⌘⌫` | New item (`⌃⇥`/`⌘T` switch type) / Edit item / Delete item |

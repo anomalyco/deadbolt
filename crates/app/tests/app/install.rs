@@ -98,12 +98,12 @@ fn the_offer_and_settings_live_in_the_vault_only() {
 }
 
 #[test]
-fn lock_and_settings_stay_in_the_narrowest_window() {
+fn settings_and_new_item_stay_in_the_narrowest_window() {
     let mut rt = runtime("command-offer");
     rt.set_viewport((640.0, 540.0), 1.0);
     settle(&mut rt, 0.5);
     let elements = rt.elements();
-    for label in ["Lock", "Settings"] {
+    for label in ["Settings", "New item"] {
         let e = elements
             .iter()
             .rfind(|e| e.text.as_deref() == Some(label) || e.label.as_deref() == Some(label))

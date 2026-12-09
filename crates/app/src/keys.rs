@@ -551,7 +551,8 @@ impl App {
         match pane {
             VaultPane::Settings => return Some(self.settings_key(ev, tx)),
             VaultPane::Trash => return Some(self.trash_key(ev, tx)),
-            VaultPane::Activity => return Some(self.activity_key(ev, tx)),
+            VaultPane::Activity => return Some(self.page_key(ev, tx)),
+            VaultPane::Devices => return Some(self.devices_key(ev, tx)),
             VaultPane::Install | VaultPane::Item | VaultPane::Import => {}
         }
         match ev.key {
@@ -560,6 +561,29 @@ impl App {
             _ => {}
         }
         Some(true)
+    }
+
+    /// The keys on a section's page that has none of its own: Esc goes back
+    /// to Items, and typing goes there to search. Nothing else reaches the
+    /// items behind it.
+    pub(crate) fn page_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        match &ev.key {
+            Key::Escape if plain(ev) => {
+                tx.instant();
+                self.open_section(Section::Items);
+            }
+            Key::Text(t)
+                if !ev.mods.cmd && !ev.mods.alt && !ev.mods.ctrl && !t.trim().is_empty() =>
+            {
+                tx.instant();
+                self.open_section(Section::Items);
+                self.search.set_caret(self.search.text.len());
+                self.search.insert(t);
+                self.search_changed();
+            }
+            _ => {}
+        }
+        true
     }
 
     /// App-level keys: before the focused field when there is none, after it

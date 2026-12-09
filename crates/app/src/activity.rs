@@ -5,7 +5,7 @@
 
 use deadbolt_client::Paths;
 use deadbolt_proto::daemon::{ActivityEntry, AppAction, Command, Outcome, Reply};
-use rune::{El, KeyEvent, Tx, col, row, text};
+use rune::{El, Tx, col, row, text};
 use rune_kit::Kit;
 
 use crate::daemon::{Done, Failure, Job};
@@ -53,28 +53,6 @@ impl App {
         self.activity.forget();
         self.nav = crate::keys::Nav::default();
         self.load_activity();
-    }
-
-    /// The keys while Activity shows: Esc goes back to Items, and typing
-    /// goes there to search. Nothing else reaches the items behind it.
-    pub(crate) fn activity_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        match &ev.key {
-            rune::Key::Escape if crate::keys::plain(ev) => {
-                tx.instant();
-                self.open_section(crate::model::Section::Items);
-            }
-            rune::Key::Text(t)
-                if !ev.mods.cmd && !ev.mods.alt && !ev.mods.ctrl && !t.trim().is_empty() =>
-            {
-                tx.instant();
-                self.open_section(crate::model::Section::Items);
-                self.search.set_caret(self.search.text.len());
-                self.search.insert(t);
-                self.search_changed();
-            }
-            _ => {}
-        }
-        true
     }
 
     fn load_activity(&mut self) {

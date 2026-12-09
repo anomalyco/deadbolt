@@ -1,4 +1,4 @@
-//! Drawing the 4-step **Pair iPhone** modal sheet (`Settings → Devices`).
+//! Drawing the 4-step **Pair iPhone** modal sheet (Devices).
 
 use rune::{Color, El, TextStyle, col, el, row, spacer, text};
 use rune_kit::{Button, ButtonVariant, Checkbox, ControlSize, Kit};

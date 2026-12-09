@@ -1,7 +1,7 @@
-//! Recently Deleted: a section of the rail, as Settings is. The vault's deleted items, newest first, each saying when
+//! Recently Deleted: in Items, in the item page's place. The vault's deleted items, newest first, each saying when
 //! it went; ↑↓ or J K move, ↵ or Space open one read-only, ⌘R or Restore
 //! brings it back on every device, Esc steps back out. ⇧⌘⌫, ⌘K's Recently
-//! deleted or the rail open it. Nothing here purges:
+//! deleted or the row under Items' list open it. Nothing here purges:
 //! a deleted item stays until it's restored.
 
 use deadbolt_client::Paths;
@@ -374,6 +374,12 @@ fn about(item: &ItemInfo, now: u64) -> String {
     }
 }
 
+/// A listed row's line: how long ago it went, else its kind.
+fn when(item: &ItemInfo, now: u64) -> String {
+    item.deleted_at
+        .map_or_else(|| kind_name(&item.kind).to_owned(), |at| ago(at, now))
+}
+
 /// The page.
 pub fn page(s: &App, k: &Kit) -> El {
     let now = crate::activity::now();
@@ -381,29 +387,23 @@ pub fn page(s: &App, k: &Kit) -> El {
         Some(item) => shown(s, k, item, now),
         None => listing(s, k, now),
     };
-    col()
-        .key("trash")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .child(crate::vault::toolbar_rule(k))
-        .child(
-            scroll_col("trash-scroll")
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .scroll_margin(LIST_EDGE)
-                .child(
-                    col()
-                        .key("trash-page")
-                        .w_full()
-                        .items_center()
-                        .px(40.0)
-                        .pt(12.0)
-                        .pb(32.0)
-                        .child(body),
-                ),
-        )
+    col().key("trash").w_full().grow(1.0).min_h(0.0).child(
+        scroll_col("trash-scroll")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .scroll_margin(LIST_EDGE)
+            .child(
+                col()
+                    .key("trash-page")
+                    .w_full()
+                    .items_center()
+                    .px(40.0)
+                    .pt(6.0)
+                    .pb(32.0)
+                    .child(body),
+            ),
+    )
 }
 
 fn quiet(key: &str, words: String, ink: Color) -> El {
@@ -470,6 +470,13 @@ fn listing(s: &App, k: &Kit, now: u64) -> El {
         .key("trash-col")
         .w_full()
         .max_w(PAGE_W)
+        .child(
+            text("Recently Deleted")
+                .key("title")
+                .font(TITLE)
+                .color(k.c.text_strong)
+                .pb(16.0),
+        )
         .children(
             summary.map(|summary| col().key("trash-summary").w_full().pb(12.0).child(summary)),
         )
@@ -517,7 +524,7 @@ fn deleted_row(s: &App, k: &Kit, item: &ItemInfo, on: bool, now: u64) -> El {
                         .truncate_fade(),
                 )
                 .child(
-                    text(about(item, now))
+                    text(when(item, now))
                         .key("about")
                         .font(FACT)
                         .color(k.c.text_faint)

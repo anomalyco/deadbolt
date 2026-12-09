@@ -42,8 +42,9 @@ fn the_vault_names_its_controls() {
         ("button", "Password copied"),
         ("button", "Copy username"),
         ("button", "Copy URL"),
-        ("button", "Lock"),
+        ("button", "Recently Deleted"),
         ("tab", "Items"),
+        ("tab", "Devices"),
         ("tab", "Settings"),
     ] {
         assert!(

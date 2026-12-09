@@ -1,4 +1,4 @@
-//! Settings → Devices → **Pair iPhone**: 4-step modal sheet over the vault.
+//! Devices → **Pair iPhone**: 4-step modal sheet over the vault.
 //!
 //! 1. **Choose vaults** (defaults to all eligible member vaults, with Select all / None)
 //! 2. **Scan QR** (sharp 4-module-quiet-zone QR, `XXXX-XXXX` safety code, live countdown, `listen_hint`)

@@ -487,12 +487,12 @@ pub(crate) const SCENES: &[Scene] = &[
     ("settings-touch-id", settings_touch_id),
     ("pair-iphone-choose", |s| {
         vault(s);
-        s.open_settings();
+        s.open_devices();
         s.open_pair_iphone(&mut Tx::default());
     }),
     ("pair-iphone-qr", |s| {
         vault(s);
-        s.open_settings();
+        s.open_devices();
         if let Ok(qr) = crate::view::qr::QrMatrix::encode("dbjoin1:synthetic-scene-invite") {
             s.pair_iphone.step = Some(crate::pair::Step::Qr {
                 qr,
@@ -507,7 +507,7 @@ pub(crate) const SCENES: &[Scene] = &[
     }),
     ("pair-iphone-confirm", |s| {
         vault(s);
-        s.open_settings();
+        s.open_devices();
         s.pair_iphone.step = Some(crate::pair::Step::Confirm {
             device_id: "0123456789abcdef0123456789abcdef".into(),
             device_name: "Sam's iPhone".into(),
@@ -519,7 +519,7 @@ pub(crate) const SCENES: &[Scene] = &[
     }),
     ("pair-iphone-done", |s| {
         vault(s);
-        s.open_settings();
+        s.open_devices();
         s.pair_iphone.step = Some(crate::pair::Step::Done {
             device_name: "Sam's iPhone".into(),
             vaults: vec!["personal".into(), "work".into()],
@@ -580,6 +580,11 @@ pub(crate) const SCENES: &[Scene] = &[
         settings_touch_id(s);
         s.focus_row(crate::settings::Row::AutoLock);
         s.nav.menu = Some(crate::settings::Row::AutoLock);
+    }),
+    // Devices, beside the rail.
+    ("devices", |s| {
+        vault(s);
+        s.open_devices();
     }),
     // Activity, beside the rail.
     ("activity", |s| {

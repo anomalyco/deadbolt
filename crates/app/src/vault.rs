@@ -19,10 +19,10 @@ use std::rc::Rc;
 use deadbolt_proto::daemon::{ItemInfo, noun};
 use rune::{Color, El, GrowthSpec, Icon, Transition, col, el, icon, row, text};
 use rune_kit::shell::{SplitView, Toolbar};
-use rune_kit::{IconButton, IconButtonVariant, Kit, TextInput};
+use rune_kit::{Kit, TextInput};
 
 use crate::model::{App, Section, VaultPane};
-use crate::view::theme::{ACTIVITY, LOGIN, SLIDERS, STAR_FILL, TRASH, kind_icon};
+use crate::view::theme::{ACTIVITY, DEVICES, LOGIN, SLIDERS, STAR_FILL, TRASH, kind_icon};
 use crate::view::{LIST_EDGE, instant, scroll_col};
 
 pub(crate) use crate::view::theme::{FACT, glyph_tile, kind_name};
@@ -37,6 +37,9 @@ const ROW_GAP: f32 = 2.0;
 const ROWS_PAD: f32 = 6.0;
 /// A section's row in the rail.
 const SECTION_H: f32 = 30.0;
+/// The sidebar's title bar row, over the rail: the card's inset and the
+/// toolbar band.
+const TITLEBAR: f32 = 8.0 + rune_kit::shell::TOOLBAR_HEIGHT;
 
 /// What a row says under its label: the item's detail, else its kind.
 pub(crate) fn fact(item: &ItemInfo) -> String {
@@ -59,9 +62,11 @@ pub fn view(
     let section = s.pane.section();
     let main = match s.pane {
         VaultPane::Settings => crate::settings::page(s, k, layer),
-        VaultPane::Trash => crate::trash::page(s, k),
+        VaultPane::Devices => crate::devices::page(s, k),
         VaultPane::Activity => crate::activity::page(s, k),
-        VaultPane::Item | VaultPane::Import | VaultPane::Install => items(s, k, layer),
+        VaultPane::Item | VaultPane::Import | VaultPane::Install | VaultPane::Trash => {
+            items(s, k, layer)
+        }
     }
     .transition(instant());
     // The other sections are titled in the toolbar, as a Mac's settings
@@ -73,7 +78,11 @@ pub fn view(
         } else {
             toolbar
         };
-        toolbar.trailing(page::toolbar(s, k).transition(instant()))
+        if s.trash_open() {
+            toolbar
+        } else {
+            toolbar.trailing(page::toolbar(s, k).transition(instant()))
+        }
     } else {
         Toolbar::new().title(section.label())
     };
@@ -86,7 +95,7 @@ pub fn view(
     layer.extend(crate::sheet::view(s, k).map(|card| over(k, "sheet-over", card, 96.0)));
     layer.extend(crate::pair::view(s, k));
     let view = SplitView::new(main)
-        .sidebar(&s.sidebar, |s: &mut App| &mut s.sidebar, rail(s, k))
+        .sidebar(&s.sidebar, |s: &mut App| &mut s.sidebar, rail(s, k, inset))
         .toolbar(toolbar)
         .toolbar_in_panel()
         .hide_sidebar_toggle()
@@ -121,9 +130,14 @@ fn lists(s: &App) -> bool {
     !s.loaded || !s.items.is_empty()
 }
 
-/// Items: the list, and the item's page beside it.
+/// Items: the list, and the item's page beside it, or Recently Deleted in
+/// its place.
 fn items(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
-    let page = page::pane(s, k, layer);
+    let page = if s.trash_open() {
+        crate::trash::page(s, k)
+    } else {
+        page::pane(s, k, layer)
+    };
     if !lists(s) {
         return page;
     }
@@ -174,41 +188,25 @@ pub(crate) fn scrim(k: &Kit) -> rune::Color {
     k.dark_a(if k.dark { 0.5 } else { 0.16 })
 }
 
-/// The rail: the sections, Settings at its foot, and Lock under it.
-fn rail(s: &App, k: &Kit) -> El {
+/// The rail: the sections, its first row level with the toolbar's search,
+/// or just under the traffic lights where there are some (`inset`).
+fn rail(s: &App, k: &Kit, inset: f32) -> El {
     let on = s.pane.section();
+    // The pane's own title bar row is `TITLEBAR` tall; the rail rises into it.
+    let top = if inset > 0.0 { 38.0 } else { 17.0 };
     col()
         .key("rail")
         .w_full()
-        .h_full()
         .px(10.0)
-        .pt(4.0)
-        .pb(10.0)
+        .mt(top - TITLEBAR)
         .gap(2.0)
-        .children(
-            [Section::Items, Section::Trash, Section::Activity]
-                .map(|section| section_row(k, section, on == section)),
-        )
-        .child(el().key("rail-gap").grow(1.0))
-        .child(section_row(k, Section::Settings, on == Section::Settings))
-        .child(
-            row().key("rail-foot").w_full().pt(6.0).pl(4.0).child(
-                IconButton::new(k.glyph.lock)
-                    .variant(IconButtonVariant::GhostMuted)
-                    .label("Lock")
-                    .help("Lock")
-                    .shortcut("⌘L")
-                    .on_press(|s: &mut App| s.lock())
-                    .build(k)
-                    .key("lock"),
-            ),
-        )
+        .children(Section::ALL.map(|section| section_row(k, section, on == section)))
 }
 
 fn section_icon(section: Section) -> &'static Icon {
     match section {
         Section::Items => &LOGIN,
-        Section::Trash => &TRASH,
+        Section::Devices => &DEVICES,
         Section::Activity => &ACTIVITY,
         Section::Settings => &SLIDERS,
     }
@@ -219,7 +217,7 @@ fn section_icon(section: Section) -> &'static Icon {
 fn section_row(k: &Kit, section: Section, on: bool) -> El {
     let key = match section {
         Section::Items => "items-trigger",
-        Section::Trash => "trash-trigger",
+        Section::Devices => "devices-trigger",
         Section::Activity => "activity-trigger",
         Section::Settings => "settings-trigger",
     };
@@ -282,13 +280,32 @@ fn search(s: &App, k: &Kit) -> El {
         .on_change(|s: &mut App, _| s.search_changed());
     // The toolbar pads its leading end by 12; the box lines up with the
     // rows under it instead.
-    el().key("search-box")
+    let box_el = el()
+        .key("search-box")
         .w(LIST_W - 2.0 * ROWS_PAD)
         .ml(ROWS_PAD - 12.0)
         .radius(8.0)
         .continuous_corners()
         .fill(if k.dark { k.c.layer_01 } else { k.c.layer_02 })
-        .child(input.build(k).key("search").label("Search items"))
+        .child(input.build(k).key("search").label("Search items"));
+    if !s.pane.blocks_search() {
+        return box_el;
+    }
+    // Recently Deleted owns the keys. A press on the search asks for it: the
+    // page makes way, so a Space meant for typing never acts on a row there.
+    box_el.child(
+        el().key("search-guard")
+            .role("button")
+            .label("Search items")
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .radius(8.0)
+            .hit()
+            .on_press_tx(|s: &mut App, tx| {
+                tx.instant();
+                s.open_section(Section::Items);
+                tx.focus("search", false);
+            }),
+    )
 }
 
 /// The visible items (positions in `s.items`) as virtual rows, or why there
@@ -407,6 +424,40 @@ fn shortlist(s: &App, k: &Kit, visible: &[usize]) -> El {
         .py(ROWS_PAD)
         .children(group("favorites", "Favorites", favorites))
         .children(group("recent", "Recent", recent))
+        .child(trash_row(s, k))
+}
+
+/// Recently Deleted, quietly under the list: filled while it shows in the
+/// item page's place.
+fn trash_row(s: &App, k: &Kit) -> El {
+    let on = s.trash_open();
+    let ink = if on { k.c.icon_base } else { k.c.icon_faint };
+    let r = row()
+        .key("trash-trigger")
+        .role("button")
+        .label("Recently Deleted")
+        .focusable(false)
+        .preserve_focus_on_press(true)
+        .w_full()
+        .h(SECTION_H)
+        .px(10.0)
+        .gap(10.0)
+        .center_y()
+        .radius(8.0)
+        .continuous_corners()
+        .fill(if on { k.c.pressed } else { Color::TRANSPARENT })
+        .child(icon(&TRASH, 16.0).key("icon").color(ink))
+        .child(
+            text("Recently Deleted")
+                .key("label")
+                .font(k.ty.text_small)
+                .color(if on { k.c.text_base } else { k.c.text_faint }),
+        )
+        .on_press_tx(|s: &mut App, tx| {
+            tx.instant();
+            s.open_trash();
+        });
+    if on { r } else { r.hover(k.c.hover) }
 }
 
 /// Hashes the visible ids in order, for `virtual_rows_version`.

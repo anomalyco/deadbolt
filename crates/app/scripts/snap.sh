@@ -56,12 +56,13 @@ for theme in dark light; do
   app --scene locked-touch-id-reset --theme "$theme" --snap "$out/locked-touch-id-reset-$theme.png" "$@"
 done
 # Settings whole, in a window tall enough for every card; a choice's menu
-# open; and the other sections: Items searched, Recently Deleted and Activity.
+# open; Items searched and Recently Deleted; and Devices and Activity.
 for theme in dark light; do
   app --scene settings-page --size 820x1000 --theme "$theme" --snap "$out/settings-whole-$theme.png" "$@"
   app --scene settings-menu --theme "$theme" --snap "$out/settings-menu-$theme.png" "$@"
   app --scene vault-search --theme "$theme" --snap "$out/vault-search-$theme.png" "$@"
   app --scene trash --theme "$theme" --snap "$out/trash-$theme.png" "$@"
+  app --scene devices --theme "$theme" --snap "$out/devices-$theme.png" "$@"
   app --scene activity --theme "$theme" --snap "$out/activity-$theme.png" "$@"
 done
 # Importing, dark and light: the empty vault's drop zone, an export dragged

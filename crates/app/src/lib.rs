@@ -5,6 +5,7 @@ pub mod activity;
 pub mod binary;
 pub mod cache;
 pub mod daemon;
+pub mod devices;
 pub mod edit;
 mod enclave;
 pub mod import;

@@ -4,7 +4,6 @@
 
 use deadbolt_app::model::{App, Screen};
 use deadbolt_app::pair::Step;
-use deadbolt_app::settings::Row;
 use deadbolt_proto::daemon::VaultInfo;
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
@@ -96,15 +95,16 @@ fn settings_devices_pair_iphone_sheet_selects_vaults_counts_down_and_wipes_on_lo
     });
     rt.frame(FRAME);
 
-    // Open Settings via ⌘, and trigger Row::PairIphone via keyboard.
-    command(&mut rt, ',');
-    assert!(rt.state.settings_open());
-    let pair_idx = deadbolt_app::settings::rows(&rt.state)
-        .iter()
-        .position(|r| *r == Row::PairIphone)
-        .expect("Row::PairIphone shown in Settings");
-    rt.update(move |s, _| s.nav.row = pair_idx);
+    // Open Devices via ⌃2 and pair with ↵.
+    rt.key(KeyEvent {
+        key: Key::Text("2".into()),
+        mods: Mods {
+            ctrl: true,
+            ..Mods::default()
+        },
+    });
     rt.frame(FRAME);
+    assert!(rt.state.devices_open());
     tap(&mut rt, Key::Enter);
     assert!(rt.state.pair_iphone.is_open());
     assert!(has_text(&rt, "3 of 3 selected"));
@@ -123,10 +123,10 @@ fn settings_devices_pair_iphone_sheet_selects_vaults_counts_down_and_wipes_on_lo
     click_at(&mut rt, ax, ay);
     assert!(has_text(&rt, "3 of 3 selected"));
 
-    // Esc closes the Pair iPhone sheet while keeping Settings open underneath.
+    // Esc closes the Pair iPhone sheet while keeping Devices open underneath.
     tap(&mut rt, Key::Escape);
     assert!(!rt.state.pair_iphone.is_open());
-    assert!(rt.state.settings_open());
+    assert!(rt.state.devices_open());
 
     // QR step renders sharp QR image, formatted safety code, listen_hint, and live countdown.
     let mut qr_rt = scene_runtime("pair-iphone-qr");

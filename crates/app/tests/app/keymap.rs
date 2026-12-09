@@ -715,7 +715,7 @@ fn clicking_the_shortcut_recorder_syncs_row_selection_and_clears_focus() {
     );
 
     // The next Down shows Row::Shortcut (not row 0) and blurs "recorder";
-    // the one after steps from it.
+    // the next key steps from it.
     let before = rt.state.nav.row;
     assert!(
         before > 0,
@@ -724,8 +724,8 @@ fn clicking_the_shortcut_recorder_syncs_row_selection_and_clears_focus() {
     tap(&mut rt, Key::Down);
     assert_eq!(rt.state.nav.row, before);
     assert!(rt.state.nav.keyed);
-    tap(&mut rt, Key::Down);
-    assert_eq!(rt.state.nav.row, before + 1);
+    tap(&mut rt, Key::Up);
+    assert_eq!(rt.state.nav.row, before - 1);
 }
 
 /// The rows change with the daemon (Touch ID, the installer). When one goes
@@ -896,10 +896,10 @@ fn enter_on_the_shortcut_row_focuses_the_recorder_until_it_ends() {
 }
 
 /// Devices' commands read as code: the words show without their backticks,
-/// and the update row's command reads the same way.
+/// and Settings' update row's command reads the same way.
 #[test]
-fn settings_commands_drop_their_backticks() {
-    let mut rt = scene("settings");
+fn device_commands_drop_their_backticks() {
+    let mut rt = scene("devices");
     rt.update(|s, _| {
         let status = s.status.as_mut().unwrap();
         status.peers = 0;
@@ -918,6 +918,7 @@ fn settings_commands_drop_their_backticks() {
 /// ⌃1–⌃4 go to the rail's sections in its order, as macOS sends ⌃ (a digit
 /// typed with Control) and as Linux and Windows do (Control is ⌘ there too).
 /// From Activity, Esc goes back to Items, and typing searches there.
+/// Recently Deleted is in Items, the rail's Items lit while it shows.
 #[test]
 fn control_digits_go_to_the_rails_sections() {
     let mut rt = scene("vault");
@@ -931,7 +932,7 @@ fn control_digits_go_to_the_rails_sections() {
         ..Mods::default()
     };
     for (digit, section) in ['2', '3', '4', '1'].into_iter().zip([
-        Section::Trash,
+        Section::Devices,
         Section::Activity,
         Section::Settings,
         Section::Items,
@@ -953,4 +954,20 @@ fn control_digits_go_to_the_rails_sections() {
     text(&mut rt, "g");
     assert_eq!(rt.state.pane.section(), Section::Items);
     assert_eq!(rt.state.search.text, "g");
+
+    tap(&mut rt, Key::Escape);
+    press(
+        &mut rt,
+        Key::Backspace,
+        Mods {
+            cmd: true,
+            shift: true,
+            ..Mods::default()
+        },
+    );
+    assert!(rt.state.trash_open());
+    assert_eq!(rt.state.pane.section(), Section::Items);
+    assert!(rt.find("search-box").is_some(), "beside the list");
+    tap(&mut rt, Key::Escape);
+    assert!(!rt.state.trash_open());
 }

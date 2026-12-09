@@ -72,7 +72,6 @@ pub enum Row {
     Clear,
     Shortcut,
     Command,
-    PairIphone,
 }
 
 impl Row {
@@ -86,7 +85,6 @@ impl Row {
             Row::Clear => "clear",
             Row::Shortcut => "shortcut",
             Row::Command => "command",
-            Row::PairIphone => "pair-iphone",
         }
     }
 
@@ -115,9 +113,6 @@ pub fn rows(s: &App) -> Vec<Row> {
     rows.push(Row::Shortcut);
     if s.installer.is_some() {
         rows.push(Row::Command);
-    }
-    if s.can_pair_iphone() {
-        rows.push(Row::PairIphone);
     }
     rows
 }
@@ -335,7 +330,6 @@ impl App {
                 self.close_settings();
                 self.show_installer();
             }
-            Some(Row::PairIphone) => self.open_pair_iphone(tx),
             Some(_) | None => {}
         }
     }
