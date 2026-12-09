@@ -225,7 +225,8 @@ function statusBody(status: Status): HTMLElement | null {
       }
       return state(
         "Deadbolt is locked",
-        para(status.touchId ? "Touch ID unlocks it here, or open the Deadbolt app." : "Your passphrase goes in the Deadbolt app, never the browser."),
+        // `touchId` is quick unlock: Touch ID, or "With this Mac" on a Mac without it.
+        para(status.touchId ? "Quick unlock works here, or open the Deadbolt app." : "Deadbolt opens for your passphrase. The browser never asks for it."),
         unlockBtn,
       )
     }
@@ -457,7 +458,6 @@ function paint(reply: PopupReply | null, changed: boolean) {
   paintedState = status.state
   // Said of another state: Deadbolt has moved on since.
   if (openHelp && openHelp.state !== status.state) openHelp = null
-  const body = settingsOpen ? settingsBody(status) : (statusBody(status) ?? (reply ? siteBody(reply) : null))
 
   // Status pushes re-render; skip it when nothing visible changed. The tab and
   // the page's host count: switching tabs, or a host-only page (no site yet),
@@ -466,6 +466,8 @@ function paint(reply: PopupReply | null, changed: boolean) {
   if (key === rendered && !changed) return
   const first = rendered === ""
   rendered = key
+  // Built only for a paint that happens: Settings takes Record's one row, and a login's tile its one reveal.
+  const body = settingsOpen ? settingsBody(status) : (statusBody(status) ?? (reply ? siteBody(reply) : null))
 
   // "Open Deadbolt" asks the host over its native port, which a missing or
   // unreachable helper never answers (bg/host.ts openApp): those states say
@@ -528,9 +530,10 @@ function paint(reply: PopupReply | null, changed: boolean) {
   )
 }
 
-// The settings, here or in another popup, show at once.
+// The settings, here or in another popup, show at once; a switch toggled here keeps its focus through the repaint.
 onIconSettings((now) => {
   icons = now
+  refocus ??= (document.activeElement as HTMLElement | null)?.dataset.focus ?? null
   void render()
 })
 // And the page's fields: a card form a checkout draws while the popup is open gets its Fill.

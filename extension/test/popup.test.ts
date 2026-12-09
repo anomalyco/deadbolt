@@ -176,6 +176,9 @@ describe("the popup's chrome", () => {
     const row = root.querySelector(".settings .action-row")
     expect(row?.querySelector(".title")?.textContent).toBe("Record this tab")
     expect(row?.querySelector("button.record")?.textContent).toBe("Record")
+    // A status push that changes nothing leaves Settings as it is, Record's row and all.
+    await push()
+    expect(root.querySelector(".settings .action-row")).toBe(row)
     // Open, Settings says nothing about the vault's state in the header.
     expect(root.querySelector(".top .pill")).toBeNull()
     await click(row?.querySelector("button.record"))

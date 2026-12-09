@@ -6803,7 +6803,7 @@ async function lifecycle() {
       const q = await popup(run, site)
       const text = (await q.locator("#app").innerText().catch(() => "")) ?? ""
       await q.close()
-      return text.includes("Unlock Deadbolt")
+      return text.includes("Deadbolt is locked")
     }, 15_000)
     const locked = await openOn("#first", "the locked menu offers to unlock", "button.row")
     check(!!locked && /Unlock Deadbolt/.test((await locked.locator("button.row").first().innerText()) ?? ""), "locked, the menu offers Unlock Deadbolt")
