@@ -254,11 +254,25 @@ export function createPillController(p: PillHost) {
       flow?.cancel()
       return void (ringed ?? answered())?.stop()
     }
-    const showOk = (withFlash: boolean) => {
+    const showOk = (withFlash: boolean, warning?: string) => {
       chip.pill.classList.add("ok")
       badge(chip.tile)
       if (withFlash) flashTile(chip.tile)
-      setTimeout(() => p.done(), corner ? FILLED_STAYS_MS + 450 : FILLED_RESTS_MS)
+      if (!warning) {
+        setTimeout(() => p.done(), corner ? FILLED_STAYS_MS + 450 : FILLED_RESTS_MS)
+        return
+      }
+      p.say?.(warning)
+      p.announce?.(`Filled. ${warning}`)
+      console.info(`Deadbolt: ${warning}`)
+      chip.label.title = warning
+      let doneArmed = false
+      const armDone = () => {
+        if (doneArmed) return
+        doneArmed = true
+        setTimeout(() => p.done(), FAILED_STAYS_MS)
+      }
+      settle(chip.label, warning, true, armDone)
     }
     const showFailed = (raw?: string, activeRing: Ring | null = ringed) => {
       const message = raw || "Couldn't fill. Try again."
@@ -304,8 +318,8 @@ export function createPillController(p: PillHost) {
         activeRing?.stop()
         return p.done()
       }
-      if (ringed) return ringed.close(() => showOk(false))
-      return showOk(true)
+      if (ringed) return ringed.close(() => showOk(false, reply.warning))
+      return showOk(true, reply.warning)
     }
     flow?.cancel()
     showFailed(reply?.message, ringed)

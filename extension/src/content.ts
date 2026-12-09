@@ -18,6 +18,7 @@ import { manualFields, withManual } from "./content/manual"
 import { fillable, ownValue, rendered, trackUserInput } from "./content/fill"
 import { generatedId } from "./content/generate"
 import { closeMenu, initMenu, markSubmitted, menuHost, noteSubmitGesture, ownPill, refreshMenu, send, stepped } from "./content/inline"
+import { matchesFilledForm } from "./content/inline/fill"
 import { arrive, arrivedLate, atEnd, ended, scoped } from "./content/lifetime"
 import { initLearn, learnScanned } from "./content/learn"
 import { agentFacts, formFailed, noteSubmitShell, pageFacts } from "./content/outcome"
@@ -632,6 +633,7 @@ function stepSubmitted() {
 
 /** The step (formId) an automatic session last submitted here: each is submitted once. */
 let sessionSubmitted = -1
+let sessionSubmittedAsk = -1
 let sessionSubmitting = -1
 
 /**
@@ -641,12 +643,14 @@ let sessionSubmitting = -1
  * script-generated submits still can't advance a session.
  */
 async function sessionSubmit(message: Extract<ToContent, { type: "db:signin-submit" }>): Promise<boolean> {
-  if (sessionSubmitting === message.form) return false
+  if (sessionSubmitting === message.form || sessionSubmittedAsk === message.form) return false
   const currentStep = (): SubmitStep | null => {
     refresh()
-    if (!offerSignIn || document.hidden || formId !== message.form || sessionSubmitted === formId) return null
+    const matched = formId === message.form || matchesFilledForm(message.form, fields)
+    if (!offerSignIn || document.hidden || !matched || sessionSubmitted === formId || sessionSubmittedAsk === message.form) return null
     return { kind, fields, submit: submitControl, first: message.first === true, account: message.account, ours: ownPill() }
   }
+  const verifyResolved = (p: SubmitPlan) => formId === message.form || matchesFilledForm(message.form, fields, p.form)
   const plan = (): SubmitPlan | null => {
     const s = currentStep()
     if (!s) return null
@@ -655,7 +659,7 @@ async function sessionSubmit(message: Extract<ToContent, { type: "db:signin-subm
       console.info(`Deadbolt: sign-in submit skipped (${p})`)
       return null
     }
-    return p
+    return verifyResolved(p) ? p : null
   }
   sessionSubmitting = message.form
   try {
@@ -664,9 +668,11 @@ async function sessionSubmit(message: Extract<ToContent, { type: "db:signin-subm
       if (typeof first === "string") console.info(`Deadbolt: sign-in submit skipped (${first})`)
       return false
     }
+    if (!verifyResolved(first)) return false
     // The page submitted the form itself as the last value went in: that's the step's submit.
     if (first.form && submittedForm === first.form) {
       sessionSubmitted = formId
+      sessionSubmittedAsk = message.form
       stepSubmitted()
       tapEcho(first.button)
       return true
@@ -675,6 +681,7 @@ async function sessionSubmit(message: Extract<ToContent, { type: "db:signin-subm
     const after = await settledPlan(first, plan)
     if (!after) return false
     sessionSubmitted = formId
+    sessionSubmittedAsk = message.form
     captured()
     stepSubmitted()
     if (!after.form || submittedForm !== after.form) after.button.click()

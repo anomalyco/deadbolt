@@ -46,6 +46,7 @@ autofill.notedFill = (tabId, origin, account) => sso.notedFill(tabId, origin, ac
 const universal = new UniversalSignIn(host, autofill, (tabId) => saver.pending(tabId) !== undefined || autofill.menuOpen(tabId), providers)
 autofill.signedOut = (target, framed) => universal.signedOutNow(target, framed)
 autofill.framedReported = (tabId) => void universal.recheck(tabId)
+autofill.dismissOffer = (tabId) => universal.dismissOffer(tabId)
 autofill.onMenuClosed = (tabId) => universal.menuClosed(tabId)
 autofill.onListInvalidated = (origin) => universal.forgetList(origin)
 // An app's own navigation (history.pushState) is a new page without a
@@ -153,9 +154,9 @@ async function handle(message: ToBackground, sender: chrome.runtime.MessageSende
       return
     case "db:query":
       if (sender.tab?.id !== undefined && providers.active(sender.tab.id)) return { rows: 0 }
-      // A frame's field doesn't take the page's one surface from its corner offer unless the user asks for the list itself (the keyhole, ↓, shortcut, re-click).
-      if (sender.tab?.id !== undefined && sender.frameId !== 0 && message.force !== true && universal.showing(sender.tab.id)) return { rows: 0, deferred: true }
-      return autofill.query(sender, message.roles, message.focused, message.form, message.explicit === true, message.identifier, message.again === true, message.kind, message.rules, message.pageAccount, message.box, message.asksNew, message.teach === true)
+      // A frame's passive focus doesn't take the page's one surface from its corner offer; an explicit click or ask in a verified login frame does.
+      if (sender.tab?.id !== undefined && sender.frameId !== 0 && message.explicit !== true && message.force !== true && universal.showing(sender.tab.id)) return { rows: 0, deferred: true }
+      return autofill.query(sender, message.roles, message.focused, message.form, message.explicit === true || message.force === true, message.identifier, message.again === true, message.kind, message.rules, message.pageAccount, message.box, message.asksNew, message.teach === true)
     case "db:page":
       if (Array.isArray(message.roles)) saver.page(sender, message.kind, message.roles)
       return autofill.page(sender, message.kind, message.roles, message.form, message.stepped === true, message.idEmpty === true, message.asksNew === true).then((accepted) => {

@@ -399,23 +399,30 @@ function collectControls(cluster: FormCluster | undefined, graph: FormGraph, fie
     near ||= nearWidgets > 0
     signinNear += nearWidgets
   }
-  // Some multi-step sign-ins (e.g. Material v3 cards) wrap the input in <form> while placing
-  // the sole script-handled <button type="button">Next</button> right outside it in the same region.
-  // Resolved only when the form has no internal submit button, never altering buttonText / decideKind.
+  // Some multi-step sign-ins (e.g. Material v3 cards, or <section>-wrapped steps with no <form>)
+  // place the sole script-handled submit/Next button right outside the cluster root in the same region.
+  // Resolved only when the cluster has no internal submit button, never altering buttonText / decideKind.
   let external: Element | undefined
-  if (!submit && !fallback && fields && form) {
+  if (!submit && !fallback && fields && root && (form || !Element.prototype.closest.call(root, SIDE))) {
     const q = (el: Element, sel: string) => Array.from(Element.prototype.querySelectorAll.call(el, sel))
-    const region = Element.prototype.closest.call(form, "dialog, [role=dialog], main, [role=main]")
-    if (region) {
+    const landmark = Element.prototype.closest.call(root, "dialog, [role=dialog], main, [role=main]")
+    const region = landmark ?? (!form && shell && shell !== root ? shell : null)
+    if (region && region !== root) {
       const otherForms = q(region, "form").filter((f) => f !== form && q(f, "input:not([type=hidden]), select, textarea").length > 0)
-      if (!otherForms.length) {
+      const otherControls = graph.controls.some((c) => !within(root, c) && within(region, c))
+      if (!otherForms.length && !otherControls) {
         const all = q(region, "button, input[type=submit], input[type=button], input[type=image], [role=button]").filter((el) => {
           if (!graph.visible(el)) return false
           const label = controlText(el)
           return SUBMIT_TEXT.test(label) && !providerForControl(el, label)
         })
         const only = all.length === 1 ? all[0] : undefined
-        if (only instanceof HTMLButtonElement && !only.form && !Element.prototype.hasAttribute.call(only, "form") && only.type === "button") external = only
+        const unowned =
+          (only instanceof HTMLButtonElement || (only instanceof HTMLInputElement && (only.type === "button" || only.type === "submit"))) &&
+          !only.form &&
+          !Element.prototype.hasAttribute.call(only, "form") &&
+          !Element.prototype.closest.call(only, "form, a[href]")
+        if (unowned && (!form || (only instanceof HTMLButtonElement && only.type === "button"))) external = only
       }
     }
   }

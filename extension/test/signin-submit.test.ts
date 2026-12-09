@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test"
 import { fillable } from "../src/content/fill"
 import { scanPage } from "../src/content/detect"
-import { accountChip, HOLD_MS, holdNativeSubmit, noteStop, readyPlan, scriptHandled, searchLike, settledPlan, submitPlan } from "../src/content/signin-submit"
+import { accountChip, HOLD_MS, holdNativeSubmit, noAction, noteStop, readyPlan, scriptHandled, searchLike, settledPlan, staysInFrame, submitPlan } from "../src/content/signin-submit"
 
 // happy-dom does no hit testing: the box last measured is on top there.
 const rect = Element.prototype.getBoundingClientRect
@@ -519,5 +519,147 @@ expect(await readyPlan(() => {
       return { kind: scan.kind, fields: scan.fields, submit: document.getElementById("verify")!, first: true }
     }, 400)).toBe("button")
     expect(performance.now() - t1).toBeLessThan(100)
+  })
+})
+
+describe("form-less <section> external Next/Submit button resolution", () => {
+  test("resolves a sole external Next button in <main>, <dialog>, or an enclosing card when <section> has no <form>", () => {
+    page(`<main>
+      <h1>Sign in</h1>
+      <section>
+        <input type="email" id="identifierId" name="identifier" autocomplete="username webauthn" aria-label="Email or phone">
+        <button type="button">Forgot email?</button>
+      </section>
+      <div class="actions">
+        <button type="button">Create account</button>
+        <button type="button" id="next">Next</button>
+      </div>
+    </main>`)
+    fill("#identifierId", "alex@acme.test")
+    const scan = scanPage()
+    expect(scan.kind).toBe("login")
+    expect(scan.submit?.id).toBe("next")
+    const p = plan(true)
+    expect(typeof p).toBe("object")
+    if (typeof p !== "string") {
+      expect(p.form).toBeNull()
+      expect(p.button.id).toBe("next")
+    }
+
+    // Also resolves inside an enclosing card wrapper when no <main>/<dialog> landmark is used.
+    page(`<div class="auth-card">
+      <h1>Sign in</h1>
+      <section><input type="email" id="identifierId" autocomplete="username" aria-label="Email"></section>
+      <div class="actions"><button type="button" id="card-next">Next</button></div>
+    </div>`)
+    fill("#identifierId", "alex@acme.test")
+    expect(scanPage().submit?.id).toBe("card-next")
+    expect(typeof plan(true)).toBe("object")
+  })
+
+  test("refuses external buttons when ambiguous, sharing the region with other controls/forms, or inside aside/footer", () => {
+    // Ambiguous: two submit-labelled buttons in <main>.
+    page(`<main>
+      <h1>Sign in</h1>
+      <section><input type="email" id="identifierId" autocomplete="username"></section>
+      <button type="button">Next</button>
+      <button type="button">Continue</button>
+    </main>`)
+    fill("#identifierId", "alex@acme.test")
+    expect(scanPage().submit).toBeUndefined()
+
+    // Another visible input in a sibling section shares <main>.
+    page(`<main>
+      <h1>Sign in</h1>
+      <section><input type="email" id="identifierId" autocomplete="username"></section>
+      <section><input type="text" id="other" placeholder="Search"></section>
+      <button type="button">Next</button>
+    </main>`)
+    fill("#identifierId", "alex@acme.test")
+    expect(scanPage().submit).toBeUndefined()
+
+    // Sidebar/footer clusters never claim <main>'s external button.
+    page(`<main>
+      <aside><section><input type="email" id="identifierId" autocomplete="username"></section></aside>
+      <button type="button">Next</button>
+    </main>`)
+    fill("#identifierId", "alex@acme.test")
+    expect(scanPage().submit).toBeUndefined()
+  })
+})
+
+describe("target=_top / _parent in top-level vs iframe contexts", () => {
+  const owner = (() => {
+    for (let o: object | null = window; o; o = Object.getPrototypeOf(o)) if (Object.getOwnPropertyDescriptor(o, "top")) return o
+    return window
+  })()
+  const topDescriptor = Object.getOwnPropertyDescriptor(owner, "top")
+
+  afterEach(() => {
+    delete (window as { top?: unknown }).top
+    if (owner === window && topDescriptor) Object.defineProperty(window, "top", topDescriptor)
+    document.head.querySelectorAll("base").forEach((b) => b.remove())
+  })
+
+  test("allows _top and _parent in the top-level window, and rejects them inside an iframe or with whitespace/named targets", () => {
+    expect(window === window.top).toBe(true)
+    for (const t of ["", "_self", "_SELF", "_top", "_TOP", "_parent", "_PARENT"]) expect(staysInFrame(t)).toBe(true)
+    for (const t of ["_blank", " _top", "_top ", "popup"]) expect(staysInFrame(t)).toBe(false)
+
+    for (const attrs of [`method="post" action="/common/login" target="_top"`, `method="post" action="/common/login" target="_parent"`]) {
+      page(`<form ${attrs}><h1>Sign in</h1><input id="u" autocomplete="username"><input type="submit" id="next" value="Next"></form>`)
+      fill("#u", "alex@acme.test")
+      expect(typeof plan(true)).toBe("object")
+    }
+
+    // Inside an iframe (window !== window.top), _top and _parent are rejected as "destination", while _self passes.
+    Object.defineProperty(window, "top", { configurable: true, get: () => ({}) })
+    expect(window === window.top).toBe(false)
+    expect(staysInFrame("_self")).toBe(true)
+    expect(staysInFrame("_top")).toBe(false)
+    expect(staysInFrame("_parent")).toBe(false)
+
+    for (const target of ["_top", "_parent"]) {
+      page(`<form method="post" action="/common/login" target="${target}"><h1>Sign in</h1><input id="u" autocomplete="username"><input type="submit" value="Next"></form>`)
+      fill("#u", "alex@acme.test")
+      expect(plan(true)).toBe("destination")
+    }
+    page(`<form method="post" action="/common/login" target="_self"><h1>Sign in</h1><input id="u" autocomplete="username"><input type="submit" value="Next"></form>`)
+    fill("#u", "alex@acme.test")
+    expect(typeof plan(true)).toBe("object")
+  })
+})
+
+describe("quoted javascript: no-op form actions", () => {
+  test("treats single- and double-quoted javascript: actions as script-handled and holds native submit, without weakening route/origin checks", () => {
+    for (const raw of ["'javascript:void(0);'", '"javascript:void(0);"', "  'javascript:void 0'  ", ' " javascript:; " ']) {
+      expect(noAction(raw)).toBe(true)
+    }
+    for (const bad of ["'javascript:void(0)\"", "'javascript:void(0)", "''", '""', "'#'", "'/login'", "'https://evil.test/login'"]) {
+      expect(noAction(bad)).toBe(false)
+    }
+
+    page(`<form action="'javascript:void(0);'"><h1>Sign in</h1>
+      <input name="username" autocomplete="username"><input type="password" name="password" autocomplete="current-password">
+      <button type="submit">Sign in</button></form>`)
+    fill("input[name=username]", "alex")
+    fill("input[name=password]", "correct horse")
+    const formEl = document.querySelector("form")!
+    expect(scriptHandled(formEl, formEl.querySelector("button"))).toBe(true)
+    const p = plan(true)
+    expect(typeof p).toBe("object")
+    if (typeof p !== "string") expect(p.scripted).toBe(true)
+    // Native submit without preventDefault from page JS is still held so browser never GETs /'javascript:void(0);'.
+    const ev = new Event("submit", { bubbles: true, cancelable: true })
+    formEl.dispatchEvent(ev)
+    expect(ev.defaultPrevented).toBe(true)
+
+    // Cross-origin POST actions and quoted path GET actions stay rejected.
+    for (const attrs of [`action="'/session'"`, `method="post" action="https://evil.test/session"`]) {
+      page(`<form ${attrs}><h1>Sign in</h1><input name="username" autocomplete="username"><input type="password" name="password" autocomplete="current-password"><button type="submit">Sign in</button></form>`)
+      fill("input[name=username]", "alex")
+      fill("input[name=password]", "correct horse")
+      expect(plan(true)).toBe("destination")
+    }
   })
 })
