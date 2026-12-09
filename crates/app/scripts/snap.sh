@@ -55,6 +55,13 @@ for theme in dark light; do
   app --scene locked-touch-id --theme "$theme" --snap "$out/locked-touch-id-$theme.png" "$@"
   app --scene locked-touch-id-reset --theme "$theme" --snap "$out/locked-touch-id-reset-$theme.png" "$@"
 done
+# A short window (850×480): both nudges, one at a time in the corner over
+# the page, and a new login under them, which they wait for.
+for theme in dark light; do
+  for scene in nudges new-login-nudges; do
+    app --scene "$scene" --size 850x480 --theme "$theme" --snap "$out/$scene-short-$theme.png" "$@"
+  done
+done
 # Settings whole, in a window tall enough for every card; a choice's menu
 # open; Recent activity shown; and Recently Deleted.
 for theme in dark light; do

@@ -65,6 +65,8 @@ pub fn view(
     if !s.pane.replaces_item() {
         toolbar = toolbar.trailing(page::toolbar(s, k).transition(instant()));
     }
+    // Under ⌘K's and the sheet's scrims, as the page is.
+    layer.extend(page::nudges(s, k));
     if let Some(height) = palette
         && let Some(card) = crate::palette::view(s, k, Some(height))
     {

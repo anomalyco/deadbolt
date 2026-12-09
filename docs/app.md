@@ -218,6 +218,10 @@ after moving the app), a quiet card in the vault offers **Install…** /
 **Repair…** (`crates/app/src/install.rs`), linking `Contents/Helpers/deadbolt`
 into writable `~/.local/bin`, `/opt/homebrew/bin`, or `/usr/local/bin` (or
 showing the exact `sudo ln -sfh` command without ever invoking `sudo`).
+It and the unavailable-shortcut card are nudges: toast cards floating in the
+window's bottom-right corner (rune-kit's `ToastRegion`: 32 pt from the
+right, 48 from the bottom), one at a time, over the page instead of in its
+flow, and waiting while a form is open.
 
 ## Shipping the app
 
