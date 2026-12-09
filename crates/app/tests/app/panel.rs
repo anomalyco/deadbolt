@@ -573,6 +573,15 @@ fn focus_loss_while_closing_keeps_the_copy() {
 fn its_window_asks_macos_for_no_shadow() {
     let options = format!("{:?}", panel::window::options());
     assert!(options.contains("shadow: Some(false)"), "{options}");
+    assert!(
+        options.contains(&format!(
+            "level: Some({})",
+            panel::window::MACOS_FLOATING_LEVEL
+        )),
+        "{options}"
+    );
+    let spec = panel::window::spec(rune::App::new(panel::spec()));
+    assert!(spec.options.always_on_top);
 }
 
 #[test]
@@ -1625,8 +1634,10 @@ fn press(rt: &mut Runtime<App>, k: Key) {
 fn an_ask_takes_the_card_and_its_keys() {
     let mut rt = runtime("ask-broker", true);
     assert!(shows(&rt, "Use OpenAI API"));
-    assert!(shows(&rt, "Local broker"));
+    assert!(!shows(&rt, "Local broker"), "no redundant local badge");
     assert!(shows(&rt, "api.openai.com/v1"));
+    assert!(shows(&rt, "Bearer header"));
+    assert!(shows(&rt, "credential"));
     assert!(shows(&rt, "python eval.py"));
     assert!(shows(&rt, "“Run changelog eval”"), "the purpose, quoted");
     assert!(shows(&rt, "Allow 15 min"));
@@ -1821,27 +1832,76 @@ fn locked_ask_escape_from_focused_passphrase_sends_deny_not_cancel() {
     );
 }
 
-/// Clicking away cancels the daemon `Ask` immediately (keeping the card's Ask
-/// view during its fade-out), and a late unlock update for that `id` cannot
-/// resurrect the dismissed card.
+/// While any approval card (`browser-fill`, `browser-enroll`, local/remote `ask`,
+/// or `ask-locked`) is pending, losing window focus or clicking outside the card
+/// in the panel's transparent margin MUST NOT hide, cancel, or deny it — whereas
+/// the normal Quick Panel search still hides on blur, and explicit close (`⌘W`,
+/// `dismiss_ask`) still cancels immediately and resists stale updates.
 #[test]
-fn clicking_away_from_ask_cancels_immediately_and_resists_late_updates() {
-    use deadbolt_proto::daemon::AskDecision;
+fn pending_approval_stays_floating_on_blur_and_outside_click_until_answered() {
+    use deadbolt_app::daemon::Failure;
+    use deadbolt_proto::daemon::{AskDecision, ErrorCode};
 
-    let mut rt = runtime("ask-broker", true);
+    // 1. Every approval variant stays open and undecided across window blur and
+    //    clicks in the transparent margin around/below the intrinsic-height card.
+    for (scene, expected_primary) in [
+        ("ask-browser-fill", "Sign in"),
+        ("ask-browser-enroll", "Connect"),
+        ("ask-broker", "Allow once"),
+        ("ask-remote-exact", "Allow once"),
+        ("ask-remote-fuzzy", "Allow once"),
+        ("ask-locked", "Unlock"),
+    ] {
+        let mut rt = runtime(scene, true);
+        let (daemon, jobs, _replies) = Daemon::scripted();
+        rt.state.daemon = daemon;
+        rt.update(|s, _| s.ask.as_mut().unwrap().id = Some(format!("id-{scene}")));
+        frames(&mut rt, 2);
+        assert_eq!(footer(&rt), expected_primary, "{scene}");
+
+        // Blur the panel window (user clicked another app/window).
+        rt.update(|s, tx| s.panel_focus(false, tx));
+        rt.frame(FRAME);
+        assert_eq!(phase(&rt), Phase::Open, "{scene}: blur keeps card open");
+        assert!(!rt.state.window_focused);
+
+        // Click in the transparent margin outside and below the card.
+        let card_rect = find(&rt, "card").expect("card").0;
+        let below_y = (card_rect[1] + card_rect[3] + 10.0).min(panel::SIZE.1 - 2.0);
+        for (px, py) in [(2.0, 2.0), (panel::SIZE.0 - 2.0, below_y)] {
+            rt.pointer_down(px, py);
+            rt.pointer_up(px, py);
+            rt.frame(FRAME);
+            assert_eq!(
+                phase(&rt),
+                Phase::Open,
+                "{scene}: outside click at ({px}, {py}) keeps card open"
+            );
+        }
+
+        assert_eq!(
+            jobs.try_iter()
+                .filter(|j| matches!(j, Job::AskDecide { .. }))
+                .count(),
+            0,
+            "{scene}: blur/outside-click sends neither Cancel nor Deny"
+        );
+    }
+
+    // 2. Clicking a button directly on an unfocused approval card answers on the first click.
+    let mut rt = runtime("ask-browser-fill", true);
     let (daemon, jobs, _replies) = Daemon::scripted();
     rt.state.daemon = daemon;
-    rt.update(|s, _| s.ask.as_mut().unwrap().id = Some("ask-away".into()));
+    rt.update(|s, tx| {
+        s.ask.as_mut().unwrap().id = Some("ask-unfocused-click".into());
+        s.panel_focus(false, tx);
+    });
     frames(&mut rt, 2);
-
-    rt.update(|s, tx| s.panel_focus(false, tx));
+    assert_eq!(phase(&rt), Phase::Open);
+    let (btn, _) = find(&rt, "footer-line").expect("Sign in button");
+    rt.pointer_down(btn[0] + btn[2] / 2.0, btn[1] + btn[3] / 2.0);
+    rt.pointer_up(btn[0] + btn[2] / 2.0, btn[1] + btn[3] / 2.0);
     rt.frame(FRAME);
-    assert!(matches!(phase(&rt), Phase::Closing { .. }));
-    assert!(
-        shows(&rt, "Use OpenAI API"),
-        "Ask stays mounted while fading out"
-    );
-
     let decisions: Vec<_> = jobs
         .try_iter()
         .filter_map(|j| match j {
@@ -1851,12 +1911,76 @@ fn clicking_away_from_ask_cancels_immediately_and_resists_late_updates() {
         .collect();
     assert_eq!(
         decisions,
-        vec![("ask-away".to_owned(), AskDecision::Cancel)],
-        "cancelled as soon as close starts, without waiting 300ms"
+        vec![("ask-unfocused-click".to_owned(), AskDecision::AllowOnce)]
+    );
+    assert!(matches!(phase(&rt), Phase::Closing { .. }));
+
+    // 3. On `ask-locked`, a cancelled Touch ID prompt while unfocused keeps the pending Ask open.
+    let mut locked_rt = runtime("ask-locked", true);
+    let locked_status = locked_rt.state.status.clone().unwrap();
+    locked_rt.update(|s, tx| {
+        s.ask.as_mut().unwrap().id = Some("ask-locked-bio".into());
+        s.panel_focus(false, tx);
+        s.apply(
+            Done::UnlockedBiometric(Err((
+                Failure {
+                    code: Some(ErrorCode::Cancelled),
+                    message: "Touch ID cancelled".into(),
+                },
+                Some(Box::new(locked_status)),
+            ))),
+            tx,
+        );
+    });
+    locked_rt.frame(FRAME);
+    assert_eq!(
+        phase(&locked_rt),
+        Phase::Open,
+        "failed biometric unlock while unfocused preserves pending Ask card"
     );
 
-    // An in-flight daemon update with the same id during the fade must be ignored.
-    let prompt = live_ask_prompt("ask-away");
+    // 4. Normal non-approval Quick Panel screens still dismiss on blur as before.
+    for normal_scene in ["empty", "filtering", "locked"] {
+        let mut normal = runtime(normal_scene, true);
+        frames(&mut normal, 2);
+        normal.update(|s, tx| s.panel_focus(false, tx));
+        normal.frame(FRAME);
+        assert!(
+            matches!(phase(&normal), Phase::Closing { .. }),
+            "{normal_scene}: non-approval panel dismisses on blur"
+        );
+    }
+
+    // 5. Explicit `⌘W` cancels immediately and resists late updates for the closed id;
+    //    `dismiss_ask` (`Change::AskGone`) keeps the Ask mounted during its fade-out.
+    let mut rt = runtime("ask-broker", true);
+    let (daemon, jobs, _replies) = Daemon::scripted();
+    rt.state.daemon = daemon;
+    rt.update(|s, _| s.ask.as_mut().unwrap().id = Some("ask-cmd-w".into()));
+    frames(&mut rt, 2);
+    rt.key(KeyEvent {
+        key: Key::Command('w'),
+        mods: Mods {
+            cmd: true,
+            ..Mods::default()
+        },
+    });
+    rt.frame(FRAME);
+    assert!(matches!(phase(&rt), Phase::Closing { .. }));
+    assert!(
+        shows(&rt, "Use OpenAI API"),
+        "Ask stays mounted while fading out"
+    );
+    let closed: Vec<_> = jobs
+        .try_iter()
+        .filter_map(|j| match j {
+            Job::AskDecide { id, decision, .. } => Some((id, decision)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(closed, vec![("ask-cmd-w".to_owned(), AskDecision::Cancel)]);
+
+    let prompt = live_ask_prompt("ask-cmd-w");
     rt.update(move |s, tx| s.summon_ask(prompt, tx));
     rt.frame(FRAME);
     assert!(
@@ -1867,20 +1991,86 @@ fn clicking_away_from_ask_cancels_immediately_and_resists_late_updates() {
     assert_eq!(phase(&rt), Phase::Hidden);
     assert!(rt.state.ask.is_none());
 
-    // `dismiss_ask` (`Change::AskGone`) also keeps the Ask view mounted during fade-out.
     let mut rt = runtime("ask-broker", true);
     rt.update(|s, _| s.ask.as_mut().unwrap().id = Some("ask-gone".into()));
     frames(&mut rt, 2);
     rt.update(|s, tx| s.dismiss_ask("ask-gone", tx));
     rt.frame(FRAME);
     assert!(matches!(phase(&rt), Phase::Closing { .. }));
-    assert!(
-        shows(&rt, "Use OpenAI API"),
-        "dismiss_ask fades the Ask card rather than snapping to search mid-fade"
-    );
+    assert!(shows(&rt, "Use OpenAI API"));
     frames(&mut rt, 30);
     assert_eq!(phase(&rt), Phase::Hidden);
     assert!(rt.state.ask.is_none());
+}
+
+/// Browser sign-in (`browser-fill`) and profile enrollment (`browser-enroll`)
+/// cards deduplicate repeated origins, tag caller purpose as `unverified`, omit
+/// 15-minute leases and broker localhost notes, and fit cleanly in both themes.
+#[test]
+fn browser_confirm_cards_render_clean_facts_and_enforce_confirm_invariants() {
+    use deadbolt_proto::daemon::AskDecision;
+
+    for dark in [true, false] {
+        // 1. browser-fill
+        let mut fill = runtime("ask-browser-fill", dark);
+        frames(&mut fill, 2);
+        assert!(shows(&fill, "Sign in to example.com"));
+        assert!(shows(&fill, "OpenCode"));
+        assert!(shows(&fill, "Acme Work"));
+        assert!(shows(&fill, "“Verify staging deployment”"));
+        assert!(shows(&fill, "unverified"));
+        assert_eq!(footer(&fill), "Sign in");
+        assert!(!shows(&fill, "Approval"), "no redundant Approval badge");
+        assert!(
+            !shows(&fill, "https://example.com"),
+            "standard HTTPS origin already in headline is not repeated"
+        );
+        assert!(
+            !shows(&fill, "Allow 15 min"),
+            "no 15-min lease on confirm cards"
+        );
+        assert!(
+            !shows(&fill, "Brokered locally · caller never sees the secret."),
+            "confirm card shows daemon note, never broker placeholder copy"
+        );
+        let fill_rect = find(&fill, "card").expect("browser-fill card").0;
+        assert!(fill_rect[3] <= panel::SIZE.1 - panel::MARGIN * 2.0);
+
+        // 2. browser-enroll
+        let mut enroll = runtime("ask-browser-enroll", dark);
+        frames(&mut enroll, 2);
+        assert!(shows(&enroll, "Connect Brave Browser · profile 1a2b3c"));
+        assert_eq!(footer(&enroll), "Connect");
+        assert!(!shows(&enroll, "Approval"));
+        assert!(!shows(&enroll, "this computer"));
+        assert!(!shows(&enroll, "Allow 15 min"));
+        let enroll_rect = find(&enroll, "card").expect("browser-enroll card").0;
+        assert!(enroll_rect[3] <= panel::SIZE.1 - panel::MARGIN * 2.0);
+    }
+
+    // Pressing ⌘⏎ / ⌃⏎ on a confirm card grants AllowOnce (never AllowSession).
+    let mut rt = runtime("ask-browser-fill", true);
+    let (daemon, jobs, _replies) = Daemon::scripted();
+    rt.state.daemon = daemon;
+    rt.update(|s, _| s.ask.as_mut().unwrap().id = Some("confirm-no-lease".into()));
+    frames(&mut rt, 2);
+    rt.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods {
+            cmd: cfg!(target_os = "macos"),
+            ctrl: !cfg!(target_os = "macos"),
+            ..Mods::default()
+        },
+    });
+    rt.frame(FRAME);
+    let decisions: Vec<_> = jobs
+        .try_iter()
+        .filter_map(|j| match j {
+            Job::AskDecide { decision, .. } => Some(decision),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(decisions, vec![AskDecision::AllowOnce]);
 }
 
 /// Clicking `Allow once`, `Allow 15m`, and `Deny` in the Ask footer dispatches

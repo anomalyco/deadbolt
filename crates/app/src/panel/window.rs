@@ -52,15 +52,30 @@ fn is_default_shortcut(ev: &KeyEvent, macos: bool) -> bool {
     ev.key == Key::Text(" ".into()) && primary && !other && ev.mods.shift && !ev.mods.alt
 }
 
+/// macOS `NSFloatingWindowLevel` (3): floats above normal app windows when
+/// unfocused while staying below system Touch ID and menu-bar sheets.
+pub const MACOS_FLOATING_LEVEL: isize = 3;
+
 /// Borderless, transparent and non-activating: it takes keys while the app
-/// you were in stays frontmost, and gets them back when it hides.
+/// you were in stays frontmost, and stays floating above normal windows when
+/// an approval card waits on the person while they click elsewhere.
 ///
 /// Without macOS's own window shadow: the window is a transparent margin
 /// around the card, and macOS draws a window's shadow and rim around its
 /// whole frame, a rectangle well outside the card. The card casts its own
 /// (`view::elevate_card`).
 pub fn options() -> ConfiguredWindowOptions {
-    WindowOptions::launcher_panel().macos(|m| m.shadow(false))
+    WindowOptions::launcher_panel().macos(|m| m.shadow(false).level(MACOS_FLOATING_LEVEL))
+}
+
+/// Builds the panel's `WindowSpec` with floating / always-on-top semantics
+/// across macOS, Windows, and Linux window managers.
+pub fn spec(app: rune::App<App>) -> rune::WindowSpec<App> {
+    let mut spec = rune::WindowSpec::from_app("panel", app)
+        .configured_options(options())
+        .float_on_open();
+    spec.options.always_on_top = true;
+    spec
 }
 
 /// Both windows, so each can reach the other (`App::windows`; in the main

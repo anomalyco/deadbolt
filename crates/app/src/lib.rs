@@ -208,7 +208,7 @@ pub fn run(argv: Vec<String>) {
         }
         let specs = vec![
             rune::WindowSpec::from_app("main", main),
-            rune::WindowSpec::from_app("panel", quick).configured_options(panel::window::options()),
+            panel::window::spec(quick),
         ];
         launch.ok();
         launch.end();

@@ -42,6 +42,12 @@ const TRIES: u32 = 40;
 pub struct Report {
     /// `NSWindow.hasShadow`: whether macOS draws its own shadow and rim.
     pub has_shadow: bool,
+    /// `NSWindow.level`: expected `MACOS_FLOATING_LEVEL` (3).
+    pub level: isize,
+    /// `NSPanel.isFloatingPanel`.
+    pub floating_panel: bool,
+    /// `NSWindow.hidesOnDeactivate`: must be false so approvals stay visible on blur.
+    pub hides_on_deactivate: bool,
     /// The window's own pixels (`kCGWindowImageBoundsIgnoreFraming`).
     pub unframed: (usize, usize),
     /// The window with whatever WindowServer frames it in. The same size as
@@ -61,6 +67,9 @@ impl Report {
     fn json(&self) -> String {
         serde_json::json!({
             "has_shadow": self.has_shadow,
+            "level": self.level,
+            "floating_panel": self.floating_panel,
+            "hides_on_deactivate": self.hides_on_deactivate,
             "unframed": [self.unframed.0, self.unframed.1],
             "framed": [self.framed.0, self.framed.1],
             "perimeter_alpha": self.perimeter_alpha,
@@ -89,9 +98,7 @@ pub fn run(argv: Vec<String>) {
         let (display, placement) = super::window::PLACE;
         handle.place(display, placement);
         handle.open();
-        vec![
-            rune::WindowSpec::from_app("panel", panel).configured_options(super::window::options()),
-        ]
+        vec![super::window::spec(panel)]
     });
 }
 
@@ -127,19 +134,26 @@ fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
 fn capture(out: &Path) -> Result<Report, String> {
     let mtm = MainThreadMarker::new().ok_or("not on the main thread")?;
     let windows = NSApplication::sharedApplication(mtm).windows().to_vec();
-    let panel = windows
+    let (window, ns_panel) = windows
         .iter()
-        .find(|w| w.isVisible() && w.downcast_ref::<NSPanel>().is_some())
+        .find_map(|w| {
+            w.isVisible()
+                .then(|| Some((w, w.downcast_ref::<NSPanel>()?)))
+                .flatten()
+        })
         .ok_or("the panel has no window yet")?;
     let number =
-        u32::try_from(panel.windowNumber()).map_err(|_| "the panel has no window number")?;
+        u32::try_from(window.windowNumber()).map_err(|_| "the panel has no window number")?;
     let framed = Pixels::of_window(number, CGWindowImageOption::BestResolution)?;
     let unframed = Pixels::of_window(
         number,
         CGWindowImageOption::BestResolution | CGWindowImageOption::BoundsIgnoreFraming,
     )?;
     let report = Report {
-        has_shadow: panel.hasShadow(),
+        has_shadow: window.hasShadow(),
+        level: window.level(),
+        floating_panel: ns_panel.isFloatingPanel(),
+        hides_on_deactivate: window.hidesOnDeactivate(),
         unframed: (unframed.width, unframed.height),
         framed: (framed.width, framed.height),
         perimeter_alpha: framed.perimeter_alpha(),

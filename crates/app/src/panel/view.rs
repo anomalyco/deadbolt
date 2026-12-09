@@ -21,12 +21,13 @@ use crate::view::{
 };
 
 pub(super) const CARD_RADIUS: f32 = 12.0;
+pub(super) const ASK_RADIUS: f32 = 14.0;
 const HEADER_H: f32 = 52.0;
 pub(super) const FOOTER_H: f32 = 42.0;
 /// The list beside the item.
 const LIST_W: f32 = 248.0;
 /// Intrinsic width of an agent `Ask` confirmation card inside the launcher window.
-const ASK_W: f32 = 560.0;
+const ASK_W: f32 = 468.0;
 
 pub fn panel(s: &App, cx: &mut Cx<App>) -> El {
     if s.reduced_motion {
@@ -36,22 +37,14 @@ pub fn panel(s: &App, cx: &mut Cx<App>) -> El {
     let is_ask = s.shown_ask().is_some();
     let mut window = col().key("panel").w_full().h_full().padding(MARGIN);
     if is_ask {
-        window = window.items_center().on_press_tx(|s: &mut App, tx| {
-            if !s.ask_verifying() {
-                s.dismiss(tx);
-            }
-        });
+        window = window.items_center();
     }
     let showing = matches!(
         s.panel_phase(),
         Some(Phase::Open | Phase::Copied { .. }) | None
     );
     if showing {
-        let mut el = card(s, k);
-        if is_ask {
-            el = el.on_press(|_: &mut App| {});
-        }
-        window = window.child(el);
+        window = window.child(card(s, k));
     }
     window
 }
@@ -173,7 +166,7 @@ fn card(s: &App, k: &Kit) -> El {
     let mut shell = col()
         .key("card")
         .w_full()
-        .radius(CARD_RADIUS)
+        .radius(if ask_mode { ASK_RADIUS } else { CARD_RADIUS })
         .continuous_corners()
         .fill(k.c.bg_base)
         // Only the close fades (`summon` settles what's inside).
@@ -190,11 +183,22 @@ fn card(s: &App, k: &Kit) -> El {
     if !ask_mode {
         body_wrap = body_wrap.grow(1.0).min_h(0.0);
     }
+    let (top_rule, bottom_rule) = if ask_mode {
+        (
+            el().key("rule-top").h(0.5).w_full().fill(k.c.border_weak),
+            el().key("rule-bottom")
+                .h(0.5)
+                .w_full()
+                .fill(k.c.border_weak),
+        )
+    } else {
+        (rule("rule-top", k), rule("rule-bottom", k))
+    };
     let card = elevate_card(k, shell)
         .child(header.transition(replace()))
-        .child(rule("rule-top", k))
+        .child(top_rule)
         .child(body_wrap)
-        .child(rule("rule-bottom", k))
+        .child(bottom_rule)
         .child(footer(s, k));
     match crate::palette::view(s, k, None) {
         // Over a scrim the card's own corners clip, as the window's is.

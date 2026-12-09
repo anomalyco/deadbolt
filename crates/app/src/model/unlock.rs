@@ -55,7 +55,7 @@ impl App {
                     self.unlock_method(),
                 );
                 self.passphrase.focused = true;
-                if self.panel.is_some() && !self.window_focused {
+                if self.panel.is_some() && !self.window_focused && self.shown_ask().is_none() {
                     self.dismiss(tx);
                 }
             }

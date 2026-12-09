@@ -40,9 +40,8 @@ fn tag_pills(k: &Kit, tags: &[String]) -> El {
         }))
 }
 
-/// One name-and-value row inside an inset group card, shared by the item pane
-/// and `Ask` card.
-pub(super) fn field_row(k: &Kit, key: impl Into<String>, name: impl Into<String>, value: El) -> El {
+/// One name-and-value row inside the item pane's inset group card.
+fn field_row(k: &Kit, key: impl Into<String>, name: impl Into<String>, value: El) -> El {
     row()
         .key(key.into())
         .w_full()
@@ -62,7 +61,7 @@ pub(super) fn field_row(k: &Kit, key: impl Into<String>, name: impl Into<String>
 }
 
 /// An inset rounded group box with a 1px hairline border and row dividers.
-pub(super) fn group_card(k: &Kit, key: &str, rows: Vec<El>) -> El {
+fn group_card(k: &Kit, key: &str, rows: Vec<El>) -> El {
     let border = crate::view::theme::card_rule(k);
     let mut group = crate::view::theme::card(k, key);
     for (idx, r) in rows.into_iter().enumerate() {

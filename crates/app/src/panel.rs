@@ -306,10 +306,12 @@ impl App {
     }
 
     /// The panel's window lost focus (another app or window was clicked):
-    /// it goes as Escape sends it, unless the macOS Touch ID sheet is up.
+    /// the search picker goes as Escape sends it, unless the macOS Touch ID
+    /// sheet is up or an approval card is pending (which stays floating until
+    /// explicitly answered, denied, or expired).
     pub fn panel_focus(&mut self, focused: bool, tx: &mut Tx) {
         self.window_focused = focused;
-        if !focused && !self.touch_id_unlocking && !self.ask_verifying() {
+        if !focused && !self.touch_id_unlocking && self.shown_ask().is_none() {
             self.dismiss(tx);
         }
     }

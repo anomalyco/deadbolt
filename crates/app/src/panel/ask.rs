@@ -1,11 +1,12 @@
-//! An agent or script's `deadbolt ask`, rendered as a compact, intrinsic-height
-//! confirmation card: one scoped brokered credential use that the person allows
-//! once (`⏎`), allows for 15 minutes in memory (`⌘⏎` / `⌃⏎`), or denies (`esc`).
+//! An agent or script's `deadbolt ask` (or a yes-or-no browser confirmation),
+//! rendered as a compact, intrinsic-height floating approval card: one scoped
+//! action that the person allows once (`⏎`), allows for 15 minutes in memory on
+//! brokered secrets (`⌘⏎` / `⌃⏎`), or denies (`esc`).
 //! Incoming cross-device requests build their headline strictly from verified
 //! member/vault metadata, show resolved exact item titles & fields, keep every
 //! caller-supplied string in a separate "not verified" section, offer candidate
 //! selection for fuzzy `--match` asks, and keep the card actionable across
-//! Touch ID retries.
+//! Touch ID retries and window focus changes.
 
 mod view;
 
@@ -26,6 +27,20 @@ pub(super) use view::{card, footer};
 const MAX_SHOWN_CANDIDATES: usize = 5;
 const MAX_PROMPT_SPECS: usize = deadbolt_core::approve::MAX_SPECS;
 
+/// Which family of approval card is being shown, driving its glyph, verified
+/// fact deduplication, and lease availability.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum AskKind {
+    /// `browser-fill`: filling a saved login on a web origin without exposing the password.
+    BrowserSignIn,
+    /// `browser-enroll`: connecting a browser profile once on this computer.
+    BrowserConnect,
+    /// Generic yes/no confirmation card that brokers no secret.
+    Confirm,
+    /// `deadbolt ask`: scoped secret brokering (local or cross-device).
+    Broker,
+}
+
 pub struct Ask {
     /// The daemon's pending ask id (`None` for synthetic scenes or once decided).
     pub id: Option<String>,
@@ -44,7 +59,7 @@ pub struct Ask {
     pub selected: usize,
     /// The program that asked, sanitized for display.
     pub caller: String,
-    /// Why, in the caller's words (sanitized; shown in an untrusted quote box when set).
+    /// Why, in the caller's words (sanitized; shown quoted as unverified when set).
     pub purpose: String,
     /// Item title (or cleaned item name from reference while locked).
     pub service: String,
@@ -52,15 +67,17 @@ pub struct Ask {
     pub items: Vec<AskPromptItem>,
     /// Vault name (empty while locked).
     pub vault: String,
-    /// Canonical upstream destination (`api.openai.com/v1`).
+    /// Canonical upstream destination (`api.openai.com/v1`, `https://example.com`, …).
     pub destination: String,
     /// How the credential is carried (`Bearer header`, `AWS SigV4`, …).
     pub carried: String,
-    /// Command that will run with placeholders (sanitized; shown in an untrusted code box).
+    /// Command that will run with placeholders (sanitized).
     pub command: String,
     /// A yes-or-no approval that brokers nothing: its own headline, note and
     /// allow button, and no 15-minute lease.
     pub confirm: Option<AskConfirm>,
+    /// Initial duration in seconds, for the countdown progress bar.
+    pub total: u32,
     /// The whole seconds left, as the footer shows them.
     pub left: u32,
     /// When it lapses on Rune's clock.
@@ -114,8 +131,99 @@ impl Ask {
                 note: sanitize_untrusted_text(&c.note, 160),
                 allow: sanitize_untrusted_text(&c.allow, 24),
             }),
+            total: left,
             left,
             until: Some(now + f64::from(left)),
+        }
+    }
+
+    pub(super) fn kind(&self) -> AskKind {
+        if self.confirm.is_none() {
+            return AskKind::Broker;
+        }
+        let field = self.items.first().map(|i| i.field.as_str());
+        if field == Some("sign-in") {
+            AskKind::BrowserSignIn
+        } else if field == Some("browser profile") || self.destination == "this computer" {
+            AskKind::BrowserConnect
+        } else if self.destination.starts_with("http://")
+            || self.destination.starts_with("https://")
+        {
+            AskKind::BrowserSignIn
+        } else {
+            AskKind::Confirm
+        }
+    }
+
+    /// Distinct saved login title on a `browser-fill` card when it adds
+    /// information beyond the site host already named in `"Sign in to <host>"`.
+    pub(super) fn browser_login_label(&self) -> Option<String> {
+        if self.kind() != AskKind::BrowserSignIn {
+            return None;
+        }
+        let title_host = self
+            .confirm
+            .as_ref()
+            .and_then(|c| c.title.strip_prefix("Sign in to "))
+            .map(str::trim)
+            .unwrap_or_default();
+        let parsed_host = url::Url::parse(&self.destination)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_owned));
+        let mut label = self.service.trim();
+        if !title_host.is_empty()
+            && let Some(stripped) = label.strip_suffix(&format!(" · {title_host}"))
+        {
+            label = stripped.trim();
+        } else if let Some(ref host) = parsed_host
+            && let Some(stripped) = label.strip_suffix(&format!(" · {host}"))
+        {
+            label = stripped.trim();
+        }
+        if label.is_empty()
+            || (!title_host.is_empty() && label.eq_ignore_ascii_case(title_host))
+            || parsed_host
+                .as_deref()
+                .is_some_and(|h| label.eq_ignore_ascii_case(h))
+        {
+            None
+        } else {
+            Some(label.to_owned())
+        }
+    }
+
+    /// Whether `self.destination` carries extra origin security facts not
+    /// already shown verbatim in the headline (e.g. plain `http://`, an
+    /// explicit non-default `:port`, or a truncated long hostname).
+    pub(super) fn needs_origin_row(&self) -> bool {
+        match self.kind() {
+            AskKind::BrowserConnect => {
+                !self.destination.is_empty() && self.destination != "this computer"
+            }
+            AskKind::BrowserSignIn => {
+                if self.destination.is_empty() {
+                    return false;
+                }
+                let Ok(parsed) = url::Url::parse(&self.destination) else {
+                    return true;
+                };
+                if parsed.scheme() != "https"
+                    || parsed.port().is_some()
+                    || !matches!(parsed.path(), "" | "/")
+                    || parsed.query().is_some()
+                {
+                    return true;
+                }
+                let Some(host) = parsed.host_str() else {
+                    return true;
+                };
+                !self
+                    .confirm
+                    .as_ref()
+                    .is_some_and(|c| c.title == format!("Sign in to {host}"))
+            }
+            AskKind::Confirm => !self.destination.is_empty() && self.destination != "this computer",
+            AskKind::Broker => !self.destination.is_empty(),
         }
     }
 
@@ -183,6 +291,73 @@ impl Ask {
             carried: "Bearer header".into(),
             command: "python eval.py".into(),
             confirm: None,
+            total: 60,
+            left: 58,
+            until: None,
+        }
+    }
+
+    /// Fixture for `ask-browser-fill`: an agent asks Deadbolt to fill a saved
+    /// login on `example.com` in the user's browser without exposing the password.
+    pub(crate) fn fixture_browser_fill() -> Ask {
+        Ask {
+            id: None,
+            origin_device: None,
+            remote: false,
+            deciding: None,
+            error: None,
+            candidates: Vec::new(),
+            selected: 0,
+            caller: "OpenCode".into(),
+            purpose: "Verify staging deployment".into(),
+            service: "Acme Work · example.com".into(),
+            items: vec![AskPromptItem {
+                title: "Acme Work · example.com".into(),
+                field: "sign-in".into(),
+            }],
+            vault: String::new(),
+            destination: "https://example.com".into(),
+            carried: String::new(),
+            command: String::new(),
+            confirm: Some(AskConfirm {
+                title: "Sign in to example.com".into(),
+                note: "Deadbolt fills your saved login in your browser and hands the signed-in tab to the caller. It never gets the password.".into(),
+                allow: "Sign in".into(),
+            }),
+            total: 60,
+            left: 22,
+            until: None,
+        }
+    }
+
+    /// Fixture for `ask-browser-enroll`: connecting a local browser profile once.
+    pub(crate) fn fixture_browser_enroll() -> Ask {
+        let label = "Brave Browser · profile 1a2b3c";
+        Ask {
+            id: None,
+            origin_device: None,
+            remote: false,
+            deciding: None,
+            error: None,
+            candidates: Vec::new(),
+            selected: 0,
+            caller: "Brave Browser".into(),
+            purpose: String::new(),
+            service: label.into(),
+            items: vec![AskPromptItem {
+                title: label.into(),
+                field: "browser profile".into(),
+            }],
+            vault: String::new(),
+            destination: "this computer".into(),
+            carried: String::new(),
+            command: String::new(),
+            confirm: Some(AskConfirm {
+                title: format!("Connect {label}"),
+                note: "This browser profile can list and fill your logins until you run deadbolt browser forget.".into(),
+                allow: "Connect".into(),
+            }),
+            total: 60,
             left: 58,
             until: None,
         }
@@ -211,6 +386,7 @@ impl Ask {
             carried: "Bearer header".into(),
             command: "python bench.py".into(),
             confirm: None,
+            total: 90,
             left: 72,
             until: None,
         }
@@ -249,6 +425,7 @@ impl Ask {
             carried: "Bearer header".into(),
             command: "curl https://api.openai.com/v1/models".into(),
             confirm: None,
+            total: 90,
             left: 84,
             until: None,
         }
@@ -281,12 +458,14 @@ impl App {
             && current.id.as_deref() == Some(prompt.id.as_str())
         {
             let until = current.until;
+            let total = current.total;
             let left = current.left;
             let prev_selected = current.selected;
             let prev_deciding = current.deciding;
             let prev_error = current.error.take();
             *current = Ask::from_prompt(prompt, self.clock);
             current.until = until;
+            current.total = total;
             current.left = left;
             current.deciding = prev_deciding;
             current.error = prev_error;
@@ -532,5 +711,46 @@ impl App {
             remaining - (remaining.ceil() - 1.0) + 1e-3,
         ));
         changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Ask, AskKind};
+
+    #[test]
+    fn browser_sign_in_deduplicates_standard_https_origin_and_surfaces_distinct_login_or_scheme() {
+        let mut ask = Ask::fixture_browser_fill();
+        assert_eq!(ask.kind(), AskKind::BrowserSignIn);
+        assert_eq!(ask.browser_login_label().as_deref(), Some("Acme Work"));
+        assert!(
+            !ask.needs_origin_row(),
+            "standard https://example.com matches headline"
+        );
+
+        // Login item named identically to the host needs no duplicate Login row.
+        ask.service = "example.com · example.com".into();
+        assert_eq!(ask.browser_login_label(), None);
+
+        // Plain HTTP or a non-default port must surface an explicit Origin row.
+        ask.destination = "http://example.com".into();
+        assert!(ask.needs_origin_row());
+        ask.destination = "https://example.com:8443".into();
+        assert!(ask.needs_origin_row());
+
+        // Truncated headline host must also surface the full Origin row.
+        ask.destination = "https://sub.example.com".into();
+        if let Some(c) = &mut ask.confirm {
+            c.title = "Sign in to …example.com".into();
+        }
+        assert!(ask.needs_origin_row());
+    }
+
+    #[test]
+    fn browser_connect_omits_this_computer_placeholder_destination() {
+        let ask = Ask::fixture_browser_enroll();
+        assert_eq!(ask.kind(), AskKind::BrowserConnect);
+        assert!(!ask.needs_origin_row());
+        assert_eq!(ask.browser_login_label(), None);
     }
 }
