@@ -1,0 +1,10 @@
+[cargo]
+linux = true
+linux_exclude = [
+  "deadbolt-app",
+  "deadbolt-cli",
+  "deadbolt-client",
+  "deadbolt-ffi",
+  "deadbolt-os",
+  "deadbolt-send-web",
+]
