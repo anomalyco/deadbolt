@@ -48,6 +48,8 @@ impl App {
         }
         self.cache.set_favorite(&id, favorite);
         sort_items(&mut self.items);
+        // Unstarred with nothing typed, it stays listed under Recent.
+        self.keep_selection_visible();
         tx.scroll_into_view(format!("item-{id}"));
         self.fav_seq += 1;
         self.daemon.send(Job::Favorite {

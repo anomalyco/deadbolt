@@ -210,7 +210,8 @@ pub(crate) const SCENES: &[Scene] = &[
         kind_scene(s, "passkey");
         s.ask_delete();
     }),
-    ("search", |s| {
+    // "git" typed: what matches, the first of it selected beside them.
+    ("vault-search", |s| {
         vault(s);
         s.search = rune::TextEdit::new("git");
         s.search.focused = true;
@@ -580,16 +581,16 @@ pub(crate) const SCENES: &[Scene] = &[
         s.focus_row(crate::settings::Row::AutoLock);
         s.nav.menu = Some(crate::settings::Row::AutoLock);
     }),
-    // Recent activity shown, the keys on its row.
-    ("settings-activity", |s| {
-        settings_touch_id(s);
-        s.focus_row(crate::settings::Row::Activity);
-        s.activity.open = true;
+    // Activity, beside the rail.
+    ("activity", |s| {
+        vault(s);
+        s.open_activity();
+        s.activity.loading = false;
         s.activity.entries = activity(crate::activity::now());
     }),
 ];
 
-/// What Settings' Recent activity lists: a terminal's read, the browser's
+/// What Activity lists: a terminal's read, the browser's
 /// fill, this app's copy and a refused request, newest first.
 fn activity(now: u64) -> Vec<deadbolt_proto::daemon::ActivityEntry> {
     use deadbolt_proto::daemon::{ActivityEntry, ActivityItem, CallerInfo, Outcome, Tier};

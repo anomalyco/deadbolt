@@ -57,7 +57,8 @@ fn filtering_a_long_list_allocates_per_query_not_per_item() {
     let mut rt = scene();
     assert_eq!(rt.state.items.len(), MANY);
     for (query, rows) in [
-        ("", MANY),
+        ("login", MANY),
+        ("", 0),
         ("acme", 27),
         ("acme user1", 11),
         ("#work", 0),
@@ -88,12 +89,12 @@ fn a_frame_over_a_long_list_stays_within_its_budget() {
 
     let (_, key) = counted(|| {
         rt.key(KeyEvent {
-            key: Key::Text("a".into()),
+            key: Key::Backspace,
             mods: Mods::default(),
         });
         rt.frame(FRAME);
     });
-    assert_eq!(rt.state.search.text, "a");
+    assert_eq!(rt.state.search.text, "logi");
     assert!(
         key <= KEYSTROKE,
         "a keystroke's frame: {key} allocations, over {KEYSTROKE}"

@@ -58,9 +58,15 @@ Deadbolt's desktop UI (`crates/app`, binary `deadbolt-ui`), built in
   or screen unlock while frontmost (`Change::ScreenUnlocked`), never right after
   an explicit `⌘L` or frontmost idle lock. Explains expired or reset slots in
   place.
-- **List & search:** Search-first virtualized 46 pt rows showing kind icon,
-  label, muted star for favorites, detail line, active risk dot, and `⌘1–9` on
-  the selected row. Supports `#tag` (matching `tag` and `tag/*`), `#"tag with
+- **Rail:** A fixed column of sections (`model/pane.rs` `Section`): Items,
+  Recently Deleted, Activity, and Settings at its foot over Lock; `⌃1–⌃4` go
+  to them. Items shows its list beside the item's page; the others fill the
+  card, titled in its toolbar.
+- **List & search:** Search-first, the search in Items' toolbar. With nothing
+  typed it lists only Favorites and Recent (`App::recent`: the items Activity
+  named at unlock, then each selection the search is cleared on); typing lists
+  every match in virtualized 46 pt rows showing kind icon, label, muted star
+  for favorites and detail line. Supports `#tag` (matching `tag` and `tag/*`), `#"tag with
   spaces"`, and `is:favorite` queries; favorites sort first.
 - **Item detail (`crates/app/src/vault/page.rs`):** Schema-ordered fields,
   masked secrets (`Show` reveals in place via secure read-only labels), per-row
@@ -92,12 +98,13 @@ Deadbolt's desktop UI (`crates/app`, binary `deadbolt-ui`), built in
   Locking (Quick unlock: Off / Touch ID / With this Mac, Ask for passphrase,
   Auto-lock, Lock on sleep), Privacy (Clear copied secrets, HIBP breach
   checks), Quick access (the quick panel's shortcut recorder,
-  `shortcut/recorder.rs`, and the `deadbolt` command), Devices, Updates and
-  Activity (`crates/app/src/activity.rs`). A choice is a field with a menu
+  `shortcut/recorder.rs`, and the `deadbolt` command), Devices and Updates. A choice is a field with a menu
   (`↵` opens it, `←→` step it closed); only the keys draw the row they're on.
 - **Recently Deleted (`crates/app/src/trash.rs`):** `⇧⌘⌫` lists soft-deleted
   items newest first, opens them read-only, and restores with `⌘R` across all
   synced devices.
+- **Activity (`crates/app/src/activity.rs`):** What callers asked the vaults
+  for and what the app showed or copied, newest first. Never values.
 
 ## Keyboard
 
@@ -112,11 +119,12 @@ regardless of which control holds focus:
 | `↵` / `⇧↵` / `⌥↵` | Copy primary field / login username / current TOTP code |
 | `O`, `⌘O` | Open item's `http(s)` URL or passkey RP |
 | `⇥` | Step into item fields (`↑↓` move, `↵` copy, `Space` show/hide, `Esc` back) |
-| `⌘F` | Focus search (and reopen a hidden sidebar) |
+| `⌘F` | Focus search (from any section) |
 | `⌘D` | Toggle favorite on selected item or open form |
 | `⌘K` / `?` | Open Actions palette (including `Filter by tag…`) / shortcut sheet |
 | `⇧⌘H` / `⌘,` / `⇧⌘⌫` | Security / Settings / Recently Deleted |
-| `⇧⌘B`, `⌃⌘S` | Toggle sidebar |
+| `⌃1–4` | Items / Recently Deleted / Activity / Settings |
+| `⇧⌘B`, `⌃⌘S` | Toggle the rail |
 | `⇧⌘I` | Import Passwords… |
 | `⌘N` / `⌘E` / `⌘⌫` | New item (`⌃⇥`/`⌘T` switch type) / Edit item / Delete item |
 | `⌘S`, `⌘⏎`, `⏎` | Save form (`⏎` inserts newline in multi-line fields); `Esc` cancels |

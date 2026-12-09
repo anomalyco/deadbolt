@@ -1,13 +1,13 @@
 //! The vault's keyboard: everything without a mouse. The search has the keys
 //! first; ⇥ moves into the item's fields and back out, ⌘K opens the actions
 //! for the item, ? lists every shortcut, ⌘, has Settings, ⇧⌘⌫ Recently
-//! Deleted, and Esc backs out of each. `SHORTCUTS` is the map the ? sheet and Settings show.
+//! Deleted, ⌃1–⌃4 the rail's sections, and Esc backs out of each. `SHORTCUTS` is the map the ? sheet and Settings show.
 
 use deadbolt_proto::daemon::FieldInfo;
 use rune::{Key, KeyEvent, Tx};
 
 use crate::daemon::Job;
-use crate::model::{App, Screen, VaultPane, is_secret};
+use crate::model::{App, Screen, Section, VaultPane, is_secret};
 
 /// Every shortcut, as the ? sheet and Settings list them.
 pub const SHORTCUTS: &[(&[&str], &str)] = &[
@@ -28,6 +28,7 @@ pub const SHORTCUTS: &[(&[&str], &str)] = &[
     (&["⌘", "⌫"], "Delete"),
     (&["⇧", "⌘", "⌫"], "Recently deleted"),
     (&["⌘", ","], "Settings"),
+    (&["⌃", "1–4"], "Sections"),
     (&["⌘", "L"], "Lock"),
     (&["⇧", "⌘", "Space"], "Quick panel"),
     (&["⇧", "⌘", "I"], "Import"),
@@ -157,7 +158,24 @@ impl App {
             self.toggle_trash();
             return Some(true);
         }
-        if matches!(self.pane, VaultPane::Settings | VaultPane::Trash) {
+        if let Some(section) = section_shortcut(ev)
+            && !self.hotkey.recorder.is_recording()
+        {
+            tx.instant();
+            if section == Section::Settings {
+                tx.blur();
+            }
+            self.open_section(section);
+            return Some(true);
+        }
+        if self.pane.replaces_item() {
+            // ⌘F leaves for Items' search.
+            if chord(ev, 'f') && !self.hotkey.recorder.is_recording() {
+                tx.instant();
+                self.open_section(Section::Items);
+                self.focus_search();
+                return Some(true);
+            }
             return None;
         }
         // The form and the import view have keys of their own.
@@ -308,11 +326,9 @@ impl App {
         self.search.focused = true;
     }
 
-    /// ↑↓, J and K on the list: the item replaces at once, and a hidden list
-    /// opens to show where the selection went.
+    /// ↑↓, J and K on the list: the item replaces at once.
     pub(crate) fn move_selection(&mut self, by: isize, tx: &mut Tx) {
         tx.instant();
-        self.sidebar.set_open(true);
         self.step(by);
         if let Some(id) = &self.selected {
             tx.scroll_into_view(format!("item-{id}"));
@@ -346,11 +362,10 @@ impl App {
 
     /// The vault's keys wherever focus is, after overlays and the import view
     /// (`on_key`): the list's, ⌘F to the search, and typing into it from
-    /// anywhere, the list hidden or not.
+    /// anywhere.
     pub(crate) fn vault_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if chord(ev, 'f') {
             self.nav.field = None;
-            self.sidebar.set_open(true);
             self.focus_search();
             return true;
         }
@@ -536,6 +551,7 @@ impl App {
         match pane {
             VaultPane::Settings => return Some(self.settings_key(ev, tx)),
             VaultPane::Trash => return Some(self.trash_key(ev, tx)),
+            VaultPane::Activity => return Some(self.activity_key(ev, tx)),
             VaultPane::Install | VaultPane::Item | VaultPane::Import => {}
         }
         match ev.key {
@@ -574,6 +590,21 @@ impl App {
             _ => false,
         }
     }
+}
+
+/// ⌃1–⌃4: the rail's sections, in its order. Off macOS Ctrl is ⌘ too, so
+/// these never reach ⌘1–⌘9's items there.
+pub(crate) fn section_shortcut(ev: &KeyEvent) -> Option<Section> {
+    if !ev.mods.ctrl || ev.mods.shift || ev.mods.alt {
+        return None;
+    }
+    let digit = match &ev.key {
+        Key::Command(c) => *c,
+        Key::Text(t) => t.chars().next().filter(|_| t.chars().count() == 1)?,
+        _ => return None,
+    };
+    let at = digit.to_digit(10)?.checked_sub(1)?;
+    Section::ALL.get(at as usize).copied()
 }
 
 /// ⇧⌘⌫: Recently Deleted.

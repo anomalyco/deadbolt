@@ -1299,7 +1299,15 @@ fn scrolling_under_a_pressed_row_cancels_it() {
     let items = many_items();
     for (name, mut rt) in [("panel", runtime("empty", true)), ("main", main_window())] {
         answer_list(&mut rt, &items);
-        rt.update(|s, _| s.selected = s.visible().first().map(|i| i.id.clone()));
+        rt.update(|s, _| {
+            // The main window lists every item for a search, not with
+            // nothing typed.
+            if s.panel.is_none() {
+                s.search = rune::TextEdit::new("site");
+                s.search.focused = true;
+            }
+            s.selected = s.visible().first().map(|i| i.id.clone());
+        });
         frames(&mut rt, 10);
         let selected = rt.state.selected.clone();
         let (x, y) = rt.find(&format!("item-{}", items[2].id)).unwrap();
@@ -1323,7 +1331,15 @@ fn a_selected_row_stops_clear_of_the_lists_fade() {
     let items = many_items();
     for (name, mut rt) in [("panel", runtime("empty", true)), ("main", main_window())] {
         answer_list(&mut rt, &items);
-        rt.update(|s, _| s.selected = s.visible().first().map(|i| i.id.clone()));
+        rt.update(|s, _| {
+            // The main window lists every item for a search, not with
+            // nothing typed.
+            if s.panel.is_none() {
+                s.search = rune::TextEdit::new("site");
+                s.search.focused = true;
+            }
+            s.selected = s.visible().first().map(|i| i.id.clone());
+        });
         frames(&mut rt, 10);
         let list = find(&rt, "list").expect("the list").0;
         let row = |rt: &Runtime<App>| {

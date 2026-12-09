@@ -676,9 +676,14 @@ fn the_app_follows_the_daemon() {
         "password=flyfly",
     ]);
     until(&mut rt, "the new item", |s| s.items.len() == 2);
-    assert!(shows(&rt, "fly.io"));
     assert_eq!(rt.state.selected, selected, "the selection stays");
     assert!(rt.state.detail.is_some(), "the selected item stays shown");
+    rt.update(|s, _| {
+        s.search = rune::TextEdit::new("fly");
+        s.search_changed();
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(shows(&rt, "fly.io"), "a search finds it");
 
     device.run(&["lock"]);
     until(&mut rt, "the lock", |s| s.screen == Screen::Locked);

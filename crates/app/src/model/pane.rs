@@ -1,11 +1,12 @@
-//! What the vault shows in the item's place: one pane at a time, so two can
+//! What the vault shows beside the rail: one pane at a time, so two can
 //! never be open together. Every view, key and drop check reads `App::pane`.
+//! The rail lists the panes as sections (`Section`), and ⌃1–⌃4 go to them.
 
 use crate::model::{App, Screen};
 
-/// The pane in the vault's main area. Settings and Recently Deleted sit
-/// in the item's place; the install page covers the whole
-/// vault; Import is the import view in the detail pane.
+/// The pane beside the rail. Settings, Recently Deleted and Activity fill
+/// it; the install page covers the whole vault; Import is the import view
+/// in the item's place.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum VaultPane {
     /// The selected item (or the list's empty state).
@@ -15,6 +16,8 @@ pub enum VaultPane {
     Settings,
     /// Recently Deleted (⇧⌘⌫).
     Trash,
+    /// What callers asked the vaults for (`activity`).
+    Activity,
     /// The command installer's page.
     Install,
     /// Import Passwords… (⇧⌘I, or an export dropped on the window).
@@ -22,15 +25,29 @@ pub enum VaultPane {
 }
 
 impl VaultPane {
-    /// Settings and Recently Deleted take the item page's place
-    /// and toolbar; the item, the import view and the install page don't.
+    /// Settings, Recently Deleted and Activity take the list's and the item
+    /// page's place, and the toolbar's; the item, the import view and the
+    /// install page don't.
     pub fn replaces_item(self) -> bool {
-        matches!(self, VaultPane::Settings | VaultPane::Trash)
+        matches!(
+            self,
+            VaultPane::Settings | VaultPane::Trash | VaultPane::Activity
+        )
     }
 
-    /// Whether this pane takes the sidebar's search away: Settings,
-    /// Recently Deleted and the install page own the keys, while
-    /// the item and the import view leave the search usable.
+    /// The rail's section this pane is in.
+    pub fn section(self) -> Section {
+        match self {
+            VaultPane::Item | VaultPane::Import | VaultPane::Install => Section::Items,
+            VaultPane::Trash => Section::Trash,
+            VaultPane::Activity => Section::Activity,
+            VaultPane::Settings => Section::Settings,
+        }
+    }
+
+    /// Whether this pane takes the search away: Settings, Recently Deleted,
+    /// Activity and the install page own the keys, while the item and the
+    /// import view leave the search usable.
     pub fn blocks_search(self) -> bool {
         self.replaces_item() || self == VaultPane::Install
     }
@@ -71,9 +88,9 @@ impl App {
                 self.hotkey.recorder.cancel();
                 self.hotkey.reset_error = None;
                 self.pair_iphone.cancel();
-                self.activity.forget();
             }
             VaultPane::Trash => self.trash.forget(),
+            VaultPane::Activity => self.activity.forget(),
             // Having seen the page answers the vault's offer.
             VaultPane::Install => {
                 if let Some(installer) = &mut self.installer {
@@ -98,6 +115,27 @@ impl App {
         self.pane == VaultPane::Trash
     }
 
+    pub fn activity_open(&self) -> bool {
+        self.pane == VaultPane::Activity
+    }
+
+    /// A section of the rail, pressed or ⌃1–⌃4: Items puts the keys back in
+    /// the search, and the others open as their own shortcuts do.
+    pub(crate) fn open_section(&mut self, section: Section) {
+        if self.pane.section() == section {
+            return;
+        }
+        match section {
+            Section::Items => {
+                self.set_pane(VaultPane::Item);
+                self.search.focused = true;
+            }
+            Section::Trash => self.open_trash(),
+            Section::Activity => self.open_activity(),
+            Section::Settings => self.open_settings(),
+        }
+    }
+
     /// The install page is showing in place of the vault.
     pub fn installing(&self) -> bool {
         self.screen == Screen::Vault && self.pane == VaultPane::Install
@@ -108,5 +146,33 @@ impl App {
     /// over the window shows it too, while it lasts (`App::drop_hovering`).
     pub fn import_showing(&self) -> bool {
         self.pane == VaultPane::Import || self.import.phase != crate::import::Phase::Idle
+    }
+}
+
+/// A section of the rail, in its order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Section {
+    Items,
+    Trash,
+    Activity,
+    Settings,
+}
+
+impl Section {
+    /// The rail's order, which ⌃1–⌃4 follow.
+    pub const ALL: [Section; 4] = [
+        Section::Items,
+        Section::Trash,
+        Section::Activity,
+        Section::Settings,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Section::Items => "Items",
+            Section::Trash => "Recently Deleted",
+            Section::Activity => "Activity",
+            Section::Settings => "Settings",
+        }
     }
 }

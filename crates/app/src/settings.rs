@@ -73,11 +73,10 @@ pub enum Row {
     Shortcut,
     Command,
     PairIphone,
-    Activity,
 }
 
 impl Row {
-    pub(crate) fn key(self) -> &'static str {
+    pub fn key(self) -> &'static str {
         match self {
             Row::QuickUnlock => "quick-unlock",
             Row::PassphraseAfter => "passphrase-after",
@@ -88,7 +87,6 @@ impl Row {
             Row::Shortcut => "shortcut",
             Row::Command => "command",
             Row::PairIphone => "pair-iphone",
-            Row::Activity => "activity-row",
         }
     }
 
@@ -121,7 +119,6 @@ pub fn rows(s: &App) -> Vec<Row> {
     if s.can_pair_iphone() {
         rows.push(Row::PairIphone);
     }
-    rows.push(Row::Activity);
     rows
 }
 
@@ -339,7 +336,6 @@ impl App {
                 self.show_installer();
             }
             Some(Row::PairIphone) => self.open_pair_iphone(tx),
-            Some(Row::Activity) => self.toggle_activity(tx),
             Some(_) | None => {}
         }
     }

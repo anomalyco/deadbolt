@@ -155,16 +155,6 @@ pub fn page(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         ));
     }
 
-    let (show, entries) = crate::activity::setting(s, k);
-    let mut activity = vec![p.row(
-        Row::Activity,
-        "Recent activity",
-        "What apps and commands asked your vaults for.",
-        Vec::new(),
-        show,
-    )];
-    activity.extend(entries);
-
     let body = col()
         .key("settings-col")
         .w_full()
@@ -174,19 +164,13 @@ pub fn page(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .child(group(k, "Locking", locking))
         .child(group(k, "Privacy", vec![clear]))
         .child(group(k, "Quick access", access))
-        .children(devices(s, k, &p, &shown).map(|rows| group(k, "Devices", rows)))
-        .child(group(k, "Activity", activity));
+        .children(devices(s, k, &p, &shown).map(|rows| group(k, "Devices", rows)));
     col()
         .key("settings")
         .w_full()
         .h_full()
         .min_h(0.0)
-        .child(
-            el().key("toolbar-rule")
-                .h(1.0)
-                .w_full()
-                .fill(k.c.border_weak),
-        )
+        .child(crate::vault::toolbar_rule(k))
         .child(
             scroll_col("settings-scroll")
                 .w_full()

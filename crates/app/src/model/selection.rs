@@ -119,9 +119,11 @@ impl App {
         }
     }
 
-    /// The items matching the search: every word must appear in the label,
-    /// the detail (username, expiry, SSH key comment, identity email), the
-    /// type ("ssh", "SSH key") or the short id.
+    /// The items listed: with nothing typed in the main window, the
+    /// favorites and then the recent ones (`browsing`); otherwise those
+    /// matching the search, where every word must appear in the label, the
+    /// detail (username, expiry, SSH key comment, identity email), the type
+    /// ("ssh", "SSH key") or the short id.
     pub fn visible(&self) -> Vec<&ItemInfo> {
         self.visible_at()
             .into_iter()
@@ -129,10 +131,35 @@ impl App {
             .collect()
     }
 
+    /// Nothing typed in the main window: Items lists only its favorites and
+    /// recent items. The quick panel lists every item.
+    pub fn browsing(&self) -> bool {
+        self.panel.is_none() && self.search.text.trim().is_empty()
+    }
+
+    /// How many of [`App::visible`] are favorites, while browsing; the rest
+    /// are recent.
+    pub fn favorites_listed(&self) -> usize {
+        self.items.iter().filter(|i| i.favorite).count()
+    }
+
     /// [`App::visible`] as positions in `items`.
     pub fn visible_at(&self) -> Vec<usize> {
         use deadbolt_core::tag::{Query, fold_tag, item_has_tag};
 
+        if self.browsing() {
+            let favorites = self
+                .items
+                .iter()
+                .enumerate()
+                .filter(|(_, i)| i.favorite)
+                .map(|(at, _)| at);
+            let recent = self
+                .recent
+                .iter()
+                .filter_map(|id| self.items.iter().position(|i| &i.id == id && !i.favorite));
+            return favorites.chain(recent).collect();
+        }
         let q = Query::parse(&self.search.text);
         let any_tagged = self.items.iter().any(|i| !i.tags.is_empty());
         let trailing_tag = !self.search.text.ends_with(char::is_whitespace)
@@ -191,11 +218,21 @@ impl App {
     }
 
     /// After the list or the search changed: keep the selection if it still
-    /// matches, else select the first match.
+    /// matches, else select the first match. With nothing typed, the item
+    /// still selected joins Recent: one found by a search the person just
+    /// cleared, a new one saved, one no longer a favorite.
     pub fn keep_selection_visible(&mut self) {
         // An open form keeps its item selected, even when the search hides it.
         if self.editing() {
             return;
+        }
+        if self.browsing()
+            && let Some(id) = &self.selected
+            && self.items.iter().any(|i| &i.id == id && !i.favorite)
+            && !self.recent.contains(id)
+        {
+            self.recent.insert(0, id.clone());
+            self.recent.truncate(crate::activity::RECENT);
         }
         let visible = self.visible();
         let keep = self
@@ -411,15 +448,14 @@ impl App {
         self.select_by_hand(id, by.signum());
     }
 
-    /// The search changed: the list it filters shows (a hidden sidebar opens,
-    /// the import view closes), and the selection follows it. An import
+    /// The search changed: the list it filters shows (the import view
+    /// closes), and the selection follows it. An import
     /// that's running, or a preview in an empty vault, stays, and so does
     /// the item it hides until it's gone (`on_imported`, `cancel_import`).
     pub fn search_changed(&mut self) {
         if self.panel_inert() {
             return;
         }
-        self.sidebar.set_open(true);
         if self.import_showing() && !self.items.is_empty() {
             self.cancel_import();
         }

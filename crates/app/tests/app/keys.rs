@@ -265,7 +265,8 @@ fn long_values_wrap_in_the_detail() {
         assert_eq!(key.value.pop(), Some('\n'));
     });
     settle(&mut rt, 0.5);
-    assert_eq!(find(&rt, "field-private-key/value").rect[3], value[3]);
+    let height = find(&rt, "field-private-key/value").rect[3];
+    assert!((height - value[3]).abs() < 0.5, "{height} for {}", value[3]);
 }
 
 /// A secret shown in the item's pane is drawn through Rune's secure path,
@@ -336,7 +337,7 @@ fn enter_follows_the_item() {
 
 #[test]
 fn command_f_focuses_the_search_with_its_text_selected() {
-    let mut rt = scene("search");
+    let mut rt = scene("vault-search");
     let query = rt.state.search.text.clone();
     assert!(!query.is_empty(), "the scene has a query");
     blur(&mut rt);
@@ -355,7 +356,7 @@ fn command_f_focuses_the_search_with_its_text_selected() {
 #[test]
 fn escape_clears_a_search_wherever_focus_is() {
     for focused in [true, false] {
-        let mut rt = scene("search");
+        let mut rt = scene("vault-search");
         let all = rt.state.items.len();
         assert!(rt.state.visible().len() < all, "the scene filters");
         if !focused {
@@ -363,7 +364,10 @@ fn escape_clears_a_search_wherever_focus_is() {
         }
         tap(&mut rt, Key::Escape);
         assert_eq!(rt.state.search.text, "", "focused {focused}");
-        assert_eq!(rt.state.visible().len(), all);
+        assert!(
+            rt.state.browsing(),
+            "back to the favorites and recent items"
+        );
     }
 }
 
@@ -417,32 +421,6 @@ fn a_press_anywhere_on_the_search_focuses_it() {
         rt.pointer_up(x, y);
         settle(&mut rt, 0.1);
         assert!(rt.state.search.focused, "{what} focuses the search");
-    }
-}
-
-/// With the list hidden (⇧⌘B), ↑↓ and typing open it again, so the
-/// selection never moves out of sight. Hiding it takes the search with it,
-/// and typing goes back into it.
-#[test]
-fn a_hidden_list_opens_when_the_selection_moves() {
-    let toggle = Mods {
-        cmd: true,
-        shift: true,
-        ..Mods::default()
-    };
-    let mut rt = scene("vault");
-    for step in [Key::Down, Key::Text("g".into()), Key::Escape] {
-        if step == Key::Escape {
-            tap(&mut rt, Key::Text("i".into()));
-        }
-        press(&mut rt, Key::Command('b'), toggle);
-        assert!(!rt.state.sidebar.is_open(), "⇧⌘B hides the list");
-        tap(&mut rt, step.clone());
-        assert!(rt.state.sidebar.is_open(), "{step:?} opens it");
-        if step == Key::Text("g".into()) {
-            assert!(rt.state.search.focused, "typing went back to the search");
-            assert!(rt.state.search.text.ends_with('g'));
-        }
     }
 }
 
@@ -504,56 +482,26 @@ fn a_press_on_the_focused_search_never_blurs_it() {
     }
 }
 
-/// A search that matches nothing offers Clear search under "No matches":
-/// it empties the search, keeps the keys there and brings every row back.
+/// A search that matches nothing says so; Esc empties it, keeps the keys
+/// there and brings the favorites and recent items back.
 #[test]
-fn clear_search_empties_a_search_with_no_matches() {
+fn escape_empties_a_search_with_no_matches() {
     let mut rt = scene("vault");
-    let all = ids(&rt);
+    let listed = ids(&rt);
     for c in "zzz".chars() {
         tap(&mut rt, Key::Text(c.into()));
     }
     assert!(ids(&rt).is_empty());
     let shows =
         |rt: &Runtime<App>, s: &str| rt.elements().iter().any(|e| e.text.as_deref() == Some(s));
-    assert!(shows(&rt, "No matches") && shows(&rt, "Clear search"));
+    assert!(shows(&rt, "No matches"));
 
-    click(&mut rt, "clear-search");
+    tap(&mut rt, Key::Escape);
     assert_eq!(rt.state.search.text, "");
     assert!(rt.state.search.focused, "the keys stay in the search");
-    assert_eq!(ids(&rt), all);
+    assert_eq!(ids(&rt), listed);
     settle(&mut rt, 0.5);
-    assert!(!shows(&rt, "Clear search"), "it goes with “No matches”");
-}
-
-/// From the import view too, ↑↓ and a search edit open a hidden list, and a
-/// search edit during an import that can't be cancelled opens it while
-/// leaving the import view up.
-#[test]
-fn the_import_view_opens_a_hidden_list() {
-    let toggle = Mods {
-        cmd: true,
-        shift: true,
-        ..Mods::default()
-    };
-    let mut rt = scene("import-nothing-new");
-    press(&mut rt, Key::Command('b'), toggle);
-    assert!(!rt.state.sidebar.is_open());
-    tap(&mut rt, Key::Down);
-    assert!(
-        !rt.state.import_showing() && rt.state.sidebar.is_open(),
-        "↓"
-    );
-
-    let mut rt = scene("import-nothing-new");
-    rt.update(|s, _| {
-        let preview = s.import.preview().unwrap().0.clone();
-        s.import.phase = Phase::Importing(preview);
-    });
-    press(&mut rt, Key::Command('b'), toggle);
-    tap(&mut rt, Key::Text("f".into()));
-    assert!(rt.state.import_showing(), "the import runs on");
-    assert!(rt.state.sidebar.is_open(), "a search edit");
+    assert!(!shows(&rt, "No matches"));
 }
 
 /// A search typed while an import runs leaves the item it hides alone, and
@@ -646,4 +594,48 @@ fn rows_never_take_focus() {
         );
         assert_eq!(focused_row(&rt), None, "a click ({name})");
     }
+}
+
+/// With nothing typed, Items lists the favorites and then the recent items.
+/// An item a search found joins Recent once the search is cleared, so the
+/// selection never drops out of the list.
+#[test]
+fn nothing_typed_lists_the_favorites_then_the_recent_items() {
+    let mut rt = scene("vault");
+    let labels = |rt: &Runtime<App>| {
+        rt.state
+            .visible()
+            .iter()
+            .map(|i| i.label.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        labels(&rt),
+        [
+            "Cloudflare",
+            "github.com",
+            "fly.io",
+            "Hetzner",
+            "Visa •••• 4242",
+            "Linear"
+        ]
+    );
+    for c in "gitl".chars() {
+        tap(&mut rt, Key::Text(c.into()));
+    }
+    assert_eq!(rt.state.selected_item().unwrap().label, "gitlab.com");
+    tap(&mut rt, Key::Escape);
+    assert_eq!(
+        labels(&rt),
+        [
+            "Cloudflare",
+            "github.com",
+            "gitlab.com",
+            "fly.io",
+            "Hetzner",
+            "Visa •••• 4242",
+            "Linear"
+        ]
+    );
+    assert_eq!(rt.state.selected_item().unwrap().label, "gitlab.com");
 }

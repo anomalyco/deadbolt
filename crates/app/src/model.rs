@@ -15,7 +15,7 @@ mod tests;
 pub use copy::{BAR_W, CLEAR_AFTER, Copy};
 pub use favorite::{sort_items, tag_token};
 pub use otp::{CODE_BAR, CODE_SLACK, Otp, group_code, has_code};
-pub use pane::VaultPane;
+pub use pane::{Section, VaultPane};
 pub use selection::HOLD;
 
 use deadbolt_proto::daemon::{AppAction, Change, FieldInfo, ItemInfo, Status, code_field};
@@ -78,6 +78,10 @@ pub struct App {
     /// Filter inside `⌘K`'s tag picker (`palette::tags`).
     pub tag_filter: TextEdit,
     pub items: Vec<ItemInfo>,
+    /// The items used lately, newest first, as Items lists them under the
+    /// favorites with nothing typed (`App::browsing`): what Activity
+    /// recorded at unlock, then each selection the search is cleared on.
+    pub recent: Vec<String>,
     pub loaded: bool,
     pub selected: Option<String>,
     /// The selected item with its values.
@@ -104,7 +108,7 @@ pub struct App {
     pub ssh: crate::ssh::Ssh,
     /// Adding, changing or deleting an item.
     pub edit: crate::edit::Edit,
-    /// The list's pane in the vault's shell: its width and whether it shows.
+    /// The rail's pane in the vault's shell: its width and whether it shows.
     pub sidebar: rune_kit::shell::PaneState,
     /// `--reduced-motion`; otherwise Rune follows the system's setting.
     pub reduced_motion: bool,
@@ -156,6 +160,7 @@ impl App {
             palette_query: TextEdit::new(""),
             tag_filter: TextEdit::new(""),
             items: Vec::new(),
+            recent: Vec::new(),
             loaded: false,
             selected: None,
             detail: None,
@@ -172,9 +177,8 @@ impl App {
             trash: crate::trash::Trash::default(),
             ssh: crate::ssh::Ssh::default(),
             edit: crate::edit::Edit::default(),
-            // Narrow enough to leave the toolbar its search field and Lock at
-            // the window's smallest.
-            sidebar: rune_kit::shell::PaneState::new(272.0).range(200.0, 312.0),
+            sidebar: rune_kit::shell::PaneState::new(crate::vault::RAIL_W)
+                .range(crate::vault::RAIL_W, crate::vault::RAIL_W),
             reduced_motion: false,
             panel: None,
             ask: None,
@@ -307,6 +311,11 @@ impl App {
                 Err(failure) => self.notice = Some(crate::onboarding::sentence(&failure.message)),
             },
             Done::Activity { seq, result } => self.on_activity(seq, result, tx),
+            Done::Recent { generation, result } => {
+                if generation == self.generation && self.accepts_vault_replies() {
+                    self.on_recent(result, tx);
+                }
+            }
             Done::Trash { seq, result } => self.on_trash(seq, result, tx),
             Done::TrashItem { seq, result } => self.on_trash_item(seq, result, tx),
             Done::SettingsSet { key, result } => self.on_settings_set(key, result, tx),
@@ -439,6 +448,11 @@ impl App {
         let before = self.selected.clone();
         self.items = items;
         self.loaded = true;
+        if !refresh && self.panel.is_none() {
+            self.daemon.send(Job::Recent {
+                generation: self.generation,
+            });
+        }
         self.edit_items_landed();
         self.keep_selection_visible();
         if before.is_some() && self.selected != before {
@@ -656,6 +670,7 @@ impl App {
             forget(item);
         }
         self.items.clear();
+        self.recent.clear();
         self.loaded = false;
         self.selected = None;
         self.search = TextEdit::new("");

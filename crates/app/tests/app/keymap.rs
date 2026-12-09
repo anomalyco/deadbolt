@@ -1,9 +1,9 @@
 //! The vault's keyboard past the search: J K and ⌘1–9 on the list, ⇥ into
 //! the fields and back, O, ⌘K's actions, the ? sheet, ⌘, Settings and the
-//! new item's type, all without a mouse.
+//! new item's type, ⌃1–⌃4 the rail's sections, all without a mouse.
 
 use deadbolt_app::daemon::{Daemon, Done, Job};
-use deadbolt_app::model::App;
+use deadbolt_app::model::{App, Section};
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
 const FRAME: f64 = 1.0 / 60.0;
@@ -483,17 +483,6 @@ fn command_comma_opens_settings_and_its_rows_take_the_keys() {
     assert!(!rt.state.hotkey.recorder.is_recording());
     assert!(rt.state.settings_open(), "Esc stopped the recording first");
 
-    // ↵ on Activity shows the daemon's entries, and again hides them.
-    let activity = rows
-        .iter()
-        .position(|r| *r == deadbolt_app::settings::Row::Activity)
-        .unwrap();
-    rt.update(move |s, _| s.nav.row = activity);
-    tap(&mut rt, Key::Enter);
-    assert!(rt.state.activity.open);
-    tap(&mut rt, Key::Enter);
-    assert!(!rt.state.activity.open);
-
     // ? opens the sheet, and Esc leaves the sheet, not Settings.
     text(&mut rt, "?");
     assert!(rt.state.nav.sheet);
@@ -660,25 +649,24 @@ fn quick_unlock_rows_disclose_passphrase_cadence_and_lock_sleep_for_device_sessi
     assert!(rt.state.lock_on_screen_lock());
 }
 
-/// The sidebar's search is the item list's. With Settings or Recently
-/// Deleted in the item's place it is no field at all: a click makes way
-/// for the search rather than leaving a caret behind a pane whose Space
-/// would flip a setting the person thought they were typing into.
+/// Only Items shows the search. Beside Settings there's none to type into:
+/// the rail's Items brings it back, caret and all, and until then Settings
+/// keeps the keys, so a Space meant for typing can't flip a setting.
 #[test]
-fn the_sidebar_search_makes_way_instead_of_taking_a_caret_behind_a_pane() {
+fn the_search_is_items_and_settings_keeps_the_keys() {
     let mut rt = scene("vault");
     command(&mut rt, ',');
     assert!(rt.state.settings_open());
     assert!(!rt.state.search.focused);
+    assert!(rt.find("search-box").is_none(), "no search beside Settings");
     let sleep = rt.state.lock_on_sleep();
     let touch_id = rt.state.touch_id_enabled();
 
-    // A click on the search means search: Settings closes, the caret goes in.
-    let (x, y) = rt.find("search-box").expect("the search box");
+    let (x, y) = rt.find("items-trigger").expect("the rail's Items");
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     rt.frame(FRAME);
-    assert!(!rt.state.settings_open(), "the pane makes way");
+    assert!(!rt.state.settings_open(), "Items replaces Settings");
     assert!(rt.state.search.focused);
 
     // So the Space that follows types, and flips nothing.
@@ -687,8 +675,7 @@ fn the_sidebar_search_makes_way_instead_of_taking_a_caret_behind_a_pane() {
     assert_eq!(rt.state.lock_on_sleep(), sleep);
     assert_eq!(rt.state.touch_id_enabled(), touch_id);
 
-    // Keys never reach a search behind a pane it isn't showing in: Settings
-    // keeps them, and its toggles stay where they were.
+    // Settings keeps the keys, and its toggles stay where they were.
     command(&mut rt, ',');
     assert!(rt.state.settings_open());
     // Tab can't hand the keys to the search either.
@@ -759,7 +746,8 @@ fn a_shorter_settings_page_keeps_its_highlight() {
             .map(|e| e.fill.a)
             .unwrap_or(0.0)
     };
-    assert!(lit(&rt, "set-activity-row") > 0.0, "the last row is lit");
+    let last_key = format!("set-{}", rows[last].key());
+    assert!(lit(&rt, &last_key) > 0.0, "the last row is lit");
 
     // Quick unlock leaves the list (both Quick unlock and Ask for passphrase):
     // the keys' row is past the end and stays clamped on the last row.
@@ -774,7 +762,7 @@ fn a_shorter_settings_page_keeps_its_highlight() {
     assert!(shorter.len() < rows.len());
     assert!(rt.state.nav.row >= shorter.len(), "the keys' row went");
     assert!(
-        lit(&rt, "set-activity-row") > 0.0,
+        lit(&rt, &last_key) > 0.0,
         "the highlight stays on a row that shows"
     );
 }
@@ -925,4 +913,44 @@ fn settings_commands_drop_their_backticks() {
         "{texts:?}"
     );
     assert!(!texts.iter().any(|t| t.contains('`')), "{texts:?}");
+}
+
+/// ⌃1–⌃4 go to the rail's sections in its order, as macOS sends ⌃ (a digit
+/// typed with Control) and as Linux and Windows do (Control is ⌘ there too).
+/// From Activity, Esc goes back to Items, and typing searches there.
+#[test]
+fn control_digits_go_to_the_rails_sections() {
+    let mut rt = scene("vault");
+    let mac = Mods {
+        ctrl: true,
+        ..Mods::default()
+    };
+    let other = Mods {
+        cmd: true,
+        ctrl: true,
+        ..Mods::default()
+    };
+    for (digit, section) in ['2', '3', '4', '1'].into_iter().zip([
+        Section::Trash,
+        Section::Activity,
+        Section::Settings,
+        Section::Items,
+    ]) {
+        press(&mut rt, Key::Text(digit.into()), mac);
+        assert_eq!(rt.state.pane.section(), section, "⌃{digit}");
+        command(&mut rt, ',');
+        command(&mut rt, ',');
+        press(&mut rt, Key::Command(digit), other);
+        assert_eq!(rt.state.pane.section(), section, "Ctrl+{digit}");
+    }
+    assert!(rt.state.search.focused, "Items has the keys again");
+
+    press(&mut rt, Key::Text("3".into()), mac);
+    assert!(rt.state.activity_open());
+    tap(&mut rt, Key::Escape);
+    assert_eq!(rt.state.pane.section(), Section::Items);
+    press(&mut rt, Key::Text("3".into()), mac);
+    text(&mut rt, "g");
+    assert_eq!(rt.state.pane.section(), Section::Items);
+    assert_eq!(rt.state.search.text, "g");
 }

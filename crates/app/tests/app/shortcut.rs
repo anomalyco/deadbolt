@@ -97,7 +97,7 @@ fn a_conflict_at_launch_shows_a_notice_that_leads_to_settings() {
     press(&mut rt, "choose");
     assert!(rt.state.settings_open(), "Choose another… opens Settings");
     assert!(rt.find("recorder").is_some(), "with the recorder");
-    press(&mut rt, "settings-trigger");
+    press(&mut rt, "items-trigger");
     assert!(!rt.state.settings_open());
 
     press(&mut rt, "dismiss");

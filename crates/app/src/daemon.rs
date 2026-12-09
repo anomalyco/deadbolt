@@ -152,6 +152,10 @@ pub enum Job {
     Activity {
         seq: u64,
     },
+    /// The items Activity recorded lately, for Items' Recent.
+    Recent {
+        generation: u64,
+    },
     /// Recently Deleted: restores `restore` if asked, then lists the
     /// deleted items (`trash::Trash`).
     Trash {
@@ -249,6 +253,10 @@ pub enum Done {
     Activity {
         seq: u64,
         result: Result<Vec<ActivityEntry>, Failure>,
+    },
+    Recent {
+        generation: u64,
+        result: Result<Vec<String>, Failure>,
     },
     Trash {
         seq: u64,

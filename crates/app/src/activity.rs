@@ -1,22 +1,25 @@
-//! Settings' Activity: what callers asked the daemon for, and what this app
-//! showed or copied, newest first, as the daemon recorded it. Never values.
-//! The app tells the daemon about its own reveals and copies, which the daemon
-//! can't see.
+//! Activity, a section of the rail: what callers asked the daemon for, and
+//! what this app showed or copied, newest first, as the daemon recorded it.
+//! Never values. The app tells the daemon about its own reveals and copies,
+//! which the daemon can't see. What it names lately is Items' Recent too.
 
 use deadbolt_client::Paths;
 use deadbolt_proto::daemon::{ActivityEntry, AppAction, Command, Outcome, Reply};
-use rune::{El, Tx, col, row, text};
+use rune::{El, KeyEvent, Tx, col, row, text};
 use rune_kit::Kit;
 
 use crate::daemon::{Done, Failure, Job};
-use crate::model::App;
+use crate::model::{App, Screen, VaultPane};
+use crate::view::theme::PAGE_W;
+use crate::view::{LIST_EDGE, scroll_col};
 
-/// How many of the newest entries Settings shows.
+/// How many of the newest entries the page shows.
 const SHOWN: u32 = 50;
+/// How many items Recent lists.
+pub const RECENT: usize = 8;
 
 #[derive(Default)]
 pub struct Activity {
-    pub open: bool,
     pub loading: bool,
     pub entries: Vec<ActivityEntry>,
     pub error: Option<String>,
@@ -25,7 +28,7 @@ pub struct Activity {
 }
 
 impl Activity {
-    /// Closes the list, and drops the reply to an ask on its way.
+    /// Empties the page, and drops the reply to an ask on its way.
     pub(crate) fn forget(&mut self) {
         self.seq += 1;
         *self = Activity {
@@ -36,16 +39,42 @@ impl Activity {
 }
 
 impl App {
-    /// Shows or hides the list. It opens under the page's last row, below
-    /// the fold, so the page scrolls to it, and again once its entries land.
-    pub fn toggle_activity(&mut self, tx: &mut Tx) {
-        if self.activity.open {
-            self.activity.forget();
-        } else {
-            self.activity.open = true;
-            self.load_activity();
-            tx.scroll_into_view("activity");
+    /// Activity beside the rail, its newest entries asked for.
+    pub fn open_activity(&mut self) {
+        if self.screen != Screen::Vault || self.panel.is_some() {
+            return;
         }
+        if self.editing() || self.deleting() {
+            return;
+        }
+        self.cancel_delete();
+        self.import.hover = false;
+        self.set_pane(VaultPane::Activity);
+        self.activity.forget();
+        self.nav = crate::keys::Nav::default();
+        self.load_activity();
+    }
+
+    /// The keys while Activity shows: Esc goes back to Items, and typing
+    /// goes there to search. Nothing else reaches the items behind it.
+    pub(crate) fn activity_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        match &ev.key {
+            rune::Key::Escape if crate::keys::plain(ev) => {
+                tx.instant();
+                self.open_section(crate::model::Section::Items);
+            }
+            rune::Key::Text(t)
+                if !ev.mods.cmd && !ev.mods.alt && !ev.mods.ctrl && !t.trim().is_empty() =>
+            {
+                tx.instant();
+                self.open_section(crate::model::Section::Items);
+                self.search.set_caret(self.search.text.len());
+                self.search.insert(t);
+                self.search_changed();
+            }
+            _ => {}
+        }
+        true
     }
 
     fn load_activity(&mut self) {
@@ -56,11 +85,34 @@ impl App {
         });
     }
 
-    /// The daemon recorded something: an open list asks again.
+    /// The daemon recorded something: an open page asks again.
     pub(crate) fn on_activity_changed(&mut self) {
-        if self.activity.open {
+        if self.activity_open() {
             self.load_activity();
         }
+    }
+
+    /// What Activity named lately, after what this window already counts
+    /// as recent. Items lists them once there's nothing typed.
+    pub(crate) fn on_recent(&mut self, result: Result<Vec<String>, Failure>, tx: &mut Tx) {
+        let ids = match result {
+            Ok(ids) => ids,
+            Err(failure) if failure.locked() => return self.on_locked(tx),
+            // Recent stays as this window has it.
+            Err(_) => return,
+        };
+        for id in ids {
+            if self.recent.len() >= RECENT {
+                break;
+            }
+            if !self.recent.contains(&id) {
+                self.recent.push(id);
+            }
+        }
+        if self.selected.is_none() {
+            tx.instant();
+        }
+        self.keep_selection_visible();
     }
 
     pub(crate) fn on_activity(
@@ -69,18 +121,12 @@ impl App {
         result: Result<Vec<ActivityEntry>, Failure>,
         tx: &mut Tx,
     ) {
-        if !self.activity.open || seq != self.activity.seq {
+        if !self.activity_open() || seq != self.activity.seq {
             return;
         }
         self.activity.loading = false;
         match result {
             Ok(entries) => {
-                // The first entries make the list taller than the "Loading…"
-                // the page scrolled to. A later refresh leaves the page
-                // where the person has it.
-                if self.activity.entries.is_empty() {
-                    tx.scroll_into_view("activity");
-                }
                 self.activity.entries = entries;
                 self.activity.error = None;
             }
@@ -121,6 +167,36 @@ pub(crate) async fn list(paths: &Paths, seq: u64) -> Done {
     })
     .await;
     Done::Activity { seq, result }
+}
+
+/// The items the newest entries name, newest first, each once.
+pub(crate) async fn recent(paths: &Paths, generation: u64) -> Done {
+    let command = Command::ActivityList {
+        since: None,
+        limit: Some(SHOWN),
+        before: None,
+    };
+    let result = crate::daemon::call(paths, command, |r| match r {
+        Reply::Activity { entries } => Some(named(&entries)),
+        _ => None,
+    })
+    .await;
+    Done::Recent { generation, result }
+}
+
+/// The ids `entries` name, in order, each once.
+fn named(entries: &[ActivityEntry]) -> Vec<String> {
+    let mut ids: Vec<String> = Vec::new();
+    for id in entries
+        .iter()
+        .filter(|e| e.outcome == Outcome::Allowed)
+        .flat_map(|e| e.items.iter().filter_map(|i| i.id.clone()))
+    {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    ids
 }
 
 pub(crate) async fn report(
@@ -189,90 +265,96 @@ pub(crate) fn now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// Settings' Activity row: its Show or Hide button, and once open, the
-/// newest entries under the row.
-pub fn setting(s: &App, k: &Kit) -> (El, Option<El>) {
+/// The page: what was asked for over who asked, with when at the row's end.
+pub fn page(s: &App, k: &Kit) -> El {
     let a = &s.activity;
-    let button = crate::settings::button(if a.open { "Hide" } else { "Show" })
-        .on_press_tx(|s: &mut App, tx| {
-            s.press_setting(crate::settings::Row::Activity);
-            s.toggle_activity(tx);
-        })
-        .build(k)
-        .key("activity-button")
-        .focusable(false);
-    if !a.open {
-        return (button, None);
-    }
     let quiet = |key: &str, words: String, ink| {
         text(words)
             .key(key.to_owned())
-            .font(k.ty.small)
+            .font(k.ty.text_small)
             .color(ink)
             .wrap()
             .w_full()
     };
+    let now = now();
     let list = if let Some(error) = &a.error {
         quiet("activity-error", error.clone(), k.c.danger.fg)
-    } else if a.entries.is_empty() {
-        let empty = if a.loading {
-            "Loading…"
-        } else {
-            "Nothing yet"
-        };
-        quiet("activity-empty", empty.into(), k.c.text_muted)
+    } else if a.entries.is_empty() && !a.loading {
+        quiet("activity-empty", "Nothing yet".into(), k.c.text_faint)
     } else {
-        let now = now();
-        // What was asked for over who asked, with when at the row's end.
-        crate::view::scroll_col("activity-list")
+        col()
+            .key("activity-rows")
             .w_full()
-            .max_h(220.0)
-            .gap(8.0)
-            .children(a.entries.iter().map(|entry| {
-                let (ago, what) = parts(entry, now);
-                row()
-                    .key(format!("activity-{}", entry.id))
-                    .role("group")
-                    .label(line(entry, now))
-                    .w_full()
-                    .gap(12.0)
-                    .child(
-                        col()
-                            .key("words")
-                            .w(120.0)
-                            .min_w(120.0)
-                            .grow(1.0)
-                            .a11y_hidden()
-                            .child(
-                                text(what)
-                                    .key("what")
-                                    .font(k.ty.small_medium)
-                                    .color(k.c.text_base)
-                                    .wrap()
-                                    .w_full(),
-                            )
-                            .child(
-                                text(entry.caller.label.clone())
-                                    .key("who")
-                                    .font(k.ty.small)
-                                    .color(k.c.text_muted)
-                                    .wrap()
-                                    .w_full(),
-                            ),
-                    )
-                    .child(
-                        text(ago)
-                            .key("when")
-                            .font(crate::view::tnum(k.ty.small))
-                            .color(k.c.text_faint)
-                            .a11y_hidden(),
-                    )
-            }))
+            .children(a.entries.iter().map(|entry| entry_row(k, entry, now)))
     };
-    (
-        button,
-        Some(col().key("activity").w_full().px(14.0).py(12.0).child(list)),
-    )
+    col()
+        .key("activity")
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .child(crate::vault::toolbar_rule(k))
+        .child(
+            scroll_col("activity-scroll")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll_margin(LIST_EDGE)
+                .child(
+                    col()
+                        .key("activity-page")
+                        .w_full()
+                        .items_center()
+                        .px(40.0)
+                        .pt(12.0)
+                        .pb(32.0)
+                        .child(col().key("activity-col").w_full().max_w(PAGE_W).child(list)),
+                ),
+        )
+}
+
+/// An entry: what was asked for over who asked, and how long ago.
+fn entry_row(k: &Kit, entry: &ActivityEntry, now: u64) -> El {
+    let (ago, what) = parts(entry, now);
+    row()
+        .key(format!("activity-{}", entry.id))
+        .role("group")
+        .label(line(entry, now))
+        .w_full()
+        .py(9.0)
+        .gap(12.0)
+        .center_y()
+        .child(
+            col()
+                .key("words")
+                .w(120.0)
+                .min_w(120.0)
+                .grow(1.0)
+                .gap(2.0)
+                .a11y_hidden()
+                .child(
+                    text(what)
+                        .key("what")
+                        .font(k.ty.ui)
+                        .color(k.c.text_base)
+                        .wrap()
+                        .w_full(),
+                )
+                .child(
+                    text(entry.caller.label.clone())
+                        .key("who")
+                        .font(crate::view::theme::FACT)
+                        .color(k.c.text_faint)
+                        .wrap()
+                        .w_full(),
+                ),
+        )
+        .child(
+            text(ago)
+                .key("when")
+                .font(crate::view::tnum(k.ty.small))
+                .color(k.c.text_faint)
+                .a11y_hidden(),
+        )
 }
 
 #[cfg(test)]
@@ -313,5 +395,34 @@ mod tests {
             line(&folded, 1_120),
             "2m ago · Ghostty › zsh › deadbolt · more-past-limit, 25 more"
         );
+    }
+
+    #[test]
+    fn recent_names_each_allowed_item_once_newest_first() {
+        let entry = |id: u64, items: &[&str], outcome| ActivityEntry {
+            id,
+            time: 1_000 - id,
+            caller: CallerInfo::unverified("deadbolt"),
+            tier: Tier::Read,
+            command: "item-get".into(),
+            items: items
+                .iter()
+                .map(|i| ActivityItem {
+                    vault: None,
+                    id: Some((*i).into()),
+                    title: (*i).into(),
+                })
+                .collect(),
+            fields: Vec::new(),
+            outcome,
+            more: 0,
+        };
+        let entries = [
+            entry(1, &["b"], Outcome::Allowed),
+            entry(2, &["x"], Outcome::Refused),
+            entry(3, &["a", "b"], Outcome::Allowed),
+            entry(4, &["c"], Outcome::Allowed),
+        ];
+        assert_eq!(named(&entries), ["b", "a", "c"]);
     }
 }

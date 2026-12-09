@@ -9,7 +9,7 @@ mkdir -p "$out"
 # The app is its own program, `deadbolt-ui`.
 bin=$(cargo build --release --quiet -p deadbolt-app --bin deadbolt-ui --message-format=json | sed -n 's/.*"executable":"\([^"]*\/deadbolt-ui\)".*/\1/p' | tail -1)
 app() { "$bin" "$@"; }
-for scene in command-offer install-command command-installed locked locked-error vault search revealed code-copied empty failed \
+for scene in command-offer install-command command-installed locked locked-error vault vault-search revealed code-copied empty failed \
   welcome welcome-set-up create create-typing create-ready create-shown create-invalid create-failed \
   join code join-wrong-code join-cancelled join-failed; do
   app --scene "$scene" --snap "$out/$scene.png" "$@"
@@ -56,12 +56,13 @@ for theme in dark light; do
   app --scene locked-touch-id-reset --theme "$theme" --snap "$out/locked-touch-id-reset-$theme.png" "$@"
 done
 # Settings whole, in a window tall enough for every card; a choice's menu
-# open; Recent activity shown; and Recently Deleted.
+# open; and the other sections: Items searched, Recently Deleted and Activity.
 for theme in dark light; do
   app --scene settings-page --size 820x1000 --theme "$theme" --snap "$out/settings-whole-$theme.png" "$@"
   app --scene settings-menu --theme "$theme" --snap "$out/settings-menu-$theme.png" "$@"
-  app --scene settings-activity --size 820x1000 --theme "$theme" --snap "$out/settings-activity-$theme.png" "$@"
+  app --scene vault-search --theme "$theme" --snap "$out/vault-search-$theme.png" "$@"
   app --scene trash --theme "$theme" --snap "$out/trash-$theme.png" "$@"
+  app --scene activity --theme "$theme" --snap "$out/activity-$theme.png" "$@"
 done
 # Importing, dark and light: the empty vault's drop zone, an export dragged
 # over it, a preview, one with nothing new, a file it can't read, and ⇧⌘I in

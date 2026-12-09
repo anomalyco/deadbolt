@@ -309,6 +309,11 @@ pub(super) fn vault(s: &mut App) {
         .map(|&(id, kind, label, detail)| fixture_item(id, kind, label, detail))
         .collect();
     crate::model::sort_items(&mut s.items);
+    s.recent = ["fly.io", "Hetzner", "Visa •••• 4242", "Linear"]
+        .iter()
+        .filter_map(|label| s.items.iter().find(|i| i.label == *label))
+        .map(|i| i.id.clone())
+        .collect();
     s.loaded = true;
     s.search.focused = true;
     s.selected = s
@@ -320,13 +325,15 @@ pub(super) fn vault(s: &mut App) {
 }
 
 /// A vault of `MANY` logins with a daemon that answers on the app's clock
-/// (`Daemon::loopback`), for holding an arrow down the list.
+/// (`Daemon::loopback`), for holding an arrow down the list: every one of
+/// them listed, as a search for their kind lists them.
 pub(super) fn vault_243(s: &mut App) {
     s.daemon = Daemon::loopback(many_answer, LOOPBACK_COST);
     s.status = Some(status(true));
     s.screen = Screen::Vault;
     s.items = (0..MANY).map(many_item).collect();
     s.loaded = true;
+    s.search = rune::TextEdit::new("login");
     s.search.focused = true;
     let first = s.items.first().map(|i| i.id.clone());
     s.select(first);

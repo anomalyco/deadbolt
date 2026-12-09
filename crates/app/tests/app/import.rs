@@ -185,7 +185,14 @@ fn a_dropped_export_is_previewed_then_imported() {
     assert!(shows(&rt, "Imported 3 from Bitwarden"));
     assert!(!rt.state.import_showing());
     // The note lists by its name, never its body.
-    assert!(shows(&rt, "Wifi") && shows(&rt, "Secure note"));
+    for (query, label) in [("wifi", "Wifi"), ("secure", "Secure note")] {
+        rt.update(move |s, _| {
+            s.search = rune::TextEdit::new(query);
+            s.search_changed();
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(shows(&rt, label), "a search for {query:?} lists {label:?}");
+    }
     no_secrets(&rt);
     assert_eq!(device.output(&["ls"]).lines().count(), 3);
 }

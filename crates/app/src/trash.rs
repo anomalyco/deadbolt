@@ -1,8 +1,7 @@
-//! Recently Deleted: a page in the item's place, as Settings is, while the
-//! sidebar stays. The vault's deleted items, newest first, each saying when
+//! Recently Deleted: a section of the rail, as Settings is. The vault's deleted items, newest first, each saying when
 //! it went; ↑↓ or J K move, ↵ or Space open one read-only, ⌘R or Restore
 //! brings it back on every device, Esc steps back out. ⇧⌘⌫, ⌘K's Recently
-//! deleted or the trash at the sidebar's foot open it. Nothing here purges:
+//! deleted or the rail open it. Nothing here purges:
 //! a deleted item stays until it's restored.
 
 use deadbolt_client::Paths;
@@ -375,30 +374,36 @@ fn about(item: &ItemInfo, now: u64) -> String {
     }
 }
 
-/// The page, and the key hints along its foot.
+/// The page.
 pub fn page(s: &App, k: &Kit) -> El {
     let now = crate::activity::now();
     let body = match &s.trash.shown {
         Some(item) => shown(s, k, item, now),
         None => listing(s, k, now),
     };
-    col().key("trash").w_full().grow(1.0).min_h(0.0).child(
-        scroll_col("trash-scroll")
-            .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .scroll_margin(LIST_EDGE)
-            .child(
-                col()
-                    .key("trash-page")
-                    .w_full()
-                    .items_center()
-                    .px(40.0)
-                    .pt(4.0)
-                    .pb(32.0)
-                    .child(body),
-            ),
-    )
+    col()
+        .key("trash")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .child(crate::vault::toolbar_rule(k))
+        .child(
+            scroll_col("trash-scroll")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll_margin(LIST_EDGE)
+                .child(
+                    col()
+                        .key("trash-page")
+                        .w_full()
+                        .items_center()
+                        .px(40.0)
+                        .pt(12.0)
+                        .pb(32.0)
+                        .child(body),
+                ),
+        )
 }
 
 fn quiet(key: &str, words: String, ink: Color) -> El {
@@ -432,19 +437,15 @@ fn restore_button(s: &App, k: &Kit, id: &str, keys: bool) -> El {
 fn listing(s: &App, k: &Kit, now: u64) -> El {
     let t = &s.trash;
     let summary = if let Some(error) = &t.error {
-        quiet("trash-error", error.clone(), k.c.danger.fg)
-    } else if let Some(label) = &t.restored {
-        quiet(
-            "trash-restored",
-            format!("Restored {label}. It's back in the vault on every device."),
-            k.c.text_muted,
-        )
+        Some(quiet("trash-error", error.clone(), k.c.danger.fg))
     } else {
-        quiet(
-            "trash-about",
-            "Deleted items stay here until you restore them.".into(),
-            k.c.text_faint,
-        )
+        t.restored.as_ref().map(|label| {
+            quiet(
+                "trash-restored",
+                format!("Restored {label}"),
+                k.c.text_muted,
+            )
+        })
     };
     let mut rows = col()
         .key("trash-rows")
@@ -469,14 +470,9 @@ fn listing(s: &App, k: &Kit, now: u64) -> El {
         .key("trash-col")
         .w_full()
         .max_w(PAGE_W)
-        .child(
-            text("Recently Deleted")
-                .key("title")
-                .font(TITLE)
-                .color(k.c.text_strong)
-                .pb(6.0),
+        .children(
+            summary.map(|summary| col().key("trash-summary").w_full().pb(12.0).child(summary)),
         )
-        .child(col().key("trash-summary").w_full().pb(18.0).child(summary))
         .child(rows)
 }
 

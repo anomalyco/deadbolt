@@ -1,6 +1,6 @@
 //! The item's page, in the inset card: its kind's tile and a big title, then
 //! its fields stacked label over value. ⇥ moves the keys into the fields
-//! (`keys`), and the one they're on fills; the foot says what the keys do.
+//! (`keys`), and the one they're on fills.
 //! The import view, the form and the notices take the same place.
 
 use deadbolt_proto::daemon::{FieldInfo, ItemInfo};
@@ -75,13 +75,6 @@ fn detail(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         let item = col().key("item").w_full().transition(replace());
         match s.page_view() {
             Some((head, full)) => item.children(page(s, k, head, full)),
-            None if s.loaded => item.child(
-                text("Select an item")
-                    .key("none")
-                    .font(k.ty.text_small)
-                    .color(k.c.text_faint)
-                    .px(BLEED),
-            ),
             None => item,
         }
     };
