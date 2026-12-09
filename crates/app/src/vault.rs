@@ -91,6 +91,8 @@ pub fn view(
     } else {
         main.mt(-rune_kit::shell::TOOLBAR_HEIGHT)
     };
+    // Under ⌘K's and the sheet's scrims, as the page is.
+    layer.extend(page::nudges(s, k));
     if let Some(height) = palette
         && let Some(card) = crate::palette::view(s, k, Some(height))
     {

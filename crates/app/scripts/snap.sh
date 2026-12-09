@@ -14,6 +14,13 @@ for scene in command-offer install-command command-installed locked locked-error
   join code join-wrong-code join-cancelled join-failed; do
   app --scene "$scene" --snap "$out/$scene.png" "$@"
 done
+# The command raised from ember and ash: the rise, the settled mark, light, and the
+# smallest window.
+app --scene command-installed --at 0.2 --snap "$out/command-installed-rise.png" "$@"
+app --scene command-installed --at 2.5 --snap "$out/command-installed.png" "$@"
+app --scene command-installed --at 2.5 --theme light --snap "$out/command-installed-light.png" "$@"
+app --scene command-installed --at 2.5 --size 700x450 --snap "$out/command-installed-compact.png" "$@"
+
 # The moment: working, the bolt at contact, cooling, and joined.
 app --scene creating --at 0.5 --snap "$out/creating.png" "$@"
 app --scene creating --at 1.34 --snap "$out/created-contact.png" "$@"
@@ -54,6 +61,13 @@ for theme in dark light; do
   app --scene settings-touch-id --theme "$theme" --snap "$out/settings-touch-id-$theme.png" "$@"
   app --scene locked-touch-id --theme "$theme" --snap "$out/locked-touch-id-$theme.png" "$@"
   app --scene locked-touch-id-reset --theme "$theme" --snap "$out/locked-touch-id-reset-$theme.png" "$@"
+done
+# A short window (850×480): both nudges, one at a time in the corner over
+# the page, and a new login under them, which they wait for.
+for theme in dark light; do
+  for scene in nudges new-login-nudges; do
+    app --scene "$scene" --size 850x480 --theme "$theme" --snap "$out/$scene-short-$theme.png" "$@"
+  done
 done
 # Settings whole, in a window tall enough for every card; a choice's menu
 # open; Items searched and Recently Deleted; and Devices and Activity.

@@ -281,3 +281,54 @@ fn the_manual_path_stays_under_the_title_bar() {
         "and ends in the window: {panel:?}"
     );
 }
+
+/// The button, and the key the button advertises, both return to the vault.
+#[test]
+fn installed_leads_back_to_the_vault() {
+    let mut rt = runtime("command-installed");
+    settle(&mut rt, 0.6);
+    assert!(rt.state.installing());
+    assert!(shows(&rt, "Command installed"));
+    press(&mut rt, "back-to-vault");
+    assert!(!rt.state.installing());
+    assert_eq!(rt.state.pane, VaultPane::Item);
+    assert!(shows(&rt, "github.com"), "the vault is back");
+}
+
+/// Enter and Escape both close the installed page.
+#[test]
+fn enter_and_escape_leave_the_installed_page() {
+    for leave in [Key::Enter, Key::Escape] {
+        let label = format!("{leave:?}");
+        let mut rt = runtime("command-installed");
+        settle(&mut rt, 0.6);
+        rt.key(key(leave));
+        settle(&mut rt, 0.5);
+        assert!(!rt.state.installing(), "{label} left the installed page");
+        assert_eq!(rt.state.pane, VaultPane::Item);
+    }
+}
+
+/// The hero, title and button all fit the smallest windows the app allows.
+#[test]
+fn the_installed_page_fits_the_smallest_windows() {
+    let mut rt = runtime("command-installed");
+    for size in [(640.0, 420.0), (700.0, 450.0)] {
+        rt.set_viewport(size, 1.0);
+        settle(&mut rt, 0.6);
+        for name in ["ashes", "title", "back-to-vault"] {
+            let (rect, opacity) = rt
+                .presented(name)
+                .unwrap_or_else(|| panic!("{name} is on screen at {size:?}"));
+            assert!(opacity > 0.99, "{name} is faded at {size:?}");
+            assert!(
+                rect[0] >= 0.0 && rect[1] >= 48.0,
+                "{name} starts under the title bar at {size:?}: {rect:?}"
+            );
+            assert!(
+                rect[0] + rect[2] <= size.0 + 0.5 && rect[1] + rect[3] <= size.1 + 0.5,
+                "{name} is clipped at {size:?}: {rect:?}"
+            );
+        }
+    }
+}

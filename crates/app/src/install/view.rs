@@ -1,10 +1,10 @@
 //! Views for the command installer: the full-screen install page, the vault's
 //! one-time offer, and Settings' entry.
 
-use rune::{El, Transition, col, text};
+use rune::{Align, El, TextStyle, Transition, col, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 
-use super::{Copied, Existing, InstallError, Installer, quote, temporary};
+use super::{Copied, Existing, InstallError, Installer, ashes, quote, temporary};
 use crate::model::App;
 use crate::onboarding::view::{
     CHEVRON_LEFT, PANEL_W, bar, muted, offer_card, page as centred, title,
@@ -66,6 +66,17 @@ fn action(k: &Kit, label: &str, busy: bool, press: fn(&mut Installer)) -> El {
         .key("action")
 }
 
+/// The installed page's way back to the vault.
+fn back_to_vault(k: &Kit) -> El {
+    Button::new("Back to Vault")
+        .variant(ButtonVariant::Contrast)
+        .control_size(ControlSize::Large)
+        .on_press(App::close_installer)
+        .build(k)
+        .key("back-to-vault")
+        .w_full()
+}
+
 /// The install page, in place of the vault.
 pub fn page(s: &App, k: &Kit) -> Paged {
     let Some(i) = &s.installer else {
@@ -86,18 +97,48 @@ pub fn page(s: &App, k: &Kit) -> Paged {
             "temporary"
         }
         Some(scan) if scan.installed() => {
+            let at = i.entered_at().unwrap_or(s.clock);
             body = body
-                .child(title(k, "title", "Command installed"))
-                .child(muted(
-                    k,
-                    "about",
-                    format!("{} links to this app.", scan.destination.display()),
-                ))
-                .child(muted(
-                    k,
-                    "undo",
-                    format!("To undo: rm {}", quote(&scan.destination)),
-                ));
+                .items_center()
+                .gap(8.0)
+                .child(ashes::surface(k, at, s.reduced_motion))
+                .child(
+                    text("Command installed")
+                        .key("title")
+                        .role("heading")
+                        .font(TextStyle::new(24.0, 600.0).lh(30.0).tracking(-0.4))
+                        .color(k.c.text_strong)
+                        .align(Align::Center)
+                        .w_full(),
+                )
+                .child(
+                    text("deadbolt is linked and ready in your terminal and coding agents.")
+                        .key("about")
+                        .font(k.ty.text_small)
+                        .color(k.c.text_muted)
+                        .wrap()
+                        .align(Align::Center)
+                        .w_full(),
+                )
+                .child(
+                    text(format!("{} links to this app.", scan.destination.display()))
+                        .key("linked")
+                        .font(k.ty.mono)
+                        .color(k.c.text_base)
+                        .wrap()
+                        .align(Align::Center)
+                        .w_full()
+                        .mt(6.0),
+                )
+                .child(
+                    text(format!("To undo: rm {}", quote(&scan.destination)))
+                        .key("undo")
+                        .font(k.ty.mono)
+                        .color(k.c.text_faint)
+                        .wrap()
+                        .align(Align::Center)
+                        .w_full(),
+                );
             "installed"
         }
         Some(scan) => match &scan.found {
@@ -208,6 +249,9 @@ pub fn page(s: &App, k: &Kit) -> Paged {
                 "If your terminal can't find deadbolt, add this to your shell profile:",
             ))
             .child(command(i, k, s.clock, Copied::Path));
+    }
+    if key == "installed" {
+        body = body.child(back_to_vault(k).mt(10.0));
     }
     let mut panel = col()
         .key("panel")

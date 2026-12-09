@@ -5,9 +5,11 @@
 
 use deadbolt_proto::daemon::{FieldInfo, ItemInfo};
 use rune::{Anim, Color, Edge, El, TextStyle, Transition, col, el, row, text};
-use rune_kit::{IconButton, IconButtonVariant, Kit, RollingText};
+use rune_kit::{IconButton, IconButtonVariant, Kit, RollingText, ToastRegion};
 
-use crate::model::{App, BAR_W, CODE_BAR, Otp, field_words, group_code, is_secret, title_case};
+use crate::model::{
+    App, BAR_W, CODE_BAR, Otp, VaultPane, field_words, group_code, is_secret, title_case,
+};
 use crate::view::theme::{PAGE_W, TITLE};
 use crate::view::{
     copy_line, item_fields, masked_secret, replace, reveal_button, scroll_col, status_pill, tnum,
@@ -46,11 +48,22 @@ pub fn toolbar(s: &App, k: &Kit) -> El {
         .child(crate::edit::view::toolbar_new(s, k))
 }
 
+/// The vault's nudges, one at a time in the window's bottom-right corner
+/// (rune-kit's `ToastRegion`), over the page rather than in its flow, so
+/// they never take its height: ⇧⌘Space not registering, then the
+/// `deadbolt` command's offer. They wait while a form is open, so they never
+/// cover its fields or its buttons.
+pub fn nudges(s: &App, k: &Kit) -> Option<El> {
+    if !matches!(s.pane, VaultPane::Item | VaultPane::Import) || s.editing() {
+        return None;
+    }
+    let nudge = crate::shortcut::notice(s, k)
+        .or_else(|| s.loaded.then(|| crate::install::offer(s, k)).flatten())?;
+    Some(ToastRegion::new().toast(nudge).build(k))
+}
+
 fn detail(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
-    let offer = s.loaded.then(|| crate::install::offer(s, k)).flatten();
     let notices = [
-        crate::shortcut::notice(s, k),
-        offer,
         crate::import::view::imported(s, k),
         notice(s, k),
         daemon_notice(s, k),
@@ -85,16 +98,22 @@ fn detail(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .w_full()
         .max_w(PAGE_W + 2.0 * BLEED)
         .grow(1.0)
-        .shrink()
-        .min_h(0.0);
+        .shrink();
     let content = if s.edit.form.is_some() && !importing {
-        content.px(BLEED).child(body)
+        content
+            .min_h(crate::edit::view::MIN_H)
+            .px(BLEED)
+            .child(body)
     } else {
+        let content = content.min_h(0.0);
         let scroll = scroll_col(if importing {
             "import-scroll"
         } else {
             "page-scroll"
         });
+        // Room to scroll the page's end out from under a nudge: the page's
+        // foot and padding clear the rest of the corner.
+        let nudge = rune::memo::layout_size("toast-region").map_or(0.0, |[_, h]| h);
         content.child(
             scroll
                 .w_full()
@@ -103,6 +122,7 @@ fn detail(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
                 .min_h(0.0)
                 .px(BLEED)
                 .pt(2.0)
+                .pb(nudge)
                 .child(body),
         )
     };
