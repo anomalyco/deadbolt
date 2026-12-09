@@ -1,23 +1,25 @@
-//! Pairing (`deadbolt/pair/3`).
+//! Pairing (`deadbolt/pair/4`).
 //!
-//! The new device ("listener") makes a [`PairingCode`] and calls [`Node::start_pairing`],
-//! which publishes its address under the code's rendezvous key (`rendezvous.rs`). The
-//! existing device ("dialer") calls [`Node::pair`] with the same code: it derives the
-//! key, resolves the address and dials. On one bidirectional stream opened by the dialer:
+//! The existing device ("listener", the inviter) makes a [`PairingCode`] and calls
+//! [`Node::start_pairing`], which publishes its address under the code's rendezvous key
+//! (`rendezvous.rs`). The new device ("dialer", the joiner) calls [`Node::pair`] with
+//! the same code: it derives the key, resolves the address and dials. Typing the code is
+//! the joiner's whole consent and the inviter's admission: nobody approves anything
+//! afterwards. On one bidirectional stream opened by the dialer:
 //!
 //! ```text
 //! dialer -> listener  PAKE(rendezvous key || SPAKE2 message A)
 //! listener -> dialer  PAKE(SPAKE2 message B)
 //! dialer -> listener  CONFIRM(HMAC(K, "dialer-confirm"))
 //! listener -> dialer  CONFIRM(HMAC(K, "listener-confirm"))     (code consumed)
-//! dialer -> listener  OFFER(blob)
-//! listener -> dialer  JOIN(blob)
-//! dialer -> listener  ENTRY(blob)* DONE
-//! listener -> dialer  RESULT
+//! listener -> dialer  OFFER(blob)
+//! dialer -> listener  JOIN(blob)
+//! listener -> dialer  ENTRY(blob)* DONE
+//! dialer -> listener  RESULT
 //! ```
 //!
 //! SPAKE2 (Ed25519 group) runs on the code, with the dialer's and the listener's endpoint
-//! ids as identities A and B. `K = HMAC-SHA256(SPAKE2 key, "deadbolt/pair/3" || listener
+//! ids as identities A and B. `K = HMAC-SHA256(SPAKE2 key, "deadbolt/pair/4" || listener
 //! id || dialer id || TLS exporter)`, so the confirmations hold only on this QUIC
 //! connection between these two keys. Nothing but PAKE messages and confirmations flows
 //! before both confirmations check out, so a party without the code learns nothing about
@@ -31,7 +33,7 @@
 //! malformed confirmation, a cut stream, a timeout: [`ProofError::Late`]) ends the code
 //! ("burns" it): it has had its one guess. The legitimate dialer never fails it, because
 //! one that typed a wrong code finds no device at all, so a failed proof means someone
-//! is guessing.
+//! is guessing. With one guess per code, four words (44 bits) are plenty.
 
 use std::{
     convert::Infallible,
@@ -178,7 +180,7 @@ impl Default for PairingOptions {
     }
 }
 
-/// An outstanding pairing code on the new device. Dropping it ends the code.
+/// An outstanding pairing code on the existing device. Dropping it ends the code.
 pub struct PairingListener {
     node: Node,
     code: PairingCode,
@@ -204,8 +206,8 @@ impl Drop for PairingListener {
     }
 }
 
-/// Keeps the new device's record current until the code ends, then replaces it with
-/// the final one.
+/// Keeps the existing device's record current until the code ends, then replaces it
+/// with the final one.
 struct Publication {
     client: Client,
     lookup: Arc<Lookup>,
@@ -389,14 +391,15 @@ impl PairingStream {
         Ok(ProvenPairing { stream: self, key })
     }
 
-    /// Existing-device exchange. Close the stream on error; cancel this future if the
-    /// authenticated connection closes meanwhile.
-    pub async fn invite(
+    /// New-device exchange: proves the code to the existing device, then joins. Close
+    /// the stream on error; cancel this future if the authenticated connection closes
+    /// meanwhile.
+    pub async fn join<J: Joiner>(
         self,
         send: &mut (impl AsyncWrite + Unpin),
         recv: &mut (impl AsyncRead + Unpin),
         max: usize,
-        inviter: &impl Inviter,
+        joiner: &J,
     ) -> Result<PairingOutcome> {
         let (spake, message) = self.start();
         let mut first = self.lookup.to_vec();
@@ -410,45 +413,6 @@ impl PairingStream {
             return Err(Error::PairingCodeMismatch);
         }
         let ctx = self.context();
-        // A handler's refusal goes back as RESULT, in place of the step it
-        // won't take: the joiner reads why, and only then closes (see refuse).
-        let offer = match inviter.offer(&ctx).await {
-            Ok(offer) => offer,
-            Err(error) => return Err(frame::refuse(send, error).await),
-        };
-        frame::write(send, tag::OFFER, &offer).await?;
-        let mut join = frame::expect_or_refuse(recv, tag::JOIN, max).await?;
-        let join = std::mem::take(&mut *join);
-        let welcome = match inviter.welcome(&ctx, join).await {
-            Ok(welcome) => welcome,
-            Err(error) => return Err(frame::refuse(send, error).await),
-        };
-        frame::write_entries(send, welcome).await?;
-        if let Err(error) = send.shutdown().await {
-            debug!(%error, "pairing send closed; peer result determines success");
-        }
-        frame::read_result(recv, max).await?;
-        Ok(PairingOutcome { peer: ctx.remote })
-    }
-}
-
-/// A dialer proved the code. Consume the code before calling `complete`.
-pub struct ProvenPairing {
-    stream: PairingStream,
-    key: Zeroizing<[u8; 32]>,
-}
-
-impl ProvenPairing {
-    /// New-device exchange, after the transport adapter consumed the code.
-    pub async fn complete<J: Joiner>(
-        self,
-        send: &mut (impl AsyncWrite + Unpin),
-        recv: &mut (impl AsyncRead + Unpin),
-        max: usize,
-        joiner: &J,
-    ) -> Result<PairingOutcome> {
-        let ctx = self.stream.context();
-        frame::write(send, tag::CONFIRM, &mac(&self.key, LISTENER_LABEL)).await?;
         let mut offer = frame::expect_or_refuse(recv, tag::OFFER, max).await?;
         let offer = std::mem::take(&mut *offer);
         let join = match joiner.join(&ctx, offer).await {
@@ -481,6 +445,46 @@ impl ProvenPairing {
     }
 }
 
+/// A dialer proved the code. Consume the code before calling `invite`.
+pub struct ProvenPairing {
+    stream: PairingStream,
+    key: Zeroizing<[u8; 32]>,
+}
+
+impl ProvenPairing {
+    /// Existing-device exchange, after the transport adapter consumed the code: admits
+    /// the device that proved it.
+    pub async fn invite(
+        self,
+        send: &mut (impl AsyncWrite + Unpin),
+        recv: &mut (impl AsyncRead + Unpin),
+        max: usize,
+        inviter: &impl Inviter,
+    ) -> Result<PairingOutcome> {
+        let ctx = self.stream.context();
+        frame::write(send, tag::CONFIRM, &mac(&self.key, LISTENER_LABEL)).await?;
+        // A handler's refusal goes back as RESULT, in place of the step it
+        // won't take: the joiner reads why, and only then closes (see refuse).
+        let offer = match inviter.offer(&ctx).await {
+            Ok(offer) => offer,
+            Err(error) => return Err(frame::refuse(send, error).await),
+        };
+        frame::write(send, tag::OFFER, &offer).await?;
+        let mut join = frame::expect_or_refuse(recv, tag::JOIN, max).await?;
+        let join = std::mem::take(&mut *join);
+        let welcome = match inviter.welcome(&ctx, join).await {
+            Ok(welcome) => welcome,
+            Err(error) => return Err(frame::refuse(send, error).await),
+        };
+        frame::write_entries(send, welcome).await?;
+        if let Err(error) = send.shutdown().await {
+            debug!(%error, "pairing send closed; peer result determines success");
+        }
+        frame::read_result(recv, max).await?;
+        Ok(PairingOutcome { peer: ctx.remote })
+    }
+}
+
 impl PairingListener {
     /// Ends the code as used: later dialers hear it was spent.
     fn spend(&mut self) {
@@ -496,12 +500,12 @@ impl PairingListener {
         self.expires_at
     }
 
-    /// Waits for an existing device to dial with the code and runs the pairing. Dialers
+    /// Waits for the new device to dial with the code and admits it. Dialers
     /// naming another code, or failing before they name this one, are dropped without
     /// spending the code. The first one that names it ends it: with a pairing if its
     /// confirmation holds, with [`Error::PairingCodeMismatch`] however else its proof
     /// fails (the cause is logged).
-    pub async fn complete(mut self, joiner: &impl Joiner) -> Result<PairingOutcome> {
+    pub async fn complete(mut self, inviter: &impl Inviter) -> Result<PairingOutcome> {
         let local = self.node.id();
         let claimed = Arc::new(AtomicBool::new(false));
         let mut proving = JoinSet::new();
@@ -549,13 +553,12 @@ impl PairingListener {
         let remote = *conn.remote_id().as_bytes();
         let max = self.node.inner.max_frame_len;
         let result = tokio::select! {
-            result = pairing.complete(&mut send, &mut recv, max, joiner) => result,
+            result = pairing.invite(&mut send, &mut recv, max, inviter) => result,
             _ = conn.closed() => Err(from_conn(&conn, Error::Closed("closed".into()))),
         };
         match result {
             Ok(outcome) => {
-                // Let the dialer read RESULT; it closes the connection once it has.
-                linger(&conn).await;
+                conn.close(close::DONE, b"paired");
                 debug!(peer = %crate::fmt_id(&remote), "paired");
                 Ok(outcome)
             }
@@ -638,7 +641,7 @@ fn time_out(conn: &Connection) -> Error {
 }
 
 impl Node {
-    /// Starts waiting for an existing device to pair with `code` (new-device side):
+    /// Starts waiting for the new device to pair with `code` (existing-device side):
     /// publishes this node's address under the code's rendezvous key and accepts
     /// pairing connections until the code is used, expires or the listener is dropped.
     /// Replaces any previous outstanding code.
@@ -673,22 +676,22 @@ impl Node {
         })
     }
 
-    /// Pairs with the new device showing `code` (existing-device side): finds it
-    /// through the rendezvous record and runs the pairing.
-    pub async fn pair(
+    /// Joins the existing device showing `code` (new-device side): finds it through
+    /// the rendezvous record and runs the pairing.
+    pub async fn pair<J: Joiner>(
         &self,
         code: &PairingCode,
         options: PairingOptions,
-        inviter: &impl Inviter,
+        joiner: &J,
     ) -> Result<PairingOutcome> {
-        self.pair_in(code, options, inviter, current_bucket()).await
+        self.pair_in(code, options, joiner, current_bucket()).await
     }
 
-    async fn pair_in(
+    async fn pair_in<J: Joiner>(
         &self,
         code: &PairingCode,
         options: PairingOptions,
-        inviter: &impl Inviter,
+        joiner: &J,
         bucket: u64,
     ) -> Result<PairingOutcome> {
         let mut lookups = Vec::new();
@@ -721,24 +724,24 @@ impl Node {
                     #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
                     let attempt = tokio::time::timeout_at(
                         deadline,
-                        self.pair_with(&addr, code, lookup, inviter),
+                        self.pair_with(&addr, code, lookup, joiner),
                     );
                     #[cfg(all(target_family = "wasm", target_os = "unknown"))]
                     let attempt = n0_future::time::timeout(
                         deadline.saturating_duration_since(Instant::now()),
-                        self.pair_with(&addr, code, lookup, inviter),
+                        self.pair_with(&addr, code, lookup, joiner),
                     );
                     let attempt = attempt.await.unwrap_or(Err(Error::PairingNotFound));
                     match attempt {
                         // The record may still carry an address the device has left.
                         Err(Error::Connect(error)) if Instant::now() < deadline => {
-                            debug!(%error, "dialing the new device");
+                            debug!(%error, "dialing the existing device");
                         }
                         Err(Error::Connect(_)) => return Err(Error::PairingNotFound),
                         Err(Error::Rejected(Refusal::NotPairing)) => {
                             return Err(Error::PairingNotFound);
                         }
-                        // The new device has every proof slot taken (a
+                        // The existing device has every proof slot taken (a
                         // dialer ahead of this one, or one still timing
                         // out): keep trying until the deadline.
                         Err(Error::Rejected(Refusal::PairingBusy)) if Instant::now() < deadline => {
@@ -756,12 +759,12 @@ impl Node {
         }
     }
 
-    async fn pair_with(
+    async fn pair_with<J: Joiner>(
         &self,
         addr: &PeerAddr,
         code: &PairingCode,
         lookup: PeerId,
-        inviter: &impl Inviter,
+        joiner: &J,
     ) -> Result<PairingOutcome> {
         let local = self.id();
         let conn = self
@@ -792,14 +795,15 @@ impl Node {
                 seed: random_seed()?,
             };
             tokio::select! {
-                result = stream.invite(&mut send, &mut recv, max, inviter) => result,
+                result = stream.join(&mut send, &mut recv, max, joiner) => result,
                 _ = conn.closed() => Err(from_conn(&conn, Error::Closed("closed".into()))),
             }
         }
         .await;
         match result {
             Ok(outcome) => {
-                conn.close(close::DONE, b"paired");
+                // Let the existing device read RESULT; it closes the connection once it has.
+                linger(&conn).await;
                 Ok(outcome)
             }
             Err(err) => Err(close_with(&conn, err).await),
@@ -807,7 +811,7 @@ impl Node {
     }
 }
 
-/// `"deadbolt/pair/3" || listener id || dialer id || TLS exporter(32)`. The exporter value
+/// `"deadbolt/pair/4" || listener id || dialer id || TLS exporter(32)`. The exporter value
 /// is unique to this QUIC connection, binding the confirmations to it. Wiped when dropped.
 fn transcript(conn: &Connection, listener: &PeerId, dialer: &PeerId) -> Result<Zeroizing<Vec<u8>>> {
     let ekm = exporter(conn)?;
@@ -931,18 +935,18 @@ mod tests {
     use super::*;
 
     fn code() -> PairingCode {
-        "violin-garden-tiger-lamp-zoo".parse().unwrap()
+        "violin-garden-tiger-lamp".parse().unwrap()
     }
 
     /// The wire labels every version shares, spelled out: bumping
     /// [`crate::PAIR_VERSION`] changes all of them together, deliberately.
     #[test]
-    fn the_pairing_labels_are_the_version_three_wire_labels() {
-        assert_eq!(crate::PAIR_VERSION, "3");
-        assert_eq!(PAIR_LABEL, "deadbolt/pair/3");
-        assert_eq!(PAIR_ALPN, b"deadbolt/pair/3");
-        assert_eq!(PAIR_EXPORTER_LABEL, b"EXPORTER-deadbolt-pair-v3");
-        assert_eq!(crate::PAIR_SALT, b"deadbolt/pair/3 rendezvous");
+    fn the_pairing_labels_are_the_version_four_wire_labels() {
+        assert_eq!(crate::PAIR_VERSION, "4");
+        assert_eq!(PAIR_LABEL, "deadbolt/pair/4");
+        assert_eq!(PAIR_ALPN, b"deadbolt/pair/4");
+        assert_eq!(PAIR_EXPORTER_LABEL, b"EXPORTER-deadbolt-pair-v4");
+        assert_eq!(crate::PAIR_SALT, b"deadbolt/pair/4 rendezvous");
     }
 
     fn stream(code: &PairingCode, exporter: [u8; 32], listener: bool) -> PairingStream {
@@ -989,7 +993,7 @@ mod tests {
 
     #[test]
     fn a_wrong_code_fails_both_confirmations() {
-        let other: PairingCode = "violin-garden-tiger-lady-zoo".parse().unwrap();
+        let other: PairingCode = "violin-garden-tiger-lady".parse().unwrap();
         assert_eq!(
             exchange(
                 stream(&code(), [9; 32], false),
@@ -1081,7 +1085,7 @@ mod tests {
             "{early:?}"
         );
 
-        let wrong: PairingCode = "violin-garden-tiger-lady-zoo".parse().unwrap();
+        let wrong: PairingCode = "violin-garden-tiger-lady".parse().unwrap();
         let late = [
             // Wrong code, well-formed confirmation.
             prove_against(naming(&wrong), Some([0; 32].to_vec())).await,
@@ -1189,8 +1193,8 @@ mod tests {
                 .unwrap();
             let (joined, invited) = within(async {
                 tokio::join!(
-                    listener.complete(&Joins),
-                    existing.pair_in(&code, options, &Invites, dialer_bucket),
+                    listener.complete(&Invites),
+                    existing.pair_in(&code, options, &Joins, dialer_bucket),
                 )
             })
             .await;
@@ -1216,9 +1220,9 @@ mod tests {
             .start_pairing(&code, PairingOptions::default())
             .await
             .unwrap();
-        let waiting = tokio::spawn(async move { listener.complete(&Joins).await });
+        let waiting = tokio::spawn(async move { listener.complete(&Invites).await });
         let guess = PairingCode::generate().unwrap();
-        let attempt = within(attacker.pair_with(&new.addr(), &guess, lookup, &Invites)).await;
+        let attempt = within(attacker.pair_with(&new.addr(), &guess, lookup, &Joins)).await;
         assert!(
             matches!(attempt, Err(Error::PairingCodeMismatch)),
             "{attempt:?}"
@@ -1228,7 +1232,7 @@ mod tests {
             matches!(joined, Err(Error::PairingCodeMismatch)),
             "{joined:?}"
         );
-        let late = within(existing.pair(&code, PairingOptions::default(), &Invites)).await;
+        let late = within(existing.pair(&code, PairingOptions::default(), &Joins)).await;
         assert!(matches!(late, Err(Error::PairingCodeUsed)), "{late:?}");
     }
 
@@ -1258,7 +1262,7 @@ mod tests {
                 .start_pairing(&code, PairingOptions::default())
                 .await
                 .unwrap();
-            let waiting = tokio::spawn(async move { listener.complete(&Joins).await });
+            let waiting = tokio::spawn(async move { listener.complete(&Invites).await });
 
             let (conn, mut send, mut recv) = dial(&attacker, &new).await;
             let pake = PairingStream {
@@ -1293,7 +1297,7 @@ mod tests {
                 matches!(joined, Err(Error::PairingCodeMismatch)),
                 "hang up {hang_up}: {joined:?}"
             );
-            let late = within(existing.pair(&code, PairingOptions::default(), &Invites)).await;
+            let late = within(existing.pair(&code, PairingOptions::default(), &Joins)).await;
             assert!(
                 matches!(late, Err(Error::PairingCodeUsed)),
                 "hang up {hang_up}: {late:?}"
@@ -1314,7 +1318,7 @@ mod tests {
             .start_pairing(&code, PairingOptions::default())
             .await
             .unwrap();
-        let waiting = tokio::spawn(async move { listener.complete(&Joins).await });
+        let waiting = tokio::spawn(async move { listener.complete(&Invites).await });
 
         // A PAKE frame too short to name a code, and a frame of the wrong kind.
         for (kind, body) in [(tag::PAKE, &b"junk"[..]), (tag::CONFIRM, &[0; 32][..])] {
@@ -1329,7 +1333,7 @@ mod tests {
             .unwrap();
         conn.close(close::ABORTED, b"bye");
 
-        let paired = within(existing.pair(&code, PairingOptions::default(), &Invites)).await;
+        let paired = within(existing.pair(&code, PairingOptions::default(), &Joins)).await;
         assert_eq!(paired.unwrap().peer, new.id());
         assert_eq!(within(waiting).await.unwrap().unwrap().peer, existing.id());
     }
@@ -1349,25 +1353,28 @@ mod tests {
             .start_pairing(&code, PairingOptions::default())
             .await
             .unwrap();
-        let waiting = tokio::spawn(async move { listener.complete(&Joins).await });
-        let attempt = within(stale.pair_with(&new.addr(), &old, old_lookup, &Invites)).await;
+        let waiting = tokio::spawn(async move { listener.complete(&Invites).await });
+        let attempt = within(stale.pair_with(&new.addr(), &old, old_lookup, &Joins)).await;
         assert!(
             matches!(attempt, Err(Error::PairingCodeUsed)),
             "{attempt:?}"
         );
-        let paired = within(existing.pair(&code, PairingOptions::default(), &Invites)).await;
+        let paired = within(existing.pair(&code, PairingOptions::default(), &Joins)).await;
         assert_eq!(paired.unwrap().peer, new.id());
         assert_eq!(within(waiting).await.unwrap().unwrap().peer, existing.id());
     }
 
-    struct NeverJoins;
+    struct NeverInvites;
 
-    impl Joiner for NeverJoins {
-        type Welcome = ();
-        async fn join(&self, _: &PairingContext, _: Vec<u8>) -> Result<Vec<u8>, HandlerError> {
+    impl Inviter for NeverInvites {
+        async fn offer(&self, _: &PairingContext) -> Result<Vec<u8>, HandlerError> {
             Err("unused".into())
         }
-        async fn receive(&self, _: &PairingContext, _: ()) -> Result<(), HandlerError> {
+        async fn welcome(
+            &self,
+            _: &PairingContext,
+            _: Vec<u8>,
+        ) -> Result<crate::Outgoing<'_>, HandlerError> {
             Err("unused".into())
         }
     }
@@ -1383,7 +1390,7 @@ mod tests {
             .start_pairing(&code(), PairingOptions::default())
             .await
             .unwrap();
-        let waiting = tokio::spawn(async move { listener.complete(&NeverJoins).await });
+        let waiting = tokio::spawn(async move { listener.complete(&NeverInvites).await });
         let addr = new.addr().to_endpoint_addr().unwrap();
         let mut conns = Vec::new();
         for _ in 0..=2 * MAX_PROVING {
@@ -1428,7 +1435,7 @@ mod tests {
             ..PairingOptions::default()
         };
         let listener = new.start_pairing(&code, options).await.unwrap();
-        let waiting = tokio::spawn(async move { listener.complete(&Joins).await });
+        let waiting = tokio::spawn(async move { listener.complete(&Invites).await });
         let addr = new.addr().to_endpoint_addr().unwrap();
 
         // Hold every proof slot and queue slot with dialers that never run
@@ -1441,7 +1448,7 @@ mod tests {
         }
 
         let existing_id = existing.id();
-        let pairing = tokio::spawn(async move { existing.pair(&code, options, &Invites).await });
+        let pairing = tokio::spawn(async move { existing.pair(&code, options, &Joins).await });
         tokio::time::sleep(Duration::from_millis(750)).await;
         assert!(
             !pairing.is_finished(),
@@ -1469,7 +1476,7 @@ mod tests {
             .unwrap();
         let lookup_pub = listener.lookup.public;
         let addr = new.addr().to_endpoint_addr().unwrap();
-        let waiting = tokio::spawn(async move { listener.complete(&Joins).await });
+        let waiting = tokio::spawn(async move { listener.complete(&Invites).await });
 
         // First dialer names the code and holds open before sending CONFIRM.
         let holder = spawn(dir.path()).await;
