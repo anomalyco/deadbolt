@@ -1,6 +1,7 @@
 //! Settings' page: titled cards of rows under the window's toolbar, which
 //! titles the page (`crate::vault::view`) and holds still above a hairline
-//! while the cards scroll, over the page's own hint bar. Each card's heading
+//! while the cards scroll. A row says what it does under its label only
+//! where the label can't: what a choice gives away, or why it's off. Each card's heading
 //! and every row's words start on one line down the page; the cards hang
 //! outward from it by the rows' padding.
 
@@ -33,9 +34,8 @@ pub fn page(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     let mut locking = Vec::new();
     if shown.contains(&Row::QuickUnlock) {
         let about = match method {
-            UnlockMethod::Passphrase => "Always asks for your passphrase.",
-            UnlockMethod::TouchId => "Unlock the vaults with your fingerprint.",
-            // The one line here that earns a second: what it gives away.
+            UnlockMethod::Passphrase | UnlockMethod::TouchId => "",
+            // What it gives away, in a second line.
             UnlockMethod::DeviceSession => {
                 "Unlocked whenever this Mac is. Anyone who unlocks this Mac can open Deadbolt."
             }
@@ -46,10 +46,9 @@ pub fn page(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     if shown.contains(&Row::PassphraseAfter) {
         let about = match (method, s.passphrase_after_secs()) {
             (UnlockMethod::TouchId, None) => "Keep your 24-word recovery kit safe.",
-            (UnlockMethod::TouchId, Some(_)) => "So you don't forget it.",
             (UnlockMethod::DeviceSession, None) => "Asks again when this Mac restarts.",
             (UnlockMethod::DeviceSession, Some(_)) => "Or sooner, when this Mac restarts.",
-            (UnlockMethod::Passphrase, _) => "",
+            (UnlockMethod::TouchId, Some(_)) | (UnlockMethod::Passphrase, _) => "",
         };
         let control = choice(s, k, layer, Row::PassphraseAfter, "Ask for passphrase");
         locking.push(p.row(
@@ -63,13 +62,7 @@ pub fn page(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     // The timeout, not a countdown: a "locks in 7h 58m" frozen at the last
     // status would be wrong the minute after it was drawn.
     let control = choice(s, k, layer, Row::AutoLock, "Auto-lock");
-    locking.push(p.row(
-        Row::AutoLock,
-        "Auto-lock",
-        "Locks the vaults after this long without activity.",
-        Vec::new(),
-        control,
-    ));
+    locking.push(p.row(Row::AutoLock, "Auto-lock", "", Vec::new(), control));
     let with_this_mac = method == UnlockMethod::DeviceSession;
     let sleep = Switch::new(s.lock_on_sleep())
         .label("Lock on sleep")
@@ -88,7 +81,7 @@ pub fn page(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         if with_this_mac {
             "Always on while this Mac unlocks the vaults."
         } else {
-            "Locks when this Mac sleeps."
+            ""
         },
         Vec::new(),
         sleep,
@@ -110,27 +103,21 @@ pub fn page(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         if with_this_mac {
             "Always on while this Mac unlocks the vaults."
         } else {
-            "Locks when this Mac's screen locks. While off, auto-approve pauses until unlocked."
+            "While off, auto-approve pauses until unlocked."
         },
         Vec::new(),
         screen_lock,
     ));
 
     let control = choice(s, k, layer, Row::Clear, "Clear copied secrets");
-    let clear = p.row(
-        Row::Clear,
-        "Clear copied secrets",
-        "How long a copied secret stays on the clipboard.",
-        Vec::new(),
-        control,
-    );
+    let clear = p.row(Row::Clear, "Clear copied secrets", "", Vec::new(), control);
 
     let (problems, recorder) = crate::shortcut::setting(s, k);
     let mut access = vec![p.row(
         Row::Shortcut,
         "Quick panel",
         if s.hotkey.shortcut.is_some() {
-            "Search and copy from any app."
+            ""
         } else {
             "Without a shortcut, the panel opens only from inside Deadbolt."
         },
@@ -145,11 +132,7 @@ pub fn page(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         access.push(p.row(
             Row::Command,
             "deadbolt command",
-            if installed {
-                "Installed. Use your vault from Terminal and scripts."
-            } else {
-                "Use your vault from Terminal and scripts."
-            },
+            if installed { "Installed" } else { "" },
             Vec::new(),
             button,
         ));
@@ -400,7 +383,7 @@ fn devices(s: &App, k: &Kit, p: &Paint<'_>, shown: &[Row]) -> Option<Vec<El>> {
         rows.push(info(k, "devices", device, &shares));
     }
     if shown.contains(&Row::PairIphone) {
-        let pair_btn = crate::settings::button("Pair iPhone")
+        let pair_btn = crate::settings::button("Pair…")
             .on_press_tx(|s: &mut App, tx| {
                 s.press_setting(Row::PairIphone);
                 s.open_pair_iphone(tx);
@@ -408,13 +391,7 @@ fn devices(s: &App, k: &Kit, p: &Paint<'_>, shown: &[Row]) -> Option<Vec<El>> {
             .build(k)
             .key("pair-iphone-button")
             .focusable(false);
-        rows.push(p.row(
-            Row::PairIphone,
-            "Pair iPhone",
-            "Add your vaults to Deadbolt on iPhone with a single QR scan.",
-            Vec::new(),
-            pair_btn,
-        ));
+        rows.push(p.row(Row::PairIphone, "iPhone", "", Vec::new(), pair_btn));
     }
     (!rows.is_empty()).then_some(rows)
 }
