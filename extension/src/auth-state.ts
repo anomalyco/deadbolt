@@ -27,6 +27,8 @@ export interface AuthSignals {
 export interface AuthReport extends AuthSignals {
   /** Opaque content-script handle, not a selector the page can redirect. */
   action?: string
+  /** `entry` came solely from a third-party provider button, with no login form, chooser tile or email/sign-in entry control for `db:signin-go`. */
+  providerOnly?: boolean
   /** Known providers (ids) whose "Sign in with …" button shows in the page: no account, no text. */
   providers?: string[]
 }

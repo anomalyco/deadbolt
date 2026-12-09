@@ -11,14 +11,22 @@ import { pageFacts } from "./outcome"
 import { deepQueryAll, openRoots } from "./shadow"
 import type { PageState } from "./inline"
 
-const ENTRY = /^(sign\s?in|log\s?in|login)(?:\s+to\s+.{1,60})?$/i
+const CRED_WORDS = "(?:(?:your|work)\\s+|an?\\s+)?(?:e-?mail(?:\\s+address)?|username|password)(?:\\s+(?:and|&|or)\\s+(?:e-?mail|username|password))?"
+const SIGNIN_ENTRY = new RegExp(`^(?:sign\\s?in|log\\s?in|login)(?:\\s+to\\s+.{1,60}|\\s+(?:with|using)\\s+${CRED_WORDS}(?:\\s+instead)?)?$`, "i")
+const CONTINUE_CRED_ENTRY = new RegExp(`^continue\\s+with\\s+${CRED_WORDS}$`, "i")
+const SIGNUP_URL = /sign-?up|sign_up|register|registration|join|create-account|onboard/i
+const NEWSLETTER_TEXT = /\b(newsletter|subscribe|subscription|mailing list)\b/i
+const SIGNUP_HEADING = /\b(sign\s?up|create (?:an? |your )?account|register|get started|join\b|start (?:your |a )?free)\b/i
+const SIGNIN_HEADING = /\b(sign\s?in|log\s?in|login|welcome back)\b/i
+const FORM_INPUTS = "input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=image]):not([type=reset]), textarea, select"
 export const SIGN_OUT = /^(sign\s?out|log\s?out|logout|signout|sign off|log off|se déconnecter|déconnexion|abmelden|ausloggen|cerrar sesión)\b/i
 const ACCOUNT = /^(my account|your account|account menu|profile menu|user menu|avatar)$/i
 /** Of those, the labels a site's own navigation wears signed out too (a bank's header menu). */
 const ACCOUNT_NAV = /^(my|your) account$/i
 /** How long a page's scan answers repeat checks while its URL and form stay put. */
 const REPORT_MS = 2000
-const actions = new Map<string, { element?: HTMLElement; chooser?: string; form: number; url: string; at: number }>()
+type SignInAction = ({ kind: "form"; form: number } | { kind: "chooser"; chooser: string } | { kind: "entry"; element: HTMLElement }) & { url: string; at: number }
+const actions = new Map<string, SignInAction>()
 let last: { key: string; at: number; signals: AuthSignals; entry?: HTMLElement; chooser?: string; providers: string[] } | undefined
 
 function shown(el: Element): boolean {
@@ -27,10 +35,53 @@ function shown(el: Element): boolean {
   return r.width > 0 && r.height > 0 && r.top >= 0 && r.left >= 0 && r.bottom <= innerHeight && r.right <= innerWidth
 }
 
-function safeEntry(el: Element): el is HTMLElement {
-  if (!(el instanceof HTMLElement) || !shown(el) || !ENTRY.test(controlText(el).trim()) || el.matches(":disabled, [aria-disabled=true]")) return false
+const normPath = (p: string) => p.replace(/\/+$/, "") || "/"
+
+function samePageLink(url: URL, rawHref: string): boolean {
+  const here = new URL(location.href)
+  if (url.origin !== here.origin || normPath(url.pathname) !== normPath(here.pathname) || url.search !== here.search) return false
+  return url.hash.length <= 1 || rawHref === "#"
+}
+
+function entryTextAllowed(el: HTMLElement, text: string, hasLoginForm: boolean): boolean {
+  const explicitSignIn = SIGNIN_ENTRY.test(text)
+  const continueCred = !explicitSignIn && CONTINUE_CRED_ENTRY.test(text)
+  if (!explicitSignIn && !continueCred) return false
+  const form = (el as HTMLButtonElement).form ?? el.closest("form")
+  if (!hasLoginForm && form && Array.from(form.querySelectorAll(FORM_INPUTS)).some(isVisible)) return false
+  if (!continueCred) return true
+  if (SIGNUP_URL.test(location.pathname) || el.closest("footer, [role=contentinfo]")) return false
+  for (let n: Element | null = el; n && n !== document.body; n = n.parentElement) {
+    if (/newsletter|subscri(?:be|ption)/i.test(`${n.id} ${n.getAttribute("class") ?? ""}`)) return false
+  }
+  const box = el.closest("dialog, [role=dialog], form, aside, [role=complementary], section, article, main, [role=main]") ?? document.body
+  const headings = [
+    ...Array.from(box.querySelectorAll("h1, h2, h3, [role=heading]"), (h) => controlText(h) || h.textContent || ""),
+    ...(box === document.body ? [document.title] : []),
+  ].join(" ")
+  const sample = headings || ((box.textContent?.length ?? 0) <= 400 ? box.textContent ?? "" : "")
+  if (NEWSLETTER_TEXT.test(sample)) return false
+  if (SIGNUP_HEADING.test(headings) && !SIGNIN_HEADING.test(headings)) return false
+  return true
+}
+
+function safeEntry(el: Element, hasLoginForm = false, pretrimmedText?: string): el is HTMLElement {
+  if (!(el instanceof HTMLElement) || el.matches(":disabled, [aria-disabled=true]")) return false
+  const text = pretrimmedText ?? controlText(el).trim()
+  if (!entryTextAllowed(el, text, hasLoginForm) || !shown(el)) return false
   if (el instanceof HTMLAnchorElement) {
-    try { return new URL(el.href).origin === location.origin && !el.target && !el.download } catch { return false }
+    if (!el.hasAttribute("href")) return el.getAttribute("role") === "button"
+    const raw = el.getAttribute("href")!.trim()
+    if (!raw) return false
+    try {
+      const url = new URL(el.href)
+      if (url.origin !== location.origin || !!el.target || !!el.download || el.hasAttribute("download")) return false
+      if (!hasLoginForm && samePageLink(url, raw)) return false
+      if (CONTINUE_CRED_ENTRY.test(text) && SIGNUP_URL.test(url.pathname) && !LOGIN_URL.test(url.pathname)) return false
+      return true
+    } catch {
+      return false
+    }
   }
   return el instanceof HTMLButtonElement || el.getAttribute("role") === "button"
 }
@@ -61,7 +112,7 @@ function scan(state: PageState): { signals: AuthSignals; entry?: HTMLElement; ch
       signals.accountMenu = true
       shellMenu ||= !ACCOUNT_NAV.test(text)
     }
-    if (!entry && safeEntry(el)) entry = el
+    if (!entry && safeEntry(el, signals.loginForm, text)) entry = el
     if (el.matches("a, button, [role=button]")) {
       const p = providerForControl(el, controlText(el))
       if (p && p !== "sso" && shown(el)) {
@@ -97,7 +148,8 @@ function freshLogin(state: PageState): boolean {
  * What of a sign-in the page shows, cheaply, for whether to ask the
  * background about an offer at all (see content.ts): its login or code
  * form (by snapshot), a sign-in path, a provider button, or else a visible
- * "Sign in" or "Sign out" control. Empty when it shows none of them.
+ * "Sign in" or "Sign out" control, plus transient challenge/uncertainty state
+ * so a clearing Turnstile or error re-triggers the offer check.
  */
 export function signInSignal(state: PageState, provider: boolean, roots: Array<Document | ShadowRoot>): string {
   const parts: string[] = []
@@ -105,24 +157,29 @@ export function signInSignal(state: PageState, provider: boolean, roots: Array<D
   if (LOGIN_URL.test(location.pathname)) parts.push("path")
   if (provider) parts.push("provider")
   const cp = providerForPage(location.href)
-  if (!parts.length && cp && isChooserPage(cp, location.href) && isSignInPage(cp, location.href) && hasChooserTile(roots, shown)) parts.push("chooser")
-  if (!parts.length) {
+  const onChooser = !!cp && isChooserPage(cp, location.href) && isSignInPage(cp, location.href)
+  if (!parts.length && onChooser && hasChooserTile(roots, shown)) parts.push("chooser")
+  if (!state.kind() && !onChooser) {
     const deadline = performance.now() + 10
     for (const el of deepQueryAll("a, button, [role=button]", roots).slice(0, 800)) {
       if (performance.now() > deadline) break
       const text = controlText(el).trim()
-      if (ENTRY.test(text) && safeEntry(el)) {
+      if (safeEntry(el, false, text)) {
         parts.push("entry")
         break
       }
       // A visible Sign out: the background remembers the origin as signed in, so a later sign-in page there stays quiet.
-      if (SIGN_OUT.test(text) && shown(el)) {
+      if (!parts.length && SIGN_OUT.test(text) && shown(el)) {
         parts.push("signout")
         break
       }
     }
   }
-  return parts.length ? `${location.href}|${parts.join(",")}` : ""
+  if (!parts.length) return ""
+  const facts = pageFacts(state.kind(), state.targets())
+  if (facts.challenge) parts.push("challenge")
+  if (document.hidden || window !== window.top || facts.error || (!!state.kind() && state.kind() !== "login")) parts.push("uncertain")
+  return `${location.href}|${parts.join(",")}`
 }
 
 /**
@@ -143,18 +200,34 @@ export function signedInHint(state: PageState): boolean {
 export function authReport(state: PageState, fresh = false): AuthReport {
   state.rescan()
   const key = `${location.href}\n${state.form()}\n${state.kind() ?? ""}\n${document.hidden}`
-  const reuse = !fresh && last && last.key === key && Date.now() - last.at < REPORT_MS && (!last.entry || last.entry.isConnected && safeEntry(last.entry))
+  const reuse =
+    !fresh &&
+    last &&
+    last.key === key &&
+    Date.now() - last.at < REPORT_MS &&
+    !last.signals.challenge &&
+    !last.signals.uncertain &&
+    (last.signals.loginForm || !!last.entry || !!last.chooser || last.signals.signOut) &&
+    (!last.entry || (last.entry.isConnected && safeEntry(last.entry, last.signals.loginForm)))
   if (!reuse) last = { key, at: Date.now(), ...scan(state) }
   const { signals, entry, chooser, providers } = last!
   const result: AuthReport = { ...signals, ...(providers.length ? { providers } : {}) }
-  // A provider button or chooser counts too: the offer's pick needs an
-  // action, and takeSignInAction still finds nothing to do with one that has
-  // neither a login form nor a sign-in entry element.
-  if (signals.loginForm || entry || signals.entry) {
+  if (signals.loginForm || entry || chooser) {
     const id = newId()
     if (actions.size >= 8) actions.delete(actions.keys().next().value!)
-    actions.set(id, { ...(signals.loginForm ? {} : chooser ? { chooser } : { element: entry }), form: state.form(), url: location.href, at: Date.now() })
+    const target = signals.loginForm
+      ? { kind: "form" as const, form: state.form() }
+      : chooser
+        ? { kind: "chooser" as const, chooser }
+        : { kind: "entry" as const, element: entry! }
+    actions.set(id, { ...target, url: location.href, at: Date.now() })
     result.action = id
+  } else if (signals.entry) {
+    // A provider button alone has no password form or entry element for
+    // takeSignInAction: never store a dead handle in `actions`, and mark the
+    // report `providerOnly` so password-only offers and agent preflight stay quiet.
+    result.action = newId()
+    result.providerOnly = true
   }
   return result
 }
@@ -165,8 +238,8 @@ export function takeSignInAction(id: string, state: PageState, account?: string)
   actions.delete(id)
   if (!a || Date.now() - a.at > 5000 || a.url !== location.href || document.hidden || window !== window.top) return null
   state.rescan()
-  if (a.element) return a.element.isConnected && safeEntry(a.element) ? { kind: "entry", element: a.element } : null
-  if (a.chooser) {
+  if (a.kind === "entry") return a.element.isConnected && safeEntry(a.element, false) ? { kind: "entry", element: a.element } : null
+  if (a.kind === "chooser") {
     const p = providerForPage(location.href)
     if (p?.id !== a.chooser || !isChooserPage(p, location.href) || !isSignInPage(p, location.href)) return null
     const tile = account ? findAccountTile(account, true) : null

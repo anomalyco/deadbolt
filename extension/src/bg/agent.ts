@@ -691,10 +691,11 @@ function classifyCandidate(
   const hasForm = reportedLogin || auth?.loginForm === true || probe?.loginForm === true || probe?.mfa === true || probe?.code === true
   if ((auth?.signOut || probe?.signOut) && !hasForm) return "signed_in"
   if (!hasForm && !auth?.entry && auth && authState(auth) === "signed-in") return "signed_in"
+  const actionableEntry = Boolean(auth && !auth.providerOnly && auth.action && authState(auth) === "signed-out")
   const hasSignIn =
     !auth?.signOut &&
     !probe?.signOut &&
-    Boolean(hasForm || auth?.entry || (auth && authState(auth) === "signed-out"))
+    Boolean(hasForm || actionableEntry)
   if (hasSignIn) {
     if (!enabled) return "sign_in_off"
     return tabVisible && probe?.hidden !== true ? "ready" : "hidden"

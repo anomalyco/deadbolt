@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { authState, exactSignInOrigin, signInOn, type AuthSignals } from "../src/auth-state"
-import { authReport, takeSignInAction } from "../src/content/auth-state"
+import { authReport, signInSignal, takeSignInAction } from "../src/content/auth-state"
 import type { PageState } from "../src/content/inline"
 
 const blank: AuthSignals = { loginForm: false, loginRoute: false, entry: false, signOut: false, accountMenu: false, appShell: false, challenge: false, uncertain: false }
@@ -118,5 +118,197 @@ describe("auth state (suppression, not an authentication oracle)", () => {
     authReport(state, true)
     document.body.innerHTML = '<button>Sign out</button>'
     expect(authReport(state).signOut).toBe(true)
+  })
+
+  test("action-chooser email entries are clickable while sign-up, newsletter and provider-only pages never mint dead go actions", () => {
+    const before = location.href
+    try {
+      history.replaceState(null, "", "/login")
+      document.body.innerHTML = `
+        <main>
+          <h1>Log in to Acme</h1>
+          <button type="button">Continue with Google</button>
+          <button type="button" id="email-entry">Continue with email</button>
+          <button type="button">Continue with SAML SSO</button>
+          <button type="button">Log in with passkey</button>
+          <p>No account? <a href="/signup">Sign up</a></p>
+        </main>
+      `
+      const chooserFacts = authReport(state, true)
+      expect(chooserFacts.entry).toBe(true)
+      expect(chooserFacts.providerOnly).toBeUndefined()
+      expect(chooserFacts.providers).toEqual(["google"])
+      expect(authState(chooserFacts)).toBe("signed-out")
+      expect(takeSignInAction(chooserFacts.action!, state)).toEqual({
+        kind: "entry",
+        element: document.getElementById("email-entry")!,
+      })
+
+      for (const label of [
+        "Sign in with email",
+        "Log in with email",
+        "Continue with work email",
+        "Sign in with a password instead",
+      ]) {
+        document.body.innerHTML = `<main><button type="button" id="btn">${label}</button></main>`
+        const facts = authReport(state, true)
+        expect(facts.entry).toBe(true)
+        expect(facts.providerOnly).toBeUndefined()
+        expect(takeSignInAction(facts.action!, state)).toEqual({ kind: "entry", element: document.getElementById("btn")! })
+      }
+
+      // Unified "Log in or sign up" modal chooser accepts "Continue with email".
+      history.replaceState(null, "", "/")
+      document.body.innerHTML = '<div role="dialog"><h2>Log in or sign up</h2><button type="button" id="u">Continue with email</button></div>'
+      expect(takeSignInAction(authReport(state, true).action!, state)).toEqual({ kind: "entry", element: document.getElementById("u")! })
+
+      // Provider-only page marks providerOnly and never stores a dead takeSignInAction target.
+      history.replaceState(null, "", "/login")
+      document.body.innerHTML = "<main><button type='button'>Continue with Google</button><button type='button'>Log in with passkey</button></main>"
+      const ssoOnly = authReport(state, true)
+      expect(ssoOnly.entry).toBe(true)
+      expect(ssoOnly.providerOnly).toBe(true)
+      expect(takeSignInAction(ssoOnly.action!, state)).toBeNull()
+
+      // Non-email chooser buttons alone mint no action at all.
+      for (const nonEntry of [
+        "<button type='button'>Sign up with email</button>",
+        "<button type='button'>Continue with login code</button>",
+        "<button type='button'>Continue with SAML SSO</button>",
+        "<button type='button'>Log in with passkey</button>",
+        "<button type='button'>Continue</button>",
+        "<a href='/signup'>Continue with email</a>",
+      ]) {
+        document.body.innerHTML = `<main>${nonEntry}</main>`
+        const facts = authReport(state, true)
+        expect(facts.entry).toBe(false)
+        expect(facts.action).toBeUndefined()
+      }
+
+      // Sign-up routes, sign-up chooser headings, newsletter sections, and non-login forms with visible inputs reject "Continue with email".
+      history.replaceState(null, "", "/signup")
+      document.body.innerHTML = "<main><button type='button'>Continue with email</button></main>"
+      expect(authReport(state, true).entry).toBe(false)
+
+      history.replaceState(null, "", "/auth")
+      document.body.innerHTML = "<main><h1>Create your account</h1><button type='button'>Continue with email</button></main>"
+      expect(authReport(state, true).entry).toBe(false)
+
+      history.replaceState(null, "", "/")
+      document.body.innerHTML = "<section class='newsletter-card'><h2>Subscribe to our newsletter</h2><button type='button'>Continue with email</button></section>"
+      expect(authReport(state, true).entry).toBe(false)
+
+      document.body.innerHTML = "<form><input type='email' placeholder='Enter your email to subscribe'><button type='submit'>Continue with email</button></form>"
+      expect(authReport(state, true).entry).toBe(false)
+    } finally {
+      document.body.innerHTML = ""
+      history.replaceState(null, "", before)
+    }
+  })
+
+  test("self-linking <a href> entry links on 403/error pages are rejected while modal #login, query links and <button> triggers work", () => {
+    const before = location.href
+    try {
+      history.replaceState(null, "", "/signin")
+      for (const href of [
+        location.href,
+        "/signin",
+        "/signin/",
+        "/signin#",
+        "#",
+        "",
+      ]) {
+        document.body.innerHTML = `<header><a class="btn_sticky" href="${href}">Sign in</a></header><main><h1>403 Forbidden</h1></main>`
+        const facts = authReport(state, true)
+        expect(facts.entry).toBe(false)
+        expect(facts.action).toBeUndefined()
+        expect(authState(facts)).toBe("unknown")
+      }
+
+      // Off a login route, a self-linking navbar "Sign in" emits an empty signInSignal too.
+      history.replaceState(null, "", "/unsupported-browser")
+      document.body.innerHTML = '<header><a href="/unsupported-browser">Sign in</a></header>'
+      expect(signInSignal(state, false, [document])).toBe("")
+
+      // On /signin, a dead self-linking navbar link is skipped in favor of a real chooser button below it.
+      history.replaceState(null, "", "/signin")
+      document.body.innerHTML = '<nav><a href="/signin">Sign in</a></nav><main><button type="button" id="real-email">Continue with email</button></main>'
+      const skipped = authReport(state, true)
+      expect(takeSignInAction(skipped.action!, state)).toEqual({ kind: "entry", element: document.getElementById("real-email")! })
+
+      // Real modal hash links, query-advancing links, cross-path links, and SPA buttons still work.
+      for (const html of [
+        '<a id="go" href="#login">Sign in</a>',
+        '<a id="go" href="/signin#login">Sign in</a>',
+        '<a id="go" href="/signin?mode=email">Continue with email</a>',
+        '<button id="go" type="button">Sign in</button>',
+        '<div id="go" role="button">Continue with email</div>',
+      ]) {
+        document.body.innerHTML = html
+        const facts = authReport(state, true)
+        expect(facts.entry).toBe(true)
+        expect(takeSignInAction(facts.action!, state)).toEqual({ kind: "entry", element: document.getElementById("go")! })
+      }
+
+      history.replaceState(null, "", "/")
+      document.body.innerHTML = '<a id="go" href="/signin">Sign in</a>'
+      expect(takeSignInAction(authReport(state, true).action!, state)).toEqual({ kind: "entry", element: document.getElementById("go")! })
+    } finally {
+      document.body.innerHTML = ""
+      history.replaceState(null, "", before)
+    }
+  })
+
+  test("signInSignal and non-fresh authReport re-evaluate immediately when transient Turnstile or errors clear", () => {
+    const before = location.href
+    try {
+      history.replaceState(null, "", "/login")
+      document.body.innerHTML = `
+        <form>
+          <input id="e" type="email" autocomplete="username">
+          <input id="p" type="password" autocomplete="current-password">
+          <button type="submit">Log in</button>
+        </form>
+        <div id="turnstile" class="cf-turnstile"></div>
+      `
+      const field = (id: string, role: "email" | "password") => {
+        const el = document.getElementById(id) as HTMLInputElement
+        return { el, role, owner: { form: el.form, parent: el.parentNode } }
+      }
+      const loginState: PageState = {
+        ...state,
+        kind: () => "login",
+        targets: () => [field("e", "email"), field("p", "password")],
+      }
+
+      const duringSig = signInSignal(loginState, true, [document])
+      expect(duringSig).toEndWith("|login:1,path,provider,challenge")
+      // Non-fresh probe (as UniversalSignIn.checkTarget runs) while Turnstile is mounted:
+      const duringReport = authReport(loginState, false)
+      expect(duringReport.challenge).toBe(true)
+      expect(authState(duringReport)).toBe("unknown")
+
+      // Turnstile resolves < 2s later (within REPORT_MS): signal changes AND non-fresh authReport scans fresh!
+      document.getElementById("turnstile")!.remove()
+      const afterSig = signInSignal(loginState, true, [document])
+      expect(afterSig).toEndWith("|login:1,path,provider")
+      expect(afterSig).not.toBe(duringSig)
+      const afterReport = authReport(loginState, false)
+      expect(afterReport.challenge).toBe(false)
+      expect(authState(afterReport)).toBe("signed-out")
+
+      // SPA /login shell hydrating an email-entry button also changes signInSignal.
+      document.body.innerHTML = "<main></main>"
+      const emptyChooserSig = signInSignal(state, true, [document])
+      expect(emptyChooserSig).toEndWith("|path,provider")
+      expect(authState(authReport(state, false))).toBe("unknown")
+      document.body.innerHTML = "<main><button type='button'>Continue with email</button></main>"
+      const hydratedChooserSig = signInSignal(state, true, [document])
+      expect(hydratedChooserSig).toEndWith("|path,provider,entry")
+      expect(authState(authReport(state, false))).toBe("signed-out")
+    } finally {
+      document.body.innerHTML = ""
+      history.replaceState(null, "", before)
+    }
   })
 })

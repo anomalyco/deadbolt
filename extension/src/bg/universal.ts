@@ -394,8 +394,13 @@ export class UniversalSignIn {
       if (own.length > 50 || (!own.length && !provider && !framed?.accounts.length)) return
       const facts = await this.probe(target)
       if (!facts) return
-      // This page as it is got no offer: don't probe it again (see nothing).
-      const none = () => { if (shown) this.rememberNothing(shown); return undefined }
+      // This page as it is got no offer: don't probe it again (see nothing),
+      // unless a transient challenge or uncertainty blocked judgement.
+      const transient = facts.challenge || facts.uncertain
+      const none = () => {
+        if (shown && !transient) this.rememberNothing(shown)
+        return !fromFrame && facts.challenge ? "retry" : undefined
+      }
       if (facts.signOut) await this.remember(target.origin, { signedIn: Date.now() })
       const useFramed = !facts.loginForm && !!framed?.accounts.length && framedSignedOut(facts, framed)
       if (!useFramed && (authState(facts) !== "signed-out" || !facts.action)) return none()
@@ -405,9 +410,10 @@ export class UniversalSignIn {
       // When the top page has no login form of its own and a verified login frame is open, offer framed fill directly
       // rather than attempting top-page automatic sign-in against a missing top form.
       const frame = useFramed ? framed!.frame : undefined
+      const siteAccounts = facts.providerOnly ? own.filter((a) => !!a.signIn).map((a) => (a.hasPassword ? { ...a, hasPassword: false, hasTotp: false } : a)) : own
       const accounts = frame
         ? framed!.accounts.slice(0, 50)
-        : [...oneRowEach(own, target.origin), ...(await this.providerAccounts(providers, own, target.origin))].slice(0, 50)
+        : [...oneRowEach(siteAccounts, target.origin), ...(await this.providerAccounts(providers, own, target.origin))].slice(0, 50)
       if (!accounts.length) return none()
       if (this.open(target.tabId) || this.offered.get(target.tabId) === key) return
       if (!await this.enabled() || this.host.status.state !== "ready" || this.quiet(await this.memory(target.origin))) return
@@ -553,15 +559,18 @@ export class UniversalSignIn {
       const framed = !!facts && !facts.loginForm && framedSignedOut(facts, await this.autofill.loginFrameOf(target))
       // Unlocked meanwhile: what a locked look found says nothing of the open vault's offer, which the check waiting on this one makes.
       if (!facts || this.host.status.state !== "locked") return
+      const transient = facts.challenge || facts.uncertain
       if (!(facts.loginRoute || provider || framed)) {
-        this.lockedSkipped.delete(target.tabId)
-        if (this.lockedSkipped.size >= MAX_OFFERED) this.lockedSkipped.delete(this.lockedSkipped.keys().next().value!)
-        this.lockedSkipped.set(target.tabId, key)
-        if (shown) this.rememberNothing(shown)
+        if (!transient) {
+          this.lockedSkipped.delete(target.tabId)
+          if (this.lockedSkipped.size >= MAX_OFFERED) this.lockedSkipped.delete(this.lockedSkipped.keys().next().value!)
+          this.lockedSkipped.set(target.tabId, key)
+          if (shown) this.rememberNothing(shown)
+        }
         return
       }
       if (!framed && (!facts.action || authState(facts) !== "signed-out" || !(facts.loginForm || facts.providers?.length || provider))) {
-        if (shown) this.rememberNothing(shown)
+        if (shown && !transient) this.rememberNothing(shown)
         return
       }
       if (this.lockedSkipped.get(target.tabId) === key) this.lockedSkipped.delete(target.tabId)
@@ -637,9 +646,10 @@ export class UniversalSignIn {
       if (o.locked) o.providers = await this.allowedProviders(o.origin, facts.providers)
       // A locked offer on a page whose sign-in is framed (with no top login form) lists that frame's logins once unlocked.
       o.frame = useFramed ? framed!.frame : undefined
+      const siteAccounts = facts.providerOnly ? own.filter((a) => !!a.signIn).map((a) => (a.hasPassword ? { ...a, hasPassword: false, hasTotp: false } : a)) : own
       const accounts = o.frame
         ? framed!.accounts.slice(0, 50)
-        : [...oneRowEach(own, o.origin), ...(await this.providerAccounts(o.providers, own, o.origin, true))].slice(0, 50)
+        : [...oneRowEach(siteAccounts, o.origin), ...(await this.providerAccounts(o.providers, own, o.origin, true))].slice(0, 50)
       if (!accounts.length || o.cancelled || this.host.status.state !== "ready") return false
       o.accounts = accounts
       o.at = Date.now()
@@ -705,7 +715,7 @@ export class UniversalSignIn {
         return { ok: true }
       }
       try { reply = await this.providers.start(o, account, unlinked) } finally { this.offers.delete(token) }
-    } else if (unlinked) return { ok: false, message: "The page changed. Nothing was filled." }
+    } else if (unlinked || (facts.providerOnly && !(provider && account.signIn))) return { ok: false, message: "The page changed. Nothing was filled." }
     else reply = await this.autofill.startAutomatic(o, account, facts.action, provider, () => !!o.cancelled, { top: o, token })
     if (o.cancelled) {
       this.providers.stop(o.tabId)

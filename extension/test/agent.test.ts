@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { SIGNIN_SETTING, type AuthReport } from "../src/auth-state"
+import { authReport as probeDomAuth } from "../src/content/auth-state"
+import type { PageState } from "../src/content/inline"
 import { AgentLogins, mergeAgentFacts } from "../src/bg/agent"
 import { Autofill } from "../src/bg/autofill"
 import { approvals } from "../src/content/approvals"
@@ -204,6 +206,78 @@ describe("AgentLogins preflight and go", () => {
     expect(truncReport.truncated).toBe(true)
     expect(truncReport.candidates).toHaveLength(16)
     expect(truncReport.candidates[0]).toEqual({ tab: 18, document: "doc-18", state: "ready" })
+  })
+
+  test("preflight reports ready for email-entry choosers, but no_sign_in for provider-only choosers and self-linking 403 pages", async () => {
+    const emptyState: PageState = {
+      targets: () => [],
+      form: () => 0,
+      kind: () => null,
+      rescan: () => {},
+      formFields: () => [],
+      formsForm: () => 0,
+    }
+    const before = location.href
+    const domFor = (url: string, html: string): AuthReport => {
+      ;(window as unknown as { happyDOM: { setURL(u: string): void } }).happyDOM.setURL(url)
+      document.body.innerHTML = html
+      return probeDomAuth(emptyState, true)
+    }
+    let emailChooserAuth!: AuthReport
+    let providerOnlyAuth!: AuthReport
+    let selfLink403Auth!: AuthReport
+    try {
+      emailChooserAuth = domFor(
+        `${SITE}/login`,
+        "<main><button type='button'>Continue with Google</button><button type='button'>Continue with email</button></main>",
+      )
+      providerOnlyAuth = domFor(
+        `${SITE}/login`,
+        "<main><button type='button'>Continue with Google</button><button type='button'>Log in with passkey</button></main>",
+      )
+      selfLink403Auth = domFor(
+        `${SITE}/signin`,
+        `<header><a href="${SITE}/signin">Sign in</a></header><main><h1>403 Unsupported Browser</h1></main>`,
+      )
+    } finally {
+      document.body.innerHTML = ""
+      ;(window as unknown as { happyDOM: { setURL(u: string): void } }).happyDOM.setURL(before)
+    }
+
+    fake.tabs = {
+      1: { active: true, windowId: 7 },
+      2: { active: true, windowId: 8 },
+      3: { active: true, windowId: 9 },
+    }
+    fake.windows = { 7: { state: "normal" }, 8: { state: "normal" }, 9: { state: "normal" } }
+    fake.frames = {
+      "1:0": { url: `${SITE}/login`, documentId: "doc-email-chooser", parentFrameId: -1 },
+      "2:0": { url: `${SITE}/login`, documentId: "doc-provider-only", parentFrameId: -1 },
+      "3:0": { url: `${SITE}/signin`, documentId: "doc-403", parentFrameId: -1 },
+    }
+    fake.answer = (message, documentId) => {
+      if (message.type === "db:auth-probe") {
+        if (documentId === "doc-email-chooser") return emailChooserAuth
+        if (documentId === "doc-provider-only") return providerOnlyAuth
+        return selfLink403Auth
+      }
+      if (message.type === "db:probe") return { ...NO_FACTS, loginish: true }
+      return true
+    }
+
+    const agent = new AgentLogins(host.host, autofill)
+    await agent.handle({ step: "preflight", request: "req-chooser-403", origin: SITE, conn: 55 })
+    expect(reportsOf(host, "req-chooser-403")).toEqual([
+      {
+        kind: "candidates",
+        conn: 55,
+        candidates: [
+          { tab: 1, document: "doc-email-chooser", state: "ready" },
+          { tab: 2, document: "doc-provider-only", state: "no_sign_in" },
+          { tab: 3, document: "doc-403", state: "no_sign_in" },
+        ],
+      },
+    ])
   })
 
   test("go submits the approved login and resolves to signed_in via confirmed signOut or two likely polls", async () => {
