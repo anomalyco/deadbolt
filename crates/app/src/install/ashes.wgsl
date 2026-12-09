@@ -133,11 +133,11 @@ fn fs(in: Varyings) -> @location(0) vec4<f32> {
     // Under Reduce Motion the drift holds still; the age stays settled.
     let t = select(age, 0.0, reduced);
 
-    // Deadbolt's ink: warm bone and steel, ember red from the site's print.
+    // Deadbolt's ink: warm bone and steel, and Deadbolt red (#ff2a2a) from the site's print.
     let bone = to_linear(select(vec3<f32>(0.105, 0.095, 0.082), vec3<f32>(0.910, 0.894, 0.863), dark));
     let steel = to_linear(select(vec3<f32>(0.290, 0.270, 0.240), vec3<f32>(0.640, 0.618, 0.580), dark));
-    let ember = to_linear(select(vec3<f32>(0.690, 0.145, 0.080), vec3<f32>(1.000, 0.250, 0.135), dark));
-    let hot = to_linear(select(vec3<f32>(0.880, 0.360, 0.120), vec3<f32>(1.000, 0.720, 0.400), dark));
+    let ember = to_linear(select(vec3<f32>(0.820, 0.100, 0.100), vec3<f32>(1.000, 0.165, 0.165), dark));
+    let hot = to_linear(select(vec3<f32>(0.940, 0.135, 0.135), vec3<f32>(1.000, 0.210, 0.195), dark));
     let ash = to_linear(select(vec3<f32>(0.360, 0.335, 0.300), vec3<f32>(0.555, 0.525, 0.480), dark));
     let light_k = select(0.55, 1.0, dark);
 
@@ -172,14 +172,14 @@ fn fs(in: Varyings) -> @location(0) vec4<f32> {
     var colour = vec3<f32>(0.0);
     var alpha = 0.0;
 
-    // Additive ember rim first, so it reads as light rather than paint.
+    // Additive red rim first, so it reads as light rather than paint.
     let rim_c = exp(-abs(dc) * 0.55) * heat_c;
     let rim_b = exp(-abs(db) * 0.55) * heat_b;
-    colour += ember * (rim_c * 0.60 + rim_b * 0.50) * light_k;
+    colour += ember * (rim_c * 0.72 + rim_b * 0.62) * light_k;
 
-    // The rising prompt: ember-hot at first, cold bone at rest.
-    let fill_c = mix(bone, hot, heat_c * 0.88);
-    let fill_b = mix(bone, hot, heat_b * 0.88);
+    // The rising prompt: Deadbolt red at first, cold bone at rest.
+    let fill_c = mix(bone, hot, heat_c * 0.94);
+    let fill_b = mix(bone, hot, heat_b * 0.94);
     colour += fill_c * a_c * (1.0 - alpha);
     alpha += a_c * (1.0 - alpha);
     colour += fill_b * a_b * (1.0 - alpha);

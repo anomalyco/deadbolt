@@ -66,13 +66,11 @@ fn action(k: &Kit, label: &str, busy: bool, press: fn(&mut Installer)) -> El {
         .key("action")
 }
 
-/// The installed page's way back to the vault, with the key that also takes it.
+/// The installed page's way back to the vault.
 fn back_to_vault(k: &Kit) -> El {
     Button::new("Back to Vault")
         .variant(ButtonVariant::Contrast)
         .control_size(ControlSize::Large)
-        .shortcut("↵")
-        .show_shortcut()
         .on_press(App::close_installer)
         .build(k)
         .key("back-to-vault")
