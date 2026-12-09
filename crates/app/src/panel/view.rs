@@ -27,7 +27,10 @@ pub(super) const FOOTER_H: f32 = 42.0;
 /// The list beside the item.
 const LIST_W: f32 = 248.0;
 /// Intrinsic width of an agent `Ask` confirmation card inside the launcher window.
-const ASK_W: f32 = 468.0;
+pub(super) const ASK_W: f32 = 468.0;
+/// Maximum scrollable body height on an `Ask` card so header + body + footer
+/// always fit inside `SIZE.1 - 2 * MARGIN` (`400pt`).
+const ASK_BODY_MAX_H: f32 = super::SIZE.1 - MARGIN * 2.0 - 114.0;
 
 pub fn panel(s: &App, cx: &mut Cx<App>) -> El {
     if s.reduced_motion {
@@ -35,10 +38,12 @@ pub fn panel(s: &App, cx: &mut Cx<App>) -> El {
     }
     let k = rune_theme_opencode::kit(cx.system_dark());
     let is_ask = s.shown_ask().is_some();
-    let mut window = col().key("panel").w_full().h_full().padding(MARGIN);
-    if is_ask {
-        window = window.items_center();
-    }
+    let mut window = col().key("panel").w_full().padding(MARGIN);
+    window = if is_ask {
+        window.items_center()
+    } else {
+        window.h(super::SIZE.1)
+    };
     let showing = matches!(
         s.panel_phase(),
         Some(Phase::Open | Phase::Copied { .. }) | None
@@ -179,7 +184,16 @@ fn card(s: &App, k: &Kit) -> El {
     } else {
         shell.h_full()
     };
-    let mut body_wrap = col().key("body").w_full().child(body.transition(replace()));
+    let body_el = if ask_mode {
+        crate::view::scroll_col("ask-body-scroll")
+            .w_full()
+            .max_h(ASK_BODY_MAX_H)
+            .child(body)
+            .transition(replace())
+    } else {
+        body.transition(replace())
+    };
+    let mut body_wrap = col().key("body").w_full().child(body_el);
     if !ask_mode {
         body_wrap = body_wrap.grow(1.0).min_h(0.0);
     }

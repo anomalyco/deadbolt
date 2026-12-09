@@ -17,6 +17,10 @@ use crate::view::{keycap, passphrase_field, scroll_col, tnum, unlock_error};
 
 const INSET: f32 = 18.0;
 const LABEL_W: f32 = 84.0;
+const CLAIM_INSET: f32 = 10.0;
+const CLAIM_RAIL_W: f32 = 2.0;
+const CLAIM_RAIL_GAP: f32 = 10.0;
+const CLAIM_LABEL_W: f32 = LABEL_W - (CLAIM_INSET + CLAIM_RAIL_W + CLAIM_RAIL_GAP);
 const LABEL_GAP: f32 = 12.0;
 
 fn headline_style(dark: bool) -> TextStyle {
@@ -83,20 +87,11 @@ pub(in crate::panel) fn card(s: &App, k: &Kit) -> Option<(El, El)> {
                 .color(k.c.text_muted)
                 .truncate_fade(),
         )
-    } else if kind == AskKind::BrowserConnect
-        && !ask.caller.is_empty()
-        && title_str.contains(ask.caller.as_str())
-    {
-        row().key("caller-line").child(
-            text("Browser extension on this Mac")
-                .font(k.ty.text_xsmall)
-                .color(k.c.text_muted)
-                .truncate_fade(),
-        )
     } else {
-        row()
+        let (caller_base, caller_unverified) = ask.caller_parts();
+        let mut line = row()
             .key("caller-line")
-            .gap(4.0)
+            .gap(5.0)
             .center_y()
             .child(
                 text("Requested by")
@@ -104,12 +99,18 @@ pub(in crate::panel) fn card(s: &App, k: &Kit) -> Option<(El, El)> {
                     .color(k.c.text_muted),
             )
             .child(
-                text(ask.caller.clone())
+                text(caller_base.to_owned())
                     .key("caller")
                     .font(k.ty.text_xsmall_medium)
                     .color(k.c.text_base)
+                    .shrink()
+                    .min_w(0.0)
                     .truncate_fade(),
-            )
+            );
+        if caller_unverified {
+            line = line.child(quiet_chip(k, "unverified".into(), true));
+        }
+        line
     };
 
     let mut head = row()
@@ -133,7 +134,7 @@ pub(in crate::panel) fn card(s: &App, k: &Kit) -> Option<(El, El)> {
                         .key("title")
                         .font(headline_style(k.dark))
                         .color(k.c.text_strong)
-                        .truncate_fade(),
+                        .wrap(),
                 )
                 .child(subtitle),
         );
@@ -160,17 +161,17 @@ fn hairline(k: &Kit, key: &str) -> El {
 
 /// Clean flat fact row on the shared `LABEL_W` spine (no outer box border).
 fn fact_row(k: &Kit, key: &str, label: &str, value: El) -> El {
-    fact_row_aligned(k, key, label, value, false)
+    fact_row_w(k, key, label, LABEL_W, value, false)
 }
 
-fn fact_row_aligned(k: &Kit, key: &str, label: &str, value: El, top: bool) -> El {
+fn fact_row_w(k: &Kit, key: &str, label: &str, label_w: f32, value: El, top: bool) -> El {
     let name = text(label.to_owned())
         .key("name")
         .font(k.ty.text_xsmall)
         .color(k.c.text_muted)
-        .w(LABEL_W)
+        .w(label_w)
         .truncate();
-    let r = row().key(key).w_full().min_h(20.0).gap(LABEL_GAP);
+    let r = row().key(key).w_full().min_h(19.0).gap(LABEL_GAP);
     let r = if top {
         r.items_start().child(name.pt(1.0))
     } else {
@@ -193,15 +194,25 @@ fn confirm_facts(k: &Kit, ask: &Ask) -> Vec<El> {
         ));
     }
     if ask.needs_origin_row() {
-        facts.push(fact_row(
-            k,
-            "fact-Origin",
-            "Origin",
-            text(ask.destination.clone())
-                .font(k.ty.mono)
-                .color(k.c.text_strong)
-                .truncate_fade(),
-        ));
+        let insecure = ask.is_insecure_http();
+        let origin_text = text(ask.display_origin())
+            .font(k.ty.mono)
+            .color(if insecure {
+                k.c.warning.fg
+            } else {
+                k.c.text_strong
+            })
+            .wrap();
+        let val = if insecure {
+            col()
+                .gap(4.0)
+                .items_start()
+                .child(origin_text)
+                .child(warning_chip(k, "HTTP · not encrypted"))
+        } else {
+            origin_text
+        };
+        facts.push(fact_row_w(k, "fact-Origin", "Origin", LABEL_W, val, true));
     }
     facts
 }
@@ -287,7 +298,7 @@ fn broker_body(s: &App, k: &Kit, ask: &Ask) -> El {
     }
 
     if let Some(claims) = caller_claims(k, ask) {
-        body = body.child(hairline(k, "rule-claims")).child(claims);
+        body = body.child(claims);
     }
 
     if let Some(err) = &ask.error {
@@ -322,7 +333,7 @@ fn locked_body(s: &App, k: &Kit, ask: &Ask) -> El {
             body = body.child(col().key("what").w_full().gap(6.0).children(scope));
         }
         if let Some(claims) = caller_claims(k, ask) {
-            body = body.child(hairline(k, "rule-claims")).child(claims);
+            body = body.child(claims);
         }
     }
 
@@ -330,6 +341,14 @@ fn locked_body(s: &App, k: &Kit, ask: &Ask) -> El {
         body = body
             .child(hairline(k, "rule-unlock"))
             .child(passphrase_field(s, k));
+        if !s.window_focused {
+            body = body.child(
+                text("Click card to enter passphrase")
+                    .key("unfocused-unlock-hint")
+                    .font(k.ty.small)
+                    .color(k.c.text_faint),
+            );
+        }
     }
     body.children(unlock_error(s, k))
 }
@@ -465,10 +484,11 @@ fn scope_lines(k: &Kit, ask: &Ask, waiting: bool) -> Vec<El> {
                         )
                         .child(quiet_chip(k, item.field.clone(), false))
                 }));
-            rows.push(fact_row_aligned(
+            rows.push(fact_row_w(
                 k,
                 "fact-Credentials",
                 "Credentials",
+                LABEL_W,
                 col().child(list),
                 true,
             ));
@@ -493,18 +513,15 @@ fn scope_lines(k: &Kit, ask: &Ask, waiting: bool) -> Vec<El> {
     }
 
     if !ask.destination.is_empty() {
-        let mut dest_val = row().gap(8.0).center_y().child(
+        rows.push(fact_row(
+            k,
+            "fact-Destination",
+            "Destination",
             text(ask.destination.clone())
                 .font(k.ty.mono)
                 .color(k.c.text_strong)
-                .shrink()
-                .min_w(0.0)
                 .truncate_fade(),
-        );
-        if !ask.remote && !ask.carried.is_empty() {
-            dest_val = dest_val.child(quiet_chip(k, ask.carried.clone(), false));
-        }
-        rows.push(fact_row(k, "fact-Destination", "Destination", dest_val));
+        ));
     }
 
     let active_vault = ask.active_vault();
@@ -529,8 +546,8 @@ fn scope_lines(k: &Kit, ask: &Ask, waiting: bool) -> Vec<El> {
 }
 
 /// Unverified caller-supplied claims on a secret broker request (`Caller` on
-/// remote envelopes, `Command`, and `Purpose`), rendered on the shared spine
-/// without nested borders.
+/// remote envelopes, `Carried` on local asks, `Command`, and `Purpose`),
+/// set inside a single-layer tinted rail block aligned to the `LABEL_W` spine.
 fn caller_claims(k: &Kit, ask: &Ask) -> Option<El> {
     let mut rows = Vec::new();
     if ask.remote && (!ask.caller.is_empty() || !ask.carried.is_empty()) {
@@ -549,24 +566,46 @@ fn caller_claims(k: &Kit, ask: &Ask) -> Option<El> {
         if !ask.carried.is_empty() {
             caller_val = caller_val.child(quiet_chip(k, ask.carried.clone(), false));
         }
-        rows.push(fact_row(k, "fact-Caller", "Caller", caller_val));
+        rows.push(fact_row_w(
+            k,
+            "fact-Caller",
+            "Caller",
+            CLAIM_LABEL_W,
+            caller_val,
+            false,
+        ));
+    } else if !ask.remote && !ask.carried.is_empty() {
+        rows.push(fact_row_w(
+            k,
+            "fact-Carried",
+            "Carried",
+            CLAIM_LABEL_W,
+            text(ask.carried.clone())
+                .font(k.ty.text_small)
+                .color(k.c.text_base)
+                .truncate_fade(),
+            false,
+        ));
     }
     if !ask.command.is_empty() {
-        rows.push(fact_row(
+        rows.push(fact_row_w(
             k,
             "fact-Command",
             "Command",
+            CLAIM_LABEL_W,
             text(ask.command.clone())
                 .font(k.ty.mono)
                 .color(k.c.text_base)
                 .truncate_fade(),
+            false,
         ));
     }
     if !ask.purpose.is_empty() {
-        rows.push(fact_row_aligned(
+        rows.push(fact_row_w(
             k,
             "fact-Purpose",
             "Purpose",
+            CLAIM_LABEL_W,
             text(format!("“{}”", ask.purpose))
                 .font(k.ty.text_small)
                 .color(k.c.text_muted)
@@ -577,19 +616,54 @@ fn caller_claims(k: &Kit, ask: &Ask) -> Option<El> {
     if rows.is_empty() {
         return None;
     }
+    let rail = if k.dark {
+        k.light(0.22)
+    } else {
+        k.dark_a(0.18)
+    };
+    let tint = k.c.text_base.alpha(if k.dark { 0.035 } else { 0.026 });
     Some(
-        col()
+        row()
             .key("caller-supplied")
             .w_full()
-            .gap(5.0)
+            .px(CLAIM_INSET)
+            .py(6.5)
+            .gap(CLAIM_RAIL_GAP)
+            .radius(8.0)
+            .continuous_corners()
+            .fill(tint)
+            .items_stretch()
+            .child(el().w(CLAIM_RAIL_W).radius(1.0).fill(rail))
             .child(
-                text("Caller-supplied · not verified")
-                    .key("caller-supplied-label")
-                    .font(SECTION_EYEBROW)
-                    .color(k.c.text_faint),
-            )
-            .children(rows),
+                col()
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0)
+                    .gap(3.5)
+                    .child(
+                        text("Caller-supplied · not verified")
+                            .key("caller-supplied-label")
+                            .font(SECTION_EYEBROW)
+                            .color(k.c.text_faint),
+                    )
+                    .children(rows),
+            ),
     )
+}
+
+fn warning_chip(k: &Kit, label: &str) -> El {
+    row()
+        .h(18.0)
+        .px(6.0)
+        .center_y()
+        .radius(4.5)
+        .continuous_corners()
+        .fill(k.c.warning.bg)
+        .child(
+            text(label.to_owned())
+                .font(k.ty.small)
+                .color(k.c.warning.fg),
+        )
 }
 
 fn quiet_chip(k: &Kit, label: String, faint: bool) -> El {
@@ -669,6 +743,7 @@ fn timer_meter(k: &Kit, ask: &Ask) -> El {
 pub(in crate::panel) fn footer(s: &App, k: &Kit, ask: &Ask) -> El {
     let waiting = s.screen == Screen::Locked;
     let verifying = ask.deciding.is_some();
+    let inert = s.panel_inert();
     let does = if waiting {
         if s.busy_unlocking() {
             "Unlocking…"
@@ -678,7 +753,7 @@ pub(in crate::panel) fn footer(s: &App, k: &Kit, ask: &Ask) -> El {
             "Unlock"
         }
     } else if verifying {
-        "Verifying Touch ID…"
+        "Touch ID…"
     } else if let Some(confirm) = &ask.confirm {
         confirm.allow.as_str()
     } else {
@@ -688,21 +763,31 @@ pub(in crate::panel) fn footer(s: &App, k: &Kit, ask: &Ask) -> El {
     let deny = Button::new("Deny")
         .variant(ButtonVariant::GhostMuted)
         .control_size(ControlSize::Large)
-        .disabled(verifying)
+        .disabled(inert || verifying)
         .shortcut("esc")
         .on_press_tx(|s: &mut App, tx| s.decide_ask(AskDecision::Deny, tx))
         .build(k)
         .key("h-deny")
         .focusable(false);
 
-    let primary_disabled = (waiting && s.busy_unlocking()) || verifying;
+    let primary_disabled = inert || (waiting && s.busy_unlocking()) || verifying;
     let primary = Button::new(does)
         .variant(ButtonVariant::Contrast)
         .control_size(ControlSize::Large)
         .disabled(primary_disabled)
         .shortcut("enter")
         .on_press_tx(move |s: &mut App, tx| {
+            if s.panel_inert() {
+                return;
+            }
             if s.screen == Screen::Locked {
+                if !s.window_focused {
+                    s.window_focused = true;
+                    s.passphrase.focused = true;
+                    if let Some(windows) = &s.windows {
+                        windows.focus_panel();
+                    }
+                }
                 s.submit_unlock();
             } else {
                 s.decide_ask(AskDecision::AllowOnce, tx);
@@ -730,13 +815,8 @@ pub(in crate::panel) fn footer(s: &App, k: &Kit, ask: &Ask) -> El {
                 .color(timer_ink),
         );
 
-    if !waiting && ask.candidates.len() > 1 {
-        lead = lead.child(keycap::keys(k, &["↑", "↓"])).child(
-            text("select")
-                .key("h-pick")
-                .font(k.ty.small)
-                .color(k.c.text_faint),
-        );
+    if !waiting && !verifying && ask.candidates.len() > 1 {
+        lead = lead.child(keycap::keys(k, &["↑", "↓"]));
     }
 
     let tray_fill = k.c.text_base.alpha(if k.dark { 0.02 } else { 0.022 });
@@ -763,7 +843,7 @@ pub(in crate::panel) fn footer(s: &App, k: &Kit, ask: &Ask) -> El {
         let allow_session = Button::new("Allow 15 min")
             .variant(ButtonVariant::Neutral)
             .control_size(ControlSize::Large)
-            .disabled(verifying)
+            .disabled(inert || verifying)
             .shortcut(session_shortcut)
             .on_press_tx(|s: &mut App, tx| s.decide_ask(AskDecision::AllowSession, tx))
             .build(k)

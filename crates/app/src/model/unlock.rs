@@ -54,9 +54,16 @@ impl App {
                     self.quick_unlock_reset(),
                     self.unlock_method(),
                 );
-                self.passphrase.focused = true;
                 if self.panel.is_some() && !self.window_focused && self.shown_ask().is_none() {
                     self.dismiss(tx);
+                } else {
+                    if self.panel.is_some()
+                        && self.shown_ask().is_some()
+                        && let Some(windows) = &self.windows
+                    {
+                        windows.focus_panel();
+                    }
+                    self.passphrase.focused = self.panel.is_none() || self.window_focused;
                 }
             }
         }

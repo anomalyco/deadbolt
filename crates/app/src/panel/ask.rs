@@ -26,6 +26,10 @@ pub(super) use view::{card, footer};
 
 const MAX_SHOWN_CANDIDATES: usize = 5;
 const MAX_PROMPT_SPECS: usize = deadbolt_core::approve::MAX_SPECS;
+/// Settle delay (seconds) before Allow actions arm after a new prompt arrives,
+/// the vault unlocks under a pending prompt, or an unfocused floating card
+/// regains focus — defeating timed pop-ups and card swaps under the cursor.
+pub const ARM_DELAY: f64 = 0.4;
 
 /// Which family of approval card is being shown, driving its glyph, verified
 /// fact deduplication, and lease availability.
@@ -82,6 +86,8 @@ pub struct Ask {
     pub left: u32,
     /// When it lapses on Rune's clock.
     until: Option<f64>,
+    /// Earliest `App::clock` timestamp at which Allow actions are accepted.
+    armed_at: Option<f64>,
 }
 
 impl Ask {
@@ -134,7 +140,28 @@ impl Ask {
             total: left,
             left,
             until: Some(now + f64::from(left)),
+            armed_at: Some(now + ARM_DELAY),
         }
+    }
+
+    pub(super) fn allow_armed(&self, now: f64) -> bool {
+        self.armed_at.is_none_or(|t| now >= t)
+    }
+
+    /// Splits a daemon-appended `" · unverified"` suffix off `self.caller` so
+    /// the UI can pin an explicit non-truncating `unverified` chip beside it.
+    pub(super) fn caller_parts(&self) -> (&str, bool) {
+        match self.caller.strip_suffix(" · unverified") {
+            Some(base) => (base.trim(), true),
+            None => (self.caller.as_str(), false),
+        }
+    }
+
+    /// True when `self.destination` is a plain `http://` URL rather than TLS.
+    pub(super) fn is_insecure_http(&self) -> bool {
+        url::Url::parse(&self.destination)
+            .ok()
+            .is_some_and(|u| u.scheme() == "http")
     }
 
     pub(super) fn kind(&self) -> AskKind {
@@ -194,7 +221,8 @@ impl Ask {
 
     /// Whether `self.destination` carries extra origin security facts not
     /// already shown verbatim in the headline (e.g. plain `http://`, an
-    /// explicit non-default `:port`, or a truncated long hostname).
+    /// explicit non-default `:port`, userinfo/query/fragment, IDN punycode, or
+    /// a truncated long hostname).
     pub(super) fn needs_origin_row(&self) -> bool {
         match self.kind() {
             AskKind::BrowserConnect => {
@@ -209,14 +237,21 @@ impl Ask {
                 };
                 if parsed.scheme() != "https"
                     || parsed.port().is_some()
+                    || !parsed.username().is_empty()
+                    || parsed.password().is_some()
                     || !matches!(parsed.path(), "" | "/")
                     || parsed.query().is_some()
+                    || parsed.fragment().is_some()
+                    || !self.destination.is_ascii()
                 {
                     return true;
                 }
                 let Some(host) = parsed.host_str() else {
                     return true;
                 };
+                if host.contains("xn--") {
+                    return true;
+                }
                 !self
                     .confirm
                     .as_ref()
@@ -225,6 +260,48 @@ impl Ask {
             AskKind::Confirm => !self.destination.is_empty() && self.destination != "this computer",
             AskKind::Broker => !self.destination.is_empty(),
         }
+    }
+
+    /// Formats `self.destination` for the `Origin` row so `scheme://`, ASCII
+    /// punycode host, registrable `eTLD+1` tail, and `:port` are always visible
+    /// (head-eliding only excessive left subdomains rather than the right end).
+    pub(super) fn display_origin(&self) -> String {
+        const MAX_HOST_CHARS: usize = 42;
+        let Ok(parsed) = url::Url::parse(&self.destination) else {
+            return self.destination.clone();
+        };
+        let Some(host) = parsed.host_str() else {
+            return self.destination.clone();
+        };
+        let host_part = if host.chars().count() > MAX_HOST_CHARS {
+            let count = host.chars().count();
+            let tail: String = host.chars().skip(count - MAX_HOST_CHARS).collect();
+            format!("…{tail}")
+        } else {
+            host.to_owned()
+        };
+        let userinfo = if !parsed.username().is_empty() || parsed.password().is_some() {
+            match parsed.password() {
+                Some(_) => format!("{}:•••@", parsed.username()),
+                None => format!("{}@", parsed.username()),
+            }
+        } else {
+            String::new()
+        };
+        let port = parsed.port().map(|p| format!(":{p}")).unwrap_or_default();
+        let path = match parsed.path() {
+            "" | "/" if parsed.query().is_none() && parsed.fragment().is_none() => "",
+            p => p,
+        };
+        let query = parsed.query().map(|q| format!("?{q}")).unwrap_or_default();
+        let fragment = parsed
+            .fragment()
+            .map(|f| format!("#{f}"))
+            .unwrap_or_default();
+        format!(
+            "{}://{userinfo}{host_part}{port}{path}{query}{fragment}",
+            parsed.scheme()
+        )
     }
 
     pub(super) fn active_candidate(&self) -> Option<&AskCandidate> {
@@ -294,6 +371,7 @@ impl Ask {
             total: 60,
             left: 58,
             until: None,
+            armed_at: None,
         }
     }
 
@@ -327,6 +405,7 @@ impl Ask {
             total: 60,
             left: 22,
             until: None,
+            armed_at: None,
         }
     }
 
@@ -360,6 +439,7 @@ impl Ask {
             total: 60,
             left: 58,
             until: None,
+            armed_at: None,
         }
     }
 
@@ -389,6 +469,7 @@ impl Ask {
             total: 90,
             left: 72,
             until: None,
+            armed_at: None,
         }
     }
 
@@ -428,6 +509,7 @@ impl Ask {
             total: 90,
             left: 84,
             until: None,
+            armed_at: None,
         }
     }
 }
@@ -449,6 +531,26 @@ impl App {
         self.ask.as_ref().filter(|_| shows)
     }
 
+    /// Arms the `ARM_DELAY` clickjacking settle window on any active `Ask`.
+    pub(crate) fn arm_ask(&mut self, tx: &mut Tx) {
+        if let Some(ask) = &mut self.ask {
+            ask.armed_at = Some(self.clock + ARM_DELAY);
+            tx.wake_after(Duration::from_secs_f64(ARM_DELAY + 1e-3));
+        }
+    }
+
+    fn focus_unfocused_ask(&mut self, tx: &mut Tx) {
+        self.window_focused = true;
+        if self.screen == Screen::Locked {
+            self.passphrase.focused = true;
+        }
+        if let Some(windows) = &self.windows {
+            windows.focus_panel();
+        }
+        self.arm_ask(tx);
+        tx.instant();
+    }
+
     /// Opens or updates the Quick Panel for an incoming live `Ask` prompt.
     pub fn summon_ask(&mut self, prompt: AskPrompt, tx: &mut Tx) {
         if self.closed_ask_id.as_deref() == Some(prompt.id.as_str()) {
@@ -463,27 +565,32 @@ impl App {
             let prev_selected = current.selected;
             let prev_deciding = current.deciding;
             let prev_error = current.error.take();
+            let prev_armed = current.armed_at;
             *current = Ask::from_prompt(prompt, self.clock);
             current.until = until;
             current.total = total;
             current.left = left;
             current.deciding = prev_deciding;
             current.error = prev_error;
+            current.armed_at = prev_armed;
             if !current.candidates.is_empty() {
                 current.selected = prev_selected.min(current.candidates.len() - 1);
             }
             if self.panel_phase() != Some(Phase::Open) {
                 self.summon(tx);
+                self.arm_ask(tx);
                 if let Some(windows) = &self.windows {
                     windows.present_panel();
                 }
             } else {
+                tx.resize_window_instant((super::window::ASK_WINDOW_W, super::SIZE.1));
                 tx.instant();
             }
             return;
         }
         self.cancel_pending_ask();
         self.ask = Some(Ask::from_prompt(prompt, self.clock));
+        tx.wake_after(Duration::from_secs_f64(ARM_DELAY + 1e-3));
         self.summon(tx);
         if let Some(windows) = &self.windows {
             windows.present_panel();
@@ -536,10 +643,23 @@ impl App {
     }
 
     pub(super) fn decide_ask(&mut self, decision: AskDecision, tx: &mut Tx) {
-        if self.ask_verifying() {
+        if self.panel_inert() || self.ask_verifying() {
             return;
         }
         let is_allow = matches!(decision, AskDecision::AllowOnce | AskDecision::AllowSession);
+        if is_allow {
+            if !self.window_focused {
+                self.focus_unfocused_ask(tx);
+                return;
+            }
+            if self
+                .ask
+                .as_ref()
+                .is_some_and(|a| !a.allow_armed(self.clock))
+            {
+                return;
+            }
+        }
         let chosen = if is_allow {
             self.ask
                 .as_ref()
@@ -619,6 +739,10 @@ impl App {
                 } else if let Some(ask) = &mut self.ask {
                     ask.deciding = None;
                     ask.error = Some(sanitize_untrusted_text(&failure.message, 140));
+                    self.window_focused = true;
+                    if let Some(windows) = &self.windows {
+                        windows.focus_panel();
+                    }
                     tx.instant();
                 }
             }
@@ -674,9 +798,11 @@ impl App {
                     tx.instant();
                 }
             }
-            // A card that brokers nothing has no lease to give.
-            Key::Enter if session_mod && self.ask.as_ref().is_some_and(|a| a.confirm.is_none()) => {
-                self.decide_ask(AskDecision::AllowSession, tx)
+            // A card that brokers nothing has no lease to give; ⌘⏎ / ⌃⏎ is a no-op there.
+            Key::Enter if session_mod => {
+                if self.ask.as_ref().is_some_and(|a| a.confirm.is_none()) {
+                    self.decide_ask(AskDecision::AllowSession, tx);
+                }
             }
             Key::Enter => self.decide_ask(AskDecision::AllowOnce, tx),
             _ => {}
@@ -704,8 +830,17 @@ impl App {
             self.decide_ask(AskDecision::Cancel, tx);
             return true;
         }
+        let mut changed = false;
+        if let Some(armed_at) = ask.armed_at {
+            if now >= armed_at {
+                ask.armed_at = None;
+                changed = true;
+            } else {
+                tx.wake_after(Duration::from_secs_f64((armed_at - now) + 1e-3));
+            }
+        }
         let left = remaining.ceil() as u32;
-        let changed = left != ask.left;
+        changed |= left != ask.left;
         ask.left = left;
         tx.wake_after(Duration::from_secs_f64(
             remaining - (remaining.ceil() - 1.0) + 1e-3,
@@ -748,9 +883,44 @@ mod tests {
 
     #[test]
     fn browser_connect_omits_this_computer_placeholder_destination() {
-        let ask = Ask::fixture_browser_enroll();
+        let mut ask = Ask::fixture_browser_enroll();
         assert_eq!(ask.kind(), AskKind::BrowserConnect);
         assert!(!ask.needs_origin_row());
         assert_eq!(ask.browser_login_label(), None);
+        assert_eq!(ask.caller_parts(), ("Brave Browser", false));
+
+        ask.caller = "python3 · unverified".into();
+        assert_eq!(ask.caller_parts(), ("python3", true));
+    }
+
+    #[test]
+    fn origin_helpers_preserve_registrable_domain_punycode_and_flag_http_userinfo_fragment() {
+        let mut ask = Ask::fixture_browser_fill();
+        ask.destination = "http://example.com".into();
+        assert!(ask.is_insecure_http());
+        assert!(ask.needs_origin_row());
+
+        // Userinfo and fragment always surface the Origin row.
+        ask.destination = "https://admin@example.com".into();
+        assert!(!ask.is_insecure_http());
+        assert!(ask.needs_origin_row());
+        ask.destination = "https://example.com#frag".into();
+        assert!(ask.needs_origin_row());
+
+        // IDN homographs normalize to ASCII punycode and force the Origin row.
+        ask.destination = "https://аpple.com".into();
+        if let Some(c) = &mut ask.confirm {
+            c.title = "Sign in to xn--pple-43d.com".into();
+        }
+        assert!(ask.needs_origin_row());
+        assert_eq!(ask.display_origin(), "https://xn--pple-43d.com");
+
+        // Long attacker-controlled left subdomains head-elide so scheme, eTLD+1, and port stay visible.
+        ask.destination =
+            "https://accounts.google.com.login-verify-session-portal.attacker.example:8443".into();
+        let shown = ask.display_origin();
+        assert!(shown.starts_with("https://…"), "{shown}");
+        assert!(shown.ends_with("attacker.example:8443"), "{shown}");
+        assert!(!shown.contains("accounts.google.com"), "{shown}");
     }
 }

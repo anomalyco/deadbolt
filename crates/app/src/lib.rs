@@ -188,6 +188,7 @@ pub fn run(argv: Vec<String>) {
                 };
                 if wired {
                     app.windows = Some(panel_windows);
+                    app.window_focused = false;
                     if let Some(panel) = &mut app.panel {
                         panel.phase = panel::Phase::Hidden;
                     }

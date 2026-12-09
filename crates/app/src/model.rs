@@ -556,7 +556,8 @@ impl App {
             (_, Screen::Locked) => {
                 self.forget_onboarding();
                 self.show(Screen::Locked);
-                self.passphrase.focused = !self.panel_hidden();
+                self.passphrase.focused =
+                    !self.panel_hidden() && (self.panel.is_none() || self.window_focused);
             }
             _ => self.show(screen),
         }
@@ -579,11 +580,14 @@ impl App {
         self.screen = screen;
     }
 
-    pub(crate) fn enter_vault(&mut self, _tx: &mut Tx) {
+    pub(crate) fn enter_vault(&mut self, tx: &mut Tx) {
         self.recovery_lost = false;
         self.forget_onboarding();
         self.show(Screen::Vault);
         self.search.focused = self.ask.is_none() && !self.panel_hidden();
+        if self.panel.is_some() && self.ask.is_some() {
+            self.arm_ask(tx);
+        }
     }
 
     pub(super) fn on_failure(&mut self, failure: Failure, tx: &mut Tx) {
