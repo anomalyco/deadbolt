@@ -21,6 +21,7 @@ pub mod settings;
 pub mod sheet;
 pub mod shortcut;
 pub mod ssh;
+pub mod switcher;
 pub mod trash;
 pub mod vault;
 pub mod view;
@@ -141,6 +142,9 @@ pub fn run(argv: Vec<String>) {
                         devices::worker::Worker::new(paths.clone(), launch.clone());
                     app.devices.vaults = Worker::new(paths.clone(), launch);
                     app.installer = install::Installer::from_env(&paths);
+                    app.switcher =
+                        switcher::Switcher::load(paths.config.with_file_name("app-vault"));
+                    app.daemon.set_vault(app.switcher.vault.clone());
                     if let Some(file) = shortcut_file {
                         app.hotkey = shortcut::Hotkey::live(quick_handle, file, chosen);
                     }

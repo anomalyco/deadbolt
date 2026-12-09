@@ -1,8 +1,8 @@
 //! Devices, a section of the rail: the vault's devices, each online or when
 //! it was last seen, and Add device, which approves a new one by the code it
-//! shows. A quiet Vaults… under them joins another device's vault (this
-//! device shows the code) or creates one (its recovery kit is saved as
-//! onboarding saves it). ↑↓ move, ↵ acts, Esc steps back.
+//! shows. The rail's vault menu opens Join (this device shows the code) and
+//! Create (its recovery kit is saved as onboarding saves it) here too.
+//! ↑↓ move, ↵ acts, Esc steps back.
 
 pub mod worker;
 
@@ -22,13 +22,11 @@ use crate::view::{LIST_EDGE, scroll_col};
 /// What the page shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mode {
-    /// The devices, Add device and Vaults….
+    /// The devices and Add device.
     #[default]
     List,
     /// A code typed from the new device, to approve.
     Add,
-    /// Join a vault, or create one.
-    Vaults,
     /// This device's code, waiting for a device in the vault to approve it.
     Join,
     /// A new vault's name.
@@ -41,7 +39,7 @@ pub struct Devices {
     pub loaded: bool,
     pub error: Option<String>,
     pub mode: Mode,
-    /// The row the keys are on, in List and Vaults.
+    /// The row the keys are on, in List.
     pub row: usize,
     /// The new device's code (Add): one-time, and cleared on leaving.
     pub code: TextEdit,
@@ -116,7 +114,7 @@ impl Devices {
     /// The rows the keys move between in this mode.
     fn rows(&self) -> usize {
         match self.mode {
-            Mode::List | Mode::Vaults => 2,
+            Mode::List => 1,
             Mode::Add | Mode::Join | Mode::Create => 0,
         }
     }
@@ -190,7 +188,7 @@ impl App {
                 tx.focus("vault-name", false);
             }
             Mode::Join => self.join_vault(),
-            Mode::List | Mode::Vaults => {}
+            Mode::List => {}
         }
     }
 
@@ -274,6 +272,7 @@ impl App {
                 Ok(vault) => {
                     d.leave();
                     d.done = Some(format!("Joined {}", vault.name));
+                    self.remember_vault(vault.id);
                     self.daemon.send(Job::Status);
                     self.refresh();
                     self.load_devices();
@@ -289,6 +288,7 @@ impl App {
             Progress::Created(result) if d.mode == Mode::Create => match result {
                 Ok(created) => {
                     d.leave();
+                    self.remember_vault(created.vault.id.clone());
                     self.save_created(created, now);
                 }
                 Err(failure) if failure.locked() => self.on_locked(tx),
@@ -321,7 +321,7 @@ impl App {
         let act = crate::keys::plain(ev)
             && (ev.key == Key::Enter || matches!(&ev.key, Key::Text(t) if t == " "));
         match mode {
-            Mode::List | Mode::Vaults if act => {
+            Mode::List if act => {
                 self.nav.keyed = true;
                 self.devices_act(tx);
                 true
@@ -333,7 +333,7 @@ impl App {
                 true
             }
             Mode::Add | Mode::Create => self.device_field_key(ev, tx),
-            Mode::Vaults | Mode::Join => true,
+            Mode::Join => true,
         }
     }
 
@@ -377,10 +377,7 @@ impl App {
     /// The row the keys are on, acted on.
     fn devices_act(&mut self, tx: &mut Tx) {
         let next = match (self.devices.mode, self.devices.row) {
-            (Mode::List, 0) => Mode::Add,
-            (Mode::List, _) => Mode::Vaults,
-            (Mode::Vaults, 0) => Mode::Join,
-            (Mode::Vaults, _) => Mode::Create,
+            (Mode::List, _) => Mode::Add,
             _ => return,
         };
         self.devices_mode(next, tx);
@@ -390,16 +387,15 @@ impl App {
     fn devices_back(&mut self, tx: &mut Tx) {
         let back = match self.devices.mode {
             Mode::List => return self.open_section(crate::model::Section::Items),
-            Mode::Join | Mode::Create => Mode::Vaults,
-            Mode::Add | Mode::Vaults => Mode::List,
+            Mode::Add | Mode::Join | Mode::Create => Mode::List,
         };
         tx.blur();
         self.devices_mode(back, tx);
     }
 }
 
-pub(crate) async fn list(paths: &Paths, seq: u64) -> Done {
-    let result = crate::daemon::call(paths, Command::Devices { vault: None }, |r| match r {
+pub(crate) async fn list(paths: &Paths, vault: Option<String>, seq: u64) -> Done {
+    let result = crate::daemon::call(paths, Command::Devices { vault }, |r| match r {
         Reply::Devices { devices } => Some(devices),
         _ => None,
     })
@@ -450,7 +446,6 @@ pub fn page(s: &App, k: &Kit) -> El {
         Mode::List => list_view(s, k),
         Mode::Add => field_view(s, k, Mode::Add),
         Mode::Create => field_view(s, k, Mode::Create),
-        Mode::Vaults => vaults_view(s, k),
         Mode::Join => join_view(s, k),
     };
     col().key("devices").w_full().h_full().min_h(0.0).child(
@@ -583,46 +578,6 @@ fn list_view(s: &App, k: &Kit) -> El {
                 .map(|done| quiet(k, "devices-done", done, k.c.text_muted)),
         )
         .child(group(k, "", rows))
-        .child(
-            row()
-                .key("vaults-link")
-                .role("button")
-                .label("Vaults")
-                .h(28.0)
-                .px(ROW_PX)
-                .radius(6.0)
-                .center_y()
-                .fill(if lit(1) { tint(k) } else { Color::TRANSPARENT })
-                .hover(tint(k))
-                .on_press_tx(|s: &mut App, tx| {
-                    tx.instant();
-                    s.nav.keyed = false;
-                    s.devices_mode(Mode::Vaults, tx);
-                })
-                .child(
-                    text("Vaults…")
-                        .key("label")
-                        .font(k.ty.text_small)
-                        .color(k.c.text_muted),
-                ),
-        )
-}
-
-fn vaults_view(s: &App, k: &Kit) -> El {
-    let lit = |at: usize| s.nav.keyed && s.devices.row == at;
-    col()
-        .key("vaults")
-        .w_full()
-        .gap(10.0)
-        .child(group(
-            k,
-            "",
-            vec![
-                action_row(k, "join-vault", "Join a vault", lit(0), Mode::Join),
-                action_row(k, "create-vault", "Create a vault", lit(1), Mode::Create),
-            ],
-        ))
-        .child(buttons(k, None))
 }
 
 /// Cancel, and the flow's own button.

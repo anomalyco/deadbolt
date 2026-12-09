@@ -136,6 +136,11 @@ pub enum Job {
         unlock_method: Option<deadbolt_proto::daemon::UnlockMethod>,
         passphrase_after_secs: Option<u64>,
     },
+    /// Renames `vault`; answers as a Settings change keyed `vault-name`.
+    VaultRename {
+        vault: String,
+        name: String,
+    },
     /// A new SSH key pair from the daemon's generator.
     SshGenerate {
         kind: SshKeyKind,
@@ -424,7 +429,9 @@ pub(crate) fn error_chain(error: &dyn std::error::Error) -> String {
     message
 }
 
-pub struct Daemon(Mode);
+/// The worker, and the vault its item, Devices and Recently Deleted requests
+/// name (`None`: the default).
+pub struct Daemon(Mode, Arc<Mutex<Option<String>>>);
 
 enum Mode {
     Offline,
@@ -572,6 +579,8 @@ impl Daemon {
         };
         let watch_post = post.clone();
         let worker_post = post.clone();
+        let vault: Arc<Mutex<Option<String>>> = Arc::default();
+        let worker_vault = vault.clone();
         let watch_paths = paths.clone();
         std::thread::Builder::new()
             .name("deadbolt-watch".into())
@@ -579,33 +588,39 @@ impl Daemon {
             .expect("spawning the watch thread");
         std::thread::Builder::new()
             .name("deadbolt-daemon".into())
-            .spawn(move || work(paths, launch, requests, worker_post))
+            .spawn(move || work(paths, launch, worker_vault, requests, worker_post))
             .expect("spawning the daemon thread");
-        Daemon(Mode::Channel {
-            jobs,
-            results: post.results,
-            inbox,
-            waker,
-            _watching: Some(watching),
-        })
+        Daemon(
+            Mode::Channel {
+                jobs,
+                results: post.results,
+                inbox,
+                waker,
+                _watching: Some(watching),
+            },
+            vault,
+        )
     }
 
     /// A connection that never answers, for scenes and snapshots.
     pub fn offline() -> Daemon {
-        Daemon(Mode::Offline)
+        Daemon(Mode::Offline, Arc::default())
     }
 
     /// A daemon `answer` answers, each request taking `cost` seconds of the
     /// app's clock, for scenes and tests that need replies without a socket.
     pub fn loopback(answer: fn(Job) -> Option<Done>, cost: f64) -> Daemon {
-        Daemon(Mode::Loopback(RefCell::new(Loopback {
-            queue: VecDeque::new(),
-            answer,
-            cost,
-            free_at: 0.0,
-            last: 0.0,
-            most: 0,
-        })))
+        Daemon(
+            Mode::Loopback(RefCell::new(Loopback {
+                queue: VecDeque::new(),
+                answer,
+                cost,
+                free_at: 0.0,
+                last: 0.0,
+                most: 0,
+            })),
+            Arc::default(),
+        )
     }
 
     /// A loopback's requests still waiting, and the most that ever were.
@@ -624,14 +639,22 @@ impl Daemon {
     pub fn scripted() -> (Daemon, Receiver<Job>, Sender<Done>) {
         let (jobs, requests) = channel();
         let (results, inbox) = channel();
-        let daemon = Daemon(Mode::Channel {
-            jobs,
-            results: results.clone(),
-            inbox,
-            waker: Arc::default(),
-            _watching: None,
-        });
+        let daemon = Daemon(
+            Mode::Channel {
+                jobs,
+                results: results.clone(),
+                inbox,
+                waker: Arc::default(),
+                _watching: None,
+            },
+            Arc::default(),
+        );
         (daemon, requests, results)
+    }
+
+    /// Names `vault` on the requests sent from now on.
+    pub fn set_vault(&self, vault: Option<String>) {
+        *self.1.lock().unwrap_or_else(|e| e.into_inner()) = vault;
     }
 
     pub fn is_live(&self) -> bool {

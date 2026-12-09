@@ -6,7 +6,7 @@
 
 use deadbolt_proto::daemon::UnlockMethod;
 use rune::{Color, El, Span, TextStyle, Transition, col, el, rich, row, text};
-use rune_kit::{Kit, Select, SelectAppearance, Switch};
+use rune_kit::{Kit, Select, SelectAppearance, Switch, TextInput};
 
 use super::{Row, picked, picks};
 use crate::model::App;
@@ -29,6 +29,22 @@ pub fn page(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     };
     let shown = super::rows(s);
     let method = s.unlock_method();
+    let vault = s.current_vault().map(|v| {
+        let field = TextInput::new(&s.switcher.name)
+            .placeholder("Name")
+            .width(Some(SELECT_W))
+            .height(30.0)
+            .on_edit(|s: &mut App| &mut s.switcher.name)
+            .on_key(|s: &mut App, ev, tx| s.vault_name_key(ev, tx))
+            .build(k)
+            .key("vault-rename")
+            .label("Vault name");
+        group(
+            k,
+            &v.name,
+            vec![p.row(Row::VaultName, "Name", "", Vec::new(), field)],
+        )
+    });
 
     let mut locking = Vec::new();
     if shown.contains(&Row::QuickUnlock) {
@@ -142,6 +158,7 @@ pub fn page(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .w_full()
         .max_w(PAGE_W)
         .gap(22.0)
+        .children(vault)
         .children(update(s, k).map(|row| group(k, "Updates", vec![row])))
         .child(group(k, "Locking", locking))
         .child(group(k, "Privacy", vec![clear]))

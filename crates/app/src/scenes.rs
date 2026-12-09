@@ -589,12 +589,6 @@ pub(crate) const SCENES: &[Scene] = &[
         s.devices_mode(crate::devices::Mode::Add, &mut Tx::default());
         s.devices.code.replace_text("violin garden tiger");
     }),
-    // Vaults…: join one or create one, the keys on Join.
-    ("devices-vaults", |s| {
-        devices(s);
-        s.devices_mode(crate::devices::Mode::Vaults, &mut Tx::default());
-        s.nav.keyed = true;
-    }),
     // Joining: this device's code, waiting on a device in the vault.
     ("devices-join", |s| {
         devices(s);
@@ -609,6 +603,18 @@ pub(crate) const SCENES: &[Scene] = &[
         s.devices_mode(crate::devices::Mode::Create, &mut Tx::default());
         s.devices.name.replace_text("Work");
     }),
+    // The rail's vault switcher, on Personal of two.
+    ("vault-switcher", two_vaults),
+    // Its menu open: the vaults, then New vault… and Join a vault….
+    ("vault-switcher-open", |s| {
+        two_vaults(s);
+        s.toggle_vault_menu();
+    }),
+    // Settings, the current vault's group first.
+    ("settings-vault", |s| {
+        two_vaults(s);
+        s.open_settings();
+    }),
     // Activity, beside the rail.
     ("activity", |s| {
         vault(s);
@@ -617,6 +623,23 @@ pub(crate) const SCENES: &[Scene] = &[
         s.activity.entries = activity(crate::activity::now());
     }),
 ];
+
+/// The vault scene with a second vault, Work, beside Personal.
+fn two_vaults(s: &mut App) {
+    vault(s);
+    if let Some(status) = &mut s.status {
+        status.vaults[0].name = "Personal".into();
+        status.vaults.push(deadbolt_proto::daemon::VaultInfo {
+            id: "v2".into(),
+            name: "Work".into(),
+            default: false,
+            members: 2,
+            member: true,
+            error: None,
+        });
+    }
+    s.sync_vault();
+}
 
 /// Devices with the default vault's three devices listed.
 fn devices(s: &mut App) {

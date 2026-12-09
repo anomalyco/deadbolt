@@ -604,7 +604,8 @@ fn quick_unlock_rows_disclose_passphrase_cadence_and_lock_sleep_for_device_sessi
     });
     command(&mut rt, ',');
     let rows = deadbolt_app::settings::rows(&rt.state);
-    assert_eq!(rows[0], deadbolt_app::settings::Row::QuickUnlock);
+    assert_eq!(rows[0], deadbolt_app::settings::Row::VaultName);
+    assert_eq!(rows[1], deadbolt_app::settings::Row::QuickUnlock);
     assert!(
         !rows.contains(&deadbolt_app::settings::Row::PassphraseAfter),
         "Ask for passphrase stays hidden when Quick unlock is Off"
@@ -612,7 +613,7 @@ fn quick_unlock_rows_disclose_passphrase_cadence_and_lock_sleep_for_device_sessi
 
     // Stepping right turns on With this Mac, reveals Ask for passphrase (8h default),
     // and enforces Lock on sleep = On.
-    rt.update(|s, _| s.nav.row = 0);
+    rt.update(|s, _| s.nav.row = 1);
     tap(&mut rt, Key::Right);
     assert_eq!(
         rt.state.unlock_method(),
@@ -622,10 +623,10 @@ fn quick_unlock_rows_disclose_passphrase_cadence_and_lock_sleep_for_device_sessi
     assert!(rt.state.lock_on_sleep());
     assert!(rt.state.lock_on_screen_lock());
     let rows = deadbolt_app::settings::rows(&rt.state);
-    assert_eq!(rows[1], deadbolt_app::settings::Row::PassphraseAfter);
+    assert_eq!(rows[2], deadbolt_app::settings::Row::PassphraseAfter);
 
     // Step Ask for passphrase: 8h -> 24h -> After a restart (None).
-    rt.update(|s, _| s.nav.row = 1);
+    rt.update(|s, _| s.nav.row = 2);
     tap(&mut rt, Key::Right);
     assert_eq!(rt.state.passphrase_after_secs(), Some(24 * 3600));
     tap(&mut rt, Key::Right);
@@ -975,8 +976,8 @@ fn control_digits_go_to_the_rails_sections() {
     assert!(!rt.state.trash_open());
 }
 
-/// Devices without a mouse: ↓ lights Add device, ↓ again Vaults…, ↵ opens
-/// it; there ↓ ↵ is Create a vault, its field takes typing, and Esc steps
+/// Devices without a mouse: ↓ lights Add device, ↵ opens it; the vault
+/// menu's New vault… opens Create, its field takes typing, and Esc steps
 /// back a flow at a time, then to Items.
 #[test]
 fn devices_flows_by_keys() {
@@ -986,20 +987,17 @@ fn devices_flows_by_keys() {
     tap(&mut rt, Key::Down);
     assert!(rt.state.nav.keyed);
     assert_eq!(rt.state.devices.row, 0, "the first ↓ shows Add device");
-    tap(&mut rt, Key::Down);
-    assert_eq!(rt.state.devices.row, 1);
     tap(&mut rt, Key::Enter);
-    assert_eq!(rt.state.devices.mode, Mode::Vaults);
-    tap(&mut rt, Key::Down);
-    tap(&mut rt, Key::Down);
-    tap(&mut rt, Key::Enter);
+    assert_eq!(rt.state.devices.mode, Mode::Add);
+    tap(&mut rt, Key::Escape);
+    assert_eq!(rt.state.devices.mode, Mode::List);
+    rt.update(|s, tx| s.vault_flow(Mode::Create, tx));
+    rt.frame(FRAME);
     assert_eq!(rt.state.devices.mode, Mode::Create);
     rt.update(|_, tx| tx.blur());
     rt.frame(FRAME);
     text(&mut rt, "W");
     assert_eq!(rt.state.devices.name.text, "W", "typing goes to the name");
-    tap(&mut rt, Key::Escape);
-    assert_eq!(rt.state.devices.mode, Mode::Vaults);
     tap(&mut rt, Key::Escape);
     assert_eq!(rt.state.devices.mode, Mode::List);
     tap(&mut rt, Key::Escape);
@@ -1008,4 +1006,33 @@ fn devices_flows_by_keys() {
     let mut rt = scene("devices-add");
     tap(&mut rt, Key::Enter);
     assert!(rt.state.devices.busy, "↵ approves the typed code");
+}
+
+/// The rail's vault switcher: choosing Work shows Work, forgetting what
+/// Personal listed, and Settings' first group follows it.
+#[test]
+fn the_switcher_changes_the_vault_shown() {
+    let mut rt = scene("vault-switcher");
+    assert_eq!(
+        rt.state.current_vault().map(|v| v.name.as_str()),
+        Some("Personal")
+    );
+    rt.update(|s, _| s.toggle_vault_menu());
+    rt.frame(FRAME);
+    assert!(
+        rt.find("join-vault").is_some(),
+        "the menu offers Join a vault…"
+    );
+    rt.update(|s, _| s.choose_vault("v2"));
+    rt.frame(FRAME);
+    assert!(!rt.state.switcher.open);
+    assert_eq!(
+        rt.state.current_vault().map(|v| v.name.as_str()),
+        Some("Work")
+    );
+    assert!(
+        !rt.state.loaded && rt.state.items.is_empty(),
+        "Personal's items went"
+    );
+    assert_eq!(rt.state.switcher.name.text, "Work");
 }

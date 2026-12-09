@@ -154,13 +154,17 @@ fn settings_takes_keys_before_the_focused_search() {
     assert!(rt.state.copy.is_none(), "Enter didn't copy");
     assert_eq!(rt.state.search.text, "", "typing didn't search");
 
-    // ↓ showed the first row and ↵ opened its menu: Escape closes that, and
-    // the next one Settings.
-    assert!(rt.state.nav.menu.is_some(), "Enter was the row's");
+    // ↓ showed the first row, the vault's name, and ↵ went into its field:
+    // Escape leaves that, and the next one Settings.
+    assert!(rt.state.switcher.name.focused, "Enter was the row's");
     settle(&mut rt, 0.3);
     rt.key(key(Key::Escape));
     settle(&mut rt, 0.3);
-    assert!(rt.state.nav.menu.is_none() && rt.state.settings_open());
+    assert!(!rt.state.switcher.name.focused && rt.state.settings_open());
+    assert_eq!(
+        rt.state.switcher.name.text, "personal",
+        "Escape put the name back"
+    );
     rt.key(key(Key::Escape));
     settle(&mut rt, 0.3);
     assert!(!rt.state.settings_open(), "Escape closed Settings");

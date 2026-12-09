@@ -100,7 +100,11 @@ pub fn view(
     layer.extend(crate::sheet::view(s, k).map(|card| over(k, "sheet-over", card, 96.0)));
     layer.extend(crate::pair::view(s, k));
     let view = SplitView::new(main)
-        .sidebar(&s.sidebar, |s: &mut App| &mut s.sidebar, rail(s, k, inset))
+        .sidebar(
+            &s.sidebar,
+            |s: &mut App| &mut s.sidebar,
+            rail(s, k, inset, layer),
+        )
         .toolbar(toolbar)
         .toolbar_in_panel()
         .hide_sidebar_toggle()
@@ -186,7 +190,7 @@ pub(crate) fn scrim(k: &Kit) -> rune::Color {
 
 /// The rail: the sections, as far under the traffic lights as Hex's
 /// (`inset`), or level with the toolbar's search without them.
-fn rail(s: &App, k: &Kit, inset: f32) -> El {
+fn rail(s: &App, k: &Kit, inset: f32, layer: &mut Vec<El>) -> El {
     let on = s.pane.section();
     // The pane's own title bar row is `TITLEBAR` tall; the rail rises into it.
     let top = if inset > 0.0 { 52.0 } else { 17.0 };
@@ -195,6 +199,7 @@ fn rail(s: &App, k: &Kit, inset: f32) -> El {
         .w_full()
         .px(12.0)
         .mt(top - TITLEBAR)
+        .child(crate::switcher::view(s, k, layer).mb(6.0))
         .children(Section::ALL.map(|section| section_row(k, section, on == section)))
 }
 

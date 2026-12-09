@@ -29,6 +29,7 @@ pub const SHORTCUTS: &[(&[&str], &str)] = &[
     (&["⇧", "⌘", "⌫"], "Recently deleted"),
     (&["⌘", ","], "Settings"),
     (&["⌃", "1–4"], "Sections"),
+    (&["⌃", "0"], "Vaults"),
     (&["⌘", "L"], "Lock"),
     (&["⇧", "⌘", "Space"], "Quick panel"),
     (&["⇧", "⌘", "I"], "Import"),
@@ -136,6 +137,15 @@ impl App {
                 self.open_palette();
                 true
             });
+        }
+        if crate::switcher::is_shortcut(ev) && !self.hotkey.recorder.is_recording() {
+            tx.instant();
+            self.toggle_vault_menu();
+            return Some(true);
+        }
+        // The open menu takes ↑↓, ↵ and Esc.
+        if self.switcher.open {
+            return Some(false);
         }
         if self.nav.sheet {
             if matches!(ev.key, Key::Escape | Key::Enter) || is_question(ev) {

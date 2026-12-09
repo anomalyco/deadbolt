@@ -292,12 +292,17 @@ impl App {
 }
 
 /// Restores `restore` if asked, then lists what's still deleted.
-pub(crate) async fn run(paths: &Paths, seq: u64, restore: Option<String>) -> Done {
+pub(crate) async fn run(
+    paths: &Paths,
+    vault: Option<String>,
+    seq: u64,
+    restore: Option<String>,
+) -> Done {
     let result: Result<Listing, Failure> = async {
         let restored = match restore {
             Some(id) => {
                 let command = Command::ItemRestore {
-                    vault: None,
+                    vault: vault.clone(),
                     query: vec![id],
                 };
                 let item = crate::daemon::call(paths, command, |r| match r {
@@ -310,7 +315,7 @@ pub(crate) async fn run(paths: &Paths, seq: u64, restore: Option<String>) -> Don
             None => None,
         };
         let command = Command::ItemList {
-            vault: None,
+            vault,
             query: Vec::new(),
             kind: None,
             deleted: true,
@@ -329,9 +334,9 @@ pub(crate) async fn run(paths: &Paths, seq: u64, restore: Option<String>) -> Don
 }
 
 /// A deleted item with its values.
-pub(crate) async fn item(paths: &Paths, id: String, seq: u64) -> Done {
+pub(crate) async fn item(paths: &Paths, vault: Option<String>, id: String, seq: u64) -> Done {
     let command = Command::ItemGet {
-        vault: None,
+        vault,
         query: vec![id],
         otp: false,
         ssh_private: true,

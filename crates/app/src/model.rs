@@ -61,6 +61,8 @@ pub struct App {
     pub recovery_lost: bool,
     pub screen: Screen,
     pub status: Option<Status>,
+    /// The vault the window shows, and the rail's menu of the others.
+    pub switcher: crate::switcher::Switcher,
     pub passphrase: TextEdit,
     pub onboarding: Onboarding,
     pub pair_iphone: crate::pair::PairIphone,
@@ -150,6 +152,7 @@ impl App {
             recovery_lost: false,
             screen: Screen::Connecting,
             status: None,
+            switcher: crate::switcher::Switcher::default(),
             passphrase: TextEdit::new("").secure(),
             onboarding: Onboarding::new(Worker::offline()),
             pair_iphone: crate::pair::PairIphone::default(),
@@ -408,13 +411,10 @@ impl App {
         self.screen == Screen::Vault && !self.panel_inert()
     }
 
-    /// Whether the list shows `vault`: the default vault, or any when that
+    /// Whether the list shows `vault`: the current vault, or any when that
     /// isn't known.
     fn shows(&self, vault: &str) -> bool {
-        self.status
-            .as_ref()
-            .and_then(|s| s.vaults.iter().find(|v| v.default))
-            .is_none_or(|v| v.id == vault)
+        self.current_vault().is_none_or(|v| v.id == vault)
     }
 
     /// Refetches the list, and with it the selected item. What the cache
@@ -514,6 +514,7 @@ impl App {
         };
         let was = self.screen.clone();
         self.status = Some(status);
+        self.sync_vault();
         // A row the new status took away (quick unlock turned off from the
         // CLI) takes its open menu with it.
         if self.open_menu().is_none() {

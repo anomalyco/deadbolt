@@ -104,7 +104,8 @@ impl App {
         }
         self.activity.loading = false;
         match result {
-            Ok(entries) => {
+            Ok(mut entries) => {
+                entries.retain(|e| self.in_vault(e));
                 self.activity.entries = entries;
                 self.activity.error = None;
             }
@@ -179,6 +180,7 @@ fn named(entries: &[ActivityEntry]) -> Vec<String> {
 
 pub(crate) async fn report(
     paths: &Paths,
+    vault: Option<String>,
     action: AppAction,
     item: String,
     title: String,
@@ -186,7 +188,7 @@ pub(crate) async fn report(
 ) -> Done {
     let command = Command::ActivityReport {
         action,
-        vault: None,
+        vault,
         item,
         title,
         field,

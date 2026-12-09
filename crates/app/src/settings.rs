@@ -64,6 +64,8 @@ pub fn available_methods(s: &App) -> Vec<UnlockMethod> {
 /// them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Row {
+    /// The current vault's name, typed over to rename it.
+    VaultName,
     QuickUnlock,
     PassphraseAfter,
     AutoLock,
@@ -77,6 +79,7 @@ pub enum Row {
 impl Row {
     pub fn key(self) -> &'static str {
         match self {
+            Row::VaultName => "vault-name",
             Row::QuickUnlock => "quick-unlock",
             Row::PassphraseAfter => "passphrase-after",
             Row::AutoLock => "auto-lock",
@@ -100,6 +103,9 @@ impl Row {
 /// The rows the page shows, in order.
 pub fn rows(s: &App) -> Vec<Row> {
     let mut rows = Vec::new();
+    if s.current_vault().is_some() {
+        rows.push(Row::VaultName);
+    }
     if available_methods(s).len() > 1 {
         rows.push(Row::QuickUnlock);
         if s.quick_unlock_enabled() {
@@ -187,6 +193,10 @@ impl App {
         // closes it on Esc.
         if self.open_menu().is_some() {
             return false;
+        }
+        // The vault's name field takes typing; ↵ and Esc are its own.
+        if self.switcher.name.focused {
+            return self.vault_name_key(ev, tx);
         }
         if tx.focused() == Some("recorder") {
             self.focus_row(Row::Shortcut);
@@ -315,6 +325,12 @@ impl App {
             Some(row) if row.is_choice() => {
                 tx.instant();
                 self.nav.menu = Some(row);
+            }
+            Some(Row::VaultName) => {
+                tx.instant();
+                self.switcher.name.focused = true;
+                self.switcher.name.set_caret(self.switcher.name.text.len());
+                tx.focus("vault-rename", false);
             }
             Some(Row::LockOnSleep) => self.toggle_lock_on_sleep(),
             Some(Row::LockOnScreenLock) => self.toggle_lock_on_screen_lock(),
