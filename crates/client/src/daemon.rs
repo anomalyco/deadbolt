@@ -178,7 +178,7 @@ pub enum Error {
     #[error("the daemon sent a line longer than {MAX_LINE} bytes")]
     LineTooLong,
     #[error(
-        "a newer Deadbolt daemon is running ({}, version {}, pid {}): it speaks protocol {}, and this copy speaks {}. Update this copy of Deadbolt, or stop that daemon with `deadbolt debug daemon stop` and try again",
+        "a newer Deadbolt daemon is running ({}, version {}, pid {}): it speaks protocol {}, and this copy speaks {}. Update this copy of Deadbolt — or reopen Deadbolt.app if it was already updated — and try again",
         .0.program.as_deref().unwrap_or("unknown program"),
         .0.version,
         .0.pid,
@@ -1081,10 +1081,13 @@ mod tests {
                 "/opt/homebrew/bin/deadbolt",
                 "another-build",
                 "pid 41",
-                "deadbolt debug daemon stop",
+                "Update this copy of Deadbolt",
+                "reopen Deadbolt.app",
             ] {
                 assert!(message.contains(part), "{message}");
             }
+            // This copy is the older one: stopping the daemon wouldn't update it.
+            assert!(!message.contains("debug daemon stop"), "{message}");
             assert_eq!(*asked.lock().unwrap(), ["status"]);
         });
     }
