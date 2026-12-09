@@ -243,7 +243,8 @@ enum Commands {
     ///   Bitwarden: Tools › Export vault › .json
     ///
     ///   KeePass: File › Export, or Passbolt's export to .kdbx. Its passphrase
-    ///   is the database's own: DEADBOLT_KDBX_PASSPHRASE, or asked here.
+    ///   is the database's own: DEADBOLT_KDBX_PASSPHRASE, or asked here. A
+    ///   database protected by a key file alone takes --key-file instead.
     ///
     /// Any other CSV with a password column also works (title, url,
     /// username, password, notes, otpauth). 1Password categories map to
@@ -278,8 +279,8 @@ enum Commands {
         /// vaults, creating those missing.
         #[arg(long, conflicts_with = "vault")]
         by_vault: bool,
-        /// A KeePass database's key file, when it needs one besides its
-        /// passphrase.
+        /// A KeePass database's key file, for a database protected by one
+        /// (with or without a passphrase).
         #[arg(long, value_name = "FILE")]
         key_file: Option<PathBuf>,
     },
@@ -849,7 +850,6 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                 }
                 let path = std::fs::canonicalize(kdbx)
                     .with_context(|| format!("opening {}", kdbx.display()))?;
-                let passphrase = kdbx_passphrase()?;
                 let key_file = key_file
                     .map(|path| {
                         std::fs::canonicalize(&path)
@@ -857,6 +857,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                             .with_context(|| format!("opening the key file {}", path.display()))
                     })
                     .transpose()?;
+                let passphrase = kdbx_passphrase(key_file.is_some())?;
                 client::ensure_running(&paths).await?;
                 let command = Command::ImportKeepass {
                     vault,
@@ -1282,19 +1283,28 @@ fn can_try_quick_unlock(from_stdin: bool) -> bool {
 }
 
 /// A KeePass database's own passphrase, which is not the vault's:
-/// `DEADBOLT_KDBX_PASSPHRASE`, else asked on a terminal.
-fn kdbx_passphrase() -> Result<Zeroizing<String>> {
+/// `DEADBOLT_KDBX_PASSPHRASE`, else asked on a terminal. A database protected
+/// by a key file may have no passphrase.
+fn kdbx_passphrase(key_file: bool) -> Result<Zeroizing<String>> {
     let passphrase = match config::env("DEADBOLT_KDBX_PASSPHRASE") {
         Ok(value) => Zeroizing::new(value),
         Err(_) if prompt::interactive() => {
-            Zeroizing::new(rpassword::prompt_password("KeePass database passphrase: ")?)
+            let prompt = if key_file {
+                "KeePass database passphrase (empty if it uses only a key file): "
+            } else {
+                "KeePass database passphrase: "
+            };
+            Zeroizing::new(rpassword::prompt_password(prompt)?)
         }
+        // With a key file, an absent passphrase means the database is
+        // protected by the key file alone.
+        Err(_) if key_file => Zeroizing::new(String::new()),
         Err(_) => bail!(
             "set DEADBOLT_KDBX_PASSPHRASE to the KeePass database's passphrase, or run on a terminal"
         ),
     };
-    if passphrase.is_empty() {
-        bail!("a KeePass database's passphrase cannot be empty");
+    if passphrase.is_empty() && !key_file {
+        bail!("a KeePass database's passphrase cannot be empty without a key file");
     }
     Ok(passphrase)
 }

@@ -308,8 +308,9 @@ pub enum Command {
         by_vault: bool,
     },
     /// Imports a KeePass `.kdbx` database, as Passbolt exports it (KDBX 3.1;
-    /// KeePassXC's 4.x too). The daemon opens `path` with `passphrase` and,
-    /// when the database has one, `key_file`. Same rules as `import`:
+    /// KeePassXC's 4.x too). The daemon opens `path` with `passphrase` (empty
+    /// for a database protected by a key file alone) and, when the database
+    /// has one, `key_file`. Same rules as `import`:
     /// duplicates are skipped, `apply` writes every new item or none, and
     /// nothing is written without it. Replies `import`.
     ImportKeepass {

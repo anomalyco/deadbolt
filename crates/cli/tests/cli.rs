@@ -12,6 +12,8 @@ use std::process::{Child, Command, Output, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use keepass::{Database, DatabaseKey};
+
 const BIN: &str = env!("CARGO_BIN_EXE_deadbolt");
 const PASSPHRASE: &str = "correct horse";
 
@@ -47,6 +49,7 @@ impl Device {
             // `deadbolt app` writes a desktop entry here, never the real one.
             .env("XDG_DATA_HOME", self.path("data"))
             .env_remove("DEADBOLT_TEST_UI")
+            .env_remove("DEADBOLT_KDBX_PASSPHRASE")
             .env("DEADBOLT_NET", "local")
             .env("DEADBOLT_KDF", "fast")
             // A browser host serves a test's requests without a profile
@@ -1928,6 +1931,40 @@ fn import() {
         err.contains("this is an encrypted export; export as unencrypted .json"),
         "{err}"
     );
+}
+
+#[test]
+fn import_keepass_with_a_key_file_only() {
+    let a = Device::new();
+    a.run(&["init", "--device-name", "alpha"]);
+    let key_path = a.path("test.key");
+    std::fs::write(&key_path, [7u8; 32]).unwrap();
+    let path = a.path("test.kdbx");
+    let mut database = Database::new();
+    {
+        let mut root = database.root_mut();
+        let mut entry = root.add_entry();
+        entry.set_unprotected("Title", "Saved");
+        entry.set_protected("Password", "hunter2");
+    }
+    let mut key_file = std::fs::File::open(&key_path).unwrap();
+    database
+        .save(
+            &mut std::fs::File::create(&path).unwrap(),
+            DatabaseKey::new().with_keyfile(&mut key_file).unwrap(),
+        )
+        .unwrap();
+
+    let output = a.try_run(&[
+        "import",
+        path.to_str().unwrap(),
+        "--key-file",
+        key_path.to_str().unwrap(),
+    ]);
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.starts_with("imported 1 from KeePass"), "{stdout}");
+    assert_eq!(a.run(&["get", "saved"]), "hunter2\n");
 }
 
 #[test]

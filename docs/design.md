@@ -307,7 +307,7 @@ enter its dependency graph.
 - **Imports (`deadbolt import [FILE] [--by-vault] [--key-file] [--dry-run]`):**
   imports 1Password `.1pux`/`.csv`, Apple Passwords `.csv`, Bitwarden `.json`,
   KeePass `.kdbx` (Passbolt's export included; the daemon opens it with its own
-  passphrase), and generic CSVs. Carries attachments (`<= 10 MiB`),
+  passphrase or key file), and generic CSVs. Carries attachments (`<= 10 MiB`),
   `sign-in-with` links,
   `@password-changed` dates, favorites, and tags/folders; records hidden
   `@source` registers (`1password/<account>/<vault>/<item>` and
