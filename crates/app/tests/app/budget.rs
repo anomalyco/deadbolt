@@ -58,7 +58,7 @@ fn filtering_a_long_list_allocates_per_query_not_per_item() {
     assert_eq!(rt.state.items.len(), MANY);
     for (query, rows) in [
         ("login", MANY),
-        ("", 0),
+        ("", MANY),
         ("acme", 27),
         ("acme user1", 11),
         ("#work", 0),

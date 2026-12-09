@@ -155,7 +155,8 @@ fn items(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
                 .w(LIST_W)
                 .h_full()
                 .min_h(0.0)
-                .child(item_list(s, k, &visible).w_full().grow(1.0).min_h(0.0)),
+                .child(item_list(s, k, &visible).w_full().grow(1.0).min_h(0.0))
+                .child(trash_row(s, k).mx(ROWS_PAD).mb(ROWS_PAD)),
         )
         .child(page.grow(1.0).min_w(0.0).h_full())
 }
@@ -333,9 +334,6 @@ fn rows_of(s: &App, k: &Kit, visible: &[usize]) -> El {
             .virtualize(ROW_H)
             .child(empty(k, "empty", "No items yet"));
     }
-    if s.browsing() {
-        return shortlist(s, k, visible);
-    }
     if visible.is_empty() {
         return rows
             .virtualize(ROW_H)
@@ -387,46 +385,6 @@ fn rows_of(s: &App, k: &Kit, visible: &[usize]) -> El {
 fn lit(s: &App, item: &ItemInfo) -> bool {
     let creating = s.edit.form.as_ref().is_some_and(crate::edit::Form::is_new);
     !s.pane.replaces_item() && !creating && s.selected.as_deref() == Some(item.id.as_str())
-}
-
-/// Items with nothing typed: the favorites, then the recent items, each
-/// under its heading. Few enough to build whole.
-fn shortlist(s: &App, k: &Kit, visible: &[usize]) -> El {
-    let split = s.favorites_listed().min(visible.len());
-    let (favorites, recent) = visible.split_at(split);
-    let group = |key: &str, title: &str, at: &[usize]| {
-        (!at.is_empty()).then(|| {
-            col()
-                .key(key.to_owned())
-                .w_full()
-                .gap(ROW_GAP)
-                .child(
-                    text(title.to_owned())
-                        .key("heading")
-                        .font(k.ty.small_medium)
-                        .color(k.c.text_faint)
-                        .px(10.0)
-                        .pt(6.0)
-                        .pb(4.0)
-                        .a11y_hidden(),
-                )
-                .children(at.iter().map(|&at| {
-                    let item = &s.items[at];
-                    list_row(k, item, lit(s, item), row_url(s, item), false)
-                }))
-        })
-    };
-    col()
-        .key("rows")
-        .role("listbox")
-        .label("Items")
-        .w_full()
-        .gap(10.0)
-        .px(ROWS_PAD)
-        .py(ROWS_PAD)
-        .children(group("favorites", "Favorites", favorites))
-        .children(group("recent", "Recent", recent))
-        .child(trash_row(s, k))
 }
 
 /// Recently Deleted, quietly under the list: filled while it shows in the

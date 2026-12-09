@@ -245,7 +245,6 @@ async fn run(paths: &Paths, launch: &Launch, vault: Option<String>, job: Job) ->
             }
         }
         Job::Activity { seq } => crate::activity::list(paths, seq).await,
-        Job::Recent { generation } => crate::activity::recent(paths, generation).await,
         Job::Devices { seq } => crate::devices::list(paths, vault, seq).await,
         Job::RemoveDevice { device } => crate::devices::remove(paths, vault, device).await,
         Job::Report {

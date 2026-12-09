@@ -364,10 +364,7 @@ fn escape_clears_a_search_wherever_focus_is() {
         }
         tap(&mut rt, Key::Escape);
         assert_eq!(rt.state.search.text, "", "focused {focused}");
-        assert!(
-            rt.state.browsing(),
-            "back to the favorites and recent items"
-        );
+        assert_eq!(rt.state.visible().len(), all, "back to every item");
     }
 }
 
@@ -597,10 +594,10 @@ fn rows_never_take_focus() {
 }
 
 /// With nothing typed, Items lists the favorites and then the recent items.
-/// An item a search found joins Recent once the search is cleared, so the
-/// selection never drops out of the list.
+/// Nothing typed lists every item, favorites first, and clearing a search
+/// keeps the item it found selected.
 #[test]
-fn nothing_typed_lists_the_favorites_then_the_recent_items() {
+fn nothing_typed_lists_every_item() {
     let mut rt = scene("vault");
     let labels = |rt: &Runtime<App>| {
         rt.state
@@ -609,33 +606,21 @@ fn nothing_typed_lists_the_favorites_then_the_recent_items() {
             .map(|i| i.label.clone())
             .collect::<Vec<_>>()
     };
-    assert_eq!(
-        labels(&rt),
-        [
-            "Cloudflare",
-            "github.com",
-            "fly.io",
-            "Hetzner",
-            "Visa •••• 4242",
-            "Linear"
-        ]
-    );
+    let all = [
+        "Cloudflare",
+        "github.com",
+        "fly.io",
+        "gitlab.com",
+        "Hetzner",
+        "Linear",
+        "Visa •••• 4242",
+    ];
+    assert_eq!(labels(&rt), all);
     for c in "gitl".chars() {
         tap(&mut rt, Key::Text(c.into()));
     }
     assert_eq!(rt.state.selected_item().unwrap().label, "gitlab.com");
     tap(&mut rt, Key::Escape);
-    assert_eq!(
-        labels(&rt),
-        [
-            "Cloudflare",
-            "github.com",
-            "gitlab.com",
-            "fly.io",
-            "Hetzner",
-            "Visa •••• 4242",
-            "Linear"
-        ]
-    );
+    assert_eq!(labels(&rt), all);
     assert_eq!(rt.state.selected_item().unwrap().label, "gitlab.com");
 }

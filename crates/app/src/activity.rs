@@ -15,8 +15,6 @@ use crate::view::{LIST_EDGE, scroll_col};
 
 /// How many of the newest entries the page shows.
 const SHOWN: u32 = 50;
-/// How many items Recent lists.
-pub const RECENT: usize = 8;
 
 #[derive(Default)]
 pub struct Activity {
@@ -68,29 +66,6 @@ impl App {
         if self.activity_open() {
             self.load_activity();
         }
-    }
-
-    /// What Activity named lately, after what this window already counts
-    /// as recent. Items lists them once there's nothing typed.
-    pub(crate) fn on_recent(&mut self, result: Result<Vec<String>, Failure>, tx: &mut Tx) {
-        let ids = match result {
-            Ok(ids) => ids,
-            Err(failure) if failure.locked() => return self.on_locked(tx),
-            // Recent stays as this window has it.
-            Err(_) => return,
-        };
-        for id in ids {
-            if self.recent.len() >= RECENT {
-                break;
-            }
-            if !self.recent.contains(&id) {
-                self.recent.push(id);
-            }
-        }
-        if self.selected.is_none() {
-            tx.instant();
-        }
-        self.keep_selection_visible();
     }
 
     pub(crate) fn on_activity(
@@ -146,36 +121,6 @@ pub(crate) async fn list(paths: &Paths, seq: u64) -> Done {
     })
     .await;
     Done::Activity { seq, result }
-}
-
-/// The items the newest entries name, newest first, each once.
-pub(crate) async fn recent(paths: &Paths, generation: u64) -> Done {
-    let command = Command::ActivityList {
-        since: None,
-        limit: Some(SHOWN),
-        before: None,
-    };
-    let result = crate::daemon::call(paths, command, |r| match r {
-        Reply::Activity { entries } => Some(named(&entries)),
-        _ => None,
-    })
-    .await;
-    Done::Recent { generation, result }
-}
-
-/// The ids `entries` name, in order, each once.
-fn named(entries: &[ActivityEntry]) -> Vec<String> {
-    let mut ids: Vec<String> = Vec::new();
-    for id in entries
-        .iter()
-        .filter(|e| e.outcome == Outcome::Allowed)
-        .flat_map(|e| e.items.iter().filter_map(|i| i.id.clone()))
-    {
-        if !ids.contains(&id) {
-            ids.push(id);
-        }
-    }
-    ids
 }
 
 pub(crate) async fn report(
@@ -485,34 +430,5 @@ mod tests {
             line(&folded, 1_120),
             "2m · Ghostty › zsh › deadbolt · More · +25"
         );
-    }
-
-    #[test]
-    fn recent_names_each_allowed_item_once_newest_first() {
-        let entry = |id: u64, items: &[&str], outcome| ActivityEntry {
-            id,
-            time: 1_000 - id,
-            caller: CallerInfo::unverified("deadbolt"),
-            tier: Tier::Read,
-            command: "item-get".into(),
-            items: items
-                .iter()
-                .map(|i| ActivityItem {
-                    vault: None,
-                    id: Some((*i).into()),
-                    title: (*i).into(),
-                })
-                .collect(),
-            fields: Vec::new(),
-            outcome,
-            more: 0,
-        };
-        let entries = [
-            entry(1, &["b"], Outcome::Allowed),
-            entry(2, &["x"], Outcome::Refused),
-            entry(3, &["a", "b"], Outcome::Allowed),
-            entry(4, &["c"], Outcome::Allowed),
-        ];
-        assert_eq!(named(&entries), ["b", "a", "c"]);
     }
 }

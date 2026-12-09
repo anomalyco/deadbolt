@@ -606,7 +606,6 @@ fn a_rows_site_mark_follows_its_url_once_its_values_land() {
     r.rt.update(move |s, _| {
         s.items.push(info(work, "login", "Work account"));
         s.items.push(info(side, "login", "Side project"));
-        s.recent.splice(0..0, [work.to_owned(), side.to_owned()]);
     });
     r.settle(0.1);
     assert_eq!(mark(&r, work), None, "the name names no site");

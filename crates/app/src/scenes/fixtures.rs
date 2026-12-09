@@ -309,11 +309,6 @@ pub(super) fn vault(s: &mut App) {
         .map(|&(id, kind, label, detail)| fixture_item(id, kind, label, detail))
         .collect();
     crate::model::sort_items(&mut s.items);
-    s.recent = ["fly.io", "Hetzner", "Visa •••• 4242", "Linear"]
-        .iter()
-        .filter_map(|label| s.items.iter().find(|i| i.label == *label))
-        .map(|i| i.id.clone())
-        .collect();
     s.loaded = true;
     s.search.focused = true;
     s.selected = s

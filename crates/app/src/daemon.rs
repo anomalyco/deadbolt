@@ -157,10 +157,6 @@ pub enum Job {
     Activity {
         seq: u64,
     },
-    /// The items Activity recorded lately, for Items' Recent.
-    Recent {
-        generation: u64,
-    },
     /// The default vault's devices (`devices`).
     Devices {
         seq: u64,
@@ -266,10 +262,6 @@ pub enum Done {
     Activity {
         seq: u64,
         result: Result<Vec<ActivityEntry>, Failure>,
-    },
-    Recent {
-        generation: u64,
-        result: Result<Vec<String>, Failure>,
     },
     Devices {
         seq: u64,
