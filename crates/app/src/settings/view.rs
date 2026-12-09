@@ -5,7 +5,7 @@
 //! outward from it by the rows' padding.
 
 use deadbolt_proto::daemon::UnlockMethod;
-use rune::{Color, El, Span, TextStyle, Transition, col, el, rich, row, text};
+use rune::{Color, El, TextStyle, Transition, col, el, row, text};
 use rune_kit::{Kit, Select, SelectAppearance, Switch, TextInput};
 
 use super::{Row, picked, picks};
@@ -255,48 +255,14 @@ fn words(k: &Kit, label: &str, about: &str) -> El {
         .children((!about.is_empty()).then(|| about_line(k, about)))
 }
 
-/// A row's line under its label. Commands marked with backticks
-/// (`deadbolt join`) read as code: monospace, a touch smaller so they sit
-/// on the line's x-height, on the keycaps' faint fill, each kept on one line
-/// where the words around it wrap.
+/// A row's line under its label.
 fn about_line(k: &Kit, about: &str) -> El {
-    let line = if about.contains('`') {
-        let (words, commands) = code_ranges(about);
-        let spans = commands
-            .iter()
-            .map(|c| {
-                Span::new(c.start, c.end)
-                    .mono()
-                    .size(11.5)
-                    .color(k.c.text_base)
-                    .bg(crate::view::keycap::fill(k), 2.0)
-            })
-            .collect();
-        rich(words, spans).no_wrap_ranges(commands)
-    } else {
-        text(about.to_owned()).wrap()
-    };
-    line.key("about").font(ABOUT).color(k.c.text_muted).w_full()
-}
-
-/// `about` without the backticks around its commands, and where each
-/// command is in what's left. A backtick without a partner stays as written.
-fn code_ranges(about: &str) -> (String, Vec<std::ops::Range<usize>>) {
-    let mut words = String::with_capacity(about.len());
-    let mut commands = Vec::new();
-    let mut rest = about;
-    while let Some((before, after)) = rest.split_once('`')
-        && let Some((command, tail)) = after.split_once('`')
-    {
-        words.push_str(before);
-        if !command.is_empty() {
-            commands.push(words.len()..words.len() + command.len());
-        }
-        words.push_str(command);
-        rest = tail;
-    }
-    words.push_str(rest);
-    (words, commands)
+    text(about.to_owned())
+        .wrap()
+        .key("about")
+        .font(ABOUT)
+        .color(k.c.text_muted)
+        .w_full()
 }
 
 fn problem(k: &Kit, key: &str, words: &str) -> El {
@@ -385,12 +351,7 @@ pub(crate) fn group(k: &Kit, title: &str, rows: Vec<El>) -> El {
 fn update(s: &App, k: &Kit) -> Option<El> {
     let update = s.status.as_ref()?.update.as_ref()?;
     let label = format!("Deadbolt {} is available", update.version);
-    Some(info(
-        k,
-        "update",
-        &label,
-        "Run `deadbolt update` in Terminal to install it.",
-    ))
+    Some(info(k, "update", &label, ""))
 }
 
 /// An information row: a label over its line, and no control.
@@ -405,27 +366,4 @@ pub(crate) fn info(k: &Kit, key: &str, label: &str, detail: &str) -> El {
         .py(10.0)
         .center_y()
         .child(words(k, label, detail))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::code_ranges;
-
-    #[test]
-    fn backticks_mark_commands_and_a_lone_one_stays() {
-        let (words, commands) = code_ranges("Run `deadbolt join`, then `deadbolt approve`.");
-        assert_eq!(words, "Run deadbolt join, then deadbolt approve.");
-        let marked: Vec<&str> = commands.iter().map(|c| &words[c.clone()]).collect();
-        assert_eq!(marked, ["deadbolt join", "deadbolt approve"]);
-
-        let (words, commands) = code_ranges("Run `deadbolt update` or it`s stale");
-        assert_eq!(words, "Run deadbolt update or it`s stale");
-        assert_eq!(commands.len(), 1);
-        assert_eq!(&words[commands[0].clone()], "deadbolt update");
-
-        let (words, commands) = code_ranges("No commands, just a ` here");
-        assert_eq!(words, "No commands, just a ` here");
-        assert!(commands.is_empty());
-        assert_eq!(code_ranges("Empty `` pair").0, "Empty  pair");
-    }
 }

@@ -209,7 +209,7 @@ impl ErrorCode {
     }
 }
 
-/// Transport selection for `Command::QrPair`.
+/// The QR transport for `Command::DeviceAdd`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "kebab-case")]
 pub enum QrPairMode {
@@ -230,37 +230,21 @@ pub struct QrReadyEvent {
     pub expires_unix: u64,
 }
 
-/// Payload of [`Event::QrConfirm`].
-#[derive(Debug, Serialize, Deserialize)]
-pub struct QrConfirmEvent {
-    pub device_id: String,
-    pub device_name: String,
-    pub fingerprint: String,
-    pub vaults: Vec<String>,
-}
-
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "kebab-case")]
 pub enum Event {
-    /// The code to type on a device that holds the vault.
-    Code { code: String },
-    /// Paired into `vault` by `inviter`. With `passphrase`, the device isn't
-    /// set up and the answer must carry its new passphrase.
+    /// `device-add`: the code to type on the new device, working until
+    /// `expires_unix`.
+    Code { code: String, expires_unix: u64 },
+    /// Admitted into `vault` by `inviter`. With `passphrase`, the device
+    /// isn't set up and the answer must carry its new passphrase.
     Joined {
         vault: String,
         inviter: DeviceInfo,
         passphrase: bool,
     },
-    /// `qr-pair`: the `dbjoin1:` QR URI is published and waiting for a scan.
+    /// `device-add`: the `dbjoin1:` QR URI is published and waiting for a scan.
     QrReady(Box<QrReadyEvent>),
-    /// `qr-pair`: an iPhone submitted a verified join request; blocks awaiting
-    /// human `Answer` (`true` = Approve, `false` = Cancel).
-    QrConfirm(Box<QrConfirmEvent>),
-    /// `qr-pair`: confirmed vaults were admitted, welcomed, and cleaned up.
-    QrDone {
-        device_name: String,
-        vaults: Vec<String>,
-    },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -367,15 +351,10 @@ pub enum Reply {
     RemoteSynced {
         report: RemoteReport,
     },
-    /// A device added to (`pair`) or removed from (`device-remove`) a vault.
+    /// A device added to (`device-add`) or removed from (`device-remove`) a vault.
     Device {
         vault: VaultInfo,
         device: DeviceInfo,
-    },
-    /// One or more vaults paired with a mobile device via `qr-pair`.
-    QrPaired {
-        device: DeviceInfo,
-        vaults: Vec<VaultInfo>,
     },
     Devices {
         devices: Vec<DeviceInfo>,

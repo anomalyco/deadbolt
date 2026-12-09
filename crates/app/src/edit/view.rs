@@ -21,6 +21,11 @@ use crate::view::theme::{PLUS, REGENERATE, STAR, STAR_FILL, TRASH, kind_icon, ki
 use crate::view::{Notice, Severity};
 use crate::view::{replace, reveal_button, scroll_col};
 
+/// The least height the page holds the form open at, however much its
+/// notices take, so a short window never shuts the fields between the head
+/// and Cancel and Save: a new item's head (its type over its name, 70), room
+/// for a field and a half, and the foot (24), with the gaps between.
+pub const MIN_H: f32 = 70.0 + 16.0 + 96.0 + 16.0 + 24.0;
 /// A shown secret's text area grows to this, then scrolls inside.
 const SECRET_LINES: usize = 12;
 const SECRET_MAX_H: f32 = 200.0;

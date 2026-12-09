@@ -467,7 +467,7 @@ impl App {
         if let Some(handled) = self.close_key(ev, tx) {
             return Some(handled);
         }
-        if let Some(handled) = self.pair_iphone_key(ev, tx) {
+        if let Some(handled) = self.devices_sheet_key(ev, tx) {
             return Some(handled);
         }
         if let Some(handled) = self.nav_key(ev, tx) {
@@ -567,6 +567,13 @@ impl App {
         }
         match ev.key {
             Key::Escape => self.close_installer(),
+            // An installed command is the page's end: ↵ leads back, as the button says.
+            Key::Enter
+                if pane == VaultPane::Install
+                    && self.installer.as_ref().is_some_and(|i| i.installed()) =>
+            {
+                self.close_installer()
+            }
             Key::Tab => return Some(false),
             _ => {}
         }

@@ -47,6 +47,34 @@ impl Device {
         self
     }
 
+    /// Sets `name` for this device's CLI and daemon.
+    pub fn with_var(mut self, name: &'static str, value: &str) -> Device {
+        self.vars.insert(name, value.into());
+        self
+    }
+
+    /// Runs `deadbolt devices add` in the background: the code it shows,
+    /// and the process, which ends once a device joined with it.
+    pub fn add_code(&self) -> (std::process::Child, String) {
+        use std::io::BufRead;
+        let mut child = Command::new(&self.bin)
+            .args(["devices", "add"])
+            .envs(&self.vars)
+            .env_remove("RUST_LOG")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut lines = std::io::BufReader::new(child.stdout.take().unwrap()).lines();
+        let code = lines
+            .find_map(|line| line.ok()?.strip_prefix("Code: ").map(str::to_owned))
+            .expect("deadbolt devices add shows a code");
+        // Read the rest, so its last line doesn't meet a closed pipe.
+        std::thread::spawn(move || lines.for_each(drop));
+        (child, code)
+    }
+
     pub fn run(&self, args: &[&str]) {
         let status = Command::new(&self.bin)
             .args(args)
@@ -71,24 +99,6 @@ impl Device {
             .unwrap();
         assert!(out.status.success(), "deadbolt {args:?} failed");
         String::from_utf8(out.stdout).unwrap()
-    }
-
-    pub fn spawn(&self, args: &[&str]) -> std::process::Child {
-        self.spawn_with(args, &[])
-    }
-
-    /// [`Device::spawn`] with extra environment variables.
-    pub fn spawn_with(&self, args: &[&str], vars: &[(&str, &str)]) -> std::process::Child {
-        Command::new(&self.bin)
-            .args(args)
-            .envs(&self.vars)
-            .envs(vars.iter().copied())
-            .env_remove("RUST_LOG")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap()
     }
 
     /// How the app starts this device's daemon: a script that runs `deadbolt`

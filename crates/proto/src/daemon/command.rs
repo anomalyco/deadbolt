@@ -170,27 +170,23 @@ pub enum Command {
     Sync {
         vault: Option<String>,
     },
-    /// Emits `code`, then `joined` once paired, then replies `vault`. On a
-    /// device that isn't set up, the device key and the vault stay in memory
-    /// until the passphrase arrives: `passphrase` here, else the answer to
-    /// `joined`. A `false` answer or hanging up discards them. `device_name`
-    /// (default: the daemon's hostname) applies only then.
+    /// Joins the vault of the device showing `code` (its `device-add`):
+    /// emits `joined` once admitted, then replies `vault`. On a device that
+    /// isn't set up, the device key and the vault stay in memory until the
+    /// passphrase arrives: `passphrase` here, else the answer to `joined`. A
+    /// `false` answer or hanging up discards them. `device_name` (default:
+    /// the daemon's hostname) applies only then.
     Join {
+        code: String,
         device_name: Option<String>,
         passphrase: Option<Secret>,
     },
-    /// Admits the device showing `code` into `vault`; replies `device`.
-    Pair {
-        code: String,
+    /// Adds a device to `vault`: emits `code` (for `join`) and, once its
+    /// transport is up, `qr-ready` (for a phone's scan), then admits the
+    /// first device to use either, with no further approval, and replies
+    /// `device`. Hanging up ends both.
+    DeviceAdd {
         vault: Option<String>,
-    },
-    /// Starts an interactive `dbjoin1:` QR pairing session for 1..=64 vaults;
-    /// emits `qr-ready`, asks `qr-confirm`, emits `qr-done`, and replies `qr-paired`.
-    QrPair {
-        #[serde(default)]
-        vaults: Vec<String>,
-        #[serde(default)]
-        all: bool,
         mode: QrPairMode,
     },
     /// Creates an item; replies `item`.
@@ -854,8 +850,7 @@ impl Command {
             | Self::RemoteSync { .. }
             | Self::RemoteRemove { .. }
             | Self::Sync { .. }
-            | Self::Pair { .. }
-            | Self::QrPair { .. }
+            | Self::DeviceAdd { .. }
             | Self::ItemGet { .. }
             | Self::ItemList { .. }
             | Self::TagList { .. }
@@ -930,8 +925,7 @@ impl Command {
             Self::Recover { .. } => "recover",
             Self::Sync { .. } => "sync",
             Self::Join { .. } => "join",
-            Self::Pair { .. } => "pair",
-            Self::QrPair { .. } => "qr-pair",
+            Self::DeviceAdd { .. } => "device-add",
             Self::ItemNew { .. } => "item-new",
             Self::ItemGet { .. } => "item-get",
             Self::ItemCode { .. } => "item-code",

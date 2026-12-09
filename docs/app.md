@@ -48,9 +48,8 @@ Deadbolt's desktop UI (`crates/app`, binary `deadbolt-ui`), built in
   worker thread. Create sets device name, vault name, and passphrase (checked
   with `zxcvbn` via `deadbolt_proto::daemon::passphrase_strength`; `< 8`
   characters refused). Each passphrase field has an eye that shows or hides
-  it. Join sets up the device first, displays the single-use
-  5-minute five-word pairing code and copyable `deadbolt approve <code>`
-  command (cleared from clipboard on pair, cancel, or close), and syncs the
+  it. Join sets up the device first, then joins with the four-word code
+  another device's **Add device** shows (`Command::Join`), and syncs the
   vault.
 - **Unlock:** Passphrase field plus **Use Touch ID** or **Unlock with this Mac**
   when quick unlock is ready ([`docs/touch-id.md`](touch-id.md)). Auto-prompts
@@ -88,6 +87,7 @@ Deadbolt's desktop UI (`crates/app`, binary `deadbolt-ui`), built in
   1Password `.1pux`/`.csv` (including idempotent in-place re-import updates),
   Apple Passwords `.csv`, or Bitwarden `.json` with a secret-free dry-run
   preview before committing.
+- **Install the command (`crates/app/src/install.rs`):** links the bundle's helper and, once linked, raises a WGSL `>_` out of ember and ash; **Back to Vault** (`↵` or `Esc`) returns.
 - **Security (`crates/app/src/health.rs`, [`docs/password-health.md`](password-health.md)):**
   `⇧⌘H`, `⌘K › Security`, or the header risk count swaps in category tabs
   (`1`–`6` plus `7 Ignored`: Risks, Breached, Reused, Weak, 2FA, Passkeys),
@@ -102,11 +102,14 @@ Deadbolt's desktop UI (`crates/app`, binary `deadbolt-ui`), built in
   (`↵` opens it, `←→` step it closed); only the keys draw the row they're on.
 - **Devices (`crates/app/src/devices.rs`):** The default vault's devices
   (`Command::Devices`: this one, online, or when last seen), **Add device**
-  (types the code the new device shows and approves it with `Command::Pair`,
-  on its own thread; a QR code for a phone is one link away), and a quiet
-  **Vaults…**: join another device's vault (`Command::Join`, this device's code
-  shown) or create one (`Command::VaultCreate`, its recovery kit saved as
-  onboarding saves it). `↑↓` move, `↵` acts, `Esc` steps back.
+  (`Command::DeviceAdd` on its own thread: a single-use four-word code and a
+  QR code for a phone, inside a ring that drains over the code's 5 minutes,
+  then a new code). The device that enters it is in: no approval step. The
+  sheet says "<name> joined" with a quiet **Remove** (`Command::DeviceRemove`)
+  and closes itself after 3 s; closing it earlier ends the code. **Join a
+  vault** (`Command::Join` with another device's code) and **New vault**
+  (`Command::VaultCreate`, its recovery kit saved as onboarding saves it) are
+  sheets of their own. `↵` adds a device, `Esc` closes a sheet.
 - **Recently Deleted (`crates/app/src/trash.rs`):** `⇧⌘⌫`, `⌘K`, or the quiet row
   under Items' list (nothing typed) shows, in the item page's place, soft-deleted
   items newest first, opens them read-only, and restores with `⌘R` across all
@@ -234,6 +237,10 @@ after moving the app), a quiet card in the vault offers **Install…** /
 **Repair…** (`crates/app/src/install.rs`), linking `Contents/Helpers/deadbolt`
 into writable `~/.local/bin`, `/opt/homebrew/bin`, or `/usr/local/bin` (or
 showing the exact `sudo ln -sfh` command without ever invoking `sudo`).
+It and the unavailable-shortcut card are nudges: toast cards floating in the
+window's bottom-right corner (rune-kit's `ToastRegion`: 32 pt from the
+right, 48 from the bottom), one at a time, over the page instead of in its
+flow, and waiting while a form is open.
 
 ## Shipping the app
 

@@ -8,16 +8,18 @@
 //! fades (Rune's runtime).
 
 use rune::{
-    Color, Cursor, El, Icon, ScrollSpec, Shadow, TextEdit, TextStyle, Transition, Tx, col, el,
-    icon, row, text,
+    Color, Cursor, Edge, El, Icon, ScrollSpec, Spring, TextEdit, TextStyle, Transition, Tx, col,
+    el, icon, row, text,
 };
-use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, TextInput};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextInput};
 
 use super::{Flow, Step, Strength};
 use crate::model::App;
 use crate::view::{Paged, banner, reveal_button};
 
 pub(crate) const PANEL_W: f32 = 400.0;
+/// A nudge's width: `rune_kit::Toast`'s.
+const TOAST_W: f32 = 320.0;
 
 pub static CHEVRON_LEFT: Icon = Icon {
     name: "deadbolt-chevron-left",
@@ -49,7 +51,6 @@ pub fn screen(s: &App, k: &Kit, dark: bool) -> Paged {
             super::ceremony::progress(s, k, dark, *flow)
         }
         Step::Recovery(recovery) => super::recovery::recovery(s, k, recovery),
-        Step::Code => super::ceremony::code(s, k),
     }
 }
 
@@ -106,7 +107,9 @@ pub(crate) fn bar(k: &Kit, label: &str, glyph: &'static Icon, press: fn(&mut App
         .key("back")
 }
 
-/// A floating vault notice with a primary action and "Not now" (`install`, `shortcut`).
+/// A vault nudge with a primary action and "Not now" (`install`, `shortcut`):
+/// a toast's card (`rune_kit::Toast`'s width, surface and entrance from the
+/// bottom), for the window's corner (`vault::page::nudges`).
 pub(crate) fn offer_card(
     k: &Kit,
     key: &str,
@@ -115,42 +118,54 @@ pub(crate) fn offer_card(
     (action_key, action_label, on_action): (&str, &str, fn(&mut App, &mut Tx)),
     on_dismiss: fn(&mut App),
 ) -> El {
-    let card = crate::view::status_pill(k, key, col().gap(10.0));
-    card.child(
-        col()
-            .key("text")
-            .w_full()
-            .gap(2.0)
-            .child(
-                text(head.into())
-                    .font(k.ty.ui_medium)
-                    .color(k.c.text_strong)
-                    .wrap()
-                    .w_full(),
-            )
-            .child(muted(k, body_key, body)),
-    )
-    .child(
-        row()
-            .key("actions")
-            .gap(8.0)
-            .child(
-                Button::new(action_label)
-                    .variant(ButtonVariant::Neutral)
-                    .control_size(ControlSize::Large)
-                    .on_press_tx(on_action)
-                    .build(k)
-                    .key(action_key),
-            )
-            .child(
-                Button::new("Not now")
-                    .variant(ButtonVariant::Ghost)
-                    .control_size(ControlSize::Large)
-                    .on_press(on_dismiss)
-                    .build(k)
-                    .key("dismiss"),
-            ),
-    )
+    let card = col()
+        .key(key)
+        .role("status")
+        .w(TOAST_W)
+        .padding(12.0)
+        .gap(12.0)
+        .radius(8.0)
+        .fill(k.c.layer_01)
+        // A press on the card stays on it, not on the page under it.
+        .on_press(|_: &mut App| {});
+    k.elevate(card, &k.elevation.floating)
+        .transition(Transition::move_edge(Edge::Bottom))
+        .motion(Spring::new(0.28, 0.0))
+        .child(
+            col()
+                .key("text")
+                .w_full()
+                .gap(2.0)
+                .child(
+                    text(head.into())
+                        .font(k.ty.ui_medium)
+                        .color(k.c.text_strong)
+                        .wrap()
+                        .w_full(),
+                )
+                .child(muted(k, body_key, body)),
+        )
+        .child(
+            row()
+                .key("actions")
+                .gap(8.0)
+                .child(
+                    Button::new(action_label)
+                        .variant(ButtonVariant::Neutral)
+                        .control_size(ControlSize::Regular)
+                        .on_press_tx(on_action)
+                        .build(k)
+                        .key(action_key),
+                )
+                .child(
+                    Button::new("Not now")
+                        .variant(ButtonVariant::Ghost)
+                        .control_size(ControlSize::Regular)
+                        .on_press(on_dismiss)
+                        .build(k)
+                        .key("dismiss"),
+                ),
+        )
 }
 
 // -------------------------------------------------------------------------------------------
@@ -291,14 +306,14 @@ fn form(s: &App, k: &Kit, flow: Flow) -> Paged {
             "join",
             "Join from another device",
             "This device gets its own passphrase. There's no reset, so make it one you'll remember. \
-             Your vault keeps the recovery kit you already saved.",
-            "Continue",
+             Then enter the code Add device shows on a device with your vault.",
+            "Join",
         ),
         (Flow::Join, false) => (
             "join",
             "Join from another device",
-            "This device is set up. Make a code, then type it on a device that has your vault.",
-            "Make a pairing code",
+            "Enter the code Add device shows on a device with your vault.",
+            "Join",
         ),
     };
     // Creating is two steps: this form, then the recovery kit (`recovery`).
@@ -327,6 +342,9 @@ fn form(s: &App, k: &Kit, flow: Flow) -> Paged {
         panel = panel
             .child(passphrase_field(s, k, flow))
             .child(repeat_field(s, k, flow));
+    }
+    if flow == Flow::Join {
+        panel = panel.child(code_field(s, k));
     }
     panel = panel.child(
         Button::new(submit)
@@ -405,6 +423,19 @@ fn device_field(s: &App, k: &Kit, flow: Flow) -> El {
         .key("device-input");
     let hint = problem.map(|p| hint(k, "device-problem", k.c.danger.fg, p));
     labelled(k, "device", "This device", input, hint)
+}
+
+/// The other device's code, the join's last field: ⏎ joins.
+fn code_field(s: &App, k: &Kit) -> El {
+    let o = &s.onboarding;
+    let problem = o.code_problem().filter(|_| o.attempted);
+    let input = text_field(&o.code, "violin garden tiger lamp", problem.is_some())
+        .on_edit(|s: &mut App| &mut s.onboarding.code)
+        .on_submit(|s: &mut App, _| s.submit_onboarding(Flow::Join))
+        .build(k)
+        .key("code-input");
+    let hint = problem.map(|p| hint(k, "code-problem", k.c.danger.fg, p));
+    labelled(k, "code", "Code", input, hint)
 }
 
 fn vault_field(s: &App, k: &Kit) -> El {
@@ -545,10 +576,7 @@ fn repeat_field(s: &App, k: &Kit, flow: Flow) -> El {
 // -------------------------------------------------------------------------------------------
 // The empty vault
 
-const ADD: &str = "deadbolt new login url=github.com username=you";
-
-/// What to do with a vault that has nothing in it yet: import an export
-/// here, or add a login in the CLI for now.
+/// What to do with a vault that has nothing in it yet: import an export.
 pub fn empty_vault(s: &App, k: &Kit) -> El {
     let vault = s
         .status
@@ -568,95 +596,4 @@ pub fn empty_vault(s: &App, k: &Kit) -> El {
         )
         .child(crate::import::view::drop_zone(s, k))
         .children(crate::import::view::error(s, k))
-        .child(command(
-            s,
-            k,
-            "add",
-            "Add a login",
-            ADD,
-            Some("In a terminal, for now."),
-        ))
-        .child(
-            col()
-                .key("devices")
-                .w_full()
-                .gap(4.0)
-                .child(
-                    text("Add a device")
-                        .key("label")
-                        .font(k.ty.text_small_medium)
-                        .color(k.c.text_muted),
-                )
-                .child(muted(
-                    k,
-                    "how",
-                    "Open Deadbolt on it, choose Join from another device, and run the command it shows here.",
-                )),
-        )
-}
-
-fn command(s: &App, k: &Kit, key: &str, label: &str, line: &'static str, note: Option<&str>) -> El {
-    let copied =
-        s.onboarding.copied_command.as_ref().is_some_and(|(c, at)| {
-            *c == line && at.is_none_or(|at| s.clock - at < super::COPIED_FOR)
-        });
-    let mut block = col()
-        .key(key)
-        .w_full()
-        .gap(6.0)
-        .child(
-            text(label.to_owned())
-                .key("label")
-                .font(k.ty.text_small_medium)
-                .color(k.c.text_muted),
-        )
-        .child(
-            row()
-                .key("line")
-                .w_full()
-                .min_h(36.0)
-                .pl(12.0)
-                .pr(4.0)
-                .gap(8.0)
-                .center_y()
-                .radius(k.radius.md)
-                .fill(k.c.layer_01)
-                .box_shadow(Shadow {
-                    spread: 0.5,
-                    color: k.c.border_base,
-                    ..Shadow::default()
-                })
-                .child(
-                    text(line)
-                        .key("text")
-                        .font(k.ty.text_small)
-                        .color(k.c.text_base)
-                        .truncate_fade()
-                        .grow(1.0),
-                )
-                .child(
-                    IconButton::new(if copied {
-                        k.glyph.check_small
-                    } else {
-                        k.glyph.copy
-                    })
-                    .variant(IconButtonVariant::GhostMuted)
-                    .label(if copied { "Copied" } else { "Copy" })
-                    .on_press_tx(move |s: &mut App, tx| s.copy_command(line, tx))
-                    .build(k)
-                    .key(if copied { "copied" } else { "copy" })
-                    .transition(Transition::blur_replace()),
-                ),
-        );
-    if let Some(note) = note {
-        block = block.child(
-            text(note.to_owned())
-                .key("note")
-                .font(k.ty.text_xsmall)
-                .color(k.c.text_faint)
-                .wrap()
-                .w_full(),
-        );
-    }
-    block
 }

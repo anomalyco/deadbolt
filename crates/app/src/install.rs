@@ -4,6 +4,7 @@
 //! Scans and installs run off the UI thread: PATH can name slow or
 //! unreadable directories.
 
+pub(crate) mod ashes;
 mod view;
 
 pub use view::{offer, page, setting};
@@ -18,8 +19,10 @@ use deadbolt_client::Paths;
 use rune::{Tx, Waker};
 
 use crate::binary;
-use crate::onboarding::COPIED_FOR;
 use crate::worker::Inbox;
+
+/// How long a copied command's button shows a check, in seconds.
+const COPIED_FOR: f64 = 1.6;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Existing {
@@ -319,6 +322,9 @@ pub struct Installer {
     /// Which command was copied, and when on the app's clock (stamped by the
     /// first `poll` after, since the clock is stale after idle).
     pub copied: Option<(Copied, Option<f64>)>,
+    /// When the page first drew an installed command, stamped by the first
+    /// `poll` after, so the ash mark can play from the app's clock.
+    installed_at: Option<f64>,
     seq: u64,
     marker: Option<PathBuf>,
     live: Option<Live>,
@@ -346,6 +352,7 @@ impl Installer {
             busy: false,
             error: None,
             copied: None,
+            installed_at: None,
             seq: 0,
             marker: Some(marker),
             live: Some(Live {
@@ -373,6 +380,7 @@ impl Installer {
             busy: false,
             error: None,
             copied: None,
+            installed_at: None,
             seq: 0,
             marker: None,
             live: None,
@@ -387,6 +395,11 @@ impl Installer {
 
     pub fn installed(&self) -> bool {
         self.scan.as_ref().is_some_and(Scan::installed)
+    }
+
+    /// When the page began drawing an installed command, on the app's clock.
+    pub fn entered_at(&self) -> Option<f64> {
+        self.installed_at
     }
 
     /// Whether the vault should offer the command: not answered yet, and
@@ -476,6 +489,17 @@ impl Installer {
             if outcome.installing && self.installed() {
                 self.answer();
             }
+        }
+        // Stamp the moment the page draws a linked command, so the mark's rise
+        // starts on the app's clock and snapshots stay deterministic. Losing
+        // the link resets it, so a later install plays again.
+        if self.installed() {
+            if self.installed_at.is_none() {
+                self.installed_at = Some(now);
+                changed = true;
+            }
+        } else {
+            self.installed_at = None;
         }
         changed
     }
@@ -779,6 +803,7 @@ mod tests {
             busy: true,
             error: None,
             copied: None,
+            installed_at: None,
             seq: 2,
             marker: Some(marker),
             live: Some(Live {

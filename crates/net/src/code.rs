@@ -1,5 +1,5 @@
-//! Pairing codes: five words from the BIP-39 English list (`words.txt`, MIT,
-//! github.com/bitcoin/bips), 11 bits each, so 55 bits drawn from the OS CSPRNG.
+//! Pairing codes: four words from the BIP-39 English list (`words.txt`, MIT,
+//! github.com/bitcoin/bips), 11 bits each, so 44 bits drawn from the OS CSPRNG.
 
 use std::{fmt, str::FromStr, sync::OnceLock};
 
@@ -10,7 +10,7 @@ use crate::PAIR_SALT;
 use crate::error::{Error, Result};
 
 /// Words in a code.
-pub const CODE_WORDS: usize = 5;
+pub const CODE_WORDS: usize = 4;
 const LIST: &str = include_str!("words.txt");
 const LIST_LEN: usize = 2048;
 
@@ -31,7 +31,7 @@ fn words() -> &'static [&'static str] {
     WORDS.get_or_init(|| LIST.lines().map(str::trim).collect())
 }
 
-/// A one-time pairing code, such as `violin-garden-tiger-lamp-zoo`. Wiped on drop; `Debug`
+/// A one-time pairing code, such as `violin-garden-tiger-lamp`. Wiped on drop; `Debug`
 /// leaves it out.
 #[derive(Clone, PartialEq, Eq)]
 pub struct PairingCode(Zeroizing<[u16; CODE_WORDS]>);
@@ -112,8 +112,11 @@ impl FromStr for PairingCode {
             .split(|c: char| c == '-' || c.is_whitespace())
             .filter(|w| !w.is_empty())
         {
+            // Version 3 used five words, shown by the joining device.
             if count == CODE_WORDS {
-                return Err(Error::InvalidCode(format!("a code has {CODE_WORDS} words")));
+                return Err(Error::InvalidCode(format!(
+                    "a code has {CODE_WORDS} words; a longer one is from an older Deadbolt, so update both devices"
+                )));
             }
             let index = words()
                 .iter()
@@ -123,15 +126,9 @@ impl FromStr for PairingCode {
             count += 1;
         }
         lowered.zeroize();
-        // Version 2 used four words; never resolve its fixed-salt records.
-        if count == 4 {
-            return Err(Error::InvalidCode(
-                "four-word codes use an older pairing protocol; update both devices and generate a new five-word code".into(),
-            ));
-        }
         if count != CODE_WORDS {
             return Err(Error::InvalidCode(format!(
-                "a code has {CODE_WORDS} words, like violin-garden-tiger-lamp-zoo"
+                "a code has {CODE_WORDS} words, like violin-garden-tiger-lamp"
             )));
         }
         Ok(Self(indices))
@@ -163,8 +160,8 @@ mod tests {
         let text = code.to_string();
         assert_eq!(text.split('-').count(), CODE_WORDS);
         assert_eq!(text.parse::<PairingCode>().unwrap(), code);
-        let parsed: PairingCode = "  Violin garden-TIGER\t-  lamp zoo\n".parse().unwrap();
-        assert_eq!(parsed.to_string(), "violin-garden-tiger-lamp-zoo");
+        let parsed: PairingCode = "  Violin garden-TIGER\t-  lamp\n".parse().unwrap();
+        assert_eq!(parsed.to_string(), "violin-garden-tiger-lamp");
         assert!(!format!("{parsed:?}").contains("violin"));
     }
 
@@ -172,9 +169,9 @@ mod tests {
     fn bad_codes_are_refused() {
         for bad in [
             "",
-            "violin-garden-tiger",
+            "violin-garden",
             "violin-garden-tiger-lamp-zoo-zoo",
-            "violin-garden-tiger-lamp-zoos",
+            "violin-garden-tiger-lamps",
             "DBPAIRABCDEF",
         ] {
             assert!(bad.parse::<PairingCode>().is_err(), "{bad}");
@@ -183,7 +180,7 @@ mod tests {
 
     #[test]
     fn old_codes_fail_with_upgrade_instructions() {
-        let error = "violin-garden-tiger-lamp"
+        let error = "violin-garden-tiger-lamp-zoo"
             .parse::<PairingCode>()
             .unwrap_err();
         assert!(error.to_string().contains("update both devices"));
@@ -200,15 +197,15 @@ mod tests {
     fn generated_codes_differ() {
         let a = PairingCode::generate().unwrap();
         let b = PairingCode::generate().unwrap();
-        // 2^-55 chance of a false failure.
+        // 2^-44 chance of a false failure.
         assert_ne!(a, b);
     }
 
     #[test]
     fn lookup_is_deterministic_and_depends_on_every_word() {
-        let code: PairingCode = "violin-garden-tiger-lamp-zoo".parse().unwrap();
-        let again: PairingCode = "VIOLIN GARDEN TIGER LAMP ZOO".parse().unwrap();
-        let other: PairingCode = "violin-garden-tiger-lamp-zone".parse().unwrap();
+        let code: PairingCode = "violin-garden-tiger-lamp".parse().unwrap();
+        let again: PairingCode = "VIOLIN GARDEN TIGER LAMP".parse().unwrap();
+        let other: PairingCode = "violin-garden-tiger-zone".parse().unwrap();
         let started = std::time::Instant::now();
         let key = code.lookup_secret(1234).unwrap();
         let elapsed = started.elapsed();

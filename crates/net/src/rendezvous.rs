@@ -255,7 +255,7 @@ mod tests {
     use super::*;
 
     fn lookup() -> Lookup {
-        Lookup::derive(&"violin-garden-tiger-lamp-zoo".parse().unwrap(), 1234).unwrap()
+        Lookup::derive(&"violin-garden-tiger-lamp".parse().unwrap(), 1234).unwrap()
     }
 
     #[test]
@@ -279,14 +279,14 @@ mod tests {
         // Both devices must derive the same key from the same code and bucket across builds.
         assert_eq!(
             crate::fmt_id(&lookup().public),
-            "07d39317da3a165cb05268c084c73da649d4932f9917667c54986435dc39b120"
+            "a5e72896d8baf1fbca824fa9d55cba7fb2900eabc43405766e2eaf8c4a39513f"
         );
     }
 
     #[tokio::test]
     async fn adjacent_buckets_resolve_across_the_boundary() {
         use crate::code::LOOKUP_BUCKET_SECONDS;
-        let code = "violin-garden-tiger-lamp-zoo".parse().unwrap();
+        let code = "violin-garden-tiger-lamp".parse().unwrap();
         let boundary = LOOKUP_BUCKET_SECONDS * 1234;
         let before = lookup_bucket(boundary - 1);
         let after = lookup_bucket(boundary);

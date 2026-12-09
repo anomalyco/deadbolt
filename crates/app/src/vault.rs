@@ -91,6 +91,8 @@ pub fn view(
     } else {
         main.mt(-rune_kit::shell::TOOLBAR_HEIGHT)
     };
+    // Under ⌘K's and the sheet's scrims, as the page is.
+    layer.extend(page::nudges(s, k));
     if let Some(height) = palette
         && let Some(card) = crate::palette::view(s, k, Some(height))
     {
@@ -98,7 +100,7 @@ pub fn view(
         layer.push(over(k, "palette-over", card, top));
     }
     layer.extend(crate::sheet::view(s, k).map(|card| over(k, "sheet-over", card, 96.0)));
-    layer.extend(crate::pair::view(s, k));
+    layer.extend(crate::devices::sheet(s, k));
     let view = SplitView::new(main)
         .sidebar(
             &s.sidebar,
