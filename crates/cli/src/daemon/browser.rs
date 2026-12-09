@@ -243,9 +243,11 @@ impl Daemon {
                 username: None,
                 saved_host: None,
                 open_tab: None,
+                candidates: Vec::new(),
             },
         )
         .await
+        .map(|_| ())
     }
 
     /// `browser-profiles`.

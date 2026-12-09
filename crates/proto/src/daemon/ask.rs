@@ -136,4 +136,8 @@ pub struct AskCandidate {
     pub target: ChosenTarget,
     pub title: String,
     pub vault_name: String,
+    /// Optional disambiguating subtitle (such as a saved login's username on
+    /// a multi-login `browser-fill` card).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub detail: String,
 }

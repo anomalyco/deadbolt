@@ -711,9 +711,9 @@ pub enum Command {
     },
     /// An agent's browser sign-in (`docs/browser-fill.md`): finds the one
     /// visible, signed-out tab on `origin` across the enrolled browsers,
-    /// asks the person (Deadbolt's card, then Touch ID when it's on; never a
-    /// lease, never auto-approved), and has that browser sign in with the
-    /// saved login (`item`: its id or title, when the site has several).
+    /// asks the person (Deadbolt's card, letting them pick which login when
+    /// several match, then Touch ID when it's on; never a lease, never
+    /// auto-approved), and has that browser sign in with the saved login.
     /// Replies `browser-fill` once the sign-in is filled or submitted, or
     /// with `wait` once it ends; never a value, a title or a username.
     BrowserFill {

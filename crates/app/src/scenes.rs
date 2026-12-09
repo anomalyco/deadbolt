@@ -829,6 +829,12 @@ pub(crate) const PANEL_SCENES: &[Scene] = &[
         s.search.focused = false;
         s.ask = Some(Ask::fixture_browser_fill_subdomain());
     }),
+    // Multiple saved logins match the site: the person picks which one right on the card.
+    ("ask-browser-fill-picker", |s| {
+        panel_vault(s);
+        s.search.focused = false;
+        s.ask = Some(Ask::fixture_browser_fill_picker());
+    }),
     // A browser profile asks to connect to Deadbolt for the first time.
     ("ask-browser-enroll", |s| {
         panel_vault(s);

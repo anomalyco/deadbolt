@@ -183,7 +183,7 @@ pub(in crate::panel) fn card(s: &App, k: &Kit) -> Option<(El, El)> {
     let body = if waiting {
         locked_body(s, k, ask)
     } else if ask.confirm.is_some() {
-        confirm_body(k, ask)
+        confirm_body(s, k, ask)
     } else {
         broker_body(s, k, ask)
     };
@@ -273,7 +273,7 @@ fn well_fill(k: &Kit) -> Color {
 
 fn confirm_facts(k: &Kit, ask: &Ask) -> Vec<Fact> {
     let mut facts = Vec::new();
-    if ask.kind() == AskKind::BrowserSignIn {
+    if ask.kind() == AskKind::BrowserSignIn && ask.candidates.is_empty() {
         let title_label = ask.browser_login_label();
         let username = ask
             .confirm
@@ -364,10 +364,14 @@ fn confirm_facts(k: &Kit, ask: &Ask) -> Vec<Fact> {
 }
 
 /// Body for yes/no confirmation cards (`browser-fill`, `browser-enroll`).
-fn confirm_body(k: &Kit, ask: &Ask) -> El {
+fn confirm_body(s: &App, k: &Kit, ask: &Ask) -> El {
     let facts = confirm_facts(k, ask);
     let label_w = label_column(k, &facts, &[]);
-    let mut sections: Vec<El> = facts_block(k, facts, label_w).into_iter().collect();
+    let mut sections: Vec<El> = Vec::new();
+    if !ask.candidates.is_empty() {
+        sections.push(candidate_picker(s, k, ask));
+    }
+    sections.extend(facts_block(k, facts, label_w));
     if !ask.purpose.is_empty() {
         sections.push(purpose_quote(k, ask.caller_parts().0, &ask.purpose));
     }
@@ -511,6 +515,7 @@ fn locked_body(s: &App, k: &Kit, ask: &Ask) -> El {
 
 fn candidate_picker(s: &App, k: &Kit, ask: &Ask) -> El {
     let inert = s.panel_inert() || ask.deciding.is_some();
+    let is_browser_sign_in = ask.kind() == AskKind::BrowserSignIn;
     let rows: Vec<El> = ask
         .candidates
         .iter()
@@ -532,13 +537,30 @@ fn candidate_picker(s: &App, k: &Kit, ask: &Ask) -> El {
                     ..Shadow::default()
                 })
             };
-            let field = sanitize_untrusted_text(&cand.target.field, 64);
-            let meta = if cand.vault_name.is_empty() {
-                field
-            } else if field.is_empty() {
-                cand.vault_name.clone()
+            let distinct_detail = (!cand.detail.is_empty()
+                && !cand.detail.eq_ignore_ascii_case(&cand.title))
+            .then_some(cand.detail.as_str());
+            let (meta_lead, meta_tail) = if is_browser_sign_in {
+                match (distinct_detail, cand.vault_name.is_empty()) {
+                    (Some(d), false) => (Some(d.to_owned()), Some(cand.vault_name.clone())),
+                    (Some(d), true) => (Some(d.to_owned()), None),
+                    (None, false) => (None, Some(cand.vault_name.clone())),
+                    (None, true) => (None, None),
+                }
             } else {
-                format!("{} · {field}", cand.vault_name)
+                let field = sanitize_untrusted_text(&cand.target.field, 64);
+                if let Some(d) = distinct_detail {
+                    (
+                        Some(d.to_owned()),
+                        (!cand.vault_name.is_empty()).then(|| cand.vault_name.clone()),
+                    )
+                } else if cand.vault_name.is_empty() {
+                    (None, (!field.is_empty()).then_some(field))
+                } else if field.is_empty() {
+                    (None, Some(cand.vault_name.clone()))
+                } else {
+                    (Some(cand.vault_name.clone()), Some(field))
+                }
             };
             let active_fill = k.c.text_base.alpha(if k.dark { 0.08 } else { 0.055 });
             let mut r = row()
@@ -574,8 +596,42 @@ fn candidate_picker(s: &App, k: &Kit, ask: &Ask) -> El {
                         .shrink()
                         .min_w(0.0)
                         .truncate_fade(),
-                )
-                .child(text(meta).font(k.ty.small).color(k.c.text_muted).truncate());
+                );
+            match (meta_lead, meta_tail) {
+                (Some(lead), Some(tail)) => {
+                    r = r.child(
+                        row()
+                            .gap(4.0)
+                            .center_y()
+                            .max_w(230.0)
+                            .child(
+                                text(lead)
+                                    .font(k.ty.small)
+                                    .color(k.c.text_muted)
+                                    .shrink()
+                                    .min_w(0.0)
+                                    .truncate(),
+                            )
+                            .child(
+                                text(format!("· {tail}"))
+                                    .font(k.ty.small)
+                                    .color(k.c.text_muted)
+                                    .max_w(96.0)
+                                    .truncate(),
+                            ),
+                    );
+                }
+                (Some(only), None) | (None, Some(only)) => {
+                    r = r.child(
+                        text(only)
+                            .font(k.ty.small)
+                            .color(k.c.text_muted)
+                            .max_w(220.0)
+                            .truncate(),
+                    );
+                }
+                (None, None) => {}
+            }
             if !inert {
                 r = r
                     .cursor(Cursor::Pointer)

@@ -27,7 +27,7 @@ const TAIL_BYTES: u64 = 128 * 1024;
 /// `count` approval cards, allowing each once (or denying), printing each
 /// card as a JSON line first. For tests: a release daemon takes answers
 /// only from Deadbolt's app.
-pub(crate) async fn approve(paths: &Paths, deny: bool, count: usize) -> Result<()> {
+pub(crate) async fn approve(paths: &Paths, deny: bool, count: usize, choose: usize) -> Result<()> {
     use crate::protocol::{AskDecision, Change, Command};
     client::ensure_running(paths).await?;
     let mut changes = deadbolt_client::watch(paths, true).await?;
@@ -49,12 +49,23 @@ pub(crate) async fn approve(paths: &Paths, deny: bool, count: usize) -> Result<(
         } else {
             AskDecision::AllowOnce
         };
+        let chosen = if deny || prompt.candidates.is_empty() {
+            Vec::new()
+        } else {
+            let cand = prompt.candidates.get(choose).ok_or_else(|| {
+                anyhow::anyhow!(
+                    "--choose {choose} out of range for {} candidates",
+                    prompt.candidates.len()
+                )
+            })?;
+            vec![cand.target.clone()]
+        };
         client::simple(
             paths,
             Command::AskDecide {
                 id: prompt.id.clone(),
                 decision,
-                chosen: Vec::new(),
+                chosen,
             },
         )
         .await?;
