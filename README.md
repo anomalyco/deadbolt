@@ -60,15 +60,15 @@ deadbolt init
 
 Or open the app and choose **Create a vault**.
 
-To add another device, start on the new one and finish on one that has the vault:
+To add another device, start on one that has the vault and finish on the new one:
 
 ```sh
-deadbolt join          # on the new device: shows a code
-deadbolt approve <code>   # on a device with the vault
+deadbolt devices add     # on a device with the vault: shows a code (and a QR code for a phone)
+deadbolt join <code>     # on the new device
 ```
 
-In the app, the new device's **Join from another device** does the same. A code works once, for 5
-minutes.
+In the app, **Devices › Add device** shows the code, and the new device's **Join** takes it. A code
+works once, for 5 minutes.
 
 ### The browser extension
 

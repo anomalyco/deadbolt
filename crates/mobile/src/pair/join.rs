@@ -334,9 +334,7 @@ pub(crate) async fn prepare_accept_invite(
             PutOutcome::Created => {}
             PutOutcome::AlreadyExists => {
                 return Err(MobileError::Conflict {
-                    message:
-                        "this pairing QR code was already used; run `deadbolt pair --qr` again"
-                            .into(),
+                    message: "this pairing QR code was already used; show a new one".into(),
                 });
             }
         }

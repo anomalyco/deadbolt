@@ -34,7 +34,7 @@ use zeroize::Zeroizing;
 
 use super::session::{Addr, Loaded, clean_name};
 use super::{Conversation, Daemon, short_id};
-use crate::protocol::{DeviceInfo, Event, Reply, Secret, VaultInfo};
+use crate::protocol::{CallerInfo, DeviceInfo, Event, QrPairMode, Reply, Secret, VaultInfo};
 
 fn handler_error(error: anyhow::Error) -> HandlerError {
     format!("{error:#}").into()
@@ -300,43 +300,37 @@ impl Joiner for NewDevice<'_> {
     }
 }
 
-/// What a failed join tells the person at the new device.
-fn explain_join(error: deadbolt_net::Error) -> anyhow::Error {
+/// What a failed add tells the person at the existing device.
+fn explain_add(error: deadbolt_net::Error) -> anyhow::Error {
     use deadbolt_net::Error;
     match error {
-        Error::PairingExpired => {
-            anyhow!("the code expired (codes work for 5 minutes); run `deadbolt join` again")
-        }
+        Error::PairingExpired => anyhow!("the code expired (codes work for 5 minutes)"),
         Error::PairingCodeMismatch => anyhow!(
-            "pairing failed: a device tried a wrong code, so this one no longer works. If that \
-             wasn't you, someone may be trying to get in. Run `deadbolt join` again"
+            "a device tried a wrong code, so this one no longer works. If that wasn't you, \
+             someone may be trying to get in"
         ),
-        Error::Remote(message) => anyhow!("the other device refused: {message}"),
+        Error::Remote(message) => anyhow!("the new device refused: {message}"),
         other => other.into(),
     }
 }
 
-/// What a failed pair tells the person at the existing device.
-fn explain_pair(error: deadbolt_net::Error) -> anyhow::Error {
+/// What a failed join tells the person at the new device.
+fn explain_join(error: deadbolt_net::Error) -> anyhow::Error {
     use deadbolt_net::Error;
     match error {
         Error::PairingNotFound => anyhow!(
-            "no device is waiting for that code: check it, or run `deadbolt join` again on the \
-             new device (codes work for 5 minutes)"
+            "no device is showing that code: check it, or add this device again (codes work \
+             for 5 minutes)"
         ),
         Error::PairingCodeUsed => anyhow!(
-            "pairing failed: that code was already used. If it wasn't you, someone else may \
-             have used it: run `deadbolt join` again on the new device"
+            "that code was already used. If it wasn't you, someone else may have used it: add \
+             this device again"
         ),
-        Error::PairingCodeMismatch => {
-            anyhow!(
-                "pairing failed: the code didn't match; run `deadbolt join` again on the new device"
-            )
-        }
+        Error::PairingCodeMismatch => anyhow!("the code didn't match: add this device again"),
         Error::OwnCode => {
-            anyhow!("that code is from this device; type it on a device that holds the vault")
+            anyhow!("that code is from this device; type it on the device you are adding")
         }
-        Error::Remote(message) => anyhow!("the new device refused: {message}"),
+        Error::Remote(message) => anyhow!("the other device refused: {message}"),
         other => other.into(),
     }
 }
@@ -346,13 +340,15 @@ async fn fresh_node(daemon: &Daemon, seed: &[u8; 32]) -> Result<Node> {
     Ok(Node::spawn(config, Arc::new(|_: &PeerId| false), NoSync).await?)
 }
 
-/// `deadbolt join`: show a code and wait for an existing device to pair.
+/// `deadbolt join <code>`: join the vault of the device showing `code`.
 pub async fn join(
     daemon: &Arc<Daemon>,
     conv: &Conversation,
+    code: String,
     device_name: Option<String>,
     passphrase: Option<Secret>,
 ) -> Result<Reply> {
+    let code: PairingCode = code.parse()?;
     let _pairing = daemon
         .pairing
         .try_lock()
@@ -362,8 +358,8 @@ pub async fn join(
     if !set_up {
         super::refuse_v1_setup(&daemon.paths.data)?;
     }
-    // A locked device fails here, before a code shows, so the client can
-    // unlock and ask again.
+    // A locked device fails here, before anything is looked for, so the
+    // client can unlock and ask again.
     let (node, home) = if set_up {
         (daemon.with(|s| Ok(s.node.clone()))?, None)
     } else {
@@ -379,12 +375,6 @@ pub async fn join(
         let node = fresh_node(daemon, &seed).await?;
         (node.clone(), Some((node, seed, name)))
     };
-    let code = PairingCode::generate()?;
-    conv.event(Event::Code {
-        code: code.to_string(),
-    })
-    .await?;
-    let listener = node.start_pairing(&code, PairingOptions::default()).await?;
     let (fresh_node, home) = match home {
         None => (None, Home::Store(daemon)),
         Some((node, seed, name)) => (
@@ -403,7 +393,7 @@ pub async fn join(
         joined: Mutex::default(),
     };
     let result = tokio::select! {
-        result = listener.complete(&device) => result.map_err(explain_join),
+        result = node.pair(&code, find_options(), &device) => result.map_err(explain_join),
         _ = conv.closed() => Err(anyhow!("cancelled")),
     };
     // A device that isn't set up needs its node only to pair.
@@ -510,15 +500,30 @@ impl Inviter for ExistingDevice<'_> {
     }
 }
 
-/// `deadbolt approve` / `deadbolt pair`: admit the device showing `code` (or
-/// scanning `--qr`) into a vault.
-pub async fn pair(
+/// How long `join` looks for the device showing the code. A debug build's
+/// tests look for a missing device only briefly.
+fn find_options() -> PairingOptions {
+    PairingOptions {
+        find_timeout: crate::config::test_env("DEADBOLT_TEST_PAIR_FIND_SECS")
+            .and_then(|secs| secs.parse().ok())
+            .map_or(
+                deadbolt_net::DEFAULT_FIND_TIMEOUT,
+                std::time::Duration::from_secs,
+            ),
+        ..PairingOptions::default()
+    }
+}
+
+/// `deadbolt devices add`: show a code (and, for a phone, a QR invite) and
+/// admit the first device to use either into `vault`, with no approval
+/// after: the code is the consent. Records the admission in Activity.
+pub async fn add(
     daemon: &Arc<Daemon>,
     conv: &Conversation,
-    code: String,
+    caller: &CallerInfo,
     vault: Option<String>,
+    mode: QrPairMode,
 ) -> Result<Reply> {
-    let code: PairingCode = code.parse()?;
     let _pairing = daemon
         .pairing
         .try_lock()
@@ -535,36 +540,75 @@ pub async fn pair(
         }
         Ok((s.node.clone(), id))
     })?;
+    let ttl = crate::config::test_env("DEADBOLT_TEST_PAIR_TTL_SECS")
+        .and_then(|secs| secs.parse().ok())
+        .map_or(
+            deadbolt_net::DEFAULT_PAIRING_TTL,
+            std::time::Duration::from_secs,
+        );
+    let code = PairingCode::generate()?;
+    let listener = node
+        .start_pairing(
+            &code,
+            PairingOptions {
+                ttl,
+                ..PairingOptions::default()
+            },
+        )
+        .await?;
+    conv.event(Event::Code {
+        code: code.to_string(),
+        expires_unix: crate::config::now() + ttl.as_secs(),
+    })
+    .await?;
+    drop(code);
     let inviter = ExistingDevice {
         daemon,
         vault,
         added: Mutex::default(),
     };
-    // A debug build's tests look for a missing device only briefly.
-    let options = PairingOptions {
-        find_timeout: crate::config::test_env("DEADBOLT_TEST_PAIR_FIND_SECS")
-            .and_then(|secs| secs.parse().ok())
-            .map_or(
-                deadbolt_net::DEFAULT_FIND_TIMEOUT,
-                std::time::Duration::from_secs,
-            ),
-        ..PairingOptions::default()
+    let typed = async {
+        listener.complete(&inviter).await.map_err(explain_add)?;
+        let device = lock(&inviter.added)
+            .take()
+            .ok_or_else(|| anyhow!("pairing finished without adding the device"))?;
+        let vault = daemon.with(|s| Ok(s.vault_info(&vault)))?;
+        Ok::<_, anyhow::Error>((device, vault))
     };
-    tokio::select! {
-        result = node.pair(&code, options, &inviter) => {
-            result.map_err(explain_pair)?;
+    // A phone's QR invite runs beside the code. One that can't start (no
+    // local network, no remote) leaves the code alone.
+    let scanned = async {
+        match crate::mobile_pair::qr_admit(daemon, conv, vec![vault.to_string()], false, mode).await
+        {
+            Ok((device, vaults)) => {
+                let vault = vaults
+                    .into_iter()
+                    .next()
+                    .ok_or_else(|| anyhow!("the phone joined no vault"))?;
+                Ok::<_, anyhow::Error>((device, vault))
+            }
+            Err(error) => {
+                tracing::warn!("the QR invite ended: {error:#}");
+                std::future::pending().await
+            }
         }
+    };
+    let (device, vault) = tokio::select! {
+        added = typed => added?,
+        added = scanned => added?,
         _ = conv.closed() => bail!("cancelled"),
-    }
-    let device = lock(&inviter.added)
-        .take()
-        .ok_or_else(|| anyhow!("pairing finished without adding the device"))?;
-    let vault = daemon.with(|s| Ok(s.vault_info(&vault)))?;
+    };
     info!(
         vault = %short_id(&vault.id),
         device = %short_id(&device.id),
-        "paired"
+        "added device"
     );
+    daemon.record(deadbolt_engine::activity::admitted(
+        caller.clone(),
+        crate::config::now(),
+        vault.id.clone(),
+        device.name.clone().unwrap_or_else(|| short_id(&device.id)),
+    ));
     daemon.sync_now.notify_one();
     Ok(Reply::Device { vault, device })
 }
@@ -601,7 +645,7 @@ mod tests {
     }
 
     fn code() -> PairingCode {
-        "violin-garden-tiger-lamp-zoo".parse().unwrap()
+        "violin-garden-tiger-lamp".parse().unwrap()
     }
 
     /// Runs the pairing exchange over an in-memory stream.
@@ -612,39 +656,38 @@ mod tests {
         joiner_id: PeerId,
     ) -> (deadbolt_net::Result<()>, deadbolt_net::Result<()>) {
         let (left, right) = tokio::io::duplex(64 * 1024);
-        let dial = PairingStream::new(
-            inviter_id,
-            joiner_id,
-            &code(),
-            [5; 32],
-            [9; 32],
-            false,
-            [1; 32],
-        );
+        // The inviter shows the code and listens; the joiner dials with it.
         let listen = PairingStream::new(
-            joiner_id,
             inviter_id,
+            joiner_id,
             &code(),
             [5; 32],
             [9; 32],
             true,
+            [1; 32],
+        );
+        let dial = PairingStream::new(
+            joiner_id,
+            inviter_id,
+            &code(),
+            [5; 32],
+            [9; 32],
+            false,
             [2; 32],
         );
         tokio::join!(
             async move {
                 let (mut r, mut w) = tokio::io::split(left);
-                dial.invite(&mut w, &mut r, 1 << 20, inviter)
+                listen
+                    .prove(&mut w, &mut r)
+                    .await?
+                    .invite(&mut w, &mut r, 1 << 20, inviter)
                     .await
                     .map(|_| ())
             },
             async move {
                 let (mut r, mut w) = tokio::io::split(right);
-                listen
-                    .prove(&mut w, &mut r)
-                    .await?
-                    .complete(&mut w, &mut r, 1 << 20, joiner)
-                    .await
-                    .map(|_| ())
+                dial.join(&mut w, &mut r, 1 << 20, joiner).await.map(|_| ())
             }
         )
     }
@@ -1045,9 +1088,15 @@ mod tests {
             closed: closed_rx,
         };
         closed.send_replace(true);
-        let error = join(&daemon, &conv, Some("beta".into()), None)
-            .await
-            .unwrap_err();
+        let error = join(
+            &daemon,
+            &conv,
+            "violin-garden-tiger-lamp".into(),
+            Some("beta".into()),
+            None,
+        )
+        .await
+        .unwrap_err();
         assert_eq!(error.to_string(), "cancelled");
         assert!(!crate::disk::is_initialized(dir.path()));
     }

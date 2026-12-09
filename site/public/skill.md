@@ -139,14 +139,14 @@ On macOS, `deadbolt unlock` (and the unlock before any other command) first trie
 
 ### Pairing & device management
 
-Pairing uses `join` on the new device and `approve` on a device already in the vault (there is no `pair` subcommand). Codes work once for 5 minutes.
+Pairing starts on a device already in the vault, with `devices add`, and ends on the new device, with `join <code>`. Codes work once for 5 minutes; entering one is the only approval.
 
 ```sh
-# On the new device (non-interactive first run requires DEADBOLT_PASSPHRASE or --passphrase-stdin)
-deadbolt join --device-name ci-box
+# On an existing device in the vault: prints a code and waits
+deadbolt devices add
 
-# On an existing device in the vault
-deadbolt approve violin-garden-tiger-lamp-zoo
+# On the new device (non-interactive first run requires DEADBOLT_PASSPHRASE or --passphrase-stdin)
+deadbolt join violin-garden-tiger-lamp --device-name ci-box
 
 # List or remove devices
 deadbolt devices

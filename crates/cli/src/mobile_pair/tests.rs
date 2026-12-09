@@ -34,16 +34,8 @@ async fn test_mac_daemon(dir: &std::path::Path) -> Arc<Daemon> {
     daemon
 }
 
-#[test]
-fn non_interactive_stdout_or_stdin_is_refused_for_qr_pairing() {
-    assert!(ensure_interactive_qr_terminal(false, true, true).is_err());
-    assert!(ensure_interactive_qr_terminal(true, false, true).is_err());
-    assert!(ensure_interactive_qr_terminal(true, true, false).is_err());
-    assert!(ensure_interactive_qr_terminal(true, true, true).is_ok());
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn mac_daemon_pairs_multi_vault_mobile_session_with_subset_selection_and_confirmation() {
+async fn mac_daemon_admits_a_multi_vault_mobile_session_into_the_vaults_it_picks() {
     let mac_dir = tempfile::tempdir().unwrap();
     let phone_dir = tempfile::tempdir().unwrap();
     let daemon = test_mac_daemon(mac_dir.path()).await;
@@ -106,7 +98,7 @@ async fn mac_daemon_pairs_multi_vault_mobile_session_with_subset_selection_and_c
 
     let daemon_bg = daemon.clone();
     let pair_task = tokio::spawn(async move {
-        daemon_qr_pair(
+        qr_admit(
             &daemon_bg,
             &conv,
             Vec::new(),
@@ -146,44 +138,11 @@ async fn mac_daemon_pairs_multi_vault_mobile_session_with_subset_selection_and_c
     );
     assert_eq!(total_member_vaults, 3);
     assert_eq!(vaults, ["personal", "infra", "work"]);
-    let rendered = render_qr(&qr_uri, QrStyle::DarkOnLight).unwrap();
+    let rendered = deadbolt_net::render_qr(&qr_uri, deadbolt_net::QrStyle::DarkOnLight).unwrap();
     assert!(!rendered.is_empty());
-
     let expected_fp = invite.fingerprint();
-    let expected_fp_bg = expected_fp.clone();
-    let confirm_task = tokio::spawn(async move {
-        let second_line = lines.next_line().await.unwrap().unwrap();
-        let Message::Event {
-            event: Event::QrConfirm(confirm),
-        } = serde_json::from_str(&second_line).unwrap()
-        else {
-            panic!("expected Event::QrConfirm, got {second_line}");
-        };
-        let QrConfirmEvent {
-            device_name,
-            fingerprint: confirm_fp,
-            vaults: confirm_vaults,
-            ..
-        } = *confirm;
-        assert_eq!(device_name, "Sam's iPhone");
-        assert_eq!(confirm_fp, expected_fp_bg);
-        assert_eq!(confirm_vaults, ["personal", "work"]);
-        ans_tx.send(Answer::yes()).await.unwrap();
-
-        let third_line = lines.next_line().await.unwrap().unwrap();
-        let Message::Event {
-            event:
-                Event::QrDone {
-                    device_name: done_dev,
-                    vaults: done_vaults,
-                },
-        } = serde_json::from_str(&third_line).unwrap()
-        else {
-            panic!("expected Event::QrDone, got {third_line}");
-        };
-        assert_eq!(done_dev, "Sam's iPhone");
-        assert_eq!(done_vaults, ["personal", "work"]);
-    });
+    // The scan is the admission: no event asks anyone to approve it.
+    drop(ans_tx);
 
     let phone = MobileSession::setup_with_params(
         phone_dir.path(),
@@ -207,16 +166,13 @@ async fn mac_daemon_pairs_multi_vault_mobile_session_with_subset_selection_and_c
             0,
         )
         .unwrap();
-    confirm_task.await.unwrap();
     assert_eq!(joined_vaults.len(), 2);
     assert_eq!(joined_vaults[0].name, "personal");
     assert_eq!(joined_vaults[0].members, 2);
     assert_eq!(joined_vaults[1].name, "work");
     assert_eq!(joined_vaults[1].members, 2);
 
-    let Reply::QrPaired { device, vaults } = pair_task.await.unwrap().unwrap() else {
-        panic!("expected Reply::QrPaired");
-    };
+    let (device, vaults) = pair_task.await.unwrap().unwrap();
     assert_eq!(device.name.as_deref(), Some("Sam's iPhone"));
     assert_eq!(vaults.len(), 2);
 
@@ -262,86 +218,6 @@ async fn mac_daemon_pairs_multi_vault_mobile_session_with_subset_selection_and_c
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn desktop_human_denial_burns_invite_without_admitting_device() {
-    let mac_dir = tempfile::tempdir().unwrap();
-    let phone_dir = tempfile::tempdir().unwrap();
-    let daemon = test_mac_daemon(mac_dir.path()).await;
-    let vault_id = daemon.with(|s| s.create_vault("personal")).unwrap();
-
-    let (srv_sock, client_sock) = tokio::net::UnixStream::pair().unwrap();
-    let (_, write_half) = srv_sock.into_split();
-    let (_closed_tx, closed_rx) = watch::channel(false);
-    let (ans_tx, ans_rx) = mpsc::channel(2);
-    let conv = Conversation {
-        write: tokio::sync::Mutex::new(write_half),
-        answers: tokio::sync::Mutex::new(ans_rx),
-        closed: closed_rx,
-    };
-
-    let daemon_bg = daemon.clone();
-    let pair_task = tokio::spawn(async move {
-        daemon_qr_pair(
-            &daemon_bg,
-            &conv,
-            vec!["personal".into()],
-            false,
-            QrPairMode::Local {
-                addr: "127.0.0.1:0".into(),
-            },
-        )
-        .await
-    });
-
-    let mut lines = tokio::io::BufReader::new(client_sock).lines();
-    let first_line = lines.next_line().await.unwrap().unwrap();
-    let Message::Event {
-        event: Event::QrReady(ready),
-    } = serde_json::from_str(&first_line).unwrap()
-    else {
-        panic!("expected Event::QrReady");
-    };
-    let qr_uri = ready.uri.expose().to_owned();
-
-    let deny_task = tokio::spawn(async move {
-        let second_line = lines.next_line().await.unwrap().unwrap();
-        let Message::Event {
-            event: Event::QrConfirm(_),
-        } = serde_json::from_str(&second_line).unwrap()
-        else {
-            panic!("expected Event::QrConfirm");
-        };
-        ans_tx.send(Answer::no()).await.unwrap();
-    });
-
-    let phone = MobileSession::setup_with_params(
-        phone_dir.path(),
-        "iphone-strong-passphrase-42",
-        "Rogue iPhone",
-        MobileKdf::FAST_TEST,
-    )
-    .unwrap();
-    let phone_bg = phone.clone();
-    let vid_str = vault_id.to_string();
-    let join_thread =
-        std::thread::spawn(move || phone_bg.accept_qr_invite(qr_uri, vec![vid_str], 0));
-
-    deny_task.await.unwrap();
-    let err = pair_task.await.unwrap().unwrap_err();
-    assert!(
-        err.to_string().contains("denied"),
-        "expected denied error, got {err:#}"
-    );
-    assert!(join_thread.join().unwrap().is_err());
-    assert_eq!(
-        daemon
-            .with(|s| Ok(s.vault(&vault_id).members().count()))
-            .unwrap(),
-        1
-    );
-    daemon.lock().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn desktop_pre_put_lost_offer_response_cleans_up_and_deadline_inside_lock_blocks_admission() {
     let mac_dir = tempfile::tempdir().unwrap();
     let daemon = test_mac_daemon(mac_dir.path()).await;
@@ -381,7 +257,7 @@ async fn desktop_pre_put_lost_offer_response_cleans_up_and_deadline_inside_lock_
             answers: tokio::sync::Mutex::new(ans_rx),
             closed: closed_rx,
         };
-        let err = daemon_qr_pair(
+        let err = qr_admit(
             &daemon,
             &conv,
             vec!["personal".into()],
@@ -402,12 +278,13 @@ async fn desktop_pre_put_lost_offer_response_cleans_up_and_deadline_inside_lock_
         "stranded .o object must be cleaned up when offer PUT drops response: {leftover:?}"
     );
 
-    // 2. Deadline crossed while acquiring `daemon.session` lock (after human `Answer::yes()`) ->
-    //    recheck INSIDE `with_data` aborts BEFORE `Add(device)`!
+    // 2. Deadline crossed while acquiring `daemon.session` lock (held from the
+    //    invite's display until past it) -> recheck INSIDE `with_data` aborts
+    //    BEFORE `Add(device)`!
     let (srv_sock, client_sock) = tokio::net::UnixStream::pair().unwrap();
     let (_, write_half) = srv_sock.into_split();
     let (_closed_tx, closed_rx) = watch::channel(false);
-    let (ans_tx, ans_rx) = mpsc::channel(2);
+    let (_ans_tx, ans_rx) = mpsc::channel(2);
     let conv = Conversation {
         write: tokio::sync::Mutex::new(write_half),
         answers: tokio::sync::Mutex::new(ans_rx),
@@ -452,14 +329,10 @@ async fn desktop_pre_put_lost_offer_response_cleans_up_and_deadline_inside_lock_
     let daemon_for_lock = daemon.clone();
     let confirm_and_hold_lock = tokio::spawn(async move {
         let mut lines = tokio::io::BufReader::new(client_sock).lines();
-        // 1st event: QrReady
+        // The one event: QrReady.
         let _ = lines.next_line().await.unwrap().unwrap();
-        // 2nd event: QrConfirm
-        let second = lines.next_line().await.unwrap().unwrap();
-        assert!(second.contains("qr-confirm"));
         std::thread::spawn(move || {
             let _guard = daemon_for_lock.session.lock().unwrap();
-            drop(ans_tx.blocking_send(Answer::yes()));
             std::thread::sleep(Duration::from_millis(950));
         });
     });
@@ -707,7 +580,7 @@ async fn daemon_lock_cancels_active_qr_pair_and_tears_down_lan_listener() {
 
     let daemon_bg = daemon.clone();
     let pair_task = tokio::spawn(async move {
-        daemon_qr_pair(
+        qr_admit(
             &daemon_bg,
             &conv,
             vec!["personal".into()],
