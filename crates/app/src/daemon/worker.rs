@@ -239,6 +239,7 @@ async fn run(paths: &Paths, launch: &Launch, job: Job) -> Done {
         }
         Job::Activity { seq } => crate::activity::list(paths, seq).await,
         Job::Recent { generation } => crate::activity::recent(paths, generation).await,
+        Job::Devices { seq } => crate::devices::list(paths, seq).await,
         Job::Report {
             action,
             item,

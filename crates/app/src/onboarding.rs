@@ -6,7 +6,7 @@
 //! vault, after a cancelled join for example. Onboarding then skips the
 //! passphrase and asks only for what's left.
 
-mod ceremony;
+pub(crate) mod ceremony;
 mod recovery;
 // DELETABLE(v1-migrate): remove once existing v1 users have migrated to v2.
 pub(crate) mod upgrade;
@@ -514,9 +514,9 @@ impl App {
         let Some(code) = &self.onboarding.code else {
             return;
         };
-        let command = format!("deadbolt approve {}", code.as_str());
+        let code = code.as_str().to_owned();
         self.onboarding.notice = None;
-        self.onboarding.copied = Some(tx.copy_secret(command, CODE_LIFETIME));
+        self.onboarding.copied = Some(tx.copy_secret(code, CODE_LIFETIME));
     }
 
     /// Copies a command from the empty vault's guide.
@@ -706,6 +706,15 @@ impl App {
         };
         o.done_at = Some(now);
         o.phase = 0;
+    }
+
+    /// A vault created from Devices: its recovery kit goes straight to the
+    /// step that saves it, as a first vault's does, and the vault opens once
+    /// it's saved.
+    pub(crate) fn save_created(&mut self, created: worker::Created, now: f64) {
+        self.screen = Screen::Onboarding;
+        self.done(Flow::Create, created.vault, None, created.kit, now);
+        self.begin_recovery();
     }
 
     fn open_vault(&mut self, tx: &mut Tx) {

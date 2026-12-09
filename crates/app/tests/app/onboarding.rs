@@ -121,9 +121,8 @@ fn every_state_renders_in_both_appearances() {
             &[
                 "Approve from your other device",
                 "violin garden tiger lamp zoo",
-                "deadbolt approve violin-garden-tiger-lamp-zoo",
-                "Copy command",
-                "On a device with your vault, run:",
+                "Copy code",
+                "On a device with your vault, enter it under Devices, Add device.",
             ],
         ),
         ("join-wrong-code", &["Someone tried a wrong code"]),
@@ -804,7 +803,7 @@ fn board(clipboard: &MemoryClipboard) -> Option<String> {
     clipboard.text().map(|t| t.as_str().to_owned())
 }
 
-/// The code scene after "Copy command", with a clipboard the test can read.
+/// The code scene after "Copy code", with a clipboard the test can read.
 fn code_copied() -> (Runtime<App>, MemoryClipboard) {
     let mut rt = runtime("code", true);
     let clipboard = rune::clipboard::memory();
@@ -814,8 +813,8 @@ fn code_copied() -> (Runtime<App>, MemoryClipboard) {
     rt.frame(FRAME);
     assert_eq!(
         board(&clipboard).as_deref(),
-        Some("deadbolt approve violin-garden-tiger-lamp-zoo"),
-        "the whole command is on the clipboard"
+        Some("violin-garden-tiger-lamp-zoo"),
+        "the code is on the clipboard"
     );
     (rt, clipboard)
 }

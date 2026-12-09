@@ -380,6 +380,87 @@ fn app(device: &Device) -> Runtime<App> {
     rt
 }
 
+/// [`app`] on Devices, its approvals and vault requests live too.
+fn devices_app(device: &Device) -> Runtime<App> {
+    let mut rt = app(device);
+    rt.state.devices.approver =
+        deadbolt_app::devices::worker::Worker::new(device.paths(), device.launch());
+    rt.state.devices.vaults = Worker::new(device.paths(), device.launch());
+    until(&mut rt, "the vault", |s| {
+        s.screen == Screen::Vault && s.loaded
+    });
+    rt.update(|s, _| s.open_devices());
+    until(&mut rt, "its devices", |s| s.devices.loaded);
+    rt
+}
+
+/// One device joins another's vault from its Devices page, and the other
+/// approves it from its own: no CLI on either side.
+#[test]
+fn devices_join_and_approve_in_the_app() {
+    use deadbolt_app::devices::Mode;
+    let inviter = Device::new();
+    inviter.run(&["init", "--device-name", "studio"]);
+    let joiner = Device::new();
+    joiner.run(&["init", "--device-name", "laptop"]);
+    let mut a = devices_app(&inviter);
+    let mut b = devices_app(&joiner);
+    assert_eq!(a.state.devices.list.len(), 1, "studio alone");
+    assert!(a.state.devices.list[0].this);
+
+    b.update(|s, tx| s.devices_mode(Mode::Join, tx));
+    until(&mut b, "the code", |s| s.devices.join_code.is_some());
+    let code = b
+        .state
+        .devices
+        .join_code
+        .as_ref()
+        .unwrap()
+        .as_str()
+        .to_owned();
+    a.update(move |s, tx| {
+        s.devices_mode(Mode::Add, tx);
+        s.devices.code.replace_text(&code);
+        s.approve_device();
+    });
+    until(&mut a, "the approval", |s| s.devices.done.is_some());
+    assert_eq!(a.state.devices.done.as_deref(), Some("Added laptop"));
+    until(&mut a, "two devices", |s| s.devices.list.len() == 2);
+    until(&mut b, "the join", |s| s.devices.done.is_some());
+    assert!(
+        b.state
+            .devices
+            .done
+            .as_deref()
+            .unwrap()
+            .starts_with("Joined"),
+        "{:?}",
+        b.state.devices.done
+    );
+    assert_eq!(b.state.devices.mode, Mode::List);
+}
+
+/// Create a vault from Devices: its recovery kit goes to the save step, as
+/// a first vault's does.
+#[test]
+fn devices_create_a_vault_shows_its_recovery_kit() {
+    use deadbolt_app::devices::Mode;
+    let device = Device::new();
+    device.run(&["init"]);
+    let mut rt = devices_app(&device);
+    rt.update(|s, tx| {
+        s.devices_mode(Mode::Create, tx);
+        s.devices.name.replace_text("work");
+        s.create_vault();
+    });
+    until(&mut rt, "the recovery kit", |s| {
+        assert!(s.devices.problem.is_none(), "{:?}", s.devices.problem);
+        matches!(s.onboarding.step, Step::Recovery(_))
+    });
+    assert_eq!(rt.state.screen, Screen::Onboarding);
+    assert!(device.output(&["vault", "ls"]).contains("work"));
+}
+
 fn text(board: &rune::clipboard::MemoryClipboard) -> Option<String> {
     board.text().map(|t| t.as_str().to_owned())
 }
@@ -486,7 +567,7 @@ fn pair_from(rt: &mut Runtime<App>, inviter: &Device, form: bool) -> std::proces
     assert!(shows(rt, "Approve from your other device"));
     let code = rt.state.onboarding.code.as_ref().unwrap().clone();
     assert_eq!(code.split('-').count(), 5, "{}", code.as_str());
-    assert!(shows(rt, &format!("deadbolt approve {}", code.as_str())));
+    assert!(shows(rt, &code.replace('-', " ")));
     inviter.spawn(&["approve", &code])
 }
 

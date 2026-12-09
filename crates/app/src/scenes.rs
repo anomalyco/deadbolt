@@ -581,10 +581,33 @@ pub(crate) const SCENES: &[Scene] = &[
         s.focus_row(crate::settings::Row::AutoLock);
         s.nav.menu = Some(crate::settings::Row::AutoLock);
     }),
-    // Devices, beside the rail.
-    ("devices", |s| {
-        vault(s);
-        s.open_devices();
+    // Devices, beside the rail: this one, one online and one away.
+    ("devices", devices),
+    // Add device, a code half typed.
+    ("devices-add", |s| {
+        devices(s);
+        s.devices_mode(crate::devices::Mode::Add, &mut Tx::default());
+        s.devices.code.replace_text("violin garden tiger");
+    }),
+    // Vaults…: join one or create one, the keys on Join.
+    ("devices-vaults", |s| {
+        devices(s);
+        s.devices_mode(crate::devices::Mode::Vaults, &mut Tx::default());
+        s.nav.keyed = true;
+    }),
+    // Joining: this device's code, waiting on a device in the vault.
+    ("devices-join", |s| {
+        devices(s);
+        s.devices_mode(crate::devices::Mode::Join, &mut Tx::default());
+        s.devices.join_code = Some(zeroize::Zeroizing::new(
+            "violin-garden-tiger-lamp-zoo".into(),
+        ));
+    }),
+    // Create a vault: its name typed.
+    ("devices-create", |s| {
+        devices(s);
+        s.devices_mode(crate::devices::Mode::Create, &mut Tx::default());
+        s.devices.name.replace_text("Work");
     }),
     // Activity, beside the rail.
     ("activity", |s| {
@@ -594,6 +617,27 @@ pub(crate) const SCENES: &[Scene] = &[
         s.activity.entries = activity(crate::activity::now());
     }),
 ];
+
+/// Devices with the default vault's three devices listed.
+fn devices(s: &mut App) {
+    use deadbolt_proto::daemon::DeviceInfo;
+    vault(s);
+    s.open_devices();
+    let now = crate::activity::now();
+    let device = |id: &str, name: &str, this, connected, ago: Option<u64>| DeviceInfo {
+        id: id.repeat(16),
+        name: Some(name.into()),
+        this,
+        connected,
+        last_seen: ago.map(|ago| now - ago),
+    };
+    s.devices.list = vec![
+        device("a1b2", "studio", true, true, None),
+        device("c3d4", "laptop", false, true, Some(60)),
+        device("e5f6", "old-mini", false, false, Some(3 * 86400)),
+    ];
+    s.devices.loaded = true;
+}
 
 /// What Activity lists: a terminal's read, the browser's
 /// fill, this app's copy and a refused request, newest first.

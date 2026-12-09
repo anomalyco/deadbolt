@@ -95,7 +95,7 @@ fn settings_devices_pair_iphone_sheet_selects_vaults_counts_down_and_wipes_on_lo
     });
     rt.frame(FRAME);
 
-    // Open Devices via ⌃2 and pair with ↵.
+    // Open Devices via ⌃2, Add device with ↵, and its QR code.
     rt.key(KeyEvent {
         key: Key::Text("2".into()),
         mods: Mods {
@@ -105,7 +105,11 @@ fn settings_devices_pair_iphone_sheet_selects_vaults_counts_down_and_wipes_on_lo
     });
     rt.frame(FRAME);
     assert!(rt.state.devices_open());
+    tap(&mut rt, Key::Down);
     tap(&mut rt, Key::Enter);
+    assert_eq!(rt.state.devices.mode, deadbolt_app::devices::Mode::Add);
+    let (qx, qy) = rt.find("qr-link").expect("the QR code link");
+    click_at(&mut rt, qx, qy);
     assert!(rt.state.pair_iphone.is_open());
     assert!(has_text(&rt, "3 of 3 selected"));
     assert!(rt.find("pair-transport-note").is_some());

@@ -211,28 +211,6 @@ impl Paint<'_> {
     }
 }
 
-/// A row with only a label and its control, outside Settings' rows: lit
-/// while the keys are on it.
-pub(crate) fn control_row(k: &Kit, key: &str, label: &str, control: El, lit: bool) -> El {
-    row()
-        .key(key.to_owned())
-        .role("group")
-        .label(label.to_owned())
-        .w_full()
-        .min_h(52.0)
-        .px(ROW_PX)
-        .py(10.0)
-        .gap(16.0)
-        .center_y()
-        .fill(if lit {
-            keyed_tint(k)
-        } else {
-            Color::TRANSPARENT
-        })
-        .child(words(k, label, ""))
-        .child(control)
-}
-
 /// The tint under the row the keys are on.
 fn keyed_tint(k: &Kit) -> Color {
     if k.dark {

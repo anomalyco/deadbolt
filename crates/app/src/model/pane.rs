@@ -94,7 +94,10 @@ impl App {
                 self.hotkey.reset_error = None;
             }
             VaultPane::Trash => self.trash.forget(),
-            VaultPane::Devices => self.pair_iphone.cancel(),
+            VaultPane::Devices => {
+                self.pair_iphone.cancel();
+                self.devices.leave();
+            }
             VaultPane::Activity => self.activity.forget(),
             // Having seen the page answers the vault's offer.
             VaultPane::Install => {

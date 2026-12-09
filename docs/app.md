@@ -100,8 +100,13 @@ Deadbolt's desktop UI (`crates/app`, binary `deadbolt-ui`), built in
   checks), Quick access (the quick panel's shortcut recorder,
   `shortcut/recorder.rs`, and the `deadbolt` command) and Updates. A choice is a field with a menu
   (`↵` opens it, `←→` step it closed); only the keys draw the row they're on.
-- **Devices (`crates/app/src/devices.rs`):** This device, how many others
-  share its vaults, and Pair iPhone (`↵`).
+- **Devices (`crates/app/src/devices.rs`):** The default vault's devices
+  (`Command::Devices`: this one, online, or when last seen), **Add device**
+  (types the code the new device shows and approves it with `Command::Pair`,
+  on its own thread; a QR code for a phone is one link away), and a quiet
+  **Vaults…**: join another device's vault (`Command::Join`, this device's code
+  shown) or create one (`Command::VaultCreate`, its recovery kit saved as
+  onboarding saves it). `↑↓` move, `↵` acts, `Esc` steps back.
 - **Recently Deleted (`crates/app/src/trash.rs`):** `⇧⌘⌫`, `⌘K`, or the quiet row
   under Items' list (nothing typed) shows, in the item page's place, soft-deleted
   items newest first, opens them read-only, and restores with `⌘R` across all

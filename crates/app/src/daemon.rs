@@ -18,8 +18,8 @@ use std::sync::{Arc, Mutex};
 use deadbolt_client::export::ExportError;
 use deadbolt_client::{Error, Launch, Paths};
 use deadbolt_proto::daemon::{
-    ActivityEntry, AppAction, AskDecision, Change, Code, ErrorCode, FieldInput, ImportReport,
-    ItemInfo, SshKeyKind, Status,
+    ActivityEntry, AppAction, AskDecision, Change, Code, DeviceInfo, ErrorCode, FieldInput,
+    ImportReport, ItemInfo, SshKeyKind, Status,
 };
 use rune::Waker;
 use tokio::sync::oneshot;
@@ -156,6 +156,10 @@ pub enum Job {
     Recent {
         generation: u64,
     },
+    /// The default vault's devices (`devices`).
+    Devices {
+        seq: u64,
+    },
     /// Recently Deleted: restores `restore` if asked, then lists the
     /// deleted items (`trash::Trash`).
     Trash {
@@ -257,6 +261,10 @@ pub enum Done {
     Recent {
         generation: u64,
         result: Result<Vec<String>, Failure>,
+    },
+    Devices {
+        seq: u64,
+        result: Result<Vec<DeviceInfo>, Failure>,
     },
     Trash {
         seq: u64,

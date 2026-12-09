@@ -103,6 +103,8 @@ pub struct App {
     pub notice: Option<String>,
     pub import: crate::import::Import,
     pub activity: crate::activity::Activity,
+    /// Devices: the vault's devices, and adding one or a vault.
+    pub devices: crate::devices::Devices,
     /// Recently Deleted, in the item's place (⇧⌘⌫).
     pub trash: crate::trash::Trash,
     pub ssh: crate::ssh::Ssh,
@@ -174,6 +176,7 @@ impl App {
             notice: None,
             import: crate::import::Import::default(),
             activity: crate::activity::Activity::default(),
+            devices: crate::devices::Devices::default(),
             trash: crate::trash::Trash::default(),
             ssh: crate::ssh::Ssh::default(),
             edit: crate::edit::Edit::default(),
@@ -208,6 +211,7 @@ impl App {
         }
         changed |= self.poll_onboarding(now, tx);
         changed |= self.poll_pair_iphone(now, tx);
+        changed |= self.poll_devices(now, tx);
         changed |= self.tick_copy(now, tx);
         self.tick_code(now, tx);
         changed |= self.tick_import(now, tx);
@@ -311,6 +315,7 @@ impl App {
                 Err(failure) => self.notice = Some(crate::onboarding::sentence(&failure.message)),
             },
             Done::Activity { seq, result } => self.on_activity(seq, result, tx),
+            Done::Devices { seq, result } => self.on_devices(seq, result, tx),
             Done::Recent { generation, result } => {
                 if generation == self.generation && self.accepts_vault_replies() {
                     self.on_recent(result, tx);
@@ -354,7 +359,10 @@ impl App {
                 self.daemon.send(Job::Status);
                 self.refresh();
             }
-            Change::Devices { .. } => self.daemon.send(Job::Status),
+            Change::Devices { .. } => {
+                self.daemon.send(Job::Status);
+                self.on_devices_changed();
+            }
             Change::Activity => self.on_activity_changed(),
             Change::Health => {}
             Change::Update => self.daemon.send(Job::Status),
@@ -685,6 +693,7 @@ impl App {
         self.set_pane(VaultPane::Item);
         self.activity.forget();
         self.trash.forget();
+        self.devices.forget();
     }
 
     /// Replaces the shown values, wiping the old ones. Revealed fields stay

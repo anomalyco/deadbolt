@@ -325,7 +325,7 @@ impl App {
                                 .as_deref()
                                 .map(|n| sanitize_untrusted_text(n, 64))
                                 .filter(|n| !n.is_empty())
-                                .unwrap_or_else(|| "iPhone".into());
+                                .unwrap_or_else(|| "the new device".into());
                             let names = vaults
                                 .into_iter()
                                 .map(|v| sanitize_untrusted_text(&v.name, 64))

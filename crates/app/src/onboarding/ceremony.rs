@@ -196,7 +196,7 @@ fn step_row(k: &Kit, stage: Stage, mark: Mark, vault: &str) -> El {
 }
 
 /// Three dots breathing in turn: waiting on someone else.
-fn waiting(k: &Kit) -> El {
+pub(crate) fn waiting(k: &Kit) -> El {
     const STOPS: &[(f32, f32)] = &[(0.0, 0.25), (0.3, 1.0), (0.6, 0.25), (1.0, 0.25)];
     row()
         .key("dots")
@@ -341,7 +341,6 @@ pub(super) fn code(s: &App, k: &Kit) -> Paged {
         };
     };
     let copied = o.copied.is_some();
-    let command = format!("deadbolt approve {}", code.as_str());
     let mut panel = col()
         .key("panel")
         .w(PANEL_W)
@@ -360,33 +359,16 @@ pub(super) fn code(s: &App, k: &Kit) -> Paged {
                 .mt(2.0)
                 .mb(2.0),
         )
-        .child(muted(k, "run", "On a device with your vault, run:"))
-        .child(
-            col()
-                .key("command")
-                .w_full()
-                .padding(12.0)
-                .radius(k.radius.md)
-                .fill(k.c.layer_01)
-                .box_shadow(Shadow {
-                    spread: 0.5,
-                    color: k.c.border_base,
-                    ..Shadow::default()
-                })
-                .child(
-                    text(command)
-                        .key("cmd")
-                        .font(k.ty.text_small_medium.lh(20.0))
-                        .color(k.c.text_strong)
-                        .wrap()
-                        .w_full(),
-                ),
-        )
+        .child(muted(
+            k,
+            "how",
+            "On a device with your vault, enter it under Devices, Add device.",
+        ))
         .child(
             copy_button(
                 k,
                 copied,
-                if copied { "Copied" } else { "Copy command" },
+                if copied { "Copied" } else { "Copy code" },
                 |s: &mut App, tx| s.copy_code(tx),
             )
             .build(k)

@@ -895,21 +895,24 @@ fn enter_on_the_shortcut_row_focuses_the_recorder_until_it_ends() {
     assert_eq!(rt.state.nav.row, shortcut);
 }
 
-/// Devices' commands read as code: the words show without their backticks,
-/// and Settings' update row's command reads the same way.
+/// Settings' update row reads its command as code: the words show without
+/// their backticks.
 #[test]
-fn device_commands_drop_their_backticks() {
-    let mut rt = scene("devices");
+fn settings_commands_drop_their_backticks() {
+    let mut rt = scene("settings");
     rt.update(|s, _| {
         let status = s.status.as_mut().unwrap();
-        status.peers = 0;
-        status.peers_online = 0;
+        status.update = Some(deadbolt_proto::daemon::UpdateInfo {
+            version: "9.9.9".into(),
+            method: "curl".into(),
+        });
     });
     settle(&mut rt, 0.2);
     let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
     assert!(
-        texts.iter().any(|t| t
-            == "No other devices yet. Pair an iPhone below, or run deadbolt join on another Mac, then deadbolt approve here, in Terminal."),
+        texts
+            .iter()
+            .any(|t| t == "Run deadbolt update in Terminal to install it."),
         "{texts:?}"
     );
     assert!(!texts.iter().any(|t| t.contains('`')), "{texts:?}");
@@ -970,4 +973,39 @@ fn control_digits_go_to_the_rails_sections() {
     assert!(rt.find("search-box").is_some(), "beside the list");
     tap(&mut rt, Key::Escape);
     assert!(!rt.state.trash_open());
+}
+
+/// Devices without a mouse: ↓ lights Add device, ↓ again Vaults…, ↵ opens
+/// it; there ↓ ↵ is Create a vault, its field takes typing, and Esc steps
+/// back a flow at a time, then to Items.
+#[test]
+fn devices_flows_by_keys() {
+    use deadbolt_app::devices::Mode;
+    let mut rt = scene("devices");
+    assert!(rt.state.devices_open());
+    tap(&mut rt, Key::Down);
+    assert!(rt.state.nav.keyed);
+    assert_eq!(rt.state.devices.row, 0, "the first ↓ shows Add device");
+    tap(&mut rt, Key::Down);
+    assert_eq!(rt.state.devices.row, 1);
+    tap(&mut rt, Key::Enter);
+    assert_eq!(rt.state.devices.mode, Mode::Vaults);
+    tap(&mut rt, Key::Down);
+    tap(&mut rt, Key::Down);
+    tap(&mut rt, Key::Enter);
+    assert_eq!(rt.state.devices.mode, Mode::Create);
+    rt.update(|_, tx| tx.blur());
+    rt.frame(FRAME);
+    text(&mut rt, "W");
+    assert_eq!(rt.state.devices.name.text, "W", "typing goes to the name");
+    tap(&mut rt, Key::Escape);
+    assert_eq!(rt.state.devices.mode, Mode::Vaults);
+    tap(&mut rt, Key::Escape);
+    assert_eq!(rt.state.devices.mode, Mode::List);
+    tap(&mut rt, Key::Escape);
+    assert!(!rt.state.devices_open(), "back to Items");
+
+    let mut rt = scene("devices-add");
+    tap(&mut rt, Key::Enter);
+    assert!(rt.state.devices.busy, "↵ approves the typed code");
 }
