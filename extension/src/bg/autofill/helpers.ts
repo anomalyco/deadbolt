@@ -132,3 +132,21 @@ export function fieldRules(raw: unknown): FieldRules {
   const rules: FieldRules = { rules: text(r.rules), minLength: length(r.minLength), maxLength: length(r.maxLength), allowed: text(r.allowed) }
   return Object.fromEntries(Object.entries(rules).filter(([, v]) => v !== undefined)) as FieldRules
 }
+
+/** Validated, non-secret warning when a field's `maxlength` attribute refused a saved value. */
+export function tooLongWarning(raw: unknown): string | undefined {
+  if (!raw || typeof raw !== "object") return undefined
+  const { role, maxLength } = raw as { role?: unknown; maxLength?: unknown }
+  if (!Number.isSafeInteger(maxLength) || (maxLength as number) < 1 || (maxLength as number) >= 1000) return undefined
+  const what =
+    role === "password" || role === "new-password"
+      ? "Password"
+      : role === "otp"
+        ? "Verification code"
+        : IDENTIFIER_ROLES.includes(role as FieldRole)
+          ? role === "email"
+            ? "Email"
+            : "Username"
+          : null
+  return what ? `${what} is longer than this site's ${maxLength}-character limit.` : undefined
+}

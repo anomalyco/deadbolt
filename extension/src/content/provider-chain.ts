@@ -32,7 +32,7 @@ import { closeMenu, send, type PageState } from "./inline"
 import { atEnd, scoped } from "./lifetime"
 import { important } from "./inline/dom"
 import { deepActiveElement, deepQueryAll, markOwnHost, openRoots } from "./shadow"
-import { holdNativeSubmit, noteStop, scriptHandled, searchLike, SUBMIT_LABEL } from "./signin-submit"
+import { holdNativeSubmit, noteStop, scriptHandled, searchLike, staysInFrame, SUBMIT_LABEL } from "./signin-submit"
 import { tapEcho } from "./sweep"
 
 export interface ChainHooks {
@@ -161,7 +161,7 @@ function fullyShown(el: Element | null): el is HTMLElement {
 function clickable(el: HTMLElement, sameOrigin: boolean): boolean {
   if (!fullyShown(el)) return false
   const base = document.querySelector("base[target]")?.getAttribute("target") ?? ""
-  const self = (t: string | null) => !t || t === "_self"
+  const self = (t: string | null) => staysInFrame(t)
   const link = el.closest("a")
   if (link) {
     if (link.hasAttribute("download") || !self(attr(link, "target") ?? base)) return false
@@ -276,7 +276,7 @@ function destinationOk(scope: Scope, button: HTMLElement): boolean {
   const control = button instanceof HTMLButtonElement || button instanceof HTMLInputElement ? button : null
   const submits = !!control && ["submit", "image"].includes(control.type)
   const target = (submits ? attr(button, "formtarget") : null) ?? attr(form, "target") ?? document.querySelector("base[target]")?.getAttribute("target") ?? ""
-  if (target && target !== "_self") return false
+  if (!staysInFrame(target)) return false
   const method = submits && control?.hasAttribute("formmethod") ? control.formMethod : form.method
   if (method !== "post") return (method === "get" || method === "dialog") && scriptHandled(form, submits ? control : null) && !searchLike(form)
   const override = submits && button.hasAttribute("formaction")

@@ -481,6 +481,8 @@ export interface FillAck {
   filled: FieldRole[]
   /** A generated password a new-password box's `pattern` doesn't take: nothing was written. */
   rejected?: boolean
+  /** A field skipped because the saved value exceeds its `maxlength` attribute (page-declared limit, never the secret's length). */
+  tooLong?: { role: FieldRole; maxLength: number }
   /** A sign-in session's step in a frame: where the last field written shows in the frame's viewport, for its pill in the top page. */
   box?: Box
 }

@@ -70,6 +70,16 @@ export async function ownValue(el: Element, value: string): Promise<string | und
   return value && recorded && recorded === digest(value) ? value : undefined
 }
 
+/** Keyed 64-bit tag of a non-empty `value`, or `""` when empty or unkeyed (never stores plaintext). */
+export function valueTag(value: string): string {
+  return key && value ? digest(value) : ""
+}
+
+/** Carries Deadbolt's keyed value tag onto a framework-remounted input once verified to hold that exact value. */
+export function adoptValueTag(el: HTMLInputElement, expectedTag: string) {
+  if (key && expectedTag && el.value && digest(el.value) === expectedTag) digests.set(el, expectedTag)
+}
+
 // ---- Can the user see it? -----------------------------------------------------
 
 const MIN_SIDE = 8
@@ -1016,6 +1026,17 @@ export function fits(el: HTMLInputElement, role: FieldRole, value: string): bool
   return role !== "phone" || phoneLike(value)
 }
 
+const exceedsMaxLength = (el: HTMLInputElement, role: FieldRole, value: string): boolean =>
+  (role !== "phone" || phoneLike(value)) && el.maxLength > 0 && value.length > el.maxLength
+
+export interface FillFieldsResult {
+  filled: FieldRole[]
+  last?: HTMLInputElement
+  written: HTMLInputElement[]
+  byField: Map<Field, HTMLInputElement>
+  tooLong?: { role: FieldRole; maxLength: number }
+}
+
 /**
  * Fills the fields of one form snapshot. Every write is checked right before
  * it happens: the field must still be where it was scanned (same form, same
@@ -1023,10 +1044,16 @@ export function fits(el: HTMLInputElement, role: FieldRole, value: string): bool
  * as many boxes as digits, all in the same form and all fillable, and none
  * moved before each digit goes in.
  */
-export async function fillFields(fields: Field[], values: FillValues, check: (el: HTMLInputElement) => boolean = fillable, intoPassword = false): Promise<{ filled: FieldRole[]; last?: HTMLInputElement; written: HTMLInputElement[] }> {
+export async function fillFields(fields: Field[], values: FillValues, check: (el: HTMLInputElement) => boolean = fillable, intoPassword = false): Promise<FillFieldsResult> {
   const filled: FieldRole[] = []
   let last: HTMLInputElement | undefined
   const written: HTMLInputElement[] = []
+  const byField = new Map<Field, HTMLInputElement>()
+  let tooLong: { role: FieldRole; maxLength: number } | undefined
+  const noteTooLong = (el: HTMLInputElement, role: FieldRole, value: string) => {
+    if (exceedsMaxLength(el, role, value) && (!tooLong || role === "password" || role === "new-password"))
+      tooLong = { role, maxLength: el.maxLength }
+  }
   // A single field (not a box of a group) that one of this fill's own
   // writes replaced is checked, and written, as its successor (see
   // successor): it was in the page when the last write began and is gone
@@ -1056,6 +1083,7 @@ export async function fillFields(fields: Field[], values: FillValues, check: (el
     liveAtLastWrite = new Set([...was.keys()].filter((el) => el.isConnected))
     if (!setInputValue(f.el, value, ok)) return false
     written.push(f.el)
+    byField.set(field, f.el)
     return true
   }
   // A beat between fields for pages that react to each one. None after the
@@ -1063,16 +1091,24 @@ export async function fillFields(fields: Field[], values: FillValues, check: (el
   const pause = () => (filled.length ? sleep(30) : undefined)
 
   const ident = fields.find((t) => IDENTIFIER_ROLES.includes(t.role) && check(t.el))
-  if (ident && values.username && fits(ident.el, ident.role, values.username) && write(ident, values.username)) {
-    filled.push(ident.role)
-    last = ident.el
+  if (ident && values.username) {
+    const identEl = now(ident).el
+    if (!fits(identEl, ident.role, values.username)) noteTooLong(identEl, ident.role, values.username)
+    else if (write(ident, values.username)) {
+      filled.push(ident.role)
+      last = byField.get(ident) ?? identEl
+    }
   }
 
   if (values.password) await pause()
   const password = fields.find((t) => t.role === "password" && check(t.el))
-  if (password && values.password && fits(password.el, "password", values.password) && write(password, values.password)) {
-    filled.push("password")
-    last = password.el
+  if (password && values.password) {
+    const pwEl = now(password).el
+    if (!fits(pwEl, "password", values.password)) noteTooLong(pwEl, "password", values.password)
+    else if (write(password, values.password)) {
+      filled.push("password")
+      last = byField.get(password) ?? pwEl
+    }
   }
 
   // A generated password goes into every new-password box, the new one and
@@ -1082,11 +1118,15 @@ export async function fillFields(fields: Field[], values: FillValues, check: (el
     const targetRole: FieldRole = intoPassword ? "password" : "new-password"
     const boxes = fields.filter((t) => t.role === targetRole)
     if (boxes.length && (!intoPassword || boxes.length === 1) && boxes.every((b) => check(b.el))) {
-      let i = 0
-      while (i < boxes.length && write(boxes[i], values.newPassword, boxes)) i++
-      if (i === boxes.length) {
-        filled.push(targetRole)
-        last = boxes[i - 1].el
+      const capped = boxes.find((b) => !fits(now(b).el, targetRole, values.newPassword!))
+      if (capped) noteTooLong(now(capped).el, targetRole, values.newPassword)
+      else {
+        let i = 0
+        while (i < boxes.length && write(boxes[i], values.newPassword, boxes)) i++
+        if (i === boxes.length) {
+          filled.push(targetRole)
+          last = boxes[i - 1].el
+        }
       }
     }
   }
@@ -1117,11 +1157,15 @@ export async function fillFields(fields: Field[], values: FillValues, check: (el
       }
     } else {
       const otp = fields.find((t) => t.role === "otp" && check(t.el))
-      if (otp && fits(otp.el, "otp", values.totp) && write(otp, values.totp)) {
-        filled.push("otp")
-        last = otp.el
+      if (otp) {
+        const otpEl = now(otp).el
+        if (!fits(otpEl, "otp", values.totp)) noteTooLong(otpEl, "otp", values.totp)
+        else if (write(otp, values.totp)) {
+          filled.push("otp")
+          last = byField.get(otp) ?? otpEl
+        }
       }
     }
   }
-  return { filled, last: written.at(-1) ?? last, written }
+  return { filled, last: written.at(-1) ?? last, written, byField, ...(tooLong ? { tooLong } : {}) }
 }

@@ -7,6 +7,7 @@ import { fillForm, readSubmitted } from "../src/content/formfill"
 import { countryCode, readBirthday, readCardNumber, readExpiry, splitNumber, valueFor } from "../src/content/transform"
 import { cardBrand } from "../src/payments"
 import { fillsWords } from "../src/messages"
+import { tooLongWarning } from "../src/bg/autofill/helpers"
 import { installChrome } from "./chrome"
 
 function input(): HTMLInputElement {
@@ -334,13 +335,41 @@ describe("fillFields", () => {
   })
 
   test("a value the field can't take isn't written: past its maxlength, or not a phone number in a phone box", async () => {
-    document.body.innerHTML = `<form><input id="u" type="tel"><input id="p" type="password" maxlength="6"></form>`
+    document.body.innerHTML = `<form><input id="u" type="tel" maxlength="10"><input id="p" type="password" maxlength="6"></form>`
     const [u, p] = ["u", "p"].map((id) => document.getElementById(id) as HTMLInputElement)
     const fields = [field(u, "phone"), field(p, "password")]
-    expect((await fillFields(fields, { username: "alex@acme.test", password: "correct horse" }, () => true)).filled).toEqual([])
+    const first = await fillFields(fields, { username: "alex@acme.test", password: "correct horse" }, () => true)
+    expect(first.filled).toEqual([])
+    expect(first.tooLong).toEqual({ role: "password", maxLength: 6 })
     expect([u.value, p.value]).toEqual(["", ""])
-    expect((await fillFields(fields, { username: "+1 (415) 555-0123", password: "482916" }, () => true)).filled).toEqual(["phone", "password"])
+    // Non-phone value on a phone box alone is not a maxlength failure; a long phone number is.
+    expect((await fillFields([field(u, "phone")], { username: "alex@acme.test" }, () => true)).tooLong).toBeUndefined()
+    expect((await fillFields([field(u, "phone")], { username: "+1 (415) 555-0123" }, () => true)).tooLong).toEqual({ role: "phone", maxLength: 10 })
+    u.removeAttribute("maxlength")
+    const ok = await fillFields(fields, { username: "+1 (415) 555-0123", password: "482916" }, () => true)
+    expect(ok.filled).toEqual(["phone", "password"])
+    expect(ok.tooLong).toBeUndefined()
     expect([u.value, p.value]).toEqual(["+1 (415) 555-0123", "482916"])
+  })
+
+  test("reports a non-secret maxlength skip when a saved password exceeds a site's limit (e.g. maxlength=20)", async () => {
+    document.body.innerHTML = `<form><input id="u" maxlength="50"><input id="p" type="password" maxlength="20"></form>`
+    const [u, p] = ["u", "p"].map((id) => document.getElementById(id) as HTMLInputElement)
+    const secret = "SyntheticLongPassword!2026_Extra"
+    const res = await fillFields([field(u, "username"), field(p, "password")], { username: "alex@acme.test", password: secret }, () => true)
+    expect(res.filled).toEqual(["username"])
+    expect(u.value).toBe("alex@acme.test")
+    expect(p.value).toBe("")
+    expect(res.tooLong).toEqual({ role: "password", maxLength: 20 })
+    const msg = tooLongWarning(res.tooLong)!
+    expect(msg).toBe("Password is longer than this site's 20-character limit.")
+    expect(msg).not.toContain(secret)
+    expect(msg).not.toContain(String(secret.length))
+    expect(tooLongWarning({ role: "email", maxLength: 15 })).toBe("Email is longer than this site's 15-character limit.")
+    expect(tooLongWarning({ role: "otp", maxLength: 4 })).toBe("Verification code is longer than this site's 4-character limit.")
+    expect(tooLongWarning({ role: "password", maxLength: 0 })).toBeUndefined()
+    expect(tooLongWarning({ role: "password", maxLength: 1000 })).toBeUndefined()
+    expect(tooLongWarning({ role: "unknown", maxLength: 20 })).toBeUndefined()
   })
 
   test("a field moved to another form since the scan isn't written", async () => {

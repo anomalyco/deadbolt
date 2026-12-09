@@ -19,7 +19,7 @@ import { CornerPills } from "./corner-pill"
 import { Unlocker, type PendingUnlock } from "./unlock"
 import { AUTOMATIC_ENTRY_MS, AUTOMATIC_STEP_MS, AuthFlows, FlowLearner, flowFor, MAX_AUTOMATIC_SUBMITS, phaseOf, sessionStep, SESSION_TTL_MS, SESSION_GRACE_MS, signsIn, stepLabel, stepRoles, transition, userNavigation, type AuthFlow, type AuthPhase, type FlowStart } from "./flow"
 
-import { fieldRules, fillError, firstReveals, generateError, menuAccounts, menuIcons, menuRowCount, namedBy, NO_FIT, oneRowEach, resizeMessage, wantFor } from "./autofill/helpers"
+import { fieldRules, fillError, firstReveals, generateError, menuAccounts, menuIcons, menuRowCount, namedBy, NO_FIT, oneRowEach, resizeMessage, tooLongWarning, wantFor } from "./autofill/helpers"
 
 // provider-chain.ts, universal.ts, forms.ts, save.ts and tests read these through here.
 export { fieldRules, fillError, flowFor, menuAccounts, menuIcons, menuRowCount, namedBy, oneRowEach, resizeMessage, sameHost, signInHost, wantFor }
@@ -104,6 +104,8 @@ export class Autofill {
   signedOut?: (target: FrameTarget, framed?: boolean) => Promise<boolean>
   /** A login frame of the tab reported a sign-in form (UniversalSignIn.recheck). */
   framedReported?: (tabId: number) => void
+  /** Dismisses an active unpicked corner offer when the user explicitly clicks into a verified login frame. */
+  dismissOffer?: (tabId: number) => Promise<void> | void
   /** An inline fill menu in `tabId` closed without a pick. */
   onMenuClosed?: (tabId: number) => void
   onAutomatic?: (tabId: number, on: boolean) => void
@@ -365,6 +367,7 @@ export class Autofill {
       if (!top || !shown) return { rows: 0 }
       owner = top
       at = shown[0]
+      if (explicit) await this.dismissOffer?.(target.tabId)
     }
     // In a frame, a sign-in session fills this step itself once the user goes
     // on (see page): a field it waits for doesn't open the list on focus
@@ -678,17 +681,17 @@ export class Autofill {
    * wrote. A session step's pill (`notice`) shows on the last field written:
    * for a frame's, in the top page, where that field shows there.
    */
-  private async fill(target: FrameTarget, account: Account, roles: FieldRole[], form: number, generation: number, framed?: Approved, notice?: boolean, automatic = false, agent = false): Promise<FieldRole[]> {
+  private async fill(target: FrameTarget, account: Account, roles: FieldRole[], form: number, generation: number, framed?: Approved, notice?: boolean, automatic = false, agent = false): Promise<{ wrote: FieldRole[]; warning?: string }> {
     const approved = framed ?? cleanApproved(await sendToFrame(target, { type: "db:approve", form, measure: false }))
-    if (!approved) return []
+    if (!approved) return { wrote: [] }
     const want = wantFor(roles.filter((r) => approved.roles.includes(r)), account)
-    if (!want.length) return []
+    if (!want.length) return { wrote: [] }
     const reply = await this.host.send({ type: "fill", origin: target.origin, ref: account.ref, want })
     // Esc, or the user leaving, while the host answered: nothing goes out.
-    if (generation !== this.generation(target.tabId)) return []
-    if (automatic && !(await signInEnabled())) return []
+    if (generation !== this.generation(target.tabId)) return { wrote: [] }
+    if (automatic && !(await signInEnabled())) return { wrote: [] }
     if (framed && !(await this.measured(target.tabId, () => stillShown(target, framed), false))) throw new Error(NOT_SHOWN)
-    if (generation !== this.generation(target.tabId)) return []
+    if (generation !== this.generation(target.tabId)) return { wrote: [] }
     const values: FillValues = {}
     if (want.includes("username") && reply.username) values.username = reply.username
     if (want.includes("password") && reply.password) values.password = reply.password
@@ -703,16 +706,17 @@ export class Autofill {
     }
     const ack = await sendToFrame<FillAck>(target, { type: "db:fill", values, form, approval: approved.approval, ...(pill ? { notice: pill } : {}), ...(automatic ? { automatic: true } : {}), ...(agent ? { agent: true as const, ...(account.username ? { account: account.username } : {}) } : {}) })
     const wrote = cleanRoles<FieldRole>(ack?.filled, FIELD_ROLES)
+    const warning = tooLongWarning(ack?.tooLong)
     // A frame's step pill opens in the top page, where the frame says the field it wrote last shows.
     const box = cleanBox(ack?.box)
-    const shown = pill && owner && wrote.length && box ? await boxesInTop(target, [box], LOGIN_FRAME_PLACE) : null
-    const opened = !!(pill && owner && shown && (await sendToFrame<boolean>(owner, { type: "db:open-at", token: pill, rows: 0, box: shown[0], mode: "pill" })))
+    const shown = pill && !warning && owner && wrote.length && box ? await boxesInTop(target, [box], LOGIN_FRAME_PLACE) : null
+    const opened = !!(pill && !warning && owner && shown && (await sendToFrame<boolean>(owner, { type: "db:open-at", token: pill, rows: 0, box: shown[0], mode: "pill" })))
     // A pill nothing opened must not linger, or pillIn would hold or fold it:
     // the fill wrote nothing, or a frame's box (its last field) isn't found in
     // the top page, or the top page wouldn't open it. The top page opens its
     // own pill, so it needs no box.
-    if (pill && (!wrote.length || (owner && !opened))) this.tokens.delete(pill)
-    return wrote
+    if (pill && (!wrote.length || warning || (owner && !opened))) this.tokens.delete(pill)
+    return { wrote, ...(warning ? { warning } : {}) }
   }
 
   /**
@@ -781,14 +785,16 @@ export class Autofill {
     notice = !!session,
   ): Promise<{ reply: PickReply; next?: AuthFlow | null }> {
     let filled: FieldRole[]
+    let warning: string | undefined
     try {
-      filled = await this.fill(target, account, roles, form, generation, framed, notice, session?.automatic, session?.agent)
+      ;({ wrote: filled, warning } = await this.fill(target, account, roles, form, generation, framed, notice, session?.automatic, session?.agent))
     } catch (err) {
       return { reply: { ok: false, message: fillError(err) } }
     }
-    if (!filled.length) return { reply: { ok: false, message: "The page changed. Try again." } }
+    if (!filled.length) return { reply: { ok: false, message: warning ?? "The page changed. Try again." } }
     this.forgetList(target.origin)
     if (target.frameId === 0) this.notedFill?.(target.tabId, target.origin, account)
+    if (warning) return { reply: { ok: false, message: warning }, next: null }
     if (target.frameId !== 0 && !(await loginFrameTop(target))) return { reply: { ok: true } }
     const site = siteOf(new URL(target.origin).hostname)
     if (!site) return { reply: { ok: true }, next: null }

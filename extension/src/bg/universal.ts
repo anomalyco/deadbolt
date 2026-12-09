@@ -762,6 +762,18 @@ export class UniversalSignIn {
       this.offers.delete(token)
     }
   }
+  /** Dismisses an unpicked corner offer on `tabId` (e.g. when the user explicitly clicks into a verified login frame). */
+  async dismissOffer(tabId: number) {
+    this.clearPendingRecheck(tabId)
+    for (const [token, o] of this.offers) {
+      if (o.tabId !== tabId || o.picked || o.cancelled) continue
+      o.cancelled = true
+      if (this.unlocker.pending?.token === token) this.unlocker.pending = null
+      this.autofill.clearCornerPill(tabId, token)
+      this.offers.delete(token)
+      await sendToFrame(o, { type: "db:close-menu", token })
+    }
+  }
   async closeTab(tabId: number) {
     this.waitingTabs.delete(tabId)
     this.autofill.clearCornerPill(tabId)

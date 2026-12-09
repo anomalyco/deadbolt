@@ -159,8 +159,25 @@ export interface SubmitPlan {
 }
 export type Refusal = "insecure" | "kind" | "button" | "scope" | "destination" | "captcha" | "values" | "first" | "purpose" | "error" | "delivered"
 
-/** An action that goes nowhere of its own: none, empty, "#", or React 19's javascript: placeholder. */
-const noAction = (action: string | null | undefined) => action == null || /^\s*#?\s*$/.test(action) || /^\s*javascript:/i.test(action)
+/** An action that goes nowhere of its own: none, empty, "#", or a javascript: placeholder (even wrapped in literal quotes). */
+export function noAction(action: string | null | undefined): boolean {
+  if (action == null) return true
+  const trimmed = action.trim()
+  if (!trimmed || trimmed === "#") return true
+  const unquoted =
+    trimmed.length >= 2 && ((trimmed.startsWith("'") && trimmed.endsWith("'")) || (trimmed.startsWith('"') && trimmed.endsWith('"')))
+      ? trimmed.slice(1, -1).trim()
+      : trimmed
+  return /^javascript:/i.test(unquoted)
+}
+
+/** Whether a browsing-context `target` stays in this frame (allowing `_top` and `_parent` only in the top-level window). */
+export function staysInFrame(target: string | null | undefined): boolean {
+  if (!target) return true
+  const lower = target.replace(/[A-Z]/g, (c) => c.toLowerCase())
+  if (lower === "_self") return true
+  return (lower === "_top" || lower === "_parent") && window === window.top
+}
 
 /**
  * Whether a form's submit is only its page script's: no method on the form
@@ -259,8 +276,9 @@ function formScope(form: HTMLFormElement, fields: Field[], button: HTMLElement):
   }
   const method = control?.hasAttribute("formmethod") ? control.formMethod : form.method
   // The browsing context it goes to: the submitter's, the form's, else the document's <base target>.
-  const target = button.getAttribute("formtarget") ?? form.getAttribute("target") ?? document.querySelector("base[target]")?.getAttribute("target") ?? ""
-  if (target && target !== "_self") return "destination"
+  const submits = !!control && (control.type === "submit" || control.type === "image")
+  const target = (submits ? control.getAttribute("formtarget") : null) ?? form.getAttribute("target") ?? document.querySelector("base[target]")?.getAttribute("target") ?? ""
+  if (!staysInFrame(target)) return "destination"
   // A sign-in posts; a GET or dialog form is allowed only when its page's script handles submit.
   if (method !== "post") return (method === "get" || method === "dialog") && scriptHandled(form, control) && !searchLike(form) ? scope : "destination"
   const destination = button.getAttribute("formaction") ?? form.getAttribute("action") ?? location.href

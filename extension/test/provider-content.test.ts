@@ -642,5 +642,68 @@ describe("provider chain, page side", () => {
       verifiedHome: true,
     })
     expect(stray).toEqual({ kind: "stop", reason: "unknown" })
+
+    // Top-level IdP form with target="_top" / "_parent" or a form-less <section> with external Next passes; target="_blank" stops.
+    for (const target of ["_top", "_parent"]) {
+      page(
+        `<main data-box="0 0 600 400">
+          <div data-profile-identifier data-box="10 20 200 24">alex@acme.test</div>
+          <form method="post" action="/v3/signin/challenge/pwd" target="${target}" data-box="0 60 400 160">
+            <input id="pw" type="password" autocomplete="current-password" data-box="10 80 300 32">
+            <button type="submit" data-box="10 140 100 32">Next</button>
+          </form>
+        </main>`,
+        "https://accounts.google.com/v3/signin/challenge/pwd?TL=opaque-token",
+      )
+      expect(await deliver<ProviderReport>({
+        type: "db:provider-probe",
+        session: s,
+        provider: "google",
+        site: "example.com",
+        account: "alex@acme.test",
+        home: ["https://www.example.com"],
+        verifiedHome: true,
+      })).toMatchObject({ kind: "form", roles: ["password"] })
+    }
+
+    page(
+      `<main data-box="0 0 600 400">
+        <h1>Sign in</h1>
+        <section data-box="0 60 400 100">
+          <input id="identifierId" type="email" autocomplete="username webauthn" aria-label="Email or phone" data-box="10 80 300 32">
+        </section>
+        <div class="actions" data-box="0 180 400 48"><button type="button" data-box="10 188 100 32">Next</button></div>
+      </main>`,
+      "https://accounts.google.com/v3/signin/identifier?TL=opaque-token",
+    )
+    expect(await deliver<ProviderReport>({
+      type: "db:provider-probe",
+      session: s,
+      provider: "google",
+      site: "example.com",
+      account: "alex@acme.test",
+      home: ["https://www.example.com"],
+      verifiedHome: true,
+    })).toMatchObject({ kind: "form", roles: ["username"] })
+
+    page(
+      `<main data-box="0 0 600 400">
+        <div data-profile-identifier data-box="10 20 200 24">alex@acme.test</div>
+        <form method="post" action="/v3/signin/challenge/pwd" target="_blank" data-box="0 60 400 160">
+          <input id="pw" type="password" autocomplete="current-password" data-box="10 80 300 32">
+          <button type="submit" data-box="10 140 100 32">Next</button>
+        </form>
+      </main>`,
+      "https://accounts.google.com/v3/signin/challenge/pwd?TL=opaque-token",
+    )
+    expect(await deliver<ProviderReport>({
+      type: "db:provider-probe",
+      session: s,
+      provider: "google",
+      site: "example.com",
+      account: "alex@acme.test",
+      home: ["https://www.example.com"],
+      verifiedHome: true,
+    })).toEqual({ kind: "stop", reason: "unknown" })
   })
 })

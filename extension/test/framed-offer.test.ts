@@ -57,6 +57,7 @@ beforeEach(() => {
   universal = new UniversalSignIn(host.host, autofill, (tabId) => busy || autofill.menuOpen(tabId), new ProviderChain(host.host, new Passkeys(host.host), new SignInWith(host.host)))
   autofill.signedOut = (target, framed) => universal.signedOutNow(target, framed)
   autofill.framedReported = (tabId) => void universal.recheck(tabId)
+  autofill.dismissOffer = (tabId) => universal.dismissOffer(tabId)
   autofill.onMenuClosed = (tabId) => universal.menuClosed(tabId)
 })
 
@@ -754,4 +755,83 @@ test("popupFill auto-submits a qualifying framed 2-step sign-in and stays fills-
     message: "The page changed. Nothing was filled.",
   })
   expect(host.requests.filter((r) => r.type === "fill")).toHaveLength(fillsBefore)
+})
+
+test("explicit first click in a verified login subframe dismisses the corner offer and opens the field menu, while untrusted frames cannot", async () => {
+  await autofill.page(frame(), "login", ["email"], 1)
+  await settle()
+  expect(universal.showing(1)).toBe(true)
+  const offerTok = token()
+
+  // An untrusted cross-site subframe sending explicit=true is rejected and never dismisses the corner offer.
+  fake.frames["1:9"] = { url: "https://ads.evil.test/box", documentId: "evil-doc", parentFrameId: 0 }
+  const evilSender = pageSender({ frameId: 9, url: "https://ads.evil.test/box", origin: "https://ads.evil.test", documentId: "evil-doc" })
+  expect(await autofill.query(evilSender, ["email"], "email", 1, true, undefined, false, "login", undefined, undefined, BOX)).toEqual({ rows: 0 })
+  expect(universal.showing(1)).toBe(true)
+  expect(fake.delivered.some((d) => d.message.type === "db:close-menu" && d.message.token === offerTok)).toBe(false)
+
+  // First explicit click in the verified login subframe dismisses the corner offer and opens the inline menu at once.
+  expect(await autofill.query(frame(), ["email"], "email", 1, true, undefined, false, "login", undefined, undefined, BOX)).toEqual({ rows: 1 })
+  expect(universal.showing(1)).toBe(false)
+  expect(fake.delivered.some((d) => d.message.type === "db:close-menu" && d.message.token === offerTok && (d.options as { documentId?: string })?.documentId === "top-doc")).toBe(true)
+  expect(fake.delivered.some((d) => d.message.type === "db:open-at" && (d.options as { documentId?: string })?.documentId === "top-doc")).toBe(true)
+})
+
+test("maxlength password skip surfaces a non-secret warning and aborts automatic sign-in without submitting an empty password", async () => {
+  fake.frames = { "1:0": { url: `${TOP}/login`, documentId: "top-doc", parentFrameId: -1 } }
+  const topAccount: Account = { ...APPLE, urls: [TOP] }
+  setAccounts([topAccount])
+  report = { ...TOP_REPORT, loginForm: true, action: "entry" }
+  fake.answer = (m) => {
+    if (m.type === "db:auth-probe") return report
+    if (m.type === "db:approve") return { approval: "both", roles: ["username", "password"] }
+    return true
+  }
+  fake.fillAck = () => ({ filled: ["username"], tooLong: { role: "password", maxLength: 20 } })
+
+  // 1. Inline menu pick on a top-level login form warns and never auto-submits.
+  await autofill.page(top(), "login", ["username", "password"], 1)
+  const q = await autofill.query(top(), ["username", "password"], "username", 1, true, undefined, false, "login")
+  expect(q.rows).toBe(1)
+  await autofill.menuLoad(q.token!, menuSender(), TOP)
+  expect(await autofill.menuPick(q.token!, topAccount.ref, menuSender())).toEqual({
+    ok: false,
+    message: "Password is longer than this site's 20-character limit.",
+  })
+  expect(fake.delivered.filter((d) => d.message.type === "db:signin-submit")).toEqual([])
+  expect(fake.session["session:1"]).toBeUndefined()
+
+  // 2. Popup fill warns and never auto-submits.
+  expect(await autofill.popupFill(1, topAccount.ref)).toEqual({
+    ok: false,
+    message: "Password is longer than this site's 20-character limit.",
+  })
+  expect(fake.delivered.filter((d) => d.message.type === "db:signin-submit")).toEqual([])
+
+  // 3. Multi-step corner offer: step 1 (username) submits, step 2 (password maxlength=20) reports failed to corner pill and never submits.
+  fake.delivered.length = 0
+  report = { ...TOP_REPORT, loginForm: true, action: "entry" }
+  fake.answer = (m) => {
+    if (m.type === "db:auth-probe") return report
+    if (m.type === "db:signin-go") return "form"
+    if (m.type === "db:approve") return { approval: "ok", roles: ["username", "password"] }
+    return true
+  }
+  let step = 0
+  fake.fillAck = () => (++step === 1 ? { filled: ["username"] } : { filled: [], tooLong: { role: "password", maxLength: 20 } })
+  await universal.check(top(), "step1")
+  const offerTok = token()
+  await universal.load(offerTok, menuSender(), TOP)
+  expect(await universal.pick(offerTok, topAccount.ref, menuSender())).toEqual({ ok: true, continues: true })
+  await autofill.page(top(), "login", ["username"], 1)
+  expect(fake.delivered.filter((d) => d.message.type === "db:signin-submit")).toHaveLength(1)
+  await autofill.page(top(), "login", ["password"], 2, true)
+  await settle()
+  // Step 2 did NOT send a second db:signin-submit, ended the session, and notified the corner pill with the warning.
+  expect(fake.delivered.filter((d) => d.message.type === "db:signin-submit")).toHaveLength(1)
+  expect(fake.session["session:1"]).toBeUndefined()
+  expect(fake.delivered.filter((d) => d.message.type === "db:menu-flow")).toMatchObject([
+    { message: { token: offerTok, state: "step" } },
+    { message: { token: offerTok, state: "failed", message: "Password is longer than this site's 20-character limit." } },
+  ])
 })
