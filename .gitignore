@@ -5,3 +5,4 @@ dist
 .wrangler
 /site/src/receive/wasm
 /crates/ffi/bindgen/target
+/tear-tests/target
