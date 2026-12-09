@@ -764,7 +764,13 @@ const APPLE_WIDGET = `<!doctype html><html><head><meta charset="utf-8"><title>Si
   password.addEventListener("input", update)
   account.addEventListener("keydown", (e) => { if (e.key === "Enter" && step() && account.value) go.click() })
   go.addEventListener("click", () => {
-    if (!step()) return parent.postMessage({ type: "signed-in", account: account.value }, "*")
+    if (!step()) {
+      if (new URLSearchParams(location.search).has("sms")) {
+        document.querySelector(".signin").innerHTML = '<h1>Two-Factor Authentication</h1><p>Enter the verification code sent to your phone ending in ••89.</p><label for="sms_code">Verification code</label><input id="sms_code" name="code" autocomplete="one-time-code" inputmode="numeric"><button id="verify" type="button">Verify</button>'
+        return
+      }
+      return parent.postMessage({ type: "signed-in", account: account.value }, "*")
+    }
     setTimeout(() => {
       form.classList.remove("hide-password")
       password.tabIndex = 0
@@ -782,8 +788,10 @@ const APPLE_WIDGET = `<!doctype html><html><head><meta charset="utf-8"><title>Si
  * Content-Security-Policy header instead, without allow-same-origin. The
  * frame may call WebAuthn, as Apple's does for its passkey autofill.
  */
-const appleLogin = (port: string, frame: string, via?: string, cover = false, sandbox?: string, tall = false, csp = false) => {
-  const widget = `http://${frame}:${port}/appleauth/auth/signin?widgetKey=e2e&language=en_US`
+const appleLogin = (port: string, frame: string, via?: string, cover = false, sandbox?: string, tall = false, csp = false, sms = false, confirm = false) => {
+  const widget = confirm
+    ? `http://${frame}:${port}/flow/confirm?form=delete`
+    : `http://${frame}:${port}/appleauth/auth/signin?widgetKey=e2e&language=en_US${sms ? "&sms" : ""}`
   const src = via ? `http://${via}:${port}/apple/shell?inner=${encodeURIComponent(widget)}${csp ? "&csp" : ""}` : widget
   const flags = sandbox === undefined ? "" : ` sandbox="${sandbox.replace(/[^a-z -]/g, "")}"`
   return `<h1>App Store Connect</h1><iframe id="aid-auth-widget-iFrame" name="aid-auth-widget" allow="publickey-credentials-get"${flags} src="${src}" style="width:100%;height:${tall ? 1400 : 330}px;border:0"></iframe>
@@ -892,7 +900,7 @@ const server = Bun.serve({
     switch (url.pathname) {
       // Apple's sign-in (see APPLE_WIDGET): ?frame=<host> serves the widget from another host, ?via=<host> through a frame there.
       case "/apple/login":
-        return html("App Store Connect", appleLogin(url.port, url.searchParams.get("frame") ?? "idmsa.apple.test", url.searchParams.get("via") ?? undefined, url.searchParams.has("cover"), url.searchParams.get("sandbox") ?? undefined, url.searchParams.has("tall"), url.searchParams.has("csp")))
+        return html("App Store Connect", appleLogin(url.port, url.searchParams.get("frame") ?? "idmsa.apple.test", url.searchParams.get("via") ?? undefined, url.searchParams.has("cover"), url.searchParams.get("sandbox") ?? undefined, url.searchParams.has("tall"), url.searchParams.has("csp"), url.searchParams.has("sms"), url.searchParams.has("confirm")))
       case "/appleauth/auth/signin":
         return new Response(APPLE_WIDGET, { headers: { "content-type": "text/html; charset=utf-8" } })
       case "/apple/shell": {
@@ -5716,6 +5724,90 @@ async function browserFill() {
       cooled.code === 4 && cooledJson.state === "refused" && cooledJson.reason === "denied",
       `browserFill: 1-minute denial cooldown refuses immediate retry without raising a card (${cooled.out.trim()})`,
     )
+
+    // 6. Cross-origin framed 2-step login (`appstoreconnect.apple.test` embedding `idmsa.apple.test`):
+    //    refuses framed non-sign-in confirmation, stops cleanly at framed SMS 2FA, and completes the 2-step sign-in to `signed_in`.
+    const appleTop = `http://appstoreconnect.apple.test:${server.port}`
+    const addedFramed = store.cli(
+      "new",
+      "login",
+      "--name",
+      "ApplePortal",
+      "username=alex@acme.test",
+      `url=http://apple.test:${server.port}`,
+      `password=${SECRET_PW}`,
+      `otp=${SECRET_OTP}`,
+    )
+    check(addedFramed.ok, "browserFill: synthetic framed login saved")
+    const openFramed = async (query = "", path = "/appleauth/auth/signin") => {
+      await run.worker.evaluate(() => void (globalThis as unknown as { __seen: string[] }).__seen.splice(0))
+      await page.goto(`${appleTop}/apple/login${query}`)
+      const inner = await until(`framed login iframe loads (${query || "signin"})`, () => page.frames().find((f) => f.url().includes(path)) ?? null)
+      if (inner) {
+        await until(
+          `framed login reports db:page (${path})`,
+          async () => (await run.worker.evaluate(() => (globalThis as unknown as { __seen: string[] }).__seen)).some((s) => s.startsWith("db:page@") && s.endsWith(path)),
+          15_000,
+        )
+      }
+      return inner
+    }
+
+    // 6a. Framed non-sign-in confirmation ("Delete your account" inside cross-origin iframe): preflight refuses with `no_tab`.
+    const confirmFrame = await openFramed("?confirm", "/flow/confirm")
+    if (confirmFrame) {
+      const framedNoSignIn = await runCli("browser-fill", "--origin", appleTop, "--purpose", "framed delete check", "--json")
+      const framedNoSignInJson = JSON.parse(framedNoSignIn.out)
+      check(
+        framedNoSignIn.code === 1 && framedNoSignInJson.state === "refused" && framedNoSignInJson.reason === "no_tab",
+        `browserFill: framed non-sign-in confirmation refuses before prompting (${framedNoSignIn.out.trim()})`,
+      )
+      check((await confirmFrame.inputValue("#email")) === "" && (await confirmFrame.inputValue("#password")) === "", "browserFill: framed non-sign-in form is left untouched")
+    }
+
+    // 6b. Framed 2-step login hitting SMS/device 2FA inside the cross-origin iframe: settles as `needs_2fa` (`delivered_code`), never writes TOTP.
+    const smsFrame = await openFramed("?sms")
+    if (smsFrame) {
+      const framedSmsApprover = await store.approve()
+      try {
+        const framedSms = await runCli("browser-fill", "--origin", appleTop, "--purpose", "framed sms check", "--wait", "--json")
+        await Promise.race([framedSmsApprover.card, Bun.sleep(15_000).then(() => null)])
+        const framedSmsJson = JSON.parse(framedSms.out)
+        check(
+          framedSms.code === 0 && framedSmsJson.state === "needs_2fa" && framedSmsJson.reason === "delivered_code",
+          `browserFill: framed 2-step SMS prompt settles as needs_2fa / delivered_code (${framedSms.out.trim()})`,
+        )
+        check((await smsFrame.inputValue("#sms_code").catch(() => "")) === "", "browserFill: vault TOTP is never written into a framed SMS box")
+      } finally {
+        framedSmsApprover.kill()
+      }
+    }
+
+    // 6c. Full cross-origin framed 2-step sign-in (username -> Continue -> sliding password -> Continue -> redirect to /apple/apps).
+    const signinFrame = await openFramed()
+    if (signinFrame) {
+      const framedApprover = await store.approve()
+      try {
+        const framedOk = await runCli("browser-fill", "--origin", appleTop, "--purpose", "open app portal", "--wait", "--json")
+        await Promise.race([framedApprover.card, Bun.sleep(15_000).then(() => null)])
+        const framedCombined = `${framedOk.out}\n${framedOk.err}`
+        check(
+          ![SECRET_PW, SECRET_OTP, "alex@acme.test", "ApplePortal"].some((s) => framedCombined.includes(s)),
+          "browserFill: framed output contains zero secrets, titles or usernames",
+        )
+        const framedOkJson = JSON.parse(framedOk.out)
+        check(
+          framedOk.code === 0 && framedOkJson.state === "signed_in",
+          `browserFill: cross-origin framed 2-step sign-in settles as signed_in (${framedOk.out.trim()})`,
+        )
+        check(
+          page.url().includes("/apple/apps?u=alex%40acme.test") && (await page.locator("body").innerText()).includes("Signed in as alex@acme.test"),
+          `browserFill: framed sign-in redirected top tab to /apple/apps (${page.url()})`,
+        )
+      } finally {
+        framedApprover.kill()
+      }
+    }
   } catch (err) {
     check(false, `browserFill threw: ${(err as Error).message.split("\n")[0]}`)
     await diagnose(run, page, "browserFill")

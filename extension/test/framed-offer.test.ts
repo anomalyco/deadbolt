@@ -683,3 +683,75 @@ test("a username-only login without a password is still offered for a framed ema
   expect(await universal.load(token(), menuSender(), TOP)).not.toBeNull()
   expect(await universal.pick(token(), userOnly.ref, menuSender())).toEqual({ ok: true, submitted: true, continues: true })
 })
+
+test("popupFill auto-submits a qualifying framed 2-step sign-in and stays fills-only when disallowed or setting off", async () => {
+  await autofill.page(frame(), "login", ["email"], 1)
+  await settle()
+  expect(await autofill.popupFill(1, APPLE.ref, { origin: TOP, documentId: "top-doc", agent: true })).toEqual({
+    ok: true,
+    submitted: true,
+  })
+  expect(fake.session["session:1"]).toMatchObject({ automatic: true, agent: true, frameId: 3, origin: AUTH, filled: ["email"] })
+  expect(fake.delivered.filter((d) => d.message.type === "db:signin-submit")).toMatchObject([
+    { options: { documentId: "auth-doc" }, message: { form: 1, first: true, account: "alex@acme.test" } },
+  ])
+
+  // Step 2 (password) in the same frame fills password with agent: true and submits.
+  fake.fillAck = () => ({ filled: ["password"], box: BOX })
+  const baseAnswer = fake.answer
+  fake.answer = (m, doc) =>
+    m.type === "db:approve" ? { approval: "pw", roles: ["email", "password"], boxes: [BOX] } : baseAnswer(m, doc)
+  await autofill.page(frame(), "login", ["email", "password"], 2, true)
+  expect(host.requests.filter((r) => r.type === "fill")).toMatchObject([
+    { origin: AUTH, want: ["username"] },
+    { origin: AUTH, want: ["password"] },
+  ])
+  expect(fake.delivered.filter((d) => d.message.type === "db:fill").at(-1)?.message).toMatchObject({
+    automatic: true,
+    agent: true,
+    account: "alex@acme.test",
+  })
+  expect(fake.delivered.filter((d) => d.message.type === "db:signin-submit").map((d) => d.message.form)).toEqual([1, 2])
+
+  // Unrelated subdomain saved URL stays fills-only in popupFill.
+  autofill.forgetTab(1)
+  fake.delivered.length = 0
+  fake.fillAck = () => ({ filled: ["email"], box: BOX })
+  fake.answer = baseAnswer
+  const other: Account = { ...APPLE, urls: ["https://unrelated.apple.com"] }
+  setAccounts([other])
+  await autofill.page(frame(), "login", ["email"], 3)
+  expect(await autofill.popupFill(1, other.ref)).toEqual({ ok: true })
+  expect(fake.delivered.filter((d) => d.message.type === "db:signin-submit")).toEqual([])
+
+  // Offer to sign in turned off stays fills-only in popupFill.
+  autofill.forgetTab(1)
+  fake.delivered.length = 0
+  setAccounts([APPLE])
+  fake.local[SIGNIN_SETTING] = false
+  await autofill.page(frame(), "login", ["email"], 4)
+  expect(await autofill.popupFill(1, APPLE.ref)).toEqual({ ok: true })
+  expect(fake.delivered.filter((d) => d.message.type === "db:signin-submit")).toEqual([])
+
+  // Top documentId swap mid-pick refuses when pinned via expected.documentId.
+  fake.local[SIGNIN_SETTING] = true
+  autofill.forgetTab(1)
+  fake.delivered.length = 0
+  await autofill.page(frame(), "login", ["email"], 5)
+  let swapped = false
+  fake.answer = (m, doc) => {
+    if (m.type === "db:frame-child" && !swapped) {
+      swapped = true
+      const reply = baseAnswer(m, doc)
+      fake.frames["1:0"] = { url: `${TOP}/login`, documentId: "top-doc-swapped", parentFrameId: -1 }
+      return reply
+    }
+    return baseAnswer(m, doc)
+  }
+  const fillsBefore = host.requests.filter((r) => r.type === "fill").length
+  expect(await autofill.popupFill(1, APPLE.ref, { origin: TOP, documentId: "top-doc", agent: true })).toEqual({
+    ok: false,
+    message: "The page changed. Nothing was filled.",
+  })
+  expect(host.requests.filter((r) => r.type === "fill")).toHaveLength(fillsBefore)
+})

@@ -88,9 +88,12 @@ deadbolt browser-fill-status <request-id> [--wait] [--json]
    extension re-verifies that the tab is still active in a non-minimized
    window, its top frame is still on `origin` with the same `documentId`,
    "Offer to sign in" is enabled, `signInAllowed` holds for the login's saved
-   URLs, and the form is not a non-sign-in confirmation (initial fill pins the
-   top `documentId` and `origin`; subsequent multi-step navigations stay
-   site-scoped on the registrable domain). Locking Deadbolt
+   URLs (including verified same-site and trusted-auth login frames such as
+   `idmsa.apple.com` in App Store Connect and iCloud, pinned to the exact frame
+   and origin with full ancestor visibility checks on each step), and the form
+   is not a non-sign-in confirmation (initial fill pins the top `documentId` and
+   `origin`; subsequent multi-step navigations stay site-scoped on the
+   registrable domain). Locking Deadbolt
    cancels every open sign-in immediately (`BrowserLogin::Cancel`) and settles
    waiters to `refused` (`locked`).
 
