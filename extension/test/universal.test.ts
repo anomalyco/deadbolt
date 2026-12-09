@@ -699,3 +699,64 @@ test("locked provider hosts offer Unlock Deadbolt only on their sign-in pages, n
   await universal.check(at("https://github.com/login", "gh-login-doc"), "gh-login")
   expect(offers()).toHaveLength(1)
 })
+
+test("transient Turnstile or uncertainty never poisons the 10-minute nothing cache, even on the same signal key", async () => {
+  const sigChallenge = SITE + "/login|login:1,path,provider,challenge"
+  const sigClean = SITE + "/login|login:1,path,provider"
+  // 1. Signal carries ,challenge while Turnstile runs, then clears 1s later.
+  report = { ...SIGNED_OUT, challenge: true }
+  expect(await universal.check(at(SITE + "/login"), sigChallenge, true)).toBe("retry")
+  expect(offers()).toHaveLength(0)
+  report = SIGNED_OUT
+  expect(await universal.check(at(SITE + "/login"), sigClean, true)).toBeUndefined()
+  expect(offers()).toHaveLength(1)
+
+  // 2. Race where Turnstile mounts between signInSignal (clean key) and db:auth-probe: clean key is not poisoned.
+  await universal.navigated(1)
+  report = { ...SIGNED_OUT, challenge: true }
+  expect(await universal.check(at(SITE + "/login", "top-doc-2"), sigClean, true)).toBe("retry")
+  expect(offers()).toHaveLength(1)
+  report = SIGNED_OUT
+  expect(await universal.check(at(SITE + "/login", "top-doc-2"), sigClean, true)).toBeUndefined()
+  expect(offers()).toHaveLength(2)
+
+  // 3. Transient uncertain state also avoids poisoning nothing.
+  await universal.navigated(1)
+  report = { ...SIGNED_OUT, uncertain: true }
+  expect(await universal.check(at(SITE + "/login", "top-doc-3"), sigClean, true)).toBeUndefined()
+  expect(offers()).toHaveLength(2)
+  report = SIGNED_OUT
+  expect(await universal.check(at(SITE + "/login", "top-doc-3"), sigClean, true)).toBeUndefined()
+  expect(offers()).toHaveLength(3)
+})
+
+test("providerOnly pages skip dead password rows while still offering provider sign-in, and offer password rows once an email entry exists", async () => {
+  const google: Account = { ...ACCOUNTS[0], ref: `${"b".repeat(64)}:${"9".repeat(32)}`, title: "Google", username: "alex@gmail.com", urls: ["https://accounts.google.com/signin/"] }
+  // Only a password login saved for SITE, no Google account: providerOnly page must NOT open a dead corner offer.
+  lists = { [SITE]: [{ ...ACCOUNTS[0], urls: [SITE], hasPassword: true }], "https://accounts.google.com": [] }
+  report = { ...SIGNED_OUT, loginForm: false, entry: true, providerOnly: true, providers: ["google"] }
+  await universal.check(at(SITE + "/login"), SITE + "/login|path,provider", true)
+  expect(offers()).toHaveLength(0)
+
+  // Once "Continue with email" is present (providerOnly cleared), the password login is offered.
+  report = { ...SIGNED_OUT, loginForm: false, entry: true, providers: ["google"] }
+  await universal.check(at(SITE + "/login"), SITE + "/login|path,provider,entry", true)
+  expect(offers()).toHaveLength(1)
+
+  // On a true provider-only page where a Google account IS saved (plus a dual password+linked site item), only provider rows are offered.
+  await universal.navigated(1)
+  const dual: Account = { ...ACCOUNTS[0], urls: [SITE], hasPassword: true, hasTotp: true, signIn: { provider: "okta", account: "alex@acme.test" } }
+  lists = { [SITE]: [dual], "https://accounts.google.com": [google] }
+  host.setStatus({ ...host.host.status })
+  report = { ...SIGNED_OUT, loginForm: false, entry: true, providerOnly: true, providers: ["google"] }
+  await universal.check(at(SITE + "/login", "top-doc-2"), SITE + "/login|path,provider", true)
+  expect(offers()).toHaveLength(2)
+  const loaded = await universal.load(lastToken(), menuSender(), SITE)
+  expect(loaded).toMatchObject({
+    kind: "accounts",
+    accounts: [
+      { ref: dual.ref, hasPassword: false, hasTotp: false, signIn: { provider: "okta" } },
+      { ref: google.ref, hasPassword: false, signIn: { provider: "google" } },
+    ],
+  })
+})
