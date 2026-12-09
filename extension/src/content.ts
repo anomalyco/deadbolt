@@ -344,14 +344,14 @@ const onMessage = (message: ToContent, _sender: chrome.runtime.MessageSender, re
     return true
   }
   if (message?.type === "db:probe") {
-    if (!isTop) return void respond(null)
+    if (!isTop && (message.agent !== true || innerWidth <= 0 || innerHeight <= 0)) return void respond(null)
     try {
       refresh()
       const effectiveKind = kind ?? (manual.length ? "login" : null)
       const username = typeof message.username === "string" ? message.username : undefined
       respond(
         message.agent === true
-          ? agentFacts(effectiveKind, fields, username, provider, message.shell === true)
+          ? agentFacts(effectiveKind, fields, username, provider, isTop && message.shell === true)
           : pageFacts(effectiveKind, fields, username, provider, message.shell === true),
       )
     } catch {

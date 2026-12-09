@@ -381,6 +381,208 @@ describe("AgentLogins preflight and go", () => {
     expect(statusesOf(host, "r-swap")).toEqual([{ state: "refused", reason: "origin_mismatch" }])
     expect(host.requests.filter((r) => r.type === "fill").length).toBe(fillsBefore)
   })
+
+  test("framed 2-step login (App Store Connect -> idmsa.apple.com) completes to signed_in from a cold worker and refuses framed not_sign_in", async () => {
+    const ASC = "https://appstoreconnect.apple.com"
+    const IDMSA = "https://idmsa.apple.com"
+    const BOX = { left: 100, top: 80, right: 420, bottom: 132 }
+    const APPLE_LOGIN = { ...ACCOUNTS[1], username: "alex@acme.test", urls: ["https://apple.com"] }
+    const send = host.host.send.bind(host.host)
+    host.host.send = (async (req) =>
+      req.type === "list" ? { type: "list", site: "apple.com", accounts: [APPLE_LOGIN] } : send(req as never)) as typeof host.host.send
+
+    fake.tabs = {
+      1: { active: true, windowId: 7 },
+      2: { active: true, windowId: 8 },
+    }
+    fake.windows = { 7: { state: "normal" }, 8: { state: "normal" } }
+    fake.frames = {
+      "1:0": { url: `${ASC}/login`, documentId: "asc-doc", parentFrameId: -1 },
+      "1:3": { url: `${IDMSA}/appleauth/auth/signin`, documentId: "idmsa-doc", parentFrameId: 0 },
+      "2:0": { url: `${ASC}/login`, documentId: "asc-delete-top", parentFrameId: -1 },
+      "2:3": { url: `${IDMSA}/appleauth/auth/signin`, documentId: "idmsa-delete-doc", parentFrameId: 0 },
+    }
+
+    const frameSender = (tabId = 1, doc = "idmsa-doc") =>
+      pageSender({ tab: { id: tabId, incognito: false } as chrome.tabs.Tab, frameId: 3, url: `${IDMSA}/appleauth/auth/signin`, origin: IDMSA, documentId: doc })
+
+    type FramedStep = "email" | "password-opening" | "password-ready" | "signed-in"
+    let step: FramedStep = "email"
+    const stepNow = (): FramedStep => step
+    fake.fillAck = () => ({ filled: step === "email" ? ["email"] : ["password"], box: BOX })
+    fake.answer = async (msg, doc) => {
+      if (msg.type === "db:report") {
+        if (doc === "idmsa-doc") {
+          await autofill.page(frameSender(1, "idmsa-doc"), "login", step === "email" ? ["email"] : ["email", "password"], step === "email" ? 1 : 2, step !== "email")
+        } else if (doc === "idmsa-delete-doc") {
+          await autofill.page(frameSender(2, "idmsa-delete-doc"), "login", ["email", "password"], 1)
+        }
+        return true
+      }
+      if (msg.type === "db:auth-probe") {
+        return { ...AUTH_NO_LOGIN, loginRoute: true }
+      }
+      if (msg.type === "db:approve") {
+        const roles = step === "email" ? ["email"] : ["email", "password"]
+        return { approval: `ok-${msg.form}`, roles, boxes: [BOX] }
+      }
+      if (msg.type === "db:approved" || msg.type === "db:frame-child") return { boxes: [BOX] }
+      if (msg.type === "db:signin-submit") {
+        if (msg.form === 1) step = "password-opening"
+        else if (msg.form === 2) {
+          step = "signed-in"
+          delete fake.frames["1:3"]
+          fake.frames["1:0"] = { url: `${ASC}/apps`, documentId: "asc-apps-doc", parentFrameId: -1 }
+        }
+        return true
+      }
+      if (msg.type === "db:probe") {
+        if (doc === "idmsa-delete-doc") return { ...NO_FACTS, loginForm: true, notSignIn: true }
+        if (doc === "asc-doc" || doc === "asc-delete-top") return { ...NO_FACTS, loginish: true }
+        if (doc === "idmsa-doc") {
+          // Even if the auth iframe displays an account chip or Sign out link mid-step, it must never self-confirm top!
+          if (step === "password-opening") return { ...NO_FACTS, loginForm: true, passwordEmpty: true, account: true, signOut: true, loginish: true }
+          return { ...NO_FACTS, loginForm: true, account: true, loginish: true }
+        }
+        if (doc === "asc-apps-doc") return { ...NO_FACTS, account: true, signOut: true }
+      }
+      return true
+    }
+
+    const agent = new AgentLogins(host.host, autofill, { pollMs: 10, stepWatchMs: 500, failedSettleMs: 30 })
+    await agent.handle({ step: "preflight", request: "req-framed-pre", origin: ASC, conn: 7 })
+    expect(reportsOf(host, "req-framed-pre")).toEqual([
+      {
+        kind: "candidates",
+        conn: 7,
+        candidates: [
+          { tab: 1, document: "asc-doc", state: "ready" },
+          { tab: 2, document: "asc-delete-top", state: "no_sign_in" },
+        ],
+      },
+    ])
+
+    // Framed not_sign_in in `go` refuses before filling anything.
+    await agent.handle({ step: "go", request: "req-framed-del", origin: ASC, login: APPLE_LOGIN.ref, tab: 2, document: "asc-delete-top" })
+    expect(statusesOf(host, "req-framed-del")).toEqual([{ state: "refused", reason: "not_sign_in" }])
+    expect(host.requests.filter((r) => r.type === "fill")).toEqual([])
+
+    // Cold worker before `go` (no cached `pages`): rediscovers `idmsa.apple.com`, submits step 1, waits past `failedSettleMs`
+    // while step 2's empty password slides open (`flowPhase === "secret"`), submits step 2, and settles to `signed_in`.
+    autofill = new Autofill(host.host)
+    autofill.signedOut = async () => true
+    const coldAgent = new AgentLogins(host.host, autofill, { pollMs: 10, stepWatchMs: 600, failedSettleMs: 25 })
+    const running = coldAgent.handle({ step: "go", request: "req-framed-go", origin: ASC, login: APPLE_LOGIN.ref, tab: 1, document: "asc-doc" })
+    for (let i = 0; i < 40 && stepNow() !== "password-opening"; i++) await new Promise((r) => setTimeout(r, 5))
+    expect(stepNow()).toBe("password-opening")
+    // Hold in `password-opening` (`passwordEmpty: true` inside iframe) longer than `failedSettleMs` (25ms): must NOT fail!
+    await new Promise((r) => setTimeout(r, 45))
+    expect(statusesOf(host, "req-framed-go")).toEqual([{ state: "submitted" }])
+    step = "password-ready"
+    await autofill.page(frameSender(1, "idmsa-doc"), "login", ["email", "password"], 2, true)
+    coldAgent.settled(1)
+    await running
+    expect(statusesOf(host, "req-framed-go")).toEqual([{ state: "submitted" }, { state: "signed_in" }])
+    expect(host.requests.filter((r) => r.type === "fill")).toMatchObject([
+      { origin: IDMSA, want: ["username"] },
+      { origin: IDMSA, want: ["password"] },
+    ])
+  })
+
+  test("framed 2FA and error states inside the cross-origin auth iframe settle to delivered_code, app_push -> signed_in, and failed", async () => {
+    const ASC = "https://appstoreconnect.apple.com"
+    const IDMSA = "https://idmsa.apple.com"
+    const BOX = { left: 100, top: 80, right: 420, bottom: 132 }
+    const APPLE_OTP = { ...ACCOUNTS[0], username: "alex@acme.test", urls: ["https://apple.com"] }
+    const send = host.host.send.bind(host.host)
+    host.host.send = (async (req) =>
+      req.type === "list" ? { type: "list", site: "apple.com", accounts: [APPLE_OTP] } : send(req as never)) as typeof host.host.send
+
+    const frameSender = () =>
+      pageSender({ frameId: 3, url: `${IDMSA}/appleauth/auth/signin`, origin: IDMSA, documentId: "idmsa-doc" })
+
+    let iframeFacts: Partial<AgentFacts> = { loginForm: true, loginish: true }
+    const resetFramed = async () => {
+      autofill.forgetTab(1)
+      fake.frames = {
+        "1:0": { url: `${ASC}/login`, documentId: "asc-doc", parentFrameId: -1 },
+        "1:3": { url: `${IDMSA}/appleauth/auth/signin`, documentId: "idmsa-doc", parentFrameId: 0 },
+      }
+      iframeFacts = { loginForm: true, loginish: true }
+      await autofill.page(frameSender(), "login", ["email", "password"], 1)
+    }
+
+    fake.fillAck = () => ({ filled: ["email", "password"], box: BOX })
+    fake.answer = (msg, doc) => {
+      if (msg.type === "db:auth-probe") return { ...AUTH_NO_LOGIN, loginRoute: true }
+      if (msg.type === "db:approve") return { approval: `ok-${msg.form}`, roles: ["email", "password"], boxes: [BOX] }
+      if (msg.type === "db:approved" || msg.type === "db:frame-child") return { boxes: [BOX] }
+      if (msg.type === "db:probe") {
+        if (doc === "asc-doc") return { ...NO_FACTS, loginish: true }
+        if (doc === "idmsa-doc") return { ...NO_FACTS, ...iframeFacts }
+        return { ...NO_FACTS, signOut: true, account: true }
+      }
+      return true
+    }
+
+    // 1. Framed SMS / trusted-device code (`delivered_code`) stops without writing vault TOTP.
+    await resetFramed()
+    const origAnswer = fake.answer
+    fake.answer = (msg, doc) => {
+      if (msg.type === "db:signin-submit") {
+        iframeFacts = { mfa: true, code: true, delivered: true, loginish: true }
+        return true
+      }
+      return origAnswer(msg, doc)
+    }
+    const agent = new AgentLogins(host.host, autofill, { pollMs: 10, stepWatchMs: 300, sessionTtlMs: 400, failedSettleMs: 30 })
+    await agent.handle({ step: "go", request: "req-framed-sms", origin: ASC, login: APPLE_OTP.ref, tab: 1, document: "asc-doc" })
+    expect(statusesOf(host, "req-framed-sms")).toEqual([
+      { state: "submitted" },
+      { state: "needs_2fa", reason: "delivered_code" },
+    ])
+    expect(host.requests.filter((r) => r.type === "fill" && r.want.includes("totp"))).toEqual([])
+
+    // 2. Framed app_push holds without self-confirming from iframe account/signOut, then completes on top redirect.
+    await resetFramed()
+    fake.answer = (msg, doc) => {
+      if (msg.type === "db:signin-submit") {
+        iframeFacts = { appPush: true, account: true, signOut: true, loginish: true }
+        return true
+      }
+      return origAnswer(msg, doc)
+    }
+    const pushRun = agent.handle({ step: "go", request: "req-framed-push", origin: ASC, login: APPLE_OTP.ref, tab: 1, document: "asc-doc" })
+    await new Promise((r) => setTimeout(r, 40))
+    expect(statusesOf(host, "req-framed-push")).toEqual([
+      { state: "submitted" },
+      { state: "needs_2fa", reason: "app_push" },
+    ])
+    delete fake.frames["1:3"]
+    fake.frames["1:0"] = { url: `${ASC}/apps`, documentId: "asc-apps-doc", parentFrameId: -1 }
+    agent.settled(1)
+    await pushRun
+    expect(statusesOf(host, "req-framed-push")).toEqual([
+      { state: "submitted" },
+      { state: "needs_2fa", reason: "app_push" },
+      { state: "signed_in" },
+    ])
+
+    // 3. Framed wrong-password error inside the auth iframe settles cleanly to refused(failed) instead of hanging to expired.
+    await resetFramed()
+    fake.answer = (msg, doc) => {
+      if (msg.type === "db:signin-submit") {
+        iframeFacts = { loginForm: true, error: true, passwordEmpty: true, loginish: true }
+        return true
+      }
+      return origAnswer(msg, doc)
+    }
+    await agent.handle({ step: "go", request: "req-framed-err", origin: ASC, login: APPLE_OTP.ref, tab: 1, document: "asc-doc" })
+    expect(statusesOf(host, "req-framed-err")).toEqual([
+      { state: "submitted" },
+      { state: "refused", reason: "failed" },
+    ])
+  })
 })
 
 describe("content agentFacts and H2/H4 fill guards", () => {

@@ -875,7 +875,7 @@ export class Autofill {
    * submits it and follows the next steps (see submitStep). Nothing a page
    * does can call it.
    */
-  async startAutomatic(target: FrameTarget, account: Account, entry: string | { form: number; roles: FieldRole[] }, provider = false, cancelled?: () => boolean, pill?: { top: FrameTarget; token: string }, agent = false): Promise<PickReply> {
+  async startAutomatic(target: FrameTarget, account: Account, entry: string | { form: number; roles: FieldRole[] }, provider = false, cancelled?: () => boolean, pill?: { top: FrameTarget; token: string }, agent = false, expectedTopDoc?: string): Promise<PickReply> {
     const clear = () => { if (pill) this.corner.clear(pill.top.tabId, pill.token) }
     const finish = (r: PickReply): PickReply => { if (!r.ok || cancelled?.()) clear(); return r }
     if (!(await this.signInAllowed(target, account, typeof entry === "string" || (provider && !!account.signIn)))) return finish({ ok: false, message: "This sign-in isn't available here." })
@@ -891,7 +891,7 @@ export class Autofill {
       return finish(found ? { ok: true } : { ok: false, message: "Open the site's provider sign-in to continue." })
     }
     if (pill) this.corner.set(pill.top.tabId, pill.top.documentId, pill.token)
-    if (typeof entry !== "string") return finish(await this.serial(target.tabId, () => this.pickSignIn(target, account, entry.form, entry.roles, site, generation, cancelled, !!pill, agent)))
+    if (typeof entry !== "string") return finish(await this.serial(target.tabId, () => this.pickSignIn(target, account, entry.form, entry.roles, site, generation, cancelled, !!pill, agent, expectedTopDoc)))
     const action = entry
     return finish(await this.serial(target.tabId, async () => {
       if (cancelled?.() || this.host.status.state !== "ready" || generation !== this.generation(target.tabId)) return { ok: false, message: "Sign-in stopped." }
@@ -924,9 +924,13 @@ export class Autofill {
    * is submitted through the content script's guarded db:signin-submit.
    * Call inside `serial`.
    */
-  private async pickSignIn(target: FrameTarget, account: Account, form: number, roles: FieldRole[], site: string, generation: number, cancelled?: () => boolean, hasCorner = false, agent = false): Promise<PickReply> {
+  private async pickSignIn(target: FrameTarget, account: Account, form: number, roles: FieldRole[], site: string, generation: number, cancelled?: () => boolean, hasCorner = false, agent = false, expectedTopDoc?: string): Promise<PickReply> {
     if (cancelled?.() || this.host.status.state !== "ready" || generation !== this.generation(target.tabId)) return { ok: false, message: "Sign-in stopped." }
-    if (target.frameId !== 0 && !(await framedSignInTop(target))) return { ok: false, message: "The page changed. Nothing was filled." }
+    const topOk = async () => {
+      const top = await framedSignInTop(target)
+      return !!top && (!expectedTopDoc || top.documentId === expectedTopDoc)
+    }
+    if (target.frameId !== 0 && !(await topOk())) return { ok: false, message: "The page changed. Nothing was filled." }
     if (cancelled?.() || generation !== this.generation(target.tabId)) return { ok: false, message: "Sign-in stopped." }
     const now = Date.now()
     const s: FlowStart = { ref: account.ref, origin: target.origin, ...(target.frameId !== 0 ? { frameId: target.frameId } : {}), filled: [], startedAt: now, automatic: true, ...(agent ? { agent: true } : {}), automaticSubmits: 0 }
@@ -934,9 +938,9 @@ export class Autofill {
     if (cancelled?.() || generation !== this.generation(target.tabId)) { await this.flows.end(target.tabId); return { ok: false, message: "Sign-in stopped." } }
     const framed = target.frameId !== 0 ? await this.measuredShown(target, form, generation, cancelled) : undefined
     if (cancelled?.() || generation !== this.generation(target.tabId)) { await this.flows.end(target.tabId); return { ok: false, message: "Sign-in stopped." } }
-    if (target.frameId !== 0 && !framed) {
+    if (target.frameId !== 0 && (!framed || (expectedTopDoc && !(await topOk())))) {
       await this.flows.end(target.tabId)
-      return { ok: false, message: NOT_SHOWN }
+      return { ok: false, message: framed ? "The page changed. Nothing was filled." : NOT_SHOWN }
     }
     const { reply, next } = await this.fillStep(target, account, roles, form, generation, framed ?? undefined, s, false)
     if (!reply.ok) {
@@ -1306,7 +1310,7 @@ export class Autofill {
    * evidence that the user sees a frame. Without a report from the current
    * document (sandboxed and opaque-origin pages never make one), nothing.
    */
-  async popupFill(tabId: number, ref: string, expected?: { origin: string; documentId: string; agent?: boolean }): Promise<PickReply> {
+  async popupFill(tabId: number, ref: string, expected?: { origin: string; documentId: string; agent?: boolean; onTarget?: (target: FrameTarget) => void }): Promise<PickReply> {
     return this.duringFill(() => this.fillFromPopup(tabId, ref, expected))
   }
 
@@ -1331,7 +1335,7 @@ export class Autofill {
     })
   }
 
-  private async fillFromPopup(tabId: number, ref: string, expected?: { origin: string; documentId: string; agent?: boolean }): Promise<PickReply> {
+  private async fillFromPopup(tabId: number, ref: string, expected?: { origin: string; documentId: string; agent?: boolean; onTarget?: (target: FrameTarget) => void }): Promise<PickReply> {
     // The worker may have just woken with no reports, or the page changed
     // steps without navigating. Ask the top page and its trusted login frames.
     const top = await refreshReports(tabId, this.pages.get(tabId))
@@ -1349,12 +1353,17 @@ export class Autofill {
         if (account?.signIn && !account.hasPassword) return { ok: false, message: "This login signs in with another account." }
         if (top && account && await this.signInAllowed(top, account, true)) {
           const facts = await sendToFrame<AuthReport>(top, { type: "db:auth-probe", fresh: true })
-          if (facts?.action && authState(facts) === "signed-out") return this.startAutomatic(top, account, facts.action, false, undefined, undefined, expected?.agent === true)
+          if (facts?.action && authState(facts) === "signed-out") {
+            if (expected && (await topTarget(tabId)).target?.documentId !== expected.documentId)
+              return { ok: false, message: "The page changed. Nothing was filled." }
+            expected?.onTarget?.(top)
+            return this.startAutomatic(top, account, facts.action, false, undefined, undefined, expected?.agent === true)
+          }
         }
         return { ok: false, message: "No login form to fill on this page." }
       }
       const seen = await this.measured(tabId, () => Promise.all(forms.map(async (p) => {
-        if (!(await loginFrameTop(p))) return null
+        if (!top || (await loginFrameTop(p))?.documentId !== top.documentId) return null
         // Floating labels need the frame's visibility reading. If another
         // field is covered, the original per-field check may still approve
         // the visible subset; it must pass its own IO reading, labels too.
@@ -1372,9 +1381,13 @@ export class Autofill {
     // A login that signs in with a provider and has no password is never a fill.
     if (account.signIn && !account.hasPassword) return { ok: false, message: "This login signs in with another account." }
     // The toolbar popup is the browser's own surface, out of the page's reach: its Fill signs in as a menu pick does.
-    if (expected && page.frameId === 0 && page.documentId !== expected.documentId)
+    const currentTop = page.frameId === 0 ? page : await loginFrameTop(page)
+    if (!currentTop || (expected && (currentTop.origin !== expected.origin || currentTop.documentId !== expected.documentId)))
       return { ok: false, message: "The page changed. Nothing was filled." }
-    if (!framed && (await this.signInAllowed(page, account)) && (await this.signsInHere(page))) return this.startAutomatic(page, account, { form: page.form, roles: page.roles }, false, undefined, undefined, expected?.agent === true)
+    expected?.onTarget?.(page)
+    const canAuto = !framed || (framed.sameSite === true && page.roles.every((r) => framed.roles.includes(r)))
+    if (canAuto && (await this.signInAllowed(page, account)) && (await this.signsInHere(page.frameId === 0 ? page : { ...page, owner: currentTop })))
+      return this.startAutomatic(page, account, { form: page.form, roles: page.roles }, false, undefined, undefined, expected?.agent === true, expected?.documentId)
     return this.fillAndArm(page, account, page.roles, page.form, framed, undefined, expected?.agent === true)
   }
 }
