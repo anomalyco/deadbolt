@@ -2,6 +2,7 @@
 // messaging port to `deadbolt browser-host` (bg/host.ts), and answers the
 // content scripts, the inline menu and the popup.
 
+import { AgentLogins } from "./bg/agent"
 import { Autofill } from "./bg/autofill"
 import { listenFillDoors } from "./bg/doors"
 import { Forms } from "./bg/forms"
@@ -70,7 +71,9 @@ providers.onUsed = (origin, ref, p) => {
 providers.onFilled = (origin) => autofill.forgetList(origin)
 saver.formFrames = (tabId) => forms.reported(tabId)
 saver.formFilledFrom = (tabId) => forms.filledFrom(tabId)
+let agentLogins: AgentLogins | undefined
 saver.signedIn = (tabId, site) => {
+  agentLogins?.signedIn(tabId)
   void providers.signedIn(tabId)
   void autofill.signedIn(tabId)
   void universal.signedIn(tabId)
@@ -119,8 +122,15 @@ const reloader = new Reloader({
     providers.busy() ||
     signInWith.busy() ||
     universal.busy() ||
-    learner.busy(),
+    learner.busy() ||
+    (agentLogins?.busy() ?? false),
 })
+agentLogins = new AgentLogins(host, autofill, {
+  hasPasskeyPrompt: (tabId) => passkeys.prompt(tabId) !== undefined,
+  providerChainActive: (tabId) => providers.active(tabId),
+  onIdle: () => void reloader.idle(),
+})
+host.onLogin((login) => void agentLogins!.handle(login))
 reloader.listen()
 host.onHello((hello) => void reloader.hello(hello.extensionVersion))
 
@@ -154,6 +164,7 @@ async function handle(message: ToBackground, sender: chrome.runtime.MessageSende
     case "db:forms-page":
       return forms.page(sender, message.kinds, message.form)
     case "db:settled":
+      if (sender.tab?.id !== undefined) agentLogins?.settled(sender.tab.id)
       await saver.settled(sender)
       return sso.settled(sender)
     case "db:sso-account":
@@ -320,6 +331,7 @@ chrome.runtime.onMessage.addListener((message: ToBackground, sender, respond) =>
 })
 
 chrome.tabs.onRemoved.addListener((tabId) => {
+  agentLogins?.closed(tabId)
   sso.closed(tabId)
   void providers.closed(tabId)
   universal.forgetTab(tabId)
@@ -334,6 +346,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   void reloader.idle()
 })
 chrome.webNavigation.onCommitted.addListener((d) => {
+  agentLogins?.navigated(d)
   sso.navigated(d)
   providers.navigated(d)
   void autofill.navigated(d)

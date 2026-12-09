@@ -656,6 +656,37 @@ impl Daemon {
             Command::BrowserProfile => self.browser_profile(ctx.caller, ctx.profile),
             Command::BrowserProfiles => self.browser_profiles(),
             Command::BrowserForget { id } => self.browser_forget(&id),
+            Command::BrowserFill {
+                origin,
+                vault,
+                item,
+                match_query,
+                purpose,
+                wait,
+            } => {
+                self.browser_fill(
+                    ctx.caller,
+                    ctx.conv,
+                    &origin,
+                    vault.as_deref(),
+                    item.as_deref(),
+                    match_query.as_deref(),
+                    &purpose,
+                    wait,
+                )
+                .await
+            }
+            Command::BrowserFillStatus { request, wait } => {
+                self.browser_fill_status(ctx.conv, &request, wait).await
+            }
+            Command::BrowserLoginReport { request, report } => {
+                self.browser_login_report(ctx.profile, &request, report)
+            }
+            // Streamed by the connection, before any dispatch.
+            Command::BrowserWatch => Err(super::fail(
+                ErrorCode::Forbidden,
+                "browser-watch streams on the control socket only",
+            )),
             command @ (Command::Health { .. }
             | Command::HealthIgnore { .. }
             | Command::BreachChecksSet { .. }) => self.health_command(command).await,
@@ -689,8 +720,13 @@ impl Daemon {
     /// Streams changes to one watcher until it hangs up or the daemon stops.
     /// A watcher that stops reading is dropped after [`watchers::SEND_TIMEOUT`];
     /// publishing never waits for it.
-    pub(super) async fn watch(&self, conv: &Conversation, app: bool) -> Result<()> {
-        let subscription = self.watchers.subscribe(app);
+    /// Streams `subscription`'s changes until the client hangs up or the
+    /// daemon stops.
+    pub(super) async fn watch(
+        &self,
+        conv: &Conversation,
+        subscription: watchers::Subscription<'_>,
+    ) -> Result<()> {
         let send = |change| async move {
             tokio::time::timeout(
                 watchers::SEND_TIMEOUT,

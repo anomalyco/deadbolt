@@ -20,6 +20,7 @@ struct Spec {
     /// Each argument: its name, JSON type and description.
     arguments: &'static [(&'static str, &'static str, &'static str)],
     required: &'static [&'static str],
+    read_only: bool,
 }
 
 const VAULT: (&str, &str, &str) = (
@@ -30,7 +31,7 @@ const VAULT: (&str, &str, &str) = (
 
 /// Every tool. None returns a secret value: the schema test in `tests.rs`
 /// holds each one to that.
-const TOOLS: [Spec; 5] = [
+const TOOLS: [Spec; 7] = [
     Spec {
         name: "deadbolt_status",
         title: "Deadbolt status",
@@ -38,6 +39,7 @@ const TOOLS: [Spec; 5] = [
 how many vaults it holds and this device's name. Works while locked. Never returns secret values.",
         arguments: &[],
         required: &[],
+        read_only: true,
     },
     Spec {
         name: "deadbolt_list_vaults",
@@ -46,6 +48,7 @@ how many vaults it holds and this device's name. Works while locked. Never retur
 which is the default. Needs the store unlocked. Never returns secret values.",
         arguments: &[],
         required: &[],
+        read_only: true,
     },
     Spec {
         name: "deadbolt_list_items",
@@ -70,6 +73,7 @@ Needs the store unlocked.",
             ("limit", "integer", "At most this many items (default 200)."),
         ],
         required: &[],
+        read_only: true,
     },
     Spec {
         name: "deadbolt_health_summary",
@@ -90,6 +94,7 @@ Needs the store unlocked.",
             ),
         ],
         required: &[],
+        read_only: true,
     },
     Spec {
         name: "deadbolt_ask",
@@ -155,6 +160,66 @@ returns; never ask the person for the credential itself.",
             ),
         ],
         required: &[],
+        read_only: true,
+    },
+    Spec {
+        name: "deadbolt_browser_fill",
+        title: "Sign in to browser tab",
+        description: "Asks Deadbolt to sign in to a site inside the person's visible, signed-out \
+browser tab after single-use confirmation. Credentials flow straight from Deadbolt to the browser \
+page; returns only a value-free status enum (pending, filled, submitted, signed_in, needs_2fa, \
+captcha, refused) and never secret values, titles or usernames.",
+        arguments: &[
+            (
+                "origin",
+                "string",
+                "Page origin (https://host[:port], with no path) shown in the visible browser tab.",
+            ),
+            (
+                "purpose",
+                "string",
+                "Short reason shown on Deadbolt's confirmation card.",
+            ),
+            (
+                "item",
+                "string",
+                "Exact login title or short id when several logins exist for the site (omit when using match).",
+            ),
+            (
+                "match",
+                "string",
+                "Fuzzy query to narrow among logins saved for the site without listing vault items (omit when using item).",
+            ),
+            VAULT,
+            (
+                "wait",
+                "boolean",
+                "Wait until the sign-in reaches a final state instead of returning once submitted.",
+            ),
+        ],
+        required: &["origin", "purpose"],
+        read_only: false,
+    },
+    Spec {
+        name: "deadbolt_browser_fill_status",
+        title: "Check browser sign-in status",
+        description: "Checks where a deadbolt_browser_fill sign-in request stands, optionally \
+waiting until it finishes. Returns only a value-free status enum and never secret values, titles \
+or usernames.",
+        arguments: &[
+            (
+                "request",
+                "string",
+                "Sign-in request id returned by deadbolt_browser_fill.",
+            ),
+            (
+                "wait",
+                "boolean",
+                "Wait until the sign-in reaches a final state.",
+            ),
+        ],
+        required: &["request"],
+        read_only: true,
     },
 ];
 
@@ -166,6 +231,8 @@ pub(super) fn value_free(command: &Command) -> bool {
             | Command::VaultList
             | Command::ItemList { deleted: false, .. }
             | Command::Health { online: false, .. }
+            | Command::BrowserFill { .. }
+            | Command::BrowserFillStatus { .. }
     )
 }
 
@@ -196,10 +263,10 @@ pub(super) fn list() -> Vec<Value> {
                 },
                 "annotations": {
                     "title": spec.title,
-                    "readOnlyHint": true,
+                    "readOnlyHint": spec.read_only,
                     "destructiveHint": false,
-                    "idempotentHint": true,
-                    "openWorldHint": false,
+                    "idempotentHint": spec.read_only,
+                    "openWorldHint": !spec.read_only,
                 },
             })
         })
@@ -231,6 +298,8 @@ pub(super) async fn call(paths: &Paths, name: &str, arguments: &Value) -> Result
         "deadbolt_list_items" => items(paths, &args).await,
         "deadbolt_health_summary" => health(paths, &args).await,
         "deadbolt_ask" => super::hint::broker_hint(paths, &args).await,
+        "deadbolt_browser_fill" => browser_fill(paths, &args).await,
+        "deadbolt_browser_fill_status" => browser_fill_status(paths, &args).await,
         _ => unreachable!("every tool has a handler"),
     };
     let (structured, is_error) = match outcome {
@@ -566,6 +635,49 @@ async fn health(paths: &Paths, args: &Args<'_>) -> Result<Value, Failure> {
         "breach_checks_enabled": report.breach_checks_enabled,
         "items": items,
     }))
+}
+
+async fn browser_fill(paths: &Paths, args: &Args<'_>) -> Result<Value, Failure> {
+    let origin = args
+        .string("origin")
+        .ok_or_else(|| Failure::Params("deadbolt_browser_fill needs origin".into()))?;
+    let purpose = args
+        .string("purpose")
+        .filter(|p| !p.trim().is_empty())
+        .ok_or_else(|| Failure::Params("deadbolt_browser_fill needs a non-empty purpose".into()))?;
+    let item = args.string("item");
+    let match_query = args.string("match");
+    if item.is_some() && match_query.is_some() {
+        return Err(Failure::Params(
+            "give either item or match, not both".into(),
+        ));
+    }
+    let command = Command::BrowserFill {
+        origin,
+        vault: args.string("vault"),
+        item,
+        match_query,
+        purpose,
+        wait: args.flag("wait"),
+    };
+    let Reply::BrowserFill { status } = ask(paths, command).await? else {
+        return Err(unexpected());
+    };
+    serde_json::to_value(status).map_err(|_| unexpected())
+}
+
+async fn browser_fill_status(paths: &Paths, args: &Args<'_>) -> Result<Value, Failure> {
+    let request = args
+        .string("request")
+        .ok_or_else(|| Failure::Params("deadbolt_browser_fill_status needs request".into()))?;
+    let command = Command::BrowserFillStatus {
+        request,
+        wait: args.flag("wait"),
+    };
+    let Reply::BrowserFill { status } = ask(paths, command).await? else {
+        return Err(unexpected());
+    };
+    serde_json::to_value(status).map_err(|_| unexpected())
 }
 
 fn short(id: &str) -> &str {

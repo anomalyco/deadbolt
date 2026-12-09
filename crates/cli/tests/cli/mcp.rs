@@ -58,6 +58,13 @@ fn calls(tools: &[Value]) -> Vec<(String, Value)> {
                 json!({"item": "Plans", "upstream": "https://api.example.com", "header": "x-api-key"}),
                 json!({"match": "openai prod", "service": "openai", "purpose": "deploy worker", "command": "curl"}),
             ],
+            "deadbolt_browser_fill" => vec![json!({
+                "origin": "https://absent.example",
+                "purpose": "open dashboard",
+            })],
+            "deadbolt_browser_fill_status" => vec![json!({
+                "request": "00000000000000000000000000000000",
+            })],
             other => panic!("no calls for tool {other}: add them here"),
         };
         calls.extend(arguments.into_iter().map(|a| (name.to_string(), a)));
@@ -152,9 +159,41 @@ fn mcp_tools_show_metadata_and_never_a_value() {
     }
 
     let (calls, replies) = call_all(&a);
-    for reply in &replies {
-        assert_eq!(reply["result"]["isError"], false, "{reply}");
+    for ((name, _), reply) in calls.iter().zip(&replies) {
+        if name == "deadbolt_browser_fill_status" {
+            assert_eq!(reply["result"]["isError"], true, "{reply}");
+            assert_eq!(
+                reply["result"]["structuredContent"]["error"], "not-found",
+                "{reply}"
+            );
+        } else {
+            assert_eq!(reply["result"]["isError"], false, "{reply}");
+        }
     }
+    let fill = &result(&calls, &replies, "deadbolt_browser_fill", 0)["structuredContent"];
+    assert_eq!(fill["state"], "refused", "{fill}");
+    assert_eq!(fill["reason"], "no_login", "{fill}");
+    let req_id = fill["request"].as_str().unwrap();
+    let (status_stdout, status_stderr, status_replies) = mcp(
+        &a,
+        &[request(
+            99,
+            "tools/call",
+            json!({
+                "name": "deadbolt_browser_fill_status",
+                "arguments": { "request": req_id },
+            }),
+        )],
+    );
+    assert_no_values(
+        "browser_fill_status",
+        &format!("{status_stdout}{status_stderr}"),
+    );
+    assert_eq!(status_replies[0]["result"]["isError"], false);
+    assert_eq!(
+        status_replies[0]["result"]["structuredContent"]["reason"],
+        "no_login"
+    );
     let status = &result(&calls, &replies, "deadbolt_status", 0)["structuredContent"];
     assert_eq!(status["state"], "unlocked", "{status}");
     assert_eq!(status["vault_count"], 1);
@@ -242,6 +281,11 @@ fn mcp_tools_show_metadata_and_never_a_value() {
                 assert_eq!(result["isError"], false);
                 assert_eq!(structured["state"], "locked", "{structured}");
                 assert_eq!(structured["vault_count"], Value::Null);
+            }
+            "deadbolt_browser_fill" | "deadbolt_browser_fill_status" => {
+                assert_eq!(result["isError"], false, "{reply}");
+                assert_eq!(structured["state"], "refused", "{structured}");
+                assert_eq!(structured["reason"], "locked", "{structured}");
             }
             "deadbolt_ask" => {
                 assert_eq!(result["isError"], false, "{reply}");

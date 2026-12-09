@@ -17,7 +17,7 @@ import { iconSettings } from "../ui/icon-store"
 import { authState, exactSignInOrigin, SIGNIN_SETTING, signInEnabled, signInOn, type AuthReport } from "../auth-state"
 import { CornerPills } from "./corner-pill"
 import { Unlocker, type PendingUnlock } from "./unlock"
-import { AUTOMATIC_ENTRY_MS, AUTOMATIC_STEP_MS, AuthFlows, FlowLearner, flowFor, MAX_AUTOMATIC_SUBMITS, sessionStep, SESSION_TTL_MS, SESSION_GRACE_MS, signsIn, stepLabel, stepRoles, transition, userNavigation, type AuthFlow, type FlowStart } from "./flow"
+import { AUTOMATIC_ENTRY_MS, AUTOMATIC_STEP_MS, AuthFlows, FlowLearner, flowFor, MAX_AUTOMATIC_SUBMITS, phaseOf, sessionStep, SESSION_TTL_MS, SESSION_GRACE_MS, signsIn, stepLabel, stepRoles, transition, userNavigation, type AuthFlow, type AuthPhase, type FlowStart } from "./flow"
 
 import { fieldRules, fillError, firstReveals, generateError, menuAccounts, menuIcons, menuRowCount, namedBy, NO_FIT, oneRowEach, resizeMessage, wantFor } from "./autofill/helpers"
 
@@ -678,7 +678,7 @@ export class Autofill {
    * wrote. A session step's pill (`notice`) shows on the last field written:
    * for a frame's, in the top page, where that field shows there.
    */
-  private async fill(target: FrameTarget, account: Account, roles: FieldRole[], form: number, generation: number, framed?: Approved, notice?: boolean, automatic = false): Promise<FieldRole[]> {
+  private async fill(target: FrameTarget, account: Account, roles: FieldRole[], form: number, generation: number, framed?: Approved, notice?: boolean, automatic = false, agent = false): Promise<FieldRole[]> {
     const approved = framed ?? cleanApproved(await sendToFrame(target, { type: "db:approve", form, measure: false }))
     if (!approved) return []
     const want = wantFor(roles.filter((r) => approved.roles.includes(r)), account)
@@ -701,7 +701,7 @@ export class Autofill {
       const filled = want.map((w): FieldRole => (w === "username" ? "username" : w === "totp" ? "otp" : "password"))
       this.tokens.set(pill, { ...target, ...(owner ? { owner } : {}), roles: [], focused: "password", form, createdAt: Date.now(), notice: { label: stepLabel(filled), title: account.title } })
     }
-    const ack = await sendToFrame<FillAck>(target, { type: "db:fill", values, form, approval: approved.approval, ...(pill ? { notice: pill } : {}), ...(automatic ? { automatic: true } : {}) })
+    const ack = await sendToFrame<FillAck>(target, { type: "db:fill", values, form, approval: approved.approval, ...(pill ? { notice: pill } : {}), ...(automatic ? { automatic: true } : {}), ...(agent ? { agent: true as const, ...(account.username ? { account: account.username } : {}) } : {}) })
     const wrote = cleanRoles<FieldRole>(ack?.filled, FIELD_ROLES)
     // A frame's step pill opens in the top page, where the frame says the field it wrote last shows.
     const box = cleanBox(ack?.box)
@@ -782,7 +782,7 @@ export class Autofill {
   ): Promise<{ reply: PickReply; next?: AuthFlow | null }> {
     let filled: FieldRole[]
     try {
-      filled = await this.fill(target, account, roles, form, generation, framed, notice, session?.automatic)
+      filled = await this.fill(target, account, roles, form, generation, framed, notice, session?.automatic, session?.agent)
     } catch (err) {
       return { reply: { ok: false, message: fillError(err) } }
     }
@@ -798,8 +798,9 @@ export class Autofill {
   }
 
   /** A fill the user chose (menu or popup), then the sign-in session that follows it. */
-  private async fillAndArm(target: FrameTarget, account: Account, roles: FieldRole[], form: number, framed?: Approved, generation = this.generation(target.tabId)): Promise<PickReply> {
-    const { reply, next } = await this.fillStep(target, account, roles, form, generation, framed)
+  private async fillAndArm(target: FrameTarget, account: Account, roles: FieldRole[], form: number, framed?: Approved, generation = this.generation(target.tabId), agent = false): Promise<PickReply> {
+    const start: FlowStart | undefined = agent ? { ref: account.ref, origin: target.origin, filled: [], startedAt: Date.now(), agent: true } : undefined
+    const { reply, next } = await this.fillStep(target, account, roles, form, generation, framed, start, false)
     if (next !== undefined) await this.serial(target.tabId, () => this.arm(target.tabId, generation, next))
     const site = siteOf(new URL(target.origin).hostname)
     if (reply.ok && site) this.filled?.(target.tabId, site)
@@ -836,6 +837,7 @@ export class Autofill {
 
   automatic(tabId: number): boolean { return this.flows.automatic(tabId) }
   isAutomatic(tabId: number): Promise<boolean> { return this.flows.isAutomatic(tabId) }
+  async flowPhase(tabId: number, account?: Pick<Account, "hasPassword" | "hasTotp">): Promise<AuthPhase> { return phaseOf(await this.flows.get(tabId), account) }
   async signingIn(tabId: number): Promise<boolean> { return !!await this.flows.get(tabId) }
   async stopAutomatic(tabId: number) { if (this.flows.automatic(tabId) || (await this.flows.get(tabId))?.automatic) await this.cancel(tabId) }
 
@@ -873,7 +875,7 @@ export class Autofill {
    * submits it and follows the next steps (see submitStep). Nothing a page
    * does can call it.
    */
-  async startAutomatic(target: FrameTarget, account: Account, entry: string | { form: number; roles: FieldRole[] }, provider = false, cancelled?: () => boolean, pill?: { top: FrameTarget; token: string }): Promise<PickReply> {
+  async startAutomatic(target: FrameTarget, account: Account, entry: string | { form: number; roles: FieldRole[] }, provider = false, cancelled?: () => boolean, pill?: { top: FrameTarget; token: string }, agent = false): Promise<PickReply> {
     const clear = () => { if (pill) this.corner.clear(pill.top.tabId, pill.token) }
     const finish = (r: PickReply): PickReply => { if (!r.ok || cancelled?.()) clear(); return r }
     if (!(await this.signInAllowed(target, account, typeof entry === "string" || (provider && !!account.signIn)))) return finish({ ok: false, message: "This sign-in isn't available here." })
@@ -889,13 +891,13 @@ export class Autofill {
       return finish(found ? { ok: true } : { ok: false, message: "Open the site's provider sign-in to continue." })
     }
     if (pill) this.corner.set(pill.top.tabId, pill.top.documentId, pill.token)
-    if (typeof entry !== "string") return finish(await this.serial(target.tabId, () => this.pickSignIn(target, account, entry.form, entry.roles, site, generation, cancelled, !!pill)))
+    if (typeof entry !== "string") return finish(await this.serial(target.tabId, () => this.pickSignIn(target, account, entry.form, entry.roles, site, generation, cancelled, !!pill, agent)))
     const action = entry
     return finish(await this.serial(target.tabId, async () => {
       if (cancelled?.() || this.host.status.state !== "ready" || generation !== this.generation(target.tabId)) return { ok: false, message: "Sign-in stopped." }
       const now = Date.now()
       await this.flows.set(target.tabId, { ref: account.ref, site, origin: target.origin, documentId: target.documentId,
-        filled: [], filledAt: now, startedAt: now, until: now + AUTOMATIC_ENTRY_MS, automatic: true, automaticSubmits: 0 })
+        filled: [], filledAt: now, startedAt: now, until: now + AUTOMATIC_ENTRY_MS, automatic: true, ...(agent ? { agent: true } : {}), automaticSubmits: 0 })
       const p = providerForPage(target.origin)
       const chooser = p && isChooserPage(p, target.origin)
       const started = await sendToFrame(target, { type: "db:signin-go", action, ...(chooser ? { account: account.username } : {}) })
@@ -922,12 +924,12 @@ export class Autofill {
    * is submitted through the content script's guarded db:signin-submit.
    * Call inside `serial`.
    */
-  private async pickSignIn(target: FrameTarget, account: Account, form: number, roles: FieldRole[], site: string, generation: number, cancelled?: () => boolean, hasCorner = false): Promise<PickReply> {
+  private async pickSignIn(target: FrameTarget, account: Account, form: number, roles: FieldRole[], site: string, generation: number, cancelled?: () => boolean, hasCorner = false, agent = false): Promise<PickReply> {
     if (cancelled?.() || this.host.status.state !== "ready" || generation !== this.generation(target.tabId)) return { ok: false, message: "Sign-in stopped." }
     if (target.frameId !== 0 && !(await framedSignInTop(target))) return { ok: false, message: "The page changed. Nothing was filled." }
     if (cancelled?.() || generation !== this.generation(target.tabId)) return { ok: false, message: "Sign-in stopped." }
     const now = Date.now()
-    const s: FlowStart = { ref: account.ref, origin: target.origin, ...(target.frameId !== 0 ? { frameId: target.frameId } : {}), filled: [], startedAt: now, automatic: true, automaticSubmits: 0 }
+    const s: FlowStart = { ref: account.ref, origin: target.origin, ...(target.frameId !== 0 ? { frameId: target.frameId } : {}), filled: [], startedAt: now, automatic: true, ...(agent ? { agent: true } : {}), automaticSubmits: 0 }
     await this.flows.set(target.tabId, { ...s, site, documentId: target.documentId, filledAt: now, until: now + AUTOMATIC_ENTRY_MS })
     if (cancelled?.() || generation !== this.generation(target.tabId)) { await this.flows.end(target.tabId); return { ok: false, message: "Sign-in stopped." } }
     const framed = target.frameId !== 0 ? await this.measuredShown(target, form, generation, cancelled) : undefined
@@ -1304,8 +1306,8 @@ export class Autofill {
    * evidence that the user sees a frame. Without a report from the current
    * document (sandboxed and opaque-origin pages never make one), nothing.
    */
-  async popupFill(tabId: number, ref: string): Promise<PickReply> {
-    return this.duringFill(() => this.fillFromPopup(tabId, ref))
+  async popupFill(tabId: number, ref: string, expected?: { origin: string; documentId: string; agent?: boolean }): Promise<PickReply> {
+    return this.duringFill(() => this.fillFromPopup(tabId, ref, expected))
   }
 
   /** Popup provider rows use a dedicated action, never the password Fill path. */
@@ -1329,11 +1331,13 @@ export class Autofill {
     })
   }
 
-  private async fillFromPopup(tabId: number, ref: string): Promise<PickReply> {
+  private async fillFromPopup(tabId: number, ref: string, expected?: { origin: string; documentId: string; agent?: boolean }): Promise<PickReply> {
     // The worker may have just woken with no reports, or the page changed
     // steps without navigating. Ask the top page and its trusted login frames.
     const top = await refreshReports(tabId, this.pages.get(tabId))
     if (top === false) return { ok: false, message: "Reload this page to fill with Deadbolt." }
+    if (expected && (!top || top.origin !== expected.origin || top.documentId !== expected.documentId))
+      return { ok: false, message: "The page changed. Nothing was filled." }
     const forms = [...(this.pages.get(tabId)?.values() ?? [])].filter((p) => p.kind && p.kind !== "reset" && p.roles.length)
     let page = forms.find((p) => p.frameId === 0)
     let framed: Approved | undefined
@@ -1345,7 +1349,7 @@ export class Autofill {
         if (account?.signIn && !account.hasPassword) return { ok: false, message: "This login signs in with another account." }
         if (top && account && await this.signInAllowed(top, account, true)) {
           const facts = await sendToFrame<AuthReport>(top, { type: "db:auth-probe", fresh: true })
-          if (facts?.action && authState(facts) === "signed-out") return this.startAutomatic(top, account, facts.action)
+          if (facts?.action && authState(facts) === "signed-out") return this.startAutomatic(top, account, facts.action, false, undefined, undefined, expected?.agent === true)
         }
         return { ok: false, message: "No login form to fill on this page." }
       }
@@ -1368,7 +1372,9 @@ export class Autofill {
     // A login that signs in with a provider and has no password is never a fill.
     if (account.signIn && !account.hasPassword) return { ok: false, message: "This login signs in with another account." }
     // The toolbar popup is the browser's own surface, out of the page's reach: its Fill signs in as a menu pick does.
-    if (!framed && (await this.signInAllowed(page, account)) && (await this.signsInHere(page))) return this.startAutomatic(page, account, { form: page.form, roles: page.roles })
-    return this.fillAndArm(page, account, page.roles, page.form, framed)
+    if (expected && page.frameId === 0 && page.documentId !== expected.documentId)
+      return { ok: false, message: "The page changed. Nothing was filled." }
+    if (!framed && (await this.signInAllowed(page, account)) && (await this.signsInHere(page))) return this.startAutomatic(page, account, { form: page.form, roles: page.roles }, false, undefined, undefined, expected?.agent === true)
+    return this.fillAndArm(page, account, page.roles, page.form, framed, undefined, expected?.agent === true)
   }
 }

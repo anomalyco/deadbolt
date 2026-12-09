@@ -156,7 +156,9 @@ impl Daemon {
                                 item: item.clone(),
                                 field: field.clone(),
                             };
-                            find(s, &r, now_clock).is_ok()
+                            lookup(s, &r, now_clock)
+                                .and_then(|f| f.ensure_brokerable())
+                                .is_ok()
                         })
                         .collect();
                     let [only] = matches.as_slice() else {

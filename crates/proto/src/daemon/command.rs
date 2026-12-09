@@ -702,6 +702,41 @@ pub enum Command {
     BrowserForget {
         id: String,
     },
+    /// An agent's browser sign-in (`docs/browser-fill.md`): finds the one
+    /// visible, signed-out tab on `origin` across the enrolled browsers,
+    /// asks the person (Deadbolt's card, then Touch ID when it's on; never a
+    /// lease, never auto-approved), and has that browser sign in with the
+    /// saved login (`item`: its id or title, when the site has several).
+    /// Replies `browser-fill` once the sign-in is filled or submitted, or
+    /// with `wait` once it ends; never a value, a title or a username.
+    BrowserFill {
+        origin: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vault: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        item: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        match_query: Option<String>,
+        purpose: String,
+        #[serde(default)]
+        wait: bool,
+    },
+    /// Where the sign-in `request` stands, or with `wait` once it ends.
+    /// Replies `browser-fill`.
+    BrowserFillStatus {
+        request: String,
+        #[serde(default)]
+        wait: bool,
+    },
+    /// Streams [`crate::daemon::Change`]s as `watch` does, as a browser
+    /// that agents' sign-ins can reach: only for an enrolled profile.
+    BrowserWatch,
+    /// From the browser host: its tabs for a sign-in's preflight, or how a
+    /// sign-in it was told to go with stands. Replies `done`.
+    BrowserLoginReport {
+        request: String,
+        report: crate::daemon::LoginReport,
+    },
 }
 
 /// What the daemon does around a command, decided for every command (see
@@ -749,7 +784,11 @@ impl Command {
         match self {
             // Answered at once, or waiting on someone else: a send being
             // picked up, an app starting.
-            Self::Status | Self::Stop | Self::SendWait { .. } | Self::AppActivate { .. } => P::IDLE,
+            Self::Status
+            | Self::Stop
+            | Self::SendWait { .. }
+            | Self::AppActivate { .. }
+            | Self::BrowserFillStatus { .. } => P::IDLE,
             // A passphrase, a recovery kit, a remote's credentials, an export.
             Self::Setup { .. }
             | Self::Unlock { .. }
@@ -781,7 +820,8 @@ impl Command {
             | Self::SendShow { .. }
             | Self::SendRevoke { .. }
             | Self::SshGenerate { .. }
-            | Self::BrowserProfile => P::QUIET,
+            | Self::BrowserProfile
+            | Self::BrowserLoginReport { .. } => P::QUIET,
             // A passkey ceremony carries a secret of the client's only when
             // it carries the passphrase: Touch ID asks for none.
             Self::PasskeyCreate { passphrase, .. } | Self::PasskeyGet { passphrase, .. } => {
@@ -799,6 +839,8 @@ impl Command {
             | Self::TouchIdSet { .. }
             | Self::Lock
             | Self::Watch { .. }
+            | Self::BrowserWatch
+            | Self::BrowserFill { .. }
             | Self::VaultCreate { .. }
             | Self::VaultList
             | Self::VaultRename { .. }
@@ -945,6 +987,10 @@ impl Command {
             Self::BrowserProfile => "browser-profile",
             Self::BrowserProfiles => "browser-profiles",
             Self::BrowserForget { .. } => "browser-forget",
+            Self::BrowserFill { .. } => "browser-fill",
+            Self::BrowserFillStatus { .. } => "browser-fill-status",
+            Self::BrowserWatch => "browser-watch",
+            Self::BrowserLoginReport { .. } => "browser-login-report",
         }
     }
 }

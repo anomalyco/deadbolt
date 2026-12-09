@@ -23,6 +23,9 @@ pub(in crate::daemon) struct Confirm<'a> {
     pub title: &'a str,
     pub note: &'a str,
     pub allow: &'a str,
+    /// Why, in the caller's own words (shown quoted, as unverified), or
+    /// empty.
+    pub purpose: &'a str,
 }
 
 impl Daemon {
@@ -45,10 +48,14 @@ impl Daemon {
         conv: &Conversation,
         card: Confirm<'_>,
     ) -> Result<()> {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let scope = cooling_key(card.scope);
         self.ask.ensure_not_cooling(&scope)?;
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // Never coalesce: each card confirms one specific request and caller;
+        // a second caller while a card is open hears `busy` from `ask.enter`.
         let key = AskKey {
-            caller: card.scope.to_owned(),
+            caller: format!("confirm\0{seq}"),
             scope: scope.clone(),
         };
         let (id, mut rx, is_leader) = self.ask.enter(key, false, Some(Vec::new()))?;
@@ -56,17 +63,24 @@ impl Daemon {
             daemon: self,
             id: id.clone(),
         };
-        if is_leader {
+        if !is_leader {
+            return Err(fail(
+                ErrorCode::Busy,
+                "another confirmation prompt is already open",
+            ));
+        }
+        {
             let title = clean_text(card.service, 80, "browser");
-            let mut shown = Card::new(&id, card.caller, "", card.destination, "", "").prompt(
-                title.clone(),
-                vec![AskPromptItem {
-                    title,
-                    field: clean_text(card.field, 64, "approval"),
-                }],
-                String::new(),
-                Vec::new(),
-            );
+            let mut shown = Card::new(&id, card.caller, card.purpose, card.destination, "", "")
+                .prompt(
+                    title.clone(),
+                    vec![AskPromptItem {
+                        title,
+                        field: clean_text(card.field, 64, "approval"),
+                    }],
+                    String::new(),
+                    Vec::new(),
+                );
             shown.confirm = Some(AskConfirm {
                 title: clean_text(card.title, 80, "Approve"),
                 note: clean_text(card.note, 160, ""),

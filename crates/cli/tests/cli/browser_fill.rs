@@ -1,0 +1,184 @@
+//! `deadbolt browser-fill`, `deadbolt browser-fill-status`, `deadbolt mcp`
+//! browser sign-in tools, and HTTP broker OTP refusal through the real CLI,
+//! daemon, and `deadbolt browser-host`.
+
+use super::*;
+
+fn start_approver(
+    device: &Device,
+    deny: bool,
+) -> (Child, std::io::Lines<BufReader<std::process::ChildStdout>>) {
+    let mut args = vec!["debug", "approve"];
+    if deny {
+        args.push("--deny");
+    }
+    let mut child = device
+        .cmd(&args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let first: serde_json::Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+    assert_eq!(first["watching"], true, "{first}");
+    (child, lines)
+}
+
+#[test]
+fn browser_fill_cli_and_host_round_trip_with_zero_secrets_and_ask_refuses_otp() {
+    let a = Device::new();
+    a.run(&["init", "--device-name", "alpha"]);
+    new(
+        &a,
+        &[
+            "login",
+            "--name",
+            "Acme Brokerage",
+            "username=alex@acme.test",
+            "url=https://acme.test/login",
+            "password=top-secret-pw",
+            "otp=JBSWY3DPEHPK3PXP",
+        ],
+    );
+
+    // Phase 0b: `deadbolt ask` over HTTP refuses `FieldType::Otp`.
+    let otp_ask = a.output(&mut a.cmd(&[
+        "ask",
+        "--upstream",
+        "https://api.acme.test/v1",
+        "--item",
+        "Acme Brokerage",
+        "--field",
+        "otp",
+        "--for",
+        "try brokering totp",
+        "--",
+        "true",
+    ]));
+    assert_eq!(otp_ask.status.code(), Some(4), "{otp_ask:?}");
+    let stderr = String::from_utf8_lossy(&otp_ask.stderr);
+    assert!(stderr.contains("one-time password"), "{stderr}");
+
+    // While locked, `deadbolt browser-fill --json` returns `locked` (exit code 3).
+    a.run(&["lock"]);
+    let locked_out = a.output(&mut a.cmd(&[
+        "browser-fill",
+        "--origin",
+        "https://acme.test",
+        "--purpose",
+        "check statement",
+        "--json",
+    ]));
+    assert_eq!(locked_out.status.code(), Some(3), "{locked_out:?}");
+    let locked_json: serde_json::Value = serde_json::from_slice(&locked_out.stdout).unwrap();
+    assert_eq!(locked_json["state"], "refused");
+    assert_eq!(locked_json["reason"], "locked");
+    a.run(&["unlock"]);
+
+    //Enroll a `browser-host` profile so `logins::forward` watches `browser-watch`.
+    let profile = "4d".repeat(32);
+    let mut host = Host::start_profiled(&a);
+    let hello = host.ask(serde_json::json!({"type": "hello", "profile": profile}));
+    assert_eq!(hello["enroll"], true, "{hello}");
+    assert!(
+        hello["capabilities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c == "agent-login"),
+        "{hello}"
+    );
+    let (mut enroll_child, mut enroll_lines) = start_approver(&a, false);
+    assert_eq!(
+        host.ask(serde_json::json!({"type": "unlock-prompt"}))["type"],
+        "unlock-prompt"
+    );
+    drop(enroll_lines.next().unwrap().unwrap());
+    assert!(wait(&mut enroll_child, Duration::from_secs(30)).success());
+    assert_eq!(
+        host.ask(serde_json::json!({"type": "hello", "profile": profile}))["status"],
+        "ready"
+    );
+
+    // Start `deadbolt debug approve` for the single-use sign-in card, then invoke `deadbolt browser-fill`.
+    let (mut approve_child, mut approve_lines) = start_approver(&a, false);
+    let fill_child = a
+        .cmd(&[
+            "browser-fill",
+            "--origin",
+            "https://acme.test",
+            "--match",
+            "alex",
+            "--purpose",
+            "check balance",
+            "--json",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    // `browser-host` pushes `Body::Login` (`step: "preflight"`) once its watcher connects.
+    let preflight = host.login_push(|msg| msg["login"]["step"] == "preflight");
+    let req_id = preflight["login"]["request"].as_str().unwrap().to_string();
+    let conn = preflight["login"]["conn"].as_u64().unwrap();
+    let ack = host.ask(serde_json::json!({
+        "type": "login-report",
+        "request": req_id,
+        "report": {
+            "kind": "candidates",
+            "conn": conn,
+            "candidates": [{ "tab": 11, "document": "doc-11", "state": "ready" }],
+        }
+    }));
+    assert_eq!(ack["type"], "login-report", "{ack}");
+
+    // Approval card arrives at `debug approve` and is approved once; `browser-host` pushes `step: "go"`.
+    let card: serde_json::Value =
+        serde_json::from_str(&approve_lines.next().unwrap().unwrap()).unwrap();
+    assert!(wait(&mut approve_child, Duration::from_secs(30)).success());
+    assert_eq!(card["confirm"]["allow"], "Sign in", "{card}");
+    assert!(
+        card["purpose"].as_str().unwrap().contains("check balance"),
+        "{card}"
+    );
+
+    let go = host.login_push(|msg| msg["login"]["step"] == "go");
+    assert_eq!(go["login"]["request"], req_id);
+    assert_eq!(go["login"]["tab"], 11);
+    assert_eq!(go["login"]["document"], "doc-11");
+
+    // Report `submitted`, settling `browser-fill` without `--wait`, then `signed_in` for `browser-fill-status --wait`.
+    host.ask(serde_json::json!({
+        "type": "login-report",
+        "request": req_id,
+        "report": { "kind": "status", "state": "submitted" }
+    }));
+    let fill_out = fill_child.wait_with_output().unwrap();
+    assert!(fill_out.status.success(), "{fill_out:?}");
+    let fill_text = String::from_utf8(fill_out.stdout).unwrap();
+    for secret_or_meta in [
+        "top-secret-pw",
+        "JBSWY3DPEHPK3PXP",
+        "Acme Brokerage",
+        "alex@acme.test",
+    ] {
+        assert!(
+            !fill_text.contains(secret_or_meta),
+            "leaked {secret_or_meta} in {fill_text}"
+        );
+    }
+    let fill_json: serde_json::Value = serde_json::from_str(&fill_text).unwrap();
+    assert_eq!(fill_json["request"], req_id);
+    assert_eq!(fill_json["state"], "submitted");
+
+    host.ask(serde_json::json!({
+        "type": "login-report",
+        "request": req_id,
+        "report": { "kind": "status", "state": "signed_in" }
+    }));
+    let status_text = a.run(&["browser-fill-status", &req_id, "--wait", "--json"]);
+    let status_json: serde_json::Value = serde_json::from_str(&status_text).unwrap();
+    assert_eq!(status_json["state"], "signed_in");
+    host.close();
+}

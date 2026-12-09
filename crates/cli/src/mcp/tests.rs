@@ -75,13 +75,15 @@ fn words(text: &str) -> Vec<String> {
 #[test]
 fn every_tool_is_read_only_and_offers_no_values() {
     let tools = tools::list();
-    assert_eq!(tools.len(), 5);
+    assert_eq!(tools.len(), 7);
     for tool in &tools {
         let name = tool["name"].as_str().unwrap();
         let annotations = &tool["annotations"];
-        assert_eq!(annotations["readOnlyHint"], true, "{name}");
+        let expected_ro = name != "deadbolt_browser_fill";
+        assert_eq!(annotations["readOnlyHint"], expected_ro, "{name}");
+        assert_eq!(annotations["idempotentHint"], expected_ro, "{name}");
         assert_eq!(annotations["destructiveHint"], false, "{name}");
-        assert_eq!(annotations["openWorldHint"], false, "{name}");
+        assert_eq!(annotations["openWorldHint"], !expected_ro, "{name}");
         assert!(name.starts_with("deadbolt_"), "{name}");
         // What the agent reads: the name, title, description and arguments.
         let mut offered = vec![
@@ -114,6 +116,8 @@ fn every_tool_is_read_only_and_offers_no_values() {
             "deadbolt_list_items",
             "deadbolt_health_summary",
             "deadbolt_ask",
+            "deadbolt_browser_fill",
+            "deadbolt_browser_fill_status",
         ]
     );
 }
@@ -274,10 +278,15 @@ async fn a_stopped_daemon_is_a_tool_result() {
         .iter()
         .enumerate()
         .map(|(i, name)| {
-            let arguments = if name == "deadbolt_ask" {
-                json!({"item": "OpenAI", "service": "openai"})
-            } else {
-                json!({})
+            let arguments = match name.as_str() {
+                "deadbolt_ask" => json!({"item": "OpenAI", "service": "openai"}),
+                "deadbolt_browser_fill" => {
+                    json!({"origin": "https://acme.test", "purpose": "sign in"})
+                }
+                "deadbolt_browser_fill_status" => {
+                    json!({"request": "00000000000000000000000000000000"})
+                }
+                _ => json!({}),
             };
             request(
                 i as u64,

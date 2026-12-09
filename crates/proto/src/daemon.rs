@@ -42,6 +42,7 @@ mod caller;
 mod command;
 mod health;
 mod items;
+mod login;
 mod reference;
 mod remote;
 mod reports;
@@ -72,6 +73,9 @@ pub use items::{
     CARD_FORM_FIELDS, CARD_VERIFIED_FIELDS, ExportFile, FieldInfo, FieldInput, FormCard,
     FormIdentity, FormKind, IDENTITY_FORM_FIELDS, ItemInfo, KINDS, SIGN_IN_PROVIDERS, SshKeyKind,
     TagCount, code_field, noun, primary_field, sign_in_name, sign_in_provider,
+};
+pub use login::{
+    BrowserLogin, CandidateState, FillReason, FillState, FillStatus, LoginCandidate, LoginReport,
 };
 pub use reference::{Reference, SCHEME};
 pub use remote::{ParkedReason, RemoteInfo, RemoteInput, RemoteReport, VaultState};

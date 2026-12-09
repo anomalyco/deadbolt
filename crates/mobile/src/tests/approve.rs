@@ -787,3 +787,101 @@ fn concurrent_approval_polls_isolate_stalled_vault_and_reserve_gc_upfront() {
         "upfront GC reservation must prevent duplicate concurrent DELETE on {old_path}: {calls:?}"
     );
 }
+#[test]
+fn mobile_approval_refuses_otp_fields_exact_and_fuzzy() {
+    let (store, cfg) = super::faulty_remote("mobile-otp-refusal");
+    let mac_keys = DeviceKeys::from_seed(&[0xb1; 32]);
+    let mac = Author::new(DeviceKeys::from_seed(&[0xb1; 32]), NOW * 1000);
+    let mac_id = mac.id();
+    let root = RecoverySecret::from_bytes([0xb2; 32]);
+    let (mut mac_vault, _) = Vault::create(&root, &mac, "work", "Work Mac").unwrap();
+    mac_vault
+        .transact(
+            |w| {
+                w.create_item(
+                    &mac,
+                    "login",
+                    Some("Acme OTP".into()),
+                    vec![
+                        (
+                            "username".into(),
+                            Field::new(FieldType::Text, "alex@acme.test"),
+                        ),
+                        ("otp".into(), Field::new(FieldType::Otp, "JBSWY3DPEHPK3PXP")),
+                    ],
+                )?;
+                w.create_item(
+                    &mac,
+                    "login",
+                    Some("Brokerage Login".into()),
+                    vec![
+                        ("password".into(), Field::new(FieldType::Secret, "pw-123")),
+                        ("otp".into(), Field::new(FieldType::Otp, "JBSWY3DPEHPK3PXP")),
+                    ],
+                )
+            },
+            |_, _| Ok::<_, Error>(()),
+        )
+        .unwrap();
+
+    let phone_dir = tempfile::tempdir().unwrap();
+    let phone = test_session(phone_dir.path(), "Sam iPhone");
+    pair_vault_over_remote(&store, &cfg, &mac, &mut mac_vault, &phone, NOW, false);
+    let epoch_key = mailbox_epoch_key(&mac_vault).unwrap();
+
+    for (idx, spec) in [
+        AskTargetSpec::Exact {
+            vault: Some("work".into()),
+            item: "Acme OTP".into(),
+            field: "otp".into(),
+        },
+        AskTargetSpec::Fuzzy {
+            query: "Acme OTP".into(),
+            destination_host: "api.acme.test".into(),
+            kind_hint: None,
+            field_hint: None,
+        },
+        AskTargetSpec::Fuzzy {
+            query: "Brokerage Login".into(),
+            destination_host: "api.acme.test".into(),
+            kind_hint: None,
+            field_hint: Some("otp".into()),
+        },
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let issued = NOW + 10 + idx as u64;
+        let req_kem = KemSecret::from_bytes(&[0xb3 + idx as u8; 32]);
+        let req = ApprovalRequest {
+            version: VERSION,
+            req_id: new_request_id(issued * 1000).unwrap(),
+            vault_hint: Some(mac_vault.id()),
+            specs: vec![spec],
+            destination: "https://api.acme.test/v1".into(),
+            carried: "Authorization: Bearer".into(),
+            command: "curl".into(),
+            caller: "agent".into(),
+            purpose: "try otp".into(),
+            origin_device: mac_id,
+            req_kem_pk: *req_kem.public_key().as_bytes(),
+            issued_unix: issued,
+            expires_unix: issued + 90,
+        };
+        let signed = req.sign(mac_keys.sign_key()).unwrap();
+        crate::remote::run_async(async {
+            mailbox::put_request(&store, mac_vault.id(), &epoch_key, &signed, NOW + 10)
+                .await
+                .unwrap();
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    // Neither exact OTP nor fuzzy OTP-only item is offered for mobile approval!
+    let pending = phone.poll_pending_approvals(NOW + 15).unwrap();
+    assert!(
+        pending.is_empty(),
+        "mobile approval must never offer OTP fields: {pending:?}"
+    );
+}

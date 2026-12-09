@@ -50,7 +50,7 @@ pub const MAX_REPLY: usize = 1024 * 1024;
 /// What this host does, in `hello`. The extension offers a feature only when
 /// the host names it, and checks each name against this list: the bindings
 /// carry it as `CAPABILITIES` and its `Capability` union.
-pub const CAPABILITIES: [&str; 14] = [
+pub const CAPABILITIES: [&str; 15] = [
     "list",
     "fill",
     "check",
@@ -65,6 +65,7 @@ pub const CAPABILITIES: [&str; 14] = [
     "open-app",
     "site-recipe",
     "card-copy",
+    "agent-login",
 ];
 
 /// Advisory WebAuthn L3 credential reconciliation. No response reveals matches.
@@ -246,6 +247,13 @@ pub enum Request {
         #[serde(rename = "ref")]
         login: String,
     },
+    /// An agent's sign-in (`login` pushes): this browser's tabs for its
+    /// preflight, or how the sign-in it was told to go with stands. Only
+    /// with the `agent-login` capability.
+    LoginReport {
+        request: String,
+        report: daemon::LoginReport,
+    },
 }
 
 /// What a page says about a new-password field: its `passwordrules`, length
@@ -387,6 +395,13 @@ pub enum Body {
         code: ErrorCode,
         message: String,
     },
+    /// Pushed (`agent-login`): a step of an agent's sign-in, which this
+    /// browser answers with `login-report`.
+    Login {
+        login: daemon::BrowserLogin,
+    },
+    /// `login-report` was taken.
+    LoginReport,
     /// Pushed when the daemon locks, unlocks, stops, starts or its items change.
     #[serde(rename_all = "camelCase")]
     Changed {
@@ -493,7 +508,9 @@ impl Change {
             | D::ScreenUnlocked
             | D::Activate { .. }
             | D::Ask { .. }
-            | D::AskGone { .. } => None,
+            | D::AskGone { .. }
+            // Its own push, `login`.
+            | D::BrowserLogin { .. } => None,
         }
     }
 }

@@ -4,7 +4,6 @@ use deadbolt_core::approve::{
     ApprovalRequest, ApprovedGrant, AskTargetSpec, CandidateSummary, rank_candidates,
     sanitize_untrusted_text,
 };
-use deadbolt_core::totp::Totp;
 use deadbolt_core::{FieldType, Item, ItemId, Vault, VaultId};
 use deadbolt_engine::Engine;
 use zeroize::Zeroizing;
@@ -44,11 +43,7 @@ fn find_item_in_vault<'a>(items: &'a [Item], query: &str) -> Option<&'a Item> {
     None
 }
 
-pub(super) fn secret_for_field(
-    item: &Item,
-    field_name: &str,
-    now_unix: u64,
-) -> Result<Zeroizing<String>> {
+pub(super) fn secret_for_field(item: &Item, field_name: &str) -> Result<Zeroizing<String>> {
     if deadbolt_engine::passkeys::private(item, field_name)
         || deadbolt_engine::ssh_keys::private(item, field_name)
     {
@@ -68,10 +63,9 @@ pub(super) fn secret_for_field(
         });
     }
     if field.kind == FieldType::Otp {
-        let totp = Totp::parse(&field.value).map_err(|e| MobileError::InvalidInput {
-            message: format!("invalid OTP secret: {e}"),
-        })?;
-        return Ok(Zeroizing::new(totp.code(now_unix)));
+        return Err(MobileError::Forbidden {
+            message: "one-time password codes cannot be brokered".into(),
+        });
     }
     if field.value.is_empty() {
         return Err(MobileError::InvalidInput {
@@ -91,7 +85,6 @@ pub(super) fn resolve_exact_specs(
     engine: &Engine,
     shared_vaults: &[VaultId],
     specs: &[AskTargetSpec],
-    now_unix: u64,
 ) -> Result<ExactResolved> {
     let mut pairs = Vec::with_capacity(specs.len());
     let mut shown = Vec::with_capacity(specs.len());
@@ -123,7 +116,7 @@ pub(super) fn resolve_exact_specs(
                 .filter(|i| !i.deleted)
                 .collect();
             if let Some(found) = find_item_in_vault(&live, item)
-                && let Ok(secret) = secret_for_field(found, field, now_unix)
+                && let Ok(secret) = secret_for_field(found, field)
             {
                 matches.push((
                     vid,
@@ -182,7 +175,7 @@ pub(super) fn rank_fuzzy_in_shared(
         let v = engine.vault(&vid);
         for item in v.items_without_files().into_iter().filter(|i| !i.deleted) {
             let mut secret_fields = Vec::new();
-            let mut text_or_otp = Vec::new();
+            let mut text_fields = Vec::new();
             for (n, f) in &item.fields {
                 if deadbolt_engine::passkeys::private(&item, n)
                     || deadbolt_engine::ssh_keys::private(&item, n)
@@ -192,13 +185,12 @@ pub(super) fn rank_fuzzy_in_shared(
                 }
                 match f.kind {
                     FieldType::Secret => secret_fields.push(n.clone()),
-                    FieldType::Otp => text_or_otp.push(n.clone()),
-                    FieldType::Text if item.kind != "login" => text_or_otp.push(n.clone()),
+                    FieldType::Text if item.kind != "login" => text_fields.push(n.clone()),
                     _ => {}
                 }
             }
             let offered = if secret_fields.is_empty() {
-                text_or_otp
+                text_fields
             } else {
                 secret_fields
             };
@@ -231,21 +223,17 @@ pub(super) fn rank_fuzzy_in_shared(
     let mut out = Vec::new();
     for ranked in rank_candidates(spec, &summaries, 5) {
         let c = ranked.candidate;
-        let Some(field) = field_hint
-            .as_ref()
-            .and_then(|fh| {
-                c.field_names
-                    .iter()
-                    .find(|n| n.eq_ignore_ascii_case(fh))
-                    .cloned()
-            })
-            .or_else(|| {
-                ["credential", "password", "secret", "notes"]
-                    .iter()
-                    .find_map(|p| c.field_names.iter().find(|n| n == p).cloned())
-            })
-            .or_else(|| c.field_names.first().cloned())
-        else {
+        let Some(field) = (match field_hint.as_ref() {
+            Some(fh) => c
+                .field_names
+                .iter()
+                .find(|n| n.eq_ignore_ascii_case(fh))
+                .cloned(),
+            None => ["credential", "password", "secret", "notes"]
+                .iter()
+                .find_map(|p| c.field_names.iter().find(|n| n == p).cloned())
+                .or_else(|| c.field_names.first().cloned()),
+        }) else {
             continue;
         };
         out.push(MobileApprovalCandidate {

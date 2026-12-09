@@ -8,11 +8,11 @@ use super::super::passkeys::tests::daemon::{Fixture, conversation, unlocked};
 use super::*;
 use crate::protocol::{AskDecision, Change};
 
-fn secret(byte: u8) -> Secret {
+pub(super) fn secret(byte: u8) -> Secret {
     Secret::new(deadbolt_engine::hex(&[byte; 32]))
 }
 
-fn host() -> CallerInfo {
+pub(super) fn host() -> CallerInfo {
     let mut caller = CallerInfo::unverified("browser host (Brave Browser)");
     caller.identified = true;
     caller.class = CallerClass::BrowserHost;
@@ -30,7 +30,7 @@ fn list() -> Command {
 }
 
 /// Touch ID answers each prompt (counted) with the store's own key.
-fn touch_id(f: &Fixture) -> Arc<AtomicUsize> {
+pub(super) fn touch_id(f: &Fixture) -> Arc<AtomicUsize> {
     let calls = Arc::new(AtomicUsize::new(0));
     let (key, seen) = (f.key, calls.clone());
     *f.daemon.biometric_hook.lock().unwrap() = Some(Arc::new(move |_| {

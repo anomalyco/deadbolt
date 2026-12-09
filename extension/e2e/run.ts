@@ -5577,6 +5577,155 @@ async function passkeys() {
   }
 }
 
+/**
+ * Agent-triggered browser sign-in (`deadbolt browser-fill`, docs/browser-fill.md)
+ * against a real throwaway daemon, `deadbolt browser-host`, and `deadbolt debug approve`:
+ * refuses when no sign-in form shows, honors denial on the card, stops at an
+ * SMS-delivered code step without writing vault TOTP, and completes a 3-step
+ * email + password + authenticator TOTP sign-in with zero secrets on stdout/stderr.
+ */
+async function browserFill() {
+  if (!deadbolt) return void console.log("skip: browserFill needs --deadbolt <path to the deadbolt binary>")
+  const store = await deadboltStore()
+  const init = store.cli("init", "--device-name", "e2e")
+  if (!check(init.ok, "browserFill: a throwaway store is set up")) return void console.log(init.out)
+  const SECRET_PW = "correct horse"
+  const SECRET_OTP = "JBSWY3DPEHPK3PXP"
+  const added = store.cli(
+    "new",
+    "login",
+    "--name",
+    "Acme",
+    "username=alex@acme.test",
+    `url=${site}/flow/nav`,
+    `password=${SECRET_PW}`,
+    `otp=${SECRET_OTP}`,
+  )
+  if (!check(added.ok, "browserFill: synthetic Acme login saved")) return void console.log(added.out)
+  const runCli = async (...args: string[]) => {
+    const child = Bun.spawn([deadbolt!, ...args], {
+      env: { ...process.env, ...store.env },
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    const [out, err, code] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ])
+    return { code, out, err }
+  }
+  const run = await launch({ realHost: store.env, offerToSignIn: "default" })
+  const page = await run.context.newPage()
+  try {
+    await page.goto(site)
+    if (!(await connectBrowser(run, store, site))) return
+
+    // 1. No login form on the page: refused with `no_tab` before prompting.
+    await page.goto(`${site}/home`)
+    await Bun.sleep(400)
+    const noTab = await runCli("browser-fill", "--origin", site, "--purpose", "check home", "--json")
+    const noTabJson = JSON.parse(noTab.out)
+    check(
+      noTab.code === 1 && noTabJson.state === "refused" && noTabJson.reason === "no_tab",
+      `browserFill: non-login page refuses with no_tab (${noTab.out.trim()})`,
+    )
+
+    // 2. SMS-delivered 2FA step: fills email + password, stops at SMS step as `needs_2fa` (`delivered_code`), never fills TOTP.
+    await page.goto(`${site}/flow/nav?sms`)
+    await formFound(page)
+    const smsApprover = await store.approve()
+    try {
+      const sms = await runCli("browser-fill", "--origin", site, "--purpose", "sms check", "--wait", "--json")
+      await Promise.race([smsApprover.card, Bun.sleep(15_000).then(() => null)])
+      const smsJson = JSON.parse(sms.out)
+      check(
+        sms.code === 0 && smsJson.state === "needs_2fa" && smsJson.reason === "delivered_code",
+        `browserFill: SMS step settles as needs_2fa / delivered_code (${sms.out.trim()})`,
+      )
+      const digits = await Promise.all([1, 2, 3, 4, 5, 6].map((i) => page.inputValue(`#d${i}`).catch(() => "")))
+      check(digits.every((d) => d === ""), `browserFill: vault TOTP is never written into SMS boxes (${digits.join("")})`)
+    } finally {
+      smsApprover.kill()
+    }
+
+    // 3. Full 3-step sign-in (email -> password -> authenticator TOTP -> /flow/done) with zero secrets on stdout/stderr.
+    await page.goto(`${site}/flow/nav`)
+    await formFound(page)
+    const approver = await store.approve()
+    let requestId = ""
+    try {
+      const ok = await runCli("browser-fill", "--origin", site, "--purpose", "open acme dashboard", "--wait", "--json")
+      const card = await Promise.race([approver.card, Bun.sleep(15_000).then(() => null)])
+      check(
+        !!card && (card.confirm as Record<string, unknown>)?.allow === "Sign in" && String(card.purpose).includes("open acme dashboard"),
+        "browserFill: approval card shows Sign in and the caller's purpose",
+      )
+      const combined = `${ok.out}\n${ok.err}`
+      check(
+        ![SECRET_PW, SECRET_OTP, "alex@acme.test", "Acme"].some((s) => combined.includes(s)),
+        "browserFill: output contains zero secrets, titles or usernames",
+      )
+      const okJson = JSON.parse(ok.out)
+      requestId = String(okJson.request ?? "")
+      check(
+        ok.code === 0 && okJson.state === "signed_in",
+        `browserFill: 3-step TOTP sign-in settles as signed_in (${ok.out.trim()})`,
+      )
+      check(
+        page.url().includes("/flow/done") && (await page.locator("body").innerText()).includes("Signed in as alex@acme.test"),
+        `browserFill: tab landed signed in on /flow/done (${page.url()})`,
+      )
+    } finally {
+      approver.kill()
+    }
+
+    if (requestId) {
+      const st = await runCli("browser-fill-status", requestId, "--json")
+      check(st.code === 0 && JSON.parse(st.out).state === "signed_in", "browserFill: browser-fill-status reports signed_in")
+    }
+
+    // 4. Re-asking on the now-signed-in tab refuses with `already_signed_in` before prompting.
+    const already = await runCli("browser-fill", "--origin", site, "--purpose", "again", "--json")
+    const alreadyJson = JSON.parse(already.out)
+    check(
+      already.code === 1 && alreadyJson.state === "refused" && alreadyJson.reason === "already_signed_in",
+      `browserFill: signed-in tab refuses with already_signed_in (${already.out.trim()})`,
+    )
+
+    // 5. Sign out, then deny the approval card: refused with `denied` (exit 4), nothing written, and 1m anti-spam cooldown holds.
+    await page.locator("a", { hasText: "Sign out" }).click()
+    await formFound(page)
+    const denier = await store.approve(true)
+    try {
+      const denied = await runCli("browser-fill", "--origin", site, "--purpose", "denied sign-in", "--json")
+      await Promise.race([denier.card, Bun.sleep(10_000).then(() => null)])
+      const deniedJson = JSON.parse(denied.out)
+      check(
+        denied.code === 4 && deniedJson.state === "refused" && deniedJson.reason === "denied",
+        `browserFill: denying the card refuses with denied (${denied.out.trim()})`,
+      )
+      check((await page.inputValue("#email")) === "", "browserFill: a denied sign-in leaves the form untouched")
+    } finally {
+      denier.kill()
+    }
+    const cooled = await runCli("browser-fill", "--origin", site, "--purpose", "retry during cooldown", "--json")
+    const cooledJson = JSON.parse(cooled.out)
+    check(
+      cooled.code === 4 && cooledJson.state === "refused" && cooledJson.reason === "denied",
+      `browserFill: 1-minute denial cooldown refuses immediate retry without raising a card (${cooled.out.trim()})`,
+    )
+  } catch (err) {
+    check(false, `browserFill threw: ${(err as Error).message.split("\n")[0]}`)
+    await diagnose(run, page, "browserFill")
+  } finally {
+    await close(run)
+    store.cli("debug", "daemon", "stop")
+    await rm(store.dir, { recursive: true, force: true })
+  }
+}
+
 async function verifyAssertion(response: any, expectedChallenge: string, credential: WebAuthnCredential, how: string) {
   const v = await verifyAuthenticationResponse({ response, expectedChallenge, expectedOrigin: site, expectedRPID: "localhost", credential, requireUserVerification: false }).catch((e) => {
     check(false, `${how} assertion verifies: ${e.message}`)
@@ -6741,6 +6890,7 @@ const once: Record<string, () => Promise<void>> = {
   coveredPill,
   backForward,
   passkeys,
+  browserFill,
   formsShapes,
   formsFrames,
   formsTouchId,
@@ -6769,7 +6919,7 @@ if (unknown.length) throw new Error(`Unknown E2E scenarios: ${unknown.join(", ")
 // prints the units and their shards.
 const cost: Record<string, number> = {
   detection: 111, occlusionSweep: 54, signInSessions: 47, pickSignsIn: 59, googleSignIn: 41, quietPages: 67, signUpStep: 16, frameLogins: 38, appleWidget: 14, frameMoves: 2, conditionalHeld: 9, savedInPage: 46, securityPage: 183, coveredMenu: 52, generator: 42, signInOutcomes: 39,
-  signInShapes: 34, savePrompt: 19, topLayer: 15, keyboardEntry: 14, corner: 12, passkeys: 13, rateLimited: 11, signInWith: 7, fillAndTotp: 6, signInOffer: 11,
+  signInShapes: 34, savePrompt: 19, topLayer: 15, keyboardEntry: 14, corner: 12, passkeys: 13, browserFill: 10, rateLimited: 11, signInWith: 7, fillAndTotp: 6, signInOffer: 11,
   coldSave: 7, backForward: 6, narrowing: 5, googleAccount: 7, midFill: 6, coveredPill: 5, viewportResize: 13, locked: 2, notInstalled: 1,
   formsSurface: 42, formsShapes: 47, formsFrames: 28, formsTouchId: 8, learnAndNever: 25, a11y: 15, a11yStates: 3,
   menuReveal: 1, menuScale: 102, menuPosition: 155, menuPositionDpr: 223,

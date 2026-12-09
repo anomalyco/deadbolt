@@ -208,8 +208,38 @@ impl Daemon {
                     Some(screened) => screened,
                     None => {
                         let is_app = app && super::ask::may_decide_ask(&caller);
-                        return self.watch(&conversation, is_app).await;
+                        return self
+                            .watch(&conversation, self.watchers.subscribe(is_app))
+                            .await;
                     }
+                }
+            }
+            Ok(Request {
+                command: Command::BrowserWatch,
+                profile,
+                ..
+            }) if socket == macos_autofill::SocketKind::Control => {
+                let kernel = peer.as_ref().ok().copied();
+                let daemon = self.clone();
+                let caller = tokio::task::spawn_blocking(move || daemon.callers.identify(peer))
+                    .await
+                    .unwrap_or_else(|_| super::caller::nobody());
+                let screened =
+                    match macos_autofill::check_access(socket, &caller, &Command::BrowserWatch) {
+                        Err(error) => Some(Err(error)),
+                        Ok(()) => self.screen(kernel.as_ref(), &Command::BrowserWatch),
+                    };
+                let watching = match screened {
+                    Some(screened) => Err(screened),
+                    None => self.browser_watcher(&caller, profile.as_ref()).map_err(Err),
+                };
+                match watching {
+                    Ok(profile) => {
+                        return self
+                            .watch(&conversation, self.watchers.subscribe_browser(profile))
+                            .await;
+                    }
+                    Err(screened) => screened,
                 }
             }
             Ok(request) => {

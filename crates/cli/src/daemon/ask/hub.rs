@@ -468,10 +468,14 @@ pub(super) fn scrub_pre_approval_error(error: anyhow::Error) -> anyhow::Error {
             ErrorCode::NotFound,
             "requested credential or field was not found",
         ),
-        Some(ErrorCode::Forbidden) => fail(
-            ErrorCode::Forbidden,
-            "requested credential is not permitted",
-        ),
+        Some(ErrorCode::Forbidden) => {
+            let msg = if error.to_string().contains("one-time password") {
+                "one-time password codes cannot be brokered over HTTP"
+            } else {
+                "requested credential is not permitted"
+            };
+            fail(ErrorCode::Forbidden, msg)
+        }
         _ => fail(
             ErrorCode::Failed,
             "requested credential cannot be brokered; specify an exact non-file credential field",
@@ -495,13 +499,11 @@ impl Daemon {
         let mut titles = Vec::new();
         let mut rows: Vec<(ResolvedTarget, String, String)> = Vec::new();
         for r in parsed {
-            let found = find(s, r, now).map_err(scrub_pre_approval_error)?;
-            if found.file {
-                return Err(fail(
-                    ErrorCode::Failed,
-                    "requested credential cannot be brokered; file fields are not supported",
-                ));
-            }
+            let resolved = lookup(s, r, now).map_err(scrub_pre_approval_error)?;
+            resolved
+                .ensure_brokerable()
+                .map_err(scrub_pre_approval_error)?;
+            let found = resolved.secret;
             let vid = s
                 .resolve(Some(&found.vault))
                 .map_err(scrub_pre_approval_error)?;

@@ -2010,11 +2010,34 @@ impl Host {
     fn reply(&mut self) -> serde_json::Value {
         loop {
             let message = self.recv(Duration::from_secs(30)).expect("a reply");
-            if message["type"] == "changed" {
+            if matches!(message["type"].as_str(), Some("changed" | "login")) {
                 self.pushed.push(message);
             } else {
                 return message;
             }
+        }
+    }
+
+    /// The next `login` push matching `pred`, checking set-aside pushes first.
+    fn login_push(
+        &mut self,
+        mut pred: impl FnMut(&serde_json::Value) -> bool,
+    ) -> serde_json::Value {
+        if let Some(pos) = self
+            .pushed
+            .iter()
+            .position(|m| m["type"] == "login" && pred(m))
+        {
+            return self.pushed.remove(pos);
+        }
+        loop {
+            let message = self
+                .recv(Duration::from_secs(30))
+                .expect("expected login push");
+            if message["type"] == "login" && pred(&message) {
+                return message;
+            }
+            self.pushed.push(message);
         }
     }
 
@@ -2031,8 +2054,8 @@ impl Host {
 
     /// The next `changed` push, from those set aside first.
     fn pushed(&mut self, timeout: Duration) -> Option<serde_json::Value> {
-        if !self.pushed.is_empty() {
-            return Some(self.pushed.remove(0));
+        if let Some(pos) = self.pushed.iter().position(|m| m["type"] == "changed") {
+            return Some(self.pushed.remove(pos));
         }
         let message = self.recv(timeout)?;
         assert_eq!(message["type"], "changed", "{message}");
@@ -2125,7 +2148,8 @@ fn browser_host_lists_and_fills_only_for_the_page_site() {
             "unlock-prompt",
             "open-app",
             "site-recipe",
-            "card-copy"
+            "card-copy",
+            "agent-login"
         ])
     );
 
@@ -4680,6 +4704,8 @@ fn ssh_key_items() {
 }
 #[path = "cli/broker.rs"]
 mod broker;
+#[path = "cli/browser_fill.rs"]
+mod browser_fill;
 #[path = "cli/enroll.rs"]
 mod enroll;
 #[path = "cli/health.rs"]

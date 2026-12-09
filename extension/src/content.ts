@@ -20,7 +20,7 @@ import { generatedId } from "./content/generate"
 import { closeMenu, initMenu, markSubmitted, menuHost, noteSubmitGesture, ownPill, refreshMenu, send, stepped } from "./content/inline"
 import { arrive, arrivedLate, atEnd, ended, scoped } from "./content/lifetime"
 import { initLearn, learnScanned } from "./content/learn"
-import { formFailed, noteSubmitShell, pageFacts } from "./content/outcome"
+import { agentFacts, formFailed, noteSubmitShell, pageFacts } from "./content/outcome"
 import { initPasskeyChannel } from "./content/passkeys"
 import { chainActive, initProviderChain } from "./content/provider-chain"
 import { deepActiveElement, eventTarget, openRoots } from "./content/shadow"
@@ -348,7 +348,12 @@ const onMessage = (message: ToContent, _sender: chrome.runtime.MessageSender, re
     try {
       refresh()
       const effectiveKind = kind ?? (manual.length ? "login" : null)
-      respond(pageFacts(effectiveKind, fields, typeof message.username === "string" ? message.username : undefined, provider, message.shell === true))
+      const username = typeof message.username === "string" ? message.username : undefined
+      respond(
+        message.agent === true
+          ? agentFacts(effectiveKind, fields, username, provider, message.shell === true)
+          : pageFacts(effectiveKind, fields, username, provider, message.shell === true),
+      )
     } catch {
       respond(null)
     }

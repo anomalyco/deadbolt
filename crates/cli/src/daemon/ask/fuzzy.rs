@@ -27,11 +27,10 @@ impl Daemon {
                     continue;
                 }
                 for item in v.items_without_files().into_iter().filter(|i| !i.deleted) {
-                    // Secret fields when the item has any, else its usable text and OTPs.
+                    // Secret fields when the item has any, else its usable text fields (never OTPs).
                     let offer = |secret_only: bool| -> Vec<String> {
                         let wanted = |kind: &FieldType| match kind {
                             FieldType::Secret => true,
-                            FieldType::Otp => !secret_only,
                             FieldType::Text => !secret_only && item.kind != "login",
                             _ => false,
                         };
@@ -81,21 +80,17 @@ impl Daemon {
             let mut out = Vec::new();
             for ranked in rank_candidates(&specs[0], &summaries, 5) {
                 let c = ranked.candidate;
-                let Some(field) = field_hint
-                    .as_ref()
-                    .and_then(|fh| {
-                        c.field_names
-                            .iter()
-                            .find(|n| n.eq_ignore_ascii_case(fh))
-                            .cloned()
-                    })
-                    .or_else(|| {
-                        ["credential", "password", "secret", "notes"]
-                            .iter()
-                            .find_map(|p| c.field_names.iter().find(|n| n == p).cloned())
-                    })
-                    .or_else(|| c.field_names.first().cloned())
-                else {
+                let Some(field) = (match field_hint.as_ref() {
+                    Some(fh) => c
+                        .field_names
+                        .iter()
+                        .find(|n| n.eq_ignore_ascii_case(fh))
+                        .cloned(),
+                    None => ["credential", "password", "secret", "notes"]
+                        .iter()
+                        .find_map(|p| c.field_names.iter().find(|n| n == p).cloned())
+                        .or_else(|| c.field_names.first().cloned()),
+                }) else {
                     continue;
                 };
                 out.push(AskCandidate {

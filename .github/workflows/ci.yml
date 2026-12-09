@@ -456,7 +456,7 @@ jobs:
         timeout-minutes: 10
       - run: |
           mkdir -p e2e-out
-          bun e2e/run.ts --skip security,passkeys --shard ${{ matrix.shard }}/7 --stills e2e-out/stills 2>&1 | tee e2e-out/run.log
+          bun e2e/run.ts --skip security,passkeys,browserFill --shard ${{ matrix.shard }}/7 --stills e2e-out/stills 2>&1 | tee e2e-out/run.log
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -536,7 +536,7 @@ jobs:
         timeout-minutes: 10
       - run: |
           mkdir -p e2e-out
-          bun e2e/run.ts --only passkeys --deadbolt ../target/debug/deadbolt --stills e2e-out/stills 2>&1 | tee e2e-out/run.log
+          bun e2e/run.ts --only passkeys,browserFill --deadbolt ../target/debug/deadbolt --stills e2e-out/stills 2>&1 | tee e2e-out/run.log
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

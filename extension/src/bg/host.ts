@@ -4,7 +4,7 @@
 // and turns `changed` pushes into a status that the popup and menus follow.
 
 import type { Status } from "../messages"
-import { NATIVE_HOST, parseHostMessage, PROTOCOL, REPLY_TYPE, type Capability, type Change, type ErrorReply, type HelloReply, type Reply, type ReplyFor, type RequestBody, type UnlockPromptReply } from "../protocol"
+import { NATIVE_HOST, parseHostMessage, PROTOCOL, REPLY_TYPE, type BrowserLogin, type Capability, type Change, type ErrorReply, type HelloReply, type Reply, type ReplyFor, type RequestBody, type UnlockPromptReply } from "../protocol"
 import { cancelled, HostError, type Listener, type SendOptions, type VaultBackend } from "./backend"
 import { installSecret } from "./profile"
 
@@ -43,6 +43,7 @@ export class Host implements VaultBackend {
   private retry: ReturnType<typeof setTimeout> | undefined
   private listeners = new Set<Listener>()
   private hellos = new Set<(hello: HelloReply) => void>()
+  private logins = new Set<(login: BrowserLogin) => void>()
   private ready: Promise<void> | null = null
   status: Status = { state: "connecting" }
   /** What the host said it can do in its last hello. */
@@ -73,6 +74,12 @@ export class Host implements VaultBackend {
   onHello(listener: (hello: HelloReply) => void): () => void {
     this.hellos.add(listener)
     return () => this.hellos.delete(listener)
+  }
+
+  /** Hears agent sign-in steps (`preflight`, `go`, `cancel`) pushed by `browser-host`. */
+  onLogin(listener: (login: BrowserLogin) => void): () => void {
+    this.logins.add(listener)
+    return () => this.logins.delete(listener)
   }
 
   private setStatus(status: Status, change?: Change, at = ++this.seq) {
@@ -211,6 +218,10 @@ export class Host implements VaultBackend {
     const message = parseHostMessage(raw)
     if (!message) return
     if (message.kind === "changed") return this.changed(message.change, message.touchIdReady === true)
+    if (message.kind === "login") {
+      for (const listener of this.logins) listener(message.login)
+      return
+    }
     if (typeof message.id !== "number") return
     const pending = this.pending.get(message.id)
     if (!pending) return

@@ -280,10 +280,15 @@ fn open_grant(
     if !v.is_member(&s.id) || !v.is_member(&approver) {
         bail!("approver is not an active member of granted vault");
     }
-    if grant.secret.is_empty() || grant.field == "private-key" {
+    let synced = v.item_without_files(&grant.item).is_some();
+    if grant.secret.is_empty()
+        || grant.field == "private-key"
+        || (!synced
+            && (grant.field.eq_ignore_ascii_case("otp")
+                || grant.field.eq_ignore_ascii_case("totp")))
+    {
         bail!("forbidden or empty granted field");
     }
-    let synced = v.item_without_files(&grant.item).is_some();
     // The local lookup to compare against, if any, and the waiter's reference.
     let (lookup, spec_ref) = match spec {
         AskTargetSpec::Exact { vault, item, field } => {
@@ -329,13 +334,14 @@ fn open_grant(
             target,
         });
     };
-    let found = find(s, &lookup, crate::config::wall_clock())?;
-    if found.file
-        || s.resolve(Some(&found.vault))? != grant.vault
+    let resolved = super::lookup(s, &lookup, crate::config::wall_clock())?;
+    resolved.ensure_brokerable()?;
+    let found = resolved.secret;
+    if s.resolve(Some(&found.vault))? != grant.vault
         || found.item != grant.item.to_string()
         || found.field != grant.field
     {
-        bail!("local item mismatch or file field");
+        bail!("local item mismatch");
     }
     if !bool::from(
         found

@@ -466,8 +466,17 @@ impl Watch {
 /// marks the desktop app's main window, which alone gets
 /// [`Change::Activate`].
 pub async fn watch(paths: &Paths, app: bool) -> Result<Watch, Error> {
+    watch_with(paths, Command::Watch { app }).await
+}
+
+/// `watch` as a browser agents' sign-ins can reach (`browser-watch`), for
+/// the profile this process carries ([`carry_profile`]).
+pub async fn watch_browser(paths: &Paths) -> Result<Watch, Error> {
+    watch_with(paths, Command::BrowserWatch).await
+}
+
+async fn watch_with(paths: &Paths, command: Command) -> Result<Watch, Error> {
     let stream = connect(paths).await?;
-    let command = Command::Watch { app };
     check_for(&stream, &command).await?;
     let (read, mut write) = stream.into_split();
     let body = encode_line(&request(command))?;

@@ -95,9 +95,35 @@ export async function readyPlan(step: () => SubmitStep | null, waitMs = ENABLE_W
 }
 
 /** Whether the scope, or the page's title and headings, say it's for something other than signing in. */
-function notSignIn(scope: Element | null | undefined): boolean {
+export function notSignIn(scope: Element | null | undefined): boolean {
   const text = [document.title, ...Array.from(document.querySelectorAll<HTMLElement>("h1, h2, h3, [role=heading]"), (el) => el.innerText), (scope as HTMLElement | null)?.innerText ?? ""]
   return text.some((t) => t.length > 20_000 || NOT_SIGN_IN.test(t))
+}
+
+/**
+ * Form-scoped check for `agentFacts` and agent fills: inspects only the form
+ * container holding `fields` (plus `document.title` when the container has no
+ * heading of its own) so unrelated marketing/dashboard headings ("Payments")
+ * elsewhere on the page never misclassify a real login or signed-in app.
+ */
+export function formNotSignIn(fields: Field[]): boolean {
+  if (!fields.length) return false
+  const container =
+    fields[0].el.form ??
+    fields[0].el.closest<HTMLElement>("dialog, [role=dialog], [role=form]") ??
+    fields[0].el.parentElement
+  if (!container) return NOT_SIGN_IN.test(document.title)
+  const headings = Array.from(
+    container.querySelectorAll<HTMLElement>("h1, h2, h3, h4, legend, [role=heading]"),
+    (el) => el.innerText ?? el.textContent ?? "",
+  ).filter(Boolean)
+  const controls = Array.from(
+    container.querySelectorAll<HTMLElement>(BUTTONS),
+    (el) => visibleLabel(el),
+  ).filter(Boolean)
+  const own = (container.innerText ?? container.textContent ?? "").slice(0, 4_000)
+  const parts = [...(headings.length ? headings : [document.title]), ...controls, own]
+  return parts.some((t) => NOT_SIGN_IN.test(t))
 }
 
 /**

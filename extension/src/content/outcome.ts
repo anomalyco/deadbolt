@@ -6,10 +6,12 @@
 // hostile page costs a few milliseconds at most and can only make the answer
 // less sure, which offers less.
 
-import type { PageFacts, SurfaceKind } from "../messages"
+import type { AgentFacts, PageFacts, SurfaceKind } from "../messages"
 import { SIGN_OUT } from "./auth-state"
+import { deliveredCode } from "./chooser"
 import { LOGIN_URL, controlText, isVisible, signingIn, type Field } from "./detect"
 import { deepQueryAll, openRoots } from "./shadow"
+import { accountChip, formNotSignIn } from "./signin-submit"
 
 const BUDGET_MS = 30
 const MAX_ELEMENTS = 400
@@ -274,4 +276,43 @@ function signOutShown(roots: Array<Document | ShadowRoot>, late: () => boolean):
     if (text && text.length <= 40 && SIGN_OUT.test(text) && isVisible(el)) return true
   }
   return false
+}
+
+const APP_PUSH =
+  /\b(?:push notification|approve (?:this |the )?(?:sign[- ]?in|log[- ]?in|request)|check your (?:[\w-]+ )?(?:app|phone|mobile|device)|sent a (?:push |login )?notification|open (?:the |your )?(?:[\w-]+ )?app to approve|waiting for (?:your )?approval)\b/i
+const SMS_EMAIL_DELIVERY =
+  /\b(?:sms|text(?:ed| message)?|e-?mail(?:ed)?|phone|mobile|inbox|messages?|call|voice|whatsapp|resend|we(?:'ve| have| just)? sent|sent (?:a|you|to))\b|@|[•*]{2,}|\+\d/i
+const PASSKEY_PROMPT =
+  /\b(?:use (?:a |your )?passkey|sign in with (?:a |your )?passkey|verify with (?:a |your )?(?:passkey|security key)|insert (?:your )?security key|touch your security key)\b/i
+
+/** Value-free second-factor and safety facts for `bg/agent.ts` (`db:probe` with `agent: true`). */
+export function agentFacts(kind: SurfaceKind | null, fields: Field[], username?: string, provider = false, shell = false): AgentFacts {
+  const base = pageFacts(kind, fields, username, provider, shell)
+  const scope =
+    fields[0]?.el.form ??
+    fields[0]?.el.closest<HTMLElement>("dialog, [role=dialog], main, [role=main]") ??
+    document.querySelector<HTMLElement>("dialog[open], [role=dialog], main, [role=main]") ??
+    document.body
+  const hasOtp = fields.some((f) => f.role === "otp" && isVisible(f.el))
+  // `scanPage` strips `otp` roles when `!heldCode` (SMS/email/backup), leaving `kind === "mfa"` with no `otp` field.
+  const broughtMfa = kind === "mfa" && !hasOtp
+  const code = hasOtp || broughtMfa
+  const copy = [
+    document.title,
+    ...Array.from(document.querySelectorAll<HTMLElement>("h1, h2, h3, [role=heading]"), (el) => el.innerText ?? el.textContent ?? ""),
+    (scope?.innerText ?? scope?.textContent ?? "").slice(0, 12_000),
+  ].join("\n")
+  const hasSmsOrEmail = SMS_EMAIL_DELIVERY.test(copy)
+  const delivered = (hasOtp && deliveredCode(fields, scope, accountChip(username))) || (broughtMfa && hasSmsOrEmail)
+  const appPush = !base.loginForm && APP_PUSH.test(copy) && (!code || !hasSmsOrEmail)
+  const passkey = !base.loginForm && PASSKEY_PROMPT.test(copy)
+  return {
+    ...base,
+    hidden: document.hidden,
+    code,
+    delivered,
+    appPush,
+    passkey,
+    notSignIn: (base.loginForm || code) && formNotSignIn(fields),
+  }
 }

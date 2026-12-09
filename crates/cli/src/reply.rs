@@ -5,9 +5,9 @@
 use anyhow::{Result, bail};
 
 use crate::protocol::{
-    ActivityEntry, Code, CreatedVault, DeviceInfo, HealthReport, ImportReport, ItemInfo, PeerSync,
-    RemoteInfo, RemoteReport, Reply, ResolvedSecret, Secret, SendInfo, SenderInfo, TagCount,
-    VaultInfo, VaultState,
+    ActivityEntry, Code, CreatedVault, DeviceInfo, FillStatus, HealthReport, ImportReport,
+    ItemInfo, PeerSync, RemoteInfo, RemoteReport, Reply, ResolvedSecret, Secret, SendInfo,
+    SenderInfo, TagCount, VaultInfo, VaultState,
 };
 
 /// What a reply's fields come to: nothing, one, or a tuple.
@@ -112,4 +112,6 @@ replies! {
     run_tainted: RunTainted { run, .. } => Secret [run];
     /// Secrets approved by `deadbolt ask` for the local broker.
     asked: Asked { secrets, auto_approved, .. } => (Vec<ResolvedSecret>, bool) [secrets, auto_approved];
+    /// Where an agent's browser sign-in stands.
+    browser_fill: BrowserFill { status, .. } => FillStatus [status];
 }
