@@ -43,12 +43,36 @@ impl Drop for Registration {
     }
 }
 
+/// What the desktop's shortcut settings (and Wayland's consent dialog) call it.
+const DESCRIPTION: &str = "Open the Quick Panel";
+
+/// The name Hyprland knows the shortcut by. Hyprland binds a portal shortcut
+/// by name in its own config (`anomaly.deadbolt:quick-panel`) and ignores
+/// the keys asked for, so the name has to stay put when the shortcut changes,
+/// or recording another one leaves that bind pointing at nothing. Elsewhere
+/// Rune names it by its chord: GNOME and KDE keep the keys they first stored
+/// for a name, so a changed shortcut needs a new one.
+const NAME: &str = "quick-panel";
+
+/// Whether a session whose `XDG_CURRENT_DESKTOP` is `desktops` binds portal
+/// shortcuts by name (Hyprland).
+pub fn binds_by_name(desktops: Option<&std::ffi::OsStr>) -> bool {
+    desktops.and_then(|d| d.to_str()).is_some_and(|desktops| {
+        desktops
+            .split(':')
+            .any(|d| d.eq_ignore_ascii_case("Hyprland"))
+    })
+}
+
 /// Registers `shortcut` on the panel's `App`: pressing it anywhere toggles the panel.
 pub fn register(
     panel: &AppHandle<App>,
     shortcut: &Shortcut,
+    name: &str,
 ) -> Result<Registration, ShortcutError> {
-    let id = panel.register_shortcut(shortcut.clone(), |s, tx| s.toggle_panel(tx))?;
+    let id = panel.register_shortcut_named(shortcut.clone(), name, DESCRIPTION, |s, tx| {
+        s.toggle_panel(tx)
+    })?;
     let panel = panel.clone();
     Ok(Registration(Some(Box::new(move || {
         // At exit the panel's App has already stopped, taking its shortcuts with it.
@@ -62,8 +86,9 @@ pub fn register(
 
 /// Where a changed shortcut registers.
 enum Target {
-    /// The panel's `App`, when the app runs both windows.
-    Panel(AppHandle<App>),
+    /// The panel's `App`, when the app runs both windows, and the name the
+    /// desktop knows the shortcut by (`NAME`, or blank for its chord).
+    Panel(AppHandle<App>, &'static str),
     /// Tests and tooling runs: every chord Rune would take registers except
     /// `taken`, as if another app held them, named `owner` when the desktop
     /// would say.
@@ -130,7 +155,14 @@ impl Hotkey {
     /// saved back there, registering on `panel`.
     pub fn live(panel: AppHandle<App>, file: PathBuf, shortcut: Option<Shortcut>) -> Hotkey {
         Hotkey {
-            target: Target::Panel(panel),
+            target: Target::Panel(panel, {
+                let desktops = std::env::var_os("XDG_CURRENT_DESKTOP");
+                if binds_by_name(desktops.as_deref()) {
+                    NAME
+                } else {
+                    ""
+                }
+            }),
             ..Hotkey::new(shortcut, Vec::new()).saving_to(file)
         }
     }
@@ -171,7 +203,7 @@ impl Hotkey {
 
     fn register(&mut self, shortcut: &Shortcut) -> Result<Registration, ShortcutError> {
         let result = match &self.target {
-            Target::Panel(panel) => register(panel, shortcut),
+            Target::Panel(panel, name) => register(panel, shortcut, name),
             Target::Virtual { taken, .. } => shortcut.require_modifier().and_then(|()| match taken
                 .contains(shortcut)
             {
@@ -190,7 +222,7 @@ impl Hotkey {
 
     fn owner(&self, shortcut: &Shortcut) -> Option<String> {
         match &self.target {
-            Target::Panel(panel) => panel.shortcut_owner(shortcut),
+            Target::Panel(panel, _) => panel.shortcut_owner(shortcut),
             Target::Virtual { owner, .. } => owner.clone(),
         }
     }
@@ -233,7 +265,20 @@ impl Hotkey {
             }
             return Ok(());
         }
-        let registration = next.map(|next| self.register(next)).transpose()?;
+        // Rune lets one shortcut at a time hold a name, so where the desktop
+        // knows it by `NAME` the old one lets go first, and comes back if the
+        // new one fails.
+        let by_name = matches!(self.target, Target::Panel(_, NAME));
+        let released = by_name && self.registration.take().is_some();
+        let registration = match next.map(|next| self.register(next)).transpose() {
+            Ok(registration) => registration,
+            Err(error) => {
+                if released && let Some(old) = self.shortcut.clone() {
+                    self.registration = self.register(&old).ok();
+                }
+                return Err(error);
+            }
+        };
         self.registration = registration;
         self.shortcut = next.cloned();
         self.error = None;
@@ -262,7 +307,7 @@ impl Hotkey {
             return;
         };
         let chosen = self.shortcut.clone();
-        if matches!(self.target, Target::Panel(_)) {
+        if matches!(self.target, Target::Panel(..)) {
             let bg_file = file.clone();
             let queued = crate::worker::enqueue_disk_op(move || {
                 if let Err(error) = write_shortcut_file(&bg_file, chosen.as_ref()) {
