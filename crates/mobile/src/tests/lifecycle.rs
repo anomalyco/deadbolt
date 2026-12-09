@@ -11,7 +11,7 @@ use crate::{
 };
 
 #[test]
-fn mobile_stays_free_of_iroh_net_and_desktop_gui_deps() {
+fn mobile_stays_free_of_desktop_gui_deps() {
     let output = Command::new(env!("CARGO"))
         .args([
             "tree",
@@ -31,7 +31,9 @@ fn mobile_stays_free_of_iroh_net_and_desktop_gui_deps() {
         .lines()
         .filter_map(|l| l.split_whitespace().next().map(str::to_owned))
         .collect();
-    for forbidden in ["iroh", "deadbolt-net", "netwatch", "rune", "wgpu", "redb"] {
+    // Phase 2 gives the mobile core the iroh transport on purpose; the
+    // desktop GUI must still never be pulled into iOS/Android.
+    for forbidden in ["rune", "wgpu", "redb"] {
         assert!(
             !crates.iter().any(|c| c == forbidden),
             "deadbolt-mobile pulled forbidden dependency `{forbidden}`"
@@ -759,7 +761,7 @@ fn touch_used_transient_filled_read_failure_retains_wrap_and_preserves_newer_tim
     );
     assert!(blocks.list_prefix("outbox/").unwrap().contains(&wrap_stale));
     {
-        let g = session.inner.lock().unwrap();
+        let g = session.state.inner.lock().unwrap();
         let filled = g.as_ref().unwrap().engine.filled();
         assert_eq!(filled.get(&key_a), Some(&(NOW + 50)));
         assert_eq!(filled.get(&key_b), Some(&(NOW + 40)));
@@ -769,7 +771,7 @@ fn touch_used_transient_filled_read_failure_retains_wrap_and_preserves_newer_tim
     session.repack_for_autofill(None, NOW + 75).unwrap();
     assert!(blocks.list_prefix("outbox/").unwrap().is_empty());
     {
-        let g = session.inner.lock().unwrap();
+        let g = session.state.inner.lock().unwrap();
         let filled = g.as_ref().unwrap().engine.filled();
         assert_eq!(filled.get(&key_a), Some(&(NOW + 50)));
         assert_eq!(filled.get(&key_b), Some(&(NOW + 40)));
@@ -796,7 +798,7 @@ fn touch_used_transient_filled_read_failure_retains_wrap_and_preserves_newer_tim
     session.repack_for_autofill(None, NOW + 95).unwrap();
     assert!(blocks.list_prefix("outbox/").unwrap().is_empty());
     {
-        let g = session.inner.lock().unwrap();
+        let g = session.state.inner.lock().unwrap();
         let filled = g.as_ref().unwrap().engine.filled();
         assert_eq!(filled.get(&key_a), Some(&(NOW + 90)));
         assert_eq!(filled.get(&key_b), Some(&(NOW + 40)));

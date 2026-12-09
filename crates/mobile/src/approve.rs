@@ -3,24 +3,27 @@
 //! structured so HTTP I/O NEVER holds `MobileSession`'s mutex.
 
 mod candidates;
+pub(crate) mod decide;
+pub(crate) mod p2p;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::task::JoinSet;
 
 use self::candidates::{
-    non_empty_title, rank_fuzzy_in_shared, resolve_exact_specs, secret_for_field, shared_vaults_for,
+    non_empty_title, rank_fuzzy_in_shared, resolve_exact_specs, secret_for_field,
+    shared_vaults_for, shared_vaults_for_p2p,
 };
 use deadbolt_core::approve::{
-    ApprovalRequest, ApprovedGrant, AskTargetSpec, DecisionPayload, SignedRequest, SignedResponse,
+    ApprovalRequest, ApprovedGrant, AskTargetSpec, DecisionPayload, SignedRequest,
     mailbox_epoch_key, parse_destinations, sanitize_untrusted_text,
 };
 use deadbolt_core::{ItemId, Vault, VaultId};
 use deadbolt_engine::Engine;
 use deadbolt_remote::approve as mailbox;
 
-use crate::remote::{RemoteBackend, load_saved, remote_err};
-use crate::session::{DECIDE_PASS_BUDGET, MobileSession, POLL_PASS_BUDGET, resolve_now};
+use crate::remote::{RemoteBackend, load_saved};
+use crate::session::{MobileSession, POLL_PASS_BUDGET, resolve_now};
 use crate::types::{
     MobileApprovalCandidate, MobileApprovalChoice, MobileError, MobilePendingApproval, Result,
 };
@@ -32,6 +35,28 @@ const DEFAULT_VAULT_POLL_TIMEOUT: Duration = Duration::from_secs(8);
 
 pub(crate) type ApprovalCacheKey = (VaultId, [u8; 16]);
 
+/// Where a cached request came from. `Both` means a mailbox poll and a live
+/// `deadbolt/approve/1` message carried the same signed request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ApprovalSource {
+    Mailbox,
+    P2p { origin_net: [u8; 32] },
+    Both { origin_net: [u8; 32] },
+}
+
+impl ApprovalSource {
+    pub(crate) fn via_p2p(&self) -> bool {
+        !matches!(self, Self::Mailbox)
+    }
+
+    pub(crate) fn origin_net(&self) -> Option<[u8; 32]> {
+        match self {
+            Self::Mailbox => None,
+            Self::P2p { origin_net } | Self::Both { origin_net } => Some(*origin_net),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct CachedApproval {
     pub vault: VaultId,
@@ -40,6 +65,7 @@ pub(crate) struct CachedApproval {
     pub exact_items: Vec<MobileApprovalCandidate>,
     pub offered_candidates: Vec<MobileApprovalCandidate>,
     pub poisoned: bool,
+    pub source: ApprovalSource,
 }
 
 /// Session-scoped approval snapshot, irreversible invalidation ledger, and per-vault GC throttle.
@@ -131,7 +157,20 @@ fn verify_member_entry<'a>(
             message: "a device cannot approve its own request".into(),
         });
     }
-    let shared = shared_vaults_for(engine, req, entry.vault);
+    let mut shared = match entry.source {
+        ApprovalSource::Mailbox => shared_vaults_for(engine, req, entry.vault),
+        ApprovalSource::P2p { .. } | ApprovalSource::Both { .. } => {
+            shared_vaults_for_p2p(engine, req)
+        }
+    };
+    // A `Both` snapshot is tied to the mailbox vault it was first seen in: if
+    // that vault no longer admits both devices, the snapshot is stale.
+    if entry.source.via_p2p()
+        && !shared.contains(&entry.vault)
+        && !matches!(entry.source, ApprovalSource::P2p { .. })
+    {
+        shared.clear();
+    }
     if shared.is_empty() {
         if let Some(k) = cache_key {
             state.mark_invalidated(k, entry.signed.request.expires_unix);
@@ -170,27 +209,77 @@ fn ingest_polled_request(
         state.mark_invalidated(key, req.expires_unix);
         return None;
     }
-    let dests = parse_destinations(&req.destination).ok()?;
-    let canonical_dest = dests
+    let is_fuzzy = req
+        .specs
         .iter()
-        .map(|d| d.canonical.as_str())
-        .collect::<Vec<_>>()
-        .join(", ");
+        .all(|sp| matches!(sp, AskTargetSpec::Fuzzy { .. }));
+    let (live_exact, live_shown, live_cands) =
+        resolve_live(engine, state, key, &shared, req, is_fuzzy)?;
 
+    let drifted = state.snapshots.get(&key).is_some_and(|ex| {
+        ex.signed != signed
+            || ex.expected_exact != live_exact
+            || (!is_fuzzy && ex.exact_items != live_shown)
+            || (is_fuzzy && ex.offered_candidates != live_cands)
+            || ex.poisoned
+    });
+    if drifted {
+        if let Some(ex) = state.snapshots.get(&key) {
+            let expires = ex.signed.request.expires_unix.max(req.expires_unix);
+            state.mark_invalidated(key, expires);
+        }
+        return None;
+    }
+    if let Some(ex) = state.snapshots.get_mut(&key) {
+        // The same signed request also arrived live: settle over both paths.
+        if let ApprovalSource::P2p { origin_net } = ex.source {
+            ex.source = ApprovalSource::Both { origin_net };
+        }
+    } else {
+        cache_new(
+            state,
+            key,
+            CachedApproval {
+                vault: vid,
+                signed: signed.clone(),
+                expected_exact: live_exact,
+                exact_items: live_shown,
+                offered_candidates: live_cands,
+                poisoned: false,
+                source: ApprovalSource::Mailbox,
+            },
+        )?;
+    }
+    let entry = state.snapshots.get(&key)?;
+    pending_item(engine, vault, req, entry)
+}
+
+/// Resolves a request's live exact targets or fuzzy candidates. A failed or
+/// empty resolution invalidates any cached snapshot of it.
+type LiveResolution = (
+    Option<Vec<(VaultId, ItemId, String)>>,
+    Vec<MobileApprovalCandidate>,
+    Vec<MobileApprovalCandidate>,
+);
+
+fn resolve_live(
+    engine: &Engine,
+    state: &mut ApprovalState,
+    key: ApprovalCacheKey,
+    shared: &[VaultId],
+    req: &ApprovalRequest,
+    is_fuzzy: bool,
+) -> Option<LiveResolution> {
     let inv_existing = |st: &mut ApprovalState| {
         if let Some(ex) = st.snapshots.get(&key) {
             st.mark_invalidated(key, ex.signed.request.expires_unix.max(req.expires_unix));
         }
     };
-    let is_fuzzy = req
-        .specs
-        .iter()
-        .all(|sp| matches!(sp, AskTargetSpec::Fuzzy { .. }));
-    let (live_exact, live_shown, live_cands) = if is_fuzzy {
+    if is_fuzzy {
         if req.specs.len() != 1 {
             return None;
         }
-        let Ok(cands) = rank_fuzzy_in_shared(engine, &shared, &req.specs[0]) else {
+        let Ok(cands) = rank_fuzzy_in_shared(engine, shared, &req.specs[0]) else {
             inv_existing(state);
             return None;
         };
@@ -198,58 +287,59 @@ fn ingest_polled_request(
             inv_existing(state);
             return None;
         }
-        (None, Vec::new(), cands)
+        Some((None, Vec::new(), cands))
     } else {
-        let Ok(exact) = resolve_exact_specs(engine, &shared, &req.specs) else {
+        let Ok(exact) = resolve_exact_specs(engine, shared, &req.specs) else {
             inv_existing(state);
             return None;
         };
-        (Some(exact.pairs), exact.shown, Vec::new())
-    };
+        Some((Some(exact.pairs), exact.shown, Vec::new()))
+    }
+}
 
-    let (exact_items, candidates) = if let Some(ex) = state.snapshots.get(&key) {
-        let drifted = ex.signed != signed
-            || ex.expected_exact != live_exact
-            || (!is_fuzzy && ex.exact_items != live_shown)
-            || (is_fuzzy && ex.offered_candidates != live_cands);
-        if drifted || ex.poisoned {
-            state.mark_invalidated(key, ex.signed.request.expires_unix.max(req.expires_unix));
+fn cache_new(
+    state: &mut ApprovalState,
+    key: ApprovalCacheKey,
+    entry: CachedApproval,
+) -> Option<()> {
+    if state.snapshots.len() >= state.max_snapshots {
+        if state.invalidated.len() >= state.max_invalidated {
             return None;
         }
-        (ex.exact_items.clone(), ex.offered_candidates.clone())
-    } else {
-        if state.snapshots.len() >= state.max_snapshots {
-            if state.invalidated.len() >= state.max_invalidated {
-                return None;
-            }
-            let (&oldest_key, oldest_val) = state.snapshots.iter().next()?;
-            let oldest_exp = oldest_val.signed.request.expires_unix;
-            state.snapshots.remove(&oldest_key);
-            state.invalidated.insert(oldest_key, oldest_exp);
-        }
-        state.snapshots.insert(
-            key,
-            CachedApproval {
-                vault: vid,
-                signed: signed.clone(),
-                expected_exact: live_exact,
-                exact_items: live_shown.clone(),
-                offered_candidates: live_cands.clone(),
-                poisoned: false,
-            },
-        );
-        (live_shown, live_cands)
-    };
+        let (&oldest_key, oldest_val) = state.snapshots.iter().next()?;
+        let oldest_exp = oldest_val.signed.request.expires_unix;
+        state.snapshots.remove(&oldest_key);
+        state.invalidated.insert(oldest_key, oldest_exp);
+    }
+    state.snapshots.insert(key, entry);
+    Some(())
+}
 
+/// The user-facing snapshot of one cached request.
+fn pending_item(
+    engine: &Engine,
+    vault: &Vault,
+    req: &ApprovalRequest,
+    entry: &CachedApproval,
+) -> Option<MobilePendingApproval> {
+    let dests = parse_destinations(&req.destination).ok()?;
+    let canonical_dest = dests
+        .iter()
+        .map(|d| d.canonical.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let is_fuzzy = req
+        .specs
+        .iter()
+        .all(|sp| matches!(sp, AskTargetSpec::Fuzzy { .. }));
     let raw_origin = engine
         .device_info(&req.origin_device, &Default::default())
         .name
         .unwrap_or_else(|| req.origin_device.to_string()[..8].to_string());
     let origin_name = sanitize_untrusted_text(&raw_origin, 48);
-
     Some(MobilePendingApproval {
         req_id: deadbolt_core::hex(&req.req_id),
-        vault_id: vid.to_string(),
+        vault_id: vault.id().to_string(),
         vault_name: sanitize_untrusted_text(vault.name(), 80),
         origin_device_id: req.origin_device.to_string(),
         origin_device_name: if origin_name.is_empty() {
@@ -263,10 +353,11 @@ fn ingest_polled_request(
         command: sanitize_untrusted_text(&req.command, 160),
         purpose: sanitize_untrusted_text(&req.purpose, 240),
         is_fuzzy,
-        candidates,
-        exact_items,
+        candidates: entry.offered_candidates.clone(),
+        exact_items: entry.exact_items.clone(),
         issued_unix: req.issued_unix,
         expires_unix: req.expires_unix,
+        via_p2p: entry.source.via_p2p(),
     })
 }
 
@@ -483,6 +574,7 @@ impl MobileSession {
         let s = &mut *s;
         s.approvals.prune(now);
         let mut pending = Vec::new();
+        let mut seen = HashSet::new();
         for (vid, reqs) in fetched {
             let Some(vault) = s.engine.held(&vid).filter(|v| v.is_member(&me)) else {
                 continue;
@@ -496,242 +588,20 @@ impl MobileSession {
                     signed,
                     responded,
                     now,
-                ) {
+                ) && seen.insert(item.req_id.clone())
+                {
                     pending.push(item);
                 }
             }
         }
+        // Live `deadbolt/approve/1` requests stay visible even when no vault
+        // has a mailbox configured; a request seen both ways appears once.
+        for item in p2p::collect_pending(&s.engine, &mut s.approvals, now) {
+            if seen.insert(item.req_id.clone()) {
+                pending.push(item);
+            }
+        }
         pending.sort_by_key(|p| (p.issued_unix, p.req_id.clone()));
         Ok(pending)
-    }
-}
-
-#[cfg_attr(feature = "ffi", uniffi::export)]
-impl MobileSession {
-    pub fn decide_approval(
-        &self,
-        req_id: String,
-        allow: bool,
-        allow_session: bool,
-        chosen: Vec<MobileApprovalChoice>,
-        uv_verified: bool,
-        now_unix: u64,
-    ) -> Result<()> {
-        if allow && !uv_verified {
-            return Err(MobileError::VerificationRequired);
-        }
-        let parsed_id: [u8; 16] = deadbolt_engine::unhex(&req_id.trim().to_ascii_lowercase())
-            .map_err(|_| MobileError::InvalidInput {
-                message: "approval req_id must be 32 hex digits".into(),
-            })?;
-        let now = resolve_now(now_unix);
-        let deadline = Instant::now() + DECIDE_PASS_BUDGET;
-
-        let (g, phase1) = {
-            let (mut s, g) = self.lock_gen()?;
-            let s = &mut *s;
-            s.approvals.prune(now);
-            if allow
-                && s.approvals
-                    .invalidated
-                    .keys()
-                    .any(|(_, id)| *id == parsed_id)
-            {
-                return Err(MobileError::Conflict {
-                    message: "credential changed while awaiting approval; ask again".into(),
-                });
-            }
-            let cached: Vec<(ApprovalCacheKey, CachedApproval)> = s
-                .approvals
-                .snapshots
-                .iter()
-                .filter(|((_, id), _)| *id == parsed_id)
-                .map(|(k, v)| (*k, v.clone()))
-                .collect();
-            if cached.len() > 1 {
-                for (k, c) in &cached {
-                    s.approvals
-                        .mark_invalidated(*k, c.signed.request.expires_unix);
-                }
-                return Err(MobileError::Conflict {
-                    message: "ambiguous approval request across multiple vaults".into(),
-                });
-            }
-            let p1 = match cached.into_iter().next() {
-                Some((k, c)) => {
-                    if allow && c.poisoned {
-                        s.approvals
-                            .mark_invalidated(k, c.signed.request.expires_unix);
-                        return Err(MobileError::Conflict {
-                            message: "credential changed while awaiting approval; ask again".into(),
-                        });
-                    }
-                    verify_member_entry(&s.engine, &mut s.approvals, Some(k), &c, now)?;
-                    let saved = load_saved(s.engine.store(), &c.vault)?.ok_or_else(|| {
-                        MobileError::NotFound {
-                            message: "vault has no configured remote mailbox".into(),
-                        }
-                    })?;
-                    let remote = RemoteBackend::open(&saved.remote)?;
-                    let ek = mailbox_epoch_key(s.engine.vault(&c.vault)).ok_or_else(|| {
-                        MobileError::Forbidden {
-                            message: "vault has no unambiguous clean-tip epoch".into(),
-                        }
-                    })?;
-                    Ok((k, c, remote, ek))
-                }
-                None if !allow => Err(open_vault_mailboxes(&s.engine)),
-                None => {
-                    return Err(MobileError::Conflict {
-                        message: "approval request was not presented or its snapshot expired; refresh pending approvals".into(),
-                    });
-                }
-            };
-            (g, p1)
-        };
-
-        let verified = self.run_net_until(g, deadline, async move {
-            match phase1 {
-                Ok((k, c, remote, ek)) => {
-                    let present = mailbox::get_request(&remote, c.vault, &ek, parsed_id, now)
-                        .await
-                        .map_err(|e| match e {
-                            mailbox::MailboxError::Approval(
-                                deadbolt_core::approve::ApprovalError::Expired,
-                            ) => MobileError::Expired {
-                                message: "approval request has expired".into(),
-                            },
-                            mailbox::MailboxError::Remote(r) => remote_err(r),
-                            other => MobileError::Forbidden {
-                                message: other.to_string(),
-                            },
-                        })?
-                        .is_some();
-                    Ok(Ok((k, c, remote, present)))
-                }
-                Err(cands) => {
-                    let mut found = Vec::new();
-                    for (vid, ek, rem) in cands {
-                        if let Ok(Some(signed)) =
-                            mailbox::get_request(&rem, vid, &ek, parsed_id, now).await
-                        {
-                            found.push((vid, signed, rem));
-                        }
-                    }
-                    Ok(Err(found))
-                }
-            }
-        })?;
-
-        let (vault, req_copy, signed_resp, entry_exp, remote) = {
-            let mut s = self.commit_gen(g)?;
-            let s = &mut *s;
-            s.approvals.prune(now);
-            let (cache_key, entry, remote) = match verified {
-                Ok((k, entry, remote, present)) => {
-                    let exp = entry.signed.request.expires_unix;
-                    if !present {
-                        s.approvals.mark_invalidated(k, exp);
-                        return Err(MobileError::Expired {
-                            message: "approval request was withdrawn or already settled".into(),
-                        });
-                    }
-                    if allow
-                        && (s
-                            .approvals
-                            .invalidated
-                            .keys()
-                            .any(|(_, id)| *id == parsed_id)
-                            || s.approvals
-                                .snapshots
-                                .get(&k)
-                                .is_none_or(|c| c.poisoned || c.signed != entry.signed))
-                    {
-                        s.approvals.mark_invalidated(k, exp);
-                        return Err(MobileError::Conflict {
-                            message: "credential changed while awaiting approval; ask again".into(),
-                        });
-                    }
-                    (Some(k), entry, remote)
-                }
-                Err(found) => {
-                    let mut valid = Vec::new();
-                    for (vid, signed, rem) in found {
-                        if let Ok(r) = signed.verify(now)
-                            && !shared_vaults_for(&s.engine, r, vid).is_empty()
-                        {
-                            valid.push((
-                                CachedApproval {
-                                    vault: vid,
-                                    signed,
-                                    expected_exact: None,
-                                    exact_items: Vec::new(),
-                                    offered_candidates: Vec::new(),
-                                    poisoned: true,
-                                },
-                                rem,
-                            ));
-                        }
-                    }
-                    match valid.len() {
-                        1 => {
-                            let (e, r) = valid.remove(0);
-                            (None, e, r)
-                        }
-                        0 => {
-                            return Err(MobileError::NotFound {
-                                message: "approval request not found or expired".into(),
-                            });
-                        }
-                        _ => {
-                            return Err(MobileError::Conflict {
-                                message: "ambiguous approval request across multiple vaults".into(),
-                            });
-                        }
-                    }
-                }
-            };
-
-            let entry_exp = entry.signed.request.expires_unix;
-            let (req, shared) =
-                verify_member_entry(&s.engine, &mut s.approvals, cache_key, &entry, now)?;
-            let payload = if !allow {
-                DecisionPayload::Deny
-            } else {
-                build_allow_payload(
-                    &s.engine,
-                    &mut s.approvals,
-                    cache_key,
-                    &entry,
-                    req,
-                    &shared,
-                    allow_session,
-                    &chosen,
-                )?
-            };
-            let signed_resp = SignedResponse::seal(req, &payload, s.engine.keys().sign_key(), now)
-                .map_err(|e| MobileError::InvalidInput {
-                    message: e.to_string(),
-                })?;
-            (entry.vault, req.clone(), signed_resp, entry_exp, remote)
-        };
-
-        self.run_net_until(g, deadline, async move {
-            mailbox::put_response(&remote, vault, &req_copy, &signed_resp, now)
-                .await
-                .map_err(|e| match e {
-                    mailbox::MailboxError::Exists => MobileError::Conflict {
-                        message: "approval decision was already submitted".into(),
-                    },
-                    mailbox::MailboxError::Remote(r) => remote_err(r),
-                    other => MobileError::InvalidInput {
-                        message: other.to_string(),
-                    },
-                })
-        })?;
-        self.commit_gen(g)?
-            .approvals
-            .mark_invalidated((vault, parsed_id), entry_exp);
-        Ok(())
     }
 }

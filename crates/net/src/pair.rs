@@ -346,6 +346,8 @@ impl PairingStream {
     /// application callback runs and nothing about the vault is sent until this
     /// succeeds. `Early(`[`Error::PairingCodeUsed`]`)` means the dialer named another
     /// code; `Late(`[`Error::PairingCodeMismatch`]`)` that it doesn't hold this one.
+    /// Simulation-only: the iroh listener adapter drives `named`/`confirm` itself.
+    #[cfg(any(feature = "sim", test))]
     pub async fn prove(
         self,
         send: &mut (impl AsyncWrite + Unpin),

@@ -36,6 +36,8 @@ impl MobileSession {
             .create_vault_with_kit(&name)
             .map_err(MobileError::from_anyhow)?;
         let vault = vault_info_of(&s, s.engine.vault_info(&id))?;
+        drop(s);
+        self.state.refresh_network_membership();
         Ok(MobileVaultCreated {
             vault,
             recovery_kit: words.to_string(),
@@ -127,6 +129,8 @@ impl MobileSession {
                 .update(vid, |v, a| Ok(v.remove(a, target)?))
                 .map_err(MobileError::from_anyhow)?;
         }
+        drop(s);
+        self.state.refresh_network_membership();
         Ok(())
     }
 
@@ -238,7 +242,10 @@ impl MobileSession {
         )?;
         let mut s = self.commit_gen(g)?;
         let adopted = commit_recovered(&mut s.engine, prepared)?;
-        vault_info_of(&s, s.engine.vault_info(&adopted))
+        let info = vault_info_of(&s, s.engine.vault_info(&adopted))?;
+        drop(s);
+        self.state.refresh_network_membership();
+        Ok(info)
     }
 }
 
@@ -251,7 +258,7 @@ fn device_id_from_query(engine: &Engine, vault: &VaultId, query: &str) -> Result
         .map_err(MobileError::from_anyhow)
 }
 
-pub(super) fn vault_info_of(
+pub(crate) fn vault_info_of(
     s: &SessionInner,
     info: deadbolt_proto::daemon::VaultInfo,
 ) -> Result<MobileVaultInfo> {
