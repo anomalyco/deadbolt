@@ -70,7 +70,6 @@ pub enum Row {
     LockOnSleep,
     LockOnScreenLock,
     Clear,
-    Breaches,
     Shortcut,
     Command,
     PairIphone,
@@ -86,7 +85,6 @@ impl Row {
             Row::LockOnSleep => "lock-on-sleep",
             Row::LockOnScreenLock => "lock-on-screen-lock",
             Row::Clear => "clear",
-            Row::Breaches => "breaches",
             Row::Shortcut => "shortcut",
             Row::Command => "command",
             Row::PairIphone => "pair-iphone",
@@ -116,7 +114,6 @@ pub fn rows(s: &App) -> Vec<Row> {
     rows.push(Row::LockOnSleep);
     rows.push(Row::LockOnScreenLock);
     rows.push(Row::Clear);
-    rows.push(Row::Breaches);
     rows.push(Row::Shortcut);
     if s.installer.is_some() {
         rows.push(Row::Command);
@@ -329,7 +326,6 @@ impl App {
             }
             Some(Row::LockOnSleep) => self.toggle_lock_on_sleep(),
             Some(Row::LockOnScreenLock) => self.toggle_lock_on_screen_lock(),
-            Some(Row::Breaches) => self.toggle_breach_checks(),
             // The recorder takes the keys' focus, as a press on it does, so
             // the chord comes from the physical keyboard either way.
             Some(Row::Shortcut) => {
@@ -571,13 +567,6 @@ impl App {
         self.status
             .as_ref()
             .map_or(DEFAULT_CLIPBOARD_CLEAR_SECS, |s| s.clipboard_clear_secs)
-    }
-
-    /// Whether opt-in breach checks are on, from the daemon's status.
-    pub fn breach_checks_enabled(&self) -> bool {
-        self.status
-            .as_ref()
-            .is_some_and(|s| s.breach_checks_enabled)
     }
 
     /// A settings change landed: its status is the truth now, so the row's

@@ -18,8 +18,8 @@ use std::sync::{Arc, Mutex};
 use deadbolt_client::export::ExportError;
 use deadbolt_client::{Error, Launch, Paths};
 use deadbolt_proto::daemon::{
-    ActivityEntry, AppAction, AskDecision, Change, Code, ErrorCode, FieldInput, FindingKind,
-    HealthReport, ImportReport, ItemInfo, SshKeyKind, Status,
+    ActivityEntry, AppAction, AskDecision, Change, Code, ErrorCode, FieldInput, ImportReport,
+    ItemInfo, SshKeyKind, Status,
 };
 use rune::Waker;
 use tokio::sync::oneshot;
@@ -122,23 +122,6 @@ pub enum Job {
         length: usize,
         symbols: bool,
         url: Option<String>,
-        seq: u64,
-    },
-    /// Password health findings and counts (`health::Health`).
-    Health {
-        seq: u64,
-        online: bool,
-    },
-    /// Silences or restores a finding on `id`.
-    HealthIgnore {
-        id: String,
-        kind: FindingKind,
-        ignored: bool,
-        seq: u64,
-    },
-    /// Turns Have I Been Pwned breach checks on or off in `config.toml`.
-    BreachChecksSet {
-        enabled: bool,
         seq: u64,
     },
     /// Changes the idle timeout, locking on sleep, or the clipboard clear
@@ -274,17 +257,6 @@ pub enum Done {
     TrashItem {
         seq: u64,
         result: Result<Values, Failure>,
-    },
-    Health {
-        /// Which ask this answers: each has its own tag.
-        ask: crate::health::Ask,
-        seq: u64,
-        result: Result<HealthReport, Failure>,
-    },
-    BreachChecksSet {
-        seq: u64,
-        enabled: bool,
-        result: Result<(), Failure>,
     },
     /// The status after a settings change, or why it failed.
     SettingsSet {
@@ -525,12 +497,6 @@ pub fn prune<T>(queue: &mut VecDeque<T>, job: impl Fn(&T) -> &Job) {
             _ => None,
         })
         .max();
-    // Passive refreshes coalesce with each other; an online check is never
-    // dropped, and its own tag isn't comparable with theirs.
-    let keep_health = newest_at(&|j| match j {
-        Job::Health { seq, online: false } => Some((*seq, false)),
-        _ => None,
-    });
     let mut i = 0;
     queue.retain(|item| {
         let at = i;
@@ -540,7 +506,6 @@ pub fn prune<T>(queue: &mut VecDeque<T>, job: impl Fn(&T) -> &Job) {
             Job::List { .. } => keep_list == Some(at),
             Job::Code { .. } => keep_code == Some(at),
             Job::Peek { batch, .. } => newest_batch.is_none_or(|n| *batch >= n),
-            Job::Health { online: false, .. } => keep_health == Some(at),
             _ => true,
         }
     });
@@ -550,7 +515,7 @@ pub fn prune<T>(queue: &mut VecDeque<T>, job: impl Fn(&T) -> &Job) {
 fn pick<'a>(jobs: impl Iterator<Item = &'a Job>) -> Option<usize> {
     let rank = |j: &Job| match j {
         Job::Peek { .. } => 1,
-        Job::Get { cached: true, .. } | Job::Health { online: false, .. } => 2,
+        Job::Get { cached: true, .. } => 2,
         _ => 0,
     };
     jobs.enumerate()

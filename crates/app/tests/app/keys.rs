@@ -303,12 +303,12 @@ fn a_shown_secret_never_lingers_in_plain_text() {
     }
 }
 
-/// The hints say only what ⏎ and ⇧⏎ can do for the item selected.
+/// ⏎ and ⇧⏎ do only what they can for the item selected.
 #[test]
-fn key_hints_follow_the_item() {
+fn enter_follows_the_item() {
     let mut rt = scene("identity");
-    assert!(rt.find("h-copy").is_some());
-    assert!(rt.find("h-user").is_none(), "an identity has no username");
+    assert!(rt.state.enter_hint().is_some());
+    assert!(!rt.state.has_username(), "an identity has no username");
     // Its values are in and it has no email: ⏎ has nothing to copy.
     rt.update(|s, _| {
         if let Some(d) = &mut s.detail {
@@ -316,10 +316,10 @@ fn key_hints_follow_the_item() {
         }
     });
     settle(&mut rt, 0.1);
-    assert!(rt.find("h-copy").is_none());
+    assert!(rt.state.enter_hint().is_none());
 
     let mut rt = scene("vault");
-    assert!(rt.find("h-user").is_some());
+    assert!(rt.state.has_username());
     // A login whose row has no username.
     rt.update(|s, _| {
         let id = s.selected.clone();
@@ -330,8 +330,8 @@ fn key_hints_follow_the_item() {
         }
     });
     settle(&mut rt, 0.1);
-    assert!(rt.find("h-copy").is_some());
-    assert!(rt.find("h-user").is_none(), "no username to copy");
+    assert!(rt.state.enter_hint().is_some());
+    assert!(!rt.state.has_username(), "no username to copy");
 }
 
 #[test]

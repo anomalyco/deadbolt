@@ -3,8 +3,8 @@
 
 use crate::model::{App, Screen};
 
-/// The pane in the vault's main area. Settings, Recently Deleted and
-/// Security sit in the item's place; the install page covers the whole
+/// The pane in the vault's main area. Settings and Recently Deleted sit
+/// in the item's place; the install page covers the whole
 /// vault; Import is the import view in the detail pane.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum VaultPane {
@@ -15,8 +15,6 @@ pub enum VaultPane {
     Settings,
     /// Recently Deleted (⇧⌘⌫).
     Trash,
-    /// Security (⇧⌘H).
-    Security,
     /// The command installer's page.
     Install,
     /// Import Passwords… (⇧⌘I, or an export dropped on the window).
@@ -24,17 +22,14 @@ pub enum VaultPane {
 }
 
 impl VaultPane {
-    /// Settings, Recently Deleted and Security take the item page's place
+    /// Settings and Recently Deleted take the item page's place
     /// and toolbar; the item, the import view and the install page don't.
     pub fn replaces_item(self) -> bool {
-        matches!(
-            self,
-            VaultPane::Settings | VaultPane::Trash | VaultPane::Security
-        )
+        matches!(self, VaultPane::Settings | VaultPane::Trash)
     }
 
     /// Whether this pane takes the sidebar's search away: Settings,
-    /// Recently Deleted, Security and the install page own the keys, while
+    /// Recently Deleted and the install page own the keys, while
     /// the item and the import view leave the search usable.
     pub fn blocks_search(self) -> bool {
         self.replaces_item() || self == VaultPane::Install
@@ -51,7 +46,6 @@ impl App {
         if self.pane == pane {
             return;
         }
-        self.health.pending_fix = None;
         // ⌘K's card sat over the pane that's going (a menu's Settings…, a
         // dropped export): it goes too.
         if self.nav.palette.is_some() {
@@ -80,10 +74,6 @@ impl App {
                 self.activity.forget();
             }
             VaultPane::Trash => self.trash.forget(),
-            VaultPane::Security => {
-                self.health.row = 0;
-                self.health.error = None;
-            }
             // Having seen the page answers the vault's offer.
             VaultPane::Install => {
                 if let Some(installer) = &mut self.installer {
@@ -106,10 +96,6 @@ impl App {
 
     pub fn trash_open(&self) -> bool {
         self.pane == VaultPane::Trash
-    }
-
-    pub fn security_open(&self) -> bool {
-        self.pane == VaultPane::Security
     }
 
     /// The install page is showing in place of the vault.

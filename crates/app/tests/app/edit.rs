@@ -555,10 +555,10 @@ fn a_password_typed_while_one_generates_keeps() {
 /// Editing an item's password: once a new one is generated, Copy current
 /// password stays beside it, even after typing over it folds the generator.
 #[test]
-fn an_edits_fix_actions_stay_after_typing_over_a_generated_password() {
+fn an_edits_rotate_actions_stay_after_typing_over_a_generated_password() {
     let mut r = rig("vault");
     r.command('e');
-    assert!(r.at("fix-actions").is_none(), "nothing until a new one");
+    assert!(r.at("rotate-actions").is_none(), "nothing until a new one");
     r.sent();
     r.rt.update(|s, _| s.generate());
     let seq = r.take_generate();
@@ -566,12 +566,15 @@ fn an_edits_fix_actions_stay_after_typing_over_a_generated_password() {
         seq,
         result: Ok(Zeroizing::new("Edit-Generated-3".into())),
     });
-    assert!(r.at("generator").is_some() && r.at("fix-actions").is_some());
+    assert!(r.at("generator").is_some() && r.at("rotate-actions").is_some());
     r.focus("password");
     r.type_text("-tweaked");
     assert_eq!(r.value("password"), "Edit-Generated-3-tweaked");
     assert!(r.at("generator").is_none(), "the generator folds");
-    assert!(r.at("fix-actions").is_some(), "Copy current password stays");
+    assert!(
+        r.at("rotate-actions").is_some(),
+        "Copy current password stays"
+    );
 }
 
 /// A row's site mark follows its URL once its values land, in the cache or

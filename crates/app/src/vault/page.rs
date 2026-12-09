@@ -4,14 +4,13 @@
 //! The import view, the form and the notices take the same place.
 
 use deadbolt_proto::daemon::{FieldInfo, ItemInfo};
-use rune::{Anim, Color, Edge, El, TextStyle, Transition, col, el, row, spacer, text};
+use rune::{Anim, Color, Edge, El, TextStyle, Transition, col, el, row, text};
 use rune_kit::{IconButton, IconButtonVariant, Kit, RollingText};
 
 use crate::model::{App, BAR_W, CODE_BAR, Otp, field_words, group_code, is_secret, title_case};
 use crate::view::theme::{PAGE_W, TITLE};
 use crate::view::{
-    copy_line, extra_copy_hints, hint, item_fields, masked_secret, replace, reveal_button,
-    scroll_col, status_pill, tnum,
+    copy_line, item_fields, masked_secret, replace, reveal_button, scroll_col, status_pill, tnum,
 };
 
 /// A field: its label over one line of value.
@@ -22,14 +21,13 @@ const BLEED: f32 = 12.0;
 /// Room at a field's end for each of its buttons.
 const BUTTON_W: f32 = 30.0;
 
-/// The page and its foot of key hints.
+/// The page.
 pub fn pane(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     col()
         .key("vault")
         .w_full()
         .min_h(0.0)
         .child(detail(s, k, layer))
-        .child(foot(s, k))
 }
 
 /// The toolbar over the page: Delete and Edit for the item, and New.
@@ -132,13 +130,7 @@ fn detail(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
 
 /// The head, a delete waiting for its answer, and the fields, if they're here.
 fn page(s: &App, k: &Kit, item: &ItemInfo, full: Option<&ItemInfo>) -> Vec<El> {
-    let mut sub = crate::vault::kind_name(&item.kind).to_owned();
-    if let Some(changed) = s.health.password_changed_for(&item.id) {
-        sub = format!(
-            "{sub} · Changed {}",
-            crate::health::view::human_date(changed)
-        );
-    }
+    let sub = crate::vault::kind_name(&item.kind).to_owned();
     let tags_source = full.map_or(&item.tags, |f| &f.tags);
     let mut titles = col()
         .key("titles")
@@ -197,8 +189,6 @@ fn page(s: &App, k: &Kit, item: &ItemInfo, full: Option<&ItemInfo>) -> Vec<El> {
     let mut out = vec![head];
     if let Some(delete) = s.edit.delete.as_ref().filter(|d| d.id == item.id) {
         out.push(crate::edit::view::confirm(k, delete).mb(20.0));
-    } else if let Some(callout) = crate::health::view::item_callout(s, k, &item.id) {
-        out.push(callout);
     }
     let mut fields = col().key("fields").w_full().gap(2.0);
     if let Some(full) = full {
@@ -519,95 +509,4 @@ fn daemon_notice(s: &App, k: &Kit) -> Option<El> {
             .max_w(PAGE_W)
             .transition(Transition::opacity()),
     )
-}
-
-/// The page's foot: what the keys do now on the left, the way to the rest
-/// on the right.
-fn foot(s: &App, k: &Kit) -> El {
-    let rest = s.edit.form.is_none()
-        && s.edit.delete.is_none()
-        && !s.import_showing()
-        && !s.drop_hovering();
-    row()
-        .key("hints")
-        .w_full()
-        .h(36.0)
-        .px(20.0)
-        .gap(16.0)
-        .center_y()
-        .child(
-            row()
-                .key("h-keys")
-                .shrink()
-                .min_w(0.0)
-                .pr(16.0)
-                .gap(16.0)
-                .center_y()
-                .clip_fade(0.0, 0.0, 16.0, 0.0)
-                .children(key_hints(s, k)),
-        )
-        .child(spacer())
-        .children(rest.then(|| hint(k, "h-actions", &["⌘", "K"], "Actions")))
-        .children(rest.then(|| {
-            row()
-                .key("h-help")
-                .label("Shortcuts")
-                .child(crate::view::keycap::keys(k, &["?"]))
-        }))
-}
-
-/// What ⏎ and the arrows do: the item's copies, the field's keys once ⇥
-/// moved into it, or the form's and the import view's steps while they show.
-fn key_hints(s: &App, k: &Kit) -> Vec<El> {
-    let h = |key: &str, keys: &[&str], label: &str| hint(k, key, keys, label);
-    if let Some(form) = &s.edit.form {
-        let cancel = if form.is_new() {
-            "Cancel"
-        } else {
-            "Cancel editing"
-        };
-        return vec![
-            h("h-save", &["⌘", "S"], "Save"),
-            h("h-cancel", &["esc"], cancel),
-        ];
-    }
-    if s.edit.delete.is_some() {
-        return vec![
-            h("h-delete", &["⏎"], "Delete"),
-            h("h-cancel", &["esc"], "Cancel"),
-        ];
-    }
-    if !(s.import_showing() || s.drop_hovering()) {
-        if let Some(f) = s.focused_field() {
-            let copy = if f.kind == "file" { "Save…" } else { "Copy" };
-            let mut hints = vec![h("h-field-copy", &["⏎"], copy)];
-            if is_secret(&f.kind) && f.kind != "otp" {
-                let label = if s.revealed.iter().any(|r| r == &f.name) {
-                    "Hide"
-                } else {
-                    "Show"
-                };
-                hints.push(h("h-space", &["Space"], label));
-            }
-            hints.push(h("h-back", &["⇥"], "Back"));
-            return hints;
-        }
-        let mut hints: Vec<El> = s
-            .enter_hint()
-            .map(|label| h("h-copy", &["⏎"], label))
-            .into_iter()
-            .collect();
-        hints.extend(extra_copy_hints(s, k));
-        return hints;
-    }
-    let mut hints = Vec::new();
-    match &s.import.phase {
-        crate::import::Phase::Preview(p) if p.changes() > 0 => {
-            hints.push(h("h-import", &["⏎"], "Import"))
-        }
-        crate::import::Phase::Preview(_) => hints.push(h("h-done", &["⏎"], "Done")),
-        _ => {}
-    }
-    hints.push(h("h-cancel", &["esc"], "Cancel"));
-    hints
 }

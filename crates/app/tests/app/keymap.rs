@@ -123,10 +123,6 @@ fn tab_moves_into_the_fields_and_back() {
         "⇥ into the first field"
     );
     assert!(!rt.state.search.focused);
-    assert!(
-        rt.find("h-field-copy").is_some(),
-        "the foot says what ⏎ does"
-    );
 
     // Space shows and hides the secret the keys are on.
     text(&mut rt, " ");
@@ -664,28 +660,8 @@ fn quick_unlock_rows_disclose_passphrase_cadence_and_lock_sleep_for_device_sessi
     assert!(rt.state.lock_on_screen_lock());
 }
 
-/// The breach switch's own failure shows under it; a failed Security report
-/// never does, and never replaces the switch's description.
-#[test]
-fn a_security_report_failure_is_not_the_breach_switch_problem() {
-    let mut rt = scene("settings");
-    rt.update(|s, _| s.health.error = Some("The report failed.".into()));
-    rt.frame(FRAME);
-    assert!(rt.find("breach-error").is_none());
-    assert!(rt.find("set-breaches").is_some());
-    rt.update(|s, _| s.health.setting_error = Some("The switch failed.".into()));
-    rt.frame(FRAME);
-    assert!(rt.find("breach-error").is_some());
-    assert!(
-        rt.elements()
-            .iter()
-            .any(|e| e.text.as_deref().is_some_and(|t| t.contains("hash prefix"))),
-        "the description stays above the problem"
-    );
-}
-
-/// The sidebar's search is the item list's. With Settings, Recently Deleted
-/// or Security in the item's place it is no field at all: a click makes way
+/// The sidebar's search is the item list's. With Settings or Recently
+/// Deleted in the item's place it is no field at all: a click makes way
 /// for the search rather than leaving a caret behind a pane whose Space
 /// would flip a setting the person thought they were typing into.
 #[test]
@@ -694,7 +670,7 @@ fn the_sidebar_search_makes_way_instead_of_taking_a_caret_behind_a_pane() {
     command(&mut rt, ',');
     assert!(rt.state.settings_open());
     assert!(!rt.state.search.focused);
-    let breaches = rt.state.breach_checks_enabled();
+    let sleep = rt.state.lock_on_sleep();
     let touch_id = rt.state.touch_id_enabled();
 
     // A click on the search means search: Settings closes, the caret goes in.
@@ -708,7 +684,7 @@ fn the_sidebar_search_makes_way_instead_of_taking_a_caret_behind_a_pane() {
     // So the Space that follows types, and flips nothing.
     text(&mut rt, " ");
     assert_eq!(rt.state.search.text, " ");
-    assert_eq!(rt.state.breach_checks_enabled(), breaches);
+    assert_eq!(rt.state.lock_on_sleep(), sleep);
     assert_eq!(rt.state.touch_id_enabled(), touch_id);
 
     // Keys never reach a search behind a pane it isn't showing in: Settings
@@ -722,7 +698,7 @@ fn the_sidebar_search_makes_way_instead_of_taking_a_caret_behind_a_pane() {
     text(&mut rt, "x");
     assert!(rt.state.settings_open());
     assert_eq!(rt.state.search.text, " ");
-    assert_eq!(rt.state.breach_checks_enabled(), breaches);
+    assert_eq!(rt.state.lock_on_sleep(), sleep);
     assert_eq!(rt.state.touch_id_enabled(), touch_id);
 }
 
@@ -763,50 +739,6 @@ fn clicking_the_shortcut_recorder_syncs_row_selection_and_clears_focus() {
     assert!(rt.state.nav.keyed);
     tap(&mut rt, Key::Down);
     assert_eq!(rt.state.nav.row, before + 1);
-}
-
-/// The Security view has the item's place. ⌘K must not open a palette whose
-/// item actions would only no-op there, and ⌘D must not act on the item
-/// behind the pane; ⇧⌘H closes it, and the palette is back.
-#[test]
-fn security_keeps_the_item_actions_to_the_items_place() {
-    use deadbolt_app::palette::{self, Action};
-    let mut rt = scene("vault-risk");
-    rt.update(|s, _| s.open_security());
-    settle(&mut rt, 0.1);
-    assert!(rt.state.security_open());
-    let favorite = rt.state.selected_item().unwrap().favorite;
-
-    command(&mut rt, 'k');
-    assert!(rt.state.nav.palette.is_none(), "no palette over Security");
-    command(&mut rt, 'd');
-    assert_eq!(
-        rt.state.selected_item().unwrap().favorite,
-        favorite,
-        "⌘D does nothing behind the Security view"
-    );
-
-    let actions = palette::actions(&rt.state);
-    for gone in [Action::Favorite, Action::Edit, Action::Delete] {
-        assert!(
-            !actions.contains(&gone),
-            "{gone:?} isn't offered over Security: {actions:?}"
-        );
-    }
-    assert!(actions.contains(&Action::Security));
-
-    let shift_cmd = Mods {
-        cmd: true,
-        shift: true,
-        ..Mods::default()
-    };
-    press(&mut rt, Key::Command('h'), shift_cmd);
-    assert!(!rt.state.security_open(), "⇧⌘H closes it");
-    command(&mut rt, 'k');
-    assert!(
-        rt.state.nav.palette.is_some(),
-        "the palette is back in the item's place"
-    );
 }
 
 /// The rows change with the daemon (Touch ID, the installer). When one goes
@@ -870,20 +802,12 @@ fn control_tab_picks_the_new_items_type() {
     assert_eq!(kind(&rt), "membership", "round from the start");
 }
 
-/// An open menu stays inside the page's scroll: it never hangs over the hint
-/// bar under it, and the wheel over the page closes it as the page moves, so
-/// it never floats away from its field.
+/// The wheel over the page closes an open menu as the page moves, so it
+/// never floats away from its field.
 #[test]
-fn a_settings_menu_stays_clear_of_the_hint_bar() {
+fn the_wheel_closes_a_settings_menu() {
     let mut rt = scene("settings-menu");
     settle(&mut rt, 0.4);
-    let menu = rect(&rt, "auto-lock-content");
-    let hints = rect(&rt, "settings-hints");
-    assert!(
-        menu[1] + menu[3] <= hints[1] + 0.5,
-        "the menu {menu:?} ends above the hints {hints:?}"
-    );
-
     let field = rect(&rt, "auto-lock-trigger");
     let (x, y) = rt.find("group-locking").expect("the Locking card");
     rt.wheel(x, y, -120.0);

@@ -35,7 +35,7 @@ done
 # The keys, dark and light: ⇥ into a login's fields, the ⌘K palette (open,
 # filtered, matching nothing, and its tag picker), the ? shortcut sheet, and the ⌘, Settings page on its second row.
 for theme in dark light; do
-  for scene in field actions actions-filtered actions-none palette-tags sheet settings-page security vault-risk fix-password; do
+  for scene in field actions actions-filtered actions-none palette-tags sheet settings-page; do
     app --scene "$scene" --theme "$theme" --snap "$out/$scene-$theme.png" "$@"
   done
 done

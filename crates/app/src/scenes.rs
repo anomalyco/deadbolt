@@ -20,7 +20,7 @@ use fixtures::{
     kind_scene, locked, locked_error, locked_touch_id, locked_touch_id_reset, new_of,
     other_shortcut, panel_ask_remote_exact, panel_ask_remote_fuzzy, panel_vault, recovery,
     settings_touch_id, show_preview, status, trash, trash_item, typed, vault, vault_243,
-    vault_info, vault_with_health, vault_with_offered_installer, welcome, working,
+    vault_info, vault_with_offered_installer, welcome, working,
 };
 
 pub(crate) type Scene = (&'static str, fn(&mut App));
@@ -568,20 +568,6 @@ pub(crate) const SCENES: &[Scene] = &[
     ("sheet", |s| {
         vault(s);
         s.nav.sheet = true;
-    }),
-    // Password health: the Security view, an item's risk callout, and its Fix form.
-    ("security", |s| {
-        vault_with_health(s);
-        s.open_security();
-    }),
-    ("vault-risk", vault_with_health),
-    ("fix-password", |s| {
-        vault_with_health(s);
-        if let Some(id) = s.selected.clone() {
-            s.fix_finding(&id, None, &mut Tx::default());
-            generated(s);
-            s.copy = None;
-        }
     }),
     // ⌘, on a Mac with Touch ID, the keys on its second row.
     ("settings-page", |s| {

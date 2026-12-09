@@ -109,7 +109,6 @@ fn command_w_closes_the_main_window_from_every_page() {
         "settings",
         "settings-touch-id",
         "trash",
-        "security",
         "import",
         "install-command",
         // Sheets and menus over it.

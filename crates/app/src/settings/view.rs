@@ -5,13 +5,13 @@
 //! outward from it by the rows' padding.
 
 use deadbolt_proto::daemon::UnlockMethod;
-use rune::{Color, El, Span, TextStyle, Transition, col, el, rich, row, spacer, text};
+use rune::{Color, El, Span, TextStyle, Transition, col, el, rich, row, text};
 use rune_kit::{Kit, Select, SelectAppearance, Switch};
 
 use super::{Row, picked, picks};
 use crate::model::App;
 use crate::view::theme::{PAGE_W, card, card_rule};
-use crate::view::{LIST_EDGE, device_name, hint, scroll_col};
+use crate::view::{LIST_EDGE, device_name, scroll_col};
 
 /// A row's padding either side, and how far the cards hang out from the
 /// page's text.
@@ -124,29 +124,6 @@ pub fn page(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         Vec::new(),
         control,
     );
-    let breaches = Switch::new(s.breach_checks_enabled())
-        .label("Check for breached passwords")
-        .hide_label()
-        .disabled(s.health.setting_busy)
-        .on_toggle(|s: &mut App| {
-            s.press_setting(Row::Breaches);
-            s.toggle_breach_checks();
-        })
-        .build(k)
-        .key("breaches-switch")
-        .focusable(false);
-    let breach_error = s
-        .health
-        .setting_error
-        .as_ref()
-        .map(|error| problem(k, "breach-error", error));
-    let breaches = p.row(
-        Row::Breaches,
-        "Check for breached passwords",
-        "Only a 5-character hash prefix goes to Have I Been Pwned.",
-        breach_error.into_iter().collect(),
-        breaches,
-    );
 
     let (problems, recorder) = crate::shortcut::setting(s, k);
     let mut access = vec![p.row(
@@ -195,7 +172,7 @@ pub fn page(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .gap(22.0)
         .children(update(s, k).map(|row| group(k, "Updates", vec![row])))
         .child(group(k, "Locking", locking))
-        .child(group(k, "Privacy", vec![clear, breaches]))
+        .child(group(k, "Privacy", vec![clear]))
         .child(group(k, "Quick access", access))
         .children(devices(s, k, &p, &shown).map(|rows| group(k, "Devices", rows)))
         .child(group(k, "Activity", activity));
@@ -227,7 +204,6 @@ pub fn page(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
                         .child(body),
                 ),
         )
-        .child(foot(s, k))
 }
 
 /// What every row is drawn with.
@@ -484,83 +460,6 @@ fn info(k: &Kit, key: &str, label: &str, detail: &str) -> El {
         .py(10.0)
         .center_y()
         .child(words(k, label, detail))
-}
-
-/// The page's keys along its foot, as the vault's pages say theirs: what the
-/// row the keys are on takes, and nothing it doesn't.
-fn foot(s: &App, k: &Kit) -> El {
-    let mut keys = Vec::new();
-    if s.hotkey.recorder.is_recording() {
-        keys.push(hint(k, "h-back", &["esc"], "Cancel"));
-        keys.push(hint(k, "h-clear", &["⌫"], "No shortcut"));
-    } else if s.open_menu().is_some() {
-        keys.push(hint(k, "h-move", &["↑", "↓"], "Move"));
-        keys.push(hint(k, "h-change", &["⏎"], "Choose"));
-        keys.push(hint(k, "h-back", &["esc"], "Close"));
-    } else {
-        keys.push(hint(k, "h-move", &["↑", "↓"], "Move"));
-        if let Some(r) = s.keyed_row() {
-            let does = match r {
-                r if r.is_choice() => Some("Choose"),
-                Row::LockOnSleep | Row::LockOnScreenLock
-                    if s.unlock_method() == UnlockMethod::DeviceSession =>
-                {
-                    None
-                }
-                Row::LockOnSleep => Some(turn(s.lock_on_sleep())),
-                Row::LockOnScreenLock => Some(turn(s.lock_on_screen_lock())),
-                // Its switch is off limits while a change is on its way.
-                Row::Breaches if s.health.setting_busy => None,
-                Row::Breaches => Some(turn(s.breach_checks_enabled())),
-                Row::Shortcut => Some("Record"),
-                Row::Command => Some("Open"),
-                Row::PairIphone => Some("Pair"),
-                Row::Activity if s.activity.open => Some("Hide"),
-                Row::Activity => Some("Show"),
-                _ => None,
-            };
-            keys.extend(does.map(|does| hint(k, "h-change", &["⏎"], does)));
-            if r.is_choice() {
-                keys.push(hint(k, "h-adjust", &["←", "→"], "Adjust"));
-            }
-            if r == Row::Shortcut {
-                let (try_again, reset) = s.shortcut_actions();
-                keys.extend(try_again.then(|| hint(k, "h-retry", &["T"], "Try again")));
-                keys.extend(reset.then(|| hint(k, "h-reset", &["R"], "Reset")));
-            }
-        }
-        keys.push(hint(k, "h-back", &["esc"], "Back"));
-    }
-    row()
-        .key("settings-hints")
-        .w_full()
-        .h(36.0)
-        .px(20.0)
-        .gap(16.0)
-        .center_y()
-        .child(
-            row()
-                .key("h-keys")
-                .shrink()
-                .min_w(0.0)
-                .pr(16.0)
-                .gap(16.0)
-                .center_y()
-                .clip_fade(0.0, 0.0, 16.0, 0.0)
-                .children(keys),
-        )
-        .child(spacer())
-        .child(
-            row()
-                .key("h-help")
-                .label("Shortcuts")
-                .child(crate::view::keycap::keys(k, &["?"])),
-        )
-}
-
-/// What ↵ does to a switch that is `on`.
-fn turn(on: bool) -> &'static str {
-    if on { "Turn off" } else { "Turn on" }
 }
 
 #[cfg(test)]

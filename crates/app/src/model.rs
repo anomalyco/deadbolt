@@ -39,7 +39,7 @@ pub enum Screen {
 pub struct App {
     pub installer: Option<crate::install::Installer>,
     /// What shows in the item's place: the item, Settings, Recently
-    /// Deleted, Security, the install page or the import view.
+    /// Deleted, the install page or the import view.
     pub pane: VaultPane,
     /// Where the keys are past the search: a field, ⌘K's actions, the ? sheet.
     pub nav: crate::keys::Nav,
@@ -101,7 +101,6 @@ pub struct App {
     pub activity: crate::activity::Activity,
     /// Recently Deleted, in the item's place (⇧⌘⌫).
     pub trash: crate::trash::Trash,
-    pub health: crate::health::Health,
     pub ssh: crate::ssh::Ssh,
     /// Adding, changing or deleting an item.
     pub edit: crate::edit::Edit,
@@ -171,7 +170,6 @@ impl App {
             import: crate::import::Import::default(),
             activity: crate::activity::Activity::default(),
             trash: crate::trash::Trash::default(),
-            health: crate::health::Health::default(),
             ssh: crate::ssh::Ssh::default(),
             edit: crate::edit::Edit::default(),
             // Narrow enough to leave the toolbar its search field and Lock at
@@ -311,12 +309,6 @@ impl App {
             Done::Activity { seq, result } => self.on_activity(seq, result, tx),
             Done::Trash { seq, result } => self.on_trash(seq, result, tx),
             Done::TrashItem { seq, result } => self.on_trash_item(seq, result, tx),
-            Done::Health { ask, seq, result } => self.on_health(ask, seq, result, tx),
-            Done::BreachChecksSet {
-                seq,
-                enabled,
-                result,
-            } => self.on_breach_checks_set(seq, enabled, result, tx),
             Done::SettingsSet { key, result } => self.on_settings_set(key, result, tx),
             Done::Reported => {}
             Done::AskDecided {
@@ -355,7 +347,7 @@ impl App {
             }
             Change::Devices { .. } => self.daemon.send(Job::Status),
             Change::Activity => self.on_activity_changed(),
-            Change::Health => self.request_health(false),
+            Change::Health => {}
             Change::Update => self.daemon.send(Job::Status),
             Change::Items { vault } if self.shows(&vault) => {
                 self.refresh();
@@ -447,9 +439,6 @@ impl App {
         let before = self.selected.clone();
         self.items = items;
         self.loaded = true;
-        if self.panel.is_none() {
-            self.request_health(false);
-        }
         self.edit_items_landed();
         self.keep_selection_visible();
         if before.is_some() && self.selected != before {
@@ -488,19 +477,7 @@ impl App {
         }
     }
 
-    pub(crate) fn on_status(&mut self, mut status: Status, tx: &mut Tx) {
-        let previous_breach = self.status.as_ref().map(|prev| prev.breach_checks_enabled);
-        if self.health.setting_busy
-            && let Some(prev) = previous_breach
-        {
-            status.breach_checks_enabled = prev;
-        }
-        if !self.health.setting_busy
-            && self.health.setting_error.is_some()
-            && previous_breach.is_some_and(|prev| prev != status.breach_checks_enabled)
-        {
-            self.health.setting_error = None;
-        }
+    pub(crate) fn on_status(&mut self, status: Status, tx: &mut Tx) {
         // The clipboard time is the daemon's, in either window.
         self.clear_after = status.clipboard_clear_secs as f64;
         let ready = status.initialized;
@@ -640,9 +617,6 @@ impl App {
         if let Some(ask) = &mut self.ask {
             ask.deciding = None;
         }
-        // A lock drops the replies these switches waited on: a busy switch
-        // left set would never take another change.
-        self.health.setting_busy = false;
         self.settings_error = None;
         // A lock while the main window is frontmost (⌘L, Lock button, or idle
         // timeout) stays at rest until the user asks for Touch ID or leaves and
@@ -667,8 +641,6 @@ impl App {
     fn forget_vault(&mut self, tx: &mut Tx) {
         self.clear_clipboard(tx);
         self.forget_items();
-        // Any setting reply on its way is for a vault that's gone.
-        self.health.setting_busy = false;
         self.settings_error = None;
     }
 
@@ -698,7 +670,6 @@ impl App {
         self.set_pane(VaultPane::Item);
         self.activity.forget();
         self.trash.forget();
-        self.health.forget();
     }
 
     /// Replaces the shown values, wiping the old ones. Revealed fields stay

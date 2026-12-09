@@ -838,55 +838,6 @@ fn on_ssh_generated_locked_error_transitions_to_locked() {
 }
 
 #[test]
-fn on_generated_error_targets_active_generated_field_name() {
-    use crate::daemon::{Daemon, Failure, Job};
-
-    let mut rt = main("vault");
-    let (daemon, jobs, _replies) = Daemon::scripted();
-    rt.state.daemon = daemon;
-
-    // Open an SSH item form in fixing mode so `generates()` points to `passphrase`,
-    // not `password`.
-    rt.update(|s, _| {
-        s.new_item();
-        s.choose_type("ssh");
-        let form = s.edit.form.as_mut().unwrap();
-        form.fixing = true;
-        assert_eq!(
-            form.generates().map(|i| form.fields[i].name.as_str()),
-            Some("passphrase")
-        );
-        s.generate();
-    });
-    let seq = jobs
-        .try_iter()
-        .find_map(|j| match j {
-            Job::Generate { seq, .. } => Some(seq),
-            _ => None,
-        })
-        .expect("Generate queued");
-    rt.update(|s, tx| {
-        s.apply(
-            Done::Generated {
-                seq,
-                result: Err(Failure::new("generator unavailable")),
-            },
-            tx,
-        );
-    });
-    let problem = rt
-        .state
-        .edit
-        .form
-        .as_ref()
-        .unwrap()
-        .problem
-        .as_ref()
-        .expect("generation error recorded");
-    assert_eq!(problem.field.as_deref(), Some("passphrase"));
-}
-
-#[test]
 fn ask_verifying_clears_on_lock_and_disconnect() {
     use crate::daemon::{Daemon, Failure};
     use deadbolt_proto::daemon::AskDecision;

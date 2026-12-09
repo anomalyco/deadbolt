@@ -568,30 +568,6 @@ fn import_passwords_leaves_the_install_page_and_settings() {
     assert!(!rt.state.settings_open() && rt.state.import_showing());
 }
 
-/// ⇧⌘I or an export dropped on Security switches to the import view rather
-/// than opening it hidden behind Security.
-#[test]
-fn import_passwords_leaves_security() {
-    let mut rt = scene("vault-risk");
-    rt.update(|s, _| s.open_security());
-    rt.frame(1.0 / 60.0);
-    assert!(rt.state.security_open());
-    import_passwords(&mut rt);
-    assert_eq!(rt.state.pane, VaultPane::Import);
-    assert!(!rt.state.security_open() && rt.find("drop-zone").is_some());
-
-    let mut rt = scene("vault-risk");
-    rt.update(|s, _| s.open_security());
-    rt.frame(1.0 / 60.0);
-    rt.drop_files(
-        vec![PathBuf::from("/fixture/export.1pux")],
-        Some((600.0, 300.0)),
-    );
-    rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.pane, VaultPane::Import);
-    assert!(rt.state.import_showing() && rt.find("drop-zone").is_some());
-}
-
 /// Settings opened over the import view takes its notice and preview with
 /// it: Esc closes Settings to the item, with nothing of the import left.
 #[test]

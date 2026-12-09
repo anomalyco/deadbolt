@@ -52,7 +52,6 @@ pub fn view(
     let main = match s.pane {
         VaultPane::Settings => crate::settings::page(s, k, layer),
         VaultPane::Trash => crate::trash::page(s, k),
-        VaultPane::Security => crate::health::view::page(s, k),
         VaultPane::Item | VaultPane::Import | VaultPane::Install => page::pane(s, k, layer),
     }
     .transition(instant());
@@ -153,7 +152,6 @@ fn sidebar(s: &App, k: &Kit) -> El {
                         .grow(1.0)
                         .truncate(),
                 )
-                .children(crate::health::view::vault_head_badge(s, k))
                 .children(s.loaded.then(|| {
                     text(visible.len().to_string())
                         .key("count")
@@ -197,7 +195,7 @@ fn search(s: &App, k: &Kit) -> El {
         .fill(if k.dark { k.c.layer_01 } else { k.c.layer_02 })
         .child(input.build(k).key("search").label("Search items"));
     if s.pane.blocks_search() {
-        // Settings, Recently Deleted, Security and the install page own the
+        // Settings, Recently Deleted and the install page own the
         // keys. A press on the search asks for it: the pane makes way, so a
         // Space meant for typing can never flip a setting behind it.
         box_el = box_el.child(
@@ -293,7 +291,6 @@ fn rows_of(s: &App, k: &Kit, visible: &[usize]) -> El {
                 && !creating
                 && s.selected.as_deref() == Some(item.id.as_str());
             let jump = if i < 9 && on { i + 1 } else { 0 };
-            let risk = s.health.risk_for(&item.id);
             let url = row_url(s, item);
             rune::memo(
                 format!("item-{}", item.id),
@@ -304,10 +301,9 @@ fn rows_of(s: &App, k: &Kit, visible: &[usize]) -> El {
                     item.favorite,
                     on,
                     jump,
-                    risk,
                     url,
                 ),
-                || list_row(&k, item, i, on, risk, url),
+                || list_row(&k, item, i, on, url),
             )
         },
     )
@@ -372,14 +368,7 @@ fn row_icon(k: &Kit, item: &ItemInfo, on: bool, url: Option<&str>) -> El {
 /// Row `i`: the kind's glyph (or its site's mark), the label over the detail, and ⌘1–⌘9 on the
 /// selected one of the first nine. Rows take no focus: the keys stay with
 /// the search, and a press selects while the search keeps focus.
-fn list_row(
-    k: &Kit,
-    item: &ItemInfo,
-    i: usize,
-    on: bool,
-    risk: Option<deadbolt_proto::daemon::RiskLevel>,
-    url: Option<&str>,
-) -> El {
+fn list_row(k: &Kit, item: &ItemInfo, i: usize, on: bool, url: Option<&str>) -> El {
     let id = item.id.clone();
     let label = text(item.label.clone())
         .key("label")
@@ -440,7 +429,6 @@ fn list_row(
         }))
         .child(row_icon(k, item, on, url))
         .child(lines)
-        .children(crate::health::view::row_dot(k, risk))
         .children((i < 9 && on).then(|| {
             text(format!("⌘{}", i + 1))
                 .key("jump")

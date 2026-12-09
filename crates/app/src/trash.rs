@@ -14,7 +14,7 @@ use crate::daemon::{Done, Failure, Job, Values};
 use crate::keys::{chord, plain, step};
 use crate::model::{App, Screen, VaultPane, field_words, title_case};
 use crate::view::theme::{FACT, PAGE_W, TITLE, kind_icon, kind_name};
-use crate::view::{LIST_EDGE, hint, item_fields, masked_secret, scroll_col};
+use crate::view::{LIST_EDGE, item_fields, masked_secret, scroll_col};
 
 /// What a reload says: the item a restore brought back, if it asked for
 /// one, and the deleted items left.
@@ -382,29 +382,23 @@ pub fn page(s: &App, k: &Kit) -> El {
         Some(item) => shown(s, k, item, now),
         None => listing(s, k, now),
     };
-    col()
-        .key("trash")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .child(
-            scroll_col("trash-scroll")
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .scroll_margin(LIST_EDGE)
-                .child(
-                    col()
-                        .key("trash-page")
-                        .w_full()
-                        .items_center()
-                        .px(40.0)
-                        .pt(4.0)
-                        .pb(32.0)
-                        .child(body),
-                ),
-        )
-        .child(foot(s, k))
+    col().key("trash").w_full().grow(1.0).min_h(0.0).child(
+        scroll_col("trash-scroll")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .scroll_margin(LIST_EDGE)
+            .child(
+                col()
+                    .key("trash-page")
+                    .w_full()
+                    .items_center()
+                    .px(40.0)
+                    .pt(4.0)
+                    .pb(32.0)
+                    .child(body),
+            ),
+    )
 }
 
 fn quiet(key: &str, words: String, ink: Color) -> El {
@@ -641,33 +635,6 @@ fn shown(s: &App, k: &Kit, item: &ItemInfo, now: u64) -> El {
                 .fill(k.c.border_weak),
         )
         .child(fields)
-}
-
-/// What the keys do here, and where Esc goes.
-fn foot(s: &App, k: &Kit) -> El {
-    let h = |key: &str, keys: &[&str], label: &str| hint(k, key, keys, label);
-    let hints = if s.trash.shown.is_some() {
-        vec![
-            h("h-restore", &["⏎"], "Restore"),
-            h("h-back", &["esc"], "Back"),
-        ]
-    } else if s.trash.items.is_empty() {
-        vec![h("h-close", &["esc"], "Close")]
-    } else {
-        vec![
-            h("h-open", &["⏎"], "Open"),
-            h("h-restore", &["⌘", "R"], "Restore"),
-            h("h-close", &["esc"], "Close"),
-        ]
-    };
-    row()
-        .key("hints")
-        .w_full()
-        .h(36.0)
-        .px(20.0)
-        .gap(16.0)
-        .center_y()
-        .children(hints)
 }
 
 #[cfg(test)]

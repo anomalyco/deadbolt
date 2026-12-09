@@ -27,7 +27,6 @@ pub const SHORTCUTS: &[(&[&str], &str)] = &[
     (&["⌘", "D"], "Favorite"),
     (&["⌘", "⌫"], "Delete"),
     (&["⇧", "⌘", "⌫"], "Recently deleted"),
-    (&["⇧", "⌘", "H"], "Security"),
     (&["⌘", ","], "Settings"),
     (&["⌘", "L"], "Lock"),
     (&["⇧", "⌘", "Space"], "Quick panel"),
@@ -158,11 +157,6 @@ impl App {
             self.toggle_trash();
             return Some(true);
         }
-        if crate::health::is_shortcut(ev) && !self.hotkey.recorder.is_recording() {
-            tx.instant();
-            self.toggle_security();
-            return Some(true);
-        }
         if matches!(self.pane, VaultPane::Settings | VaultPane::Trash) {
             return None;
         }
@@ -171,24 +165,17 @@ impl App {
         if !free || self.edit.delete.is_some() {
             return None;
         }
-        // The Security view has the item's place: the palette's item actions
-        // and ⌘D would only no-op there, so its own keys keep them.
-        if !self.security_open() {
-            if chord(ev, 'k') {
-                self.open_palette();
-                return Some(true);
-            }
-            if chord(ev, 'd') {
-                self.toggle_favorite(tx);
-                return Some(true);
-            }
+        if chord(ev, 'k') {
+            self.open_palette();
+            return Some(true);
+        }
+        if chord(ev, 'd') {
+            self.toggle_favorite(tx);
+            return Some(true);
         }
         if is_question(ev) && (!self.typing() || self.search.text.is_empty()) {
             self.nav.sheet = true;
             return Some(true);
-        }
-        if self.security_open() {
-            return None;
         }
         if let Key::Command(c @ '1'..='9') = ev.key
             && ev.mods.cmd
@@ -549,7 +536,6 @@ impl App {
         match pane {
             VaultPane::Settings => return Some(self.settings_key(ev, tx)),
             VaultPane::Trash => return Some(self.trash_key(ev, tx)),
-            VaultPane::Security => return Some(self.security_key(ev, tx)),
             VaultPane::Install | VaultPane::Item | VaultPane::Import => {}
         }
         match ev.key {

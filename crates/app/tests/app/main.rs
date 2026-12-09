@@ -20,7 +20,6 @@ mod close;
 mod codes;
 mod daemon;
 mod edit;
-mod health;
 mod import;
 mod install;
 mod instant;
