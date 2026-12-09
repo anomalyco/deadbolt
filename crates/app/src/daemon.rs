@@ -160,6 +160,10 @@ pub enum Job {
     Devices {
         seq: u64,
     },
+    /// Takes `device` out of the default vault.
+    RemoveDevice {
+        device: String,
+    },
     /// Recently Deleted: restores `restore` if asked, then lists the
     /// deleted items (`trash::Trash`).
     Trash {
@@ -265,6 +269,9 @@ pub enum Done {
     Devices {
         seq: u64,
         result: Result<Vec<DeviceInfo>, Failure>,
+    },
+    DeviceRemoved {
+        result: Result<(), Failure>,
     },
     Trash {
         seq: u64,

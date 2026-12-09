@@ -897,8 +897,9 @@ fn enter_on_the_shortcut_row_focuses_the_recorder_until_it_ends() {
 
 /// Settings' update row reads its command as code: the words show without
 /// their backticks.
+/// An update shows as its version alone: no command to type.
 #[test]
-fn settings_commands_drop_their_backticks() {
+fn an_update_names_its_version_and_no_command() {
     let mut rt = scene("settings");
     rt.update(|s, _| {
         let status = s.status.as_mut().unwrap();
@@ -910,12 +911,15 @@ fn settings_commands_drop_their_backticks() {
     settle(&mut rt, 0.2);
     let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
     assert!(
-        texts
-            .iter()
-            .any(|t| t == "Run deadbolt update in Terminal to install it."),
+        texts.iter().any(|t| t == "Deadbolt 9.9.9 is available"),
         "{texts:?}"
     );
-    assert!(!texts.iter().any(|t| t.contains('`')), "{texts:?}");
+    assert!(
+        !texts
+            .iter()
+            .any(|t| t.contains("deadbolt update") || t.contains("Terminal")),
+        "{texts:?}"
+    );
 }
 
 /// ⌃1–⌃4 go to the rail's sections in its order, as macOS sends ⌃ (a digit
@@ -975,37 +979,28 @@ fn control_digits_go_to_the_rails_sections() {
     assert!(!rt.state.trash_open());
 }
 
-/// Devices without a mouse: ↓ lights Add device, ↓ again Vaults…, ↵ opens
-/// it; there ↓ ↵ is Create a vault, its field takes typing, and Esc steps
-/// back a flow at a time, then to Items.
+/// Devices without a mouse: ↵ opens Add device and Esc closes it, ending
+/// the code; Join a vault's field takes typing; Esc then goes back to Items.
 #[test]
 fn devices_flows_by_keys() {
     use deadbolt_app::devices::Mode;
     let mut rt = scene("devices");
     assert!(rt.state.devices_open());
-    tap(&mut rt, Key::Down);
-    assert!(rt.state.nav.keyed);
-    assert_eq!(rt.state.devices.row, 0, "the first ↓ shows Add device");
-    tap(&mut rt, Key::Down);
-    assert_eq!(rt.state.devices.row, 1);
     tap(&mut rt, Key::Enter);
-    assert_eq!(rt.state.devices.mode, Mode::Vaults);
-    tap(&mut rt, Key::Down);
-    tap(&mut rt, Key::Down);
-    tap(&mut rt, Key::Enter);
-    assert_eq!(rt.state.devices.mode, Mode::Create);
-    rt.update(|_, tx| tx.blur());
-    rt.frame(FRAME);
-    text(&mut rt, "W");
-    assert_eq!(rt.state.devices.name.text, "W", "typing goes to the name");
+    assert_eq!(rt.state.devices.mode, Mode::Add);
     tap(&mut rt, Key::Escape);
-    assert_eq!(rt.state.devices.mode, Mode::Vaults);
+    assert_eq!(rt.state.devices.mode, Mode::List);
+
+    rt.update(|s, tx| {
+        s.devices_mode(Mode::Join, tx);
+        s.devices.field.focused = false;
+        tx.blur();
+    });
+    rt.frame(FRAME);
+    text(&mut rt, "v");
+    assert_eq!(rt.state.devices.field.text, "v", "typing goes to the code");
     tap(&mut rt, Key::Escape);
     assert_eq!(rt.state.devices.mode, Mode::List);
     tap(&mut rt, Key::Escape);
     assert!(!rt.state.devices_open(), "back to Items");
-
-    let mut rt = scene("devices-add");
-    tap(&mut rt, Key::Enter);
-    assert!(rt.state.devices.busy, "↵ approves the typed code");
 }

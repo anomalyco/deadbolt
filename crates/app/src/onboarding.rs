@@ -18,18 +18,15 @@ pub use recovery::{KitCopy, Recovery};
 use std::time::Duration;
 
 use deadbolt_proto::daemon::VaultInfo;
-use rune::{Key, KeyEvent, SecretCopy, SecretState, TextEdit, Tx};
-use zeroize::Zeroizing;
+use rune::{Key, KeyEvent, TextEdit, Tx};
 
 use crate::daemon::{Failure, Job};
 use crate::model::{App, Screen};
 use crate::view::{Notice, Severity};
 use worker::{NewDevice, Progress, RecoveryKit, Stage, Worker};
 
-/// How long a copied command's button shows a check, in seconds.
-pub const COPIED_FOR: f64 = 1.6;
-/// How long a copied code stays on the clipboard: as long as it works.
-const CODE_LIFETIME: Duration = Duration::from_secs(5 * 60);
+/// Words in a pairing code (`deadbolt_net::CODE_WORDS`).
+pub(crate) const CODE_WORDS: usize = 4;
 
 /// The moment a vault is created or joined, from the bolt throwing to the vault
 /// opening. See `onboarding/ceremony.rs` for what happens when.
@@ -69,8 +66,6 @@ pub enum Step {
     Join,
     /// A request is running; `Onboarding::plan` lists its stages.
     Working(Flow),
-    /// The code is up, waiting for the other device.
-    Code,
     /// Created: the 24 words, shown once, before the vault opens.
     Recovery(Box<Recovery>),
     /// Created or joined: the moment, then the vault. A created vault's
@@ -116,15 +111,10 @@ pub struct Onboarding {
     /// Submit was pressed with something missing: every problem shows.
     pub attempted: bool,
     pub notice: Option<Notice>,
-    /// The pairing code: until it's used or expires, whoever types it first
-    /// pairs with this device, so it's wiped when dropped.
-    pub code: Option<Zeroizing<String>>,
-    /// The copied `deadbolt approve` command, while it's still on the clipboard.
-    pub copied: Option<SecretCopy>,
+    /// The code the other device's Add device shows, typed to join it.
+    pub code: TextEdit,
     /// The recovery words copied on the save step, and its brief check.
     pub copied_kit: Option<recovery::KitCopy>,
-    /// A command copied from the empty vault's guide, and when.
-    pub copied_command: Option<(&'static str, Option<f64>)>,
     /// The vault joined and the device that invited this one, once paired.
     pub pairing: Option<Pairing>,
     /// When the vault was created or joined, on the app's clock.
@@ -161,10 +151,8 @@ impl Onboarding {
             device_ready: false,
             attempted: false,
             notice: None,
-            code: None,
-            copied: None,
+            code: TextEdit::new(""),
             copied_kit: None,
-            copied_command: None,
             pairing: None,
             done_at: None,
             phase: 0,
@@ -183,7 +171,7 @@ impl Onboarding {
     }
 
     /// Back to the welcome screen with empty fields; keeps the worker. Only
-    /// through [`App::reset_onboarding`], which clears a copied code first.
+    /// through [`App::reset_onboarding`], which wipes what was typed first.
     fn reset(&mut self, device_ready: bool) {
         let worker = std::mem::replace(&mut self.worker, Worker::offline());
         let seq = self.seq.wrapping_add(1);
@@ -222,7 +210,7 @@ impl Onboarding {
     pub fn busy(&self) -> bool {
         matches!(
             self.step,
-            Step::Working(_) | Step::Code | Step::Recovery(_) | Step::Done { .. }
+            Step::Working(_) | Step::Recovery(_) | Step::Done { .. }
         )
     }
 
@@ -256,6 +244,18 @@ impl Onboarding {
         (!valid).then_some("Use a-z, 0-9, - and _, starting with a letter.")
     }
 
+    /// What's wrong with the code, if anything: four words, as the other
+    /// device shows them.
+    pub fn code_problem(&self) -> Option<&'static str> {
+        let words = self
+            .code
+            .text
+            .split(|c: char| c == '-' || c.is_whitespace())
+            .filter(|w| !w.is_empty())
+            .count();
+        (words != CODE_WORDS).then_some("The code from the other device: four words.")
+    }
+
     pub fn passphrase_problem(&self) -> Option<&'static str> {
         (self.strength() == Strength::TooShort).then_some("At least 8 characters.")
     }
@@ -283,7 +283,11 @@ impl Onboarding {
             || (self.device_problem().is_none()
                 && self.passphrase_problem().is_none()
                 && self.repeat_matches() == Some(true));
-        device_ok && (flow != Flow::Create || self.vault_problem().is_none())
+        device_ok
+            && match flow {
+                Flow::Create => self.vault_problem().is_none(),
+                Flow::Join => self.code_problem().is_none(),
+            }
     }
 
     fn new_device(&mut self) -> Option<NewDevice> {
@@ -307,6 +311,8 @@ impl Onboarding {
             self.repeat.focused = true;
         } else if flow == Flow::Create {
             self.vault.focused = true;
+        } else {
+            self.code.focused = true;
         }
     }
 
@@ -315,6 +321,7 @@ impl Onboarding {
         self.vault.focused = false;
         self.passphrase.focused = false;
         self.repeat.focused = false;
+        self.code.focused = false;
     }
 
     /// Wipes both passphrase fields and masks them again.
@@ -384,12 +391,12 @@ impl App {
         self.onboarding.reset(device_ready);
     }
 
-    /// Leaving onboarding (or the app): takes a copied code or recovery kit
-    /// off the clipboard if it's still there, wipes both, the passphrases and
+    /// Leaving onboarding (or the app): takes a copied recovery kit off the
+    /// clipboard if it's still there, wipes it, the passphrases, the code and
     /// any held 24 words, and hangs up a join.
     pub(crate) fn forget_onboarding(&mut self) {
         self.onboarding.seq = self.onboarding.seq.wrapping_add(1);
-        self.forget_code();
+        self.onboarding.code.clear();
         self.onboarding.worker.cancel();
         self.onboarding.forget();
         // The words live here only until the step closes.
@@ -416,6 +423,8 @@ impl App {
             o.passphrase.focused = true;
         } else if flow == Flow::Create {
             o.vault.focused = true;
+        } else {
+            o.code.focused = true;
         }
     }
 
@@ -472,7 +481,7 @@ impl App {
         o.set_up_now = false;
         let next = match flow {
             Flow::Create => Stage::CreatingVault,
-            Flow::Join => Stage::MakingCode,
+            Flow::Join => Stage::Joining,
         };
         o.plan = if o.needs_device() {
             vec![Stage::Protecting, next]
@@ -488,7 +497,11 @@ impl App {
         let seq = o.seq;
         match flow {
             Flow::Create => o.worker.create(seq, device, o.vault.text.trim().to_owned()),
-            Flow::Join => o.worker.join(seq, device),
+            Flow::Join => {
+                let code = o.code.text.trim().to_owned();
+                o.code.clear();
+                o.worker.join(seq, device, code);
+            }
         }
     }
 
@@ -496,74 +509,17 @@ impl App {
     pub fn cancel_join(&mut self) {
         let o = &mut self.onboarding;
         let joining = matches!(o.step, Step::Working(Flow::Join)) && o.pairing.is_none();
-        if o.cancelled || !(joining || o.step == Step::Code) {
+        if o.cancelled || !joining {
             return;
         }
         o.cancelled = true;
         o.worker.cancel();
-        // Nothing was ever shown or shared at this step: go back now rather
-        // than leaving a dead card up until the worker's reply.
-        if o.step == Step::Code && o.code.is_none() && o.pairing.is_none() {
-            o.cancelled = false;
-            o.step = Step::Join;
-        }
-    }
-
-    /// Copies `deadbolt approve <code>`, the command to run on the other device.
-    pub fn copy_code(&mut self, tx: &mut Tx) {
-        let Some(code) = &self.onboarding.code else {
-            return;
-        };
-        let code = code.as_str().to_owned();
-        self.onboarding.notice = None;
-        self.onboarding.copied = Some(tx.copy_secret(code, CODE_LIFETIME));
-    }
-
-    /// Copies a command from the empty vault's guide.
-    pub fn copy_command(&mut self, command: &'static str, tx: &mut Tx) {
-        tx.copy(command);
-        self.onboarding.copied_command = Some((command, None));
-    }
-
-    /// Takes the copied code off the clipboard if it's still there, and
-    /// wipes the code.
-    fn forget_code(&mut self) {
-        if let Some(copied) = self.onboarding.copied.take() {
-            copied.clear_now();
-        }
-        self.onboarding.code = None;
-    }
-
-    /// The copied code's write failed, or something else took its place
-    /// on the clipboard: the button stops saying it's copied. True when so.
-    fn check_code_copy(&mut self) -> bool {
-        let o = &mut self.onboarding;
-        match o.copied.as_ref().map(SecretCopy::state) {
-            Some(SecretState::Failed(error)) => {
-                o.notice = Some(Notice::new(Severity::Danger, "Couldn’t copy", error));
-            }
-            Some(SecretState::Replaced | SecretState::Cleared) => {}
-            _ => return false,
-        }
-        o.copied = None;
-        true
     }
 
     /// Applies the requests' progress and runs the moment. True when anything changed.
     pub fn poll_onboarding(&mut self, now: f64, tx: &mut Tx) -> bool {
         let (progress, next) = self.onboarding.worker.drain(now);
-        // The first frame after a copy stamps it: `clock` is stale after idle.
-        if let Some((_, at @ None)) = &mut self.onboarding.copied_command {
-            *at = Some(now);
-            tx.wake_after(Duration::from_secs_f64(COPIED_FOR));
-        }
-        let mut changed = self.check_code_copy();
-        changed |= self.poll_recovery(now, tx);
-        changed |= self
-            .onboarding
-            .copied_command
-            .take_if(|(_, at)| at.is_some_and(|at| now - at >= COPIED_FOR - 1e-3))
-            .is_some();
+        let mut changed = self.poll_recovery(now, tx);
         for (seq, p) in progress {
             if self.screen != Screen::Onboarding {
                 continue;
@@ -641,15 +597,9 @@ impl App {
                 o.device_ready = true;
             }
             // A cancel is on its way; its result will say so.
-            Progress::Code(_) | Progress::Paired { .. } if o.cancelled => {}
-            Progress::Code(code) => {
-                o.code = Some(code);
-                o.device_ready = true;
-                o.step = Step::Code;
-            }
+            Progress::Paired { .. } if o.cancelled => {}
             // The vault arrives with the reply, right behind this.
             Progress::Paired { vault, inviter } => {
-                self.forget_code();
                 let inviter = inviter.name.unwrap_or_else(|| short(&inviter.id).into());
                 self.onboarding.pairing = Some(Pairing { vault, inviter });
             }
@@ -667,20 +617,17 @@ impl App {
                 }
                 Err(failure) => self.onboarding_failed(Flow::Create, failure),
             },
-            Progress::Joined(result) => {
-                self.forget_code();
-                match result {
-                    Ok(vault) => {
-                        if !self.onboarding_unlocked() {
-                            self.on_locked(tx);
-                            return;
-                        }
-                        let from = self.onboarding.pairing.take().map(|p| p.inviter);
-                        self.done(Flow::Join, vault, from, None, now);
+            Progress::Joined(result) => match result {
+                Ok(vault) => {
+                    if !self.onboarding_unlocked() {
+                        self.on_locked(tx);
+                        return;
                     }
-                    Err(failure) => self.onboarding_failed(Flow::Join, failure),
+                    let from = self.onboarding.pairing.take().map(|p| p.inviter);
+                    self.done(Flow::Join, vault, from, None, now);
                 }
-            }
+                Err(failure) => self.onboarding_failed(Flow::Join, failure),
+            },
         }
     }
 
@@ -732,9 +679,9 @@ impl App {
         let notice = if flow == Flow::Join && o.cancelled {
             let body = if o.set_up_now {
                 "Nothing was shared. This device is set up now, with the passphrase you \
-                 chose. Make a new code when you’re ready."
+                 chose."
             } else {
-                "Nothing was shared. Make a new code when you’re ready."
+                "Nothing was shared."
             };
             Notice::new(Severity::Neutral, "Join cancelled", body)
         } else {
@@ -765,19 +712,19 @@ fn failure_notice(flow: Flow, failure: &Failure) -> Notice {
              passphrase it was set up with is the one that unlocks it."
                 .to_owned(),
         )
-    } else if message.contains("wrong code") {
-        (
-            Severity::Caution,
-            "Someone tried a wrong code",
-            "Nothing was shared, and that code no longer works. Make a new one. If you \
-             didn’t try one yourself, someone may be trying to get in."
-                .to_owned(),
-        )
-    } else if message.contains("expired") {
+    } else if message.contains("no device is showing that code") {
         (
             Severity::Neutral,
-            "The code expired",
-            "Codes work for 5 minutes. Make a new one.".to_owned(),
+            "No device is showing that code",
+            "Check it, or make a new one with Add device on the other device.".to_owned(),
+        )
+    } else if message.contains("already used") || message.contains("didn't match") {
+        (
+            Severity::Caution,
+            "That code no longer works",
+            "Nothing was shared. Make a new one with Add device on the other device. If \
+             you didn’t use it, someone else may have."
+                .to_owned(),
         )
     } else if message.contains("already exists") {
         (
@@ -830,7 +777,6 @@ pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     match s.onboarding.step {
         Step::Create | Step::Join => s.onboarding_back(),
-        Step::Code => s.cancel_join(),
         Step::Working(Flow::Join) if s.onboarding.pairing.is_none() => s.cancel_join(),
         // The vault exists and its words show once: there is nothing to go
         // back to, so Escape does nothing here.

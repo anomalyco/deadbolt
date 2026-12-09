@@ -28,7 +28,6 @@ mod keys;
 mod labels;
 mod motion;
 mod onboarding;
-mod pair_iphone;
 mod palette;
 mod panel;
 mod place;

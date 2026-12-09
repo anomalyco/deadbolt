@@ -199,7 +199,7 @@ impl App {
     }
 
     pub fn lock(&mut self) {
-        self.pair_iphone.cancel();
+        self.devices.close();
         self.touch_id_prompted = true;
         self.daemon.send(Job::Lock);
     }

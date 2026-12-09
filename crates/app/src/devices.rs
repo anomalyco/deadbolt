@@ -1,67 +1,71 @@
-//! Devices, a section of the rail: the vault's devices, each online or when
-//! it was last seen, and Add device, which approves a new one by the code it
-//! shows. A quiet Vaults… under them joins another device's vault (this
-//! device shows the code) or creates one (its recovery kit is saved as
-//! onboarding saves it). ↑↓ move, ↵ acts, Esc steps back.
+//! Devices, a section of the rail: the vault's devices, each online or how
+//! long since it was seen, and Add device. Adding goes one way: this device
+//! shows a code (and a QR code for a phone) and waits; the new device enters
+//! it, and that is the whole approval. The sheet says who joined, with a
+//! quiet Remove, and closes itself. Join a vault and New vault (from the
+//! vault switcher) are the other two sheets: a code to enter, or a name.
 
+mod sheet;
 pub mod worker;
+
+pub(crate) use sheet::sheet;
 
 use deadbolt_client::Paths;
 use deadbolt_proto::daemon::{Command, DeviceInfo, Reply};
-use rune::{Color, El, Key, KeyEvent, TextEdit, TextStyle, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextInput};
+use rune::{Color, El, Icon, Key, KeyEvent, TextEdit, TextStyle, Tx, col, el, icon, row, text};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 use zeroize::Zeroizing;
 
 use crate::daemon::{Done, Failure, Job};
 use crate::model::{App, Screen, VaultPane};
 use crate::onboarding::worker::{Progress, Worker as VaultWorker};
-use crate::settings::view::group;
-use crate::view::theme::{FACT, PAGE_W};
+use crate::view::qr::QrMatrix;
+use crate::view::theme::{DESKTOP, DEVICE_BROWSER, LAPTOP, PAGE_W, PHONE, PLUS};
 use crate::view::{LIST_EDGE, scroll_col};
 
-/// What the page shows.
+/// The sheet over the window, if any.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mode {
-    /// The devices, Add device and Vaults….
     #[default]
     List,
-    /// A code typed from the new device, to approve.
+    /// This device's code and QR code, waiting for a device to use one.
     Add,
-    /// Join a vault, or create one.
-    Vaults,
-    /// This device's code, waiting for a device in the vault to approve it.
+    /// A code from another device's Add device, to join its vault.
     Join,
     /// A new vault's name.
     Create,
 }
 
+/// How long a code works, as the daemon gives it.
+pub(super) const CODE_SECS: f64 = 300.0;
+/// How long "<name> joined" stays before the sheet closes itself.
+const JOINED_FOR: f64 = 3.0;
+/// How long "Joined" stays on the device that joined.
+const NOTED_FOR: f64 = 1.6;
+
 pub struct Devices {
-    /// The default vault's devices, this one first.
+    /// The vault's devices, this one first.
     pub list: Vec<DeviceInfo>,
     pub loaded: bool,
     pub error: Option<String>,
     pub mode: Mode,
-    /// The row the keys are on, in List and Vaults.
-    pub row: usize,
-    /// The new device's code (Add): one-time, and cleared on leaving.
-    pub code: TextEdit,
-    /// A new vault's name (Create).
-    pub name: TextEdit,
-    /// Approving, creating or joining is under way.
+    /// Add: the code and when it stops working (Unix seconds).
+    pub code: Option<(Zeroizing<String>, u64)>,
+    /// Add: the phone's QR invite.
+    pub qr: Option<QrMatrix>,
+    /// Add: the device that joined, and when on the app's clock.
+    pub joined: Option<(DeviceInfo, f64)>,
+    /// Join: the code typed. Create: the vault's name.
+    pub field: TextEdit,
+    /// Joining or creating is under way.
     pub busy: bool,
     /// Why the last one failed.
     pub problem: Option<String>,
-    /// What just finished: "Added studio", "Joined work".
-    pub done: Option<String>,
-    /// This device's code while joining.
-    pub join_code: Option<Zeroizing<String>>,
-    /// The vault on its way, once a device in it approved this one.
-    pub joining: Option<String>,
-    pub approver: worker::Worker,
+    /// Join finished: "Joined" shows until then (the app's clock).
+    pub noted: Option<f64>,
+    pub adder: worker::Worker,
     pub vaults: VaultWorker,
-    /// Tells the current list from older ones.
     list_seq: u64,
-    /// Tells the current approval or vault request from older ones.
     seq: u64,
 }
 
@@ -72,15 +76,14 @@ impl Default for Devices {
             loaded: false,
             error: None,
             mode: Mode::List,
-            row: 0,
-            code: TextEdit::new(""),
-            name: TextEdit::new(""),
+            code: None,
+            qr: None,
+            joined: None,
+            field: TextEdit::new(""),
             busy: false,
             problem: None,
-            done: None,
-            join_code: None,
-            joining: None,
-            approver: worker::Worker::offline(),
+            noted: None,
+            adder: worker::Worker::offline(),
             vaults: VaultWorker::offline(),
             list_seq: 0,
             seq: 0,
@@ -89,36 +92,34 @@ impl Default for Devices {
 }
 
 impl Devices {
-    /// Back to the list, hanging up whatever was under way.
-    pub(crate) fn leave(&mut self) {
-        self.approver.cancel();
+    /// Closes the sheet, hanging up whatever was under way: a code stops
+    /// working.
+    pub(crate) fn close(&mut self) {
+        self.adder.cancel();
         self.vaults.cancel();
         self.seq += 1;
         self.mode = Mode::List;
-        self.row = 0;
-        self.code = TextEdit::new("");
-        self.name = TextEdit::new("");
+        self.code = None;
+        self.qr = None;
+        self.joined = None;
+        self.field = TextEdit::new("");
         self.busy = false;
         self.problem = None;
-        self.join_code = None;
-        self.joining = None;
+        self.noted = None;
     }
 
     /// Forgets the list too: the vault locked.
     pub(crate) fn forget(&mut self) {
-        self.leave();
+        self.close();
         self.list.clear();
         self.loaded = false;
         self.error = None;
-        self.done = None;
     }
 
-    /// The rows the keys move between in this mode.
-    fn rows(&self) -> usize {
-        match self.mode {
-            Mode::List | Mode::Vaults => 2,
-            Mode::Add | Mode::Join | Mode::Create => 0,
-        }
+    /// The window is closing.
+    pub(crate) fn stop(&mut self) {
+        self.adder.stop();
+        self.vaults.stop();
     }
 }
 
@@ -135,7 +136,6 @@ impl App {
         self.import.hover = false;
         self.set_pane(VaultPane::Devices);
         self.nav = crate::keys::Nav::default();
-        self.devices.done = None;
         self.daemon.send(Job::Status);
         self.load_devices();
     }
@@ -174,44 +174,59 @@ impl App {
         }
     }
 
-    /// Opens `mode`, the keys on its first row (or in its field).
+    /// Opens `mode`'s sheet: Add starts the code, Join and Create focus
+    /// their field.
     pub fn devices_mode(&mut self, mode: Mode, tx: &mut Tx) {
+        if self.screen != Screen::Vault || self.panel.is_some() {
+            return;
+        }
         let d = &mut self.devices;
-        d.leave();
+        d.close();
         d.mode = mode;
-        d.done = None;
         match mode {
-            Mode::Add => {
-                d.code.focused = true;
-                tx.focus("device-code", false);
+            Mode::Add => self.issue_code(),
+            Mode::Join | Mode::Create => {
+                self.devices.field.focused = true;
+                tx.focus("sheet-field", false);
             }
-            Mode::Create => {
-                d.name.focused = true;
-                tx.focus("vault-name", false);
-            }
-            Mode::Join => self.join_vault(),
-            Mode::List | Mode::Vaults => {}
+            Mode::List => {}
         }
     }
 
-    /// Approves the device showing the typed code.
-    pub fn approve_device(&mut self) {
+    /// A new code for the sheet: the first, or the next once one expired.
+    fn issue_code(&mut self) {
         let d = &mut self.devices;
-        let code = d.code.text.trim().to_owned();
-        if d.busy || code.is_empty() {
+        d.seq += 1;
+        d.code = None;
+        d.qr = None;
+        d.adder.add(d.seq, None);
+    }
+
+    /// Closes the sheet.
+    pub fn close_devices_sheet(&mut self, tx: &mut Tx) {
+        tx.instant();
+        tx.blur();
+        self.devices.close();
+    }
+
+    /// Joins the vault of the device showing the typed code.
+    pub fn join_vault(&mut self) {
+        let d = &mut self.devices;
+        let code = d.field.text.trim().to_owned();
+        if d.busy || d.mode != Mode::Join || !code_ready(&code) {
             return;
         }
         d.busy = true;
         d.problem = None;
         d.seq += 1;
-        d.approver.approve(d.seq, code);
+        d.vaults.join(d.seq, None, code);
     }
 
     /// Creates a vault by the typed name.
     pub fn create_vault(&mut self) {
         let d = &mut self.devices;
-        let name = d.name.text.trim().to_owned();
-        if d.busy || name.is_empty() {
+        let name = d.field.text.trim().to_owned();
+        if d.busy || d.mode != Mode::Create || name.is_empty() {
             return;
         }
         d.busy = true;
@@ -220,33 +235,28 @@ impl App {
         d.vaults.create(d.seq, None, name);
     }
 
-    /// Shows this device's code and waits for a device in the vault.
-    fn join_vault(&mut self) {
-        let d = &mut self.devices;
-        d.busy = true;
-        d.seq += 1;
-        d.vaults.join(d.seq, None);
+    /// Takes the device that just joined out again.
+    fn remove_joined(&mut self, tx: &mut Tx) {
+        if let Some((device, _)) = self.devices.joined.take() {
+            self.daemon.send(Job::RemoveDevice { device: device.id });
+        }
+        self.close_devices_sheet(tx);
     }
 
-    /// Applies the approval's and the vault requests' progress.
+    pub(crate) fn on_device_removed(&mut self, result: Result<(), Failure>, tx: &mut Tx) {
+        match result {
+            Ok(()) => self.load_devices(),
+            Err(failure) if failure.locked() => self.on_locked(tx),
+            Err(failure) => self.devices.error = Some(sentence(&failure.message)),
+        }
+    }
+
+    /// Applies the add's and the vault requests' progress, and closes a
+    /// finished sheet once it has shown its news.
     pub(crate) fn poll_devices(&mut self, now: f64, tx: &mut Tx) -> bool {
         let mut changed = false;
-        for approved in self.devices.approver.drain() {
-            if approved.seq != self.devices.seq || self.devices.mode != Mode::Add {
-                continue;
-            }
-            changed = true;
-            self.devices.busy = false;
-            match approved.result {
-                Ok(device) => {
-                    let name = device_label(&device);
-                    self.devices.leave();
-                    self.devices.done = Some(format!("Added {name}"));
-                    self.load_devices();
-                }
-                Err(failure) if failure.locked() => self.on_locked(tx),
-                Err(failure) => self.devices.problem = Some(sentence(&failure.message)),
-            }
+        for progress in self.devices.adder.drain() {
+            changed |= self.on_add_progress(progress, now, tx);
         }
         let (progress, _) = self.devices.vaults.drain(now);
         for (seq, p) in progress {
@@ -256,39 +266,81 @@ impl App {
             changed = true;
             self.on_vault_progress(p, now, tx);
         }
+        let d = &mut self.devices;
+        let until = match (&d.joined, d.noted) {
+            (Some((_, at)), _) => Some(at + JOINED_FOR),
+            (None, Some(at)) => Some(at + NOTED_FOR),
+            _ => None,
+        };
+        if let Some(until) = until {
+            if now >= until {
+                d.close();
+                changed = true;
+            } else {
+                tx.wake_after(std::time::Duration::from_secs_f64(until - now));
+            }
+        } else if d.mode == Mode::Add && d.code.is_some() {
+            // The countdown's ring and head move a few times a second.
+            tx.wake_after(std::time::Duration::from_millis(250));
+        }
         if changed {
             tx.animated();
         }
         changed
     }
 
+    fn on_add_progress(&mut self, progress: worker::Progress, now: f64, tx: &mut Tx) -> bool {
+        let d = &mut self.devices;
+        match progress {
+            worker::Progress::Code {
+                seq,
+                code,
+                expires_unix,
+            } if seq == d.seq => {
+                d.code = Some((code, expires_unix));
+            }
+            worker::Progress::Qr { seq, uri } if seq == d.seq => {
+                d.qr = QrMatrix::encode(&uri).ok();
+            }
+            worker::Progress::Added { seq, result } if seq == d.seq && d.mode == Mode::Add => {
+                match result {
+                    Ok(device) => {
+                        d.code = None;
+                        d.qr = None;
+                        d.joined = Some((device, now));
+                        self.load_devices();
+                    }
+                    Err(failure) if failure.locked() => self.on_locked(tx),
+                    // A code that ran out is followed by the next, ring full again.
+                    Err(failure) if failure.message.contains("expired") => self.issue_code(),
+                    Err(failure) => d.problem = Some(sentence(&failure.message)),
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
     fn on_vault_progress(&mut self, progress: Progress, now: f64, tx: &mut Tx) {
         let d = &mut self.devices;
         match progress {
-            Progress::Code(code) if d.mode == Mode::Join => d.join_code = Some(code),
-            Progress::Paired { vault, .. } if d.mode == Mode::Join => {
-                d.join_code = None;
-                d.joining = Some(vault);
-            }
             Progress::Joined(result) if d.mode == Mode::Join => match result {
-                Ok(vault) => {
-                    d.leave();
-                    d.done = Some(format!("Joined {}", vault.name));
+                Ok(_) => {
+                    d.busy = false;
+                    d.noted = Some(now);
                     self.daemon.send(Job::Status);
                     self.refresh();
-                    self.load_devices();
+                    self.on_devices_changed();
                 }
                 Err(failure) if failure.locked() => self.on_locked(tx),
                 Err(failure) => {
                     d.busy = false;
-                    d.join_code = None;
-                    d.joining = None;
                     d.problem = Some(sentence(&failure.message));
                 }
             },
             Progress::Created(result) if d.mode == Mode::Create => match result {
                 Ok(created) => {
-                    d.leave();
+                    d.close();
                     self.save_created(created, now);
                 }
                 Err(failure) if failure.locked() => self.on_locked(tx),
@@ -301,101 +353,60 @@ impl App {
         }
     }
 
-    /// The keys while Devices shows, with no field holding them: ↑↓ move,
-    /// ↵ and Space act, Esc steps back, and typing goes to the mode's field
-    /// (or, on the list, to Items' search).
+    /// The page's keys: ↵ or Space adds a device, the rest as any page's.
     pub(crate) fn devices_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        let mode = self.devices.mode;
-        if let Some(by) = crate::keys::step(ev, mode != Mode::Add && mode != Mode::Create) {
-            let rows = self.devices.rows();
-            if rows > 0 {
-                tx.instant();
-                if self.nav.keyed {
-                    let at = self.devices.row as isize + by;
-                    self.devices.row = at.clamp(0, rows as isize - 1) as usize;
-                }
-                self.nav.keyed = true;
-            }
-            return true;
-        }
         let act = crate::keys::plain(ev)
             && (ev.key == Key::Enter || matches!(&ev.key, Key::Text(t) if t == " "));
-        match mode {
-            Mode::List | Mode::Vaults if act => {
-                self.nav.keyed = true;
-                self.devices_act(tx);
-                true
-            }
-            Mode::List => self.page_key(ev, tx),
-            _ if ev.key == Key::Escape && crate::keys::plain(ev) => {
-                tx.instant();
-                self.devices_back(tx);
-                true
-            }
-            Mode::Add | Mode::Create => self.device_field_key(ev, tx),
-            Mode::Vaults | Mode::Join => true,
+        if act {
+            self.devices_mode(Mode::Add, tx);
+            return true;
         }
+        if crate::keys::step(ev, true).is_some() {
+            return true;
+        }
+        self.page_key(ev, tx)
     }
 
-    /// Keys in the code or name field: ↵ submits, Esc steps back, and
-    /// typing with the field unfocused puts it there.
-    pub(crate) fn device_field_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    /// The keys while a sheet is open, before anything behind it: Esc
+    /// closes it, ↵ submits Join and Create, and typing goes to their field.
+    /// `None` when no sheet is open.
+    pub(crate) fn devices_sheet_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> Option<bool> {
+        let mode = self.devices.mode;
+        if mode == Mode::List {
+            return None;
+        }
         let plain = crate::keys::plain(ev);
         match &ev.key {
-            Key::Enter if plain => {
-                match self.devices.mode {
-                    Mode::Add => self.approve_device(),
-                    Mode::Create => self.create_vault(),
-                    _ => {}
-                }
-                true
-            }
-            Key::Escape if plain => {
-                tx.instant();
-                self.devices_back(tx);
-                true
-            }
-            Key::Text(t) if !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt => {
-                let (field, key) = match self.devices.mode {
-                    Mode::Add => (&mut self.devices.code, "device-code"),
-                    Mode::Create => (&mut self.devices.name, "vault-name"),
-                    _ => return false,
-                };
-                if field.focused {
-                    return false;
-                }
+            Key::Escape if plain => self.close_devices_sheet(tx),
+            Key::Enter if plain && mode == Mode::Join => self.join_vault(),
+            Key::Enter if plain && mode == Mode::Create => self.create_vault(),
+            // Locking still locks, and closing still closes.
+            _ if crate::keys::chord(ev, 'l') || crate::keys::chord(ev, 'w') => return None,
+            Key::Text(t)
+                if matches!(mode, Mode::Join | Mode::Create)
+                    && !self.devices.field.focused
+                    && !ev.mods.cmd
+                    && !ev.mods.ctrl
+                    && !ev.mods.alt =>
+            {
+                let field = &mut self.devices.field;
                 field.focused = true;
                 field.set_caret(field.text.len());
                 field.insert(t);
-                tx.focus(key, false);
-                true
+                tx.focus("sheet-field", false);
             }
-            _ => false,
+            _ => {}
         }
+        Some(true)
     }
+}
 
-    /// The row the keys are on, acted on.
-    fn devices_act(&mut self, tx: &mut Tx) {
-        let next = match (self.devices.mode, self.devices.row) {
-            (Mode::List, 0) => Mode::Add,
-            (Mode::List, _) => Mode::Vaults,
-            (Mode::Vaults, 0) => Mode::Join,
-            (Mode::Vaults, _) => Mode::Create,
-            _ => return,
-        };
-        self.devices_mode(next, tx);
-    }
-
-    /// Esc: a flow steps back to where it came from, the list to Items.
-    fn devices_back(&mut self, tx: &mut Tx) {
-        let back = match self.devices.mode {
-            Mode::List => return self.open_section(crate::model::Section::Items),
-            Mode::Join | Mode::Create => Mode::Vaults,
-            Mode::Add | Mode::Vaults => Mode::List,
-        };
-        tx.blur();
-        self.devices_mode(back, tx);
-    }
+/// Whether `code` has a code's four words.
+pub(super) fn code_ready(code: &str) -> bool {
+    code.split(|c: char| c == '-' || c.is_whitespace())
+        .filter(|w| !w.is_empty())
+        .count()
+        == crate::onboarding::CODE_WORDS
 }
 
 pub(crate) async fn list(paths: &Paths, seq: u64) -> Done {
@@ -407,32 +418,74 @@ pub(crate) async fn list(paths: &Paths, seq: u64) -> Done {
     Done::Devices { seq, result }
 }
 
+pub(crate) async fn remove(paths: &Paths, device: String) -> Done {
+    let command = Command::DeviceRemove {
+        vault: None,
+        device,
+    };
+    let result = crate::daemon::call(paths, command, |r| match r {
+        Reply::Device { .. } => Some(()),
+        _ => None,
+    })
+    .await;
+    Done::DeviceRemoved { result }
+}
+
 /// A device's name, else the start of its id.
-fn device_label(device: &DeviceInfo) -> String {
+pub(super) fn device_label(device: &DeviceInfo) -> String {
     device
         .name
         .clone()
         .unwrap_or_else(|| device.id.chars().take(8).collect())
 }
 
-/// Where a device is: this one, online, or when it was last seen.
-fn presence(device: &DeviceInfo, now: u64) -> String {
-    if device.this {
-        return "This device".into();
+/// What kind of device the name suggests: a phone, a browser, or a computer.
+pub(super) fn device_glyph(device: &DeviceInfo) -> &'static Icon {
+    let name = device_label(device).to_lowercase();
+    let phone = ["iphone", "ipad", "android", "phone", "pixel", "galaxy"];
+    let browser = [
+        "chrome", "brave", "arc", "edge", "chromium", "helium", "browser",
+    ];
+    if phone.iter().any(|p| name.contains(p)) {
+        &PHONE
+    } else if browser.iter().any(|b| name.contains(b)) {
+        &DEVICE_BROWSER
+    } else if name.contains("mini") || name.contains("studio") || name.contains("desktop") {
+        &DESKTOP
+    } else {
+        &LAPTOP
     }
-    if device.connected {
-        return "Online".into();
+}
+
+/// How long since a device was seen: "3h", "37d"; nothing for one online.
+fn seen(device: &DeviceInfo, now: u64) -> Option<String> {
+    if device.this || device.connected {
+        return None;
     }
-    match device.last_seen {
-        None => "Never seen".into(),
-        Some(seen) => match now.saturating_sub(seen) {
-            0..60 => "Seen just now".into(),
-            age @ 60..3600 => format!("Seen {}m ago", age / 60),
-            age @ 3600..86400 => format!("Seen {}h ago", age / 3600),
-            86400..172800 => "Seen yesterday".into(),
-            age => format!("Seen {}d ago", age / 86400),
-        },
-    }
+    let Some(seen) = device.last_seen else {
+        return Some("never".into());
+    };
+    Some(match now.saturating_sub(seen) {
+        0..60 => "now".into(),
+        age @ 60..3600 => format!("{}m", age / 60),
+        age @ 3600..86400 => format!("{}h", age / 3600),
+        age => format!("{}d", age / 86400),
+    })
+}
+
+/// An opaque sRGB grey, `v` of 255.
+pub(super) fn gray(v: u8) -> Color {
+    srgb(&format!("#{v:02x}{v:02x}{v:02x}"))
+}
+
+/// An sRGB `#rrggbb`, as Rune's linear colour.
+pub(super) fn srgb(hex: &str) -> Color {
+    rune::color::hex(hex).unwrap_or(Color::WHITE)
+}
+
+/// The online dot's and the joined badge's green.
+pub(super) fn green() -> Color {
+    srgb("#30d158")
 }
 
 /// The daemon's message, as a sentence.
@@ -440,19 +493,58 @@ fn sentence(message: &str) -> String {
     crate::onboarding::sentence(message)
 }
 
-/// A row's padding either side.
-const ROW_PX: f32 = 14.0;
-
-/// The page.
+/// The page: its title and Add device, then the devices.
 pub fn page(s: &App, k: &Kit) -> El {
     let d = &s.devices;
-    let body = match d.mode {
-        Mode::List => list_view(s, k),
-        Mode::Add => field_view(s, k, Mode::Add),
-        Mode::Create => field_view(s, k, Mode::Create),
-        Mode::Vaults => vaults_view(s, k),
-        Mode::Join => join_view(s, k),
-    };
+    let now = crate::activity::now();
+    let add = Button::new("Add device")
+        .variant(ButtonVariant::Neutral)
+        .control_size(ControlSize::Small)
+        .icon(&PLUS)
+        .on_press_tx(|s: &mut App, tx| s.devices_mode(Mode::Add, tx))
+        .build(k)
+        .key("add-device")
+        .focusable(false);
+    let head = row()
+        .key("head")
+        .w_full()
+        .h(28.0)
+        .pl(4.0)
+        .center_y()
+        .child(
+            text("Devices")
+                .key("title")
+                .font(TextStyle::new(15.0, 600.0).lh(20.0))
+                .color(k.c.text_strong)
+                .grow(1.0),
+        )
+        .child(add);
+    let mut rows = col()
+        .key("devices-list")
+        .w_full()
+        .padding(4.0)
+        .radius(11.0)
+        .continuous_corners()
+        .fill(if k.dark { k.c.layer_01 } else { k.c.layer_02 });
+    for (at, device) in d.list.iter().enumerate() {
+        rows = rows.child(device_row(k, device, at > 0, now));
+    }
+    let body = col()
+        .key("devices-col")
+        .w_full()
+        .max_w(PAGE_W)
+        .gap(14.0)
+        .child(head)
+        .children(d.error.clone().map(|e| {
+            text(e)
+                .key("devices-error")
+                .font(k.ty.text_small)
+                .color(k.c.danger.fg)
+                .wrap()
+                .w_full()
+                .px(4.0)
+        }))
+        .children((!d.list.is_empty()).then_some(rows));
     col().key("devices").w_full().h_full().min_h(0.0).child(
         scroll_col("devices-scroll")
             .w_full()
@@ -464,323 +556,117 @@ pub fn page(s: &App, k: &Kit) -> El {
                     .key("devices-page")
                     .w_full()
                     .items_center()
-                    .px(40.0 - ROW_PX)
+                    .px(40.0)
                     .pt(22.0)
                     .pb(32.0)
-                    .child(
-                        col()
-                            .key("devices-col")
-                            .w_full()
-                            .max_w(PAGE_W)
-                            .gap(18.0)
-                            .child(body),
-                    ),
+                    .child(body),
             ),
     )
 }
 
-/// A muted line on the page's text edge.
-fn quiet(k: &Kit, key: &str, words: String, ink: Color) -> El {
-    text(words)
-        .key(key.to_owned())
-        .font(k.ty.text_small)
-        .color(ink)
-        .wrap()
-        .w_full()
-        .px(ROW_PX)
-}
-
-/// The tint under the row the keys are on.
-fn tint(k: &Kit) -> Color {
-    if k.dark {
-        k.light(0.05)
+/// A device's tile: its kind's glyph, with a dot while it's online.
+fn tile(k: &Kit, glyph: &'static Icon, online: bool, ring: Color, size: f32) -> El {
+    let ink = if online {
+        k.c.icon_base
     } else {
-        k.dark_a(0.04)
-    }
-}
-
-/// A row that acts when pressed: lit while the keys are on it.
-fn action_row(k: &Kit, key: &str, label: &str, lit: bool, mode: Mode) -> El {
-    let plus = (mode == Mode::Add).then(|| {
-        rune::icon(&crate::view::theme::PLUS, 16.0)
-            .key("icon")
-            .color(k.c.icon_muted)
-    });
-    row()
-        .key(key.to_owned())
-        .role("button")
-        .label(label.to_owned())
-        .w_full()
-        .h(44.0)
-        .px(ROW_PX)
-        .gap(8.0)
-        .center_y()
-        .fill(if lit { tint(k) } else { Color::TRANSPARENT })
-        .hover(tint(k))
-        .on_press_tx(move |s: &mut App, tx| {
-            tx.instant();
-            s.nav.keyed = false;
-            s.devices_mode(mode, tx);
-        })
-        .children(plus)
-        .child(
-            text(label.to_owned())
-                .key("label")
-                .font(k.ty.ui_medium)
-                .color(k.c.text_strong),
-        )
-}
-
-fn list_view(s: &App, k: &Kit) -> El {
-    let d = &s.devices;
-    let now = crate::activity::now();
-    let lit = |at: usize| s.nav.keyed && d.row == at;
-    let devices = d.list.iter().map(|device| {
-        row()
-            .key(format!("device-{}", device.id))
-            .role("group")
-            .label(device_label(device))
-            .w_full()
-            .h(44.0)
-            .px(ROW_PX)
-            .gap(12.0)
-            .center_y()
-            .child(
-                text(device_label(device))
-                    .key("name")
-                    .font(k.ty.ui_medium)
-                    .color(k.c.text_strong)
-                    .grow(1.0)
-                    .shrink()
-                    .min_w(0.0)
-                    .truncate(),
-            )
-            .child(
-                text(presence(device, now))
-                    .key("presence")
-                    .font(k.ty.text_small)
-                    .color(if device.connected || device.this {
-                        k.c.text_muted
-                    } else {
-                        k.c.text_faint
-                    }),
-            )
-    });
-    let mut rows: Vec<El> = devices.collect();
-    rows.push(action_row(k, "add-device", "Add device", lit(0), Mode::Add));
-    col()
-        .key("devices-list")
-        .w_full()
-        .gap(10.0)
-        .children(
-            d.error
-                .clone()
-                .map(|e| quiet(k, "devices-error", e, k.c.danger.fg)),
-        )
-        .children(
-            d.done
-                .clone()
-                .map(|done| quiet(k, "devices-done", done, k.c.text_muted)),
-        )
-        .child(group(k, "", rows))
-        .child(
-            row()
-                .key("vaults-link")
-                .role("button")
-                .label("Vaults")
-                .h(28.0)
-                .px(ROW_PX)
-                .radius(6.0)
-                .center_y()
-                .fill(if lit(1) { tint(k) } else { Color::TRANSPARENT })
-                .hover(tint(k))
-                .on_press_tx(|s: &mut App, tx| {
-                    tx.instant();
-                    s.nav.keyed = false;
-                    s.devices_mode(Mode::Vaults, tx);
-                })
-                .child(
-                    text("Vaults…")
-                        .key("label")
-                        .font(k.ty.text_small)
-                        .color(k.c.text_muted),
-                ),
-        )
-}
-
-fn vaults_view(s: &App, k: &Kit) -> El {
-    let lit = |at: usize| s.nav.keyed && s.devices.row == at;
-    col()
-        .key("vaults")
-        .w_full()
-        .gap(10.0)
-        .child(group(
-            k,
-            "",
-            vec![
-                action_row(k, "join-vault", "Join a vault", lit(0), Mode::Join),
-                action_row(k, "create-vault", "Create a vault", lit(1), Mode::Create),
-            ],
-        ))
-        .child(buttons(k, None))
-}
-
-/// Cancel, and the flow's own button.
-fn buttons(k: &Kit, primary: Option<El>) -> El {
-    row()
-        .key("buttons")
-        .w_full()
-        .px(ROW_PX)
-        .gap(8.0)
-        .child(el().grow(1.0))
-        .child(
-            Button::new("Cancel")
-                .variant(ButtonVariant::Ghost)
-                .control_size(ControlSize::Regular)
-                .on_press_tx(|s: &mut App, tx| {
-                    tx.instant();
-                    s.devices_back(tx);
-                })
-                .build(k)
-                .key("cancel")
-                .focusable(false),
-        )
-        .children(primary)
-}
-
-/// Add's code or Create's name, with its button.
-fn field_view(s: &App, k: &Kit, mode: Mode) -> El {
-    let d = &s.devices;
-    let (field, key, placeholder, label, busy_label) = match mode {
-        Mode::Add => (
-            &d.code,
-            "device-code",
-            "Code from the new device",
-            "Approve",
-            "Approving…",
-        ),
-        _ => (&d.name, "vault-name", "Vault name", "Create", "Creating…"),
+        k.c.icon_faint
     };
-    let input = TextInput::new(field)
-        .placeholder(placeholder)
-        .width(None)
-        .height(36.0)
-        .disabled(d.busy);
-    let input = if mode == Mode::Add {
-        input.on_edit(|s: &mut App| &mut s.devices.code)
-    } else {
-        input.on_edit(|s: &mut App| &mut s.devices.name)
-    }
-    .on_key(|s: &mut App, ev, tx| s.device_field_key(ev, tx))
-    .build(k)
-    .key(key)
-    .label(placeholder);
-    let primary = Button::new(if d.busy { busy_label } else { label })
-        .variant(ButtonVariant::Neutral)
-        .control_size(ControlSize::Regular)
-        .disabled(d.busy || field.text.trim().is_empty())
-        .on_press(move |s: &mut App| match mode {
-            Mode::Add => s.approve_device(),
-            _ => s.create_vault(),
+    let badge = online.then(|| {
+        el().key("online")
+            .size(11.0, 11.0)
+            .radius(5.5)
+            .fill(green())
+            .border(2.5, ring)
+            .pin(None, Some(-3.0), Some(-3.0), None)
+    });
+    el().key("tile")
+        .size(size, size)
+        .radius(8.0)
+        .continuous_corners()
+        .fill(if k.dark {
+            k.light(0.07)
+        } else {
+            k.dark_a(0.05)
         })
-        .build(k)
-        .key("submit")
-        .focusable(false);
-    col()
-        .key(if mode == Mode::Add { "add" } else { "create" })
+        .center()
+        .child(icon(glyph, 19.0).key("glyph").color(ink))
+        .children(badge)
+}
+
+fn device_row(k: &Kit, device: &DeviceInfo, rule: bool, now: u64) -> El {
+    let online = device.this || device.connected;
+    let group = if k.dark { k.c.layer_01 } else { k.c.layer_02 };
+    let tag = device.this.then(|| {
+        text("This device")
+            .key("tag")
+            .font(TextStyle::new(11.0, 500.0).lh(14.0))
+            .color(k.c.text_muted)
+            .px(6.0)
+            .py(2.0)
+            .radius(5.0)
+            .fill(if k.dark {
+                k.light(0.065)
+            } else {
+                k.dark_a(0.05)
+            })
+    });
+    let r = row()
+        .key(format!("device-{}", device.id))
+        .role("group")
+        .label(device_label(device))
         .w_full()
+        .h(52.0)
+        .pl(10.0)
+        .pr(14.0)
         .gap(12.0)
-        .child(col().key("field").w_full().px(ROW_PX).child(input))
-        .children(
-            d.problem
-                .clone()
-                .map(|p| quiet(k, "problem", p, k.c.danger.fg)),
-        )
-        .child(buttons(k, Some(primary)))
-        .children((mode == Mode::Add && s.can_pair_iphone()).then(|| {
-            row()
-                .key("qr-link")
-                .role("button")
-                .label("Show a QR code instead")
-                .h(28.0)
-                .px(ROW_PX)
-                .radius(6.0)
-                .center_y()
-                .hover(tint(k))
-                .on_press_tx(|s: &mut App, tx| s.open_pair_iphone(tx))
-                .child(
-                    text("Show a QR code instead")
-                        .key("label")
-                        .font(k.ty.text_small)
-                        .color(k.c.text_muted),
-                )
-        }))
-}
-
-/// This device's code, big, until a device in the vault approves it.
-fn join_view(s: &App, k: &Kit) -> El {
-    let d = &s.devices;
-    let status = match (&d.join_code, &d.joining, &d.problem) {
-        (_, _, Some(problem)) => quiet(k, "problem", problem.clone(), k.c.danger.fg),
-        (_, Some(vault), _) => waiting(k, format!("Joining {vault}")),
-        (Some(_), _, _) => waiting(k, "Waiting for approval".into()),
-        _ => waiting(k, "Making a code".into()),
-    };
-    col()
-        .key("join")
-        .w_full()
-        .gap(14.0)
-        .children(d.join_code.as_ref().map(|code| {
-            col()
-                .key("code-col")
-                .w_full()
-                .px(ROW_PX)
-                .gap(6.0)
-                .child(
-                    text(code.replace('-', " "))
-                        .key("code")
-                        .role("status")
-                        .font(TextStyle::new(26.0, 500.0).lh(34.0))
-                        .color(k.c.text_strong)
-                        .wrap()
-                        .w_full(),
-                )
-                .child(
-                    text("On a device in the vault, enter it under Devices, Add device.")
-                        .key("how")
-                        .font(FACT.lh(16.0))
-                        .color(k.c.text_muted)
-                        .wrap()
-                        .w_full(),
-                )
-        }))
-        .child(status)
-        .child(buttons(k, None))
-}
-
-fn waiting(k: &Kit, words: String) -> El {
-    row()
-        .key("waiting")
-        .px(ROW_PX)
-        .gap(10.0)
         .center_y()
-        .child(crate::onboarding::ceremony::waiting(k))
+        .child(tile(k, device_glyph(device), online, group, 32.0))
         .child(
-            text(words)
-                .key("waiting-words")
-                .font(k.ty.text_small)
-                .color(k.c.text_muted),
+            text(device_label(device))
+                .key("name")
+                .font(k.ty.ui_medium)
+                .color(if online {
+                    k.c.text_strong
+                } else {
+                    k.c.text_muted
+                })
+                .shrink()
+                .min_w(0.0)
+                .truncate(),
         )
+        .children(tag)
+        .child(el().key("gap").grow(1.0))
+        .children(seen(device, now).map(|seen| {
+            text(seen)
+                .key("seen")
+                .font(crate::view::tnum(k.ty.small))
+                .color(k.c.text_faint)
+        }));
+    if !rule {
+        return r;
+    }
+    col()
+        .key(format!("device-row-{}", device.id))
+        .w_full()
+        .child(
+            row()
+                .key("rule")
+                .w_full()
+                .pl(54.0)
+                .pr(14.0)
+                .child(el().h(1.0).grow(1.0).fill(crate::view::theme::card_rule(k))),
+        )
+        .child(r)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn device(this: bool, connected: bool, last_seen: Option<u64>) -> DeviceInfo {
+    fn device(name: &str, this: bool, connected: bool, last_seen: Option<u64>) -> DeviceInfo {
         DeviceInfo {
             id: "abcdef0123".into(),
-            name: None,
+            name: Some(name.into()),
             this,
             connected,
             last_seen,
@@ -788,18 +674,39 @@ mod tests {
     }
 
     #[test]
-    fn presence_says_where_a_device_is() {
-        assert_eq!(presence(&device(true, true, None), 0), "This device");
-        assert_eq!(presence(&device(false, true, None), 0), "Online");
-        assert_eq!(presence(&device(false, false, None), 0), "Never seen");
+    fn seen_says_how_long_since_and_nothing_for_one_online() {
+        assert_eq!(seen(&device("a", true, false, None), 0), None);
+        assert_eq!(seen(&device("a", false, true, None), 0), None);
         assert_eq!(
-            presence(&device(false, false, Some(1_000)), 1_000 + 3 * 3600),
-            "Seen 3h ago"
+            seen(&device("a", false, false, None), 0).as_deref(),
+            Some("never")
         );
         assert_eq!(
-            presence(&device(false, false, Some(1_000)), 1_000 + 30 * 3600),
-            "Seen yesterday"
+            seen(&device("a", false, false, Some(1_000)), 1_000 + 37 * 86400).as_deref(),
+            Some("37d")
         );
-        assert_eq!(device_label(&device(false, false, None)), "abcdef01");
+    }
+
+    #[test]
+    fn a_name_suggests_the_kind_of_device() {
+        assert_eq!(
+            device_glyph(&device("Dax’s iPhone", false, false, None)).name,
+            "device-phone"
+        );
+        assert_eq!(
+            device_glyph(&device("Chrome", false, false, None)).name,
+            "device-browser"
+        );
+        assert_eq!(
+            device_glyph(&device("apollo", false, false, None)).name,
+            "device-laptop"
+        );
+    }
+
+    #[test]
+    fn a_code_is_ready_at_four_words() {
+        assert!(code_ready("violin garden tiger lamp"));
+        assert!(code_ready("violin-garden-tiger-lamp"));
+        assert!(!code_ready("violin garden tiger"));
     }
 }

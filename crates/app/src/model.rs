@@ -63,7 +63,6 @@ pub struct App {
     pub status: Option<Status>,
     pub passphrase: TextEdit,
     pub onboarding: Onboarding,
-    pub pair_iphone: crate::pair::PairIphone,
     pub unlocking: bool,
     pub unlock_error: Option<String>,
     /// Whether the main window currently has focus.
@@ -152,7 +151,6 @@ impl App {
             status: None,
             passphrase: TextEdit::new("").secure(),
             onboarding: Onboarding::new(Worker::offline()),
-            pair_iphone: crate::pair::PairIphone::default(),
             unlocking: false,
             unlock_error: None,
             window_focused: false,
@@ -210,7 +208,6 @@ impl App {
             changed = true;
         }
         changed |= self.poll_onboarding(now, tx);
-        changed |= self.poll_pair_iphone(now, tx);
         changed |= self.poll_devices(now, tx);
         changed |= self.tick_copy(now, tx);
         self.tick_code(now, tx);
@@ -316,6 +313,7 @@ impl App {
             },
             Done::Activity { seq, result } => self.on_activity(seq, result, tx),
             Done::Devices { seq, result } => self.on_devices(seq, result, tx),
+            Done::DeviceRemoved { result } => self.on_device_removed(result, tx),
             Done::Recent { generation, result } => {
                 if generation == self.generation && self.accepts_vault_replies() {
                     self.on_recent(result, tx);
@@ -653,7 +651,7 @@ impl App {
     /// and typed, and hang up a join.
     pub fn close(&mut self, tx: &mut Tx) {
         self.cancel_pending_ask();
-        self.pair_iphone.stop();
+        self.devices.stop();
         self.forget_vault(tx);
         self.passphrase.clear();
         self.forget_onboarding();
@@ -689,7 +687,6 @@ impl App {
         self.notice = None;
         self.forget_import();
         self.forget_edit();
-        self.pair_iphone.cancel();
         self.set_pane(VaultPane::Item);
         self.activity.forget();
         self.trash.forget();

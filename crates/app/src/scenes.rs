@@ -122,29 +122,34 @@ pub(crate) const SCENES: &[Scene] = &[
     }),
     ("recovery", recovery),
     ("join", |s| form(s, Flow::Join)),
+    // The join form's last field, the other device's code, typed.
     ("code", |s| {
-        welcome(s);
-        s.onboarding.device_ready = true;
-        s.onboarding.step = Step::Code;
-        s.onboarding.code = Some(zeroize::Zeroizing::new(fixture_pairing_code()));
+        form(s, Flow::Join);
+        s.onboarding
+            .code
+            .replace_text(fixture_pairing_code().replace('-', " "));
+        s.onboarding.passphrase.focused = false;
+        s.onboarding.code.focused = true;
     }),
-    // The other device paired: the code is gone and the vault is on its way.
+    // The other device admitted this one: the vault is on its way.
     ("pairing", |s| {
         welcome(s);
         s.onboarding.device_ready = true;
-        s.onboarding.step = Step::Code;
-        s.onboarding.code = None;
+        s.onboarding.step = Step::Working(Flow::Join);
+        s.onboarding.plan = vec![Stage::Joining];
+        s.onboarding.stage = Some(Stage::Joining);
         s.onboarding.pairing = Some(Pairing {
             vault: "personal".into(),
             inviter: "studio".into(),
         });
     }),
-    // The other device paired at 0.4 s; the vault arrives at 0.6 s.
+    // The other device admits this one at 0.4 s; the vault arrives at 0.6 s.
     ("joining", |s| {
         welcome(s);
         s.onboarding.device_ready = true;
-        s.onboarding.step = Step::Code;
-        s.onboarding.code = Some(zeroize::Zeroizing::new(fixture_pairing_code()));
+        s.onboarding.step = Step::Working(Flow::Join);
+        s.onboarding.plan = vec![Stage::Joining];
+        s.onboarding.stage = Some(Stage::Joining);
         s.onboarding.worker = Worker::scripted(vec![
             (
                 0.4,
@@ -159,9 +164,9 @@ pub(crate) const SCENES: &[Scene] = &[
     ("join-wrong-code", |s| {
         join_notice(
             s,
-            Severity::Caution,
-            "Someone tried a wrong code",
-            "Nothing was shared, and that code no longer works. Make a new one. If you didn’t try one yourself, someone may be trying to get in.",
+            Severity::Neutral,
+            "No device is showing that code",
+            "Check it, or make a new one with Add device on the other device.",
         );
     }),
     ("join-cancelled", |s| {
@@ -485,46 +490,6 @@ pub(crate) const SCENES: &[Scene] = &[
     }),
     // Settings on a Mac with Touch ID enabled.
     ("settings-touch-id", settings_touch_id),
-    ("pair-iphone-choose", |s| {
-        vault(s);
-        s.open_devices();
-        s.open_pair_iphone(&mut Tx::default());
-    }),
-    ("pair-iphone-qr", |s| {
-        vault(s);
-        s.open_devices();
-        if let Ok(qr) = crate::view::qr::QrMatrix::encode("dbjoin1:synthetic-scene-invite") {
-            s.pair_iphone.step = Some(crate::pair::Step::Qr {
-                qr,
-                fingerprint: "a1b2c3d4".into(),
-                transport_label: "Local Wi-Fi".into(),
-                listen_hint: "Same Wi-Fi · 192.168.1.42:51234".into(),
-                vaults: vec!["personal".into(), "work".into()],
-                left: 298,
-                until: None,
-            });
-        }
-    }),
-    ("pair-iphone-confirm", |s| {
-        vault(s);
-        s.open_devices();
-        s.pair_iphone.step = Some(crate::pair::Step::Confirm {
-            device_id: "0123456789abcdef0123456789abcdef".into(),
-            device_name: "Sam's iPhone".into(),
-            fingerprint: "a1b2c3d4".into(),
-            vaults: vec!["personal".into(), "work".into()],
-            approving: false,
-            decide: None,
-        });
-    }),
-    ("pair-iphone-done", |s| {
-        vault(s);
-        s.open_devices();
-        s.pair_iphone.step = Some(crate::pair::Step::Done {
-            device_name: "Sam's iPhone".into(),
-            vaults: vec!["personal".into(), "work".into()],
-        });
-    }),
     // The card, selected.
     ("card", |s| {
         vault(s);
@@ -583,31 +548,32 @@ pub(crate) const SCENES: &[Scene] = &[
     }),
     // Devices, beside the rail: this one, one online and one away.
     ("devices", devices),
-    // Add device, a code half typed.
-    ("devices-add", |s| {
-        devices(s);
-        s.devices_mode(crate::devices::Mode::Add, &mut Tx::default());
-        s.devices.code.replace_text("violin garden tiger");
+    // Add device: its code and QR code, two thirds of the code's life left.
+    ("devices-add", devices_add),
+    // Add device, the new device in: who joined, and a quiet Remove.
+    ("devices-joined", |s| {
+        devices_add(s);
+        s.devices.code = None;
+        s.devices.qr = None;
+        let romulus = deadbolt_proto::daemon::DeviceInfo {
+            id: "9b1c".repeat(16),
+            name: Some("romulus".into()),
+            this: false,
+            connected: true,
+            last_seen: None,
+        };
+        s.devices.joined = Some((romulus, s.clock));
     }),
-    // Vaults…: join one or create one, the keys on Join.
-    ("devices-vaults", |s| {
-        devices(s);
-        s.devices_mode(crate::devices::Mode::Vaults, &mut Tx::default());
-        s.nav.keyed = true;
-    }),
-    // Joining: this device's code, waiting on a device in the vault.
+    // Join a vault, from the vault switcher: the code field.
     ("devices-join", |s| {
         devices(s);
         s.devices_mode(crate::devices::Mode::Join, &mut Tx::default());
-        s.devices.join_code = Some(zeroize::Zeroizing::new(
-            "violin-garden-tiger-lamp-zoo".into(),
-        ));
     }),
-    // Create a vault: its name typed.
+    // New vault, from the vault switcher: its name typed.
     ("devices-create", |s| {
         devices(s);
         s.devices_mode(crate::devices::Mode::Create, &mut Tx::default());
-        s.devices.name.replace_text("Work");
+        s.devices.field.replace_text("Work");
     }),
     // Activity, beside the rail.
     ("activity", |s| {
@@ -618,7 +584,22 @@ pub(crate) const SCENES: &[Scene] = &[
     }),
 ];
 
-/// Devices with the default vault's three devices listed.
+/// Devices with Add device's sheet up: a code with 234 of its 300 seconds left.
+fn devices_add(s: &mut App) {
+    devices(s);
+    s.devices.mode = crate::devices::Mode::Add;
+    let expires = crate::activity::now() + 234;
+    s.devices.code = Some((
+        zeroize::Zeroizing::new("violin-garden-tiger-lamp".into()),
+        expires,
+    ));
+    s.devices.qr = crate::view::qr::QrMatrix::encode(
+        "dbjoin1:AQAB3f7c9a2e5d1b4c8a0f6e2d9b7a5c3e1f0d8b6a4c2e0f9d7b5a3c1e9f7d5b3a",
+    )
+    .ok();
+}
+
+/// Devices with the default vault's devices listed.
 fn devices(s: &mut App) {
     use deadbolt_proto::daemon::DeviceInfo;
     vault(s);
@@ -632,9 +613,10 @@ fn devices(s: &mut App) {
         last_seen: ago.map(|ago| now - ago),
     };
     s.devices.list = vec![
-        device("a1b2", "studio", true, true, None),
-        device("c3d4", "laptop", false, true, Some(60)),
-        device("e5f6", "old-mini", false, false, Some(3 * 86400)),
+        device("a1b2", "apollo", true, true, None),
+        device("c3d4", "Chrome", false, true, Some(60)),
+        device("e5f6", "serenity", false, false, Some(37 * 86400)),
+        device("f7a8", "Dax’s iPhone", false, false, Some(2 * 86400)),
     ];
     s.devices.loaded = true;
 }

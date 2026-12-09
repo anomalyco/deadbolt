@@ -1,18 +1,14 @@
 //! Running first-run ceremonies: honest stage progress, the deadbolt throw
-//! moment when a vault is ready, and the pairing code.
+//! moment when a vault is ready.
 
-use rune::{
-    Color, Curve, Cycle, Easing, El, Shadow, Spring, TextStyle, Transition, col, el, icon, row,
-    text,
-};
+use rune::{Color, Curve, Cycle, Easing, El, Shadow, Spring, Transition, col, el, icon, row, text};
 use rune_kit::Kit;
 
 use super::view::{PANEL_W, bar, muted, page, title};
 use super::worker::Stage;
-use super::{Flow, Pairing, Step};
+use super::{Flow, Step};
 use crate::model::App;
-use crate::view::banner;
-use crate::view::{Paged, copy_button};
+use crate::view::Paged;
 
 /// The bolt's throw: the one sanctioned flourish (the "playful" spring, .3 / .3).
 const THROW: Spring = Spring::new(0.3, 0.3);
@@ -67,8 +63,8 @@ pub(super) fn progress(s: &App, k: &Kit, dark: bool, flow: Flow) -> Paged {
                 format!("Receiving it from {}.", p.inviter),
             ),
             None => (
-                "Getting ready to pair".to_owned(),
-                "Then you'll see a code to type on your other device.".to_owned(),
+                "Joining".to_owned(),
+                "Finding the device showing the code.".to_owned(),
             ),
         },
     };
@@ -133,10 +129,7 @@ fn step_row(k: &Kit, stage: Stage, mark: Mark, vault: &str) -> El {
             Some("Argon2 makes it slow to guess, so this takes a moment."),
         ),
         Stage::CreatingVault => (format!("Creating {vault}"), None),
-        Stage::MakingCode => (
-            "Making a pairing code".to_owned(),
-            Some("So your other device can find this one with it."),
-        ),
+        Stage::Joining => ("Getting the vault".to_owned(), None),
     };
     let glyph = match mark {
         Mark::Done => row()
@@ -193,28 +186,6 @@ fn step_row(k: &Kit, stage: Stage, mark: Mark, vault: &str) -> El {
         .items_start()
         .child(glyph.mt(1.0))
         .child(words)
-}
-
-/// Three dots breathing in turn: waiting on someone else.
-pub(crate) fn waiting(k: &Kit) -> El {
-    const STOPS: &[(f32, f32)] = &[(0.0, 0.25), (0.3, 1.0), (0.6, 0.25), (1.0, 0.25)];
-    row()
-        .key("dots")
-        .gap(4.0)
-        .center_y()
-        .children((0..3).map(|i| {
-            el().key(format!("dot{i}"))
-                .size(5.0, 5.0)
-                .radius(2.5)
-                .fill(k.c.text_muted)
-                .cycle(Cycle {
-                    period: 1.2,
-                    phase: i as f32 * 0.15,
-                    stops: STOPS,
-                    still: 0.6,
-                    fps: 30.0,
-                })
-        }))
 }
 
 /// Geometry of the bolt mark, in points.
@@ -327,139 +298,4 @@ fn bolt(k: &Kit, dark: bool, done: bool, phase: usize) -> El {
                 .box_shadow(ring)
                 .motion(spring),
         )
-}
-
-pub(super) fn code(s: &App, k: &Kit) -> Paged {
-    let o = &s.onboarding;
-    let Some(code) = &o.code else {
-        // The other device paired: the code is wiped, and the vault is on
-        // its way. Until it lands the step still says Code, so say what's
-        // happening rather than leaving the window blank.
-        return match &o.pairing {
-            Some(pairing) => pairing_in_progress(k, pairing),
-            None => no_code(k),
-        };
-    };
-    let copied = o.copied.is_some();
-    let mut panel = col()
-        .key("panel")
-        .w(PANEL_W)
-        .gap(14.0)
-        .items_start()
-        .child(title(k, "title", "Approve from your other device"))
-        .child(
-            // Spaces, so it wraps between words; the command keeps the hyphens.
-            text(code.replace('-', " "))
-                .key("code")
-                .role("status")
-                .font(TextStyle::new(30.0, 500.0).lh(38.0))
-                .color(k.c.text_strong)
-                .wrap()
-                .w_full()
-                .mt(2.0)
-                .mb(2.0),
-        )
-        .child(muted(
-            k,
-            "how",
-            "On a device with your vault, enter it under Devices, Add device.",
-        ))
-        .child(
-            copy_button(
-                k,
-                copied,
-                if copied { "Copied" } else { "Copy code" },
-                |s: &mut App, tx| s.copy_code(tx),
-            )
-            .build(k)
-            .key("copy"),
-        );
-    // A failed copy.
-    if let Some(n) = &o.notice {
-        panel = panel.child(banner(k, n));
-    }
-    panel = panel
-        .child(muted(
-            k,
-            "once",
-            "The code works once, for 5 minutes. Whoever types it first pairs with this device, so share it only with yourself.",
-        ))
-        .child(
-            row()
-                .key("waiting")
-                .gap(10.0)
-                .center_y()
-                .mt(4.0)
-                .child(waiting(k))
-                .child(
-                    text("Waiting for your other device")
-                        .font(k.ty.text_small)
-                        .color(k.c.text_muted),
-                ),
-        );
-    page(
-        "code",
-        Some(bar(k, "Cancel", k.glyph.close, |s| s.cancel_join())),
-        panel,
-    )
-}
-
-/// The join's second half: the other device paired, its code is wiped, and
-/// the vault is on its way. Without this the window would be empty.
-fn pairing_in_progress(k: &Kit, pairing: &Pairing) -> Paged {
-    let panel = col()
-        .key("panel")
-        .w(PANEL_W)
-        .gap(14.0)
-        .items_start()
-        .child(title(k, "title", format!("Joining {}", pairing.vault)))
-        .child(muted(
-            k,
-            "from",
-            format!("Receiving it from {}.", pairing.inviter),
-        ))
-        .child(muted(
-            k,
-            "stay",
-            "Keep Deadbolt open on both devices until it finishes.",
-        ))
-        .child(
-            row()
-                .key("waiting")
-                .gap(10.0)
-                .center_y()
-                .mt(4.0)
-                .child(waiting(k))
-                .child(
-                    text("Getting the vault")
-                        .font(k.ty.text_small)
-                        .color(k.c.text_muted),
-                ),
-        );
-    page(
-        "pairing",
-        Some(bar(k, "Cancel", k.glyph.close, |s| s.cancel_join())),
-        panel,
-    )
-}
-
-/// A join at the code step with nothing to show: no code, and no pairing
-/// behind it. Rare, but a title and a way out beat a blank window.
-fn no_code(k: &Kit) -> Paged {
-    let panel = col()
-        .key("panel")
-        .w(PANEL_W)
-        .gap(14.0)
-        .items_start()
-        .child(title(k, "title", "Getting ready to pair"))
-        .child(muted(
-            k,
-            "no-code",
-            "This device has no pairing code right now. Go back and make one.",
-        ));
-    page(
-        "no-code",
-        Some(bar(k, "Cancel", k.glyph.close, |s| s.cancel_join())),
-        panel,
-    )
 }

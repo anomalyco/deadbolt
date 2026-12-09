@@ -18,8 +18,10 @@ use deadbolt_client::Paths;
 use rune::{Tx, Waker};
 
 use crate::binary;
-use crate::onboarding::COPIED_FOR;
 use crate::worker::Inbox;
+
+/// How long a copied command's button shows a check, in seconds.
+const COPIED_FOR: f64 = 1.6;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Existing {

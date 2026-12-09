@@ -13,7 +13,6 @@ pub mod install;
 pub mod keys;
 pub mod model;
 pub mod onboarding;
-pub mod pair;
 pub mod palette;
 pub mod panel;
 mod scenes;
@@ -136,9 +135,7 @@ pub fn run(argv: Vec<String>) {
                         daemon::Window::Main,
                     ));
                     app.onboarding.worker = Worker::new(paths.clone(), launch.clone());
-                    app.pair_iphone.worker = pair::Worker::new(paths.clone(), launch.clone());
-                    app.devices.approver =
-                        devices::worker::Worker::new(paths.clone(), launch.clone());
+                    app.devices.adder = devices::worker::Worker::new(paths.clone(), launch.clone());
                     app.devices.vaults = Worker::new(paths.clone(), launch);
                     app.installer = install::Installer::from_env(&paths);
                     if let Some(file) = shortcut_file {
@@ -227,8 +224,7 @@ pub fn is_live(args: &rune::tooling::Args) -> bool {
 
 fn setup(s: &mut App, waker: Waker) {
     s.onboarding.worker.set_waker(waker.clone());
-    s.pair_iphone.worker.set_waker(waker.clone());
-    s.devices.approver.set_waker(waker.clone());
+    s.devices.adder.set_waker(waker.clone());
     s.devices.vaults.set_waker(waker.clone());
     if let Some(installer) = &s.installer {
         installer.set_waker(waker.clone());

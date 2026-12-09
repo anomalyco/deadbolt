@@ -457,7 +457,7 @@ impl App {
         if let Some(handled) = self.close_key(ev, tx) {
             return Some(handled);
         }
-        if let Some(handled) = self.pair_iphone_key(ev, tx) {
+        if let Some(handled) = self.devices_sheet_key(ev, tx) {
             return Some(handled);
         }
         if let Some(handled) = self.nav_key(ev, tx) {

@@ -1,14 +1,13 @@
-//! Sharp module-aligned QR code rendering (`qrcode`) for `Pair iPhone`.
-//!
-//! Draws a mandatory 4-module white quiet zone on all four sides over a pure
-//! white surface so iOS Camera / AVFoundation reads the code reliably in both
-//! dark and light themes. The module bitmap is wiped on drop (`Zeroizing`) so
+//! The Add device sheet's QR code (`qrcode`): round dots in the sheet's own
+//! ink straight on its surface, finder rings, and the keyhole in an empty
+//! centre the error correction makes up for. The caller leaves the 4-module
+//! quiet zone around it. The module bitmap is wiped on drop (`Zeroizing`) so
 //! the pairing secret never lingers in UI state after the sheet closes.
 
 use std::fmt;
 
 use qrcode::{Color as Module, EcLevel, QrCode};
-use rune::{Color, El, Shape, canvas, el};
+use rune::{Color, El, LineCap, Path, Shape, canvas};
 use zeroize::Zeroizing;
 
 /// Mandatory ISO/IEC 18004 4-module light border on all four sides.
@@ -28,8 +27,16 @@ impl fmt::Debug for QrMatrix {
 }
 
 impl QrMatrix {
+    /// High error correction when the payload still fits version 5, else
+    /// quartile: either makes up for the emptied centre.
     pub fn encode(payload: &str) -> Result<Self, String> {
-        let code = QrCode::with_error_correction_level(payload.as_bytes(), EcLevel::M)
+        let code = QrCode::with_error_correction_level(payload.as_bytes(), EcLevel::H)
+            .ok()
+            .filter(|code| code.width() <= 37)
+            .map_or_else(
+                || QrCode::with_error_correction_level(payload.as_bytes(), EcLevel::Q),
+                Ok,
+            )
             .map_err(|e| format!("encoding QR code: {e}"))?;
         let width = code.width();
         let colors = code.into_colors();
@@ -66,63 +73,79 @@ impl QrMatrix {
     }
 }
 
-/// Computes `(cell_pt, side_pt, corner_radius_pt)` so modules snap to crisp
-/// Retina half-point boundaries (`0.5 pt` = 1 px at `2x`), never overflow
-/// `max_side_pt` even for 1,600-char remote S3 URIs, and never clip the
-/// 4-module quiet zone at rounded corners.
-pub fn metrics(total_modules: usize, max_side_pt: f32) -> (f32, f32, f32) {
-    let total = total_modules.max(1) as f32;
-    let budget = max_side_pt.max(1.0);
-    let raw = budget / total;
-    let cell = if raw >= 2.0 {
-        raw.floor()
-    } else if raw >= 0.5 {
-        (raw * 2.0).floor() * 0.5
-    } else {
-        raw
-    };
-    let side = cell * total;
-    let radius = (cell * 2.0).min(10.0);
-    (cell, side, radius)
+/// The cell size that fits `qr` in `max_side` points, never above `max_cell`.
+pub fn cell(qr: &QrMatrix, max_side: f32, max_cell: f32) -> f32 {
+    (max_side / qr.width.max(1) as f32).min(max_cell)
 }
 
-/// Renders `qr` within `max_side_pt` with horizontally contiguous dark modules
-/// coalesced into crisp axis-aligned `Shape::rect`s.
-pub fn view(qr: &QrMatrix, max_side_pt: f32) -> El {
-    let (cell, side, radius) = metrics(qr.total_modules(), max_side_pt);
-
-    let mut shape = Shape::new().rect([0.0, 0.0, side, side], Color::WHITE);
-    for y in 0..qr.width {
-        let py = (y + QUIET_MODULES) as f32 * cell;
-        let row_start = y * qr.width;
-        let mut x = 0;
-        while x < qr.width {
-            if qr.modules[row_start + x] == 0 {
-                x += 1;
+/// Draws `qr` at `cell` points a module in `ink`, on whatever is behind it:
+/// dots 0.82 of a cell, the finders as rounded rings around rounded centres,
+/// and the centre 7 × 7 left for the keyhole.
+pub fn view(qr: &QrMatrix, cell: f32, ink: Color) -> El {
+    let w = qr.width;
+    let side = w as f32 * cell;
+    let corner = |x: usize, y: usize| x < 7 && y < 7 || x + 7 >= w && y < 7 || x < 7 && y + 7 >= w;
+    let mid = w / 2;
+    let centre = |x: usize, y: usize| x.abs_diff(mid) <= 3 && y.abs_diff(mid) <= 3;
+    let d = cell * 0.82;
+    let mut shape = Shape::new();
+    for y in 0..w {
+        for x in 0..w {
+            if qr.modules[y * w + x] == 0 || corner(x, y) || centre(x, y) {
                 continue;
             }
-            let start = x;
-            while x < qr.width && qr.modules[row_start + x] != 0 {
-                x += 1;
-            }
-            let px = (start + QUIET_MODULES) as f32 * cell;
-            let pw = (x - start) as f32 * cell;
-            shape = shape.rect([px, py, pw, cell], Color::BLACK);
+            let px = x as f32 * cell + (cell - d) / 2.0;
+            let py = y as f32 * cell + (cell - d) / 2.0;
+            shape = shape.rounded_rect([px, py, d, d], d / 2.0, ink);
         }
     }
-
-    el().key("qr-frame")
+    for (fx, fy) in [(0, 0), (w - 7, 0), (0, w - 7)] {
+        let (x, y) = (fx as f32 * cell, fy as f32 * cell);
+        let ring = rounded(x + cell / 2.0, y + cell / 2.0, cell * 6.0, cell * 1.4);
+        shape = shape
+            .stroke_path(&ring, cell, LineCap::Round, ink)
+            .rounded_rect(
+                [x + cell * 2.0, y + cell * 2.0, cell * 3.0, cell * 3.0],
+                cell * 0.95,
+                ink,
+            );
+    }
+    // The keyhole, 4.7 cells high: a round head over a tapering foot.
+    let (cx, cy) = ((mid as f32 + 0.5) * cell, (mid as f32 + 0.5) * cell);
+    let top = cy - 2.35 * cell;
+    let r = 1.15 * cell;
+    shape = shape
+        .rounded_rect([cx - r, top, r * 2.0, r * 2.0], r, ink)
+        .fill(
+            vec![
+                [cx - 0.45 * cell, top + 1.6 * cell],
+                [cx + 0.45 * cell, top + 1.6 * cell],
+                [cx + 0.85 * cell, top + 4.7 * cell],
+                [cx - 0.85 * cell, top + 4.7 * cell],
+            ],
+            ink,
+        );
+    canvas(shape)
+        .key("qr-canvas")
+        .label("Pairing QR code")
         .size(side, side)
-        .radius(radius)
-        .continuous_corners()
-        .clip_rounded(radius)
-        .fill(Color::WHITE)
-        .child(
-            canvas(shape)
-                .key("qr-canvas")
-                .label("Pairing QR code")
-                .size(side, side),
-        )
+}
+
+/// A rounded square's outline from (`x`, `y`), `side` across, corner `r`.
+fn rounded(x: f32, y: f32, side: f32, r: f32) -> Path {
+    let (x2, y2) = (x + side, y + side);
+    Path::from_svg(&format!(
+        "M{} {y} H{} A{r} {r} 0 0 1 {x2} {} V{} A{r} {r} 0 0 1 {} {y2} H{} A{r} {r} 0 0 1 {x} {} V{} A{r} {r} 0 0 1 {} {y} Z",
+        x + r,
+        x2 - r,
+        y + r,
+        y2 - r,
+        x2 - r,
+        x + r,
+        y2 - r,
+        y + r,
+        x + r,
+    ))
 }
 
 #[cfg(test)]
@@ -156,19 +179,16 @@ mod tests {
     }
 
     #[test]
-    fn long_1600_char_remote_uri_fits_sheet_width_without_clipping_quiet_zone() {
+    fn a_long_remote_invite_still_fits_the_sheet() {
         let payload = format!("dbjoin1:{}", "A".repeat(1592));
-        assert_eq!(payload.len(), 1600);
         let qr = QrMatrix::encode(&payload).unwrap();
-        let (cell, side, radius) = super::metrics(qr.total_modules(), 240.0);
-        assert!(
-            (150.0..=240.0).contains(&side),
-            "1600-char QR side {side} pt must fit inside 240 pt target and 380 pt sheet inner width"
-        );
-        assert!(
-            radius <= cell * (QUIET_MODULES as f32),
-            "corner radius {radius} must never clip the {QUIET_MODULES}-module quiet zone ({} pt)",
-            cell * (QUIET_MODULES as f32)
+        let cell = super::cell(&qr, 185.0, 5.0);
+        assert!(qr.width() as f32 * cell <= 185.0 + 1e-3);
+        let short = QrMatrix::encode("dbjoin1:short").unwrap();
+        assert_eq!(
+            super::cell(&short, 185.0, 5.0),
+            5.0,
+            "a small code keeps its 5 pt cells"
         );
     }
 }

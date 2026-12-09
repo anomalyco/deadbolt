@@ -94,9 +94,11 @@ impl App {
                 self.hotkey.reset_error = None;
             }
             VaultPane::Trash => self.trash.forget(),
+            // A code shown for Add device stops working with the page.
             VaultPane::Devices => {
-                self.pair_iphone.cancel();
-                self.devices.leave();
+                if self.devices.mode == crate::devices::Mode::Add {
+                    self.devices.close();
+                }
             }
             VaultPane::Activity => self.activity.forget(),
             // Having seen the page answers the vault's offer.
