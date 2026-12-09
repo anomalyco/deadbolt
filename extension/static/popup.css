@@ -1,54 +1,45 @@
-/* The toolbar popup: shared shell + lifted tray language with the corner
-   sign-in offer (menu.css) and app tokens (theme.css). Outer tray corners
-   are 14px, concentric with 8px rows inside a 6px inset. */
+/* The toolbar popup: one flat surface, as a native popover is, with
+   full-width hairlines between the header, each section and the footer.
+   Rows are 8px highlights inset 6px from the edges, so their tiles and text
+   sit on the 16px spine the header's mark, section names and footer share. */
 
 :root {
-  --shell: #f3f3f5;
-  --tray: #ffffff;
-  --tray-rim: inset 0 0 0 1px #00000012, 0 1px 2px #0000000a;
+  --surface: #ffffff;
+  --rule: #00000017;
+  --well: #f5f5f7;
   --band-text: #1c1c20;
   --band-site: #5c5c62;
-  --tag: #0000000b;
-  --tag-hover: #00000016;
-  --tag-text: #505057;
+  --tag: #0000000a;
+  --tag-hover: #00000014;
+  --tag-text: #48484e;
   --primary-bg: #1e1e22;
   --primary-hover: #2c2c32;
   --primary-active: #121215;
   --primary-fg: #ffffff;
   --primary-rim: 0 1px 2px #00000024, 0 0 0 0.5px #1e1e22;
-  --pill-bg: #0000000d;
-  --pill-fg: #4a4a50;
-  --pill-warn-bg: #f6ecc9;
-  --pill-warn-fg: #5c4509;
-  --pill-warn-dot: #c28e1e;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --shell: #131315;
-    --tray: #1c1c1f;
-    --tray-rim: inset 0 0 0 1px #ffffff12, inset 0 1px 0 #ffffff0d;
+    --surface: #1b1b1e;
+    --rule: #ffffff14;
+    --well: #ffffff09;
     --band-text: #ededef;
     --band-site: #9e9ea6;
-    --tag: #ffffff10;
-    --tag-hover: #ffffff1d;
+    --tag: #ffffff0f;
+    --tag-hover: #ffffff1c;
     --tag-text: #c4c4cc;
     --primary-bg: #ededef;
     --primary-hover: #fafafa;
     --primary-active: #d8d8de;
     --primary-fg: #141416;
     --primary-rim: 0 1px 2px #00000066, inset 0 1px 0 #ffffff;
-    --pill-bg: #ffffff12;
-    --pill-fg: #c4c4cc;
-    --pill-warn-bg: #3b3019;
-    --pill-warn-fg: #f7dfb2;
-    --pill-warn-dot: #f2cf76;
   }
 }
 
 html,
 body {
-  background: var(--shell);
+  background: var(--surface);
 }
 
 body {
@@ -59,11 +50,6 @@ main {
   position: relative;
   display: flex;
   flex-direction: column;
-  padding-bottom: 6px;
-}
-
-main:has(> .bottom) {
-  padding-bottom: 0;
 }
 
 /* Crisp high-contrast primary key in both themes (replaces dark mode's muddy gray sheen). */
@@ -81,14 +67,15 @@ main:has(> .bottom) {
   background: var(--primary-active);
 }
 
-/* ---- Top band (Deadbolt, site or status pill, Settings) ---- */
+/* ---- Header: the mark, Deadbolt, the site, Settings ---- */
 
 .top {
   display: flex;
   align-items: center;
   gap: 6px;
-  height: 36px;
-  padding: 2px 10px 0 16px;
+  height: 40px;
+  padding: 0 10px 0 16px;
+  border-bottom: 1px solid var(--rule);
 }
 
 .top .logo {
@@ -135,62 +122,12 @@ main:has(> .bottom) {
   color: var(--icon);
 }
 
-.pill {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 20px;
-  padding: 0 8px;
-  border-radius: 999px;
-  background: var(--pill-bg);
-  color: var(--pill-fg);
-  font-size: 11px;
-  font-weight: var(--weight-medium);
-  letter-spacing: var(--tracking-small);
-  transition: background-color 240ms ease-out, color 240ms ease-out;
-}
-
-.pill::before {
-  content: "";
-  width: 5.5px;
-  height: 5.5px;
-  border-radius: 50%;
-  background: currentColor;
-  opacity: 0.7;
-}
-
-.pill.warn {
-  background: var(--pill-warn-bg);
-  color: var(--pill-warn-fg);
-}
-
-.pill.warn::before {
-  background: var(--pill-warn-dot);
-  opacity: 1;
-}
-
-.pill.bad {
-  background: var(--danger-bg);
-  color: var(--danger);
-}
-
-.pill.bad::before {
-  background: var(--danger);
-  opacity: 1;
-}
-
-/* ---- Lifted tray (14px corners around 8px rows at a 6px inset) ---- */
+/* ---- Body: flat on the surface; a state leaving covers the one coming in ---- */
 
 .body {
-  margin: 0 6px;
-  padding: 6px;
-  border-radius: 14px;
-  background: var(--tray);
-  box-shadow: var(--tray-rim);
+  background: var(--surface);
 }
 
-/* A state on its way out, over the one coming in (see paint). */
 .body.leaving {
   position: absolute;
   left: 0;
@@ -198,48 +135,33 @@ main:has(> .bottom) {
   pointer-events: none;
 }
 
-/* ---- Non-ready status screens (Locked, Connect this browser, Install) ---- */
+/* ---- Not ready (locked, a new browser, no helper): a title, a line, one action ---- */
 
 .state {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 6px;
-  padding: 8px;
+  gap: 4px;
+  padding: 14px 16px 16px;
 }
 
 .state h2 {
-  margin: 2px 0 0;
-  font-size: 14.5px;
+  margin: 0;
+  font-size: 14px;
   line-height: 20px;
   font-weight: var(--weight-strong);
-  letter-spacing: -0.12px;
+  letter-spacing: -0.1px;
+  text-wrap: balance;
 }
 
 .state p {
   font-size: 12.5px;
   line-height: 18px;
-  text-wrap: pretty;
-}
-
-/* Mark tile over a screen's title: 32px, layer_02, an 8px radius. */
-.state-icon {
-  width: 32px;
-  height: 32px;
-  border-radius: var(--radius-lg);
-  display: grid;
-  place-items: center;
-  background: var(--layer-02);
-  color: var(--icon);
-}
-
-.state-icon svg {
-  width: 16px;
-  height: 16px;
+  text-wrap: balance;
 }
 
 .state .btn {
-  margin-top: 6px;
+  margin-top: 10px;
 }
 
 .command {
@@ -247,11 +169,11 @@ main:has(> .bottom) {
   align-items: center;
   gap: 6px;
   width: 100%;
-  margin-top: 2px;
+  margin-top: 8px;
   padding: 4px 4px 4px 10px;
   border-radius: var(--radius-lg);
-  background: var(--shell);
-  box-shadow: inset 0 0 0 1px var(--border-muted);
+  background: var(--well);
+  box-shadow: inset 0 0 0 1px var(--rule);
 }
 
 .command code {
@@ -261,21 +183,30 @@ main:has(> .bottom) {
   user-select: all;
 }
 
-/* ---- Sections & rows ---- */
+/* ---- Sections: full-width hairlines between them, rows inset 6px ---- */
+
+.group {
+  padding: 8px 0 6px;
+}
+
+.group + .group,
+.group + .link.learned + .group {
+  border-top: 1px solid var(--rule);
+}
 
 .section-head {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
   gap: 8px;
-  padding: 4px 8px 3px;
+  padding: 4px 16px;
 }
 
 /* Aside ("Into Stripe", "Copied · clears in 30s"). */
 .section-head .mono {
   font-family: var(--sans);
   font-size: 11px;
-  line-height: 14px;
+  line-height: 12px;
   letter-spacing: var(--tracking-small);
   color: var(--text-faint);
   overflow: hidden;
@@ -288,18 +219,15 @@ main:has(> .bottom) {
   font-weight: var(--weight-medium);
 }
 
-/* Hairline separation between sibling groups inside the tray. */
-.group + .group,
-.group + .link.learned + .group {
-  margin-top: 4px;
-  padding-top: 6px;
-  border-top: 1px solid var(--border-muted);
+/* No logins here: the section's name and "None saved" on one line. */
+.group-empty {
+  padding: 0;
 }
 
-/* When 0 logins exist alongside Cards/Addresses: one compact calm status row, no gray box. */
 .group-empty .section-head {
   align-items: center;
-  padding: 5px 8px 4px;
+  min-height: 40px;
+  padding: 0 16px;
 }
 
 .empty {
@@ -308,15 +236,19 @@ main:has(> .bottom) {
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--text-faint);
-  font-size: 11.5px;
-  line-height: 16px;
+  font-size: 11px;
+  line-height: 12px;
+  letter-spacing: var(--tracking-small);
 }
 
-.empty.empty-solo {
-  padding: 2px 8px 6px;
-  white-space: normal;
-  font-size: 12.5px;
-  line-height: 18px;
+/* With nothing else to show: what saving one takes. */
+.empty-hint {
+  margin-top: -8px;
+  padding: 0 16px 14px;
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--text-faint);
+  text-wrap: pretty;
 }
 
 /* No addresses saved, on a page with an address form: the line, and the way to add one. */
@@ -325,9 +257,11 @@ main:has(> .bottom) {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 6px 8px;
+  padding: 6px 10px 8px;
   white-space: normal;
   font-size: 12px;
+  line-height: 17px;
+  letter-spacing: 0;
 }
 
 .empty.empty-row .link {
@@ -340,18 +274,18 @@ main:has(> .bottom) {
   flex-direction: column;
   gap: 2px;
   max-height: 272px;
+  padding: 0 6px;
   overflow-y: auto;
 }
 
-/* A login's row (.account) and a card's or an address's (.form-item): 8px
-   corners concentric inside the tray's 6px padding -> 14px tray corners. */
+/* A login's row (.account) and a card's or an address's (.form-item). */
 .account,
 .form-item {
   display: flex;
   align-items: center;
   gap: 10px;
   min-height: 44px;
-  padding: 5px 8px;
+  padding: 5px 10px;
   border-radius: 8px;
   transition: background-color 100ms ease-out;
 }
@@ -428,7 +362,7 @@ main:has(> .bottom) {
   height: 14px;
 }
 
-/* ---- Card rows: full-width title above subtitle + quiet copy chips ---- */
+/* ---- Card rows: full-width title over its line and its copies ---- */
 
 .form-sub,
 .card-row .form-title {
@@ -444,7 +378,7 @@ main:has(> .bottom) {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px 8px;
+  gap: 4px 6px;
   margin-top: 2px;
 }
 
@@ -459,8 +393,13 @@ main:has(> .bottom) {
   gap: 3px;
 }
 
+/* Number, Expiry, CVV: small quiet keys, one press copies. */
 .copy-pill {
   all: unset;
+}
+
+.copy-pill,
+.copy-gap {
   box-sizing: border-box;
   display: inline-grid;
   place-items: center;
@@ -468,18 +407,25 @@ main:has(> .bottom) {
   min-width: 30px;
   padding: 0 6px;
   border-radius: 5px;
-  background: var(--tag);
-  color: var(--tag-text);
-  font-size: 10.5px;
+  font-size: 11px;
   line-height: 19px;
   font-weight: var(--weight-medium);
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.01em;
+}
+
+.copy-pill {
+  background: var(--tag);
+  color: var(--tag-text);
   cursor: pointer;
   transition:
     background-color 120ms ease-out,
-    color 120ms ease-out,
-    opacity 120ms ease-out;
+    color 120ms ease-out;
+}
+
+/* A copy the card has nothing for keeps its place, unseen, so the copies line up row to row. */
+.copy-gap {
+  visibility: hidden;
 }
 
 .copy-pill svg {
@@ -497,11 +443,10 @@ main:has(> .bottom) {
   background: var(--pressed);
 }
 
+/* The others, while one copy waits on Touch ID. */
 .copy-pill[disabled] {
-  opacity: 0.36;
+  opacity: 0.5;
   cursor: default;
-  background: var(--tag);
-  color: var(--tag-text);
 }
 
 .copy-pill.confirmed {
@@ -515,13 +460,13 @@ main:has(> .bottom) {
 }
 
 .site .error {
-  margin: 6px 8px 2px;
+  margin: 2px 16px 10px;
 }
 
 .note {
   display: flex;
   gap: 7px;
-  margin: 8px 8px 2px;
+  margin: 2px 16px 12px;
   font-size: 11.5px;
   line-height: 16px;
   letter-spacing: 0;
@@ -536,11 +481,11 @@ main:has(> .bottom) {
 }
 
 .open-help {
-  margin: 4px 6px 4px;
+  margin: 0 16px 16px;
   padding: 10px 12px;
   border-radius: var(--radius-lg);
-  background: var(--shell);
-  box-shadow: inset 0 0 0 1px var(--border-muted);
+  background: var(--well);
+  box-shadow: inset 0 0 0 1px var(--rule);
   animation: settle-in 200ms var(--settle);
 }
 
@@ -553,13 +498,14 @@ main:has(> .bottom) {
   margin-top: 4px;
 }
 
-/* ---- Footer: clean Open Deadbolt action on the shell ground ---- */
+/* ---- Footer: Open Deadbolt, under a full-width hairline ---- */
 
 .bottom {
   display: flex;
   align-items: center;
-  height: 32px;
-  padding: 0 20px;
+  height: 36px;
+  padding: 0 16px;
+  border-top: 1px solid var(--rule);
 }
 
 .bottom .link {
@@ -571,17 +517,28 @@ main:has(> .bottom) {
   color: var(--band-text);
 }
 
-/* ---- Settings ---- */
+/* ---- Settings: its sections split by full-width hairlines ---- */
 
 .site.settings {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  padding-top: 8px;
+}
+
+.site.settings .section-head {
+  padding: 4px 16px;
+}
+
+.site.settings .section-head:not(:first-child) {
+  margin-top: 6px;
+  padding-top: 12px;
+  border-top: 1px solid var(--rule);
 }
 
 .site.settings .switch-row {
-  margin: 0;
-  padding: 8px;
+  margin: 0 6px;
+  padding: 8px 10px;
   border-radius: 8px;
 }
 
@@ -590,16 +547,8 @@ main:has(> .bottom) {
   background: var(--hover);
 }
 
-.site.settings .section-head {
-  margin-top: 6px;
-}
-
-.site.settings .section-head:first-child {
-  margin-top: 0;
-}
-
 .site.settings .hint {
-  margin: 2px 8px 4px;
+  margin: 0 16px 6px;
   font-size: 11px;
   line-height: 15px;
   letter-spacing: 0;
@@ -611,7 +560,8 @@ main:has(> .bottom) {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 8px;
+  margin: 0 6px;
+  padding: 8px 10px;
   border-radius: 8px;
 }
 
@@ -651,8 +601,8 @@ main:has(> .bottom) {
   justify-content: space-between;
   gap: 10px;
   margin-top: 6px;
-  padding: 8px 8px 4px;
-  border-top: 1px solid var(--border-muted);
+  padding: 8px 16px 10px;
+  border-top: 1px solid var(--rule);
 }
 
 .settings-version {
@@ -669,15 +619,12 @@ main:has(> .bottom) {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 6px 8px 12px;
-  margin-bottom: 6px;
-  border-bottom: 1px solid var(--border-muted);
+  padding: 14px 16px 16px;
+  border-bottom: 1px solid var(--rule);
   transition: opacity 120ms ease-out;
 }
 
 .offer:last-child {
-  margin-bottom: 0;
-  padding-bottom: 6px;
   border-bottom: 0;
 }
 
@@ -691,6 +638,7 @@ main:has(> .bottom) {
   font-size: 14px;
   line-height: 20px;
   font-weight: var(--weight-strong);
+  letter-spacing: -0.1px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -698,8 +646,8 @@ main:has(> .bottom) {
 
 .offer .box {
   border-radius: var(--radius-lg);
-  background: var(--shell);
-  box-shadow: inset 0 0 0 1px var(--border-muted);
+  background: var(--well);
+  box-shadow: inset 0 0 0 1px var(--rule);
 }
 
 .offer .line {
@@ -713,7 +661,7 @@ main:has(> .bottom) {
 }
 
 .offer .line + .line {
-  border-top: 1px solid var(--border-muted);
+  border-top: 1px solid var(--rule);
 }
 
 .offer .value {
@@ -745,7 +693,7 @@ main:has(> .bottom) {
 
 .saving-off {
   align-items: center;
-  margin-top: 8px;
+  margin-top: 0;
 }
 
 .saving-off .link {
@@ -755,7 +703,7 @@ main:has(> .bottom) {
 /* Reset learned form: quiet, under the logins it was taught with. */
 .site > .link.learned {
   display: inline-flex;
-  margin: 4px 8px 2px;
+  margin: 0 16px 10px;
   font-size: 11px;
   color: var(--text-faint);
 }
@@ -787,13 +735,13 @@ main:has(> .bottom) {
 /* ---- Passkey prompt: when one is waiting, the popup shows only this ---- */
 
 .passkey-prompt {
-  margin-bottom: 0;
-  padding-bottom: 6px;
   border-bottom: 0;
 }
 
+/* Its rows bleed to the inset highlight, their text on the spine. */
 .passkey-prompt .list {
-  margin: 0 -8px;
+  margin: 0 -10px;
+  padding: 0;
 }
 
 .passkey-prompt .note {
@@ -813,8 +761,8 @@ main:has(> .bottom) {
   padding: 0 10px;
   border: 0;
   border-radius: var(--radius-lg);
-  background: var(--shell);
-  box-shadow: inset 0 0 0 1px var(--border-muted);
+  background: var(--well);
+  box-shadow: inset 0 0 0 1px var(--rule);
   color: var(--text);
   font: inherit;
   font-size: 12.5px;
@@ -836,25 +784,29 @@ main:has(> .bottom) {
   white-space: nowrap;
 }
 
-/* ---- Auxiliary banners under the header (Refresh tab, Recording) ---- */
+/* ---- Strips under the header (Refresh tab, Recording): full width, on the well ---- */
+
+.tab-bar,
+.record-bar {
+  flex-shrink: 0;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--rule);
+  background: var(--well);
+  font-size: 12.5px;
+  font-weight: var(--weight-medium);
+}
 
 .tab-bar {
   display: flex;
   align-items: center;
-  flex-shrink: 0;
   gap: 10px;
-  margin: 0 6px 6px;
-  padding: 8px 14px;
-  border-radius: 12px;
-  background: var(--tray);
-  box-shadow: var(--tray-rim);
-  font-size: 12.5px;
-  font-weight: var(--weight-medium);
 }
 
 .tab-bar .tab-text {
   flex: 1;
   min-width: 0;
+  line-height: 17px;
+  text-wrap: balance;
 }
 
 .btn.record.recording {
@@ -889,15 +841,7 @@ main:has(> .bottom) {
   display: flex;
   flex-direction: column;
   justify-content: center;
-  flex-shrink: 0;
   gap: 6px;
-  margin: 0 6px 6px;
-  padding: 8px 14px;
-  border-radius: 12px;
-  background: var(--tray);
-  box-shadow: var(--tray-rim);
-  font-size: 12.5px;
-  font-weight: var(--weight-medium);
   animation: settle-in 200ms var(--settle);
 }
 

@@ -177,24 +177,9 @@ function openHelpNote(why?: string): HTMLElement {
   )
 }
 
-/** What's wrong, in the header. Unlocked and working says nothing: the logins say it. */
-function pill(status: Status): HTMLElement | null {
-  if (status.state === "ready" || settingsOpen) return null
-  const [label, tone] =
-    status.state === "locked"
-      ? [status.enroll ? "New browser" : "Locked", "warn"]
-      : status.state === "connecting"
-        ? ["Connecting", ""]
-        : status.state === "not-set-up"
-          ? ["Not set up", ""]
-          : status.state === "stopped"
-            ? ["Not running", ""]
-            : ["Not connected", "bad"]
-  return h("span", { class: `pill ${tone}`.trim() }, label)
-}
-
-function state(glyph: Element, title: string, ...body: Array<Node | string | null>): HTMLElement {
-  return h("section", { class: "state" }, h("span", { class: "state-icon" }, glyph), h("h2", {}, title), ...body.filter((b): b is Node | string => b !== null))
+/** A screen for a status that isn't ready: its title says the status (the header doesn't repeat it), a line, and its one action. */
+function state(title: string, ...body: Array<Node | string | null>): HTMLElement {
+  return h("section", { class: "state" }, h("h2", {}, title), ...body.filter((b): b is Node | string => b !== null))
 }
 
 function para(...parts: Array<Node | string>): HTMLElement {
@@ -206,44 +191,41 @@ function para(...parts: Array<Node | string>): HTMLElement {
 function statusBody(status: Status): HTMLElement | null {
   switch (status.state) {
     case "connecting":
-      return state(icon("keyhole"), "Connecting to Deadbolt…")
+      return state("Connecting to Deadbolt…")
     case "not-installed":
       return state(
-        icon("plug"),
         "Connect Deadbolt to this browser",
         para("Deadbolt's browser helper isn't installed. Run this in a terminal, then open this menu again:"),
         commandBlock("deadbolt browser install"),
       )
     case "disconnected":
       return state(
-        icon("plug"),
         "Reconnecting to Deadbolt…",
         para(status.message || "Deadbolt is restarting or not reachable right now."),
         para("If you moved Deadbolt and this doesn't recover, run:"),
         commandBlock("deadbolt browser install"),
       )
     case "unavailable":
-      return state(icon("plug"), "Deadbolt couldn't start", para(status.detail || "The daemon didn't answer."))
+      return state("Deadbolt couldn't start", para(status.detail || "The daemon didn't answer."))
     // Quit, or restarting for an update: nothing to unlock, one thing to do.
     case "stopped":
-      return state(icon("plug"), "Deadbolt isn't running", para("If it's updating, it'll be back in a moment. Otherwise, open it to start it again."), openButton(true))
+      return state("Deadbolt isn't running", para("If it's updating, it'll be back in a moment. Otherwise, open it to start it again."), openButton(true))
     case "not-set-up":
-      return state(icon("keyhole"), "Set up Deadbolt first", para("Create your vault in the Deadbolt app, or run ", code("deadbolt init"), "."), openButton(true))
+      return state("Set up Deadbolt first", para("Create your vault in the Deadbolt app, or run ", code("deadbolt init"), "."), openButton(true))
+    // Said once each: the title is the status, the line is how, the button acts.
     case "locked": {
-      const unlockBtn = h("button", { class: "btn primary", type: "button" }, status.enroll ? "Connect this browser" : "Unlock Deadbolt")
+      const unlockBtn = h("button", { class: "btn primary", type: "button" }, status.enroll ? "Connect this browser" : "Unlock")
       unlockBtn.addEventListener("click", () => void unlockFromPopup())
       if (status.enroll) {
         return state(
-          icon("lock"),
-          "Connect this browser",
-          para(status.touchId ? "Approve this browser once with Touch ID" : "Approve this browser once in the Deadbolt app", ". Until then Deadbolt fills nothing here."),
+          "This browser is new to Deadbolt",
+          para(status.touchId ? "Approve it once with Touch ID" : "Approve it once in the Deadbolt app", ". Until then, nothing fills here."),
           unlockBtn,
         )
       }
       return state(
-        icon("lock"),
-        "Unlock Deadbolt",
-        para(status.touchId ? "Unlock with Touch ID, or open the Deadbolt app." : "Unlock in the Deadbolt app. The browser never asks for your passphrase."),
+        "Deadbolt is locked",
+        para(status.touchId ? "Touch ID unlocks it here, or open the Deadbolt app." : "Your passphrase goes in the Deadbolt app, never the browser."),
         unlockBtn,
       )
     }
@@ -357,13 +339,12 @@ function group(label: string, aside: string, rows: HTMLElement[], asideId?: stri
  * primary button; else the first Fill is.
  */
 function siteBody(reply: PopupReply): HTMLElement | null {
-  if (reply.unfillable === "scheme") return state(icon("keyhole"), "Nothing to fill here", para("Open a website to see its logins."))
+  if (reply.unfillable === "scheme") return state("Nothing to fill here", para("Open a website to see its logins."))
   if (reply.unfillable === "insecure")
-    return state(icon("lock"), "Not a secure page", para(`Deadbolt fills only on https pages and local dev hosts. ${reply.host ?? "This page"} uses plain http.`))
+    return state("Not a secure page", para(`Deadbolt fills only on https pages and local dev hosts. ${reply.host ?? "This page"} uses plain http.`))
   const error = h("p", { class: "error", id: "error", role: "status" })
   error.hidden = !reply.error
   if (reply.error) error.textContent = reply.error
-  const site = reply.site || reply.host || ""
   const forms: PopupForms | undefined = reply.forms
   const cardFill = !!forms?.cardFill && forms.cards.length > 0
   // The page has an address form, with or without an address saved to fill it.
@@ -383,16 +364,15 @@ function siteBody(reply: PopupReply): HTMLElement | null {
       : // A checkout's cards or an active first-login save offer say enough on their own.
         checkout || reply.offer
         ? []
-        : hasForms
-          ? [h("div", { class: "group group-empty" }, h("div", { class: "section-head" }, h("span", { class: "label" }, "Logins"), h("span", { class: "empty" }, "None saved")))]
-          : [
-              h(
-                "div",
-                { class: "group" },
-                h("div", { class: "section-head" }, h("span", { class: "label" }, "Logins")),
-                h("div", { class: "empty empty-solo" }, site ? `No logins saved for ${site}.` : "No logins saved."),
-              ),
-            ]
+        : [
+            h(
+              "div",
+              { class: "group group-empty" },
+              h("div", { class: "section-head" }, h("span", { class: "label" }, "Logins"), h("span", { class: "empty" }, "None saved")),
+              // Alone in the popup, it says what saving one takes; over cards and addresses, the line is enough.
+              hasForms ? null : h("p", { class: "empty-hint" }, "Sign in and Deadbolt offers to save it."),
+            ),
+          ]
   const cards = () =>
     forms?.cards.length
       ? [group("Cards", forms.cardFill?.into ? `Into ${forms.cardFill.into}` : "", forms.cards.map((c) => cardRow(formRows, c, { fill: cardFill, primary: cardFill && primary() })), "cards-aside")]
@@ -490,12 +470,13 @@ function paint(reply: PopupReply | null, changed: boolean) {
   // "Open Deadbolt" asks the host over its native port, which a missing or
   // unreachable helper never answers (bg/host.ts openApp): those states say
   // how to install it instead. Locked and not set up have their own button.
-  const canOpen = status.state !== "not-installed" && status.state !== "disconnected" && status.state !== "locked" && status.state !== "not-set-up" && status.state !== "stopped"
+  // Settings ends in its own Done: one footer at a time.
+  const canOpen = !settingsOpen && status.state !== "not-installed" && status.state !== "disconnected" && status.state !== "locked" && status.state !== "not-set-up" && status.state !== "stopped"
   const open = canOpen ? h("button", { class: "link", type: "button" }, "Open Deadbolt", icon("arrow")) : null
   open?.addEventListener("click", () => void openApp())
-  const statusPill = pill(status)
-  const hostLabel = !statusPill && !settingsOpen && status.state === "ready" && !reply?.unfillable && !reply?.passkey ? (reply?.site || reply?.host || "") : ""
-  const topAside = statusPill ?? (hostLabel ? h("span", { class: "top-site" }, hostLabel) : null)
+  // The header names the site while ready; any other status is the body's title.
+  const hostLabel = !settingsOpen && status.state === "ready" && !reply?.unfillable && !reply?.passkey ? reply?.site || reply?.host || "" : ""
+  const topAside = hostLabel ? h("span", { class: "top-site" }, hostLabel) : null
 
   const oldBody = root.querySelector<HTMLElement>(".body")
   const oldTop = oldBody?.offsetTop ?? 0
