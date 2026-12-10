@@ -3,15 +3,30 @@ import UIKit
 
 @main
 struct DeadboltApp: App {
+    /// Quick actions, the APNs token and notification taps.
+    @UIApplicationDelegateAdaptor(DeadboltAppDelegate.self) private var appDelegate
     @State private var model: AppModel
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
         PrivacyCurtain.shared.install()
         #if DEBUG
-        _model = State(initialValue: Demo.model() ?? AppModel())
+        let model = Demo.model() ?? AppModel()
         #else
-        _model = State(initialValue: AppModel())
+        let model = AppModel()
+        #endif
+        _model = State(initialValue: model)
+        PushRegistrar.shared.attach(model)
+        SystemActionInbox.handler = { [weak model] action in model?.perform(action) }
+        #if DEBUG
+        // `-demoRoute action:<search|new-item|generator|scan-code|review-approvals|lock>`:
+        // as if a Shortcut, quick action or control asked, once the demo device is ready.
+        if Demo.route?.hasPrefix("action:") == true, let action = Demo.routeArgument.flatMap(SystemAction.init(rawValue:)) {
+            Task {
+                try? await Task.sleep(for: .seconds(3))
+                SystemActionInbox.deliver(action)
+            }
+        }
         #endif
     }
 

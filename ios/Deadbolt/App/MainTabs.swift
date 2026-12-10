@@ -12,6 +12,8 @@ struct MainTabs: View {
     @State private var openApproval: MobilePendingApproval?
     /// Bumped by New Item (`⌘N`): the Items tab opens its editor.
     @State private var newItemRequests = 0
+    /// A sheet a Shortcut, quick action or control asked for.
+    @State private var actionSheet: ActionSheet?
 
     var body: some View {
         TabView(selection: $tab) {
@@ -68,10 +70,54 @@ struct MainTabs: View {
             canCreate: model.selectedVault != nil,
             syncing: model.isSyncing
         ))
+        .sheet(item: $actionSheet) { sheet in
+            switch sheet {
+            case .generator:
+                GeneratorSheet()
+                    .trackedSheet()
+                    .environment(model)
+            }
+        }
+        // Once nothing else is on screen.
+        .onChange(of: model.pendingAction, initial: true) { takeAction() }
+        .onChange(of: model.openSheets) { takeAction() }
+        .task(id: model.vaults.map(\.id)) { await PushRegistrar.shared.publish(to: model) }
         #if DEBUG
         .onAppear { if let start = Demo.tab { tab = start } }
         #endif
     }
+
+    private func takeAction() {
+        guard model.pendingAction != nil, model.openSheets == 0, openApproval == nil, actionSheet == nil,
+              let action = model.takePendingAction()
+        else { return }
+        switch action {
+        case .search:
+            tab = .search
+        case .scanCode:
+            tab = .items
+        case .newItem:
+            // The Items tab owns the editor (and opens the saved item).
+            tab = .items
+            newItemRequests += 1
+        case .generator:
+            actionSheet = .generator
+        case .reviewApprovals:
+            Task {
+                await model.pollApprovals()
+                guard openApproval == nil, model.openSheets == 0, let newest = model.approvals.first else { return }
+                openApproval = newest
+            }
+        case .lock:
+            break
+        }
+    }
+}
+
+private enum ActionSheet: Identifiable {
+    case generator
+
+    var id: String { "generator" }
 }
 
 enum AppTab: Hashable {

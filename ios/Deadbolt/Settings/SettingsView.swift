@@ -34,6 +34,7 @@ struct SettingsView: View {
         Form {
             vaultsSection
             lockingSection
+            NotificationsSection()
             autofillSection
             securitySection
             syncSection

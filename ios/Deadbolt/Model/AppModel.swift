@@ -77,6 +77,9 @@ final class AppModel {
     }
     /// A pairing join is in flight: incoming links are ignored until it ends.
     var isJoining = false
+    /// What Shortcuts, a quick action, a control or a notification asked
+    /// for, held in memory until unlocked (see `perform(_:)`).
+    private(set) var pendingAction: SystemAction?
 
     private(set) var session: MobileSession?
     private let dataDir: URL?
@@ -499,6 +502,7 @@ final class AppModel {
     func didEnterBackground() {
         stopPolling()
         stopNetwork()
+        pendingAction = nil
         wasInBackground = true
         guard !foregroundCheckPending else { return }
         foregroundCheckPending = true
@@ -626,6 +630,27 @@ final class AppModel {
     func endPairing(_ id: UUID? = nil) {
         guard id == nil || pairingLink?.id == id else { return }
         pairingLink = nil
+    }
+
+    // MARK: - System actions
+
+    /// From outside the app: Lock locks at once; anything else waits until
+    /// unlocked (in memory only), and is dropped if the app leaves first.
+    /// The main screen takes it with `takePendingAction()`.
+    func perform(_ action: SystemAction) {
+        if action == .lock {
+            lock(animated: isActive && UIApplication.shared.applicationState == .active)
+            return
+        }
+        // Settle the auto-lock first, as for links: an expired lock comes before the action.
+        willEnterForeground()
+        pendingAction = action
+    }
+
+    func takePendingAction() -> SystemAction? {
+        guard phase == .unlocked, let action = pendingAction else { return nil }
+        pendingAction = nil
+        return action
     }
 
     // MARK: - Approvals
