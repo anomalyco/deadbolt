@@ -83,7 +83,7 @@ export class ManualSso {
 
   constructor(private host: VaultBackend, private providers: Pick<ProviderChain, "active">, private saver: Saver, private now = Date.now) {
     host.onChange((status) => {
-      if (status.state !== "ready") {
+      if (status.state !== "ready" && status.state !== "connecting") {
         this.attempts.clear()
         this.openers.clear()
         this.sites.clear()
@@ -91,6 +91,16 @@ export class ManualSso {
         this.transits.clear()
       }
     })
+  }
+
+  /**
+   * True while the vault is ready, or while an MV3 service worker is still
+   * finishing its initial `hello` handshake after waking on a navigation/click.
+   * If `hello` resolves to locked/stopped/unavailable, `onChange` clears all state.
+   */
+  private canTrack(): boolean {
+    const s = this.host.status.state
+    return s === "ready" || s === "connecting"
   }
 
   private rememberSite(tabId: number, url: string | undefined): string | null {
@@ -149,7 +159,7 @@ export class ManualSso {
 
   /** Records a trusted click on a relying party's "Sign in with <provider>" control (provider id only). */
   async notedIntent(sender: chrome.runtime.MessageSender, rawProvider: unknown) {
-    if (typeof rawProvider !== "string" || !rawProvider || this.host.status.state !== "ready") return
+    if (typeof rawProvider !== "string" || !rawProvider || !this.canTrack()) return
     const target = await targetFor(sender)
     if (!target || target.frameId !== 0) return
     const site = this.rememberSite(target.tabId, sender.url ?? target.origin)
@@ -170,7 +180,7 @@ export class ManualSso {
     const prevSite = this.sites.get(d.tabId)
     if (userNavigation(d)) this.forgetTab(d.tabId)
     const pageSite = this.rememberSite(d.tabId, d.url)
-    if (this.host.status.state !== "ready" || this.providers.active(d.tabId)) {
+    if (!this.canTrack() || this.providers.active(d.tabId)) {
       this.attempts.delete(d.tabId)
       this.openers.delete(d.tabId)
       return
@@ -262,7 +272,7 @@ export class ManualSso {
 
   /** Interactive Google Identity Services subframe sign-in (One Tap / GIS select/transform/fedcm). */
   private subframeNavigated(d: { tabId: number; frameId: number; url: string }) {
-    if (this.host.status.state !== "ready" || this.providers.active(d.tabId)) return
+    if (!this.canTrack() || this.providers.active(d.tabId)) return
     if (!isGsiSignInPath(d.url)) return
     const rpSite = this.sites.get(d.tabId)
     const google = providerById("google")
@@ -343,7 +353,7 @@ export class ManualSso {
   async notedAccount(sender: chrome.runtime.MessageSender, raw: unknown, chooser = true) {
     const account = pageAccountOf(raw)
     const target = await targetFor(sender)
-    if (!account || !target || !sender.url || this.host.status.state !== "ready") return
+    if (!account || !target || !sender.url || !this.canTrack()) return
     const a = this.current(target.tabId)
     if (!a) return
     if (chooser && (target.frameId !== 0 || !isChooserPage(a.provider, sender.url))) return

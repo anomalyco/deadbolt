@@ -476,3 +476,22 @@ test("verified Apple subframe (idmsa.apple.com inside appleid.apple.com) records
   // Still ambiguous (both accounts offered in picker) because evil.test's subframe was ignored.
   expect(saver.pending(1)?.candidates?.length).toBe(2)
 })
+
+test("navigating to a provider while the MV3 worker is still connecting preserves the attempt once hello is ready", async () => {
+  host.setStatus({ state: "connecting" })
+  enter()
+  host.setStatus({ state: "ready", version: "1" })
+  home()
+  await sso.settled(appSender())
+  expect(saver.pending(1)?.username).toBe("Google · alex@gmail.com")
+})
+
+test("navigating to a provider while connecting is revoked if hello resolves to locked", async () => {
+  host.setStatus({ state: "connecting" })
+  enter()
+  host.setStatus({ state: "locked" })
+  host.setStatus({ state: "ready", version: "1" })
+  home()
+  await sso.settled(appSender())
+  expect(saver.pending(1)).toBeUndefined()
+})
