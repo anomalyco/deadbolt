@@ -165,6 +165,16 @@ fn exactly_one_ready_tab_across_every_browser_goes() {
     )
     .unwrap();
     assert_eq!((browser, picked.tab), (b, 9));
+    // With no visible `Ready` tab, a single background `Hidden` sign-in tab goes to Deadbolt's card.
+    let (bg_browser, bg_picked) = pick(
+        &[a, b],
+        &answers(vec![
+            (1, vec![tab(4, "x", CandidateState::Hidden)]),
+            (2, vec![]),
+        ]),
+    )
+    .unwrap();
+    assert_eq!((bg_browser, bg_picked.tab), (a, 4));
     // Every asked browser must answer: an unanswered second profile expires rather than silently allowing.
     assert_eq!(
         pick(
@@ -184,14 +194,17 @@ fn exactly_one_ready_tab_across_every_browser_goes() {
         ),
         (
             vec![
-                (1, vec![tab(4, "x", CandidateState::SignInOff)]),
-                (2, vec![]),
+                (1, vec![tab(4, "x", CandidateState::Hidden)]),
+                (2, vec![tab(9, "y", CandidateState::Hidden)]),
             ],
-            FillReason::SignInOff,
+            FillReason::AmbiguousTab,
         ),
         (
-            vec![(1, vec![tab(4, "x", CandidateState::Hidden)]), (2, vec![])],
-            FillReason::TabHidden,
+            vec![
+                (1, vec![tab(4, "x", CandidateState::SignInOff)]),
+                (2, vec![tab(9, "y", CandidateState::Hidden)]),
+            ],
+            FillReason::SignInOff,
         ),
         (
             vec![
@@ -211,10 +224,16 @@ fn exactly_one_ready_tab_across_every_browser_goes() {
     ] {
         assert_eq!(pick(&[a, b], &answers(got)).unwrap_err(), reason);
     }
-    // Truncated candidate list refuses as ambiguous even when 1 ready tab was seen.
+    // Truncated candidate list refuses as ambiguous even when 1 ready or 1 hidden tab was seen.
     let mut trunc = answers(vec![(1, vec![tab(4, "x", CandidateState::Ready)])]);
     trunc.get_mut(&1).unwrap().truncated = true;
     assert_eq!(pick(&[a], &trunc).unwrap_err(), FillReason::AmbiguousTab);
+    let mut trunc_hidden = answers(vec![(1, vec![tab(4, "x", CandidateState::Hidden)])]);
+    trunc_hidden.get_mut(&1).unwrap().truncated = true;
+    assert_eq!(
+        pick(&[a], &trunc_hidden).unwrap_err(),
+        FillReason::AmbiguousTab
+    );
     // Two connections of the same enrolled profile reporting the same tab id dedupe cleanly.
     let a2 = Browser {
         conn: 3,
@@ -426,8 +445,11 @@ async fn the_person_is_asked_only_for_a_clear_sign_in_and_can_say_no() {
             FillReason::AmbiguousTab,
         ),
         (
-            vec![tab(1, "a", CandidateState::Hidden)],
-            FillReason::TabHidden,
+            vec![
+                tab(1, "a", CandidateState::Hidden),
+                tab(2, "b", CandidateState::Hidden),
+            ],
+            FillReason::AmbiguousTab,
         ),
         (
             vec![tab(1, "a", CandidateState::SignedIn)],
@@ -953,4 +975,194 @@ async fn concurrent_callers_never_piggyback_and_lock_while_prompting_settles_loc
         (status_a.state, status_a.reason),
         (FillState::Refused, Some(FillReason::Locked))
     );
+}
+
+/// A single background (`Hidden`) tab raises Deadbolt's card with `www.` stripped
+/// from the headline, app-only `username` + sibling `saved_host` + `open_tab`
+/// metadata populated, and `browser_fill_focus` (`Open tab`) dispatches
+/// `BrowserLogin::Focus` without approving or pinning the sign-in.
+#[tokio::test]
+async fn single_hidden_tab_populates_card_metadata_and_open_tab_focuses_without_approving() {
+    let f = unlocked().await;
+    let d = f.daemon.clone();
+    d.with(|s| {
+        super::super::super::items::create(
+            s,
+            Some("personal"),
+            "login",
+            Some("Chase Personal".into()),
+            vec![
+                crate::protocol::FieldInput {
+                    name: "url".into(),
+                    kind: None,
+                    value: "https://chaseonline.chase.test/login".into(),
+                },
+                crate::protocol::FieldInput {
+                    name: "username".into(),
+                    kind: None,
+                    value: "alex@acme.test".into(),
+                },
+                crate::protocol::FieldInput {
+                    name: "password".into(),
+                    kind: None,
+                    value: "pw-chase-secret".into(),
+                },
+            ],
+        )
+    })
+    .unwrap();
+
+    let profile = enrolled(&f, 11).await;
+    let sub = d
+        .watchers
+        .subscribe_browser(ProfileId::of(&profile).unwrap().0);
+    let app = d.watchers.subscribe(true);
+
+    // 1. Check `www.` stripping when signing in on `https://www.chase.test`.
+    assert_eq!(clean_display_host("www.chase.test"), "chase.test");
+    assert_eq!(clean_display_host("www.com"), "www.com");
+    assert_eq!(
+        mismatched_saved_host(&["https://www.chase.test/login".into()], "chase.test"),
+        None
+    );
+    assert_eq!(
+        mismatched_saved_host(
+            &["https://chaseonline.chase.test/login".into()],
+            "secure.chase.test"
+        ),
+        Some("chaseonline.chase.test".into())
+    );
+
+    // 2. Sign in on `https://www.chase.test` with a single `Hidden` background tab.
+    let fill = tokio::spawn({
+        let d = d.clone();
+        async move {
+            let (conv, _closed) = conversation();
+            d.browser_fill(
+                &agent(),
+                &conv,
+                "https://www.chase.test/",
+                None,
+                None,
+                None,
+                "check statement",
+                false,
+            )
+            .await
+        }
+    });
+    let BrowserLogin::Preflight {
+        request,
+        origin,
+        conn,
+    } = next_login(&sub).await
+    else {
+        panic!("expected preflight");
+    };
+    assert_eq!(origin, "https://www.chase.test");
+    d.browser_login_report(
+        Some(&profile),
+        &request,
+        LoginReport::Candidates {
+            conn,
+            candidates: vec![tab(14, "doc-bg-chase", CandidateState::Hidden)],
+            truncated: None,
+        },
+    )
+    .unwrap();
+
+    let card = next_card(&app).await;
+    assert_eq!(card.service, "Chase Personal");
+    let confirm = card.confirm.clone().expect("confirm card");
+    assert_eq!(confirm.title, "Sign in to chase.test");
+    assert_eq!(confirm.username.as_deref(), Some("alex@acme.test"));
+    assert_eq!(
+        confirm.saved_host.as_deref(),
+        Some("chaseonline.chase.test")
+    );
+    assert_eq!(confirm.open_tab.as_deref(), Some(request.as_str()));
+
+    // BrowserHost callers cannot trigger `browser_fill_focus`.
+    let forbidden = d.browser_fill_focus(&host(), &request).unwrap_err();
+    assert_eq!(code(&forbidden), Some(ErrorCode::Forbidden));
+
+    // App caller triggers `Open tab` (`BrowserLogin::Focus`) without settling the prompt
+    // or allowing unapproved `Status` reports.
+    let mut app_caller = CallerInfo::unverified("Deadbolt");
+    app_caller.class = CallerClass::App;
+    assert!(matches!(
+        d.browser_fill_focus(&app_caller, &request).unwrap(),
+        Reply::Done
+    ));
+    let BrowserLogin::Focus {
+        request: focus_req,
+        origin: focus_origin,
+        tab: focus_tab,
+        document: focus_doc,
+    } = next_login(&sub).await
+    else {
+        panic!("expected BrowserLogin::Focus");
+    };
+    assert_eq!(
+        (
+            focus_req.as_str(),
+            focus_origin.as_str(),
+            focus_tab,
+            focus_doc.as_str()
+        ),
+        (
+            request.as_str(),
+            "https://www.chase.test",
+            14,
+            "doc-bg-chase"
+        )
+    );
+    // Before approval, the browser is STILL not pinned to emit `Status` reports.
+    let premature = d
+        .browser_login_report(
+            Some(&profile),
+            &request,
+            LoginReport::Status {
+                state: FillState::SignedIn,
+                reason: None,
+            },
+        )
+        .unwrap_err();
+    assert_eq!(code(&premature), Some(ErrorCode::Forbidden));
+
+    // Approving now sends `BrowserLogin::Go` to the chosen background tab.
+    decide(&d, &card, AskDecision::AllowOnce).await;
+    let BrowserLogin::Go {
+        request: go_req,
+        tab: go_tab,
+        document: go_doc,
+        ..
+    } = next_login(&sub).await
+    else {
+        panic!("expected BrowserLogin::Go");
+    };
+    assert_eq!(
+        (go_req.as_str(), go_tab, go_doc.as_str()),
+        (request.as_str(), 14, "doc-bg-chase")
+    );
+    d.browser_login_report(
+        Some(&profile),
+        &request,
+        LoginReport::Status {
+            state: FillState::SignedIn,
+            reason: None,
+        },
+    )
+    .unwrap();
+    let reply = fill.await.unwrap().unwrap();
+    let said = serde_json::to_string(&reply).unwrap();
+    for never in [
+        "pw-chase-secret",
+        "alex@acme.test",
+        "Chase Personal",
+        "chaseonline.chase.test",
+    ] {
+        assert!(!said.contains(never), "leaked {never} in {said}");
+    }
+    assert_eq!(fill_status(reply).state, FillState::SignedIn);
 }

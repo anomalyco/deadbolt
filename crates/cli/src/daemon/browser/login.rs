@@ -58,6 +58,13 @@ pub(in crate::daemon) struct Logins {
     map: Mutex<HashMap<String, Arc<Login>>>,
 }
 
+#[derive(Clone)]
+struct ChosenTab {
+    browser: Browser,
+    tab: LoginCandidate,
+    origin: String,
+}
+
 struct Login {
     started: Instant,
     /// The browsers asked in the preflight, by `conn`.
@@ -65,6 +72,9 @@ struct Login {
     /// Their answers, by `conn`.
     candidates: Mutex<HashMap<u64, BrowserCandidates>>,
     answered: Notify,
+    /// The candidate tab chosen by preflight, for `Open tab` (`BrowserLogin::Focus`)
+    /// while Deadbolt's approval card is open.
+    chosen: Mutex<Option<ChosenTab>>,
     /// The browser told to go: only its reports count.
     pinned: Mutex<Option<Browser>>,
     status: watch::Sender<FillStatus>,
@@ -183,6 +193,37 @@ fn tail_host(host: &str, max_chars: usize) -> String {
     format!("…{tail}")
 }
 
+/// Strips a redundant leading `www.` when the remainder still contains a dot
+/// (`www.chase.com` -> `chase.com`, while `www.com` stays `www.com`).
+fn clean_display_host(raw_host: &str) -> &str {
+    let host = raw_host.strip_suffix('.').unwrap_or(raw_host);
+    match host.strip_prefix("www.") {
+        Some(rest) if rest.contains('.') => rest,
+        _ => host,
+    }
+}
+
+/// When none of the login's saved URLs shares the destination's display host
+/// (for instance `chaseonline.chase.com` matching `secure.chase.com`, or
+/// `twitter.com` matching `x.com`), returns the saved URL's host so Deadbolt's
+/// card can explain why it matched.
+fn mismatched_saved_host(urls: &[String], dest_clean_host: &str) -> Option<String> {
+    let mut first = None;
+    for u in urls {
+        let Some(raw) = deadbolt_core::site::url_host(u) else {
+            continue;
+        };
+        let clean = clean_display_host(&raw);
+        if clean.eq_ignore_ascii_case(dest_clean_host) {
+            return None;
+        }
+        if first.is_none() && !clean.is_empty() {
+            first = Some(clean.to_owned());
+        }
+    }
+    first.map(|h| tail_host(&h, 48))
+}
+
 /// `origin` as a page's origin (`https://host[:port]`): nothing else.
 fn page_origin(origin: &str) -> Result<String> {
     let bad = || {
@@ -265,6 +306,10 @@ fn pick(
         .iter()
         .filter(|(_, c)| c.state == CandidateState::Ready)
         .collect();
+    let hidden: Vec<_> = all
+        .iter()
+        .filter(|(_, c)| c.state == CandidateState::Hidden)
+        .collect();
     match ready.as_slice() {
         [_] if any_truncated => Err(FillReason::AmbiguousTab),
         [(browser, candidate)] => Ok((*browser, (*candidate).clone())),
@@ -274,13 +319,15 @@ fn pick(
         {
             Err(FillReason::SignInOff)
         }
-        [] if all.iter().any(|(_, c)| c.state == CandidateState::Hidden) => {
-            Err(FillReason::TabHidden)
-        }
-        [] if all.iter().any(|(_, c)| c.state == CandidateState::SignedIn) => {
-            Err(FillReason::AlreadySignedIn)
-        }
-        [] => Err(FillReason::NoTab),
+        [] => match hidden.as_slice() {
+            [_] if any_truncated => Err(FillReason::AmbiguousTab),
+            [(browser, candidate)] => Ok((*browser, (*candidate).clone())),
+            [_, _, ..] => Err(FillReason::AmbiguousTab),
+            [] if all.iter().any(|(_, c)| c.state == CandidateState::SignedIn) => {
+                Err(FillReason::AlreadySignedIn)
+            }
+            [] => Err(FillReason::NoTab),
+        },
         _ => Err(FillReason::AmbiguousTab),
     }
 }
@@ -368,6 +415,7 @@ impl Daemon {
             asked: Mutex::default(),
             candidates: Mutex::default(),
             answered: Notify::new(),
+            chosen: Mutex::default(),
             pinned: Mutex::default(),
             status: tx,
         });
@@ -398,8 +446,13 @@ impl Daemon {
             .filter(|l| item.is_none_or(|i| matches_item(l, i)))
             .filter(|l| match_query.is_none_or(|q| matches_query(l, q)))
             .collect();
-        let (login, login_title) = match fits.as_slice() {
-            [one] => (one.login.to_string(), one.title.clone()),
+        let (login, login_title, login_username, login_urls) = match fits.as_slice() {
+            [one] => (
+                one.login.to_string(),
+                one.title.clone(),
+                one.username.clone(),
+                one.urls.clone(),
+            ),
             [] => return finish(FillReason::NoLogin),
             _ => return finish(FillReason::AmbiguousLogin),
         };
@@ -453,6 +506,11 @@ impl Daemon {
             Ok(found) => found,
             Err(reason) => return finish(reason),
         };
+        *lock(&entry.chosen) = Some(ChosenTab {
+            browser,
+            tab: tab.clone(),
+            origin: origin.clone(),
+        });
 
         // The person's say: Deadbolt's card (naming the site and the chosen
         // login), then Touch ID when configured. Never leased, never auto-approved.
@@ -461,13 +519,15 @@ impl Daemon {
             .ok()
             .and_then(|u| u.host_str().map(str::to_owned))
             .unwrap_or_else(|| origin.clone());
-        let host = tail_host(&raw_host, 48);
+        let clean_host = clean_display_host(&raw_host);
+        let host = tail_host(clean_host, 48);
         let title = format!("Sign in to {host}");
         let service_card = if login_title.trim().is_empty() {
             host.clone()
         } else {
-            format!("{login_title} · {host}")
+            login_title.trim().to_owned()
         };
+        let saved_host = mismatched_saved_host(&login_urls, clean_host);
         let approved = self
             .confirm_on_card(
                 conv,
@@ -478,9 +538,12 @@ impl Daemon {
                     field: "sign-in",
                     destination: &origin,
                     title: &title,
-                    note: "Deadbolt fills your saved login in your browser and hands the signed-in tab to the caller. It never gets the password.",
+                    note: "Fills in your browser · caller gets the signed-in tab, never the password.",
                     allow: "Sign in",
                     purpose,
+                    username: login_username.as_deref(),
+                    saved_host: saved_host.as_deref(),
+                    open_tab: Some(&request),
                 },
             )
             .await;
@@ -583,6 +646,38 @@ impl Daemon {
             }
         }
         Ok(Reply::BrowserFill { status: last })
+    }
+
+    /// `browser-fill-focus`: Deadbolt's desktop app (`Open tab`) brings the
+    /// candidate browser tab forward without approving or settling the card.
+    pub(in crate::daemon) fn browser_fill_focus(
+        &self,
+        caller: &CallerInfo,
+        request: &str,
+    ) -> Result<Reply> {
+        if !super::super::ask::may_decide_ask(caller) {
+            return Err(fail(
+                ErrorCode::Forbidden,
+                "only Deadbolt's desktop app can open a pending sign-in tab",
+            ));
+        }
+        self.with(|_| Ok(()))?;
+        let Some(login) = self.logins.get(request) else {
+            return Err(fail(ErrorCode::NotFound, "no such sign-in"));
+        };
+        if login.status.borrow().is_final() || lock(&login.pinned).is_some() {
+            return Ok(Reply::Done);
+        }
+        if let Some(chosen) = lock(&login.chosen).clone() {
+            self.watchers
+                .send_login(Some(chosen.browser.conn), |_| BrowserLogin::Focus {
+                    request: request.to_owned(),
+                    origin: chosen.origin.clone(),
+                    tab: chosen.tab.tab,
+                    document: chosen.tab.document.clone(),
+                });
+        }
+        Ok(Reply::Done)
     }
 
     /// `browser-fill-status`.

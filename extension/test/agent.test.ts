@@ -70,6 +70,17 @@ describe("protocol parseHostMessage for agent login", () => {
     expect(
       parseHostMessage({
         type: "login",
+        login: { step: "focus", request: REQ, origin: SITE, tab: 2, document: "bg-doc" },
+      }),
+    ).toEqual({
+      kind: "login",
+      login: { step: "focus", request: REQ, origin: SITE, tab: 2, document: "bg-doc" },
+    })
+    expect(parseHostMessage({ type: "login", login: { step: "focus", request: REQ, origin: `${SITE}/login`, tab: 2, document: "bg-doc" } })).toBeNull()
+    expect(parseHostMessage({ type: "login", login: { step: "focus", request: REQ, origin: SITE, tab: 2 } })).toBeNull()
+    expect(
+      parseHostMessage({
+        type: "login",
         login: { step: "go", request: REQ, origin: SITE, login: ACCOUNT.ref, tab: 1, document: "top-doc" },
       }),
     ).toEqual({
@@ -1021,6 +1032,169 @@ describe("AgentLogins preflight and go", () => {
       document.title = ""
       ;(window as unknown as { happyDOM: { setURL(u: string): void } }).happyDOM.setURL(beforeUrl)
     }
+  })
+
+  test("background tab preflight handles document.hidden uncertainty, focus opens tab without filling, and go auto-focuses the existing tab", async () => {
+    // 1. Preflight on a background email-entry chooser where `document.hidden` marked `auth.uncertain = true`:
+    //    classifies as `hidden` (eligible when sole candidate), while still rejecting background provider-only & 403 tabs.
+    fake.tabs = {
+      1: { active: false, windowId: 7 },
+      2: { active: false, windowId: 7 },
+      3: { active: false, windowId: 8 },
+    }
+    fake.windows = { 7: { state: "minimized", focused: false }, 8: { state: "normal", focused: false } }
+    fake.frames = {
+      "1:0": { url: `${SITE}/login`, documentId: "doc-bg-entry", parentFrameId: -1 },
+      "2:0": { url: `${SITE}/login`, documentId: "doc-bg-provider", parentFrameId: -1 },
+      "3:0": { url: `${SITE}/signin`, documentId: "doc-bg-403", parentFrameId: -1 },
+    }
+    fake.answer = (msg, doc) => {
+      if (msg.type === "db:auth-probe") {
+        if (doc === "doc-bg-entry") {
+          return {
+            ...AUTH_NO_LOGIN,
+            loginRoute: true,
+            entry: true,
+            action: "act-email",
+            uncertain: true, // set by content script because document.hidden === true
+          }
+        }
+        if (doc === "doc-bg-provider") {
+          return {
+            ...AUTH_NO_LOGIN,
+            loginRoute: true,
+            entry: true,
+            providerOnly: true,
+            uncertain: true,
+          }
+        }
+        return { ...AUTH_NO_LOGIN, loginRoute: true, uncertain: true }
+      }
+      if (msg.type === "db:probe") return { ...NO_FACTS, loginish: true, hidden: true }
+      return true
+    }
+
+    const agent = new AgentLogins(host.host, autofill, { pollMs: 10, stepWatchMs: 300, focusWaitMs: 80 })
+    await agent.handle({ step: "preflight", request: "req-bg-pre", origin: SITE, conn: 12 })
+    expect(reportsOf(host, "req-bg-pre")).toEqual([
+      {
+        kind: "candidates",
+        conn: 12,
+        candidates: [
+          { tab: 1, document: "doc-bg-entry", state: "hidden" },
+          { tab: 2, document: "doc-bg-provider", state: "no_sign_in" },
+          { tab: 3, document: "doc-bg-403", state: "no_sign_in" },
+        ],
+      },
+    ])
+
+    // 2. `focus` (`Open tab` on Deadbolt's floating card) unminimizes + focuses window 7 and activates tab 1
+    //    without creating tabs, filling credentials, or emitting status reports; and ignores off-origin or incognito tabs.
+    fake.tabs[4] = { active: false, windowId: 8, incognito: true }
+    fake.frames["4:0"] = { url: `${SITE}/login`, documentId: "doc-incog", parentFrameId: -1 }
+    fake.tabs[5] = { active: false, windowId: 8 }
+    fake.frames["5:0"] = { url: "https://other.example/login", documentId: "doc-off", parentFrameId: -1 }
+
+    await agent.handle({ step: "focus", request: "req-focus-ignore-1", origin: SITE, tab: 4, document: "doc-incog" })
+    await agent.handle({ step: "focus", request: "req-focus-ignore-2", origin: SITE, tab: 5, document: "doc-off" })
+    expect(fake.updatedTabs).toEqual([])
+    expect(fake.updatedWindows).toEqual([])
+
+    await agent.handle({ step: "focus", request: "req-focus-ok", origin: SITE, tab: 1, document: "doc-bg-entry" })
+    expect(fake.updatedWindows).toEqual([{ windowId: 7, update: { focused: true, state: "normal" } }])
+    expect(fake.updatedTabs).toEqual([{ tabId: 1, update: { active: true } }])
+    expect(fake.tabs[1].active).toBe(true)
+    expect(fake.windows[7]).toEqual({ state: "normal", focused: true })
+    expect(fake.opened).toEqual([])
+    expect(host.requests.filter((r) => r.type === "fill")).toEqual([])
+    expect(reportsOf(host, "req-focus-ok")).toEqual([])
+
+    // 3. Auto-focus on `go`: tab 2 starts inactive (`active: false`) in a background window, with `document.hidden`
+    //    clearing one tick after `tabs.update({ active: true })`. `go` focuses the existing tab ID and signs in!
+    fake.updatedWindows = []
+    fake.updatedTabs = []
+    fake.tabs = {
+      1: { active: true, windowId: 7 },
+      2: { active: false, windowId: 7 },
+    }
+    fake.windows = { 7: { state: "normal", focused: false } }
+    fake.frames = {
+      "1:0": { url: "https://other.example/", documentId: "other-doc", parentFrameId: -1 },
+      "2:0": { url: `${SITE}/login`, documentId: "bg-login-doc", parentFrameId: -1 },
+    }
+    let hiddenReadsAfterActivate = 0
+    fake.answer = async (msg, doc) => {
+      if (msg.type === "db:report" && doc === "bg-login-doc") {
+        await autofill.page(
+          pageSender({
+            tab: { id: 2, incognito: false } as chrome.tabs.Tab,
+            url: `${SITE}/login`,
+            origin: SITE,
+            documentId: "bg-login-doc",
+          }),
+          "login",
+          ["email", "password"],
+          1,
+        )
+        return true
+      }
+      if (msg.type === "db:auth-probe") {
+        return { ...AUTH_SIGNED_OUT, uncertain: !fake.tabs[2].active }
+      }
+      if (msg.type === "db:approve") return { approval: `ok-${msg.form}`, roles: ["email", "password"] }
+      if (msg.type === "db:signin-submit") {
+        fake.frames["2:0"] = { url: `${SITE}/dashboard`, documentId: "bg-signed-in", parentFrameId: -1 }
+        return true
+      }
+      if (msg.type === "db:probe") {
+        if (doc === "bg-signed-in") return { ...NO_FACTS, signOut: true, account: true }
+        // Simulate Chromium taking one short tick after tab activation before `document.hidden` flips to false.
+        const stillHidden = !fake.tabs[2].active || hiddenReadsAfterActivate++ < 1
+        return { ...NO_FACTS, loginForm: true, loginish: true, hidden: stillHidden }
+      }
+      return true
+    }
+
+    await agent.handle({ step: "go", request: "req-bg-go", origin: SITE, login: ACCOUNT.ref, tab: 2, document: "bg-login-doc" })
+    expect(fake.updatedWindows).toEqual([{ windowId: 7, update: { focused: true } }])
+    expect(fake.updatedTabs).toEqual([{ tabId: 2, update: { active: true } }])
+    expect(fake.tabs[2].active).toBe(true)
+    expect(fake.opened).toEqual([])
+    expect(statusesOf(host, "req-bg-go")).toEqual([{ state: "submitted" }, { state: "signed_in" }])
+
+    // 4. If a background tab navigated off-origin before `go`, it refuses `origin_mismatch` WITHOUT focusing it.
+    fake.updatedWindows = []
+    fake.updatedTabs = []
+    fake.tabs[2].active = false
+    fake.frames["2:0"] = { url: "https://evil.example/login", documentId: "evil-doc", parentFrameId: -1 }
+    await agent.handle({ step: "go", request: "req-bg-moved", origin: SITE, login: ACCOUNT.ref, tab: 2, document: "bg-login-doc" })
+    expect(statusesOf(host, "req-bg-moved")).toEqual([{ state: "refused", reason: "origin_mismatch" }])
+    expect(fake.updatedTabs).toEqual([])
+    expect(fake.updatedWindows).toEqual([])
+
+    // 5. If `document.hidden` never clears within `focusWaitMs` (e.g. window remains occluded/hidden), refuses `tab_hidden`.
+    fake.tabs[2].active = false
+    fake.frames["2:0"] = { url: `${SITE}/login`, documentId: "stuck-hidden-doc", parentFrameId: -1 }
+    fake.answer = async (msg, doc) => {
+      if (msg.type === "db:report" && doc === "stuck-hidden-doc") {
+        await autofill.page(
+          pageSender({
+            tab: { id: 2, incognito: false } as chrome.tabs.Tab,
+            url: `${SITE}/login`,
+            origin: SITE,
+            documentId: "stuck-hidden-doc",
+          }),
+          "login",
+          ["email", "password"],
+          1,
+        )
+        return true
+      }
+      if (msg.type === "db:probe") return { ...NO_FACTS, loginForm: true, loginish: true, hidden: true }
+      return AUTH_SIGNED_OUT
+    }
+    await agent.handle({ step: "go", request: "req-stuck-hidden", origin: SITE, login: ACCOUNT.ref, tab: 2, document: "stuck-hidden-doc" })
+    expect(statusesOf(host, "req-stuck-hidden")).toEqual([{ state: "refused", reason: "tab_hidden" }])
   })
 })
 

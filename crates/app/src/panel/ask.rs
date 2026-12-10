@@ -132,10 +132,19 @@ impl Ask {
             destination: sanitize_untrusted_text(&prompt.destination, 160),
             carried: sanitize_untrusted_text(&prompt.carried, 64),
             command: sanitize_untrusted_text(&prompt.command, 160),
-            confirm: prompt.confirm.map(|c| AskConfirm {
-                title: sanitize_untrusted_text(&c.title, 80),
-                note: sanitize_untrusted_text(&c.note, 160),
-                allow: sanitize_untrusted_text(&c.allow, 24),
+            confirm: prompt.confirm.map(|c| {
+                let opt = |raw: Option<String>, max: usize| {
+                    raw.map(|s| sanitize_untrusted_text(&s, max))
+                        .filter(|s| !s.is_empty())
+                };
+                AskConfirm {
+                    title: sanitize_untrusted_text(&c.title, 80),
+                    note: sanitize_untrusted_text(&c.note, 180),
+                    allow: sanitize_untrusted_text(&c.allow, 24),
+                    username: opt(c.username, 96),
+                    saved_host: opt(c.saved_host, 80),
+                    open_tab: opt(c.open_tab, 64),
+                }
             }),
             total: left,
             left,
@@ -252,10 +261,14 @@ impl Ask {
                 if host.contains("xn--") {
                     return true;
                 }
-                !self
-                    .confirm
-                    .as_ref()
-                    .is_some_and(|c| c.title == format!("Sign in to {host}"))
+                let clean = match host.strip_prefix("www.") {
+                    Some(rest) if rest.contains('.') => rest,
+                    _ => host,
+                };
+                !self.confirm.as_ref().is_some_and(|c| {
+                    c.title == format!("Sign in to {host}")
+                        || c.title == format!("Sign in to {clean}")
+                })
             }
             AskKind::Confirm => !self.destination.is_empty() && self.destination != "this computer",
             AskKind::Broker => !self.destination.is_empty(),
@@ -316,6 +329,30 @@ impl Ask {
 
     pub(super) fn destination_host(&self) -> String {
         display_destination_host(&self.destination).unwrap_or_else(|| self.destination.clone())
+    }
+
+    /// Uppercase first ASCII letter of `self.destination`'s registrable site
+    /// (`chase.com` on `https://secure.chase.com` -> `'C'`), or `None` for IP
+    /// literals, punycode (`xn--`), or missing hosts (which fall back to `GLOBE`).
+    pub(super) fn site_monogram(&self) -> Option<char> {
+        let site = deadbolt_core::site::url_site(&self.destination)?;
+        if site.starts_with("xn--") {
+            return None;
+        }
+        let first = site.chars().next()?;
+        first
+            .is_ascii_alphabetic()
+            .then(|| first.to_ascii_uppercase())
+    }
+
+    /// Whether the card has an `Open tab` target for a pending `browser-fill` prompt.
+    pub(super) fn has_open_tab(&self) -> bool {
+        self.kind() == AskKind::BrowserSignIn
+            && self
+                .confirm
+                .as_ref()
+                .and_then(|c| c.open_tab.as_deref())
+                .is_some_and(|r| !r.is_empty())
     }
 
     /// Trusted headline constructed strictly from verified device/vault metadata
@@ -388,9 +425,9 @@ impl Ask {
             selected: 0,
             caller: "OpenCode".into(),
             purpose: "Verify staging deployment".into(),
-            service: "Acme Work · example.com".into(),
+            service: "Acme Work".into(),
             items: vec![AskPromptItem {
-                title: "Acme Work · example.com".into(),
+                title: "Acme Work".into(),
                 field: "sign-in".into(),
             }],
             vault: String::new(),
@@ -399,13 +436,70 @@ impl Ask {
             command: String::new(),
             confirm: Some(AskConfirm {
                 title: "Sign in to example.com".into(),
-                note: "Deadbolt fills your saved login in your browser and hands the signed-in tab to the caller. It never gets the password.".into(),
+                note: "Fills in your browser · caller gets the signed-in tab, never the password."
+                    .into(),
                 allow: "Sign in".into(),
+                username: Some("alex@acme.test".into()),
+                saved_host: None,
+                open_tab: Some("fixture-open-tab".into()),
             }),
             total: 60,
             left: 22,
             until: None,
             armed_at: None,
+        }
+    }
+
+    /// Fixture for `ask-browser-fill-brand`: branded site (`stripe.com`) with
+    /// Simple Icons mark, clean `www.`-stripped headline, account + username,
+    /// and `Open tab` button.
+    pub(crate) fn fixture_browser_fill_brand() -> Ask {
+        Ask {
+            caller: "OpenCode · unverified".into(),
+            purpose: "Verify test-mode webhook delivery".into(),
+            service: "Stripe Production".into(),
+            items: vec![AskPromptItem {
+                title: "Stripe Production".into(),
+                field: "sign-in".into(),
+            }],
+            destination: "https://www.stripe.com".into(),
+            confirm: Some(AskConfirm {
+                title: "Sign in to stripe.com".into(),
+                note: "Fills in your browser · caller gets the signed-in tab, never the password."
+                    .into(),
+                allow: "Sign in".into(),
+                username: Some("alex@acme.test".into()),
+                saved_host: None,
+                open_tab: Some("fixture-stripe-tab".into()),
+            }),
+            left: 48,
+            ..Self::fixture_browser_fill()
+        }
+    }
+
+    /// Fixture for `ask-browser-fill-subdomain`: monogram fallback (`'A'`) plus
+    /// sibling-subdomain `Saved for portal.acme-bank.test` callout.
+    pub(crate) fn fixture_browser_fill_subdomain() -> Ask {
+        Ask {
+            caller: "OpenCode · unverified".into(),
+            purpose: "Download monthly statement".into(),
+            service: "Acme Personal".into(),
+            items: vec![AskPromptItem {
+                title: "Acme Personal".into(),
+                field: "sign-in".into(),
+            }],
+            destination: "https://secure.acme-bank.test".into(),
+            confirm: Some(AskConfirm {
+                title: "Sign in to secure.acme-bank.test".into(),
+                note: "Fills in your browser · caller gets the signed-in tab, never the password."
+                    .into(),
+                allow: "Sign in".into(),
+                username: Some("alex@acme.test".into()),
+                saved_host: Some("portal.acme-bank.test".into()),
+                open_tab: Some("fixture-subdomain-tab".into()),
+            }),
+            left: 54,
+            ..Self::fixture_browser_fill()
         }
     }
 
@@ -435,6 +529,9 @@ impl Ask {
                 title: format!("Connect {label}"),
                 note: "This browser profile can list and fill your logins until you run deadbolt browser forget.".into(),
                 allow: "Connect".into(),
+                username: None,
+                saved_host: None,
+                open_tab: None,
             }),
             total: 60,
             left: 58,
@@ -640,6 +737,24 @@ impl App {
     pub(crate) fn cancel_pending_ask(&mut self) {
         self.cancel_ask_id();
         self.ask = None;
+    }
+
+    /// Brings a pending `browser-fill` prompt's candidate browser tab forward
+    /// without approving, deciding, or dismissing the card.
+    pub(super) fn open_ask_tab(&mut self) {
+        if self.panel_inert() || self.ask_verifying() {
+            return;
+        }
+        let Some(request) = self
+            .ask
+            .as_ref()
+            .and_then(|a| a.confirm.as_ref())
+            .and_then(|c| c.open_tab.clone())
+            .filter(|r| !r.is_empty())
+        else {
+            return;
+        };
+        self.daemon.send(Job::BrowserFillFocus { request });
     }
 
     pub(super) fn decide_ask(&mut self, decision: AskDecision, tx: &mut Tx) {
@@ -872,6 +987,27 @@ mod tests {
         assert!(ask.needs_origin_row());
         ask.destination = "https://example.com:8443".into();
         assert!(ask.needs_origin_row());
+
+        // Standard `https://www.example.com` with `www.`-stripped headline needs no redundant Origin row,
+        // whereas plain `http://www.example.com` or `https://www.example.com:8443` MUST surface Origin.
+        ask.destination = "https://www.example.com".into();
+        if let Some(c) = &mut ask.confirm {
+            c.title = "Sign in to example.com".into();
+        }
+        assert!(!ask.needs_origin_row());
+        assert_eq!(ask.site_monogram(), Some('E'));
+        ask.destination = "http://www.example.com".into();
+        assert!(ask.needs_origin_row());
+        ask.destination = "https://www.example.com:8443".into();
+        assert!(ask.needs_origin_row());
+
+        // Monogram extracts the registrable site's first ASCII letter, falling back to None on IPs/punycode.
+        ask.destination = "https://secure.chase.com".into();
+        assert_eq!(ask.site_monogram(), Some('C'));
+        ask.destination = "http://127.0.0.1:8080".into();
+        assert_eq!(ask.site_monogram(), None);
+        ask.destination = "https://xn--pple-43d.com".into();
+        assert_eq!(ask.site_monogram(), None);
 
         // Truncated headline host must also surface the full Origin row.
         ask.destination = "https://sub.example.com".into();

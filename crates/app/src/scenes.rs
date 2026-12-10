@@ -788,6 +788,18 @@ pub(crate) const PANEL_SCENES: &[Scene] = &[
         s.search.focused = false;
         s.ask = Some(Ask::fixture_browser_fill());
     }),
+    // Branded site (`stripe.com`) browser-fill approval card.
+    ("ask-browser-fill-brand", |s| {
+        panel_vault(s);
+        s.search.focused = false;
+        s.ask = Some(Ask::fixture_browser_fill_brand());
+    }),
+    // Monogram fallback + sibling-subdomain (`Saved for …`) browser-fill approval card.
+    ("ask-browser-fill-subdomain", |s| {
+        panel_vault(s);
+        s.search.focused = false;
+        s.ask = Some(Ask::fixture_browser_fill_subdomain());
+    }),
     // A browser profile asks to connect to Deadbolt for the first time.
     ("ask-browser-enroll", |s| {
         panel_vault(s);

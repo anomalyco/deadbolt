@@ -26,6 +26,14 @@ pub(in crate::daemon) struct Confirm<'a> {
     /// Why, in the caller's own words (shown quoted, as unverified), or
     /// empty.
     pub purpose: &'a str,
+    /// Saved login username on a single-login `browser-fill` card.
+    pub username: Option<&'a str>,
+    /// Saved URL host when the login matched across a sibling subdomain or
+    /// shared-credential domain.
+    pub saved_host: Option<&'a str>,
+    /// Sign-in request id when Deadbolt's card can bring the candidate tab
+    /// forward (`Open tab`) before deciding.
+    pub open_tab: Option<&'a str>,
 }
 
 impl Daemon {
@@ -81,10 +89,17 @@ impl Daemon {
                     String::new(),
                     Vec::new(),
                 );
+            let opt_text = |raw: Option<&str>, max: usize| {
+                raw.map(|s| clean_text(s, max, ""))
+                    .filter(|s| !s.is_empty())
+            };
             shown.confirm = Some(AskConfirm {
                 title: clean_text(card.title, 80, "Approve"),
-                note: clean_text(card.note, 160, ""),
+                note: clean_text(card.note, 180, ""),
                 allow: clean_text(card.allow, 24, "Allow"),
+                username: opt_text(card.username, 96),
+                saved_host: opt_text(card.saved_host, 80),
+                open_tab: opt_text(card.open_tab, 64),
             });
             if !self.deliver_prompt_to_app(shown).await {
                 self.settle_ask(&id, Outcome::Cancelled);

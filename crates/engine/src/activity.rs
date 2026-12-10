@@ -39,6 +39,7 @@ pub fn tier(command: &Command) -> Tier {
         | C::RunTaint
         | C::RunUntaint { .. }
         | C::AskDecide { .. }
+        | C::BrowserFillFocus { .. }
         | C::BrowserProfile
         | C::BrowserFillStatus { .. }
         | C::BrowserWatch => Tier::Always,

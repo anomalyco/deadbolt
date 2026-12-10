@@ -240,6 +240,9 @@ impl Daemon {
                 note: "This browser profile can list and fill your logins until you run deadbolt browser forget.",
                 allow: "Connect",
                 purpose: "",
+                username: None,
+                saved_host: None,
+                open_tab: None,
             },
         )
         .await

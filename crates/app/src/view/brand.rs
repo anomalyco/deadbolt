@@ -123,6 +123,23 @@ impl Subset {
     }
 }
 
+/// The brand mark for a verified web URL or host alone (never falling back to
+/// an item's title, and never walking past its PSL registrable domain).
+pub(crate) fn for_host(url: &str) -> Option<&'static Brand> {
+    let subset = subset()?;
+    let full = host(url);
+    if full.is_empty() {
+        return None;
+    }
+    let reg = deadbolt_core::site::url_site(url).unwrap_or_else(|| full.clone());
+    let labels: Vec<&str> = full.split('.').collect();
+    let slug = (0..labels.len().saturating_sub(1))
+        .map(|i| labels[i..].join("."))
+        .take_while(|cand| cand.len() >= reg.len())
+        .find_map(|cand| subset.domains.get(&cand))?;
+    subset.brand(slug)
+}
+
 /// The brand mark for an item named `name`, at `url` if it has one.
 pub(crate) fn for_item(name: &str, url: Option<&str>) -> Option<&'static Brand> {
     let subset = subset()?;
@@ -214,11 +231,22 @@ mod tests {
             slug("Work", Some("https://gist.github.com/x")),
             Some("github")
         );
-        // A URL the subset doesn't know falls back to the name.
+        // A URL the subset doesn't know falls back to the name for vault items,
+        // while `for_host` resolves strictly from the destination host.
         assert_eq!(
             slug("GitHub", Some("https://intranet.acme.test")),
             Some("github")
         );
+        assert_eq!(
+            for_host("https://idmsa.apple.com").and_then(|b| b.icon.name.strip_prefix("brand-")),
+            Some("apple")
+        );
+        assert_eq!(
+            for_host("https://www.stripe.com").and_then(|b| b.icon.name.strip_prefix("brand-")),
+            Some("stripe")
+        );
+        assert!(for_host("https://intranet.acme.test").is_none());
+        assert!(for_host("https://github.com.attacker.example").is_none());
         assert_eq!(slug("Work", Some("https://intranet.acme.test")), None);
     }
 

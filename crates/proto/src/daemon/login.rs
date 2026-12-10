@@ -108,6 +108,14 @@ pub enum BrowserLogin {
         origin: String,
         conn: u64,
     },
+    /// Bring `tab` (still on `origin`) and its browser window forward so the
+    /// person can inspect the login page before answering Deadbolt's card.
+    Focus {
+        request: String,
+        origin: String,
+        tab: i64,
+        document: String,
+    },
     /// Sign in with `login` (a reference) in `tab`, which must still show
     /// `document` on `origin`. Only to the browser that offered that tab.
     Go {

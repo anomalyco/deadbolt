@@ -246,6 +246,13 @@ function parseBrowserLogin(raw: unknown): BrowserLogin | null {
         ? { step: "preflight", request: raw.request, origin, conn: raw.conn }
         : null
     }
+    case "focus": {
+      const origin = cleanOrigin(raw.origin)
+      const document = str(raw.document, 256)
+      return origin && document && typeof raw.tab === "number" && Number.isSafeInteger(raw.tab)
+        ? { step: "focus", request: raw.request, origin, tab: raw.tab, document }
+        : null
+    }
     case "go": {
       const origin = cleanOrigin(raw.origin)
       const document = str(raw.document, 256)

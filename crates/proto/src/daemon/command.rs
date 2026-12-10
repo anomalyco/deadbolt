@@ -724,6 +724,12 @@ pub enum Command {
         #[serde(default)]
         wait: bool,
     },
+    /// From Deadbolt's desktop app (`Open tab` on a `browser-fill` approval
+    /// card): brings the sign-in's candidate browser tab forward without
+    /// approving or dismissing the prompt. Replies `done`.
+    BrowserFillFocus {
+        request: String,
+    },
     /// Streams [`crate::daemon::Change`]s as `watch` does, as a browser
     /// that agents' sign-ins can reach: only for an enrolled profile.
     BrowserWatch,
@@ -837,6 +843,7 @@ impl Command {
             | Self::Watch { .. }
             | Self::BrowserWatch
             | Self::BrowserFill { .. }
+            | Self::BrowserFillFocus { .. }
             | Self::VaultCreate { .. }
             | Self::VaultList
             | Self::VaultRename { .. }
@@ -983,6 +990,7 @@ impl Command {
             Self::BrowserForget { .. } => "browser-forget",
             Self::BrowserFill { .. } => "browser-fill",
             Self::BrowserFillStatus { .. } => "browser-fill-status",
+            Self::BrowserFillFocus { .. } => "browser-fill-focus",
             Self::BrowserWatch => "browser-watch",
             Self::BrowserLoginReport { .. } => "browser-login-report",
         }

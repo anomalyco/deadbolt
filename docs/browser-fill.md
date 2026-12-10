@@ -68,12 +68,14 @@ deadbolt browser-fill-status <request-id> [--wait] [--json]
    to every connected enrolled profile. Each extension probes non-incognito
    tabs whose top frame matches `origin` and reports up to 16 value-free
    `LoginCandidate` entries (`ready`, `hidden`, `signed_in`, `no_sign_in`).
-   The daemon proceeds only when **exactly one** tab across all browsers is
-   `ready` (active tab in a non-minimized window, visible document, signed-out
-   sign-in surface, and not a payment/confirmation screen).
+   The daemon proceeds when **exactly one** visible tab across all browsers is
+   `ready`, or — when none is currently visible — **exactly one** background
+   tab is `hidden` on that sign-in surface (not a payment/confirmation screen).
 3. **Single-use person approval:** the daemon raises a confirmation card in
-   Deadbolt (`Allow: "Sign in"`, quoting `--purpose`) and, when Touch ID is
-   enabled for the store, requires Touch ID verification.
+   Deadbolt (`Allow: "Sign in"`, quoting `--purpose`, with an **Open tab**
+   action sending `BrowserLogin::Focus` so you can bring the tab into view
+   before deciding) and, when Touch ID is enabled for the store, requires Touch
+   ID verification.
    - **Never auto-approved:** `auto_approve_vaults` in `config.toml` never
      applies to `browser-fill`, because signing in hands an authenticated
      browser session to the caller.
@@ -85,8 +87,10 @@ deadbolt browser-fill-status <request-id> [--wait] [--json]
 4. **Pinned execution (`go`) & lock cancellation:** `BrowserLogin::Go` goes
    only to the browser connection that reported the winning tab, carrying
    `(tab, documentId)` and the `<vault_id>:<item_id>` ref. Before filling, the
-   extension re-verifies that the tab is still active in a non-minimized
-   window, its top frame is still on `origin` with the same `documentId`,
+   extension verifies that the top frame is still on `origin` with the same
+   `documentId`, automatically focuses the window and tab if it was in the
+   background (waiting for `!document.hidden` and fresh form/visibility
+   probes),
    "Offer to sign in" is enabled, `signInAllowed` holds for the login's saved
    URLs (including verified same-site and trusted-auth login frames such as
    `idmsa.apple.com` in App Store Connect and iCloud, pinned to the exact frame

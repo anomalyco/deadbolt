@@ -275,6 +275,10 @@ async fn run(paths: &Paths, launch: &Launch, vault: Option<String>, job: Job) ->
                 result,
             }
         }
+        Job::BrowserFillFocus { request } => {
+            drop(deadbolt_client::simple(paths, Command::BrowserFillFocus { request }).await);
+            Done::Reported
+        }
         Job::Trash { seq, restore } => crate::trash::run(paths, vault, seq, restore).await,
         Job::TrashItem { id, seq } => crate::trash::item(paths, vault, id, seq).await,
         Job::SettingsSet {
