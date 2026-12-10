@@ -402,6 +402,17 @@ final class SavePasswordModel {
             return
         }
         let confirmedMatch = phase == .confirm ? existingMatch : nil
+        let sameSessionUser = username.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            == request.credential.user.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        // If an earlier save in this same form session created a login that hasn't
+        // been drained into the pack yet, reuse its prospective item ID so a
+        // changed password updates that login instead of creating a duplicate.
+        let sessionTargetId: String? = if sameSessionUser, let prior = priorTarget, prior.vaultId == vaultId {
+            prior.targetItemId
+        } else {
+            nil
+        }
+        let targetItemId = confirmedMatch?.itemId ?? sessionTargetId
         phase = .saving
         let cleanTitle = (confirmedMatch?.title ?? title).trimmingCharacters(in: .whitespacesAndNewlines)
         let login = OutboxLogin(
@@ -409,15 +420,18 @@ final class SavePasswordModel {
             username: username,
             password: request.credential.password,
             title: cleanTitle.isEmpty ? nil : cleanTitle,
-            targetItemId: confirmedMatch?.itemId
+            targetItemId: targetItemId
         )
-        let targetItemId = confirmedMatch?.itemId
         Task {
             do {
-                _ = try await AutoFillVaultLoader.background {
-                    try handle.queueLogin(login: login, nowMs: AutoFillVaultLoader.nowMs)
+                let queued = try await AutoFillVaultLoader.background {
+                    try handle.queueLoginWithItemId(login: login, nowMs: AutoFillVaultLoader.nowMs)
                 }
-                SavePasswordSessionCache.recordSaved(request: request, vaultId: vaultId, targetItemId: targetItemId)
+                SavePasswordSessionCache.recordSaved(
+                    request: request,
+                    vaultId: vaultId,
+                    targetItemId: targetItemId ?? queued.createdItemId
+                )
                 finishSaved()
             } catch {
                 guard !isCompleting else { return }
