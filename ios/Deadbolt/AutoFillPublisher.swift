@@ -8,7 +8,8 @@ struct RefreshOutcome: Sendable {
     var complete: Bool
 }
 
-/// Hands vaults to AutoFill: sync (when asked and a remote is set), drain
+/// Hands vaults to AutoFill: sync (when asked: with other devices directly,
+/// and with a remote when one is set), drain
 /// the extension's outbox, repack `gen-<n>.pack`, store the fresh
 /// `ViewerKeyBundle` in the shared Keychain, write the secret-free manifest,
 /// and collect identities for `ASCredentialIdentityStore`.
@@ -27,6 +28,13 @@ enum AutoFillPublisher {
             anomalies: [], failures: [], packExpiry: nil
         )
         var gone = Set(vaults.filter { !$0.isMember }.map(\.id))
+
+        // Vaults joined with a code sync with their other devices directly.
+        if syncRemote, vaults.contains(where: { $0.isMember && $0.members > 1 }),
+           let peers = try? session.syncPeers()
+        {
+            status.pulled += peers.reduce(0) { $0 + $1.received }
+        }
 
         for vault in vaults where vault.isMember && (only?.contains(vault.id) ?? true) {
             if let error = vault.error {

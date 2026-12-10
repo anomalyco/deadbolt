@@ -134,7 +134,7 @@ fun PrimaryButton(
                 CircularProgressIndicator(
                     modifier = Modifier.size(20.dp),
                     strokeWidth = 2.dp,
-                    color = OnAccent,
+                    color = if (enabled) OnAccent else TextMuted,
                 )
             } else {
                 Text(text, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
@@ -212,6 +212,7 @@ fun DeadboltTextField(
     minLines: Int = 1,
     supporting: String? = null,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    keyboardActions: androidx.compose.foundation.text.KeyboardActions = androidx.compose.foundation.text.KeyboardActions.Default,
     trailing: @Composable (() -> Unit)? = null,
 ) {
     var revealed by remember(isPassword) { mutableStateOf(false) }
@@ -251,6 +252,7 @@ fun DeadboltTextField(
             label = { Text(label, fontSize = 13.sp) },
             placeholder = placeholder?.let { { Text(it, color = TextMuted, fontSize = 14.sp) } },
             keyboardOptions = effectiveKeyboardOptions,
+            keyboardActions = keyboardActions,
             visualTransformation = if (isPassword && !revealed) {
                 androidx.compose.ui.text.input.PasswordVisualTransformation()
             } else {

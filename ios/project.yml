@@ -46,6 +46,8 @@ targets:
       - sdk: LocalAuthentication.framework
       - sdk: AuthenticationServices.framework
       - sdk: AVFoundation.framework
+      - sdk: SystemConfiguration.framework
+      - sdk: libresolv.tbd
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: anomaly.deadbolt.ios

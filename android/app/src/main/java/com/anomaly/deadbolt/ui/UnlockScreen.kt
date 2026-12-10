@@ -94,22 +94,6 @@ fun UnlockScreen(
                 modifier = Modifier.fillMaxWidth(),
                 onClick = { controller.unlockBiometric(activity) },
             )
-        } else {
-            Spacer(Modifier.height(12.dp))
-            val hint = when (state.biometricAvailability) {
-                BiometricKeyStore.Availability.Ready ->
-                    "Passphrase unlock. Set up biometric unlock in Network › Biometric unlock once you are in."
-                BiometricKeyStore.Availability.NoneEnrolled ->
-                    "No fingerprint or face enrolled on this device. Passphrase unlock only."
-                BiometricKeyStore.Availability.NoHardware ->
-                    "This device has no strong biometric sensor. Passphrase unlock only."
-            }
-            Text(
-                hint,
-                color = if (state.biometricAvailability == BiometricKeyStore.Availability.Ready) TextMuted else Warn,
-                fontSize = 12.sp,
-                textAlign = TextAlign.Center,
-            )
         }
     }
 }

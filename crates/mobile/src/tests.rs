@@ -12,6 +12,7 @@ use deadbolt_remote::{FaultyObjStore, MemObjStore, ObjStore, Outbox, plan_push, 
 mod approve;
 mod hardening;
 mod iroh;
+mod leave;
 mod lifecycle;
 mod pair;
 mod qr_guards;

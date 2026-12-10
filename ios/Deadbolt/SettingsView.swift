@@ -1,12 +1,14 @@
 import AuthenticationServices
 import SwiftUI
 
+/// Settings follows the vault switcher: the selected vault's group first
+/// (its name, its storage, Leave or Delete), then this device's settings.
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
-    @State private var health: MobileHealthCounts?
     @State private var autofillEnabled: Bool?
     @State private var deviceName = ""
-    @State private var deviceId = ""
+    @State private var vaultName = ""
+    @State private var leaving: MobileVaultInfo?
     /// Checked on load and on each return to the foreground, not per render.
     @State private var faceIDAvailable = false
     @State private var faceIDBusy = false
@@ -15,77 +17,60 @@ struct SettingsView: View {
 
     var body: some View {
         List {
-            Section("Vaults") {
-                ForEach(model.vaults) { vault in
-                    NavigationLink { VaultSettingsView(vaultId: vault.id) } label: { vaultRow(vault) }
-                }
-                NavigationLink { AddVaultView() } label: {
-                    Label("Add a vault", systemImage: "plus")
-                }
-            }
-            syncSection
-            if let health { Section("Password health") { HealthSummary(counts: health) } }
+            if let vault = model.selectedVault { vaultSection(vault) }
             securitySection
+            syncSection
             autofillSection
-            Section("This iPhone") {
+            Section("This device") {
                 LabeledContent("Name", value: deviceName)
-                Button {
-                    model.copy(deviceId, label: "Device ID", policy: .publicValue)
-                } label: {
-                    LabeledContent("Device ID") {
-                        Text(deviceId.count > 16 ? String(deviceId.prefix(16)) + "…" : deviceId).font(.code(.footnote))
-                    }
-                }
-                .foregroundStyle(.primary)
                 LabeledContent("Version", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "–")
             }
         }
         .scrollContentBackground(.hidden)
         .background(Theme.background)
         .navigationTitle("Settings")
+        .toolbar { ToolbarItem(placement: .topBarLeading) { VaultSwitcher() } }
         .task(id: model.revision) { await load() }
+        .onChange(of: model.selectedVault, initial: true) { _, vault in vaultName = vault?.name ?? "" }
         .onChange(of: scenePhase) { _, phase in if phase == .active { faceIDAvailable = Biometrics.available() } }
         .refreshable { await model.syncNow() }
+        .sheet(item: $leaving) { vault in
+            LeaveVaultSheet(vault: vault).trackedSheet()
+        }
     }
 
-    private func vaultRow(_ vault: MobileVaultInfo) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 6) {
-                Text(vault.name).font(.body.weight(.medium))
-                if vault.isDefault { Badge(text: "Default", tint: Theme.accent) }
+    private func vaultSection(_ vault: MobileVaultInfo) -> some View {
+        Section(vault.name) {
+            LabeledContent("Name") {
+                TextField("Name", text: $vaultName)
+                    .multilineTextAlignment(.trailing)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .onChange(of: vaultName) { _, typed in vaultName = VaultName.normalize(typed) }
+                    .onSubmit { rename(vault) }
+                    .submitLabel(.done)
             }
-            Text([
-                "\(vault.members) device\(vault.members == 1 ? "" : "s")",
-                vault.hasRemote ? "Synced" : "This iPhone only",
-                vault.error.map { "Error: \($0)" },
-            ].compactMap { $0 }.joined(separator: " · "))
-            .font(.subheadline)
-            .foregroundStyle(vault.error == nil ? Color.secondary : Theme.red)
+            NavigationLink("Storage") { RemoteStorageView(vaultId: vault.id) }
+            Button(vault.isAlone ? "Delete vault…" : "Leave vault…") { leaving = vault }
+                .foregroundStyle(.primary)
         }
     }
 
     private var securitySection: some View {
-        Section {
+        Section("Security") {
             Toggle(isOn: Binding(get: { model.biometricEnrolled }, set: { setFaceID($0) })) {
-                Label("Unlock with \(Biometrics.label)", systemImage: Biometrics.symbol)
+                Text("Unlock with \(Biometrics.label)")
             }
             .disabled(faceIDBusy || (!faceIDAvailable && !model.biometricEnrolled))
             if let faceIDError {
                 InlineError(message: faceIDError)
                     .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
             }
-            Picker(selection: Binding(get: { model.autoLock }, set: { model.setAutoLock($0) })) {
+            Picker("Auto-lock", selection: Binding(get: { model.autoLock }, set: { model.setAutoLock($0) })) {
                 ForEach(AutoLockTimeout.allCases) { Text($0.title).tag($0) }
-            } label: {
-                Label("Auto-lock", systemImage: "timer")
             }
-            Button(role: .destructive) { model.lock() } label: {
-                Label("Lock now", systemImage: "lock")
-            }
-        } header: {
-            Text("Security")
-        } footer: {
-            Text(model.autoLock.footer(biometry: Biometrics.label))
+            Button("Lock now") { model.lock() }
+                .foregroundStyle(.primary)
         }
     }
 
@@ -100,55 +85,60 @@ struct SettingsView: View {
     }
 
     private var syncSection: some View {
-        Section {
+        Section("Sync") {
             Button {
                 Task { await model.syncNow() }
             } label: {
                 HStack {
-                    Label("Sync now", systemImage: "arrow.triangle.2.circlepath")
+                    Text("Sync now").foregroundStyle(.primary)
                     Spacer()
-                    if model.isSyncing { ProgressView() }
+                    if model.isSyncing {
+                        ProgressView()
+                    } else if let status = model.syncStatus {
+                        Text(status.finishedAt, format: .relative(presentation: .named))
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
             .disabled(model.isSyncing)
-            if let status = model.syncStatus {
-                LabeledContent("Last sync") { Text(status.finishedAt, format: .relative(presentation: .named)) }
-                LabeledContent("Pulled · pushed", value: "\(status.pulled) · \(status.pushed)")
-                LabeledContent("AutoFill saves merged", value: "\(status.drained)" + (status.rejected > 0 ? " (\(status.rejected) rejected)" : ""))
-                if let expiry = status.packExpiry {
-                    LabeledContent("AutoFill keys expire") { Text(expiry, format: .dateTime.month().day()) }
-                }
-                ForEach(status.failures + status.anomalies, id: \.self) { problem in
-                    Label(problem, systemImage: "exclamationmark.triangle")
-                        .font(.footnote)
-                        .foregroundStyle(Theme.warning)
-                }
+            ForEach((model.syncStatus?.failures ?? []) + (model.syncStatus?.anomalies ?? []), id: \.self) { problem in
+                Text(problem)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
             }
-        } header: {
-            Text("Sync")
-        } footer: {
-            Text("Each sync merges what AutoFill saved, refreshes its read-only copy, and renews its keys for 30 days.")
         }
     }
 
     private var autofillSection: some View {
-        Section {
-            HStack {
-                Label("Deadbolt AutoFill", systemImage: "key.viewfinder")
-                Spacer()
+        Section("AutoFill") {
+            LabeledContent("AutoFill") {
                 switch autofillEnabled {
-                case .some(true): Badge(text: "On", tint: Theme.accent)
-                case .some(false): Badge(text: "Off", tint: Theme.warning)
+                case .some(true): Text("On")
+                case .some(false): Text("Off")
                 case .none: EmptyView()
                 }
             }
-            if autofillEnabled != true {
+            if autofillEnabled == false {
                 Button("Open AutoFill settings") { ASSettingsHelper.openCredentialProviderAppSettings { _ in } }
+                    .foregroundStyle(.primary)
             }
-        } header: {
-            Text("AutoFill")
-        } footer: {
-            Text("Turn on Deadbolt in Settings › General › AutoFill & Passwords. Every fill asks for \(Biometrics.label); AutoFill can read your vaults but never sync or change them.")
+        }
+    }
+
+    private func rename(_ vault: MobileVaultInfo) {
+        let id = vault.id, newName = vaultName
+        guard VaultName.isValid(newName), newName != vault.name else {
+            vaultName = vault.name
+            return
+        }
+        Task {
+            do {
+                _ = try await model.mutate(vault: id) { try $0.renameVault(vault: id, newName: newName) }
+                await model.reloadVaults()
+            } catch {
+                vaultName = vault.name
+                model.report(error)
+            }
         }
     }
 
@@ -156,46 +146,95 @@ struct SettingsView: View {
         faceIDAvailable = Biometrics.available()
         autofillEnabled = await CredentialStoreSync.isEnabled()
         do {
-            let (name, id, report) = try await model.run { session in
-                (try session.deviceName(), try session.deviceId(), try? session.healthReport(vault: "*"))
-            }
-            deviceName = name
-            deviceId = id
-            health = report?.counts
+            deviceName = try await model.run { try $0.deviceName() }
         } catch {
             model.report(error)
         }
     }
 }
 
-/// Password health in one card: what needs attention, at a glance.
-struct HealthSummary: View {
-    let counts: MobileHealthCounts
+/// Leave vault… (or Delete vault… for a vault this device alone is in, with
+/// its name typed to be sure). Leaving hands this device's removal to
+/// another member first; with none reachable, it offers to delete here anyway.
+struct LeaveVaultSheet: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    let vault: MobileVaultInfo
+    @State private var typed = ""
+    @State private var busy = false
+    @State private var unreachable = false
+    @State private var problem: String?
+
+    private var deleting: Bool { vault.isAlone }
+    private var ready: Bool { !deleting || typed.trimmingCharacters(in: .whitespaces) == vault.name }
 
     var body: some View {
-        let rows: [(String, UInt32, String)] = [
-            ("Breached", counts.breached, "exclamationmark.octagon"),
-            ("Reused", counts.reused, "arrow.2.squarepath"),
-            ("Weak", counts.weak, "lock.open"),
-            ("No two-factor", counts.missingTwoFactor, "number.square"),
-            ("Passkey available", counts.passkeysAvailable, "person.badge.key"),
-        ]
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("\(counts.riskItems)").font(.system(.largeTitle, design: .rounded).weight(.semibold).monospacedDigit())
-                Text(counts.riskItems == 1 ? "item at risk" : "items at risk").foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 14) {
+            Text(deleting ? "Delete \(vault.name)?" : "Leave \(vault.name)?")
+                .font(.title3.weight(.semibold))
+            Text(LeaveText.body(deleting: deleting, unreachable: unreachable))
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            if deleting {
+                TextField(vault.name, text: $typed)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .submitLabel(.done)
+                    .onSubmit(confirm)
+                    .disabled(busy)
+                    .padding(.horizontal, 14)
+                    .frame(minHeight: 46)
+                    .cardSurface()
+                    .accessibilityLabel("Type the vault's name")
             }
-            ForEach(rows, id: \.0) { title, count, symbol in
-                HStack {
-                    Label(title, systemImage: symbol).font(.subheadline)
-                    Spacer()
-                    Text("\(count)")
-                        .font(.subheadline.monospacedDigit().weight(.medium))
-                        .foregroundStyle(count > 0 ? Theme.warning : .secondary)
-                }
+            if let problem { InlineError(message: problem) }
+            Spacer(minLength: 0)
+            Button(role: .destructive, action: confirm) {
+                BusyLabel(LeaveText.action(deleting: deleting, unreachable: unreachable), busy: busy,
+                          busyAccessibilityLabel: deleting || unreachable ? "Deleting" : "Leaving")
+            }
+            .buttonStyle(DestructiveButtonStyle())
+            .disabled(busy || !ready)
+            Button("Cancel") { dismiss() }
+                .buttonStyle(SecondaryButtonStyle())
+                .disabled(busy)
+        }
+        .padding(24)
+        .background(Theme.background)
+        .presentationDetents([.medium])
+        .interactiveDismissDisabled(busy)
+    }
+
+    private func confirm() {
+        guard ready, !busy else { return }
+        let id = vault.id, force = unreachable, delete = deleting
+        busy = true
+        problem = nil
+        Task {
+            defer { busy = false }
+            do {
+                _ = try await model.run { try $0.leaveVault(vault: id, force: force, delete: delete) }
+                await model.vaultLeft(id)
+                dismiss()
+            } catch MobileError.Network {
+                unreachable = true
+            } catch MobileError.Locked {
+            } catch {
+                problem = ErrorText.describe(error)
             }
         }
-        .padding(.vertical, 6)
-        .accessibilityElement(children: .combine)
+    }
+}
+
+/// The Leave and Delete confirms' words, as the desktop's.
+enum LeaveText {
+    static func body(deleting: Bool, unreachable: Bool) -> String {
+        if deleting { return "Its items are gone, unless synced to a store." }
+        return unreachable ? "No other device is reachable." : "Its items stay on your other devices."
+    }
+
+    static func action(deleting: Bool, unreachable: Bool) -> String {
+        if deleting { return "Delete" }
+        return unreachable ? "Delete here anyway" : "Leave"
     }
 }

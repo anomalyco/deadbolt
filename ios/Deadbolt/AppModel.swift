@@ -45,6 +45,10 @@ final class AppModel {
     private(set) var vaults: [MobileVaultInfo] = []
     private(set) var vaultsLoaded = false
     var selectedVaultId: String?
+    /// New vault… or Join a vault…, opened from the vault switcher.
+    var vaultSheet: VaultSheet?
+    /// Bumped when a device joins or is removed, so Devices reloads.
+    private(set) var devicesRevision = 0
     private(set) var approvals: [MobilePendingApproval] = []
     private(set) var approvalsError: String?
     private(set) var syncStatus: SyncStatus?
@@ -58,9 +62,9 @@ final class AppModel {
     var alert: String? {
         didSet { updatePairingPresentation() }
     }
-    /// A `dbjoin1:` link waiting to be checked, in memory only (never
+    /// A `dbjoin1:` link waiting to be joined, in memory only (never
     /// UserDefaults or disk): it carries the invite's key. Shown as the
-    /// pairing sheet once unlocked; never joined without the user.
+    /// join sheet once unlocked; never joined without the user's tap.
     private(set) var pairingLink: PairingLink? {
         didSet { updatePairingPresentation() }
     }
@@ -547,6 +551,25 @@ final class AppModel {
         }
     }
 
+    /// The vault switcher's choice: it selects items, devices and settings,
+    /// and stays the default for the next unlock.
+    func select(_ vaultId: String) {
+        guard vaultId != selectedVaultId else { return }
+        selectedVaultId = vaultId
+        Task { _ = try? await run { try $0.setDefaultVault(vault: vaultId) } }
+    }
+
+    func devicesChanged() { devicesRevision += 1 }
+
+    /// After this device left or deleted a vault: select another, and let
+    /// AutoFill drop its pack and bundle.
+    func vaultLeft(_ vaultId: String) async {
+        if selectedVaultId == vaultId { selectedVaultId = nil }
+        revision += 1
+        await reloadVaults()
+        scheduleAutofillRefresh()
+    }
+
     /// After a vault is created, joined or recovered: list it and publish its pack.
     func vaultAdded(_ vault: MobileVaultInfo) async {
         await vaultsAdded([vault])
@@ -597,7 +620,7 @@ final class AppModel {
         guard url.scheme?.lowercased() == PairingLink.scheme, !isJoining else { return }
         guard let payload = PairingLink.payload(from: url) else {
             pairingLink = nil
-            alert = "That link isn't a Deadbolt pairing code. Make a new one on your Mac."
+            alert = "That link isn't a Deadbolt code."
             return
         }
         alert = nil

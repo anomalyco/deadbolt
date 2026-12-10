@@ -45,6 +45,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.material.icons.rounded.QrCodeScanner
+import com.anomaly.deadbolt.state.JoinCode
 import com.anomaly.deadbolt.state.VaultController
 import com.anomaly.deadbolt.state.VaultUiState
 import com.anomaly.deadbolt.ui.theme.Accent
@@ -64,6 +66,8 @@ import uniffi.deadbolt_mobile.MobilePassphraseCheck
 
 private enum class Mode { Create, Join }
 
+private const val DEVICE_SET = "Device passphrase is already set."
+
 @Composable
 fun OnboardingScreen(
     controller: VaultController,
@@ -81,14 +85,6 @@ fun OnboardingScreen(
         DeadboltMark(size = 62.dp)
         Spacer(Modifier.height(16.dp))
         Text("Deadbolt", color = TextPrimary, fontSize = 30.sp, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(6.dp))
-        Text(
-            "Your vaults stay on your device. Nothing leaves it unencrypted.",
-            color = TextMuted,
-            fontSize = 13.sp,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth(0.9f),
-        )
         Spacer(Modifier.height(26.dp))
 
         var mode by rememberSaveable { mutableStateOf(Mode.Create) }
@@ -98,13 +94,13 @@ fun OnboardingScreen(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             ModeTab(
-                text = "Create new vault",
+                text = "Create vault",
                 selected = mode == Mode.Create,
                 modifier = Modifier.weight(1f),
                 onClick = { mode = Mode.Create },
             )
             ModeTab(
-                text = "Join existing",
+                text = "Join existing vault",
                 selected = mode == Mode.Join,
                 modifier = Modifier.weight(1f),
                 onClick = { mode = Mode.Join },
@@ -125,13 +121,13 @@ private fun ModeTab(text: String, selected: Boolean, modifier: Modifier, onClick
         onClick = onClick,
         modifier = modifier.height(44.dp),
         shape = RoundedCornerShape(12.dp),
-        color = if (selected) Accent.copy(alpha = 0.12f) else SurfaceRaised,
-        border = BorderStroke(1.dp, if (selected) Accent.copy(alpha = 0.45f) else Outline),
+        color = if (selected) SurfaceDark else SurfaceRaised,
+        border = BorderStroke(1.dp, if (selected) TextMuted else Outline),
     ) {
         Box(contentAlignment = Alignment.Center) {
             Text(
                 text,
-                color = if (selected) Accent else TextMuted,
+                color = if (selected) TextPrimary else TextMuted,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
             )
@@ -146,7 +142,7 @@ private fun CreateVaultForm(
     activity: FragmentActivity,
 ) {
     var deviceName by rememberSaveable { mutableStateOf(Build.MODEL ?: "Android device") }
-    var vaultName by rememberSaveable { mutableStateOf("Personal") }
+    var vaultName by rememberSaveable { mutableStateOf("personal") }
     var passphrase by remember { mutableStateOf("") }
     var check by remember { mutableStateOf<MobilePassphraseCheck?>(null) }
     var checkedFor by remember { mutableStateOf("") }
@@ -164,23 +160,22 @@ private fun CreateVaultForm(
     }
 
     var confirm by remember { mutableStateOf("") }
-    var code by remember { mutableStateOf("") }
-    val mismatch = confirm.isNotEmpty() && confirm != passphrase
-    val words = code.trim().split(Regex("[\\s-]+")).filter { it.isNotBlank() }.size
-    val ready = passphrase.length >= 8 &&
-        checkedFor == passphrase &&
-        check?.valid == true &&
-        confirm == passphrase &&
-        words == 4
+    // An earlier attempt already set this device up: its name and passphrase stay as they were.
+    val deviceSet = state.deviceInitialized
+    val mismatch = !deviceSet && confirm.isNotEmpty() && confirm != passphrase
+    val ready = deviceSet || (
+        passphrase.length >= 8 &&
+            checkedFor == passphrase &&
+            check?.valid == true &&
+            confirm == passphrase
+        )
 
     Panel {
-        Label("This device")
-        Spacer(Modifier.height(8.dp))
         DeadboltTextField(
             value = deviceName,
             onValueChange = { deviceName = it },
             label = "Device name",
-            enabled = !state.busy,
+            enabled = !state.busy && !deviceSet,
         )
         Spacer(Modifier.height(12.dp))
         DeadboltTextField(
@@ -195,10 +190,10 @@ private fun CreateVaultForm(
             onValueChange = { passphrase = it },
             label = "Passphrase",
             isPassword = true,
-            enabled = !state.busy,
-            supporting = "At least 8 characters. Longer is stronger; there is no reset.",
+            enabled = !state.busy && !deviceSet,
+            supporting = if (deviceSet) DEVICE_SET else null,
         )
-        StrengthMeter(check = check, shown = checkedFor.isNotEmpty())
+        StrengthMeter(check = check, shown = !deviceSet && checkedFor.isNotEmpty())
         Spacer(Modifier.height(12.dp))
         DeadboltTextField(
             value = confirm,
@@ -206,7 +201,7 @@ private fun CreateVaultForm(
             label = "Confirm passphrase",
             isPassword = true,
             isError = mismatch,
-            enabled = !state.busy,
+            enabled = !state.busy && !deviceSet,
             supporting = if (mismatch) "Passphrases do not match." else null,
         )
         Spacer(Modifier.height(18.dp))
@@ -221,14 +216,6 @@ private fun CreateVaultForm(
                     passphrase = passphrase,
                 )
             },
-        )
-        Spacer(Modifier.height(10.dp))
-        Text(
-            "Deadbolt will show a 24-word recovery kit once. Keep it offline — it is the only way back if every device is lost.",
-            color = TextMuted,
-            fontSize = 12.sp,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth(),
         )
     }
 }
@@ -253,41 +240,39 @@ private fun JoinVaultForm(controller: VaultController, state: VaultUiState) {
     }
 
     var confirm by remember { mutableStateOf("") }
-    val mismatch = confirm.isNotEmpty() && confirm != passphrase
-    val ready = passphrase.length >= 8 &&
-        checkedFor == passphrase &&
-        check?.valid == true &&
-        confirm == passphrase
+    var code by remember { mutableStateOf("") }
+    var scanProblem by remember { mutableStateOf<String?>(null) }
+    val activity = androidx.compose.ui.platform.LocalContext.current as? android.app.Activity
+    val scanAvailable = rememberScanAvailable()
+    val deviceSet = state.deviceInitialized
+    val mismatch = !deviceSet && confirm.isNotEmpty() && confirm != passphrase
+    val ready = (
+        deviceSet || (
+            passphrase.length >= 8 &&
+                checkedFor == passphrase &&
+                check?.valid == true &&
+                confirm == passphrase
+            )
+        ) &&
+        JoinCode.parse(code) != null
 
     Panel {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Rounded.Link, null, tint = Accent, modifier = Modifier.size(17.dp))
-            Spacer(Modifier.width(7.dp))
-            Label("Join with a code", color = TextPrimary)
-        }
-        Spacer(Modifier.height(4.dp))
-        Text(
-            "Enter the code Add device shows on a device with your vault.",
-            color = TextMuted,
-            fontSize = 12.sp,
-        )
-        Spacer(Modifier.height(12.dp))
         DeadboltTextField(
             value = deviceName,
             onValueChange = { deviceName = it },
             label = "Device name",
-            enabled = !state.busy,
+            enabled = !state.busy && !deviceSet,
         )
         Spacer(Modifier.height(12.dp))
         DeadboltTextField(
             value = passphrase,
             onValueChange = { passphrase = it },
-            label = "Passphrase for this device",
+            label = "Passphrase",
             isPassword = true,
-            enabled = !state.busy,
-            supporting = "Protects this device's copy of the vault. It can differ from other devices.",
+            enabled = !state.busy && !deviceSet,
+            supporting = if (deviceSet) DEVICE_SET else null,
         )
-        StrengthMeter(check = check, shown = checkedFor.isNotEmpty())
+        StrengthMeter(check = check, shown = !deviceSet && checkedFor.isNotEmpty())
         Spacer(Modifier.height(12.dp))
         DeadboltTextField(
             value = confirm,
@@ -295,7 +280,7 @@ private fun JoinVaultForm(controller: VaultController, state: VaultUiState) {
             label = "Confirm passphrase",
             isPassword = true,
             isError = mismatch,
-            enabled = !state.busy,
+            enabled = !state.busy && !deviceSet,
             supporting = if (mismatch) "Passphrases do not match." else null,
         )
         Spacer(Modifier.height(12.dp))
@@ -303,13 +288,33 @@ private fun JoinVaultForm(controller: VaultController, state: VaultUiState) {
             value = code,
             onValueChange = { code = it },
             label = "Code",
-            placeholder = "violin-garden-tiger-lamp",
             enabled = !state.busy,
+            supporting = scanProblem,
             keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
                 autoCorrectEnabled = false,
                 capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.None,
             ),
         )
+        if (activity != null && scanAvailable) {
+            Spacer(Modifier.height(10.dp))
+            SecondaryButton(
+                text = "Scan",
+                icon = Icons.Rounded.QrCodeScanner,
+                enabled = !state.busy,
+                modifier = Modifier.fillMaxWidth(),
+                onClick = {
+                    scanJoinCode(activity, onScan = { scanned ->
+                        val parsed = JoinCode.parse(scanned)
+                        scanProblem = if (parsed == null) "That isn't a Deadbolt code." else null
+                        code = when (parsed) {
+                            is JoinCode.Words -> JoinCode.spaced(parsed.code)
+                            is JoinCode.Invite -> parsed.payload
+                            null -> code
+                        }
+                    }, onError = { scanProblem = it })
+                },
+            )
+        }
         Spacer(Modifier.height(18.dp))
         PrimaryButton(
             text = "Join",

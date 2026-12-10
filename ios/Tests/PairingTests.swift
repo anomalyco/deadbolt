@@ -1,9 +1,9 @@
 import XCTest
 @testable import Deadbolt
 
-/// Single-scan multi-vault pairing: the safety code, which vaults start
-/// selected, `dbjoin1:` links (checked, queued in memory, never joined on
-/// their own), and what a failed fetch offers next.
+/// One-way pairing: join codes (four words or a desktop's `dbjoin1:` QR
+/// invite), devices' online state, leaving, `dbjoin1:` links (queued in
+/// memory, never joined on their own), and what a failed join offers next.
 final class PairingTests: XCTestCase {
     private var dir: URL!
 
@@ -16,68 +16,62 @@ final class PairingTests: XCTestCase {
         try? FileManager.default.removeItem(at: dir)
     }
 
-    // MARK: Safety code
+    // MARK: Join codes
 
-    func testSafetyCodeIsGroupedLikeTheMac() {
-        XCTAssertEqual(SafetyCode.grouped("a1b2c3d4"), "A1B2-C3D4")
-        XCTAssertEqual(SafetyCode.grouped("ABCDEF01"), "ABCD-EF01")
-        XCTAssertEqual(SafetyCode.grouped("abc"), "ABC", "an unexpected length is shown as is, never padded")
-        XCTAssertEqual(SafetyCode.spoken("a1b2c3d4"), "A 1 B 2 C 3 D 4")
-    }
-
-    // MARK: Vault selection
-
-    func testEveryVaultNotOnThisIPhoneStartsSelected() {
-        var selection = VaultSelection([
-            vault("a", "personal"), vault("b", "work", joined: true), vault("c", "family", remote: false),
-        ])
-        XCTAssertEqual(selection.selectedIds, ["a", "c"])
-        XCTAssertEqual(selection.joinable.map(\.vaultId), ["a", "c"])
-        XCTAssertTrue(selection.allSelected)
-        XCTAssertTrue(selection.offersBulkToggle)
-        XCTAssertFalse(selection.allAlreadyJoined)
-        XCTAssertEqual(selection.joinTitle, "Codes match · Join 2 vaults")
-
-        // A vault already here can't be picked.
-        selection.toggle(vault("b", "work", joined: true))
-        XCTAssertEqual(selection.selectedIds, ["a", "c"])
-        selection.toggle(vault("z", "unoffered"))
-        XCTAssertEqual(selection.selectedIds, ["a", "c"])
-
-        selection.toggle(vault("a", "personal"))
-        XCTAssertEqual(selection.selectedIds, ["c"])
-        XCTAssertFalse(selection.allSelected)
-        XCTAssertEqual(selection.joinTitle, "Codes match · Join family")
-
-        selection.toggleAll()
-        XCTAssertEqual(selection.selectedIds, ["a", "c"], "Select all picks every joinable vault, in the Mac's order")
-        selection.toggleAll()
-        XCTAssertTrue(selection.selectedIds.isEmpty, "None clears the selection")
-        XCTAssertEqual(selection.joinTitle, "Choose a vault to join")
-        selection.selectAll()
-        XCTAssertEqual(selection.selectedIds, ["a", "c"])
-        selection.selectNone()
-        XCTAssertTrue(selection.selectedIds.isEmpty)
-    }
-
-    func testOneVaultNeedsNoBulkToggle() {
-        let selection = VaultSelection([vault("a", "personal"), vault("b", "work", joined: true)])
-        XCTAssertFalse(selection.offersBulkToggle)
-        XCTAssertEqual(selection.joinTitle, "Codes match · Join personal")
-    }
-
-    func testEveryVaultAlreadyHereOffersNothingToJoin() {
-        let selection = VaultSelection([vault("a", "personal", joined: true), vault("b", "work", joined: true)])
-        XCTAssertTrue(selection.allAlreadyJoined)
-        XCTAssertFalse(selection.allSelected)
-        XCTAssertFalse(selection.offersBulkToggle)
-        XCTAssertTrue(selection.selectedIds.isEmpty)
-        XCTAssertTrue(VaultSelection().allAlreadyJoined)
+    func testJoinCodesAreFourWordsOrAnInvite() {
+        XCTAssertEqual(JoinCode.parse("violin-garden-tiger-lamp"), .words("violin-garden-tiger-lamp"))
+        XCTAssertEqual(JoinCode.parse("  Violin Garden  tiger\nLAMP "), .words("violin-garden-tiger-lamp"), "typed with spaces, any case")
+        XCTAssertEqual(JoinCode.parse("violin - garden-tiger lamp"), .words("violin-garden-tiger-lamp"))
+        let invite = Self.invite(mode: "remote")
+        XCTAssertEqual(JoinCode.parse(invite), .invite(invite), "a desktop's QR code joins too")
+        for rejected in ["", "violin garden tiger", "violin garden tiger lamp moon", "v1olin garden tiger lamp",
+                         "deadbolt join violin-garden-tiger-lamp", "dbjoin1:a.b"] {
+            XCTAssertNil(JoinCode.parse(rejected), rejected)
+        }
+        XCTAssertNil(JoinCode.parse(String(repeating: "word ", count: 100)), "long input is refused")
+        XCTAssertEqual(JoinCode.spaced("violin-garden-tiger-lamp"), "violin garden tiger lamp")
     }
 
     func testJoinedSummaryCountsVaults() {
-        XCTAssertEqual(PairingSummary.added([info("a", "personal")]), "Added personal")
-        XCTAssertEqual(PairingSummary.added([info("a", "personal"), info("b", "work"), info("c", "family")]), "Added 3 vaults")
+        XCTAssertEqual(PairingSummary.joined([info("a", "personal")]), "Joined personal")
+        XCTAssertEqual(PairingSummary.joined([info("a", "personal"), info("b", "work"), info("c", "family")]), "Joined 3 vaults")
+    }
+
+    // MARK: Devices
+
+    func testDevicesReadOnlineOrHowLongSinceSeen() {
+        let now: UInt64 = 10_000_000
+        func device(this: Bool = false, seen: UInt64?) -> MobileDeviceInfo {
+            MobileDeviceInfo(id: String(repeating: "ab", count: 32), name: nil, isThisDevice: this, lastSeen: seen)
+        }
+        XCTAssertTrue(DeviceSeen.online(device(this: true, seen: nil), now: now))
+        XCTAssertNil(DeviceSeen.label(device(this: true, seen: nil), now: now))
+        XCTAssertTrue(DeviceSeen.online(device(seen: now - 30), now: now))
+        XCTAssertNil(DeviceSeen.label(device(seen: now - 30), now: now))
+        XCTAssertEqual(DeviceSeen.label(device(seen: now - 600), now: now), "10m")
+        XCTAssertEqual(DeviceSeen.label(device(seen: now - 3 * 3600), now: now), "3h")
+        XCTAssertEqual(DeviceSeen.label(device(seen: now - 37 * 86400), now: now), "37d")
+        XCTAssertEqual(DeviceSeen.label(device(seen: nil), now: now), "never")
+        XCTAssertEqual(DeviceSeen.name(device(seen: nil)), "abababab", "a device with no card yet reads by its id")
+    }
+
+    func testLeavingASoleVaultDeletesIt() {
+        var vault = info("a", "personal")
+        XCTAssertFalse(vault.isAlone)
+        vault.members = 1
+        XCTAssertTrue(vault.isAlone)
+        vault.isMember = false
+        XCTAssertFalse(vault.isAlone, "a vault this device was removed from is left, not deleted")
+        XCTAssertEqual(LeaveText.action(deleting: true, unreachable: false), "Delete")
+        XCTAssertEqual(LeaveText.action(deleting: false, unreachable: false), "Leave")
+        XCTAssertEqual(LeaveText.action(deleting: false, unreachable: true), "Delete here anyway")
+        XCTAssertEqual(LeaveText.body(deleting: false, unreachable: true), "No other device is reachable.")
+    }
+
+    func testAddDeviceCountsDownInMinutesAndSeconds() {
+        XCTAssertEqual(AddDeviceView.clock(300), "5:00")
+        XCTAssertEqual(AddDeviceView.clock(61.2), "1:02", "rounded up, so 0:00 means expired")
+        XCTAssertEqual(AddDeviceView.clock(0), "0:00")
     }
 
     // MARK: dbjoin1: links
@@ -201,7 +195,7 @@ final class PairingTests: XCTestCase {
         let invite = Self.invite(mode: "remote")
         model.handleIncomingURL(try XCTUnwrap(URL(string: invite)))
         XCTAssertEqual(model.pairingLink?.payload, invite)
-        XCTAssertNil(model.presentedPairing, "the pairing check waits for unlock")
+        XCTAssertNil(model.presentedPairing, "Join a vault waits for unlock")
         XCTAssertNil(model.session, "a link never unlocks or joins on its own")
 
         let id = try XCTUnwrap(model.pairingLink?.id)
@@ -250,10 +244,6 @@ final class PairingTests: XCTestCase {
     }
 
     // MARK: Helpers
-
-    private func vault(_ id: String, _ name: String, joined: Bool = false, remote: Bool = true) -> MobilePairVaultPreview {
-        MobilePairVaultPreview(vaultId: id, name: name, alreadyJoined: joined, hasRemote: remote)
-    }
 
     private func info(_ id: String, _ name: String) -> MobileVaultInfo {
         MobileVaultInfo(

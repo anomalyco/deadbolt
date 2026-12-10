@@ -93,6 +93,23 @@ struct SecondaryButtonStyle: ButtonStyle {
     }
 }
 
+/// A destructive confirm's button: the one place the app uses red.
+struct DestructiveButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.body.weight(.semibold))
+            .frame(maxWidth: .infinity, minHeight: 50)
+            .foregroundStyle(Color.white.opacity(isEnabled ? 1 : 0.6))
+            .tint(.white)
+            .background(
+                Theme.red.opacity(isEnabled ? (configuration.isPressed ? 0.8 : 1) : 0.35),
+                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+            )
+    }
+}
+
 /// A button label that keeps its size while busy: the title stays laid
 /// out, hidden, under a spinner, so the button never jumps.
 struct BusyLabel<Title: View>: View {
@@ -304,8 +321,7 @@ struct ExpiryCountdown<Content: View>: View {
     }
 }
 
-/// A `dbjoin1:` link waiting for setup or unlock: says what happens next,
-/// and lets the user drop it.
+/// A `dbjoin1:` link waiting for setup or unlock, which the user can drop.
 struct PendingPairingNote: View {
     let message: String
     let onDismiss: @MainActor () -> Void
@@ -327,7 +343,7 @@ struct PendingPairingNote: View {
                     .frame(width: 28, height: 28)
             }
             .buttonStyle(.borderless)
-            .accessibilityLabel("Forget pairing code")
+            .accessibilityLabel("Forget code")
         }
         .padding(14)
         .cardSurface()

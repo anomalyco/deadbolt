@@ -25,13 +25,10 @@ struct UnlockView: View {
             DeadboltMark(size: 72)
             VStack(spacing: 6) {
                 Text("Deadbolt is locked").font(.title2.weight(.semibold))
-                Text("Your vaults are encrypted on this iPhone.")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
             }
             Spacer()
             if model.pairingLink != nil {
-                PendingPairingNote(message: "Unlock to check the pairing code from your Mac.", onDismiss: { model.endPairing() })
+                PendingPairingNote(message: "Code received.", onDismiss: { model.endPairing() })
             }
             VStack(spacing: 12) {
                 if model.biometricEnrolled && !usePassphrase {
