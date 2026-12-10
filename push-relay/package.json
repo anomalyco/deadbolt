@@ -1,0 +1,7 @@
+{
+  "name": "deadbolt-push-relay",
+  "private": true,
+  "type": "module",
+  "scripts": { "dev": "wrangler dev --local", "test": "bun test" },
+  "devDependencies": { "wrangler": "4.171.0" }
+}
