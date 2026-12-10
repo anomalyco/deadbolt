@@ -52,6 +52,9 @@ enum Demo {
         // auto-lock choices never reach the real ones.
         UserDefaults.standard.removePersistentDomain(forName: demoDefaults)
         let preferences = SecurityPreferences(defaults: UserDefaults(suiteName: demoDefaults)!)
+        // `-demoRoute autofill-offer[:on]` shows the first-run AutoFill offer;
+        // it stays out of every other screenshot.
+        preferences.autofillOffered = route?.hasPrefix("autofill-offer") != true
         let model = AppModel(dataDir: dir, preferences: preferences, publishesAutoFill: false)
         guard mode != "welcome" else { return model }
         Task { await seed(model, mode: mode) }

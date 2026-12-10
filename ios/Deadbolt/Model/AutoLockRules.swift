@@ -91,6 +91,7 @@ struct SecurityPreferences: @unchecked Sendable {
     static let autoLockKey = "deadbolt.autoLockSeconds"
     static let faceIDOptedOutKey = "deadbolt.faceIdOptedOut"
     static let unsavedRecoveryKitsKey = "deadbolt.unsavedRecoveryKits"
+    static let autofillOfferedKey = "deadbolt.autofillOffered"
     static let standard = SecurityPreferences(defaults: .standard)
 
     let defaults: UserDefaults
@@ -103,6 +104,13 @@ struct SecurityPreferences: @unchecked Sendable {
     var faceIDOptedOut: Bool {
         get { defaults.bool(forKey: Self.faceIDOptedOutKey) }
         nonmutating set { defaults.set(newValue, forKey: Self.faceIDOptedOutKey) }
+    }
+
+    /// The first-run AutoFill offer was answered, or wasn't needed: it
+    /// never shows again.
+    var autofillOffered: Bool {
+        get { defaults.bool(forKey: Self.autofillOfferedKey) }
+        nonmutating set { defaults.set(newValue, forKey: Self.autofillOfferedKey) }
     }
 
     /// Vaults created here whose recovery kit was never confirmed stored:

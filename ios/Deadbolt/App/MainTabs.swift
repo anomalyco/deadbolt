@@ -15,8 +15,10 @@ struct MainTabs: View {
     @State private var queuedApproval: String?
     /// Bumped by New Item (`⌘N`): the Items tab opens its editor.
     @State private var newItemRequests = 0
-    /// A sheet a Shortcut, quick action or control asked for.
+    /// A sheet a Shortcut, quick action or control asked for, or the
+    /// first-run AutoFill offer.
     @State private var actionSheet: ActionSheet?
+    @State private var autofillOfferDue = false
 
     var body: some View {
         TabView(selection: $tab) {
@@ -82,11 +84,25 @@ struct MainTabs: View {
                 GeneratorSheet()
                     .trackedSheet()
                     .environment(model)
+            case .autofillOffer:
+                Group {
+                    #if DEBUG
+                    AutoFillOfferSheet(enabled: Demo.route == "autofill-offer:on")
+                    #else
+                    AutoFillOfferSheet()
+                    #endif
+                }
+                .trackedSheet()
+                .environment(model)
             }
         }
         // Once nothing else is on screen.
         .onChange(of: model.pendingAction, initial: true) { takeAction() }
-        .onChange(of: model.openSheets) { takeAction() }
+        .onChange(of: model.openSheets) {
+            takeAction()
+            offerAutoFill()
+        }
+        .task(id: model.vaults.isEmpty) { await checkAutoFillOffer() }
         .task(id: model.vaults.map(\.id)) { await PushRegistrar.shared.publish(to: model) }
         #if DEBUG
         .onAppear { if let start = Demo.tab { tab = start } }
@@ -119,6 +135,30 @@ struct MainTabs: View {
         }
     }
 
+    /// After the first vault, once: AutoFill, when it's off. It waits for a
+    /// clear screen, so a request, a link or an action comes first.
+    private func checkAutoFillOffer() async {
+        guard !model.vaults.isEmpty, !model.preferences.autofillOffered else { return }
+        // After the tab bar has settled in.
+        try? await Task.sleep(for: .seconds(1))
+        guard !Task.isCancelled else { return }
+        if await CredentialStoreSync.isEnabled() {
+            model.preferences.autofillOffered = true
+            return
+        }
+        autofillOfferDue = true
+        offerAutoFill()
+    }
+
+    private func offerAutoFill() {
+        guard autofillOfferDue, !model.preferences.autofillOffered, model.phase == .unlocked,
+              model.openSheets == 0, model.alert == nil, openApproval == nil, actionSheet == nil,
+              model.pendingAction == nil, model.pairingLink == nil, model.otpLink == nil, model.credentialImport == nil
+        else { return }
+        autofillOfferDue = false
+        actionSheet = .autofillOffer
+    }
+
     private func openRequest(_ approval: MobilePendingApproval) {
         guard openApproval == nil, model.openSheets == 0, model.alert == nil else {
             queuedApproval = approval.reqId
@@ -128,10 +168,10 @@ struct MainTabs: View {
     }
 }
 
-private enum ActionSheet: Identifiable {
-    case generator
+private enum ActionSheet: String, Identifiable {
+    case generator, autofillOffer
 
-    var id: String { "generator" }
+    var id: String { rawValue }
 }
 
 enum AppTab: Hashable {
