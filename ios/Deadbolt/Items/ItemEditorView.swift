@@ -90,6 +90,7 @@ struct ItemEditorView: View {
                     EditorRow(title: "Title") {
                         TextField("Title", text: $name, prompt: Text(titlePrompt ?? ""))
                             .textInputAutocapitalization(.words)
+                            .accessibilityLabel("Title")
                     }
                 }
                 let main = fields.filter { $0.kind != "note" }
@@ -103,6 +104,7 @@ struct ItemEditorView: View {
                         TextField(ItemFields.title(field.name), text: binding(field.name), prompt: Text(""), axis: .vertical)
                             .lineLimit(3...12)
                             .textContentType(nil)
+                            .accessibilityLabel(ItemFields.title(field.name))
                     }
                 }
                 tagSection
@@ -203,6 +205,8 @@ struct ItemEditorView: View {
                 .textInputAutocapitalization(Self.capitalization(for: field.name))
                 .autocorrectionDisabled()
                 .textContentType(nil)
+                // The row's title is a sibling Text; VoiceOver reads the field by it.
+                .accessibilityLabel(title)
             }
         }
     }
@@ -277,6 +281,7 @@ struct ItemEditorView: View {
             }
             .onDelete { tags.remove(atOffsets: $0) }
             TextField("Add tag", text: $tagDraft)
+                .accessibilityLabel("Add tag")
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .submitLabel(.done)
@@ -536,6 +541,7 @@ private struct DateInput: View {
                 TextField(title, text: $value)
                     .keyboardType(.numbersAndPunctuation)
                     .autocorrectionDisabled()
+                    .accessibilityLabel(title)
             }
         }
     }

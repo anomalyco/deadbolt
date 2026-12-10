@@ -199,6 +199,7 @@ struct SecretEditor: View {
                     .textContentType(nil)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
+                    .accessibilityLabel(title)
             } else {
                 Text(Self.masked(text))
                     .font(.code(.footnote))
