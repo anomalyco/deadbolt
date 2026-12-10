@@ -137,6 +137,7 @@ targets:
               ProvidesPasskeys: true
               ProvidesOneTimeCodes: true
               ProvidesTextToInsert: true
+              SupportsSavePasswordCredentials: true
     entitlements:
       path: DeadboltAutoFill/DeadboltAutoFill.entitlements
       properties:

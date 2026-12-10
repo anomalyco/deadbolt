@@ -95,6 +95,31 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         )))
     }
 
+    // MARK: - Save passwords
+
+    @available(iOS 26.2, *)
+    override func performWithoutUserInteractionIfPossible(savePasswordRequest: ASSavePasswordRequest) {
+        cancel(.userInteractionRequired)
+    }
+
+    @available(iOS 26.2, *)
+    override func prepareInterface(for savePasswordRequest: ASSavePasswordRequest) {
+        if SavePasswordSessionCache.alreadySaved(request: savePasswordRequest) {
+            extensionContext.completeSavePasswordRequest(completionHandler: nil)
+            return
+        }
+        let model = SavePasswordModel(
+            request: savePasswordRequest,
+            complete: { [weak self] in
+                self?.extensionContext.completeSavePasswordRequest(completionHandler: nil)
+            },
+            cancel: { [weak self] code in
+                self?.cancel(code)
+            }
+        )
+        present(SavePasswordView(model: model))
+    }
+
     // MARK: - Plumbing
 
     private func show(_ request: AutoFillRequest) {
