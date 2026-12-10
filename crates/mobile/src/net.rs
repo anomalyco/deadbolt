@@ -187,18 +187,22 @@ impl SessionState {
             .await
             .map_err(network_error)?;
         let node = Arc::new(node);
-        if self.generation.load(std::sync::atomic::Ordering::SeqCst) != generation
-            || self.guard().is_none()
         {
-            node.shutdown().await;
-            return Err(MobileError::Locked);
+            let mut slot = self.net.lock().unwrap_or_else(PoisonError::into_inner);
+            // lock() signals cancellation before taking this same slot.
+            if self.generation.load(std::sync::atomic::Ordering::SeqCst) == generation
+                && !*self.cancel.borrow()
+            {
+                let net = Arc::new(MobileNet::new(node, membership));
+                if let Some(task) = approve::spawn_inbox(self, &net.node) {
+                    net.set_inbox(task);
+                }
+                *slot = Some(net);
+                return Ok(());
+            }
         }
-        let net = Arc::new(MobileNet::new(node, membership));
-        if let Some(task) = approve::spawn_inbox(self, &net.node) {
-            net.set_inbox(task);
-        }
-        *self.net.lock().unwrap_or_else(PoisonError::into_inner) = Some(net);
-        Ok(())
+        node.shutdown().await;
+        Err(MobileError::Locked)
     }
 
     /// The user-visible state of the direct network.
