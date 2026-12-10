@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// First run: what Deadbolt is, then this iPhone's device passphrase.
+/// First run: this iPhone's device passphrase, then Create vault or Join
+/// existing vault.
 struct OnboardingView: View {
     @Environment(AppModel.self) private var model
 
@@ -9,46 +10,18 @@ struct OnboardingView: View {
             VStack(alignment: .leading, spacing: 28) {
                 Spacer(minLength: 24)
                 DeadboltMark(size: 64)
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("Deadbolt")
-                        .font(.largeTitle.weight(.bold))
-                    Text("Passwords, passkeys and codes, kept on your own devices and synced only through storage you own.")
-                        .font(.title3)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                VStack(alignment: .leading, spacing: 18) {
-                    feature("iphone.and.arrow.forward", "Pair with your Mac", "Scan a code and this iPhone joins your vault.")
-                    feature(Biometrics.symbol, "Approve with \(Biometrics.label)", "Your Mac's agents ask; you allow or deny here while Deadbolt is open.")
-                    feature("key.viewfinder", "AutoFill everywhere", "Passwords, passkeys and one-time codes in every app.")
-                }
+                Text("Deadbolt")
+                    .font(.largeTitle.weight(.bold))
                 Spacer()
                 if model.pairingLink != nil {
-                    PendingPairingNote(
-                        message: "Pairing code received. Set up this iPhone first, then check the code with your Mac.",
-                        onDismiss: { model.endPairing() }
-                    )
+                    PendingPairingNote(message: "Code received.", onDismiss: { model.endPairing() })
                 }
-                NavigationLink("Set up this iPhone") { CreatePassphraseView() }
+                NavigationLink("Get started") { CreatePassphraseView() }
                     .buttonStyle(PrimaryButtonStyle())
             }
             .padding(24)
             .background(Theme.background)
         }
-    }
-
-    private func feature(_ symbol: String, _ title: String, _ detail: String) -> some View {
-        HStack(alignment: .top, spacing: 14) {
-            Image(systemName: symbol)
-                .font(.system(size: 18, weight: .medium))
-                .foregroundStyle(Theme.accent)
-                .frame(width: 28)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.body.weight(.semibold))
-                Text(detail).font(.subheadline).foregroundStyle(.secondary)
-            }
-        }
-        .accessibilityElement(children: .combine)
     }
 }
 
@@ -73,12 +46,9 @@ struct CreatePassphraseView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                ScreenHeader(
-                    title: "Device passphrase",
-                    subtitle: "It unlocks Deadbolt on this iPhone. Nobody can reset it, Deadbolt included, so pick one you'll remember."
-                )
+                ScreenHeader(title: "Passphrase", subtitle: "It unlocks Deadbolt on this iPhone. Nobody can reset it.")
                 VStack(alignment: .leading, spacing: 8) {
-                    SectionLabel("This iPhone's name")
+                    SectionLabel("Name")
                     PlainField(title: "iPhone", text: $deviceName)
                 }
                 VStack(alignment: .leading, spacing: 8) {
@@ -90,7 +60,6 @@ struct CreatePassphraseView: View {
                 if faceIDAvailable {
                     CheckboxRow(
                         title: "Unlock with \(Biometrics.label)",
-                        detail: "Your passphrase still works, and Settings can turn this off.",
                         symbol: Biometrics.symbol,
                         isOn: $enableFaceID
                     )
@@ -166,8 +135,8 @@ struct CreatePassphraseView: View {
     }
 }
 
-/// How a vault arrives on this iPhone: paired from a Mac, created fresh, or
-/// recovered with its 24 words.
+/// First run once set up: Create vault, or Join existing vault with another
+/// device's code. Recovering with the 24 words stays a quiet last resort.
 struct AddVaultView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
@@ -179,23 +148,22 @@ struct AddVaultView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                ScreenHeader(
-                    title: isFirstVault ? "Add your first vault" : "Add a vault",
-                    subtitle: "Join a vault from your Mac, start a new one, or bring one back with its recovery kit."
-                )
-                .padding(.bottom, 10)
-                NavigationLink { PairingView() } label: {
-                    ChoiceRow(symbol: "qrcode.viewfinder", title: "Pair with your Mac",
-                              detail: "Run deadbolt pair --qr on your Mac, then scan or paste its code.")
-                }
+                Spacer(minLength: 40)
+                DeadboltMark(size: 56)
+                    .padding(.bottom, 20)
                 NavigationLink { CreateVaultView() } label: {
-                    ChoiceRow(symbol: "plus.rectangle.on.folder", title: "Create a new vault",
-                              detail: "Starts empty on this iPhone, with a fresh 24-word recovery kit.")
+                    Text("Create vault")
                 }
+                .buttonStyle(PrimaryButtonStyle())
+                NavigationLink { JoinVaultView(inSheet: false) } label: {
+                    Text("Join existing vault")
+                }
+                .buttonStyle(SecondaryButtonStyle())
                 NavigationLink { RecoverVaultView() } label: {
-                    ChoiceRow(symbol: "lifepreserver", title: "Recover a vault",
-                              detail: "Lost every device? Use the 24 words and the vault's remote storage.")
+                    Text("Recover a vault").font(.footnote).foregroundStyle(.secondary)
                 }
+                .frame(maxWidth: .infinity)
+                .padding(.top, 6)
                 if isFirstVault, FaceIDOffer.shows(available: faceIDAvailable, enrolled: model.biometricEnrolled) {
                     FaceIDOfferRow()
                         .padding(.top, 14)
@@ -235,12 +203,7 @@ private struct FaceIDOfferRow: View {
                         .font(.system(size: 17, weight: .medium))
                         .foregroundStyle(.secondary)
                         .frame(width: 28)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Turn on \(Biometrics.label)").font(.subheadline.weight(.semibold))
-                        Text("Unlock Deadbolt without typing your passphrase.")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
+                    Text("Turn on \(Biometrics.label)").font(.subheadline.weight(.semibold))
                     Spacer(minLength: 0)
                     BusyLabel(busy: busy, busyAccessibilityLabel: "Turning on \(Biometrics.label)") {
                         Text("Turn On").font(.subheadline.weight(.medium)).foregroundStyle(Theme.accent)
@@ -277,6 +240,8 @@ private struct FaceIDOfferRow: View {
 
 /// Names a new vault, then shows its recovery kit exactly once.
 struct CreateVaultView: View {
+    /// Opened from the vault switcher, with Cancel.
+    var inSheet = false
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var name = "personal"
@@ -290,15 +255,16 @@ struct CreateVaultView: View {
                 if let created {
                     kit(created)
                 } else {
-                    ScreenHeader(title: "New vault", subtitle: "You can share it with your other devices later.")
                     VStack(alignment: .leading, spacing: 8) {
-                        PlainField(title: "Vault name", text: $name)
+                        PlainField(title: "Name", text: $name)
                             .onChange(of: name) { _, typed in name = VaultName.normalize(typed) }
-                        Text("Lowercase letters, digits, - and _, starting with a letter.")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
+                        if !name.isEmpty, !VaultName.isValid(name) {
+                            Text("Use a-z, 0-9, - and _, starting with a letter.")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
                     }
-                    Button(busy ? "Creating…" : "Create vault") { create() }
+                    Button(busy ? "Creating…" : "Create") { create() }
                         .buttonStyle(PrimaryButtonStyle())
                         .disabled(busy || !VaultName.isValid(name))
                 }
@@ -306,22 +272,25 @@ struct CreateVaultView: View {
             .padding(24)
         }
         .background(Theme.background)
+        .navigationTitle(created == nil ? "New vault" : "")
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(created != nil)
-        .interactiveDismissDisabled(created != nil)
+        .interactiveDismissDisabled(created != nil || busy)
+        .toolbar {
+            if inSheet, created == nil {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(busy) }
+            }
+        }
     }
 
     private func kit(_ created: MobileVaultCreated) -> some View {
         let words = created.recoveryKit.split(whereSeparator: \.isWhitespace).map(String.init)
         return VStack(alignment: .leading, spacing: 20) {
-            ScreenHeader(
-                title: "Recovery kit",
-                subtitle: "These 24 words can rebuild \(created.vault.name) if you lose every device. Write them down and keep them offline. Deadbolt won't show them again."
-            )
+            ScreenHeader(title: "Save your recovery kit", subtitle: "Deadbolt won't show these 24 words again.")
             // No copy button: the recovery root never goes on the clipboard.
             RecoveryWordsGrid(words: words)
                 .privacySensitive()
-            CheckboxRow(title: "I've stored these words somewhere safe", isOn: $stored)
+            CheckboxRow(title: "I’ve saved these words", isOn: $stored)
             Button("Done") {
                 Task {
                     await model.vaultAdded(created.vault)

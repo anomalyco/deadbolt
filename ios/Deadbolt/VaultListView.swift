@@ -52,16 +52,14 @@ struct VaultListView: View {
         .scrollContentBackground(.hidden)
         .background(Theme.background)
         .overlay { emptyState }
-        .navigationTitle(vault?.name ?? "Vault")
+        .navigationTitle("Items")
         .navigationDestination(for: MobileItemSummary.self) { item in
             ItemDetailView(itemId: item.id, vaultId: item.vaultId)
         }
-        .searchable(text: $query, prompt: "Search \(vault?.name ?? "vault")")
+        .searchable(text: $query, prompt: "Search")
         .refreshable { await model.syncNow() }
         .toolbar {
-            if model.vaults.count > 1 {
-                ToolbarItem(placement: .topBarLeading) { vaultMenu }
-            }
+            ToolbarItem(placement: .topBarLeading) { VaultSwitcher() }
             ToolbarItem(placement: .topBarTrailing) {
                 NavigationLink {
                     ItemEditorView(vaultId: vault?.id)
@@ -73,6 +71,7 @@ struct VaultListView: View {
             }
         }
         .task(id: loadKey) { await load() }
+        .onChange(of: vault?.id) { _, _ in filter = .all }
     }
 
     private var pills: some View {
@@ -92,35 +91,12 @@ struct VaultListView: View {
         }
     }
 
-    private var vaultMenu: some View {
-        Menu {
-            ForEach(model.vaults) { vault in
-                Button {
-                    model.selectedVaultId = vault.id
-                    filter = .all
-                } label: {
-                    if vault.id == self.vault?.id {
-                        Label(vault.name, systemImage: "checkmark")
-                    } else {
-                        Text(vault.name)
-                    }
-                }
-            }
-        } label: {
-            Label("Vaults", systemImage: "square.stack")
-        }
-    }
-
     @ViewBuilder private var emptyState: some View {
         if loaded && shown.isEmpty {
             if !query.isEmpty {
                 ContentUnavailableView.search(text: query)
             } else {
-                ContentUnavailableView {
-                    Label("Nothing here yet", systemImage: "lock.rectangle.stack")
-                } description: {
-                    Text("Add a login, card or note with +, or pair with your Mac to bring its vault here.")
-                }
+                ContentUnavailableView("No items", systemImage: "lock.rectangle.stack")
             }
         }
     }

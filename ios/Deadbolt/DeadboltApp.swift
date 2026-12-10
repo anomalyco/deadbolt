@@ -55,13 +55,13 @@ struct RootView: View {
             }
         }
         .animation(.snappy, value: model.toast)
-        // A `dbjoin1:` link opens the pairing check once unlocked, including
-        // right after first-run setup. Swiping it away forgets that link.
+        // A `dbjoin1:` link opens Join a vault once unlocked, including right
+        // after first-run setup. Swiping it away forgets that link.
         .sheet(item: Binding(
             get: { model.presentedPairing },
             set: { if $0 == nil, let shown = model.presentedPairing { model.endPairing(shown.id) } }
         )) { link in
-            NavigationStack { PairingView(linkId: link.id) }
+            NavigationStack { JoinVaultView(linkId: link.id) }
                 .trackedSheet(yieldsToLinks: false)
                 .environment(model)
         }

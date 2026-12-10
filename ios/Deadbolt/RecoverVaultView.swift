@@ -116,7 +116,7 @@ struct RecoverVaultView: View {
             VStack(alignment: .leading, spacing: 22) {
                 ScreenHeader(
                     title: "Recover a vault",
-                    subtitle: "Only for when you've lost every device. Recovering revokes the vault's old devices; to add this iPhone alongside a Mac you still have, pair instead."
+                    subtitle: "Only when every device is lost. It removes the vault's old devices."
                 )
                 VStack(alignment: .leading, spacing: 8) {
                     SectionLabel("Vault ID")

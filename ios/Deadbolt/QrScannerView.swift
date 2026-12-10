@@ -1,11 +1,12 @@
 import AVFoundation
 import SwiftUI
 
-/// A full-screen QR scanner for `dbjoin1:` invites, with every camera state
-/// handled: asking, denied, missing (the Simulator), and paste instead.
+/// A full-screen QR scanner for join codes (another device's four words or a
+/// desktop's `dbjoin1:` invite), with every camera state handled: asking,
+/// denied, missing (the Simulator), and typing the code instead.
 struct QrScannerSheet: View {
     let onScan: (String) -> Void
-    let onPaste: () -> Void
+    let onType: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var access = CameraAccess.current
 
@@ -21,22 +22,18 @@ struct QrScannerSheet: View {
                 case .notDetermined:
                     ProgressView().tint(.white)
                 case .denied:
-                    unavailable(
-                        "Camera access is off",
-                        "Turn on camera access for Deadbolt in Settings, or paste the invite code instead.",
-                        showSettings: true
-                    )
+                    unavailable("Camera access is off", showSettings: true)
                 case .unavailable:
-                    unavailable("No camera here", "This device has no camera. Paste the invite code instead.", showSettings: false)
+                    unavailable("No camera", showSettings: false)
                 }
             }
             .environment(\.colorScheme, .dark)
-            .navigationTitle("Scan pairing code")
+            .navigationTitle("Scan")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.visible, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .primaryAction) { Button("Paste", action: onPaste) }
+                ToolbarItem(placement: .primaryAction) { Button("Type code", action: onType) }
             }
         }
         .task {
@@ -53,29 +50,21 @@ struct QrScannerSheet: View {
                 .strokeBorder(Color.white, lineWidth: 3)
                 .frame(width: 250, height: 250)
                 .accessibilityHidden(true)
-            Text("Point at the QR code on your Mac")
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(.white)
-                .padding(.top, 20)
             Spacer()
         }
     }
 
-    private func unavailable(_ title: String, _ detail: String, showSettings: Bool) -> some View {
+    private func unavailable(_ title: String, showSettings: Bool) -> some View {
         VStack(spacing: 16) {
             Image(systemName: "camera.metering.unknown")
                 .font(.system(size: 40, weight: .light))
                 .foregroundStyle(.secondary)
             Text(title).font(.headline)
-            Text(detail)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
             if showSettings, let url = URL(string: UIApplication.openSettingsURLString) {
                 Button("Open Settings") { UIApplication.shared.open(url) }
                     .buttonStyle(SecondaryButtonStyle())
             }
-            Button("Paste invite code", action: onPaste)
+            Button("Type code", action: onType)
                 .buttonStyle(PrimaryButtonStyle())
         }
         .foregroundStyle(.white)
@@ -96,7 +85,7 @@ enum CameraAccess: Equatable {
     }
 }
 
-/// The live camera preview; calls `onScan` once with the first `dbjoin1:` code.
+/// The live camera preview; calls `onScan` once with the first join code.
 struct QrCameraView: UIViewControllerRepresentable {
     let onScan: (String) -> Void
 
@@ -159,7 +148,7 @@ final class QrCameraController: UIViewController, AVCaptureMetadataOutputObjects
         _ output: AVCaptureMetadataOutput, didOutput objects: [AVMetadataObject], from connection: AVCaptureConnection
     ) {
         let codes = objects.compactMap { ($0 as? AVMetadataMachineReadableCodeObject)?.stringValue }
-        guard let code = codes.first(where: { $0.lowercased().hasPrefix("dbjoin1:") }) else { return }
+        guard let code = codes.first(where: { JoinCode.parse($0) != nil }) else { return }
         // The delegate queue is `.main`.
         MainActor.assumeIsolated { deliver(code) }
     }

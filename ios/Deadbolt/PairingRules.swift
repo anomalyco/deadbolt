@@ -1,7 +1,7 @@
 import Foundation
 
 /// A `dbjoin1:` invite that arrived as a link (the Camera app, a pasted URL)
-/// and waits, in memory only, for the user to unlock and check its code.
+/// and waits, in memory only, until the user has unlocked and taps Join.
 struct PairingLink: Identifiable, Equatable, Sendable {
     let id: UUID
     let payload: String
@@ -70,84 +70,49 @@ struct PairingLink: Identifiable, Equatable, Sendable {
     }
 }
 
-/// The invite's 8-character safety code as the Mac shows it: `A1B2-C3D4`.
-enum SafetyCode {
-    static func grouped(_ fingerprint: String) -> String {
-        let upper = fingerprint.uppercased()
-        guard upper.count == 8 else { return upper }
-        return "\(upper.prefix(4))-\(upper.suffix(4))"
+/// What a scanned or typed join code is: another device's four words
+/// (`deadbolt/pair/4`, joined over iroh) or a desktop's `dbjoin1:` QR invite.
+enum JoinCode: Equatable {
+    case words(String)
+    case invite(String)
+
+    static let wordCount = 4
+
+    /// Any scanned or typed text: an invite, or four words separated by
+    /// spaces or hyphens, in any case. Nil for anything else.
+    static func parse(_ raw: String) -> JoinCode? {
+        if let invite = PairingLink.normalize(raw) { return .invite(invite) }
+        guard raw.utf8.count <= 256 else { return nil }
+        let words = raw.lowercased()
+            .split { $0.isWhitespace || $0 == "-" }
+            .map(String.init)
+        guard words.count == wordCount,
+              words.allSatisfy({ !$0.isEmpty && $0.allSatisfy { $0.isASCII && $0.isLetter } })
+        else { return nil }
+        return .words(words.joined(separator: "-"))
     }
 
-    /// VoiceOver reads it one character at a time.
-    static func spoken(_ fingerprint: String) -> String {
-        fingerprint.uppercased().map(String.init).joined(separator: " ")
-    }
-}
-
-/// Which offered vaults to join. Every vault not already on this iPhone
-/// starts selected, so one scan and one tap pair them all; vaults already
-/// here can't be selected.
-struct VaultSelection: Equatable {
-    let vaults: [MobilePairVaultPreview]
-    private(set) var selected: Set<String>
-
-    init(_ vaults: [MobilePairVaultPreview] = []) {
-        self.vaults = vaults
-        selected = Set(vaults.filter { !$0.alreadyJoined }.map(\.vaultId))
-    }
-
-    var joinable: [MobilePairVaultPreview] { vaults.filter { !$0.alreadyJoined } }
-    var allAlreadyJoined: Bool { joinable.isEmpty }
-    var allSelected: Bool { !joinable.isEmpty && selected.count == joinable.count }
-    /// Select all / None only earns its place with a real choice to make.
-    var offersBulkToggle: Bool { joinable.count > 1 }
-
-    /// The selected ids in the Mac's order, for `acceptQrInvite`.
-    var selectedIds: [String] { joinable.map(\.vaultId).filter(selected.contains) }
-    var selectedVaults: [MobilePairVaultPreview] { joinable.filter { selected.contains($0.vaultId) } }
-
-    func isSelected(_ vault: MobilePairVaultPreview) -> Bool { selected.contains(vault.vaultId) }
-
-    mutating func toggle(_ vault: MobilePairVaultPreview) {
-        guard joinable.contains(where: { $0.vaultId == vault.vaultId }) else { return }
-        if selected.remove(vault.vaultId) == nil { selected.insert(vault.vaultId) }
-    }
-
-    mutating func selectAll() { selected = Set(joinable.map(\.vaultId)) }
-    mutating func selectNone() { selected = [] }
-    mutating func toggleAll() { allSelected ? selectNone() : selectAll() }
-
-    /// The Join button's words for what's selected.
-    var joinTitle: String {
-        let chosen = selectedVaults
-        switch chosen.count {
-        case 0: return "Choose a vault to join"
-        case 1: return "Codes match · Join \(chosen[0].name)"
-        default: return "Codes match · Join \(chosen.count) vaults"
-        }
+    /// The four words, spaced for reading: `violin garden tiger lamp`.
+    static func spaced(_ code: String) -> String {
+        code.split(separator: "-").joined(separator: " ")
     }
 }
 
-/// A pairing failure, said plainly, and what the screen offers next.
+/// A join failure, said plainly. A network failure may work on a second
+/// try; a local-network one probably needs iOS's Local Network permission.
 struct PairingIssue: Equatable {
     let message: String
-    /// A network failure: the same invite may work on a second try.
     let retryable: Bool
-    /// Probably iOS's Local Network permission, or not the same Wi-Fi.
     let localNetworkHint: Bool
 
-    static let localNetworkAdvice =
-        "Make sure your iPhone and Mac are on the same Wi-Fi, and Local Network is enabled for Deadbolt in Settings."
-
-    init(message: String, retryable: Bool, localNetworkHint: Bool) {
+    init(message: String, retryable: Bool = false, localNetworkHint: Bool = false) {
         self.message = message
         self.retryable = retryable
         self.localNetworkHint = localNetworkHint
     }
 
     /// `localNetwork` is the invite's transport, when known: it decides the
-    /// hint, so a Remote invite that times out never blames the Wi-Fi. The
-    /// OS cause decides only when the transport is unknown.
+    /// hint, so a Remote invite that times out never blames the Wi-Fi.
     init(_ error: Error, localNetwork: Bool?) {
         message = ErrorText.describe(error)
         if case let MobileError.Network(cause) = error {
@@ -159,8 +124,6 @@ struct PairingIssue: Equatable {
         }
     }
 
-    /// The OS causes iOS gives while the Local Network prompt is up or
-    /// declined, or when the Mac isn't reachable on this network.
     static func looksLikeLocalNetwork(_ cause: String) -> Bool {
         let lower = cause.lowercased()
         return [
@@ -171,12 +134,39 @@ struct PairingIssue: Equatable {
 }
 
 enum PairingSummary {
-    /// The toast after joining: "Added personal" or "Added 3 vaults".
-    static func added(_ vaults: [MobileVaultInfo]) -> String {
-        vaults.count == 1 ? "Added \(vaults[0].name)" : "Added \(vaults.count) vaults"
+    /// The toast after joining: "Joined personal" or "Joined 3 vaults".
+    static func joined(_ vaults: [MobileVaultInfo]) -> String {
+        vaults.count == 1 ? "Joined \(vaults[0].name)" : "Joined \(vaults.count) vaults"
     }
 }
 
-extension MobilePairVaultPreview: Identifiable {
-    public var id: String { vaultId }
+/// How the Devices list reads a device: online, or how long since it was
+/// last seen ("3h", "37d"), as the desktop does.
+enum DeviceSeen {
+    /// Seen within this long reads as online.
+    static let onlineWithin: UInt64 = 120
+
+    static func online(_ device: MobileDeviceInfo, now: UInt64) -> Bool {
+        device.isThisDevice || device.lastSeen.map { now >= $0 && now - $0 < onlineWithin } == true
+    }
+
+    static func label(_ device: MobileDeviceInfo, now: UInt64) -> String? {
+        if online(device, now: now) { return nil }
+        guard let seen = device.lastSeen else { return "never" }
+        let age = now > seen ? now - seen : 0
+        switch age {
+        case ..<3600: return "\(age / 60)m"
+        case ..<86400: return "\(age / 3600)h"
+        default: return "\(age / 86400)d"
+        }
+    }
+
+    static func name(_ device: MobileDeviceInfo) -> String {
+        device.name ?? String(device.id.prefix(8))
+    }
+}
+
+extension MobileVaultInfo {
+    /// Leaving would delete it: this device is its only member.
+    var isAlone: Bool { isMember && members <= 1 }
 }

@@ -43,17 +43,6 @@ final class AutoLockTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(AutoLockTimeout.self, from: encoded), .fiveMinutes)
     }
 
-    func testFooterSaysWhatEachChoiceDoesWithoutOverpromising() {
-        XCTAssertEqual(
-            AutoLockTimeout.immediately.footer(biometry: "Face ID"),
-            "Locks whenever Deadbolt leaves the screen. Approving a request always asks for Face ID."
-        )
-        XCTAssertEqual(
-            AutoLockTimeout.fiveMinutes.footer(biometry: "Touch ID"),
-            "Stays unlocked for 5 minutes while you switch apps. Locks right away if this iPhone locks while Deadbolt is open or within about 30 seconds of leaving it; otherwise once 5 minutes has passed when you return. Approving a request always asks for Touch ID."
-        )
-    }
-
     func testPreferencesPersistAndRecoverFromCorruptValues() {
         let prefs = SecurityPreferences(defaults: defaults)
         XCTAssertEqual(prefs.autoLock, .oneMinute)
