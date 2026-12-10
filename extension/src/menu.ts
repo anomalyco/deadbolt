@@ -1185,7 +1185,7 @@ async function claim(offered: string, origin: string, channel: MessagePort | und
       else if (data?.type === "db:curtain" && mode === "pill") onCurtain((e.data as { plan: CurtainPlan | FoldPlan }).plan)
       else if (data?.type === "db:curtain-end") onCurtainEnd()
       else if (data?.type === "db:filter" && typeof data.query === "string") narrow(data.query)
-      // The pointer near the offer pauses its bar, as being on it does.
+      // The pointer near the offer pauses its time, as being on it does.
       else if (data?.type === "db:near") document.body.classList.toggle("near", data.near === true)
       else if (data?.type === "db:tuck") tuck()
       else if (data?.type === "db:away") universal && mode === "accounts" ? cornerAway() : away()

@@ -16,8 +16,14 @@ const OFFER_REOPENED_MS = 8000
 /** The offer's compact pill is this tall; its dot this wide. */
 const ROW = 36
 const DOT = 28
-/** The frame's corners round the pill and the open card alike: Save, 6px inside them, is 6px round in both (menu.css). */
+/**
+ * The frame's corners round the pill and the open card alike: Deadbolt's
+ * mark at one end and Save at the other, 6px inside them, are 6px round in
+ * both (menu.css).
+ */
 export const OFFER_RADIUS = 12
+/** The dot's corners: the same mark, 2px inside them. */
+const DOT_RADIUS = 8
 /** The pointer resting on the pill this long opens it. */
 const OPEN_AFTER_MS = 350
 /** Leaving the open offer closes it after this grace. */
@@ -32,6 +38,35 @@ const CROSSFADE_MS = 260
 export const FILLED_STAYS_MS = 900
 /** "Saving…" stays in the Save button at least this long, so it can be read. */
 const SAVING_READS_MS = 520
+
+/**
+ * The time left, as the app draws it round a pairing code (crates/app
+ * devices/sheet.rs ring): a faint track round the mark's 24px square, and
+ * over it what's left, which empties clockwise from the top's centre. The
+ * path runs the other way from there, so what's left is always its start.
+ * It is the centre of a 1px line just inside that square: half a pixel in,
+ * its corners 5.5 round (menu.css .offer-mark).
+ */
+const RING_PATH = "M12 .5H6A5.5 5.5 0 0 0 .5 6v12A5.5 5.5 0 0 0 6 23.5h12A5.5 5.5 0 0 0 23.5 18V6A5.5 5.5 0 0 0 18 .5z"
+const RING = `<svg class="offer-ring" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path class="track" d="${RING_PATH}"/><path class="left" pathLength="1" d="${RING_PATH}"/></svg>`
+
+/** Deadbolt's mark in the ring of its time left: `tile` is the mark alone, and `drain` sets how much is left (1 to 0). */
+export function timedMark() {
+  const tile = h("span", { class: "offer-tile" }, svg(ICONS.keyhole))
+  const el = h("span", { class: "offer-mark", "aria-hidden": "true" }, svg(RING), tile)
+  const left = el.querySelector<SVGPathElement>(".left")!
+  let drawn = 1
+  const drain = (k: number) => {
+    if (k === drawn) return
+    drawn = k
+    // Whole, it is the closed path, with no seam where its ends would meet.
+    left.style.strokeDasharray = k < 1 ? "1" : ""
+    left.style.strokeDashoffset = (1 - k).toFixed(4)
+    // Nothing left is no ring at all, not the round end of one.
+    left.style.visibility = k > 0 ? "" : "hidden"
+  }
+  return { el, tile, drain }
+}
 
 /**
  * The save offer's shape: a small pill in the corner ("compact"), opened on
@@ -109,9 +144,8 @@ export function renderOffer(o: OfferHost, offer: Extract<MenuLoadReply, { kind: 
   const never = h("button", { class: "link never", type: "button" }, "Never for this site")
   // An update of a card or identity may be kept as a new one instead.
   const asNew = offer.saveNew ? h("button", { class: "btn new", type: "button" }, "Save as new") : null
-  const bar = h("span", { class: "bar", "aria-hidden": "true" })
-  const mark = h("span", { class: "offer-mark", "aria-hidden": "true" }, svg(ICONS.deadbolt))
-  const row = h("div", { class: "offer-row" }, h("div", { class: "offer-lead" }, mark, h("h1", { class: "offer-title" }, title)), save)
+  const mark = timedMark()
+  const row = h("div", { class: "offer-row" }, h("div", { class: "offer-lead" }, mark.el, h("h1", { class: "offer-title" }, title)), save)
   const choices = accountChoices(offer)
   const provider = providerOf(offer)
   let selectedAccount: string | null | undefined = choices?.[0].ref
@@ -143,22 +177,21 @@ export function renderOffer(o: OfferHost, offer: Extract<MenuLoadReply, { kind: 
       offer.change ? h("p", { class: "offer-change" }, offer.change) : null,
       status,
       picker,
-      h("div", { class: "offer-actions" }, never, asNew, later),
+      h("div", { class: "offer-actions" }, never, h("span", { class: "offer-answers" }, asNew, later)),
     ),
-    bar,
   )
-  const dot = h("button", { class: "dot", type: "button", "aria-label": title }, svg(ICONS.deadbolt))
+  const dotMark = timedMark()
+  const dot = h("button", { class: "dot", type: "button", "aria-label": title }, dotMark.el)
   o.surface.replaceChildren(section, dot)
   section.inert = offerState === "dot"
   dot.inert = offerState !== "dot"
 
   // The compact pill: the top row's own layout width (offsetWidth ignores
   // surface reveal transforms like scale(0.96), preventing resize feedback).
-  // The bar runs along its bottom edge, and the mark and title ride the
-  // frame's left edge out from it (menu.css .offer-lead).
+  // The mark and title ride the frame's left edge out from it (menu.css
+  // .offer-lead).
   const compactWidth = () => {
     const width = row.offsetWidth || Math.ceil(row.getBoundingClientRect().width)
-    bar.style.width = `${width}px`
     section.style.setProperty("--offer-pill", `${width}px`)
     return width
   }
@@ -185,7 +218,7 @@ export function renderOffer(o: OfferHost, offer: Extract<MenuLoadReply, { kind: 
     // Only what shows takes focus: the dot alone, or the pill alone.
     section.inert = next === "dot"
     dot.inert = next !== "dot"
-    o.port()?.postMessage({ type: "db:radius", radius: next === "dot" ? DOT / 2 : OFFER_RADIUS })
+    o.port()?.postMessage({ type: "db:radius", radius: next === "dot" ? DOT_RADIUS : OFFER_RADIUS })
     // The pill and the dot cross-fade (inside the frame): the dwell counts
     // from when that's over, as after a move.
     if (fromDot || next === "dot") {
@@ -248,10 +281,11 @@ export function renderOffer(o: OfferHost, offer: Extract<MenuLoadReply, { kind: 
   }
 
   // ---- Time ----
-  // The pill's bar empties over twelve seconds, then it shrinks to the dot,
-  // which stays twenty more before leaving the offer to the toolbar. Stepped
-  // frame by frame, never animated (see menu.css), and paused while the offer
-  // is open, under the pointer or focus, approached, or a press is checked.
+  // The ring round the pill's mark empties over twelve seconds, then the pill
+  // shrinks to the dot, whose own ring takes twenty more before it leaves the
+  // offer to the toolbar. Stepped frame by frame, never animated (see
+  // menu.css), and paused while the offer is open, under the pointer or
+  // focus, approached, or a press is checked.
   let barEnded = false
   const time = { total: OFFER_STAYS_MS, left: OFFER_STAYS_MS, last: performance.now(), shape: offerState }
   const tick = (now: number) => {
@@ -267,7 +301,7 @@ export function renderOffer(o: OfferHost, offer: Extract<MenuLoadReply, { kind: 
     const paused = offerState === "open" || wanted() || dot.matches(":focus") || document.body.matches(".near, .held, .busy")
     if (!paused) time.left = Math.max(0, time.left - (now - time.last))
     time.last = now
-    if (offerState !== "dot") bar.style.transform = `scaleX(${time.left / time.total})`
+    ;(offerState === "dot" ? dotMark : mark).drain(time.left / time.total)
     if (time.left > 0) return void requestAnimationFrame(tick)
     if (offerState === "dot") return o.leaveLikeSave()
     barEnded = true
@@ -323,7 +357,7 @@ export function renderOffer(o: OfferHost, offer: Extract<MenuLoadReply, { kind: 
     if (!saving) return o.leaveLikeSave()
     if (reply?.ok) {
       await new Promise((r) => setTimeout(r, Math.max(0, SAVING_READS_MS - (performance.now() - shownAt))))
-      const label = o.fold(saveLabel, mark)
+      const label = o.fold(saveLabel, mark.tile)
       // Once the pill has its place, its label morphs on to the result: "Saved"
       // for a new login and an update alike, so the pill is the same either way.
       return void setTimeout(() => {

@@ -989,7 +989,7 @@ function clearAway() {
  * The pointer moving in the page: it isn't over the corner offer (the page
  * gets no events over the frame, and the frame none as the pointer leaves
  * it), which the offer needs to know to close again (see menu.ts). Coming
- * near the save offer pauses its bar, as being on it does.
+ * near the save offer pauses its time, as being on it does.
  */
 function onPointerMove(event: PointerEvent) {
   if (!host || (mode !== "save" && mode !== "signin") || !lastTarget || !event.isTrusted) return

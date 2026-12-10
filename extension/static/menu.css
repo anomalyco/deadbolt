@@ -447,10 +447,11 @@ body.held *::after {
   height: 13px;
 }
 
-/* The offer's Deadbolt mark, carried into the saved pill. */
-.pill .offer-mark {
+/* The offer's Deadbolt mark, carried into the saved pill out of its ring: a tile as the pill's others are. */
+.pill .offer-tile {
   width: 18px;
   height: 18px;
+  border-radius: 5px;
 }
 
 /* The pill's rim lighting as its fill lands, or fails (menu/pill.ts land): a thin line inside its edge. */
@@ -564,13 +565,14 @@ body.held *::after {
    the top row (the compact pill), the whole card (open), or the dot.
 
    It is drawn as the corner sign-in offer under it in this file is: the same
-   ground, and the same two insets. What is filled sits 6px inside the card's
-   edge and is 6px round, concentric with the frame's 12 (menu/offer.ts
-   OFFER_RADIUS): Save, an account's highlight, the footer's answers under
-   the pointer. What is ink starts 14px in, on one left edge from the top of
-   the card to its bottom: Deadbolt's mark, who and where, the radios, Never
-   for this site. The words beside a mark or a radio share a second, 40px in:
-   the title and the accounts' names. */
+   ground, and the same two insets. What has a shape sits 6px inside the
+   card's edge and is 6px round, concentric with the frame's 12 (menu/offer.ts
+   OFFER_RADIUS): Deadbolt's mark in its ring at one end of the pill and Save
+   at the other, an account's highlight, the footer's answers under the
+   pointer. What is ink starts 8px inside those, 14px in, on one left edge
+   down the card: who and where, the radios, Never for this site. The words
+   beside the mark or a radio share a second, 40px in: the title and the
+   accounts' names. */
 html:has(body.save),
 body.save {
   height: 100%;
@@ -613,13 +615,13 @@ body.save .surface:not(.folded) {
   flex: none;
   display: flex;
   align-items: center;
-  /* The fraction of a pixel the rounding adds goes between the title and Save: the mark stays 14px in, Save 6px. */
+  /* The fraction of a pixel the rounding adds goes between the title and Save: the mark and Save both stay 6px in. */
   justify-content: space-between;
   gap: 12px;
   width: max-content;
   width: calc-size(max-content, round(up, size, 1px));
   height: 36px;
-  padding: 0 6px 0 14px;
+  padding: 0 6px;
 }
 
 /* The mark and the title keep to the frame's left edge: against Save in the
@@ -629,19 +631,63 @@ body.save .surface:not(.folded) {
 .offer-lead {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   transform: translateX(min(0px, var(--offer-pill, 100vw) - 100vw));
 }
 
+/* Deadbolt's mark in the ring of the offer's time left: 24px and 6px round,
+   6px inside the pill's left end as Save is inside its right, so the pill's
+   12px corners are concentric with both. Inside it everything keeps the same
+   centre, on whole pixels: the ring's line is 1px, 1px of air is inside
+   that, and the tile is the 20px left, 4px round (6 less the 2 it is in). */
 .offer-mark {
-  flex-shrink: 0;
-  width: 18px;
-  height: 18px;
+  position: relative;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
 }
 
-.offer-mark svg {
+/* The app's icon (red keyhole on its black), its corners this ring's rather than its own. */
+.offer-tile {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 4px;
+  background: #090909;
+  color: var(--brand);
+}
+
+.offer-tile svg {
   width: 100%;
   height: 100%;
+}
+
+/* Time left, as the app draws a pairing code's (crates/app devices/sheet.rs
+   ring): a faint track, and what's left lit over it, emptying clockwise from
+   the top's centre. menu/offer.ts empties it frame by frame (not as a CSS
+   animation: a running animation in the frame pauses the visibility readings
+   its buttons rely on), paused while the offer is open, has the pointer or
+   focus, or the pointer is near it. */
+.offer-ring {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  stroke-width: 1;
+  stroke-linecap: round;
+  pointer-events: none;
+}
+
+.offer-ring .track {
+  stroke: color-mix(in srgb, var(--text) 8%, transparent);
+}
+
+/* Its dashes are menu/offer.ts's: none while it is whole. */
+.offer-ring .left {
+  stroke: #9a9a9a;
 }
 
 .offer-title {
@@ -761,9 +807,10 @@ body.save .surface:not(.folded) {
 }
 
 /* The other answers, under a hairline the card's whole width, in a row the
-   height of the pill: Never for this site from the mark's edge, Not now
+   height of the pill: Never for this site from the ink's edge, Not now
    under Save. Both are words alone (theme.css .btn.quiet) until the pointer
-   is on them. */
+   is on them. Save as new keeps beside Not now: where the three don't fit
+   one row, Never for this site has its own above them. */
 .offer-actions {
   display: flex;
   flex-wrap: wrap;
@@ -777,6 +824,13 @@ body.save .surface:not(.folded) {
 
 .offer-accounts + .offer-actions {
   margin-top: 0;
+}
+
+.offer-answers {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
 }
 
 .offer-actions .never,
@@ -843,27 +897,9 @@ body.save .surface:not(.folded) {
   white-space: nowrap;
 }
 
-/* Time left: a 2px line along the compact pill's bottom edge, inside its
-   radius. menu.ts empties it frame by frame (not as a CSS animation: a
-   running animation in the frame pauses the visibility readings its buttons
-   rely on), paused while the offer is open, has the pointer or focus, or
-   the pointer is near it. */
-.bar {
-  position: absolute;
-  top: 34px;
-  right: 0;
-  height: 2px;
-  background: color-mix(in srgb, var(--text) 18%, transparent);
-  transform-origin: right;
-  pointer-events: none;
-}
-
-body[data-offer="open"] .bar {
-  visibility: hidden;
-}
-
-/* The dot: Deadbolt's mark in the corner, with a small badge, until it's
-   wanted again or its time is up. */
+/* The dot: Deadbolt's mark alone in the corner, in the ring of its own time
+   left, until it's wanted again or that's up. 28px and 8px round (menu/
+   offer.ts DOT_RADIUS): the mark's 6, 2px in. */
 .dot {
   all: unset;
   position: absolute;
@@ -882,24 +918,7 @@ body[data-offer="open"] .bar {
 .dot:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: -2px;
-  border-radius: 50%;
-}
-
-.dot svg {
-  width: 18px;
-  height: 18px;
-}
-
-.dot::after {
-  content: "";
-  position: absolute;
-  top: 3px;
-  right: 3px;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--brand);
-  box-shadow: 0 0 0 1.5px var(--tray);
+  border-radius: 8px;
 }
 
 body[data-offer="dot"] .dot {
