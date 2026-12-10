@@ -358,7 +358,7 @@ fn outbox_core_url_validation_tombstone_passkey_dedup_and_monotonic_touch_used()
 
     // Simulate 4,096-entry ledger eviction of `older_touch_name` + restored `.wrap` file!
     {
-        let mut guard = session.inner.lock().unwrap();
+        let mut guard = session.state.inner.lock().unwrap();
         let inner = guard.as_mut().unwrap();
         let empty_ledger: Vec<String> = Vec::new();
         set_json(
@@ -374,7 +374,7 @@ fn outbox_core_url_validation_tombstone_passkey_dedup_and_monotonic_touch_used()
     let r_touch_replay = session.sync_and_repack(None, NOW + 520).unwrap();
     assert_eq!(r_touch_replay.drained_outbox, 1);
     {
-        let guard = session.inner.lock().unwrap();
+        let guard = session.state.inner.lock().unwrap();
         let inner = guard.as_ref().unwrap();
         let filled_at = inner
             .engine
@@ -499,7 +499,7 @@ fn anchor_persists_on_post_apply_error_and_push_error_and_removed_or_parked_bloc
     // Saved `SyncAnchor` MUST already include `mac`'s accepted data frame (`expected_mac_tip`),
     // while `frauds` stays empty so the next sync re-fetches and durably saves `proofs`!
     {
-        let guard = phone.inner.lock().unwrap();
+        let guard = phone.state.inner.lock().unwrap();
         let anchor = load_anchor(guard.as_ref().unwrap().engine.store(), &vid).unwrap();
         assert_eq!(
             anchor.tip(LogKind::Data, &mac.id()),
@@ -666,7 +666,7 @@ fn self_rollback_is_truly_non_signing_even_with_checkpoint_due_tail_and_disputab
     assert!(live_sync.pushed > 0);
     // Grab `live_phone`'s ahead frames so `mac` can observe them before signing a checkpoint!
     let ahead_frames: Vec<Frame> = {
-        let guard = live_phone.inner.lock().unwrap();
+        let guard = live_phone.state.inner.lock().unwrap();
         guard
             .as_ref()
             .unwrap()
@@ -772,7 +772,7 @@ fn self_rollback_is_truly_non_signing_even_with_checkpoint_due_tail_and_disputab
     )
     .unwrap();
     let before_own_frames: Vec<deadbolt_core::v2::FrameId> = {
-        let guard = restored.inner.lock().unwrap();
+        let guard = restored.state.inner.lock().unwrap();
         guard
             .as_ref()
             .unwrap()
@@ -803,7 +803,7 @@ fn self_rollback_is_truly_non_signing_even_with_checkpoint_due_tail_and_disputab
     );
 
     {
-        let guard = restored.inner.lock().unwrap();
+        let guard = restored.state.inner.lock().unwrap();
         let v = guard.as_ref().unwrap().engine.vault(&vid);
         // Confirm the vault genuinely has BOTH a checkpoint-due tail AND a disputable checkpoint!
         assert!(
@@ -846,7 +846,7 @@ fn self_rollback_is_truly_non_signing_even_with_checkpoint_due_tail_and_disputab
         deadbolt_core::v2::FrameKind,
         u64,
     )> {
-        let guard = sess.inner.lock().unwrap();
+        let guard = sess.state.inner.lock().unwrap();
         guard
             .as_ref()
             .unwrap()

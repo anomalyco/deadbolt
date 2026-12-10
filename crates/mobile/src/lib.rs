@@ -2,10 +2,11 @@
 //!
 //! `Deadbolt.app` links `deadbolt-mobile` (`ffi` feature) to hold unlocked v2
 //! vaults (`K_e`, `D_sign`, `D_kem`), edit items, sync with blind S3/R2/WebDAV
-//! remotes, pair via `dbjoin1:` QR invites, answer cross-device agent
-//! approvals behind Face ID, and drain `DeadboltAutoFill.appex`'s `DBOX`
-//! outbox into signed `DBF2` frames before repacking `gen-<n>.pack` + a
-//! 30-day `ViewerKeyBundle`.
+//! remotes or directly over iroh (`deadbolt/sync/1`), pair via `dbjoin1:` QR
+//! invites or five-word iroh codes (`deadbolt/pair/3`), answer cross-device
+//! agent approvals behind Face ID over mailboxes or `deadbolt/approve/1`, and
+//! drain `DeadboltAutoFill.appex`'s `DBOX` outbox into signed `DBF2` frames
+//! before repacking `gen-<n>.pack` + a 30-day `ViewerKeyBundle`.
 //!
 //! Pure Rust with zero UIKit/Security.framework FFI inside Rust so workspace
 //! tests run natively on Linux and macOS and cross-compile cleanly to
@@ -15,6 +16,7 @@
 uniffi::setup_scaffolding!();
 
 pub mod approve;
+mod net;
 pub mod pair;
 pub mod remote;
 mod session;
@@ -31,6 +33,7 @@ use deadbolt_core::listing::{KINDS, primary_field};
 use deadbolt_core::{schema, site_password};
 use deadbolt_engine::ssh_keys::{self, KeyKind};
 
+pub use net::MobilePairingHandle;
 pub use session::MobileSession;
 pub use store::KdfParams;
 pub use types::*;

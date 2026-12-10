@@ -142,6 +142,30 @@ pub struct MobileDeviceInfo {
     pub last_seen: Option<u64>,
 }
 
+/// State of the direct (iroh) network for the unlocked session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct MobileNetworkStatus {
+    pub running: bool,
+    pub endpoint_id: Option<String>,
+    pub relay_url: Option<String>,
+    pub direct_addrs: Vec<String>,
+    pub connected_peers: u32,
+    pub known_peers: u32,
+    pub pending_approvals: u32,
+}
+
+/// Outcome of one peer-to-peer sync attempt in `sync_peers`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct MobilePeerSyncResult {
+    pub device_id: String,
+    pub device_name: Option<String>,
+    pub sent: u32,
+    pub received: u32,
+    pub error: Option<String>,
+}
+
 #[derive(Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct MobileField {
@@ -522,4 +546,7 @@ pub struct MobilePendingApproval {
     pub exact_items: Vec<MobileApprovalCandidate>,
     pub issued_unix: u64,
     pub expires_unix: u64,
+    /// Request arrived over `deadbolt/approve/1` rather than a mailbox.
+    #[cfg_attr(feature = "ffi", uniffi(default = false))]
+    pub via_p2p: bool,
 }

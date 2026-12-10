@@ -584,7 +584,7 @@ fn outbox_quarantine_is_bounded_and_stray_files_are_cleaned_without_recounting()
     );
 
     let ledger: Vec<String> = {
-        let guard = session.inner.lock().unwrap();
+        let guard = session.state.inner.lock().unwrap();
         let inner = guard.as_ref().unwrap();
         get_json(
             inner.engine.store(),
