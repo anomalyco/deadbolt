@@ -107,9 +107,15 @@ final class AppModel {
     }
     /// The one sheet on screen (or on its way up) that opened by itself;
     /// see `updatePresentations`.
-    private(set) var autoSheet: AutoSheet?
+    private(set) var autoSheet: AutoSheet? {
+        didSet { if autoSheet?.id != oldValue?.id { autoSheetCheck?.cancel() } }
+    }
     /// `autoSheet`'s own `trackedSheet` has appeared: it's really up.
     private var autoSheetShown = false
+    /// Waits to see `autoSheet` appear, and asks for it again if SwiftUI
+    /// dropped it. One at a time: a new sheet, its appearing and every lock
+    /// cancel it.
+    private var autoSheetCheck: Task<Void, Never>?
     /// A request MainTabs asked to open (new, picked from the banner, or a
     /// Shortcut's Review), until its sheet is up.
     private var approvalRequest: String?
@@ -509,6 +515,7 @@ final class AppModel {
         pendingAction = nil
         approvalRequest = nil
         mainSheetRequests = []
+        autoSheetCheck?.cancel()
         lockEpoch &+= 1
         backgroundedAt = nil
         foregroundCheckPending = false
@@ -816,7 +823,8 @@ final class AppModel {
     // SwiftUI drops a sheet asked for while another presentation (or a tab
     // switch) is under way, without a word: a sheet whose `trackedSheet`
     // hasn't appeared a second after it was asked for is let go and asked
-    // for again, so no state ever says "showing" over an empty screen.
+    // for again (`autoSheetDropped`), so no state ever says "showing" over
+    // an empty screen.
 
     var presentedPairing: PairingLink? {
         if case let .pairing(link)? = autoSheet { link } else { nil }
@@ -863,6 +871,7 @@ final class AppModel {
     func sheetAppeared(opensItself: Bool = false) {
         if opensItself, let shown = autoSheet, !autoSheetShown {
             autoSheetShown = true
+            autoSheetCheck?.cancel()
             switch shown {
             case let .approval(approval) where approvalRequest == approval.reqId: approvalRequest = nil
             case let .main(sheet): mainSheetRequests.removeAll { $0 == sheet }
@@ -887,7 +896,8 @@ final class AppModel {
     /// opens in this order: the pairing check, a code link, an import, a
     /// request from another device, what a Shortcut asked for, then the
     /// AutoFill offer (after any Shortcut action still to take).
-    private func updatePresentations() {
+    /// `drops`: how many times in a row SwiftUI has dropped what it asked for.
+    private func updatePresentations(drops: Int = 0) {
         let unlocked = phase == .unlocked
         // All but the pairing check need a vault, and MainTabs on screen.
         let tabs = unlocked && !vaults.isEmpty
@@ -923,12 +933,29 @@ final class AppModel {
         guard let next else { return }
         autoSheet = next
         autoSheetShown = false
-        Task { [weak self] in
+        autoSheetCheck = Task { [weak self] in
             try? await Task.sleep(for: .seconds(1))
-            guard let self, autoSheet?.id == next.id, !autoSheetShown else { return }
-            // Dropped: its request still waits, so it's asked for again.
-            autoSheet = nil
-            updatePresentations()
+            guard !Task.isCancelled else { return }
+            self?.autoSheetDropped(next, drops: drops + 1)
+        }
+    }
+
+    /// Asked for this many times in a row and never up: let go until the
+    /// next change, so the screen it holds isn't blocked for good.
+    private static let autoSheetTries = 5
+
+    /// `sheet` hasn't appeared a second after it was asked for: SwiftUI
+    /// dropped it. Its request still waits, so it's asked for again, but a
+    /// frame later: put back in the same turn, SwiftUI would see one
+    /// unchanged sheet and never present it.
+    private func autoSheetDropped(_ sheet: AutoSheet, drops: Int) {
+        guard autoSheet?.id == sheet.id, !autoSheetShown else { return }
+        autoSheet = nil
+        guard drops < Self.autoSheetTries else { return }
+        autoSheetCheck = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(100))
+            guard !Task.isCancelled, let self, autoSheet == nil else { return }
+            updatePresentations(drops: drops)
         }
     }
 
