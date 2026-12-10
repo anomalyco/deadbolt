@@ -44,6 +44,9 @@ impl MobileSession {
             .map_err(MobileError::from_anyhow)?;
         ensure_autofill_eligible(&s, vid)?;
         let (drained_outbox, rejected_outbox) = drain_vault_outbox(&mut s, vid, now)?;
+        if drained_outbox > 0 {
+            self.state.push_changes();
+        }
         let mut result = repack_vault(&mut s, vid, now)?;
         result.drained_outbox = drained_outbox;
         result.rejected_outbox = rejected_outbox;
@@ -96,6 +99,9 @@ impl MobileSession {
                     } else {
                         let (drained_outbox, rejected_outbox) =
                             drain_vault_outbox(&mut s, vid, now)?;
+                        if drained_outbox > 0 {
+                            self.state.push_changes();
+                        }
                         let repack = repack_vault(&mut s, vid, now).ok();
                         Err(MobileSyncReport {
                             drained_outbox,

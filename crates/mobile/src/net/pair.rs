@@ -255,6 +255,9 @@ impl Joiner for SessionJoiner {
             tracing::warn!(%error, "saving learned peers failed");
         }
         super::refresh_membership(&state, &s.engine);
+        // The welcome committed this device's Add and card: push them to the
+        // inviter (and every other member) without waiting for anti-entropy.
+        state.push_changes();
         let info = vault_info_of(s, s.engine.vault_info(&vault))
             .map_err(|e| handler_error(format!("{e}")))?;
         *self.joined.lock().unwrap_or_else(PoisonError::into_inner) = Some(info);
@@ -302,6 +305,9 @@ impl Inviter for SessionInviter {
             )
             .map_err(|e| handler_error(format!("{e:#}")))?;
             super::refresh_membership(&self.state, &s.engine);
+            // The joiner's Add and card are committed: push the vault (and
+            // the membership that admits it) to every peer now.
+            self.state.push_changes();
             let info = s.engine.device_info(&device, &HashSet::new());
             (
                 history,

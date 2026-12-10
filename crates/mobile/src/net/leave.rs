@@ -52,6 +52,10 @@ impl MobileSession {
                     s.engine
                         .update(id, |v, a| Ok(v.remove(a, me)?))
                         .map_err(MobileError::from_anyhow)?;
+                    // Tell every other member before the hand-off below, so
+                    // the scheduler forwards the removal even if the direct
+                    // round misses.
+                    self.state.push_changes();
                 }
                 targets = others
                     .iter()

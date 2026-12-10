@@ -225,6 +225,7 @@ pub(crate) struct Inner {
     pub(crate) handler: Arc<dyn DynSyncHandler>,
     pub(crate) max_frame_len: usize,
     pub(crate) relays_enabled: bool,
+    pub(crate) address_lookup: bool,
     pub(crate) rendezvous: Rendezvous,
     pub(crate) approvals: Arc<crate::approve::Inbox>,
     accept_task: AbortOnDrop,
@@ -346,6 +347,7 @@ impl Node {
                 handler,
                 max_frame_len: config.max_frame_len,
                 relays_enabled,
+                address_lookup: config.address_lookup,
                 rendezvous: config.rendezvous,
                 approvals,
                 accept_task,
@@ -370,6 +372,12 @@ impl Node {
             && n0_future::time::timeout(timeout, self.inner.endpoint.online())
                 .await
                 .is_ok()
+    }
+
+    /// Whether a dial with no addresses can resolve the peer's current one
+    /// (n0's DNS/pkarr lookup). A bare-id retry is pointless without it.
+    pub fn has_address_lookup(&self) -> bool {
+        self.inner.address_lookup
     }
 
     /// Opens a sync connection to a member. Refuses to dial non-members.
