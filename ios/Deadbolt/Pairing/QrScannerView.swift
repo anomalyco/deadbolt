@@ -1,8 +1,9 @@
 import AVFoundation
 import SwiftUI
 
-/// A full-screen QR scanner for `dbjoin1:` invites, with every camera state
-/// handled: asking, denied, missing (the Simulator), and paste instead.
+/// The camera, full-bleed, reading a Mac's `dbjoin1:` QR code, with every
+/// camera state handled: asking, denied, missing (the Simulator), and paste
+/// instead.
 struct QrScannerSheet: View {
     let onScan: (String) -> Void
     let onPaste: () -> Void
@@ -11,32 +12,52 @@ struct QrScannerSheet: View {
 
     var body: some View {
         NavigationStack {
-            ZStack {
-                Color.black.ignoresSafeArea()
+            Group {
                 switch access {
                 case .authorized:
                     QrCameraView(onScan: onScan)
                         .ignoresSafeArea()
-                    viewfinder
+                        .overlay { viewfinder }
+                        .overlay(alignment: .bottom) {
+                            Text("Point at the QR code on your Mac")
+                                .font(.subheadline.weight(.medium))
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 10)
+                                .glassEffect()
+                                .padding(.bottom, 24)
+                        }
                 case .notDetermined:
-                    ProgressView().tint(.white)
+                    ProgressView()
                 case .denied:
-                    unavailable(
-                        "Camera access is off",
-                        "Turn on camera access for Deadbolt in Settings, or paste the invite code instead.",
-                        showSettings: true
-                    )
+                    ContentUnavailableView {
+                        Label("Camera access is off", systemImage: "camera")
+                    } description: {
+                        Text("Turn it on for Deadbolt in Settings, or paste the invite instead.")
+                    } actions: {
+                        if let url = URL(string: UIApplication.openSettingsURLString) {
+                            Button("Open Settings") { UIApplication.shared.open(url) }
+                                .buttonStyle(.glassProminent)
+                        }
+                    }
                 case .unavailable:
-                    unavailable("No camera here", "This device has no camera. Paste the invite code instead.", showSettings: false)
+                    ContentUnavailableView {
+                        Label("No camera", systemImage: "camera")
+                    } description: {
+                        Text("Paste the invite instead.")
+                    }
                 }
             }
-            .environment(\.colorScheme, .dark)
-            .navigationTitle("Scan pairing code")
+            .environment(\.colorScheme, access == .authorized ? .dark : colorScheme)
+            .navigationTitle("Scan QR code")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(.visible, for: .navigationBar)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .primaryAction) { Button("Paste", action: onPaste) }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(role: .cancel) { dismiss() }
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button("Paste", systemImage: "doc.on.clipboard", action: onPaste)
+                        .labelStyle(.titleOnly)
+                }
             }
         }
         .task {
@@ -46,43 +67,16 @@ struct QrScannerSheet: View {
         }
     }
 
-    private var viewfinder: some View {
-        VStack {
-            Spacer()
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
-                .strokeBorder(Color.white, lineWidth: 3)
-                .frame(width: 250, height: 250)
-                .accessibilityHidden(true)
-            Text("Point at the QR code on your Mac")
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(.white)
-                .padding(.top, 20)
-            Spacer()
-        }
-    }
+    @Environment(\.colorScheme) private var colorScheme
 
-    private func unavailable(_ title: String, _ detail: String, showSettings: Bool) -> some View {
-        VStack(spacing: 16) {
-            Image(systemName: "camera.metering.unknown")
-                .font(.system(size: 40, weight: .light))
-                .foregroundStyle(.secondary)
-            Text(title).font(.headline)
-            Text(detail)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-            if showSettings, let url = URL(string: UIApplication.openSettingsURLString) {
-                Button("Open Settings") { UIApplication.shared.open(url) }
-                    .buttonStyle(.glass)
-            }
-            Button("Paste invite code", action: onPaste)
-                .buttonStyle(.glassProminent)
-        }
-        .foregroundStyle(.white)
-        .padding(32)
+    /// Where to hold the code; the whole frame scans.
+    private var viewfinder: some View {
+        RoundedRectangle(cornerRadius: 28, style: .continuous)
+            .strokeBorder(.white.opacity(0.9), lineWidth: 3)
+            .frame(width: 240, height: 240)
+            .accessibilityHidden(true)
     }
 }
-
 enum CameraAccess: Equatable {
     case authorized, notDetermined, denied, unavailable
 
