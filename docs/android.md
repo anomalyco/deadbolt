@@ -11,7 +11,7 @@ through UniFFI's Kotlin bindings over JNA. There is no AutoFill service and
 no second library.
 
 - **One state holder.** `VaultController` owns the `MobileSession` and one
-  `StateFlow<VaultUiState>`; every FFI call runs on `Dispatchers.IO`.
+  `StateFlow<VaultUiState>`; every FFI call runs off the main thread.
 - **`BiometricKeyStore`** wraps the session's biometric slot key with an
   AES-256-GCM Android Keystore key (`deadbolt_biometric_wrap`), which needs
   a fresh `BIOMETRIC_STRONG` `BiometricPrompt` for every use and is

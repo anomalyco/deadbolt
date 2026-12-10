@@ -109,7 +109,7 @@ fun OnboardingScreen(
             notice = null
         }
     }
-    BackHandler(enabled = step != OnboardingStep.Welcome && !state.busy, onBack = back)
+    BackHandler(enabled = step != OnboardingStep.Welcome, onBack = back)
 
     val join: () -> Unit = {
         notice = null
