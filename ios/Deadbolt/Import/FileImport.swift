@@ -22,27 +22,39 @@ enum FileImport {
         }
     }
 
-    /// Reads a file the user picked (security-scoped) and maps it.
+    /// Reads a file the user picked (security-scoped) and maps it. At most
+    /// one byte past the limit is ever read, whatever size the file claims.
     nonisolated static func plan(at url: URL) -> Result<ImportPlan, Failure> {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        if let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > maxBytes {
-            return .failure(.tooBig)
-        }
-        guard let data = try? Data(contentsOf: url, options: [.uncached]) else { return .failure(.unreadable) }
-        return plan(data)
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return .failure(.unreadable) }
+        defer { try? handle.close() }
+        // Nil at the end of the file: an empty one.
+        let data: Data?
+        do { data = try handle.read(upToCount: maxBytes + 1) } catch { return .failure(.unreadable) }
+        return plan(data ?? Data())
     }
 
     nonisolated static func plan(_ data: Data) -> Result<ImportPlan, Failure> {
         guard data.count <= maxBytes else { return .failure(.tooBig) }
+        // JSON or CSV, told from the bytes: JSON is never decoded as text first.
+        switch firstSignificantByte(data) {
+        case nil: return .failure(.empty)
+        case UInt8(ascii: "{"), UInt8(ascii: "["): return BitwardenImport.plan(json: data)
+        default: break
+        }
         guard let decoded = text(data) else { return .failure(.unreadable) }
         let text = decoded.hasPrefix("\u{FEFF}") ? String(decoded.dropFirst()) : decoded
-        let start = text.drop { $0.isWhitespace }
-        guard let first = start.first else { return .failure(.empty) }
-        if first == "{" || first == "[" {
-            return BitwardenImport.plan(json: data)
-        }
         return CsvImport.plan(text)
+    }
+
+    /// The first byte after a byte-order mark that isn't whitespace or a
+    /// UTF-16 zero byte; nil for a blank file.
+    private static func firstSignificantByte(_ data: Data) -> UInt8? {
+        let bom = data.starts(with: [0xEF, 0xBB, 0xBF]) ? 3
+            : data.starts(with: [0xFF, 0xFE]) || data.starts(with: [0xFE, 0xFF]) ? 2 : 0
+        let blank: Set<UInt8> = [0x00, 0x09, 0x0A, 0x0D, 0x20]
+        return data.dropFirst(bom).first { !blank.contains($0) }
     }
 
     private static func text(_ data: Data) -> String? {
@@ -174,7 +186,7 @@ enum CsvImport {
             if type == "note" || type == "securenote" || type == "secure note" {
                 item = ImportItem(kind: "note", name: cell(.title), favorite: ImportText.flag(cell(.favorite)), tags: tags)
                 item.set("notes", cell(.notes))
-            } else if let type, !["login", ""].contains(type), bitwarden {
+            } else if let type, !["login", ""].contains(type) {
                 plan.skip(.unknownType)
                 continue
             } else {
@@ -366,7 +378,9 @@ enum BitwardenImport {
     private static func text(_ object: [String: Any], _ key: String) -> String? {
         switch object[key] {
         case let string as String: string.isEmpty ? nil : string
-        case let number as NSNumber: number.stringValue
+        // A JSON true or false reads as such, not as "1" or "0".
+        case let number as NSNumber:
+            CFGetTypeID(number) == CFBooleanGetTypeID() ? (number.boolValue ? "true" : "false") : number.stringValue
         default: nil
         }
     }

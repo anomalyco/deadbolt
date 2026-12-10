@@ -345,6 +345,28 @@
         }
       }
     },
+    "%lld items past the import limit" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld item past the import limit"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld items past the import limit"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "%lld items' password history" : {
       "localizations" : {
         "en" : {

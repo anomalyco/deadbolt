@@ -146,6 +146,7 @@ struct ImportReason: Error, Hashable, Comparable, Sendable {
         case .generated: String(localized: "\(count) unsaved generated passwords")
         case .neverURL: String(localized: "\(count) websites Bitwarden never fills")
         case .attachment: String(localized: "\(count) attachments")
+        case .overLimit: String(localized: "\(count) items past the import limit")
         default: "\(count) \(count == 1 ? one : many)"
         }
     }
@@ -173,11 +174,15 @@ struct ImportReason: Error, Hashable, Comparable, Sendable {
     static let generated = ImportReason(one: "unsaved generated password", many: "unsaved generated passwords")
     static let neverURL = ImportReason(one: "website Bitwarden never fills", many: "websites Bitwarden never fills")
     static let attachment = ImportReason(one: "attachment", many: "attachments")
+    static let overLimit = ImportReason(one: "item past the import limit", many: "items past the import limit")
 }
 
 /// What a file or another app offered: the items to create and what was
 /// left out on the way.
 struct ImportPlan: Sendable {
+    /// Far more than any real export; what's past it is left out and counted.
+    static let maxItems = 100_000
+
     var source: String
     var items: [ImportItem] = []
     var skipped: [ImportReason: Int] = [:]
@@ -365,12 +370,14 @@ enum ImportText {
         return keepsSpacing ? raw : raw.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// Direction controls, which could make a name or tag read as another.
+    static let bidi: Set<Unicode.Scalar> = ["\u{202A}", "\u{202B}", "\u{202C}", "\u{202D}", "\u{202E}",
+                                            "\u{2066}", "\u{2067}", "\u{2068}", "\u{2069}", "\u{200E}", "\u{200F}", "\u{061C}"]
+
     /// An item name: no direction controls, control characters as spaces,
     /// at most 128 characters.
     static func itemName(_ raw: String?) -> String? {
         guard let raw else { return nil }
-        let bidi: Set<Unicode.Scalar> = ["\u{202A}", "\u{202B}", "\u{202C}", "\u{202D}", "\u{202E}",
-                                         "\u{2066}", "\u{2067}", "\u{2068}", "\u{2069}", "\u{200E}", "\u{200F}", "\u{061C}"]
         var scalars = String.UnicodeScalarView()
         for scalar in raw.unicodeScalars where !bidi.contains(scalar) {
             scalars.append(CharacterSet.controlCharacters.contains(scalar) ? " " : scalar)
@@ -379,11 +386,13 @@ enum ImportText {
         return name.isEmpty ? nil : name
     }
 
-    /// Tags as Rust takes them: no `#`, single spaces, no empty segments.
+    /// Tags as Rust takes them: no `#`, no direction controls, single
+    /// spaces, no empty segments.
     static func tags(_ raw: [String]) -> [String] {
         var seen = Set<String>()
         return raw.compactMap { tag -> String? in
-            var body = tag.trimmingCharacters(in: .whitespacesAndNewlines)
+            let visible = String(String.UnicodeScalarView(tag.unicodeScalars.filter { !bidi.contains($0) }))
+            var body = visible.trimmingCharacters(in: .whitespacesAndNewlines)
             while body.hasPrefix("#") { body.removeFirst() }
             let segments = body.split(separator: "/").map {
                 $0.split(whereSeparator: { $0.isWhitespace || $0.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) })
