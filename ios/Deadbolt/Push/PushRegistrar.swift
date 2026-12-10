@@ -30,12 +30,18 @@ final class PushRegistrar {
         /// The one routing ID every vault shared before per-vault routes.
         static let legacyRoutingId = "deadbolt.push.routingId"
         static let token = "deadbolt.push.token"
+        /// When every route was last registered (Unix seconds).
+        static let registeredAt = "deadbolt.push.registeredAt"
         #if DEBUG
         /// `-pushTestToken <hex>`: a stand-in APNs token, so the relay can be
         /// exercised in the Simulator without asking Apple for one.
         static let testToken = "pushTestToken"
         #endif
     }
+
+    /// The relay forgets a route 90 days after it was last registered:
+    /// routes are registered again once they're this old, at an unlock.
+    static let refreshAfter: TimeInterval = 30 * 24 * 60 * 60
 
     private(set) var isEnabled: Bool
     /// The relay's origin, ending in `/`, while on.
@@ -131,6 +137,7 @@ final class PushRegistrar {
             defaults.set(true, forKey: Key.enabled)
             defaults.set(origin.absoluteString, forKey: Key.relay)
             defaults.set(token, forKey: Key.token)
+            defaults.set(Date().timeIntervalSince1970, forKey: Key.registeredAt)
             routes = added
             isEnabled = true
             relay = origin.absoluteString
@@ -161,7 +168,7 @@ final class PushRegistrar {
                 for vault in vaults { try? session.clearPushRegistration(vault: vault) }
             }
             model.scheduleAutofillRefresh(syncRemote: true)
-            for key in [Key.enabled, Key.relay, Key.routes, Key.retired, Key.legacyRoutingId, Key.token] {
+            for key in [Key.enabled, Key.relay, Key.routes, Key.retired, Key.legacyRoutingId, Key.token, Key.registeredAt] {
                 defaults.removeObject(forKey: key)
             }
             try? PushSecretStore.delete()
@@ -203,8 +210,28 @@ final class PushRegistrar {
                 retired.append(legacy)
             }
             await unregisterRetired(registration)
+            await refreshIfDue(current, registration)
             try? await publish(current, relay: registration.relay, model: model)
         }
+    }
+
+    /// Registers every route again once the last time is `refreshAfter`
+    /// old, so the relay never lets one lapse while this iPhone is in use.
+    /// Only a full success restarts the clock; a failure tries again at the
+    /// next unlock.
+    private func refreshIfDue(_ routes: [String: String], _ registration: Registration) async {
+        let last = defaults.double(forKey: Key.registeredAt)
+        guard Date().timeIntervalSince1970 - last >= Self.refreshAfter else { return }
+        for routingId in Set(routes.values) {
+            do {
+                try await PushRelay.register(
+                    origin: registration.origin, routingId: routingId, token: registration.token, secret: registration.secret
+                )
+            } catch {
+                return
+            }
+        }
+        defaults.set(Date().timeIntervalSince1970, forKey: Key.registeredAt)
     }
 
     /// This iPhone removed a device from `vault`. That device may still know
@@ -297,6 +324,7 @@ final class PushRegistrar {
                 try await PushRelay.register(origin: origin, routingId: routingId, token: token, secret: secret)
             }
             defaults.set(token, forKey: Key.token)
+            defaults.set(Date().timeIntervalSince1970, forKey: Key.registeredAt)
         }
     }
 
