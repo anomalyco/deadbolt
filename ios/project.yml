@@ -70,6 +70,10 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSRequiresIPhoneOS: true
+        # Standard algorithms only and not distributed in France: Apple's export
+        # questions resolve to "no documentation required" (docs/ios.md), so builds
+        # don't stop at Missing Compliance. Revisit if either answer changes.
+        ITSAppUsesNonExemptEncryption: false
         UILaunchScreen:
           UIColorName: LaunchBackground
         UIApplicationSceneManifest:

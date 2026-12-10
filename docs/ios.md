@@ -571,8 +571,6 @@ ios/scripts/build.sh --skip-rust     # reuse ios/Generated; rebuild the Safari e
    extensions, and runs `ios/scripts/build.sh --device` to generate the
    libraries, bindings, Safari resources and project before the archive. No
    custom workflow variables, signing secrets or APNs key are needed.
-5. After processing, answer export compliance in App Store Connect before
-   distributing to testers (see below).
 
 ## Shipping checklist
 
@@ -593,11 +591,15 @@ ios/scripts/build.sh --skip-rust     # reuse ios/Generated; rebuild the Safari e
   them, deploy `push-relay/` with an APNs key and the app's bundle id as
   topic, and set per-IP registration limits (`push-relay/README.md`).
 - **Export compliance.** Deadbolt implements its own encryption (Argon2id,
-  XChaCha20-Poly1305/ChaCha20-Poly1305, Ed25519, X25519, ES256), so it is not
-  exempt: the Info.plist deliberately omits `ITSAppUsesNonExemptEncryption`.
-  Answer App Store Connect's encryption questions honestly (standard
-  algorithms, used for protecting user data) and file the annual
-  self-classification report the US EAR asks for.
+  XChaCha20-Poly1305/ChaCha20-Poly1305, Ed25519, X25519, ES256) with standard,
+  published algorithms and is not distributed in France. App Store Connect's
+  questions for that case ("standard encryption algorithms", France: no) end
+  in "no documentation required" and mark the build as not using non-exempt
+  encryption, so the app's Info.plist sets `ITSAppUsesNonExemptEncryption` to
+  `false`; without it every build stops at Missing Compliance and the
+  external TestFlight step fails. Change the key, and answer the questions
+  again, if a proprietary algorithm is added or the app is offered in France.
+  The annual self-classification report the US EAR asks for is still due.
 - **Privacy manifests.** `PrivacyInfo.xcprivacy` in the app, the AutoFill
   extension and the Safari extension: no tracking, no collected data; file
   timestamps (`C617.1`, the App Group container) and system boot time
