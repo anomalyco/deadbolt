@@ -341,6 +341,8 @@ private struct FieldRow: View {
                         .foregroundStyle(.secondary)
                     value
                 }
+                // A button centers wrapped lines: a long value reads from the leading edge.
+                .multilineTextAlignment(.leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
             }
