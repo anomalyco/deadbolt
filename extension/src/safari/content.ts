@@ -7,7 +7,12 @@
 import { scanPage } from "../content/detect"
 import { fillable, fillFields, rendered } from "../content/fill"
 import type { FieldRole } from "../messages"
-import type { SafariContentFillReply, SafariProbeReply, SafariToContent } from "./protocol"
+import {
+  isExpectedTopOrigin,
+  type SafariContentFillReply,
+  type SafariProbeReply,
+  type SafariToContent,
+} from "./protocol"
 
 const LOGIN_ROLES = new Set<FieldRole>(["username", "email", "phone", "password", "otp"])
 
@@ -45,10 +50,18 @@ chrome.runtime.onMessage.addListener((message: SafariToContent, sender, respond)
   if (sender.id !== chrome.runtime.id) return
   if (!message || typeof message.type !== "string" || !message.type.startsWith("db-safari:")) return
   if (message.type === "db-safari:probe") {
+    if (!isExpectedTopOrigin(window.origin, message.expectedOrigin, window === window.top)) {
+      respond(null)
+      return
+    }
     respond(handleProbe())
     return
   }
   if (message.type === "db-safari:fill") {
+    if (!isExpectedTopOrigin(window.origin, message.expectedOrigin, window === window.top)) {
+      respond({ ok: false, filled: [], reason: "Page origin does not match." } satisfies SafariContentFillReply)
+      return
+    }
     handleFill(message).then(
       (reply) => respond(reply),
       () => respond({ ok: false, filled: [], reason: "Couldn't fill this form." } satisfies SafariContentFillReply),

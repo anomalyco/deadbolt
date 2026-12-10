@@ -63,8 +63,23 @@ export type SafariPopupFillReply =
   | { ok: false; code?: SafariErrorCode; message: string }
 
 export type SafariToContent =
-  | { type: "db-safari:probe" }
-  | { type: "db-safari:fill"; values: FillValues }
+  | { type: "db-safari:probe"; expectedOrigin: string }
+  | { type: "db-safari:fill"; expectedOrigin: string; values: FillValues }
+
+/**
+ * Verifies that the content script runs in the top-level document with a
+ * non-opaque origin matching the browser-derived expectedOrigin. Refuses
+ * subframes, sandboxed documents (origin "null"), and origin mismatches.
+ */
+export function isExpectedTopOrigin(
+  actualOrigin: string,
+  expectedOrigin: unknown,
+  isTopFrame: boolean,
+): boolean {
+  if (!isTopFrame) return false
+  if (typeof expectedOrigin !== "string" || !expectedOrigin || expectedOrigin === "null") return false
+  return actualOrigin !== "null" && actualOrigin === expectedOrigin
+}
 
 export interface SafariProbeReply {
   hasForm: boolean
