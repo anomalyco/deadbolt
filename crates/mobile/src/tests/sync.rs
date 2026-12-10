@@ -58,6 +58,7 @@ fn autofill_outbox_drains_into_dbf2_and_repacks_without_redundant_checkpoints() 
         viewer1.vault(),
         &kem,
         &OutboxMutation::SaveLogin {
+            target_item_id: None,
             url: "https://linear.app/login".into(),
             username: "sam@example.com".into(),
             password: Zeroizing::new("linear-strong-pass-99!".into()),
@@ -143,6 +144,100 @@ fn autofill_outbox_drains_into_dbf2_and_repacks_without_redundant_checkpoints() 
 }
 
 #[test]
+fn save_login_updates_only_its_live_login_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = test_session(dir.path(), "iPhone");
+    session.create_vault("personal".into()).unwrap();
+    let login = session
+        .create_item(
+            None,
+            "login".into(),
+            Some("Original".into()),
+            vec![
+                field("password", "old"),
+                field("username", "alice"),
+                field("url", "https://example.com"),
+            ],
+            true,
+            vec!["work".into()],
+        )
+        .unwrap();
+    let note = session
+        .create_item(
+            None,
+            "note".into(),
+            Some("Note".into()),
+            vec![field("notes", "keep")],
+            false,
+            vec![],
+        )
+        .unwrap();
+    let repack = session.repack_for_autofill(None, NOW).unwrap();
+    let bundle = ViewerKeyBundle::decode(&repack.bundle).unwrap();
+    let blocks = FsBlocks::open(&repack.vault_dir).unwrap();
+    let save = |target: Option<&str>, url: &str, username: &str, password: &str| {
+        queue_save(
+            &blocks,
+            &bundle.vault,
+            &bundle.device_kem(),
+            &OutboxMutation::SaveLogin {
+                target_item_id: target.map(str::to_owned),
+                url: url.into(),
+                username: username.into(),
+                password: Zeroizing::new(password.into()),
+                title: Some("New".into()),
+            },
+            NOW * 1000,
+        )
+        .unwrap();
+        let drained = session.repack_for_autofill(None, NOW).unwrap();
+        assert_eq!((drained.drained_outbox, drained.rejected_outbox), (1, 0));
+        drained
+    };
+    let check_login = |username: &str, url: &str| {
+        let saved = session.get_item(None, login.id.clone(), false).unwrap();
+        assert_eq!(saved.name, login.name);
+        assert_eq!(saved.tags, login.tags);
+        assert!(saved.favorite);
+        for (name, value) in [("password", "new"), ("username", username), ("url", url)] {
+            assert!(
+                saved
+                    .fields
+                    .iter()
+                    .any(|f| f.name == name && f.value == value)
+            );
+        }
+    };
+
+    assert_eq!(save(Some(&login.id), "", "", "new").item_count, 1);
+    check_login("alice", "https://example.com");
+    let changed = save(Some(&login.id), "example.org", "bob", "new");
+    check_login("bob", "https://example.org");
+    assert_eq!(
+        save(Some(&login.id), "example.org", "bob", "new").generation,
+        changed.generation
+    );
+
+    // Even the same site and username cannot trigger an update without the ID.
+    assert_eq!(save(None, "example.org", "bob", "separate").item_count, 2);
+    check_login("bob", "https://example.org");
+    assert_eq!(save(Some(&note.id), "", "", "separate").item_count, 3);
+    assert_eq!(
+        session.get_item(None, note.id, false).unwrap().fields,
+        note.fields
+    );
+    session.delete_item(None, login.id.clone()).unwrap();
+    assert_eq!(save(Some(&login.id), "", "", "replacement").item_count, 3);
+    assert!(
+        session
+            .get_item(None, login.id, true)
+            .unwrap()
+            .deleted_at
+            .is_some()
+    );
+}
+
+#[test]
 fn outbox_core_url_validation_tombstone_passkey_dedup_and_monotonic_touch_used() {
     let dir = tempfile::tempdir().unwrap();
     let session = test_session(dir.path(), "iPhone");
@@ -211,6 +306,7 @@ fn outbox_core_url_validation_tombstone_passkey_dedup_and_monotonic_touch_used()
         viewer.vault(),
         &kem,
         &OutboxMutation::SaveLogin {
+            target_item_id: None,
             url: "https://example.com/a b".into(),
             username: "bad-url@example.com".into(),
             password: Zeroizing::new("bad-url-password".into()),
@@ -226,6 +322,7 @@ fn outbox_core_url_validation_tombstone_passkey_dedup_and_monotonic_touch_used()
         viewer.vault(),
         &kem,
         &OutboxMutation::SaveLogin {
+            target_item_id: None,
             url: "https://cloudflare.com".into(),
             username: "ops@example.com".into(),
             password: Zeroizing::new("valid-password-after-bad-entry".into()),
@@ -757,6 +854,7 @@ fn self_rollback_is_truly_non_signing_even_with_checkpoint_due_tail_and_disputab
         viewer.vault(),
         &kem,
         &OutboxMutation::SaveLogin {
+            target_item_id: None,
             url: "https://example.com".into(),
             username: "bob".into(),
             password: Zeroizing::new("must-not-sign-on-rollback".into()),

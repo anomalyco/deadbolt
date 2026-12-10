@@ -129,8 +129,7 @@ enum SavePasswordSessionCache {
 }
 
 /// Model for iOS 26.2 system password-save requests (`ASSavePasswordRequest`).
-/// Unlocks behind Face ID, then either saves immediately (`.generatedPasswordFilled`
-/// and `.userInitiated`) or shows a confirmation form (`.formDidDisappear`).
+/// Unlocks behind Face ID. Overwriting a matched login always requires confirmation.
 @available(iOS 26.2, *)
 @MainActor
 @Observable
@@ -146,7 +145,7 @@ final class SavePasswordModel {
 
     private(set) var phase = Phase.locked
     private(set) var vaults: [VaultManifest.Entry] = []
-    private(set) var hasExistingMatch = false
+    private var siteLogins: [String: [ViewerHit]] = [:]
     private var handles: [String: ViewerHandle] = [:]
 
     var selectedVaultId: String?
@@ -192,8 +191,17 @@ final class SavePasswordModel {
             handles = opened.handles
             selectedVaultId = opened.defaultVaultId
 
-            if requiresConfirmation {
-                checkExistingMatch()
+            if !target.url.isEmpty {
+                siteLogins = handles.mapValues { handle in
+                    (try? handle.lookupSite(query: target.url))?.filter(\.hasPassword) ?? []
+                }
+                if existingMatch == nil,
+                   let matchedVault = vaults.first(where: { match(in: $0.id) != nil }) {
+                    selectedVaultId = matchedVault.id
+                }
+            }
+
+            if requiresConfirmation || existingMatch != nil {
                 phase = .confirm
             } else {
                 save()
@@ -215,13 +223,15 @@ final class SavePasswordModel {
             phase = .unavailable("No vault available to save this password.")
             return
         }
+        let confirmedMatch = phase == .confirm ? existingMatch : nil
         phase = .saving
-        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanTitle = (confirmedMatch?.title ?? title).trimmingCharacters(in: .whitespacesAndNewlines)
         let login = OutboxLogin(
             url: target.url,
             username: username,
             password: request.credential.password,
-            title: cleanTitle.isEmpty ? nil : cleanTitle
+            title: cleanTitle.isEmpty ? nil : cleanTitle,
+            targetItemId: confirmedMatch?.itemId
         )
         do {
             _ = try handle.queueLogin(login: login, nowMs: AutoFillVaultLoader.nowMs)
@@ -236,18 +246,15 @@ final class SavePasswordModel {
         cancelAction(.userCanceled)
     }
 
-    private func checkExistingMatch() {
-        guard !target.url.isEmpty else { return }
+    var existingMatch: ViewerHit? {
+        selectedVaultId.flatMap { match(in: $0) }
+    }
+
+    private func match(in vaultId: String) -> ViewerHit? {
         let user = username.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !user.isEmpty else { return }
-        for handle in handles.values {
-            guard let hits = try? handle.lookupSite(query: target.url) else { continue }
-            if hits.contains(where: { hit in
-                hit.hasPassword && hit.username?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == user
-            }) {
-                hasExistingMatch = true
-                return
-            }
+        guard !user.isEmpty else { return nil }
+        return siteLogins[vaultId]?.first {
+            $0.username?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == user
         }
     }
 }
@@ -326,15 +333,15 @@ struct SavePasswordView: View {
             }
 
             Section {
-                TextField("Title", text: $model.title)
+                if let match = model.existingMatch {
+                    LabeledContent("Login", value: match.title)
+                } else {
+                    TextField("Title", text: $model.title)
+                }
                 TextField("Username", text: $model.username)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                 LabeledContent("Password", value: "••••••••••••")
-            } footer: {
-                if model.hasExistingMatch {
-                    Text("A login for this account already exists. Saving adds a new entry.")
-                }
             }
 
             if model.vaults.count > 1 {
@@ -351,7 +358,7 @@ struct SavePasswordView: View {
             Button {
                 model.save()
             } label: {
-                Text("Save password")
+                Text(model.existingMatch == nil ? "Save password" : "Update password")
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.glassProminent)

@@ -33,6 +33,8 @@ pub struct OutboxLogin {
     pub password: String,
     #[uniffi(default = None)]
     pub title: Option<String>,
+    #[uniffi(default = None)]
+    pub target_item_id: Option<String>,
 }
 
 impl std::fmt::Debug for OutboxLogin {
@@ -180,9 +182,11 @@ impl ViewerHandle {
             username,
             password,
             title,
+            target_item_id,
         } = login;
         self.queue(
             &OutboxMutation::SaveLogin {
+                target_item_id,
                 url,
                 username,
                 password: Zeroizing::new(password),
@@ -280,6 +284,7 @@ mod tests {
             handle
                 .queue_login(
                     OutboxLogin {
+                        target_item_id: None,
                         url: "https://example.com".into(),
                         username: "alex".into(),
                         password: "pw".into(),

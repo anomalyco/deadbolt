@@ -42,6 +42,9 @@ pub(crate) const MAX_ENTRY_LEN: usize = 128 * 1024;
 pub enum OutboxMutation {
     /// A login the user chose to save.
     SaveLogin {
+        /// The login the user confirmed updating in this vault, if any.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target_item_id: Option<String>,
         url: String,
         username: String,
         password: Zeroizing<String>,

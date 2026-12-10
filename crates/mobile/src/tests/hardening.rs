@@ -108,6 +108,7 @@ fn split_storage_isolates_device_and_logs_from_shared_container() {
         vid.as_bytes(),
         &KemPublic::from_bytes(bundle.device_kem),
         &OutboxMutation::SaveLogin {
+            target_item_id: None,
             url: "https://saved.example".into(),
             username: "bob".into(),
             password: Zeroizing::new("saved-in-extension-pw".into()),
@@ -235,6 +236,7 @@ fn migrate_to_split_is_crash_safe_idempotent_and_preserves_shared_files() {
         vid.as_bytes(),
         &KemPublic::from_bytes(bundle.device_kem),
         &OutboxMutation::SaveLogin {
+            target_item_id: None,
             url: "https://queued.example".into(),
             username: "grace".into(),
             password: Zeroizing::new("queued-before-upgrade".into()),
