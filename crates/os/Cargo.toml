@@ -29,16 +29,19 @@ todo = "warn"
 undocumented_unsafe_blocks = "deny"
 unwrap_used = "warn"
 
+[target.'cfg(any(unix, windows))'.dependencies]
+zeroize = { workspace = true }
+
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
-zeroize = { workspace = true }
 
 # Linux: the exact NETLINK_SOCK_DIAG socket lookup (`net`), without `unsafe`.
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { workspace = true, features = ["net", "std"] }
 
-# Linux and the BSDs: a digest of what `clipboard` wrote, to clear only that.
-[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+# Linux, BSDs and Windows: SHA-256 digests for clipboard lease checks and
+# Windows Authenticode signer thumbprints.
+[target.'cfg(any(windows, all(unix, not(target_os = "macos"))))'.dependencies]
 sha2 = { workspace = true }
 
 # AppKit for the pasteboard (`clipboard`) and asking an app to quit
@@ -51,6 +54,41 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 core-foundation = "0.10"
 security-framework = "3.7"
 security-framework-sys = "2.17"
+
+[target.'cfg(windows)'.dependencies]
+getrandom = { workspace = true }
+windows-sys = { workspace = true, features = [
+    "Wdk_System_SystemInformation",
+    "Wdk_System_Threading",
+    "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Security_Cryptography",
+    "Win32_Security_Cryptography_Catalog",
+    "Win32_Security_Cryptography_Sip",
+    "Win32_Security_WinTrust",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_DataExchange",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_ErrorReporting",
+    "Win32_System_IO",
+    "Win32_System_Kernel",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_System_Pipes",
+    "Win32_System_SystemInformation",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+    "Win32_System_WindowsProgramming",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [dev-dependencies]
 tempfile = { workspace = true }

@@ -133,6 +133,7 @@ pub fn run(args: &[OsString]) -> ExitCode {
     // First, before a secret is in memory.
     let hardening = harden_process(HardeningOptions {
         deny_debugger: !cfg!(any(debug_assertions, test)),
+        gui: false,
     });
     for (protection, outcome) in hardening.failures() {
         eprintln!("deadbolt broker: {protection}: {outcome}");

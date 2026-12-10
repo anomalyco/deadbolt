@@ -1,5 +1,7 @@
 //! Making a file's or a directory's bytes reach the disk, exchanging two
-//! names atomically, and opening a file without following a symbolic link.
+//! names atomically, opening a file without following a symbolic link or
+//! reparse point, and (on Windows) protected NTFS DACLs, POSIX delete,
+//! Known Folder lookup, and Named Pipe security descriptors.
 //!
 //! On Apple platforms `fsync` hands a file's bytes to the drive's own cache
 //! and returns: a power cut can still lose them. `F_FULLFSYNC` waits for the
@@ -16,9 +18,22 @@
     )
 )]
 
+#[cfg(windows)]
+pub(crate) mod acl;
+#[cfg(windows)]
+mod windows;
+
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::path::Path;
+
+#[cfg(windows)]
+pub use acl::{SecurityDescriptor, current_user_sid_bytes, named_pipe_dacl};
+#[cfg(windows)]
+pub use windows::{
+    computer_name, create_private_dir, create_private_file, delete_posix, local_app_data_dir,
+    secure_dir, set_not_content_indexed,
+};
 
 /// Makes `file`'s bytes and metadata durable before returning.
 pub fn sync_file(file: &File) -> io::Result<()> {
@@ -103,6 +118,7 @@ pub fn rename_swap(a: &Path, b: &Path) -> io::Result<()> {
 pub fn rename_swap(_a: &Path, _b: &Path) -> io::Result<()> {
     Err(io::Error::from(io::ErrorKind::Unsupported))
 }
+
 /// Whether a failed [`rename_swap`] says the file system has no exchange to
 /// offer (`EINVAL`, `ENOTSUP`, `ENOSYS`): only then may a caller fall back to
 /// moving the names aside. Any other error is the swap itself failing, with
@@ -122,6 +138,59 @@ pub fn is_unsupported_swap(error: &io::Error) -> bool {
     {
         false
     }
+}
+
+/// Opens `path` with `options` without following a symbolic link or reparse
+/// point in its last component: on Unix a link fails with `ELOOP`
+/// (`ErrorKind::FilesystemLoop`); on Windows a reparse point, directory or
+/// non-disk object is rejected on the open handle with
+/// `ErrorKind::FilesystemLoop`. A store's names are its own; a link there is
+/// someone else's file, or none yet.
+#[cfg(unix)]
+pub fn open_no_follow(options: &mut OpenOptions, path: &Path) -> io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    options.custom_flags(libc::O_NOFOLLOW);
+    options.open(path)
+}
+
+/// Zero-TOCTOU Windows no-follow open: opens with
+/// `FILE_FLAG_OPEN_REPARSE_POINT | SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS`
+/// and verifies on the open handle that it is a regular disk file.
+#[cfg(windows)]
+pub fn open_no_follow(options: &mut OpenOptions, path: &Path) -> io::Result<File> {
+    windows::open_no_follow(options, path)
+}
+
+/// Other platforms have no `O_NOFOLLOW`; `options.open` as it is.
+#[cfg(not(any(unix, windows)))]
+pub fn open_no_follow(options: &mut OpenOptions, path: &Path) -> io::Result<File> {
+    options.open(path)
+}
+
+/// Opens `path` read-only without following a symbolic link or reparse point
+/// in its last component, and without blocking on a FIFO or device node.
+#[cfg(unix)]
+pub fn open_read_no_follow(path: &Path) -> io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let mut options = OpenOptions::new();
+    options.read(true);
+    options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    options.open(path)
+}
+
+/// Zero-TOCTOU Windows read-only no-follow open.
+#[cfg(windows)]
+pub fn open_read_no_follow(path: &Path) -> io::Result<File> {
+    windows::open_read_no_follow(path)
+}
+
+/// Other platforms have no `O_NOFOLLOW`: a plain read, checked as a regular
+/// file by the caller.
+#[cfg(not(any(unix, windows)))]
+pub fn open_read_no_follow(path: &Path) -> io::Result<File> {
+    OpenOptions::new().read(true).open(path)
 }
 
 #[cfg(all(test, target_os = "macos"))]
@@ -153,43 +222,4 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&a).unwrap(), "a");
         assert!(!missing.exists());
     }
-}
-
-/// Opens `path` with `options` without following a symbolic link in its last
-/// component: on Unix a link fails with `ELOOP` (`ErrorKind::FilesystemLoop`)
-/// instead of being read or written through. A store's names are its own; a
-/// link there is someone else's file, or none yet.
-#[cfg(unix)]
-pub fn open_no_follow(options: &mut OpenOptions, path: &Path) -> io::Result<File> {
-    use std::os::unix::fs::OpenOptionsExt;
-
-    options.custom_flags(libc::O_NOFOLLOW);
-    options.open(path)
-}
-
-/// Other platforms have no `O_NOFOLLOW`; `options.open` as it is.
-#[cfg(not(unix))]
-pub fn open_no_follow(options: &mut OpenOptions, path: &Path) -> io::Result<File> {
-    options.open(path)
-}
-
-/// Opens `path` read-only without following a symbolic link in its last
-/// component, and without waiting on one: a FIFO or a device node opens at
-/// once instead of blocking, and the caller checks `File::metadata` is a
-/// regular file. A name that should be a file is someone else's if it isn't.
-#[cfg(unix)]
-pub fn open_read_no_follow(path: &Path) -> io::Result<File> {
-    use std::os::unix::fs::OpenOptionsExt;
-
-    let mut options = OpenOptions::new();
-    options.read(true);
-    options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    options.open(path)
-}
-
-/// Other platforms have no `O_NOFOLLOW`: a plain read, checked as a regular
-/// file by the caller.
-#[cfg(not(unix))]
-pub fn open_read_no_follow(path: &Path) -> io::Result<File> {
-    OpenOptions::new().read(true).open(path)
 }

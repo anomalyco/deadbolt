@@ -10,6 +10,8 @@
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::io;
 
+use super::Absent;
+
 /// `SZOMB`, a zombie's `pbi_status` and `p_stat`.
 pub const ZOMBIE: u32 = libc::SZOMB;
 
@@ -26,16 +28,6 @@ pub struct BsdInfo {
     pub tdev: u32,
     /// Seconds and microseconds since the epoch.
     pub start: (u64, u64),
-}
-
-/// Why a pid's facts didn't read: no process has this pid now (`ESRCH`),
-/// or one does and its facts are refused for another user (`EPERM`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Absent {
-    /// No process has this pid now.
-    Gone,
-    /// A process has it, and its facts can't be read here.
-    Unreadable,
 }
 
 /// `proc_pidinfo(PROC_PIDTBSDINFO)`, saying whether a failed read means the
