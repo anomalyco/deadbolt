@@ -196,7 +196,7 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
         case let .lookupSite(origin, host):
             do {
                 let accounts = try await SafariVaultLoader.withVaults(
-                    reason: "Show logins for \(host)"
+                    reason: String(localized: "Show logins for \(host)")
                 ) { vaults in
                     var seen = Set<String>()
                     var list: [AccountPayload] = []
@@ -232,18 +232,18 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
         case let .fill(origin, host, vaultId, itemId, want):
             do {
                 let filled = try await SafariVaultLoader.withVaults(
-                    reason: "Fill login for \(host)",
+                    reason: String(localized: "Fill login for \(host)"),
                     vaultId: vaultId
                 ) { vaults -> (String?, String?, String?) in
                     guard let vault = vaults.first else {
-                        throw SafariVaultError.notFound("That vault isn't available on this device.")
+                        throw SafariVaultError.notFound(String(localized: "That vault isn't available on this device."))
                     }
                     let hits = try vault.handle.lookupSite(query: origin)
                     guard let hit = hits.first(where: { $0.itemId == itemId && $0.passkeyRpId == nil }) else {
                         if try vault.handle.lookupItem(itemId: itemId) != nil {
-                            throw SafariVaultError.domainMismatch("That login doesn't belong to this site.")
+                            throw SafariVaultError.domainMismatch(String(localized: "That login doesn't belong to this site."))
                         }
-                        throw SafariVaultError.notFound("That login is no longer in this vault.")
+                        throw SafariVaultError.notFound(String(localized: "That login is no longer in this vault."))
                     }
 
                     let username: String? = want.contains("username")

@@ -47,14 +47,14 @@ final class TextInsertModel {
     }
 
     func vaultName(_ id: String) -> String {
-        vaults.first { $0.id == id }?.name ?? "Vault"
+        vaults.first { $0.id == id }?.name ?? String(localized: "Vault")
     }
 
     func unlock() async {
         guard phase == .locked, !isCompleting else { return }
         phase = .unlocking
         do {
-            let opened = try await AutoFillVaultLoader.unlock(reason: "Insert from Deadbolt")
+            let opened = try await AutoFillVaultLoader.unlock(reason: String(localized: "Insert from Deadbolt"))
             guard !isCompleting else { return }
             vaults = opened.vaults
             handles = opened.handles
@@ -89,7 +89,7 @@ final class TextInsertModel {
         insert(entry) { handle in
             let itemId = entry.hit.itemId
             guard let password = try handle.fillSecret(itemId: itemId).password(), !password.isEmpty else {
-                throw ViewerError.InvalidInput(message: "This item has no password.")
+                throw ViewerError.InvalidInput(message: String(localized: "This item has no password."))
             }
             let nowMs = AutoFillVaultLoader.nowMs
             _ = try? handle.touchUsed(itemId: itemId, usedUnix: nowMs / 1000, nowMs: nowMs)
@@ -102,7 +102,7 @@ final class TextInsertModel {
             guard let totp = try handle.totpCode(itemId: entry.hit.itemId, nowUnix: AutoFillVaultLoader.nowUnix),
                   !totp.code.isEmpty
             else {
-                throw ViewerError.InvalidInput(message: "This item has no one-time code.")
+                throw ViewerError.InvalidInput(message: String(localized: "This item has no one-time code."))
             }
             return totp.code
         }

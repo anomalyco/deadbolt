@@ -98,7 +98,27 @@ struct ImportReason: Error, Hashable, Comparable, Sendable {
     let one: String
     let many: String
 
-    func text(_ count: Int) -> String { "\(count) \(count == 1 ? one : many)" }
+    /// "3 empty items", whole, so each language can word and pluralize it.
+    func text(_ count: Int) -> String {
+        switch self {
+        case .empty: String(localized: "\(count) empty items")
+        case .archived: String(localized: "\(count) archived items")
+        case .trashed: String(localized: "\(count) deleted items")
+        case .unknownType: String(localized: "\(count) items of types Deadbolt doesn't have")
+        case .column: String(localized: "\(count) unrecognized columns")
+        case .badOtp: String(localized: "\(count) one-time passwords that aren't time-based codes, kept as fields")
+        case .cardNumber: String(localized: "\(count) cards without a valid number")
+        case .sshKey: String(localized: "\(count) SSH keys without a private key")
+        case .passkeyAlgorithm: String(localized: "\(count) passkeys that aren't ECDSA P-256")
+        case .passkeyInvalid: String(localized: "\(count) incomplete passkeys")
+        case .linkedField: String(localized: "\(count) linked fields")
+        case .history: String(localized: "\(count) items' password history")
+        case .generated: String(localized: "\(count) unsaved generated passwords")
+        case .neverURL: String(localized: "\(count) websites Bitwarden never fills")
+        case .attachment: String(localized: "\(count) attachments")
+        default: "\(count) \(count == 1 ? one : many)"
+        }
+    }
     static func < (a: Self, b: Self) -> Bool { a.one < b.one }
 
     static let empty = ImportReason(one: "empty item", many: "empty items")

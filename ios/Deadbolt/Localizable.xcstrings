@@ -1,0 +1,1012 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    "": {},
+    "#%@": {},
+    "%@ Recovery kit not saved": {},
+    "%@ already in %@.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "new",
+            "value": "%1$@ already in %2$@."
+          }
+        }
+      }
+    },
+    "%@ changed on this %@. Unlock with your passphrase to turn %@ back on.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "new",
+            "value": "%1$@ changed on this %2$@. Unlock with your passphrase to turn %3$@ back on."
+          }
+        }
+      }
+    },
+    "%@ copied": {},
+    "%@ copied · clears in 30s": {},
+    "%@ is on": {},
+    "%@ is required to allow this request.": {},
+    "%@ joined": {},
+    "%@ unlock needs to be turned on again.": {},
+    "%@ · %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "new",
+            "value": "%1$@ · %2$@"
+          }
+        }
+      }
+    },
+    "%@, supplied by the caller: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "new",
+            "value": "%1$@, supplied by the caller: %2$@"
+          }
+        }
+      }
+    },
+    "%lld": {},
+    "%lld SSH keys without a private key": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld SSH key without a private key"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld SSH keys without a private key"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld archived items": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld archived item"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld archived items"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld attachments": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld attachment"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld attachments"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld cards without a valid number": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld card without a valid number"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld cards without a valid number"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld couldn't be imported: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "new",
+            "value": "%1$lld couldn't be imported: %2$@"
+          }
+        }
+      }
+    },
+    "%lld deleted items": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld deleted item"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld deleted items"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld empty items": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld empty item"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld empty items"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld incomplete passkeys": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld incomplete passkey"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld incomplete passkeys"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld items": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld item"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld items"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld items imported": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld item imported"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld items imported"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld items of types Deadbolt doesn't have": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld item of a type Deadbolt doesn't have"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld items of types Deadbolt doesn't have"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld items' password history": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld item's password history"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld items' password history"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld linked fields": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld linked field"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld linked fields"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld of %lld devices reachable": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "new",
+            "value": "%1$lld of %2$lld devices reachable"
+          }
+        }
+      }
+    },
+    "%lld of 24": {},
+    "%lld one-time passwords that aren't time-based codes, kept as fields": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld one-time password that isn't a time-based code, kept as a field"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld one-time passwords that aren't time-based codes, kept as fields"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld passkeys that aren't ECDSA P-256": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld passkey that isn't ECDSA P-256"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld passkeys that aren't ECDSA P-256"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld seconds left": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld second left"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld seconds left"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld unrecognized columns": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld unrecognized column"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld unrecognized columns"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld unsaved generated passwords": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld unsaved generated password"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld unsaved generated passwords"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld websites Bitwarden never fills": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld website Bitwarden never fills"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld websites Bitwarden never fills"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%u": {},
+    "%u breached": {},
+    "%u devices": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%u device"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%u devices"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%u devices · Remote storage": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%u device · Remote storage"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%u devices · Remote storage"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%u of %u connected": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "new",
+            "value": "%1$u of %2$u connected"
+          }
+        }
+      }
+    },
+    "%u reused": {},
+    "%u weak": {},
+    "%u · %u": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "new",
+            "value": "%1$u · %2$u"
+          }
+        }
+      }
+    },
+    "%u · %u rejected": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "new",
+            "value": "%1$u · %2$u rejected"
+          }
+        }
+      }
+    },
+    "+%lld": {},
+    "1 minute": {},
+    "15 minutes": {},
+    "2FA": {},
+    "5 minutes": {},
+    "64 hex digits": {},
+    "A CSV or JSON export from Apple Passwords, 1Password, Bitwarden, Chrome or Firefox. To bring passkeys too, export from the other app and choose Deadbolt.": {},
+    "A Mac shows one beside its code.": {},
+    "About %lld bits of entropy.": {},
+    "Add": {},
+    "Add %@": {},
+    "Add a vault": {},
+    "Add device": {},
+    "Add tag": {},
+    "Add to": {},
+    "Add to favorites": {},
+    "Add verification code": {},
+    "Add your first vault": {},
+    "Added %@": {},
+    "Added %lld vaults": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Added %lld vault"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Added %lld vaults"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "All %lld requests": {},
+    "All items": {},
+    "Allow %@ to use %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "new",
+            "value": "Allow %1$@ to use %2$@"
+          }
+        }
+      }
+    },
+    "Allow 15 min": {},
+    "Allow once": {},
+    "Allowed": {},
+    "Already on this %@": {},
+    "Any tag": {},
+    "Auto-lock": {},
+    "AutoFill": {},
+    "AutoFill is on": {},
+    "AutoFill keys expire": {},
+    "AutoFill saves merged": {},
+    "Breached": {},
+    "Bucket": {},
+    "Caller-supplied · not verified": {},
+    "Camera access is off": {},
+    "Change password": {},
+    "Change passwords it could see. “It was stolen” also undoes the devices it added or removed.": {},
+    "Change remote storage": {},
+    "Check": {},
+    "Checking the invite…": {},
+    "Choose Deadbolt and turn on Allow Extension.": {},
+    "Choose export file": {},
+    "Choose photo": {},
+    "Choose what to share": {},
+    "Clear %@": {},
+    "Clear filters": {},
+    "Code": {},
+    "Code %@": {},
+    "Code added to %@": {},
+    "Code: %@": {},
+    "Connect": {},
+    "Connecting": {},
+    "Connection": {},
+    "Continue": {},
+    "Copied": {},
+    "Copies": {},
+    "Copies the device ID": {},
+    "Copies the vault ID": {},
+    "Copy": {},
+    "Copy %@": {},
+    "Copy code": {},
+    "Copy username": {},
+    "Couldn't check for requests: %@": {},
+    "Couldn't import": {},
+    "Couldn't make a registration key.": {},
+    "Couldn't reach the relay": {},
+    "Couldn't reach the relay: %@": {},
+    "Couldn't reach your Mac": {},
+    "Create": {},
+    "Creating": {},
+    "Credentials": {},
+    "Deadbolt": {},
+    "Deadbolt can also be where new verification codes are set up.": {},
+    "Deadbolt can read Bitwarden JSON exports. For other apps, export a CSV file.": {},
+    "Deadbolt is already set up here.": {},
+    "Deadbolt is hidden": {},
+    "Deadbolt is locked": {},
+    "Deadbolt is locked.": {},
+    "Deadbolt isn't set up here yet.": {},
+    "Deadbolt supports time-based codes only. This one counts up each time it's used (HOTP).": {},
+    "Default": {},
+    "Default vault": {},
+    "Delete": {},
+    "Delete %@?": {},
+    "Delete item": {},
+    "Deleted %@": {},
+    "Denied": {},
+    "Deny": {},
+    "Denying": {},
+    "Deriving your key": {},
+    "Destination": {},
+    "Device ID": {},
+    "Device passphrase": {},
+    "Devices": {},
+    "Direct sync": {},
+    "Discard changes": {},
+    "Discard changes?": {},
+    "Done": {},
+    "Edit": {},
+    "Empty": {},
+    "Enter the relay's address, like https://relay.example.com.": {},
+    "Every fill asks for %@.": {},
+    "Every vault in this code is already on this %@. Nothing to join.": {},
+    "Expired": {},
+    "Expires in %lld min %lld s": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "new",
+            "value": "Expires in %1$lld min %2$lld s"
+          }
+        }
+      }
+    },
+    "Expires in %lld:%@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "new",
+            "value": "Expires in %1$lld:%2$@"
+          }
+        }
+      }
+    },
+    "Favorite": {},
+    "Favorites": {},
+    "Fill from Deadbolt": {},
+    "Filter": {},
+    "Forget pairing code": {},
+    "Generate": {},
+    "Generate %@": {},
+    "Generate Passphrase": {},
+    "Generate Password": {},
+    "Generate a ${length}-character password": {},
+    "Generate a ${words}-word passphrase": {},
+    "Generate another": {},
+    "Hidden": {},
+    "Hidden while recording or mirroring": {},
+    "Hide": {},
+    "Hide %@": {},
+    "I've stored these words": {},
+    "ID %@": {},
+    "Ignore": {},
+    "Ignore “%@”": {},
+    "Ignored": {},
+    "Immediately": {},
+    "Import": {},
+    "Import %lld items": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Import %lld item"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Import %lld items"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Importing %@ of %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "new",
+            "value": "Importing %1$@ of %2$@"
+          }
+        }
+      }
+    },
+    "In Settings, go to Apps › Safari › Extensions.": {},
+    "Into %@.": {},
+    "Invite": {},
+    "Invited by": {},
+    "It moves to Recently Deleted on every device in this vault.": {},
+    "It was stolen": {},
+    "Items": {},
+    "Items from your other devices appear here once they sync.": {},
+    "Items, #tags": {},
+    "Its 24 words can't be shown again. Add another device to this vault, or create a new vault while this one is still empty.": {},
+    "Join": {},
+    "Join a vault": {},
+    "Join only if your Mac shows exactly this code. If it doesn't, cancel: someone else made this invite.": {},
+    "Joined %@": {},
+    "Joining": {},
+    "Joining can take up to a minute.": {},
+    "Keep editing": {},
+    "Kind": {},
+    "Last sync": {},
+    "Length": {},
+    "Local only": {},
+    "Location": {},
+    "Lock": {},
+    "Lock Deadbolt": {},
+    "Lock now": {},
+    "Locking": {},
+    "Locks as soon as you leave Deadbolt.": {},
+    "Locks your vaults on this device.": {},
+    "Logins": {},
+    "Make a new code on your Mac.": {},
+    "Makes a random passphrase. Nothing is saved.": {},
+    "Makes a random password. Nothing is saved.": {},
+    "Moved to Recently Deleted": {},
+    "Name": {},
+    "Network: %@": {},
+    "Never seen": {},
+    "New Item": {},
+    "New code": {},
+    "New item": {},
+    "New login": {},
+    "New vault": {},
+    "No %@": {},
+    "No breached passwords": {},
+    "No camera": {},
+    "No item selected": {},
+    "No items": {},
+    "No logins": {},
+    "No matching item. Deny this request.": {},
+    "No matching items": {},
+    "No other devices yet": {},
+    "No recently deleted items": {},
+    "No reused passwords": {},
+    "No risks": {},
+    "No sites waiting for 2FA": {},
+    "No sites waiting for passkeys": {},
+    "No weak passwords": {},
+    "No website": {},
+    "Nobody can reset it, Deadbolt included.": {},
+    "None": {},
+    "Not imported": {},
+    "Not now": {},
+    "Not reachable": {},
+    "Notes": {},
+    "Nothing ignored": {},
+    "Nothing to import": {},
+    "Notifications": {},
+    "Notifications are off for Deadbolt.": {},
+    "Notify me about approval requests": {},
+    "OK": {},
+    "Off": {},
+    "On": {},
+    "On the new device, choose Join a vault and enter this code.": {},
+    "On the other device, open Devices and choose Add device.": {},
+    "On your Mac, open Devices and choose Add device, or run `deadbolt devices add`.": {},
+    "One-time code": {},
+    "Online": {},
+    "Only encrypted, signed data is stored there.": {},
+    "Open": {},
+    "Open %@": {},
+    "Open AutoFill settings": {},
+    "Open Password Generator": {},
+    "Open Settings": {},
+    "Open website": {},
+    "Opens Deadbolt to search your items.": {},
+    "Opens Deadbolt's scanner to add a verification code to a login.": {},
+    "Opens a new item in Deadbolt.": {},
+    "Opens the password generator in Deadbolt.": {},
+    "Opens the request": {},
+    "Other login": {},
+    "Pairing code received. Set up this %@ first, then check it.": {},
+    "Pairing ended": {},
+    "Passkey · Removed by site": {},
+    "Passkey · Unconfirmed": {},
+    "Passkeys": {},
+    "Passphrase": {},
+    "Password": {},
+    "Password changed %@": {},
+    "Passwords, passkeys and codes that stay on your own devices.": {},
+    "Passwords, passkeys and codes, in apps and Safari.": {},
+    "Paste": {},
+    "Paste invite": {},
+    "Paste the invite instead.": {},
+    "Path-style URLs": {},
+    "Point at the QR code on your Mac": {},
+    "Problems": {},
+    "Received · sent": {},
+    "Recently Deleted": {},
+    "Recover": {},
+    "Recover a vault": {},
+    "Recovered %@": {},
+    "Recovering": {},
+    "Recovering removes the vault's other devices. To add this %@ beside one you still have, join instead.": {},
+    "Recovery kit": {},
+    "Recovery kit not saved": {},
+    "Recovery words": {},
+    "Relay": {},
+    "Remote storage": {},
+    "Remove": {},
+    "Remove #%@": {},
+    "Remove %@?": {},
+    "Remove from favorites": {},
+    "Remove remote storage": {},
+    "Remove remote storage?": {},
+    "Removed %@": {},
+    "Removed by site": {},
+    "Remove…": {},
+    "Replace code": {},
+    "Replace the code for %@?": {},
+    "Required": {},
+    "Restore": {},
+    "Restored": {},
+    "Retry": {},
+    "Reused": {},
+    "Reveal": {},
+    "Risks": {},
+    "Safari extension": {},
+    "Safety code": {},
+    "Save": {},
+    "Saved": {},
+    "Saving": {},
+    "Scan Code": {},
+    "Scan QR code": {},
+    "Scan Verification Code": {},
+    "Scan another code": {},
+    "Search": {},
+    "Search Deadbolt": {},
+    "Security": {},
+    "Seen %@": {},
+    "Select all": {},
+    "Set up a passkey": {},
+    "Set up codes in Deadbolt": {},
+    "Set up remote storage": {},
+    "Set up this %@": {},
+    "Set up two-factor": {},
+    "Set up verification code": {},
+    "Settings": {},
+    "Settings…": {},
+    "Shares": {},
+    "Shares all %lld": {},
+    "Show": {},
+    "Show %@": {},
+    "Skip duplicates": {},
+    "Start with a letter.": {},
+    "Stays unlocked for %@ after you leave Deadbolt. Locks at once if this %@ locks while Deadbolt is open.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "new",
+            "value": "Stays unlocked for %1$@ after you leave Deadbolt. Locks at once if this %2$@ locks while Deadbolt is open."
+          }
+        }
+      }
+    },
+    "Storage": {},
+    "Symbols": {},
+    "Sync": {},
+    "Sync Now": {},
+    "Sync now": {},
+    "Synced": {},
+    "Synced with problems": {},
+    "Syncs remotely": {},
+    "Tag": {},
+    "Tags": {},
+    "That Bitwarden export is encrypted. Export it again as JSON or CSV without a password.": {},
+    "That CSV file has no header row naming its columns.": {},
+    "That address isn't a Deadbolt relay.": {},
+    "That file is empty.": {},
+    "That file is too big to be a password export.": {},
+    "That file isn't text Deadbolt can read.": {},
+    "That isn't a verification code link.": {},
+    "That link isn't a Deadbolt pairing code. Make a new one on your Mac.": {},
+    "That passphrase isn't right.": {},
+    "The dbjoin1: code your Mac shows under its QR code.": {},
+    "The relay answered with an error (%lld).": {},
+    "The relay is busy. Try again in a moment.": {},
+    "The relay turned this iPhone away.": {},
+    "The relay wakes this %@ when another device asks for a secret.": {},
+    "The site no longer lists this passkey, so it can't be used to sign in.": {},
+    "These 24 words can rebuild %@ if you lose every device. Write them down and keep them offline. Deadbolt won't show them again.": {},
+    "This %@": {},
+    "This iPhone couldn't register for notifications. Try again.": {},
+    "This vault is already on this %@. Nothing to join.": {},
+    "Title": {},
+    "Turn Off Anyway": {},
+    "Turn it on for Deadbolt in Settings, or paste the invite instead.": {},
+    "Turn on %@": {},
+    "Turn on %@ unlock": {},
+    "Turn on AutoFill": {},
+    "Turning on %@": {},
+    "Type": {},
+    "Unconfirmed": {},
+    "Unconfirmed until it's first used to sign in.": {},
+    "Unignore": {},
+    "Unignore “%@”": {},
+    "Unlock": {},
+    "Unlock to check the pairing code.": {},
+    "Unlock with %@": {},
+    "Unlock your vaults": {},
+    "Unlocking": {},
+    "Use": {},
+    "Use %@": {},
+    "Use passphrase": {},
+    "Vault": {},
+    "Vault ID": {},
+    "Vaults": {},
+    "Verification code": {},
+    "Verification code added": {},
+    "Verifying": {},
+    "Version": {},
+    "Weak": {},
+    "Word %lld: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "new",
+            "value": "Word %1$lld: %2$@"
+          }
+        }
+      }
+    },
+    "Words": {},
+    "Working": {},
+    "Your other devices stop waking this %@ once they sync.": {},
+    "dbjoin1:…": {},
+    "https://relay.example.com": {},
+    "is asking for a secret": {},
+    "this vault": {},
+    "unknown error": {},
+    "violin-garden-tiger-lamp": {},
+    "“%@”": {}
+  },
+  "version": "1.0"
+}

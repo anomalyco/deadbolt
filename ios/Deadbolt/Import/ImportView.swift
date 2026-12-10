@@ -32,7 +32,7 @@ struct ImportReview: View {
     }
 
     private var vaultName: String {
-        model.vaults.first { $0.id == vaultId }?.name ?? "this vault"
+        model.vaults.first { $0.id == vaultId }?.name ?? String(localized: "this vault")
     }
 
     var body: some View {
@@ -119,7 +119,7 @@ struct ImportReview: View {
 
     private var importTitle: String {
         let count = chosen.count
-        return count == 1 ? "Import 1 item" : "Import \(count.formatted()) items"
+        return String(localized: "Import \(count) items")
     }
 
     private var skippedSummary: String {
@@ -146,12 +146,12 @@ struct ImportReview: View {
     private func finished(_ outcome: ImportOutcome) -> some View {
         ContentUnavailableView {
             Label(
-                outcome.imported == 1 ? "1 item imported" : "\(outcome.imported.formatted()) items imported",
+                String(localized: "\(outcome.imported) items imported"),
                 systemImage: outcome.failed == 0 ? "checkmark.circle" : "exclamationmark.triangle"
             )
         } description: {
             if outcome.failed > 0 {
-                Text("\(outcome.failed.formatted()) couldn't be imported: \(outcome.firstError ?? "unknown error")")
+                Text("\(outcome.failed) couldn't be imported: \(outcome.firstError ?? String(localized: "unknown error"))")
             } else {
                 Text("Into \(vaultName).")
             }

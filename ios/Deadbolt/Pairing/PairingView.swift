@@ -361,7 +361,7 @@ struct PairingView: View {
                 // List the new vaults before leaving, so nothing swaps under the sheet.
                 await model.vaultsAdded(joined)
                 guard attempt == mine, !Task.isCancelled, model.phase == .unlocked else { return }
-                model.show(PairingSummary.added(joined))
+                model.show(verbatim: PairingSummary.added(joined))
                 onJoined()
                 close()
             } catch MobileError.Locked {

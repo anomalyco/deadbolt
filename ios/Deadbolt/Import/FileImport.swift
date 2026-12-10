@@ -12,12 +12,12 @@ enum FileImport {
 
         var message: String {
             switch self {
-            case .empty: "That file is empty."
-            case .tooBig: "That file is too big to be a password export."
-            case .unreadable: "That file isn't text Deadbolt can read."
-            case .encrypted: "That Bitwarden export is encrypted. Export it again as JSON or CSV without a password."
-            case .unknownJSON: "Deadbolt can read Bitwarden JSON exports. For other apps, export a CSV file."
-            case .noColumns: "That CSV file has no header row naming its columns."
+            case .empty: String(localized: "That file is empty.")
+            case .tooBig: String(localized: "That file is too big to be a password export.")
+            case .unreadable: String(localized: "That file isn't text Deadbolt can read.")
+            case .encrypted: String(localized: "That Bitwarden export is encrypted. Export it again as JSON or CSV without a password.")
+            case .unknownJSON: String(localized: "Deadbolt can read Bitwarden JSON exports. For other apps, export a CSV file.")
+            case .noColumns: String(localized: "That CSV file has no header row naming its columns.")
             }
         }
     }

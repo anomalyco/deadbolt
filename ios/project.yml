@@ -30,6 +30,11 @@ settings:
     ENABLE_USER_SCRIPT_SANDBOXING: YES
     DEAD_CODE_STRIPPING: YES
     GENERATE_INFOPLIST_FILE: NO
+    # English only for now: every target's strings go to its own
+    # Localizable.xcstrings (InfoPlist.xcstrings for Info.plist, and the
+    # app's AppShortcuts.xcstrings for Siri phrases).
+    LOCALIZATION_PREFERS_STRING_CATALOGS: YES
+    SWIFT_EMIT_LOC_STRINGS: YES
 
 targets:
   Deadbolt:

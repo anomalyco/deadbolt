@@ -126,19 +126,19 @@ enum PushFailure: LocalizedError, Equatable {
 
     var errorDescription: String? {
         switch self {
-        case .invalidAddress: "Enter the relay's address, like https://relay.example.com."
-        case .notificationsOff: "Notifications are off for Deadbolt."
-        case .noToken: "This iPhone couldn't register for notifications. Try again."
+        case .invalidAddress: String(localized: "Enter the relay's address, like https://relay.example.com.")
+        case .notificationsOff: String(localized: "Notifications are off for Deadbolt.")
+        case .noToken: String(localized: "This iPhone couldn't register for notifications. Try again.")
         case let .registration(message): message
-        case let .unreachable(message): "Couldn't reach the relay: \(message)"
+        case let .unreachable(message): String(localized: "Couldn't reach the relay: \(message)")
         case let .status(code):
             switch code {
-            case 401, 403: "The relay turned this iPhone away."
-            case 404, 405: "That address isn't a Deadbolt relay."
-            case 429: "The relay is busy. Try again in a moment."
-            default: "The relay answered with an error (\(code))."
+            case 401, 403: String(localized: "The relay turned this iPhone away.")
+            case 404, 405: String(localized: "That address isn't a Deadbolt relay.")
+            case 429: String(localized: "The relay is busy. Try again in a moment.")
+            default: String(localized: "The relay answered with an error (\(code)).")
             }
-        case .random: "Couldn't make a registration key."
+        case .random: String(localized: "Couldn't make a registration key.")
         }
     }
 }

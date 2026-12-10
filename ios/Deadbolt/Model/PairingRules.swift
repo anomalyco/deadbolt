@@ -173,7 +173,7 @@ struct PairingIssue: Equatable {
 enum PairingSummary {
     /// The toast after joining: "Added personal" or "Added 3 vaults".
     static func added(_ vaults: [MobileVaultInfo]) -> String {
-        vaults.count == 1 ? "Added \(vaults[0].name)" : "Added \(vaults.count) vaults"
+        vaults.count == 1 ? String(localized: "Added \(vaults[0].name)") : String(localized: "Added \(vaults.count) vaults")
     }
 }
 

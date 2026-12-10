@@ -324,8 +324,8 @@ final class SavePasswordModel {
         phase = .unlocking
         let cachedPrior = SavePasswordSessionCache.priorTarget(for: request)
         do {
-            let reasonTitle = target.defaultTitle.isEmpty ? "this account" : target.defaultTitle
-            let opened = try await AutoFillVaultLoader.unlock(reason: "Save password for \(reasonTitle)")
+            let reasonTitle = target.defaultTitle.isEmpty ? String(localized: "this account") : target.defaultTitle
+            let opened = try await AutoFillVaultLoader.unlock(reason: String(localized: "Save password for \(reasonTitle)"))
             guard !isCompleting else { return }
             vaults = opened.vaults
             handles = opened.handles
@@ -398,7 +398,7 @@ final class SavePasswordModel {
               let handle = handles[vaultId]
         else {
             clearSensitiveState()
-            phase = .unavailable("No vault available to save this password.")
+            phase = .unavailable(String(localized: "No vault available to save this password."))
             return
         }
         let confirmedMatch = phase == .confirm ? existingMatch : nil

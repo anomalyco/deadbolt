@@ -85,7 +85,7 @@ final class AutoFillModel {
         return !isCompleting && !isWorking
     }
 
-    func vaultName(_ id: String) -> String { vaults.first { $0.id == id }?.name ?? "Vault" }
+    func vaultName(_ id: String) -> String { vaults.first { $0.id == id }?.name ?? String(localized: "Vault") }
 
     // MARK: - Unlock
 
@@ -136,9 +136,9 @@ final class AutoFillModel {
 
     private var reason: String {
         switch request {
-        case .registration(let req): "Save a passkey for \(req.rpId)"
-        case .passkeys(let rpId, _, _, _): "Sign in to \(rpId)"
-        default: "Fill from Deadbolt"
+        case .registration(let req): String(localized: "Save a passkey for \(req.rpId)")
+        case .passkeys(let rpId, _, _, _): String(localized: "Sign in to \(rpId)")
+        default: String(localized: "Fill from Deadbolt")
         }
     }
 
@@ -291,12 +291,12 @@ final class AutoFillModel {
         }
         if wantsCode {
             guard let totp = try handle.totpCode(itemId: itemId, nowUnix: nowMs / 1000) else {
-                throw ViewerError.InvalidInput(message: "This item has no one-time code.")
+                throw ViewerError.InvalidInput(message: String(localized: "This item has no one-time code."))
             }
             return .code(totp.code)
         }
         guard let password = try handle.fillSecret(itemId: itemId).password() else {
-            throw ViewerError.InvalidInput(message: "This item has no password.")
+            throw ViewerError.InvalidInput(message: String(localized: "This item has no password."))
         }
         _ = try? handle.touchUsed(itemId: itemId, usedUnix: nowMs / 1000, nowMs: nowMs)
         return .password(user: entry.hit.username ?? "", password: password)
@@ -347,10 +347,10 @@ final class AutoFillModel {
         switch error {
         case let error as ViewerError:
             switch error {
-            case .Expired: "AutoFill's keys expired. Open Deadbolt once to renew them."
-            case .PackNotFound: "Deadbolt updated this vault. Open Deadbolt once to refresh AutoFill."
-            case .InvalidBundle, .WrongKey: "AutoFill's keys don't match. Open Deadbolt to refresh them."
-            case .NotFound: "That item is gone."
+            case .Expired: String(localized: "AutoFill's keys expired. Open Deadbolt once to renew them.")
+            case .PackNotFound: String(localized: "Deadbolt updated this vault. Open Deadbolt once to refresh AutoFill.")
+            case .InvalidBundle, .WrongKey: String(localized: "AutoFill's keys don't match. Open Deadbolt to refresh them.")
+            case .NotFound: String(localized: "That item is gone.")
             case let .InvalidInput(message), let .Corrupt(message), let .Io(message): message
             }
         // Biometrics.Failure and KeychainError are LocalizedErrors.

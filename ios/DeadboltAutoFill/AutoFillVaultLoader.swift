@@ -12,7 +12,7 @@ struct OpenedAutoFillVaults: Sendable {
     }
 
     func vaultName(_ id: String) -> String {
-        vaults.first { $0.id == id }?.name ?? "Vault"
+        vaults.first { $0.id == id }?.name ?? String(localized: "Vault")
     }
 }
 
@@ -109,8 +109,8 @@ enum AutoFillVaultLoader {
             }
             return .failure(.unavailable(
                 expired
-                    ? "AutoFill's keys expired. Open Deadbolt once to renew them."
-                    : "No vaults yet. Open Deadbolt to add one."
+                    ? String(localized: "AutoFill's keys expired. Open Deadbolt once to renew them.")
+                    : String(localized: "No vaults yet. Open Deadbolt to add one.")
             ))
         }
 

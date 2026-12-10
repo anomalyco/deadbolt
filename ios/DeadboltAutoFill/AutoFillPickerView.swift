@@ -47,10 +47,10 @@ struct AutoFillPickerView: View {
 
     private var title: String {
         switch model.request {
-        case .passwords: "Passwords"
+        case .passwords: String(localized: "Passwords")
         case .passkeys(let rpId, _, _, _): rpId
-        case .registration: "Save passkey"
-        case .oneTimeCodes: "One-time codes"
+        case .registration: String(localized: "Save passkey")
+        case .oneTimeCodes: String(localized: "One-time codes")
         case .identity: "Deadbolt"
         }
     }
@@ -145,7 +145,7 @@ struct AutoFillPickerView: View {
     private func detail(_ entry: AutoFillEntry) -> String? {
         let parts = [
             entry.hit.username,
-            entry.isPasskey ? "Passkey" : nil,
+            entry.isPasskey ? String(localized: "Passkey") : nil,
             model.vaults.count > 1 ? model.vaultName(entry.vaultId) : nil,
         ].compactMap { $0 }.filter { !$0.isEmpty }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")

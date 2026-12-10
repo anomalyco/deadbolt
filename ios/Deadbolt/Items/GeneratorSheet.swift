@@ -25,7 +25,12 @@ struct GeneratorSheet: View {
     enum Mode: String, CaseIterable, Identifiable {
         case password, passphrase
         var id: String { rawValue }
-        var title: String { rawValue.capitalizedFirst }
+        var title: String {
+            switch self {
+            case .password: String(localized: "Password")
+            case .passphrase: String(localized: "Passphrase")
+            }
+        }
     }
 
     init(site: String? = nil, onUse: ((String) -> Void)? = nil) {

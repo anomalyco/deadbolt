@@ -34,7 +34,7 @@ enum SafariVaultError: Error, Sendable {
     var message: String {
         switch self {
         case .cancelled:
-            "Cancelled."
+            String(localized: "Cancelled.")
         case let .biometryUnavailable(msg),
              let .expired(msg),
              let .noVaults(msg),
@@ -105,7 +105,7 @@ enum SafariVaultLoader {
         let entries: [VaultManifest.Entry]
         if let vaultId {
             guard let target = manifest.vaults.first(where: { $0.id == vaultId }) else {
-                return .failure(.notFound("That vault isn't available on this device."))
+                return .failure(.notFound(String(localized: "That vault isn't available on this device.")))
             }
             entries = [target]
         } else {
@@ -113,7 +113,7 @@ enum SafariVaultLoader {
         }
 
         guard !entries.isEmpty else {
-            return .failure(.noVaults("No vaults yet. Open Deadbolt to add one."))
+            return .failure(.noVaults(String(localized: "No vaults yet. Open Deadbolt to add one.")))
         }
 
         let now = nowUnix
@@ -163,9 +163,9 @@ enum SafariVaultLoader {
                 return .failure(.failed(describe(firstError)))
             }
             if expired {
-                return .failure(.expired("Deadbolt's keys expired. Open Deadbolt once to renew them."))
+                return .failure(.expired(String(localized: "Deadbolt's keys expired. Open Deadbolt once to renew them.")))
             }
-            return .failure(.noVaults("No vaults yet. Open Deadbolt to add one."))
+            return .failure(.noVaults(String(localized: "No vaults yet. Open Deadbolt to add one.")))
         }
         return .success(opened)
     }
@@ -178,9 +178,9 @@ enum SafariVaultLoader {
         } catch let error as SafariVaultError {
             return .failure(error)
         } catch ViewerError.Expired {
-            return .failure(.expired("Deadbolt's keys expired. Open Deadbolt once to renew them."))
+            return .failure(.expired(String(localized: "Deadbolt's keys expired. Open Deadbolt once to renew them.")))
         } catch ViewerError.NotFound {
-            return .failure(.notFound("That login is no longer in this vault."))
+            return .failure(.notFound(String(localized: "That login is no longer in this vault.")))
         } catch {
             return .failure(.failed(describe(error)))
         }
@@ -191,13 +191,13 @@ enum SafariVaultLoader {
         case let error as ViewerError:
             switch error {
             case .Expired:
-                "Deadbolt's keys expired. Open Deadbolt once to renew them."
+                String(localized: "Deadbolt's keys expired. Open Deadbolt once to renew them.")
             case .PackNotFound:
-                "Deadbolt updated this vault. Open Deadbolt once to refresh Safari fill."
+                String(localized: "Deadbolt updated this vault. Open Deadbolt once to refresh Safari fill.")
             case .InvalidBundle, .WrongKey:
-                "Deadbolt's keys don't match. Open Deadbolt to refresh them."
+                String(localized: "Deadbolt's keys don't match. Open Deadbolt to refresh them.")
             case .NotFound:
-                "That item is gone."
+                String(localized: "That item is gone.")
             case let .InvalidInput(message), let .Corrupt(message), let .Io(message):
                 message
             }

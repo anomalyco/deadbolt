@@ -1,0 +1,45 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "Deadbolt is locked." : {
+
+    },
+    "Generate Password" : {
+
+    },
+    "Lock Deadbolt" : {
+
+    },
+    "Locks your vaults on this device." : {
+
+    },
+    "Locks your vaults on this iPhone." : {
+
+    },
+    "Open Password Generator" : {
+
+    },
+    "Opens Deadbolt to search your items." : {
+
+    },
+    "Opens Deadbolt's password generator." : {
+
+    },
+    "Opens Deadbolt's scanner to add a verification code to a login." : {
+
+    },
+    "Opens Deadbolt's scanner to add a verification code." : {
+
+    },
+    "Opens the password generator in Deadbolt." : {
+
+    },
+    "Scan Verification Code" : {
+
+    },
+    "Search Deadbolt" : {
+
+    }
+  },
+  "version" : "1.0"
+}

@@ -16,10 +16,10 @@ enum AutoLockTimeout: Int, CaseIterable, Identifiable, Codable, Sendable {
 
     var title: String {
         switch self {
-        case .immediately: "Immediately"
-        case .oneMinute: "1 minute"
-        case .fiveMinutes: "5 minutes"
-        case .fifteenMinutes: "15 minutes"
+        case .immediately: String(localized: "Immediately")
+        case .oneMinute: String(localized: "1 minute")
+        case .fiveMinutes: String(localized: "5 minutes")
+        case .fifteenMinutes: String(localized: "15 minutes")
         }
     }
 
@@ -30,9 +30,9 @@ enum AutoLockTimeout: Int, CaseIterable, Identifiable, Codable, Sendable {
     func footer(device: String = "iPhone") -> String {
         switch self {
         case .immediately:
-            return "Locks as soon as you leave Deadbolt."
+            return String(localized: "Locks as soon as you leave Deadbolt.")
         default:
-            return "Stays unlocked for \(title) after you leave Deadbolt. Locks at once if this \(device) locks while Deadbolt is open."
+            return String(localized: "Stays unlocked for \(title) after you leave Deadbolt. Locks at once if this \(device) locks while Deadbolt is open.")
         }
     }
 

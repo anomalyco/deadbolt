@@ -74,15 +74,14 @@ struct SyncSettingsView: View {
     /// The last sync's failures and anomalies, and a request check that failed.
     static func problems(_ model: AppModel) -> [String] {
         var list = (model.syncStatus?.failures ?? []) + (model.syncStatus?.anomalies ?? [])
-        if let error = model.approvalsError { list.append("Couldn't check for requests: \(error)") }
+        if let error = model.approvalsError { list.append(String(localized: "Couldn't check for requests: \(error)")) }
         return list
     }
 
     static func peersSummary(_ network: MobileNetworkStatus) -> String {
         let known = network.knownPeers
-        guard known > 0 else { return "No other devices yet" }
-        let word = known == 1 ? "device" : "devices"
-        return "\(network.connectedPeers) of \(known) \(word) connected"
+        guard known > 0 else { return String(localized: "No other devices yet") }
+        return String(localized: "\(network.connectedPeers) of \(known) connected")
     }
 
     /// The direct network's status changes on its own (peers come and go):

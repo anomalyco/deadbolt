@@ -207,14 +207,13 @@ struct SettingsView: View {
     /// "2 reused · 3 weak", or "No risks". Upgrades (2FA, passkeys) stay
     /// inside the Security screen, the way the desktop keeps them calm.
     static func healthSummary(_ counts: MobileHealthCounts) -> String {
+        let breached = counts.breached + counts.siteBreach
         let parts = [
-            (counts.breached + counts.siteBreach, "breached"),
-            (counts.reused, "reused"),
-            (counts.weak, "weak"),
-        ]
-        .filter { $0.0 > 0 }
-        .map { "\($0.0) \($0.1)" }
-        return parts.isEmpty ? "No risks" : parts.joined(separator: " · ")
+            breached > 0 ? String(localized: "\(breached) breached") : nil,
+            counts.reused > 0 ? String(localized: "\(counts.reused) reused") : nil,
+            counts.weak > 0 ? String(localized: "\(counts.weak) weak") : nil,
+        ].compactMap { $0 }
+        return parts.isEmpty ? String(localized: "No risks") : parts.joined(separator: " · ")
     }
 
     // MARK: - Less used
@@ -282,7 +281,8 @@ private struct VaultRow: View {
     }
 
     private var summary: String {
-        let devices = "\(vault.members) \(vault.members == 1 ? "device" : "devices")"
-        return vault.hasRemote ? "\(devices) · Remote storage" : devices
+        vault.hasRemote
+            ? String(localized: "\(vault.members) devices · Remote storage")
+            : String(localized: "\(vault.members) devices")
     }
 }
