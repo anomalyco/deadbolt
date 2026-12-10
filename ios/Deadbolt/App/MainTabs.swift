@@ -8,11 +8,14 @@ struct MainTabs: View {
     @Environment(AppModel.self) private var model
     @State private var tab = AppTab.items
     @State private var openApproval: MobilePendingApproval?
+    @State private var itemsPath = NavigationPath()
+    /// A sheet a Shortcut, quick action or control asked for.
+    @State private var actionSheet: ActionSheet?
 
     var body: some View {
         TabView(selection: $tab) {
             Tab("Items", systemImage: "key.horizontal", value: AppTab.items) {
-                NavigationStack { ItemsView() }
+                NavigationStack(path: $itemsPath) { ItemsView() }
             }
             Tab("Devices", systemImage: "laptopcomputer.and.iphone", value: AppTab.devices) {
                 NavigationStack { DevicesView() }
@@ -46,9 +49,65 @@ struct MainTabs: View {
             guard newest != nil, openApproval == nil, model.openSheets == 0 else { return }
             openApproval = model.approvals.first
         }
+        .sheet(item: $actionSheet) { sheet in
+            switch sheet {
+            case let .newItem(vault):
+                ItemEditorView(vaultId: vault) { saved in
+                    tab = .items
+                    itemsPath.append(ItemRoute.item(id: saved.id, vault: saved.vaultId))
+                }
+                .trackedSheet()
+                .environment(model)
+            case .generator:
+                GeneratorSheet()
+                    .trackedSheet()
+                    .environment(model)
+            }
+        }
+        // Once nothing else is on screen.
+        .onChange(of: model.pendingAction, initial: true) { takeAction() }
+        .onChange(of: model.openSheets) { takeAction() }
+        .task(id: model.vaults.map(\.id)) { await PushRegistrar.shared.publish(to: model) }
         #if DEBUG
         .onAppear { if let start = Demo.tab { tab = start } }
         #endif
+    }
+
+    private func takeAction() {
+        guard model.pendingAction != nil, model.openSheets == 0, openApproval == nil, actionSheet == nil,
+              let action = model.takePendingAction()
+        else { return }
+        switch action {
+        case .search:
+            tab = .search
+        case .scanCode:
+            tab = .items
+        case .newItem:
+            tab = .items
+            if let vault = model.selectedVault?.id { actionSheet = .newItem(vault: vault) }
+        case .generator:
+            actionSheet = .generator
+        case .reviewApprovals:
+            Task {
+                await model.pollApprovals()
+                guard openApproval == nil, model.openSheets == 0, let newest = model.approvals.first else { return }
+                openApproval = newest
+            }
+        case .lock:
+            break
+        }
+    }
+}
+
+private enum ActionSheet: Identifiable {
+    case newItem(vault: String)
+    case generator
+
+    var id: String {
+        switch self {
+        case let .newItem(vault): "new-item." + vault
+        case .generator: "generator"
+        }
     }
 }
 
