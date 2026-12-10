@@ -138,7 +138,9 @@ enum KeychainStore {
     /// Stores `data` as `account`'s item in `scope`, protected by Face ID.
     /// The new item is added first, and an existing one is replaced only on
     /// `errSecDuplicateItem`, so a failed save never leaves the account empty:
-    /// - with `context` (just evaluated), `SecItemUpdate` replaces it in place;
+    /// - with `context` (just evaluated), `SecItemUpdate` replaces it in place,
+    ///   falling back to the staged replace path if the existing item's biometric
+    ///   ACL was invalidated (`errSecAuthFailed`) or vanished (`errSecItemNotFound`);
     /// - without one, updating would prompt for Face ID, so the new value is
     ///   first stored beside it (`pending`), then the old item is deleted and
     ///   the new one added. Should that last add fail, `read` finds the
@@ -151,20 +153,28 @@ enum KeychainStore {
                 match[kSecUseAuthenticationContext as String] = context
                 let update: [String: Any] = [kSecValueData as String: data]
                 status = SecItemUpdate(match as CFDictionary, update as CFDictionary)
-            } else {
-                let staged = pending(account)
-                try deleteOne(account: staged, scope: scope)
-                let stagedStatus = try add(data, account: staged, scope: scope)
-                guard stagedStatus == errSecSuccess else {
-                    throw KeychainError(status: stagedStatus, operation: "save")
-                }
-                try deleteOne(account: account, scope: scope)
-                status = try add(data, account: account, scope: scope)
+            }
+            if context == nil || status == errSecAuthFailed || status == errSecItemNotFound {
+                status = try stagedReplace(data, account: account, scope: scope)
             }
         }
         guard status == errSecSuccess else { throw KeychainError(status: status, operation: "save") }
         // Stored: a pending copy from this save, or an earlier failed one, goes.
         try? deleteOne(account: pending(account), scope: scope)
+    }
+
+    /// Replaces an existing item by staging the new value under `.pending`,
+    /// deleting the old primary item, and adding the new primary item with a
+    /// fresh `.biometryCurrentSet` ACL.
+    private static func stagedReplace(_ data: Data, account: String, scope: Scope) throws -> OSStatus {
+        let staged = pending(account)
+        try deleteOne(account: staged, scope: scope)
+        let stagedStatus = try add(data, account: staged, scope: scope)
+        guard stagedStatus == errSecSuccess else {
+            throw KeychainError(status: stagedStatus, operation: "save")
+        }
+        try deleteOne(account: account, scope: scope)
+        return try add(data, account: account, scope: scope)
     }
 
     /// Adds `data` as a new Face ID-protected item; the status says whether it was there.
@@ -228,10 +238,21 @@ enum KeychainStore {
         return status == errSecSuccess || status == errSecInteractionNotAllowed
     }
 
-    /// Deletes `account`'s item and any staged replacement.
+    /// Deletes `account`'s item and any staged replacement, attempting both
+    /// even if the first fails and rethrowing the first error.
     static func delete(account: String, scope: Scope) throws {
-        try deleteOne(account: pending(account), scope: scope)
-        try deleteOne(account: account, scope: scope)
+        var firstError: Error?
+        do {
+            try deleteOne(account: pending(account), scope: scope)
+        } catch {
+            firstError = error
+        }
+        do {
+            try deleteOne(account: account, scope: scope)
+        } catch {
+            if firstError == nil { firstError = error }
+        }
+        if let firstError { throw firstError }
     }
 
     private static func deleteOne(account: String, scope: Scope) throws {
