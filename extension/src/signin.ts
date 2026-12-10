@@ -33,7 +33,7 @@ export interface Provider {
 
 const KNOWN: Record<string, Omit<Provider, "id">> = {
   google: { name: "Google", hosts: ["accounts.google.com"], savedHosts: ["google.com", "www.google.com", "mail.google.com"], words: ["google"], chooser: true, pageAccount: true },
-  apple: { name: "Apple", hosts: ["appleid.apple.com", "idmsa.apple.com"], savedHosts: ["apple.com", "www.apple.com", "icloud.com", "www.icloud.com"], words: ["apple", "apple id"], chooser: false, pageAccount: true },
+  apple: { name: "Apple", hosts: ["appleid.apple.com", "idmsa.apple.com"], savedHosts: ["account.apple.com", "apple.com", "www.apple.com", "icloud.com", "www.icloud.com"], words: ["apple", "apple id"], chooser: false, pageAccount: true },
   github: { name: "GitHub", hosts: ["github.com"], savedHosts: ["www.github.com"], words: ["github"], chooser: false },
   microsoft: { name: "Microsoft", hosts: ["login.microsoftonline.com", "login.live.com"], savedHosts: ["microsoftonline.com", "live.com", "www.live.com", "outlook.live.com"], words: ["microsoft", "outlook"], chooser: true, pageAccount: true },
   facebook: { name: "Facebook", hosts: ["www.facebook.com", "m.facebook.com"], savedHosts: ["facebook.com"], words: ["facebook"], chooser: false },
@@ -57,7 +57,7 @@ export function providerForPage(url: string): Provider | undefined {
  * its product) is not a sign-in step, and stops the chain untouched.
  */
 const SIGN_IN_PATHS: Record<string, RegExp> = {
-  google: /^\/(?:o\/(?:oauth2|saml2)\/|signin\/|v3\/signin\/|ServiceLogin\/?$|AccountChooser\/?$)/,
+  google: /^\/(?:o\/(?:oauth2|saml2)\/|signin\/|v3\/signin\/|gsi\/|ServiceLogin\/?$|AccountChooser\/?$)/,
   apple: /^\/(?:auth\/(?:authorize|oauth2\/)|appleauth\/auth\/(?:signin|authorize|verify\/))/,
   github: /^\/(?:login|session|login\/oauth\/authorize|sessions\/two-factor(?:\/(?:app|webauthn|sms))?)\/?$/,
   microsoft: /^\/(?:(?:common|consumers|organizations|[\w.-]+)\/(?:oauth2\/(?:v2\.0\/)?authorize|saml2)|login\.srf|oauth20_authorize\.srf|ppsecure\/post\.srf)\/?$/,
@@ -87,8 +87,16 @@ const FEDERATED_PATHS: Record<string, RegExp> = {
 }
 /** Query parameters that name where a provider sends the person back, compared without case. */
 const RETURN_PARAMS = new Set(["redirect_uri", "redirect_url", "return_to", "returnto", "return_url", "returnurl", "continue", "followup", "next", "session_redirect", "openid.return_to", "redirect_after_login"])
-/** OAuth's space-separated scopes are often URLs (Google's), never a place to go. */
-const NOT_RETURN = new Set(["scope"])
+/** Intermediate cookie/session hops on a provider's own sign-in host that are transit rather than a product destination. */
+const PROVIDER_TRANSIT: Record<string, RegExp> = {
+  google: /^\/(?:CheckCookie|MergeSession|RotateCookiesPage|SetSID)(?:\/|$)/,
+}
+
+/** Google Identity Services interactive sign-in/credential paths (never passive /gsi/button or /gsi/iframe embeds). */
+const GSI_SIGN_IN = /^\/gsi\/(?:select|transform|fedcm|intermediate)(?:\/|$)/
+
+/** OAuth/OpenID URI identifiers that are never a return destination. */
+const NOT_RETURN = new Set(["scope", "openid.ns", "openid.claimed_id", "openid.identity", "openid.assoc_handle", "openid.op_endpoint", "resource", "audience", "iss"])
 
 /** Whether `url` is one of the provider's own sign-in or OAuth pages: its host (isProviderPage) and an allowed path. */
 export function isSignInPage(p: Provider, url: string): boolean {
@@ -96,6 +104,20 @@ export function isSignInPage(p: Provider, url: string): boolean {
   if (!paths || !isProviderPage(p, url)) return false
   const path = new URL(url).pathname
   return paths.test(path) && !DENIED_PATH.test(path)
+}
+
+/** Whether `url` is an intermediate session/cookie hop on the provider's sign-in host (not a sign-in into the provider's own product). */
+export function isProviderTransit(p: Provider, url: string): boolean {
+  const re = PROVIDER_TRANSIT[p.id]
+  if (!re || !isProviderPage(p, url)) return false
+  return re.test(new URL(url).pathname)
+}
+
+/** Whether `url` is an interactive Google Identity Services sign-in step on accounts.google.com. */
+export function isGsiSignInPath(url: string): boolean {
+  const g = provider("google")
+  if (!isProviderPage(g, url)) return false
+  return GSI_SIGN_IN.test(new URL(url).pathname)
 }
 
 function isFederatedSignInPage(p: Provider, url: string, depth = 0): boolean {
@@ -117,11 +139,11 @@ function isFederatedSignInPage(p: Provider, url: string, depth = 0): boolean {
   return false
 }
 
-/** Whether `url` can represent a relying-party SSO step for `site`: never a foreign return target or bare product login wall. */
-export function initiatesSso(p: Provider, url: string, site?: string): boolean {
+/** Whether `url` can represent a relying-party SSO step for `site` (and any tracked broker sites): never a foreign return target or bare product login wall. */
+export function initiatesSso(p: Provider, url: string, site?: string, allowedSites?: ReadonlySet<string>): boolean {
   if (!isSignInPage(p, url)) return false
   if (site) {
-    const back = returnsTo(p, url, site)
+    const back = returnsTo(p, url, site, undefined, 0, allowedSites)
     if (back === "foreign") return false
     if (back === "home") return true
   }
@@ -140,7 +162,7 @@ export function initiatesSso(p: Provider, url: string, site?: string): boolean {
  * scheme-relative http(s) URL, whatever it's called (`wreply`, `redir`),
  * except OAuth's `scope`.
  */
-export function returnsTo(p: Provider, url: string, site: string, origins?: readonly string[], depth = 0): "home" | "none" | "foreign" {
+export function returnsTo(p: Provider, url: string, site: string, origins?: readonly string[], depth = 0, allowedSites?: ReadonlySet<string>): "home" | "none" | "foreign" {
   let u: URL
   try {
     u = new URL(url)
@@ -150,6 +172,7 @@ export function returnsTo(p: Provider, url: string, site: string, origins?: read
   let found = false
   let anyHome = false
   let anyNone = false
+  const matchesSite = (at: string, candidate: string) => at === candidate || at.endsWith(`.${candidate}`)
   for (const [name, value] of u.searchParams) {
     const key = name.toLowerCase()
     if (NOT_RETURN.has(key)) continue
@@ -164,9 +187,15 @@ export function returnsTo(p: Provider, url: string, site: string, origins?: read
       return "foreign"
     }
     const at = back.hostname.toLowerCase()
-    if (site && secure(back) && (origins ? origins.some((o) => back.origin === o.toLowerCase()) : at === site || at.endsWith(`.${site}`))) { anyHome = true; continue }
+    const allowed =
+      site &&
+      secure(back) &&
+      (origins
+        ? origins.some((o) => back.origin === o.toLowerCase())
+        : matchesSite(at, site) || (allowedSites ? [...allowedSites].some((s) => matchesSite(at, s)) : false))
+    if (allowed) { anyHome = true; continue }
     if (depth < 3 && isSignInPage(p, back.href)) {
-      const inner = returnsTo(p, back.href, site, origins, depth + 1)
+      const inner = returnsTo(p, back.href, site, origins, depth + 1, allowedSites)
       if (inner === "foreign") return "foreign"
       anyHome ||= inner === "home"
       anyNone ||= inner === "none"
@@ -175,6 +204,35 @@ export function returnsTo(p: Provider, url: string, site: string, origins?: read
     return "foreign"
   }
   return !found || anyNone ? "none" : anyHome ? "home" : "none"
+}
+
+/** Whether any return URL in `url` points back to the provider's own product site (e.g. a bare GitHub/X login wall). */
+export function returnsToProviderSite(p: Provider, url: string, ownsHost: (p: Provider, host: string) => boolean, depth = 0): boolean {
+  let u: URL
+  try {
+    u = new URL(url)
+  } catch {
+    return false
+  }
+  for (const [name, value] of u.searchParams) {
+    const key = name.toLowerCase()
+    if (NOT_RETURN.has(key)) continue
+    const named = RETURN_PARAMS.has(key)
+    const unnamed = named ? null : urlLike(value)
+    if (!named && unnamed === null) continue
+    let back: URL
+    try {
+      back = new URL(named ? value : unnamed!, u)
+    } catch {
+      continue
+    }
+    if (depth < 3 && isSignInPage(p, back.href)) {
+      if (returnsToProviderSite(p, back.href, ownsHost, depth + 1)) return true
+      continue
+    }
+    if (ownsHost(p, back.hostname.toLowerCase())) return true
+  }
+  return false
 }
 
 /** A parameter value that is a URL to somewhere (absolute or `//host`), as is or URL-decoded once, `\` read as `/`: that URL, else null. */

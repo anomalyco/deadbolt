@@ -660,8 +660,36 @@ main {
   font-size: 12px;
 }
 
-.offer .line + .line {
+.offer .line + .line,
+.offer .offer-accounts + .line {
   border-top: 1px solid var(--rule);
+}
+
+.offer .offer-accounts {
+  max-height: 108px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.offer .offer-account {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+  padding: 4px 10px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.offer .offer-account + .offer-account {
+  border-top: 1px solid var(--rule);
+}
+
+.offer .offer-account input[type="radio"] {
+  margin: 0;
+  flex-shrink: 0;
+  accent-color: var(--accent);
 }
 
 .offer .value {

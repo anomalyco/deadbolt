@@ -106,6 +106,32 @@ export function renderOffer(o: OfferHost, offer: Extract<MenuLoadReply, { kind: 
   const bar = h("span", { class: "bar", "aria-hidden": "true" })
   const mark = h("span", { class: "offer-mark", "aria-hidden": "true" }, svg(ICONS.deadbolt))
   const row = h("div", { class: "offer-row" }, mark, h("h1", { class: "offer-title" }, title), save)
+  const userValue = h("span", { class: "value" }, offer.username)
+  const hasPicker = !!offer.candidates && offer.candidates.length >= 2
+  let selectedAccount: string | null | undefined = hasPicker ? offer.candidates![0].ref : undefined
+  const picker = hasPicker
+    ? h(
+        "div",
+        { class: "offer-accounts", role: "radiogroup", "aria-label": "Account" },
+        ...[
+          ...offer.candidates!.map((a) => ({ ref: a.ref as string | null, label: a.label })),
+          ...(offer.providerOnly ? [{ ref: null as string | null, label: offer.providerOnly }] : []),
+        ].map((opt, idx) => {
+          const radio = h("input", { type: "radio", name: "sso-account", value: opt.ref ?? "" }) as HTMLInputElement
+          if (idx === 0) radio.checked = true
+          const providerPrefix = offer.providerOnly?.replace(/ only$/, "")
+          radio.addEventListener("change", () => {
+            if (!radio.checked) return
+            selectedAccount = opt.ref
+            userValue.textContent =
+              opt.ref === null
+                ? providerPrefix ? `Sign in with ${providerPrefix}` : opt.label
+                : providerPrefix ? `${providerPrefix} · ${opt.label}` : opt.label
+          })
+          return h("label", { class: "offer-account" }, radio, h("span", { class: "offer-account-label" }, opt.label))
+        }),
+      )
+    : null
   const section = h(
     "section",
     { class: "offer", "aria-label": title.slice(0, -1) },
@@ -113,7 +139,8 @@ export function renderOffer(o: OfferHost, offer: Extract<MenuLoadReply, { kind: 
     h(
       "div",
       { class: "offer-more" },
-      h("p", { class: "offer-user" }, h("span", { class: "value" }, offer.username), h("span", { class: "site" }, ` · ${offer.site}`)),
+      h("p", { class: "offer-user" }, userValue, h("span", { class: "site" }, ` · ${offer.site}`)),
+      picker,
       // What an update changes, for a card: "Expires 08/28 → 09/30".
       offer.change ? h("p", { class: "offer-change" }, offer.change) : null,
       status,
@@ -288,7 +315,7 @@ export function renderOffer(o: OfferHost, offer: Extract<MenuLoadReply, { kind: 
       document.body.classList.add("busy")
       morphLabel(saveLabel, "Saving…")
     }
-    const reply = await o.send<ChooseReply>({ type: "db:surface-choose", token: o.token(), choice })
+    const reply = await o.send<ChooseReply>({ type: "db:surface-choose", token: o.token(), choice, ...(hasPicker ? { accountRef: selectedAccount } : {}) })
     if (!saving) return o.leaveLikeSave()
     if (reply?.ok) {
       await new Promise((r) => setTimeout(r, Math.max(0, SAVING_READS_MS - (performance.now() - shownAt))))

@@ -237,7 +237,7 @@ export type ToBackground =
   /** The size the surface needs; with `mode`, the mode it's folding into (only ever "pill"). */
   | { type: "db:menu-resize"; token: string; height: number; width?: number; mode?: SurfaceMode }
   /** The save offer in the page was answered. "later" only puts the surface away: the toolbar keeps the offer. */
-  | { type: "db:surface-choose"; token: string; choice: OfferChoice }
+  | { type: "db:surface-choose"; token: string; choice: OfferChoice; accountRef?: string | null }
   /** `signal`: what of a sign-in the page shows (content.ts askAboutSignIn); `provider`: a provider button among it. */
   | { type: "db:signin-check"; signal?: string; provider?: boolean }
   | { type: "db:signin-signout" }
@@ -245,14 +245,16 @@ export type ToBackground =
   // popup
   | { type: "db:popup-load"; tabId: number }
   | { type: "db:popup-signin"; tabId: number; ref: string }
-  | { type: "db:sso-account"; account: string }
+  | { type: "db:sso-account"; account: string; chooser?: boolean }
+  /** A trusted click on a site's "Sign in with <provider>" control (provider id only, never page text). */
+  | { type: "db:sso-intent"; provider: string }
   | { type: "db:popup-fill"; tabId: number; ref: string }
   /** Fill the tab's card or identity fields from the popup's row. Answers with a PickReply. */
   | { type: "db:popup-form-fill"; tabId: number; kind: FormKind; ref: string }
   /** Copy one field of a card from the popup's row. Answers with a CopyReply. */
   | { type: "db:popup-card-copy"; tabId: number; ref: string; field: CardCopyField }
   /** `id`: the offer the popup showed; any other gets nothing. */
-  | { type: "db:popup-offer"; tabId: number; id: string; choice: OfferChoice }
+  | { type: "db:popup-offer"; tabId: number; id: string; choice: OfferChoice; accountRef?: string | null }
   /** Turn saving back on for the tab's site after "Never for this site". */
   | { type: "db:popup-saving-on"; tabId: number }
   /** "Reset learned form": the tab's site forgets the form it was taught on this page. */
@@ -318,6 +320,8 @@ export type ToContent =
    * it, so a single-page app's signed-in shell may count (see pageFacts).
    */
   | { type: "db:probe"; username?: string; shell?: true; agent?: true }
+  /** An OAuth popup just closed: re-check whether the opener SPA settled into a signed-in state. */
+  | { type: "db:sso-check" }
   /**
    * Point at the site's own "Sign in with <provider>" button, if one shows;
    * answers whether it found one. The user clicks it, never Deadbolt.
@@ -550,7 +554,7 @@ export type MenuLoadReply =
    * number beyond its last four digits, or its code. `what`: a card or an
    * identity typed into a form, with `username` its label ("Visa •••• 4242").
    */
-  | { kind: "offer"; site: string; username: string; update: boolean; what?: SaveWhat; changes?: string; change?: string; saveNew?: boolean }
+  | { kind: "offer"; site: string; username: string; update: boolean; what?: SaveWhat; changes?: string; change?: string; saveNew?: boolean; candidates?: Array<{ ref: string; label: string }>; providerOnly?: string }
 
 /** The answer to "Unlock Deadbolt": `app` when Deadbolt's window came forward for the passphrase, rather than Touch ID. */
 export type UnlockReply = { ok: true; app: boolean } | { ok: false; message: string }
@@ -642,6 +646,10 @@ export interface SaveOffer {
   change?: string
   /** An update that may be saved as a new item instead ("Save as new"). */
   saveNew?: boolean
+  /** Candidate provider accounts when saving an SSO sign-in with 2+ saved provider logins. */
+  candidates?: Array<{ ref: string; label: string }>
+  /** Label for the provider-only (unlinked) option alongside `accounts`, e.g. "Apple only". */
+  providerOnly?: string
 }
 
 /** `gone`: the offer answered isn't the one waiting anymore. */

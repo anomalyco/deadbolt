@@ -91,7 +91,7 @@ export class Autofill {
   private lastState: Status["state"]
   /** A picked login was filled in `tabId` on `site` (bg/site-icons.ts reads the site's icon then). */
   filled?: (tabId: number, site: string) => void
-  notedFill?: (tabId: number, origin: string, account: Account) => void
+  notedFill?: (target: FrameTarget, account: Account) => void
   /** A pick in a teaching menu filled form `form` in `target` with login `ref`: the form taught there is kept on it (bg/recipes.ts). */
   taught?: (target: FrameTarget, ref: string, form: number) => void
   /** Whether `target` may be taught a form now: the browser just raised a fill door there (bg/recipes.ts). Unset, nothing teaches. */
@@ -793,7 +793,7 @@ export class Autofill {
     }
     if (!filled.length) return { reply: { ok: false, message: warning ?? "The page changed. Try again." } }
     this.forgetList(target.origin)
-    if (target.frameId === 0) this.notedFill?.(target.tabId, target.origin, account)
+    this.notedFill?.(target, account)
     if (warning) return { reply: { ok: true, warning }, next: null }
     if (target.frameId !== 0 && !(await loginFrameTop(target))) return { reply: { ok: true } }
     const site = siteOf(new URL(target.origin).hostname)
@@ -921,7 +921,7 @@ export class Autofill {
       if (started === "tile") {
         const tileAt = Date.now()
         this.noteUsed(target.origin, account.ref, p ? providerOrigins(p) : [])
-        this.notedFill?.(target.tabId, target.origin, account)
+        this.notedFill?.(target, account)
         this.flows.noteSubmit(target.tabId, target.documentId, tileAt)
         await this.flows.set(target.tabId, { ref: account.ref, site, origin: target.origin, documentId: target.documentId,
           filled: ["username"], filledAt: tileAt, startedAt: tileAt, until: tileAt + SESSION_TTL_MS + SESSION_GRACE_MS, automatic: true, automaticSubmits: 0 })

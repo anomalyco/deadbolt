@@ -1,12 +1,12 @@
 import { emailTileId, chooserHit } from "./content/chooser"
-import { isChooserPage, isSignInPage, providerForPage } from "./signin"
+import { isAccountPage, isChooserPage, isSignInPage, pageAccountOf, providerForPage } from "./signin"
 // Content script, in every frame of http(s) pages: finds login forms, opens
 // the inline menu on their fields, applies fills, and hands what the user
 // submitted to the background so it can offer to save it. Scheduling and
 // submit tracking are ported from Foyer (github.com/R44VC0RP/foyer,
 // src/content.ts, by Ryan Vogel), without its sign-in recording.
 
-import { asksNewPassword, isVisible, ownerOf, scanPage, type Field } from "./content/detect"
+import { asksNewPassword, controlText, isVisible, ownerOf, providerForControl, scanPage, type Field } from "./content/detect"
 import { SIGNIN_SETTING, signInOn } from "./auth-state"
 import { authReport, SIGN_OUT, signInSignal, takeSignInAction } from "./content/auth-state"
 import { initFrameChecks } from "./content/embed"
@@ -68,6 +68,7 @@ let lastUrl = location.href
 let quietTimer: number | undefined
 /** The URL (and step) the background was last told settled for, and the login form then, so it's told once a sign-in. */
 let settledFor: Settle | null = null
+let reportedChipAccount = ""
 let afterSubmitTimer: number | undefined
 let lastSubmitAt = 0
 /** This document's submits so far: a failure names the one it's about. */
@@ -223,6 +224,21 @@ function scan() {
   learnScanned()
   if (offerSignIn && isTop) askAboutSignIn()
 
+  // On a verified provider sign-in step (Google/Apple/Microsoft), report a
+  // visible account chip once per document so passkey/2FA/cookie flows can
+  // link the exact provider account without needing a password submit.
+  if (isAccountPage(location.href)) {
+    const p = providerForPage(location.href)
+    if (p && isSignInPage(p, location.href)) {
+      const chip = [...document.querySelectorAll("[data-profile-identifier]")].find((c) => c.getClientRects().length > 0)
+      const acct = pageAccountOf(chip?.textContent?.slice(0, 501))
+      if (acct && acct !== reportedChipAccount) {
+        reportedChipAccount = acct
+        void send({ type: "db:sso-account", account: acct, chooser: false })
+      }
+    }
+  }
+
   // Autofocused login fields get the menu once the form is recognised.
   const active = deepActiveElement()
   if (active instanceof HTMLInputElement && fields.some((f) => f.el === active)) refreshMenu(active)
@@ -343,6 +359,13 @@ const onMessage = (message: ToContent, _sender: chrome.runtime.MessageSender, re
     if (isTop || !formFields.length) return void respond(null)
     void readSubmitted(formFields, menuHost()).then(respond, () => respond(null))
     return true
+  }
+  if (message?.type === "db:sso-check") {
+    if (!isTop) return void respond(false)
+    settledFor = null
+    window.clearTimeout(quietTimer)
+    scheduleScan()
+    return void respond(true)
   }
   if (message?.type === "db:probe") {
     let sandboxed = self.origin === "null"
@@ -713,8 +736,15 @@ function onClick(event: MouseEvent) {
     const click = formsSubmitClick(node)
     if (click) formsSubmitted(click.form, click.control)
   }
-  const control = node?.closest("a, button")
-  if (offerSignIn && isTop && control instanceof HTMLElement && isVisible(control) &&
+  const control = node?.closest("a, button, [role=button]")
+  if (isTop && control instanceof HTMLElement && isVisible(control) && !control.matches(":disabled, [aria-disabled=true]")) {
+    const label = controlText(control)
+    if (!SIGN_OUT.test((control.getAttribute("aria-label") || control.textContent || "").trim())) {
+      const chosen = providerForControl(control, label)
+      if (chosen) void send({ type: "db:sso-intent", provider: chosen })
+    }
+  }
+  if (offerSignIn && isTop && control instanceof HTMLElement && control.matches("a, button") && isVisible(control) &&
       !control.matches(":disabled, [aria-disabled=true]") && SIGN_OUT.test((control.getAttribute("aria-label") || control.textContent || "").trim())) {
     const box = control.getBoundingClientRect()
     const hit = event.detail === 0 ? deepActiveElement() === control :

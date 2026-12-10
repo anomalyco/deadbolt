@@ -23,7 +23,7 @@ beforeEach(() => {
   accounts = [google]
   active = false
   now = Date.now()
-  saver = new Saver(host.host)
+  saver = new Saver(host.host, { reprobe: 0 })
   sso = new ManualSso(host.host, { active: () => active }, saver, () => now)
   const send = host.host.send.bind(host.host)
   host.host.send = (async (req: RequestBody) => req.type === "list"
@@ -56,17 +56,35 @@ test.each(["https://www.icloud.com/", "https://icloud.com/"])("Apple's first-par
   expect(fake.delivered.some((d) => d.message.type === "db:probe")).toBe(false)
 })
 
-test("fallback requires exactly one account and an observed name must match", async () => {
+test("2+ provider accounts offer an explicit account picker (plus provider-only), and an unmatched observed account offers provider-only", async () => {
+  const other: Account = { ...google, ref: "other", username: "other@gmail.com" }
   enter()
-  accounts.push({ ...google, ref: "other", username: "other@gmail.com" })
+  accounts.push(other)
   home()
   await sso.settled(appSender())
-  expect(saver.pending(1)).toBeUndefined()
+  const pickerOffer = saver.pending(1)!
+  expect(pickerOffer.what).toBe("signin")
+  expect(pickerOffer.candidates).toEqual([
+    { ref: google.ref, label: "alex@gmail.com" },
+    { ref: other.ref, label: "other@gmail.com" },
+  ])
+  expect(pickerOffer.providerOnly).toBe("Google only")
+  // Choosing the second account links that ref specifically.
+  expect((await saver.choose(1, pickerOffer.id, "save", other.ref)).ok).toBe(true)
+  expect(host.requests.at(-1)).toMatchObject({ type: "save", entry: { signIn: { provider: "google", account: other.ref } } })
+
+  // An observed email not in the vault falls back to a provider-only offer (never guessing another vault account).
   enter()
   await sso.notedAccount(providerSender(), "missing@gmail.com")
   accounts = [google]
   await sso.settled(appSender())
-  expect(saver.pending(1)).toBeUndefined()
+  const providerOnly = saver.pending(1)!
+  expect(providerOnly.username).toBe("Sign in with Google")
+  expect(providerOnly.candidates).toBeUndefined()
+  expect((await saver.choose(1, providerOnly.id, "save")).ok).toBe(true)
+  expect(host.requests.at(-1)).toMatchObject({ type: "save", entry: { signIn: { provider: "google" } } })
+  const lastEntry = (host.requests.at(-1) as { entry: { signIn?: { account?: string } } }).entry
+  expect(lastEntry.signIn?.account).toBeUndefined()
 })
 
 test("an ordinary page or subframe cannot plant the selected account", async () => {
@@ -97,22 +115,35 @@ test("a provider popup closing hands its attempt to the opener", async () => {
   expect(saver.pending(1)?.what).toBe("signin")
 })
 
-test("likely outcomes and Never sites never show an SSO offer", async () => {
+test("likely outcomes badge only (never opening the page surface), and Never sites never show an SSO offer", async () => {
   enter()
   home()
-  fake.facts = {}
+  fake.facts = { signOut: false, account: false }
   await sso.settled(appSender())
-  expect(saver.pending(1)).toBeUndefined()
+  expect(saver.pending(1)?.what).toBe("signin")
+  expect(fake.badges[1]).toBe("1")
+  expect(fake.delivered.some((d) => d.message.type === "db:surface")).toBe(false)
+  saver.forgetAll()
+
+  enter()
+  home()
   fake.facts = { account: true }
   fake.local[NEVER_KEY] = ["app.test"]
   await sso.settled(appSender())
   expect(saver.pending(1)).toBeUndefined()
 })
 
-test("even a no-match confirmed check consumes the shared ten-minute surface budget", async () => {
+test("even an already-linked confirmed check consumes the shared ten-minute surface budget", async () => {
   home()
-  expect(await saver.offerSignInLink(target, provider("google"), undefined, () => true)).toBe(true)
-  await saver.offerSignInLink(target, provider("google"), google, () => true)
+  let linked = true
+  const send = host.host.send.bind(host.host)
+  host.host.send = (async (req: RequestBody) => req.type === "list" && req.origin === app
+    ? { type: "list", site: "app.test", accounts: linked ? [{ ...google, urls: [app], signIn: { provider: "google", account: google.username } }] : [] }
+    : send(req)) as typeof host.host.send
+  expect(await saver.offerSignInLink(target, provider("google"), [google], () => true)).toBe(true)
+  expect(saver.pending(1)).toBeUndefined()
+  linked = false
+  await saver.offerSignInLink(target, provider("google"), [google], () => true)
   expect(saver.pending(1)?.what).toBe("signin")
   expect(fake.badges[1]).toBe("1")
   expect(fake.delivered.some((d) => d.message.type === "db:surface")).toBe(false)
@@ -120,23 +151,23 @@ test("even a no-match confirmed check consumes the shared ten-minute surface bud
 
 test("Not now holds the same sign-in back and lock during lookup cannot publish", async () => {
   home()
-  await saver.offerSignInLink(target, provider("google"), google, () => true)
+  await saver.offerSignInLink(target, provider("google"), [google], () => true)
   await saver.choose(1, saver.pending(1)!.id, "later")
-  await saver.offerSignInLink(target, provider("google"), google, () => true)
+  await saver.offerSignInLink(target, provider("google"), [google], () => true)
   expect(saver.pending(1)).toBeUndefined()
-  expect(await saver.offerSignInLink(target, provider("google"), google, () => false)).toBe(false)
+  expect(await saver.offerSignInLink(target, provider("google"), [google], () => false)).toBe(false)
 })
 
-test("a site already linked to the same provider account gets no duplicate offer", async () => {
+test("a site already linked to the same provider account gets no duplicate offer and probes with shell: true without leaking vault username", async () => {
   home()
   const send = host.host.send.bind(host.host)
   host.host.send = (async (req: RequestBody) => req.type === "list" && req.origin === app
     ? { type: "list", site: "app.test", accounts: [{ ...google, urls: [app], signIn: { provider: "google", account: google.username } }] }
     : send(req)) as typeof host.host.send
-  expect(await saver.offerSignInLink(target, provider("google"), google, () => true)).toBe(true)
+  expect(await saver.offerSignInLink(target, provider("google"), [google], () => true)).toBe(true)
   expect(saver.pending(1)).toBeUndefined()
   expect(fake.delivered.some((d) => d.message.type === "db:surface")).toBe(false)
-  expect(fake.delivered.find((d) => d.message.type === "db:probe")?.message).toEqual({ type: "db:probe" })
+  expect(fake.delivered.find((d) => d.message.type === "db:probe")?.message).toEqual({ type: "db:probe", shell: true })
 })
 
 test("locking during provider lookup revokes publication even after unlocking again", async () => {
@@ -190,7 +221,7 @@ test.each([false, true])("same-site pushState preserves an in-flight SSO save; c
   const atLookup = new Promise<void>((resolve) => { started = resolve })
   const blocked = new Promise<void>((resolve) => { release = resolve })
   host.host.send = (async () => { started(); await blocked; return { type: "list", site: "app.test", accounts: [] } }) as typeof host.host.send
-  const saving = saver.offerSignInLink(target, provider("google"), google, () => true)
+  const saving = saver.offerSignInLink(target, provider("google"), [google], () => true)
   await atLookup
   const next = crossSite ? "https://other.test/home" : app + "/home"
   fake.frames["1:0"].url = next
@@ -203,7 +234,7 @@ test.each([false, true])("same-site pushState preserves an in-flight SSO save; c
 test("a failed relying-party list leaves the manual save retryable", async () => {
   home()
   host.host.send = (async () => { throw new Error("unavailable") }) as typeof host.host.send
-  expect(await saver.offerSignInLink(target, provider("google"), google, () => true)).toBe(false)
+  expect(await saver.offerSignInLink(target, provider("google"), [google], () => true)).toBe(false)
   expect(saver.pending(1)).toBeUndefined()
 })
 
@@ -315,4 +346,133 @@ test("real GitHub OAuth popup via same-site handler offers Save sign-in on the o
   sso.closed(2)
   await sso.settled(appSender())
   expect(saver.pending(1)?.username).toBe("GitHub · alex")
+})
+
+test("0 saved Apple logins offers provider-only 'Sign in with Apple' and saves without account ref", async () => {
+  accounts = []
+  sso.navigated({ tabId: 1, frameId: 0, url: "https://appleid.apple.com/auth/authorize?redirect_uri=" + encodeURIComponent(app + "/cb") })
+  home()
+  await sso.settled(appSender())
+  const offer = saver.pending(1)!
+  expect(offer.what).toBe("signin")
+  expect(offer.username).toBe("Sign in with Apple")
+  expect(fake.delivered.some((d) => d.message.type === "db:surface")).toBe(true)
+  expect((await saver.choose(1, offer.id, "save")).ok).toBe(true)
+  expect(host.requests.at(-1)).toMatchObject({ type: "save", entry: { title: "app.test", signIn: { provider: "apple" } } })
+})
+
+test("picker choice null saves provider-only and forged accountRef falls back to offered default", async () => {
+  const other: Account = { ...google, ref: "other", username: "other@gmail.com" }
+  accounts = [google, other]
+  home()
+  await saver.offerSignInLink(target, provider("google"), accounts, () => true)
+  const o1 = saver.pending(1)!
+  expect((await saver.choose(1, o1.id, "save", null)).ok).toBe(true)
+  expect(host.requests.at(-1)).toMatchObject({ type: "save", entry: { signIn: { provider: "google" } } })
+  expect((host.requests.at(-1) as { entry: { signIn?: { account?: string } } }).entry.signIn?.account).toBeUndefined()
+
+  await saver.offerSignInLink(target, provider("google"), accounts, () => true)
+  const o2 = saver.pending(1)!
+  expect((await saver.choose(1, o2.id, "save", "evil-unoffered-ref")).ok).toBe(true)
+  expect(host.requests.at(-1)).toMatchObject({ type: "save", entry: { signIn: { provider: "google", account: google.ref } } })
+})
+
+test("passwordless Apple login saved at account.apple.com links cleanly", async () => {
+  const applePasskey: Account = { ...ACCOUNTS[0], ref: "apple-ref", username: "alex@icloud.com", hasPassword: false, urls: ["https://account.apple.com"] }
+  accounts = [applePasskey]
+  sso.navigated({ tabId: 1, frameId: 0, url: "https://appleid.apple.com/auth/authorize?redirect_uri=" + encodeURIComponent(app + "/cb") })
+  home()
+  await sso.settled(appSender())
+  expect(saver.pending(1)?.username).toBe("Apple · alex@icloud.com")
+})
+
+test("stale email-only capture on a split login page does not block manual SSO and is cleared on confirmation", async () => {
+  fake.frames["1:0"] = { url: app + "/login", documentId: "login-doc" }
+  saver.navigated(1, app + "/login")
+  await saver.capture(pageSender({ url: app + "/login", origin: app, documentId: "login-doc" }), { username: "alex@acme.test", kind: "login", roles: ["email"] })
+  enter()
+  home()
+  await sso.settled(appSender())
+  expect(saver.pending(1)?.what).toBe("signin")
+})
+
+test("same-tab auth broker / sibling domain chain (claude.ai -> auth.anthropic.com -> Google -> auth.anthropic.com -> claude.ai) offers SSO save", async () => {
+  const claude = "https://claude.ai"
+  fake.frames["1:0"] = { url: claude + "/login", documentId: "c1" }
+  sso.navigated({ tabId: 1, frameId: 0, url: claude + "/login" })
+  saver.navigated(1, claude + "/login")
+  await sso.notedIntent(pageSender({ url: claude + "/login", origin: claude, documentId: "c1" }), "google")
+  sso.navigated({ tabId: 1, frameId: 0, url: "https://auth.anthropic.com/oauth/google", transitionQualifiers: ["server_redirect"] })
+  sso.navigated({ tabId: 1, frameId: 0, url: "https://accounts.google.com/o/oauth2/v2/auth?redirect_uri=" + encodeURIComponent("https://auth.anthropic.com/callback") })
+  // Intermediate Google CheckCookie hop must not cancel the attempt.
+  sso.navigated({ tabId: 1, frameId: 0, url: "https://accounts.google.com/CheckCookie?continue=https%3A%2F%2Fauth.anthropic.com%2Fcallback" })
+  sso.navigated({ tabId: 1, frameId: 0, url: "https://auth.anthropic.com/callback?code=123", transitionQualifiers: ["server_redirect"] })
+  fake.frames["1:0"] = { url: claude + "/new", documentId: "c2" }
+  sso.navigated({ tabId: 1, frameId: 0, url: claude + "/new", transitionQualifiers: ["server_redirect"] })
+  saver.navigated(1, claude + "/new")
+  const send = host.host.send.bind(host.host)
+  host.host.send = (async (req: RequestBody) => req.type === "list"
+    ? { type: "list", site: new URL(req.origin).hostname, accounts: req.origin === claude ? [] : accounts }
+    : send(req)) as typeof host.host.send
+  await sso.settled(pageSender({ url: claude + "/new", origin: claude, documentId: "c2" }))
+  expect(saver.pending(1)?.what).toBe("signin")
+  expect(saver.pending(1)?.site).toBe("claude.ai")
+})
+
+test("popup OAuth via Firebase broker nudges opener with db:sso-check on close and offers save", async () => {
+  fake.frames["1:0"] = { url: app + "/login", documentId: "top-doc" }
+  sso.navigated({ tabId: 1, frameId: 0, url: app + "/login" })
+  saver.navigated(1, app + "/login")
+  await sso.notedIntent(pageSender({ url: app + "/login", origin: app, documentId: "top-doc" }), "google")
+  sso.opened({ sourceTabId: 1, tabId: 2, url: "https://my-app.firebaseapp.com/__/auth/handler" })
+  sso.navigated({ tabId: 2, frameId: 0, url: "https://accounts.google.com/o/oauth2/v2/auth?redirect_uri=" + encodeURIComponent("https://my-app.firebaseapp.com/__/auth/handler") })
+  sso.navigated({ tabId: 2, frameId: 0, url: "https://my-app.firebaseapp.com/__/auth/handler?code=abc" })
+  sso.closed(2)
+  await Bun.sleep(0)
+  expect(fake.delivered.some((d) => d.tabId === 1 && d.message.type === "db:sso-check")).toBe(true)
+  await sso.settled(appSender())
+  expect(saver.pending(1)?.what).toBe("signin")
+})
+
+test("Google /gsi/select subframe and OpenID 2.0 URI params work without false rejection", async () => {
+  // OpenID 2.0 openid.ns must not be treated as a foreign return target.
+  sso.navigated({ tabId: 1, frameId: 0, url: "https://accounts.google.com/o/oauth2/v2/auth?openid.ns=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0&redirect_uri=" + encodeURIComponent(app + "/cb") })
+  home()
+  await sso.settled(appSender())
+  expect(saver.pending(1)?.what).toBe("signin")
+  saver.forgetAll()
+
+  // Interactive GIS One Tap subframe on accounts.google.com/gsi/select.
+  home()
+  sso.navigated({ tabId: 1, frameId: 0, url: app + "/login" })
+  sso.navigated({ tabId: 1, frameId: 3, url: "https://accounts.google.com/gsi/select?client_id=123" })
+  await sso.settled(appSender())
+  expect(saver.pending(1)?.what).toBe("signin")
+})
+
+test("verified Apple subframe (idmsa.apple.com inside appleid.apple.com) records account and disambiguates 2 Apple IDs, while non-provider parent cannot", async () => {
+  const a1: Account = { ...google, ref: "a1", username: "personal@icloud.com", urls: ["https://appleid.apple.com"] }
+  const a2: Account = { ...google, ref: "a2", username: "work@icloud.com", urls: ["https://appleid.apple.com"] }
+  accounts = [a1, a2]
+  const topUrl = "https://appleid.apple.com/auth/authorize?redirect_uri=" + encodeURIComponent(app + "/cb")
+  const subUrl = "https://idmsa.apple.com/appleauth/auth/authorize/signin"
+  fake.frames["1:0"] = { url: topUrl, documentId: "apple-top" }
+  fake.frames["1:2"] = { url: subUrl, documentId: "apple-sub", parentFrameId: 0 }
+  sso.navigated({ tabId: 1, frameId: 0, url: topUrl })
+  await sso.notedFill({ tabId: 1, frameId: 2, documentId: "apple-sub", origin: "https://idmsa.apple.com" }, a2)
+  home()
+  await sso.settled(appSender())
+  expect(saver.pending(1)?.username).toBe("Apple · work@icloud.com")
+  expect(saver.pending(1)?.candidates).toBeUndefined()
+  saver.forgetAll()
+
+  // Unverified parent (evil.test embedding idmsa.apple.com) cannot plant an account.
+  fake.frames["1:0"] = { url: "https://evil.test/trap", documentId: "evil-top" }
+  fake.frames["1:2"] = { url: subUrl, documentId: "apple-sub-2", parentFrameId: 0 }
+  sso.navigated({ tabId: 1, frameId: 0, url: topUrl })
+  await sso.notedCapture(pageSender({ url: subUrl, origin: "https://idmsa.apple.com", frameId: 2, documentId: "apple-sub-2" }), { username: "work@icloud.com" })
+  home()
+  await sso.settled(appSender())
+  // Still ambiguous (both accounts offered in picker) because evil.test's subframe was ignored.
+  expect(saver.pending(1)?.candidates?.length).toBe(2)
 })

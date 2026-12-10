@@ -18,10 +18,30 @@ export function offerCard(offer: SaveOffer, tabId: number | undefined, render: (
   const status = h("p", { class: "error", role: "status" })
   status.hidden = true
   const form = offer.what ? FORM_WORDS[offer.what] : null
+  const hasPicker = !!offer.candidates && offer.candidates.length >= 2
+  let selectedAccount: string | null | undefined = hasPicker ? offer.candidates![0].ref : undefined
+  const accountChoices = hasPicker
+    ? h(
+        "div",
+        { class: "offer-accounts", role: "radiogroup", "aria-label": "Account" },
+        ...[
+          ...offer.candidates!.map((a) => ({ ref: a.ref as string | null, label: a.label })),
+          ...(offer.providerOnly ? [{ ref: null as string | null, label: offer.providerOnly }] : []),
+        ].map((opt, idx) => {
+          const radio = h("input", { type: "radio", name: `sso-account-${offer.id}`, value: opt.ref ?? "" }) as HTMLInputElement
+          if (idx === 0) radio.checked = true
+          radio.addEventListener("change", () => {
+            if (radio.checked) selectedAccount = opt.ref
+          })
+          return h("label", { class: "offer-account" }, radio, h("span", { class: "value" }, opt.label))
+        }),
+      )
+    : null
   // A card or identity: its label ("Visa •••• 4242") and the site; never a number beyond the last four digits.
   const lines = form
     ? [
-        h("div", { class: "line" }, h("span", { class: "muted" }, form.line), h("span", { class: "value" }, offer.username)),
+        hasPicker ? null : h("div", { class: "line" }, h("span", { class: "muted" }, form.line), h("span", { class: "value" }, offer.username)),
+        accountChoices,
         offer.change ? h("div", { class: "line" }, h("span", { class: "muted" }, "Change"), h("span", { class: "value" }, offer.change)) : null,
         h("div", { class: "line" }, h("span", { class: "muted" }, "Site"), h("span", { class: "value" }, offer.site)),
       ]
@@ -41,7 +61,7 @@ export function offerCard(offer: SaveOffer, tabId: number | undefined, render: (
     card.classList.add("busy")
     button.setAttribute("disabled", "")
     if (choice === "save") morphLabel(saveLabel, "Saving…")
-    const reply = await send<ChooseReply>({ type: "db:popup-offer", tabId, id: offer.id, choice })
+    const reply = await send<ChooseReply>({ type: "db:popup-offer", tabId, id: offer.id, choice, ...(hasPicker ? { accountRef: selectedAccount } : {}) })
     card.classList.remove("busy")
     button.removeAttribute("disabled")
     if (choice === "save" && !reply?.ok) morphLabel(saveLabel, primary)
