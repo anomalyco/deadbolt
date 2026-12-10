@@ -745,6 +745,12 @@ pub fn welcome<S: State>(
             if card {
                 v.card(author, device, net, &label)?;
             }
+            // The Add wraps one epoch; the joiner needs every one that
+            // counts (concurrent rotations), so rewrap the rest in the
+            // same commit, before the welcome is read out.
+            if let Err(error) = v.fulfill_reader_duty(author) {
+                debug!(peer = %device, "reader duty: {error}");
+            }
             Ok(())
         })?;
     }
