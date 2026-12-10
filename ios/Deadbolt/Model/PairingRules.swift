@@ -136,8 +136,9 @@ struct PairingIssue: Equatable {
     /// Probably iOS's Local Network permission, or not the same Wi-Fi.
     let localNetworkHint: Bool
 
-    static let localNetworkAdvice =
-        "Make sure your iPhone and Mac are on the same Wi-Fi, and Local Network is enabled for Deadbolt in Settings."
+    @MainActor static var localNetworkAdvice: String {
+        String(localized: "Make sure your \(ThisDevice.kind) and Mac are on the same Wi-Fi, and Local Network is enabled for Deadbolt in Settings.")
+    }
 
     init(message: String, retryable: Bool, localNetworkHint: Bool) {
         self.message = message

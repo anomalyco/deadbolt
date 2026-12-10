@@ -1134,6 +1134,9 @@
     "Make a new code on your Mac." : {
 
     },
+    "Make sure your %@ and Mac are on the same Wi-Fi, and Local Network is enabled for Deadbolt in Settings." : {
+
+    },
     "Makes a random passphrase. Nothing is saved." : {
 
     },
@@ -1606,7 +1609,7 @@
     "The relay is busy. Try again in a moment." : {
 
     },
-    "The relay turned this iPhone away." : {
+    "The relay turned this %@ away." : {
 
     },
     "The relay wakes this %@ when another device asks for a secret." : {
@@ -1621,7 +1624,7 @@
     "This %@" : {
 
     },
-    "This iPhone couldn't register for notifications. Try again." : {
+    "This %@ couldn't register for notifications. Try again." : {
 
     },
     "This vault is already on this %@. Nothing to join." : {
@@ -1731,6 +1734,9 @@
 
     },
     "dbjoin1:…" : {
+
+    },
+    "device" : {
 
     },
     "https://relay.example.com" : {

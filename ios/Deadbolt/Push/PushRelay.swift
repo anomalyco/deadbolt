@@ -128,17 +128,23 @@ enum PushFailure: LocalizedError, Equatable {
         switch self {
         case .invalidAddress: String(localized: "Enter the relay's address, like https://relay.example.com.")
         case .notificationsOff: String(localized: "Notifications are off for Deadbolt.")
-        case .noToken: String(localized: "This iPhone couldn't register for notifications. Try again.")
+        case .noToken: String(localized: "This \(Self.deviceKind) couldn't register for notifications. Try again.")
         case let .registration(message): message
         case let .unreachable(message): String(localized: "Couldn't reach the relay: \(message)")
         case let .status(code):
             switch code {
-            case 401, 403: String(localized: "The relay turned this iPhone away.")
+            case 401, 403: String(localized: "The relay turned this \(Self.deviceKind) away.")
             case 404, 405: String(localized: "That address isn't a Deadbolt relay.")
             case 429: String(localized: "The relay is busy. Try again in a moment.")
             default: String(localized: "The relay answered with an error (\(code)).")
             }
         case .random: String(localized: "Couldn't make a registration key.")
         }
+    }
+
+    /// "iPhone" or "iPad": errors are read where they're shown, on the main
+    /// thread; anywhere else, "device".
+    private static var deviceKind: String {
+        Thread.isMainThread ? MainActor.assumeIsolated { ThisDevice.kind } : String(localized: "device")
     }
 }
