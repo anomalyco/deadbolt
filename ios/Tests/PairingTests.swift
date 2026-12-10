@@ -40,7 +40,7 @@ final class PairingTests: XCTestCase {
     // MARK: Devices
 
     func testDevicesReadOnlineOrHowLongSinceSeen() {
-        let now: UInt64 = 1_000_000
+        let now: UInt64 = 10_000_000
         func device(this: Bool = false, seen: UInt64?) -> MobileDeviceInfo {
             MobileDeviceInfo(id: String(repeating: "ab", count: 32), name: nil, isThisDevice: this, lastSeen: seen)
         }
