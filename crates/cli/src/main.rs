@@ -43,7 +43,9 @@ use deadbolt_net::PairingCode;
 use deadbolt_proto::daemon as protocol;
 
 use crate::paths::Paths;
-use crate::protocol::{Answer, Command, DeviceInfo, ErrorCode, Event, Reply, Secret, VaultInfo};
+use crate::protocol::{
+    Answer, Command, DeviceInfo, ErrorCode, Event, QrPairMode, Reply, Secret, VaultInfo,
+};
 use crate::reply::ReplyExt;
 use deadbolt_client::telemetry;
 
@@ -70,7 +72,7 @@ struct Cli {
     /// DEADBOLT_PASSPHRASE (init, join, unlock).
     #[arg(long, global = true)]
     passphrase_stdin: bool,
-    /// Vault to act on (default: this device's default vault; repeatable or comma-separated with `pair --qr`).
+    /// Vault to act on (default: this device's default vault).
     #[arg(short, long, global = true, action = clap::ArgAction::Append, value_delimiter = ',')]
     vault: Vec<String>,
     #[command(subcommand)]
@@ -103,39 +105,20 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Join a vault from one of your other devices: shows a code, then
-    /// waits until `deadbolt approve <code>` runs on a device with the vault.
+    /// Join a vault: type the code `deadbolt devices add` (or Add device in
+    /// the app) shows on a device with the vault.
     ///
     /// Codes work once, for 5 minutes. On a device that isn't set up yet,
     /// the passphrase for this device is asked once it has joined (or taken
     /// from DEADBOLT_PASSPHRASE or --passphrase-stdin), and nothing is saved
     /// before then.
     Join {
+        /// The code, such as violin-garden-tiger-lamp.
+        #[arg(required = true, num_args = 1.., value_name = "CODE")]
+        code: Vec<String>,
         /// This device's name, shown to your other devices (default: hostname).
         #[arg(long)]
         device_name: Option<String>,
-    },
-    /// Approve a device into a vault: pass the code from `deadbolt join`, or
-    /// `--qr` (`deadbolt pair --qr`) to display a QR code for Deadbolt on iOS.
-    #[command(visible_alias = "pair")]
-    Approve {
-        /// Display a 5-minute QR code for Deadbolt on iOS (`dbjoin1:...`).
-        #[arg(long)]
-        qr: bool,
-        /// Pair all unlocked vaults where this device is an active member.
-        #[arg(long, requires = "qr", conflicts_with = "vault")]
-        all: bool,
-        /// Serve the QR pairing exchange over a 1-shot LAN HTTP listener instead
-        /// of the vault's configured remote store.
-        #[arg(long, requires = "qr", conflicts_with = "local")]
-        lan: bool,
-        /// Serve the QR pairing exchange on an explicit local address (such as
-        /// `127.0.0.1:0` for iOS Simulator).
-        #[arg(long, value_name = "ADDR", requires = "qr")]
-        local: Option<String>,
-        /// The code, such as violin-garden-tiger-lamp-zoo.
-        #[arg(required_unless_present = "qr", conflicts_with = "qr", num_args = 1.., value_name = "CODE")]
-        code: Vec<String>,
     },
     /// List the devices in a vault.
     Devices(DevicesArgs),
@@ -495,6 +478,19 @@ struct DevicesArgs {
 
 #[derive(Subcommand)]
 enum DevicesCommand {
+    /// Add a device to the vault: shows a code to type on it with
+    /// `deadbolt join` and a QR code a phone scans, then waits. The first
+    /// device to use either joins.
+    Add {
+        /// Serve the QR exchange over a 1-shot LAN HTTP listener instead of
+        /// the vault's configured remote store.
+        #[arg(long, conflicts_with = "local")]
+        lan: bool,
+        /// Serve the QR exchange on an explicit local address (such as
+        /// `127.0.0.1:0` for iOS Simulator).
+        #[arg(long, value_name = "ADDR")]
+        local: Option<String>,
+    },
     /// Remove a device from the vault (by name or id).
     Remove {
         device: String,
@@ -682,7 +678,6 @@ fn takes_vault(command: &Commands) -> bool {
         | Commands::Remote(_)
         | Commands::Recovery(_)
         | Commands::Sync
-        | Commands::Approve { .. }
         | Commands::Devices(_)
         | Commands::Health(_)
         | Commands::Ask(_)
@@ -734,11 +729,10 @@ async fn run(cli: Cli) -> Result<ExitCode> {
     if !vaults.is_empty() && !takes_vault(&cli.command) {
         bail!("--vault does not apply to this command");
     }
-    let is_qr_approve = matches!(cli.command, Commands::Approve { qr: true, .. });
-    if vaults.len() > 1 && !is_qr_approve {
+    if vaults.len() > 1 {
         bail!("--vault may only be given once for this command");
     }
-    let vault = if is_qr_approve { None } else { vaults.pop() };
+    let vault = vaults.pop();
     caller::install();
     match cli.command {
         // DELETABLE(v1-migrate)
@@ -906,11 +900,13 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                 );
             }
         }
-        Commands::Join { device_name } => {
+        Commands::Join { code, device_name } => {
+            let code = code.join(" ");
+            code.parse::<PairingCode>()?;
             let status = client::ensure_running(&paths).await?;
             // A new device gets its passphrase last, once it has joined. One
             // supplied up front goes with the request; without one and without
-            // a terminal to ask on, fail before a code is spent.
+            // a terminal to ask on, fail before the code is spent.
             let passphrase = if status.initialized {
                 None
             } else {
@@ -923,37 +919,27 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                 supplied.map(|p| Secret::new(p.as_str()))
             };
             let command = Command::Join {
+                code,
                 device_name: Some(prompt::device_name(device_name)),
                 passphrase,
             };
             join(&paths, command, from_stdin).await?.vault()?;
         }
-        Commands::Approve {
-            qr,
-            all,
-            lan,
-            local,
-            code,
-        } => {
-            if qr {
-                mobile_pair::run(&paths, vaults, all, lan, local, from_stdin).await?;
-            } else {
-                let code = code.join(" ");
-                code.parse::<PairingCode>()?;
-                client::ensure_running(&paths).await?;
-                let vault = match vault {
-                    Some(vault) => Some(vault),
-                    None => choose_vault(&paths, from_stdin).await?,
-                };
-                let (vault, device) = request(&paths, Command::Pair { code, vault }, from_stdin)
-                    .await?
-                    .device()?;
-                println!("✓ added \"{}\" to {}", device_name(&device), vault.name);
-            }
-        }
         Commands::Devices(args) => {
             client::ensure_running(&paths).await?;
             match args.command {
+                Some(DevicesCommand::Add { lan, local }) => {
+                    let mode = match (lan, local) {
+                        (_, Some(addr)) => QrPairMode::Local { addr },
+                        (true, None) => QrPairMode::Lan,
+                        (false, None) => QrPairMode::Auto,
+                    };
+                    let vault = match vault {
+                        Some(vault) => Some(vault),
+                        None => choose_vault(&paths, from_stdin).await?,
+                    };
+                    add_device(&paths, Command::DeviceAdd { vault, mode }, from_stdin).await?;
+                }
                 None => {
                     let devices = request(&paths, Command::Devices { vault }, from_stdin)
                         .await?
@@ -1203,17 +1189,10 @@ async fn request_with(
 }
 
 /// Runs `join`: the code and the outcome go to stdout, what to do with the
-/// code to stderr. A device that isn't set up is asked for its passphrase
 /// once it has joined, unless the request carries one.
 async fn join(paths: &Paths, command: Command, from_stdin: bool) -> Result<Reply> {
     request_with(paths, command, from_stdin, &mut |event| {
         Ok(match event {
-            Event::Code { code } => {
-                println!("Code: {code}");
-                eprintln!("On a device with your vault, run: deadbolt approve {code}");
-                eprintln!("waiting…");
-                None
-            }
             Event::Joined {
                 vault,
                 inviter,
@@ -1233,7 +1212,39 @@ async fn join(paths: &Paths, command: Command, from_stdin: bool) -> Result<Reply
     .await
 }
 
-/// The vault `approve` adds to when `--vault` isn't given: the only one, else
+/// Runs `devices add`: the code (and, on a terminal, the QR code a phone
+/// scans) to stdout, then who joined.
+async fn add_device(paths: &Paths, command: Command, from_stdin: bool) -> Result<()> {
+    let terminal = std::io::stdout().is_terminal();
+    let (vault, device) = request_with(paths, command, from_stdin, &mut |event| {
+        match event {
+            Event::Code { code, .. } => {
+                println!("Code: {code}");
+                eprintln!("On the new device, run: deadbolt join {code}");
+            }
+            // The QR code is a secret too: only a terminal shows it.
+            Event::QrReady(ready) if terminal => {
+                let rendered = zeroize::Zeroizing::new(deadbolt_net::render_qr(
+                    ready.uri.expose(),
+                    deadbolt_net::QrStyle::DarkOnLight,
+                )?);
+                println!("{}", *rendered);
+                eprintln!(
+                    "Or scan it with Deadbolt on a phone. Codes work for 5 minutes. Waiting…"
+                );
+            }
+            Event::QrReady(_) => {}
+            other => bail!("unexpected event {other:?}"),
+        }
+        Ok(None)
+    })
+    .await?
+    .device()?;
+    println!("✓ {} joined {}", device_name(&device), vault.name);
+    Ok(())
+}
+
+/// The vault `devices add` adds to when `--vault` isn't given: the only one, else
 /// asked on a terminal (the default first), else an error.
 async fn choose_vault(paths: &Paths, from_stdin: bool) -> Result<Option<String>> {
     let mut vaults: Vec<VaultInfo> = request(paths, Command::VaultList, from_stdin)

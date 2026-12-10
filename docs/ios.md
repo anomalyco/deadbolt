@@ -48,20 +48,19 @@ App Group `group.anomaly.deadbolt.ios`, Keychain group
 
 ## Getting a vault onto the phone
 
-- **Pair with a Mac (the normal path).** One scan joins any number of
-  vaults. On the Mac, open Deadbolt › Settings › Devices › **Pair iPhone**
-  and pick vaults, or run `deadbolt pair --qr --all` (or `--vault a,b`,
-  repeatable). It shows a `dbjoin1:` QR code and an 8-character safety
-  code. The app scans it (or takes it pasted, for the Simulator), and
+- **Pair with a Mac (the normal path).** On the Mac, open Deadbolt ›
+  Devices › **Add device**, or run `deadbolt devices add`. It shows a
+  `dbjoin1:` QR code (beside the text code other devices type) for the
+  vault, with an 8-character safety code inside it. The app scans it (or takes it pasted, for the Simulator), and
   `inspectQrInvite` checks the invite and writes nothing. The app shows the
   code as `XXXX-XXXX`, the inviting device, the transport (Local Wi-Fi or
   Remote) and a checklist of the offered vaults: every vault not yet on the
   phone starts checked (Select all / None when there's more than one), and
   vaults already here are dimmed and can't be picked. Only after the user
-  confirms the codes match does `acceptQrInvite` join the checked vaults;
-  the Mac then asks to add the iPhone. An invite that expires mid-check
+  confirms does `acceptQrInvite` join the checked vaults; the Mac admits the
+  phone without asking. An invite that expires mid-check
   offers **Scan another code** instead of Join. For a Simulator on the same
-  Mac: `deadbolt pair --qr --local 127.0.0.1:0`.
+  Mac: `deadbolt devices add --local 127.0.0.1:0`.
 - **From the Camera app.** `Deadbolt.app` registers the `dbjoin1` URL
   scheme, so pointing the iPhone's Camera at the Mac's QR code opens
   Deadbolt. The invite waits in memory only (never `UserDefaults` or disk)

@@ -10,9 +10,9 @@
 //! is chosen or it's removed.
 //! Locking, or the daemon stopping, wipes the form wherever it was.
 
-mod fix;
 mod form;
 mod generator;
+mod rotate;
 pub mod tags;
 mod types;
 pub mod view;
@@ -178,7 +178,6 @@ impl App {
         if !self.edits() || !self.loaded || !self.leave_edit() {
             return;
         }
-        self.health.pending_fix = None;
         self.edit.delete = None;
         self.edit.form = Some(Form::new("login", "", None));
         self.search.focused = false;
@@ -406,15 +405,13 @@ impl App {
     /// own password. A password still on its way is dropped, so it can't
     /// replace what they typed; the generator's controls fold away (Generate
     /// stays beside the field), and a password shown only because it was
-    /// generated is masked again. A Fix keeps its controls: it's there to
-    /// rotate the password.
+    /// generated is masked again.
     pub fn password_typed(&mut self, field: usize) {
         if let Some(form) = &mut self.edit.form
             && form.generates() == Some(field)
         {
             form.generating = None;
-            form.copy_generated_once = false;
-            let folds = !form.fixing && form.generator;
+            let folds = form.generator;
             if folds {
                 form.generator = false;
             }
@@ -653,14 +650,8 @@ impl App {
         let Some(at) = form.generates() else { return };
         match result {
             Ok(mut password) => {
-                let copy_once = std::mem::replace(&mut form.copy_generated_once, false);
-                let saved = form
-                    .base
-                    .as_ref()
-                    .map(|b| (b.0.id.clone(), b.0.label.clone()));
                 let input = &mut form.fields[at];
                 let field_name = input.name.clone();
-                let copy_text = copy_once.then(|| Zeroizing::new((*password).clone()));
                 input.edit.replace_text(std::mem::take(&mut *password));
                 // A password the person didn't type shows, so they see what they got.
                 input.edit.set_revealed(true);
@@ -669,9 +660,6 @@ impl App {
                 form.generator = true;
                 if form.problem_for(&field_name).is_some() {
                     form.problem = None;
-                }
-                if let Some(mut text) = copy_text {
-                    self.copy_value(saved, field_name, std::mem::take(&mut *text), tx);
                 }
             }
             Err(failure) if failure.locked() => self.on_locked(tx),
@@ -893,10 +881,10 @@ impl App {
             match ev.key {
                 _ if chord('t') => self.toggle_types(),
                 _ if chord('d') => self.toggle_form_favorite(),
-                _ if fix::is_copy_current_shortcut(ev) => {
+                _ if rotate::is_copy_current_shortcut(ev) => {
                     self.copy_base_password(tx);
                 }
-                _ if chord('o') => self.open_fix_site(tx),
+                _ if chord('o') => self.open_form_site(tx),
                 Key::Escape => self.cancel_edit(),
                 Key::Tab if ev.mods.ctrl && !ev.mods.cmd && !ev.mods.alt => {
                     self.step_kind(if ev.mods.shift { -1 } else { 1 }, tx);
@@ -981,13 +969,13 @@ impl App {
     /// does nothing in a one-line field (it would submit); a text area keeps
     /// them for its lines. True when handled.
     pub fn form_key(&mut self, ev: &KeyEvent, field: Field, tx: &mut Tx) -> bool {
-        if fix::is_copy_current_shortcut(ev) {
+        if rotate::is_copy_current_shortcut(ev) {
             self.copy_base_password(tx);
             return true;
         }
         let plain = !ev.mods.shift && !ev.mods.alt && !ev.mods.ctrl;
         if ev.is_command('o') && plain {
-            self.open_fix_site(tx);
+            self.open_form_site(tx);
             return true;
         }
         let cmd_enter = ev.mods.cmd && plain;

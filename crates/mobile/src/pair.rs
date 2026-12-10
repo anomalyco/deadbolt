@@ -1,6 +1,6 @@
 //! AEAD-authenticated multi-vault QR device pairing (`dbjoin1:<base64url>`).
 //!
-//! Shared between `deadbolt-mobile` (joiner) and `deadbolt-cli` (`deadbolt pair --qr`
+//! Shared between `deadbolt-mobile` (joiner) and `deadbolt-cli` (`deadbolt devices add`
 //! inviter) so wire envelopes, domain-separated AEAD tags, single-use `.j`
 //! burn semantics, per-vault consent signatures, and v2 recovery-lineage
 //! verification exist in one place.
@@ -226,7 +226,7 @@ impl QrInvite {
     pub fn check_live(&self, now_unix: u64) -> Result<()> {
         if now_unix >= self.expires_unix {
             return Err(MobileError::Expired {
-                message: "this pairing QR code has expired; run `deadbolt pair --qr` again".into(),
+                message: "this pairing QR code has expired; show a new one".into(),
             });
         }
         Ok(())

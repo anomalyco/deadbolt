@@ -52,9 +52,9 @@ pub(super) fn generator(s: &App, k: &Kit, saving: bool) -> El {
         )
 }
 
-pub(super) fn fix_actions(s: &App, k: &Kit, f: &Form) -> El {
+pub(super) fn rotate_actions(s: &App, k: &Kit, f: &Form) -> El {
     let mut bar = row()
-        .key("fix-actions")
+        .key("rotate-actions")
         .w_full()
         .ml(-8.0)
         .gap(4.0)
@@ -72,17 +72,17 @@ pub(super) fn fix_actions(s: &App, k: &Kit, f: &Form) -> El {
             .build(k)
             .key("copy-current"),
     );
-    if let Some(site_label) = s.fix_site_label(f) {
+    if let Some(site_label) = s.form_site_label(f) {
         bar = bar.child(
-            Button::new(site_label)
+            Button::new(site_label.clone())
                 .variant(ButtonVariant::GhostMuted)
                 .control_size(ControlSize::Small)
                 .disabled(f.saving)
-                .help("Open change-password page")
+                .help(site_label)
                 .shortcut("⌘O")
-                .on_press_tx(|s: &mut App, tx| s.open_fix_site(tx))
+                .on_press_tx(|s: &mut App, tx| s.open_form_site(tx))
                 .build(k)
-                .key("open-fix-site"),
+                .key("open-site"),
         );
     }
     bar

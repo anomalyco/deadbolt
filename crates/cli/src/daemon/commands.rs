@@ -310,12 +310,12 @@ impl Daemon {
                 })
             }
             Command::Join {
+                code,
                 device_name,
                 passphrase,
-            } => pairing::join(&self, ctx.conv, device_name, passphrase).await,
-            Command::Pair { code, vault } => pairing::pair(&self, ctx.conv, code, vault).await,
-            Command::QrPair { vaults, all, mode } => {
-                crate::mobile_pair::daemon_qr_pair(&self, ctx.conv, vaults, all, mode).await
+            } => pairing::join(&self, ctx.conv, code, device_name, passphrase).await,
+            Command::DeviceAdd { vault, mode } => {
+                pairing::add(&self, ctx.conv, ctx.caller, vault, mode).await
             }
             Command::ItemGet {
                 vault,

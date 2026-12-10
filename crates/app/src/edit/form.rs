@@ -93,10 +93,6 @@ pub struct Form {
     /// The generated password shows because it was generated, not because
     /// the person pressed Show: typing over it masks it again.
     pub(super) auto_revealed: bool,
-    /// Opened from a password-health `Fix` action.
-    pub fixing: bool,
-    /// Copy the first generated Fix candidate to the concealed clipboard.
-    pub(super) copy_generated_once: bool,
 }
 
 pub struct Input {
@@ -350,8 +346,6 @@ impl Form {
             generated: 0,
             generator: false,
             auto_revealed: false,
-            fixing: false,
-            copy_generated_once: false,
         }
     }
 
@@ -359,16 +353,12 @@ impl Form {
         self.id.is_none()
     }
 
-    /// The field the generator fills: a login's password, or the audited
-    /// password/passphrase field when fixing a security finding.
+    /// The field the generator fills: a login's password.
     pub fn generates(&self) -> Option<usize> {
-        if self.kind == "login" {
-            self.fields.iter().position(|f| f.name == "password")
-        } else if self.fixing {
-            self.fixable_password_field()
-        } else {
-            None
+        if self.kind != "login" {
+            return None;
         }
+        self.fields.iter().position(|f| f.name == "password")
     }
 
     pub(crate) fn generating_seq(&self) -> Option<u64> {

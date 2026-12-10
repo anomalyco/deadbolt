@@ -7,10 +7,9 @@
 //! tightly to the card. The shortcut itself is `crate::shortcut`.
 
 use rune::{
-    Align, AppHandle, ConfiguredWindowOptions, DisplayTarget, El, Key, KeyEvent, MenuError,
-    MenuItem, OverlayPlacement, ScreenEdge, Shortcut, WindowOptions,
+    Align, AppHandle, ConfiguredWindowOptions, DisplayTarget, Key, KeyEvent, MenuError, MenuItem,
+    OverlayPlacement, ScreenEdge, Shortcut, WindowOptions,
 };
-use rune_kit::Kit;
 
 use deadbolt_proto::daemon::AskPrompt;
 
@@ -294,26 +293,6 @@ fn edit_shortcut(key: char) -> Shortcut {
 #[expect(clippy::expect_used, reason = "a constant")]
 pub fn import_shortcut() -> Shortcut {
     "shift+super+i".parse().expect("parses")
-}
-
-/// The main window's way in off macOS, where there are no native menus: the
-/// hint bar shows the shortcut, and a click opens the panel.
-pub fn entry(s: &App, k: &Kit) -> Option<El> {
-    if cfg!(target_os = "macos") {
-        return None;
-    }
-    let keys = s
-        .hotkey
-        .shortcut
-        .as_ref()
-        .map(rune::Shortcut::keycaps)
-        .unwrap_or_default();
-    let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
-    Some(
-        crate::view::hint(k, "h-panel", &keys, "Quick panel")
-            .label("Open quick panel")
-            .on_press(|s: &mut App| s.open_panel()),
-    )
 }
 
 #[cfg(test)]

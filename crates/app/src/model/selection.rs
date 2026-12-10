@@ -50,9 +50,7 @@ impl App {
                     tx.instant();
                 }
                 self.edit_item_landed(&item);
-                let landed_id = item.id.clone();
                 self.set_detail(Some(item));
-                self.finish_pending_fix(&landed_id);
                 // A Show pressed on the cached page before its values landed
                 // reveals the secret only now.
                 if was_unloaded
@@ -92,7 +90,6 @@ impl App {
             }
             Err(failure) => {
                 self.pending_copy = None;
-                self.health.pending_fix = None;
                 self.edit_item_failed();
                 self.on_failure(failure, tx);
             }
@@ -122,9 +119,11 @@ impl App {
         }
     }
 
-    /// The items matching the search: every word must appear in the label,
-    /// the detail (username, expiry, SSH key comment, identity email), the
-    /// type ("ssh", "SSH key") or the short id.
+    /// The items listed: with nothing typed in the main window, the
+    /// favorites and then the recent ones (`browsing`); otherwise those
+    /// matching the search, where every word must appear in the label, the
+    /// detail (username, expiry, SSH key comment, identity email), the type
+    /// ("ssh", "SSH key") or the short id.
     pub fn visible(&self) -> Vec<&ItemInfo> {
         self.visible_at()
             .into_iter()
@@ -226,7 +225,6 @@ impl App {
         self.edit.delete = None;
         self.set_detail(None);
         self.pending_copy = None;
-        self.health.pending_fix = None;
         self.seq += 1;
         let Some(id) = id else {
             self.held = None;
@@ -415,15 +413,14 @@ impl App {
         self.select_by_hand(id, by.signum());
     }
 
-    /// The search changed: the list it filters shows (a hidden sidebar opens,
-    /// the import view closes), and the selection follows it. An import
+    /// The search changed: the list it filters shows (the import view
+    /// closes), and the selection follows it. An import
     /// that's running, or a preview in an empty vault, stays, and so does
     /// the item it hides until it's gone (`on_imported`, `cancel_import`).
     pub fn search_changed(&mut self) {
         if self.panel_inert() {
             return;
         }
-        self.sidebar.set_open(true);
         if self.import_showing() && !self.items.is_empty() {
             self.cancel_import();
         }

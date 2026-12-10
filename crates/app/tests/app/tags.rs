@@ -90,14 +90,14 @@ impl Rig {
 #[test]
 fn cmd_d_toggles_favorite_and_resorts_immediately_even_on_passkeys() {
     let mut r = rig("vault");
-    // Cloudflare and github.com start as favorites, sorted ahead of fly.io.
+    // Cloudflare and github.com start as favorites, listed ahead of the rest.
     assert_eq!(
         &r.visible_labels()[..3],
         ["Cloudflare", "github.com", "fly.io"]
     );
     let github_id = r.rt.state.selected.clone().unwrap();
 
-    // Unstarring github.com drops it into alphabetical order while keeping it selected.
+    // Unstarring github.com sorts it among the rest while keeping it selected.
     r.command('d');
     assert_eq!(r.rt.state.selected.as_deref(), Some(github_id.as_str()));
     assert!(!r.rt.state.selected_item().unwrap().favorite);
@@ -141,7 +141,7 @@ fn hash_tags_is_favorite_and_chip_clicks_filter_immediately() {
     assert_eq!(r.visible_labels(), ["github.com"]);
     r.click("tag-work/aws");
     assert_eq!(r.rt.state.search.text, "");
-    assert_eq!(r.visible_labels().len(), 7);
+    assert_eq!(r.visible_labels().len(), r.rt.state.items.len());
 
     // Mid-typing `#`, `#wo`, and `#work ` never flashes "No matches" and matches
     // hierarchical children (`work/infra`, `work/aws`, `work`).

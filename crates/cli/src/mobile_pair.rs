@@ -1,6 +1,7 @@
-//! Desktop CLI & daemon multi-vault QR device pairing (`deadbolt pair --qr`)
-//! for onboarding Deadbolt on iOS (`crates/mobile`) as a normal v2 member (`Add(device)`),
-//! never invoking destructive `recover`.
+//! The QR half of `device-add`: a `dbjoin1:` invite a phone scans to join
+//! (`crates/mobile`) as a normal v2 member (`Add(device)`), never invoking
+//! destructive `recover`. Scanning it is the phone's whole consent and this
+//! device's admission, as typing the text code is.
 
 mod lan;
 #[cfg(test)]
@@ -9,16 +10,13 @@ mod tests;
 use self::lan::{LanPairServer, detect_lan_ip, spawn_lan_server_with_invite};
 
 use std::collections::{HashMap, HashSet};
-use std::io::IsTerminal;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow, bail};
-use deadbolt_client::paths::Paths;
 use deadbolt_core::VaultId;
-use deadbolt_core::approve::sanitize_untrusted_text;
 use deadbolt_engine::fail;
 use deadbolt_mobile::pair::{
     INVITE_TTL_SECS, INVITE_VERSION, MAX_PAIR_VAULTS, PairJoin, PairOffer, PairTransport,
@@ -27,21 +25,16 @@ use deadbolt_mobile::pair::{
 };
 use deadbolt_mobile::remote::is_allowed_lan_ip;
 use deadbolt_mobile::{MobileError, MobileRemoteConfig};
-use deadbolt_net::{QrStyle, render_qr};
 use deadbolt_proto::daemon::{
-    Answer, Command, DeviceInfo, ErrorCode, Event, QrConfirmEvent, QrPairMode, QrReadyEvent,
-    RemoteInput, Reply, Secret, VaultInfo,
+    DeviceInfo, ErrorCode, Event, QrPairMode, QrReadyEvent, RemoteInput, Secret, VaultInfo,
 };
 use deadbolt_remote::ObjStore;
 use tokio::sync::watch;
 use tracing::info;
-use zeroize::Zeroizing;
 
 use crate::config::now;
 use crate::daemon::remote::{self, Remote};
 use crate::daemon::{Conversation, Daemon, short_id};
-use crate::prompt;
-use crate::reply::ReplyExt;
 
 const MAX_QR_REMOTE_URI_LEN: usize = 1600;
 const REMOTE_CLEANUP_TIMEOUT: Duration = Duration::from_secs(5);
@@ -168,149 +161,8 @@ fn listen_hint_for(transport: &PairTransport) -> String {
     }
 }
 
-fn format_safety_code(fp: &str) -> String {
-    let upper = fp.trim().to_ascii_uppercase();
-    if upper.is_ascii() && upper.len() == 8 {
-        format!("{}-{}", &upper[..4], &upper[4..])
-    } else {
-        upper
-    }
-}
-
 fn locked_err() -> anyhow::Error {
     fail(ErrorCode::Locked, "locked: run `deadbolt unlock`")
-}
-
-fn ensure_interactive_qr_terminal(
-    stdout_tty: bool,
-    stdin_tty: bool,
-    stderr_tty: bool,
-) -> Result<()> {
-    if !stdout_tty {
-        bail!(
-            "refusing to print pairing QR secret to non-terminal stdout; run `deadbolt pair --qr` in an interactive terminal"
-        );
-    }
-    if !(stdin_tty && stderr_tty) {
-        bail!(
-            "`deadbolt pair --qr` requires an interactive terminal to confirm the joining device"
-        );
-    }
-    Ok(())
-}
-
-/// CLI entrypoint for `deadbolt pair --qr` / `deadbolt approve --qr`.
-pub async fn run(
-    paths: &Paths,
-    vaults: Vec<String>,
-    all: bool,
-    lan: bool,
-    local: Option<String>,
-    from_stdin: bool,
-) -> Result<()> {
-    let stdin_ok = std::io::stdin().is_terminal() || (from_stdin && prompt::tty().is_ok());
-    ensure_interactive_qr_terminal(
-        std::io::stdout().is_terminal(),
-        stdin_ok,
-        std::io::stderr().is_terminal(),
-    )?;
-
-    let mode = match (lan, local) {
-        (false, Some(addr_str)) => {
-            parse_local_addr(&addr_str)?;
-            QrPairMode::Local { addr: addr_str }
-        }
-        (true, None) => QrPairMode::Lan,
-        (false, None) => QrPairMode::Auto,
-        (true, Some(_)) => bail!("--lan and --local cannot be combined"),
-    };
-
-    let defaulted = !all && vaults.is_empty();
-    crate::client::ensure_running(paths).await?;
-    let command = Command::QrPair { vaults, all, mode };
-
-    let (device, paired_vaults) = crate::request_with(paths, command, from_stdin, &mut |event| {
-        match event {
-            Event::QrReady(ready) => {
-                let QrReadyEvent {
-                    uri,
-                    fingerprint,
-                    transport_label,
-                    listen_hint,
-                    vaults,
-                    total_member_vaults,
-                    ..
-                } = *ready;
-                if !std::io::stdout().is_terminal() {
-                    bail!(
-                        "refusing to print pairing QR secret to non-terminal stdout; run `deadbolt pair --qr` in an interactive terminal"
-                    );
-                }
-                let rendered = Zeroizing::new(render_qr(uri.expose(), QrStyle::DarkOnLight)?);
-                println!("{}", *rendered);
-                println!(
-                    "Safety code: {} (fingerprint: {fingerprint})",
-                    format_safety_code(&fingerprint)
-                );
-                println!("Transport:   {transport_label} ({listen_hint})");
-                println!("Vaults:      {}", vaults.join(", "));
-                if defaulted && total_member_vaults > 1 {
-                    eprintln!(
-                        "Tip: pass --all or --vault a --vault b to pair multiple vaults at once."
-                    );
-                }
-                eprintln!("Scan with Deadbolt on iPhone (expires in 5 minutes)…");
-                Ok(None)
-            }
-            Event::QrConfirm(confirm) => {
-                let QrConfirmEvent {
-                    device_id,
-                    device_name,
-                    fingerprint,
-                    vaults,
-                } = *confirm;
-                let clean_dev = sanitize_untrusted_text(&device_name, 64);
-                let clean_vaults: Vec<String> = vaults
-                    .iter()
-                    .map(|v| format!("\"{}\"", sanitize_untrusted_text(v, 64)))
-                    .collect();
-                let short_dev: String = device_id.chars().take(8).collect();
-                let vault_noun = if clean_vaults.len() == 1 {
-                    "vault"
-                } else {
-                    "vaults"
-                };
-                let question = format!(
-                    "Add device \"{clean_dev}\" ({short_dev}, safety code {}) to {vault_noun} {}?",
-                    format_safety_code(&fingerprint),
-                    clean_vaults.join(", ")
-                );
-                let approved = if from_stdin {
-                    let mut tty = prompt::tty()?;
-                    prompt::confirm_from(&question, &mut tty)?
-                } else {
-                    if !prompt::interactive() {
-                        bail!("cannot confirm device pairing without an interactive terminal");
-                    }
-                    prompt::confirm(&question)?
-                };
-                Ok(Some(if approved {
-                    Answer::yes()
-                } else {
-                    Answer::no()
-                }))
-            }
-            Event::QrDone { .. } => Ok(None),
-            other => bail!("unexpected event {other:?}"),
-        }
-    })
-    .await?
-    .qr_paired()?;
-
-    let dev_label = device.name.as_deref().unwrap_or("-");
-    let names: Vec<&str> = paired_vaults.iter().map(|v| v.name.as_str()).collect();
-    println!("✓ added \"{dev_label}\" to {}", names.join(", "));
-    Ok(())
 }
 
 fn to_mobile_remote(input: &RemoteInput) -> MobileRemoteConfig {
@@ -346,23 +198,20 @@ fn to_mobile_remote(input: &RemoteInput) -> MobileRemoteConfig {
     }
 }
 
-/// Daemon handler for `Command::QrPair`.
-pub async fn daemon_qr_pair(
+/// Shows a QR invite (`qr-ready`) to `vault_args` (or `all` of them) and
+/// admits the phone that scans it into the vaults it picks. The caller holds
+/// the pairing lock and waited for readiness.
+pub async fn qr_admit(
     daemon: &Arc<Daemon>,
     conv: &Conversation,
     vault_args: Vec<String>,
     all: bool,
     mode: QrPairMode,
-) -> Result<Reply> {
+) -> Result<(DeviceInfo, Vec<VaultInfo>)> {
     let local_addr = match &mode {
         QrPairMode::Local { addr } => Some(parse_local_addr(addr)?),
         QrPairMode::Auto | QrPairMode::Lan => None,
     };
-
-    let _pairing = daemon
-        .pairing
-        .try_lock()
-        .map_err(|_| anyhow!("another pairing is already running on this device"))?;
 
     let mut interrupts = daemon.interrupts.subscribe();
     let started = Instant::now();
@@ -372,19 +221,6 @@ pub async fn daemon_qr_pair(
         .unwrap_or(INVITE_TTL_SECS)
         .max(1);
     let deadline = started + Duration::from_secs(ttl_secs);
-
-    let ready_rem = deadline.saturating_duration_since(Instant::now());
-    if ready_rem.is_zero() {
-        bail!("the pairing QR code expired before initialization completed");
-    }
-    tokio::select! {
-        res = daemon.wait_ready() => res?,
-        () = tokio::time::sleep(ready_rem) => {
-            bail!("the pairing QR code expired while waiting for daemon readiness");
-        }
-        _ = conv.closed() => bail!("cancelled"),
-        _ = interrupts.changed() => return Err(locked_err()),
-    }
 
     let (selected, inviter_id, inviter_name, total_member_vaults) = daemon.with_data(|s| {
         let infos = s.vault_infos();
@@ -514,7 +350,7 @@ pub async fn daemon_qr_pair(
     };
 
     let mut offer_already_existed = false;
-    let exchange_res: Result<Reply> = async {
+    let exchange_res: Result<(DeviceInfo, Vec<VaultInfo>)> = async {
         let offer_rem = deadline.saturating_duration_since(Instant::now());
         if offer_rem.is_zero() {
             bail!("the pairing QR code expired before offer could be published");
@@ -597,7 +433,7 @@ async fn run_inviter_exchange(
     started: Instant,
     base_now_unix: u64,
     deadline: Instant,
-) -> Result<Reply> {
+) -> Result<(DeviceInfo, Vec<VaultInfo>)> {
     let live_now = || {
         base_now_unix
             .saturating_add(started.elapsed().as_secs())
@@ -651,30 +487,6 @@ async fn run_inviter_exchange(
             bail!("join consent signature failed verification (invite burned)");
         }
         chosen_vault_names.push(entry.name.clone());
-    }
-
-    let rem_time = deadline.saturating_duration_since(Instant::now());
-    if rem_time.is_zero() || live_now() >= invite.expires_unix {
-        bail!("the pairing QR code expired before confirmation completed");
-    }
-    let confirm_event = Event::QrConfirm(Box::new(QrConfirmEvent {
-        device_id: parsed.device_id.to_string(),
-        device_name: parsed.device_name.clone(),
-        fingerprint: invite.fingerprint(),
-        vaults: chosen_vault_names.clone(),
-    }));
-    let answer = tokio::select! {
-        ans = conv.ask(confirm_event) => ans,
-        () = tokio::time::sleep(rem_time) => {
-            bail!("the pairing QR code expired while waiting for confirmation");
-        }
-        _ = conv.closed() => bail!("cancelled"),
-        _ = interrupts.changed() => return Err(locked_err()),
-    };
-    match answer {
-        Some(Answer { answer: true, .. }) => {}
-        Some(Answer { answer: false, .. }) => bail!("device pairing denied (invite burned)"),
-        None => bail!("cancelled"),
     }
 
     if Instant::now() >= deadline || live_now() >= invite.expires_unix {
@@ -820,27 +632,13 @@ async fn run_inviter_exchange(
         }
     }
 
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "the welcome is delivered; Reply::QrPaired reports completion even if the trailing event drops"
-    )]
-    let _ = conv
-        .event(Event::QrDone {
-            device_name: joiner_label,
-            vaults: chosen_vault_names,
-        })
-        .await;
-
     info!(
         vaults = paired_vault_infos.len(),
         device = %short_id(&added_device.id),
         "paired mobile device via QR"
     );
     daemon.push_changes();
-    Ok(Reply::QrPaired {
-        device: added_device,
-        vaults: paired_vault_infos,
-    })
+    Ok((added_device, paired_vault_infos))
 }
 
 async fn wait_for_join(
@@ -851,8 +649,7 @@ async fn wait_for_join(
     live_now: &(dyn Fn() -> u64 + Sync),
     deadline: Instant,
 ) -> Result<PairJoin> {
-    let expired_msg =
-        "the pairing QR code expired (codes work for 5 minutes); run `deadbolt pair --qr` again";
+    let expired_msg = "the pairing QR code expired (codes work for 5 minutes)";
     loop {
         let rem_get = deadline.saturating_duration_since(Instant::now());
         if rem_get.is_zero() || live_now() >= invite.expires_unix {

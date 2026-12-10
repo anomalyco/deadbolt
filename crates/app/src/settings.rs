@@ -64,33 +64,30 @@ pub fn available_methods(s: &App) -> Vec<UnlockMethod> {
 /// them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Row {
+    /// The current vault's name, typed over to rename it.
+    VaultName,
     QuickUnlock,
     PassphraseAfter,
     AutoLock,
     LockOnSleep,
     LockOnScreenLock,
     Clear,
-    Breaches,
     Shortcut,
     Command,
-    PairIphone,
-    Activity,
 }
 
 impl Row {
-    pub(crate) fn key(self) -> &'static str {
+    pub fn key(self) -> &'static str {
         match self {
+            Row::VaultName => "vault-name",
             Row::QuickUnlock => "quick-unlock",
             Row::PassphraseAfter => "passphrase-after",
             Row::AutoLock => "auto-lock",
             Row::LockOnSleep => "lock-on-sleep",
             Row::LockOnScreenLock => "lock-on-screen-lock",
             Row::Clear => "clear",
-            Row::Breaches => "breaches",
             Row::Shortcut => "shortcut",
             Row::Command => "command",
-            Row::PairIphone => "pair-iphone",
-            Row::Activity => "activity-row",
         }
     }
 
@@ -106,6 +103,9 @@ impl Row {
 /// The rows the page shows, in order.
 pub fn rows(s: &App) -> Vec<Row> {
     let mut rows = Vec::new();
+    if s.current_vault().is_some() {
+        rows.push(Row::VaultName);
+    }
     if available_methods(s).len() > 1 {
         rows.push(Row::QuickUnlock);
         if s.quick_unlock_enabled() {
@@ -116,15 +116,10 @@ pub fn rows(s: &App) -> Vec<Row> {
     rows.push(Row::LockOnSleep);
     rows.push(Row::LockOnScreenLock);
     rows.push(Row::Clear);
-    rows.push(Row::Breaches);
     rows.push(Row::Shortcut);
     if s.installer.is_some() {
         rows.push(Row::Command);
     }
-    if s.can_pair_iphone() {
-        rows.push(Row::PairIphone);
-    }
-    rows.push(Row::Activity);
     rows
 }
 
@@ -198,6 +193,10 @@ impl App {
         // closes it on Esc.
         if self.open_menu().is_some() {
             return false;
+        }
+        // The vault's name field takes typing; ↵ and Esc are its own.
+        if self.switcher.name.focused {
+            return self.vault_name_key(ev, tx);
         }
         if tx.focused() == Some("recorder") {
             self.focus_row(Row::Shortcut);
@@ -327,9 +326,14 @@ impl App {
                 tx.instant();
                 self.nav.menu = Some(row);
             }
+            Some(Row::VaultName) => {
+                tx.instant();
+                self.switcher.name.focused = true;
+                self.switcher.name.set_caret(self.switcher.name.text.len());
+                tx.focus("vault-rename", false);
+            }
             Some(Row::LockOnSleep) => self.toggle_lock_on_sleep(),
             Some(Row::LockOnScreenLock) => self.toggle_lock_on_screen_lock(),
-            Some(Row::Breaches) => self.toggle_breach_checks(),
             // The recorder takes the keys' focus, as a press on it does, so
             // the chord comes from the physical keyboard either way.
             Some(Row::Shortcut) => {
@@ -342,8 +346,6 @@ impl App {
                 self.close_settings();
                 self.show_installer();
             }
-            Some(Row::PairIphone) => self.open_pair_iphone(tx),
-            Some(Row::Activity) => self.toggle_activity(tx),
             Some(_) | None => {}
         }
     }
@@ -571,13 +573,6 @@ impl App {
         self.status
             .as_ref()
             .map_or(DEFAULT_CLIPBOARD_CLEAR_SECS, |s| s.clipboard_clear_secs)
-    }
-
-    /// Whether opt-in breach checks are on, from the daemon's status.
-    pub fn breach_checks_enabled(&self) -> bool {
-        self.status
-            .as_ref()
-            .is_some_and(|s| s.breach_checks_enabled)
     }
 
     /// A settings change landed: its status is the truth now, so the row's

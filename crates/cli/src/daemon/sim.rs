@@ -145,36 +145,37 @@ impl World {
             device: &self.devices[0],
             vault: self.vault,
         };
-        // Fixed code and scalar seeds: the PAKE replays byte for byte.
-        let code = PairingCode::from_str("violin-garden-tiger-lamp-zoo")?;
-        let dial = PairingStream::new(
-            self.devices[0].net,
-            self.devices[to].net,
-            &code,
-            [7; 32],
-            [9; 32],
-            false,
-            [to as u8; 32],
-        );
+        // Fixed code and scalar seeds: the PAKE replays byte for byte. The
+        // inviter shows the code and listens; the new device dials with it.
+        let code = PairingCode::from_str("violin-garden-tiger-lamp")?;
         let listen = PairingStream::new(
-            self.devices[to].net,
             self.devices[0].net,
+            self.devices[to].net,
             &code,
             [7; 32],
             [9; 32],
             true,
+            [to as u8; 32],
+        );
+        let dial = PairingStream::new(
+            self.devices[to].net,
+            self.devices[0].net,
+            &code,
+            [7; 32],
+            [9; 32],
+            false,
             [to as u8 + 100; 32],
         );
-        let join = async {
+        let admit = async {
             listen
-                .prove(&mut bt, &mut br)
+                .prove(&mut at, &mut ar)
                 .await?
-                .complete(&mut bt, &mut br, MAX, &self.devices[to])
+                .invite(&mut at, &mut ar, MAX, &invite)
                 .await
         };
         let (result, wires) = drive(
-            dial.invite(&mut at, &mut ar, MAX, &invite),
-            join,
+            admit,
+            dial.join(&mut bt, &mut br, MAX, &self.devices[to]),
             aw,
             bw,
             to as u64,

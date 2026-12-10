@@ -94,7 +94,7 @@ pub use status::{
 };
 pub use wire::{
     Answer, BrowserProfileInfo, Change, CreatedVault, ErrorCode, Event, Message, MigratedVault,
-    QrConfirmEvent, QrPairMode, QrReadyEvent, Reply, Secret,
+    QrPairMode, QrReadyEvent, Reply, Secret,
 };
 
 // `tests.rs` reads these through `super::*`.

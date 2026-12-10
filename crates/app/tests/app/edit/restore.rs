@@ -138,7 +138,7 @@ fn a_deleted_item_opens_read_only_and_restores_into_the_vault() {
     assert!(r.rt.state.trash.shown.is_none(), "back to the list");
     assert!(r.rt.state.trash_open(), "still in Recently Deleted");
     assert_eq!(r.rt.state.trash.items.len(), 1, "it leaves the list");
-    assert!(r.shows("Restored Spare key. It's back in the vault on every device."));
+    assert!(r.shows("Restored Spare key"));
     assert!(
         r.sent().iter().any(|j| matches!(j, Job::List { .. })),
         "the vault's list catches up"

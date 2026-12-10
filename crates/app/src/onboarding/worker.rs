@@ -24,8 +24,8 @@ pub enum Stage {
     /// Deriving the store key from the passphrase (Argon2): the slow part.
     Protecting,
     CreatingVault,
-    /// Making a code and publishing where the other device can find it.
-    MakingCode,
+    /// Finding the device showing the code, and receiving the vault.
+    Joining,
 }
 
 #[derive(Debug)]
@@ -35,9 +35,7 @@ pub enum Progress {
     DeviceReady {
         set_up: bool,
     },
-    /// The code to type on the other device.
-    Code(Zeroizing<String>),
-    /// The other device paired this one into `vault`.
+    /// The other device admitted this one into `vault`.
     Paired {
         vault: String,
         inviter: DeviceInfo,
@@ -204,16 +202,16 @@ impl Worker {
         );
     }
 
-    /// Sets up this device if `device` is given, then shows a code and waits
-    /// for another device to pair.
-    pub fn join(&mut self, seq: u64, device: Option<NewDevice>) {
+    /// Sets up this device if `device` is given, then joins the vault of the
+    /// device showing `code`.
+    pub fn join(&mut self, seq: u64, device: Option<NewDevice>, code: String) {
         let (cancel, cancelled) = oneshot::channel();
         self.cancel = Some(cancel);
         self.start(
             seq,
             Progress::Joined,
             move |paths, launch, post| async move {
-                let result = join(&paths, &launch, device, cancelled, &post).await;
+                let result = join(&paths, &launch, device, code, cancelled, &post).await;
                 post.send(Progress::Joined(result));
             },
         );
@@ -350,6 +348,7 @@ async fn join(
     paths: &Paths,
     launch: &Launch,
     device: Option<NewDevice>,
+    code: String,
     mut cancelled: oneshot::Receiver<()>,
     post: &JobPoster,
 ) -> Result<VaultInfo, Failure> {
@@ -363,24 +362,21 @@ async fn join(
         biased;
         // Dropping the request hangs up, which cancels the join in the daemon.
         _ = &mut cancelled => Err(cancel()),
-        result = pair(paths, post) => result,
+        result = pair(paths, code, post) => result,
     }
 }
 
-/// Shows a code and receives the vault once the other device pairs. The
-/// device is set up already, so the daemon never asks for a passphrase.
-async fn pair(paths: &Paths, post: &JobPoster) -> Result<VaultInfo, Failure> {
-    post.send(Progress::Stage(Stage::MakingCode));
+/// Joins the device showing `code` and receives the vault. The device is
+/// set up already, so the daemon never asks for a passphrase.
+async fn pair(paths: &Paths, code: String, post: &JobPoster) -> Result<VaultInfo, Failure> {
+    post.send(Progress::Stage(Stage::Joining));
     let command = Command::Join {
+        code,
         device_name: None,
         passphrase: None,
     };
     let reply = deadbolt_client::call(paths, command, |event| {
         Ok::<_, std::convert::Infallible>(match event {
-            Event::Code { code } => {
-                post.send(Progress::Code(Zeroizing::new(code)));
-                None
-            }
             Event::Joined {
                 vault,
                 inviter,

@@ -362,26 +362,38 @@ it (or rely on `unlock_timeout`) when away.**
   `deadbolt_ask` tools over stdio (including stateless `2026-07-28`
   `server/discover` pooling).
 
-## Pairing (`deadbolt/pair/3`)
+## Pairing (`deadbolt/pair/4`)
+
+One direction, one action per device: the device already in the vault shows a
+code (and a QR code for phones), the new device enters it, and that is the
+whole approval.
 
 ```text
-new$ deadbolt join
-Code: violin-garden-tiger-lamp-zoo
-On a device with your vault, run: deadbolt approve violin-garden-tiger-lamp-zoo
+member$ deadbolt devices add
+Code: violin-garden-tiger-lamp
+On the new device, run: deadbolt join violin-garden-tiger-lamp
+✓ beta joined personal
+
+new$ deadbolt join violin-garden-tiger-lamp
+✓ joined "personal" from alpha
 ```
 
-- **Five-word code (55 bits):** drawn from BIP-39's 2,048-word English list
-  (`crates/net/src/words.txt`) via OS CSPRNG; valid once for 5 minutes.
+- **Four-word code (44 bits):** drawn from BIP-39's 2,048-word English list
+  (`crates/net/src/words.txt`) via OS CSPRNG; valid once for 5 minutes, and
+  ended when its sheet (or `devices add`) closes. With one online guess per
+  code, 44 bits leave no room to guess; there is no confirmation step after.
 - **Rendezvous (`crates/net/src/rendezvous.rs`):** derives an Ed25519 key via
-  Argon2id (64 MiB, 6 passes, salt `"deadbolt/pair/3 rendezvous"` + 6-hour UTC
+  Argon2id (64 MiB, 6 passes, salt `"deadbolt/pair/4 rendezvous"` + 6-hour UTC
   bucket; resolver checks current, preceding, and following buckets) and
-  publishes a signed pkarr record with no public nameplate. Five words + 6-hour
+  publishes a signed pkarr record with no public nameplate. The member listens;
+  the new device resolves the record and dials. Four words + 6-hour
   buckets bound offline precomputation while tolerating boundary crossings.
 - **SPAKE2 + TLS exporter (`crates/net/src/pair.rs`):** over authenticated iroh
-  QUIC, both peers bind `K = HMAC-SHA256(SPAKE2, "deadbolt/pair/3" || listener
+  QUIC, both peers bind `K = HMAC-SHA256(SPAKE2, "deadbolt/pair/4" || listener
   || dialer || TLS exporter)` and exchange key confirmations before any vault
   metadata or join consent flows. One failed PAKE confirmation burns the code
-  loudly (`2^-55` online guess chance).
+  loudly (`2^-44` online guess chance). The member admits the device that
+  proved the code at once and records it in Activity (`device-add`).
 - **Welcome & passphrase last (`crates/cli/src/daemon/pairing.rs`):** the joiner
   verifies the streamed genesis and frames in memory before prompting for a new
   device passphrase and persisting to disk; interrupted joins after `Add` can
