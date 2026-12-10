@@ -46,6 +46,7 @@ struct SettingsView: View {
         .onChange(of: scenePhase) { _, phase in
             guard phase == .active else { return }
             faceIDAvailable = Biometrics.available()
+            faceIDError = nil
             Task { autofill = await CredentialStoreSync.isEnabled() }
         }
         .refreshable { await model.syncNow() }
@@ -301,6 +302,7 @@ struct SettingsView: View {
 
     private func load() async {
         faceIDAvailable = Biometrics.available()
+        faceIDError = nil
         autofill = await CredentialStoreSync.isEnabled()
         do {
             let (name, id, report) = try await model.run { session in

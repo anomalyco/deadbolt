@@ -28,6 +28,17 @@ struct VaultSettingsView: View {
             if let error = vault?.error {
                 Section { InlineError(message: error) }
             }
+            if model.recoveryKitUnsaved(vaultId) {
+                Section {
+                    Label {
+                        Text("Recovery kit not saved")
+                    } icon: {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    }
+                } footer: {
+                    Text("Its 24 words can't be shown again. Add another device to this vault, or create a new vault while this one is still empty.")
+                }
+            }
             vaultSection
             devicesSection
             remoteSection
@@ -72,6 +83,7 @@ struct VaultSettingsView: View {
                         if normalized != typed { name = normalized }
                     }
                     .onSubmit { nameFocused = false }
+                    .disabled(busy)
             }
             Toggle("Default vault", isOn: Binding(
                 get: { vault?.isDefault ?? false },
@@ -160,7 +172,7 @@ struct VaultSettingsView: View {
     private func rename() {
         let id = vaultId, newName = name
         guard let current = vault?.name else { return }
-        guard VaultName.isValid(newName), newName != current else {
+        guard !busy, VaultName.isValid(newName), newName != current else {
             name = current
             return
         }
@@ -272,14 +284,16 @@ struct RemoteStorageSheet: View {
         busy = true
         error = nil
         Task {
-            defer { busy = false }
             do {
                 let info = try await model.mutate(vault: id) { try $0.setRemote(vault: id, config: config) }
                 onSave(info)
                 await model.reloadVaults()
-                await model.syncNow(quiet: true)
+                busy = false
                 dismiss()
+                // The first sync can take a while: it runs after the sheet closes.
+                model.scheduleAutofillRefresh(syncRemote: true, vault: id)
             } catch {
+                busy = false
                 self.error = ErrorText.describe(error)
             }
         }

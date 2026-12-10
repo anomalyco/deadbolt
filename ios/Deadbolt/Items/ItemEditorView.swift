@@ -8,8 +8,10 @@ import SwiftUI
 struct ItemEditorView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
-    let vaultId: String
-    let editing: MobileItemDetail?
+    /// Fixed when the editor opens: a vault switch or a sync behind the
+    /// sheet never moves a new item or changes what an edit compares with.
+    @State private var vaultId: String
+    @State private var editing: MobileItemDetail?
     var opensGenerator = false
     var onSaved: (MobileItemDetail) -> Void
 
@@ -37,8 +39,8 @@ struct ItemEditorView: View {
         vaultId: String, editing: MobileItemDetail? = nil, kind: String = "login", opensGenerator: Bool = false,
         onSaved: @escaping (MobileItemDetail) -> Void = { _ in }
     ) {
-        self.vaultId = vaultId
-        self.editing = editing
+        _vaultId = State(initialValue: vaultId)
+        _editing = State(initialValue: editing)
         self.opensGenerator = opensGenerator
         self.onSaved = onSaved
         _kind = State(initialValue: editing?.kind ?? kind)
@@ -114,6 +116,8 @@ struct ItemEditorView: View {
             .disabled(busy)
         }
         .interactiveDismissDisabled(isDirty || busy)
+        // A pairing link waits for unsaved changes rather than closing them.
+        .trackedSheet(yieldsToLinks: !isDirty, busy: busy)
         .sheet(item: $generating) { target in
             GeneratorSheet(site: values["url"]) { generated in
                 values[target.id] = generated
@@ -142,6 +146,7 @@ struct ItemEditorView: View {
             Button(role: .cancel) {
                 if isDirty { confirmDiscard = true } else { dismiss() }
             }
+            .disabled(busy)
             .confirmationDialog("Discard changes?", isPresented: $confirmDiscard) {
                 Button("Discard changes", role: .destructive) { dismiss() }
                 Button("Keep editing", role: .cancel) {}
@@ -309,7 +314,9 @@ struct ItemEditorView: View {
 
     private func loadTags() async {
         let vault = vaultId
-        knownTags = (try? await model.run { try $0.listTags(vault: vault) })?.map(\.tag) ?? []
+        let tags = (try? await model.run { try $0.listTags(vault: vault) })?.map(\.tag) ?? []
+        guard !Task.isCancelled else { return }
+        knownTags = tags
     }
 
     // MARK: Generated password

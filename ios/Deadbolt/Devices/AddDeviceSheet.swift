@@ -11,12 +11,16 @@ struct AddDeviceSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     @ScaledMetric(relativeTo: .title2) private var ringSize: CGFloat = 248
     @State private var phase = Phase.starting
     @State private var handle: MobilePairingHandle?
     /// Bumped by every new code and by closing, so a stale wait never lands.
     @State private var generation = 0
     @State private var removingJoined = false
+    /// The app went to the background, which stops this iPhone's network
+    /// node: the code it showed no longer answers.
+    @State private var leftApp = false
 
     enum Phase: Equatable {
         case starting
@@ -77,6 +81,16 @@ struct AddDeviceSheet: View {
             start()
         }
         .onDisappear { end() }
+        .onChange(of: scenePhase) { _, now in
+            if now == .background {
+                leftApp = true
+            } else if now == .active, leftApp {
+                leftApp = false
+                // A failure while away was most likely that stop.
+                if case .joined = phase { return }
+                start()
+            }
+        }
     }
 
     private func codeView(_ code: String, left: Double, lifetime: Double) -> some View {

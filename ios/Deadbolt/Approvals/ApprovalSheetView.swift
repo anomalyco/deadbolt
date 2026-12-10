@@ -68,6 +68,15 @@ struct ApprovalSheetView: View {
         .onChange(of: model.approvals.map(\.reqId)) { _, pending in
             if !submitting, !pending.contains(current.reqId) { dismiss() }
         }
+        // Expiry closes the sheet even when the header (a lazy list row) is
+        // off screen, and waits for a decision in flight to finish.
+        .task(id: "\(current.expiresUnix)|\(submitting)") {
+            guard !submitting else { return }
+            let left = Double(current.expiresUnix) - Date().timeIntervalSince1970
+            if left > 0 { try? await Task.sleep(for: .seconds(left)) }
+            guard !Task.isCancelled, !submitting else { return }
+            dismiss()
+        }
     }
 
     // MARK: - Header
@@ -75,7 +84,7 @@ struct ApprovalSheetView: View {
     /// The verified headline under a ring that drains until the request
     /// expires; then the sheet closes (at once if it opened expired).
     private var header: some View {
-        ExpiryCountdown(expires: current.expiresUnix, onExpire: { dismiss() }) { left in
+        ExpiryCountdown(expires: current.expiresUnix, onExpire: { if !submitting { dismiss() } }) { left in
             let total = max(1, Double(current.expiresUnix) - Double(current.issuedUnix))
             VStack(spacing: 14) {
                 ZStack {

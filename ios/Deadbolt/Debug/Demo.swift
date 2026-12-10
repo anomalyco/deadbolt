@@ -12,9 +12,11 @@ import Foundation
 /// - `-demoTab items | devices | settings | search`: the tab to start on.
 /// - `-demoRoute <name>`: a screen for its owner to open once, e.g.
 ///   `item:GitHub`, `new-item`, `trash`, `add-device`, `join`,
-///   `vault-settings`, `security`, `approval`. Each screen documents its own.
+///   `vault-settings`, `security`, `approval`, `approval-two`. Each screen
+///   documents its own.
 enum Demo {
     static let passphrase = "correct horse battery staple"
+    private static let demoDefaults = "anomaly.deadbolt.demo"
 
     static var mode: String? { UserDefaults.standard.string(forKey: "demo") }
     static var route: String? { UserDefaults.standard.string(forKey: "demoRoute") }
@@ -46,7 +48,11 @@ enum Demo {
         guard let mode else { return nil }
         let dir = FileManager.default.temporaryDirectory.appending(path: "deadbolt-demo-\(UUID().uuidString)")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let model = AppModel(dataDir: dir)
+        // Its own preferences, emptied each launch: the demo's Face ID and
+        // auto-lock choices never reach the real ones.
+        UserDefaults.standard.removePersistentDomain(forName: demoDefaults)
+        let preferences = SecurityPreferences(defaults: UserDefaults(suiteName: demoDefaults)!)
+        let model = AppModel(dataDir: dir, preferences: preferences, publishesAutoFill: false)
         guard mode != "welcome" else { return model }
         Task { await seed(model, mode: mode) }
         return model
@@ -73,8 +79,19 @@ enum Demo {
         } catch {
             model.report(error)
         }
+        // Vault settings as after a recovery kit was lost unconfirmed.
+        if route == "vault-settings:kit-unsaved", let id = model.selectedVault?.id {
+            model.preferences.unsavedRecoveryKits.insert(id)
+        }
         if mode == "locked" { model.lock(animated: false) }
         if route == "approval" { model.demoSetApprovals([approval(vault: model.selectedVault)]) }
+        if route == "approval-two" {
+            // Newest first, as polling sorts them.
+            model.demoSetApprovals([
+                approval(vault: model.selectedVault),
+                approval(vault: model.vaults.first { $0.name == "work" }, id: 3, device: "build-server", age: 40),
+            ])
+        }
     }
 
     private struct Item {
@@ -114,15 +131,17 @@ enum Demo {
         ]),
     ]
 
-    private static func approval(vault: MobileVaultInfo?) -> MobilePendingApproval {
-        let now = UInt64(Date().timeIntervalSince1970)
+    private static func approval(
+        vault: MobileVaultInfo?, id: Int = 1, device: String = "Ryan's MacBook Pro", age: UInt64 = 0
+    ) -> MobilePendingApproval {
+        let now = UInt64(Date().timeIntervalSince1970) - age
         let candidate = MobileApprovalCandidate(
             vaultId: vault?.id ?? "", vaultName: vault?.name ?? "personal", itemId: "demo",
             field: "password", title: "Cloudflare", query: "cloudflare"
         )
         return MobilePendingApproval(
-            reqId: "00000000000000000000000000000001", vaultId: vault?.id ?? "", vaultName: vault?.name ?? "personal",
-            originDeviceId: String(repeating: "ab", count: 32), originDeviceName: "Ryan's MacBook Pro",
+            reqId: String(format: "%032ld", id), vaultId: vault?.id ?? "", vaultName: vault?.name ?? "personal",
+            originDeviceId: String(repeating: "ab", count: 32), originDeviceName: device,
             caller: "opencode", destination: "api.cloudflare.com", carried: "Authorization header",
             command: "wrangler deploy", purpose: "Deploy the site worker", isFuzzy: false,
             candidates: [], exactItems: [candidate], issuedUnix: now, expiresUnix: now + 240

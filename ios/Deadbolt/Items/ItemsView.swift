@@ -89,7 +89,6 @@ struct ItemsView: View {
                 ItemEditorView(vaultId: vault.id, opensGenerator: opensGenerator) { saved in
                     selection = .item(id: saved.id, vault: saved.vaultId)
                 }
-                .trackedSheet()
                 .environment(model)
             }
         }
@@ -98,6 +97,8 @@ struct ItemsView: View {
             kind = nil
             tag = nil
             selection = nil
+            // Never the last vault's rows under this one's name.
+            listing = nil
         }
         #if DEBUG
         .onAppear { if Demo.takes("vault"), let name = Demo.routeArgument { model.selectedVaultId = model.vaults.first { $0.name == name }?.id } }

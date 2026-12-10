@@ -50,6 +50,7 @@ struct RecentlyDeletedView: View {
             let deleted = try await model.run {
                 try $0.listItems(vault: vault, query: [], kind: nil, tags: [], favoritesOnly: false, deleted: true)
             }
+            guard !Task.isCancelled else { return }
             items = deleted.sorted { ($0.deletedAt ?? 0) > ($1.deletedAt ?? 0) }
         } catch {
             if !Task.isCancelled { model.report(error) }

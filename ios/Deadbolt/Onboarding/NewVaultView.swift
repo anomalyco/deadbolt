@@ -23,7 +23,11 @@ struct NewVaultView: View {
         .toolbar(.hidden, for: .tabBar)
         .navigationBarBackButtonHidden(created != nil || busy)
         .interactiveDismissDisabled(created != nil || busy)
-        .onAppear { if name.isEmpty, created == nil { name = Self.suggestedName(taken: model.vaults.map(\.name)) } }
+        .onAppear {
+            // A kit still waiting to be confirmed comes back, rather than a new vault.
+            if created == nil, let waiting = model.unconfirmedKit { created = waiting }
+            if name.isEmpty, created == nil { name = Self.suggestedName(taken: model.vaults.map(\.name)) }
+        }
     }
 
     /// "personal" for the first vault; the next free common name after that.
@@ -104,7 +108,9 @@ struct NewVaultView: View {
         Task {
             defer { busy = false }
             do {
-                created = try await model.run { try $0.createVault(name: vaultName) }
+                let made = try await model.run { try $0.createVault(name: vaultName) }
+                model.recoveryKitShown(made)
+                created = made
             } catch MobileError.Locked {
             } catch {
                 self.error = Sentence.of(error)
@@ -114,6 +120,7 @@ struct NewVaultView: View {
 
     private func finish(_ created: MobileVaultCreated) {
         busy = true
+        model.recoveryKitStored(vault: created.vault.id)
         Task {
             await model.vaultAdded(created.vault)
             busy = false

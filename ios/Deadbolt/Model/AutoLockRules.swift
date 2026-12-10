@@ -86,10 +86,11 @@ enum FaceIDOffer {
     }
 }
 
-/// The two non-secret security choices, kept in `UserDefaults`.
+/// The non-secret security choices and state, kept in `UserDefaults`.
 struct SecurityPreferences: @unchecked Sendable {
     static let autoLockKey = "deadbolt.autoLockSeconds"
     static let faceIDOptedOutKey = "deadbolt.faceIdOptedOut"
+    static let unsavedRecoveryKitsKey = "deadbolt.unsavedRecoveryKits"
     static let standard = SecurityPreferences(defaults: .standard)
 
     let defaults: UserDefaults
@@ -102,5 +103,18 @@ struct SecurityPreferences: @unchecked Sendable {
     var faceIDOptedOut: Bool {
         get { defaults.bool(forKey: Self.faceIDOptedOutKey) }
         nonmutating set { defaults.set(newValue, forKey: Self.faceIDOptedOutKey) }
+    }
+
+    /// Vaults created here whose recovery kit was never confirmed stored:
+    /// vault ids only, never a word of the kit.
+    var unsavedRecoveryKits: Set<String> {
+        get { Set(defaults.stringArray(forKey: Self.unsavedRecoveryKitsKey) ?? []) }
+        nonmutating set {
+            if newValue.isEmpty {
+                defaults.removeObject(forKey: Self.unsavedRecoveryKitsKey)
+            } else {
+                defaults.set(newValue.sorted(), forKey: Self.unsavedRecoveryKitsKey)
+            }
+        }
     }
 }
