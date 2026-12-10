@@ -31,7 +31,9 @@ impl Device {
     }
 
     fn cmd(&self, args: &[&str]) -> Command {
-        self.cmd_of(BIN.as_ref(), args)
+        let mut cmd = self.cmd_of(BIN.as_ref(), args);
+        cmd.env("DEADBOLT_UI_BIN", self.path("no-ui"));
+        cmd
     }
 
     /// `cmd` with another copy of deadbolt.

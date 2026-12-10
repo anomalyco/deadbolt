@@ -62,6 +62,7 @@ pub async fn run(paths: &Paths, args: BrowserFillArgs, vault: Option<String>) ->
             match_query: args.match_query,
             purpose: args.purpose,
             wait: args.wait,
+            no_ui: crate::app::no_ui(),
         },
     )
     .await?

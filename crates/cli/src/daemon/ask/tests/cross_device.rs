@@ -25,6 +25,7 @@ pub(super) fn fuzzy_ask(query: &str, destination: &str, host: &str) -> Command {
             command: "curl https://api.openai.com/v1/models".into(),
         },
         purpose: "list models".into(),
+        no_ui: false,
     }
 }
 
@@ -788,6 +789,7 @@ async fn duplicate_titles_and_long_truncation_collisions_keep_distinct_prompt_it
                     command: "python deploy.py".into(),
                 },
                 purpose: String::new(),
+                no_ui: false,
             },
         )
         .await

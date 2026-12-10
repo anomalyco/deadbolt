@@ -398,3 +398,213 @@ fn browser_fill_multi_login_picker_chooses_second_login_with_zero_caller_leak() 
     assert_eq!(denied_json["reason"], "denied");
     host.close();
 }
+
+#[test]
+fn locked_browser_fill_and_fuzzy_ask_prompt_unlock_then_proceed_and_enforce_no_ui_and_cooldown() {
+    let a = Device::new();
+    a.run(&["init", "--device-name", "alpha"]);
+    new(
+        &a,
+        &[
+            "login",
+            "--name",
+            "Acme Vault Login",
+            "username=alex@acme.test",
+            "url=https://acme.test/login",
+            "password=top-secret-pw",
+        ],
+    );
+    a.run(&[
+        "new",
+        "api",
+        "--name",
+        "OpenAI Prod",
+        "credential=sk-locked-fuzzy-token",
+    ]);
+
+    let profile = "6f".repeat(32);
+    let mut host = Host::start_profiled(&a);
+    assert_eq!(
+        host.ask(serde_json::json!({"type": "hello", "profile": profile}))["enroll"],
+        true
+    );
+    let (mut enroll_child, mut enroll_lines) = start_approver(&a, false, 0);
+    assert_eq!(
+        host.ask(serde_json::json!({"type": "unlock-prompt"}))["type"],
+        "unlock-prompt"
+    );
+    drop(enroll_lines.next().unwrap().unwrap());
+    assert!(wait(&mut enroll_child, Duration::from_secs(30)).success());
+    assert_eq!(
+        host.ask(serde_json::json!({"type": "hello", "profile": profile}))["status"],
+        "ready"
+    );
+
+    a.run(&["lock"]);
+
+    // 1. With an app watcher attached, `DEADBOLT_NO_UI=1` still fails fast with `locked` (exit 3)
+    //    for both `browser-fill` and `deadbolt ask --match` without prompting the watcher.
+    let (mut approve_child, mut approve_lines) = start_approver(&a, false, 0);
+    let no_ui_fill = a.output(
+        a.cmd(&[
+            "browser-fill",
+            "--origin",
+            "https://acme.test",
+            "--purpose",
+            "headless opt-out",
+            "--json",
+        ])
+        .env("DEADBOLT_NO_UI", "1"),
+    );
+    assert_eq!(no_ui_fill.status.code(), Some(3), "{no_ui_fill:?}");
+    let no_ui_json: serde_json::Value = serde_json::from_slice(&no_ui_fill.stdout).unwrap();
+    assert_eq!(no_ui_json["reason"], "locked");
+
+    let no_ui_ask = a.output(
+        a.cmd(&[
+            "ask",
+            "--service",
+            "openai",
+            "--match",
+            "OpenAI",
+            "--for",
+            "headless ask",
+            "--",
+            "true",
+        ])
+        .env("DEADBOLT_NO_UI", "1"),
+    );
+    assert_eq!(no_ui_ask.status.code(), Some(3), "{no_ui_ask:?}");
+
+    // 2. Normal `browser-fill` while locked sends `Unlock to sign in to acme.test` (leaking zero
+    //    vault metadata), waits for `deadbolt unlock`, automatically preflights the browser tab,
+    //    updates the card to `Sign in to acme.test`, and fills the login.
+    let fill_child = a
+        .cmd(&[
+            "browser-fill",
+            "--origin",
+            "https://acme.test",
+            "--purpose",
+            "sign in after unlock",
+            "--json",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let locked_card_raw = approve_lines.next().unwrap().unwrap();
+    for secret_meta in ["Acme Vault Login", "alex@acme.test", "top-secret-pw"] {
+        assert!(
+            !locked_card_raw.contains(secret_meta),
+            "locked prompt leaked {secret_meta}: {locked_card_raw}"
+        );
+    }
+    let locked_card: serde_json::Value = serde_json::from_str(&locked_card_raw).unwrap();
+    assert_eq!(
+        locked_card["confirm"]["title"],
+        "Unlock to sign in to acme.test"
+    );
+
+    a.run(&["unlock"]);
+
+    let preflight = host.login_push(|msg| msg["login"]["step"] == "preflight");
+    let req_id = preflight["login"]["request"].as_str().unwrap().to_string();
+    let conn = preflight["login"]["conn"].as_u64().unwrap();
+    host.ask(serde_json::json!({
+        "type": "login-report",
+        "request": req_id,
+        "report": {
+            "kind": "candidates",
+            "conn": conn,
+            "candidates": [{ "tab": 5, "document": "doc-unlock-5", "state": "ready" }],
+        }
+    }));
+
+    let unlocked_card: serde_json::Value =
+        serde_json::from_str(&approve_lines.next().unwrap().unwrap()).unwrap();
+    assert!(wait(&mut approve_child, Duration::from_secs(30)).success());
+    assert_eq!(unlocked_card["id"], locked_card["id"]);
+    assert_eq!(unlocked_card["confirm"]["title"], "Sign in to acme.test");
+
+    let go = host.login_push(|msg| msg["login"]["step"] == "go");
+    assert_eq!(go["login"]["request"], req_id);
+    host.ask(serde_json::json!({
+        "type": "login-report",
+        "request": req_id,
+        "report": { "kind": "status", "state": "signed_in" }
+    }));
+    let fill_out = fill_child.wait_with_output().unwrap();
+    assert!(fill_out.status.success(), "{fill_out:?}");
+    let fill_json: serde_json::Value = serde_json::from_slice(&fill_out.stdout).unwrap();
+    assert_eq!(fill_json["state"], "signed_in");
+
+    // 3. Fuzzy `deadbolt ask --match` while locked also prompts unlock, then ranks candidates
+    //    after unlock and runs the brokered command.
+    a.run(&["lock"]);
+    let (mut fuzzy_approver, mut fuzzy_lines) = start_approver(&a, false, 0);
+    let ask_child = a
+        .cmd(&[
+            "ask",
+            "--service",
+            "openai",
+            "--match",
+            "OpenAI",
+            "--for",
+            "fuzzy after unlock",
+            "--",
+            "sh",
+            "-c",
+            "test -n \"$OPENAI_API_KEY\" && test \"$OPENAI_API_KEY\" != \"sk-locked-fuzzy-token\"",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let fuzzy_locked_raw = fuzzy_lines.next().unwrap().unwrap();
+    assert!(!fuzzy_locked_raw.contains("OpenAI Prod"));
+    a.run(&["unlock"]);
+    let fuzzy_unlocked: serde_json::Value =
+        serde_json::from_str(&fuzzy_lines.next().unwrap().unwrap()).unwrap();
+    assert_eq!(fuzzy_unlocked["candidates"][0]["title"], "OpenAI Prod");
+    assert!(wait(&mut fuzzy_approver, Duration::from_secs(30)).success());
+    let ask_out = ask_child.wait_with_output().unwrap();
+    assert!(ask_out.status.success(), "{ask_out:?}");
+
+    // 4. Denying `browser-fill` while locked exits with code 4 (`reason: "denied"`) and blocks
+    //    immediate retries under the 60s denial cooldown.
+    a.run(&["lock"]);
+    let (mut deny_child, mut deny_lines) = start_approver(&a, true, 0);
+    let denied_spawn = a
+        .cmd(&[
+            "browser-fill",
+            "--origin",
+            "https://acme.test",
+            "--purpose",
+            "denied while locked",
+            "--json",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(deny_lines.next().unwrap().unwrap());
+    assert!(wait(&mut deny_child, Duration::from_secs(30)).success());
+    let denied_out = denied_spawn.wait_with_output().unwrap();
+    assert_eq!(denied_out.status.code(), Some(4), "{denied_out:?}");
+    let denied_json: serde_json::Value = serde_json::from_slice(&denied_out.stdout).unwrap();
+    assert_eq!(denied_json["reason"], "denied");
+
+    let cooled_out = a.output(&mut a.cmd(&[
+        "browser-fill",
+        "--origin",
+        "https://acme.test",
+        "--purpose",
+        "retry in cooldown",
+        "--json",
+    ]));
+    assert_eq!(cooled_out.status.code(), Some(4), "{cooled_out:?}");
+    let cooled_json: serde_json::Value = serde_json::from_slice(&cooled_out.stdout).unwrap();
+    assert_eq!(cooled_json["reason"], "denied");
+    host.close();
+}

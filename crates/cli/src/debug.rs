@@ -44,6 +44,9 @@ pub(crate) async fn approve(paths: &Paths, deny: bool, count: usize, choose: usi
         };
         println!("{}", serde_json::to_string(&prompt)?);
         std::io::stdout().flush()?;
+        if !deny && prompt.locked {
+            continue;
+        }
         let decision = if deny {
             AskDecision::Deny
         } else {

@@ -414,6 +414,7 @@ impl Daemon {
         match_query: Option<&str>,
         purpose: &str,
         wait: bool,
+        no_ui: bool,
     ) -> Result<Reply> {
         if purpose.trim().is_empty() {
             return Err(fail(ErrorCode::Failed, "--purpose cannot be empty"));
@@ -433,23 +434,68 @@ impl Daemon {
         let origin = page_origin(origin)?;
         let request = new_id()?;
         let scope = format!("browser-fill\0{origin}");
+        let who = super::super::ask::caller_display(caller);
+        let raw_host = url::Url::parse(&origin)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_owned))
+            .unwrap_or_else(|| origin.clone());
+        let clean_host = clean_display_host(&raw_host);
+        let host = tail_host(clean_host, 48);
+
+        // Respect the 60-second denial cooldown before prompting unlock or probing tabs.
+        if self.ensure_confirm_not_cooling(&scope).is_err() {
+            return Ok(refused(&request, FillReason::Denied));
+        }
+
+        let read_logins = || {
+            self.with(|s| {
+                let vid = match vault.map(str::trim).filter(|v| !v.is_empty()) {
+                    Some(v) => match s.resolve(Some(v)) {
+                        Ok(id) => Some(id),
+                        Err(_) => return Ok((s.epoch, None, Vec::new())),
+                    },
+                    None => None,
+                };
+                let (_, logins) = deadbolt_engine::autofill::list(s, &origin)?;
+                Ok((s.epoch, vid, logins))
+            })
+        };
+
+        let mut unlocked_rx = self.ask.subscribe_unlocked();
+        let seen_unlock = *unlocked_rx.borrow_and_update();
 
         // The saved login: one for the site (within `vault`, when named), or
-        // the one `item` / `match_query` narrows to.
-        let (session_epoch, vault_id, logins) = match self.with(|s| {
-            let vid = match vault.map(str::trim).filter(|v| !v.is_empty()) {
-                Some(v) => match s.resolve(Some(v)) {
-                    Ok(id) => Some(id),
-                    Err(_) => return Ok((s.epoch, None, Vec::new())),
-                },
-                None => None,
-            };
-            let (_, logins) = deadbolt_engine::autofill::list(s, &origin)?;
-            Ok((s.epoch, vid, logins))
-        }) {
-            Ok(found) => found,
+        // the one `item` / `match_query` narrows to. When locked and a local
+        // desktop UI can prompt, ask the person to unlock first and carry on.
+        let (mut confirm_slot, (session_epoch, vault_id, logins)) = match read_logins() {
+            Ok(found) => (None, found),
             Err(error) if crate::client::code(&error) == Some(ErrorCode::Locked) => {
-                return Ok(refused(&request, FillReason::Locked));
+                if !self.can_prompt_unlock(no_ui) {
+                    return Ok(refused(&request, FillReason::Locked));
+                }
+                let slot = match self
+                    .wait_for_unlock_on_card(
+                        conv,
+                        &scope,
+                        &who,
+                        &host,
+                        &origin,
+                        purpose,
+                        &mut unlocked_rx,
+                        seen_unlock,
+                    )
+                    .await?
+                {
+                    Ok(slot) => slot,
+                    Err(reason) => return Ok(refused(&request, reason)),
+                };
+                match read_logins() {
+                    Ok(found) => (Some(slot), found),
+                    Err(e) if crate::client::code(&e) == Some(ErrorCode::Locked) => {
+                        return Ok(refused(&request, FillReason::Locked));
+                    }
+                    Err(e) => return Err(e),
+                }
             }
             Err(error) => return Err(error),
         };
@@ -482,11 +528,6 @@ impl Daemon {
             finish(reason)
         };
 
-        // Respect the 60-second denial cooldown before waking or probing tabs.
-        if self.ensure_confirm_not_cooling(&scope).is_err() {
-            return finish(FillReason::Denied);
-        }
-
         let vault_hex = vault_id.map(|v| v.to_string());
         let fits: Vec<_> = logins
             .iter()
@@ -503,7 +544,27 @@ impl Daemon {
         }
 
         // Which browser shows the sign-in, before anyone is asked.
-        if !self.watchers.wait_for_browser(WAKE).await {
+        let browser_awake = tokio::select! {
+            awake = self.watchers.wait_for_browser(WAKE) => awake,
+            () = async {
+                match confirm_slot.as_mut() {
+                    Some(slot) => slot.aborted().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                if let Some(reason) = confirm_slot.as_mut().and_then(|s| s.preflight_aborted(self)) {
+                    return finish(reason);
+                }
+                false
+            }
+        };
+        if let Some(reason) = confirm_slot
+            .as_mut()
+            .and_then(|s| s.preflight_aborted(self))
+        {
+            return finish(reason);
+        }
+        if !browser_awake {
             if !same_session() {
                 return finish_session_lost();
             }
@@ -527,6 +588,12 @@ impl Daemon {
             let answered = entry.answered.notified();
             tokio::pin!(answered);
             answered.as_mut().enable();
+            if let Some(reason) = confirm_slot
+                .as_mut()
+                .and_then(|s| s.preflight_aborted(self))
+            {
+                return finish(reason);
+            }
             if !same_session() {
                 return finish_session_lost();
             }
@@ -539,9 +606,21 @@ impl Daemon {
             }
             tokio::select! {
                 () = &mut answered => {}
+                () = async {
+                    match confirm_slot.as_mut() {
+                        Some(slot) => slot.aborted().await,
+                        None => std::future::pending().await,
+                    }
+                } => {}
                 () = tokio::time::sleep_until(deadline) => break,
                 () = conv.closed() => return finish(FillReason::Expired),
             }
+        }
+        if let Some(reason) = confirm_slot
+            .as_mut()
+            .and_then(|s| s.preflight_aborted(self))
+        {
+            return finish(reason);
         }
         if !same_session() {
             return finish_session_lost();
@@ -560,13 +639,6 @@ impl Daemon {
         // The person's say: Deadbolt's card (naming the site and the login, or
         // letting them pick when several saved logins match), then Touch ID
         // when configured. Never leased, never auto-approved.
-        let who = super::super::ask::caller_display(caller);
-        let raw_host = url::Url::parse(&origin)
-            .ok()
-            .and_then(|u| u.host_str().map(str::to_owned))
-            .unwrap_or_else(|| origin.clone());
-        let clean_host = clean_display_host(&raw_host);
-        let host = tail_host(clean_host, 48);
         let title = format!("Sign in to {host}");
         let (single_login, service_card, login_username, saved_host, candidates) =
             match fits.as_slice() {
@@ -594,8 +666,9 @@ impl Daemon {
                 ),
             };
         let approved = self
-            .confirm_on_card(
+            .confirm_on_card_in_slot(
                 conv,
+                confirm_slot,
                 Confirm {
                     scope: &scope,
                     caller: &who,

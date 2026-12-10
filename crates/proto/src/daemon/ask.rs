@@ -45,6 +45,10 @@ pub struct AskPrompt {
     /// then requires interactive Touch ID / user verification.
     #[serde(default)]
     pub remote: bool,
+    /// True while this prompt is a locked-start placeholder awaiting vault
+    /// unlock and post-unlock resolution before `Allow` may be decided.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
     /// Ranked candidate items for fuzzy prompts (displayed strictly in approval UI).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub candidates: Vec<AskCandidate>,
