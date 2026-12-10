@@ -13,14 +13,14 @@
 
 uniffi::setup_scaffolding!();
 
-#[cfg(feature = "client")]
+#[cfg(all(unix, feature = "client"))]
 mod autofill;
-#[cfg(feature = "client")]
+#[cfg(all(unix, feature = "client"))]
 mod call;
 
-#[cfg(feature = "client")]
+#[cfg(all(unix, feature = "client"))]
 pub use autofill::*;
-#[cfg(feature = "client")]
+#[cfg(all(unix, feature = "client"))]
 pub use call::{CallHandle, CallOutcome, autofill_call};
 
 #[cfg(test)]

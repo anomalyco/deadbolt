@@ -342,10 +342,16 @@ fn io_error(name: &str) -> impl FnOnce(io::Error) -> Error + '_ {
 
 /// Options for opening a file that may be created: `0600` on Unix.
 fn new_file() -> OpenOptions {
-    let mut options = OpenOptions::new();
     #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options
+    {
+        let mut options = OpenOptions::new();
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        options
+    }
+    #[cfg(not(unix))]
+    {
+        OpenOptions::new()
+    }
 }
 
 /// Creates a file that must not exist yet, and never follows a link.

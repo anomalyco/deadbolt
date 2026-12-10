@@ -31,6 +31,14 @@ const UI_BIN: &str = "DEADBOLT_UI_BIN";
 const BUNDLE_ID: &str = "anomaly.deadbolt";
 /// Keeps bare `deadbolt` from ever opening a window (scripts, agents).
 const NO_UI: &str = "DEADBOLT_NO_UI";
+/// Vault passphrase env var: always scrubbed before spawning `deadbolt-ui`.
+const PASSPHRASE_ENV: &str = "DEADBOLT_PASSPHRASE";
+
+fn ui_command(program: &Path) -> Command {
+    let mut cmd = Command::new(program);
+    cmd.env_remove(PASSPHRASE_ENV);
+    cmd
+}
 /// The longest `app-activate` may take: the daemon holds it while an app
 /// another launch is starting gets to its window (`watchers::STARTING`).
 const ACTIVATE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -176,7 +184,7 @@ pub fn run_ui(args: &[OsString]) -> ExitCode {
         eprintln!("error: {NOT_INSTALLED}");
         return ExitCode::FAILURE;
     };
-    let error = Command::new(&program).args(args).exec();
+    let error = ui_command(&program).args(args).exec();
     eprintln!("error: couldn't run {}: {error}", program.display());
     ExitCode::FAILURE
 }
@@ -288,7 +296,7 @@ pub async fn open(paths: &Paths) -> Result<()> {
 /// the launcher's activation token for its first window (Rune takes it from
 /// the environment), and finds the `deadbolt` beside it for its daemon.
 fn start(program: &Path) -> Result<()> {
-    Command::new(program)
+    ui_command(program)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -301,7 +309,7 @@ fn start(program: &Path) -> Result<()> {
 /// Spawns `program` detached with `args`, reaping its exit status on a
 /// background thread so the long-lived daemon never leaves zombies.
 fn spawn_reaped(program: &Path, args: &[&str]) -> bool {
-    let Ok(mut child) = Command::new(program)
+    let Ok(mut child) = ui_command(program)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -438,6 +446,7 @@ fn applications_link(
 /// Runs `open`, which returns once Launch Services has the app started.
 fn launch_services(command: &mut Command) -> Result<()> {
     let status = command
+        .env_remove(PASSPHRASE_ENV)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -682,5 +691,16 @@ mod tests {
                 "{bundle}"
             );
         }
+    }
+
+    #[test]
+    fn ui_command_scrubs_deadbolt_passphrase() {
+        let cmd = ui_command(Path::new("/usr/local/bin/deadbolt-ui"));
+        let envs: Vec<_> = cmd.get_envs().collect();
+        assert!(
+            envs.iter()
+                .any(|(k, v)| *k == OsStr::new(PASSPHRASE_ENV) && v.is_none()),
+            "deadbolt-ui spawner must scrub {PASSPHRASE_ENV}: {envs:?}"
+        );
     }
 }

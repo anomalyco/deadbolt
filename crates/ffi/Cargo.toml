@@ -21,13 +21,15 @@ default = ["client"]
 client = ["dep:deadbolt-client", "dep:deadbolt-proto", "dep:rustix", "dep:serde_json", "dep:zeroize"]
 
 [dependencies]
+# Exactly the version `bindgen/` generates the Swift bindings with.
+uniffi = { version = "=0.32.2", default-features = false }
+
+[target.'cfg(unix)'.dependencies]
 deadbolt-client = { path = "../client", default-features = false, optional = true }
 deadbolt-proto = { path = "../proto", optional = true }
 rustix = { workspace = true, features = ["event", "net", "std"], optional = true }
 serde_json = { workspace = true, optional = true }
-# Exactly the version `bindgen/` generates the Swift bindings with.
-uniffi = { version = "=0.32.2", default-features = false }
 zeroize = { workspace = true, optional = true }
 
-[dev-dependencies]
+[target.'cfg(unix)'.dev-dependencies]
 tempfile = { workspace = true }

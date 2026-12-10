@@ -461,7 +461,9 @@ fn find_pack<B: Blocks>(blocks: &B, pack_id: &[u8; 32]) -> Result<PackReader<B::
             Ok(reader) => reader,
             // Deleted by a compaction since the listing, or cut short: not it.
             Err(
-                deadbolt_pack::Error::NotFound { .. } | deadbolt_pack::Error::CorruptPack { .. },
+                deadbolt_pack::Error::NotFound { .. }
+                | deadbolt_pack::Error::CorruptPack { .. }
+                | deadbolt_pack::Error::OutOfRange { .. },
             ) => {
                 continue;
             }

@@ -650,15 +650,21 @@ pub async fn start(paths: &Paths, launch: &Launch) -> Result<DaemonId, Error> {
 /// `paths.log`: one file this user can read (`0600`, in a `0700`
 /// directory), rotated at 8 MiB so a daemon that has run for months leaves a
 /// log a person can tail.
-fn spawn(paths: &Paths, launch: &Launch) -> Result<(), Error> {
-    let log = log::open_rotating_log(&paths.log, log::MAX_BYTES)
-        .map_err(|e| Error::OpenLog(paths.log.clone(), e))?;
-    Process::new(&launch.program)
-        .arg("daemon")
+fn daemon_command(launch: &Launch, log: fs::File) -> Result<Process, Error> {
+    let mut cmd = Process::new(&launch.program);
+    cmd.arg("daemon")
+        .env_remove("DEADBOLT_PASSPHRASE")
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log)
-        .process_group(0)
+        .process_group(0);
+    Ok(cmd)
+}
+
+fn spawn(paths: &Paths, launch: &Launch) -> Result<(), Error> {
+    let log = log::open_rotating_log(&paths.log, log::MAX_BYTES)
+        .map_err(|e| Error::OpenLog(paths.log.clone(), e))?;
+    daemon_command(launch, log)?
         .spawn()
         .map_err(|e| Error::Spawn(launch.program.clone(), e))?;
     Ok(())
@@ -1318,5 +1324,21 @@ mod tests {
             assert_eq!(error.code(), Some(ErrorCode::Failed));
             assert!(error.to_string().contains("stopped"));
         });
+    }
+
+    #[test]
+    fn daemon_command_scrubs_deadbolt_passphrase() {
+        let dir = tempfile::tempdir().unwrap();
+        let log_file = fs::File::create(dir.path().join("daemon.log")).unwrap();
+        let launch = Launch {
+            program: PathBuf::from("/usr/local/bin/deadbolt"),
+        };
+        let cmd = daemon_command(&launch, log_file).unwrap();
+        let envs: Vec<_> = cmd.get_envs().collect();
+        assert!(
+            envs.iter()
+                .any(|(k, v)| *k == std::ffi::OsStr::new("DEADBOLT_PASSPHRASE") && v.is_none()),
+            "daemon spawner must scrub DEADBOLT_PASSPHRASE: {envs:?}"
+        );
     }
 }
