@@ -5,16 +5,29 @@
 //!   `F_FULLFSYNC` on Apple platforms, where `fsync` alone can stay in the
 //!   drive's cache), then sync the directory on Unix so the new name is
 //!   durable too.
-//! - On Unix every file is opened with `O_NOFOLLOW` and no directory below
-//!   the root may be a symbolic link: a link where a vault's name belongs is
-//!   someone else's file, never read or written through.
-//! - On Windows, Rust opens files with `FILE_SHARE_READ | FILE_SHARE_WRITE |
-//!   FILE_SHARE_DELETE`, so a reader's open handle never blocks the writer
-//!   deleting an old generation, and names are never reused (W6).
+//! - Every file is opened without following symbolic links or Windows reparse
+//!   points (`O_NOFOLLOW` on Unix; `FILE_FLAG_OPEN_REPARSE_POINT` plus handle
+//!   verification on Windows), and neither the vault root nor any directory
+//!   below it (`blob/`, `outbox/`) may be a symbolic link or NTFS reparse
+//!   point (directory junction, symlink, mount point, AppExecLink): a link
+//!   where a vault's name belongs is someone else's file, never read, listed,
+//!   deleted, or written through.
+//! - On Windows, handles open with `FILE_SHARE_READ | FILE_SHARE_WRITE |
+//!   FILE_SHARE_DELETE` and deletes use NTFS POSIX delete semantics
+//!   (`deadbolt_os::fs::delete_posix`), so unlinking an open pack or WAL
+//!   removes its directory entry immediately while existing [`FsReader`]
+//!   handles continue reading cleanly without `DELETE_PENDING` ghost entries
+//!   (W6). On a microsecond `ERROR_ACCESS_DENIED` race during a closing POSIX
+//!   delete, `open_read` yields once and retries once so it resolves to
+//!   `NotFound` without ever masking real ACL denials.
 //! - `LOCK` holds an advisory exclusive lock for the single writer only. Its
 //!   bytes are never written; readers never touch it.
-//! - On Unix every file this creates is `0600` and every directory `0700`:
-//!   a vault's frames and sealed state are for this user alone.
+//! - On Unix every file this creates is `0600` and every directory `0700`. On
+//!   Windows every directory and file created receives a creation-time
+//!   protected NTFS DACL (`SE_DACL_PROTECTED`, current user, `LocalSystem`,
+//!   and `Administrators` only) and `FILE_ATTRIBUTE_NOT_CONTENT_INDEXED`,
+//!   failing closed on volumes without persistent ACLs: a vault's frames and
+//!   sealed state are for this user alone.
 
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
@@ -24,6 +37,12 @@ use std::sync::{Mutex, PoisonError};
 use super::{BlockReader, Blocks, check_name, out_of_range, split_prefix};
 use crate::error::{Error, Result};
 use crate::names::LOCK;
+
+/// Win32 `ERROR_ACCESS_DENIED`: returned briefly by NTFS when a racing reader
+/// opens a file during the microsecond `STATUS_DELETE_PENDING` window inside
+/// `delete_posix`, as well as for real ACL denials.
+#[cfg(windows)]
+const ERROR_ACCESS_DENIED: i32 = 5;
 
 pub struct FsBlocks {
     root: PathBuf,
@@ -36,7 +55,9 @@ impl FsBlocks {
     /// The vault directory at `root`, created if missing.
     pub fn open(root: impl Into<PathBuf>) -> Result<Self> {
         let root = root.into();
-        create_dirs(&root).map_err(io_error(&root.to_string_lossy()))?;
+        let root_name = root.to_string_lossy();
+        refuse_symlink(&root, &root_name)?;
+        create_dirs(&root).map_err(io_error(&root_name))?;
         Ok(Self {
             root,
             #[cfg(test)]
@@ -74,12 +95,13 @@ impl FsBlocks {
 
     fn path(&self, name: &str) -> Result<PathBuf> {
         check_name(name)?;
+        refuse_symlink(&self.root, name)?;
         let mut path = self.root.clone();
         path.extend(name.split('/'));
-        // `O_NOFOLLOW` covers only the last component, so a linked `blob/`
-        // or `outbox/` would still send a read, append or delete wherever it
-        // points. Every operation (not just the ones that create) refuses one.
-        #[cfg(unix)]
+        // No-follow opens cover only the last component, so a linked or
+        // junctioned `blob/` or `outbox/` would still send a read, append, or
+        // delete wherever it points. Every operation refuses one on both Unix
+        // and Windows.
         if let Some(dir) = path.parent()
             && dir != self.root
         {
@@ -89,14 +111,14 @@ impl FsBlocks {
     }
 
     /// The directory a new file goes in, created (and made durable) if needed.
-    /// A directory below the root that is a symbolic link is refused: writing
-    /// through it would put a vault's bytes wherever it points.
+    /// A directory below the root that is a symbolic link or Windows reparse
+    /// point is refused: writing through it would put a vault's bytes wherever
+    /// it points.
     fn parent_of(&self, path: &Path, name: &str) -> Result<PathBuf> {
         let dir = path
             .parent()
             .map_or_else(|| self.root.clone(), Path::to_path_buf);
         if dir != self.root {
-            #[cfg(unix)]
             refuse_symlink(&dir, name)?;
             if !dir.is_dir() {
                 create_dirs(&dir).map_err(io_error(name))?;
@@ -107,17 +129,35 @@ impl FsBlocks {
     }
 }
 
-/// Refuses a directory below the root that is a symbolic link: a vault's
-/// bytes belong inside the vault, never wherever a link points.
-#[cfg(unix)]
-fn refuse_symlink(dir: &Path, name: &str) -> Result<()> {
-    if fs::symlink_metadata(dir).is_ok_and(|meta| meta.file_type().is_symlink()) {
-        return Err(Error::Io {
-            name: name.to_owned(),
-            source: io::Error::other("refusing a symbolic link"),
-        });
+/// Returns whether `meta` (from [`fs::symlink_metadata`]) is a symbolic link
+/// or, on Windows, any NTFS reparse point (directory junction, symlink, mount
+/// point, AppExecLink, etc.).
+fn is_link_or_reparse(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+        meta.file_type().is_symlink()
+            || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
     }
-    Ok(())
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
+}
+
+/// Refuses a path that is a symbolic link or Windows reparse point: a vault's
+/// bytes belong inside the vault, never wherever a link or junction points.
+fn refuse_symlink(path: &Path, name: &str) -> Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if is_link_or_reparse(&meta) => Err(Error::Io {
+            name: name.to_owned(),
+            source: io::Error::other("refusing a symbolic link or reparse point"),
+        }),
+        Ok(_) => Ok(()),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(io_error(name)(err)),
+    }
 }
 
 impl Blocks for FsBlocks {
@@ -144,7 +184,7 @@ impl Blocks for FsBlocks {
             // Don't leave a half-written file behind a failed (not crashed)
             // write. If this fails too, the next open treats the leftover as a
             // torn write; the caller sees the write's own error either way.
-            let _cleanup = fs::remove_file(&path);
+            let _cleanup = remove_file(&path);
             return Err(io_error(name)(err));
         }
         sync_dir(&dir, name)
@@ -152,11 +192,11 @@ impl Blocks for FsBlocks {
 
     fn append_sync(&self, name: &str, bytes: &[u8]) -> Result<u64> {
         let path = self.path(name)?;
-        let (mut file, created) = match open_append(&path, false) {
+        let (mut file, created) = match open_append_existing(&path) {
             Ok(file) => (file, false),
             Err(err) if err.kind() == ErrorKind::NotFound => {
                 self.parent_of(&path, name)?;
-                (open_append(&path, true).map_err(io_error(name))?, true)
+                (open_append_create(&path).map_err(io_error(name))?, true)
             }
             Err(err) => return Err(io_error(name)(err)),
         };
@@ -190,9 +230,7 @@ impl Blocks for FsBlocks {
 
     fn open_read(&self, name: &str) -> Result<FsReader> {
         let path = self.path(name)?;
-        let mut options = OpenOptions::new();
-        options.read(true);
-        let file = deadbolt_os::fs::open_no_follow(&mut options, &path).map_err(io_error(name))?;
+        let file = open_read_file(&path).map_err(io_error(name))?;
         Ok(FsReader {
             name: name.to_owned(),
             file: Mutex::new(file),
@@ -201,10 +239,11 @@ impl Blocks for FsBlocks {
 
     fn list_prefix(&self, prefix: &str) -> Result<Vec<String>> {
         let (dir, file_prefix) = split_prefix(prefix)?;
+        refuse_symlink(&self.root, prefix)?;
         let mut path = self.root.clone();
         path.extend(dir.split('/').filter(|part| !part.is_empty()));
-        // A linked directory would list someone else's files as the vault's.
-        #[cfg(unix)]
+        // A linked or junctioned directory would list someone else's files as
+        // the vault's.
         if path != self.root {
             refuse_symlink(&path, prefix)?;
         }
@@ -224,6 +263,11 @@ impl Blocks for FsBlocks {
             };
             let name = format!("{dir}{file}");
             if file.starts_with(file_prefix) && name != LOCK && check_name(&name).is_ok() {
+                #[cfg(windows)]
+                match is_reparse_entry(&entry.path()).map_err(io_error(prefix))? {
+                    Some(false) => {}
+                    Some(true) | None => continue,
+                }
                 out.push(name);
             }
         }
@@ -233,7 +277,8 @@ impl Blocks for FsBlocks {
 
     fn delete(&self, name: &str) -> Result<bool> {
         let path = self.path(name)?;
-        match fs::remove_file(&path) {
+        refuse_symlink(&path, name)?;
+        match remove_file(&path) {
             Ok(()) => {}
             Err(err) if err.kind() == ErrorKind::NotFound => return Ok(false),
             Err(err) => return Err(io_error(name)(err)),
@@ -259,10 +304,8 @@ impl Blocks for FsBlocks {
     }
 
     fn try_lock_writer(&self) -> Result<FsLock> {
-        let mut options = new_file();
-        options.read(true).write(true).create(true).truncate(false);
-        let file = deadbolt_os::fs::open_no_follow(&mut options, &self.root.join(LOCK))
-            .map_err(io_error(LOCK))?;
+        refuse_symlink(&self.root, LOCK)?;
+        let file = open_lock(&self.root.join(LOCK)).map_err(io_error(LOCK))?;
         // A lock stays held for a moment after its writer drops it while a
         // child process spawned elsewhere in this process still has the
         // inherited handle, until its exec closes it. Wait that out briefly.
@@ -341,6 +384,7 @@ fn io_error(name: &str) -> impl FnOnce(io::Error) -> Error + '_ {
 }
 
 /// Options for opening a file that may be created: `0600` on Unix.
+#[cfg(not(windows))]
 fn new_file() -> OpenOptions {
     #[cfg(unix)]
     {
@@ -354,34 +398,183 @@ fn new_file() -> OpenOptions {
     }
 }
 
-/// Creates a file that must not exist yet, and never follows a link.
+/// Creates a file that must not exist yet, with private permissions/DACL and
+/// `FILE_ATTRIBUTE_NOT_CONTENT_INDEXED` on Windows, and never follows a link.
 fn open_new(path: &Path) -> io::Result<File> {
-    let mut options = new_file();
-    options.write(true).create_new(true);
+    #[cfg(windows)]
+    {
+        deadbolt_os::fs::create_private_file(path)
+    }
+    #[cfg(not(windows))]
+    {
+        let mut options = new_file();
+        options.write(true).create_new(true);
+        deadbolt_os::fs::open_no_follow(&mut options, path)
+    }
+}
+
+/// Opens an existing file for appending without following a link or reparse
+/// point.
+fn open_append_existing(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.append(true);
     deadbolt_os::fs::open_no_follow(&mut options, path)
 }
 
-/// Opens a file for appending, creating it (and its parent) if `create`.
-fn open_append(path: &Path, create: bool) -> io::Result<File> {
-    let mut options = new_file();
-    options.append(true).create(create);
-    deadbolt_os::fs::open_no_follow(&mut options, path)
+/// Creates (if missing) and opens a file for appending, with private
+/// permissions/DACL and `FILE_ATTRIBUTE_NOT_CONTENT_INDEXED` on Windows, and
+/// never follows a link or reparse point.
+fn open_append_create(path: &Path) -> io::Result<File> {
+    #[cfg(windows)]
+    {
+        match deadbolt_os::fs::create_private_file(path) {
+            Ok(created) => {
+                drop(created);
+                open_append_existing(path)
+            }
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => open_append_existing(path),
+            Err(err) => Err(err),
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let mut options = new_file();
+        options.append(true).create(true);
+        deadbolt_os::fs::open_no_follow(&mut options, path)
+    }
 }
 
-/// Opens an existing file for writing, and never follows a link.
+/// Opens (or creates with private permissions/DACL) the `LOCK` file without
+/// following a link or reparse point.
+fn open_lock(path: &Path) -> io::Result<File> {
+    #[cfg(windows)]
+    {
+        let open_existing = || {
+            let mut options = OpenOptions::new();
+            options.read(true).write(true);
+            deadbolt_os::fs::open_no_follow(&mut options, path)
+        };
+        match open_existing() {
+            Ok(file) => Ok(file),
+            Err(err) if err.kind() == ErrorKind::NotFound => {
+                match deadbolt_os::fs::create_private_file(path) {
+                    Ok(file) => Ok(file),
+                    Err(err) if err.kind() == ErrorKind::AlreadyExists => open_existing(),
+                    Err(err) => Err(err),
+                }
+            }
+            Err(err) => Err(err),
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let mut options = new_file();
+        options.read(true).write(true).create(true).truncate(false);
+        deadbolt_os::fs::open_no_follow(&mut options, path)
+    }
+}
+
+/// Opens `path` read-only without following a link or reparse point.
+///
+/// On Windows, a concurrent [`deadbolt_os::fs::delete_posix`] briefly places
+/// the entry in `STATUS_DELETE_PENDING` between `SetFileInformationByHandle`
+/// and `CloseHandle`, which surfaces as `ERROR_ACCESS_DENIED`. Yield once and
+/// retry once so a closing POSIX delete resolves cleanly to `NotFound` without
+/// ever masking real ACL denials.
+fn open_read_file(path: &Path) -> io::Result<File> {
+    #[cfg(windows)]
+    {
+        match deadbolt_os::fs::open_read_no_follow(path) {
+            Err(err) if err.raw_os_error() == Some(ERROR_ACCESS_DENIED) => {
+                std::thread::yield_now();
+                deadbolt_os::fs::open_read_no_follow(path)
+            }
+            other => other,
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        deadbolt_os::fs::open_read_no_follow(path)
+    }
+}
+
+/// Checks whether a directory entry on Windows is a reparse point (catching
+/// non-symlink reparse tags like AppExecLink too), yielding once on the
+/// microsecond `delete_posix` `ERROR_ACCESS_DENIED` race and returning `None`
+/// if the entry disappeared concurrently.
+#[cfg(windows)]
+fn is_reparse_entry(path: &Path) -> io::Result<Option<bool>> {
+    let res = match fs::symlink_metadata(path) {
+        Err(err) if err.raw_os_error() == Some(ERROR_ACCESS_DENIED) => {
+            std::thread::yield_now();
+            fs::symlink_metadata(path)
+        }
+        other => other,
+    };
+    match res {
+        Ok(meta) => Ok(Some(is_link_or_reparse(&meta))),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+/// Opens an existing file for writing, and never follows a link or reparse
+/// point.
 fn open_write(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.write(true);
     deadbolt_os::fs::open_no_follow(&mut options, path)
 }
 
-/// Creates `dir` and any missing parents: `0700` on Unix.
+/// Removes a file: NTFS POSIX delete on Windows (W6), `remove_file` elsewhere.
+fn remove_file(path: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        deadbolt_os::fs::delete_posix(path)
+    }
+    #[cfg(not(windows))]
+    {
+        fs::remove_file(path)
+    }
+}
+
+/// Creates `dir` and any missing parents: `0700` on Unix, creation-time
+/// protected NTFS DACL + `FILE_ATTRIBUTE_NOT_CONTENT_INDEXED` on Windows.
 fn create_dirs(dir: &Path) -> io::Result<()> {
-    let mut builder = fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(dir)
+    #[cfg(windows)]
+    {
+        create_private_dir_all(dir)
+    }
+    #[cfg(not(windows))]
+    {
+        let mut builder = fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder.create(dir)
+    }
+}
+
+/// Recursively creates only missing ancestor directories via
+/// [`deadbolt_os::fs::create_private_dir`], and creates or verifies/tightens
+/// `dir` itself (via `secure_dir`). Existing ancestors above `dir` are left
+/// untouched.
+#[cfg(windows)]
+fn create_private_dir_all(dir: &Path) -> io::Result<()> {
+    match deadbolt_os::fs::create_private_dir(dir) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == ErrorKind::NotFound => {
+            let Some(parent) = dir.parent() else {
+                return Err(err);
+            };
+            if parent == dir || parent.as_os_str().is_empty() {
+                return Err(err);
+            }
+            create_private_dir_all(parent)?;
+            deadbolt_os::fs::create_private_dir(dir)
+        }
+        Err(err) => Err(err),
+    }
 }
 
 /// Makes a directory entry (a create or a delete) durable.
