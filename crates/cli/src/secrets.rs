@@ -149,20 +149,35 @@ fn env_file(text: &str, file: &Path) -> Result<Vec<(String, EnvValue)>> {
     Ok(vars)
 }
 
-/// The command's environment changes, later ones winning: inherited
-/// variables whose value is a reference, then `--env-file`s, then `--env`.
-fn environment(args: &RunArgs) -> Result<IndexMap<String, EnvValue>> {
-    let mut vars: IndexMap<String, EnvValue> = IndexMap::new();
-    for (name, value) in std::env::vars_os() {
+/// Vault passphrase env var: never resolved as a reference and always scrubbed
+/// from child processes.
+const PASSPHRASE_ENV: &str = "DEADBOLT_PASSPHRASE";
+
+fn collect_inherited_refs(
+    env_vars: impl IntoIterator<Item = (OsString, OsString)>,
+    vars: &mut IndexMap<String, EnvValue>,
+) -> Result<()> {
+    for (name, value) in env_vars {
         let (Some(name), Some(value)) = (name.to_str(), value.to_str()) else {
             continue;
         };
+        if name.eq_ignore_ascii_case(PASSPHRASE_ENV) {
+            continue;
+        }
         if value.trim_start().starts_with(SCHEME) {
             let value =
                 EnvValue::of(value).with_context(|| format!("the environment variable {name}"))?;
             vars.insert(name.to_string(), value);
         }
     }
+    Ok(())
+}
+
+/// The command's environment changes, later ones winning: inherited
+/// variables whose value is a reference, then `--env-file`s, then `--env`.
+fn environment(args: &RunArgs) -> Result<IndexMap<String, EnvValue>> {
+    let mut vars: IndexMap<String, EnvValue> = IndexMap::new();
+    collect_inherited_refs(std::env::vars_os(), &mut vars)?;
     for file in &args.env_file {
         let text = Zeroizing::new(
             std::fs::read_to_string(file).with_context(|| format!("reading {}", file.display()))?,
@@ -512,16 +527,14 @@ async fn taint(paths: &Paths, from_stdin: bool) -> Result<Secret> {
     Ok(run)
 }
 
-/// Runs the command with `vars` set, masking `values` in its output, and
-/// returns its exit code.
-async fn supervise(
+fn build_child_command(
     program: &OsString,
     rest: &[OsString],
     vars: &IndexMap<String, EnvValue>,
     unset: &[&str],
-    values: HashMap<String, ResolvedSecret>,
+    values: &HashMap<String, ResolvedSecret>,
     mask: bool,
-) -> Result<ExitCode> {
+) -> tokio::process::Command {
     let mut command = tokio::process::Command::new(program);
     command.args(rest).stdin(Stdio::inherit());
     for name in unset {
@@ -537,10 +550,25 @@ async fn supervise(
             }
         }
     }
-    let masker = || mask.then(|| Masker::new(values.values().map(|s| s.value.expose())));
+    command.env_remove(PASSPHRASE_ENV);
     if mask {
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
     }
+    command
+}
+
+/// Runs the command with `vars` set, masking `values` in its output, and
+/// returns its exit code.
+async fn supervise(
+    program: &OsString,
+    rest: &[OsString],
+    vars: &IndexMap<String, EnvValue>,
+    unset: &[&str],
+    values: HashMap<String, ResolvedSecret>,
+    mask: bool,
+) -> Result<ExitCode> {
+    let mut command = build_child_command(program, rest, vars, unset, &values, mask);
+    let masker = || mask.then(|| Masker::new(values.values().map(|s| s.value.expose())));
     let mut child = command
         .spawn()
         .with_context(|| format!("running {}", program.to_string_lossy()))?;
@@ -1021,6 +1049,63 @@ mod tests {
         assert_eq!(
             template("{{ unclosed").unwrap(),
             [Part::Text("{{ unclosed")]
+        );
+    }
+
+    #[test]
+    fn passphrase_env_is_skipped_in_inherited_refs_and_scrubbed_from_child_commands() {
+        let mut inherited = IndexMap::new();
+        collect_inherited_refs(
+            [
+                (
+                    OsString::from("DEADBOLT_PASSPHRASE"),
+                    OsString::from("deadbolt://personal/GitHub/token"),
+                ),
+                (
+                    OsString::from("deadbolt_passphrase"),
+                    OsString::from("deadbolt://personal/GitHub/token"),
+                ),
+                (
+                    OsString::from("API_KEY"),
+                    OsString::from("deadbolt://personal/GitHub/token"),
+                ),
+            ],
+            &mut inherited,
+        )
+        .unwrap();
+        assert!(!inherited.contains_key("DEADBOLT_PASSPHRASE"));
+        assert!(!inherited.contains_key("deadbolt_passphrase"));
+        assert!(inherited.contains_key("API_KEY"));
+
+        let mut vars = IndexMap::new();
+        vars.insert(
+            "DEADBOLT_PASSPHRASE".into(),
+            EnvValue::Literal(Zeroizing::new("leaked-pass".into())),
+        );
+        vars.insert(
+            "OPENAI_API_KEY".into(),
+            EnvValue::Literal(Zeroizing::new("db_ph_test".into())),
+        );
+        let cmd = build_child_command(
+            &OsString::from("echo"),
+            &[],
+            &vars,
+            &[],
+            &HashMap::new(),
+            false,
+        );
+        let envs: Vec<_> = cmd.as_std().get_envs().collect();
+        assert!(
+            envs.iter()
+                .any(|(k, v)| *k == std::ffi::OsStr::new("DEADBOLT_PASSPHRASE") && v.is_none()),
+            "DEADBOLT_PASSPHRASE must be scrubbed even if present in vars: {envs:?}"
+        );
+        assert!(
+            envs.iter().any(|(k, v)| {
+                *k == std::ffi::OsStr::new("OPENAI_API_KEY")
+                    && *v == Some(std::ffi::OsStr::new("db_ph_test"))
+            }),
+            "ordinary child env vars must remain intact: {envs:?}"
         );
     }
 }

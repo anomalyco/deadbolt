@@ -1012,6 +1012,10 @@ pub(crate) mod tests {
         let server = Endpoint::builder(presets::Minimal)
             .alpns(vec![SYNC_ALPN.to_vec()])
             .relay_mode(RelayMode::Disabled)
+            .portmapper_config(PortmapperConfig::Disabled)
+            .clear_ip_transports()
+            .bind_addr(SocketAddr::from(([127, 0, 0, 1], 0)))
+            .unwrap()
             .bind()
             .await
             .unwrap();

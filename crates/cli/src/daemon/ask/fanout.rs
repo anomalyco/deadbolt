@@ -288,7 +288,7 @@ impl Daemon {
 /// Checks one grant against its spec, active membership of both devices, and
 /// this device's copy of the item when it has one. `expected` is `Some` for
 /// an exact ask whose card named targets (`Some(None)` is a count mismatch).
-fn open_grant(
+pub(super) fn open_grant(
     s: &Session,
     approver: DeviceId,
     spec: &AskTargetSpec,
@@ -301,9 +301,10 @@ fn open_grant(
     }
     let synced = v.item_without_files(&grant.item).is_some();
     if grant.secret.is_empty()
-        || grant.field == "private-key"
+        || grant.field.eq_ignore_ascii_case("private-key")
         || (!synced
-            && (grant.field.eq_ignore_ascii_case("otp")
+            && (grant.field.eq_ignore_ascii_case("passphrase")
+                || grant.field.eq_ignore_ascii_case("otp")
                 || grant.field.eq_ignore_ascii_case("totp")))
     {
         bail!("forbidden or empty granted field");

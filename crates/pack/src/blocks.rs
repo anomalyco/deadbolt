@@ -68,7 +68,9 @@ pub trait Blocks {
 }
 
 /// A name is one or two `/`-separated components of ASCII letters, digits,
-/// `.`, `-` and `_`, none starting with `.`.
+/// `.`, `-` and `_`, none starting or ending with `.`, and none using a
+/// Windows-reserved DOS device stem (`CON`, `PRN`, `AUX`, `NUL`,
+/// `COM0`–`COM9`, `LPT0`–`LPT9`, with or without an extension).
 pub fn check_name(name: &str) -> Result<()> {
     let mut parts = 0;
     for part in name.split('/') {
@@ -102,7 +104,26 @@ pub(crate) fn split_prefix(prefix: &str) -> Result<(&str, &str)> {
 }
 
 fn valid_component(part: &str) -> bool {
-    !part.is_empty() && !part.starts_with('.') && part.bytes().all(name_byte)
+    !part.is_empty()
+        && !part.starts_with('.')
+        && !part.ends_with('.')
+        && part.bytes().all(name_byte)
+        && !is_reserved_dos_device(part)
+}
+
+fn is_reserved_dos_device(part: &str) -> bool {
+    let stem = part.split('.').next().unwrap_or(part);
+    if stem.eq_ignore_ascii_case("CON")
+        || stem.eq_ignore_ascii_case("PRN")
+        || stem.eq_ignore_ascii_case("AUX")
+        || stem.eq_ignore_ascii_case("NUL")
+    {
+        return true;
+    }
+    let bytes = stem.as_bytes();
+    bytes.len() == 4
+        && bytes[3].is_ascii_digit()
+        && (bytes[..3].eq_ignore_ascii_case(b"COM") || bytes[..3].eq_ignore_ascii_case(b"LPT"))
 }
 
 fn name_byte(b: u8) -> bool {
@@ -123,4 +144,75 @@ pub(crate) fn slice<'a>(name: &str, bytes: &'a [u8], offset: u64, len: usize) ->
         .ok()
         .and_then(|start| bytes.get(start..start.checked_add(len)?))
         .ok_or_else(|| out_of_range(name, offset, len))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn check_name_rejects_trailing_dots_and_reserved_dos_device_stems() {
+        for bad in [
+            "foo.",
+            "foo..",
+            "dir./file",
+            "dir/file.",
+            "CON",
+            "con",
+            "Con",
+            "PRN",
+            "prn.log",
+            "AUX",
+            "aux/blob",
+            "NUL",
+            "NUL.txt",
+            "nul.a.b",
+            "blob/NUL.pack",
+            "COM0",
+            "com1",
+            "Com9.pack",
+            "com0/item",
+            "LPT0",
+            "lpt1",
+            "Lpt9.log",
+            "lpt4/item",
+        ] {
+            assert!(
+                matches!(check_name(bad), Err(Error::InvalidName { .. })),
+                "expected InvalidName for {bad:?}"
+            );
+        }
+
+        for good in [
+            "COM10",
+            "com10.pack",
+            "LPT10",
+            "console",
+            "console.log",
+            "null",
+            "prn1",
+            "aux_1",
+            "blob/console.pack",
+            "gen-1.pack",
+            "wal-0.log",
+        ] {
+            assert!(check_name(good).is_ok(), "expected valid name for {good:?}");
+        }
+    }
+
+    #[test]
+    fn split_prefix_allows_device_like_file_prefix_but_rejects_reserved_dirs() {
+        assert_eq!(split_prefix("con").unwrap(), ("", "con"));
+        assert_eq!(split_prefix("nul").unwrap(), ("", "nul"));
+        assert_eq!(split_prefix("com1").unwrap(), ("", "com1"));
+        assert_eq!(split_prefix("blob/con").unwrap(), ("blob/", "con"));
+        assert_eq!(split_prefix("gen-1.").unwrap(), ("", "gen-1."));
+
+        for bad in ["aux/", "CON/", "NUL.txt/a", "dir./a"] {
+            assert!(
+                matches!(split_prefix(bad), Err(Error::InvalidName { .. })),
+                "expected InvalidName for prefix {bad:?}"
+            );
+        }
+    }
 }

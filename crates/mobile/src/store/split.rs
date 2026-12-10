@@ -50,11 +50,17 @@ fn is_symlink_loop(err: &io::Error) -> bool {
     {
         err.raw_os_error() == Some(40)
     }
+    #[cfg(windows)]
+    {
+        // ERROR_CANT_RESOLVE_FILENAME (1921): Win32 equivalent of ELOOP / FilesystemLoop.
+        err.raw_os_error() == Some(1921)
+    }
     #[cfg(not(any(
         target_os = "macos",
         target_os = "ios",
         target_os = "freebsd",
-        target_os = "linux"
+        target_os = "linux",
+        windows
     )))]
     {
         let _ = err;
@@ -88,7 +94,28 @@ fn refuse_symlink(path: &Path) -> Result<()> {
 /// verifies the opened descriptor refers to a regular file, and returns its bytes
 /// alongside the open `File` handle so callers can `sync_file` the same inode.
 fn read_regular_no_follow(path: &Path) -> Result<(Vec<u8>, File)> {
-    let mut file = deadbolt_os::fs::open_read_no_follow(path).map_err(io_err)?;
+    let file = deadbolt_os::fs::open_read_no_follow(path).map_err(io_err)?;
+    read_regular_handle(path, file)
+}
+
+/// Opens an existing destination file so verifying its bytes and syncing it
+/// execute on one handle: Unix keeps `O_NOFOLLOW | O_NONBLOCK` read-only, while
+/// Windows opens `read(true).write(true)` so `FlushFileBuffers` succeeds on NTFS.
+fn read_existing_dst_for_sync(path: &Path) -> Result<(Vec<u8>, File)> {
+    #[cfg(windows)]
+    {
+        let mut opts = OpenOptions::new();
+        opts.read(true).write(true);
+        let file = deadbolt_os::fs::open_no_follow(&mut opts, path).map_err(io_err)?;
+        read_regular_handle(path, file)
+    }
+    #[cfg(not(windows))]
+    {
+        read_regular_no_follow(path)
+    }
+}
+
+fn read_regular_handle(path: &Path, mut file: File) -> Result<(Vec<u8>, File)> {
     let meta = file.metadata().map_err(io_err)?;
     if !meta.is_file() {
         return Err(MobileError::Corrupt {
@@ -478,7 +505,7 @@ fn copy_verify_sync_file(
     let (src_bytes, _src_file) = read_regular_no_follow(src)?;
     let src_hash = blake3::hash(&src_bytes);
 
-    match read_regular_no_follow(dst) {
+    match read_existing_dst_for_sync(dst) {
         Ok((dst_bytes, dst_file)) => {
             if blake3::hash(&dst_bytes) == src_hash {
                 deadbolt_os::fs::sync_file(&dst_file).map_err(io_err)?;
@@ -522,7 +549,8 @@ fn copy_verify_sync_file(
         deadbolt_os::fs::sync_file(&tmp).map_err(io_err)?;
         drop(tmp);
 
-        let (verified, _ver_file) = read_regular_no_follow(&tmp_path)?;
+        let (verified, ver_file) = read_regular_no_follow(&tmp_path)?;
+        drop(ver_file);
         if blake3::hash(&verified) != src_hash {
             return Err(MobileError::Corrupt {
                 message: format!("migrated file {file_name} failed hash verification"),

@@ -989,4 +989,5 @@ async fn broker_ask_refuses_otp_fields_exact_and_fuzzy() {
 
 mod cross_device;
 mod security;
+mod ssh;
 mod unlock;

@@ -28,11 +28,14 @@ impl Daemon {
                     continue;
                 }
                 for item in v.items_without_files().into_iter().filter(|i| !i.deleted) {
-                    // Secret fields when the item has any, else its usable text fields (never OTPs).
+                    // Secret fields when the item has any, else its usable text fields (never OTPs or SSH private material).
                     let offer = |secret_only: bool| -> Vec<String> {
                         let wanted = |kind: &FieldType| match kind {
                             FieldType::Secret => true,
-                            FieldType::Text => !secret_only && item.kind != "login",
+                            FieldType::Text => {
+                                !secret_only
+                                    && !matches!(item.kind.as_str(), "login" | "ssh" | "passkey")
+                            }
                             _ => false,
                         };
                         item.fields
@@ -41,6 +44,7 @@ impl Daemon {
                                 wanted(&f.kind)
                                     && !f.value.is_empty()
                                     && !deadbolt_engine::passkeys::private(&item, n)
+                                    && !deadbolt_engine::ssh_keys::private(&item, n)
                             })
                             .map(|(n, _)| n.clone())
                             .collect()
