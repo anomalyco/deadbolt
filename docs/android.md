@@ -41,18 +41,22 @@ approval.
 
 - **First run.** As the desktop's: Welcome shows **Create a vault** and
   **Join from another device**. Each step after it has **Back**, which
-  returns to Welcome and forgets what was typed. The device takes its name
+  returns to Welcome and forgets what was typed (the join's passphrase has
+  **Cancel**, back to its code). The device takes its name
   from `Build.MODEL`; nothing asks for it.
 - **Join from another device** asks for the code first: the four words in a
   monospaced field, or **Scan** (Google's code scanner, no camera permission)
   for a phone's QR code or a desktop's `dbjoin1:` invite. A whole code
   pasted or scanned moves on by itself; **Get a code from** (App, Mobile,
-  CLI) says where to find one. Then **Create a passphrase** and **Join**.
-  Android has no daemon to hold a half-joined vault, so it collects the code
-  and the passphrase first and `startJoinOnboarding` sets the device up and
-  joins in one go. A failed join returns to the code, kept, with the reason
-  as one line under it; a device set up by an earlier attempt skips the
-  passphrase.
+  CLI) says where to find one. **Join** runs the pairing at once on a fresh
+  device key (`MobilePendingJoin`, `startJoinOnboarding`; the daemon's
+  "Welcome & passphrase last"): the vault arrives and waits in memory, and
+  only then **Create a passphrase** and **Open vault** (`finishJoin`) set
+  the device up on that key and store it. Back while it runs, or **Cancel**
+  on the passphrase, discards it and saves nothing. A failed join stays on
+  the code, kept, with the reason as one line under it, and a retry reuses
+  the key, so the inviter never adds it twice. A device set up by an earlier
+  attempt joins straight from the code.
 - **Join a vault…** (vault switcher) takes the same code once unlocked.
   Words join over iroh (`joinIroh`); an invite goes through
   `inspectQrInvite` and `acceptQrInvite` (every offered vault not here yet).

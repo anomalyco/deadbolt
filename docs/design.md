@@ -397,7 +397,11 @@ new$ deadbolt join violin-garden-tiger-lamp
 - **Welcome & passphrase last (`crates/cli/src/daemon/pairing.rs`):** the joiner
   verifies the streamed genesis and frames in memory before prompting for a new
   device passphrase and persisting to disk; interrupted joins after `Add` can
-  complete on retry without a duplicate `Add`.
+  complete on retry without a duplicate `Add`. The mobile core does the same
+  for a phone that isn't set up (`crates/mobile/src/net/pending.rs`,
+  `MobilePendingJoin`): a fresh key pairs on a node that refuses all sync
+  (four words or a `dbjoin1:` invite), and `finish` creates the store on that
+  key once the passphrase is chosen.
 
 ## Removing a device
 
