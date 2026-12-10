@@ -440,12 +440,14 @@ struct PasteInviteSheet: View {
         NavigationStack {
             Form {
                 Section {
+                    // The invite carries its key.
                     TextField("dbjoin1:…", text: $text, axis: .vertical)
                         .font(.code(.footnote))
                         .lineLimit(3...10)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .accessibilityLabel("Invite")
+                        .hiddenWhileCaptured()
                 } footer: {
                     Text("The dbjoin1: code your Mac shows under its QR code.")
                 }
