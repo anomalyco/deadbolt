@@ -259,6 +259,11 @@ impl Daemon {
                 })?;
                 Ok(Reply::Vault { vault })
             }
+            Command::VaultLeave {
+                vault,
+                force,
+                delete,
+            } => super::leave::leave(&self, vault, force, delete).await,
             Command::Devices { vault } => {
                 let devices = self.with(|s| {
                     let id = s.resolve(vault.as_deref())?;

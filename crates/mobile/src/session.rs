@@ -7,7 +7,7 @@
 pub(crate) mod drain;
 mod items;
 pub(crate) mod outbox;
-mod vaults;
+pub(crate) mod vaults;
 
 use std::collections::HashMap;
 use std::future::{Future, poll_fn};
@@ -28,6 +28,7 @@ use tokio::sync::{Mutex as AsyncMutex, watch};
 use zeroize::Zeroizing;
 
 use crate::approve::ApprovalState;
+use crate::net::MobileNet;
 use crate::pair::{self, JoinCleanupState, QrInvite};
 use crate::remote::run_async;
 use crate::store::{KdfParams, MobileStore, random_key};
@@ -187,29 +188,108 @@ impl DerefMut for InnerGuard<'_> {
     }
 }
 
+/// The `Arc`-held fields behind every `MobileSession` method and background
+/// iroh task. Tasks hold a `Weak<SessionState>`, so `MobileSession` keeps
+/// taking `&self` (no UniFFI `Arc<Self>` receiver), and `lock()`/`Drop`
+/// cancels and wipes the session exactly once.
+pub(crate) struct SessionState {
+    pub(crate) inner: Mutex<Option<SessionInner>>,
+    pub(crate) cancel: watch::Sender<bool>,
+    pub(crate) generation: AtomicU64,
+    pub(crate) vault_sync_locks: Mutex<HashMap<VaultId, Arc<AsyncMutex<()>>>>,
+    /// The running iroh node, when the network is up.
+    pub(crate) net: Mutex<Option<Arc<MobileNet>>>,
+    /// Serialises concurrent network starts so a session never binds twice.
+    pub(crate) net_start: AsyncMutex<()>,
+    /// Approval responses received over `deadbolt/approve/1`, keyed by request hash.
+    pub(crate) approval_responses: Mutex<HashMap<[u8; 32], deadbolt_core::approve::SignedResponse>>,
+}
+
+impl SessionState {
+    pub(crate) fn guard(&self) -> MutexGuard<'_, Option<SessionInner>> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Stops the running node: aborts the approval inbox and shuts the
+    /// endpoint down in the background. Safe to call more than once.
+    pub(crate) fn stop_network(&self) {
+        let net = self
+            .net
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(net) = net {
+            net.shutdown();
+        }
+    }
+
+    /// Re-reads the active and admitted member sets from the engine and
+    /// applies them to the running node's membership gate.
+    pub(crate) fn refresh_network_membership(&self) {
+        if let Some(inner) = self.guard().as_ref() {
+            crate::net::refresh_membership(self, &inner.engine);
+        }
+    }
+}
+
+impl Drop for SessionState {
+    fn drop(&mut self) {
+        self.cancel.send_replace(true);
+        if let Some(net) = self
+            .net
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        {
+            net.shutdown();
+        }
+        if let Some(mut inner) = self
+            .inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        {
+            inner.engine.lock();
+            inner.approvals.clear();
+        }
+        self.approval_responses
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+    }
+}
+
 /// Unlocked Deadbolt v2 session for `Deadbolt.app`.
 #[cfg_attr(feature = "ffi", derive(uniffi::Object))]
 pub struct MobileSession {
-    pub(crate) inner: Mutex<Option<SessionInner>>,
-    cancel: watch::Sender<bool>,
-    generation: AtomicU64,
-    vault_sync_locks: Mutex<HashMap<VaultId, Arc<AsyncMutex<()>>>>,
+    pub(crate) state: Arc<SessionState>,
+}
+
+impl Drop for MobileSession {
+    fn drop(&mut self) {
+        self.lock();
+    }
 }
 
 impl MobileSession {
     fn new_arc(store: Arc<MobileStore>, engine: Engine) -> Arc<Self> {
         let (cancel, _) = watch::channel(false);
         Arc::new(Self {
-            inner: Mutex::new(Some(SessionInner {
-                store,
-                engine,
-                approvals: ApprovalState::new(),
-                remote_revs: HashMap::new(),
-                remote_cancels: HashMap::new(),
-            })),
-            cancel,
-            generation: AtomicU64::new(1),
-            vault_sync_locks: Mutex::new(HashMap::new()),
+            state: Arc::new(SessionState {
+                inner: Mutex::new(Some(SessionInner {
+                    store,
+                    engine,
+                    approvals: ApprovalState::new(),
+                    remote_revs: HashMap::new(),
+                    remote_cancels: HashMap::new(),
+                })),
+                cancel,
+                generation: AtomicU64::new(1),
+                vault_sync_locks: Mutex::new(HashMap::new()),
+                net: Mutex::new(None),
+                net_start: AsyncMutex::new(()),
+                approval_responses: Mutex::new(HashMap::new()),
+            }),
         })
     }
 
@@ -251,12 +331,13 @@ impl MobileSession {
         }
     }
 
-    fn guard(&self) -> MutexGuard<'_, Option<SessionInner>> {
-        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    pub(crate) fn guard(&self) -> MutexGuard<'_, Option<SessionInner>> {
+        self.state.guard()
     }
 
     pub(crate) fn vault_sync_mutex(&self, vault: VaultId) -> Arc<AsyncMutex<()>> {
-        self.vault_sync_locks
+        self.state
+            .vault_sync_locks
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .entry(vault)
@@ -266,7 +347,7 @@ impl MobileSession {
 
     pub(crate) fn lock_inner(&self) -> Result<InnerGuard<'_>> {
         let guard = self.guard();
-        if *self.cancel.borrow() || guard.is_none() {
+        if *self.state.cancel.borrow() || guard.is_none() {
             return Err(MobileError::Locked);
         }
         Ok(InnerGuard(guard))
@@ -274,8 +355,8 @@ impl MobileSession {
 
     pub(crate) fn lock_gen(&self) -> Result<(InnerGuard<'_>, u64)> {
         let guard = self.guard();
-        let g = self.generation.load(Ordering::SeqCst);
-        if *self.cancel.borrow() || guard.is_none() {
+        let g = self.state.generation.load(Ordering::SeqCst);
+        if *self.state.cancel.borrow() || guard.is_none() {
             return Err(MobileError::Locked);
         }
         Ok((InnerGuard(guard), g))
@@ -283,8 +364,8 @@ impl MobileSession {
 
     pub(crate) fn commit_gen(&self, expected_gen: u64) -> Result<InnerGuard<'_>> {
         let guard = self.guard();
-        if *self.cancel.borrow()
-            || self.generation.load(Ordering::SeqCst) != expected_gen
+        if *self.state.cancel.borrow()
+            || self.state.generation.load(Ordering::SeqCst) != expected_gen
             || guard.is_none()
         {
             return Err(MobileError::Locked);
@@ -320,9 +401,10 @@ impl MobileSession {
         F: Future<Output = Result<T>> + Send,
         T: Send,
     {
-        let mut rx = self.cancel.subscribe();
+        let state = self.state.clone();
+        let mut rx = state.cancel.subscribe();
         run_async(async move {
-            if *rx.borrow_and_update() || self.generation.load(Ordering::SeqCst) != expected_gen {
+            if *rx.borrow_and_update() || state.generation.load(Ordering::SeqCst) != expected_gen {
                 return Err(MobileError::Locked);
             }
             let budget = deadline.saturating_duration_since(Instant::now());
@@ -364,10 +446,11 @@ impl MobileSession {
         F: Future<Output = Result<T>> + Send,
         T: Send,
     {
-        let mut cancel_rx = self.cancel.subscribe();
+        let state = self.state.clone();
+        let mut cancel_rx = state.cancel.subscribe();
         run_async(async move {
             if *cancel_rx.borrow_and_update()
-                || self.generation.load(Ordering::SeqCst) != expected_gen
+                || state.generation.load(Ordering::SeqCst) != expected_gen
             {
                 return Err(MobileError::Locked);
             }
@@ -550,22 +633,30 @@ impl MobileSession {
     /// `Engine`, `MobileStore`, `DeviceRoot`, `seed`, `EpochKeyring`s, and
     /// `CapTable` in place without blocking on in-flight HTTP requests.
     pub fn lock(&self) {
-        self.generation.fetch_add(1, Ordering::SeqCst);
-        self.cancel.send_replace(true);
-        if let Some(mut inner) = self.guard().take() {
+        let state = &self.state;
+        state.generation.fetch_add(1, Ordering::SeqCst);
+        state.cancel.send_replace(true);
+        state.stop_network();
+        if let Some(mut inner) = state.guard().take() {
             inner.engine.lock();
             inner.approvals.clear();
             inner.remote_cancels.clear();
             inner.remote_revs.clear();
         }
-        self.vault_sync_locks
+        state
+            .vault_sync_locks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        state
+            .approval_responses
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clear();
     }
 
     pub fn is_locked(&self) -> bool {
-        *self.cancel.borrow() || self.guard().is_none()
+        *self.state.cancel.borrow() || self.guard().is_none()
     }
 
     pub fn device_id(&self) -> Result<String> {
@@ -705,9 +796,12 @@ impl MobileSession {
         for &vid in &added_ids {
             drop(outbox::repack_vault(&mut s, vid, now));
         }
-        added_ids
+        let infos: Result<Vec<MobileVaultInfo>> = added_ids
             .into_iter()
             .map(|vid| vaults::vault_info_of(&s, s.engine.vault_info(&vid)))
-            .collect()
+            .collect();
+        drop(s);
+        self.state.refresh_network_membership();
+        infos
     }
 }

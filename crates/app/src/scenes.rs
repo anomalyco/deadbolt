@@ -614,6 +614,35 @@ pub(crate) const SCENES: &[Scene] = &[
         two_vaults(s);
         s.open_settings();
     }),
+    // Leave Personal?, which three devices are in.
+    ("settings-leave", |s| {
+        two_vaults(s);
+        if let Some(status) = &mut s.status {
+            status.vaults[0].members = 3;
+        }
+        s.open_settings();
+        s.ask_leave(&mut Tx::default());
+    }),
+    // Leaving, and no other device took the removal.
+    ("settings-leave-unreachable", |s| {
+        two_vaults(s);
+        if let Some(status) = &mut s.status {
+            status.vaults[0].members = 3;
+        }
+        s.open_settings();
+        s.ask_leave(&mut Tx::default());
+        s.leave.unreachable = true;
+    }),
+    // Delete Personal?, this device alone in it: the name half typed.
+    ("settings-delete-vault", |s| {
+        two_vaults(s);
+        if let Some(status) = &mut s.status {
+            status.vaults[0].members = 1;
+        }
+        s.open_settings();
+        s.ask_leave(&mut Tx::default());
+        s.leave.field.replace_text("Pers");
+    }),
     // Activity, beside the rail.
     ("activity", |s| {
         vault(s);

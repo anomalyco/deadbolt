@@ -84,6 +84,21 @@ mod test_registry {
 #[cfg(test)]
 pub(crate) use test_registry::{register_faulty_store, register_mem_store, register_slow_store};
 
+/// The one Tokio runtime every mobile network task runs on: approved sync,
+/// pairing and approval work all share its two worker threads.
+pub(crate) fn shared_runtime() -> Result<&'static tokio::runtime::Runtime> {
+    static RT: OnceLock<std::result::Result<tokio::runtime::Runtime, String>> = OnceLock::new();
+    RT.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .map_err(|e| e.to_string())
+    })
+    .as_ref()
+    .map_err(|e| MobileError::Io { message: e.clone() })
+}
+
 /// Runs an async future on a shared Tokio runtime from a fresh OS thread so
 /// synchronous UniFFI calls never panic even when invoked inside `#[tokio::test]`.
 pub(crate) fn run_async<F, T>(fut: F) -> Result<T>
@@ -91,17 +106,7 @@ where
     F: std::future::Future<Output = Result<T>> + Send,
     T: Send,
 {
-    static RT: OnceLock<std::result::Result<tokio::runtime::Runtime, String>> = OnceLock::new();
-    let rt = RT
-        .get_or_init(|| {
-            tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(2)
-                .enable_all()
-                .build()
-                .map_err(|e| e.to_string())
-        })
-        .as_ref()
-        .map_err(|e| MobileError::Io { message: e.clone() })?;
+    let rt = shared_runtime()?;
     std::thread::scope(|s| {
         s.spawn(|| rt.block_on(fut)).join().unwrap_or_else(|_| {
             Err(MobileError::Io {

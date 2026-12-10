@@ -39,10 +39,26 @@ pub fn page(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
             .build(k)
             .key("vault-rename")
             .label("Vault name");
+        let (label, button) = if crate::leave::alone(v) {
+            ("Delete vault", "Delete…")
+        } else {
+            ("Leave vault", "Leave…")
+        };
+        let leave = crate::settings::button(button)
+            .on_press_tx(|s: &mut App, tx| {
+                s.press_setting(Row::Leave);
+                s.ask_leave(tx);
+            })
+            .build(k)
+            .key("leave")
+            .focusable(false);
         group(
             k,
             &v.name,
-            vec![p.row(Row::VaultName, "Name", "", Vec::new(), field)],
+            vec![
+                p.row(Row::VaultName, "Name", "", Vec::new(), field),
+                p.row(Row::Leave, label, "", Vec::new(), leave),
+            ],
         )
     });
 

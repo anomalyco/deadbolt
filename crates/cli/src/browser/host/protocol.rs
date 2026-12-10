@@ -297,6 +297,8 @@ impl From<anyhow::Error> for Refusal {
                 | ErrorCode::Withdrawn
                 | ErrorCode::Failed,
             ) => Code::Failed,
+            // Leaving a vault, which the browser host never asks for.
+            Some(ErrorCode::Unreachable) => Code::Failed,
             None if matches!(
                 error.downcast_ref::<deadbolt_client::Error>(),
                 Some(deadbolt_client::Error::Connect(..))

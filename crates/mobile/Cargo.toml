@@ -1,6 +1,6 @@
 [package]
 name = "deadbolt-mobile"
-description = "Deadbolt v2 full-member mobile core for Deadbolt.app on iOS: unlocked vault session, Argon2id + Face ID key slots, blind remote sync, DBOX AutoFill outbox draining + gen-<n>.pack repacking, AEAD QR pairing, and Face ID-gated cross-device approvals."
+description = "Deadbolt v2 full-member mobile core for Deadbolt.app on iOS and Android: unlocked vault session, Argon2id + Face ID key slots, blind remote sync, DBOX AutoFill outbox draining + gen-<n>.pack repacking, AEAD QR and five-word iroh pairing, direct P2P vault sync, and Face ID-gated cross-device approvals."
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
@@ -8,7 +8,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [lib]
-crate-type = ["staticlib", "rlib"]
+crate-type = ["staticlib", "cdylib", "rlib"]
 
 [lints]
 workspace = true
@@ -25,6 +25,7 @@ blake3 = { workspace = true, features = ["zeroize"] }
 data-encoding = { workspace = true }
 deadbolt-core = { path = "../core" }
 deadbolt-engine = { path = "../engine" }
+deadbolt-net = { path = "../net", features = ["application"] }
 deadbolt-os = { path = "../os" }
 deadbolt-pack = { path = "../pack" }
 deadbolt-proto = { path = "../proto" }
@@ -36,7 +37,8 @@ p256 = { workspace = true, features = ["ecdsa", "pkcs8"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true, features = ["rt-multi-thread", "time", "sync"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "time", "sync", "macros"] }
+tracing = { workspace = true }
 uniffi = { version = "=0.32.2", optional = true }
 url = { workspace = true }
 zeroize = { workspace = true, features = ["serde"] }

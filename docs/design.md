@@ -405,3 +405,13 @@ Signing `Remove(B)` rotates to a fresh clean-tip epoch wrapped only to remaining
 members and the `class = 0` recovery root, closing open connections and blocking
 future sync from `B`. Because revocation cannot erase secrets `B` already
 decrypted before removal, rotate passwords `B` had access to.
+
+A device can leave on its own (`deadbolt vault leave`, Settings' Leave vault):
+it signs `Remove(self)`, hands it to another member in a sync round (it relays
+only its own frames once removed), then deletes the vault locally. An epoch a
+removed device minted is never a clean tip (E4), so the next member to write
+rotates past the key its removal minted. With no member reachable, `--force`
+deletes locally without the hand-off. The local delete drops the vault's
+rollback anchor first, then renames `v/<vault>/` aside in one step (the commit
+point) and clears it, again at the next unlock after a crash. A vault this
+device alone is in is deleted outright, once confirmed.

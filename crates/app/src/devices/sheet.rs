@@ -20,20 +20,23 @@ pub(crate) fn sheet(s: &App, k: &Kit) -> Option<El> {
         Mode::Join | Mode::Create => field_sheet(s, k, d.mode),
         Mode::Remove => remove_sheet(s, k),
     };
-    Some(
-        col()
-            .key("devices-over")
-            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-            .center()
-            .fill(k.dark_a(0.52))
-            .transition(crate::view::instant())
-            .on_press_tx(|s: &mut App, tx| s.close_devices_sheet(tx))
-            .child(card.on_press(|_: &mut App| {})),
-    )
+    Some(scrim(k, "devices-over", card).on_press_tx(|s: &mut App, tx| s.close_devices_sheet(tx)))
+}
+
+/// `card` over the window on its scrim; a press on the scrim is the
+/// caller's to handle.
+pub(crate) fn scrim(k: &Kit, key: &str, card: El) -> El {
+    col()
+        .key(key.to_owned())
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .center()
+        .fill(k.dark_a(0.52))
+        .transition(crate::view::instant())
+        .child(card.on_press(|_: &mut App| {}))
 }
 
 /// The sheet's surface: 276 or 340 wide, its own padding.
-fn surface(k: &Kit, key: &str, width: f32) -> El {
+pub(crate) fn surface(k: &Kit, key: &str, width: f32) -> El {
     col()
         .key(key.to_owned())
         .role("dialog")

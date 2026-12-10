@@ -265,3 +265,19 @@ pub(super) fn shared_vaults_for(
         .map(Vault::id)
         .collect()
 }
+
+/// Every vault this device and the request's origin both actively belong to,
+/// honouring an explicit `vault_hint`. Used for requests that arrive over the
+/// transport with no mailbox to name a single source vault.
+pub(super) fn shared_vaults_for_p2p(engine: &Engine, req: &ApprovalRequest) -> Vec<VaultId> {
+    engine
+        .vaults
+        .values()
+        .filter(|v| {
+            v.is_member(&engine.id)
+                && v.is_member(&req.origin_device)
+                && req.vault_hint.is_none_or(|vh| vh == v.id())
+        })
+        .map(Vault::id)
+        .collect()
+}

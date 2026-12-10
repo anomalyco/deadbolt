@@ -431,13 +431,23 @@ async fn peer_session(
     tried
 }
 
+/// One session with each of `vault`'s other members, side by side: whether
+/// any of them took this device's frames, or refused it as a device it
+/// already knows is removed.
+pub(super) async fn hand_off(daemon: &Arc<Daemon>, vault: VaultId) -> Result<bool> {
+    let (_, attempts) = sync_round(daemon, Some(vault), None).await?;
+    Ok(attempts.contains(&Attempt::Complete))
+}
+
 /// Syncs with every member of every vault, or only of `only`, concurrently,
 /// and reports on each: what `deadbolt sync` asks for. Background sync
 /// doesn't wait on anyone like this ([`run`]).
 pub async fn sync_all(daemon: &Arc<Daemon>, only: Option<VaultId>) -> Result<Vec<PeerSync>> {
     let mut span = telemetry::child("daemon.sync.round");
     let started = std::time::Instant::now();
-    let result = sync_round(daemon, only, span.ctx()).await;
+    let result = sync_round(daemon, only, span.ctx())
+        .await
+        .map(|(peers, _)| peers);
     let elapsed_ms = started.elapsed().as_millis() as u64;
     match &result {
         Ok(peers) => {
@@ -468,7 +478,7 @@ async fn sync_round(
     daemon: &Arc<Daemon>,
     only: Option<VaultId>,
     parent: Option<Ctx>,
-) -> Result<Vec<PeerSync>> {
+) -> Result<(Vec<PeerSync>, Vec<Attempt>)> {
     let (node, targets) = daemon.with(|s| {
         let peers = match only {
             Some(id) => s
@@ -485,22 +495,24 @@ async fn sync_round(
     for (id, addr) in targets {
         let node = node.clone();
         tasks.spawn(async move {
-            let (_, conn, result) = peer_session(node, id, addr, None, SYNC_TIMEOUT, parent).await;
+            let (attempt, conn, result) =
+                peer_session(node, id, addr, None, SYNC_TIMEOUT, parent).await;
             if let Some(conn) = conn {
                 conn.close();
             }
-            (id, result)
+            (id, attempt, result)
         });
     }
     let mut results = Vec::new();
     while let Some(joined) = tasks.join_next().await {
         results.push(joined?);
     }
+    let attempts = results.iter().map(|(_, attempt, _)| *attempt).collect();
     daemon.with(|s| {
         let connected = s.connected_devices(node.connected_peers());
         let mut peers: Vec<PeerSync> = results
             .into_iter()
-            .map(|(id, result)| {
+            .map(|(id, _, result)| {
                 let device = s.device_info(&id, &connected);
                 // A removed device is told its removal and sent nothing
                 // else: say so, unless another vault is still shared.
@@ -550,7 +562,7 @@ async fn sync_round(
             })
             .collect();
         peers.sort_by(|a, b| (&a.device.name, &a.device.id).cmp(&(&b.device.name, &b.device.id)));
-        Ok(peers)
+        Ok((peers, attempts))
     })
 }
 

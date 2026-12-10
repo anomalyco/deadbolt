@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Deadbolt</string>
+    <string name="reachability_channel">Reachability</string>
+    <string name="reachability_title">Deadbolt — Reachable over iroh</string>
+    <string name="reachability_text">Waiting for cross-device approvals</string>
+</resources>
