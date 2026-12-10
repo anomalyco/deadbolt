@@ -43,6 +43,7 @@ targets:
       - framework: Generated/DeadboltMobile.xcframework
         embed: false
       - target: DeadboltAutoFill
+      - target: DeadboltSafari
       - sdk: LocalAuthentication.framework
       - sdk: AuthenticationServices.framework
       - sdk: AVFoundation.framework
@@ -148,6 +149,67 @@ targets:
         com.apple.developer.authentication-services.autofill-credential-provider: true
         com.apple.developer.default-data-protection: NSFileProtectionComplete
 
+  DeadboltSafari:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: DeadboltSafari
+      - path: Shared/AppGroup.swift
+      - path: Shared/KeychainStore.swift
+      - path: Generated/Viewer
+        createIntermediateGroups: false
+      - path: Generated/SafariExtension/manifest.json
+        buildPhase: resources
+      - path: Generated/SafariExtension/background.js
+        buildPhase: resources
+      - path: Generated/SafariExtension/content.js
+        buildPhase: resources
+      - path: Generated/SafariExtension/popup.html
+        buildPhase: resources
+      - path: Generated/SafariExtension/popup.js
+        buildPhase: resources
+      - path: Generated/SafariExtension/popup.css
+        buildPhase: resources
+      - path: Generated/SafariExtension/safari-popup.css
+        buildPhase: resources
+      - path: Generated/SafariExtension/theme.css
+        buildPhase: resources
+      - path: Generated/SafariExtension/icons
+        type: folder
+        buildPhase: resources
+      - path: Generated/SafariExtension/fonts
+        type: folder
+        buildPhase: resources
+    dependencies:
+      - framework: Generated/DeadboltViewer.xcframework
+        embed: false
+      - sdk: LocalAuthentication.framework
+      - sdk: SafariServices.framework
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: anomaly.deadbolt.ios.safari
+        PRODUCT_NAME: DeadboltSafari
+        APPLICATION_EXTENSION_API_ONLY: YES
+    info:
+      path: DeadboltSafari/Info.plist
+      properties:
+        CFBundleDisplayName: Deadbolt
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSFaceIDUsageDescription: Deadbolt uses Face ID before it lists or fills logins in Safari.
+        AppGroupIdentifier: group.anomaly.deadbolt.ios
+        KeychainAccessGroupSuffix: anomaly.deadbolt.ios.shared
+        AppIdentifierPrefix: $(AppIdentifierPrefix)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.Safari.web-extension
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).SafariWebExtensionHandler
+    entitlements:
+      path: DeadboltSafari/DeadboltSafari.entitlements
+      properties:
+        com.apple.security.application-groups: [group.anomaly.deadbolt.ios]
+        keychain-access-groups: [$(AppIdentifierPrefix)anomaly.deadbolt.ios.shared]
+        com.apple.developer.default-data-protection: NSFileProtectionComplete
+
   DeadboltTests:
     type: bundle.unit-test
     platform: iOS
@@ -179,6 +241,7 @@ schemes:
       targets:
         Deadbolt: all
         DeadboltAutoFill: all
+        DeadboltSafari: all
         DeadboltTests: [test]
     test:
       config: Debug

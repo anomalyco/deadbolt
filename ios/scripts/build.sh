@@ -85,6 +85,12 @@ for f in "$gen/Mobile/deadbolt_mobile.swift" "$gen/Viewer/deadbolt_viewer.swift"
   [[ -f $f ]] || { echo "Missing $f; run without --skip-rust first." >&2; exit 1; }
 done
 
+command -v bun >/dev/null || { echo "Install Bun to build the Safari web extension: https://bun.sh" >&2; exit 1; }
+if [[ ! -d "$root/extension/node_modules" ]]; then
+  (cd "$root/extension" && bun install --frozen-lockfile >&2)
+fi
+(cd "$root/extension" && bun scripts/build.ts --safari "$gen/SafariExtension" >&2)
+
 command -v xcodegen >/dev/null || { echo "Install XcodeGen: brew install xcodegen" >&2; exit 1; }
 xcodegen generate --spec "$ios/project.yml" --project "$ios" --quiet
 
