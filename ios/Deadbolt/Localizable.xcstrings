@@ -887,6 +887,9 @@
     "Direct sync" : {
 
     },
+    "Direct sync: %@" : {
+
+    },
     "Discard changes" : {
 
     },
@@ -1164,6 +1167,9 @@
 
     },
     "No camera" : {
+
+    },
+    "No devices reachable" : {
 
     },
     "No item selected" : {
@@ -1501,6 +1507,38 @@
     },
     "Synced" : {
 
+    },
+    "Synced with %lld of %lld devices" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Synced with %1$lld of %2$#@devices@"
+          },
+          "substitutions" : {
+            "devices" : {
+              "argNum" : 2,
+              "formatSpecifier" : "lld",
+              "variations" : {
+                "plural" : {
+                  "one" : {
+                    "stringUnit" : {
+                      "state" : "translated",
+                      "value" : "%arg device"
+                    }
+                  },
+                  "other" : {
+                    "stringUnit" : {
+                      "state" : "translated",
+                      "value" : "%arg devices"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
     },
     "Synced with problems" : {
 

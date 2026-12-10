@@ -58,6 +58,22 @@ struct SyncStatus: Equatable {
     var anomalies: [String]
     var failures: [String]
     var packExpiry: Date?
+    /// Other devices this sync asked directly, and how many answered.
+    var devicesTried = 0
+    var devicesReached = 0
+    /// A vault's remote store was part of this sync.
+    var usedRemote = false
+
+    /// A manual sync's toast: plain "Synced" only when everything it tried
+    /// worked. No other devices and no remote is nothing to report.
+    var summary: LocalizedStringResource {
+        if !failures.isEmpty || !anomalies.isEmpty { return "Synced with problems" }
+        guard !isClean else { return "Synced" }
+        if devicesReached == 0, !usedRemote { return "No devices reachable" }
+        return "Synced with \(devicesReached) of \(devicesTried) devices"
+    }
+
+    var isClean: Bool { failures.isEmpty && anomalies.isEmpty && devicesReached >= devicesTried }
 }
 
 /// The app's one coordinator: owns the unlocked `MobileSession`, moves every
@@ -1148,7 +1164,18 @@ final class AppModel {
             let (outcome, peers) = try await Self.background {
                 // Other devices first, directly, so the repack below already
                 // holds what they sent. Offline devices are only reported.
-                let peers = direct ? try? session.syncPeers() : nil
+                var peers: [MobilePeerSyncResult]?
+                var peerError: String?
+                if direct {
+                    do {
+                        peers = try session.syncPeers()
+                    } catch MobileError.Locked {
+                        throw MobileError.Locked
+                    } catch {
+                        // Only a problem when there was another device to reach.
+                        if ((try? session.networkStatus())?.knownPeers ?? 0) > 0 { peerError = ErrorText.describe(error) }
+                    }
+                }
                 // What they sent can touch any vault, and add or rename one:
                 // list them again and repack every one.
                 let received = peers?.contains { $0.received > 0 } == true
@@ -1162,7 +1189,13 @@ final class AppModel {
                 if let peers {
                     result.status.pulled += peers.reduce(0) { $0 + $1.received }
                     result.status.pushed += peers.reduce(0) { $0 + $1.sent }
+                    result.status.devicesTried = peers.count
+                    result.status.devicesReached = peers.filter { $0.error == nil }.count
                 }
+                // After `complete` was decided: a missed device never holds
+                // back AutoFill's identities.
+                if let peerError { result.status.failures.append(String(localized: "Direct sync: \(peerError)")) }
+                result.status.usedRemote = remote && vaults.contains { $0.isMember && $0.hasRemote }
                 return (result, peers)
             }
             // Locked (or relocked) while the refresh ran: publish nothing.
@@ -1175,7 +1208,10 @@ final class AppModel {
                 guard self.session === session else { return }
             }
             if outcome.status.drained > 0 || outcome.status.pulled > 0 { revision += 1 }
-            if !quiet { show(outcome.complete ? "Synced" : "Synced with problems") }
+            if !quiet {
+                let status = outcome.status
+                show(status.summary, symbol: status.isClean ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+            }
         } catch MobileError.Locked {
             return
         } catch {

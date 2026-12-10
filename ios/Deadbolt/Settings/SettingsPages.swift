@@ -58,8 +58,12 @@ struct SyncSettingsView: View {
                     }
                 }
                 ForEach(model.peerSync, id: \.deviceId) { peer in
-                    LabeledContent(peer.deviceName.map { ApprovalDisplay.clean($0, limit: 80) } ?? String(peer.deviceId.prefix(8))) {
+                    LabeledContent {
                         Text(peer.error == nil ? "Synced" : "Not reachable")
+                    } label: {
+                        Text(peer.deviceName.map { ApprovalDisplay.clean($0, limit: 80) } ?? String(peer.deviceId.prefix(8)))
+                        // Why: a timeout, a refused dial or no address yet.
+                        if let error = peer.error { Text(error).lineLimit(2) }
                     }
                 }
             }
