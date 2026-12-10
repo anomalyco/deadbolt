@@ -47,6 +47,11 @@ struct AddVaultView: View {
         }
         .onAppear {
             faceIDAvailable = Biometrics.available()
+            // First run's Recover a vault set this device up for it.
+            if isFirstVault, model.firstRunRecover, pushed == nil {
+                model.firstRunRecover = false
+                pushed = .recover
+            }
             #if DEBUG
             // `-demo unlocked` passes through here before its vault exists.
             if Demo.mode == "empty", pushed == nil, let route = VaultFlow.demoRoute() { pushed = route }

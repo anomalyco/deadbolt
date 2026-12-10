@@ -53,7 +53,7 @@ pub(crate) fn set_pair_pass_budget_ms_for_test(ms: u64) {
     PAIR_PASS_BUDGET_MS.with(|cell| cell.set(ms));
 }
 
-fn pair_pass_budget() -> Duration {
+pub(crate) fn pair_pass_budget() -> Duration {
     #[cfg(test)]
     {
         Duration::from_millis(PAIR_PASS_BUDGET_MS.with(std::cell::Cell::get).max(1))
@@ -595,41 +595,66 @@ impl MobileSession {
         device_name: &str,
         params: KdfParams,
     ) -> Result<Arc<Self>> {
-        let passphrase = Zeroizing::new(passphrase.to_owned());
-        match passphrase_strength(&passphrase) {
-            PassphraseStrength::TooShort => {
-                return Err(MobileError::InvalidInput {
-                    message: "passphrase must be at least 8 characters".into(),
-                });
-            }
-            PassphraseStrength::Weak => {
-                return Err(MobileError::InvalidInput {
-                    message: "passphrase is too easy to guess".into(),
-                });
-            }
-            PassphraseStrength::Fair | PassphraseStrength::Strong => {}
-        }
-        let clean = clean_name(device_name);
-        let clean = if clean.is_empty() {
-            "iPhone".into()
-        } else {
-            clean
-        };
+        check_new_passphrase(passphrase)?;
         let seed = random_key()?;
+        Self::create_with_seed(
+            private_dir,
+            shared_dir,
+            passphrase,
+            device_name,
+            params,
+            &seed,
+        )
+    }
+
+    /// Creates the store on device key `seed` and an engine with no vault.
+    /// The caller has checked the passphrase with [`check_new_passphrase`].
+    pub(crate) fn create_with_seed(
+        private_dir: &Path,
+        shared_dir: Option<&Path>,
+        passphrase: &str,
+        device_name: &str,
+        params: KdfParams,
+        seed: &[u8; 32],
+    ) -> Result<Arc<Self>> {
         let store = Arc::new(MobileStore::init_split(
             private_dir,
             shared_dir,
             passphrase.as_bytes(),
-            &seed,
+            seed,
             params,
         )?);
         let engine = Engine::create(
             Box::new(SharedMobileStore(store.clone())),
             Box::new(WallClock),
-            &clean,
+            &device_label(device_name),
         )
         .map_err(MobileError::from_anyhow)?;
         Ok(Self::new_arc(store, engine))
+    }
+}
+
+/// Refuses a new device passphrase shorter than 8 characters or too easy to
+/// guess, as `mobile_check_passphrase_strength` reports it.
+pub(crate) fn check_new_passphrase(passphrase: &str) -> Result<()> {
+    match passphrase_strength(passphrase) {
+        PassphraseStrength::TooShort => Err(MobileError::InvalidInput {
+            message: "passphrase must be at least 8 characters".into(),
+        }),
+        PassphraseStrength::Weak => Err(MobileError::InvalidInput {
+            message: "passphrase is too easy to guess".into(),
+        }),
+        PassphraseStrength::Fair | PassphraseStrength::Strong => Ok(()),
+    }
+}
+
+/// This device's name as stored: cleaned, `iPhone` when nothing is left.
+pub(crate) fn device_label(device_name: &str) -> String {
+    let clean = clean_name(device_name);
+    if clean.is_empty() {
+        "iPhone".into()
+    } else {
+        clean
     }
 }
 
@@ -828,29 +853,7 @@ impl MobileSession {
     ) -> Result<Vec<MobileVaultInfo>> {
         let qr_payload = Zeroizing::new(qr_payload);
         let now = resolve_now(now_unix);
-        if selected_vault_ids.is_empty() || selected_vault_ids.len() > pair::MAX_PAIR_VAULTS {
-            return Err(MobileError::InvalidInput {
-                message: format!(
-                    "selected_vault_ids must contain 1..={} vault ids",
-                    pair::MAX_PAIR_VAULTS
-                ),
-            });
-        }
-        let mut seen = std::collections::HashSet::with_capacity(selected_vault_ids.len());
-        let mut selected_vaults = Vec::with_capacity(selected_vault_ids.len());
-        for raw in &selected_vault_ids {
-            let vid = VaultId::from_hex(&raw.trim().to_ascii_lowercase()).ok_or_else(|| {
-                MobileError::InvalidInput {
-                    message: format!("invalid selected vault id {raw:?}"),
-                }
-            })?;
-            if !seen.insert(vid) {
-                return Err(MobileError::InvalidInput {
-                    message: format!("duplicate vault id {vid} in selected_vault_ids"),
-                });
-            }
-            selected_vaults.push(vid);
-        }
+        let selected_vaults = pair::parse_selected_vaults(&selected_vault_ids)?;
 
         let invite = QrInvite::decode(&qr_payload)?;
         let (g, keys, dev_name) = {

@@ -163,6 +163,15 @@ final class AppModel {
     /// only, so a rebuilt screen can show it again; every lock drops it. Its
     /// vault stays flagged in `preferences` until then (see `recoveryKitShown`).
     private(set) var unconfirmedKit: MobileVaultCreated?
+    /// First run's create: its kit is on screen before the vault opens.
+    private(set) var firstRunKit = false
+    /// First run's Recover: Add your first vault opens Recover once set up.
+    var firstRunRecover = false
+    /// First run's join, paired before this device is set up: what arrived
+    /// and waits in memory for the passphrase. Nothing is on disk until
+    /// `finishFirstJoin`; Cancel and every lock discard it.
+    private(set) var firstJoin: MobilePendingJoinInfo?
+    private var pendingJoin: MobilePendingJoin?
 
     private(set) var session: MobileSession?
     private let dataDir: URL?
@@ -342,6 +351,106 @@ final class AppModel {
             report(error)
             return false
         }
+    }
+
+    /// First run's Create: sets up this iPhone, makes its first vault and
+    /// holds the vault's recovery kit on screen (`firstRunKit`) until the
+    /// user has stored it. A vault that can't be made leaves the device set
+    /// up with none: Add your first vault follows.
+    func createFirstVault(passphrase: String, deviceName: String, enableFaceID: Bool? = nil) async -> Bool {
+        guard !migrationPending || ensureSplitMigrated() else { return false }
+        let dir = dataPath
+        let shared = sharedPath
+        let epoch = lockEpoch
+        do {
+            let session = try await Self.background {
+                try MobileSession.setupSplit(
+                    privateDir: dir, sharedDir: shared, passphrase: passphrase, deviceName: deviceName
+                )
+            }
+            var created: MobileVaultCreated?
+            var failure: Error?
+            do {
+                created = try await Self.background { try session.createVault(name: "personal") }
+            } catch {
+                failure = error
+            }
+            if let enableFaceID { preferences.faceIDOptedOut = !enableFaceID }
+            let opened = await didUnlock(session, epoch: epoch, enrollFaceID: enableFaceID == true)
+            if let created {
+                recoveryKitShown(created)
+                firstRunKit = opened
+            } else if opened, let failure {
+                report(failure)
+            }
+            if phase == .welcome { phase = .locked }
+            return true
+        } catch {
+            report(error)
+            return false
+        }
+    }
+
+    /// First run's join, step one: pairs with the device showing `code`
+    /// on a fresh key, before anything is saved. The vault waits in memory
+    /// (`firstJoin`) for `finishFirstJoin`. A failed join keeps its key,
+    /// so trying again never adds this device twice.
+    func startFirstJoin(_ code: JoinCode, deviceName: String) async throws {
+        let pending = try pendingJoin ?? MobilePendingJoin(deviceName: deviceName)
+        pendingJoin = pending
+        isJoining = true
+        defer { isJoining = false }
+        let arrived: MobilePendingJoinInfo = try await LongCall.run {
+            switch code {
+            case let .words(words):
+                return try pending.joinIroh(code: words)
+            case let .invite(payload):
+                let preview = try pending.inspectQrInvite(qrPayload: payload, nowUnix: 0)
+                return try pending.acceptQrInvite(
+                    qrPayload: payload, selectedVaultIds: preview.vaults.map(\.vaultId), nowUnix: 0
+                )
+            }
+        }
+        guard pendingJoin === pending else { throw CancellationError() }
+        firstJoin = arrived
+    }
+
+    /// First run's join, step two: sets this iPhone up on the key that
+    /// joined, stores what arrived and opens it. A weak passphrase is
+    /// refused and the vault keeps waiting.
+    func finishFirstJoin(passphrase: String, enableFaceID: Bool? = nil) async -> Bool {
+        guard let pending = pendingJoin, let arrived = firstJoin else { return false }
+        guard !migrationPending || ensureSplitMigrated() else { return false }
+        let dir = dataPath
+        let shared = sharedPath
+        let epoch = lockEpoch
+        do {
+            let session = try await Self.background {
+                try pending.finishSplit(privateDir: dir, sharedDir: shared, passphrase: passphrase)
+            }
+            pendingJoin = nil
+            firstJoin = nil
+            endPairing()
+            if let enableFaceID { preferences.faceIDOptedOut = !enableFaceID }
+            if await didUnlock(session, epoch: epoch, enrollFaceID: enableFaceID == true) {
+                let vaults = arrived.vaults
+                show(verbatim: vaults.count == 1 ? "Joined \(vaults[0])" : "Joined \(vaults.count) vaults")
+            }
+            if phase == .welcome { phase = .locked }
+            return true
+        } catch {
+            report(error)
+            return false
+        }
+    }
+
+    /// Back or Cancel on first run's join: ends a running pairing and
+    /// discards what arrived. Nothing was saved.
+    func cancelFirstJoin() {
+        firstJoin = nil
+        guard let pending = pendingJoin else { return }
+        pendingJoin = nil
+        Task.detached(priority: .userInitiated) { pending.cancel() }
     }
 
     /// `offerFaceID` is the unlock screen's "Turn on Face ID" box, or nil
@@ -546,6 +655,8 @@ final class AppModel {
         endLockWatch()
         var transaction = Transaction()
         transaction.disablesAnimations = !animated
+        firstRunKit = false
+        cancelFirstJoin()
         guard let session else {
             withTransaction(transaction) {
                 pairingLink = nil
@@ -738,7 +849,10 @@ final class AppModel {
 
     func recoveryKitStored(vault id: String) {
         preferences.unsavedRecoveryKits.remove(id)
-        if unconfirmedKit?.vault.id == id { unconfirmedKit = nil }
+        if unconfirmedKit?.vault.id == id {
+            unconfirmedKit = nil
+            firstRunKit = false
+        }
     }
 
     /// The vault's kit was lost unconfirmed (and isn't still on screen).

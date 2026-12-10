@@ -204,6 +204,13 @@ final class DeadboltIOSTests: XCTestCase {
         XCTAssertEqual(TotpFormat.grouped("12345678"), "1234 5678")
     }
 
+    func testPassphraseMeterMatchesTheDesktop() {
+        XCTAssertEqual(PassphraseStrength(valid: false, score: 0).bars, 0)
+        XCTAssertEqual(PassphraseStrength(valid: false, score: 1).bars, 1)
+        XCTAssertEqual(PassphraseStrength(valid: true, score: 2).bars, 2)
+        XCTAssertEqual(PassphraseStrength(valid: true, score: 4).bars, 3)
+    }
+
     func testVaultNamesNormalizeToTheCoreRule() {
         XCTAssertEqual(VaultName.normalize("My Work Vault!"), "my-work-vault")
         XCTAssertTrue(VaultName.isValid("personal"))

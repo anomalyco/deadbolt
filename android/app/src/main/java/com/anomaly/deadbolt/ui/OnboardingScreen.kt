@@ -76,8 +76,9 @@ private const val DEVICE_SET = "Device passphrase is already set."
 
 /**
  * First run, as the desktop app's: Welcome's two choices, then Create's
- * passphrase, or Join's code and then its passphrase. Android collects
- * both before `startJoinOnboarding` sets the device up and joins.
+ * passphrase, or Join's code and then its passphrase. The code step pairs
+ * (`startJoinOnboarding`) and the vault waits in memory; only the
+ * passphrase step (`finishJoin`) saves anything.
  */
 @Composable
 fun OnboardingScreen(
@@ -92,18 +93,38 @@ fun OnboardingScreen(
     var notice by remember { mutableStateOf<String?>(null) }
     val deviceName = remember { Build.MODEL ?: "Android device" }
 
-    // A failure is one calm line on its step; a join's goes back to its code.
+    // A failure is one calm line on its step. A join that lost its vault
+    // goes back to its code, the words kept.
     LaunchedEffect(state.error) {
         val error = state.error ?: return@LaunchedEffect
         notice = error
-        if (step == OnboardingStep.JoinPassphrase) step = OnboardingStep.JoinCode
+        if (step == OnboardingStep.JoinPassphrase && state.pendingJoin == null) step = OnboardingStep.JoinCode
         controller.consumeError()
     }
 
+    // The vault arrived: choose this device's passphrase.
+    LaunchedEffect(state.pendingJoin) {
+        if (state.pendingJoin != null && step == OnboardingStep.JoinCode) {
+            notice = null
+            passphrase = ""
+            confirm = ""
+            step = OnboardingStep.JoinPassphrase
+        }
+    }
+
+    // Back ends a running join, and Cancel on the passphrase discards the
+    // vault waiting for it: nothing is saved either way.
+    val joining = step == OnboardingStep.JoinCode || step == OnboardingStep.JoinPassphrase
     val back: () -> Unit = {
-        if (!state.busy) {
-            step = OnboardingStep.Welcome
-            code = ""
+        if (!state.busy || (step == OnboardingStep.JoinCode && !state.deviceInitialized)) {
+            if (joining) controller.cancelJoin()
+            // Cancel on the passphrase goes back to the code, its words kept.
+            if (step == OnboardingStep.JoinPassphrase) {
+                step = OnboardingStep.JoinCode
+            } else {
+                step = OnboardingStep.Welcome
+                code = ""
+            }
             passphrase = ""
             confirm = ""
             notice = null
@@ -111,17 +132,10 @@ fun OnboardingScreen(
     }
     BackHandler(enabled = step != OnboardingStep.Welcome, onBack = back)
 
-    val join: () -> Unit = {
-        notice = null
-        controller.startJoinOnboarding(deviceName, passphrase, code)
-    }
     val submitCode: () -> Unit = {
         if (OnboardingSteps.joinCodeReady(code) && !state.busy) {
             notice = null
-            when (OnboardingSteps.nextStepAfterCode(state.deviceInitialized)) {
-                OnboardingStep.JoinPassphrase -> step = OnboardingStep.JoinPassphrase
-                else -> join()
-            }
+            controller.startJoinOnboarding(deviceName, code)
         }
     }
 
@@ -135,7 +149,7 @@ fun OnboardingScreen(
     ) {
         if (step != OnboardingStep.Welcome) {
             Box(modifier = Modifier.fillMaxWidth().height(40.dp)) {
-                if (!state.busy) {
+                if (!state.busy || (step == OnboardingStep.JoinCode && !state.deviceInitialized)) {
                     TextButton(onClick = back, modifier = Modifier.align(Alignment.CenterStart)) {
                         Icon(
                             Icons.AutoMirrored.Rounded.ArrowBack,
@@ -144,7 +158,11 @@ fun OnboardingScreen(
                             modifier = Modifier.size(18.dp),
                         )
                         Spacer(Modifier.size(6.dp))
-                        Text("Back", color = TextMuted, fontSize = 14.sp)
+                        Text(
+                            if (step == OnboardingStep.JoinPassphrase) "Cancel" else "Back",
+                            color = TextMuted,
+                            fontSize = 14.sp,
+                        )
                     }
                 }
             }
@@ -204,8 +222,11 @@ fun OnboardingScreen(
                 confirm = confirm,
                 onConfirm = { confirm = it },
                 notice = notice,
-                submit = "Join",
-                onSubmit = join,
+                submit = "Open vault",
+                onSubmit = {
+                    notice = null
+                    controller.finishJoin(passphrase)
+                },
             )
         }
     }

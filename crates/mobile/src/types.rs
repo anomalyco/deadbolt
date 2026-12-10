@@ -493,6 +493,15 @@ pub struct MobilePairVaultPreview {
     pub has_remote: bool,
 }
 
+/// What a join on a device that isn't set up yet brought: the vaults waiting
+/// in memory for this device's passphrase, and the device that sent them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct MobilePendingJoinInfo {
+    pub vaults: Vec<String>,
+    pub inviter_name: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct MobilePairPreview {

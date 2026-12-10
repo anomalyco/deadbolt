@@ -5,6 +5,7 @@ pub(crate) mod approve;
 mod leave;
 mod local;
 mod pair;
+mod pending;
 mod state;
 mod sync;
 
@@ -23,6 +24,7 @@ use crate::session::{MobileSession, SessionState};
 use crate::types::{MobileError, MobileNetworkStatus, MobilePendingApproval, Result};
 
 pub use self::pair::MobilePairingHandle;
+pub use self::pending::MobilePendingJoin;
 pub(crate) use self::state::{MobileMembership, peer_addr_for};
 pub use self::sync::MobileSyncSchedule;
 

@@ -17,7 +17,11 @@ struct RootView: View {
             case .locked:
                 UnlockView().toastHost()
             case .unlocked:
-                if model.vaultsLoaded && model.vaults.isEmpty {
+                if model.firstRunKit, model.unconfirmedKit != nil {
+                    // First run's create: the recovery kit, then the vault.
+                    NavigationStack { NewVaultView() }
+                        .toastHost()
+                } else if model.vaultsLoaded && model.vaults.isEmpty {
                     NavigationStack { AddVaultView(isFirstVault: true) }
                         .toastHost()
                 } else {

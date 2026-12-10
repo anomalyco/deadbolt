@@ -86,10 +86,27 @@ Pairing goes one way (`deadbolt/pair/4`, docs/design.md): the device already
 in the vault shows a code, the new device enters it, and that is the whole
 approval. This device can be either side.
 
-- **First run.** After the device passphrase: **Create vault** or **Join
-  existing vault**, with **Recover a vault** below them for when every
-  device is lost. The same screen comes back when the last vault is left.
-- **Join a vault** (first run, or the vault switcher's **Join a vault…**):
+- **First run.** As the desktop's, nothing is asked before the choice:
+  Welcome shows **Create a vault** and **Join from another device**, with a
+  quiet **Recover a vault** under them for when every device is lost.
+  **Create** asks for this iPhone's name and passphrase (two fields, each
+  with an eye, and the desktop's three-bar meter; Rust refuses one under 8
+  characters or too easy to guess), makes `personal` and shows its
+  recovery kit before the vault opens (`createFirstVault`). **Join** asks
+  for the code first (below) and runs the pairing there on a fresh device
+  key (`MobilePendingJoin`, the daemon's "Welcome & passphrase last"): the
+  vault arrives and waits in memory, then **Create a passphrase** (the same
+  form, **Open vault**) sets this iPhone up on that key and stores it
+  (`finishSplit`). **Cancel** there, Back from the code, or any lock
+  discards what arrived and saves nothing; the inviter shows this iPhone
+  as never seen until it's removed. A failed join stays on the code, its
+  words kept, with one line saying why, and **Try again** reuses the same
+  key, so the inviter never adds it twice. A joining iPhone is named
+  `UIDevice.current.name`. **Recover** sets the device up with the same
+  form, then opens Recover a vault. With the device set up and no vault
+  (the last one left), **Add your first vault** offers Create, Join and
+  Recover.
+- **Join a vault** (first run's code step, or the vault switcher's **Join a vault…**):
   type the four words another device's Add device shows (however they're
   typed: `Violin Garden` reads `violin-garden`), or **Scan QR code**. A
   phone's or tablet's QR code holds the four words, joined over iroh
@@ -105,7 +122,8 @@ approval. This device can be either side.
 - **From the Camera app.** `Deadbolt.app` registers the `dbjoin1` URL
   scheme, so pointing the Camera at a Mac's QR code opens Deadbolt. The
   invite waits in memory only (never `UserDefaults` or disk) until the app
-  is unlocked, or set up on first run, then opens Join a vault holding it
+  is unlocked, then opens Join a vault holding it (on first run, Welcome
+  says "Code received" and Join from another device takes it)
   (never shown: it carries the invite's key); a link never joins without a
   tap on Join. Cancelling, locking (including an auto-lock) or a malformed
   link forgets it. A link that arrives while another sheet is open closes
@@ -308,8 +326,8 @@ vault-list change. Anything that fails undoes what came before it.
   the background, or while protected data is unavailable is zeroized at
   once instead of shown: each lock, and each trip to the background while
   locked, bumps an epoch the unlock captured before it started.
-- **Face ID unlock** is offered where it's needed: first-run setup shows
-  **Unlock with Face ID**, checked; **Add your first vault** has a one-tap
+- **Face ID unlock** is offered where it's needed: first run's passphrase
+  step (Create, Join and Recover) shows **Unlock with Face ID**, checked; **Add your first vault** has a one-tap
   **Turn on Face ID**; and a passphrase unlock shows **Turn on Face ID**,
   checked until the user turns Face ID off in Settings or unchecks it
   (`deadbolt.faceIdOptedOut`). The checkbox applies on submit, after a fresh
@@ -508,7 +526,8 @@ xcrun simctl launch <sim> anomaly.deadbolt.ios -demo unlocked -demoTab devices
   settings | search`; `-demoRoute <name>` opens one screen once (each screen
   documents its own routes, such as `item:GitHub`, `approval-two`,
   `add-device:joined`, `pairing`, `leave-vault`, `otp-link`, `import`,
-  `action:lock`).
+  `action:lock`; with `-demo welcome`: `welcome-create`,
+  `welcome-join[:code]`, `welcome-recover`).
 - `-demoCaptured 1` forces the screen-capture state.
 - Demo mode has its own `UserDefaults` suite, emptied each launch, and never
   writes Keychain bundles or iOS's AutoFill identities.
