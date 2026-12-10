@@ -110,6 +110,14 @@ impl Membership for MobileMembership {
     fn can_approve(&self, id: &[u8; 32]) -> bool {
         self.may_approve(id)
     }
+
+    /// A member admitted while this device was away may hold no card here
+    /// yet (its inviter went away before relaying it). Let it present the
+    /// membership frames that admit it, under the node's tight introduction
+    /// budget; the handler accepts nothing else from an unknown key.
+    fn admits_introductions(&self) -> bool {
+        true
+    }
 }
 
 /// Where to dial `device`: its card's transport key plus the address learned

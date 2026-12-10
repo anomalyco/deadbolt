@@ -23,8 +23,9 @@ use deadbolt_core::VaultId;
 use deadbolt_core::health::{PassphraseStrength, passphrase_strength};
 use deadbolt_engine::Engine;
 use deadbolt_engine::clock::Clock;
+use deadbolt_net::schedule::Signals;
 use deadbolt_proto::peer::clean_name;
-use tokio::sync::{Mutex as AsyncMutex, watch};
+use tokio::sync::{Mutex as AsyncMutex, Notify, watch};
 use zeroize::Zeroizing;
 
 use crate::approve::ApprovalState;
@@ -206,11 +207,41 @@ pub(crate) struct SessionState {
     pub(crate) net_start: AsyncMutex<()>,
     /// Approval responses received over `deadbolt/approve/1`, keyed by request hash.
     pub(crate) approval_responses: Mutex<HashMap<[u8; 32], deadbolt_core::approve::SignedResponse>>,
+    /// What the per-peer sync scheduler should hear about: local commits,
+    /// frames received from a peer, and peers that just reached us.
+    pub(crate) sync_signals: Mutex<Signals>,
+    /// Wakes the sync loop when [`Signals`] changes.
+    pub(crate) sync_now: Notify,
 }
 
 impl SessionState {
     pub(crate) fn guard(&self) -> MutexGuard<'_, Option<SessionInner>> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Tells the sync scheduler something and wakes it.
+    pub(crate) fn signal_sync(&self, f: impl FnOnce(&mut Signals)) {
+        f(&mut self
+            .sync_signals
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner));
+        self.sync_now.notify_one();
+    }
+
+    /// A local commit: push it to every peer.
+    pub(crate) fn push_changes(&self) {
+        self.signal_sync(|s| s.changed = true);
+    }
+
+    /// The peer is there right now: its next session shouldn't wait out a
+    /// backoff. No wake: the scheduler is already looking at the next due
+    /// time and the next local write pushes to it at once.
+    pub(crate) fn note_reachable(&self, device: deadbolt_core::DeviceId) {
+        self.sync_signals
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .reachable
+            .insert(device);
     }
 
     /// Stops the running node: aborts the approval inbox and shuts the
@@ -259,6 +290,10 @@ impl Drop for SessionState {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clear();
+        *self
+            .sync_signals
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Signals::default();
     }
 }
 
@@ -292,6 +327,8 @@ impl MobileSession {
                 net: Mutex::new(None),
                 net_start: AsyncMutex::new(()),
                 approval_responses: Mutex::new(HashMap::new()),
+                sync_signals: Mutex::new(Signals::default()),
+                sync_now: Notify::new(),
             }),
         })
     }
@@ -656,6 +693,10 @@ impl MobileSession {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clear();
+        *state
+            .sync_signals
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Signals::default();
     }
 
     pub fn is_locked(&self) -> bool {
@@ -805,6 +846,9 @@ impl MobileSession {
             .collect();
         drop(s);
         self.state.refresh_network_membership();
+        // The welcome committed this device's Add and card: let the
+        // scheduler reach the inviter (and any other member) at once.
+        self.state.push_changes();
         infos
     }
 }

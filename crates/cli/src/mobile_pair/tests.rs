@@ -626,3 +626,198 @@ async fn daemon_lock_cancels_active_qr_pair_and_tears_down_lan_listener() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
+
+/// A daemon whose gate admits the members `daemon.refresh` publishes, so a
+/// paired phone can sync with it (the pairing-only helper above refuses all
+/// sync connections).
+async fn test_mac_daemon_with_sync(dir: &std::path::Path) -> Arc<Daemon> {
+    let loaded =
+        crate::daemon::session::Loaded::setup(dir, b"mac-passphrase", "Work Mac", FAST_CLI_KDF)
+            .unwrap();
+    let daemon = Daemon::new(crate::daemon::tests::test_paths(dir), true, FAST_CLI_KDF);
+    daemon.ready.send_replace(true);
+    let node = Node::spawn(
+        NodeConfig::local_only(loaded.node_key()),
+        daemon.test_gate(),
+        crate::daemon::sync::Handler(daemon.clone()),
+    )
+    .await
+    .unwrap();
+    let session = crate::daemon::session::Session::new(loaded, node, daemon.next_epoch());
+    daemon.refresh(&session);
+    *daemon.session.lock().unwrap() = Some(session);
+    daemon
+}
+
+/// Live Mac daemon interop: a real `MobileSession` pairs with a real daemon,
+/// then each side's item travels over `deadbolt/sync/1` to the other. This is
+/// the Mac build of the Pixel ↔ iPhone path.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mac_daemon_and_mobile_session_sync_items_both_ways() {
+    let mac_dir = tempfile::tempdir().unwrap();
+    let phone_dir = tempfile::tempdir().unwrap();
+    let daemon = test_mac_daemon_with_sync(mac_dir.path()).await;
+
+    let vid = daemon
+        .with(|s| {
+            let vid = s.create_vault("personal")?;
+            deadbolt_engine::items::create(
+                s,
+                Some("personal"),
+                "login",
+                Some("GitHub".into()),
+                vec![FieldInput {
+                    name: "password".into(),
+                    value: "gh-secret-999".into(),
+                    kind: Some("secret".into()),
+                }],
+            )?;
+            Ok(vid)
+        })
+        .unwrap();
+    let mac_dev = daemon.with(|s| Ok(s.id)).unwrap();
+
+    // The QR/LAN admission `deadbolt devices add` runs.
+    let (srv_sock, client_sock) = tokio::net::UnixStream::pair().unwrap();
+    let (_, write_half) = srv_sock.into_split();
+    let (_closed_tx, closed_rx) = watch::channel(false);
+    let (ans_tx, ans_rx) = mpsc::channel(2);
+    let conv = Conversation {
+        write: tokio::sync::Mutex::new(write_half),
+        answers: tokio::sync::Mutex::new(ans_rx),
+        closed: closed_rx,
+    };
+    let daemon_bg = daemon.clone();
+    let pair_task = tokio::spawn(async move {
+        qr_admit(
+            &daemon_bg,
+            &conv,
+            Vec::new(),
+            true,
+            QrPairMode::Local {
+                addr: "127.0.0.1:0".into(),
+            },
+        )
+        .await
+    });
+
+    let mut lines = tokio::io::BufReader::new(client_sock).lines();
+    let first_line = lines.next_line().await.unwrap().unwrap();
+    let Message::Event {
+        event: Event::QrReady(ready),
+    } = serde_json::from_str(&first_line).unwrap()
+    else {
+        panic!("expected Event::QrReady, got {first_line}");
+    };
+    let qr_uri = ready.uri.expose().to_owned();
+    drop(ans_tx);
+
+    let phone = MobileSession::setup_with_params(
+        phone_dir.path(),
+        "iphone-strong-passphrase-42",
+        "Sam's iPhone",
+        MobileKdf::FAST_TEST,
+    )
+    .unwrap();
+    phone
+        .accept_qr_invite(qr_uri, vec![vid.to_string()], 0)
+        .unwrap();
+    let (device, _) = pair_task.await.unwrap().unwrap();
+    assert_eq!(device.name.as_deref(), Some("Sam's iPhone"));
+
+    // The phone's node, bound to loopback; each side learns the other's
+    // direct address (as the relay/Hello exchange does on real devices).
+    phone
+        .start_network_bound("127.0.0.1:0".parse().unwrap())
+        .unwrap();
+    let phone_dev = DeviceId::from_hex(&phone.device_id().unwrap()).unwrap();
+    let mac_addr = daemon.with(|s| Ok(s.node.addr())).unwrap();
+    let phone_addr = phone.node_addr().unwrap().unwrap();
+    phone
+        .learn_peer_addr(&mac_dev.to_string(), "Work Mac", mac_addr)
+        .unwrap();
+    daemon
+        .with(|s| {
+            deadbolt_net::application::State::learn(
+                &mut **s,
+                &phone_dev,
+                "Sam's iPhone",
+                Some(phone_addr.into()),
+                Default::default(),
+            )
+        })
+        .unwrap();
+
+    // Mac -> phone.
+    daemon
+        .with(|s| {
+            deadbolt_engine::items::create(
+                s,
+                Some("personal"),
+                "login",
+                Some("From Mac".into()),
+                vec![FieldInput {
+                    name: "password".into(),
+                    value: "mac-secret".into(),
+                    kind: Some("secret".into()),
+                }],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let report = crate::daemon::sync::sync_all(&daemon, None).await.unwrap();
+    assert!(
+        report
+            .iter()
+            .any(|peer| peer.device.id == phone_dev.to_string() && peer.error.is_none()),
+        "{report:?}"
+    );
+    let listed = phone
+        .list_items(
+            Some(vid.to_string()),
+            Vec::new(),
+            None,
+            Vec::new(),
+            false,
+            false,
+        )
+        .unwrap();
+    assert!(
+        listed.iter().any(|item| item.label == "From Mac"),
+        "{listed:?}"
+    );
+
+    // Phone -> Mac.
+    phone
+        .create_item(
+            Some(vid.to_string()),
+            "login".into(),
+            Some("From iPhone".into()),
+            vec![deadbolt_mobile::MobileFieldInput {
+                name: "password".into(),
+                value: "phone-secret".into(),
+                kind: Some("secret".into()),
+            }],
+            false,
+            Vec::new(),
+        )
+        .unwrap();
+    let report = crate::daemon::sync::sync_all(&daemon, None).await.unwrap();
+    assert!(
+        report
+            .iter()
+            .any(|peer| peer.device.id == phone_dev.to_string() && peer.error.is_none()),
+        "{report:?}"
+    );
+    let seen = daemon
+        .with(|s| {
+            Ok(s.vault(&vid)
+                .iter_items_without_files()
+                .any(|item| deadbolt_core::listing::label(&item) == "From iPhone"))
+        })
+        .unwrap();
+    assert!(seen, "the daemon never saw the phone's item");
+
+    daemon.lock().await;
+    phone.stop_network();
+}
