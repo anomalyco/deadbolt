@@ -1549,7 +1549,6 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "argon2",
- "data-encoding",
  "deadbolt-core",
  "deadbolt-engine",
  "deadbolt-net",
@@ -1560,7 +1559,6 @@ dependencies = [
  "n0-future",
  "serde",
  "serde_json",
- "thiserror 2.0.21",
  "tokio",
  "tracing",
  "wasm-bindgen",

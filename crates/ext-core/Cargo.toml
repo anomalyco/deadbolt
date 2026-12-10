@@ -16,7 +16,6 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 anyhow = { workspace = true }
 argon2 = { version = "0.6", default-features = false, features = ["alloc", "zeroize"] }
-data-encoding = { workspace = true }
 deadbolt-core = { path = "../core" }
 deadbolt-engine = { path = "../engine" }
 deadbolt-net = { path = "../net", features = ["application"] }
@@ -26,7 +25,6 @@ getrandom = { workspace = true }
 n0-future = "0.3.2"
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
-thiserror = { workspace = true }
 tokio = { workspace = true, features = ["sync", "macros"] }
 tracing = { workspace = true }
 zeroize = { workspace = true }
