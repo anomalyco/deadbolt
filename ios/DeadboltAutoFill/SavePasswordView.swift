@@ -279,6 +279,7 @@ final class SavePasswordModel {
     }
 
     private(set) var phase = Phase.locked
+    private(set) var isCompleting = false
     private(set) var vaults: [VaultManifest.Entry] = []
     private var siteLogins: [String: [SiteLogin]] = [:]
     private var handles: [String: ViewerHandle] = [:]
@@ -314,9 +315,9 @@ final class SavePasswordModel {
     }
 
     func unlock() async {
-        guard phase == .locked else { return }
+        guard phase == .locked, !isCompleting else { return }
         guard !request.credential.password.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            cancelAction(.failed)
+            finishCancelled(.failed)
             return
         }
         phase = .unlocking
@@ -324,6 +325,7 @@ final class SavePasswordModel {
         do {
             let reasonTitle = target.defaultTitle.isEmpty ? "this account" : target.defaultTitle
             let opened = try await AutoFillVaultLoader.unlock(reason: "Save password for \(reasonTitle)")
+            guard !isCompleting else { return }
             vaults = opened.vaults
             handles = opened.handles
             selectedVaultId = opened.defaultVaultId
@@ -374,7 +376,8 @@ final class SavePasswordModel {
         } catch {
             switch error {
             case .cancelled:
-                cancelAction(.userCanceled)
+                phase = .locked
+                finishCancelled(.userCanceled)
             case .unavailable(let message):
                 phase = .unavailable(message)
             }
@@ -382,6 +385,7 @@ final class SavePasswordModel {
     }
 
     func save() {
+        guard !isCompleting, phase != .saving else { return }
         guard let vaultId = selectedVaultId ?? vaults.first?.id,
               let handle = handles[vaultId]
         else {
@@ -405,14 +409,27 @@ final class SavePasswordModel {
                 vaultId: vaultId,
                 targetItemId: confirmedMatch?.itemId
             )
-            completeAction()
+            finishSaved()
         } catch {
             phase = .unavailable(AutoFillModel.describe(error))
         }
     }
 
     func cancel() {
-        cancelAction(.userCanceled)
+        guard phase != .saving else { return }
+        finishCancelled(.userCanceled)
+    }
+
+    private func finishSaved() {
+        guard !isCompleting else { return }
+        isCompleting = true
+        completeAction()
+    }
+
+    private func finishCancelled(_ code: ASExtensionError.Code) {
+        guard !isCompleting else { return }
+        isCompleting = true
+        cancelAction(code)
     }
 
     var existingMatch: ViewerHit? {
@@ -550,6 +567,7 @@ struct SavePasswordView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { model.cancel() }
+                        .disabled(model.phase == .saving || model.isCompleting)
                 }
             }
         }
@@ -566,7 +584,7 @@ struct SavePasswordView: View {
                 Label("Use Face ID", systemImage: "faceid")
             }
             .buttonStyle(.glassProminent)
-            .disabled(model.phase == .unlocking)
+            .disabled(model.phase == .unlocking || model.isCompleting)
             .padding(.horizontal, 24)
         }
     }
@@ -643,6 +661,7 @@ struct SavePasswordView: View {
             }
             .buttonStyle(.glassProminent)
             .controlSize(.large)
+            .disabled(model.phase == .saving || model.isCompleting)
             .padding()
         }
     }

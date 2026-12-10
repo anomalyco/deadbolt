@@ -51,6 +51,7 @@ final class AutoFillModel {
     let request: AutoFillRequest
     let complete: (AutoFillResult) -> Void
     private(set) var phase = Phase.locked
+    private(set) var isCompleting = false
     private(set) var suggested: [AutoFillEntry] = []
     private(set) var everything: [AutoFillEntry] = []
     private(set) var vaults: [VaultManifest.Entry] = []
@@ -78,10 +79,11 @@ final class AutoFillModel {
     // MARK: - Unlock
 
     func unlock() async {
-        guard phase == .locked else { return }
+        guard phase == .locked, !isCompleting else { return }
         phase = .unlocking
         do {
             let context = try await Biometrics.verify(reason: reason)
+            guard !isCompleting else { return }
             let dataDir = try AppGroup.dataDirectory()
             let manifest = try VaultManifest.load(from: AppGroup.manifestURL(in: dataDir))
             let now = UInt64(Date().timeIntervalSince1970)
@@ -116,6 +118,7 @@ final class AutoFillModel {
                             try ViewerHandle.open(vaultDir: vaultPath, bundle: data, nowUnix: now)
                         }
                     }.value
+                    guard !isCompleting else { return }
                     opened.append((entry, handle))
                 } catch ViewerError.Expired {
                     expired = true
@@ -136,17 +139,19 @@ final class AutoFillModel {
                 }
                 return
             }
+            guard !isCompleting else { return }
             if try matchesExcludedCredential() {
                 if #available(iOS 18.0, *) {
-                    return complete(.cancel(.matchedExcludedCredential))
+                    return finish(.cancel(.matchedExcludedCredential))
                 }
-                return complete(.cancel(.failed))
+                return finish(.cancel(.failed))
             }
             try load()
             phase = .ready
             try finishDirectRequest()
         } catch Biometrics.Failure.cancelled, Biometrics.Failure.interrupted {
-            complete(.cancel(.userCanceled))
+            phase = .locked
+            finish(.cancel(.userCanceled))
         } catch {
             phase = .unavailable(Self.describe(error))
         }
@@ -225,7 +230,7 @@ final class AutoFillModel {
                 found = AutoFillEntry(vaultId: vault.id, hit: hit)
             }
         }
-        guard let entry = found else { return complete(.cancel(.credentialIdentityNotFound)) }
+        guard let entry = found else { return finish(.cancel(.credentialIdentityNotFound)) }
         switch kind {
         case .password: try fillPassword(entry)
         case let .passkey(rpId, hash): try signPasskey(entry, rpId: rpId, clientDataHash: hash)
@@ -236,6 +241,7 @@ final class AutoFillModel {
     // MARK: - Fills
 
     func choose(_ entry: AutoFillEntry) {
+        guard !isCompleting else { return }
         do {
             switch request {
             case let .passkeys(rpId, hash, _, _) where entry.isPasskey:
@@ -263,14 +269,14 @@ final class AutoFillModel {
             throw ViewerError.InvalidInput(message: "This item has no password.")
         }
         _ = try? handle.touchUsed(itemId: entry.hit.itemId, usedUnix: Self.nowMs / 1000, nowMs: Self.nowMs)
-        complete(.password(ASPasswordCredential(user: entry.hit.username ?? "", password: password)))
+        finish(.password(ASPasswordCredential(user: entry.hit.username ?? "", password: password)))
     }
 
     private func fillCode(_ entry: AutoFillEntry) throws {
         guard let totp = try handle(entry).totpCode(itemId: entry.hit.itemId, nowUnix: Self.nowMs / 1000) else {
             throw ViewerError.InvalidInput(message: "This item has no one-time code.")
         }
-        complete(.oneTimeCode(totp.code))
+        finish(.oneTimeCode(totp.code))
     }
 
     /// Rust signs the client data hash with the passkey's private key; Swift
@@ -281,7 +287,7 @@ final class AutoFillModel {
         let assertion = try handle(entry).signPasskey(
             itemId: entry.hit.itemId, rpId: rpId, clientDataHash: clientDataHash, verified: true, nowMs: Self.nowMs
         )
-        complete(.assertion(ASPasskeyAssertionCredential(
+        finish(.assertion(ASPasskeyAssertionCredential(
             userHandle: assertion.userHandle, relyingParty: rpId, signature: assertion.signature,
             clientDataHash: clientDataHash, authenticatorData: assertion.authenticatorData,
             credentialID: assertion.credentialId
@@ -291,11 +297,12 @@ final class AutoFillModel {
     /// Rust makes the key pair, seals it into the vault's outbox for the app
     /// to merge, and returns only the credential id and attestation.
     func register() {
-        guard case let .registration(req) = request, let vaultId = registrationVaultId,
+        guard !isCompleting,
+              case let .registration(req) = request, let vaultId = registrationVaultId,
               let handle = handles[vaultId] else { return }
         do {
             let created = try handle.createPasskey(req: req, verified: true, nowMs: Self.nowMs)
-            complete(.registration(ASPasskeyRegistrationCredential(
+            finish(.registration(ASPasskeyRegistrationCredential(
                 relyingParty: req.rpId, clientDataHash: req.clientDataHash,
                 credentialID: created.credentialId, attestationObject: created.attestationObject
             )))
@@ -304,7 +311,13 @@ final class AutoFillModel {
         }
     }
 
-    func cancel() { complete(.cancel(.userCanceled)) }
+    func cancel() { finish(.cancel(.userCanceled)) }
+
+    private func finish(_ result: AutoFillResult) {
+        guard !isCompleting else { return }
+        isCompleting = true
+        complete(result)
+    }
 
     static func describe(_ error: Error) -> String {
         switch error {

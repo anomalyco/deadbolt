@@ -16,6 +16,7 @@ struct AutoFillPickerView: View {
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
                         Button(role: .cancel) { model.cancel() }
+                            .disabled(model.isCompleting)
                     }
                 }
         }
@@ -83,7 +84,7 @@ struct AutoFillPickerView: View {
             }
             .buttonStyle(.glassProminent)
             .controlSize(.large)
-            .disabled(model.phase == .unlocking)
+            .disabled(model.phase == .unlocking || model.isCompleting)
         }
     }
 
@@ -137,6 +138,7 @@ struct AutoFillPickerView: View {
             }
             .contentShape(Rectangle())
         }
+        .disabled(model.isCompleting)
         .accessibilityElement(children: .combine)
     }
 
@@ -184,6 +186,7 @@ struct AutoFillPickerView: View {
                 .buttonStyle(.glassProminent)
                 .controlSize(.large)
                 .buttonSizing(.flexible)
+                .disabled(model.isCompleting)
                 .frame(maxWidth: 640)
                 .padding(.horizontal, 20)
                 .padding(.bottom, 8)
