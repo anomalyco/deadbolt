@@ -350,6 +350,9 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   // A closed tab's menu, offer or ceremony is done: the next idle boundary for a waiting reload.
   void reloader.idle()
 })
+chrome.webNavigation.onBeforeNavigate.addListener((d) => {
+  sso.beforeNavigate(d)
+})
 chrome.webNavigation.onCommitted.addListener((d) => {
   agentLogins?.navigated(d)
   sso.navigated(d)

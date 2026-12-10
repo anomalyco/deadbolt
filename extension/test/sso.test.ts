@@ -495,3 +495,38 @@ test("navigating to a provider while connecting is revoked if hello resolves to 
   await sso.settled(appSender())
   expect(saver.pending(1)).toBeUndefined()
 })
+
+test("HTTP 302 auth brokers (never committing a document) are captured via beforeNavigate on both outbound and return legs", async () => {
+  // Outbound + return 302 broker (Auth0 / Clerk / WorkOS style)
+  sso.navigated({ tabId: 1, frameId: 0, url: app + "/login" })
+  await sso.notedIntent(pageSender({ url: app + "/login", origin: app, documentId: "top-doc" }), "google")
+  // Chrome fires onBeforeNavigate for the broker URL, which 302s straight to Google (no onCommitted for broker)
+  sso.beforeNavigate({ tabId: 1, frameId: 0, url: "https://auth.broker.test/authorize" })
+  sso.navigated({
+    tabId: 1,
+    frameId: 0,
+    url: "https://accounts.google.com/o/oauth2/v2/auth?redirect_uri=" + encodeURIComponent("https://auth.broker.test/callback"),
+    transitionQualifiers: ["server_redirect"],
+  })
+  // Return 302 broker callback (no onCommitted for broker)
+  sso.beforeNavigate({ tabId: 1, frameId: 0, url: "https://auth.broker.test/callback?code=123" })
+  home()
+  sso.navigated({ tabId: 1, frameId: 0, url: app + "/home", transitionQualifiers: ["server_redirect"] })
+  await sso.settled(appSender())
+  expect(saver.pending(1)?.what).toBe("signin")
+  saver.forgetAll()
+
+  // Return-only 302 broker (Supabase / Firebase style: direct link to Google, 302 callback through broker)
+  sso.navigated({ tabId: 1, frameId: 0, url: app + "/login" })
+  await sso.notedIntent(pageSender({ url: app + "/login", origin: app, documentId: "top-doc" }), "google")
+  sso.navigated({
+    tabId: 1,
+    frameId: 0,
+    url: "https://accounts.google.com/o/oauth2/v2/auth?redirect_uri=" + encodeURIComponent("https://proj.supabase.test/auth/v1/callback"),
+  })
+  sso.beforeNavigate({ tabId: 1, frameId: 0, url: "https://proj.supabase.test/auth/v1/callback?code=456" })
+  home()
+  sso.navigated({ tabId: 1, frameId: 0, url: app + "/home", transitionQualifiers: ["server_redirect"] })
+  await sso.settled(appSender())
+  expect(saver.pending(1)?.what).toBe("signin")
+})

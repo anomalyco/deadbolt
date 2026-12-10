@@ -157,6 +157,45 @@ export class ManualSso {
     )
   }
 
+  /**
+   * Observes top-frame navigations before HTTP 302 redirects resolve so
+   * redirect-only auth brokers (Auth0, Clerk, WorkOS, Supabase, Firebase) that
+   * never commit a DOM document are still captured on outbound and return legs.
+   */
+  beforeNavigate(d: { tabId: number; frameId: number; url: string }) {
+    if (d.frameId !== 0 || !d.url || d.url.startsWith("about:")) return
+    if (!this.canTrack() || this.providers.active(d.tabId)) return
+    const pageSite = siteOfUrl(d.url)
+    if (!pageSite) return
+    const p = providerForPage(d.url)
+    if (p && (isSignInPage(p, d.url) || isProviderTransit(p, d.url))) return
+    const prev = this.current(d.tabId)
+    const link = this.openers.get(d.tabId)
+    if (!prev) {
+      // Outbound 302 broker hop: RP (with fresh provider click intent or active transit) -> broker -> provider.
+      const prevSite = this.sites.get(d.tabId)
+      const intent = this.freshIntent(d.tabId)
+      const transit = this.freshTransit(d.tabId)
+      const rpSite = transit?.rpSite ?? (intent && (!prevSite || intent.site === prevSite) ? intent.site : undefined)
+      if (rpSite && pageSite !== rpSite) {
+        const brokers = transit ? new Set(transit.brokers) : new Set<string>()
+        this.addBroker(brokers, pageSite)
+        this.transits.set(d.tabId, { rpSite, brokers, at: this.now() })
+      }
+      if (link?.openerSite && pageSite !== link.openerSite && link.hadIntent) {
+        this.addBroker(link.brokerSites, pageSite)
+      }
+      return
+    }
+    // Return-leg 302 broker hop: provider -> broker callback (302) -> RP.
+    if (savedAtProvider(prev.provider, d.url) || ownsProviderSite(prev.provider, pageSite)) return
+    const targetRp = prev.rpSite ?? link?.openerSite
+    if (targetRp && pageSite !== targetRp) {
+      this.addBroker(prev.brokerSites, pageSite)
+      if (link) this.addBroker(link.brokerSites, pageSite)
+    }
+  }
+
   /** Records a trusted click on a relying party's "Sign in with <provider>" control (provider id only). */
   async notedIntent(sender: chrome.runtime.MessageSender, rawProvider: unknown) {
     if (typeof rawProvider !== "string" || !rawProvider || !this.canTrack()) return
