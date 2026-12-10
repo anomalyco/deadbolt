@@ -193,28 +193,41 @@ targets:
       - path: Shared/KeychainStore.swift
       - path: Generated/Viewer
         createIntermediateGroups: false
+      # Built into Generated/SafariExtension by ios/scripts/build.sh. Marked
+      # optional so a bare `xcodegen generate` on a fresh checkout succeeds;
+      # build.sh verifies manifest.json exists before running XcodeGen.
       - path: Generated/SafariExtension/manifest.json
         buildPhase: resources
+        optional: true
       - path: Generated/SafariExtension/background.js
         buildPhase: resources
+        optional: true
       - path: Generated/SafariExtension/content.js
         buildPhase: resources
+        optional: true
       - path: Generated/SafariExtension/popup.html
         buildPhase: resources
+        optional: true
       - path: Generated/SafariExtension/popup.js
         buildPhase: resources
+        optional: true
       - path: Generated/SafariExtension/popup.css
         buildPhase: resources
+        optional: true
       - path: Generated/SafariExtension/safari-popup.css
         buildPhase: resources
+        optional: true
       - path: Generated/SafariExtension/theme.css
         buildPhase: resources
+        optional: true
       - path: Generated/SafariExtension/icons
         type: folder
         buildPhase: resources
+        optional: true
       - path: Generated/SafariExtension/fonts
         type: folder
         buildPhase: resources
+        optional: true
     dependencies:
       - framework: Generated/DeadboltViewer.xcframework
         embed: false

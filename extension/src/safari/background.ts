@@ -4,15 +4,22 @@
 // (SafariWebExtensionHandler via sendNativeMessage), and content.ts.
 //
 // Security invariants:
-// - The page origin ALWAYS comes from browser APIs (webNavigation / tabs),
+// - The page origin ALWAYS comes from browser APIs (tabs.get via activeTab),
 //   never from page content or popup claims.
-// - Subframes must pass loginFrameChain across every ancestor up to frame 0.
+// - Fills are restricted to the top frame (frameId 0): Safari lacks full
+//   ancestor-iframe visibility/sandbox verification (boxesInTop), so subframes
+//   are never probed or filled.
+// - content.js is injected on demand via scripting.executeScript into frame 0
+//   only after the user opens the popup (no permanent host permissions or
+//   static content scripts).
+// - Probe and fill carry expectedOrigin so content.ts refuses opaque ("null")
+//   or mismatched origins.
 // - Only fields actually present on the probed form are requested from native.
 // - Secrets never return to the popup and never touch extension storage.
-// - Before delivering filled secrets, the target frame's origin (and
-//   documentId when supported) is re-verified against the lookup origin.
+// - Before delivering filled secrets, the target frame's origin is re-verified
+//   against the lookup origin without re-injecting content.js.
 
-import { fillableOrigin, loginFrameChain, siteOf } from "../bg/site"
+import { fillableOrigin, siteOf } from "../bg/site"
 import { IDENTIFIER_ROLES, type FieldRole, type FillValues } from "../messages"
 import {
   isSafariRef,
@@ -26,12 +33,9 @@ import {
 } from "./protocol"
 import { SafariNativeError, sendNative } from "./transport"
 
-const MAX_FRAME_DEPTH = 8
-
 interface ResolvedFrame {
   tabId: number
   frameId: number
-  documentId?: string
   url: URL
   origin: string
 }
@@ -60,22 +64,6 @@ function parseWebUrl(raw: string | undefined): URL | null {
 
 /** Resolves a tab's top frame from browser APIs only (never page content). */
 async function resolveTopFrame(tabId: number): Promise<{ frame: ResolvedFrame | null; url: URL | null }> {
-  const navFrame = await chrome.webNavigation?.getFrame?.({ tabId, frameId: 0 }).catch(() => null)
-  if (navFrame?.url) {
-    const url = parseWebUrl(navFrame.url)
-    if (!url) return { frame: null, url: null }
-    if (!fillableOrigin(url)) return { frame: null, url }
-    return {
-      frame: {
-        tabId,
-        frameId: 0,
-        documentId: navFrame.documentId,
-        url,
-        origin: url.origin,
-      },
-      url,
-    }
-  }
   const tab = await chrome.tabs.get(tabId).catch(() => null)
   const url = parseWebUrl(tab?.url)
   if (!url) return { frame: null, url: null }
@@ -91,87 +79,52 @@ async function resolveTopFrame(tabId: number): Promise<{ frame: ResolvedFrame | 
   }
 }
 
-/** Top frame plus any subframe whose entire ancestor chain passes loginFrameChain. */
-async function candidateFrames(top: ResolvedFrame): Promise<ResolvedFrame[]> {
-  const out: ResolvedFrame[] = [top]
-  const all = await chrome.webNavigation?.getAllFrames?.({ tabId: top.tabId }).catch(() => null)
-  if (!all) return out
-  const byId = new Map(all.map((f) => [f.frameId, f]))
-  for (const f of all) {
-    if (f.frameId === 0 || f.errorOccurred || !f.url) continue
-    const chainUrls: URL[] = []
-    const seen = new Set<number>()
-    let cur: number | undefined = f.frameId
-    let valid = true
-    while (cur !== undefined) {
-      if (seen.has(cur) || chainUrls.length > MAX_FRAME_DEPTH) {
-        valid = false
-        break
-      }
-      seen.add(cur)
-      const info = byId.get(cur)
-      const url = info && !info.errorOccurred ? parseWebUrl(info.url) : null
-      if (!url || !fillableOrigin(url)) {
-        valid = false
-        break
-      }
-      chainUrls.push(url)
-      if (cur === 0) break
-      cur = info?.parentFrameId
-    }
-    if (!valid || cur !== 0 || !loginFrameChain(chainUrls)) continue
-    out.push({
-      tabId: top.tabId,
-      frameId: f.frameId,
-      documentId: f.documentId,
-      url: chainUrls[0],
-      origin: chainUrls[0].origin,
-    })
-  }
-  return out
-}
-
 function sendToFrame<T>(frame: ResolvedFrame, message: SafariToContent): Promise<T | null> {
-  const opts: chrome.tabs.MessageSendOptions = frame.documentId
-    ? { documentId: frame.documentId }
-    : { frameId: frame.frameId }
-  return chrome.tabs.sendMessage(frame.tabId, message, opts).then(
+  return chrome.tabs.sendMessage(frame.tabId, message, { frameId: frame.frameId }).then(
     (reply) => (reply ?? null) as T | null,
     () => null,
   )
 }
 
-/** Re-verifies that the target frame still hosts the same origin (and documentId). */
+/** Re-verifies that the target top frame still hosts the same fillable origin. */
 async function frameStillMatches(target: ResolvedFrame): Promise<boolean> {
-  const navFrame = await chrome.webNavigation
-    ?.getFrame?.({ tabId: target.tabId, frameId: target.frameId })
-    .catch(() => null)
-  if (navFrame?.url) {
-    if (target.documentId && navFrame.documentId && navFrame.documentId !== target.documentId) {
-      return false
-    }
-    const current = parseWebUrl(navFrame.url)
-    return !!current && current.origin === target.origin
-  }
   if (target.frameId !== 0) return false
   const tab = await chrome.tabs.get(target.tabId).catch(() => null)
   const current = parseWebUrl(tab?.url)
-  return !!current && current.origin === target.origin
+  return !!current && fillableOrigin(current) && current.origin === target.origin
+}
+
+async function injectContentScript(frame: ResolvedFrame): Promise<boolean> {
+  const execute = chrome.scripting?.executeScript
+  if (typeof execute !== "function") return false
+  try {
+    await execute({
+      target: { tabId: frame.tabId, frameIds: [frame.frameId] },
+      files: ["content.js"],
+    })
+    return true
+  } catch {
+    return false
+  }
 }
 
 async function probeTab(
   top: ResolvedFrame,
 ): Promise<{ target: ResolvedFrame | null; roles: FieldRole[]; reachable: boolean }> {
-  const frames = await candidateFrames(top)
-  let reachable = false
-  for (const frame of frames) {
-    const reply = await sendToFrame<SafariProbeReply>(frame, { type: "db-safari:probe" })
-    if (reply) {
-      reachable = true
-      if (reply.hasForm) return { target: frame, roles: reply.roles, reachable: true }
-    }
+  const probeMsg: SafariToContent = {
+    type: "db-safari:probe",
+    expectedOrigin: top.origin,
   }
-  return { target: null, roles: [], reachable }
+  let reply = await sendToFrame<SafariProbeReply>(top, probeMsg)
+  if (!reply && (await injectContentScript(top))) {
+    reply = await sendToFrame<SafariProbeReply>(top, probeMsg)
+  }
+  if (!reply) return { target: null, roles: [], reachable: false }
+  return {
+    target: reply.hasForm ? top : null,
+    roles: reply.hasForm ? reply.roles : [],
+    reachable: true,
+  }
 }
 
 /** Least-privilege list of fields to request from DeadboltViewer for the probed form. */
@@ -270,7 +223,11 @@ async function handlePopupFill(
     ...(secrets.password !== undefined ? { password: secrets.password } : {}),
     ...(secrets.totp !== undefined ? { totp: secrets.totp } : {}),
   }
-  const reply = await sendToFrame<SafariContentFillReply>(target, { type: "db-safari:fill", values })
+  const reply = await sendToFrame<SafariContentFillReply>(target, {
+    type: "db-safari:fill",
+    expectedOrigin: target.origin,
+    values,
+  })
   if (!reply) {
     return { ok: false, code: "failed", message: "Couldn't reach the login form on this page." }
   }

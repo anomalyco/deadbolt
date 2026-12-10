@@ -1,5 +1,6 @@
 import Foundation
 import LocalAuthentication
+import Security
 
 /// Opened pack handles for one AutoFill request, unlocked behind a single
 /// Face ID check. Shared by the picker, Save password and Insert text.
@@ -79,6 +80,8 @@ enum AutoFillVaultLoader {
                     continue
                 }
                 bundleBox = read
+            } catch let error as KeychainError where error.status == errSecUserCanceled {
+                return .failure(.cancelled)
             } catch {
                 if firstError == nil { firstError = error }
                 continue

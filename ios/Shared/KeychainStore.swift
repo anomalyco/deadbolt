@@ -138,33 +138,50 @@ enum KeychainStore {
     /// Stores `data` as `account`'s item in `scope`, protected by Face ID.
     /// The new item is added first, and an existing one is replaced only on
     /// `errSecDuplicateItem`, so a failed save never leaves the account empty:
-    /// - with `context` (just evaluated), `SecItemUpdate` replaces it in place;
+    /// - with `context` (just evaluated), `SecItemUpdate` replaces it in place,
+    ///   falling back to the staged replace path if the existing item's biometric
+    ///   ACL was invalidated (`errSecAuthFailed`) or vanished (`errSecItemNotFound`);
     /// - without one, updating would prompt for Face ID, so the new value is
     ///   first stored beside it (`pending`), then the old item is deleted and
     ///   the new one added. Should that last add fail, `read` finds the
     ///   pending copy; the next save tidies it up.
     static func save(_ data: Data, account: String, scope: Scope, context: LAContext? = nil) throws {
-        var status = try add(data, account: account, scope: scope)
-        if status == errSecDuplicateItem {
-            if let context {
-                var match = base(account, scope: scope)
-                match[kSecUseAuthenticationContext as String] = context
-                let update: [String: Any] = [kSecValueData as String: data]
-                status = SecItemUpdate(match as CFDictionary, update as CFDictionary)
-            } else {
-                let staged = pending(account)
-                try deleteOne(account: staged, scope: scope)
-                let stagedStatus = try add(data, account: staged, scope: scope)
-                guard stagedStatus == errSecSuccess else {
-                    throw KeychainError(status: stagedStatus, operation: "save")
+        // If a prior save left `.pending` behind, replace through `stagedReplace`
+        // so `.pending` is never older than the primary item.
+        var status: OSStatus
+        if existsOne(account: pending(account), scope: scope) {
+            status = try stagedReplace(data, account: account, scope: scope)
+        } else {
+            status = try add(data, account: account, scope: scope)
+            if status == errSecDuplicateItem {
+                if let context {
+                    var match = base(account, scope: scope)
+                    match[kSecUseAuthenticationContext as String] = context
+                    let update: [String: Any] = [kSecValueData as String: data]
+                    status = SecItemUpdate(match as CFDictionary, update as CFDictionary)
                 }
-                try deleteOne(account: account, scope: scope)
-                status = try add(data, account: account, scope: scope)
+                if context == nil || status == errSecAuthFailed || status == errSecItemNotFound {
+                    status = try stagedReplace(data, account: account, scope: scope)
+                }
             }
         }
         guard status == errSecSuccess else { throw KeychainError(status: status, operation: "save") }
         // Stored: a pending copy from this save, or an earlier failed one, goes.
         try? deleteOne(account: pending(account), scope: scope)
+    }
+
+    /// Replaces an existing item by staging the new value under `.pending`,
+    /// deleting the old primary item, and adding the new primary item with a
+    /// fresh `.biometryCurrentSet` ACL.
+    private static func stagedReplace(_ data: Data, account: String, scope: Scope) throws -> OSStatus {
+        let staged = pending(account)
+        try deleteOne(account: staged, scope: scope)
+        let stagedStatus = try add(data, account: staged, scope: scope)
+        guard stagedStatus == errSecSuccess else {
+            throw KeychainError(status: stagedStatus, operation: "save")
+        }
+        try deleteOne(account: account, scope: scope)
+        return try add(data, account: account, scope: scope)
     }
 
     /// Adds `data` as a new Face ID-protected item; the status says whether it was there.
@@ -185,11 +202,12 @@ enum KeychainStore {
     private static func pending(_ account: String) -> String { account + ".pending" }
 
     /// Reads `account`'s item from `scope` with a context the caller already
-    /// evaluated for biometrics, so one Face ID prompt covers every read. A
-    /// replacement `save` couldn't finish is read from where it was staged.
+    /// evaluated for biometrics, so one Face ID prompt covers every read.
+    /// Checks `.pending` first because a staged replacement is always at least
+    /// as new as the primary item (if a prior save crashed mid-swap).
     static func read(account: String, scope: Scope, context: LAContext) throws -> Data? {
-        if let data = try readOne(account: account, scope: scope, context: context) { return data }
-        return try readOne(account: pending(account), scope: scope, context: context)
+        if let data = try readOne(account: pending(account), scope: scope, context: context) { return data }
+        return try readOne(account: account, scope: scope, context: context)
     }
 
     private static func readOne(account: String, scope: Scope, context: LAContext) throws -> Data? {
@@ -216,7 +234,7 @@ enum KeychainStore {
     /// Whether `account` has an item in `scope` (or a staged replacement),
     /// without prompting for Face ID.
     static func exists(account: String, scope: Scope) -> Bool {
-        existsOne(account: account, scope: scope) || existsOne(account: pending(account), scope: scope)
+        existsOne(account: pending(account), scope: scope) || existsOne(account: account, scope: scope)
     }
 
     private static func existsOne(account: String, scope: Scope) -> Bool {
@@ -228,10 +246,23 @@ enum KeychainStore {
         return status == errSecSuccess || status == errSecInteractionNotAllowed
     }
 
-    /// Deletes `account`'s item and any staged replacement.
+    /// Deletes `account`'s primary item and any staged replacement, attempting
+    /// both even if the first fails and rethrowing the first error. Deletes the
+    /// primary item first so an interrupted delete never exposes a stale primary
+    /// behind a newer `.pending` copy.
     static func delete(account: String, scope: Scope) throws {
-        try deleteOne(account: pending(account), scope: scope)
-        try deleteOne(account: account, scope: scope)
+        var firstError: Error?
+        do {
+            try deleteOne(account: account, scope: scope)
+        } catch {
+            firstError = error
+        }
+        do {
+            try deleteOne(account: pending(account), scope: scope)
+        } catch {
+            if firstError == nil { firstError = error }
+        }
+        if let firstError { throw firstError }
     }
 
     private static func deleteOne(account: String, scope: Scope) throws {
