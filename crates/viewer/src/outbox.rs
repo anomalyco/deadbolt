@@ -160,7 +160,7 @@ pub fn queue_save<B: Blocks>(
 }
 
 /// The id in an entry's name, `outbox/<32 hex>.wrap`.
-fn entry_id(name: &str) -> Result<[u8; 16]> {
+pub(crate) fn entry_id(name: &str) -> Result<[u8; 16]> {
     let hex = name
         .strip_prefix(OUTBOX_DIR)
         .and_then(|rest| rest.strip_suffix(OUTBOX_SUFFIX))

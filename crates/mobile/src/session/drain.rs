@@ -71,18 +71,6 @@ fn parse_outbox_entry_id(name: &str) -> Option<(&str, [u8; 16])> {
     Some((hex, *item.as_bytes()))
 }
 
-fn derive_outbox_item_id(kind: &str, vault: &VaultId, entry_id: &[u8; 16]) -> ItemId {
-    let mut h = blake3::Hasher::new_derive_key("deadbolt/v2 mobile outbox item id v1");
-    h.update(kind.as_bytes());
-    h.update(&[0]);
-    h.update(vault.as_bytes());
-    h.update(entry_id);
-    let digest = h.finalize();
-    let mut bytes = [0u8; 16];
-    bytes.copy_from_slice(&digest.as_bytes()[..16]);
-    ItemId::from_bytes(bytes)
-}
-
 fn delete_outbox_file(blocks: &FsBlocks, name: &str) -> Result<()> {
     match blocks.delete(name) {
         Ok(_) => Ok(()),
@@ -293,7 +281,7 @@ fn apply_validated_mutation(
             {
                 return Ok(ApplyOutcome::SemanticInvalid);
             }
-            let item_id = derive_outbox_item_id("login", &vault, entry_id);
+            let item_id = ItemId::from_outbox("login", &vault, entry_id);
             if s.engine
                 .vault(&vault)
                 .item_without_files(&item_id)
@@ -375,7 +363,7 @@ fn apply_validated_mutation(
                     }
                     parsed
                 }
-                None => derive_outbox_item_id("passkey", &vault, entry_id),
+                None => ItemId::from_outbox("passkey", &vault, entry_id),
             };
 
             PasskeySave {

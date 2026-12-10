@@ -114,6 +114,19 @@ bytes_type!(
 );
 
 impl ItemId {
+    /// Permanent ID of an item created from a mobile outbox entry. Stable across drain retries.
+    pub fn from_outbox(kind: &str, vault: &VaultId, entry_id: &[u8; 16]) -> ItemId {
+        let mut h = blake3::Hasher::new_derive_key("deadbolt/v2 mobile outbox item id v1");
+        h.update(kind.as_bytes());
+        h.update(&[0]);
+        h.update(vault.as_bytes());
+        h.update(entry_id);
+        let digest = h.finalize();
+        let mut bytes = [0u8; 16];
+        bytes.copy_from_slice(&digest.as_bytes()[..16]);
+        ItemId::from_bytes(bytes)
+    }
+
     /// A fresh random item id: what a new item is created under.
     pub fn random() -> Self {
         Self(random())

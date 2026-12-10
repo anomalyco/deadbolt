@@ -229,6 +229,65 @@ fn autofill_outbox_drains_into_dbf2_and_repacks_without_redundant_checkpoints() 
 }
 
 #[test]
+fn queued_login_id_targets_a_password_change_before_the_first_drain() {
+    use deadbolt_core::{ItemId, VaultId};
+    use deadbolt_pack::names::{OUTBOX_DIR, OUTBOX_SUFFIX};
+
+    let dir = tempfile::tempdir().unwrap();
+    let session = test_session(dir.path(), "iPhone");
+    session.create_vault("personal".into()).unwrap();
+    let pack = session.repack_for_autofill(None, NOW).unwrap();
+    let bundle = ViewerKeyBundle::decode(&pack.bundle).unwrap();
+    let blocks = FsBlocks::open(&pack.vault_dir).unwrap();
+    let queue = |target_item_id, password: &str, ms| {
+        queue_save(
+            &blocks,
+            &bundle.vault,
+            &bundle.device_kem(),
+            &OutboxMutation::SaveLogin {
+                target_item_id,
+                username: "alex".into(),
+                url: "https://example.com".into(),
+                password: Zeroizing::new(password.to_owned()),
+                title: None,
+            },
+            ms,
+        )
+        .unwrap()
+    };
+    let name = queue(None, "first", NOW * 1000);
+    let entry_hex = name
+        .strip_prefix(OUTBOX_DIR)
+        .unwrap()
+        .strip_suffix(OUTBOX_SUFFIX)
+        .unwrap();
+    let entry = ItemId::from_hex(entry_hex).unwrap();
+    let id = ItemId::from_outbox(
+        "login",
+        &VaultId::from_bytes(bundle.vault),
+        entry.as_bytes(),
+    )
+    .to_string();
+    queue(Some(id.clone()), "changed", NOW * 1000 + 1);
+    let drained = session.repack_for_autofill(None, NOW + 1).unwrap();
+    assert_eq!(
+        (
+            drained.drained_outbox,
+            drained.rejected_outbox,
+            drained.item_count
+        ),
+        (2, 0, 1)
+    );
+    let saved = session.get_item(None, id, false).unwrap();
+    assert!(
+        saved
+            .fields
+            .iter()
+            .any(|f| f.name == "password" && f.value == "changed")
+    );
+}
+
+#[test]
 fn save_login_updates_only_its_live_login_target() {
     let dir = tempfile::tempdir().unwrap();
     let session = test_session(dir.path(), "iPhone");
