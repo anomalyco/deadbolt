@@ -193,20 +193,25 @@ struct ImportReview: View {
 }
 
 /// Settings › Import: a password export from another app, read on this
-/// iPhone. The coordinator links it from Settings as `ImportView()`.
+/// device. Pushed from Settings (the back button leaves it); `inSheet`
+/// adds the sheet's own Close, and Cancel while reviewing.
 struct ImportView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    private let inSheet: Bool
     @State private var choosing = false
     @State private var reading = false
     @State private var plan: ImportPlan?
     @State private var error: String?
 
-    init() {}
+    init(inSheet: Bool = false) {
+        self.inSheet = inSheet
+    }
 
     #if DEBUG
-    /// Demo routes: opens on a plan, as if a file had been read.
+    /// Demo routes: opens on a plan, as if a file had been read, in a sheet.
     init(plan: ImportPlan?) {
+        inSheet = true
         _plan = State(initialValue: plan)
     }
     #endif
@@ -214,9 +219,16 @@ struct ImportView: View {
     var body: some View {
         Group {
             if let plan {
-                ImportReview(plan: plan, onDone: { dismiss() })
+                ImportReview(plan: plan, onCancel: inSheet ? { dismiss() } : nil, onDone: { dismiss() })
             } else {
                 chooser
+                    .toolbar {
+                        if inSheet {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button(role: .close) { dismiss() }
+                            }
+                        }
+                    }
             }
         }
         .navigationTitle("Import")
