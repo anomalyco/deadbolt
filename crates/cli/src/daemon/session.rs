@@ -53,6 +53,10 @@ impl VaultStore for NativeStore {
         Ok(self.0.meta_set(name, value)?)
     }
 
+    fn delete_vault(&self, vault: VaultId) -> Result<()> {
+        Ok(self.0.delete_vault(vault)?)
+    }
+
     fn uncertain(&self, error: &anyhow::Error) -> Option<String> {
         error
             .downcast_ref::<crate::disk::Error>()

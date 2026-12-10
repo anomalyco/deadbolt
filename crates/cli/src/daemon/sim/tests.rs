@@ -324,6 +324,80 @@ fn replay_has_identical_wire_schedule() {
     assert_eq!(replay(&trace).unwrap(), replay(&trace).unwrap());
 }
 
+/// A device leaves: it signs its own removal and hands it to one member,
+/// which carries it to the other. The others drop it, the next write
+/// rotates past the epoch its removal minted, nothing after reaches it, and
+/// its copy of the vault is gone from its disk.
+#[test]
+fn a_device_that_leaves_hands_off_its_removal_and_its_files_go() {
+    let mut world = World::new().unwrap();
+    world.step(&Action::Pair(1)).unwrap();
+    world.step(&Action::Pair(2)).unwrap();
+    world.converge().unwrap();
+    let (vault, leaver) = (world.vault, world.devices[2].id);
+    let removal = world.devices[2]
+        .with(|s| s.update(vault, |v, a| Ok(v.remove(a, leaver)?)))
+        .unwrap();
+    world.removals.push((2, removal));
+    assert_eq!(
+        world.sync(2, 0, 20, None, None).unwrap(),
+        sync::Attempt::Complete,
+        "the hand-off"
+    );
+    world.devices[0]
+        .with(|s| {
+            assert!(!s.vault(&vault).is_member(&leaver));
+            Ok(())
+        })
+        .unwrap();
+    world.devices[2].with(|s| s.delete_vault(vault)).unwrap();
+    let files = world.devices[2]
+        .dir
+        .path()
+        .join("v")
+        .join(vault.to_string());
+    assert!(!files.exists(), "its files are gone");
+
+    world.step(&Action::Add(0, 7)).unwrap();
+    let me = world.devices[0].id;
+    world.devices[0]
+        .with(|s| {
+            let v = s.vault(&vault);
+            let written = v
+                .frames()
+                .filter(|f| f.header().author == me && f.header().kind.log_kind() == LogKind::Data)
+                .max_by_key(|f| f.header().seq)
+                .unwrap()
+                .header()
+                .epoch;
+            assert_ne!(written, deadbolt_core::v2::EpochId::from_frame_id(removal));
+            Ok(())
+        })
+        .unwrap();
+    world.converge().unwrap();
+    world.devices[1]
+        .with(|s| {
+            assert!(!s.vault(&vault).is_member(&leaver), "carried to the other");
+            assert_eq!(s.vault(&vault).items().len(), 1);
+            Ok(())
+        })
+        .unwrap();
+    world.devices[2]
+        .with(|s| {
+            assert!(!s.vaults.contains_key(&vault));
+            Ok(())
+        })
+        .unwrap();
+    // It reopens without the vault.
+    world.devices[2].reopen().unwrap();
+    world.devices[2]
+        .with(|s| {
+            assert!(s.vaults.is_empty());
+            Ok(())
+        })
+        .unwrap();
+}
+
 #[test]
 fn removal_blocks_causal_data_via_a_stale_peer() {
     replay(&[

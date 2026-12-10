@@ -516,6 +516,18 @@ enum VaultCommand {
     /// Confirm that a removed device, now back, belongs: the vault stops
     /// being parked on it.
     ConfirmReinstated { device: String },
+    /// Take this device out of a vault and delete it here. Another member
+    /// gets this device's removal first. A vault only this device is in is
+    /// deleted, items and all (asks to type its name unless --yes).
+    Leave {
+        /// Delete it here without handing the removal to another device;
+        /// remove this device from another one later.
+        #[arg(long)]
+        force: bool,
+        /// Delete a vault only this device is in without asking.
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -667,6 +679,68 @@ fn run_main() -> ExitCode {
     }
 }
 
+/// `deadbolt vault leave`: a vault only this device is in is deleted, once
+/// its name is typed (or `--yes`); any other hands this device's removal to
+/// another member first, unless `--force`.
+async fn leave_vault(
+    paths: &Paths,
+    vault: Option<String>,
+    force: bool,
+    yes: bool,
+    from_stdin: bool,
+) -> Result<()> {
+    let vaults = request(paths, Command::VaultList, from_stdin)
+        .await?
+        .vaults()?;
+    let held = match &vault {
+        Some(query) => vaults
+            .iter()
+            .find(|v| v.name == *query || v.id.starts_with(query.as_str())),
+        None => vaults.iter().find(|v| v.default),
+    };
+    let sole = held.is_some_and(|v| v.member && v.members == 1);
+    if sole && !yes {
+        let name = held.map(|v| v.name.clone()).unwrap_or_default();
+        if !prompt::interactive() {
+            bail!(
+                "this device is the only member of {name}; pass --yes to delete it and its items"
+            );
+        }
+        eprintln!(
+            "This device is the only member of {name}. Deleting it deletes its items, unless a sync store holds a copy."
+        );
+        let typed = prompt::ask_value(&format!("Type {name} to delete it"), false)?;
+        if typed.trim() != name {
+            bail!("not deleted");
+        }
+    }
+    let command = Command::VaultLeave {
+        vault,
+        force,
+        delete: sole,
+    };
+    let reply = match request(paths, command, from_stdin).await {
+        Err(error) if client::code(&error) == Some(ErrorCode::Unreachable) => {
+            bail!("{error:#}; run again with --force to delete it here anyway")
+        }
+        reply => reply?,
+    };
+    let Reply::VaultLeft { vault, handed_off } = reply else {
+        bail!("unexpected reply");
+    };
+    if sole {
+        println!("deleted {}", vault.name);
+    } else if handed_off {
+        println!("left {}", vault.name);
+    } else {
+        println!(
+            "deleted {} here; remove this device from another one",
+            vault.name
+        );
+    }
+    Ok(())
+}
+
 /// Whether `--vault` names what `command` acts on. Every other command
 /// refuses it, so a vault given by mistake is an error rather than silently
 /// dropped.
@@ -682,7 +756,9 @@ fn takes_vault(command: &Commands) -> bool {
         | Commands::Health(_)
         | Commands::Ask(_)
         | Commands::BrowserFill(_)
-        | Commands::Vault(VaultCommand::ConfirmReinstated { .. }) => true,
+        | Commands::Vault(VaultCommand::ConfirmReinstated { .. } | VaultCommand::Leave { .. }) => {
+            true
+        }
         Commands::Send(args) => !args.manages(),
         _ => false,
     }
@@ -1000,6 +1076,9 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                     let command = Command::VaultDefault { vault: name };
                     let vault = request(&paths, command, from_stdin).await?.vault()?;
                     println!("default vault {}", vault.name);
+                }
+                VaultCommand::Leave { force, yes } => {
+                    leave_vault(&paths, vault, force, yes, from_stdin).await?;
                 }
             }
         }

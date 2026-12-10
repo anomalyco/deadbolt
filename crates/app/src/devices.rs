@@ -8,7 +8,7 @@
 mod sheet;
 pub mod worker;
 
-pub(crate) use sheet::sheet;
+pub(crate) use sheet::{scrim, sheet, surface};
 
 use deadbolt_client::Paths;
 use deadbolt_proto::daemon::{Command, DeviceInfo, Reply};

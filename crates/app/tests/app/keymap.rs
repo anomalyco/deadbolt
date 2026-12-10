@@ -605,7 +605,8 @@ fn quick_unlock_rows_disclose_passphrase_cadence_and_lock_sleep_for_device_sessi
     command(&mut rt, ',');
     let rows = deadbolt_app::settings::rows(&rt.state);
     assert_eq!(rows[0], deadbolt_app::settings::Row::VaultName);
-    assert_eq!(rows[1], deadbolt_app::settings::Row::QuickUnlock);
+    assert_eq!(rows[1], deadbolt_app::settings::Row::Leave);
+    assert_eq!(rows[2], deadbolt_app::settings::Row::QuickUnlock);
     assert!(
         !rows.contains(&deadbolt_app::settings::Row::PassphraseAfter),
         "Ask for passphrase stays hidden when Quick unlock is Off"
@@ -613,7 +614,7 @@ fn quick_unlock_rows_disclose_passphrase_cadence_and_lock_sleep_for_device_sessi
 
     // Stepping right turns on With this Mac, reveals Ask for passphrase (8h default),
     // and enforces Lock on sleep = On.
-    rt.update(|s, _| s.nav.row = 1);
+    rt.update(|s, _| s.nav.row = 2);
     tap(&mut rt, Key::Right);
     assert_eq!(
         rt.state.unlock_method(),
@@ -623,10 +624,10 @@ fn quick_unlock_rows_disclose_passphrase_cadence_and_lock_sleep_for_device_sessi
     assert!(rt.state.lock_on_sleep());
     assert!(rt.state.lock_on_screen_lock());
     let rows = deadbolt_app::settings::rows(&rt.state);
-    assert_eq!(rows[2], deadbolt_app::settings::Row::PassphraseAfter);
+    assert_eq!(rows[3], deadbolt_app::settings::Row::PassphraseAfter);
 
     // Step Ask for passphrase: 8h -> 24h -> After a restart (None).
-    rt.update(|s, _| s.nav.row = 2);
+    rt.update(|s, _| s.nav.row = 3);
     tap(&mut rt, Key::Right);
     assert_eq!(rt.state.passphrase_after_secs(), Some(24 * 3600));
     tap(&mut rt, Key::Right);
@@ -978,6 +979,87 @@ fn control_digits_go_to_the_rails_sections() {
     assert!(rt.find("search-box").is_some(), "beside the list");
     tap(&mut rt, Key::Escape);
     assert!(!rt.state.trash_open());
+}
+
+/// Leaving a vault: ↵ asks the daemon, which found no one to hand the
+/// removal to; ↵ again deletes here anyway, and the window moves to the
+/// vault that's left.
+#[test]
+fn leaving_a_vault_by_keys() {
+    use deadbolt_app::daemon::Failure;
+    use deadbolt_app::leave::Ask;
+    use deadbolt_proto::daemon::ErrorCode;
+    let mut rt = scene("settings-leave");
+    let (daemon, jobs, replies) = Daemon::scripted();
+    rt.state.daemon = daemon;
+    assert_eq!(rt.state.leave.ask, Some(Ask::Leave));
+    let mut status = rt.state.status.clone().unwrap();
+    while jobs.try_recv().is_ok() {}
+    tap(&mut rt, Key::Enter);
+    assert!(rt.state.leave.busy);
+    let job =
+        std::iter::from_fn(|| jobs.try_recv().ok()).find(|j| matches!(j, Job::VaultLeave { .. }));
+    assert!(matches!(
+        job,
+        Some(Job::VaultLeave {
+            force: false,
+            delete: false,
+            ..
+        })
+    ));
+    replies
+        .send(Done::VaultLeft {
+            result: Err(Failure {
+                code: Some(ErrorCode::Unreachable),
+                message: "no other device in Personal is reachable".into(),
+            }),
+        })
+        .unwrap();
+    settle(&mut rt, 0.2);
+    assert!(rt.state.leave.unreachable && !rt.state.leave.busy);
+    let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(texts.iter().any(|t| t == "Delete here anyway"), "{texts:?}");
+    tap(&mut rt, Key::Enter);
+    let job =
+        std::iter::from_fn(|| jobs.try_recv().ok()).find(|j| matches!(j, Job::VaultLeave { .. }));
+    assert!(matches!(job, Some(Job::VaultLeave { force: true, .. })));
+    status.vaults.remove(0);
+    status.vaults[0].default = true;
+    replies
+        .send(Done::VaultLeft { result: Ok(status) })
+        .unwrap();
+    settle(&mut rt, 0.2);
+    assert_eq!(rt.state.leave.ask, None);
+    assert_eq!(
+        rt.state.current_vault().map(|v| v.name.as_str()),
+        Some("Work")
+    );
+}
+
+/// Deleting a vault this device alone is in takes its name typed first;
+/// with none left the window goes to the welcome screen.
+#[test]
+fn deleting_a_vault_needs_its_name() {
+    use deadbolt_app::model::Screen;
+    let mut rt = scene("settings-delete-vault");
+    let (daemon, jobs, replies) = Daemon::scripted();
+    rt.state.daemon = daemon;
+    let mut status = rt.state.status.clone().unwrap();
+    while jobs.try_recv().is_ok() {}
+    tap(&mut rt, Key::Enter);
+    assert!(!rt.state.leave.busy, "Pers isn't the name");
+    rt.update(|s, _| s.leave.field.replace_text("Personal"));
+    rt.frame(FRAME);
+    tap(&mut rt, Key::Enter);
+    let job =
+        std::iter::from_fn(|| jobs.try_recv().ok()).find(|j| matches!(j, Job::VaultLeave { .. }));
+    assert!(matches!(job, Some(Job::VaultLeave { delete: true, .. })));
+    status.vaults.clear();
+    replies
+        .send(Done::VaultLeft { result: Ok(status) })
+        .unwrap();
+    settle(&mut rt, 0.2);
+    assert_eq!(rt.state.screen, Screen::Onboarding);
 }
 
 /// Removing a device by keys: ↓ to it and ⌫ asks, ↵ removes it, and the

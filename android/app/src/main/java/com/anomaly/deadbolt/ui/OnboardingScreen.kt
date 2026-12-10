@@ -45,7 +45,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.anomaly.deadbolt.state.PairingUi
 import com.anomaly.deadbolt.state.VaultController
 import com.anomaly.deadbolt.state.VaultUiState
 import com.anomaly.deadbolt.ui.theme.Accent
@@ -71,9 +70,6 @@ fun OnboardingScreen(
     state: VaultUiState,
     activity: FragmentActivity,
 ) {
-    val pairing by controller.pairing.collectAsStateWithLifecycle()
-    val onboardingPairing = pairing?.takeIf { it.onboarding }
-
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -94,16 +90,6 @@ fun OnboardingScreen(
             modifier = Modifier.fillMaxWidth(0.9f),
         )
         Spacer(Modifier.height(26.dp))
-
-        if (onboardingPairing != null) {
-            PairingCard(
-                pairing = onboardingPairing,
-                onCopy = { controller.copySecret(onboardingPairing.code) },
-                onCancel = { controller.cancelPairing() },
-                onRetry = { controller.cancelPairing() },
-            )
-            return@Column
-        }
 
         var mode by rememberSaveable { mutableStateOf(Mode.Create) }
 
@@ -178,11 +164,14 @@ private fun CreateVaultForm(
     }
 
     var confirm by remember { mutableStateOf("") }
+    var code by remember { mutableStateOf("") }
     val mismatch = confirm.isNotEmpty() && confirm != passphrase
+    val words = code.trim().split(Regex("[\\s-]+")).filter { it.isNotBlank() }.size
     val ready = passphrase.length >= 8 &&
         checkedFor == passphrase &&
         check?.valid == true &&
-        confirm == passphrase
+        confirm == passphrase &&
+        words == 4
 
     Panel {
         Label("This device")
@@ -274,11 +263,11 @@ private fun JoinVaultForm(controller: VaultController, state: VaultUiState) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Rounded.Link, null, tint = Accent, modifier = Modifier.size(17.dp))
             Spacer(Modifier.width(7.dp))
-            Label("Join with a five-word code", color = TextPrimary)
+            Label("Join with a code", color = TextPrimary)
         }
         Spacer(Modifier.height(4.dp))
         Text(
-            "This device shows a code. On a device that already has the vault, run deadbolt approve with that code.",
+            "Enter the code Add device shows on a device with your vault.",
             color = TextMuted,
             fontSize = 12.sp,
         )
@@ -309,12 +298,24 @@ private fun JoinVaultForm(controller: VaultController, state: VaultUiState) {
             enabled = !state.busy,
             supporting = if (mismatch) "Passphrases do not match." else null,
         )
+        Spacer(Modifier.height(12.dp))
+        DeadboltTextField(
+            value = code,
+            onValueChange = { code = it },
+            label = "Code",
+            placeholder = "violin-garden-tiger-lamp",
+            enabled = !state.busy,
+            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                autoCorrectEnabled = false,
+                capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.None,
+            ),
+        )
         Spacer(Modifier.height(18.dp))
         PrimaryButton(
-            text = "Show 5-word join code",
+            text = "Join",
             enabled = ready && !state.busy,
             loading = state.busy,
-            onClick = { controller.startJoinOnboarding(deviceName, passphrase) },
+            onClick = { controller.startJoinOnboarding(deviceName, passphrase, code) },
         )
     }
 }
@@ -345,94 +346,3 @@ private fun StrengthMeter(check: MobilePassphraseCheck?, shown: Boolean) {
     )
 }
 
-@Composable
-private fun PairingCard(
-    pairing: PairingUi,
-    onCopy: () -> Unit,
-    onCancel: () -> Unit,
-    onRetry: () -> Unit,
-) {
-    val words = pairing.code.split("-").filter { it.isNotBlank() }
-    Panel(borderColor = Accent.copy(alpha = 0.35f)) {
-        Label("Five-word iroh code", color = Accent)
-        Spacer(Modifier.height(12.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            words.forEach { word ->
-                Surface(
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(10.dp),
-                    color = SurfaceRaised,
-                    border = BorderStroke(1.dp, Accent.copy(alpha = 0.3f)),
-                ) {
-                    Text(
-                        word,
-                        modifier = Modifier.padding(vertical = 10.dp),
-                        color = TextPrimary,
-                        fontFamily = MonoFamily,
-                        fontSize = 13.sp,
-                        textAlign = TextAlign.Center,
-                        maxLines = 1,
-                    )
-                }
-            }
-        }
-        Spacer(Modifier.height(12.dp))
-        Text(
-            "On the device that already has this vault:",
-            color = TextMuted,
-            fontSize = 12.sp,
-        )
-        Spacer(Modifier.height(6.dp))
-        Surface(
-            shape = RoundedCornerShape(10.dp),
-            color = Color(0xFF0D1216),
-            border = BorderStroke(1.dp, Outline),
-        ) {
-            Text(
-                "deadbolt approve " + pairing.code,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp).fillMaxWidth(),
-                color = Accent,
-                fontFamily = MonoFamily,
-                fontSize = 12.sp,
-            )
-        }
-        Spacer(Modifier.height(14.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            if (pairing.joined) {
-                Icon(Icons.Rounded.Shield, null, tint = AccentDeep, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(7.dp))
-            } else {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(14.dp),
-                    strokeWidth = 2.dp,
-                    color = if (pairing.failed) Danger else Accent,
-                )
-                Spacer(Modifier.width(8.dp))
-            }
-            Text(
-                pairing.status,
-                color = if (pairing.failed) Danger else TextMuted,
-                fontSize = 12.sp,
-            )
-        }
-        Spacer(Modifier.height(16.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            SecondaryButton(text = "Copy code", icon = Icons.Rounded.ContentCopy, onClick = onCopy)
-            Spacer(Modifier.weight(1f))
-            if (pairing.failed) {
-                SecondaryButton(text = "Try again", onClick = onRetry)
-            } else if (!pairing.joined) {
-                DangerButton(text = "Cancel", onClick = onCancel)
-            }
-        }
-        Spacer(Modifier.height(8.dp))
-        Text(
-            "The code expires in a few minutes. Keep this screen open while the other device approves.",
-            color = TextMuted,
-            fontSize = 11.sp,
-        )
-    }
-}

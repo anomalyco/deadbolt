@@ -303,6 +303,22 @@ async fn run(paths: &Paths, launch: &Launch, vault: Option<String>, job: Job) ->
             .await
             .map_err(|(failure, _)| failure),
         },
+        Job::VaultLeave {
+            vault,
+            force,
+            delete,
+        } => {
+            let command = Command::VaultLeave {
+                vault: Some(vault),
+                force,
+                delete,
+            };
+            Done::VaultLeft {
+                result: status_after(paths, None, command, false)
+                    .await
+                    .map_err(|(failure, _)| failure),
+            }
+        }
         Job::VaultRename { vault, name } => Done::SettingsSet {
             key: crate::settings::Row::VaultName.key(),
             result: status_after(paths, None, Command::VaultRename { vault, name }, false)

@@ -631,6 +631,27 @@ impl Engine {
         Ok(())
     }
 
+    /// Deletes `id` from this device: its frames and local state, and the
+    /// default when it was (to another vault, or none). The store's delete
+    /// is the commit point; a vault it couldn't delete stays.
+    pub fn delete_vault(&mut self, id: VaultId) -> Result<()> {
+        self.ensure_usable()?;
+        if !self.contains_vault(&id) {
+            bail!("no such vault");
+        }
+        self.store.delete_vault(id)?;
+        self.vaults.shift_remove(&id);
+        self.unavailable.shift_remove(&id);
+        self.changes.vaults = true;
+        self.changes.items.insert(id);
+        self.changes.devices.insert(id);
+        if self.meta.default_vault == Some(id) {
+            self.meta.default_vault = self.vaults.keys().next().copied();
+            self.save_meta()?;
+        }
+        Ok(())
+    }
+
     /// [`Engine::create_vault_with_kit`], dropping (and wiping) the kit.
     pub fn create_vault(&mut self, name: &str) -> Result<VaultId> {
         Ok(self.create_vault_with_kit(name)?.0)

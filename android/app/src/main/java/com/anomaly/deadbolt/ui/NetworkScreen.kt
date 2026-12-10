@@ -211,21 +211,21 @@ fun NetworkScreen(
                 Label("Pair a device", color = TextPrimary)
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "Five-word iroh pairing. Show a code here to join this device to another vault, or approve a code from another device into this one.",
+                    "Add device shows a code for the new device to enter. Join a vault takes a code another device shows.",
                     color = TextMuted,
                     fontSize = 12.sp,
                 )
                 Spacer(Modifier.height(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     SecondaryButton(
-                        text = "Show join code",
+                        text = "Add device",
                         icon = Icons.Rounded.Link,
                         enabled = !state.busy && pairing == null,
                         modifier = Modifier.weight(1f),
                         onClick = { controller.startPairing() },
                     )
                     SecondaryButton(
-                        text = "Approve code",
+                        text = "Join a vault",
                         icon = Icons.Rounded.Fingerprint,
                         enabled = !state.busy,
                         modifier = Modifier.weight(1f),
@@ -311,11 +311,11 @@ fun NetworkScreen(
         AlertDialog(
             onDismissRequest = { approveOpen = false },
             containerColor = SurfaceDark,
-            title = { Text("Approve a five-word code", color = TextPrimary) },
+            title = { Text("Join a vault", color = TextPrimary) },
             text = {
                 Column {
                     Text(
-                        "Enter the code shown on the other device. That device will be added as a member of this vault.",
+                        "Enter the code another device shows under Add device.",
                         color = TextMuted,
                         fontSize = 13.sp,
                     )
@@ -323,8 +323,8 @@ fun NetworkScreen(
                     DeadboltTextField(
                         value = codeInput,
                         onValueChange = { codeInput = it },
-                        label = "Five-word code",
-                        placeholder = "violin-garden-tiger-lamp-zoo",
+                        label = "Code",
+                        placeholder = "violin-garden-tiger-lamp",
                         keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
                             autoCorrectEnabled = false,
                             capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.None,
@@ -335,12 +335,12 @@ fun NetworkScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        controller.approvePairing(codeInput)
+                        controller.joinVault(codeInput)
                         approveOpen = false
                         codeInput = ""
                     },
                     enabled = codeInput.isNotBlank(),
-                ) { Text("Approve", color = Accent) }
+                ) { Text("Join", color = Accent) }
             },
             dismissButton = {
                 TextButton(onClick = { approveOpen = false }) { Text("Cancel", color = TextMuted) }

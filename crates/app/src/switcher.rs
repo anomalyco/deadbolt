@@ -76,6 +76,16 @@ impl App {
         self.switcher.vault = Some(id);
     }
 
+    /// Forgets the vault chosen (it was left): the next status picks the
+    /// default, or the welcome screen when none is left.
+    pub(crate) fn forget_vault_choice(&mut self) {
+        if let Some(file) = &self.switcher.file {
+            std::fs::remove_file(file).ok();
+        }
+        self.switcher.vault = None;
+        self.daemon.set_vault(None);
+    }
+
     /// Shows the vault `id` instead.
     pub fn choose_vault(&mut self, id: &str) {
         self.switcher.open = false;
@@ -88,7 +98,7 @@ impl App {
     }
 
     /// What showed was the other vault's: ask this one.
-    fn switched(&mut self) {
+    pub(crate) fn switched(&mut self) {
         if self.screen != Screen::Vault {
             return;
         }

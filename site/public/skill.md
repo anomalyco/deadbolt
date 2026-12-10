@@ -156,6 +156,7 @@ deadbolt devices remove <name-or-id>
 deadbolt vault ls
 deadbolt vault rename <old> <new>
 deadbolt vault default <name>
+deadbolt vault leave [--force] [--yes]   # leave a vault here (delete it if this device is its only member)
 deadbolt vault confirm-reinstated <device-name-or-id>
 
 # Blind remote sync (S3/R2/MinIO or WebDAV), 24-word recovery kit rotation, and disaster recovery

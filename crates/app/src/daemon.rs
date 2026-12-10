@@ -141,6 +141,13 @@ pub enum Job {
         vault: String,
         name: String,
     },
+    /// Takes this device out of `vault` (by id) and deletes it here
+    /// (`Command::VaultLeave`), then reads the status.
+    VaultLeave {
+        vault: String,
+        force: bool,
+        delete: bool,
+    },
     /// A new SSH key pair from the daemon's generator.
     SshGenerate {
         kind: SshKeyKind,
@@ -281,6 +288,10 @@ pub enum Done {
     /// The status after a settings change, or why it failed.
     SettingsSet {
         key: &'static str,
+        result: Result<Status, Failure>,
+    },
+    /// The vault was left (or deleted) here, and the status after.
+    VaultLeft {
         result: Result<Status, Failure>,
     },
     /// A report went, or didn't: nothing waits on it.

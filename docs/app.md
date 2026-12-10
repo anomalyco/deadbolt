@@ -95,7 +95,9 @@ Deadbolt's desktop UI (`crates/app`, binary `deadbolt-ui`), built in
   `Ignore` (`I`).
 - **Settings (`crates/app/src/settings.rs`):** `⌘,` edits `config.toml`
   settings via `Command::SettingsSet`, in titled cards (`settings/view.rs`):
-  Locking (Quick unlock: Off / Touch ID / With this Mac, Ask for passphrase,
+  the switcher's vault first (Name; Leave vault…, or Delete vault… with its
+  name typed when this device alone is in it, both `Command::VaultLeave`
+  from `leave.rs`), then Locking (Quick unlock: Off / Touch ID / With this Mac, Ask for passphrase,
   Auto-lock, Lock on sleep), Privacy (Clear copied secrets, HIBP breach
   checks), Quick access (the quick panel's shortcut recorder,
   `shortcut/recorder.rs`, and the `deadbolt` command) and Updates. A choice is a field with a menu

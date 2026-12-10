@@ -107,6 +107,17 @@ pub enum Command {
     VaultDefault {
         vault: String,
     },
+    /// Takes this device out of `vault` (the default with `None`): it signs
+    /// its own removal, waits until another member has it, then deletes the
+    /// vault here. `force` deletes here without the hand-off (the others can
+    /// remove it later); `delete` is needed to delete a vault this device is
+    /// the only member of, which loses its items. Replies `vault-left`;
+    /// fails `unreachable` when no other member took the removal in time.
+    VaultLeave {
+        vault: Option<String>,
+        force: bool,
+        delete: bool,
+    },
     Devices {
         vault: Option<String>,
     },
@@ -841,6 +852,7 @@ impl Command {
             | Self::VaultList
             | Self::VaultRename { .. }
             | Self::VaultDefault { .. }
+            | Self::VaultLeave { .. }
             | Self::Devices { .. }
             | Self::DeviceRemove { .. }
             | Self::DeviceRemoveStolen { .. }
@@ -912,6 +924,7 @@ impl Command {
             Self::VaultList => "vault-list",
             Self::VaultRename { .. } => "vault-rename",
             Self::VaultDefault { .. } => "vault-default",
+            Self::VaultLeave { .. } => "vault-leave",
             Self::Devices { .. } => "devices",
             Self::DeviceRemove { .. } => "device-remove",
             Self::DeviceRemoveStolen { .. } => "device-remove-stolen",

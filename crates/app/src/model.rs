@@ -102,6 +102,7 @@ pub struct App {
     pub activity: crate::activity::Activity,
     /// Devices: the vault's devices, and adding one or a vault.
     pub devices: crate::devices::Devices,
+    pub leave: crate::leave::Leave,
     /// Recently Deleted, in the item's place (⇧⌘⌫).
     pub trash: crate::trash::Trash,
     pub ssh: crate::ssh::Ssh,
@@ -173,6 +174,7 @@ impl App {
             import: crate::import::Import::default(),
             activity: crate::activity::Activity::default(),
             devices: crate::devices::Devices::default(),
+            leave: crate::leave::Leave::default(),
             trash: crate::trash::Trash::default(),
             ssh: crate::ssh::Ssh::default(),
             edit: crate::edit::Edit::default(),
@@ -315,6 +317,7 @@ impl App {
             Done::Trash { seq, result } => self.on_trash(seq, result, tx),
             Done::TrashItem { seq, result } => self.on_trash_item(seq, result, tx),
             Done::SettingsSet { key, result } => self.on_settings_set(key, result, tx),
+            Done::VaultLeft { result } => self.on_vault_left(result, tx),
             Done::Reported => {}
             Done::AskDecided {
                 id,

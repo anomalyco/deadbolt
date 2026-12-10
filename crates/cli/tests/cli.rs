@@ -563,6 +563,75 @@ fn pairing_membership_and_removal() {
     assert!(a.run(&["vault", "ls"]).contains("other\t"));
 }
 
+/// A device leaves: its removal reaches the vault's other member, which
+/// drops it, and the vault's files are gone here. Away from everyone it
+/// can only delete here with --force; alone in a vault it deletes with --yes.
+#[test]
+fn leaving_and_deleting_a_vault() {
+    let a = Device::new();
+    let b = Device::new();
+    a.run(&["init", "--device-name", "alpha"]);
+    pair(&a, &b, "beta", None);
+    let id = b.run(&["vault", "ls"]);
+    assert!(id.starts_with("personal	"), "{id}");
+    let vaults = b.path("home").join("v");
+    let held = || {
+        std::fs::read_dir(&vaults)
+            .map(|d| d.flatten().count())
+            .unwrap_or(0)
+    };
+    assert_eq!(held(), 1);
+    assert_eq!(
+        b.run(&["vault", "leave"]),
+        "left personal
+"
+    );
+    assert_eq!(a.devices(), ["alpha"], "a dropped b");
+    assert!(b.run(&["vault", "ls"]).trim().is_empty());
+    assert_eq!(held(), 0, "nothing of the vault is left on b");
+    // a still writes, under a key b never had.
+    a.run(&[
+        "new",
+        "login",
+        "username=sam",
+        "url=github.com",
+        "password=hunter22",
+    ]);
+
+    // Alone in it now: a deletes it only once told to.
+    let err = a.fail(&["vault", "leave"]);
+    assert!(err.contains("--yes"), "{err}");
+    assert_eq!(
+        a.run(&["vault", "leave", "--yes"]),
+        "deleted personal
+"
+    );
+    assert!(a.run(&["vault", "ls"]).trim().is_empty());
+
+    // Nobody to hand the removal to: refused, then deleted with --force.
+    let c = Device::new();
+    let d = Device::new();
+    c.run(&["init", "--device-name", "gamma"]);
+    pair(&c, &d, "delta", None);
+    c.run(&["debug", "daemon", "stop"]);
+    let mut leave = d.cmd(&["vault", "leave"]);
+    leave.env("DEADBOLT_TEST_LEAVE_SECS", "1");
+    let out = d.output(&mut leave);
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("--force"), "{err}");
+    assert!(
+        d.run(&["vault", "ls"]).starts_with("personal	"),
+        "still held"
+    );
+    assert_eq!(
+        d.run(&["vault", "leave", "--force"]),
+        "deleted personal here; remove this device from another one
+"
+    );
+    assert!(d.run(&["vault", "ls"]).trim().is_empty());
+}
+
 #[test]
 fn second_device_cannot_join_twice_or_pair_unknown_vault() {
     let a = Device::new();

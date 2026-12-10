@@ -3,7 +3,7 @@
 //! `Deadbolt.app` links `deadbolt-mobile` (`ffi` feature) to hold unlocked v2
 //! vaults (`K_e`, `D_sign`, `D_kem`), edit items, sync with blind S3/R2/WebDAV
 //! remotes or directly over iroh (`deadbolt/sync/1`), pair via `dbjoin1:` QR
-//! invites or five-word iroh codes (`deadbolt/pair/3`), answer cross-device
+//! invites or four-word iroh codes (`deadbolt/pair/4`), answer cross-device
 //! agent approvals behind Face ID over mailboxes or `deadbolt/approve/1`, and
 //! drain `DeadboltAutoFill.appex`'s `DBOX` outbox into signed `DBF2` frames
 //! before repacking `gen-<n>.pack` + a 30-day `ViewerKeyBundle`.

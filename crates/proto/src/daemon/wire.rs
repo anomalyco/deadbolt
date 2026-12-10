@@ -177,6 +177,9 @@ pub enum ErrorCode {
     /// A browser host asked for vault data for a browser profile the person
     /// hasn't enrolled (`browser-enroll`), or for none.
     NotEnrolled,
+    /// No other member of the vault could be reached to take this device's
+    /// removal (`vault-leave`).
+    Unreachable,
     /// Anything else, and any code this build doesn't know (a newer
     /// daemon's): take it as the daemon's word that the request failed,
     /// never as success.
@@ -204,6 +207,7 @@ impl ErrorCode {
             Self::Busy => "busy",
             Self::Withdrawn => "withdrawn",
             Self::NotEnrolled => "not-enrolled",
+            Self::Unreachable => "unreachable",
             Self::Failed => "failed",
         }
     }
@@ -333,6 +337,12 @@ pub enum Reply {
     },
     Vaults {
         vaults: Vec<VaultInfo>,
+    },
+    /// `vault-leave`: the vault this device no longer holds, and whether
+    /// another member took its removal first.
+    VaultLeft {
+        vault: VaultInfo,
+        handed_off: bool,
     },
     /// `vault-status`.
     VaultStates {
