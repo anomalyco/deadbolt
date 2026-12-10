@@ -62,6 +62,13 @@ impl Device {
                     .as_ref()
                     .is_some_and(|s| s.admitted_nets().contains(&NetPublic::from_bytes(*peer)))
             }
+            fn admits_introductions(&self) -> bool {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .is_some_and(|s| s.vaults.values().any(|v| v.is_member(&s.id)))
+            }
             fn can_approve(&self, peer: &PeerId) -> bool {
                 self.0.lock().unwrap().as_ref().is_some_and(|s| {
                     s.active_approval_nets()
@@ -165,8 +172,11 @@ impl SyncHandler for Handler {
     async fn heads(&self, peer: PeerId) -> Result<Vec<u8>, HandlerError> {
         let guard = self.state.lock().unwrap();
         let s = guard.as_ref().ok_or("locked")?;
-        let peer = s.device_of(&peer).map_err(|e| e.to_string())?;
-        sync::hello(s, &peer, None).map_err(|e| e.to_string().into())
+        match s.device_of(&peer) {
+            Ok(peer) => sync::hello(s, &peer, None),
+            Err(_) => sync::introduction_hello(s),
+        }
+        .map_err(|e| e.to_string().into())
     }
     async fn missing_for(
         &self,
@@ -175,8 +185,7 @@ impl SyncHandler for Handler {
     ) -> Result<deadbolt_net::Outgoing<'_>, HandlerError> {
         let mut guard = self.state.lock().unwrap();
         let s = guard.as_mut().ok_or("locked")?;
-        let peer = s.device_of(&peer).map_err(|e| e.to_string())?;
-        let history = sync::missing_for(s, &peer, &heads, self.ready.load(Ordering::SeqCst))
+        let history = sync::missing_for_net(s, &peer, &heads, self.ready.load(Ordering::SeqCst))
             .map_err(|e| -> HandlerError { e.to_string().into() })?;
         Ok(history.outgoing(|h| {
             let g = self.state.lock().unwrap();
@@ -191,15 +200,15 @@ impl SyncHandler for Handler {
         peer: PeerId,
         entries: Vec<Blob>,
         stream: &mut Self::ReceiveState,
-        _: bool,
+        done: bool,
     ) -> Result<(), HandlerError> {
         let mut guard = self.state.lock().unwrap();
         let s = guard.as_mut().ok_or("locked")?;
-        let peer = s.device_of(&peer).map_err(|e| e.to_string())?;
         // Local writes and pairing record changes too; judge only this batch.
         s.changes = Changes::default();
         let before = accepted(s);
-        let result = sync::receive(s, &peer, entries, self.ready.load(Ordering::SeqCst), stream);
+        let ready = self.ready.load(Ordering::SeqCst);
+        let result = sync::receive_from(s, &peer, entries, ready, done, stream);
         let reported = std::mem::take(&mut s.changes);
         if let Some(problem) = report_problem(s, &before, &reported) {
             self.unreported.lock().unwrap().push(problem);

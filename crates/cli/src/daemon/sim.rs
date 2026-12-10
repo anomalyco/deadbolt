@@ -2,15 +2,18 @@
 //! the pack-backed stores. Core's randomness and the engines' clock are
 //! seeded per world, so a trace replays byte for byte.
 mod check;
+mod clock;
 mod device;
+#[cfg(test)]
+mod gossip;
 mod network;
 #[cfg(test)]
 mod tests;
 
 use super::{pairing, sync};
 use anyhow::{Context, Result, ensure};
-use deadbolt_core::VaultId;
 use deadbolt_core::v2::{Frame, FrameId, MemberOp};
+use deadbolt_core::{Heads, VaultId};
 use deadbolt_net::{PairingCode, PairingStream, run_sync_session};
 use device::{Device, Invitation, MAX};
 use network::{Rng, drive, link};
@@ -206,17 +209,31 @@ impl World {
         {
             return Ok(sync::Attempt::Unreachable);
         }
+        // `b` may let `a` in only to introduce itself; nothing closes that
+        // session, as nothing tracks it.
+        let introduction = self.devices[b]
+            .gate
+            .check_dial(&self.devices[a].net)
+            .is_err();
         if self.devices[a]
             .gate
             .check_dial(&self.devices[b].net)
             .is_err()
-            || self.devices[b]
-                .gate
-                .check_dial(&self.devices[a].net)
-                .is_err()
+            || !self.devices[b].gate.admits_inbound(&self.devices[a].net)
         {
             return Ok(sync::Attempt::Unreachable);
         }
+        let revoked = |world: &Self| {
+            world.devices[a]
+                .gate
+                .check_dial(&world.devices[b].net)
+                .is_err()
+                || (!introduction
+                    && world.devices[b]
+                        .gate
+                        .check_dial(&world.devices[a].net)
+                        .is_err())
+        };
         let (left, right, aw, bw) = link();
         let (mut ar, mut at) = tokio::io::split(left);
         let (mut br, mut bt) = tokio::io::split(right);
@@ -249,15 +266,7 @@ impl World {
                         Err(error) => failure = Some(error),
                     }
                 }
-                failure.is_some()
-                    || self.devices[a]
-                        .gate
-                        .check_dial(&self.devices[b].net)
-                        .is_err()
-                    || self.devices[b]
-                        .gate
-                        .check_dial(&self.devices[a].net)
-                        .is_err()
+                failure.is_some() || revoked(self)
             },
         );
         if let Some(error) = failure {
@@ -267,17 +276,7 @@ impl World {
             self.removals.push((b, frame));
         }
         ensure!(
-            result.is_some()
-                || cut.is_some()
-                || removal.is_some()
-                || self.devices[a]
-                    .gate
-                    .check_dial(&self.devices[b].net)
-                    .is_err()
-                || self.devices[b]
-                    .gate
-                    .check_dial(&self.devices[a].net)
-                    .is_err(),
+            result.is_some() || cut.is_some() || removal.is_some() || revoked(self),
             "sync protocol stalled, network seed {seed}"
         );
         for (target, bytes) in [(b, &wires[0]), (a, &wires[1])] {
