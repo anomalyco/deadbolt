@@ -32,6 +32,7 @@ struct VaultSettingsView: View {
             devicesSection
             remoteSection
         }
+        .readableWidth(720)
         .navigationTitle(vault?.name ?? "Vault")
         .navigationBarTitleDisplayMode(.inline)
         .task(id: model.revision) { await load() }

@@ -23,16 +23,16 @@ enum AutoLockTimeout: Int, CaseIterable, Identifiable, Codable, Sendable {
         }
     }
 
-    /// The Security section's footer for this choice. iOS suspends the app
-    /// about 30 seconds after it leaves, so an iPhone lock after that is
-    /// caught by the timeout on return, not at once.
-    func footer(biometry: String) -> String {
-        let approvals = "Approving a request always asks for \(biometry)."
+    /// The Locking section's footer for this choice: only what the picker
+    /// can't say. iOS suspends the app about 30 seconds after it leaves, so
+    /// a device lock after that is caught by the timeout on return; the
+    /// footer promises only the lock while Deadbolt is open.
+    func footer(device: String = "iPhone") -> String {
         switch self {
         case .immediately:
-            return "Locks whenever Deadbolt leaves the screen. \(approvals)"
+            return "Locks as soon as you leave Deadbolt."
         default:
-            return "Stays unlocked for \(title) while you switch apps. Locks right away if this iPhone locks while Deadbolt is open or within about 30 seconds of leaving it; otherwise once \(title) has passed when you return. \(approvals)"
+            return "Stays unlocked for \(title) after you leave Deadbolt. Locks at once if this \(device) locks while Deadbolt is open."
         }
     }
 

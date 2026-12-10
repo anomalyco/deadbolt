@@ -20,7 +20,7 @@ struct UnlockView: View {
     private struct Room: Equatable {
         var visible: CGFloat = 0
         var content: CGFloat = 0
-        var topMargin: CGFloat { max(0, (visible - content) / 2 - 24) }
+        var topMargin: CGFloat { max(0, ((visible - content) / 2 - 24).rounded()) }
     }
 
     private var showsOffer: Bool {
@@ -56,15 +56,17 @@ struct UnlockView: View {
         }
         // Centered in the space above the actions, the keyboard's too.
         .contentMargins(.top, room.topMargin, for: .scrollContent)
-        .onScrollGeometryChange(for: Room.self) { geometry in
-            // Above the actions and the keyboard, below the status bar; the
-            // top inset holds this margin, so it isn't read.
+        .onScrollGeometryChange(for: Room.self) { [margin = room.topMargin] geometry in
+            // Above the actions and the keyboard, below the status bar. The
+            // content's size includes the margin set here: take it out, or
+            // each reading moves the margin and the margin moves the reading.
             Room(
                 visible: geometry.containerSize.height - geometry.contentInsets.bottom - 60,
-                content: geometry.contentSize.height
+                content: geometry.contentSize.height - margin
             )
         } action: { _, new in
-            room = new
+            // Whole points only: sub-point changes kept it relaying out forever.
+            if abs(new.topMargin - room.topMargin) >= 1 { room = new }
         }
         .scrollBounceBehavior(.basedOnSize)
         .scrollDismissesKeyboard(.interactively)

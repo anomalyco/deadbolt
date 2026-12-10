@@ -24,5 +24,6 @@ struct DeadboltApp: App {
         .onChange(of: scenePhase) { _, phase in
             model.scenePhaseChanged(active: phase == .active, background: phase == .background)
         }
+        .commands { DeadboltCommands() }
     }
 }

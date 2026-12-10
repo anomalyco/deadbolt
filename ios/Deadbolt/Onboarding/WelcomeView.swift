@@ -65,12 +65,10 @@ struct DevicePassphraseView: View {
             Section {
                 SecretField(title: "Passphrase", text: $passphrase, purpose: .newPassphrase)
                 SecretField(title: "Confirm passphrase", text: $confirm, purpose: .newPassphrase) { submit() }
-            } header: {
-                Text("Passphrase")
             } footer: {
                 VStack(alignment: .leading, spacing: 8) {
                     strength
-                    Text("It unlocks Deadbolt on this \(ThisDevice.kind). Nobody can reset it, Deadbolt included, so pick one you'll remember.")
+                    Text("Nobody can reset it, Deadbolt included.")
                 }
             }
             if faceIDAvailable {

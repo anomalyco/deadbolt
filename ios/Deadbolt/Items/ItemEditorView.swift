@@ -142,7 +142,7 @@ struct ItemEditorView: View {
         }
         ToolbarItem(placement: .confirmationAction) {
             Button(role: .confirm) { save() } label: {
-                BusyLabel(busy: busy, busyAccessibilityLabel: "Saving") { Text("Save") }
+                BusyLabel(busy: busy, busyAccessibilityLabel: "Saving") { Label("Save", systemImage: "checkmark") }
             }
             .disabled(!canSave)
         }

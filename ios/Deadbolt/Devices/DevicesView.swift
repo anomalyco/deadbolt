@@ -60,6 +60,7 @@ struct DevicesView: View {
             }
         }
         .navigationTitle("Devices")
+        .navigationSubtitle(model.vaults.count > 1 ? (vault?.name ?? "") : "")
         .toolbar { toolbar }
         .refreshable { await model.syncNow() }
         .task(id: LoadKey(vault: vault?.id, revision: model.revision, synced: model.syncStatus?.finishedAt, reloads: reloads)) {
@@ -96,24 +97,7 @@ struct DevicesView: View {
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
         if model.vaults.count > 1 {
-            ToolbarItem(placement: .topBarLeading) {
-                Menu {
-                    Picker("Vault", selection: Binding(
-                        get: { vault?.id ?? "" },
-                        set: { model.selectedVaultId = $0 }
-                    )) {
-                        ForEach(model.vaults) { Text($0.name).tag($0.id) }
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Text(vault?.name ?? "Vault")
-                        Image(systemName: "chevron.down")
-                            .font(.caption.weight(.semibold))
-                    }
-                }
-                .accessibilityLabel("Vault")
-                .accessibilityValue(vault?.name ?? "")
-            }
+            ToolbarItem(placement: .topBarLeading) { VaultMenu() }
         }
         ToolbarItem(placement: .topBarTrailing) {
             Button {
@@ -154,7 +138,7 @@ struct DevicesView: View {
 
     @ViewBuilder private func status(_ device: MobileDeviceInfo) -> some View {
         if device.isThisDevice {
-            Text("This device")
+            Text("This \(ThisDevice.kind)")
         } else if DeviceReach.reached(device, in: model.peerSync) {
             Text("Online")
         } else if let seen = device.lastSeen {

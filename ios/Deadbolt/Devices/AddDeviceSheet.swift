@@ -100,6 +100,7 @@ struct AddDeviceSheet: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Code: \(words.joined(separator: " "))")
             .accessibilityValue("Expires in \(seconds / 60) min \(seconds % 60) s")
+            .hiddenWhileCaptured(.block)
             Text("On the new device, choose Join a vault and enter this code.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)

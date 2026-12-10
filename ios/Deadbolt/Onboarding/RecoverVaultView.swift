@@ -27,7 +27,7 @@ struct RecoverVaultView: View {
             } header: {
                 Text("Vault ID")
             } footer: {
-                Text("Only for when every device is lost. Recovering removes the vault's old devices; to add this \(ThisDevice.kind) beside a device you still have, join instead.")
+                Text("Recovering removes the vault's other devices. To add this \(ThisDevice.kind) beside one you still have, join instead.")
             }
             Section {
                 TextEditor(text: $words)
@@ -37,6 +37,7 @@ struct RecoverVaultView: View {
                     .frame(minHeight: 120)
                     .privacySensitive()
                     .accessibilityLabel("Recovery words")
+                    .hiddenWhileCaptured()
             } header: {
                 HStack {
                     Text("Recovery words")

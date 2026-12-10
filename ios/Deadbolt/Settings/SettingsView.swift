@@ -114,7 +114,7 @@ struct SettingsView: View {
         } header: {
             Text("Locking")
         } footer: {
-            Text(model.autoLock.footer(biometry: Biometrics.label))
+            Text(model.autoLock.footer(device: ThisDevice.kind))
         }
     }
 
