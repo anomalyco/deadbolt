@@ -67,10 +67,12 @@ struct OtpLink: Identifiable, Equatable, Sendable {
         if type == "hotp" { return .failure(.hotp) }
         guard type == "totp" else { return .failure(.malformed) }
         let query = parts.queryItems ?? []
-        func value(_ name: String) -> String? {
-            query.first { $0.name.lowercased() == name }?.value.flatMap(clean)
+        func written(_ name: String) -> String? {
+            query.first { $0.name.lowercased() == name }?.value
         }
-        guard let secret = value("secret"), isBase32(secret) else { return .failure(.malformed) }
+        func value(_ name: String) -> String? { written(name).flatMap(clean) }
+        // The secret as written: display clean-up (and its length cap) is for names only.
+        guard let secret = written("secret"), isBase32(secret) else { return .failure(.malformed) }
         var label = parts.path
         if label.hasPrefix("/") { label.removeFirst() }
         let labelIssuer: String?, account: String?
@@ -106,21 +108,25 @@ struct OtpLink: Identifiable, Equatable, Sendable {
     // MARK: Building links
 
     /// A TOTP link for a secret that came as bytes (Credential Exchange).
+    /// Names are percent-encoded down to RFC 3986's unreserved characters,
+    /// so an issuer with `&`, `=`, `+` or `#` stays one value.
     static func uri(
         secret: Data, issuer: String?, account: String?, algorithm: String = "SHA1", digits: Int = 6, period: Int = 30
     ) -> String {
-        var allowed = CharacterSet.urlPathAllowed
-        allowed.remove(charactersIn: ":/?#@")
-        func encode(_ text: String) -> String { text.addingPercentEncoding(withAllowedCharacters: allowed) ?? "" }
+        let unreserved = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+        func encode(_ text: String) -> String { text.addingPercentEncoding(withAllowedCharacters: unreserved) ?? "" }
         let issuer = issuer?.trimmingCharacters(in: .whitespaces).nilIfEmpty
         let account = account?.trimmingCharacters(in: .whitespaces).nilIfEmpty
         let label = [issuer, account].compactMap { $0.map(encode) }.joined(separator: ":")
-        var query = ["secret=\(base32(secret))"]
-        if let issuer { query.append("issuer=\(encode(issuer))") }
-        if algorithm.uppercased() != "SHA1" { query.append("algorithm=\(algorithm.uppercased())") }
-        if digits != 6 { query.append("digits=\(digits)") }
-        if period != 30 { query.append("period=\(period)") }
-        return "otpauth://totp/\(label)?\(query.joined(separator: "&"))"
+        var parts = URLComponents()
+        parts.percentEncodedQueryItems = [
+            URLQueryItem(name: "secret", value: base32(secret)),
+            issuer.map { URLQueryItem(name: "issuer", value: encode($0)) },
+            algorithm.uppercased() == "SHA1" ? nil : URLQueryItem(name: "algorithm", value: encode(algorithm.uppercased())),
+            digits == 6 ? nil : URLQueryItem(name: "digits", value: String(digits)),
+            period == 30 ? nil : URLQueryItem(name: "period", value: String(period)),
+        ].compactMap { $0 }
+        return "otpauth://totp/\(label)?\(parts.percentEncodedQuery ?? "")"
     }
 
     /// RFC 4648 base32 without padding.
