@@ -1,8 +1,9 @@
 import SwiftUI
 
 /// The app's four states: starting, first run, locked and unlocked. Owns
-/// what floats above every screen: the toast, the pairing check a `dbjoin1:`
-/// link opens, and the alert for errors outside a sheet.
+/// what floats above every screen: the toast (each tab hosts its own, above
+/// the tab bar), the pairing check a `dbjoin1:` link opens, the alert for
+/// errors outside a sheet, and the haptics for both.
 struct RootView: View {
     @Environment(AppModel.self) private var model
 
@@ -12,26 +13,21 @@ struct RootView: View {
             case .starting:
                 Color.clear
             case .welcome:
-                WelcomeView()
+                WelcomeView().toastHost()
             case .locked:
-                UnlockView()
+                UnlockView().toastHost()
             case .unlocked:
                 if model.vaultsLoaded && model.vaults.isEmpty {
                     NavigationStack { AddVaultView(isFirstVault: true) }
+                        .toastHost()
                 } else {
                     MainTabs()
                 }
             }
         }
         .animation(.smooth(duration: 0.25), value: model.phase)
-        .overlay(alignment: .top) {
-            if let toast = model.toast {
-                ToastView(toast: toast)
-                    .padding(.top, 8)
-                    .transition(.move(edge: .top).combined(with: .opacity))
-            }
-        }
-        .animation(.snappy, value: model.toast)
+        .sensoryFeedback(trigger: model.toast) { _, toast in toast?.feedback }
+        .sensoryFeedback(.error, trigger: model.alert) { _, alert in alert != nil }
         // A `dbjoin1:` link opens the pairing check once unlocked, including
         // right after first-run setup. Swiping it away forgets that link.
         .sheet(item: Binding(

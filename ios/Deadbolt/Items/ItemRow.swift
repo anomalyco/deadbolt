@@ -11,12 +11,19 @@ enum ItemRoute: Hashable {
 extension View {
     /// The Items area's pushed screens, for a tab root's `NavigationStack`.
     func itemDestinations() -> some View {
-        navigationDestination(for: ItemRoute.self) { route in
-            switch route {
-            case let .item(id, vault): ItemDetailView(itemId: id, vaultId: vault)
-            case let .deleted(id, vault): ItemDetailView(itemId: id, vaultId: vault, deleted: true)
-            case let .trash(vault): RecentlyDeletedView(vaultId: vault)
-            }
+        navigationDestination(for: ItemRoute.self) { ItemRouteScreen(route: $0) }
+    }
+}
+
+/// The screen a route opens, pushed or in a split view's detail column.
+struct ItemRouteScreen: View {
+    let route: ItemRoute
+
+    var body: some View {
+        switch route {
+        case let .item(id, vault): ItemDetailView(itemId: id, vaultId: vault)
+        case let .deleted(id, vault): ItemDetailView(itemId: id, vaultId: vault, deleted: true)
+        case let .trash(vault): RecentlyDeletedView(vaultId: vault)
         }
     }
 }

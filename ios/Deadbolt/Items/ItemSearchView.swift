@@ -2,10 +2,13 @@ import SwiftUI
 
 /// The search tab: every item in the selected vault, matched by Rust as
 /// the desktop matches it, `#tag` and `is:favorite` included. With nothing
-/// typed it offers favorites and the vault's tags to tap.
+/// typed it offers favorites and the vault's tags to tap. It is the search
+/// tab's root: `.searchable` on the tab's own root is what lets the tab bar
+/// turn the tab into the field. On iPad the results sit beside the open item.
 struct ItemSearchView: View {
     @Environment(AppModel.self) private var model
     @State private var query = ""
+    @State private var selection: ItemRoute?
     @State private var results: [MobileItemSummary]?
     @State private var favorites: [MobileItemSummary] = []
     @State private var tags: [MobileTagCount] = []
@@ -33,7 +36,27 @@ struct ItemSearchView: View {
     }
 
     var body: some View {
-        List {
+        ListDetailSplit(selection: $selection) {
+            list
+                .navigationTitle("Search")
+                .navigationSubtitle(model.vaults.count > 1 ? (vault?.name ?? "") : "")
+        } detail: { route in
+            ItemRouteScreen(route: route)
+        } placeholder: {
+            ContentUnavailableView("No item selected", systemImage: "magnifyingglass")
+        }
+        .searchable(text: $query, prompt: "Items, #tags")
+        .searchSuggestions { tagCompletions }
+        .task(id: "\(vault?.id ?? "")|\(model.revision)") { await loadSuggestions() }
+        .task(id: "\(vault?.id ?? "")|\(terms)|\(model.revision)") { await search() }
+        .onChange(of: vault?.id) { selection = nil }
+        #if DEBUG
+        .onAppear { if Demo.takes("search") { query = Demo.routeArgument ?? "" } }
+        #endif
+    }
+
+    private var list: some View {
+        List(selection: $selection) {
             if terms.isEmpty {
                 suggestions
             } else if let results {
@@ -50,16 +73,6 @@ struct ItemSearchView: View {
                 ContentUnavailableView.search(text: query.trimmingCharacters(in: .whitespaces))
             }
         }
-        .navigationTitle("Search")
-        .navigationSubtitle(model.vaults.count > 1 ? (vault?.name ?? "") : "")
-        .searchable(text: $query, prompt: "Items, #tags")
-        .searchSuggestions { tagCompletions }
-        .itemDestinations()
-        .task(id: "\(vault?.id ?? "")|\(model.revision)") { await loadSuggestions() }
-        .task(id: "\(vault?.id ?? "")|\(terms)|\(model.revision)") { await search() }
-        #if DEBUG
-        .onAppear { if Demo.takes("search") { query = Demo.routeArgument ?? "" } }
-        #endif
     }
 
     @ViewBuilder private var suggestions: some View {

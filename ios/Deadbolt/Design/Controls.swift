@@ -293,7 +293,8 @@ struct CountdownRing: View {
 // MARK: - Sheets
 
 /// Counts a sheet's time on screen in `AppModel.openSheets`, so the root's
-/// pairing sheet and alert wait until it has fully closed. With
+/// pairing sheet and alert wait until it has fully closed. On iPad every
+/// such sheet is a form sheet, centered, not a full page. With
 /// `yieldsToLinks`, it also closes when a `dbjoin1:` link arrives (unless
 /// `busy`), so the pairing check isn't stuck behind it.
 struct TrackedSheet: ViewModifier {
@@ -304,6 +305,7 @@ struct TrackedSheet: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            .presentationSizing(.form)
             .onAppear { model.sheetAppeared() }
             .onDisappear { model.sheetDisappeared() }
             .onChange(of: model.pairingLink?.id) { _, id in
@@ -319,17 +321,56 @@ extension View {
 }
 
 /// The app's one transient confirmation ("Password copied"): a floating
-/// Liquid Glass capsule under the status bar.
+/// Liquid Glass capsule at the bottom of the screen, above the tab bar and
+/// its accessory, where it never covers a title or a toolbar button.
 struct ToastView: View {
     let toast: Toast
 
     var body: some View {
-        Label(toast.message, systemImage: toast.symbol)
-            .font(.subheadline.weight(.medium))
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
-            .glassEffect()
-            .accessibilityAddTraits(.updatesFrequently)
+        GlassEffectContainer {
+            Label(toast.message, systemImage: toast.symbol)
+                .font(.subheadline.weight(.medium))
+                .lineLimit(2)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .glassEffect(.regular, in: .capsule)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isStaticText)
+    }
+}
+
+extension View {
+    /// Shows `AppModel.toast` along this view's bottom edge, inside its safe
+    /// area: on a tab's root, that's just above the tab bar. The root view
+    /// plays the toast's haptic once, wherever it shows.
+    func toastHost() -> some View {
+        modifier(ToastHost())
+    }
+}
+
+private struct ToastHost: ViewModifier {
+    @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content.overlay(alignment: .bottom) {
+            if let toast = model.toast {
+                ToastView(toast: toast)
+                    .padding(.horizontal, 24)
+                    .padding(.bottom, 12)
+                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                    .id(toast.id)
+            }
+        }
+        .animation(reduceMotion ? .easeOut(duration: 0.15) : .snappy, value: model.toast)
+    }
+}
+
+extension Toast {
+    /// A problem ("No website") warns; a copy or a finished change succeeds.
+    var feedback: SensoryFeedback {
+        symbol.hasPrefix("exclamationmark") ? .warning : .success
     }
 }
 

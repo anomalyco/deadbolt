@@ -19,7 +19,6 @@ struct ItemDetailView: View {
     @State private var revealed: Set<String> = []
     @State private var editing = false
     @State private var confirmDelete = false
-    @State private var copies = 0
     @State private var openedEditor = false
     /// Deleted or restored from here: on its way out, not missing.
     @State private var leaving = false
@@ -84,7 +83,6 @@ struct ItemDetailView: View {
                     .environment(model)
             }
         }
-        .sensoryFeedback(.success, trigger: copies)
         .task(id: model.revision) { await load() }
         .onChange(of: scenePhase) { _, phase in if phase != .active { revealed = [] } }
     }
@@ -105,7 +103,6 @@ struct ItemDetailView: View {
             if item.hasTotp, !deleted {
                 OneTimeCodeRow(itemId: item.id, vaultId: vaultId) { code in
                     model.copy(code, label: "Code")
-                    copies += 1
                 }
             }
         } footer: {
@@ -218,7 +215,6 @@ struct ItemDetailView: View {
 
     private func copy(_ field: MobileField) {
         model.copy(field.value, label: ItemFields.title(field.name), policy: ItemFields.policy(for: field))
-        copies += 1
     }
 
     private func load() async {
