@@ -1,5 +1,6 @@
 package com.anomaly.deadbolt.ui
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,11 +16,8 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Key
-import androidx.compose.material.icons.rounded.PendingActions
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Badge
-import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -34,6 +32,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -46,6 +45,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.fragment.app.FragmentActivity
+import com.anomaly.deadbolt.crypto.BiometricKeyStore
 import com.anomaly.deadbolt.state.VaultController
 import com.anomaly.deadbolt.state.VaultUiState
 import com.anomaly.deadbolt.ui.theme.Accent
@@ -55,12 +55,16 @@ import com.anomaly.deadbolt.ui.theme.TextMuted
 import com.anomaly.deadbolt.ui.theme.TextPrimary
 
 private enum class Tab(val label: String) {
-    Items("Items"), Devices("Devices"), Approvals("Approvals"), Settings("Settings")
+    Items("Items"), Devices("Devices"), Settings("Settings")
 }
 
 private enum class VaultSheet { Create, Join }
 
-/** Items, Devices, Approvals and Settings, under the vault switcher. */
+/**
+ * Items, Devices and Settings, under the vault switcher. Pending approvals sit
+ * in a banner above the bottom bar and open as a sheet; an `otpauth:` link
+ * opens Add code and a `dbjoin1:` link opens Join a vault.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MainShell(
@@ -70,7 +74,12 @@ fun MainShell(
 ) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var sheet by remember { mutableStateOf<VaultSheet?>(null) }
-    val approvals = state.approvals.size
+    var selectedApprovalId by rememberSaveable { mutableStateOf<String?>(null) }
+
+    // Answered here or elsewhere, withdrawn or expired: nothing left to decide.
+    LaunchedEffect(state.approvals) {
+        if (state.approvals.none { it.reqId == selectedApprovalId }) selectedApprovalId = null
+    }
 
     Scaffold(
         containerColor = Obsidian,
@@ -84,35 +93,33 @@ fun MainShell(
             )
         },
         bottomBar = {
-            NavigationBar(containerColor = SurfaceDark, tonalElevation = 0.dp) {
-                Tab.entries.forEach { entry ->
-                    NavigationBarItem(
-                        selected = tab == entry.ordinal,
-                        onClick = { tab = entry.ordinal },
-                        icon = {
-                            val icon = when (entry) {
-                                Tab.Items -> Icons.Rounded.Key
-                                Tab.Devices -> Icons.Rounded.Devices
-                                Tab.Approvals -> Icons.Rounded.PendingActions
-                                Tab.Settings -> Icons.Rounded.Settings
-                            }
-                            if (entry == Tab.Approvals && approvals > 0) {
-                                BadgedBox(badge = { Badge { Text(approvals.toString()) } }) {
-                                    Icon(icon, contentDescription = entry.label)
+            Column {
+                AnimatedVisibility(visible = state.approvals.isNotEmpty()) {
+                    ApprovalBanner(approvals = state.approvals, onOpen = { selectedApprovalId = it.reqId })
+                }
+                NavigationBar(containerColor = SurfaceDark, tonalElevation = 0.dp) {
+                    Tab.entries.forEach { entry ->
+                        NavigationBarItem(
+                            selected = tab == entry.ordinal,
+                            onClick = { tab = entry.ordinal },
+                            icon = {
+                                val icon = when (entry) {
+                                    Tab.Items -> Icons.Rounded.Key
+                                    Tab.Devices -> Icons.Rounded.Devices
+                                    Tab.Settings -> Icons.Rounded.Settings
                                 }
-                            } else {
                                 Icon(icon, contentDescription = entry.label)
-                            }
-                        },
-                        label = { Text(entry.label, fontSize = 11.sp) },
-                        colors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = Accent,
-                            selectedTextColor = Accent,
-                            indicatorColor = Accent.copy(alpha = 0.12f),
-                            unselectedIconColor = TextMuted,
-                            unselectedTextColor = TextMuted,
-                        ),
-                    )
+                            },
+                            label = { Text(entry.label, fontSize = 11.sp) },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = Accent,
+                                selectedTextColor = Accent,
+                                indicatorColor = Accent.copy(alpha = 0.12f),
+                                unselectedIconColor = TextMuted,
+                                unselectedTextColor = TextMuted,
+                            ),
+                        )
+                    }
                 }
             }
         },
@@ -122,41 +129,70 @@ fun MainShell(
                 .fillMaxSize()
                 .padding(padding),
         ) {
+            val current = Tab.entries.getOrElse(tab) { Tab.Items }
             when {
-                Tab.entries[tab] == Tab.Settings -> SettingsScreen(controller, state, activity)
+                current == Tab.Settings -> SettingsScreen(controller, state, activity)
                 state.vaults.isEmpty() -> NoVaults(onSheet = { sheet = it })
-                Tab.entries[tab] == Tab.Items -> VaultScreen(controller, state, activity)
-                Tab.entries[tab] == Tab.Devices -> DevicesScreen(controller, state)
-                else -> ApprovalsScreen(controller, state, activity)
+                current == Tab.Items -> VaultScreen(state = state, controller = controller, activity = activity)
+                else -> DevicesScreen(controller, state)
             }
         }
     }
 
-    when (sheet) {
-        VaultSheet.Create -> NewVaultDialog(
+    selectedApprovalId?.let { id ->
+        ApprovalSheet(
+            approvals = state.approvals,
+            selectedId = id,
+            biometricReady = state.biometricAvailability == BiometricKeyStore.Availability.Ready,
+            busy = state.busy,
+            error = state.error ?: state.approvalsError,
+            controller = controller,
+            activity = activity,
+            onSelect = { selectedApprovalId = it },
+            onDismiss = { selectedApprovalId = null },
+        )
+    }
+
+    state.pendingOtpLink?.let { otp ->
+        AddCodeSheet(
+            otp = otp,
+            suggestions = state.otpSuggestions,
+            items = state.allLogins,
+            controller = controller,
+            onDismiss = { controller.dismissPendingOtpLink() },
+        )
+    }
+
+    val joinUri = state.pendingJoinUri
+    when {
+        joinUri != null -> JoinVault(controller, state, initialCode = joinUri) { controller.consumePendingJoinUri() }
+        sheet == VaultSheet.Join -> JoinVault(controller, state, initialCode = "") { sheet = null }
+        sheet == VaultSheet.Create -> NewVaultDialog(
             onCreate = {
                 controller.createAdditionalVault(it)
                 sheet = null
             },
             onDismiss = { sheet = null },
         )
-        VaultSheet.Join -> {
-            // Closes once joined; why a join failed shows in it, the code kept.
-            var problem by remember { mutableStateOf<String?>(null) }
-            JoinVaultDialog(
-                busy = state.busy,
-                error = problem,
-                onJoin = {
-                    problem = null
-                    controller.joinVault(it) { failed ->
-                        if (failed == null) sheet = null else problem = failed
-                    }
-                },
-                onDismiss = { sheet = null },
-            )
-        }
-        null -> {}
     }
+}
+
+/** Join a vault: closes once joined; why a join failed shows in it, the code kept. */
+@Composable
+private fun JoinVault(controller: VaultController, state: VaultUiState, initialCode: String, onClose: () -> Unit) {
+    var problem by remember(initialCode) { mutableStateOf<String?>(null) }
+    JoinVaultDialog(
+        busy = state.busy,
+        error = problem,
+        initialCode = initialCode,
+        onJoin = {
+            problem = null
+            controller.joinVault(it) { failed ->
+                if (failed == null) onClose() else problem = failed
+            }
+        },
+        onDismiss = onClose,
+    )
 }
 
 /** The current vault, and a menu of the vaults, New vault… and Join a vault…. */
