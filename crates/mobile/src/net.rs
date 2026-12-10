@@ -23,6 +23,7 @@ use crate::types::{MobileError, MobileNetworkStatus, MobilePendingApproval, Resu
 
 pub use self::pair::MobilePairingHandle;
 pub(crate) use self::state::{MobileMembership, peer_addr_for};
+pub use self::sync::MobileSyncSchedule;
 
 /// How long a fresh node may take to reach its home relay before the session
 /// advertises its address anyway. A pairing offer or Hello read right after
