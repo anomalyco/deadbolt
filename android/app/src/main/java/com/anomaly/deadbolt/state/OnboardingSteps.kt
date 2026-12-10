@@ -23,7 +23,8 @@ object OnboardingSteps {
 
     /**
      * After the code: a device set up already (an earlier attempt got that
-     * far) joins straight from the code, else it chooses its passphrase.
+     * far) joins straight from the code, else the pairing runs and the
+     * vault waits in memory while it chooses its passphrase.
      */
     fun nextStepAfterCode(deviceInitialized: Boolean): OnboardingStep =
         if (deviceInitialized) OnboardingStep.JoinCode else OnboardingStep.JoinPassphrase

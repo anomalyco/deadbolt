@@ -31,6 +31,8 @@ import uniffi.deadbolt_mobile.MobileNetworkStatus
 import uniffi.deadbolt_mobile.MobilePairingHandle
 import uniffi.deadbolt_mobile.MobilePassphraseCheck
 import uniffi.deadbolt_mobile.MobilePendingApproval
+import uniffi.deadbolt_mobile.MobilePendingJoin
+import uniffi.deadbolt_mobile.MobilePendingJoinInfo
 import uniffi.deadbolt_mobile.MobileSession
 import uniffi.deadbolt_mobile.MobileTotp
 import uniffi.deadbolt_mobile.MobileVaultInfo
@@ -83,6 +85,8 @@ data class VaultUiState(
     val syncing: Boolean = false,
     // This device's store and passphrase are set up (an earlier Join or Create got that far).
     val deviceInitialized: Boolean = false,
+    // First run's join: the vault that arrived and waits for this device's passphrase.
+    val pendingJoin: MobilePendingJoinInfo? = null,
 ) {
     val selectedVault: MobileVaultInfo?
         get() = vaults.firstOrNull { it.id == selectedVaultId }
@@ -130,6 +134,7 @@ class VaultController(private val app: Application) {
     private var searchJob: Job? = null
     private var joinJob: Job? = null
     private var pairingHandle: MobilePairingHandle? = null
+    private var pendingJoin: MobilePendingJoin? = null
 
     private var schemasCache: List<MobileItemSchema>? = null
 
@@ -649,17 +654,78 @@ class VaultController(private val app: Application) {
 
     // --------------------------------------------------------------- pairing
 
-    // Sets this device up, then joins the vault of the device whose code
-    // (four words, or a desktop's QR invite) this is.
-    fun startJoinOnboarding(deviceName: String, passphrase: String, code: String) = launchAction {
-        if (session == null) {
-            val s = withContext(Dispatchers.IO) {
-                MobileSession.setup(dataDir, passphrase, deviceName.trim().ifBlank { "Android device" })
-            }
-            session = s
-            _state.update { it.copy(deviceInitialized = true) }
+    // First run's join, pairing first as the desktop's: the vault of the
+    // device whose code (four words, or a desktop's QR invite) this is arrives
+    // and waits in memory (`MobilePendingJoin`) until finishJoin. A device
+    // set up already (an earlier attempt got that far) joins straight in.
+    fun startJoinOnboarding(deviceName: String, code: String) {
+        if (session != null) {
+            launchAction { joinWithCode(code) }
+            return
         }
-        joinWithCode(code)
+        val parsed = JoinCode.parse(code) ?: return
+        val existing = pendingJoin
+        scope.launch {
+            _state.update { it.copy(busy = true, error = null) }
+            var pending = existing
+            try {
+                if (pending == null) {
+                    pending = withContext(Dispatchers.IO) {
+                        MobilePendingJoin(deviceName.trim().ifBlank { "Android device" })
+                    }
+                    pendingJoin = pending
+                }
+                val info = withContext(Dispatchers.IO) {
+                    when (parsed) {
+                        is JoinCode.Words -> pending.joinIroh(parsed.code)
+                        is JoinCode.Invite -> {
+                            val preview = pending.inspectQrInvite(parsed.payload, 0uL)
+                            pending.acceptQrInvite(parsed.payload, preview.vaults.map { it.vaultId }, 0uL)
+                        }
+                    }
+                }
+                if (pendingJoin === pending) _state.update { it.copy(pendingJoin = info) }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                // A cancelled join's own error is moot.
+                if (pending != null && pendingJoin === pending) _state.update { it.copy(error = describeError(e)) }
+            } finally {
+                _state.update { it.copy(busy = false) }
+            }
+        }
+    }
+
+    // The joined vault's passphrase step: sets this device up on the key that
+    // joined, stores the vault, and opens it. A weak passphrase is refused and
+    // the vault keeps waiting.
+    fun finishJoin(passphrase: String) = launchAction {
+        val pending = pendingJoin ?: return@launchAction
+        val s = withContext(Dispatchers.IO) { pending.finish(dataDir, passphrase) }
+        pendingJoin = null
+        pending.close()
+        session = s
+        val joined = _state.value.pendingJoin
+        _state.update { it.copy(deviceInitialized = true, pendingJoin = null) }
+        finishUnlock(s)
+        val vaults = joined?.vaults.orEmpty()
+        if (vaults.isNotEmpty()) {
+            _state.update {
+                it.copy(message = if (vaults.size == 1) "Joined " + vaults[0] else "Joined " + vaults.size + " vaults")
+            }
+        }
+    }
+
+    // Back or Cancel during a first-run join: ends a running pairing and
+    // discards a vault waiting for its passphrase. Nothing was saved.
+    fun cancelJoin() {
+        val pending = pendingJoin ?: return
+        pendingJoin = null
+        _state.update { it.copy(pendingJoin = null, busy = false) }
+        scope.launch(Dispatchers.IO) {
+            pending.cancel()
+            pending.close()
+        }
     }
 
     // Join a vault: another device's code, typed or scanned. Using it is
