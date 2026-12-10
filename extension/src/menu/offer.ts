@@ -16,7 +16,7 @@ const OFFER_REOPENED_MS = 8000
 /** The offer's compact pill is this tall; its dot this wide. */
 const ROW = 36
 const DOT = 28
-/** The frame's corners round the pill and the open card alike: Save, 4px inside them, is 8px round in both (menu.css). */
+/** The frame's corners round the pill and the open card alike: Save, 6px inside them, is 6px round in both (menu.css). */
 export const OFFER_RADIUS = 12
 /** The pointer resting on the pill this long opens it. */
 const OPEN_AFTER_MS = 350
@@ -105,7 +105,7 @@ export function renderOffer(o: OfferHost, offer: Extract<MenuLoadReply, { kind: 
   const saveLabel = h("span", { class: "morph-label" }, primary)
   saveLabel.dataset.text = primary
   const save = h("button", { class: "btn primary", type: "button" }, saveLabel)
-  const later = h("button", { class: "btn", type: "button" }, "Not now")
+  const later = h("button", { class: "btn quiet", type: "button" }, "Not now")
   const never = h("button", { class: "link never", type: "button" }, "Never for this site")
   // An update of a card or identity may be kept as a new one instead.
   const asNew = offer.saveNew ? h("button", { class: "btn new", type: "button" }, "Save as new") : null

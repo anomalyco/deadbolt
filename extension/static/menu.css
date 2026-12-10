@@ -563,11 +563,14 @@ body.held *::after {
    anchored to the corner; the frame shows only as much as the shape needs:
    the top row (the compact pill), the whole card (open), or the dot.
 
-   One radius family: the frame is 12px round in both shapes (menu/offer.ts
-   OFFER_RADIUS), and what sits 4px inside its edge is 8px: Save in the top
-   row, Not now under it, an account's highlight. Two spines: Deadbolt's mark
-   and the accounts' radios share the left one (centred 21px in), and every
-   line of text starts on the title's (38px in). */
+   It is drawn as the corner sign-in offer under it in this file is: the same
+   ground, and the same two insets. What is filled sits 6px inside the card's
+   edge and is 6px round, concentric with the frame's 12 (menu/offer.ts
+   OFFER_RADIUS): Save, an account's highlight, the footer's answers under
+   the pointer. What is ink starts 14px in, on one left edge from the top of
+   the card to its bottom: Deadbolt's mark, who and where, the radios, Never
+   for this site. The words beside a mark or a radio share a second, 40px in:
+   the title and the accounts' names. */
 html:has(body.save),
 body.save {
   height: 100%;
@@ -578,12 +581,12 @@ body.save .surface {
   inset: 0;
 }
 
-/* The offer draws itself (its own ground, hairline and shadow): the surface
-   behind it is only the frame, never a card of its own. Folded into a pill
-   it is the chip again, with .surface.folded's radius and no rim (above). */
+/* The offer draws on the corner cards' ground, edge to edge: the surface
+   behind it is only the frame, never a shell round a tray. Folded into a
+   pill it is the chip, with .surface.folded's radius (above). */
 body.save .surface:not(.folded) {
   padding: 0;
-  background: var(--bg);
+  background: var(--tray);
   border-radius: 0;
   box-shadow: none;
 }
@@ -595,8 +598,8 @@ body.save .surface:not(.folded) {
   right: 0;
   width: max-content;
   width: calc-size(max-content, round(up, size, 1px));
-  /* Open, never so narrow that Never for this site crowds Not now. */
-  min-width: min(256px, var(--offer-max, 360px));
+  /* Open, a card's width whatever its words, never just the pill's. */
+  min-width: min(272px, var(--offer-max, 360px));
   max-width: var(--offer-max, 360px);
   display: flex;
   flex-direction: column;
@@ -610,13 +613,13 @@ body.save .surface:not(.folded) {
   flex: none;
   display: flex;
   align-items: center;
-  /* The fraction of a pixel the rounding adds goes between the title and Save: the mark stays 12px in, Save 4px. */
+  /* The fraction of a pixel the rounding adds goes between the title and Save: the mark stays 14px in, Save 6px. */
   justify-content: space-between;
-  gap: 8px;
+  gap: 12px;
   width: max-content;
   width: calc-size(max-content, round(up, size, 1px));
   height: 36px;
-  padding: 0 4px 0 12px;
+  padding: 0 6px 0 14px;
 }
 
 /* The mark and the title keep to the frame's left edge: against Save in the
@@ -650,9 +653,35 @@ body.save .surface:not(.folded) {
   white-space: nowrap;
 }
 
-.offer-row .btn.primary {
+/* Save, and Save as new in the footer: the corner's key, as its Unlock is
+   (.unlock-chip): 24px, 6px round, the button's ground and edge. Quiet on
+   someone else's page, and the one raised thing on the card. */
+.offer-row .btn.primary,
+.offer-actions .btn.new {
   position: relative;
-  min-width: 56px;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 6px;
+  background-color: var(--unlock-fill);
+  box-shadow: var(--elevation-button);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+/* Room for "Saving…" without the pill's title moving. */
+.offer-row .btn.primary {
+  min-width: 48px;
+}
+
+.offer-row .btn.primary:hover {
+  background-color: var(--unlock-fill);
+  background-image: linear-gradient(var(--hover), var(--hover));
+}
+
+.offer-row .btn.primary:active {
+  background-color: var(--unlock-fill);
+  background-image: linear-gradient(var(--pressed), var(--pressed));
 }
 
 /* Under the pill's 36px, so none of it shows in the pill: who and where,
@@ -663,15 +692,11 @@ body.save .surface:not(.folded) {
   min-width: 0;
 }
 
+/* The app's `FACT` (11.5/440 on a 14px line), on the mark's edge. */
 .offer-user,
 .offer-change,
 .offer-status {
-  margin: 0 12px 0 38px;
-}
-
-.offer-user,
-.offer-change,
-.offer-status {
+  margin: 0 14px;
   font-size: 11.5px;
   line-height: 14px;
   letter-spacing: 0;
@@ -684,8 +709,16 @@ body.save .surface:not(.folded) {
   white-space: nowrap;
 }
 
+/* Who, in the text's tone, and where, a step back. Its line starts 2px into
+   the pill's row and its ink under it: nearer the title, and still out of
+   the pill. */
 .offer-user {
+  margin-top: -2px;
   color: var(--text-faint);
+}
+
+.offer-user .value {
+  color: var(--text);
 }
 
 .offer-change {
@@ -704,130 +737,104 @@ body.save .surface:not(.folded) {
   display: none;
 }
 
-/* Which saved account the sign-in was with: one of them, or none. A list
-   between two hairlines the card's whole width; past four it scrolls, the
-   fifth cut in half to say so. */
+/* Which saved account the sign-in was with: one of them, or none (theme.css
+   .offer-account). A list under a hairline the card's whole width, its
+   highlights 6px in and its radios on the mark's edge; past four it scrolls,
+   the fifth cut in half to say so. */
 .offer-accounts {
   flex: none;
-  display: flex;
-  flex-direction: column;
-  max-height: 144px;
+  max-height: 146px;
   margin-top: 10px;
-  padding: 4px;
-  overflow-y: auto;
-  scrollbar-width: none;
+  padding: 6px;
   border-top: 1px solid var(--border-muted);
-  border-bottom: 1px solid var(--border-muted);
 }
 
-/* The one that's picked is in the text's full tone, the rest a step back;
-   the radio (theme.css) says which, on the mark's spine. */
 .offer-account {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  height: 30px;
-  padding: 0 8px 0 10px;
-  border-radius: var(--radius-lg);
-  color: var(--muted);
-  cursor: pointer;
-  transition:
-    background-color 120ms ease-out,
-    color 120ms ease-out;
-}
-
-.offer-account:has(input:checked) {
-  color: var(--text);
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .offer-account:hover {
-    background: var(--hover);
-    color: var(--text);
-  }
-}
-
-.offer-account:active {
-  background: var(--pressed);
-}
-
-/* The keyboard on an account: the ring goes round its row. */
-.offer-account input:focus-visible {
-  outline: none;
-}
-
-.offer-account:has(input:focus-visible) {
-  box-shadow: inset 0 0 0 2px var(--focus);
+  gap: 12px;
+  padding: 0 8px;
+  border-radius: 6px;
 }
 
 .offer-account-label {
-  min-width: 0;
   font-size: 13px;
   line-height: 20px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
-/* The other answers, a row the height of the pill: Not now under Save, as
-   far from the card's edge, and Never for this site on the text's spine. */
+/* The other answers, under a hairline the card's whole width, in a row the
+   height of the pill: Never for this site from the mark's edge, Not now
+   under Save. Both are words alone (theme.css .btn.quiet) until the pointer
+   is on them. */
 .offer-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
   gap: 4px 6px;
-  min-height: 36px;
   margin-top: 10px;
-  padding: 4px 4px 4px 38px;
+  padding: 6px;
+  border-top: 1px solid var(--border-muted);
 }
 
 .offer-accounts + .offer-actions {
   margin-top: 0;
 }
 
-.offer-actions .btn {
+.offer-actions .never,
+.offer-actions .btn.quiet {
   position: relative;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: var(--weight);
+  color: var(--muted);
 }
 
-/* 44px targets around small controls. */
+.offer-actions .never {
+  margin-right: auto;
+  transition: background-color 120ms ease-out, color 120ms ease-out;
+}
+
+/* Not now ends where Save's own word does, 16px in. */
+.offer-actions .btn.quiet {
+  padding-right: 10px;
+}
+
+.offer-actions .never:hover,
+.offer-actions .btn.quiet:hover {
+  color: var(--text);
+}
+
+.offer-actions .never:hover {
+  background: var(--hover);
+}
+
+/* Out to the row's top and bottom, and the frame's edge beside Save: easier to hit than they look. */
 .offer-row .btn::before,
 .offer-actions .btn::before,
 .never::before {
   content: "";
   position: absolute;
-  inset: -8px -4px;
+  inset: -6px -3px;
+}
+
+.offer-row .btn::before {
+  inset: -6px;
 }
 
 /* Pressed: at once, before the press passes its checks. */
-.offer .btn.pressed {
+.offer .btn.pressed,
+.offer-row .btn.primary.pressed {
   transform: scale(0.97);
   background-image: linear-gradient(var(--pressed), var(--pressed));
   transition: none;
 }
 
-.offer .btn.primary.pressed {
-  background-color: var(--contrast-pressed);
-  background-image: none;
-}
-
-.never {
-  position: relative;
-  margin-right: auto;
-  font-size: 12px;
-  line-height: 16px;
-  font-weight: var(--weight-medium);
-  color: var(--muted);
-}
-
-.never.pressed {
+.offer-actions .never.pressed {
+  background: var(--pressed);
   color: var(--text);
-}
-
-/* Twice the buttons' own gap between it and the first of them. */
-.never + .btn {
-  margin-left: 6px;
+  transition: none;
 }
 
 .morph-label {
@@ -892,7 +899,7 @@ body[data-offer="open"] .bar {
   height: 6px;
   border-radius: 50%;
   background: var(--brand);
-  box-shadow: 0 0 0 1.5px var(--bg);
+  box-shadow: 0 0 0 1.5px var(--tray);
 }
 
 body[data-offer="dot"] .dot {
