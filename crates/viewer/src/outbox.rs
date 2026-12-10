@@ -42,6 +42,9 @@ pub(crate) const MAX_ENTRY_LEN: usize = 128 * 1024;
 pub enum OutboxMutation {
     /// A login the user chose to save.
     SaveLogin {
+        /// The login the user confirmed updating in this vault, if any.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target_item_id: Option<String>,
         url: String,
         username: String,
         password: Zeroizing<String>,
@@ -157,7 +160,7 @@ pub fn queue_save<B: Blocks>(
 }
 
 /// The id in an entry's name, `outbox/<32 hex>.wrap`.
-fn entry_id(name: &str) -> Result<[u8; 16]> {
+pub(crate) fn entry_id(name: &str) -> Result<[u8; 16]> {
     let hex = name
         .strip_prefix(OUTBOX_DIR)
         .and_then(|rest| rest.strip_suffix(OUTBOX_SUFFIX))

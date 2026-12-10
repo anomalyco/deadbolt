@@ -679,6 +679,7 @@ fn verify_single_vault_welcome(
                 })?;
             let site = PackSite {
                 vault: vault_id,
+                push_records: vault.push_record_ids().clone(),
                 author: f.author,
                 seq: f.seq,
                 epoch: f.epoch,

@@ -275,19 +275,17 @@ impl SessionState {
             .unwrap_or(0)
     }
 
-    /// Stops the running node: aborts the approval inbox and shuts the
-    /// endpoint down in the background. Safe to call more than once. Bumps
+    /// Aborts the approval inbox and sync loop, then shuts the endpoint
+    /// down in the background. Safe to call more than once. Bumps
     /// the network epoch (leaving `generation`, which in-flight unlocked
     /// operations check, untouched) so a `spawn_node` still waiting for its
     /// relay refuses to install the node it was building.
     pub(crate) fn stop_network(&self) {
-        self.net_epoch
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let net = self
-            .net
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
+        let net = {
+            let mut slot = self.net.lock().unwrap_or_else(PoisonError::into_inner);
+            self.net_epoch.fetch_add(1, Ordering::SeqCst);
+            slot.take()
+        };
         if let Some(net) = net {
             net.shutdown();
         }
@@ -719,7 +717,6 @@ impl MobileSession {
         state.generation.fetch_add(1, Ordering::SeqCst);
         state.cancel.send_replace(true);
         state.stop_network();
-        state.net_epoch.fetch_add(1, Ordering::SeqCst);
         if let Some(mut inner) = state.guard().take() {
             inner.engine.lock();
             inner.approvals.clear();

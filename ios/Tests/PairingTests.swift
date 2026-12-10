@@ -30,6 +30,8 @@ final class PairingTests: XCTestCase {
         }
         XCTAssertNil(JoinCode.parse(String(repeating: "word ", count: 100)), "long input is refused")
         XCTAssertEqual(JoinCode.spaced("violin-garden-tiger-lamp"), "violin garden tiger lamp")
+        XCTAssertEqual(JoinCode.typing("Violin  Garden-"), "violin-garden-", "typed spaces read as one hyphen")
+        XCTAssertEqual(JoinCode.typing(" v1olin,garden"), "volingarden", "only letters are kept")
     }
 
     func testJoinedSummaryCountsVaults() {
@@ -39,20 +41,22 @@ final class PairingTests: XCTestCase {
 
     // MARK: Devices
 
-    func testDevicesReadOnlineOrHowLongSinceSeen() {
+    func testDevicesAreOnlineWhenSeenLatelyOrReachedBySync() {
         let now: UInt64 = 10_000_000
+        let id = String(repeating: "ab", count: 32)
         func device(this: Bool = false, seen: UInt64?) -> MobileDeviceInfo {
-            MobileDeviceInfo(id: String(repeating: "ab", count: 32), name: nil, isThisDevice: this, lastSeen: seen)
+            MobileDeviceInfo(id: id, name: nil, isThisDevice: this, lastSeen: seen)
         }
-        XCTAssertTrue(DeviceSeen.online(device(this: true, seen: nil), now: now))
-        XCTAssertNil(DeviceSeen.label(device(this: true, seen: nil), now: now))
-        XCTAssertTrue(DeviceSeen.online(device(seen: now - 30), now: now))
-        XCTAssertNil(DeviceSeen.label(device(seen: now - 30), now: now))
-        XCTAssertEqual(DeviceSeen.label(device(seen: now - 600), now: now), "10m")
-        XCTAssertEqual(DeviceSeen.label(device(seen: now - 3 * 3600), now: now), "3h")
-        XCTAssertEqual(DeviceSeen.label(device(seen: now - 37 * 86400), now: now), "37d")
-        XCTAssertEqual(DeviceSeen.label(device(seen: nil), now: now), "never")
-        XCTAssertEqual(DeviceSeen.name(device(seen: nil)), "abababab", "a device with no card yet reads by its id")
+        XCTAssertTrue(DeviceReach.online(device(this: true, seen: nil), results: [], now: now))
+        XCTAssertTrue(DeviceReach.online(device(seen: now - 30), results: [], now: now))
+        XCTAssertFalse(DeviceReach.online(device(seen: now - 600), results: [], now: now))
+        XCTAssertFalse(DeviceReach.online(device(seen: nil), results: [], now: now))
+        XCTAssertFalse(DeviceReach.online(device(seen: now + 600), results: [], now: now), "a clock ahead of ours isn't trusted")
+        let synced = MobilePeerSyncResult(deviceId: id, deviceName: nil, sent: 0, received: 1, error: nil)
+        let failed = MobilePeerSyncResult(deviceId: id, deviceName: nil, sent: 0, received: 0, error: "timed out")
+        XCTAssertTrue(DeviceReach.online(device(seen: nil), results: [synced], now: now), "it answered the last direct sync")
+        XCTAssertFalse(DeviceReach.online(device(seen: nil), results: [failed], now: now))
+        XCTAssertEqual(DeviceLabel.name(device(seen: nil)), "abababab", "a device with no card yet reads by its id")
     }
 
     func testLeavingASoleVaultDeletesIt() {
@@ -66,12 +70,6 @@ final class PairingTests: XCTestCase {
         XCTAssertEqual(LeaveText.action(deleting: false, unreachable: false), "Leave")
         XCTAssertEqual(LeaveText.action(deleting: false, unreachable: true), "Delete here anyway")
         XCTAssertEqual(LeaveText.body(deleting: false, unreachable: true), "No other device is reachable.")
-    }
-
-    func testAddDeviceCountsDownInMinutesAndSeconds() {
-        XCTAssertEqual(AddDeviceView.clock(300), "5:00")
-        XCTAssertEqual(AddDeviceView.clock(61.2), "1:02", "rounded up, so 0:00 means expired")
-        XCTAssertEqual(AddDeviceView.clock(0), "0:00")
     }
 
     // MARK: dbjoin1: links

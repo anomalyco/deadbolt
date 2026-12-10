@@ -487,6 +487,7 @@ fn lookup_site_rejects_sibling_and_ip_passkeys_on_index_collision_and_allows_que
                         .map(|rec| PackItem {
                             // Inject collided keys pointing every record at both targets.
                             keys: vec![
+                                crate::item_key(rec.id.as_bytes()),
                                 crate::site_key("example.com"),
                                 crate::rp_key("app.example.com"),
                                 crate::site_key("127.0.0.1"),

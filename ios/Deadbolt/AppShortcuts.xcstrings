@@ -1,0 +1,116 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    "Generate a password with ${applicationName}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Generate a password with ${applicationName}"
+          }
+        }
+      }
+    },
+    "Make a new password in ${applicationName}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Make a new password in ${applicationName}"
+          }
+        }
+      }
+    },
+    "Generate a passphrase with ${applicationName}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Generate a passphrase with ${applicationName}"
+          }
+        }
+      }
+    },
+    "Search ${applicationName}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search ${applicationName}"
+          }
+        }
+      }
+    },
+    "Find a password in ${applicationName}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Find a password in ${applicationName}"
+          }
+        }
+      }
+    },
+    "New ${applicationName} item": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "New ${applicationName} item"
+          }
+        }
+      }
+    },
+    "Add an item to ${applicationName}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add an item to ${applicationName}"
+          }
+        }
+      }
+    },
+    "Scan a verification code with ${applicationName}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scan a verification code with ${applicationName}"
+          }
+        }
+      }
+    },
+    "Add a verification code to ${applicationName}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add a verification code to ${applicationName}"
+          }
+        }
+      }
+    },
+    "Lock ${applicationName}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lock ${applicationName}"
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}

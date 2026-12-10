@@ -39,8 +39,11 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 ios="$root/ios"
 gen="$ios/Generated"
 target_dir=${CARGO_TARGET_DIR:-$root/target}
-export IPHONEOS_DEPLOYMENT_TARGET=17.0
+export IPHONEOS_DEPLOYMENT_TARGET=26.1
 export DEADBOLT_IOS_TEAM=${DEADBOLT_IOS_TEAM:-}
+
+command -v bun >/dev/null || { echo "Install Bun to build the Safari web extension: https://bun.sh" >&2; exit 1; }
+command -v xcodegen >/dev/null || { echo "Install XcodeGen: brew install xcodegen" >&2; exit 1; }
 
 targets=()
 $sim && targets+=(aarch64-apple-ios-sim)
@@ -73,7 +76,7 @@ package() {
 }
 
 if ! $skip_rust; then
-  for t in "${targets[@]}"; do rustup target add "$t" >/dev/null 2>&1 || true; done
+  for t in "${targets[@]}"; do rustup target add --toolchain stable "$t"; done
   CARGO_TARGET_DIR="$target_dir/uniffi-bindgen" \
     cargo +stable build --manifest-path "$root/crates/ffi/bindgen/Cargo.toml" --locked -q >&2
   bindgen="$target_dir/uniffi-bindgen/debug/uniffi-bindgen"
@@ -85,7 +88,12 @@ for f in "$gen/Mobile/deadbolt_mobile.swift" "$gen/Viewer/deadbolt_viewer.swift"
   [[ -f $f ]] || { echo "Missing $f; run without --skip-rust first." >&2; exit 1; }
 done
 
-command -v xcodegen >/dev/null || { echo "Install XcodeGen: brew install xcodegen" >&2; exit 1; }
+if [[ ! -d "$root/extension/node_modules" ]]; then
+  (cd "$root/extension" && bun install --frozen-lockfile >&2)
+fi
+(cd "$root/extension" && bun scripts/build.ts --safari "$gen/SafariExtension" >&2)
+[[ -f "$gen/SafariExtension/manifest.json" ]] || { echo "Safari extension build missing manifest.json in $gen/SafariExtension" >&2; exit 1; }
+
 xcodegen generate --spec "$ios/project.yml" --project "$ios" --quiet
 
 derived=${SIM_DD:-$ios/build/DerivedData}

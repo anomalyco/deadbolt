@@ -387,6 +387,8 @@ pub struct MobileRemoteInfo {
     pub prefix: String,
     pub username: Option<String>,
     pub has_credentials: bool,
+    pub path_style: bool,
+    pub has_session_token: bool,
     pub anchored_streams: u32,
     pub last_sync: Option<u64>,
 }

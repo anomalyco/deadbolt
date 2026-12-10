@@ -26,6 +26,7 @@ mod error;
 pub mod ffi;
 mod item;
 mod outbox;
+mod password;
 mod reader;
 mod repack;
 
@@ -39,5 +40,9 @@ pub use item::{
     rp_key, site_key,
 };
 pub use outbox::{Drained, OutboxMutation, drain_outbox, open_entry, queue_save, read_entry};
+pub use password::{
+    GeneratedPasswordCandidate, GeneratedPasswordKind, PasswordGenerationRequest,
+    generate_password, generate_password_candidates,
+};
 pub use reader::PackViewer;
 pub use repack::{pack_input, read_pack};

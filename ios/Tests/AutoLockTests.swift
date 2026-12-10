@@ -183,6 +183,51 @@ final class AutoLockTests: XCTestCase {
         XCTAssertEqual(model.phase, .locked, "the iPhone locking locks at once, whatever the timeout")
         XCTAssertNil(model.session)
     }
+
+    @MainActor
+    func testUnsavedRecoveryKitFlagSurvivesLockWhileWordsDropFromMemory() async throws {
+        let prefs = SecurityPreferences(defaults: defaults)
+        let model = AppModel(dataDir: dir, preferences: prefs, clock: { 1_000 }, publishesAutoFill: false)
+        let created = await model.createDevice(passphrase: "correct horse battery staple kit", deviceName: "Test iPhone", enableFaceID: false)
+        XCTAssertTrue(created)
+
+        let vault = try await model.run { try $0.createVault(name: "personal") }
+        let id = vault.vault.id
+        model.recoveryKitShown(vault)
+        XCTAssertNotNil(model.unconfirmedKit)
+        XCTAssertTrue(prefs.unsavedRecoveryKits.contains(id))
+        XCTAssertFalse(model.recoveryKitUnsaved(id), "still on screen, not lost yet")
+
+        model.lock(animated: false)
+        XCTAssertNil(model.unconfirmedKit, "locking drops the kit words from memory")
+        XCTAssertTrue(prefs.unsavedRecoveryKits.contains(id), "vault id stays flagged in preferences")
+        XCTAssertTrue(model.recoveryKitUnsaved(id), "after lock, vault settings should warn the kit was not saved")
+
+        model.recoveryKitStored(vault: id)
+        XCTAssertFalse(prefs.unsavedRecoveryKits.contains(id))
+        XCTAssertFalse(model.recoveryKitUnsaved(id))
+    }
+
+    @MainActor
+    func testLockResetsOpenSheetsAndClearsIncomingLinks() async throws {
+        let prefs = SecurityPreferences(defaults: defaults)
+        let model = AppModel(dataDir: dir, preferences: prefs, clock: { 1_000 }, publishesAutoFill: false)
+        let created = await model.createDevice(passphrase: "correct horse battery staple sheets", deviceName: "Test iPhone", enableFaceID: false)
+        XCTAssertTrue(created)
+
+        model.sheetAppeared()
+        model.sheetAppeared()
+        XCTAssertEqual(model.openSheets, 2)
+        model.receiveOtpLink("otpauth://totp/GitHub:ryan?secret=JBSWY3DPEHPK3PXP&issuer=GitHub")
+        XCTAssertNotNil(model.otpLink)
+        model.receiveCredentialImport(token: UUID())
+        XCTAssertNotNil(model.credentialImport)
+
+        model.lock(animated: false)
+        XCTAssertEqual(model.openSheets, 0, "stale sheet counts never block future sheets after unlock")
+        XCTAssertNil(model.otpLink, "locking forgets waiting TOTP secrets")
+        XCTAssertNil(model.credentialImport)
+    }
 }
 
 private final class FakeClock: @unchecked Sendable {

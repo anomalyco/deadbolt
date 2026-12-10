@@ -19,6 +19,91 @@ use crate::remote::load_anchor;
 use crate::session::VIEWER_BUNDLE_TTL_SECS;
 
 #[test]
+fn imported_passkeys_validate_before_writing_and_sign_from_the_viewer() {
+    use deadbolt_core::webauthn;
+
+    let dir = tempfile::tempdir().unwrap();
+    let session = test_session(dir.path(), "iPhone");
+    session.create_vault("personal".into()).unwrap();
+    let key = webauthn::generate().unwrap();
+    let import = |rp: &str, handle: &[u8], credential: &[u8], der: &[u8]| {
+        session.import_passkey(
+            None,
+            rp.into(),
+            "  alice  ".into(),
+            handle.to_vec(),
+            credential.to_vec(),
+            der.to_vec(),
+            Some(" Alice ".into()),
+            Some(" Account ".into()),
+        )
+    };
+    let handle = b"user-handle";
+    let credential = key.credential_id.as_slice();
+    let der = key.private_key.as_slice();
+    for (rp, handle, credential, der) in [
+        ("https://example.com", handle.as_slice(), credential, der),
+        ("example.com", &[], credential, der),
+        ("example.com", &[1; 65], credential, der),
+        ("example.com", handle, &[], der),
+        ("example.com", handle, &[0; 1024], der),
+        ("example.com", handle, credential, &[0x30, 0x00]),
+    ] {
+        assert!(matches!(
+            import(rp, handle, credential, der),
+            Err(MobileError::InvalidInput { .. })
+        ));
+    }
+    let id = import("EXAMPLE.COM", handle, credential, der).unwrap();
+    assert!(matches!(
+        import("example.com", handle, credential, der),
+        Err(MobileError::InvalidInput { .. })
+    ));
+    let item = session.get_item(None, id.clone(), false).unwrap();
+    assert_eq!(item.name.as_deref(), Some("Account"));
+    for (name, value) in [
+        ("rp-id", "example.com"),
+        ("username", "alice"),
+        ("display-name", "Alice"),
+        ("unconfirmed", "1"),
+    ] {
+        assert!(
+            item.fields
+                .iter()
+                .any(|f| f.name == name && f.value == value)
+        );
+    }
+    assert!(
+        item.fields
+            .iter()
+            .any(|f| f.name == "created" && f.kind == "date")
+    );
+    assert!(item.fields.iter().all(|f| f.name != "private-key"));
+    let pack = session.repack_for_autofill(None, NOW).unwrap();
+    assert_eq!(pack.item_count, 1);
+    let bundle = ViewerKeyBundle::decode(&pack.bundle).unwrap();
+    let viewer = PackViewer::open_dir(Path::new(&pack.vault_dir), &bundle, NOW).unwrap();
+    let challenge = [0x42; 32];
+    let signed = viewer
+        .sign_passkey(&id, "example.com", &challenge, true)
+        .unwrap();
+    assert_eq!(signed.credential_id, credential);
+    assert_eq!(signed.user_handle, handle);
+    verifying_key_from_pkcs8(der)
+        .verify(
+            &[signed.authenticator_data.as_slice(), &challenge].concat(),
+            &Signature::from_der(&signed.signature).unwrap(),
+        )
+        .unwrap();
+
+    session.delete_item(None, id).unwrap();
+    assert!(matches!(
+        import("example.com", handle, credential, der),
+        Err(MobileError::InvalidInput { .. })
+    ));
+}
+
+#[test]
 fn autofill_outbox_drains_into_dbf2_and_repacks_without_redundant_checkpoints() {
     let dir = tempfile::tempdir().unwrap();
     let session = test_session(dir.path(), "iPhone");
@@ -58,6 +143,7 @@ fn autofill_outbox_drains_into_dbf2_and_repacks_without_redundant_checkpoints() 
         viewer1.vault(),
         &kem,
         &OutboxMutation::SaveLogin {
+            target_item_id: None,
             url: "https://linear.app/login".into(),
             username: "sam@example.com".into(),
             password: Zeroizing::new("linear-strong-pass-99!".into()),
@@ -143,6 +229,203 @@ fn autofill_outbox_drains_into_dbf2_and_repacks_without_redundant_checkpoints() 
 }
 
 #[test]
+fn queued_login_id_targets_a_password_change_before_the_first_drain() {
+    use deadbolt_core::{ItemId, VaultId};
+    use deadbolt_pack::names::{OUTBOX_DIR, OUTBOX_SUFFIX};
+
+    for (url, update_ms) in [
+        ("https://example.com", NOW * 1000 + 1),
+        ("https://example.com", NOW * 1000 - 1),
+        ("", NOW * 1000 + 1),
+        ("", NOW * 1000 - 1),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let session = test_session(dir.path(), "iPhone");
+        session.create_vault("personal".into()).unwrap();
+        let pack = session.repack_for_autofill(None, NOW).unwrap();
+        let bundle = ViewerKeyBundle::decode(&pack.bundle).unwrap();
+        let blocks = FsBlocks::open(&pack.vault_dir).unwrap();
+        let queue = |target_item_id, username: &str, password: &str, ms| {
+            queue_save(
+                &blocks,
+                &bundle.vault,
+                &bundle.device_kem(),
+                &OutboxMutation::SaveLogin {
+                    target_item_id,
+                    username: username.into(),
+                    url: url.into(),
+                    password: Zeroizing::new(password.to_owned()),
+                    title: None,
+                },
+                ms,
+            )
+            .unwrap()
+        };
+        let name = queue(None, "alex", "first", NOW * 1000);
+        let entry_hex = name
+            .strip_prefix(OUTBOX_DIR)
+            .unwrap()
+            .strip_suffix(OUTBOX_SUFFIX)
+            .unwrap();
+        let entry = ItemId::from_hex(entry_hex).unwrap();
+        let id = ItemId::from_outbox(
+            "login",
+            &VaultId::from_bytes(bundle.vault),
+            entry.as_bytes(),
+        )
+        .to_string();
+        queue(Some(id.clone()), " ALEX ", "changed", update_ms);
+        let drained = session.repack_for_autofill(None, NOW + 1).unwrap();
+        assert_eq!(
+            (
+                drained.drained_outbox,
+                drained.rejected_outbox,
+                drained.item_count
+            ),
+            (2, 0, 1),
+            "url={url:?}, update_ms={update_ms}"
+        );
+        assert!(blocks.list_prefix(OUTBOX_DIR).unwrap().is_empty());
+        if url.is_empty() {
+            queue(Some(id.clone()), "different user", "separate", update_ms);
+            let separate = session.repack_for_autofill(None, NOW + 2).unwrap();
+            assert_eq!(
+                (
+                    separate.drained_outbox,
+                    separate.rejected_outbox,
+                    separate.item_count
+                ),
+                (1, 0, 2)
+            );
+        }
+        let saved = session.get_item(None, id, false).unwrap();
+        assert!(
+            saved
+                .fields
+                .iter()
+                .any(|f| f.name == "password" && f.value == "changed")
+        );
+    }
+}
+
+#[test]
+fn save_login_updates_only_its_live_login_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = test_session(dir.path(), "iPhone");
+    session.create_vault("personal".into()).unwrap();
+    let login = session
+        .create_item(
+            None,
+            "login".into(),
+            Some("Original".into()),
+            vec![
+                field("password", "old"),
+                field("username", "alice"),
+                field("url", "https://example.com"),
+            ],
+            true,
+            vec!["work".into()],
+        )
+        .unwrap();
+    let note = session
+        .create_item(
+            None,
+            "note".into(),
+            Some("Note".into()),
+            vec![field("notes", "keep")],
+            false,
+            vec![],
+        )
+        .unwrap();
+    let repack = session.repack_for_autofill(None, NOW).unwrap();
+    let bundle = ViewerKeyBundle::decode(&repack.bundle).unwrap();
+    let blocks = FsBlocks::open(&repack.vault_dir).unwrap();
+    let save = |target: Option<&str>, url: &str, username: &str, password: &str| {
+        queue_save(
+            &blocks,
+            &bundle.vault,
+            &bundle.device_kem(),
+            &OutboxMutation::SaveLogin {
+                target_item_id: target.map(str::to_owned),
+                url: url.into(),
+                username: username.into(),
+                password: Zeroizing::new(password.into()),
+                title: Some("New".into()),
+            },
+            NOW * 1000,
+        )
+        .unwrap();
+        session.repack_for_autofill(None, NOW).unwrap()
+    };
+    let check_login = || {
+        let saved = session.get_item(None, login.id.clone(), false).unwrap();
+        assert_eq!(saved.name, login.name);
+        assert_eq!(saved.tags, login.tags);
+        assert!(saved.favorite);
+        assert!(saved.password_changed.is_some());
+        for (name, value) in [
+            ("password", "new"),
+            ("username", "alice"),
+            ("url", "https://example.com"),
+        ] {
+            assert!(
+                saved
+                    .fields
+                    .iter()
+                    .any(|f| f.name == name && f.value == value)
+            );
+        }
+    };
+
+    let changed = save(Some(&login.id), "sub.example.com/form", "bob", "new");
+    assert_eq!(changed.item_count, 1);
+    check_login();
+    assert_eq!(
+        save(Some(&login.id), "example.com", "bob", "new").generation,
+        changed.generation
+    );
+    let invalid = save(
+        Some("ABCDEF0123456789ABCDEF0123456789"),
+        "example.com",
+        "bob",
+        "invalid",
+    );
+    assert_eq!((invalid.drained_outbox, invalid.rejected_outbox), (0, 1));
+    assert_eq!(
+        save(Some(&login.id), "example.org", "bob", "cross-site").item_count,
+        2
+    );
+    assert_eq!(
+        save(Some(&login.id), "", "alice", "missing-site").item_count,
+        3
+    );
+
+    // Even the same site and username cannot trigger an update without the ID.
+    assert_eq!(save(None, "example.com", "alice", "separate").item_count, 4);
+    check_login();
+    assert_eq!(
+        save(Some(&note.id), "example.com", "", "separate").item_count,
+        5
+    );
+    assert_eq!(
+        session.get_item(None, note.id, false).unwrap().fields,
+        note.fields
+    );
+    session.delete_item(None, login.id.clone()).unwrap();
+    assert_eq!(
+        save(Some(&login.id), "example.com", "", "replacement").item_count,
+        5
+    );
+    assert!(
+        session
+            .get_item(None, login.id, true)
+            .unwrap()
+            .deleted_at
+            .is_some()
+    );
+}
+
+#[test]
 fn outbox_core_url_validation_tombstone_passkey_dedup_and_monotonic_touch_used() {
     let dir = tempfile::tempdir().unwrap();
     let session = test_session(dir.path(), "iPhone");
@@ -211,6 +494,7 @@ fn outbox_core_url_validation_tombstone_passkey_dedup_and_monotonic_touch_used()
         viewer.vault(),
         &kem,
         &OutboxMutation::SaveLogin {
+            target_item_id: None,
             url: "https://example.com/a b".into(),
             username: "bad-url@example.com".into(),
             password: Zeroizing::new("bad-url-password".into()),
@@ -226,6 +510,7 @@ fn outbox_core_url_validation_tombstone_passkey_dedup_and_monotonic_touch_used()
         viewer.vault(),
         &kem,
         &OutboxMutation::SaveLogin {
+            target_item_id: None,
             url: "https://cloudflare.com".into(),
             username: "ops@example.com".into(),
             password: Zeroizing::new("valid-password-after-bad-entry".into()),
@@ -757,6 +1042,7 @@ fn self_rollback_is_truly_non_signing_even_with_checkpoint_due_tail_and_disputab
         viewer.vault(),
         &kem,
         &OutboxMutation::SaveLogin {
+            target_item_id: None,
             url: "https://example.com".into(),
             username: "bob".into(),
             password: Zeroizing::new("must-not-sign-on-rollback".into()),

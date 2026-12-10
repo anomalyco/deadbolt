@@ -52,8 +52,8 @@ pub use id::{DeviceId, DeviceSecret, Hash, HexError, ItemId, Signature, VaultId,
 pub use item::{Field, FieldType, ItemError, Schema, SchemaField, schema, schemas};
 pub use ops::{Change, DataOp, Source, valid_name};
 pub use vault::{
-    Author, Checkpointed, Deleted, Heads, Item, MAX_FRAME_LEN, MAX_FRAMES, PackSite, Touch, Vault,
-    VaultWrite, parking_message,
+    Author, Checkpointed, Deleted, Heads, Item, MAX_FRAME_LEN, MAX_FRAMES, PackSite,
+    PushRegistration, Touch, Vault, VaultWrite, parking_message,
 };
 
 #[cfg(test)]

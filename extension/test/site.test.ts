@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { paymentProvider, securePage } from "../src/payments"
 import { fillableOrigin, saveTitle, saveUrl, sameSite, sameSiteChain, senderOrigin, siteOf } from "../src/bg/site"
+import { isExpectedTopOrigin } from "../src/safari/protocol"
 
 const u = (s: string) => new URL(s)
 
@@ -192,5 +193,23 @@ describe("sameSiteChain (a frame's login field and the inline menu)", () => {
 
   test("the top page alone isn't a frame", () => {
     expect(chain("https://appstoreconnect.apple.com/")).toBe(false)
+  })
+})
+
+describe("Safari isExpectedTopOrigin", () => {
+  test("accepts matching non-opaque top-frame origin", () => {
+    expect(isExpectedTopOrigin("https://github.com", "https://github.com", true)).toBe(true)
+  })
+
+  test("refuses opaque/sandboxed origins even if expectedOrigin is null", () => {
+    expect(isExpectedTopOrigin("null", "https://github.com", true)).toBe(false)
+    expect(isExpectedTopOrigin("null", "null", true)).toBe(false)
+  })
+
+  test("refuses subframes and mismatched or missing expectedOrigin", () => {
+    expect(isExpectedTopOrigin("https://github.com", "https://github.com", false)).toBe(false)
+    expect(isExpectedTopOrigin("https://evil.example", "https://github.com", true)).toBe(false)
+    expect(isExpectedTopOrigin("https://github.com", "", true)).toBe(false)
+    expect(isExpectedTopOrigin("https://github.com", undefined, true)).toBe(false)
   })
 })

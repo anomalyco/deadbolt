@@ -32,6 +32,8 @@ mod http;
 mod mem;
 pub mod path;
 pub mod planner;
+#[cfg(feature = "http")]
+pub mod push;
 pub mod s3;
 pub mod send;
 pub mod sigv4;

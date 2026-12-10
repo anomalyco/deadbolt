@@ -2,7 +2,7 @@
 //! extension through the Keychain (`.biometryCurrentSet`, this device only).
 //!
 //! ```text
-//! bundle = "DBVK" || version 1 || vault 32 || PackId 32 || K_pack 32 || K_ix 32
+//! bundle = "DBVK" || version 2 || vault 32 || PackId 32 || K_pack 32 || K_ix 32
 //!          || D_kem public 32 || expires_unix u64_be                     (173 B)
 //! K_pack = KDF("epoch pack",  K_e || vault || EpochId || PackId)
 //! K_ix   = KDF("epoch index", K_e || vault || EpochId || PackId)
@@ -23,7 +23,8 @@ use zeroize::Zeroizing;
 use crate::error::{Result, ViewerError};
 
 const MAGIC: &[u8; 4] = b"DBVK";
-const VERSION: u8 = 1;
+// Older bundles were minted without checking the pack's credential index.
+const VERSION: u8 = 2;
 /// Bytes in an encoded bundle.
 pub const BUNDLE_LEN: usize = 4 + 1 + 32 * 5 + 8;
 

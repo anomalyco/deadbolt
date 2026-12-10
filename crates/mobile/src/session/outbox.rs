@@ -5,7 +5,6 @@ use std::time::Instant;
 
 use deadbolt_core::VaultId;
 use deadbolt_core::v2::{EpochId, LogKind};
-use deadbolt_pack::PackHeader;
 use deadbolt_viewer::ViewerKeyBundle;
 
 use super::drain::drain_vault_outbox;
@@ -161,48 +160,41 @@ pub(crate) fn repack_vault(
 ) -> Result<MobileRepackResult> {
     ensure_autofill_eligible(s, vault)?;
 
-    let needs_checkpoint = {
+    let reusable = {
         let v = s
             .engine
             .held_vault(&vault)
             .map_err(MobileError::from_anyhow)?;
-        let existing = s
-            .engine
-            .store()
-            .packs()
-            .and_then(|p| p.load_pack(vault).ok().flatten());
-        match (existing, v.base(), v.base_checkpoint()) {
-            (Some(_), Some(base), Some(ckpt_id)) => v
-                .frames()
-                .filter(|f| f.header().kind.log_kind() == LogKind::Data)
-                .any(|f| {
-                    f.id() != ckpt_id
+        match (v.base(), v.base_checkpoint()) {
+            (Some(base), Some(ckpt_id))
+                if !v.frames().any(|f| {
+                    f.header().kind.log_kind() == LogKind::Data
+                        && f.id() != ckpt_id
                         && base
                             .meta
                             .frontier
                             .get(&f.header().author)
                             .is_none_or(|(seq, _)| f.header().seq > *seq)
-                }),
-            _ => true,
+                }) =>
+            {
+                s.store.viewer_pack_header(v)?
+            }
+            _ => None,
         }
     };
-    if needs_checkpoint {
-        s.engine
-            .checkpoint(vault)
-            .map_err(MobileError::from_anyhow)?;
-    }
-
-    let sealed = s
-        .engine
-        .store()
-        .packs()
-        .and_then(|p| p.load_pack(vault).ok().flatten())
-        .ok_or_else(|| MobileError::Forbidden {
-            message: "vault cannot mint an AutoFill pack while parked or non-member".into(),
-        })?;
-    let header = PackHeader::decode(&sealed).ok_or_else(|| MobileError::Corrupt {
-        message: "installed pack header is malformed".into(),
-    })?;
+    let header = match reusable {
+        Some(header) => header,
+        None => {
+            s.engine
+                .checkpoint(vault)
+                .map_err(MobileError::from_anyhow)?;
+            s.store
+                .viewer_pack_header(s.engine.vault(&vault))?
+                .ok_or_else(|| MobileError::Corrupt {
+                    message: "new checkpoint has no eligible AutoFill index".into(),
+                })?
+        }
+    };
     let epoch = EpochId::from_bytes(header.epoch);
     let epoch_key = s
         .engine

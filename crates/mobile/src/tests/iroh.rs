@@ -34,6 +34,26 @@ fn start_network(session: &MobileSession, rendezvous: &Path) {
     session.start_network_with_config(config).unwrap();
 }
 
+#[tokio::test]
+async fn stopping_an_inflight_start_keeps_the_node_down_until_restarted() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = test_session(dir.path(), "iPhone");
+    let config = || NodeConfig::local_only(net_key(&session));
+    let state = &session.state;
+    let gate = state.net_start.lock().await;
+    let mut start = std::pin::pin!(state.ensure_network());
+    tokio::select! {
+        biased;
+        result = &mut start => panic!("node start unexpectedly passed the start mutex: {result:?}"),
+        () = std::future::ready(()) => {}
+    }
+    session.stop_network();
+    drop(gate);
+    assert!(matches!(start.await, Err(MobileError::Network { .. })));
+    assert!(!session.network_status().unwrap().running);
+    assert!(session.start_network_with_config(config()).unwrap().running);
+}
+
 fn secret_field(name: &str, value: &str) -> MobileFieldInput {
     MobileFieldInput {
         name: name.into(),
@@ -202,7 +222,8 @@ fn iroh_pair_sync_and_p2p_approvals_work_end_to_end() {
     );
     let ask_id = deadbolt_core::hex(&ask.req_id);
     let signed = ask.clone().sign(a_keys.sign_key()).unwrap();
-    a.send_p2p_approval_request(&b_device, &signed).unwrap();
+    a.send_p2p_approval_request(&b_device, &signed, None)
+        .unwrap();
 
     let pending = wait_until(|| pending_with(&b, t + 2, &ask_id))
         .expect("B receives the live approval request");
@@ -276,7 +297,7 @@ fn iroh_pair_sync_and_p2p_approvals_work_end_to_end() {
     );
     let withdraw_id = deadbolt_core::hex(&withdraw_req.req_id);
     let signed_withdraw_req = withdraw_req.clone().sign(a_keys.sign_key()).unwrap();
-    a.send_p2p_approval_request(&b_device, &signed_withdraw_req)
+    a.send_p2p_approval_request(&b_device, &signed_withdraw_req, None)
         .unwrap();
     wait_until(|| pending_with(&b, t + 8, &withdraw_id)).expect("B receives the second request");
     let withdraw =
