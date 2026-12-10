@@ -13,6 +13,7 @@
 mod form;
 mod generator;
 mod rotate;
+pub mod signin;
 pub mod tags;
 mod types;
 pub mod view;

@@ -423,6 +423,43 @@ pub(crate) fn item_fields(full: &ItemInfo) -> impl Iterator<Item = (&FieldInfo, 
         .map(move |(i, f)| (f, code == Some(i)))
 }
 
+/// Human-readable display text for a non-secret item field, plus an optional
+/// target item id when the field links to another item in the vault (e.g. a
+/// login's `sign-in-account`).
+pub(crate) fn display_field_value(
+    items: &[ItemInfo],
+    kind: &str,
+    field: &FieldInfo,
+) -> (String, Option<String>) {
+    if kind == "login" && field.name == "sign-in-with" {
+        return (
+            deadbolt_core::listing::sign_in_name(&field.value).to_owned(),
+            None,
+        );
+    }
+    if kind == "login" && field.name == "sign-in-account" {
+        let id = field.value.trim();
+        if let Some(linked) = items.iter().find(|i| i.id == id) {
+            let text = linked
+                .detail
+                .as_deref()
+                .filter(|d| !d.is_empty())
+                .map_or_else(
+                    || linked.label.clone(),
+                    |d| format!("{} · {d}", linked.label),
+                );
+            return (text, Some(linked.id.clone()));
+        }
+        return ("Linked account (unavailable)".to_owned(), None);
+    }
+    let raw = if field.kind == "file" {
+        deadbolt_client::file::name(&field.value).to_owned()
+    } else {
+        field.value.trim_end_matches(['\r', '\n']).to_owned()
+    };
+    (raw, None)
+}
+
 /// Fixed 12-bullet secure mask without copying any secret value into the tree.
 pub(crate) fn masked_secret() -> El {
     text("•").secure()
@@ -511,4 +548,56 @@ pub(crate) fn copy_line(k: &Kit, key: &str, copy: Option<&Copy>, does: &str, wra
                 .from(Edge::Top)
                 .build(k),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(id: &str, label: &str, detail: Option<&str>) -> ItemInfo {
+        ItemInfo {
+            id: id.into(),
+            short: id.chars().take(4).collect(),
+            kind: "login".into(),
+            label: label.into(),
+            detail: detail.map(str::to_owned),
+            fields: Vec::new(),
+            favorite: false,
+            tags: Vec::new(),
+            deleted_at: None,
+        }
+    }
+
+    #[test]
+    fn sign_in_fields_format_provider_name_and_resolve_linked_account() {
+        let linked_id = "0123456789abcdef0123456789abcdef";
+        let items = vec![item(linked_id, "Google", Some("alex@gmail.com"))];
+        let provider = FieldInfo {
+            name: "sign-in-with".into(),
+            kind: "formatted".into(),
+            value: "apple".into(),
+        };
+        assert_eq!(
+            display_field_value(&items, "login", &provider),
+            ("Apple".into(), None)
+        );
+        let account = FieldInfo {
+            name: "sign-in-account".into(),
+            kind: "formatted".into(),
+            value: linked_id.into(),
+        };
+        assert_eq!(
+            display_field_value(&items, "login", &account),
+            ("Google · alex@gmail.com".into(), Some(linked_id.into()))
+        );
+        let missing = FieldInfo {
+            name: "sign-in-account".into(),
+            kind: "formatted".into(),
+            value: "fedcba9876543210fedcba9876543210".into(),
+        };
+        assert_eq!(
+            display_field_value(&items, "login", &missing),
+            ("Linked account (unavailable)".into(), None)
+        );
+    }
 }
