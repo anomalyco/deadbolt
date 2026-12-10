@@ -67,194 +67,247 @@ struct SavePasswordTarget: Sendable {
 /// digest so a changed password in the same form session updates the same item
 /// when known.
 @available(iOS 26.2, *)
-@MainActor
 enum SavePasswordSessionCache {
     struct PriorTarget: Equatable, Sendable {
         let vaultId: String
         let targetItemId: String?
     }
 
-    private struct Record: Codable {
-        let digest: String
-        let sessionDigest: String
-        let vaultId: String?
-        let targetItemId: String?
-        let savedAtUnix: UInt64
+    /// Sendable snapshot of the fields needed to compute keyed session digests
+    /// off the main actor without moving `ASSavePasswordRequest` across actors.
+    struct RequestKey: Sendable {
+        let session: String
+        let serviceIdentifier: String
+        let user: String
+        let password: ScrubbedData?
+
+        @MainActor
+        init(request: ASSavePasswordRequest, includePassword: Bool = true) {
+            self.session = request.sessionID.trimmingCharacters(in: .whitespacesAndNewlines)
+            self.serviceIdentifier = request.serviceIdentifier.identifier
+            self.user = request.credential.user
+            self.password = includePassword ? ScrubbedData(Data(request.credential.password.utf8)) : nil
+        }
     }
 
-    private static let ttlSeconds: UInt64 = 3600
-    private static let maxEntries = 32
-    private static let keyAccount = "save-session-hmac-key"
-    private static var memory: [Record] = []
-    private static var loaded = false
-    private static var cachedKey: SymmetricKey?
+    private static let store = Store()
 
-    static func alreadySaved(request: ASSavePasswordRequest, nowUnix: UInt64 = AutoFillVaultLoader.nowUnix) -> Bool {
-        guard let key = fullDigest(for: request) else { return false }
-        loadIfNeeded(nowUnix: nowUnix)
-        return memory.contains { $0.digest == key }
+    static func alreadySaved(_ key: RequestKey, nowUnix: UInt64 = AutoFillVaultLoader.nowUnix) async -> Bool {
+        defer { key.password?.scrub() }
+        return await store.alreadySaved(key, nowUnix: nowUnix)
     }
 
-    static func priorTarget(for request: ASSavePasswordRequest, nowUnix: UInt64 = AutoFillVaultLoader.nowUnix) -> PriorTarget? {
-        guard let sessionKey = sessionDigest(for: request) else { return nil }
-        loadIfNeeded(nowUnix: nowUnix)
-        guard let record = memory.last(where: { $0.sessionDigest == sessionKey }),
-              let vaultId = record.vaultId
-        else { return nil }
-        return PriorTarget(vaultId: vaultId, targetItemId: record.targetItemId)
+    static func priorTarget(for key: RequestKey, nowUnix: UInt64 = AutoFillVaultLoader.nowUnix) async -> PriorTarget? {
+        await store.priorTarget(for: key, nowUnix: nowUnix)
     }
 
     static func recordSaved(
-        request: ASSavePasswordRequest,
+        _ key: RequestKey,
         vaultId: String,
         targetItemId: String?,
         nowUnix: UInt64 = AutoFillVaultLoader.nowUnix
-    ) {
-        guard let fullKey = fullDigest(for: request),
-              let sessionKey = sessionDigest(for: request)
-        else { return }
-        loadIfNeeded(nowUnix: nowUnix)
-        memory.removeAll { $0.sessionDigest == sessionKey || $0.digest == fullKey }
-        memory.append(Record(
-            digest: fullKey,
-            sessionDigest: sessionKey,
-            vaultId: vaultId,
-            targetItemId: targetItemId,
-            savedAtUnix: nowUnix
-        ))
-        if memory.count > maxEntries {
-            memory.removeFirst(memory.count - maxEntries)
+    ) async {
+        defer { key.password?.scrub() }
+        await store.recordSaved(key, vaultId: vaultId, targetItemId: targetItemId, nowUnix: nowUnix)
+    }
+
+    /// Off-main-actor store so Keychain HMAC key lookups and cache file I/O
+    /// never block the main actor before the save sheet appears.
+    private actor Store {
+        private struct Record: Codable {
+            let digest: String
+            let sessionDigest: String
+            let vaultId: String?
+            let targetItemId: String?
+            let savedAtUnix: UInt64
         }
-        persist()
-    }
 
-    private static func fullDigest(for request: ASSavePasswordRequest) -> String? {
-        let session = request.sessionID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !session.isEmpty else { return nil }
-        return keyedDigest(
-            domain: "deadbolt-save-session-full-v2",
-            fields: [
-                session,
-                request.serviceIdentifier.identifier,
-                request.credential.user,
-                request.credential.password,
-            ],
-            key: hmacKey()
-        )
-    }
+        private static let ttlSeconds: UInt64 = 3600
+        private static let maxEntries = 32
+        private static let keyAccount = "save-session-hmac-key"
 
-    private static func sessionDigest(for request: ASSavePasswordRequest) -> String? {
-        let session = request.sessionID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !session.isEmpty else { return nil }
-        return keyedDigest(
-            domain: "deadbolt-save-session-id-v2",
-            fields: [
-                session,
-                request.serviceIdentifier.identifier,
-                request.credential.user,
-            ],
-            key: hmacKey()
-        )
-    }
+        private var memory: [Record] = []
+        private var loaded = false
+        private var cachedKey: SymmetricKey?
 
-    private static func keyedDigest(domain: String, fields: [String], key: SymmetricKey) -> String {
-        var hmac = HMAC<SHA256>(key: key)
-        func feed(_ value: String) {
-            var bytes = Array(value.utf8)
-            defer {
-                bytes.withUnsafeMutableBytes { ScrubbedData.zeroize($0) }
+        func alreadySaved(_ request: RequestKey, nowUnix: UInt64) -> Bool {
+            guard let key = fullDigest(for: request) else { return false }
+            loadIfNeeded(nowUnix: nowUnix)
+            return memory.contains { $0.digest == key }
+        }
+
+        func priorTarget(for request: RequestKey, nowUnix: UInt64) -> PriorTarget? {
+            guard let sessionKey = sessionDigest(for: request) else { return nil }
+            loadIfNeeded(nowUnix: nowUnix)
+            guard let record = memory.last(where: { $0.sessionDigest == sessionKey }),
+                  let vaultId = record.vaultId
+            else { return nil }
+            return PriorTarget(vaultId: vaultId, targetItemId: record.targetItemId)
+        }
+
+        func recordSaved(
+            _ request: RequestKey,
+            vaultId: String,
+            targetItemId: String?,
+            nowUnix: UInt64
+        ) {
+            guard let fullKey = fullDigest(for: request),
+                  let sessionKey = sessionDigest(for: request)
+            else { return }
+            loadIfNeeded(nowUnix: nowUnix)
+            memory.removeAll { $0.sessionDigest == sessionKey || $0.digest == fullKey }
+            memory.append(Record(
+                digest: fullKey,
+                sessionDigest: sessionKey,
+                vaultId: vaultId,
+                targetItemId: targetItemId,
+                savedAtUnix: nowUnix
+            ))
+            if memory.count > Self.maxEntries {
+                memory.removeFirst(memory.count - Self.maxEntries)
             }
-            var len = UInt64(bytes.count).bigEndian
-            withUnsafeBytes(of: &len) { hmac.update(data: $0) }
-            hmac.update(data: bytes)
+            persist()
         }
-        feed(domain)
-        for field in fields {
-            feed(field)
-        }
-        let code = hmac.finalize()
-        return code.map { String(format: "%02x", $0) }.joined()
-    }
 
-    private static func hmacKey() -> SymmetricKey {
-        if let cachedKey { return cachedKey }
-        if let loaded = readKeychainKey() {
-            cachedKey = loaded
-            return loaded
+        private func fullDigest(for request: RequestKey) -> String? {
+            guard !request.session.isEmpty, let password = request.password else { return nil }
+            return keyedDigest(
+                domain: "deadbolt-save-session-full-v2",
+                fields: [
+                    request.session,
+                    request.serviceIdentifier,
+                    request.user,
+                ],
+                secret: password,
+                key: hmacKey()
+            )
         }
-        let generated = SymmetricKey(size: .bits256)
-        let resolved = storeKeychainKey(generated) ?? generated
-        cachedKey = resolved
-        return resolved
-    }
 
-    private static func keychainBaseQuery() -> [String: Any] {
-        var query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: KeychainStore.service,
-            kSecAttrAccount as String: keyAccount,
-            kSecAttrSynchronizable as String: false,
-        ]
-        if let group = KeychainStore.accessGroup(for: .shared) {
-            query[kSecAttrAccessGroup as String] = group
+        private func sessionDigest(for request: RequestKey) -> String? {
+            guard !request.session.isEmpty else { return nil }
+            return keyedDigest(
+                domain: "deadbolt-save-session-id-v2",
+                fields: [
+                    request.session,
+                    request.serviceIdentifier,
+                    request.user,
+                ],
+                key: hmacKey()
+            )
         }
-        return query
-    }
 
-    private static func readKeychainKey() -> SymmetricKey? {
-        var query = keychainBaseQuery()
-        query[kSecReturnData as String] = true
-        query[kSecMatchLimit as String] = kSecMatchLimitOne
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
-        guard status == errSecSuccess, var data = result as? Data, data.count == 32 else {
+        private func keyedDigest(
+            domain: String,
+            fields: [String],
+            secret: ScrubbedData? = nil,
+            key: SymmetricKey
+        ) -> String {
+            var hmac = HMAC<SHA256>(key: key)
+            func feedBytes(_ bytes: UnsafeRawBufferPointer) {
+                var len = UInt64(bytes.count).bigEndian
+                withUnsafeBytes(of: &len) { hmac.update(data: $0) }
+                hmac.update(data: bytes)
+            }
+            func feed(_ value: String) {
+                var bytes = Array(value.utf8)
+                defer {
+                    bytes.withUnsafeMutableBytes { ScrubbedData.zeroize($0) }
+                }
+                bytes.withUnsafeBytes { feedBytes($0) }
+            }
+            feed(domain)
+            for field in fields {
+                feed(field)
+            }
+            if let secret {
+                secret.withData { data in
+                    data.withUnsafeBytes { feedBytes($0) }
+                }
+            }
+            let code = hmac.finalize()
+            return code.map { String(format: "%02x", $0) }.joined()
+        }
+
+        private func hmacKey() -> SymmetricKey {
+            if let cachedKey { return cachedKey }
+            if let loaded = readKeychainKey() {
+                cachedKey = loaded
+                return loaded
+            }
+            let generated = SymmetricKey(size: .bits256)
+            let resolved = storeKeychainKey(generated) ?? generated
+            cachedKey = resolved
+            return resolved
+        }
+
+        private func keychainBaseQuery() -> [String: Any] {
+            var query: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: KeychainStore.service,
+                kSecAttrAccount as String: Self.keyAccount,
+                kSecAttrSynchronizable as String: false,
+            ]
+            if let group = KeychainStore.accessGroup(for: .shared) {
+                query[kSecAttrAccessGroup as String] = group
+            }
+            return query
+        }
+
+        private func readKeychainKey() -> SymmetricKey? {
+            var query = keychainBaseQuery()
+            query[kSecReturnData as String] = true
+            query[kSecMatchLimit as String] = kSecMatchLimitOne
+            var result: CFTypeRef?
+            let status = SecItemCopyMatching(query as CFDictionary, &result)
+            guard status == errSecSuccess, var data = result as? Data, data.count == 32 else {
+                return nil
+            }
+            defer { data.resetBytes(in: 0..<data.count) }
+            return SymmetricKey(data: data)
+        }
+
+        private func storeKeychainKey(_ key: SymmetricKey) -> SymmetricKey? {
+            var raw = key.withUnsafeBytes { Data($0) }
+            defer { raw.resetBytes(in: 0..<raw.count) }
+            var query = keychainBaseQuery()
+            query[kSecValueData as String] = raw
+            query[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+            let status = SecItemAdd(query as CFDictionary, nil)
+            if status == errSecSuccess {
+                return key
+            }
+            if status == errSecDuplicateItem {
+                return readKeychainKey()
+            }
             return nil
         }
-        defer { data.resetBytes(in: 0..<data.count) }
-        return SymmetricKey(data: data)
-    }
 
-    private static func storeKeychainKey(_ key: SymmetricKey) -> SymmetricKey? {
-        var raw = key.withUnsafeBytes { Data($0) }
-        defer { raw.resetBytes(in: 0..<raw.count) }
-        var query = keychainBaseQuery()
-        query[kSecValueData as String] = raw
-        query[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        let status = SecItemAdd(query as CFDictionary, nil)
-        if status == errSecSuccess {
-            return key
+        private func cacheURL() -> URL? {
+            FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)
+                .first?
+                .appending(path: "save-sessions.json")
         }
-        if status == errSecDuplicateItem {
-            return readKeychainKey()
-        }
-        return nil
-    }
 
-    private static func cacheURL() -> URL? {
-        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)
-            .first?
-            .appending(path: "save-sessions.json")
-    }
-
-    private static func loadIfNeeded(nowUnix: UInt64) {
-        if !loaded {
-            loaded = true
-            if let url = cacheURL(),
-               let data = try? Data(contentsOf: url),
-               let decoded = try? JSONDecoder().decode([Record].self, from: data)
-            {
-                memory = decoded
+        private func loadIfNeeded(nowUnix: UInt64) {
+            if !loaded {
+                loaded = true
+                if let url = cacheURL(),
+                   let data = try? Data(contentsOf: url),
+                   let decoded = try? JSONDecoder().decode([Record].self, from: data)
+                {
+                    memory = decoded
+                }
             }
+            memory.removeAll { nowUnix >= $0.savedAtUnix && (nowUnix - $0.savedAtUnix) > Self.ttlSeconds }
         }
-        memory.removeAll { nowUnix >= $0.savedAtUnix && (nowUnix - $0.savedAtUnix) > ttlSeconds }
-    }
 
-    private static func persist() {
-        guard let url = cacheURL(),
-              let data = try? JSONEncoder().encode(memory)
-        else { return }
-        try? data.write(to: url, options: [.atomic, .completeFileProtection])
-        AppGroup.protectItem(at: url)
+        private func persist() {
+            guard let url = cacheURL(),
+                  let data = try? JSONEncoder().encode(memory)
+            else { return }
+            try? data.write(to: url, options: [.atomic, .completeFileProtection])
+            AppGroup.protectItem(at: url)
+        }
     }
 }
 
@@ -322,7 +375,9 @@ final class SavePasswordModel {
             return
         }
         phase = .unlocking
-        let cachedPrior = SavePasswordSessionCache.priorTarget(for: request)
+        let priorKey = SavePasswordSessionCache.RequestKey(request: request, includePassword: false)
+        let cachedPrior = await SavePasswordSessionCache.priorTarget(for: priorKey)
+        guard !isCompleting else { return }
         do {
             let reasonTitle = target.defaultTitle.isEmpty ? String(localized: "this account") : target.defaultTitle
             let opened = try await AutoFillVaultLoader.unlock(reason: String(localized: "Save password for \(reasonTitle)"))
@@ -412,14 +467,16 @@ final class SavePasswordModel {
             targetItemId: confirmedMatch?.itemId
         )
         let targetItemId = confirmedMatch?.itemId
+        let cacheKey = SavePasswordSessionCache.RequestKey(request: request)
         Task {
             do {
                 _ = try await AutoFillVaultLoader.background {
                     try handle.queueLogin(login: login, nowMs: AutoFillVaultLoader.nowMs)
                 }
-                SavePasswordSessionCache.recordSaved(request: request, vaultId: vaultId, targetItemId: targetItemId)
+                await SavePasswordSessionCache.recordSaved(cacheKey, vaultId: vaultId, targetItemId: targetItemId)
                 finishSaved()
             } catch {
+                cacheKey.password?.scrub()
                 guard !isCompleting else { return }
                 clearSensitiveState()
                 phase = .unavailable(AutoFillModel.describe(error))

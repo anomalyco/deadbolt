@@ -108,20 +108,24 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     @available(iOS 26.2, *)
     override func prepareInterface(for savePasswordRequest: ASSavePasswordRequest) {
         let token = beginRequest()
-        if SavePasswordSessionCache.alreadySaved(request: savePasswordRequest) {
-            completeOnce(token: token) { $0.completeSavePasswordRequest(completionHandler: nil) }
-            return
-        }
-        let model = SavePasswordModel(
-            request: savePasswordRequest,
-            complete: { [weak self] in
+        let cacheKey = SavePasswordSessionCache.RequestKey(request: savePasswordRequest)
+        Task { [weak self] in
+            if await SavePasswordSessionCache.alreadySaved(cacheKey) {
                 self?.completeOnce(token: token) { $0.completeSavePasswordRequest(completionHandler: nil) }
-            },
-            cancel: { [weak self] code in
-                self?.cancel(code, token: token)
+                return
             }
-        )
-        present(SavePasswordView(model: model))
+            guard let self, self.isCurrentRequest(token) else { return }
+            let model = SavePasswordModel(
+                request: savePasswordRequest,
+                complete: { [weak self] in
+                    self?.completeOnce(token: token) { $0.completeSavePasswordRequest(completionHandler: nil) }
+                },
+                cancel: { [weak self] code in
+                    self?.cancel(code, token: token)
+                }
+            )
+            self.present(SavePasswordView(model: model))
+        }
     }
 
     // MARK: - Generate passwords
@@ -229,8 +233,12 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         completeOnce(token: token) { $0.cancelRequest(withError: NSError(domain: ASExtensionErrorDomain, code: code.rawValue)) }
     }
 
+    private func isCurrentRequest(_ token: UInt64) -> Bool {
+        token == requestToken && completedToken != token
+    }
+
     private func completeOnce(token: UInt64, _ action: (ASCredentialProviderExtensionContext) -> Void) {
-        guard token == requestToken, completedToken != token else { return }
+        guard isCurrentRequest(token) else { return }
         completedToken = token
         action(extensionContext)
     }
