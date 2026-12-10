@@ -42,13 +42,14 @@ struct ItemsView: View {
 
     @ViewBuilder private func destination(_ route: ItemRoute) -> some View {
         switch route {
+        // Deleted from there (or gone elsewhere): iPad's detail column closes too.
         case let .item(id, vault):
             #if DEBUG
-            ItemDetailView(itemId: id, vaultId: vault, opensEditor: demoEditId == id)
+            ItemDetailView(itemId: id, vaultId: vault, opensEditor: demoEditId == id) { selection = nil }
             #else
-            ItemDetailView(itemId: id, vaultId: vault)
+            ItemDetailView(itemId: id, vaultId: vault) { selection = nil }
             #endif
-        case let .deleted(id, vault): ItemDetailView(itemId: id, vaultId: vault, deleted: true)
+        case let .deleted(id, vault): ItemDetailView(itemId: id, vaultId: vault, deleted: true) { selection = nil }
         case let .trash(vault): RecentlyDeletedView(vaultId: vault)
         }
     }
