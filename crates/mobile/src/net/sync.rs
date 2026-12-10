@@ -170,6 +170,11 @@ impl SyncHandler for MobileSyncHandler {
                 // removal, so refresh before propagating the error.
                 super::refresh_membership(&session, &s.engine);
                 let added = received.map_err(|e| handler_error(format!("{e:#}")))?;
+                if added > 0 {
+                    // A manual pass later reports these too, so the app's item
+                    // list reloads even though this push arrived on its own.
+                    session.note_received(device, u32::try_from(added).unwrap_or(u32::MAX));
+                }
                 state.added |= added > 0;
                 if s.engine.peer_set() != peers_before {
                     // Membership goes everywhere at once, the sender included:
@@ -182,6 +187,7 @@ impl SyncHandler for MobileSyncHandler {
                 }
             }
             Err(_) => {
+                let presented = u32::try_from(entries.len()).unwrap_or(u32::MAX);
                 let introduced = application::introduce(
                     &mut EngineState(&mut s.engine),
                     &peer,
@@ -192,6 +198,12 @@ impl SyncHandler for MobileSyncHandler {
                 super::refresh_membership(&session, &s.engine);
                 let admitted = introduced.map_err(|e| handler_error(format!("{e:#}")))?;
                 if admitted > 0 {
+                    // The membership frames admitted the sender: count them
+                    // like any other committed batch (its own Add is the only
+                    // card this device had for it).
+                    if let Ok(device) = device_of(&s.engine, &peer) {
+                        session.note_received(device, presented);
+                    }
                     // A new member: the scheduler dials it.
                     session.push_changes();
                 }
@@ -240,6 +252,13 @@ fn retryable(error: &deadbolt_net::Error) -> bool {
     )
 }
 
+/// The error a failed key-only retry reports: a bare dial that was answered
+/// and refused must survive, so it classifies as an answer (`Interrupted` or
+/// `Complete`) rather than an unreachable peer.
+fn retry_failure(first: deadbolt_net::Error, bare: deadbolt_net::Error) -> deadbolt_net::Error {
+    if retryable(&bare) { first } else { bare }
+}
+
 /// The bare-id address to retry when the stored hints failed, if a retry can
 /// help: the peer's app restarted and its old ephemeral port (or relay) is
 /// dead, while n0's DNS/pkarr lookup still resolves its current address. A
@@ -282,7 +301,8 @@ async fn connect(
     let key = (tokio::time::Instant::now() + KEY_LOOKUP_TIMEOUT).min(deadline);
     match tokio::time::timeout_at(key, node.connect(bare)).await {
         Ok(Ok(conn)) => Ok(conn),
-        Ok(Err(_)) | Err(_) => Err(error),
+        Ok(Err(bare_error)) => Err(retry_failure(error, bare_error)),
+        Err(_) => Err(error),
     }
 }
 
@@ -370,29 +390,6 @@ async fn attempt(
     }
 }
 
-/// One session with a due peer, logging how it ended.
-async fn peer_session(
-    node: Arc<Node>,
-    addr: PeerAddr,
-    kept: Option<SyncConnection>,
-    address_lookup: bool,
-) -> Tried {
-    let tried = attempt(node, addr, kept, address_lookup).await;
-    match &tried.2 {
-        Ok(outcome) if outcome.sent + outcome.received > 0 => {
-            debug!(sent = outcome.sent, received = outcome.received, "synced");
-        }
-        Ok(_) => {}
-        Err(failure) if tried.0 == Attempt::Unreachable => {
-            debug!(kind = failure.kind, "peer unreachable");
-        }
-        Err(failure) => {
-            warn!(kind = failure.kind, "sync with a peer failed");
-        }
-    }
-    tried
-}
-
 /// The per-peer sync loop, running while the node is up: every peer on its
 /// own [`Schedule`], sessions running side by side, each committing and
 /// forwarding as it finishes. Holds only weak references, so `lock()` /
@@ -455,7 +452,7 @@ async fn run(state: Weak<SessionState>, net: Weak<MobileNet>) {
                 continue;
             };
             let conn = kept.remove(&id);
-            let task = sessions.spawn(peer_session(node.clone(), addr, conn, address_lookup));
+            let task = sessions.spawn(attempt(node.clone(), addr, conn, address_lookup));
             session_of.insert(task.id(), id);
         }
         let next = schedule.next_due().map(|at| epoch + at);
@@ -512,12 +509,6 @@ impl MobileSession {
         let state = self.state.clone();
         let (generation, targets) = {
             let (s, generation) = self.lock_gen()?;
-            // A manual pass is also a membership/news check: wake the
-            // scheduler so it re-reads peers and forgets stale backoffs.
-            self.state.signal_sync(|signals| {
-                signals.changed = true;
-                signals.network = true;
-            });
             (generation, sync_targets(&s.engine))
         };
         let results = self.run_net(generation, SYNC_PASS_TIMEOUT, async move {
@@ -526,36 +517,47 @@ impl MobileSession {
             let mut tasks = JoinSet::new();
             for (device, name, addr) in targets {
                 let node = net.node.clone();
-                tasks.spawn(async move {
-                    let device_id = device.to_string();
-                    let (sent, received, error) = match manual_session(&node, addr).await {
-                        Ok(outcome) => (
-                            u32::try_from(outcome.sent).unwrap_or(u32::MAX),
-                            u32::try_from(outcome.received).unwrap_or(u32::MAX),
-                            None,
-                        ),
-                        Err(error) => (0, 0, Some(error)),
-                    };
-                    MobilePeerSyncResult {
-                        device_id,
-                        device_name: name,
-                        sent,
-                        received,
-                        error,
-                    }
-                });
+                tasks.spawn(async move { (device, name, manual_session(&node, addr).await) });
             }
             let mut results = Vec::new();
             while let Some(joined) = tasks.join_next().await {
-                if let Ok(result) = joined {
-                    results.push(result);
-                }
+                let Ok((device, name, outcome)) = joined else {
+                    continue;
+                };
+                // Frames a background or inbound push committed while the
+                // caller wasn't looking are still news: report them even when
+                // this pass received nothing, or the peer went away before it
+                // could be dialed.
+                let committed = state.take_pending_received(&device);
+                let (sent, received, error) = match outcome {
+                    Ok(outcome) => (
+                        u32::try_from(outcome.sent).unwrap_or(u32::MAX),
+                        u32::try_from(
+                            outcome
+                                .received
+                                .max(usize::try_from(committed).unwrap_or(usize::MAX)),
+                        )
+                        .unwrap_or(u32::MAX),
+                        None,
+                    ),
+                    Err(error) => (0, committed, Some(error)),
+                };
+                results.push(MobilePeerSyncResult {
+                    device_id: device.to_string(),
+                    device_name: name,
+                    sent,
+                    received,
+                    error,
+                });
             }
             results.sort_by(|a, b| a.device_id.cmp(&b.device_id));
             Ok(results)
         })?;
         self.commit_gen(generation)?;
         self.state.refresh_network_membership();
+        // The manual pass is also a membership/news check: let the scheduler
+        // re-read peers and forget stale backoffs now that it can't race us.
+        self.state.signal_sync(|signals| signals.network = true);
         Ok(results)
     }
 }
@@ -853,5 +855,41 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    /// The bare-id retry must not mask what the peer answered with: a refusal
+    /// classifies as a completed or interrupted contact, never unreachable.
+    #[test]
+    fn a_bare_dial_refusal_survives_the_retry() {
+        let first = || deadbolt_net::Error::Connect("stale address".into());
+        for refusal in [
+            deadbolt_net::Error::Rejected(deadbolt_net::Refusal::Busy),
+            deadbolt_net::Error::MembershipRejected("removed".into()),
+            deadbolt_net::Error::Remote("refused".into()),
+            deadbolt_net::Error::Reset,
+        ] {
+            assert!(!retryable(&refusal), "{refusal}");
+            let reported = retry_failure(first(), refusal);
+            assert!(
+                !retryable(&reported),
+                "a refusal must not become unreachable: {reported}"
+            );
+            assert!(
+                matches!(
+                    reported,
+                    deadbolt_net::Error::Rejected(_)
+                        | deadbolt_net::Error::MembershipRejected(_)
+                        | deadbolt_net::Error::Remote(_)
+                        | deadbolt_net::Error::Reset
+                ),
+                "the bare dial's error must survive"
+            );
+        }
+        // A bare dial that failed at the connect layer reports the first
+        // error (the stored address's), which names the more useful cause.
+        assert!(matches!(
+            retry_failure(first(), deadbolt_net::Error::Connect("no lookup".into())),
+            deadbolt_net::Error::Connect(message) if message == "stale address"
+        ));
     }
 }

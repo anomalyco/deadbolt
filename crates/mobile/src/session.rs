@@ -19,8 +19,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
-use deadbolt_core::VaultId;
 use deadbolt_core::health::{PassphraseStrength, passphrase_strength};
+use deadbolt_core::{DeviceId, VaultId};
 use deadbolt_engine::Engine;
 use deadbolt_engine::clock::Clock;
 use deadbolt_net::schedule::Signals;
@@ -212,6 +212,10 @@ pub(crate) struct SessionState {
     pub(crate) sync_signals: Mutex<Signals>,
     /// Wakes the sync loop when [`Signals`] changes.
     pub(crate) sync_now: Notify,
+    /// Frames the background loop or an inbound push committed since the
+    /// caller last looked, so `sync_peers` still reports them to a UI that
+    /// only reloads when `received > 0`.
+    pub(crate) pending_received: Mutex<HashMap<DeviceId, u32>>,
 }
 
 impl SessionState {
@@ -244,9 +248,36 @@ impl SessionState {
             .insert(device);
     }
 
+    /// Records frames committed for `device` before a manual pass drains
+    /// them: a background or inbound push the caller hasn't reported yet.
+    pub(crate) fn note_received(&self, device: DeviceId, count: u32) {
+        if count == 0 {
+            return;
+        }
+        let mut pending = self
+            .pending_received
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let entry = pending.entry(device).or_default();
+        *entry = entry.saturating_add(count);
+    }
+
+    /// Drains the frames committed for `device` since the last drain.
+    pub(crate) fn take_pending_received(&self, device: &DeviceId) -> u32 {
+        self.pending_received
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(device)
+            .unwrap_or(0)
+    }
+
     /// Stops the running node: aborts the approval inbox and shuts the
-    /// endpoint down in the background. Safe to call more than once.
+    /// endpoint down in the background. Safe to call more than once. Bumps
+    /// the generation so a `spawn_node` still waiting for its relay refuses
+    /// to install the node it was building.
     pub(crate) fn stop_network(&self) {
+        self.generation
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let net = self
             .net
             .lock()
@@ -294,6 +325,10 @@ impl Drop for SessionState {
             .sync_signals
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Signals::default();
+        self.pending_received
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
     }
 }
 
@@ -329,6 +364,7 @@ impl MobileSession {
                 approval_responses: Mutex::new(HashMap::new()),
                 sync_signals: Mutex::new(Signals::default()),
                 sync_now: Notify::new(),
+                pending_received: Mutex::new(HashMap::new()),
             }),
         })
     }
@@ -697,6 +733,11 @@ impl MobileSession {
             .sync_signals
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Signals::default();
+        state
+            .pending_received
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
     }
 
     pub fn is_locked(&self) -> bool {

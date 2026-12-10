@@ -183,7 +183,7 @@ fn settle(a: &MobileSession, b: &MobileSession) -> Result<(), String> {
 }
 
 impl App {
-    fn open() -> Result<Self, Failure> {
+    fn open(seed: u64) -> Result<Self, Failure> {
         let template = template()?;
         let dir = TempDir::new().map_err(|error| Failure::assert("open", error.to_string()))?;
         let mut devs = Vec::with_capacity(DEVICES);
@@ -199,7 +199,8 @@ impl App {
                 // The third device starts away: the reported Pixel/iPhone
                 // case, where a member exists in the vault but isn't running.
                 online: i < DEVICES - 1,
-                schedule: MobileSession::sync_schedule(i as u64 + 1),
+                // Each trial gets its own jitter, deterministic under replay.
+                schedule: MobileSession::sync_schedule(seed ^ (i as u64 + 1)),
             });
         }
         let ids: [String; DEVICES] = ids
@@ -631,7 +632,7 @@ impl Test for OfflinePeerTest {
     }
 
     fn open(&self, ctx: &mut Ctx<()>) -> Result<App, Failure> {
-        let mut app = App::open()?;
+        let mut app = App::open(ctx.seed)?;
         app.bug = Bug::from_context(ctx.bug.as_deref());
         Ok(app)
     }

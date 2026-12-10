@@ -2,6 +2,7 @@
 //! the sync/pairing `State` adapter, the membership gate, and peer addresses.
 
 use std::collections::{BTreeMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{PoisonError, RwLock};
 
 use deadbolt_core::v2::NetPublic;
@@ -67,6 +68,9 @@ impl application::State for EngineState<'_> {
 pub(crate) struct MobileMembership {
     sync: RwLock<HashSet<PeerId>>,
     approve: RwLock<HashSet<PeerId>>,
+    /// This device is an active member of at least one held vault; only such
+    /// a device takes introductions.
+    has_vault: AtomicBool,
 }
 
 impl MobileMembership {
@@ -85,6 +89,10 @@ impl MobileMembership {
             .collect();
         *self.sync.write().unwrap_or_else(PoisonError::into_inner) = sync;
         *self.approve.write().unwrap_or_else(PoisonError::into_inner) = approve;
+        self.has_vault.store(
+            engine.vaults.values().any(|v| v.is_member(&engine.id)),
+            Ordering::Relaxed,
+        );
     }
 
     pub(crate) fn is_admitted(&self, id: &PeerId) -> bool {
@@ -114,9 +122,10 @@ impl Membership for MobileMembership {
     /// A member admitted while this device was away may hold no card here
     /// yet (its inviter went away before relaying it). Let it present the
     /// membership frames that admit it, under the node's tight introduction
-    /// budget; the handler accepts nothing else from an unknown key.
+    /// budget; the handler accepts nothing else from an unknown key. Like the
+    /// daemon, only a device that is a member somewhere takes introductions.
     fn admits_introductions(&self) -> bool {
-        true
+        self.has_vault.load(Ordering::Relaxed)
     }
 }
 

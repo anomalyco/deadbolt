@@ -673,3 +673,60 @@ fn introduction_admits_a_member_the_inviter_never_relayed() {
     a.stop_network();
     c.stop_network();
 }
+
+/// The UIs reload only when `sync_peers()` reports `received > 0`. An item
+/// delivered by the background push loop (or an inbound push) must still be
+/// reported by the next manual pass, exactly once.
+#[test]
+fn sync_peers_reports_frames_the_background_loop_already_committed() {
+    let rendezvous = tempfile::tempdir().unwrap();
+    let a_dir = tempfile::tempdir().unwrap();
+    let b_dir = tempfile::tempdir().unwrap();
+    let a = test_session(a_dir.path(), "Pixel 8a");
+    let b = test_session(b_dir.path(), "iPhone 17e");
+    let vault = a.create_vault("personal".into()).unwrap();
+    let vault_id = vault.vault.id.clone();
+    let vault_key = VaultId::from_hex(&vault_id).unwrap();
+    b.pair_local(&a, vault_key).unwrap();
+    start_network(&a, rendezvous.path());
+    start_network(&b, rendezvous.path());
+    let a_id = a.device_id().unwrap();
+    let b_id = b.device_id().unwrap();
+    a.learn_peer_addr(&b_id, "iPhone 17e", b.node_addr().unwrap().unwrap())
+        .unwrap();
+    b.learn_peer_addr(&a_id, "Pixel 8a", a.node_addr().unwrap().unwrap())
+        .unwrap();
+
+    add_item(&a, &vault_id, "Pixel-to-iPhone-Sync", "pixel-secret-1");
+    assert!(
+        wait_until(|| item_labels(&b, &vault_id)
+            .iter()
+            .any(|label| label == "Pixel-to-iPhone-Sync")
+            .then_some(()))
+        .is_some(),
+        "the background push never delivered the item"
+    );
+
+    // The item is already committed: the manual pass must still tell the UI.
+    let report = b.sync_peers().unwrap();
+    let peer = report
+        .iter()
+        .find(|peer| peer.device_id == a_id)
+        .unwrap_or_else(|| panic!("no report for the inviter: {report:?}"));
+    assert!(peer.error.is_none(), "{report:?}");
+    assert!(
+        peer.received > 0,
+        "the manual pass forgot frames the background loop committed: {report:?}"
+    );
+
+    // Nothing new arrived, so the next pass reports nothing.
+    let report = b.sync_peers().unwrap();
+    let peer = report
+        .iter()
+        .find(|peer| peer.device_id == a_id)
+        .unwrap_or_else(|| panic!("no report for the inviter: {report:?}"));
+    assert_eq!(peer.received, 0, "{report:?}");
+
+    a.stop_network();
+    b.stop_network();
+}
