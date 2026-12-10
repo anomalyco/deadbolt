@@ -2,69 +2,92 @@ import SwiftUI
 
 /// The extension's sheet: Face ID first, then the matching logins, passkeys
 /// or codes (or the passkey-save confirmation), and search over the rest.
+/// Drawn by the system like the app; it can't see the app's controls, so
+/// what it needs is here.
 struct AutoFillPickerView: View {
     @Bindable var model: AutoFillModel
 
     var body: some View {
         NavigationStack {
-            Group {
-                switch model.phase {
-                case .locked, .unlocking:
-                    locked
-                case .unavailable(let message):
-                    unavailable(message)
-                case .ready:
-                    if case .registration(let req) = model.request {
-                        registration(req)
-                    } else if case .identity = model.request {
-                        ProgressView()
-                    } else {
-                        list
+            content
+                .navigationTitle(title)
+                .navigationSubtitle(subtitle)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button(role: .cancel) { model.cancel() }
                     }
                 }
+        }
+        // The extension has no asset catalog, so no AccentColor: the app's
+        // monochrome accent is the primary color.
+        .tint(.primary)
+        .task { await model.unlock() }
+    }
+
+    @ViewBuilder private var content: some View {
+        switch model.phase {
+        case .locked, .unlocking:
+            locked
+        case .unavailable(let message):
+            ContentUnavailableView {
+                Label("AutoFill unavailable", systemImage: "lock.trianglebadge.exclamationmark")
+            } description: {
+                Text(message)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .navigationTitle(title)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { model.cancel() } }
+        case .ready:
+            switch model.request {
+            case .registration(let req): registration(req)
+            case .identity: ProgressView()
+            default: list
             }
         }
-        // The extension has no asset catalog, so no AccentColor: tint here.
-        .task { await model.unlock() }
     }
 
     private var title: String {
         switch model.request {
+        case .passwords: "Passwords"
         case .passkeys(let rpId, _, _, _): rpId
         case .registration: "Save passkey"
         case .oneTimeCodes: "One-time codes"
-        default: "Deadbolt"
+        case .identity: "Deadbolt"
         }
     }
 
+    /// The site iOS asked for, as a host.
+    private var subtitle: String {
+        switch model.request {
+        case .passwords(let sites), .oneTimeCodes(let sites):
+            guard let site = sites.first else { return "" }
+            return URL(string: site)?.host() ?? site
+        default:
+            return ""
+        }
+    }
+
+    // MARK: - Locked
+
     private var locked: some View {
-        VStack(spacing: 20) {
-            DeadboltMark(size: 56)
-            Text("Unlock to fill").font(.headline)
+        ContentUnavailableView {
+            Label {
+                Text("Unlock to fill")
+            } icon: {
+                DeadboltMark(size: 56)
+            }
+        } actions: {
             Button {
                 Task { await model.unlock() }
             } label: {
-                Label("Use Face ID", systemImage: "faceid")
+                Label("Use \(Biometrics.label)", systemImage: Biometrics.symbol)
+                    .foregroundStyle(Color(uiColor: .systemBackground))
             }
             .buttonStyle(.glassProminent)
+            .controlSize(.large)
             .disabled(model.phase == .unlocking)
-            .padding(.horizontal, 24)
         }
     }
 
-    private func unavailable(_ message: String) -> some View {
-        ContentUnavailableView {
-            Label("AutoFill unavailable", systemImage: "lock.trianglebadge.exclamationmark")
-        } description: {
-            Text(message)
-        }
-    }
+    // MARK: - Choosing
 
     private var list: some View {
         List {
@@ -73,15 +96,22 @@ struct AutoFillPickerView: View {
                     ForEach(model.suggested) { row($0) }
                 }
             }
-            Section(model.query.isEmpty ? "All" : "Results") {
-                ForEach(model.results) { row($0) }
+            if !model.results.isEmpty {
+                Section(model.query.isEmpty ? "All" : "Results") {
+                    ForEach(model.results) { row($0) }
+                }
             }
         }
-        .listStyle(.insetGrouped)
         .searchable(text: $model.query, placement: .navigationBarDrawer(displayMode: .always))
         .overlay {
-            if model.results.isEmpty && model.suggested.isEmpty {
+            if !model.query.isEmpty, model.results.isEmpty {
                 ContentUnavailableView.search(text: model.query)
+            } else if model.results.isEmpty, model.suggested.isEmpty {
+                if case .oneTimeCodes = model.request {
+                    ContentUnavailableView("No codes", systemImage: "number.square")
+                } else {
+                    ContentUnavailableView("No passwords", systemImage: "key.horizontal")
+                }
             }
         }
     }
@@ -91,46 +121,72 @@ struct AutoFillPickerView: View {
             model.choose(entry)
         } label: {
             HStack(spacing: 12) {
-                KindTile(kind: entry.isPasskey ? "passkey" : "login", title: entry.hit.title, size: 34)
+                KindTile(kind: entry.isPasskey ? "passkey" : "login", title: entry.hit.title)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(entry.hit.title).font(.body.weight(.medium)).foregroundStyle(.primary).lineLimit(1)
-                    Text([entry.hit.username, entry.isPasskey ? "Passkey" : nil, model.vaults.count > 1 ? model.vaultName(entry.vaultId) : nil]
-                        .compactMap { $0 }.joined(separator: " · "))
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                    Text(entry.hit.title)
+                        .foregroundStyle(.primary)
                         .lineLimit(1)
+                    if let detail = detail(entry) {
+                        Text(detail)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
                 }
                 Spacer(minLength: 0)
-                if entry.isPasskey {
-                    Image(systemName: "person.badge.key").foregroundStyle(.tint)
-                }
             }
+            .contentShape(Rectangle())
         }
         .accessibilityElement(children: .combine)
     }
 
+    private func detail(_ entry: AutoFillEntry) -> String? {
+        let parts = [
+            entry.hit.username,
+            entry.isPasskey ? "Passkey" : nil,
+            model.vaults.count > 1 ? model.vaultName(entry.vaultId) : nil,
+        ].compactMap { $0 }.filter { !$0.isEmpty }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    // MARK: - Saving a passkey
+
     private func registration(_ req: OutboxPasskeyRequest) -> some View {
-        VStack(alignment: .leading, spacing: 20) {
-            HStack(spacing: 14) {
-                KindTile(kind: "passkey", title: req.rpId, size: 48)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(req.rpId).font(.title3.weight(.semibold))
-                    Text(req.username).font(.subheadline).foregroundStyle(.secondary)
+        Form {
+            Section {
+                HStack(spacing: 14) {
+                    KindTile(kind: "passkey", title: req.rpId, size: 44)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(req.rpId).font(.headline)
+                        Text(req.username)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
                 }
-            }
-            if model.vaults.count > 1 {
-                Picker("Save to", selection: $model.registrationVaultId) {
-                    ForEach(model.vaults) { Text($0.name).tag(Optional($0.id)) }
+                .padding(.vertical, 4)
+                .accessibilityElement(children: .combine)
+                if model.vaults.count > 1 {
+                    Picker("Save to", selection: $model.registrationVaultId) {
+                        ForEach(model.vaults) { Text($0.name).tag(Optional($0.id)) }
+                    }
                 }
-                .pickerStyle(.menu)
+            } footer: {
+                Text("Open Deadbolt afterwards to sync it to your other devices.")
             }
-            Text("The passkey's private key is made and kept by Deadbolt. Open Deadbolt afterwards to sync it to your other devices.")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-            Spacer()
-            Button("Save passkey") { model.register() }
-                .buttonStyle(.glassProminent)
         }
-        .padding(20)
+        .safeAreaBar(edge: .bottom) {
+            Button {
+                model.register()
+            } label: {
+                // On the monochrome accent, in both appearances.
+                Text("Save passkey").foregroundStyle(Color(uiColor: .systemBackground))
+            }
+                .buttonStyle(.glassProminent)
+                .controlSize(.large)
+                .buttonSizing(.flexible)
+                .frame(maxWidth: 640)
+                .padding(.horizontal, 20)
+                .padding(.bottom, 8)
+        }
     }
 }

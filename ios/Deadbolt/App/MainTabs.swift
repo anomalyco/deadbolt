@@ -35,8 +35,8 @@ struct MainTabs: View {
             }
         }
         .sheet(item: $openApproval) { approval in
+            // The sheet tracks itself, so it can stay up while a decision is in flight.
             ApprovalSheetView(approval: approval)
-                .trackedSheet()
                 .environment(model)
         }
         .sensoryFeedback(.warning, trigger: model.approvals.count) { old, new in new > old }

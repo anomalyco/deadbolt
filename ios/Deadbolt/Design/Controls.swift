@@ -26,7 +26,10 @@ extension View {
     /// The one prominent action of a full-screen step: a large Liquid Glass
     /// capsule across the width, in the app's tint.
     func primaryAction() -> some View {
-        buttonStyle(.glassProminent)
+        // The tint is monochrome (near-black, near-white in dark mode), so the
+        // label takes the background color instead of the style's fixed white.
+        foregroundStyle(Color(uiColor: .systemBackground))
+            .buttonStyle(.glassProminent)
             .controlSize(.large)
             .buttonSizing(.flexible)
     }
