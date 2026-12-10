@@ -47,6 +47,34 @@ pub(crate) fn pair_error(error: deadbolt_net::Error) -> MobileError {
     }
 }
 
+/// Why a join failed, in the words the person at the new device can act on
+/// (the daemon's `explain_join`), kept in the [`pair_error`] categories.
+pub(crate) fn join_error(error: deadbolt_net::Error) -> MobileError {
+    use deadbolt_net::Error;
+    let message = match &error {
+        Error::PairingNotFound => {
+            "no device is showing that code: check it, or add this device again (codes work for 5 minutes)"
+        }
+        Error::PairingCodeUsed => {
+            "that code was already used. If it wasn't you, someone else may have used it: add this device again"
+        }
+        Error::PairingCodeMismatch => "the code didn't match: add this device again",
+        Error::PairingExpired => {
+            "the code expired: add this device again (codes work for 5 minutes)"
+        }
+        Error::OwnCode => "that code is from this device; type it on the device you are adding",
+        Error::Remote(message) => {
+            return MobileError::Forbidden {
+                message: format!("the other device refused: {message}"),
+            };
+        }
+        _ => return pair_error(error),
+    };
+    MobileError::InvalidInput {
+        message: message.into(),
+    }
+}
+
 /// A running Add device on this device: the code to show, when it expires,
 /// and the wait for a new device to use it.
 #[cfg_attr(feature = "ffi", derive(uniffi::Object))]
@@ -402,7 +430,7 @@ impl SessionState {
         net.node
             .pair(&code, options, &joiner)
             .await
-            .map_err(pair_error)?;
+            .map_err(join_error)?;
         joiner
             .joined
             .lock()

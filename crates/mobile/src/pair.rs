@@ -10,7 +10,10 @@ mod join;
 pub use self::join::inspect_invite;
 #[cfg(test)]
 pub(crate) use self::join::set_post_verify_pause_ms_for_test;
-pub(crate) use self::join::{JoinCleanupState, commit_accepted_invites, prepare_accept_invite};
+pub(crate) use self::join::{
+    JoinCleanupState, PreparedMultiJoin, commit_accepted_invites, install_accepted_invites,
+    prepare_accept_invite,
+};
 
 use std::collections::HashSet;
 use std::time::Duration;
@@ -45,6 +48,32 @@ pub(super) const WELCOME_TAG: &[u8] = b"deadbolt/v2 qr pair welcome\0";
 pub const MAX_OFFER_BYTES: u64 = 8 * 1024 * 1024;
 pub const MAX_JOIN_BYTES: u64 = 256 * 1024;
 pub const MAX_WELCOME_BYTES: u64 = 64 * 1024 * 1024;
+
+/// The vaults a person picked from an invite: 1..=`MAX_PAIR_VAULTS` ids, no
+/// repeats.
+pub(crate) fn parse_selected_vaults(selected: &[String]) -> Result<Vec<VaultId>> {
+    if selected.is_empty() || selected.len() > MAX_PAIR_VAULTS {
+        return Err(MobileError::InvalidInput {
+            message: format!("selected_vault_ids must contain 1..={MAX_PAIR_VAULTS} vault ids"),
+        });
+    }
+    let mut seen = HashSet::with_capacity(selected.len());
+    let mut vaults = Vec::with_capacity(selected.len());
+    for raw in selected {
+        let vid = VaultId::from_hex(&raw.trim().to_ascii_lowercase()).ok_or_else(|| {
+            MobileError::InvalidInput {
+                message: format!("invalid selected vault id {raw:?}"),
+            }
+        })?;
+        if !seen.insert(vid) {
+            return Err(MobileError::InvalidInput {
+                message: format!("duplicate vault id {vid} in selected_vault_ids"),
+            });
+        }
+        vaults.push(vid);
+    }
+    Ok(vaults)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "kebab-case")]

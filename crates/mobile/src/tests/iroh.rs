@@ -18,7 +18,7 @@ use crate::{
     MobileApprovalChoice, MobileError, MobileFieldInput, MobilePendingApproval, MobileSession,
 };
 
-const PAIR_OPTIONS: PairingOptions = PairingOptions {
+pub(super) const PAIR_OPTIONS: PairingOptions = PairingOptions {
     ttl: Duration::from_secs(120),
     find_timeout: Duration::from_secs(30),
 };
@@ -28,7 +28,7 @@ fn net_key(session: &MobileSession) -> [u8; 32] {
     *guard.as_ref().unwrap().engine.keys().net_key().to_bytes()
 }
 
-fn start_network(session: &MobileSession, rendezvous: &Path) {
+pub(super) fn start_network(session: &MobileSession, rendezvous: &Path) {
     let mut config = NodeConfig::local_only(net_key(session));
     config.rendezvous = Rendezvous::Dir(rendezvous.to_path_buf());
     session.start_network_with_config(config).unwrap();
@@ -62,7 +62,7 @@ fn secret_field(name: &str, value: &str) -> MobileFieldInput {
     }
 }
 
-fn wait_until<T>(mut check: impl FnMut() -> Option<T>) -> Option<T> {
+pub(super) fn wait_until<T>(mut check: impl FnMut() -> Option<T>) -> Option<T> {
     for _ in 0..400 {
         if let Some(value) = check() {
             return Some(value);
@@ -341,7 +341,7 @@ fn iroh_pair_sync_and_p2p_approvals_work_end_to_end() {
     b.stop_network();
 }
 
-fn item_labels(session: &MobileSession, vault_id: &str) -> Vec<String> {
+pub(super) fn item_labels(session: &MobileSession, vault_id: &str) -> Vec<String> {
     session
         .list_items(
             Some(vault_id.to_owned()),
@@ -369,7 +369,7 @@ fn peer_direct(session: &MobileSession, device: &str) -> Option<Vec<std::net::So
         .map(|a| a.direct.clone())
 }
 
-fn add_item(session: &MobileSession, vault_id: &str, label: &str, secret: &str) {
+pub(super) fn add_item(session: &MobileSession, vault_id: &str, label: &str, secret: &str) {
     session
         .create_item(
             Some(vault_id.to_owned()),

@@ -15,6 +15,7 @@ mod iroh;
 mod leave;
 mod lifecycle;
 mod pair;
+mod pending;
 mod qr_guards;
 mod remote_durability;
 mod sync;
