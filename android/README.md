@@ -1,8 +1,14 @@
 # Deadbolt for Android
 
 Minimal dark Android client for the Deadbolt v2 mobile core. Kotlin + Jetpack
-Compose, one screen per phase: onboarding, unlock, then a three-tab shell
-(Vault, Approvals, Network).
+Compose, one screen per phase: onboarding (Create vault or Join existing
+vault), unlock, then a four-tab shell (Items, Devices, Approvals, Settings)
+under the vault switcher (the vaults, New vault…, Join a vault…).
+
+Pairing is one way (`deadbolt/pair/4`): Devices › Add device shows the
+vault's four words and their QR code; the new device types them or scans the
+QR code (Google's code scanner, or a desktop's `dbjoin1:` QR invite). Settings
+starts with the selected vault (name, Leave vault… / Delete vault…).
 
 ## Layout
 
@@ -11,7 +17,7 @@ Compose, one screen per phase: onboarding, unlock, then a three-tab shell
 - `app/src/main/java/com/anomaly/deadbolt/crypto/BiometricKeyStore.kt` — Android Keystore AES-256-GCM wrapping of the biometric slot key.
 - `.../service/IrohReachabilityService.kt` — dataSync foreground service keeping iroh reachable.
 - `.../state/VaultController.kt` — single StateFlow state holder; all FFI calls on Dispatchers.IO.
-- `.../ui/` — Compose screens: onboarding, unlock, shell, vault, approvals, network.
+- `.../ui/` — Compose screens: onboarding, unlock, shell, items, devices, approvals, settings.
 - `build-apk.sh` — reproducible signed release build + `dist/` download page.
 
 ## Build
@@ -21,6 +27,7 @@ source ~/android-toolchain/env.sh
 cd android
 ./build-apk.sh                # builds the Rust core too
 SKIP_RUST=1 ./build-apk.sh    # reuse target/aarch64-linux-android/release/libdeadbolt_mobile.so
+DEBUG=1 ./build-apk.sh        # debug APK + unit tests (app/src/test), no signing
 ```
 
 Outputs:
@@ -41,7 +48,7 @@ nohup python3 -m http.server 8787 --bind 0.0.0.0 \
   --directory "$HOME/work/deadbolt/android/dist" >/tmp/deadbolt-apk-http.log 2>&1 </dev/null &
 ```
 
-Open `http://<mac-lan-ip>:8787/` on the phone and tap Download APK.
+Open `http://<lan-ip>:8787/` on the phone and tap Download APK.
 
 ## Notes
 
