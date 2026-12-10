@@ -34,6 +34,26 @@ fn start_network(session: &MobileSession, rendezvous: &Path) {
     session.start_network_with_config(config).unwrap();
 }
 
+#[tokio::test]
+async fn stopping_an_inflight_start_keeps_the_node_down_until_restarted() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = test_session(dir.path(), "iPhone");
+    let config = || NodeConfig::local_only(net_key(&session));
+    let state = &session.state;
+    let gate = state.net_start.lock().await;
+    let mut start = std::pin::pin!(state.ensure_network());
+    tokio::select! {
+        biased;
+        result = &mut start => panic!("node start unexpectedly passed the start mutex: {result:?}"),
+        () = std::future::ready(()) => {}
+    }
+    session.stop_network();
+    drop(gate);
+    assert!(matches!(start.await, Err(MobileError::Network { .. })));
+    assert!(!session.network_status().unwrap().running);
+    assert!(session.start_network_with_config(config()).unwrap().running);
+}
+
 fn secret_field(name: &str, value: &str) -> MobileFieldInput {
     MobileFieldInput {
         name: name.into(),

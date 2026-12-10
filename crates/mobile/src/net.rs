@@ -7,6 +7,7 @@ mod pair;
 mod state;
 mod sync;
 
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use deadbolt_core::DeviceId;
@@ -141,10 +142,13 @@ impl SessionState {
 
     /// Starts the node on the device's `D_net` key if it is not already up.
     pub(crate) async fn ensure_network(self: &Arc<Self>) -> Result<()> {
+        let epoch = self.net_epoch.load(Ordering::SeqCst);
         if self.net_arc().is_ok() {
             return Ok(());
         }
+        let generation = self.generation.load(Ordering::SeqCst);
         let _start = self.net_start.lock().await;
+        self.check_start(generation, epoch)?;
         if self.net_arc().is_ok() {
             return Ok(());
         }
@@ -153,27 +157,45 @@ impl SessionState {
             let s = guard.as_ref().ok_or(MobileError::Locked)?;
             *s.engine.keys().net_key().to_bytes()
         };
-        let generation = self.generation.load(std::sync::atomic::Ordering::SeqCst);
-        self.spawn_node(NodeConfig::new(key), generation).await
+        self.spawn_node(NodeConfig::new(key), generation, epoch)
+            .await
     }
 
     /// Replaces any running node with one built from `config` (tests and
     /// custom relay deployments).
     pub(crate) async fn start_with(self: &Arc<Self>, config: NodeConfig) -> Result<()> {
+        let epoch = self.net_epoch.load(Ordering::SeqCst);
+        let generation = self.generation.load(Ordering::SeqCst);
         let _start = self.net_start.lock().await;
-        let old = self
-            .net
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
+        let old = {
+            let mut slot = self.net.lock().unwrap_or_else(PoisonError::into_inner);
+            self.check_start(generation, epoch)?;
+            slot.take()
+        };
         if let Some(old) = old {
             old.shutdown();
         }
-        let generation = self.generation.load(std::sync::atomic::Ordering::SeqCst);
-        self.spawn_node(config, generation).await
+        self.spawn_node(config, generation, epoch).await
     }
 
-    async fn spawn_node(self: &Arc<Self>, config: NodeConfig, generation: u64) -> Result<()> {
+    fn check_start(&self, generation: u64, epoch: u64) -> Result<()> {
+        if self.generation.load(Ordering::SeqCst) != generation || *self.cancel.borrow() {
+            return Err(MobileError::Locked);
+        }
+        if self.net_epoch.load(Ordering::SeqCst) != epoch {
+            return Err(MobileError::Network {
+                message: "direct network was stopped".into(),
+            });
+        }
+        Ok(())
+    }
+
+    async fn spawn_node(
+        self: &Arc<Self>,
+        config: NodeConfig,
+        generation: u64,
+        epoch: u64,
+    ) -> Result<()> {
         let membership = Arc::new(MobileMembership::default());
         {
             let guard = self.guard();
@@ -187,22 +209,23 @@ impl SessionState {
             .await
             .map_err(network_error)?;
         let node = Arc::new(node);
-        {
+        let error = {
             let mut slot = self.net.lock().unwrap_or_else(PoisonError::into_inner);
             // lock() signals cancellation before taking this same slot.
-            if self.generation.load(std::sync::atomic::Ordering::SeqCst) == generation
-                && !*self.cancel.borrow()
-            {
-                let net = Arc::new(MobileNet::new(node, membership));
-                if let Some(task) = approve::spawn_inbox(self, &net.node) {
-                    net.set_inbox(task);
+            match self.check_start(generation, epoch) {
+                Ok(()) => {
+                    let net = Arc::new(MobileNet::new(node, membership));
+                    if let Some(task) = approve::spawn_inbox(self, &net.node) {
+                        net.set_inbox(task);
+                    }
+                    *slot = Some(net);
+                    return Ok(());
                 }
-                *slot = Some(net);
-                return Ok(());
+                Err(error) => error,
             }
-        }
+        };
         node.shutdown().await;
-        Err(MobileError::Locked)
+        Err(error)
     }
 
     /// The user-visible state of the direct network.

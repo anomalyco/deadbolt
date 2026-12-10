@@ -199,6 +199,8 @@ pub(crate) struct SessionState {
     pub(crate) vault_sync_locks: Mutex<HashMap<VaultId, Arc<AsyncMutex<()>>>>,
     /// The running iroh node, when the network is up.
     pub(crate) net: Mutex<Option<Arc<MobileNet>>>,
+    /// Invalidates starts already in flight when the network was stopped.
+    pub(crate) net_epoch: AtomicU64,
     /// Serialises concurrent network starts so a session never binds twice.
     pub(crate) net_start: AsyncMutex<()>,
     /// Approval responses received over `deadbolt/approve/1`, keyed by request hash.
@@ -213,11 +215,11 @@ impl SessionState {
     /// Stops the running node: aborts the approval inbox and shuts the
     /// endpoint down in the background. Safe to call more than once.
     pub(crate) fn stop_network(&self) {
-        let net = self
-            .net
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
+        let net = {
+            let mut slot = self.net.lock().unwrap_or_else(PoisonError::into_inner);
+            self.net_epoch.fetch_add(1, Ordering::SeqCst);
+            slot.take()
+        };
         if let Some(net) = net {
             net.shutdown();
         }
@@ -287,6 +289,7 @@ impl MobileSession {
                 generation: AtomicU64::new(1),
                 vault_sync_locks: Mutex::new(HashMap::new()),
                 net: Mutex::new(None),
+                net_epoch: AtomicU64::new(0),
                 net_start: AsyncMutex::new(()),
                 approval_responses: Mutex::new(HashMap::new()),
             }),
