@@ -105,14 +105,15 @@ test("provider fetch uses a verifiable ES256 JWT and forwards only the fixed ale
   const requests: Request[] = [];
   const capture = async (input: RequestInfo | URL, init?: RequestInit) => {
     requests.push(new Request(input, init));
-    return new Response(null, { status: requests.length === 1 ? 200 : 403 });
+    return requests.length === 1 ? new Response(null, { status: 200 })
+      : new Response(null, { status: 302, headers: { Location: "https://unused.invalid" } });
   };
   expect(await send(env, target, expires, capture)).toBe(204);
   expect(await send(env, { ...target, environment: "production" }, expires, capture)).toBe(502);
   const [sandbox, production] = requests;
   expect(sandbox.url).toBe("https://api.sandbox.push.apple.com/3/device/" + target.token);
   expect(production.url).toBe("https://api.push.apple.com/3/device/" + target.token);
-  expect(sandbox.redirect).toBe("error");
+  expect(sandbox.redirect).toBe("manual");
   expect(sandbox.method).toBe("POST");
   expect(await sandbox.json()).toEqual(payload);
   expect(sandbox.headers.get("apns-expiration")).toBe(String(expires));

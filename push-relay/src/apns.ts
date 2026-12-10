@@ -58,7 +58,7 @@ export async function send(env: APNs, target: Target, expires: number, transport
   const authorization = "bearer " + await providerToken(env);
   const result = await transport("https://" + host + "/3/device/" + target.token, {
     method: "POST", headers: { ...headers, authorization }, body: JSON.stringify(payload),
-    redirect: "error", signal: AbortSignal.timeout(5000),
+    redirect: "manual", signal: AbortSignal.timeout(5000),
   });
   // No APNs body, token, routable address, or provider credential enters logs or replies.
   await result.body?.cancel();
