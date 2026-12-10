@@ -26,7 +26,8 @@ extension View {
     /// The one prominent action of a full-screen step: a large Liquid Glass
     /// capsule across the width, in the app's tint.
     func primaryAction() -> some View {
-        buttonStyle(.glassProminent)
+        modifier(PrimaryActionLabel())
+            .buttonStyle(.glassProminent)
             .controlSize(.large)
             .buttonSizing(.flexible)
     }
@@ -42,6 +43,16 @@ extension View {
     /// copied through the edit menu, around the 30-second local-only clipboard.
     @ViewBuilder func selectable(_ enabled: Bool) -> some View {
         if enabled { textSelection(.enabled) } else { textSelection(.disabled) }
+    }
+}
+
+/// The tint is near-black in light mode and near-white in dark, where the
+/// system keeps the prominent glass label white: it goes black there.
+private struct PrimaryActionLabel: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
+
+    func body(content: Content) -> some View {
+        content.foregroundStyle(colorScheme == .dark ? Color.black : Color.white)
     }
 }
 
@@ -85,12 +96,25 @@ struct InlineError: View {
 
 /// One secret entry with a reveal toggle, for every secret the app takes: a
 /// plain row, for a `Form` or `List`. `purpose` picks the content type:
-/// `.password` to unlock, none for a new device passphrase (so iOS never
-/// offers to fill a strong password the user has never seen) and none for
+/// `.password` to unlock, one-time code for a new device passphrase (so iOS
+/// never offers to fill a strong password the user has never seen) and none for
 /// vault items (so iOS never offers to save an item's password as Deadbolt's
 /// own). Revealed text hides again whenever the scene stops being active.
 struct SecretField: View {
-    enum Purpose { case unlock, newPassphrase, item }
+    enum Purpose {
+        case unlock, newPassphrase, item
+
+        /// No content type isn't enough for a new passphrase: iOS still
+        /// guesses from the two secure fields and covers them with "Use
+        /// Strong Password?". The one-time-code type keeps it out.
+        var contentType: UITextContentType? {
+            switch self {
+            case .unlock: .password
+            case .newPassphrase: .oneTimeCode
+            case .item: nil
+            }
+        }
+    }
 
     let title: String
     @Binding var text: String
@@ -108,7 +132,7 @@ struct SecretField: View {
                     SecureField(title, text: $text)
                 }
             }
-            .textContentType(purpose == .unlock ? .password : nil)
+            .textContentType(purpose.contentType)
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
             .submitLabel(.go)
