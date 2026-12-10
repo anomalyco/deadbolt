@@ -46,6 +46,9 @@ targets:
       - sdk: LocalAuthentication.framework
       - sdk: AuthenticationServices.framework
       - sdk: AVFoundation.framework
+      # iroh (deadbolt-net) watches interfaces and reads DNS settings through it.
+      - sdk: SystemConfiguration.framework
+      - sdk: libresolv.tbd
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: anomaly.deadbolt.ios
