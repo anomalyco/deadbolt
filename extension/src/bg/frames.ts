@@ -362,11 +362,40 @@ export function signInHost(saved: string, origin: string): boolean {
 }
 
 /**
+ * Multi-tenant SaaS and user-content platforms whose customer subdomains are
+ * not listed in the Public Suffix List's private section (`siteOf` collapses
+ * them to the shared platform root). Cross-subdomain `browser-fill` is refused
+ * on these sites; exact-host matches (`acme.okta.com` -> `acme.okta.com`) and
+ * `savedForSignInOrigin` (`google.com` -> `accounts.google.com`) still pass via
+ * `signInHost`.
+ */
+const MULTI_TENANT_SITES = new Set([
+  "atlassian.net",
+  "auth0.com",
+  "force.com",
+  "freshdesk.com",
+  "ghost.io",
+  "google.com",
+  "okta-emea.com",
+  "okta.com",
+  "oktapreview.com",
+  "salesforce.com",
+  "sharepoint.com",
+  "slack.com",
+  "squarespace.com",
+  "substack.com",
+  "tumblr.com",
+  "weebly.com",
+  "wordpress.com",
+  "zendesk.com",
+])
+
+/**
  * Human-approved `deadbolt browser-fill` host match: `signInHost`, plus sibling
  * subdomains over HTTPS on the default port that share the same non-null
- * registrable domain under the full Public Suffix List (`siteOf`, keeping
- * multi-tenant public suffixes like `github.io`, `pages.dev`, `herokuapp.com`,
- * and `workers.dev` apart).
+ * registrable domain (`siteOf`, keeping PSL public suffixes like `github.io`,
+ * `pages.dev`, `herokuapp.com`, and `workers.dev` as well as non-PSL
+ * `MULTI_TENANT_SITES` apart).
  */
 export function agentSignInHost(saved: string, origin: string): boolean {
   if (signInHost(saved, origin)) return true
@@ -375,7 +404,7 @@ export function agentSignInHost(saved: string, origin: string): boolean {
     const o = new URL(origin)
     if (s.protocol !== "https:" || o.protocol !== "https:" || s.port !== "" || o.port !== "") return false
     const site = siteOf(s.hostname)
-    return site !== null && site === siteOf(o.hostname)
+    return site !== null && !MULTI_TENANT_SITES.has(site) && site === siteOf(o.hostname)
   } catch {
     return false
   }

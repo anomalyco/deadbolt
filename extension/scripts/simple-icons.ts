@@ -205,7 +205,8 @@ for (const [d, slug] of Object.entries(HAND)) {
 const ranked = [...domains.entries()]
   .filter(([d]) => rank.has(d) || d in HAND)
   .sort(([a], [b]) => (rank.get(a) ?? Infinity) - (rank.get(b) ?? Infinity))
-const kept = ranked.filter(([d], i) => i < KEEP || d in HAND)
+let auto = 0
+const kept = ranked.filter(([d]) => d in HAND || auto++ < KEEP)
 
 const paths: Record<string, [string, string, string]> = {}
 const map: Record<string, string> = {}

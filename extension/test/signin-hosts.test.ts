@@ -72,8 +72,19 @@ test("agentSignInHost admits HTTPS sibling subdomains of the same registrable si
     expect(signInHost(saved, origin)).toBe(false)
   }
 
+  // Same-tenant exact host and provider sign-in origins still pass via signInHost.
+  expect(agentSignInHost("https://acme.okta.com/", "https://acme.okta.com")).toBe(true)
+  expect(agentSignInHost("https://google.com/", "https://accounts.google.com")).toBe(true)
+
   for (const [saved, origin] of [
     ["https://evil.github.io/login", "https://good.github.io"],
+    ["https://acme.okta.com/", "https://evil.okta.com"],
+    ["https://acme.auth0.com/", "https://evil.auth0.com"],
+    ["https://acme.atlassian.net/", "https://evil.atlassian.net"],
+    ["https://acme.zendesk.com/", "https://evil.zendesk.com"],
+    ["https://acme.my.salesforce.com/", "https://evil.my.salesforce.com"],
+    ["https://acme.wordpress.com/", "https://evil.wordpress.com"],
+    ["https://google.com/", "https://sites.google.com"],
     ["https://github.io", "https://good.github.io"],
     ["https://evil.pages.dev", "https://good.pages.dev"],
     ["https://evil.herokuapp.com", "https://good.herokuapp.com"],
