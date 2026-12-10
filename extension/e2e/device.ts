@@ -1,8 +1,9 @@
 // End-to-end run of the extension as it ships: its own Deadbolt device, no
 // native host. Two browsers, each a fresh profile with the extension loaded:
 // the first creates a vault and saves a login, shows a code (Devices › Add
-// device), the second joins with it and chooses its passphrase, and the
-// logins replicate both ways over n0's relays. Needs the network (the relays
+// device), the second joins with it and chooses its passphrase, the login
+// arrives there and fills a page from the in-page menu, and logins replicate
+// both ways over n0's relays. Needs the network (the relays
 // and the pairing rendezvous) and Playwright's Chromium.
 //
 //   bun e2e/device.ts [--dist <dir>]
@@ -23,6 +24,17 @@ if (distArg < 0) {
   const built = Bun.spawnSync(["bun", join(root, "scripts", "build.ts"), "--e2e-device", dist], { stdout: "inherit", stderr: "inherit" })
   if (!built.success) throw new Error("the e2e build failed")
 }
+
+// A sign-in page on a local dev host, which Deadbolt fills over plain http.
+const server = Bun.serve({
+  port: 0,
+  fetch: () =>
+    new Response(
+      `<!doctype html><title>Sign in</title><form action="/done" method="post"><label>Email <input id="email" name="email" type="email" autocomplete="username"></label><label>Password <input id="password" name="password" type="password" autocomplete="current-password"></label><button>Sign in</button></form>`,
+      { headers: { "content-type": "text/html" } },
+    ),
+})
+const site = `http://localhost:${server.port}`
 
 const dirs: string[] = []
 const contexts: BrowserContext[] = []
@@ -99,7 +111,7 @@ try {
   await first.getByRole("heading", { name: "Items" }).waitFor()
 
   step("A: save a login")
-  const saved = await ask(first, { type: "item-new", kind: "login", name: "Example", fields: [{ name: "username", kind: null, value: "ada" }, { name: "password", kind: null, value: "hunter22!x" }, { name: "url", kind: null, value: "https://example.com" }] })
+  const saved = await ask(first, { type: "item-new", kind: "login", name: "Example", fields: [{ name: "username", kind: null, value: "ada" }, { name: "password", kind: null, value: "hunter22!x" }, { name: "url", kind: null, value: site }] })
   if (saved.error) throw new Error(saved.error.message)
 
   step("A: Add device shows a code")
@@ -123,6 +135,27 @@ try {
   step("B: the login arrives")
   await until("A's login on B", async () => (await items(second)).includes("Example"))
 
+  step("B: the login fills a page")
+  const login = await b.newPage()
+  await login.goto(`${site}/login`)
+  await login.waitForTimeout(500)
+  await login.click("#email")
+  const menu = await (async () => {
+    const end = Date.now() + 15_000
+    while (Date.now() < end) {
+      const frame = login.frames().find((f) => f.url().startsWith(`chrome-extension://${ID}/menu.html`))
+      if (frame && (await frame.locator("button.row").count()) > 0) return frame
+      await login.waitForTimeout(200)
+    }
+    throw new Error("no menu on the page")
+  })()
+  // The menu takes a pick once it has sat still and visible.
+  await login.waitForTimeout(1200)
+  await menu.locator("button.row", { hasText: "Example" }).first().click()
+  await until("the page filled", async () => (await login.inputValue("#password")) === "hunter22!x", 15_000)
+  if ((await login.inputValue("#email")) !== "ada") throw new Error("the username filled")
+  await login.close()
+
   step("A: B's login arrives")
   await ask(second, { type: "item-new", kind: "login", name: "From B", fields: [{ name: "username", kind: null, value: "bob" }, { name: "password", kind: null, value: "pa55word!!" }] })
   await until("B's login on A", async () => (await items(first)).includes("From B"))
@@ -134,8 +167,9 @@ try {
   await second.getByRole("button", { name: "Unlock" }).click()
   await second.getByRole("heading", { name: "Items" }).waitFor()
   if (!(await items(second)).includes("Example")) throw new Error("the vault is still there after unlocking")
-  console.log("ok: create, add device, join, replicate, lock and unlock")
+  console.log("ok: create, add device, join, replicate, fill, lock and unlock")
 } finally {
+  server.stop(true)
   for (const c of contexts) await c.close().catch(() => {})
   for (const d of dirs) await rm(d, { recursive: true, force: true })
   if (distArg < 0) await rm(dist, { recursive: true, force: true })
