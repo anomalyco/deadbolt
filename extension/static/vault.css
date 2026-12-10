@@ -103,6 +103,24 @@ main {
   flex: 1;
 }
 
+.choice > svg,
+.bar svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: var(--icon-muted);
+}
+
+.bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.note[hidden] {
+  display: none;
+}
+
 .field {
   display: flex;
   flex-direction: column;

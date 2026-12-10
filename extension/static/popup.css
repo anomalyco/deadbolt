@@ -877,3 +877,43 @@ main {
 .record-bar .error {
   margin: 0;
 }
+
+/* ---- The extension's own vault: unlock here, then Open vault and Lock ---- */
+
+.unlock-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  width: 100%;
+}
+
+.unlock-form .passphrase {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-lg);
+  background: var(--button);
+  box-shadow: var(--elevation-button);
+  color: var(--text-strong);
+  font: inherit;
+  outline: 0;
+}
+
+.unlock-form .passphrase:focus-visible {
+  box-shadow: 0 0 0 2px var(--focus);
+}
+
+.unlock-form .unlock-error {
+  flex-basis: 100%;
+  margin: 0;
+  min-height: 16px;
+  font-size: 12px;
+  color: var(--danger);
+}
+
+.bottom.device {
+  display: flex;
+  justify-content: space-between;
+}
