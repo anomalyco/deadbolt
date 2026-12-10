@@ -79,7 +79,6 @@ struct ItemDetailView: View {
         .sheet(isPresented: $editing) {
             if let item {
                 ItemEditorView(vaultId: vaultId, editing: item)
-                    .trackedSheet()
                     .environment(model)
             }
         }
@@ -225,6 +224,7 @@ struct ItemDetailView: View {
                 let health = deleted ? nil : try? session.healthReport(vault: vault)
                 return (item, health)
             }
+            guard !Task.isCancelled else { return }
             item = loaded
             findings = health?.items.first { $0.itemId == loaded.id }?.findings ?? []
             if opensEditor, !openedEditor {
@@ -235,7 +235,7 @@ struct ItemDetailView: View {
             // Deleted or restored on another device meanwhile.
             if !leaving, !Task.isCancelled { dismiss() }
         } catch {
-            model.report(error)
+            if !Task.isCancelled { model.report(error) }
         }
     }
 
@@ -344,9 +344,9 @@ private struct FieldRow: View {
 
     @ViewBuilder private var value: some View {
         if secret && !revealed {
-            Text(multiline ? SecretEditor.masked(field.value) : String(repeating: "•", count: 12))
+            // The same 12 dots for every secret: not even its line count shows.
+            Text(String(repeating: "•", count: 12))
                 .font(.code())
-                .foregroundStyle(multiline ? .secondary : .primary)
                 .accessibilityLabel("Hidden")
         } else if secret {
             Text(field.name == "number" ? ItemFields.grouped(field.value) : field.value)
@@ -358,6 +358,7 @@ private struct FieldRow: View {
             Text(ItemFields.display(field))
                 .lineLimit(field.kind == "url" ? 1 : 4)
                 .truncationMode(.middle)
+                .selectable(true)
         }
     }
 }

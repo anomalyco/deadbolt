@@ -130,6 +130,7 @@ struct ItemSearchView: View {
                     try session.listTags(vault: vaultId)
                 )
             }
+            guard !Task.isCancelled else { return }
             self.favorites = favorites
             self.tags = tags
         } catch {
