@@ -1,19 +1,32 @@
 import SwiftUI
 
-/// A list beside the screen its rows open: two columns in a regular width
-/// (iPad), one stack in a compact width (iPhone), where a row pushes. The
-/// list drives `selection` through `List(selection:)`; each selection gets a
+/// A list beside the screen its rows open: two columns where both fit
+/// (iPad), always both, one stack where they don't (iPhone, iPad mini in
+/// portrait, a narrow window), list first, where a row pushes. The list
+/// drives `selection` through `List(selection:)`; each selection gets a
 /// fresh detail stack, so whatever it pushed never outlives it.
 struct ListDetailSplit<Route: Hashable, List: View, Detail: View, Placeholder: View>: View {
     @Binding var selection: Route?
     @ViewBuilder let list: () -> List
     @ViewBuilder let detail: (Route) -> Detail
     @ViewBuilder let placeholder: () -> Placeholder
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @State private var width: CGFloat = 0
+    @State private var columns = NavigationSplitViewVisibility.all
+    @State private var compactColumn = NavigationSplitViewColumn.sidebar
+
+    /// The list's usual width and the least an item needs beside it.
+    static var twoColumnWidth: CGFloat { 375 + 420 }
+
+    /// Too narrow for both: collapse to one stack, the way a compact width does.
+    private var oneColumn: Bool { width > 0 && width < Self.twoColumnWidth }
 
     var body: some View {
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: $columns, preferredCompactColumn: $compactColumn) {
             list()
                 .navigationSplitViewColumnWidth(min: 320, ideal: 375, max: 460)
+                // Both columns always show: the tab bar's sidebar button is the only one.
+                .toolbar(removing: .sidebarToggle)
         } detail: {
             if let selection {
                 NavigationStack { detail(selection) }
@@ -23,6 +36,8 @@ struct ListDetailSplit<Route: Hashable, List: View, Detail: View, Placeholder: V
             }
         }
         .navigationSplitViewStyle(.balanced)
+        .environment(\.horizontalSizeClass, oneColumn ? .compact : sizeClass)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width.rounded(.down) } action: { width = $0 }
     }
 }
 
