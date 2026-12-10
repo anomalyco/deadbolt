@@ -9,6 +9,7 @@ struct ApprovalSheetView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @Environment(\.isSceneCaptured) private var isCaptured
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var current: MobilePendingApproval
     @State private var chosen: MobileApprovalCandidate?
     @State private var inFlight: Decision?
@@ -202,7 +203,8 @@ struct ApprovalSheetView: View {
             }
             .primaryAction()
             .disabled(!canAllow || submitting)
-            HStack(spacing: 10) {
+            // Side by side, or stacked when their words wouldn't fit.
+            (dynamicTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))) {
                 Button {
                     decide(.allowSession)
                 } label: {

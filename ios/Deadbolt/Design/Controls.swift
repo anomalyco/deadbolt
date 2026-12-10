@@ -141,13 +141,16 @@ struct SecretField: View {
             .autocorrectionDisabled()
             .submitLabel(.go)
             .onSubmit(onSubmit)
+            // The prompt is a placeholder; VoiceOver reads the field by name.
+            .accessibilityLabel(title)
 
             Button {
                 revealed.toggle()
             } label: {
+                // Grows with Dynamic Type instead of spilling over the field.
                 Image(systemName: revealed ? "eye.slash" : "eye")
                     .foregroundStyle(.secondary)
-                    .frame(width: 32, height: 32)
+                    .frame(minWidth: 32, minHeight: 32)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)

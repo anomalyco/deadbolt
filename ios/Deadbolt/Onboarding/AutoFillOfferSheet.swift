@@ -7,6 +7,7 @@ import SwiftUI
 struct AutoFillOfferSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var busy = false
     @State private var enabled = false
     /// iOS declined (or rate-limited) its prompt: offer Settings instead.
@@ -64,7 +65,8 @@ struct AutoFillOfferSheet: View {
             }
         }
         .animation(.default, value: enabled)
-        .presentationDetents([.medium, .large])
+        // Large type needs the whole screen to show the title above the buttons.
+        .presentationDetents(dynamicTypeSize.isAccessibilitySize ? [.large] : [.medium, .large])
         .interactiveDismissDisabled(busy)
         // Swiped away while unlocked is an answer too; a lock isn't.
         .onDisappear { if model.phase == .unlocked { model.preferences.autofillOffered = true } }

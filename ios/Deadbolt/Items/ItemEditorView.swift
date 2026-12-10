@@ -471,6 +471,7 @@ private struct EditorRow<Input: View, Accessory: View>: View {
     let title: String
     @ViewBuilder let input: () -> Input
     @ViewBuilder let accessory: () -> Accessory
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     init(title: String, @ViewBuilder input: @escaping () -> Input, @ViewBuilder accessory: @escaping () -> Accessory) {
         self.title = title
@@ -479,12 +480,16 @@ private struct EditorRow<Input: View, Accessory: View>: View {
     }
 
     var body: some View {
+        // At accessibility sizes the title and its button stack, whole words each.
+        let header = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout())
         VStack(alignment: .leading, spacing: 4) {
-            HStack {
+            header {
                 Text(title)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
-                Spacer()
+                if !dynamicTypeSize.isAccessibilitySize { Spacer() }
                 accessory()
             }
             input()
