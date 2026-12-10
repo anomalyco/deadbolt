@@ -88,8 +88,6 @@ private struct FaceIDOfferSection: View {
         } footer: {
             if let error {
                 InlineError(message: error)
-            } else {
-                Text("Unlock without typing your passphrase.")
             }
         }
     }

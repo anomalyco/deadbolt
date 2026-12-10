@@ -117,29 +117,13 @@ struct ItemsView: View {
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
         if model.vaults.count > 1 {
-            ToolbarItem(placement: .topBarLeading) { vaultMenu }
+            ToolbarItem(placement: .topBarLeading) { VaultMenu() }
         }
         ToolbarItem(placement: .topBarTrailing) { filterMenu }
         ToolbarSpacer(.fixed, placement: .topBarTrailing)
         ToolbarItem(placement: .topBarTrailing) {
             Button("New item", systemImage: "plus") { creating = true }
                 .disabled(vault == nil)
-        }
-    }
-
-    /// Switches vaults when there's more than one; the title names the one shown.
-    private var vaultMenu: some View {
-        Menu {
-            Picker("Vault", selection: Binding(
-                get: { model.selectedVault?.id },
-                set: { model.selectedVaultId = $0 }
-            )) {
-                ForEach(model.vaults) { vault in
-                    Text(vault.name).tag(Optional(vault.id))
-                }
-            }
-        } label: {
-            Label("Vaults", systemImage: "rectangle.stack")
         }
     }
 

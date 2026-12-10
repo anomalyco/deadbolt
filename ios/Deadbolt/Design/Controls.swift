@@ -304,6 +304,30 @@ struct CountdownRing: View {
     }
 }
 
+// MARK: - Vaults
+
+/// Switches the selected vault, for a toolbar's leading edge when there's
+/// more than one. The screen's title or subtitle names the vault shown, so
+/// the button is an icon.
+struct VaultMenu: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        Menu {
+            Picker("Vault", selection: Binding(
+                get: { model.selectedVault?.id },
+                set: { model.selectedVaultId = $0 }
+            )) {
+                ForEach(model.vaults) { vault in
+                    Text(vault.name).tag(Optional(vault.id))
+                }
+            }
+        } label: {
+            Label("Vaults", systemImage: "rectangle.stack")
+        }
+    }
+}
+
 // MARK: - Sheets
 
 /// Counts a sheet's time on screen in `AppModel.openSheets`, so the root's
