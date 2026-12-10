@@ -5,8 +5,6 @@ use url::Url;
 
 use super::{Author, DeviceId, Error, ItemId, Vault, VaultId, VaultWrite, v2};
 
-const FIELD: &str = "push-registration-v1";
-
 #[derive(Clone, PartialEq, Eq, Ord, PartialOrd)]
 pub struct PushRegistration {
     relay: Url,
@@ -14,6 +12,8 @@ pub struct PushRegistration {
 }
 
 impl PushRegistration {
+    pub const FIELD: &'static str = "push-registration-v1";
+
     pub fn new(routing_id: &str, relay_url: &str) -> Option<Self> {
         if routing_id.len() != 64 || crate::unhex::<32>(routing_id).is_err() {
             return None;
@@ -61,11 +61,16 @@ pub(super) fn record_id(vault: VaultId, device: &DeviceId) -> ItemId {
 }
 
 impl Vault {
+    /// Reserved IDs of all admitted devices, including removed devices.
+    pub fn push_record_ids(&self) -> &std::collections::BTreeSet<ItemId> {
+        &self.push_records
+    }
+
     fn own_registration_field(&self, device: &DeviceId) -> Option<&v2::FieldValue> {
         let state = self.state.items.get(&record_id(self.id(), device))?;
         state
             .fields
-            .get(FIELD)?
+            .get(PushRegistration::FIELD)?
             .writes()
             .iter()
             .rev()
@@ -101,7 +106,7 @@ impl VaultWrite<'_> {
         {
             return Ok(());
         }
-        let field = FIELD.to_owned();
+        let field = PushRegistration::FIELD.to_owned();
         let op = match registration {
             Some(reg) => v2::DataOp::SetField {
                 item,

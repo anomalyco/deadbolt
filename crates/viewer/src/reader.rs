@@ -392,7 +392,13 @@ impl<R: BlockReader> PackViewer<R> {
 
     /// The Head's hit; `None` for a deleted item, which no lookup shows.
     fn head(&self, item: &ItemRef) -> Result<Option<ViewerHit>> {
-        Ok(ViewerHit::from_head(&self.read_head(item)?))
+        let head = self.read_head(item)?;
+        // List walks every record, including checkpoint-only push records.
+        // Require this Head's own item key on every path, including site hits.
+        if !self.refs(&item_key(head.id.as_bytes())).contains(item) {
+            return Ok(None);
+        }
+        Ok(ViewerHit::from_head(&head))
     }
 }
 
