@@ -146,16 +146,23 @@ enum KeychainStore {
     ///   the new one added. Should that last add fail, `read` finds the
     ///   pending copy; the next save tidies it up.
     static func save(_ data: Data, account: String, scope: Scope, context: LAContext? = nil) throws {
-        var status = try add(data, account: account, scope: scope)
-        if status == errSecDuplicateItem {
-            if let context {
-                var match = base(account, scope: scope)
-                match[kSecUseAuthenticationContext as String] = context
-                let update: [String: Any] = [kSecValueData as String: data]
-                status = SecItemUpdate(match as CFDictionary, update as CFDictionary)
-            }
-            if context == nil || status == errSecAuthFailed || status == errSecItemNotFound {
-                status = try stagedReplace(data, account: account, scope: scope)
+        // If a prior save left `.pending` behind, replace through `stagedReplace`
+        // so `.pending` is never older than the primary item.
+        var status: OSStatus
+        if existsOne(account: pending(account), scope: scope) {
+            status = try stagedReplace(data, account: account, scope: scope)
+        } else {
+            status = try add(data, account: account, scope: scope)
+            if status == errSecDuplicateItem {
+                if let context {
+                    var match = base(account, scope: scope)
+                    match[kSecUseAuthenticationContext as String] = context
+                    let update: [String: Any] = [kSecValueData as String: data]
+                    status = SecItemUpdate(match as CFDictionary, update as CFDictionary)
+                }
+                if context == nil || status == errSecAuthFailed || status == errSecItemNotFound {
+                    status = try stagedReplace(data, account: account, scope: scope)
+                }
             }
         }
         guard status == errSecSuccess else { throw KeychainError(status: status, operation: "save") }
@@ -195,11 +202,12 @@ enum KeychainStore {
     private static func pending(_ account: String) -> String { account + ".pending" }
 
     /// Reads `account`'s item from `scope` with a context the caller already
-    /// evaluated for biometrics, so one Face ID prompt covers every read. A
-    /// replacement `save` couldn't finish is read from where it was staged.
+    /// evaluated for biometrics, so one Face ID prompt covers every read.
+    /// Checks `.pending` first because a staged replacement is always at least
+    /// as new as the primary item (if a prior save crashed mid-swap).
     static func read(account: String, scope: Scope, context: LAContext) throws -> Data? {
-        if let data = try readOne(account: account, scope: scope, context: context) { return data }
-        return try readOne(account: pending(account), scope: scope, context: context)
+        if let data = try readOne(account: pending(account), scope: scope, context: context) { return data }
+        return try readOne(account: account, scope: scope, context: context)
     }
 
     private static func readOne(account: String, scope: Scope, context: LAContext) throws -> Data? {
@@ -226,7 +234,7 @@ enum KeychainStore {
     /// Whether `account` has an item in `scope` (or a staged replacement),
     /// without prompting for Face ID.
     static func exists(account: String, scope: Scope) -> Bool {
-        existsOne(account: account, scope: scope) || existsOne(account: pending(account), scope: scope)
+        existsOne(account: pending(account), scope: scope) || existsOne(account: account, scope: scope)
     }
 
     private static func existsOne(account: String, scope: Scope) -> Bool {
@@ -238,17 +246,19 @@ enum KeychainStore {
         return status == errSecSuccess || status == errSecInteractionNotAllowed
     }
 
-    /// Deletes `account`'s item and any staged replacement, attempting both
-    /// even if the first fails and rethrowing the first error.
+    /// Deletes `account`'s primary item and any staged replacement, attempting
+    /// both even if the first fails and rethrowing the first error. Deletes the
+    /// primary item first so an interrupted delete never exposes a stale primary
+    /// behind a newer `.pending` copy.
     static func delete(account: String, scope: Scope) throws {
         var firstError: Error?
         do {
-            try deleteOne(account: pending(account), scope: scope)
+            try deleteOne(account: account, scope: scope)
         } catch {
             firstError = error
         }
         do {
-            try deleteOne(account: account, scope: scope)
+            try deleteOne(account: pending(account), scope: scope)
         } catch {
             if firstError == nil { firstError = error }
         }
