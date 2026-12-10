@@ -582,6 +582,7 @@ class VaultController(private val app: Application) {
             _state.update { it.copy(network = status) }
             updateServiceNotification()
         }.onFailure {
+            if (session !== s) return@onFailure
             prefs.edit().putBoolean(KEY_STAY, false).apply()
             _state.update { it.copy(stayReachable = false) }
             IrohReachabilityService.stop(app)
@@ -662,6 +663,7 @@ class VaultController(private val app: Application) {
                 }
             }
         }
+        if (session !== s) return
         val first = joined.firstOrNull() ?: return
         refreshVaults(s, select = first.id)
         if (_state.value.phase != Phase.Unlocked) {
