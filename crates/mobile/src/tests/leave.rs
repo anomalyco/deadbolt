@@ -98,6 +98,28 @@ fn force_deletes_here_without_a_hand_off() {
 }
 
 #[test]
+fn an_offline_leave_reports_no_one_reachable_and_keeps_the_vault() {
+    let a_dir = tempfile::tempdir().unwrap();
+    let b_dir = tempfile::tempdir().unwrap();
+    let a = test_session(a_dir.path(), "Alpha Mac");
+    let b = test_session(b_dir.path(), "Beta iPhone");
+    let vault = a.create_vault("work".into()).unwrap().vault;
+    b.pair_local(&a, VaultId::from_hex(&vault.id).unwrap())
+        .unwrap();
+
+    // Beta has no route to Alpha and no remote: the hand-off fails, and the
+    // remote fallback fails too, but nothing is deleted here.
+    let left = b.leave_vault(Some("work".into()), false, false);
+    assert!(
+        matches!(&left, Err(MobileError::Network { message })
+            if message == "no other device in work is reachable"),
+        "{left:?}"
+    );
+    assert_eq!(b.list_vaults().unwrap().len(), 1);
+    assert!(vault_dirs(b_dir.path()).contains(&vault.id));
+}
+
+#[test]
 fn leaving_hands_the_removal_to_another_member() {
     let rendezvous = tempfile::tempdir().unwrap();
     let a_dir = tempfile::tempdir().unwrap();

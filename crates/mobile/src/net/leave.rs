@@ -62,7 +62,22 @@ impl MobileSession {
         };
         self.state.refresh_network_membership();
         let handed_off = !sole && !force;
-        if handed_off && !self.hand_off(generation, targets)? {
+        let taken = if handed_off {
+            match self.hand_off(generation, targets) {
+                Ok(taken) => taken,
+                // A locked session must not fall through: the caller retries
+                // after unlocking. Anything else (offline, timeout) leaves the
+                // removal to the vault's remote below.
+                Err(MobileError::Locked) => return Err(MobileError::Locked),
+                Err(error) => {
+                    tracing::debug!(%error, "hand-off to another member failed; trying the remote");
+                    false
+                }
+            }
+        } else {
+            false
+        };
+        if handed_off && !taken {
             let remote = self
                 .sync_and_repack(Some(id.to_string()), 0)
                 .is_ok_and(|report| report.pushed > 0);

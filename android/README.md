@@ -54,8 +54,11 @@ Open `http://<lan-ip>:8787/` on the phone and tap Download APK.
 
 - Release is `isMinifyEnabled = false`: JNA + UniFFI reflection and native
   callbacks must never be stripped.
-- `arm64-v8a` only. The Rust `.so` is currently 4 KB-page aligned; rebuild
-  with `-Wl,-z,max-page-size=16384` for 16 KB-page devices / Play submission.
+- `arm64-v8a` only. `build-apk.sh` links the Rust `.so` with
+  `-Wl,-z,max-page-size=16384` so every `LOAD` segment is 16 KB aligned for
+  Android 15+ 16 KB-page devices; JNA's `libjnidispatch.so` already ships
+  64 KB aligned. Check both with `llvm-readelf -lW` and the APK with
+  `zipalign -c -P 16 -v 4`.
 - `dataSync` foreground services are time-limited on Android 15 (targetSdk 35).
 - The local signing keystore (`deadbolt-release.jks`) and `keystore.properties`
   are machine-local and gitignored.

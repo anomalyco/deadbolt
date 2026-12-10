@@ -32,6 +32,10 @@ export CXX_aarch64_linux_android="$TOOLCHAIN/aarch64-linux-android26-clang++"
 export AR_aarch64_linux_android="$TOOLCHAIN/llvm-ar"
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$TOOLCHAIN/aarch64-linux-android26-clang"
 
+# Android 15+ devices may use 16 KB ELF pages; a 4 KB-aligned LOAD segment is
+# rejected there. JNA's libjnidispatch.so already ships 16 KB (0x10000) aligned.
+export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="${CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS:+$CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS }-C link-arg=-Wl,-z,max-page-size=16384"
+
 # 1. Native core (cdylib + rlib + staticlib) for arm64 Android.
 if [[ -z "${SKIP_RUST:-}" ]]; then
   echo "==> building deadbolt-mobile for $TARGET"
