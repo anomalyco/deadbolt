@@ -8,6 +8,7 @@ struct ItemsView: View {
     @Environment(AppModel.self) private var model
     /// Bumped by New Item (`⌘N`) to open the editor.
     var newItemRequests = 0
+    @State private var handledNewItemRequests = 0
     @State private var listing: ItemListing?
     @State private var kind: String?
     @State private var tag: String?
@@ -30,7 +31,13 @@ struct ItemsView: View {
         } placeholder: {
             ContentUnavailableView("No item selected", systemImage: "key.horizontal")
         }
-        .onChange(of: newItemRequests) { if vault != nil { creating = true } }
+        // `initial`: a request made before this view existed (a quick action
+        // from a locked start) still opens the editor, once.
+        .onChange(of: newItemRequests, initial: true) {
+            guard newItemRequests > handledNewItemRequests else { return }
+            handledNewItemRequests = newItemRequests
+            if vault != nil { creating = true }
+        }
     }
 
     @ViewBuilder private func destination(_ route: ItemRoute) -> some View {
