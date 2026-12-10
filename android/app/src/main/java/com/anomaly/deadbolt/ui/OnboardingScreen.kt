@@ -177,7 +177,12 @@ private fun CreateVaultForm(
         check = result
     }
 
-    val ready = passphrase.length >= 8 && checkedFor == passphrase && check?.valid == true
+    var confirm by remember { mutableStateOf("") }
+    val mismatch = confirm.isNotEmpty() && confirm != passphrase
+    val ready = passphrase.length >= 8 &&
+        checkedFor == passphrase &&
+        check?.valid == true &&
+        confirm == passphrase
 
     Panel {
         Label("This device")
@@ -205,6 +210,16 @@ private fun CreateVaultForm(
             supporting = "At least 8 characters. Longer is stronger; there is no reset.",
         )
         StrengthMeter(check = check, shown = checkedFor.isNotEmpty())
+        Spacer(Modifier.height(12.dp))
+        DeadboltTextField(
+            value = confirm,
+            onValueChange = { confirm = it },
+            label = "Confirm passphrase",
+            isPassword = true,
+            isError = mismatch,
+            enabled = !state.busy,
+            supporting = if (mismatch) "Passphrases do not match." else null,
+        )
         Spacer(Modifier.height(18.dp))
         PrimaryButton(
             text = "Create vault",
@@ -248,7 +263,12 @@ private fun JoinVaultForm(controller: VaultController, state: VaultUiState) {
         check = result
     }
 
-    val ready = passphrase.length >= 8 && checkedFor == passphrase && check?.valid == true
+    var confirm by remember { mutableStateOf("") }
+    val mismatch = confirm.isNotEmpty() && confirm != passphrase
+    val ready = passphrase.length >= 8 &&
+        checkedFor == passphrase &&
+        check?.valid == true &&
+        confirm == passphrase
 
     Panel {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -279,6 +299,16 @@ private fun JoinVaultForm(controller: VaultController, state: VaultUiState) {
             supporting = "Protects this device's copy of the vault. It can differ from other devices.",
         )
         StrengthMeter(check = check, shown = checkedFor.isNotEmpty())
+        Spacer(Modifier.height(12.dp))
+        DeadboltTextField(
+            value = confirm,
+            onValueChange = { confirm = it },
+            label = "Confirm passphrase",
+            isPassword = true,
+            isError = mismatch,
+            enabled = !state.busy,
+            supporting = if (mismatch) "Passphrases do not match." else null,
+        )
         Spacer(Modifier.height(18.dp))
         PrimaryButton(
             text = "Show 5-word join code",

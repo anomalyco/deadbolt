@@ -18,8 +18,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -27,6 +31,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -200,11 +208,13 @@ fun DeadboltTextField(
     enabled: Boolean = true,
     singleLine: Boolean = true,
     isPassword: Boolean = false,
+    isError: Boolean = false,
     minLines: Int = 1,
     supporting: String? = null,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
     trailing: @Composable (() -> Unit)? = null,
 ) {
+    var revealed by remember(isPassword) { mutableStateOf(false) }
     val effectiveKeyboardOptions = if (isPassword) {
         keyboardOptions.copy(
             keyboardType = KeyboardType.Password,
@@ -214,30 +224,47 @@ fun DeadboltTextField(
     } else {
         keyboardOptions
     }
+    val effectiveTrailing: @Composable (() -> Unit)? = trailing ?: if (isPassword) {
+        {
+            IconButton(onClick = { revealed = !revealed }, enabled = enabled) {
+                Icon(
+                    imageVector = if (revealed) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                    contentDescription = if (revealed) "Hide passphrase" else "Show passphrase",
+                    tint = TextMuted,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+    } else {
+        null
+    }
     Column(modifier = modifier) {
         OutlinedTextField(
             value = value,
             onValueChange = onValueChange,
             modifier = Modifier.fillMaxWidth(),
             enabled = enabled,
+            isError = isError,
             singleLine = singleLine,
             minLines = minLines,
             shape = RoundedCornerShape(12.dp),
             label = { Text(label, fontSize = 13.sp) },
             placeholder = placeholder?.let { { Text(it, color = TextMuted, fontSize = 14.sp) } },
             keyboardOptions = effectiveKeyboardOptions,
-            visualTransformation = if (isPassword) {
+            visualTransformation = if (isPassword && !revealed) {
                 androidx.compose.ui.text.input.PasswordVisualTransformation()
             } else {
                 androidx.compose.ui.text.input.VisualTransformation.None
             },
             textStyle = LocalTextStyle.current.merge(TextStyle(fontSize = 15.sp)),
-            trailingIcon = trailing,
+            trailingIcon = effectiveTrailing,
             colors = OutlinedTextFieldDefaults.colors(
                 focusedBorderColor = Accent,
                 unfocusedBorderColor = Outline,
                 focusedLabelColor = Accent,
                 unfocusedLabelColor = TextMuted,
+                errorBorderColor = Danger,
+                errorLabelColor = Danger,
                 cursorColor = Accent,
                 focusedTextColor = TextPrimary,
                 unfocusedTextColor = TextPrimary,
@@ -247,7 +274,7 @@ fun DeadboltTextField(
         if (supporting != null) {
             Text(
                 supporting,
-                color = TextMuted,
+                color = if (isError) Danger else TextMuted,
                 fontSize = 12.sp,
                 modifier = Modifier.padding(start = 4.dp, top = 4.dp),
             )
