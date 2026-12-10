@@ -295,3 +295,147 @@ async fn cancelling_a_join_before_the_passphrase_saves_nothing() {
     let status = ok(&b.device, json!({"type": "status"})).await;
     assert!(status.get("joined").is_none());
 }
+
+fn request(value: Value) -> Request {
+    serde_json::from_value(value).unwrap()
+}
+
+#[tokio::test]
+async fn passkeys_register_and_sign_with_the_passphrase_as_verification() {
+    let f = device(Files::memory());
+    create(&f.device).await;
+    let origin = "https://example.com";
+    // 16 bytes of base64url.
+    let challenge = "AAECAwQFBgcICQoLDA0ODw";
+    let Body::Passkeys(listed) = f
+        .device
+        .browser(request(json!({"type": "passkey-list", "origin": origin})))
+        .await
+    else {
+        panic!("listed");
+    };
+    assert!(listed.passkeys.is_empty());
+    assert!(listed.can_verify_passphrase && !listed.can_verify);
+    let create = |verify: &str, passphrase: Option<&str>| {
+        let mut body = json!({
+            "type": "passkey-create", "origin": origin, "challenge": challenge,
+            "user": {"id": "dXNlcg", "name": "ada"}, "userVerification": verify,
+        });
+        if let Some(p) = passphrase {
+            body["passphrase"] = json!(p);
+        }
+        request(body)
+    };
+    let Body::Error { code, .. } = f.device.browser(create("required", None)).await else {
+        panic!("a site that requires verification gets the passphrase asked");
+    };
+    assert_eq!(code, deadbolt_proto::browser::ErrorCode::Forbidden);
+    let Body::Error { code, .. } = f
+        .device
+        .browser(create("required", Some("not it at all")))
+        .await
+    else {
+        panic!("a wrong passphrase verifies nothing");
+    };
+    assert_eq!(code, deadbolt_proto::browser::ErrorCode::WrongPassphrase);
+    let Body::PasskeyCreated(made) = f
+        .device
+        .browser(create("required", Some("correct horse battery")))
+        .await
+    else {
+        panic!("registered");
+    };
+    assert!(made.verified);
+    let Body::PasskeyAssertion(signed) = f
+        .device
+        .browser(request(json!({
+            "type": "passkey-get", "origin": origin, "ref": made.passkey,
+            "challenge": challenge, "userVerification": "preferred",
+        })))
+        .await
+    else {
+        panic!("signed");
+    };
+    assert_eq!(signed.credential_id, made.credential_id);
+    assert!(!signed.verified, "no passphrase: not verified");
+    let Body::Error { code, .. } = f
+        .device
+        .browser(request(json!({
+            "type": "passkey-get", "origin": "https://evil.test", "ref": made.passkey,
+            "challenge": challenge, "userVerification": "preferred",
+        })))
+        .await
+    else {
+        panic!("another site gets no signature");
+    };
+    assert_eq!(code, deadbolt_proto::browser::ErrorCode::DomainMismatch);
+}
+
+#[tokio::test]
+async fn generated_passwords_are_saved_by_their_id() {
+    let f = device(Files::memory());
+    create(&f.device).await;
+    let origin = "https://example.com";
+    let Body::Generate {
+        password,
+        generated,
+    } = f
+        .device
+        .browser(request(json!({"type": "generate", "origin": origin})))
+        .await
+    else {
+        panic!("generated");
+    };
+    // It went into the page: kept until it's saved.
+    let kept = f
+        .device
+        .browser(request(
+            json!({"type": "generate-keep", "origin": origin, "generated": generated}),
+        ))
+        .await;
+    assert!(matches!(kept, Body::GenerateKeep));
+    let Body::Save { login, created } = f
+        .device
+        .browser(request(json!({
+            "type": "save", "origin": origin,
+            "entry": {"title": "Example", "url": "https://example.com/signup", "username": "ada", "generated": generated},
+        })))
+        .await
+    else {
+        panic!("saved");
+    };
+    assert!(created);
+    let Body::Fill { values } = f
+        .device
+        .browser(request(
+            json!({"type": "fill", "origin": origin, "ref": login, "want": ["password"]}),
+        ))
+        .await
+    else {
+        panic!("filled");
+    };
+    assert_eq!(values.password.unwrap().expose(), password.expose());
+}
+
+#[tokio::test]
+async fn erasing_needs_the_passphrase_and_leaves_nothing() {
+    let files = Files::memory();
+    let f = device(files.clone());
+    create(&f.device).await;
+    assert!(
+        page(
+            &f.device,
+            json!({"type": "forget", "passphrase": "wrong one!"})
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(f.device.status(), HostStatus::Ready);
+    ok(
+        &f.device,
+        json!({"type": "forget", "passphrase": "correct horse battery"}),
+    )
+    .await;
+    assert!(files.paths().is_empty());
+    assert_eq!(f.device.status(), HostStatus::NotSetUp);
+}
