@@ -147,9 +147,6 @@ fun VaultScreen(
     var editorOpen by remember { mutableStateOf(false) }
     var editorTarget by remember { mutableStateOf<MobileItemDetail?>(null) }
     var deleteTarget by remember { mutableStateOf<MobileItemDetail?>(null) }
-    var vaultMenuOpen by remember { mutableStateOf(false) }
-    var newVaultOpen by remember { mutableStateOf(false) }
-    var newVaultName by remember { mutableStateOf("") }
 
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
@@ -158,80 +155,11 @@ fun VaultScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box {
-                        Surface(
-                            onClick = { vaultMenuOpen = true },
-                            shape = RoundedCornerShape(10.dp),
-                            color = SurfaceRaised,
-                            border = BorderStroke(1.dp, Outline),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Icon(Icons.Rounded.Key, null, tint = Accent, modifier = Modifier.size(14.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    state.selectedVault?.name ?: "No vault",
-                                    color = TextPrimary,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Medium,
-                                )
-                                Icon(Icons.Rounded.ExpandMore, null, tint = TextMuted, modifier = Modifier.size(16.dp))
-                            }
-                        }
-                        DropdownMenu(expanded = vaultMenuOpen, onDismissRequest = { vaultMenuOpen = false }) {
-                            state.vaults.forEach { vault ->
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            vault.name,
-                                            color = if (vault.id == state.selectedVaultId) Accent else TextPrimary,
-                                        )
-                                    },
-                                    onClick = {
-                                        controller.selectVault(vault.id)
-                                        vaultMenuOpen = false
-                                    },
-                                )
-                            }
-                            DropdownMenuItem(
-                                text = { Text("New vault…", color = TextMuted) },
-                                onClick = {
-                                    vaultMenuOpen = false
-                                    newVaultOpen = true
-                                },
-                            )
-                        }
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        StatusPill(state)
-                        IconButton(onClick = { controller.syncPeers() }, enabled = !state.syncing) {
-                            if (state.syncing) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(16.dp),
-                                    strokeWidth = 2.dp,
-                                    color = Accent,
-                                )
-                            } else {
-                                Icon(Icons.Rounded.Sync, contentDescription = "Sync now", tint = TextMuted, modifier = Modifier.size(18.dp))
-                            }
-                        }
-                    }
-                }
-            }
-
-            item {
                 OutlinedTextField(
                     value = state.query,
                     onValueChange = { controller.setQuery(it) },
                     modifier = Modifier.fillMaxWidth(),
-                    placeholder = { Text("Search vault", color = TextMuted, fontSize = 14.sp) },
+                    placeholder = { Text("Search", color = TextMuted, fontSize = 14.sp) },
                     leadingIcon = { Icon(Icons.Rounded.Search, null, tint = TextMuted, modifier = Modifier.size(18.dp)) },
                     trailingIcon = {
                         if (state.query.isNotEmpty()) {
@@ -243,7 +171,7 @@ fun VaultScreen(
                     singleLine = true,
                     shape = RoundedCornerShape(12.dp),
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = Accent.copy(alpha = 0.5f),
+                        focusedBorderColor = Outline,
                         unfocusedBorderColor = Outline,
                         focusedContainerColor = SurfaceDark,
                         unfocusedContainerColor = SurfaceDark,
@@ -254,30 +182,12 @@ fun VaultScreen(
                 )
             }
 
-            if (state.vaults.isEmpty()) {
-                item {
-                    Panel {
-                        Text("No vault on this device", color = TextPrimary, fontWeight = FontWeight.SemiBold)
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            "Create one here, or pair this device from Network with a five-word code.",
-                            color = TextMuted,
-                            fontSize = 13.sp,
-                        )
-                        Spacer(Modifier.height(12.dp))
-                        SecondaryButton(text = "Create a vault", onClick = { newVaultOpen = true })
-                    }
-                }
-            } else if (state.items.isEmpty()) {
+            if (state.items.isEmpty()) {
                 item {
                     EmptyState(
                         icon = Icons.Rounded.Key,
-                        title = if (state.query.isBlank()) "Nothing stored yet" else "No matches",
-                        body = if (state.query.isBlank()) {
-                            "Add your first login, api key, note, card or SSH key."
-                        } else {
-                            "Try a different search term."
-                        },
+                        title = if (state.query.isBlank()) "No items" else "No matches",
+                        body = "",
                     )
                 }
             } else {
@@ -343,11 +253,7 @@ fun VaultScreen(
             containerColor = SurfaceDark,
             title = { Text("Delete item?", color = TextPrimary) },
             text = {
-                Text(
-                    "“" + target.label + "” will be moved to trash and removed at the next sync.",
-                    color = TextMuted,
-                    fontSize = 13.sp,
-                )
+                Text(target.label, color = TextMuted, fontSize = 13.sp)
             },
             confirmButton = {
                 TextButton(onClick = {
@@ -359,45 +265,6 @@ fun VaultScreen(
                 TextButton(onClick = { deleteTarget = null }) { Text("Cancel", color = TextMuted) }
             },
         )
-    }
-
-    if (newVaultOpen) {
-        AlertDialog(
-            onDismissRequest = { newVaultOpen = false },
-            containerColor = SurfaceDark,
-            title = { Text("New vault", color = TextPrimary) },
-            text = {
-                DeadboltTextField(
-                    value = newVaultName,
-                    onValueChange = { newVaultName = it },
-                    label = "Vault name",
-                    placeholder = "Personal",
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    controller.createAdditionalVault(newVaultName.ifBlank { "Personal" })
-                    newVaultOpen = false
-                    newVaultName = ""
-                }) { Text("Create", color = Accent) }
-            },
-            dismissButton = {
-                TextButton(onClick = { newVaultOpen = false }) { Text("Cancel", color = TextMuted) }
-            },
-        )
-    }
-}
-
-@Composable
-private fun StatusPill(state: VaultUiState) {
-    if (state.networkOnline) {
-        Pill(
-            text = "iroh online · " + (state.network?.connectedPeers ?: 0u) + " peers",
-            color = Accent,
-            icon = Icons.Rounded.Wifi,
-        )
-    } else {
-        Pill(text = "iroh offline", color = TextMuted, icon = Icons.Rounded.WifiOff)
     }
 }
 

@@ -83,9 +83,8 @@ fun ApprovalsScreen(
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
             EmptyState(
                 icon = Icons.Rounded.Shield,
-                title = "No pending requests",
-                body = "Cross-device approvals from deadbolt ask arrive here over iroh while this device is reachable.",
-                tint = Accent,
+                title = "No requests",
+                body = "",
             )
         }
         return
@@ -103,7 +102,7 @@ fun ApprovalsScreen(
                         Icon(Icons.Rounded.Warning, null, tint = Warn, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            "No biometrics on this device. Approvals require biometric verification; you can still deny.",
+                            "No biometrics: Deny only.",
                             color = Warn,
                             fontSize = 12.sp,
                         )
@@ -259,17 +258,9 @@ private fun ApprovalCard(
                 },
             )
         }
-        if (canVerify && !expired) {
-            Spacer(Modifier.height(8.dp))
-            Text(
-                "Allowing asks for a biometric check first; deadbolt marks the response uvVerified.",
-                color = TextMuted,
-                fontSize = 11.sp,
-            )
-        }
         if (selectedStored == null && approval.isFuzzy) {
             Spacer(Modifier.height(6.dp))
-            Text("Select a credential to enable Allow.", color = Warn, fontSize = 11.sp)
+            Text("Choose one to allow.", color = TextMuted, fontSize = 11.sp)
         }
     }
 }
