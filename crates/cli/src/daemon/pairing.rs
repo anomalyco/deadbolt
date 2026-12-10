@@ -469,7 +469,7 @@ pub async fn join(
     };
     // The vault's id, not its name: a name someone chose is theirs.
     info!(vault = %short_id(&vault.id), "joined vault");
-    daemon.sync_now.notify_one();
+    daemon.push_changes();
     Ok(Reply::Vault { vault })
 }
 
@@ -565,7 +565,7 @@ pub async fn pair(
         device = %short_id(&device.id),
         "paired"
     );
-    daemon.sync_now.notify_one();
+    daemon.push_changes();
     Ok(Reply::Device { vault, device })
 }
 

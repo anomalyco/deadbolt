@@ -237,6 +237,7 @@ impl BiometricFailure {
 struct DaemonMembership {
     sync: Arc<RwLock<HashSet<PeerId>>>,
     approve: Arc<RwLock<HashSet<PeerId>>>,
+    introductions: Arc<AtomicBool>,
 }
 
 impl Membership for DaemonMembership {
@@ -251,6 +252,9 @@ impl Membership for DaemonMembership {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .contains(id)
+    }
+    fn admits_introductions(&self) -> bool {
+        self.introductions.load(Ordering::SeqCst)
     }
 }
 
@@ -276,6 +280,12 @@ pub struct Daemon {
     members: Arc<RwLock<HashSet<PeerId>>>,
     /// Approval membership gate: strictly active co-members only.
     approve_members: Arc<RwLock<HashSet<PeerId>>>,
+    /// Whether the gate lets an unknown key introduce itself: while this
+    /// device is a member of some vault.
+    introductions: Arc<AtomicBool>,
+    /// What the sync scheduler should hear about next time it wakes
+    /// (`sync_now`).
+    pub(crate) sync_signals: Mutex<sync::Signals>,
     /// Cleared on unlock until membership was synced with reachable peers.
     pub(crate) ready: watch::Sender<bool>,
     pub(crate) sync_now: Notify,
@@ -357,6 +367,8 @@ impl Daemon {
             screen_locked: AtomicBool::new(false),
             members: Arc::default(),
             approve_members: Arc::default(),
+            introductions: Arc::default(),
+            sync_signals: Mutex::default(),
             ready: watch::channel(false).0,
             sync_now: Notify::new(),
             transition: tokio::sync::Mutex::new(()),
@@ -555,6 +567,9 @@ impl Daemon {
                 // next periodic check.
                 self.advance_idle(slept, epoch);
                 self.check_idle().await;
+                // The network likely changed: peers backing off are worth a
+                // try now.
+                self.signal_sync(|s| s.network = true);
             }
         }
     }
@@ -1376,6 +1391,7 @@ impl Daemon {
         let gate: Arc<dyn Membership> = Arc::new(DaemonMembership {
             sync: self.members.clone(),
             approve: self.approve_members.clone(),
+            introductions: self.introductions.clone(),
         });
         self.ready.send_replace(false);
         let node = Node::spawn(config, gate, sync::Handler(self.clone())).await?;
@@ -1457,6 +1473,8 @@ impl Daemon {
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .clear();
+        self.introductions.store(false, Ordering::SeqCst);
+        *lock(&self.sync_signals) = sync::Signals::default();
         *lock(&self.idle) = Idle::default();
         if let Some(mut session) = session {
             self.watchers.locked();

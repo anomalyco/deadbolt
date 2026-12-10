@@ -247,7 +247,7 @@ impl Daemon {
                     })?;
                     Ok(s.vault_info(&id))
                 })?;
-                self.sync_now.notify_one();
+                self.push_changes();
                 Ok(Reply::Vault { vault })
             }
             Command::VaultDefault { vault } => {
@@ -289,7 +289,7 @@ impl Daemon {
                     self.refresh(s);
                     Ok((s.vault_info(&id), info))
                 })?;
-                self.sync_now.notify_one();
+                self.push_changes();
                 Ok(Reply::Device { vault, device })
             }
             command @ (Command::DeviceRemoveStolen { .. }
@@ -477,7 +477,7 @@ impl Daemon {
                     Ok((report, created))
                 })?;
                 if apply {
-                    self.sync_now.notify_one();
+                    self.push_changes();
                 }
                 Ok(Reply::Import { report, created })
             }
@@ -578,7 +578,7 @@ impl Daemon {
                     s.generated.saved(&password);
                     Ok(saved)
                 })?;
-                self.sync_now.notify_one();
+                self.push_changes();
                 Ok(Reply::SiteSaved { login, created })
             }
             Command::SiteLink {
@@ -604,7 +604,7 @@ impl Daemon {
                     )
                 })?;
                 if created {
-                    self.sync_now.notify_one();
+                    self.push_changes();
                 }
                 Ok(Reply::SiteSaved { login, created })
             }
@@ -616,7 +616,7 @@ impl Daemon {
                 let changed =
                     self.with(|s| autofill::save_recipe(s, &origin, &login, recipe.as_deref()))?;
                 if changed {
-                    self.sync_now.notify_one();
+                    self.push_changes();
                 }
                 Ok(Reply::Done)
             }
@@ -713,7 +713,7 @@ impl Daemon {
         f: impl FnOnce(&mut Session) -> Result<crate::protocol::ItemInfo>,
     ) -> Result<Reply> {
         let item = self.with(f)?;
-        self.sync_now.notify_one();
+        self.push_changes();
         Ok(Reply::Item { item })
     }
 
