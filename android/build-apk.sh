@@ -36,15 +36,23 @@ export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$TOOLCHAIN/aarch64-linux-andro
 # rejected there. JNA's libjnidispatch.so already ships 16 KB (0x4000) aligned.
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="${CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS:+$CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS }-C link-arg=-Wl,-z,max-page-size=16384"
 
-# 1. Native core (cdylib + rlib + staticlib) for arm64 Android.
+# 1. Native cores (mobile + zero-KDF AutoFill viewer) for arm64 Android. Each
+#    library gets its own cargo invocation, as ios/scripts/build.sh does, so
+#    Cargo never unifies deadbolt-viewer's `ffi` feature into
+#    libdeadbolt_mobile.so: no uniffi_deadbolt_viewer_* symbol may reach the app.
 if [[ -z "${SKIP_RUST:-}" ]]; then
   echo "==> building deadbolt-mobile for $TARGET"
   cargo build --release --locked -p deadbolt-mobile --target "$TARGET"
+  echo "==> building deadbolt-viewer for $TARGET"
+  cargo build --release --locked -p deadbolt-viewer --target "$TARGET"
 fi
 
-SO="target/$TARGET/release/libdeadbolt_mobile.so"
-RLIB="target/$TARGET/release/libdeadbolt_mobile.rlib"
-[[ -f "$SO" && -f "$RLIB" ]] || { echo "missing $SO or $RLIB" >&2; exit 1; }
+MOBILE_SO="target/$TARGET/release/libdeadbolt_mobile.so"
+MOBILE_RLIB="target/$TARGET/release/libdeadbolt_mobile.rlib"
+VIEWER_SO="target/$TARGET/release/libdeadbolt_viewer.so"
+VIEWER_RLIB="target/$TARGET/release/libdeadbolt_viewer.rlib"
+[[ -f "$MOBILE_SO" && -f "$MOBILE_RLIB" ]] || { echo "missing $MOBILE_SO or $MOBILE_RLIB" >&2; exit 1; }
+[[ -f "$VIEWER_SO" && -f "$VIEWER_RLIB" ]] || { echo "missing $VIEWER_SO or $VIEWER_RLIB" >&2; exit 1; }
 
 # 2. UniFFI Kotlin bindings. The release cdylib is stripped (profile strip = true),
 #    so read the metadata from the unstripped rlib instead.
@@ -53,45 +61,51 @@ CARGO_TARGET_DIR=target/uniffi-bindgen cargo build \
   --manifest-path crates/ffi/bindgen/Cargo.toml --locked -q
 BINDGEN=target/uniffi-bindgen/debug/uniffi-bindgen
 rm -rf "$ANDROID_DIR/app/src/main/java/uniffi"
-"$BINDGEN" generate --library "$RLIB" --language kotlin \
+"$BINDGEN" generate --library "$MOBILE_RLIB" --language kotlin \
+  --out-dir "$ANDROID_DIR/app/src/main/java" --no-format
+"$BINDGEN" generate --library "$VIEWER_RLIB" --language kotlin \
   --out-dir "$ANDROID_DIR/app/src/main/java" --no-format
 
 # UniFFI 0.32.2 Kotlin codegen emits an error variant field named `message`
 # plus an override of Throwable.message, which Kotlin 2.0 rejects as a
 # conflicting declaration. Rename the variant field to `detail` and point the
 # override + converter at it. (Rust wire format is unchanged: positional.)
-python3 - "$ANDROID_DIR/app/src/main/java/uniffi/deadbolt_mobile/deadbolt_mobile.kt" <<'PY'
+python3 - \
+  "$ANDROID_DIR/app/src/main/java/uniffi/deadbolt_mobile/deadbolt_mobile.kt":MobileException \
+  "$ANDROID_DIR/app/src/main/java/uniffi/deadbolt_viewer/deadbolt_viewer.kt":ViewerException <<'PY'
 import sys
 
-path = sys.argv[1]
-text = open(path).read()
-before = text
-text = text.replace(
-    '        val `message`: kotlin.String\n'
-    '        ) : MobileException() {\n'
-    '        override val message\n'
-    '            get() = "message=${ `message` }"',
-    '        val `detail`: kotlin.String\n'
-    '        ) : MobileException() {\n'
-    '        override val message\n'
-    '            get() = `detail`',
-)
-text = text.replace(
-    'FfiConverterString.allocationSize(value.`message`)',
-    'FfiConverterString.allocationSize(value.`detail`)',
-)
-text = text.replace(
-    'FfiConverterString.write(value.`message`, buf)',
-    'FfiConverterString.write(value.`detail`, buf)',
-)
-if text == before:
-    sys.exit('uniffi Kotlin patch: MobileException message field not found')
-open(path, 'w').write(text)
+for spec in sys.argv[1:]:
+    path, exc = spec.rsplit(':', 1)
+    text = open(path).read()
+    before = text
+    text = text.replace(
+        '        val `message`: kotlin.String\n'
+        f'        ) : {exc}() {{\n'
+        '        override val message\n'
+        '            get() = "message=${ `message` }"',
+        '        val `detail`: kotlin.String\n'
+        f'        ) : {exc}() {{\n'
+        '        override val message\n'
+        '            get() = `detail`',
+    )
+    text = text.replace(
+        'FfiConverterString.allocationSize(value.`message`)',
+        'FfiConverterString.allocationSize(value.`detail`)',
+    )
+    text = text.replace(
+        'FfiConverterString.write(value.`message`, buf)',
+        'FfiConverterString.write(value.`detail`, buf)',
+    )
+    if text == before:
+        sys.exit(f'uniffi Kotlin patch: {exc} message field not found in {path}')
+    open(path, 'w').write(text)
 PY
 
-# 3. Stage the arm64 native library.
+# 3. Stage the arm64 native libraries.
 mkdir -p "$ANDROID_DIR/app/src/main/jniLibs/arm64-v8a"
-cp "$SO" "$ANDROID_DIR/app/src/main/jniLibs/arm64-v8a/libdeadbolt_mobile.so"
+cp "$MOBILE_SO" "$ANDROID_DIR/app/src/main/jniLibs/arm64-v8a/libdeadbolt_mobile.so"
+cp "$VIEWER_SO" "$ANDROID_DIR/app/src/main/jniLibs/arm64-v8a/libdeadbolt_viewer.so"
 
 if [[ -n "${DEBUG:-}" ]]; then
   echo "==> assembling debug APK and running unit tests"
