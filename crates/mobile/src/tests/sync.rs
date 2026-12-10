@@ -19,6 +19,91 @@ use crate::remote::load_anchor;
 use crate::session::VIEWER_BUNDLE_TTL_SECS;
 
 #[test]
+fn imported_passkeys_validate_before_writing_and_sign_from_the_viewer() {
+    use deadbolt_core::webauthn;
+
+    let dir = tempfile::tempdir().unwrap();
+    let session = test_session(dir.path(), "iPhone");
+    session.create_vault("personal".into()).unwrap();
+    let key = webauthn::generate().unwrap();
+    let import = |rp: &str, handle: &[u8], credential: &[u8], der: &[u8]| {
+        session.import_passkey(
+            None,
+            rp.into(),
+            "  alice  ".into(),
+            handle.to_vec(),
+            credential.to_vec(),
+            der.to_vec(),
+            Some(" Alice ".into()),
+            Some(" Account ".into()),
+        )
+    };
+    let handle = b"user-handle";
+    let credential = key.credential_id.as_slice();
+    let der = key.private_key.as_slice();
+    for (rp, handle, credential, der) in [
+        ("https://example.com", handle.as_slice(), credential, der),
+        ("example.com", &[], credential, der),
+        ("example.com", &[1; 65], credential, der),
+        ("example.com", handle, &[], der),
+        ("example.com", handle, &[0; 1024], der),
+        ("example.com", handle, credential, &[0x30, 0x00]),
+    ] {
+        assert!(matches!(
+            import(rp, handle, credential, der),
+            Err(MobileError::InvalidInput { .. })
+        ));
+    }
+    let id = import("EXAMPLE.COM", handle, credential, der).unwrap();
+    assert!(matches!(
+        import("example.com", handle, credential, der),
+        Err(MobileError::InvalidInput { .. })
+    ));
+    let item = session.get_item(None, id.clone(), false).unwrap();
+    assert_eq!(item.name.as_deref(), Some("Account"));
+    for (name, value) in [
+        ("rp-id", "example.com"),
+        ("username", "alice"),
+        ("display-name", "Alice"),
+        ("unconfirmed", "1"),
+    ] {
+        assert!(
+            item.fields
+                .iter()
+                .any(|f| f.name == name && f.value == value)
+        );
+    }
+    assert!(
+        item.fields
+            .iter()
+            .any(|f| f.name == "created" && f.kind == "date")
+    );
+    assert!(item.fields.iter().all(|f| f.name != "private-key"));
+    let pack = session.repack_for_autofill(None, NOW).unwrap();
+    assert_eq!(pack.item_count, 1);
+    let bundle = ViewerKeyBundle::decode(&pack.bundle).unwrap();
+    let viewer = PackViewer::open_dir(Path::new(&pack.vault_dir), &bundle, NOW).unwrap();
+    let challenge = [0x42; 32];
+    let signed = viewer
+        .sign_passkey(&id, "example.com", &challenge, true)
+        .unwrap();
+    assert_eq!(signed.credential_id, credential);
+    assert_eq!(signed.user_handle, handle);
+    verifying_key_from_pkcs8(der)
+        .verify(
+            &[signed.authenticator_data.as_slice(), &challenge].concat(),
+            &Signature::from_der(&signed.signature).unwrap(),
+        )
+        .unwrap();
+
+    session.delete_item(None, id).unwrap();
+    assert!(matches!(
+        import("example.com", handle, credential, der),
+        Err(MobileError::InvalidInput { .. })
+    ));
+}
+
+#[test]
 fn autofill_outbox_drains_into_dbf2_and_repacks_without_redundant_checkpoints() {
     let dir = tempfile::tempdir().unwrap();
     let session = test_session(dir.path(), "iPhone");

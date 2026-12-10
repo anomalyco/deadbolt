@@ -11,11 +11,9 @@ use deadbolt_pack::names::{OUTBOX_DIR, OUTBOX_SUFFIX};
 use deadbolt_pack::{Blocks, FsBlocks};
 use deadbolt_proto::daemon::LoginRef;
 use deadbolt_viewer::{OutboxMutation, ViewerError, open_entry, read_entry};
-use p256::ecdsa::SigningKey;
-use p256::pkcs8::DecodePrivateKey;
 use zeroize::Zeroizing;
 
-use super::SessionInner;
+use super::{MobileSession, SessionInner};
 use crate::types::{MobileError, Result};
 
 pub(crate) const MAX_APPLIED_LEDGER: usize = 4096;
@@ -358,28 +356,15 @@ fn apply_validated_mutation(
             private_key,
             title,
         } => {
-            let Ok(canonical_rp_id) = site::valid_rp_id(&rp_id) else {
-                return Ok(ApplyOutcome::SemanticInvalid);
-            };
             if credential_id.contains('=') || private_key.contains('=') {
                 return Ok(ApplyOutcome::SemanticInvalid);
             }
-            let Ok(cred_bytes) = webauthn::unb64(&credential_id) else {
+            let Ok(credential_id) = webauthn::unb64(&credential_id) else {
                 return Ok(ApplyOutcome::SemanticInvalid);
             };
-            if cred_bytes.is_empty() || cred_bytes.len() > MAX_CREDENTIAL_ID_BYTES {
-                return Ok(ApplyOutcome::SemanticInvalid);
-            }
-            if webauthn::user_handle(&user_handle).is_err() {
-                return Ok(ApplyOutcome::SemanticInvalid);
-            }
-            let Ok(pk_der) = webauthn::unb64(&private_key).map(Zeroizing::new) else {
+            let Ok(private_key_pkcs8) = webauthn::unb64(&private_key).map(Zeroizing::new) else {
                 return Ok(ApplyOutcome::SemanticInvalid);
             };
-            if SigningKey::from_pkcs8_der(&pk_der).is_err() {
-                return Ok(ApplyOutcome::SemanticInvalid);
-            }
-
             let target_id = match &item_id {
                 Some(raw) => {
                     let Some(parsed) = ItemId::from_hex(raw) else {
@@ -393,71 +378,16 @@ fn apply_validated_mutation(
                 None => derive_outbox_item_id("passkey", &vault, entry_id),
             };
 
-            let matches_cred = |it: &Item| {
-                it.kind == "passkey"
-                    && it.fields.get("rp-id").map(|f| f.value.as_str())
-                        == Some(canonical_rp_id.as_str())
-                    && it.fields.get("credential-id").map(|f| f.value.as_str())
-                        == Some(credential_id.as_str())
-            };
-
-            if let Some(existing) = s.engine.vault(&vault).item_without_files(&target_id) {
-                let same_live = !existing.deleted && matches_cred(&existing);
-                return Ok(if same_live {
-                    ApplyOutcome::Applied
-                } else {
-                    ApplyOutcome::SemanticInvalid
-                });
+            PasskeySave {
+                rp_id,
+                user_name,
+                display_name,
+                user_handle,
+                credential_id,
+                private_key_pkcs8,
+                title,
             }
-
-            // R2 Finding #4a: Refuse duplicate (rp-id, credential-id) across BOTH
-            // live items AND deleted/tombstoned items so a second `.wrap` cannot
-            // resurrect a deleted credential under a different item ID.
-            let v = s.engine.vault(&vault);
-            let dup_cred = v.iter_items_without_files().any(|it| matches_cred(&it))
-                || v.deleted_without_files()
-                    .into_iter()
-                    .any(|d| matches_cred(&d.item));
-            if dup_cred {
-                return Ok(ApplyOutcome::SemanticInvalid);
-            }
-
-            let mut fields = vec![
-                ("rp-id".into(), Field::new(FieldType::Text, canonical_rp_id)),
-                (
-                    "credential-id".into(),
-                    Field::new(FieldType::Text, credential_id),
-                ),
-                (
-                    "user-handle".into(),
-                    Field::new(FieldType::Text, user_handle),
-                ),
-                (
-                    "private-key".into(),
-                    Field::new(FieldType::Secret, private_key.to_string()),
-                ),
-                (
-                    "created".into(),
-                    Field::new(FieldType::Date, today.to_owned()),
-                ),
-                ("unconfirmed".into(), Field::new(FieldType::Text, "1")),
-            ];
-            let clean_user = passkeys::user_text(&user_name);
-            if !clean_user.is_empty() {
-                fields.push(("username".into(), Field::new(FieldType::Text, clean_user)));
-            }
-            if let Some(dn) = display_name
-                .map(|d| passkeys::user_text(&d))
-                .filter(|d| !d.is_empty())
-            {
-                fields.push(("display-name".into(), Field::new(FieldType::Text, dn)));
-            }
-            let clean_title = clean_outbox_title(title);
-            if !valid_core_create("passkey", clean_title.as_deref(), &fields) {
-                return Ok(ApplyOutcome::SemanticInvalid);
-            }
-            let op = DataOp::create("passkey", clean_title, fields);
-            commit_engine_op(&mut s.engine, vault, target_id, op)
+            .save(s, vault, target_id, today)
         }
         OutboxMutation::TouchUsed { item_id, used_unix } => {
             let Some(parsed) = ItemId::from_hex(&item_id) else {
@@ -501,6 +431,154 @@ fn apply_validated_mutation(
                     message: format!("persisting autofill timestamp failed: {e:#}"),
                 })?;
             Ok(ApplyOutcome::Applied)
+        }
+    }
+}
+
+struct PasskeySave {
+    rp_id: String,
+    user_name: String,
+    display_name: Option<String>,
+    user_handle: String,
+    credential_id: Vec<u8>,
+    private_key_pkcs8: Zeroizing<Vec<u8>>,
+    title: Option<String>,
+}
+
+impl PasskeySave {
+    fn save(
+        self,
+        s: &mut SessionInner,
+        vault: VaultId,
+        target_id: ItemId,
+        today: &str,
+    ) -> Result<ApplyOutcome> {
+        let Ok(canonical_rp_id) = site::valid_rp_id(&self.rp_id) else {
+            return Ok(ApplyOutcome::SemanticInvalid);
+        };
+        if self.credential_id.is_empty()
+            || self.credential_id.len() > MAX_CREDENTIAL_ID_BYTES
+            || webauthn::user_handle(&self.user_handle).is_err()
+            || webauthn::attest(
+                &canonical_rp_id,
+                &self.credential_id,
+                &self.private_key_pkcs8,
+                false,
+            )
+            .is_err()
+        {
+            return Ok(ApplyOutcome::SemanticInvalid);
+        }
+        let credential_id = webauthn::b64(&self.credential_id);
+        let matches_cred = |it: &Item| {
+            it.kind == "passkey"
+                && it.fields.get("rp-id").map(|f| f.value.as_str())
+                    == Some(canonical_rp_id.as_str())
+                && it.fields.get("credential-id").map(|f| f.value.as_str())
+                    == Some(credential_id.as_str())
+        };
+
+        if let Some(existing) = s.engine.vault(&vault).item_without_files(&target_id) {
+            let same_live = !existing.deleted && matches_cred(&existing);
+            return Ok(if same_live {
+                ApplyOutcome::Applied
+            } else {
+                ApplyOutcome::SemanticInvalid
+            });
+        }
+
+        // R2 Finding #4a: Refuse duplicate (rp-id, credential-id) across BOTH
+        // live items AND deleted/tombstoned items so a second `.wrap` cannot
+        // resurrect a deleted credential under a different item ID.
+        let v = s.engine.vault(&vault);
+        let dup_cred = v.iter_items_without_files().any(|it| matches_cred(&it))
+            || v.deleted_without_files()
+                .into_iter()
+                .any(|d| matches_cred(&d.item));
+        if dup_cred {
+            return Ok(ApplyOutcome::SemanticInvalid);
+        }
+
+        let mut fields = vec![
+            ("rp-id".into(), Field::new(FieldType::Text, canonical_rp_id)),
+            (
+                "credential-id".into(),
+                Field::new(FieldType::Text, credential_id),
+            ),
+            (
+                "user-handle".into(),
+                Field::new(FieldType::Text, self.user_handle),
+            ),
+            (
+                "private-key".into(),
+                Field::new(FieldType::Secret, webauthn::b64(&self.private_key_pkcs8)),
+            ),
+            (
+                "created".into(),
+                Field::new(FieldType::Date, today.to_owned()),
+            ),
+            ("unconfirmed".into(), Field::new(FieldType::Text, "1")),
+        ];
+        let clean_user = passkeys::user_text(&self.user_name);
+        if !clean_user.is_empty() {
+            fields.push(("username".into(), Field::new(FieldType::Text, clean_user)));
+        }
+        if let Some(dn) = self
+            .display_name
+            .map(|d| passkeys::user_text(&d))
+            .filter(|d| !d.is_empty())
+        {
+            fields.push(("display-name".into(), Field::new(FieldType::Text, dn)));
+        }
+        let clean_title = clean_outbox_title(self.title);
+        if !valid_core_create("passkey", clean_title.as_deref(), &fields) {
+            return Ok(ApplyOutcome::SemanticInvalid);
+        }
+        let op = DataOp::create("passkey", clean_title, fields);
+        commit_engine_op(&mut s.engine, vault, target_id, op)
+    }
+}
+
+#[cfg_attr(feature = "ffi", uniffi::export)]
+impl MobileSession {
+    /// Imports raw WebAuthn identifiers and a DER PKCS#8 P-256 key. Returns the new item ID.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "typed WebAuthn fields at the UniFFI boundary"
+    )]
+    pub fn import_passkey(
+        &self,
+        vault: Option<String>,
+        rp_id: String,
+        user_name: String,
+        user_handle: Vec<u8>,
+        credential_id: Vec<u8>,
+        private_key_pkcs8: Vec<u8>,
+        display_name: Option<String>,
+        title: Option<String>,
+    ) -> Result<String> {
+        let private_key_pkcs8 = Zeroizing::new(private_key_pkcs8);
+        let mut s = self.lock_inner()?;
+        let vid = s
+            .engine
+            .resolve(vault.as_deref())
+            .map_err(MobileError::from_anyhow)?;
+        let target_id = ItemId::random();
+        let today = s.engine.today();
+        let passkey = PasskeySave {
+            rp_id,
+            user_name,
+            display_name,
+            user_handle: webauthn::b64(&user_handle),
+            credential_id,
+            private_key_pkcs8,
+            title,
+        };
+        match passkey.save(&mut s, vid, target_id, &today)? {
+            ApplyOutcome::Applied => Ok(target_id.to_string()),
+            ApplyOutcome::SemanticInvalid => Err(MobileError::InvalidInput {
+                message: "invalid or duplicate passkey".into(),
+            }),
         }
     }
 }
