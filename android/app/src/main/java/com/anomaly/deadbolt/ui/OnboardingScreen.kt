@@ -142,7 +142,7 @@ private fun CreateVaultForm(
     activity: FragmentActivity,
 ) {
     var deviceName by rememberSaveable { mutableStateOf(Build.MODEL ?: "Android device") }
-    var vaultName by rememberSaveable { mutableStateOf("Personal") }
+    var vaultName by rememberSaveable { mutableStateOf("personal") }
     var passphrase by remember { mutableStateOf("") }
     var check by remember { mutableStateOf<MobilePassphraseCheck?>(null) }
     var checkedFor by remember { mutableStateOf("") }

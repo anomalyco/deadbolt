@@ -171,7 +171,7 @@ class VaultController(private val app: Application) {
             _state.update { it.copy(deviceInitialized = true) }
         }
         val s = session ?: return@launchAction
-        val vaultNameTrimmed = vaultName.trim().ifBlank { "Personal" }
+        val vaultNameTrimmed = vaultName.trim().ifBlank { "personal" }
         val created = withContext(Dispatchers.IO) { s.createVault(vaultNameTrimmed) }
         _recoveryKit.value = created.recoveryKit
         finishUnlock(s)
@@ -180,7 +180,7 @@ class VaultController(private val app: Application) {
     /** Creates another vault while already unlocked (empty-state action). */
     fun createAdditionalVault(vaultName: String) = launchAction {
         val s = session ?: return@launchAction
-        val created = withContext(Dispatchers.IO) { s.createVault(vaultName.trim().ifBlank { "Personal" }) }
+        val created = withContext(Dispatchers.IO) { s.createVault(vaultName.trim().ifBlank { "personal" }) }
         _recoveryKit.value = created.recoveryKit
         refreshVaults(s, select = created.vault.id)
         refreshItemsInternal()
