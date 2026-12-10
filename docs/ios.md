@@ -515,10 +515,10 @@ xcrun simctl launch <sim> anomaly.deadbolt.ios -demo unlocked -demoTab devices
 
 ## Building and testing
 
-Needs an Apple silicon Mac with Xcode 26.2 or later, Rust with the
-`aarch64-apple-ios-sim` (and `aarch64-apple-ios`) targets, Bun (for the
-Safari extension) and XcodeGen (`brew install xcodegen`). The Rust
-XCFrameworks carry arm64 slices only.
+Needs an Apple silicon Mac with Xcode 27 or later (the controls use iOS 27
+App Intents types), Rust with the `aarch64-apple-ios-sim` and
+`aarch64-apple-ios` targets, Bun (for the Safari extension) and XcodeGen
+(`brew install xcodegen`). The Rust XCFrameworks carry arm64 slices only.
 
 ```sh
 ios/scripts/build.sh                 # Rust libraries, bindings, Safari extension, Xcode project (Simulator)
@@ -545,6 +545,32 @@ ios/scripts/build.sh --skip-rust     # reuse ios/Generated; rebuild the Safari e
   way the shipping binaries use them.
 - The relay: `cd push-relay && bun test`, and `bun run dev` for a local relay
   that logs instead of calling Apple (`APNS_MODE=log`).
+
+## TestFlight with Xcode Cloud
+
+1. Create or select the App Store Connect iOS app `anomaly.deadbolt.ios` on team
+   `5NZ4Q7NXJ4`. Configure its three extension IDs and the shared App Group
+   as listed below. Grant Xcode Cloud access to the Deadbolt repository.
+2. Generate the project locally with
+   `DEADBOLT_IOS_TEAM=5NZ4Q7NXJ4 ios/scripts/build.sh --device`. Open
+   `ios/Deadbolt.xcodeproj` to create the workflow; the project stays
+   gitignored. Select that project, the shared **Deadbolt** scheme, Xcode
+   **27.2** and its matching macOS.
+3. Add **Archive** for **iOS**, configuration **Release**, with distribution
+   preparation **TestFlight (Internal Testing Only)**. Add the **TestFlight
+   Internal Testing** post-action and select the internal group. Use a tag
+   start condition with prefix `ios-testflight-`; set the next cloud build
+   number above any already uploaded for this version.
+4. To cut a build, push a tag such as `ios-testflight-0.1.0-1` at the
+   intended commit. The tag triggers the build; `MARKETING_VERSION` in
+   `ios/project.yml` sets the version. For each fresh checkout,
+   `ios/ci_scripts/ci_post_clone.sh` installs missing tools, stamps
+   `CI_BUILD_NUMBER` into the app and extensions, and runs
+   `ios/scripts/build.sh --device` to generate the libraries, bindings,
+   Safari resources and project before the archive. No custom workflow
+   variables, signing secrets or APNs key are needed.
+5. After processing, answer export compliance in App Store Connect before
+   distributing to testers (see below).
 
 ## Shipping checklist
 
