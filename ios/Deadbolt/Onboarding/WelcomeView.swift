@@ -7,25 +7,22 @@ struct WelcomeView: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 20) {
-                Spacer()
-                DeadboltMark(size: 88)
-                VStack(spacing: 8) {
-                    Text("Deadbolt")
-                        .font(.largeTitle.weight(.bold))
-                    Text("Passwords, passkeys and codes that stay on your own devices.")
-                        .font(.title3)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
+            // Centered a little above the middle when it fits; at large
+            // text sizes it scrolls instead, under the pinned action.
+            ViewThatFits(in: .vertical) {
+                VStack(spacing: 20) {
+                    Spacer()
+                    intro
+                    Spacer()
+                    Spacer()
                 }
-                .accessibilityElement(children: .combine)
-                Spacer()
-                Spacer()
+                .frame(maxWidth: .infinity)
+                ScrollView {
+                    intro
+                        .padding(.vertical, 24)
+                        .frame(maxWidth: .infinity)
+                }
             }
-            .padding(.horizontal, 32)
-            .frame(maxWidth: 560)
-            .frame(maxWidth: .infinity)
             .stepActions {
                 if model.pairingLink != nil {
                     PendingPairingNote(message: "Pairing code received. Set up this \(ThisDevice.kind) first, then check it.")
@@ -34,6 +31,24 @@ struct WelcomeView: View {
                     .primaryAction()
             }
         }
+    }
+
+    private var intro: some View {
+        VStack(spacing: 20) {
+            DeadboltMark(size: 88)
+            VStack(spacing: 8) {
+                Text("Deadbolt")
+                    .font(.largeTitle.weight(.bold))
+                Text("Passwords, passkeys and codes that stay on your own devices.")
+                    .font(.title3)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .accessibilityElement(children: .combine)
+        }
+        .padding(.horizontal, 32)
+        .frame(maxWidth: 560)
     }
 }
 
