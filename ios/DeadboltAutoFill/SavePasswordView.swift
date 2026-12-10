@@ -268,8 +268,9 @@ final class SavePasswordModel {
         case locked, unlocking, saving, confirm, unavailable(String)
     }
 
-    let request: ASSavePasswordRequest
+    private var request: ASSavePasswordRequest?
     let target: SavePasswordTarget
+    let requiresConfirmation: Bool
     private let completeAction: @MainActor () -> Void
     private let cancelAction: @MainActor (ASExtensionError.Code) -> Void
 
@@ -297,14 +298,7 @@ final class SavePasswordModel {
         self.request = request
         let target = SavePasswordTarget(request: request)
         self.target = target
-        self.completeAction = complete
-        self.cancelAction = cancel
-        self.title = target.defaultTitle
-        self.username = request.credential.user
-    }
-
-    var requiresConfirmation: Bool {
-        switch request.event {
+        self.requiresConfirmation = switch request.event {
         case .generatedPasswordFilled, .userInitiated:
             false
         case .formDidDisappear:
@@ -312,11 +306,17 @@ final class SavePasswordModel {
         @unknown default:
             true
         }
+        self.completeAction = complete
+        self.cancelAction = cancel
+        self.title = target.defaultTitle
+        self.username = request.credential.user
     }
 
     func unlock() async {
         guard phase == .locked, !isCompleting else { return }
-        guard !request.credential.password.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        guard let request,
+              !request.credential.password.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else {
             finishCancelled(.failed)
             return
         }
@@ -379,6 +379,7 @@ final class SavePasswordModel {
                 phase = .locked
                 finishCancelled(.userCanceled)
             case .unavailable(let message):
+                clearSensitiveState()
                 phase = .unavailable(message)
             }
         }
@@ -386,9 +387,11 @@ final class SavePasswordModel {
 
     func save() {
         guard !isCompleting, phase != .saving else { return }
-        guard let vaultId = selectedVaultId ?? vaults.first?.id,
+        guard let request,
+              let vaultId = selectedVaultId ?? vaults.first?.id,
               let handle = handles[vaultId]
         else {
+            clearSensitiveState()
             phase = .unavailable("No vault available to save this password.")
             return
         }
@@ -411,6 +414,7 @@ final class SavePasswordModel {
             )
             finishSaved()
         } catch {
+            clearSensitiveState()
             phase = .unavailable(AutoFillModel.describe(error))
         }
     }
@@ -423,13 +427,22 @@ final class SavePasswordModel {
     private func finishSaved() {
         guard !isCompleting else { return }
         isCompleting = true
+        clearSensitiveState()
         completeAction()
     }
 
     private func finishCancelled(_ code: ASExtensionError.Code) {
         guard !isCompleting else { return }
         isCompleting = true
+        clearSensitiveState()
         cancelAction(code)
+    }
+
+    private func clearSensitiveState() {
+        request = nil
+        handles.removeAll()
+        siteLogins.removeAll()
+        priorTarget = nil
     }
 
     var existingMatch: ViewerHit? {

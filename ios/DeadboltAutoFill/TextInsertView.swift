@@ -69,8 +69,10 @@ final class TextInsertModel {
             phase = .locked
             finishCancelled(.userCanceled)
         } catch AutoFillVaultLoadError.unavailable(let message) {
+            clearSensitiveState()
             phase = .unavailable(message)
         } catch {
+            clearSensitiveState()
             phase = .unavailable(AutoFillModel.describe(error))
         }
     }
@@ -93,6 +95,7 @@ final class TextInsertModel {
             _ = try? handle.touchUsed(itemId: entry.hit.itemId, usedUnix: nowMs / 1000, nowMs: nowMs)
             finish(with: password)
         } catch {
+            clearSensitiveState()
             phase = .unavailable(AutoFillModel.describe(error))
             navigationPath.removeAll()
         }
@@ -109,6 +112,7 @@ final class TextInsertModel {
             }
             finish(with: totp.code)
         } catch {
+            clearSensitiveState()
             phase = .unavailable(AutoFillModel.describe(error))
             navigationPath.removeAll()
         }
@@ -121,13 +125,19 @@ final class TextInsertModel {
     private func finish(with text: String) {
         guard !isCompleting else { return }
         isCompleting = true
+        clearSensitiveState()
         complete(text)
     }
 
     private func finishCancelled(_ code: ASExtensionError.Code) {
         guard !isCompleting else { return }
         isCompleting = true
+        clearSensitiveState()
         cancelAction(code)
+    }
+
+    private func clearSensitiveState() {
+        handles.removeAll()
     }
 
     private func handle(for entry: AutoFillEntry) throws -> ViewerHandle {

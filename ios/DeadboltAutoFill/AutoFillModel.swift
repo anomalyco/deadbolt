@@ -153,6 +153,7 @@ final class AutoFillModel {
             phase = .locked
             finish(.cancel(.userCanceled))
         } catch {
+            clearSensitiveState()
             phase = .unavailable(Self.describe(error))
         }
     }
@@ -252,6 +253,7 @@ final class AutoFillModel {
                 try fillPassword(entry)
             }
         } catch {
+            clearSensitiveState()
             phase = .unavailable(Self.describe(error))
         }
     }
@@ -307,6 +309,7 @@ final class AutoFillModel {
                 credentialID: created.credentialId, attestationObject: created.attestationObject
             )))
         } catch {
+            clearSensitiveState()
             phase = .unavailable(Self.describe(error))
         }
     }
@@ -316,7 +319,12 @@ final class AutoFillModel {
     private func finish(_ result: AutoFillResult) {
         guard !isCompleting else { return }
         isCompleting = true
+        clearSensitiveState()
         complete(result)
+    }
+
+    private func clearSensitiveState() {
+        handles.removeAll()
     }
 
     static func describe(_ error: Error) -> String {
