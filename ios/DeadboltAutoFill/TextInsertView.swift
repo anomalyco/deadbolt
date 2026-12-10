@@ -1,0 +1,281 @@
+import AuthenticationServices
+import Foundation
+import Observation
+import SwiftUI
+
+/// Model for the iOS 18+ long-press AutoFill "Insert text" menu.
+/// Runs Face ID before opening any vault pack and reads secrets only when the
+/// user picks a field to insert.
+@MainActor
+@Observable
+final class TextInsertModel {
+    enum Phase: Equatable {
+        case locked, unlocking, ready, unavailable(String)
+    }
+
+    private let complete: @MainActor (String) -> Void
+    private let cancelAction: @MainActor (ASExtensionError.Code) -> Void
+
+    private(set) var phase = Phase.locked
+    private(set) var entries: [AutoFillEntry] = []
+    private(set) var vaults: [VaultManifest.Entry] = []
+    private var handles: [String: ViewerHandle] = [:]
+    var query = ""
+
+    init(
+        complete: @escaping @MainActor (String) -> Void,
+        cancel: @escaping @MainActor (ASExtensionError.Code) -> Void
+    ) {
+        self.complete = complete
+        self.cancelAction = cancel
+    }
+
+    var results: [AutoFillEntry] {
+        let terms = query.lowercased().split(whereSeparator: \.isWhitespace)
+        guard !terms.isEmpty else { return entries }
+        return entries.filter { entry in
+            let haystack = ([entry.hit.title, entry.hit.username ?? "", entry.hit.passkeyRpId ?? ""] + entry.hit.urls)
+                .joined(separator: " ")
+                .lowercased()
+            return terms.allSatisfy { haystack.contains($0) }
+        }
+    }
+
+    func vaultName(_ id: String) -> String {
+        vaults.first { $0.id == id }?.name ?? "Vault"
+    }
+
+    func unlock() async {
+        guard phase == .locked else { return }
+        phase = .unlocking
+        do {
+            let opened = try await AutoFillVaultLoader.unlock(reason: "Insert from Deadbolt")
+            vaults = opened.vaults
+            handles = opened.handles
+            var loaded: [AutoFillEntry] = []
+            for vault in vaults {
+                guard let handle = handles[vault.id] else { continue }
+                let hits = try handle.list()
+                for hit in hits where Self.hasInsertableValue(hit) {
+                    loaded.append(AutoFillEntry(vaultId: vault.id, hit: hit))
+                }
+            }
+            entries = loaded
+            phase = .ready
+        } catch AutoFillVaultLoadError.cancelled {
+            cancelAction(.userCanceled)
+        } catch AutoFillVaultLoadError.unavailable(let message) {
+            phase = .unavailable(message)
+        } catch {
+            phase = .unavailable(AutoFillModel.describe(error))
+        }
+    }
+
+    func insertUsername(of entry: AutoFillEntry) {
+        guard let username = entry.hit.username, !username.isEmpty else { return }
+        complete(username)
+    }
+
+    func insertPassword(of entry: AutoFillEntry) {
+        do {
+            let handle = try handle(for: entry)
+            guard let password = try handle.fillSecret(itemId: entry.hit.itemId).password(),
+                  !password.isEmpty
+            else {
+                throw ViewerError.InvalidInput(message: "This item has no password.")
+            }
+            let nowMs = AutoFillVaultLoader.nowMs
+            _ = try? handle.touchUsed(itemId: entry.hit.itemId, usedUnix: nowMs / 1000, nowMs: nowMs)
+            complete(password)
+        } catch {
+            phase = .unavailable(AutoFillModel.describe(error))
+        }
+    }
+
+    func insertOneTimeCode(of entry: AutoFillEntry) {
+        do {
+            let handle = try handle(for: entry)
+            guard let totp = try handle.totpCode(itemId: entry.hit.itemId, nowUnix: AutoFillVaultLoader.nowUnix),
+                  !totp.code.isEmpty
+            else {
+                throw ViewerError.InvalidInput(message: "This item has no one-time code.")
+            }
+            complete(totp.code)
+        } catch {
+            phase = .unavailable(AutoFillModel.describe(error))
+        }
+    }
+
+    func cancel() {
+        cancelAction(.userCanceled)
+    }
+
+    private func handle(for entry: AutoFillEntry) throws -> ViewerHandle {
+        guard let handle = handles[entry.vaultId] else { throw ViewerError.NotFound }
+        return handle
+    }
+
+    private static func hasInsertableValue(_ hit: ViewerHit) -> Bool {
+        let hasUsername = hit.username.map { !$0.isEmpty } ?? false
+        return hasUsername || hit.hasPassword || hit.hasTotp
+    }
+}
+
+/// Picker for the system AutoFill text-insertion flow: unlock with Face ID,
+/// pick an item, then pick which value to insert (username, password, or code).
+struct TextInsertView: View {
+    @Bindable var model: TextInsertModel
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                switch model.phase {
+                case .locked, .unlocking:
+                    locked
+                case .unavailable(let message):
+                    unavailable(message)
+                case .ready:
+                    list
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .navigationTitle("Insert text")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { model.cancel() }
+                }
+            }
+            .navigationDestination(for: AutoFillEntry.self) { entry in
+                TextInsertFieldsView(model: model, entry: entry)
+            }
+        }
+        .task { await model.unlock() }
+    }
+
+    private var locked: some View {
+        VStack(spacing: 20) {
+            DeadboltMark(size: 56)
+            Text("Unlock to insert").font(.headline)
+            Button {
+                Task { await model.unlock() }
+            } label: {
+                Label("Use Face ID", systemImage: "faceid")
+            }
+            .buttonStyle(.glassProminent)
+            .disabled(model.phase == .unlocking)
+            .padding(.horizontal, 24)
+        }
+    }
+
+    private func unavailable(_ message: String) -> some View {
+        ContentUnavailableView {
+            Label("AutoFill unavailable", systemImage: "lock.trianglebadge.exclamationmark")
+        } description: {
+            Text(message)
+        }
+    }
+
+    private var list: some View {
+        List {
+            ForEach(model.results) { entry in
+                NavigationLink(value: entry) {
+                    HStack(spacing: 12) {
+                        KindTile(kind: entry.isPasskey ? "passkey" : "login", title: entry.hit.title, size: 34)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(entry.hit.title)
+                                .font(.body.weight(.medium))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            let subtitle = [
+                                entry.hit.username.flatMap { $0.isEmpty ? nil : $0 },
+                                model.vaults.count > 1 ? model.vaultName(entry.vaultId) : nil,
+                            ]
+                            .compactMap { $0 }
+                            .joined(separator: " · ")
+                            if !subtitle.isEmpty {
+                                Text(subtitle)
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .searchable(text: $model.query, placement: .navigationBarDrawer(displayMode: .always))
+        .overlay {
+            if model.results.isEmpty {
+                ContentUnavailableView.search(text: model.query)
+            }
+        }
+    }
+}
+
+private struct TextInsertFieldsView: View {
+    let model: TextInsertModel
+    let entry: AutoFillEntry
+
+    var body: some View {
+        List {
+            Section {
+                if let username = entry.hit.username, !username.isEmpty {
+                    Button {
+                        model.insertUsername(of: entry)
+                    } label: {
+                        LabeledContent {
+                            Image(systemName: "person")
+                                .foregroundStyle(.secondary)
+                        } label: {
+                            Text("Username")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Text(username)
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                        }
+                    }
+                }
+                if entry.hit.hasPassword {
+                    Button {
+                        model.insertPassword(of: entry)
+                    } label: {
+                        LabeledContent {
+                            Image(systemName: "key")
+                                .foregroundStyle(.secondary)
+                        } label: {
+                            Text("Password")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Text("••••••••••••")
+                                .foregroundStyle(.primary)
+                        }
+                    }
+                }
+                if entry.hit.hasTotp {
+                    Button {
+                        model.insertOneTimeCode(of: entry)
+                    } label: {
+                        LabeledContent {
+                            Image(systemName: "number")
+                                .foregroundStyle(.secondary)
+                        } label: {
+                            Text("One-time code")
+                                .foregroundStyle(.primary)
+                        }
+                    }
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle(entry.hit.title)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("Cancel") { model.cancel() }
+            }
+        }
+    }
+}

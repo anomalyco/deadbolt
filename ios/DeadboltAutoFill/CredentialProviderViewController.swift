@@ -5,7 +5,7 @@ import SwiftUI
 /// silent `provideCredentialWithoutUserInteraction` always answers
 /// `.userInteractionRequired`, so nothing is ever filled unseen.
 final class CredentialProviderViewController: ASCredentialProviderViewController {
-    private var hosted: UIHostingController<AutoFillPickerView>?
+    private var hosted: UIViewController?
 
     // MARK: - Lists
 
@@ -28,6 +28,19 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     @available(iOS 18.0, *)
     override func prepareOneTimeCodeCredentialList(for serviceIdentifiers: [ASCredentialServiceIdentifier]) {
         show(.oneTimeCodes(sites: Self.sites(serviceIdentifiers)))
+    }
+
+    @available(iOS 18.0, *)
+    override func prepareInterfaceForUserChoosingTextToInsert() {
+        let model = TextInsertModel(
+            complete: { [weak self] text in
+                self?.extensionContext.completeRequest(withTextToInsert: text, completionHandler: nil)
+            },
+            cancel: { [weak self] code in
+                self?.cancel(code)
+            }
+        )
+        present(TextInsertView(model: model))
     }
 
     // MARK: - QuickType picks
@@ -86,7 +99,11 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
 
     private func show(_ request: AutoFillRequest) {
         let model = AutoFillModel(request: request) { [weak self] result in self?.finish(result) }
-        let host = UIHostingController(rootView: AutoFillPickerView(model: model))
+        present(AutoFillPickerView(model: model))
+    }
+
+    private func present<Content: View>(_ rootView: Content) {
+        let host = UIHostingController(rootView: rootView)
         hosted?.willMove(toParent: nil)
         hosted?.view.removeFromSuperview()
         hosted?.removeFromParent()
