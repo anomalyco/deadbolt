@@ -30,6 +30,11 @@ struct ApprovalSheetView: View {
     }
     /// Never while the screen is recorded or mirrored: what it shares is hidden then.
     private var canAllow: Bool { !targets.isEmpty && (!current.isFuzzy || chosen != nil) && !SceneCapture.hides(isCaptured) }
+    /// At accessibility text sizes the three stacked actions would cover
+    /// most of the screen: they scroll with the request as its last section,
+    /// the way system sheets do. (Not while captured: the list is blanked
+    /// then, and Deny must stay reachable.)
+    private var inlineActions: Bool { dynamicTypeSize.isAccessibilitySize && !SceneCapture.hides(isCaptured) }
 
     var body: some View {
         NavigationStack {
@@ -50,10 +55,31 @@ struct ApprovalSheetView: View {
                         ForEach(display.callerSupplied) { CallerQuote(quote: $0) }
                     }
                 }
+                if inlineActions {
+                    Section {
+                        // As wide as the cards above it. The words alone: at these
+                        // sizes the glyph left "Allow once" no room in its capsule.
+                        actions
+                            .labelStyle(.titleOnly)
+                            .padding(.vertical, 8)
+                            .listRowInsets(EdgeInsets())
+                            .listRowBackground(Color.clear)
+                    }
+                }
             }
             .hiddenWhileCaptured(.block)
-            .scrollEdgeEffectStyle(.soft, for: .bottom)
-            .safeAreaBar(edge: .bottom) { actions }
+            // A hard edge: what scrolls under the actions never reads
+            // through or between them.
+            .scrollEdgeEffectStyle(.hard, for: .bottom)
+            .safeAreaBar(edge: .bottom) {
+                if !inlineActions {
+                    actions
+                        .frame(maxWidth: 640)
+                        .padding(.horizontal, 20)
+                        .padding(.top, 12)
+                        .padding(.bottom, 8)
+                }
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Not now") { dismiss() }
@@ -219,9 +245,6 @@ struct ApprovalSheetView: View {
                 .disabled(submitting)
             }
         }
-        .frame(maxWidth: 640)
-        .padding(.horizontal, 20)
-        .padding(.bottom, 8)
     }
 
     private func decide(_ decision: Decision) {
