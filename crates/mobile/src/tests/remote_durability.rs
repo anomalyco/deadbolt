@@ -9,6 +9,33 @@ use super::{
 };
 use crate::{MobileError, MobileRemoteConfig, MobileSession};
 
+#[test]
+fn saved_remote_info_preserves_addressing_and_token_presence() {
+    let dir = tempfile::tempdir().unwrap();
+    let phone = test_session(dir.path(), "iPhone");
+    phone.create_vault("personal".into()).unwrap();
+    for (path_style, session_token) in [(true, None), (false, Some("test-token".to_owned()))] {
+        let has_token = session_token.is_some();
+        let config = MobileRemoteConfig::S3 {
+            endpoint: "https://s3.example".into(),
+            bucket: "vault".into(),
+            region: "us-east-1".into(),
+            prefix: "objects".into(),
+            path_style,
+            access_key_id: "test-id".into(),
+            secret_access_key: "test-secret".into(),
+            session_token,
+        };
+        let saved = phone.set_remote(None, config).unwrap();
+        assert_eq!(saved.path_style, path_style);
+        assert_eq!(saved.has_session_token, has_token);
+        assert_eq!(phone.get_remote(None).unwrap(), Some(saved));
+    }
+    let (_, dav) = mem_remote("info-webdav");
+    let info = phone.set_remote(None, dav).unwrap();
+    assert!(!info.path_style && !info.has_session_token);
+}
+
 fn pair_phone_with_mac(
     store: &(impl ObjStore + Sync),
     cfg: &MobileRemoteConfig,
