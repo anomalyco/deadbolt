@@ -84,7 +84,7 @@ fn write(migrated: &[MigratedVault], out: &mut impl Write) -> Result<()> {
          \n\
          On your other devices, don't unlock after updating: that would make\n\
          a separate copy of each vault there. Move their store.redb aside\n\
-         (keep it as a backup), then pair with this device: `deadbolt join`.\n"
+         (keep it as a backup), then add them from this device: `deadbolt devices add`.\n"
     ));
     for moved in migrated {
         let default = if moved.vault.default {

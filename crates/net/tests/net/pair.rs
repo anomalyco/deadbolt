@@ -90,9 +90,13 @@ async fn pairing_then_sync() {
     let existing = TestNode::new(Store::with(&["m:add-existing", "d:item"])).await;
 
     let code = code();
-    let listener = within(new.node.start_pairing(&code, PairingOptions::default()))
-        .await
-        .unwrap();
+    let listener = within(
+        existing
+            .node
+            .start_pairing(&code, PairingOptions::default()),
+    )
+    .await
+    .unwrap();
     // The code travels as text, typed by a person.
     let typed: PairingCode = code
         .to_string()
@@ -103,12 +107,10 @@ async fn pairing_then_sync() {
 
     let joiner = NewDevice::default();
     let inviter = ExistingDevice::default();
-    let (joined, invited) = within(async {
+    let (invited, joined) = within(async {
         tokio::join!(
-            listener.complete(&joiner),
-            existing
-                .node
-                .pair(&typed, PairingOptions::default(), &inviter)
+            listener.complete(&inviter),
+            new.node.pair(&typed, PairingOptions::default(), &joiner)
         )
     })
     .await;
@@ -130,8 +132,8 @@ async fn pairing_then_sync() {
     );
 
     // After applying the welcome, both consider each other members and can sync.
-    new.members.add(existing.id());
     existing.members.add(new.id());
+    new.members.add(existing.id());
     let outcome = within(new.node.sync(existing.node.addr())).await.unwrap();
     assert_eq!(outcome.received, 2);
     assert_eq!(new.store.sorted(), ["d:item", "m:add-existing"]);
@@ -141,67 +143,73 @@ async fn pairing_then_sync() {
 /// nothing: the right code still works afterwards.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_wrong_code_finds_no_device_and_spends_nothing() {
-    let new = TestNode::new(Store::with(&[])).await;
     let existing = TestNode::new(Store::with(&[])).await;
+    let new = TestNode::new(Store::with(&[])).await;
     let code = code();
-    let listener = within(new.node.start_pairing(&code, PairingOptions::default()))
-        .await
-        .unwrap();
+    let listener = within(
+        existing
+            .node
+            .start_pairing(&code, PairingOptions::default()),
+    )
+    .await
+    .unwrap();
     let joiner = NewDevice::default();
     let inviter = ExistingDevice::default();
     let (joined, (wrong, right)) = within(async {
-        tokio::join!(listener.complete(&joiner), async {
-            let wrong = existing.node.pair(&self::code(), quick(), &inviter).await;
-            let right = existing
+        tokio::join!(listener.complete(&inviter), async {
+            let wrong = new.node.pair(&self::code(), quick(), &joiner).await;
+            let right = new
                 .node
-                .pair(&code, PairingOptions::default(), &inviter)
+                .pair(&code, PairingOptions::default(), &joiner)
                 .await;
             (wrong, right)
         })
     })
     .await;
     assert!(matches!(wrong, Err(Error::PairingNotFound)), "{wrong:?}");
-    assert_eq!(right.unwrap().peer, new.id());
-    assert_eq!(joined.unwrap().peer, existing.id());
+    assert_eq!(right.unwrap().peer, existing.id());
+    assert_eq!(joined.unwrap().peer, new.id());
 }
 
 /// Once used, the code fails loudly for anyone else, so the legitimate device learns
 /// that someone else may have used it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_used_code_fails_loudly() {
-    let new = TestNode::new(Store::with(&[])).await;
     let existing = TestNode::new(Store::with(&[])).await;
+    let new = TestNode::new(Store::with(&[])).await;
     let other = TestNode::new(Store::with(&[])).await;
 
     let code = code();
-    let listener = within(new.node.start_pairing(&code, PairingOptions::default()))
-        .await
-        .unwrap();
+    let listener = within(
+        existing
+            .node
+            .start_pairing(&code, PairingOptions::default()),
+    )
+    .await
+    .unwrap();
     let joiner = NewDevice::default();
     let inviter = ExistingDevice::default();
-    let (joined, invited) = within(async {
+    let (invited, joined) = within(async {
         tokio::join!(
-            listener.complete(&joiner),
-            existing
-                .node
-                .pair(&code, PairingOptions::default(), &inviter)
+            listener.complete(&inviter),
+            new.node.pair(&code, PairingOptions::default(), &joiner)
         )
     })
     .await;
     joined.unwrap();
     invited.unwrap();
 
-    let again = within(other.node.pair(&code, quick(), &inviter)).await;
+    let again = within(other.node.pair(&code, quick(), &joiner)).await;
     assert!(matches!(again, Err(Error::PairingCodeUsed)), "{again:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_code_expires() {
-    let new = TestNode::new(Store::with(&[])).await;
     let existing = TestNode::new(Store::with(&[])).await;
+    let new = TestNode::new(Store::with(&[])).await;
 
     let code = code();
-    let listener = within(new.node.start_pairing(
+    let listener = within(existing.node.start_pairing(
         &code,
         PairingOptions {
             ttl: Duration::from_millis(300),
@@ -210,24 +218,19 @@ async fn a_code_expires() {
     ))
     .await
     .unwrap();
-    let result = within(listener.complete(&NewDevice::default())).await;
+    let result = within(listener.complete(&ExistingDevice::default())).await;
     assert!(matches!(result, Err(Error::PairingExpired)), "{result:?}");
 
-    let late = within(
-        existing
-            .node
-            .pair(&code, quick(), &ExistingDevice::default()),
-    )
-    .await;
+    let late = within(new.node.pair(&code, quick(), &NewDevice::default())).await;
     assert!(matches!(late, Err(Error::PairingNotFound)), "{late:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_expired_code_is_refused_even_while_its_listener_is_alive() {
-    let new = TestNode::new(Store::with(&[])).await;
     let existing = TestNode::new(Store::with(&[])).await;
+    let new = TestNode::new(Store::with(&[])).await;
     let code = code();
-    let _listener = within(new.node.start_pairing(
+    let _listener = within(existing.node.start_pairing(
         &code,
         PairingOptions {
             ttl: Duration::from_millis(200),
@@ -237,45 +240,43 @@ async fn an_expired_code_is_refused_even_while_its_listener_is_alive() {
     .await
     .unwrap();
     tokio::time::sleep(Duration::from_millis(300)).await;
-    let late = within(
-        existing
-            .node
-            .pair(&code, quick(), &ExistingDevice::default()),
-    )
-    .await;
+    let late = within(new.node.pair(&code, quick(), &NewDevice::default())).await;
     assert!(matches!(late, Err(Error::PairingNotFound)), "{late:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn no_pairing_once_the_listener_is_dropped() {
-    let new = TestNode::new(Store::with(&[])).await;
     let existing = TestNode::new(Store::with(&[])).await;
+    let new = TestNode::new(Store::with(&[])).await;
     let code = code();
     drop(
-        within(new.node.start_pairing(&code, PairingOptions::default()))
-            .await
-            .unwrap(),
+        within(
+            existing
+                .node
+                .start_pairing(&code, PairingOptions::default()),
+        )
+        .await
+        .unwrap(),
     );
-    let result = within(
-        existing
-            .node
-            .pair(&code, quick(), &ExistingDevice::default()),
-    )
-    .await;
+    let result = within(new.node.pair(&code, quick(), &NewDevice::default())).await;
     assert!(matches!(result, Err(Error::PairingNotFound)), "{result:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_device_cannot_pair_with_its_own_code() {
-    let new = TestNode::new(Store::with(&[])).await;
+    let existing = TestNode::new(Store::with(&[])).await;
     let code = code();
-    let _listener = within(new.node.start_pairing(&code, PairingOptions::default()))
-        .await
-        .unwrap();
-    let result = within(new.node.pair(
+    let _listener = within(
+        existing
+            .node
+            .start_pairing(&code, PairingOptions::default()),
+    )
+    .await
+    .unwrap();
+    let result = within(existing.node.pair(
         &code,
         PairingOptions::default(),
-        &ExistingDevice::default(),
+        &NewDevice::default(),
     ))
     .await;
     assert!(matches!(result, Err(Error::OwnCode)), "{result:?}");
@@ -283,23 +284,25 @@ async fn a_device_cannot_pair_with_its_own_code() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn rejected_join_reports_error_to_new_device() {
-    let new = TestNode::new(Store::with(&[])).await;
     let existing = TestNode::new(Store::with(&[])).await;
+    let new = TestNode::new(Store::with(&[])).await;
     let code = code();
-    let listener = within(new.node.start_pairing(&code, PairingOptions::default()))
-        .await
-        .unwrap();
+    let listener = within(
+        existing
+            .node
+            .start_pairing(&code, PairingOptions::default()),
+    )
+    .await
+    .unwrap();
     let joiner = NewDevice::default();
     let inviter = ExistingDevice {
         reject_join: true,
         ..Default::default()
     };
-    let (joined, invited) = within(async {
+    let (invited, joined) = within(async {
         tokio::join!(
-            listener.complete(&joiner),
-            existing
-                .node
-                .pair(&code, PairingOptions::default(), &inviter)
+            listener.complete(&inviter),
+            new.node.pair(&code, PairingOptions::default(), &joiner)
         )
     })
     .await;
@@ -314,14 +317,18 @@ async fn rejected_join_reports_error_to_new_device() {
 #[tokio::test(flavor = "multi_thread")]
 async fn pairing_does_not_bypass_sync_gate() {
     // A device dialing the pair ALPN is not thereby a member for sync.
-    let new = TestNode::new(Store::with(&["private"])).await;
-    let existing = TestNode::new(Store::with(&[])).await;
-    existing.members.add(new.id());
-    let _listener = within(new.node.start_pairing(&code(), PairingOptions::default()))
-        .await
-        .unwrap();
+    let existing = TestNode::new(Store::with(&["private"])).await;
+    let new = TestNode::new(Store::with(&[])).await;
+    new.members.add(existing.id());
+    let _listener = within(
+        existing
+            .node
+            .start_pairing(&code(), PairingOptions::default()),
+    )
+    .await
+    .unwrap();
     let result = within(async {
-        let conn = existing.node.connect(new.node.addr()).await?;
+        let conn = new.node.connect(existing.node.addr()).await?;
         conn.sync().await
     })
     .await;
@@ -329,7 +336,7 @@ async fn pairing_does_not_bypass_sync_gate() {
         matches!(result, Err(Error::MembershipRejected(_))),
         "{result:?}"
     );
-    assert_eq!(new.store.calls(), 0);
+    assert_eq!(existing.store.calls(), 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -349,15 +356,15 @@ async fn removed_peer_can_still_pair_into_another_vault() {
 
     // Later, A pairs B into a different vault without restarting A's node.
     let code = code();
-    let listener = within(b.node.start_pairing(&code, PairingOptions::default()))
+    let listener = within(a.node.start_pairing(&code, PairingOptions::default()))
         .await
         .unwrap();
     let joiner = NewDevice::default();
     let inviter = ExistingDevice::default();
-    let (joined, invited) = within(async {
+    let (invited, joined) = within(async {
         tokio::join!(
-            listener.complete(&joiner),
-            a.node.pair(&code, PairingOptions::default(), &inviter)
+            listener.complete(&inviter),
+            b.node.pair(&code, PairingOptions::default(), &joiner)
         )
     })
     .await;
@@ -370,29 +377,27 @@ async fn removed_peer_can_still_pair_into_another_vault() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the internet"]
 async fn pairs_through_n0() {
-    let new = TestNode::with_config(Store::with(&[]), deadbolt_net::NodeConfig::new(key())).await;
     let existing =
         TestNode::with_config(Store::with(&[]), deadbolt_net::NodeConfig::new(key())).await;
+    let new = TestNode::with_config(Store::with(&[]), deadbolt_net::NodeConfig::new(key())).await;
     let code = code();
-    let listener = new
+    let listener = existing
         .node
         .start_pairing(&code, PairingOptions::default())
         .await
         .unwrap();
     let joiner = NewDevice::default();
     let inviter = ExistingDevice::default();
-    let (joined, invited) = tokio::time::timeout(Duration::from_secs(60), async {
+    let (invited, joined) = tokio::time::timeout(Duration::from_secs(60), async {
         tokio::join!(
-            listener.complete(&joiner),
-            existing
-                .node
-                .pair(&code, PairingOptions::default(), &inviter)
+            listener.complete(&inviter),
+            new.node.pair(&code, PairingOptions::default(), &joiner)
         )
     })
     .await
     .unwrap();
     assert_eq!(joined.unwrap().peer, existing.id());
     assert_eq!(invited.unwrap().peer, new.id());
-    let again = existing.node.pair(&code, quick(), &inviter).await;
+    let again = new.node.pair(&code, quick(), &joiner).await;
     assert!(matches!(again, Err(Error::PairingCodeUsed)), "{again:?}");
 }

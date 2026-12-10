@@ -72,7 +72,7 @@ pub const SYNC_ALPN: &[u8] = b"deadbolt/sync/1";
 /// The one pairing version literal, which every pairing label takes.
 macro_rules! pair_version {
     () => {
-        "3"
+        "4"
     };
 }
 

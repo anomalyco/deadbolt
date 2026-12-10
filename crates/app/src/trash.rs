@@ -1,8 +1,7 @@
-//! Recently Deleted: a page in the item's place, as Settings is, while the
-//! sidebar stays. The vault's deleted items, newest first, each saying when
+//! Recently Deleted: in Items, in the item page's place. The vault's deleted items, newest first, each saying when
 //! it went; ↑↓ or J K move, ↵ or Space open one read-only, ⌘R or Restore
 //! brings it back on every device, Esc steps back out. ⇧⌘⌫, ⌘K's Recently
-//! deleted or the trash at the sidebar's foot open it. Nothing here purges:
+//! deleted or the row under Items' list open it. Nothing here purges:
 //! a deleted item stays until it's restored.
 
 use deadbolt_client::Paths;
@@ -14,7 +13,7 @@ use crate::daemon::{Done, Failure, Job, Values};
 use crate::keys::{chord, plain, step};
 use crate::model::{App, Screen, VaultPane, field_words, title_case};
 use crate::view::theme::{FACT, PAGE_W, TITLE, kind_icon, kind_name};
-use crate::view::{LIST_EDGE, hint, item_fields, masked_secret, scroll_col};
+use crate::view::{LIST_EDGE, item_fields, masked_secret, scroll_col};
 
 /// What a reload says: the item a restore brought back, if it asked for
 /// one, and the deleted items left.
@@ -293,12 +292,17 @@ impl App {
 }
 
 /// Restores `restore` if asked, then lists what's still deleted.
-pub(crate) async fn run(paths: &Paths, seq: u64, restore: Option<String>) -> Done {
+pub(crate) async fn run(
+    paths: &Paths,
+    vault: Option<String>,
+    seq: u64,
+    restore: Option<String>,
+) -> Done {
     let result: Result<Listing, Failure> = async {
         let restored = match restore {
             Some(id) => {
                 let command = Command::ItemRestore {
-                    vault: None,
+                    vault: vault.clone(),
                     query: vec![id],
                 };
                 let item = crate::daemon::call(paths, command, |r| match r {
@@ -311,7 +315,7 @@ pub(crate) async fn run(paths: &Paths, seq: u64, restore: Option<String>) -> Don
             None => None,
         };
         let command = Command::ItemList {
-            vault: None,
+            vault,
             query: Vec::new(),
             kind: None,
             deleted: true,
@@ -330,9 +334,9 @@ pub(crate) async fn run(paths: &Paths, seq: u64, restore: Option<String>) -> Don
 }
 
 /// A deleted item with its values.
-pub(crate) async fn item(paths: &Paths, id: String, seq: u64) -> Done {
+pub(crate) async fn item(paths: &Paths, vault: Option<String>, id: String, seq: u64) -> Done {
     let command = Command::ItemGet {
-        vault: None,
+        vault,
         query: vec![id],
         otp: false,
         ssh_private: true,
@@ -375,36 +379,36 @@ fn about(item: &ItemInfo, now: u64) -> String {
     }
 }
 
-/// The page, and the key hints along its foot.
+/// A listed row's line: how long ago it went, else its kind.
+fn when(item: &ItemInfo, now: u64) -> String {
+    item.deleted_at
+        .map_or_else(|| kind_name(&item.kind).to_owned(), |at| ago(at, now))
+}
+
+/// The page.
 pub fn page(s: &App, k: &Kit) -> El {
     let now = crate::activity::now();
     let body = match &s.trash.shown {
         Some(item) => shown(s, k, item, now),
         None => listing(s, k, now),
     };
-    col()
-        .key("trash")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .child(
-            scroll_col("trash-scroll")
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .scroll_margin(LIST_EDGE)
-                .child(
-                    col()
-                        .key("trash-page")
-                        .w_full()
-                        .items_center()
-                        .px(40.0)
-                        .pt(4.0)
-                        .pb(32.0)
-                        .child(body),
-                ),
-        )
-        .child(foot(s, k))
+    col().key("trash").w_full().grow(1.0).min_h(0.0).child(
+        scroll_col("trash-scroll")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .scroll_margin(LIST_EDGE)
+            .child(
+                col()
+                    .key("trash-page")
+                    .w_full()
+                    .items_center()
+                    .px(28.0)
+                    .pt(6.0)
+                    .pb(32.0)
+                    .child(body),
+            ),
+    )
 }
 
 fn quiet(key: &str, words: String, ink: Color) -> El {
@@ -417,11 +421,16 @@ fn quiet(key: &str, words: String, ink: Color) -> El {
         .transition(Transition::opacity())
 }
 
+/// Restore: compact in the list, so names keep the row's width.
 fn restore_button(s: &App, k: &Kit, id: &str, keys: bool) -> El {
     let busy = s.trash.restoring.as_deref() == Some(id);
     let mut button = Button::new(if busy { "Restoring…" } else { "Restore" })
         .variant(ButtonVariant::Neutral)
-        .control_size(ControlSize::Regular)
+        .control_size(if keys {
+            ControlSize::Regular
+        } else {
+            ControlSize::Small
+        })
         .disabled(s.trash.restoring.is_some())
         .help("Restore");
     if keys {
@@ -438,19 +447,15 @@ fn restore_button(s: &App, k: &Kit, id: &str, keys: bool) -> El {
 fn listing(s: &App, k: &Kit, now: u64) -> El {
     let t = &s.trash;
     let summary = if let Some(error) = &t.error {
-        quiet("trash-error", error.clone(), k.c.danger.fg)
-    } else if let Some(label) = &t.restored {
-        quiet(
-            "trash-restored",
-            format!("Restored {label}. It's back in the vault on every device."),
-            k.c.text_muted,
-        )
+        Some(quiet("trash-error", error.clone(), k.c.danger.fg))
     } else {
-        quiet(
-            "trash-about",
-            "Deleted items stay here until you restore them.".into(),
-            k.c.text_faint,
-        )
+        t.restored.as_ref().map(|label| {
+            quiet(
+                "trash-restored",
+                format!("Restored {label}"),
+                k.c.text_muted,
+            )
+        })
     };
     let mut rows = col()
         .key("trash-rows")
@@ -475,14 +480,9 @@ fn listing(s: &App, k: &Kit, now: u64) -> El {
         .key("trash-col")
         .w_full()
         .max_w(PAGE_W)
-        .child(
-            text("Recently Deleted")
-                .key("title")
-                .font(TITLE)
-                .color(k.c.text_strong)
-                .pb(6.0),
+        .children(
+            summary.map(|summary| col().key("trash-summary").w_full().pb(12.0).child(summary)),
         )
-        .child(col().key("trash-summary").w_full().pb(18.0).child(summary))
         .child(rows)
 }
 
@@ -524,10 +524,11 @@ fn deleted_row(s: &App, k: &Kit, item: &ItemInfo, on: bool, now: u64) -> El {
                         .key("label")
                         .font(k.ty.ui_medium)
                         .color(k.c.text_strong)
-                        .truncate_fade(),
+                        .wrap()
+                        .w_full(),
                 )
                 .child(
-                    text(about(item, now))
+                    text(when(item, now))
                         .key("about")
                         .font(FACT)
                         .color(k.c.text_faint)
@@ -641,33 +642,6 @@ fn shown(s: &App, k: &Kit, item: &ItemInfo, now: u64) -> El {
                 .fill(k.c.border_weak),
         )
         .child(fields)
-}
-
-/// What the keys do here, and where Esc goes.
-fn foot(s: &App, k: &Kit) -> El {
-    let h = |key: &str, keys: &[&str], label: &str| hint(k, key, keys, label);
-    let hints = if s.trash.shown.is_some() {
-        vec![
-            h("h-restore", &["⏎"], "Restore"),
-            h("h-back", &["esc"], "Back"),
-        ]
-    } else if s.trash.items.is_empty() {
-        vec![h("h-close", &["esc"], "Close")]
-    } else {
-        vec![
-            h("h-open", &["⏎"], "Open"),
-            h("h-restore", &["⌘", "R"], "Restore"),
-            h("h-close", &["esc"], "Close"),
-        ]
-    };
-    row()
-        .key("hints")
-        .w_full()
-        .h(36.0)
-        .px(20.0)
-        .gap(16.0)
-        .center_y()
-        .children(hints)
 }
 
 #[cfg(test)]

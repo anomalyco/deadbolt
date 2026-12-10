@@ -1,11 +1,24 @@
 //! Shared typography, geometry, motion presets and icons across views.
 
 use std::borrow::Cow;
+use std::sync::OnceLock;
 
 use rune::{Chrome, Color, El, Icon, TextStyle, Transition, icon, row};
 use rune_kit::Kit;
 
 use crate::model::BAR_W;
+
+/// The theme's kit without keyboard focus rings: the app marks the keyboard's
+/// place with row fills, never an outline.
+pub(crate) fn kit(dark: bool) -> &'static Kit {
+    static LIGHT: OnceLock<Kit> = OnceLock::new();
+    static DARK: OnceLock<Kit> = OnceLock::new();
+    (if dark { &DARK } else { &LIGHT }).get_or_init(|| {
+        let mut k = rune_theme_opencode::kit(dark).clone();
+        k.c.border_focus = Color::TRANSPARENT;
+        k
+    })
+}
 
 /// The main window: content under a transparent title bar, with the traffic
 /// lights centred in the shell's 48 pt band.
@@ -220,6 +233,51 @@ glyph!(
     pub(crate) SLIDERS,
     "sliders",
     r#"<path d="M2.75 5h6M11.75 5h1.5M2.75 11h1.5M7.25 11h6" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/><circle cx="10.25" cy="5" r="1.5" stroke="currentColor" stroke-width="1.25"/><circle cx="5.75" cy="11" r="1.5" stroke="currentColor" stroke-width="1.25"/>"#
+);
+glyph!(
+    pub(crate) DEVICES,
+    "deadbolt-devices",
+    r#"<path d="M10.25 4.25V3.5c0-.41-.34-.75-.75-.75h-6.5c-.41 0-.75.34-.75.75v5.75M1.25 11.25h8" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/><rect x="11" y="5.75" width="3.75" height="7.5" rx="0.9" stroke="currentColor" stroke-width="1.25"/>"#
+);
+/// A device's kind, as Devices draws it: 24-point paths.
+macro_rules! device_glyph {
+    ($ident:ident, $name:literal, $body:literal) => {
+        pub(crate) static $ident: Icon = Icon {
+            name: $name,
+            view: 24.0,
+            body: $body,
+        };
+    };
+}
+device_glyph!(
+    LAPTOP,
+    "device-laptop",
+    r#"<path d="M4.5 15.5V7a2 2 0 0 1 2-2h11a2 2 0 0 1 2 2v8.5" stroke="currentColor" stroke-width="1.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/><path d="M2 15.5h20v.8a2.2 2.2 0 0 1-2.2 2.2H4.2A2.2 2.2 0 0 1 2 16.3z" stroke="currentColor" stroke-width="1.5" fill="none" stroke-linejoin="round"/>"#
+);
+device_glyph!(
+    DESKTOP,
+    "device-desktop",
+    r#"<rect x="3" y="4" width="18" height="12.5" rx="2" stroke="currentColor" stroke-width="1.5" fill="none"/><path d="M12 16.5V20M8.5 20h7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#
+);
+device_glyph!(
+    PHONE,
+    "device-phone",
+    r#"<rect x="7" y="2.5" width="10" height="19" rx="2.6" stroke="currentColor" stroke-width="1.5" fill="none"/><path d="M10.75 5.6h2.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#
+);
+device_glyph!(
+    DEVICE_BROWSER,
+    "device-browser",
+    r#"<circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.5" fill="none"/><circle cx="12" cy="12" r="3.6" stroke="currentColor" stroke-width="1.5" fill="none"/><path d="M20.2 8.4H12M4.75 6.6 8.9 13.8M11 20.9l4.1-7.1" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#
+);
+device_glyph!(
+    CHECK,
+    "device-check",
+    r#"<path d="m5 12.5 4.5 4.5L19 7.5" stroke="currentColor" stroke-width="2.4" fill="none" stroke-linecap="round" stroke-linejoin="round"/>"#
+);
+glyph!(
+    pub(crate) ACTIVITY,
+    "deadbolt-activity",
+    r#"<circle cx="8" cy="8" r="5.75" stroke="currentColor" stroke-width="1.25"/><path d="M8 4.75V8l2.25 1.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>"#
 );
 glyph!(
     pub PLUS,

@@ -641,7 +641,7 @@ fn recorder(s: &App, k: &Kit, refused: bool) -> El {
                 if refused {
                     k.c.danger.fg
                 } else {
-                    k.c.border_focus
+                    rune_theme_opencode::kit(k.dark).c.border_focus
                 },
             );
     } else {

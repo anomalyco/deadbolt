@@ -153,7 +153,6 @@ fn a_passkey_shows_its_site_and_is_only_deleted() {
     };
     assert!(labelled("Copy username") && !labelled("Copy created"));
     assert!(r.rt.find("edit").is_none(), "no Edit button");
-    assert!(r.shows("Copy username") && r.rt.find("h-code").is_none());
     r.command('e');
     r.rt.update(|s, tx| s.from_menu(App::edit_selected, tx));
     r.settle(0.1);

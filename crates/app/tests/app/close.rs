@@ -109,17 +109,15 @@ fn command_w_closes_the_main_window_from_every_page() {
         "settings",
         "settings-touch-id",
         "trash",
-        "security",
         "import",
         "install-command",
         // Sheets and menus over it.
         "sheet",
         "actions",
         "delete-confirm",
-        "pair-iphone-choose",
-        "pair-iphone-qr",
-        "pair-iphone-confirm",
-        "pair-iphone-done",
+        "devices-add",
+        "devices-joined",
+        "devices-join",
         // Before the vault.
         "locked",
         "welcome",
@@ -155,7 +153,6 @@ fn command_w_closes_the_main_window_from_every_page() {
     rt.update(move |s, _| s.nav.row = last);
     assert!(closes(&mut rt), "from Settings' last row");
     assert!(rt.state.settings_open(), "Settings itself changed nothing");
-    assert!(!rt.state.activity.open, "nor did the row");
 }
 
 /// Closing the window quits, and a quit throws the form away: a changed one

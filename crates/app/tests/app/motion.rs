@@ -328,15 +328,19 @@ fn settings_keys_scroll_offscreen_rows_into_view() {
     for _ in 0..60 {
         rt.frame(FRAME);
     }
+    let last = deadbolt_app::settings::rows(&rt.state)
+        .last()
+        .map(|r| format!("set-{}", r.key()))
+        .unwrap();
     let row = rt
         .elements()
         .into_iter()
-        .find(|e| e.key.as_deref() == Some("set-activity-row"))
+        .find(|e| e.key.as_deref() == Some(last.as_str()))
         .unwrap()
         .rect;
     assert!(
         row[1] + row[3] <= viewport[1] + viewport[3] - 20.0,
-        "activity row scrolled clear of the bottom edge ({row:?} in {viewport:?})"
+        "last row scrolled clear of the bottom edge ({row:?} in {viewport:?})"
     );
 }
 

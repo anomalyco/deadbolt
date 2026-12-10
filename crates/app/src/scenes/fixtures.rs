@@ -1,8 +1,7 @@
 //! Synthetic vault, item and loopback-daemon fixtures shared across scenes.
 
 use deadbolt_proto::daemon::{
-    Code, DeviceInfo, FieldInfo, Finding, HealthCounts, HealthPeer, HealthReport, ImportReport,
-    ImportSource, ItemHealth, ItemInfo, RiskLevel, Status, Tally, VaultInfo, WeakReason,
+    Code, DeviceInfo, FieldInfo, ImportReport, ImportSource, ItemInfo, Status, Tally, VaultInfo,
 };
 use rune::Tx;
 
@@ -178,7 +177,7 @@ pub(super) fn vault_info(name: &str) -> VaultInfo {
 
 /// A pairing code as `deadbolt join` shows it.
 pub(super) fn fixture_pairing_code() -> String {
-    "violin-garden-tiger-lamp-zoo".into()
+    "violin-garden-tiger-lamp".into()
 }
 
 /// The device that pairs this one in the join scenes.
@@ -321,13 +320,15 @@ pub(super) fn vault(s: &mut App) {
 }
 
 /// A vault of `MANY` logins with a daemon that answers on the app's clock
-/// (`Daemon::loopback`), for holding an arrow down the list.
+/// (`Daemon::loopback`), for holding an arrow down the list: every one of
+/// them listed, as a search for their kind lists them.
 pub(super) fn vault_243(s: &mut App) {
     s.daemon = Daemon::loopback(many_answer, LOOPBACK_COST);
     s.status = Some(status(true));
     s.screen = Screen::Vault;
     s.items = (0..MANY).map(many_item).collect();
     s.loaded = true;
+    s.search = rune::TextEdit::new("login");
     s.search.focused = true;
     let first = s.items.first().map(|i| i.id.clone());
     s.select(first);
@@ -631,140 +632,6 @@ fn fixture_code() -> Code {
         valid_until: 2_000_000_010,
         remaining_ms: 18_000,
     }
-}
-
-pub(super) fn vault_with_health(s: &mut App) {
-    vault(s);
-    if let Some(status) = &mut s.status {
-        status.breach_checks_enabled = true;
-    }
-    let full_id =
-        |short: &str| format!("{short}0000000000000000000000000000000000000000000000000000000000");
-    let github = full_id("3f9a1c");
-    let linear = full_id("7b20e4");
-    let cloudflare = full_id("f5c312");
-    let hetzner = full_id("09ad7e");
-    let gitlab = full_id("e01b9d");
-
-    let items = vec![
-        ItemHealth {
-            vault: "v1".into(),
-            vault_name: "personal".into(),
-            id: github,
-            kind: "login".into(),
-            label: "github.com".into(),
-            detail: Some("sam".into()),
-            site_url: Some("https://github.com".into()),
-            change_url: Some("https://github.com/settings/security".into()),
-            password_changed: Some("2024-03-14".into()),
-            risk: Some(RiskLevel::Danger),
-            findings: vec![Finding::Breached { count: 14_203 }],
-            ignored: Vec::new(),
-        },
-        ItemHealth {
-            vault: "v1".into(),
-            vault_name: "personal".into(),
-            id: linear.clone(),
-            kind: "login".into(),
-            label: "Linear".into(),
-            detail: Some("sam@example.com".into()),
-            site_url: Some("https://linear.app".into()),
-            change_url: None,
-            password_changed: Some("2025-11-02".into()),
-            risk: Some(RiskLevel::Danger),
-            findings: vec![
-                Finding::Reused {
-                    count: 2,
-                    others: vec![HealthPeer {
-                        vault: "v1".into(),
-                        vault_name: "personal".into(),
-                        id: cloudflare.clone(),
-                        label: "Cloudflare".into(),
-                        detail: Some("sam@example.com".into()),
-                    }],
-                },
-                Finding::MissingTwoFactor {
-                    doc_url: Some("https://linear.app/docs/account-security".into()),
-                },
-            ],
-            ignored: Vec::new(),
-        },
-        ItemHealth {
-            vault: "v1".into(),
-            vault_name: "personal".into(),
-            id: cloudflare,
-            kind: "login".into(),
-            label: "Cloudflare".into(),
-            detail: Some("sam@example.com".into()),
-            site_url: Some("https://cloudflare.com".into()),
-            change_url: Some("https://dash.cloudflare.com/profile/authentication".into()),
-            password_changed: None,
-            risk: Some(RiskLevel::Danger),
-            findings: vec![Finding::Reused {
-                count: 2,
-                others: vec![HealthPeer {
-                    vault: "v1".into(),
-                    vault_name: "personal".into(),
-                    id: linear,
-                    label: "Linear".into(),
-                    detail: Some("sam@example.com".into()),
-                }],
-            }],
-            ignored: Vec::new(),
-        },
-        ItemHealth {
-            vault: "v1".into(),
-            vault_name: "personal".into(),
-            id: hetzner,
-            kind: "login".into(),
-            label: "Hetzner".into(),
-            detail: Some("billing@example.com".into()),
-            site_url: Some("https://console.hetzner.cloud".into()),
-            change_url: None,
-            password_changed: None,
-            risk: Some(RiskLevel::Caution),
-            findings: vec![Finding::Weak {
-                score: 1,
-                reason: WeakReason::Common,
-            }],
-            ignored: Vec::new(),
-        },
-        ItemHealth {
-            vault: "v1".into(),
-            vault_name: "personal".into(),
-            id: gitlab,
-            kind: "login".into(),
-            label: "gitlab.com".into(),
-            detail: Some("sam".into()),
-            site_url: Some("https://gitlab.com".into()),
-            change_url: Some("https://gitlab.com/-/profile/password/edit".into()),
-            password_changed: None,
-            risk: None,
-            findings: vec![Finding::PasskeyAvailable {
-                passwordless: true,
-                mfa: true,
-                doc_url: Some("https://docs.gitlab.com".into()),
-            }],
-            ignored: Vec::new(),
-        },
-    ];
-
-    s.health.set_report(HealthReport {
-        vault: Some("v1".into()),
-        counts: HealthCounts {
-            risk_items: 4,
-            breached: 1,
-            site_breach: 0,
-            reused: 2,
-            weak: 1,
-            missing_two_factor: 1,
-            passkeys_available: 1,
-            ignored: 0,
-        },
-        items,
-        breach_checks_enabled: true,
-        breach_last_checked: Some(2_000_000_000),
-    });
 }
 
 /// Incoming cross-device fuzzy `--match` approval prompt in the Quick Panel.

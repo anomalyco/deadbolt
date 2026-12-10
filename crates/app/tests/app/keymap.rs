@@ -1,9 +1,9 @@
 //! The vault's keyboard past the search: J K and ⌘1–9 on the list, ⇥ into
 //! the fields and back, O, ⌘K's actions, the ? sheet, ⌘, Settings and the
-//! new item's type, all without a mouse.
+//! new item's type, ⌃1–⌃4 the rail's sections, all without a mouse.
 
 use deadbolt_app::daemon::{Daemon, Done, Job};
-use deadbolt_app::model::App;
+use deadbolt_app::model::{App, Section};
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
 const FRAME: f64 = 1.0 / 60.0;
@@ -123,10 +123,6 @@ fn tab_moves_into_the_fields_and_back() {
         "⇥ into the first field"
     );
     assert!(!rt.state.search.focused);
-    assert!(
-        rt.find("h-field-copy").is_some(),
-        "the foot says what ⏎ does"
-    );
 
     // Space shows and hides the secret the keys are on.
     text(&mut rt, " ");
@@ -487,17 +483,6 @@ fn command_comma_opens_settings_and_its_rows_take_the_keys() {
     assert!(!rt.state.hotkey.recorder.is_recording());
     assert!(rt.state.settings_open(), "Esc stopped the recording first");
 
-    // ↵ on Activity shows the daemon's entries, and again hides them.
-    let activity = rows
-        .iter()
-        .position(|r| *r == deadbolt_app::settings::Row::Activity)
-        .unwrap();
-    rt.update(move |s, _| s.nav.row = activity);
-    tap(&mut rt, Key::Enter);
-    assert!(rt.state.activity.open);
-    tap(&mut rt, Key::Enter);
-    assert!(!rt.state.activity.open);
-
     // ? opens the sheet, and Esc leaves the sheet, not Settings.
     text(&mut rt, "?");
     assert!(rt.state.nav.sheet);
@@ -619,7 +604,8 @@ fn quick_unlock_rows_disclose_passphrase_cadence_and_lock_sleep_for_device_sessi
     });
     command(&mut rt, ',');
     let rows = deadbolt_app::settings::rows(&rt.state);
-    assert_eq!(rows[0], deadbolt_app::settings::Row::QuickUnlock);
+    assert_eq!(rows[0], deadbolt_app::settings::Row::VaultName);
+    assert_eq!(rows[1], deadbolt_app::settings::Row::QuickUnlock);
     assert!(
         !rows.contains(&deadbolt_app::settings::Row::PassphraseAfter),
         "Ask for passphrase stays hidden when Quick unlock is Off"
@@ -627,7 +613,7 @@ fn quick_unlock_rows_disclose_passphrase_cadence_and_lock_sleep_for_device_sessi
 
     // Stepping right turns on With this Mac, reveals Ask for passphrase (8h default),
     // and enforces Lock on sleep = On.
-    rt.update(|s, _| s.nav.row = 0);
+    rt.update(|s, _| s.nav.row = 1);
     tap(&mut rt, Key::Right);
     assert_eq!(
         rt.state.unlock_method(),
@@ -637,10 +623,10 @@ fn quick_unlock_rows_disclose_passphrase_cadence_and_lock_sleep_for_device_sessi
     assert!(rt.state.lock_on_sleep());
     assert!(rt.state.lock_on_screen_lock());
     let rows = deadbolt_app::settings::rows(&rt.state);
-    assert_eq!(rows[1], deadbolt_app::settings::Row::PassphraseAfter);
+    assert_eq!(rows[2], deadbolt_app::settings::Row::PassphraseAfter);
 
     // Step Ask for passphrase: 8h -> 24h -> After a restart (None).
-    rt.update(|s, _| s.nav.row = 1);
+    rt.update(|s, _| s.nav.row = 2);
     tap(&mut rt, Key::Right);
     assert_eq!(rt.state.passphrase_after_secs(), Some(24 * 3600));
     tap(&mut rt, Key::Right);
@@ -664,55 +650,33 @@ fn quick_unlock_rows_disclose_passphrase_cadence_and_lock_sleep_for_device_sessi
     assert!(rt.state.lock_on_screen_lock());
 }
 
-/// The breach switch's own failure shows under it; a failed Security report
-/// never does, and never replaces the switch's description.
+/// Only Items shows the search. Beside Settings there's none to type into:
+/// the rail's Items brings it back, caret and all, and until then Settings
+/// keeps the keys, so a Space meant for typing can't flip a setting.
 #[test]
-fn a_security_report_failure_is_not_the_breach_switch_problem() {
-    let mut rt = scene("settings");
-    rt.update(|s, _| s.health.error = Some("The report failed.".into()));
-    rt.frame(FRAME);
-    assert!(rt.find("breach-error").is_none());
-    assert!(rt.find("set-breaches").is_some());
-    rt.update(|s, _| s.health.setting_error = Some("The switch failed.".into()));
-    rt.frame(FRAME);
-    assert!(rt.find("breach-error").is_some());
-    assert!(
-        rt.elements()
-            .iter()
-            .any(|e| e.text.as_deref().is_some_and(|t| t.contains("hash prefix"))),
-        "the description stays above the problem"
-    );
-}
-
-/// The sidebar's search is the item list's. With Settings, Recently Deleted
-/// or Security in the item's place it is no field at all: a click makes way
-/// for the search rather than leaving a caret behind a pane whose Space
-/// would flip a setting the person thought they were typing into.
-#[test]
-fn the_sidebar_search_makes_way_instead_of_taking_a_caret_behind_a_pane() {
+fn the_search_is_items_and_settings_keeps_the_keys() {
     let mut rt = scene("vault");
     command(&mut rt, ',');
     assert!(rt.state.settings_open());
     assert!(!rt.state.search.focused);
-    let breaches = rt.state.breach_checks_enabled();
+    assert!(rt.find("search-box").is_none(), "no search beside Settings");
+    let sleep = rt.state.lock_on_sleep();
     let touch_id = rt.state.touch_id_enabled();
 
-    // A click on the search means search: Settings closes, the caret goes in.
-    let (x, y) = rt.find("search-box").expect("the search box");
+    let (x, y) = rt.find("items-trigger").expect("the rail's Items");
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     rt.frame(FRAME);
-    assert!(!rt.state.settings_open(), "the pane makes way");
+    assert!(!rt.state.settings_open(), "Items replaces Settings");
     assert!(rt.state.search.focused);
 
     // So the Space that follows types, and flips nothing.
     text(&mut rt, " ");
     assert_eq!(rt.state.search.text, " ");
-    assert_eq!(rt.state.breach_checks_enabled(), breaches);
+    assert_eq!(rt.state.lock_on_sleep(), sleep);
     assert_eq!(rt.state.touch_id_enabled(), touch_id);
 
-    // Keys never reach a search behind a pane it isn't showing in: Settings
-    // keeps them, and its toggles stay where they were.
+    // Settings keeps the keys, and its toggles stay where they were.
     command(&mut rt, ',');
     assert!(rt.state.settings_open());
     // Tab can't hand the keys to the search either.
@@ -722,7 +686,7 @@ fn the_sidebar_search_makes_way_instead_of_taking_a_caret_behind_a_pane() {
     text(&mut rt, "x");
     assert!(rt.state.settings_open());
     assert_eq!(rt.state.search.text, " ");
-    assert_eq!(rt.state.breach_checks_enabled(), breaches);
+    assert_eq!(rt.state.lock_on_sleep(), sleep);
     assert_eq!(rt.state.touch_id_enabled(), touch_id);
 }
 
@@ -752,7 +716,7 @@ fn clicking_the_shortcut_recorder_syncs_row_selection_and_clears_focus() {
     );
 
     // The next Down shows Row::Shortcut (not row 0) and blurs "recorder";
-    // the one after steps from it.
+    // the next key steps from it.
     let before = rt.state.nav.row;
     assert!(
         before > 0,
@@ -761,52 +725,8 @@ fn clicking_the_shortcut_recorder_syncs_row_selection_and_clears_focus() {
     tap(&mut rt, Key::Down);
     assert_eq!(rt.state.nav.row, before);
     assert!(rt.state.nav.keyed);
-    tap(&mut rt, Key::Down);
-    assert_eq!(rt.state.nav.row, before + 1);
-}
-
-/// The Security view has the item's place. ⌘K must not open a palette whose
-/// item actions would only no-op there, and ⌘D must not act on the item
-/// behind the pane; ⇧⌘H closes it, and the palette is back.
-#[test]
-fn security_keeps_the_item_actions_to_the_items_place() {
-    use deadbolt_app::palette::{self, Action};
-    let mut rt = scene("vault-risk");
-    rt.update(|s, _| s.open_security());
-    settle(&mut rt, 0.1);
-    assert!(rt.state.security_open());
-    let favorite = rt.state.selected_item().unwrap().favorite;
-
-    command(&mut rt, 'k');
-    assert!(rt.state.nav.palette.is_none(), "no palette over Security");
-    command(&mut rt, 'd');
-    assert_eq!(
-        rt.state.selected_item().unwrap().favorite,
-        favorite,
-        "⌘D does nothing behind the Security view"
-    );
-
-    let actions = palette::actions(&rt.state);
-    for gone in [Action::Favorite, Action::Edit, Action::Delete] {
-        assert!(
-            !actions.contains(&gone),
-            "{gone:?} isn't offered over Security: {actions:?}"
-        );
-    }
-    assert!(actions.contains(&Action::Security));
-
-    let shift_cmd = Mods {
-        cmd: true,
-        shift: true,
-        ..Mods::default()
-    };
-    press(&mut rt, Key::Command('h'), shift_cmd);
-    assert!(!rt.state.security_open(), "⇧⌘H closes it");
-    command(&mut rt, 'k');
-    assert!(
-        rt.state.nav.palette.is_some(),
-        "the palette is back in the item's place"
-    );
+    tap(&mut rt, Key::Up);
+    assert_eq!(rt.state.nav.row, before - 1);
 }
 
 /// The rows change with the daemon (Touch ID, the installer). When one goes
@@ -827,7 +747,8 @@ fn a_shorter_settings_page_keeps_its_highlight() {
             .map(|e| e.fill.a)
             .unwrap_or(0.0)
     };
-    assert!(lit(&rt, "set-activity-row") > 0.0, "the last row is lit");
+    let last_key = format!("set-{}", rows[last].key());
+    assert!(lit(&rt, &last_key) > 0.0, "the last row is lit");
 
     // Quick unlock leaves the list (both Quick unlock and Ask for passphrase):
     // the keys' row is past the end and stays clamped on the last row.
@@ -842,7 +763,7 @@ fn a_shorter_settings_page_keeps_its_highlight() {
     assert!(shorter.len() < rows.len());
     assert!(rt.state.nav.row >= shorter.len(), "the keys' row went");
     assert!(
-        lit(&rt, "set-activity-row") > 0.0,
+        lit(&rt, &last_key) > 0.0,
         "the highlight stays on a row that shows"
     );
 }
@@ -870,20 +791,12 @@ fn control_tab_picks_the_new_items_type() {
     assert_eq!(kind(&rt), "membership", "round from the start");
 }
 
-/// An open menu stays inside the page's scroll: it never hangs over the hint
-/// bar under it, and the wheel over the page closes it as the page moves, so
-/// it never floats away from its field.
+/// The wheel over the page closes an open menu as the page moves, so it
+/// never floats away from its field.
 #[test]
-fn a_settings_menu_stays_clear_of_the_hint_bar() {
+fn the_wheel_closes_a_settings_menu() {
     let mut rt = scene("settings-menu");
     settle(&mut rt, 0.4);
-    let menu = rect(&rt, "auto-lock-content");
-    let hints = rect(&rt, "settings-hints");
-    assert!(
-        menu[1] + menu[3] <= hints[1] + 0.5,
-        "the menu {menu:?} ends above the hints {hints:?}"
-    );
-
     let field = rect(&rt, "auto-lock-trigger");
     let (x, y) = rt.find("group-locking").expect("the Locking card");
     rt.wheel(x, y, -120.0);
@@ -983,22 +896,233 @@ fn enter_on_the_shortcut_row_focuses_the_recorder_until_it_ends() {
     assert_eq!(rt.state.nav.row, shortcut);
 }
 
-/// Devices' commands read as code: the words show without their backticks,
-/// and the update row's command reads the same way.
+/// Settings' update row reads its command as code: the words show without
+/// their backticks.
+/// An update shows as its version alone: no command to type.
 #[test]
-fn settings_commands_drop_their_backticks() {
+fn an_update_names_its_version_and_no_command() {
     let mut rt = scene("settings");
     rt.update(|s, _| {
         let status = s.status.as_mut().unwrap();
-        status.peers = 0;
-        status.peers_online = 0;
+        status.update = Some(deadbolt_proto::daemon::UpdateInfo {
+            version: "9.9.9".into(),
+            method: "curl".into(),
+        });
     });
     settle(&mut rt, 0.2);
     let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
     assert!(
-        texts.iter().any(|t| t
-            == "No other devices yet. Pair an iPhone below, or run deadbolt join on another Mac, then deadbolt approve here, in Terminal."),
+        texts.iter().any(|t| t == "Deadbolt 9.9.9 is available"),
         "{texts:?}"
     );
-    assert!(!texts.iter().any(|t| t.contains('`')), "{texts:?}");
+    assert!(
+        !texts
+            .iter()
+            .any(|t| t.contains("deadbolt update") || t.contains("Terminal")),
+        "{texts:?}"
+    );
+}
+
+/// ⌃1–⌃4 go to the rail's sections in its order, as macOS sends ⌃ (a digit
+/// typed with Control) and as Linux and Windows do (Control is ⌘ there too).
+/// From Activity, Esc goes back to Items, and typing searches there.
+/// Recently Deleted is in Items, the rail's Items lit while it shows.
+#[test]
+fn control_digits_go_to_the_rails_sections() {
+    let mut rt = scene("vault");
+    let mac = Mods {
+        ctrl: true,
+        ..Mods::default()
+    };
+    let other = Mods {
+        cmd: true,
+        ctrl: true,
+        ..Mods::default()
+    };
+    for (digit, section) in ['2', '3', '4', '1'].into_iter().zip([
+        Section::Devices,
+        Section::Activity,
+        Section::Settings,
+        Section::Items,
+    ]) {
+        press(&mut rt, Key::Text(digit.into()), mac);
+        assert_eq!(rt.state.pane.section(), section, "⌃{digit}");
+        command(&mut rt, ',');
+        command(&mut rt, ',');
+        press(&mut rt, Key::Command(digit), other);
+        assert_eq!(rt.state.pane.section(), section, "Ctrl+{digit}");
+    }
+    assert!(rt.state.search.focused, "Items has the keys again");
+
+    press(&mut rt, Key::Text("3".into()), mac);
+    assert!(rt.state.activity_open());
+    tap(&mut rt, Key::Escape);
+    assert_eq!(rt.state.pane.section(), Section::Items);
+    press(&mut rt, Key::Text("3".into()), mac);
+    text(&mut rt, "g");
+    assert_eq!(rt.state.pane.section(), Section::Items);
+    assert_eq!(rt.state.search.text, "g");
+
+    tap(&mut rt, Key::Escape);
+    press(
+        &mut rt,
+        Key::Backspace,
+        Mods {
+            cmd: true,
+            shift: true,
+            ..Mods::default()
+        },
+    );
+    assert!(rt.state.trash_open());
+    assert_eq!(rt.state.pane.section(), Section::Items);
+    assert!(rt.find("search-box").is_some(), "beside the list");
+    tap(&mut rt, Key::Escape);
+    assert!(!rt.state.trash_open());
+}
+
+/// Removing a device by keys: ↓ to it and ⌫ asks, ↵ removes it, and the
+/// list is asked for again. This device has no Remove.
+#[test]
+fn devices_remove_by_keys() {
+    use deadbolt_app::devices::Mode;
+    let mut rt = scene("devices");
+    let (daemon, jobs, replies) = Daemon::scripted();
+    rt.state.daemon = daemon;
+    tap(&mut rt, Key::Down);
+    assert_eq!(rt.state.devices.row, Some(0));
+    assert!(rt.state.devices.list[0].this);
+    tap(&mut rt, Key::Backspace);
+    assert_eq!(
+        rt.state.devices.mode,
+        Mode::List,
+        "this device isn't removable"
+    );
+    tap(&mut rt, Key::Enter);
+    assert_eq!(rt.state.devices.mode, Mode::List);
+    let this = rt.state.devices.list[0].id.clone();
+    assert!(rt.find(&format!("remove-{this}")).is_none());
+
+    tap(&mut rt, Key::Down);
+    tap(&mut rt, Key::Down);
+    let serenity = rt.state.devices.list[2].clone();
+    tap(&mut rt, Key::Backspace);
+    assert_eq!(rt.state.devices.mode, Mode::Remove);
+    settle(&mut rt, 0.2);
+    let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(texts.iter().any(|t| t == "Remove serenity?"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "Change passwords it could see."));
+
+    while jobs.try_recv().is_ok() {}
+    tap(&mut rt, Key::Enter);
+    assert!(rt.state.devices.busy);
+    let job =
+        std::iter::from_fn(|| jobs.try_recv().ok()).find(|j| matches!(j, Job::RemoveDevice { .. }));
+    assert!(
+        matches!(&job, Some(Job::RemoveDevice { device }) if *device == serenity.id),
+        "Remove asks the daemon to remove serenity"
+    );
+    // A failure stays in the sheet.
+    replies
+        .send(Done::DeviceRemoved {
+            result: Err(deadbolt_app::daemon::Failure::new("not a member")),
+        })
+        .unwrap();
+    settle(&mut rt, 0.2);
+    assert_eq!(rt.state.devices.mode, Mode::Remove);
+    assert!(!rt.state.devices.busy);
+    assert_eq!(rt.state.devices.problem.as_deref(), Some("Not a member."));
+    // Then it goes: the sheet closes and the list is asked for again.
+    tap(&mut rt, Key::Enter);
+    while jobs.try_recv().is_ok() {}
+    replies
+        .send(Done::DeviceRemoved { result: Ok(()) })
+        .unwrap();
+    settle(&mut rt, 0.2);
+    assert_eq!(rt.state.devices.mode, Mode::List);
+    assert!(
+        std::iter::from_fn(|| jobs.try_recv().ok()).any(|j| matches!(j, Job::Devices { .. })),
+        "the list is asked for again"
+    );
+}
+
+/// Removing by the pointer: the row's Remove… asks, Cancel keeps it.
+#[test]
+fn devices_remove_by_click() {
+    use deadbolt_app::devices::Mode;
+    let mut rt = scene("devices");
+    let chrome = rt.state.devices.list[1].id.clone();
+    let click = |rt: &mut Runtime<App>, key: &str| {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("{key} is on screen"));
+        rt.pointer_move(x, y);
+        rt.frame(FRAME);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle(rt, 0.2);
+    };
+    click(&mut rt, &format!("remove-{chrome}"));
+    assert_eq!(rt.state.devices.mode, Mode::Remove);
+    assert_eq!(
+        rt.state.devices.removing.as_ref().map(|d| d.id.as_str()),
+        Some(chrome.as_str())
+    );
+    click(&mut rt, "cancel");
+    assert_eq!(rt.state.devices.mode, Mode::List);
+    click(&mut rt, &format!("remove-{chrome}"));
+    click(&mut rt, "remove-now");
+    assert!(rt.state.devices.busy, "Remove sends it");
+}
+
+/// Devices without a mouse: ↵ opens Add device and Esc closes it, ending
+/// the code; Join a vault's field takes typing; Esc then goes back to Items.
+#[test]
+fn devices_flows_by_keys() {
+    use deadbolt_app::devices::Mode;
+    let mut rt = scene("devices");
+    assert!(rt.state.devices_open());
+    tap(&mut rt, Key::Enter);
+    assert_eq!(rt.state.devices.mode, Mode::Add);
+    tap(&mut rt, Key::Escape);
+    assert_eq!(rt.state.devices.mode, Mode::List);
+
+    rt.update(|s, tx| {
+        s.devices_mode(Mode::Join, tx);
+        s.devices.field.focused = false;
+        tx.blur();
+    });
+    rt.frame(FRAME);
+    text(&mut rt, "v");
+    assert_eq!(rt.state.devices.field.text, "v", "typing goes to the code");
+    tap(&mut rt, Key::Escape);
+    assert_eq!(rt.state.devices.mode, Mode::List);
+    tap(&mut rt, Key::Escape);
+    assert!(!rt.state.devices_open(), "back to Items");
+}
+
+/// The rail's vault switcher: choosing Work shows Work, forgetting what
+/// Personal listed, and Settings' first group follows it.
+#[test]
+fn the_switcher_changes_the_vault_shown() {
+    let mut rt = scene("vault-switcher");
+    assert_eq!(
+        rt.state.current_vault().map(|v| v.name.as_str()),
+        Some("Personal")
+    );
+    rt.update(|s, _| s.toggle_vault_menu());
+    rt.frame(FRAME);
+    assert!(
+        rt.find("join-vault").is_some(),
+        "the menu offers Join a vault…"
+    );
+    rt.update(|s, _| s.choose_vault("v2"));
+    rt.frame(FRAME);
+    assert!(!rt.state.switcher.open);
+    assert_eq!(
+        rt.state.current_vault().map(|v| v.name.as_str()),
+        Some("Work")
+    );
+    assert!(
+        !rt.state.loaded && rt.state.items.is_empty(),
+        "Personal's items went"
+    );
+    assert_eq!(rt.state.switcher.name.text, "Work");
 }

@@ -42,7 +42,10 @@ fn the_vault_names_its_controls() {
         ("button", "Password copied"),
         ("button", "Copy username"),
         ("button", "Copy URL"),
-        ("button", "Lock"),
+        ("button", "Recently Deleted"),
+        ("tab", "Items"),
+        ("tab", "Devices"),
+        ("tab", "Settings"),
     ] {
         assert!(
             has(&rt, role, label),
@@ -50,11 +53,6 @@ fn the_vault_names_its_controls() {
             labels(&rt)
         );
     }
-    // macOS has "Open Quick Panel" in its menus instead.
-    assert_eq!(
-        has(&rt, "button", "Open quick panel"),
-        !cfg!(target_os = "macos")
-    );
 }
 
 #[test]

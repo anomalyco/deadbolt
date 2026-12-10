@@ -57,8 +57,7 @@ pub fn tier(command: &Command) -> Tier {
         | C::RemoteRemove { .. }
         | C::Recover { .. }
         | C::Join { .. }
-        | C::Pair { .. }
-        | C::QrPair { .. }
+        | C::DeviceAdd { .. }
         | C::ItemRemove { .. }
         | C::Import { .. }
         | C::BreachChecksSet { .. }
@@ -197,7 +196,12 @@ fn fill_name(fill: &Fill) -> String {
 /// request. Reading Activity is never an entry, so a client that reads it on
 /// every change can't feed itself.
 pub fn draft(command: &Command, class: CallerClass) -> Option<Draft> {
-    if matches!(command, Command::ActivityList { .. }) {
+    // Adding a device is an entry once one joins ([`admitted`]), whoever
+    // asked, and not before: a code that ends unused added no one.
+    if matches!(
+        command,
+        Command::ActivityList { .. } | Command::DeviceAdd { .. }
+    ) {
         return None;
     }
     // Secrets for commands are entries from anyone.
@@ -581,6 +585,25 @@ impl Draft {
             }
             _ => {}
         }
+    }
+}
+
+/// The entry for a device `device-add` admitted into `vault`, named `device`.
+pub fn admitted(caller: CallerInfo, time: u64, vault: String, device: String) -> ActivityEntry {
+    ActivityEntry {
+        id: 0,
+        time,
+        caller,
+        tier: Tier::Never,
+        command: "device-add".into(),
+        items: vec![ActivityItem {
+            vault: Some(vault),
+            id: None,
+            title: device,
+        }],
+        fields: Vec::new(),
+        outcome: Outcome::Allowed,
+        more: 0,
     }
 }
 

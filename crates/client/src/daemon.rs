@@ -754,9 +754,9 @@ mod tests {
     /// A request for the fake daemons below. Not `join`, which carries a
     /// passphrase and so needs a daemon check these tests don't install.
     fn join() -> Command {
-        Command::Pair {
-            code: "violin-garden-tiger-lamp-zoo".into(),
+        Command::DeviceAdd {
             vault: None,
+            mode: deadbolt_proto::daemon::QrPairMode::Auto,
         }
     }
 

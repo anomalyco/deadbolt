@@ -36,7 +36,8 @@ pub fn panel(s: &App, cx: &mut Cx<App>) -> El {
     if s.reduced_motion {
         cx.reduced_motion(true);
     }
-    let k = rune_theme_opencode::kit(cx.system_dark());
+    let k = crate::view::theme::kit(cx.system_dark());
+    cx.focus_ring(0.0, 0.0, rune::Color::TRANSPARENT);
     let is_ask = s.shown_ask().is_some();
     let mut window = col().key("panel").w_full().padding(MARGIN);
     window = if is_ask {

@@ -33,7 +33,8 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
     if s.reduced_motion {
         cx.reduced_motion(true);
     }
-    let k = rune_theme_opencode::kit(cx.system_dark());
+    let k = crate::view::theme::kit(cx.system_dark());
+    cx.focus_ring(0.0, 0.0, rune::Color::TRANSPARENT);
     let inset = cx.titlebar_inset();
     let reduced = cx.is_reduced_motion();
     // Read only while the vault's ⌘K is open, which places its card by it:

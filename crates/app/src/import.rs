@@ -120,7 +120,7 @@ impl App {
     }
 
     /// The import view takes the vault's pane, closing whichever had it
-    /// (Settings, Recently Deleted, Security or the install page).
+    /// (Settings, Recently Deleted or the install page).
     fn enter_import(&mut self) {
         self.edit.delete = None;
         self.set_pane(VaultPane::Import);
