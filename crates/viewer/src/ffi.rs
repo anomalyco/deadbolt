@@ -308,7 +308,10 @@ mod tests {
                 NOW * 1000,
             )
             .unwrap();
-        assert_eq!(list_outbox(&blocks).unwrap(), [receipt.entry_name.clone()]);
+        assert_eq!(
+            list_outbox(&blocks).unwrap(),
+            std::slice::from_ref(&receipt.entry_name)
+        );
         let id = crate::outbox::entry_id(&receipt.entry_name).unwrap();
         assert_eq!(
             receipt.created_item_id,
