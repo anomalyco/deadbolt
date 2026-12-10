@@ -146,9 +146,12 @@ final class AppModel {
     private var migrationPending = false
     private var pollTask: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?
-    /// Bumped by every `stopNetwork`: a start that was in flight then
-    /// doesn't report (or leave) a node running.
+    /// Bumped by every `stopNetwork`: a start queued before it doesn't run,
+    /// and one in flight doesn't report its node.
     private var networkEpoch: UInt64 = 0
+    /// The last network start or stop: each new one runs after it, so an
+    /// older stop can never land after a newer start.
+    private var networkTail: Task<Void, Never>?
     /// What the next AutoFill refresh covers: these vaults, or nil for all.
     private var pendingVaults: Set<String>? = []
     private var pendingRemote = false
@@ -360,7 +363,9 @@ final class AppModel {
             return
         } catch MobileError.InvalidBiometric {
             forgetFaceID(reason: changed)
-        } catch let error as KeychainError where error.status == errSecItemNotFound {
+        } catch let error as KeychainError where error.status == errSecItemNotFound || error.status == errSecAuthFailed {
+            // The key is gone, or the Keychain no longer accepts this Face ID
+            // (enrollment changed): ask for the passphrase, as for a changed key.
             forgetFaceID(reason: changed)
         } catch {
             report(error)
@@ -445,10 +450,12 @@ final class AppModel {
     /// once unlocked, since the screen that asked is gone by then.
     /// A KDF that finished after a lock (`epoch` moved), in the background
     /// or behind the iPhone's lock screen is zeroized at once, never kept.
+    /// Two unlocks that overlap (Face ID and a passphrase) never both land:
+    /// the one that finishes second is zeroized, not swapped in over the first.
     @discardableResult
     private func didUnlock(_ session: MobileSession, epoch: UInt64, enrollFaceID: Bool = false) async -> Bool {
         let app = UIApplication.shared
-        guard epoch == lockEpoch, app.applicationState != .background, app.isProtectedDataAvailable else {
+        guard self.session == nil, epoch == lockEpoch, app.applicationState != .background, app.isProtectedDataAvailable else {
             Self.zeroize(session)
             return false
         }
@@ -987,8 +994,12 @@ final class AppModel {
         _ approval: MobilePendingApproval, allow: Bool, allowSession: Bool = false, chosen: [MobileApprovalChoice] = []
     ) async throws {
         if allow {
+            // Names the asking device chose: one clean line in the system's prompt.
+            func line(_ text: String) -> String {
+                ApprovalDisplay.clean(text, limit: 80).replacingOccurrences(of: "\n", with: " ")
+            }
             _ = try await Biometrics.verify(
-                reason: String(localized: "Allow \(approval.originDeviceName) to use \(approval.vaultName)")
+                reason: String(localized: "Allow \(line(approval.originDeviceName)) to use \(line(approval.vaultName))")
             )
         }
         let verified = allow
@@ -1084,17 +1095,13 @@ final class AppModel {
     func startNetwork() {
         guard let session, isActive else { return }
         let epoch = networkEpoch
-        Task { [weak self] in
+        let previous = networkTail
+        networkTail = Task { [weak self] in
+            await previous?.value
+            // Stopped (or locked) since it was asked for: the stop stands.
+            guard let self, self.session === session, isActive, epoch == networkEpoch else { return }
             let status = try? await Self.background { try session.startNetwork() }
-            guard let self, self.session === session else { return }
-            guard isActive, epoch == networkEpoch else {
-                // Stopped while it started, and the app is still away: the
-                // stop may have run first, so stop it again.
-                if !isActive, epoch != networkEpoch {
-                    Task.detached(priority: .utility) { session.stopNetwork() }
-                }
-                return
-            }
+            guard self.session === session, epoch == networkEpoch else { return }
             network = status
         }
     }
@@ -1103,7 +1110,11 @@ final class AppModel {
         networkEpoch &+= 1
         guard let session else { return }
         network = nil
-        Task.detached(priority: .utility) { session.stopNetwork() }
+        let previous = networkTail
+        networkTail = Task {
+            await previous?.value
+            await Task.detached(priority: .utility) { session.stopNetwork() }.value
+        }
     }
 
     func refreshNetworkStatus() async {
