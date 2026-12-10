@@ -48,12 +48,14 @@ struct DevicePassphraseView: View {
     @State private var busy = false
     @State private var faceIDAvailable = false
     @State private var enableFaceID = true
-    /// Rust's strength check, run once per edit rather than on every render.
+    /// Rust's strength check, run off the main actor once typing pauses.
     @State private var check: MobilePassphraseCheck?
+    /// `check` is for an earlier passphrase: Continue waits for the new one.
+    @State private var checking = false
 
     private var name: String { deviceName.trimmingCharacters(in: .whitespaces) }
     private var mismatch: Bool { !confirm.isEmpty && confirm != passphrase }
-    private var ready: Bool { (check?.valid ?? false) && passphrase == confirm && !name.isEmpty }
+    private var ready: Bool { !checking && (check?.valid ?? false) && passphrase == confirm && !name.isEmpty }
 
     var body: some View {
         Form {
@@ -94,8 +96,10 @@ struct DevicePassphraseView: View {
             .disabled(!ready || busy)
         }
         .onChange(of: passphrase) { _, typed in
-            check = typed.isEmpty ? nil : mobileCheckPassphraseStrength(passphrase: typed)
+            checking = !typed.isEmpty
+            if typed.isEmpty { check = nil }
         }
+        .task(id: passphrase) { await checkStrength() }
         .onAppear { faceIDAvailable = Biometrics.available() }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
@@ -129,6 +133,22 @@ struct DevicePassphraseView: View {
         passphrase = ""
         confirm = ""
         check = nil
+        checking = false
+    }
+
+    /// A long passphrase takes the check a moment: never on the main actor,
+    /// and not for every keystroke.
+    private func checkStrength() async {
+        let typed = passphrase
+        guard !typed.isEmpty else { return }
+        try? await Task.sleep(for: .milliseconds(150))
+        guard !Task.isCancelled else { return }
+        let result = await Task.detached(priority: .userInitiated) {
+            mobileCheckPassphraseStrength(passphrase: typed)
+        }.value
+        guard !Task.isCancelled else { return }
+        check = result
+        checking = false
     }
 
     private func submit() {

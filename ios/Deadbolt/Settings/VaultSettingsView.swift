@@ -28,6 +28,17 @@ struct VaultSettingsView: View {
             if let error = vault?.error {
                 Section { InlineError(message: error) }
             }
+            if model.recoveryKitUnsaved(vaultId) {
+                Section {
+                    Label {
+                        Text("Recovery kit not saved")
+                    } icon: {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    }
+                } footer: {
+                    Text("Its 24 words can't be shown again. Add another device to this vault, or create a new vault while this one is still empty.")
+                }
+            }
             vaultSection
             devicesSection
             remoteSection

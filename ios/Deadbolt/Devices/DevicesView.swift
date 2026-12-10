@@ -78,9 +78,10 @@ struct DevicesView: View {
             titleVisibility: .visible,
             presenting: removing
         ) { device in
-            Button("Remove", role: .destructive) { remove(device) }
+            Button("Remove", role: .destructive) { remove(device, stolen: false) }
+            Button("It was stolen", role: .destructive) { remove(device, stolen: true) }
         } message: { _ in
-            Text("Change passwords it could see.")
+            Text("Change passwords it could see. “It was stolen” also undoes the devices it added or removed.")
         }
         #if DEBUG
         .task {
@@ -183,14 +184,16 @@ struct DevicesView: View {
     }
     #endif
 
-    private func remove(_ device: MobileDeviceInfo) {
+    /// `stolen` takes it out as of before the theft (`remove_stolen`):
+    /// membership changes only it made are undone; its data all stays.
+    private func remove(_ device: MobileDeviceInfo, stolen: Bool) {
         guard let vaultId = vault?.id else { return }
         let id = device.id
         let name = DeviceLabel.name(device)
         Task {
             do {
                 try await model.mutate(vault: vaultId) {
-                    try $0.removeDevice(vault: vaultId, device: id, stolen: false, sinceUnix: nil)
+                    try $0.removeDevice(vault: vaultId, device: id, stolen: stolen, sinceUnix: nil)
                 }
                 // Tell the vault's other devices and its remote storage now.
                 model.scheduleAutofillRefresh(syncRemote: true, vault: vaultId)

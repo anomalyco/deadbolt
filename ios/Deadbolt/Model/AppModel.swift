@@ -77,6 +77,10 @@ final class AppModel {
     }
     /// A pairing join is in flight: incoming links are ignored until it ends.
     var isJoining = false
+    /// A new vault's recovery kit until the user says it's stored, in memory
+    /// only, so a rebuilt screen can show it again; every lock drops it. Its
+    /// vault stays flagged in `preferences` until then (see `recoveryKitShown`).
+    private(set) var unconfirmedKit: MobileVaultCreated?
 
     private(set) var session: MobileSession?
     private let dataDir: URL?
@@ -447,6 +451,7 @@ final class AppModel {
             withTransaction(transaction) {
                 pairingLink = nil
                 isJoining = false
+                unconfirmedKit = nil
             }
             return
         }
@@ -461,6 +466,7 @@ final class AppModel {
             // The unlocked screen's sheets go with it, whether or not each
             // gets to report its own disappearance.
             openSheets = 0
+            unconfirmedKit = nil
             vaults = []
             vaultsLoaded = false
             approvals = []
@@ -590,6 +596,24 @@ final class AppModel {
     /// After a vault is created, joined or recovered: list it and publish its pack.
     func vaultAdded(_ vault: MobileVaultInfo) async {
         await vaultsAdded([vault])
+    }
+
+    /// A new vault's kit is on screen. Its vault is flagged first, by id: if
+    /// the kit is lost before "I've stored these words" (a lock, the app
+    /// being closed), its settings say so.
+    func recoveryKitShown(_ created: MobileVaultCreated) {
+        preferences.unsavedRecoveryKits.insert(created.vault.id)
+        if session != nil { unconfirmedKit = created }
+    }
+
+    func recoveryKitStored(vault id: String) {
+        preferences.unsavedRecoveryKits.remove(id)
+        if unconfirmedKit?.vault.id == id { unconfirmedKit = nil }
+    }
+
+    /// The vault's kit was lost unconfirmed (and isn't still on screen).
+    func recoveryKitUnsaved(_ vaultId: String) -> Bool {
+        unconfirmedKit?.vault.id != vaultId && preferences.unsavedRecoveryKits.contains(vaultId)
     }
 
     /// After pairing joins one or more vaults: select the first, list them
