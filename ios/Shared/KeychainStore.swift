@@ -136,10 +136,39 @@ enum KeychainStore {
     }
 
     /// Stores `data` as `account`'s item in `scope`, protected by Face ID.
-    /// On `errSecDuplicateItem`, when `context` is provided, updates the item
-    /// in place with `SecItemUpdate` so a failed update never destroys the prior
-    /// key; without `context`, replaces via delete + add to avoid prompting.
+    /// The new item is added first, and an existing one is replaced only on
+    /// `errSecDuplicateItem`, so a failed save never leaves the account empty:
+    /// - with `context` (just evaluated), `SecItemUpdate` replaces it in place;
+    /// - without one, updating would prompt for Face ID, so the new value is
+    ///   first stored beside it (`pending`), then the old item is deleted and
+    ///   the new one added. Should that last add fail, `read` finds the
+    ///   pending copy; the next save tidies it up.
     static func save(_ data: Data, account: String, scope: Scope, context: LAContext? = nil) throws {
+        var status = try add(data, account: account, scope: scope)
+        if status == errSecDuplicateItem {
+            if let context {
+                var match = base(account, scope: scope)
+                match[kSecUseAuthenticationContext as String] = context
+                let update: [String: Any] = [kSecValueData as String: data]
+                status = SecItemUpdate(match as CFDictionary, update as CFDictionary)
+            } else {
+                let staged = pending(account)
+                try deleteOne(account: staged, scope: scope)
+                let stagedStatus = try add(data, account: staged, scope: scope)
+                guard stagedStatus == errSecSuccess else {
+                    throw KeychainError(status: stagedStatus, operation: "save")
+                }
+                try deleteOne(account: account, scope: scope)
+                status = try add(data, account: account, scope: scope)
+            }
+        }
+        guard status == errSecSuccess else { throw KeychainError(status: status, operation: "save") }
+        // Stored: a pending copy from this save, or an earlier failed one, goes.
+        try? deleteOne(account: pending(account), scope: scope)
+    }
+
+    /// Adds `data` as a new Face ID-protected item; the status says whether it was there.
+    private static func add(_ data: Data, account: String, scope: Scope) throws -> OSStatus {
         var error: Unmanaged<CFError>?
         guard let access = SecAccessControlCreateWithFlags(
             nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly, .biometryCurrentSet, &error
@@ -149,26 +178,21 @@ enum KeychainStore {
         var query = base(account, scope: scope)
         query[kSecValueData as String] = data
         query[kSecAttrAccessControl as String] = access
-        var status = SecItemAdd(query as CFDictionary, nil)
-        if status == errSecDuplicateItem {
-            if let context {
-                var match = base(account, scope: scope)
-                match[kSecUseAuthenticationContext as String] = context
-                let update: [String: Any] = [kSecValueData as String: data]
-                status = SecItemUpdate(match as CFDictionary, update as CFDictionary)
-            } else {
-                // Updating a biometry-protected item without an evaluated
-                // context would prompt for Face ID; replacing it does not.
-                try delete(account: account, scope: scope)
-                status = SecItemAdd(query as CFDictionary, nil)
-            }
-        }
-        guard status == errSecSuccess else { throw KeychainError(status: status, operation: "save") }
+        return SecItemAdd(query as CFDictionary, nil)
     }
 
+    /// Where `save` stages a replacement while the old item is swapped out.
+    private static func pending(_ account: String) -> String { account + ".pending" }
+
     /// Reads `account`'s item from `scope` with a context the caller already
-    /// evaluated for biometrics, so one Face ID prompt covers every read.
+    /// evaluated for biometrics, so one Face ID prompt covers every read. A
+    /// replacement `save` couldn't finish is read from where it was staged.
     static func read(account: String, scope: Scope, context: LAContext) throws -> Data? {
+        if let data = try readOne(account: account, scope: scope, context: context) { return data }
+        return try readOne(account: pending(account), scope: scope, context: context)
+    }
+
+    private static func readOne(account: String, scope: Scope, context: LAContext) throws -> Data? {
         var query = base(account, scope: scope)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -189,8 +213,13 @@ enum KeychainStore {
         return ScrubbedData(raw)
     }
 
-    /// Whether `account` has an item in `scope`, without prompting for Face ID.
+    /// Whether `account` has an item in `scope` (or a staged replacement),
+    /// without prompting for Face ID.
     static func exists(account: String, scope: Scope) -> Bool {
+        existsOne(account: account, scope: scope) || existsOne(account: pending(account), scope: scope)
+    }
+
+    private static func existsOne(account: String, scope: Scope) -> Bool {
         let context = LAContext()
         context.interactionNotAllowed = true
         var query = base(account, scope: scope)
@@ -199,7 +228,13 @@ enum KeychainStore {
         return status == errSecSuccess || status == errSecInteractionNotAllowed
     }
 
+    /// Deletes `account`'s item and any staged replacement.
     static func delete(account: String, scope: Scope) throws {
+        try deleteOne(account: pending(account), scope: scope)
+        try deleteOne(account: account, scope: scope)
+    }
+
+    private static func deleteOne(account: String, scope: Scope) throws {
         let status = SecItemDelete(base(account, scope: scope) as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw KeychainError(status: status, operation: "delete")
