@@ -183,12 +183,12 @@ captcha, refused) and never secret values, titles or usernames.",
             (
                 "item",
                 "string",
-                "Exact login title or short id when several logins exist for the site (omit when using match).",
+                "Optional exact login title or short id to narrow among logins for the site (omit to let the person pick on Deadbolt's card or when using match).",
             ),
             (
                 "match",
                 "string",
-                "Fuzzy query to narrow among logins saved for the site without listing vault items (omit when using item).",
+                "Optional fuzzy query to narrow among logins saved for the site (omit to let the person pick on Deadbolt's card or when using item).",
             ),
             VAULT,
             (

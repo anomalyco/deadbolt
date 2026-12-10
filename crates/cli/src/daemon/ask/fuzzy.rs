@@ -101,6 +101,7 @@ impl Daemon {
                     },
                     title: clean_text(&c.title, 80, "credential"),
                     vault_name: clean_text(s.vault(&c.vault).name(), 80, ""),
+                    detail: String::new(),
                 });
             }
             Ok(out)

@@ -16,8 +16,8 @@ agent ── deadbolt browser-fill ──▶ daemon ── preflight ──▶ e
                                      │                                                      │
                                      │◀───────────── candidates (ready / hidden / …) ───────┘
                                      │
-                                     ├── exactly 1 ready tab & 1 matching login?
-                                     ├── Deadbolt confirmation card (+ Touch ID)
+                                     ├── ≥1 matching login & 1 ready tab?
+                                     ├── Deadbolt confirmation card (login picker if 2+, + Touch ID)
                                      │
                                      └── go (winning browser, tab & documentId) ───────────▶ extension
                                      ◀──────────── status (submitted / needs_2fa / signed_in) ──┘
@@ -41,12 +41,15 @@ deadbolt browser-fill-status <request-id> [--wait] [--json]
 - `--origin` must be a bare page origin (`https://host[:port]`, or `http://` on
   `localhost`, `127.0.0.1`, `*.localhost`, and `*.test`) with no path, query,
   fragment, or userinfo.
-- `--item` selects an exact login title, item ID, or `>= 4`-character hex ID
-  prefix among logins matching the site; `--match` narrows among the site's
-  logins by case-insensitive query words. To avoid false approval prompts,
-  pre-card checks return value-free site and tab readiness reasons (`no_login`,
-  `ambiguous_login`, `no_tab`, `tab_hidden`, `already_signed_in`, `sign_in_off`),
-  never titles, usernames, or values.
+- `--item` optionally narrows by exact login title, item ID, or `>= 4`-character
+  hex ID prefix among logins matching the site; `--match` optionally narrows
+  among the site's logins by case-insensitive query words. When omitted (or when
+  two or more logins still match), Deadbolt presents an interactive login picker
+  right on the floating approval card while keeping the caller completely blind
+  to candidate titles, usernames, vault names, and which login was chosen. To
+  avoid false approval prompts, pre-card checks return value-free site and tab
+  readiness reasons (`no_login`, `no_tab`, `tab_hidden`, `already_signed_in`,
+  `sign_in_off`), never titles, usernames, or values.
 - Without `--wait`, `browser-fill` returns as soon as the form is filled or
   submitted (`filled`, `submitted`, `needs_2fa`, `captcha`, `signed_in`, or
   `refused`). With `--wait`, it follows post-submit navigation and app-push
@@ -57,10 +60,12 @@ deadbolt browser-fill-status <request-id> [--wait] [--json]
 
 ## Two-phase flow & approval boundary
 
-1. **Login resolution:** while unlocked, the daemon resolves logins for
-   `origin` (scoped to `--vault` if given, narrowed by `--item` or `--match`).
-   Zero matches refuse with `no_login`; two or more refuse with
-   `ambiguous_login`.
+1. **Login resolution:** while unlocked, the daemon resolves password logins for
+   `origin` (scoped to `--vault` if given, optionally narrowed by `--item` or
+   `--match`). Zero matches refuse immediately with `no_login`; one match uses
+   the single-row `Login` layout, and two or more matches populate the card's
+   selectable login picker (title + muted username/vault subtitle, sent only to
+   app-authenticated watchers).
 2. **Awake browser check & preflight:** if no enrolled `deadbolt browser-host`
    is connected to `browser-watch`, the daemon waits up to 4 seconds and
    refuses with `extension_asleep_reload_tab` (focusing or reloading the tab
@@ -74,8 +79,9 @@ deadbolt browser-fill-status <request-id> [--wait] [--json]
 3. **Single-use person approval:** the daemon raises a confirmation card in
    Deadbolt (`Allow: "Sign in"`, quoting `--purpose`, with an **Open tab**
    action sending `BrowserLogin::Focus` so you can bring the tab into view
-   before deciding) and, when Touch ID is enabled for the store, requires Touch
-   ID verification.
+   before deciding; when 2+ logins matched, you pick which login with `↑`/`↓`
+   or click) and, when Touch ID is enabled for the store, requires Touch ID
+   verification.
    - **Never auto-approved:** `auto_approve_vaults` in `config.toml` never
      applies to `browser-fill`, because signing in hands an authenticated
      browser session to the caller.
@@ -144,7 +150,7 @@ Every reply (`FillStatus`) contains only `{ request, state, reason? }`:
 | `refused` | `denied` | yes | Person denied the card / Touch ID (or 60 s denial cooldown active). |
 | `refused` | `expired` | yes | Preflight, fill, or follow window timed out. |
 | `refused` | `no_login` | yes | No password login matches the site (or `--vault` / `--item` / `--match`). |
-| `refused` | `ambiguous_login` | yes | Multiple logins match; narrow with `--item` or `--match`. |
+| `refused` | `ambiguous_login` | yes | More than 64 logins match the site; narrow with `--item` or `--match` (2–64 matches present an on-card picker). |
 | `refused` | `extension_asleep_reload_tab` | yes | No enrolled browser extension is awake; focus or reload the tab. |
 | `refused` | `no_tab` | yes | No open tab on `origin` shows a sign-in surface. |
 | `refused` | `tab_hidden` | yes | Matching sign-in tab is inactive, minimized, or hidden. |

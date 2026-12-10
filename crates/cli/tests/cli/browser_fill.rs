@@ -7,8 +7,10 @@ use super::*;
 fn start_approver(
     device: &Device,
     deny: bool,
+    choose: usize,
 ) -> (Child, std::io::Lines<BufReader<std::process::ChildStdout>>) {
-    let mut args = vec!["debug", "approve"];
+    let choose_str = choose.to_string();
+    let mut args = vec!["debug", "approve", "--choose", &choose_str];
     if deny {
         args.push("--deny");
     }
@@ -88,7 +90,7 @@ fn browser_fill_cli_and_host_round_trip_with_zero_secrets_and_ask_refuses_otp() 
             .any(|c| c == "agent-login"),
         "{hello}"
     );
-    let (mut enroll_child, mut enroll_lines) = start_approver(&a, false);
+    let (mut enroll_child, mut enroll_lines) = start_approver(&a, false, 0);
     assert_eq!(
         host.ask(serde_json::json!({"type": "unlock-prompt"}))["type"],
         "unlock-prompt"
@@ -101,7 +103,7 @@ fn browser_fill_cli_and_host_round_trip_with_zero_secrets_and_ask_refuses_otp() 
     );
 
     // Start `deadbolt debug approve` for the single-use sign-in card, then invoke `deadbolt browser-fill`.
-    let (mut approve_child, mut approve_lines) = start_approver(&a, false);
+    let (mut approve_child, mut approve_lines) = start_approver(&a, false, 0);
     let fill_child = a
         .cmd(&[
             "browser-fill",
@@ -185,7 +187,7 @@ fn browser_fill_cli_and_host_round_trip_with_zero_secrets_and_ask_refuses_otp() 
     // `https://acme.test/login` or a sibling subdomain): raises the card with `www.`
     // stripped, `username` + `open_tab` populated on the app card, and zero leakage
     // to the CLI caller.
-    let (mut bg_approve, mut bg_lines) = start_approver(&a, false);
+    let (mut bg_approve, mut bg_lines) = start_approver(&a, false, 0);
     let bg_fill = a
         .cmd(&[
             "browser-fill",
@@ -243,5 +245,156 @@ fn browser_fill_cli_and_host_round_trip_with_zero_secrets_and_ask_refuses_otp() 
     }
     let bg_json: serde_json::Value = serde_json::from_str(&bg_stdout).unwrap();
     assert_eq!(bg_json["state"], "signed_in");
+    host.close();
+}
+#[test]
+fn browser_fill_multi_login_picker_chooses_second_login_with_zero_caller_leak() {
+    let a = Device::new();
+    a.run(&["init", "--device-name", "alpha"]);
+    a.run(&["init", "work"]);
+    new(
+        &a,
+        &[
+            "login",
+            "--name",
+            "Acme Personal",
+            "username=personal@acme.test",
+            "url=https://acme.test/login",
+            "password=pw-personal-secret",
+        ],
+    );
+    a.run(&[
+        "--vault",
+        "work",
+        "new",
+        "login",
+        "--name",
+        "Acme Work",
+        "username=work@acme.test",
+        "url=https://acme.test/login",
+        "password=pw-work-secret",
+    ]);
+
+    let profile = "5e".repeat(32);
+    let mut host = Host::start_profiled(&a);
+    assert_eq!(
+        host.ask(serde_json::json!({"type": "hello", "profile": profile}))["enroll"],
+        true
+    );
+    let (mut enroll_child, mut enroll_lines) = start_approver(&a, false, 0);
+    assert_eq!(
+        host.ask(serde_json::json!({"type": "unlock-prompt"}))["type"],
+        "unlock-prompt"
+    );
+    drop(enroll_lines.next().unwrap().unwrap());
+    assert!(wait(&mut enroll_child, Duration::from_secs(30)).success());
+    assert_eq!(
+        host.ask(serde_json::json!({"type": "hello", "profile": profile}))["status"],
+        "ready"
+    );
+
+    // Choose candidate index 1 on the multi-login picker card without passing `--item` or `--match`.
+    let (mut approve_child, mut approve_lines) = start_approver(&a, false, 1);
+    let fill_child = a
+        .cmd(&[
+            "browser-fill",
+            "--origin",
+            "https://acme.test",
+            "--purpose",
+            "release build",
+            "--json",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let preflight = host.login_push(|msg| msg["login"]["step"] == "preflight");
+    let req_id = preflight["login"]["request"].as_str().unwrap().to_string();
+    let conn = preflight["login"]["conn"].as_u64().unwrap();
+    host.ask(serde_json::json!({
+        "type": "login-report",
+        "request": req_id,
+        "report": {
+            "kind": "candidates",
+            "conn": conn,
+            "candidates": [{ "tab": 7, "document": "doc-7", "state": "ready" }],
+        }
+    }));
+
+    let card: serde_json::Value =
+        serde_json::from_str(&approve_lines.next().unwrap().unwrap()).unwrap();
+    assert!(wait(&mut approve_child, Duration::from_secs(30)).success());
+    let cands = card["candidates"].as_array().expect("picker candidates");
+    assert_eq!(cands.len(), 2, "{card}");
+    let chosen_target = &cands[1]["target"];
+    let expected_login = format!(
+        "{}:{}",
+        chosen_target["vault"].as_str().unwrap(),
+        chosen_target["item_id"].as_str().unwrap()
+    );
+
+    let go = host.login_push(|msg| msg["login"]["step"] == "go");
+    assert_eq!(go["login"]["login"].as_str(), Some(expected_login.as_str()));
+
+    host.ask(serde_json::json!({
+        "type": "login-report",
+        "request": req_id,
+        "report": { "kind": "status", "state": "signed_in" }
+    }));
+    let fill_out = fill_child.wait_with_output().unwrap();
+    assert!(fill_out.status.success(), "{fill_out:?}");
+    let fill_text = String::from_utf8(fill_out.stdout).unwrap();
+    for secret_or_meta in [
+        "Acme Personal",
+        "Acme Work",
+        "personal@acme.test",
+        "work@acme.test",
+        "pw-personal-secret",
+        "pw-work-secret",
+        &expected_login,
+    ] {
+        assert!(
+            !fill_text.contains(secret_or_meta),
+            "leaked {secret_or_meta} in {fill_text}"
+        );
+    }
+    let fill_json: serde_json::Value = serde_json::from_str(&fill_text).unwrap();
+    assert_eq!(fill_json["state"], "signed_in");
+
+    // Denying the multi-login picker card exits with code 4 (`reason: "denied"`).
+    let (mut deny_child, mut deny_lines) = start_approver(&a, true, 0);
+    let denied_fill = a
+        .cmd(&[
+            "browser-fill",
+            "--origin",
+            "https://acme.test",
+            "--purpose",
+            "deny multi-login",
+            "--json",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let preflight2 = host.login_push(|msg| msg["login"]["step"] == "preflight");
+    let req_id2 = preflight2["login"]["request"].as_str().unwrap().to_string();
+    let conn2 = preflight2["login"]["conn"].as_u64().unwrap();
+    host.ask(serde_json::json!({
+        "type": "login-report",
+        "request": req_id2,
+        "report": {
+            "kind": "candidates",
+            "conn": conn2,
+            "candidates": [{ "tab": 7, "document": "doc-8", "state": "ready" }],
+        }
+    }));
+    drop(deny_lines.next().unwrap().unwrap());
+    assert!(wait(&mut deny_child, Duration::from_secs(30)).success());
+    let denied_out = denied_fill.wait_with_output().unwrap();
+    assert_eq!(denied_out.status.code(), Some(4), "{denied_out:?}");
+    let denied_json: serde_json::Value = serde_json::from_slice(&denied_out.stdout).unwrap();
+    assert_eq!(denied_json["state"], "refused");
+    assert_eq!(denied_json["reason"], "denied");
     host.close();
 }

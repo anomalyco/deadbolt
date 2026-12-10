@@ -18,10 +18,10 @@ pub struct BrowserFillArgs {
     /// Page origin (`https://host[:port]`, with no path) shown in the visible browser tab.
     #[arg(long, value_name = "ORIGIN")]
     origin: String,
-    /// Exact saved login title or id when several logins exist for the site.
+    /// Optional exact saved login title or id to narrow among logins for the site.
     #[arg(long, value_name = "ITEM", conflicts_with = "match_query")]
     item: Option<String>,
-    /// Fuzzy query to narrow among logins saved for the site.
+    /// Optional fuzzy query to narrow among logins saved for the site.
     #[arg(long = "match", value_name = "QUERY", conflicts_with = "item")]
     match_query: Option<String>,
     /// Short explanation shown quoted on Deadbolt's confirmation card.

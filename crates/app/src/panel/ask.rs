@@ -24,8 +24,8 @@ use crate::model::{App, Screen};
 
 pub(super) use view::{card, footer};
 
-const MAX_SHOWN_CANDIDATES: usize = 5;
 const MAX_PROMPT_SPECS: usize = deadbolt_core::approve::MAX_SPECS;
+const MAX_SHOWN_CANDIDATES: usize = 64;
 /// Settle delay (seconds) before Allow actions arm after a new prompt arrives,
 /// the vault unlocks under a pending prompt, or an unfocused floating card
 /// regains focus — defeating timed pop-ups and card swaps under the cursor.
@@ -57,7 +57,8 @@ pub struct Ask {
     pub deciding: Option<AskDecision>,
     /// Error from the last Touch ID / decision attempt so the person can retry or deny.
     pub error: Option<String>,
-    /// Ranked candidate items for fuzzy `--match` prompts (at most 5 shown).
+    /// Selectable candidate items for fuzzy `--match` asks or multi-login
+    /// `browser-fill` prompts (three visible at once; additional rows scroll).
     pub candidates: Vec<AskCandidate>,
     /// Selected index within `candidates`.
     pub selected: usize,
@@ -100,6 +101,7 @@ impl Ask {
             .map(|mut cand| {
                 cand.title = sanitize_untrusted_text(&cand.title, 80);
                 cand.vault_name = sanitize_untrusted_text(&cand.vault_name, 80);
+                cand.detail = sanitize_untrusted_text(&cand.detail, 80);
                 cand
             })
             .collect();
@@ -177,7 +179,11 @@ impl Ask {
         if self.confirm.is_none() {
             return AskKind::Broker;
         }
-        let field = self.items.first().map(|i| i.field.as_str());
+        let field = self
+            .items
+            .first()
+            .map(|i| i.field.as_str())
+            .or_else(|| self.candidates.first().map(|c| c.target.field.as_str()));
         if field == Some("sign-in") {
             AskKind::BrowserSignIn
         } else if field == Some("browser profile") || self.destination == "this computer" {
@@ -194,7 +200,7 @@ impl Ask {
     /// Distinct saved login title on a `browser-fill` card when it adds
     /// information beyond the site host already named in `"Sign in to <host>"`.
     pub(super) fn browser_login_label(&self) -> Option<String> {
-        if self.kind() != AskKind::BrowserSignIn {
+        if self.kind() != AskKind::BrowserSignIn || !self.candidates.is_empty() {
             return None;
         }
         let title_host = self
@@ -503,6 +509,56 @@ impl Ask {
         }
     }
 
+    /// Fixture for `ask-browser-fill-picker`: an agent asks to sign in to
+    /// `example.com` when multiple saved password logins match, letting the
+    /// person choose which login on the approval card without exposing
+    /// candidate titles or usernames to the caller.
+    pub(crate) fn fixture_browser_fill_picker() -> Ask {
+        let cand = |idx: usize, title: &str, detail: &str, vault: &str| AskCandidate {
+            target: ChosenTarget {
+                vault: format!("v-{vault}"),
+                item_id: format!("login-{idx}"),
+                field: "sign-in".into(),
+            },
+            title: title.into(),
+            vault_name: vault.into(),
+            detail: detail.into(),
+        };
+        Ask {
+            id: None,
+            origin_device: None,
+            remote: false,
+            deciding: None,
+            error: None,
+            candidates: vec![
+                cand(0, "Acme Personal", "sam@personal.example", "Personal"),
+                cand(1, "Acme Work", "sam@acme.example", "Work"),
+            ],
+            selected: 0,
+            caller: "OpenCode".into(),
+            purpose: "Verify staging deployment".into(),
+            service: "example.com".into(),
+            items: Vec::new(),
+            vault: String::new(),
+            destination: "https://example.com".into(),
+            carried: String::new(),
+            command: String::new(),
+            confirm: Some(AskConfirm {
+                title: "Sign in to example.com".into(),
+                note: "Fills in your browser · caller gets the signed-in tab, never the password."
+                    .into(),
+                allow: "Sign in".into(),
+                username: None,
+                saved_host: None,
+                open_tab: Some("fixture-picker-tab".into()),
+            }),
+            total: 60,
+            left: 48,
+            until: None,
+            armed_at: None,
+        }
+    }
+
     /// Fixture for `ask-browser-enroll`: connecting a local browser profile once.
     pub(crate) fn fixture_browser_enroll() -> Ask {
         let label = "Brave Browser · profile 1a2b3c";
@@ -581,6 +637,7 @@ impl Ask {
             },
             title: title.into(),
             vault_name: vault.into(),
+            detail: String::new(),
         };
         Ask {
             id: None,
@@ -687,6 +744,8 @@ impl App {
         }
         self.cancel_pending_ask();
         self.ask = Some(Ask::from_prompt(prompt, self.clock));
+        tx.scroll_to_instant("ask-cand-scroll", 0.0, 0.0);
+        tx.scroll_to_instant("ask-body-scroll", 0.0, 0.0);
         tx.wake_after(Duration::from_secs_f64(ARM_DELAY + 1e-3));
         self.summon(tx);
         if let Some(windows) = &self.windows {
@@ -901,6 +960,7 @@ impl App {
                 {
                     ask.selected = ask.selected.saturating_sub(1);
                     ask.error = None;
+                    tx.scroll_into_view(format!("cand-{}", ask.selected));
                     tx.instant();
                 }
             }
@@ -910,6 +970,7 @@ impl App {
                 {
                     ask.selected = (ask.selected + 1).min(ask.candidates.len() - 1);
                     ask.error = None;
+                    tx.scroll_into_view(format!("cand-{}", ask.selected));
                     tx.instant();
                 }
             }

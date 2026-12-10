@@ -61,9 +61,9 @@ pub enum FillReason {
     Locked,
     /// The step isn't a sign-in (a payment, a transfer, a confirmation).
     NotSignIn,
-    /// No saved login for the site, or more than one and none named.
+    /// No saved password login matches the site (or `--vault` / `--item` / `--match`).
     NoLogin,
-    /// More than one saved login fits: name one with `--item`.
+    /// Too many saved logins match to show on one picker card: narrow with `--item` or `--match`.
     AmbiguousLogin,
     /// The extension's "Offer to sign in" setting is off.
     SignInOff,

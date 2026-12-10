@@ -1862,6 +1862,7 @@ fn pending_approval_stays_floating_on_blur_and_outside_click_until_answered() {
     //    clicks in the transparent margin around/below the intrinsic-height card.
     for (scene, expected_primary) in [
         ("ask-browser-fill", "Sign in"),
+        ("ask-browser-fill-picker", "Sign in"),
         ("ask-browser-enroll", "Connect"),
         ("ask-broker", "Allow once"),
         ("ask-remote-exact", "Allow once"),
@@ -2225,6 +2226,7 @@ fn ask_cards_never_scroll_at_their_standard_size() {
         "ask-browser-fill",
         "ask-browser-fill-brand",
         "ask-browser-fill-subdomain",
+        "ask-browser-fill-picker",
         "ask-browser-enroll",
         "ask-broker",
         "ask-remote-exact",
@@ -2436,6 +2438,7 @@ fn ask_arming_origin_overflow_and_enroll_caller_security_guards() {
             },
             title: format!("Production API Credential {i}"),
             vault_name: "Infrastructure".into(),
+            detail: String::new(),
         })
         .collect();
     let tall_prompt = AskPrompt {
@@ -2754,6 +2757,7 @@ fn remote_exact_and_fuzzy_asks_render_trusted_fields_and_survive_touch_id_retry(
                 },
                 title: "First Key".into(),
                 vault_name: "Personal".into(),
+                detail: String::new(),
             },
             AskCandidate {
                 target: ChosenTarget {
@@ -2763,6 +2767,7 @@ fn remote_exact_and_fuzzy_asks_render_trusted_fields_and_survive_touch_id_retry(
                 },
                 title: "Second Key".into(),
                 vault_name: "Personal".into(),
+                detail: String::new(),
             },
         ],
         caller: "agent\u{202e}spoof".into(),
@@ -2956,6 +2961,7 @@ fn ask_candidates_sanitize_display_but_keep_raw_chosen_target() {
             },
             title: "Prod\u{202e}Key\nEvil".into(),
             vault_name: "Ops\x1b[31mVault".into(),
+            detail: "ops\u{202e}@evil.test".into(),
         }],
         caller: "OpenCode".into(),
         purpose: String::new(),
@@ -3115,4 +3121,206 @@ fn browser_fill_card_brand_monogram_saved_host_and_non_approving_open_tab() {
         !sent.iter().any(|j| matches!(j, Job::AskDecide { .. })),
         "Open tab must never send AskDecide"
     );
+}
+/// Multi-login `browser-fill` picker cards render titles with `username · Vault`
+/// subtitles (keeping `· Vault` visible even on long usernames, suppressing
+/// redundant `sign-in` and duplicate `detail == title`), scroll `> 3` candidates
+/// into view on `↑`/`↓`, omit the single-login `Login` row and 15-minute lease,
+/// and dispatch the picked `ChosenTarget` on `AllowOnce`.
+#[test]
+fn browser_fill_login_picker_selects_candidate_and_preserves_confirm_invariants() {
+    use deadbolt_proto::daemon::{AskCandidate, AskConfirm, AskDecision, AskPrompt, ChosenTarget};
+
+    for dark in [true, false] {
+        let mut rt = runtime("ask-browser-fill-picker", dark);
+        frames(&mut rt, 2);
+        assert!(shows(&rt, "Sign in to example.com"));
+        assert!(shows(&rt, "Acme Personal"));
+        assert!(shows(&rt, "sam@personal.example"));
+        assert!(shows(&rt, "· Personal"));
+        assert!(shows(&rt, "Acme Work"));
+        assert!(shows(&rt, "sam@acme.example"));
+        assert!(shows(&rt, "· Work"));
+        assert!(shows(&rt, "“Verify staging deployment”"));
+        assert_eq!(footer(&rt), "Sign in");
+        assert!(
+            find(&rt, "fact-Login").is_none(),
+            "picker replaces single-login Login row"
+        );
+        assert!(
+            !shows(&rt, "Allow 15 min"),
+            "confirm picker never offers a 15-min lease"
+        );
+        assert!(
+            !rt.elements()
+                .iter()
+                .any(|e| e.text.as_deref().is_some_and(|t| t.contains("sign-in"))),
+            "picker rows show username · Vault, not redundant sign-in field name"
+        );
+    }
+
+    // Keyboard ↓ + Enter, >3 candidate scrolling, long username keeping `· Vault` visible,
+    // ⌘⏎ no-op, ARM_DELAY, and duplicate `detail == title` deduplication.
+    let mut rt = runtime("empty", true);
+    let (daemon, jobs, _replies) = Daemon::scripted();
+    rt.state.daemon = daemon;
+    let long_user = "extremely.long.service.account.identity@corporate.department.example";
+    let prompt = AskPrompt {
+        id: "fill-picker-1".into(),
+        origin_device: None,
+        remote: false,
+        candidates: vec![
+            AskCandidate {
+                target: ChosenTarget {
+                    vault: "v-personal".into(),
+                    item_id: "i-personal".into(),
+                    field: "sign-in".into(),
+                },
+                title: "sam@personal.example".into(),
+                vault_name: "Personal".into(),
+                detail: "sam@personal.example".into(),
+            },
+            AskCandidate {
+                target: ChosenTarget {
+                    vault: "v-work".into(),
+                    item_id: "i-work".into(),
+                    field: "sign-in".into(),
+                },
+                title: "Apple Developer".into(),
+                vault_name: "Work".into(),
+                detail: "dev\u{202e}@acme.example".into(),
+            },
+            AskCandidate {
+                target: ChosenTarget {
+                    vault: "v-staging".into(),
+                    item_id: "i-staging".into(),
+                    field: "sign-in".into(),
+                },
+                title: "Apple Staging".into(),
+                vault_name: "Staging".into(),
+                detail: long_user.into(),
+            },
+            AskCandidate {
+                target: ChosenTarget {
+                    vault: "v-qa".into(),
+                    item_id: "i-qa".into(),
+                    field: "sign-in".into(),
+                },
+                title: "Apple QA".into(),
+                vault_name: "QA".into(),
+                detail: "qa@acme.example".into(),
+            },
+            AskCandidate {
+                target: ChosenTarget {
+                    vault: "v-release".into(),
+                    item_id: "i-release".into(),
+                    field: "sign-in".into(),
+                },
+                title: "Apple Release".into(),
+                vault_name: "Release".into(),
+                detail: long_user.into(),
+            },
+        ],
+        caller: "OpenCode".into(),
+        purpose: "Upload archive".into(),
+        service: "appstoreconnect.apple.com".into(),
+        items: Vec::new(),
+        vault: String::new(),
+        destination: "https://appstoreconnect.apple.com".into(),
+        carried: String::new(),
+        command: String::new(),
+        expires_secs: 60,
+        confirm: Some(AskConfirm {
+            title: "Sign in to appstoreconnect.apple.com".into(),
+            note: "Fills in your browser · caller gets the signed-in tab, never the password."
+                .into(),
+            allow: "Sign in".into(),
+            username: None,
+            saved_host: None,
+            open_tab: Some("fill-picker-1".into()),
+        }),
+    };
+    rt.update(move |s, tx| s.summon_ask(prompt, tx));
+    frames(&mut rt, 2);
+
+    // Row 0 has `detail == title`, so right-hand metadata shows only `Personal` (no `· Personal`).
+    assert!(shows(&rt, "sam@personal.example"));
+    assert!(shows(&rt, "Personal"));
+    assert!(!shows(&rt, "· Personal"));
+    // Row 1 sanitizes bidi control characters in `detail` and shows `dev@acme.example` + `· Work`.
+    assert!(shows(&rt, "dev@acme.example"));
+    assert!(shows(&rt, "· Work"));
+    // Row 2 has a 68-char username, yet `· Staging` still renders inside the row with non-zero width.
+    let staging_tail = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.text.as_deref() == Some("· Staging"))
+        .expect("vault tail stays visible beside long username");
+    assert!(staging_tail.rect[2] > 20.0);
+
+    // Immediate Enter inside 400ms ARM_DELAY does not approve.
+    press(&mut rt, Key::Enter);
+    assert_eq!(
+        jobs.try_iter()
+            .filter(|j| matches!(j, Job::AskDecide { .. }))
+            .count(),
+        0,
+        "ARM_DELAY guards multi-login confirm picker"
+    );
+
+    // Pressing ↓ down to candidate 4 (5th row) scrolls `ask-cand-scroll` so `cand-4` is visible.
+    let scroll_vp = find(&rt, "ask-cand-scroll").expect("cand scroll").0;
+    for _ in 0..4 {
+        press(&mut rt, Key::Down);
+    }
+    frames(&mut rt, 30);
+    assert_eq!(rt.state.ask.as_ref().unwrap().selected, 4);
+    let cand4_vis = rt
+        .elements()
+        .into_iter()
+        .rfind(|e| e.key.as_deref() == Some("cand-4"))
+        .expect("cand-4")
+        .visible;
+    assert!(
+        cand4_vis[3] >= 20.0 && cand4_vis[1] + cand4_vis[3] <= scroll_vp[1] + scroll_vp[3] + 1.0,
+        "cand-4 scrolled into view ({cand4_vis:?} inside {scroll_vp:?})"
+    );
+
+    // Move back up to row 1 and approve after ARM_DELAY.
+    for _ in 0..3 {
+        press(&mut rt, Key::Up);
+    }
+    frames(&mut rt, 10);
+    assert_eq!(rt.state.ask.as_ref().unwrap().selected, 1);
+
+    // ⌘⏎ / ⌃⏎ is still a no-op on confirm cards, while Enter sends AllowOnce with candidate 1.
+    rt.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods {
+            cmd: cfg!(target_os = "macos"),
+            ctrl: !cfg!(target_os = "macos"),
+            ..Mods::default()
+        },
+    });
+    rt.frame(FRAME);
+    assert_eq!(phase(&rt), Phase::Open);
+
+    press(&mut rt, Key::Enter);
+    let decisions: Vec<_> = jobs
+        .try_iter()
+        .filter_map(|j| match j {
+            Job::AskDecide {
+                id,
+                decision,
+                chosen,
+            } => Some((id, decision, chosen)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(decisions.len(), 1);
+    assert_eq!(decisions[0].0, "fill-picker-1");
+    assert_eq!(decisions[0].1, AskDecision::AllowOnce);
+    assert_eq!(decisions[0].2.len(), 1);
+    assert_eq!(decisions[0].2[0].vault, "v-work");
+    assert_eq!(decisions[0].2[0].item_id, "i-work");
 }

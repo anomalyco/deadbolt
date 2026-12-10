@@ -1,8 +1,8 @@
 //! A yes-or-no card on Deadbolt's Quick Panel that hands out no credential:
 //! the approval for something other than a brokered secret (connecting a
-//! browser profile). It takes the one prompt slot an `ask` would, so it
-//! never stacks on top of one, and an explicit `Deny` cools it down for a
-//! minute as an `ask`'s does.
+//! browser profile, or signing in to a site in the person's browser). It
+//! takes the one prompt slot an `ask` would, so it never stacks on top of
+//! one, and an explicit `Deny` cools it down for a minute as an `ask`'s does.
 
 use super::*;
 use crate::protocol::AskConfirm;
@@ -34,6 +34,9 @@ pub(in crate::daemon) struct Confirm<'a> {
     /// Sign-in request id when Deadbolt's card can bring the candidate tab
     /// forward (`Open tab`) before deciding.
     pub open_tab: Option<&'a str>,
+    /// Selectable candidates when the person picks among 2+ saved logins right
+    /// on the approval card (empty for single-item confirmations).
+    pub candidates: Vec<AskCandidate>,
 }
 
 impl Daemon {
@@ -47,15 +50,16 @@ impl Daemon {
         self.ask.note_denied(&cooling_key(scope), Instant::now());
     }
 
-    /// Shows `card` on the app and waits for the person: `Ok` once they
-    /// allow it, `denied` (and a minute's cooldown) when they refuse,
-    /// `cancelled` when they dismiss it, it times out or the caller hangs
-    /// up, and `interaction-required` when no app can show it.
+    /// Shows `card` on the app and waits for the person: `Ok` (with the picked
+    /// [`ChosenTarget`] when `card.candidates` was non-empty) once they allow
+    /// it, `denied` (and a minute's cooldown) when they refuse, `cancelled`
+    /// when they dismiss it, it times out or the caller hangs up, and
+    /// `interaction-required` when no app can show it.
     pub(in crate::daemon) async fn confirm_on_card(
         self: &Arc<Self>,
         conv: &Conversation,
         card: Confirm<'_>,
-    ) -> Result<()> {
+    ) -> Result<Option<ChosenTarget>> {
         static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let scope = cooling_key(card.scope);
         self.ask.ensure_not_cooling(&scope)?;
@@ -66,6 +70,7 @@ impl Daemon {
             caller: format!("confirm\0{seq}"),
             scope: scope.clone(),
         };
+        let has_candidates = !card.candidates.is_empty();
         let (id, mut rx, is_leader) = self.ask.enter(key, false, Some(Vec::new()))?;
         let _guard = AskGuard {
             daemon: self,
@@ -79,16 +84,20 @@ impl Daemon {
         }
         {
             let title = clean_text(card.service, 80, "browser");
-            let mut shown = Card::new(&id, card.caller, card.purpose, card.destination, "", "")
-                .prompt(
-                    title.clone(),
+            let (items, candidates) = if has_candidates {
+                self.ask.offer_candidates(&id, card.candidates.clone());
+                (Vec::new(), card.candidates)
+            } else {
+                (
                     vec![AskPromptItem {
-                        title,
+                        title: title.clone(),
                         field: clean_text(card.field, 64, "approval"),
                     }],
-                    String::new(),
                     Vec::new(),
-                );
+                )
+            };
+            let mut shown = Card::new(&id, card.caller, card.purpose, card.destination, "", "")
+                .prompt(title, items, String::new(), candidates);
             let opt_text = |raw: Option<&str>, max: usize| {
                 raw.map(|s| clean_text(s, max, ""))
                     .filter(|s| !s.is_empty())
@@ -111,7 +120,12 @@ impl Daemon {
         }
         let settled = self.wait_for_settlement(conv, &id, &mut rx, None).await?;
         match settled.outcome {
-            Outcome::Decided(AskDecision::AllowOnce | AskDecision::AllowSession) => Ok(()),
+            Outcome::Decided(AskDecision::AllowOnce | AskDecision::AllowSession) => {
+                if has_candidates && settled.chosen.len() != 1 {
+                    return Err(fail(ErrorCode::Cancelled, "no login selected"));
+                }
+                Ok(settled.chosen.into_iter().next())
+            }
             Outcome::Decided(AskDecision::Deny) => {
                 self.ask.note_denied(&scope, Instant::now());
                 Err(fail(
