@@ -10,6 +10,9 @@ struct MainTabs: View {
     @Environment(AppModel.self) private var model
     @State private var tab = AppTab.items
     @State private var openApproval: MobilePendingApproval?
+    /// A request picked while another sheet or the alert was up: it opens
+    /// once they've closed (UIKit can't stack its sheet on them).
+    @State private var queuedApproval: String?
     /// Bumped by New Item (`⌘N`): the Items tab opens its editor.
     @State private var newItemRequests = 0
 
@@ -38,11 +41,7 @@ struct MainTabs: View {
         .tabViewStyle(.sidebarAdaptable)
         .tabBarMinimizeBehavior(.onScrollDown)
         .tabViewBottomAccessory(isEnabled: !model.approvals.isEmpty) {
-            if let approval = model.approvals.first {
-                ApprovalBanner(approval: approval, more: model.approvals.count - 1) {
-                    openApproval = approval
-                }
-            }
+            ApprovalBanner(approvals: model.approvals) { openRequest($0) }
         }
         .sheet(item: $openApproval) { approval in
             // The sheet tracks itself, so it can stay up while a decision is in flight.
@@ -53,8 +52,15 @@ struct MainTabs: View {
         // A new request opens by itself when nothing else is on screen; the
         // banner above the tab bar brings it back after "Not now".
         .onChange(of: model.approvals.first?.reqId, initial: true) { _, newest in
-            guard newest != nil, openApproval == nil, model.openSheets == 0 else { return }
+            guard newest != nil, openApproval == nil, model.openSheets == 0, model.alert == nil else { return }
             openApproval = model.approvals.first
+        }
+        .onChange(of: model.openSheets == 0 && model.alert == nil) { _, clear in
+            guard clear, let id = queuedApproval else { return }
+            queuedApproval = nil
+            if openApproval == nil, let approval = model.approvals.first(where: { $0.reqId == id }) {
+                openApproval = approval
+            }
         }
         .focusedSceneValue(\.mainActions, MainActions(
             newItem: {
@@ -71,6 +77,14 @@ struct MainTabs: View {
         #if DEBUG
         .onAppear { if let start = Demo.tab { tab = start } }
         #endif
+    }
+
+    private func openRequest(_ approval: MobilePendingApproval) {
+        guard openApproval == nil, model.openSheets == 0, model.alert == nil else {
+            queuedApproval = approval.reqId
+            return
+        }
+        openApproval = approval
     }
 }
 

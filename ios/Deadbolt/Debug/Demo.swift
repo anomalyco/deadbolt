@@ -12,7 +12,8 @@ import Foundation
 /// - `-demoTab items | devices | settings | search`: the tab to start on.
 /// - `-demoRoute <name>`: a screen for its owner to open once, e.g.
 ///   `item:GitHub`, `new-item`, `trash`, `add-device`, `join`,
-///   `vault-settings`, `security`, `approval`. Each screen documents its own.
+///   `vault-settings`, `security`, `approval`, `approval-two`. Each screen
+///   documents its own.
 enum Demo {
     static let passphrase = "correct horse battery staple"
     private static let demoDefaults = "anomaly.deadbolt.demo"
@@ -80,6 +81,13 @@ enum Demo {
         }
         if mode == "locked" { model.lock(animated: false) }
         if route == "approval" { model.demoSetApprovals([approval(vault: model.selectedVault)]) }
+        if route == "approval-two" {
+            // Newest first, as polling sorts them.
+            model.demoSetApprovals([
+                approval(vault: model.selectedVault),
+                approval(vault: model.vaults.first { $0.name == "work" }, id: 3, device: "build-server", age: 40),
+            ])
+        }
     }
 
     private struct Item {
@@ -119,15 +127,17 @@ enum Demo {
         ]),
     ]
 
-    private static func approval(vault: MobileVaultInfo?) -> MobilePendingApproval {
-        let now = UInt64(Date().timeIntervalSince1970)
+    private static func approval(
+        vault: MobileVaultInfo?, id: Int = 1, device: String = "Ryan's MacBook Pro", age: UInt64 = 0
+    ) -> MobilePendingApproval {
+        let now = UInt64(Date().timeIntervalSince1970) - age
         let candidate = MobileApprovalCandidate(
             vaultId: vault?.id ?? "", vaultName: vault?.name ?? "personal", itemId: "demo",
             field: "password", title: "Cloudflare", query: "cloudflare"
         )
         return MobilePendingApproval(
-            reqId: "00000000000000000000000000000001", vaultId: vault?.id ?? "", vaultName: vault?.name ?? "personal",
-            originDeviceId: String(repeating: "ab", count: 32), originDeviceName: "Ryan's MacBook Pro",
+            reqId: String(format: "%032ld", id), vaultId: vault?.id ?? "", vaultName: vault?.name ?? "personal",
+            originDeviceId: String(repeating: "ab", count: 32), originDeviceName: device,
             caller: "opencode", destination: "api.cloudflare.com", carried: "Authorization header",
             command: "wrangler deploy", purpose: "Deploy the site worker", isFuzzy: false,
             candidates: [], exactItems: [candidate], issuedUnix: now, expiresUnix: now + 240
