@@ -16,11 +16,11 @@ function local() {
   const alarms = new Map<string, number>();
   const delivered = mock(async (_target: Target, _expires: number) => 204);
   let time = now;
-  const run = (key: string, op: Operation) => Promise.resolve(apply(registrations.get(key),
+  const run = (key: string, op: Operation) => apply(() => registrations.get(key),
     (value, expiresAt) => {
       registrations.set(key, value);
       if (expiresAt !== undefined) alarms.set(key, expiresAt);
-    }, op, time, delivered));
+    }, op, time, delivered);
   async function post(endpoint: string, body: object, bearer?: string) {
     const request = new Request("http://local/v1/" + endpoint, {
       method: "POST", body: JSON.stringify(body),
@@ -52,6 +52,33 @@ describe("route lifecycle", () => {
     expect(await post("register", reg, id)).toBe(403);
     expect(await post("wake", wake)).toBe(404);
     expect(await post("unregister", { routing_id: id }, secret)).toBe(204);
+  });
+
+  test("APNs invalidation removes only the registration that was sent", async () => {
+    const { registrations, alarms, delivered, post, advance } = local();
+    const reg = { routing_id: id, ...target };
+    const wake = { routing_id: id, expires_unix: expires };
+    expect(await post("register", reg, secret)).toBe(204);
+    const hash = registrations.get(id)!.hash;
+    let finish!: (status: number) => void;
+    const started = new Promise<void>(resolve => {
+      delivered.mockImplementationOnce(() => new Promise<number>(complete => { finish = complete; resolve(); }));
+    });
+    const pending = post("wake", wake);
+    await started;
+    expect(await post("register", reg, secret)).toBe(204);
+    finish(410);
+    expect(await pending).toBe(410);
+    expect(registrations.get(id)!.target).toEqual(target);
+
+    advance(10);
+    delivered.mockResolvedValueOnce(410);
+    expect(await post("wake", wake)).toBe(410);
+    expect(registrations.get(id)!.target).toBeUndefined();
+    expect(registrations.get(id)!.hash).toEqual(hash);
+    expect(alarms.get(id)).toBe(now + 10 + 30 * 86_400);
+    expect(await post("wake", wake)).toBe(404);
+    expect(await post("register", reg, id)).toBe(403);
   });
 
   test("only accepted registration changes refresh the route's deletion alarm", async () => {
@@ -121,7 +148,8 @@ test("log mode needs no credentials or network and records only a redacted gener
     expect(network).not.toHaveBeenCalled();
     const [line] = log.mock.calls[0];
     const recorded = JSON.parse(line);
-    expect(recorded.payload).toEqual(payload);
+    expect(recorded.payload).toBeUndefined();
+    expect(line).not.toContain(payload.aps.alert);
     expect(recorded.headers["apns-expiration"]).toBe(String(expires));
     expect(recorded.headers["apns-collapse-id"]).toBe("deadbolt-approval");
     expect(recorded.host).toBe("api.sandbox.push.apple.com");
@@ -146,6 +174,13 @@ test("provider fetch uses a verifiable ES256 JWT and forwards only the fixed ale
   };
   expect(await send(env, target, expires, capture)).toBe(204);
   expect(await send(env, { ...target, environment: "production" }, expires, capture)).toBe(502);
+  for (const [status, reason, expected] of [
+    [410, "Unregistered", 410], [400, "BadDeviceToken", 410],
+    [400, "BadTopic", 502], [410, "unknown", 502],
+    [400, "x".repeat(2049), 502],
+  ] as const) {
+    expect(await send(env, target, expires, async () => Response.json({ reason }, { status }))).toBe(expected);
+  }
   const [sandbox, production] = requests;
   expect(sandbox.url).toBe("https://api.sandbox.push.apple.com/3/device/" + target.token);
   expect(production.url).toBe("https://api.push.apple.com/3/device/" + target.token);

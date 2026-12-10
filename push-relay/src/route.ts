@@ -10,19 +10,21 @@ const DAILY_WAKE_LIMIT = 200;
 
 export type Registration = {
   hash: ArrayBuffer; target?: Target; nextWake: number;
+  revision?: string;
   usage?: { day: number; count: number };
 };
 
 // A single DO owns each route. All reads and writes here are synchronous and
 // there is no await before the rate-limit reservation is persisted.
 export async function apply(
-  record: Registration | undefined, save: (next: Registration, expiresAt?: number) => void | Promise<void>,
+  load: () => Registration | undefined, save: (next: Registration, expiresAt?: number) => void | Promise<void>,
   op: Operation, now: number, deliver: (target: Target, expires: number) => Promise<number>,
 ): Promise<number> {
+  const record = load();
   if (op.kind !== "wake") {
     if (record && !timingSafeEqual(new Uint8Array(record.hash), new Uint8Array(op.hash))) return 403;
     if (op.kind === "register") {
-      await save({ ...record, hash: op.hash, target: op.target, nextWake: record?.nextWake ?? 0 },
+      await save({ ...record, hash: op.hash, target: op.target, revision: crypto.randomUUID(), nextWake: record?.nextWake ?? 0 },
         now + 90 * DAY_SECONDS);
     } else if (record) {
       // Keep the hash briefly so an old wake capability cannot immediately reclaim the route.
@@ -36,5 +38,13 @@ export async function apply(
   const count = record.usage?.day === day ? record.usage.count : 0;
   if (now < record.nextWake || count >= DAILY_WAKE_LIMIT) return 429;
   await save({ ...record, nextWake: now + WAKE_INTERVAL_SECONDS, usage: { day, count: count + 1 } });
-  return deliver(record.target, op.expires);
+  const status = await deliver(record.target, op.expires);
+  if (status === 410) {
+    // APNs may reply after a fresh registration, even for the same token.
+    const current = load();
+    if (current?.target && current.revision === record.revision) {
+      await save({ ...current, target: undefined }, now + 30 * DAY_SECONDS);
+    }
+  }
+  return status;
 }

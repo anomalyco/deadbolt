@@ -7,11 +7,9 @@ export type Operation =
 const hex32 = /^[a-f0-9]{64}$/;
 const encoder = new TextEncoder();
 
-async function smallJson(request: Request): Promise<Record<string, unknown> | null> {
-  if (!request.body || !request.headers.get("Content-Type")?.match(/^application\/json(?:\s*;|$)/i)) {
-    return null;
-  }
-  const reader = request.body.getReader();
+export async function smallJson(body: ReadableStream<Uint8Array> | null): Promise<Record<string, unknown> | null> {
+  if (!body) return null;
+  const reader = body.getReader();
   const buffer = new Uint8Array(2048);
   let size = 0;
   try {
@@ -41,7 +39,10 @@ export async function handle(request: Request, run: (id: string, op: Operation) 
     return new Response(null, { status: 404 });
   }
   if (request.method !== "POST") return new Response(null, { status: 405, headers: { Allow: "POST" } });
-  const body = await smallJson(request);
+  if (!request.headers.get("Content-Type")?.match(/^application\/json(?:\s*;|$)/i)) {
+    return new Response(null, { status: 400 });
+  }
+  const body = await smallJson(request.body);
   if (!body || typeof body.routing_id !== "string" || !hex32.test(body.routing_id)) {
     return new Response(null, { status: 400 });
   }

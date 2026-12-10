@@ -1,4 +1,4 @@
-import type { Target } from "./protocol";
+import { smallJson, type Target } from "./protocol";
 
 export interface APNs {
   APNS_MODE: string;
@@ -51,7 +51,7 @@ export async function send(env: APNs, target: Target, expires: number, transport
     "content-type": "application/json",
   };
   if (env.APNS_MODE === "log") {
-    console.info(JSON.stringify({ method: "POST", host, path: "/3/device/[redacted]", headers, payload }));
+    console.info(JSON.stringify({ method: "POST", host, path: "/3/device/[redacted]", headers }));
     return 204;
   }
   if (env.APNS_MODE !== "send") return 503;
@@ -61,6 +61,12 @@ export async function send(env: APNs, target: Target, expires: number, transport
     redirect: "manual", signal: AbortSignal.timeout(5000),
   });
   // No APNs body, token, routable address, or provider credential enters logs or replies.
+  if (result.status === 400 || result.status === 410) {
+    const reason = (await smallJson(result.body))?.reason;
+    if ((result.status === 410 && reason === "Unregistered")
+        || (result.status === 400 && reason === "BadDeviceToken")) return 410;
+    return 502;
+  }
   await result.body?.cancel();
   return result.status === 200 ? 204 : 502;
 }
