@@ -64,16 +64,13 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
             else {
                 return .invalid("Invalid login reference.")
             }
-            let want: Set<String>
-            if let list = dict["want"] as? [String] {
-                let filtered = Set(list.filter { allowedWant.contains($0) })
-                guard !filtered.isEmpty else {
-                    return .invalid("No valid fill fields were requested.")
-                }
-                want = filtered
-            } else {
-                want = allowedWant
+            guard let list = dict["want"] as? [String],
+                  !list.isEmpty,
+                  list.allSatisfy({ allowedWant.contains($0) })
+            else {
+                return .invalid("A valid list of fill fields is required.")
             }
+            let want = Set(list)
             return .fill(origin: origin, host: host, vaultId: vaultId, itemId: itemId, want: want)
 
         default:
@@ -104,8 +101,11 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
         default:
             return nil
         }
+        let authorityHost = (host.contains(":") && !(host.hasPrefix("[") && host.hasSuffix("]")))
+            ? "[\(host)]"
+            : host
         let port = components.port.map { ":\($0)" } ?? ""
-        return ("\(scheme)://\(host)\(port)", host)
+        return ("\(scheme)://\(authorityHost)\(port)", host)
     }
 
     private static func isLocalHost(_ host: String) -> Bool {
