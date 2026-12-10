@@ -67,6 +67,9 @@ struct AutoFillOfferSheet: View {
         .animation(.default, value: enabled)
         // Large type needs the whole screen to show the title above the buttons.
         .presentationDetents(dynamicTypeSize.isAccessibilitySize ? [.large] : [.medium, .large])
+        // Opaque at the medium detent too: the glass half sheet let the
+        // colorful rows behind wash out the secondary text.
+        .presentationBackground(.background)
         .interactiveDismissDisabled(busy)
         // Swiped away while unlocked is an answer too; a lock isn't.
         .onDisappear { if model.phase == .unlocked { model.preferences.autofillOffered = true } }
