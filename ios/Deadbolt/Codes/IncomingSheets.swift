@@ -17,7 +17,7 @@ struct IncomingSheets: ViewModifier {
                 set: { if $0 == nil, let shown = model.presentedOtpLink { model.endOtpLink(shown.id) } }
             )) { link in
                 AddCodeSheet(link: link)
-                    .trackedSheet(yieldsToLinks: false)
+                    .trackedSheet(yieldsToLinks: false, opensItself: true)
                     .environment(model)
             }
             .sheet(item: Binding(
@@ -25,7 +25,7 @@ struct IncomingSheets: ViewModifier {
                 set: { if $0 == nil, let shown = model.presentedCredentialImport { model.endCredentialImport(shown.id) } }
             )) { request in
                 CredentialImportSheet(request: request)
-                    .trackedSheet(yieldsToLinks: false)
+                    .trackedSheet(yieldsToLinks: false, opensItself: true)
                     .environment(model)
             }
             // Another app chose Deadbolt in the system's export sheet; this
@@ -69,11 +69,28 @@ struct IncomingSheets: ViewModifier {
     }
 
     /// `otp-link[:Issuer]` (a setup link arrives, GitHub by default),
-    /// `otp-hotp` (one that's refused), `code-scan`, `import` (a Bitwarden
-    /// JSON sample), `import-csv` (Apple Passwords), `import-start`, `cx-import`.
+    /// `otp-link-twice` (a second one arrives while the first is open: it
+    /// waits), `otp-hotp` (one that's refused), `otp-hotp-action` (a
+    /// Shortcut's generator asked for while that alert is up: it waits for
+    /// OK), `code-scan`, `import` (a Bitwarden JSON sample), `import-csv`
+    /// (Apple Passwords), `import-start`, `cx-import`.
     private func demoRoutes() {
         guard !model.vaults.isEmpty, model.phase == .unlocked else { return }
-        if Demo.takes("otp-link") {
+        if Demo.takes("otp-link-twice") {
+            let link = "otpauth://totp/GitHub:ryan%40example.com?secret=JBSWY3DPEHPK3PXP&issuer=GitHub"
+            if let url = URL(string: link) { model.handleIncomingURL(url) }
+            Task {
+                try? await Task.sleep(for: .seconds(2.5))
+                let second = "otpauth://totp/Fastmail:ryan%40example.com?secret=JBSWY3DPEHPK3PXP&issuer=Fastmail"
+                if let url = URL(string: second) { model.handleIncomingURL(url) }
+            }
+        } else if Demo.takes("otp-hotp-action"), let url = URL(string: "otpauth://hotp/Bank:ryan?secret=JBSWY3DPEHPK3PXP&counter=3") {
+            model.handleIncomingURL(url)
+            Task {
+                try? await Task.sleep(for: .seconds(1))
+                SystemActionInbox.deliver(.generator)
+            }
+        } else if Demo.takes("otp-link") {
             let issuer = Demo.routeArgument ?? "GitHub"
             let link = "otpauth://totp/\(issuer):ryan%40example.com?secret=JBSWY3DPEHPK3PXP&issuer=\(issuer)"
             if let url = URL(string: link) { model.handleIncomingURL(url) }

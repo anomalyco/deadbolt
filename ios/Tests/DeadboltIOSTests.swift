@@ -418,6 +418,21 @@ final class DeadboltIOSTests: XCTestCase {
         XCTAssertTrue(built.contains("period=60"))
     }
 
+    func testOtpLinkKeepsLongSecretsAndEncodesNames() throws {
+        // A 64-byte (SHA-512) secret is 103 base32 characters: read whole, never cut to a display length.
+        let long = OtpLink.base32(Data(repeating: 0xAB, count: 64))
+        XCTAssertEqual(long.count, 103)
+        XCTAssertNoThrow(try OtpLink.parse("otpauth://totp/Bank:ryan?secret=\(long)&algorithm=SHA512").get())
+
+        let built = OtpLink.uri(secret: Data("12345678901234567890".utf8), issuer: "A&B=C+D #1", account: "a@b.com")
+        let issuers = try XCTUnwrap(URLComponents(string: built)?.queryItems).filter { $0.name == "issuer" }
+        XCTAssertEqual(issuers.map(\.value), ["A&B=C+D #1"], "an issuer's & and = never start another parameter")
+        XCTAssertFalse(built.contains("+"), "a plus is encoded, so form decoders don't read it as a space")
+        let parsed = try OtpLink.parse(built).get()
+        XCTAssertEqual(parsed.issuer, "A&B=C+D #1")
+        XCTAssertEqual(parsed.account, "a@b.com")
+    }
+
     func testFileImportParsesCSVAndBitwardenJSONAndRefusesEncrypted() throws {
         let csvPlan = try FileImport.plan(Data(ImportSamples.applePasswordsCSV.utf8)).get()
         XCTAssertEqual(csvPlan.items.count, 4, "blank row is skipped; 4 logins parsed")

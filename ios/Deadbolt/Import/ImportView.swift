@@ -12,6 +12,8 @@ struct ImportReview: View {
     let onDone: () -> Void
     @State private var vaultId: String?
     @State private var existing: ImportExisting?
+    /// The plan's items already in the vault, worked out once per vault.
+    @State private var duplicates: Set<UUID> = []
     @State private var skipDuplicates = true
     @State private var stage = Stage.review
     @State private var loadError: String?
@@ -20,11 +22,6 @@ struct ImportReview: View {
         case review
         case importing(done: Int, total: Int)
         case finished(ImportOutcome)
-    }
-
-    private var duplicates: Set<UUID> {
-        guard let existing else { return [] }
-        return Set(plan.items.filter(existing.contains).map(\.id))
     }
 
     private var chosen: [ImportItem] {
@@ -175,11 +172,17 @@ struct ImportReview: View {
     private func loadExisting() async {
         guard let vault = vaultId else { return }
         existing = nil
+        duplicates = []
         loadError = nil
+        let items = plan.items
         do {
-            let found = try await model.run { try ImportExisting.load(session: $0, vault: vault) }
+            let (found, dupes) = try await model.run { session in
+                let found = try ImportExisting.load(session: session, vault: vault)
+                return (found, Set(items.filter(found.contains).map(\.id)))
+            }
             guard !Task.isCancelled else { return }
             existing = found
+            duplicates = dupes
         } catch {
             guard !Task.isCancelled else { return }
             // Without the vault's contents, everything counts as new.

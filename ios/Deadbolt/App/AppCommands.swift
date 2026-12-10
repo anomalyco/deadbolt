@@ -11,6 +11,8 @@ struct MainActions {
     var sync: @MainActor () -> Void
     var lock: @MainActor () -> Void
     var canCreate: Bool
+    /// No sheet or alert up: what would open or switch behind one waits.
+    var clear: Bool
     var syncing: Bool
 }
 
@@ -28,17 +30,17 @@ struct DeadboltCommands: Commands {
         CommandGroup(replacing: .newItem) {
             Button("New Item") { actions?.newItem() }
                 .keyboardShortcut("n")
-                .disabled(actions?.canCreate != true)
+                .disabled(actions?.canCreate != true || actions?.clear != true)
         }
         CommandGroup(replacing: .appSettings) {
             Button("Settings…") { actions?.settings() }
                 .keyboardShortcut(",")
-                .disabled(actions == nil)
+                .disabled(actions?.clear != true)
         }
         CommandMenu("Vault") {
             Button("Search") { actions?.find() }
                 .keyboardShortcut("f")
-                .disabled(actions == nil)
+                .disabled(actions?.clear != true)
             Button("Sync Now") { actions?.sync() }
                 .keyboardShortcut("r")
                 .disabled(actions == nil || actions?.syncing == true)

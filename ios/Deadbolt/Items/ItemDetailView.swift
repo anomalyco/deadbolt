@@ -14,6 +14,9 @@ struct ItemDetailView: View {
     var deleted = false
     /// Opens the editor once loaded (demo routes).
     var opensEditor = false
+    /// Closes this screen when it's a split view's detail column, which
+    /// `dismiss` can't; nil dismisses.
+    var onGone: (() -> Void)?
     @State private var item: MobileItemDetail?
     @State private var findings: [MobileHealthFinding] = []
     @State private var revealed: Set<String> = []
@@ -24,11 +27,17 @@ struct ItemDetailView: View {
     @State private var leaving = false
     @State private var scanningCode = false
 
-    init(itemId: String, vaultId: String, deleted: Bool = false, opensEditor: Bool = false) {
+    init(itemId: String, vaultId: String, deleted: Bool = false, opensEditor: Bool = false, onGone: (() -> Void)? = nil) {
         self.itemId = itemId
         self.vaultId = vaultId
         self.deleted = deleted
         self.opensEditor = opensEditor
+        self.onGone = onGone
+    }
+
+    /// Deleted, restored, or gone on another device: off screen.
+    private func close() {
+        if let onGone { onGone() } else { dismiss() }
     }
 
     /// Fields shown as rows. Left out: a passkey's private key (Rust no longer
@@ -241,7 +250,7 @@ struct ItemDetailView: View {
             }
         } catch MobileError.NotFound {
             // Deleted or restored on another device meanwhile.
-            if !leaving, !Task.isCancelled { dismiss() }
+            if !leaving, !Task.isCancelled { close() }
         } catch {
             if !Task.isCancelled { model.report(error) }
         }
@@ -286,7 +295,7 @@ struct ItemDetailView: View {
         let commands = ItemCommands(model: model, openURL: openURL)
         leaving = true
         Task {
-            if await commands.delete(id: itemId, vault: vaultId) { dismiss() } else { leaving = false }
+            if await commands.delete(id: itemId, vault: vaultId) { close() } else { leaving = false }
         }
     }
 
@@ -294,7 +303,7 @@ struct ItemDetailView: View {
         let commands = ItemCommands(model: model, openURL: openURL)
         leaving = true
         Task {
-            if await commands.restore(id: itemId, vault: vaultId) { dismiss() } else { leaving = false }
+            if await commands.restore(id: itemId, vault: vaultId) { close() } else { leaving = false }
         }
     }
 

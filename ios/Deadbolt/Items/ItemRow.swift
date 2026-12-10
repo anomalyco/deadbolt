@@ -18,11 +18,14 @@ extension View {
 /// The screen a route opens, pushed or in a split view's detail column.
 struct ItemRouteScreen: View {
     let route: ItemRoute
+    /// For a split view's detail column, which `dismiss` can't close: the
+    /// item was deleted, restored or is gone. Nil pops it, as pushed screens do.
+    var onGone: (() -> Void)?
 
     var body: some View {
         switch route {
-        case let .item(id, vault): ItemDetailView(itemId: id, vaultId: vault)
-        case let .deleted(id, vault): ItemDetailView(itemId: id, vaultId: vault, deleted: true)
+        case let .item(id, vault): ItemDetailView(itemId: id, vaultId: vault, onGone: onGone)
+        case let .deleted(id, vault): ItemDetailView(itemId: id, vaultId: vault, deleted: true, onGone: onGone)
         case let .trash(vault): RecentlyDeletedView(vaultId: vault)
         }
     }

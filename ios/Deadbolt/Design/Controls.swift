@@ -338,18 +338,20 @@ struct VaultMenu: View {
 /// pairing sheet and alert wait until it has fully closed. On iPad every
 /// such sheet is a form sheet, centered, not a full page. With
 /// `yieldsToLinks`, it also closes when a `dbjoin1:` link arrives (unless
-/// `busy`), so the pairing check isn't stuck behind it.
+/// `busy`), so the pairing check isn't stuck behind it. `opensItself` marks
+/// the model's `autoSheet`: appearing confirms it's really up.
 struct TrackedSheet: ViewModifier {
     var yieldsToLinks = true
     var busy = false
+    var opensItself = false
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
 
     func body(content: Content) -> some View {
         content
             .presentationSizing(.form)
-            .onAppear { model.sheetAppeared() }
-            .onDisappear { model.sheetDisappeared() }
+            .onAppear { model.sheetAppeared(opensItself: opensItself) }
+            .onDisappear { model.sheetDisappeared(opensItself: opensItself) }
             .onChange(of: model.pairingLink?.id) { _, id in
                 if yieldsToLinks, !busy, id != nil { dismiss() }
             }
@@ -357,8 +359,8 @@ struct TrackedSheet: ViewModifier {
 }
 
 extension View {
-    func trackedSheet(yieldsToLinks: Bool = true, busy: Bool = false) -> some View {
-        modifier(TrackedSheet(yieldsToLinks: yieldsToLinks, busy: busy))
+    func trackedSheet(yieldsToLinks: Bool = true, busy: Bool = false, opensItself: Bool = false) -> some View {
+        modifier(TrackedSheet(yieldsToLinks: yieldsToLinks, busy: busy, opensItself: opensItself))
     }
 }
 
@@ -401,6 +403,8 @@ private struct ToastHost: ViewModifier {
                 ToastView(toast: toast)
                     .padding(.horizontal, 24)
                     .padding(.bottom, 12)
+                    // Never in the way of what's under it.
+                    .allowsHitTesting(false)
                     .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                     .id(toast.id)
             }

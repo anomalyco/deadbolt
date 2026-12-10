@@ -82,6 +82,8 @@ enum PushRelay {
     private static let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 15
+        // The whole exchange, however slowly a relay trickles it out.
+        config.timeoutIntervalForResource = 20
         config.httpCookieStorage = nil
         config.urlCache = nil
         return URLSession(configuration: config)
@@ -96,7 +98,10 @@ enum PushRelay {
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         let response: URLResponse
         do {
-            (_, response) = try await session.data(for: request, delegate: NoRedirects())
+            // Only the status counts: the body is never read, however big a relay makes it.
+            let (body, answer) = try await session.bytes(for: request, delegate: NoRedirects())
+            body.task.cancel()
+            response = answer
         } catch {
             throw PushFailure.unreachable(error.localizedDescription)
         }

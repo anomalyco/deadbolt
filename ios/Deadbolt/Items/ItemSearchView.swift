@@ -41,7 +41,8 @@ struct ItemSearchView: View {
                 .navigationTitle("Search")
                 .navigationSubtitle(model.vaults.count > 1 ? (vault?.name ?? "") : "")
         } detail: { route in
-            ItemRouteScreen(route: route)
+            // Deleted from there (or gone elsewhere): iPad's detail column closes too.
+            ItemRouteScreen(route: route) { selection = nil }
         } placeholder: {
             ContentUnavailableView("No item selected", systemImage: "magnifyingglass")
         }
@@ -49,7 +50,13 @@ struct ItemSearchView: View {
         .searchSuggestions { tagCompletions }
         .task(id: "\(vault?.id ?? "")|\(model.revision)") { await loadSuggestions() }
         .task(id: "\(vault?.id ?? "")|\(terms)|\(model.revision)") { await search() }
-        .onChange(of: vault?.id) { selection = nil }
+        // Never the last vault's results, favorites or tags under this one's name.
+        .onChange(of: vault?.id) {
+            selection = nil
+            results = nil
+            favorites = []
+            tags = []
+        }
         #if DEBUG
         .onAppear { if Demo.takes("search") { query = Demo.routeArgument ?? "" } }
         #endif

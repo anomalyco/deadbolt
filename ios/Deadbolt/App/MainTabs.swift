@@ -9,16 +9,8 @@ import SwiftUI
 struct MainTabs: View {
     @Environment(AppModel.self) private var model
     @State private var tab = AppTab.items
-    @State private var openApproval: MobilePendingApproval?
-    /// A request picked while another sheet or the alert was up: it opens
-    /// once they've closed (UIKit can't stack its sheet on them).
-    @State private var queuedApproval: String?
     /// Bumped by New Item (`⌘N`): the Items tab opens its editor.
     @State private var newItemRequests = 0
-    /// A sheet a Shortcut, quick action or control asked for, or the
-    /// first-run AutoFill offer.
-    @State private var actionSheet: ActionSheet?
-    @State private var autofillOfferDue = false
 
     var body: some View {
         TabView(selection: $tab) {
@@ -45,49 +37,51 @@ struct MainTabs: View {
         .tabViewStyle(.sidebarAdaptable)
         .tabBarMinimizeBehavior(.onScrollDown)
         .tabViewBottomAccessory(isEnabled: !model.approvals.isEmpty) {
-            ApprovalBanner(approvals: model.approvals) { openRequest($0) }
+            ApprovalBanner(approvals: model.approvals) { model.requestApproval($0.reqId) }
         }
-        .sheet(item: $openApproval) { approval in
+        // Both sheets here open by themselves, one at a time, once the
+        // screen is clear (`AppModel.updatePresentations`).
+        .sheet(item: Binding(
+            get: { model.presentedApproval },
+            set: { if $0 == nil, let shown = model.presentedApproval { model.endAutoSheet(.approval(shown)) } }
+        )) { approval in
             // The sheet tracks itself, so it can stay up while a decision is in flight.
             ApprovalSheetView(approval: approval)
                 .environment(model)
         }
         .sensoryFeedback(.warning, trigger: model.approvals.count) { old, new in new > old }
-        // A new request opens by itself when nothing else is on screen; the
+        // A new request opens by itself once nothing else is on screen; the
         // banner above the tab bar brings it back after "Not now".
         .onChange(of: model.approvals.first?.reqId, initial: true) { _, newest in
-            guard newest != nil, openApproval == nil, model.openSheets == 0, model.alert == nil else { return }
-            openApproval = model.approvals.first
-        }
-        .onChange(of: model.openSheets == 0 && model.alert == nil) { _, clear in
-            guard clear, let id = queuedApproval else { return }
-            queuedApproval = nil
-            if openApproval == nil, let approval = model.approvals.first(where: { $0.reqId == id }) {
-                openApproval = approval
-            }
+            if let newest { model.requestApproval(newest) }
         }
         .focusedSceneValue(\.mainActions, MainActions(
             newItem: {
+                guard model.screenIsClear else { return }
                 tab = .items
                 newItemRequests += 1
             },
-            find: { tab = .search },
-            settings: { tab = .settings },
+            find: { if model.screenIsClear { tab = .search } },
+            settings: { if model.screenIsClear { tab = .settings } },
             sync: { Task { await model.syncNow() } },
             lock: { model.lock() },
             canCreate: model.selectedVault != nil,
+            clear: model.screenIsClear,
             syncing: model.isSyncing
         ))
-        .sheet(item: $actionSheet) { sheet in
+        .sheet(item: Binding(
+            get: { model.presentedMainSheet },
+            set: { if $0 == nil, let shown = model.presentedMainSheet { model.endAutoSheet(.main(shown)) } }
+        )) { sheet in
             switch sheet {
             case .generator:
                 GeneratorSheet()
-                    .trackedSheet()
+                    .trackedSheet(opensItself: true)
                     .environment(model)
             case .scanCode:
                 // A scanned link waits for the sheet to close, then opens Add verification code.
                 CodeScanSheet { model.receiveOtpLink($0.uri) }
-                    .trackedSheet()
+                    .trackedSheet(opensItself: true)
                     .environment(model)
             case .autofillOffer:
                 Group {
@@ -97,51 +91,44 @@ struct MainTabs: View {
                     AutoFillOfferSheet()
                     #endif
                 }
-                .trackedSheet()
+                .trackedSheet(opensItself: true)
                 .environment(model)
             }
         }
-        // Once nothing else is on screen.
+        // What a Shortcut asked for, once nothing else is on screen.
         .onChange(of: model.pendingAction, initial: true) { takeAction() }
-        .onChange(of: model.openSheets) {
-            takeAction()
-            offerAutoFill()
-        }
+        .onChange(of: model.screenIsClear) { takeAction() }
         .task(id: model.vaults.isEmpty) { await checkAutoFillOffer() }
-        .task(id: model.vaults.map(\.id)) { await PushRegistrar.shared.publish(to: model) }
         #if DEBUG
         .onAppear { if let start = Demo.tab { tab = start } }
         #endif
     }
 
     private func takeAction() {
-        guard model.pendingAction != nil, model.openSheets == 0, openApproval == nil, actionSheet == nil,
-              let action = model.takePendingAction()
-        else { return }
+        guard model.pendingAction != nil, model.screenIsClear, let action = model.takePendingAction() else { return }
         switch action {
         case .search:
             tab = .search
         case .scanCode:
-            actionSheet = .scanCode
+            model.requestSheet(.scanCode)
         case .newItem:
             // The Items tab owns the editor (and opens the saved item).
             tab = .items
             newItemRequests += 1
         case .generator:
-            actionSheet = .generator
+            model.requestSheet(.generator)
         case .reviewApprovals:
             Task {
                 await model.pollApprovals()
-                guard openApproval == nil, model.openSheets == 0, let newest = model.approvals.first else { return }
-                openApproval = newest
+                if let newest = model.approvals.first { model.requestApproval(newest.reqId) }
             }
         case .lock:
             break
         }
     }
 
-    /// After the first vault, once: AutoFill, when it's off. It waits for a
-    /// clear screen, so a request, a link or an action comes first.
+    /// After the first vault, once: AutoFill, when it's off. It comes after
+    /// a request, a link or an action (`AppModel.updatePresentations`).
     private func checkAutoFillOffer() async {
         guard !model.vaults.isEmpty, !model.preferences.autofillOffered else { return }
         // After the tab bar has settled in.
@@ -151,32 +138,8 @@ struct MainTabs: View {
             model.preferences.autofillOffered = true
             return
         }
-        autofillOfferDue = true
-        offerAutoFill()
+        model.requestSheet(.autofillOffer)
     }
-
-    private func offerAutoFill() {
-        guard autofillOfferDue, !model.preferences.autofillOffered, model.phase == .unlocked,
-              model.openSheets == 0, model.alert == nil, openApproval == nil, actionSheet == nil,
-              model.pendingAction == nil, model.pairingLink == nil, model.otpLink == nil, model.credentialImport == nil
-        else { return }
-        autofillOfferDue = false
-        actionSheet = .autofillOffer
-    }
-
-    private func openRequest(_ approval: MobilePendingApproval) {
-        guard openApproval == nil, model.openSheets == 0, model.alert == nil else {
-            queuedApproval = approval.reqId
-            return
-        }
-        openApproval = approval
-    }
-}
-
-private enum ActionSheet: String, Identifiable {
-    case generator, scanCode, autofillOffer
-
-    var id: String { rawValue }
 }
 
 enum AppTab: Hashable {

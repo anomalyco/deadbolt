@@ -6,20 +6,29 @@ import Foundation
 /// cards, identities, SSH keys, Wi-Fi, API keys and documents. Collections
 /// become tags. Lives in memory only, for as long as the review is open.
 enum CredentialExchangeImport {
+    /// Collections nested deeper than this become tags of their ancestor at
+    /// this depth; nothing a real app exports goes near it.
+    static let maxDepth = 16
+
     static func plan(_ data: ASExportedCredentialData) -> ImportPlan {
         var plan = ImportPlan(source: ImportText.itemName(data.exporterDisplayName) ?? "Another app")
         for account in data.accounts {
             var collectionTags: [Data: [String]] = [:]
-            func walk(_ collections: [ASImportableCollection], path: String?) {
+            func walk(_ collections: [ASImportableCollection], path: String?, depth: Int) {
+                guard depth < maxDepth else { return }
                 for collection in collections {
                     let title = collection.title.replacingOccurrences(of: "/", with: " ")
                     let tag = path.map { "\($0)/\(title)" } ?? title
                     for linked in collection.items { collectionTags[linked.item, default: []].append(tag) }
-                    walk(collection.subcollections, path: tag)
+                    walk(collection.subcollections, path: tag, depth: depth + 1)
                 }
             }
-            walk(account.collections, path: nil)
-            for item in account.items {
+            walk(account.collections, path: nil, depth: 0)
+            for (index, item) in account.items.enumerated() {
+                guard plan.items.count < ImportPlan.maxItems else {
+                    plan.skip(.overLimit, account.items.count - index)
+                    break
+                }
                 map(item, tags: item.tags + (collectionTags[item.id] ?? []), into: &plan)
             }
         }

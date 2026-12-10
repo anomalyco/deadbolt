@@ -179,7 +179,10 @@ struct AddCodeSheet: View {
             }
             loaded = true
         } catch {
-            if !Task.isCancelled { self.error = ErrorText.describe(error) }
+            guard !Task.isCancelled else { return }
+            self.error = ErrorText.describe(error)
+            // No suggestions, but Save still works: as a new login, or the one picked.
+            loaded = true
         }
     }
 

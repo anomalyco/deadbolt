@@ -63,7 +63,7 @@ struct ApprovalSheetView: View {
             .navigationBarTitleDisplayMode(.inline)
         }
         .interactiveDismissDisabled(submitting)
-        .trackedSheet(busy: submitting)
+        .trackedSheet(busy: submitting, opensItself: true)
         .sensoryFeedback(.selection, trigger: chosen)
         // Answered on another device, withdrawn or expired: nothing to decide.
         .onChange(of: model.approvals.map(\.reqId)) { _, pending in
