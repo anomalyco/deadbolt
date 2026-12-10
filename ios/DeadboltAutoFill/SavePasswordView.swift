@@ -143,9 +143,14 @@ final class SavePasswordModel {
     private let completeAction: @MainActor () -> Void
     private let cancelAction: @MainActor (ASExtensionError.Code) -> Void
 
+    private struct SiteLogin {
+        let hit: ViewerHit
+        let site: String
+    }
+
     private(set) var phase = Phase.locked
     private(set) var vaults: [VaultManifest.Entry] = []
-    private var siteLogins: [String: [ViewerHit]] = [:]
+    private var siteLogins: [String: [SiteLogin]] = [:]
     private var handles: [String: ViewerHandle] = [:]
 
     var selectedVaultId: String?
@@ -191,12 +196,24 @@ final class SavePasswordModel {
             handles = opened.handles
             selectedVaultId = opened.defaultVaultId
 
-            if !target.url.isEmpty {
+            if !target.url.isEmpty, let requestHost = Self.normalizedHost(of: target.url) {
                 siteLogins = handles.mapValues { handle in
-                    (try? handle.lookupSite(query: target.url))?.filter(\.hasPassword) ?? []
+                    let candidates = (try? handle.lookupSite(query: target.url))?.filter(\.hasPassword) ?? []
+                    var validDomainCache: [String: Bool] = [:]
+                    return candidates.compactMap { hit in
+                        guard let site = Self.matchingSite(
+                            for: hit,
+                            requestHost: requestHost,
+                            handle: handle,
+                            validDomainCache: &validDomainCache
+                        ) else {
+                            return nil
+                        }
+                        return SiteLogin(hit: hit, site: site)
+                    }
                 }
                 if existingMatch == nil,
-                   let matchedVault = vaults.first(where: { match(in: $0.id) != nil }) {
+                   let matchedVault = vaults.first(where: { matchedLogin(in: $0.id) != nil }) {
                     selectedVaultId = matchedVault.id
                 }
             }
@@ -247,14 +264,102 @@ final class SavePasswordModel {
     }
 
     var existingMatch: ViewerHit? {
-        selectedVaultId.flatMap { match(in: $0) }
+        matchedLogin?.hit
     }
 
-    private func match(in vaultId: String) -> ViewerHit? {
+    var existingMatchSite: String? {
+        matchedLogin?.site
+    }
+
+    private var matchedLogin: SiteLogin? {
+        selectedVaultId.flatMap { matchedLogin(in: $0) }
+    }
+
+    private func matchedLogin(in vaultId: String) -> SiteLogin? {
         let user = username.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !user.isEmpty else { return nil }
         return siteLogins[vaultId]?.first {
-            $0.username?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == user
+            $0.hit.username?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == user
+        }
+    }
+
+    /// Returns the matching host from `hit.urls` only when the login belongs to
+    /// the same site as `requestHost`, excluding shared-credential sibling sites
+    /// (e.g. `twitter.com` when saving on `x.com`).
+    private static func matchingSite(
+        for hit: ViewerHit,
+        requestHost: String,
+        handle: ViewerHandle,
+        validDomainCache: inout [String: Bool]
+    ) -> String? {
+        let hosts = hit.urls.compactMap(normalizedHost(of:))
+        if hosts.contains(requestHost) {
+            return requestHost
+        }
+        return hosts.first { hitHost in
+            sameSite(
+                hitHost: hitHost,
+                requestHost: requestHost,
+                handle: handle,
+                validDomainCache: &validDomainCache
+            )
+        }
+    }
+
+    private static func sameSite(
+        hitHost: String,
+        requestHost: String,
+        handle: ViewerHandle,
+        validDomainCache: inout [String: Bool]
+    ) -> Bool {
+        if hitHost == requestHost { return true }
+        guard let suffix = commonDomainSuffix(hitHost, requestHost) else { return false }
+        if let cached = validDomainCache[suffix] { return cached }
+        // `lookupSite` validates `suffix` against Rust's Public Suffix List and
+        // throws `InvalidInput` for public suffixes like `com`, `co.uk`, or `com.br`.
+        let valid: Bool
+        do {
+            _ = try handle.lookupSite(query: suffix)
+            valid = true
+        } catch {
+            valid = false
+        }
+        validDomainCache[suffix] = valid
+        return valid
+    }
+
+    private static func normalizedHost(of raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let candidate = trimmed.contains("://") ? trimmed : "https://\(trimmed)"
+        guard let rawHost = URL(string: candidate)?.host(percentEncoded: false)?.lowercased(),
+              !rawHost.isEmpty
+        else { return nil }
+        let bare = rawHost.hasSuffix(".") ? String(rawHost.dropLast()) : rawHost
+        return bare.isEmpty ? nil : bare
+    }
+
+    private static func commonDomainSuffix(_ a: String, _ b: String) -> String? {
+        guard !isIPAddress(a), !isIPAddress(b) else { return nil }
+        let labelsA = a.split(separator: ".")
+        let labelsB = b.split(separator: ".")
+        var shared: [Substring] = []
+        var i = labelsA.count - 1
+        var j = labelsB.count - 1
+        while i >= 0, j >= 0, labelsA[i] == labelsB[j] {
+            shared.append(labelsA[i])
+            i -= 1
+            j -= 1
+        }
+        guard !shared.isEmpty else { return nil }
+        return shared.reversed().joined(separator: ".")
+    }
+
+    private static func isIPAddress(_ host: String) -> Bool {
+        if host.contains(":") { return true }
+        let parts = host.split(separator: ".", omittingEmptySubsequences: false)
+        return parts.count == 4 && parts.allSatisfy { part in
+            !part.isEmpty && part.unicodeScalars.allSatisfy { $0.value >= 48 && $0.value <= 57 }
         }
     }
 }
@@ -334,7 +439,20 @@ struct SavePasswordView: View {
 
             Section {
                 if let match = model.existingMatch {
-                    LabeledContent("Login", value: match.title)
+                    LabeledContent("Login") {
+                        VStack(alignment: .trailing, spacing: 2) {
+                            Text(match.title)
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            if let site = model.existingMatchSite {
+                                Text(site)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
+                        }
+                    }
                 } else {
                     TextField("Title", text: $model.title)
                 }
