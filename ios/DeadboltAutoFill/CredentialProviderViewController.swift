@@ -143,23 +143,30 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
             confirmPasswordFieldRules: generatePasswordsRequest.confirmPasswordFieldPasswordRules,
             passwordRulesFromQuirks: generatePasswordsRequest.passwordRulesFromQuirks
         )
-        do {
-            let candidates = try viewerGeneratePasswordCandidates(req: request)
-            let results = candidates.map { candidate in
-                let kind: ASGeneratedPassword.Kind = switch candidate.kind {
-                case .strong: .strong
-                case .alphanumeric: .alphanumeric
-                case .passphrase: .passphrase
+        Task { [weak self] in
+            do {
+                let candidates = try await AutoFillVaultLoader.background {
+                    try viewerGeneratePasswordCandidates(req: request)
                 }
-                return ASGeneratedPassword(kind: kind, value: candidate.value)
+                guard let self else { return }
+                let results = candidates.map { candidate in
+                    let kind: ASGeneratedPassword.Kind = switch candidate.kind {
+                    case .strong: .strong
+                    case .alphanumeric: .alphanumeric
+                    case .passphrase: .passphrase
+                    }
+                    return ASGeneratedPassword(kind: kind, value: candidate.value)
+                }
+                guard !results.isEmpty else {
+                    self.cancel(.failed, token: token)
+                    return
+                }
+                self.completeOnce(token: token) {
+                    $0.completeGeneratePasswordRequest(results: results, completionHandler: nil)
+                }
+            } catch {
+                self?.cancel(.failed, token: token)
             }
-            guard !results.isEmpty else {
-                cancel(.failed, token: token)
-                return
-            }
-            completeOnce(token: token) { $0.completeGeneratePasswordRequest(results: results, completionHandler: nil) }
-        } catch {
-            cancel(.failed, token: token)
         }
     }
 
