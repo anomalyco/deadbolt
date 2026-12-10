@@ -1,0 +1,142 @@
+// End-to-end run of the extension as it ships: its own Deadbolt device, no
+// native host. Two browsers, each a fresh profile with the extension loaded:
+// the first creates a vault and saves a login, shows a code (Devices › Add
+// device), the second joins with it and chooses its passphrase, and the
+// logins replicate both ways over n0's relays. Needs the network (the relays
+// and the pairing rendezvous) and Playwright's Chromium.
+//
+//   bun e2e/device.ts [--dist <dir>]
+//
+// It builds its own copy first (scripts/build.ts --e2e-device): a fast
+// passphrase KDF, otherwise the extension as it ships.
+
+import { chromium, type BrowserContext, type Page } from "playwright-core"
+import { mkdtemp, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+
+const ID = "jhocodkhpifjndffenppfmdkmiolngal"
+const root = join(import.meta.dir, "..")
+const distArg = process.argv.indexOf("--dist")
+const dist = distArg > 0 ? process.argv[distArg + 1] : await mkdtemp(join(tmpdir(), "deadbolt-e2e-device-"))
+if (distArg < 0) {
+  const built = Bun.spawnSync(["bun", join(root, "scripts", "build.ts"), "--e2e-device", dist], { stdout: "inherit", stderr: "inherit" })
+  if (!built.success) throw new Error("the e2e build failed")
+}
+
+const dirs: string[] = []
+const contexts: BrowserContext[] = []
+
+async function browser(name: string): Promise<BrowserContext> {
+  const dir = await mkdtemp(join(tmpdir(), `deadbolt-e2e-${name}-`))
+  dirs.push(dir)
+  const context = await chromium.launchPersistentContext(dir, {
+    channel: "chromium",
+    headless: true,
+    viewport: { width: 1000, height: 720 },
+    args: [`--disable-extensions-except=${dist}`, `--load-extension=${dist}`],
+  })
+  contexts.push(context)
+  context.setDefaultTimeout(30_000)
+  const worker = context.serviceWorkers()[0] ?? (await context.waitForEvent("serviceworker"))
+  if (!worker.url().startsWith(`chrome-extension://${ID}/`)) throw new Error(`extension id is ${worker.url()}`)
+  return context
+}
+
+async function vault(context: BrowserContext): Promise<Page> {
+  // A new install opens the vault page itself.
+  const opened = context.pages().find((p) => p.url().includes("/vault.html"))
+  if (opened) return opened
+  const page = await context.newPage()
+  await page.goto(`chrome-extension://${ID}/vault.html`)
+  return page
+}
+
+function step(what: string) {
+  console.log(`· ${what}`)
+}
+
+/** Waits until `probe` holds, polling. */
+async function until(what: string, probe: () => Promise<boolean>, ms = 90_000) {
+  const end = Date.now() + ms
+  while (Date.now() < end) {
+    if (await probe().catch(() => false)) return
+    await new Promise((r) => setTimeout(r, 500))
+  }
+  throw new Error(`timed out: ${what}`)
+}
+
+/** A request for the vault, as the vault page makes it. */
+function ask(page: Page, request: Record<string, unknown>) {
+  return page.evaluate((request) => chrome.runtime.sendMessage({ type: "db:vault", request }), request) as Promise<{ ok?: unknown; error?: { code: string; message: string } }>
+}
+
+async function items(page: Page): Promise<string[]> {
+  const reply = (await ask(page, { type: "items" })) as { ok?: { items: Array<{ label: string }> } }
+  return reply.ok?.items.map((i) => i.label) ?? []
+}
+
+async function setPassphrase(page: Page, passphrase: string, submit: string) {
+  await page.getByLabel("Passphrase", { exact: true }).fill(passphrase)
+  await page.getByLabel("Repeat passphrase", { exact: true }).fill(passphrase)
+  await page.getByRole("button", { name: submit }).click()
+}
+
+try {
+  const a = await browser("a")
+  const b = await browser("b")
+  const first = await vault(a)
+
+  step("A: create a vault")
+  await first.getByRole("button", { name: "Create a vault" }).click()
+  await first.getByLabel("Passphrase", { exact: true }).fill("short")
+  if (await first.getByRole("button", { name: "Create vault" }).isEnabled()) throw new Error("a short passphrase is refused")
+  await setPassphrase(first, "correct horse battery staple", "Create vault")
+  await first.getByText("Recovery kit").waitFor()
+  const kit = await first.locator(".kit > span").count()
+  if (kit !== 24) throw new Error(`the kit has ${kit} words`)
+  await first.getByRole("button", { name: "I’ve saved these words" }).click()
+  await first.getByRole("heading", { name: "Items" }).waitFor()
+
+  step("A: save a login")
+  const saved = await ask(first, { type: "item-new", kind: "login", name: "Example", fields: [{ name: "username", kind: null, value: "ada" }, { name: "password", kind: null, value: "hunter22!x" }, { name: "url", kind: null, value: "https://example.com" }] })
+  if (saved.error) throw new Error(saved.error.message)
+
+  step("A: Add device shows a code")
+  await first.getByRole("button", { name: "Devices" }).click()
+  await first.getByRole("button", { name: "Add device" }).click()
+  const code = (await first.getByLabel("Code").textContent())?.trim() ?? ""
+  if (code.split(" ").length !== 4) throw new Error(`the code is ${code}`)
+
+  step("B: join with the code")
+  const second = await vault(b)
+  await second.getByRole("button", { name: "Join from another device" }).click()
+  await second.getByLabel("Code").fill(code)
+  await second.getByRole("button", { name: "Join", exact: true }).click()
+  await second.getByText("Create a passphrase").waitFor({ timeout: 120_000 })
+  const before = (await ask(second, { type: "status" })) as { ok?: { state: string; joined?: unknown } }
+  if (before.ok?.state !== "not-set-up" || !before.ok.joined) throw new Error("the vault waits in memory until the passphrase")
+  await setPassphrase(second, "another good passphrase", "Open vault")
+  await second.getByRole("heading", { name: "Items" }).waitFor()
+  await first.getByText("was added").waitFor({ timeout: 60_000 })
+
+  step("B: the login arrives")
+  await until("A's login on B", async () => (await items(second)).includes("Example"))
+
+  step("A: B's login arrives")
+  await ask(second, { type: "item-new", kind: "login", name: "From B", fields: [{ name: "username", kind: null, value: "bob" }, { name: "password", kind: null, value: "pa55word!!" }] })
+  await until("B's login on A", async () => (await items(first)).includes("From B"))
+
+  step("B: lock, then unlock")
+  await ask(second, { type: "lock" })
+  await second.getByText("Deadbolt is locked").waitFor()
+  await second.getByLabel("Passphrase", { exact: true }).fill("another good passphrase")
+  await second.getByRole("button", { name: "Unlock" }).click()
+  await second.getByRole("heading", { name: "Items" }).waitFor()
+  if (!(await items(second)).includes("Example")) throw new Error("the vault is still there after unlocking")
+  console.log("ok: create, add device, join, replicate, lock and unlock")
+} finally {
+  for (const c of contexts) await c.close().catch(() => {})
+  for (const d of dirs) await rm(d, { recursive: true, force: true })
+  if (distArg < 0) await rm(dist, { recursive: true, force: true })
+}

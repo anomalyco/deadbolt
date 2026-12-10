@@ -6,7 +6,7 @@
 // pages whose fields can't be filled: the host copies those itself, marked as
 // a secret and cleared after a while.
 
-import type { FormsChanged, PickReply, PopupForms, PopupReply, Status, StatusChanged } from "./messages"
+import { ownVault, type FormsChanged, type PickReply, type PopupForms, type PopupReply, type Status, type StatusChanged } from "./messages"
 import type { Account } from "./protocol"
 import { provider } from "./signin"
 import { h, icon, monogram, send } from "./ui/dom"
@@ -19,6 +19,7 @@ import { appearanceRows } from "./ui/appearance"
 import { signInRow } from "./ui/signin-setting"
 import { iconSettings, onIconSettings, type IconSettings } from "./ui/icon-store"
 import { siteTile } from "./ui/site-icon"
+import { deviceBody, deviceFooter } from "./ui/device-popup"
 
 const root = document.getElementById("app")!
 document.head.append(h("style", {}, MORPH_CSS))
@@ -189,6 +190,11 @@ function para(...parts: Array<Node | string>): HTMLElement {
 }
 
 function statusBody(status: Status): HTMLElement | null {
+  // This extension's own vault: set up and unlocked here.
+  if (ownVault(status)) {
+    const body = deviceBody(status, () => void render(true))
+    if (body) return body
+  }
   switch (status.state) {
     case "connecting":
       return state("Connecting to Deadbolt…")
@@ -473,7 +479,7 @@ function paint(reply: PopupReply | null, changed: boolean) {
   // unreachable helper never answers (bg/host.ts openApp): those states say
   // how to install it instead. Locked and not set up have their own button.
   // Settings ends in its own Done: one footer at a time.
-  const canOpen = !settingsOpen && status.state !== "not-installed" && status.state !== "disconnected" && status.state !== "locked" && status.state !== "not-set-up" && status.state !== "stopped"
+  const canOpen = !settingsOpen && !ownVault(status) && status.state !== "not-installed" && status.state !== "disconnected" && status.state !== "locked" && status.state !== "not-set-up" && status.state !== "stopped"
   const open = canOpen ? h("button", { class: "link", type: "button" }, "Open Deadbolt", icon("arrow")) : null
   open?.addEventListener("click", () => void openApp())
   // The header names the site while ready; any other status is the body's title.
@@ -505,6 +511,7 @@ function paint(reply: PopupReply | null, changed: boolean) {
     ...(reply?.unreachable && !settingsOpen ? [refreshBar()] : []),
     body2,
     ...(open ? [h("footer", { class: "bottom" }, open)] : []),
+    ...(ownVault(status) && status.state === "ready" && !settingsOpen ? [deviceFooter(() => void render(true))] : []),
   )
   // Keyboard focus stays on the button that repainted the popup, not on the page's body.
   if (refocus) root.querySelector<HTMLElement>(`[data-focus="${refocus}"]`)?.focus({ preventScroll: true })

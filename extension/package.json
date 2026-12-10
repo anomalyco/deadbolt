@@ -3,7 +3,7 @@
   "license": "MIT",
   "private": true,
   "version": "0.1.0",
-  "description": "Deadbolt's browser extension: fill and save logins through the local Deadbolt daemon.",
+  "description": "Deadbolt's browser extension: a Deadbolt device of its own that fills, saves and syncs logins and passkeys.",
   "type": "module",
   "scripts": {
     "build": "bun scripts/build.ts",
@@ -14,7 +14,9 @@
     "check": "tsc --noEmit && tsc --noEmit -p corpus && bun test && bun run test:corpus",
     "test:corpus": "bun corpus/score.ts --gate",
     "e2e": "bun e2e/run.ts",
-    "e2e:parallel": "bun scripts/e2e-parallel.ts"
+    "e2e:parallel": "bun scripts/e2e-parallel.ts",
+    "e2e:device": "bun e2e/device.ts",
+    "build:wasm": "bun scripts/build.ts --wasm"
   },
   "devDependencies": {
     "@happy-dom/global-registrator": "21.0.4",
