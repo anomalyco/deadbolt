@@ -13,6 +13,9 @@ struct AddDeviceSheet: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @ScaledMetric(relativeTo: .title2) private var ringSize: CGFloat = 248
+    /// The sheet's visible size: the ring never grows wider than it, and
+    /// the content is centered in it, scrolling when it doesn't fit.
+    @State private var room = CGSize.zero
     @State private var phase = Phase.starting
     @State private var handle: MobilePairingHandle?
     /// Bumped by every new code and by closing, so a stale wait never lands.
@@ -34,32 +37,15 @@ struct AddDeviceSheet: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 28) {
-                switch phase {
-                case .starting:
-                    ProgressView()
-                        .controlSize(.large)
-                        .frame(width: ringSize, height: ringSize)
-                case let .showing(code, expires, lifetime):
-                    ExpiryCountdown(expires: expires, onExpire: { renew(expired: code) }) { left in
-                        codeView(code, left: left, lifetime: lifetime)
-                    }
-                case let .joined(device):
-                    joined(device)
-                case let .failed(message):
-                    ContentUnavailableView {
-                        Label("Pairing ended", systemImage: "exclamationmark.triangle")
-                    } description: {
-                        Text(message)
-                    } actions: {
-                        Button("New code") { start() }
-                            .prominentAction()
-                            .controlSize(.large)
-                    }
+            GeometryReader { proxy in
+                ScrollView {
+                    content
+                        .padding(Self.margin)
+                        .frame(maxWidth: .infinity, minHeight: proxy.size.height)
                 }
+                .scrollBounceBehavior(.basedOnSize)
+                .onChange(of: proxy.size, initial: true) { _, size in room = size }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .padding(24)
             .navigationTitle("Add device")
             .navigationSubtitle(model.vaults.count > 1 ? model.vaults.first { $0.id == vaultId }?.name ?? "" : "")
             .navigationBarTitleDisplayMode(.inline)
@@ -93,6 +79,39 @@ struct AddDeviceSheet: View {
         }
     }
 
+    private static let margin: CGFloat = 24
+
+    /// The ring's diameter: Dynamic Type's, but never wider than the sheet.
+    private var ring: CGFloat {
+        guard room.width > 0 else { return ringSize }
+        return min(ringSize, room.width - 2 * Self.margin)
+    }
+
+    @ViewBuilder private var content: some View {
+        switch phase {
+        case .starting:
+            ProgressView()
+                .controlSize(.large)
+                .frame(width: ring, height: ring)
+        case let .showing(code, expires, lifetime):
+            ExpiryCountdown(expires: expires, onExpire: { renew(expired: code) }) { left in
+                codeView(code, left: left, lifetime: lifetime)
+            }
+        case let .joined(device):
+            joined(device)
+        case let .failed(message):
+            ContentUnavailableView {
+                Label("Pairing ended", systemImage: "exclamationmark.triangle")
+            } description: {
+                Text(message)
+            } actions: {
+                Button("New code") { start() }
+                    .prominentAction()
+                    .controlSize(.large)
+            }
+        }
+    }
+
     private func codeView(_ code: String, left: Double, lifetime: Double) -> some View {
         let words = code.split(separator: "-").map(String.init)
         let seconds = Int(left.rounded(.up))
@@ -100,17 +119,19 @@ struct AddDeviceSheet: View {
             ZStack {
                 CountdownRing(progress: left / lifetime, lineWidth: 5)
                     .animation(reduceMotion ? nil : .linear(duration: 1), value: left)
-                VStack(spacing: 6) {
+                // Sized from the ring, which follows Dynamic Type until the
+                // sheet's width caps it: the four words always fit inside.
+                VStack(spacing: ring * 0.024) {
                     ForEach(words.indices, id: \.self) { index in
                         Text(words[index])
-                            .font(.code(.title2, weight: .semibold))
+                            .font(.system(size: ring * 0.089, weight: .semibold, design: .monospaced))
                             .lineLimit(1)
-                            .minimumScaleFactor(0.6)
+                            .minimumScaleFactor(0.5)
                     }
                 }
-                .padding(28)
+                .padding(ring * 0.113)
             }
-            .frame(width: ringSize, height: ringSize)
+            .frame(width: ring, height: ring)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Code: \(words.joined(separator: " "))")
             .accessibilityValue("Expires in \(seconds / 60) min \(seconds % 60) s")
