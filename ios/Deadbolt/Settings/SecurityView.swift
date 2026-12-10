@@ -173,6 +173,8 @@ struct SecurityView: View {
                     }
                 }
             } catch {
+                // Some findings may have changed before the failure: show what stuck.
+                await load()
                 model.report(error)
             }
         }
