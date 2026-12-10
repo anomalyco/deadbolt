@@ -556,19 +556,21 @@ ios/scripts/build.sh --skip-rust     # reuse ios/Generated; rebuild the Safari e
    `ios/Deadbolt.xcodeproj` to create the workflow; the project stays
    gitignored. Select that project, the shared **Deadbolt** scheme, Xcode
    **27.2** and its matching macOS.
-3. Add **Archive** for **iOS**, configuration **Release**, with distribution
-   preparation **TestFlight (Internal Testing Only)**. Add the **TestFlight
-   Internal Testing** post-action and select the internal group. Use a tag
-   start condition with prefix `ios-testflight-`; set the next cloud build
-   number above any already uploaded for this version.
-4. To cut a build, push a tag such as `ios-testflight-0.1.0-1` at the
-   intended commit. The tag triggers the build; `MARKETING_VERSION` in
-   `ios/project.yml` sets the version. For each fresh checkout,
-   `ios/ci_scripts/ci_post_clone.sh` installs missing tools, stamps
-   `CI_BUILD_NUMBER` into the app and extensions, and runs
-   `ios/scripts/build.sh --device` to generate the libraries, bindings,
-   Safari resources and project before the archive. No custom workflow
-   variables, signing secrets or APNs key are needed.
+3. Two workflows, both **Archive** for **iOS**:
+   - **Internal**: starts on changes to `dev`, distribution preparation
+     **TestFlight (Internal Testing Only)**. Builds keep `project.yml`'s
+     version, `9.0.0`, so internal builds always sort above public ones. The
+     internal TestFlight group takes every build automatically.
+   - **Release**: starts on tags with the prefix `ios-release-`, distribution
+     preparation **TestFlight and App Store**. The tag names the version:
+     `ios-release-1.0.2` builds 1.0.2.
+4. To cut a public build, push `ios-release-<version>` at the intended commit,
+   then add the processed build to the external TestFlight group. For each
+   fresh checkout, `ios/ci_scripts/ci_post_clone.sh` installs missing tools,
+   stamps `CI_BUILD_NUMBER` (and a release tag's version) into the app and
+   extensions, and runs `ios/scripts/build.sh --device` to generate the
+   libraries, bindings, Safari resources and project before the archive. No
+   custom workflow variables, signing secrets or APNs key are needed.
 5. After processing, answer export compliance in App Store Connect before
    distributing to testers (see below).
 
