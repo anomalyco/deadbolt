@@ -189,7 +189,9 @@ impl SessionState {
             *s.engine.keys().net_key().to_bytes()
         };
         let generation = self.generation.load(std::sync::atomic::Ordering::SeqCst);
-        self.spawn_node(NodeConfig::new(key), generation).await
+        let net_epoch = self.net_epoch.load(std::sync::atomic::Ordering::SeqCst);
+        self.spawn_node(NodeConfig::new(key), generation, net_epoch)
+            .await
     }
 
     /// Replaces any running node with one built from `config` (tests and
@@ -205,10 +207,16 @@ impl SessionState {
             old.shutdown();
         }
         let generation = self.generation.load(std::sync::atomic::Ordering::SeqCst);
-        self.spawn_node(config, generation).await
+        let net_epoch = self.net_epoch.load(std::sync::atomic::Ordering::SeqCst);
+        self.spawn_node(config, generation, net_epoch).await
     }
 
-    async fn spawn_node(self: &Arc<Self>, config: NodeConfig, generation: u64) -> Result<()> {
+    async fn spawn_node(
+        self: &Arc<Self>,
+        config: NodeConfig,
+        generation: u64,
+        net_epoch: u64,
+    ) -> Result<()> {
         let membership = Arc::new(MobileMembership::default());
         {
             let guard = self.guard();
@@ -224,6 +232,7 @@ impl SessionState {
         node.online(RELAY_WAIT).await;
         let node = Arc::new(node);
         if self.generation.load(std::sync::atomic::Ordering::SeqCst) != generation
+            || self.net_epoch.load(std::sync::atomic::Ordering::SeqCst) != net_epoch
             || self.guard().is_none()
         {
             node.shutdown().await;

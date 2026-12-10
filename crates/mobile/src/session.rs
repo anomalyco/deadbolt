@@ -200,6 +200,10 @@ pub(crate) struct SessionState {
     pub(crate) inner: Mutex<Option<SessionInner>>,
     pub(crate) cancel: watch::Sender<bool>,
     pub(crate) generation: AtomicU64,
+    /// Bumped whenever the direct network is stopped or the session locked,
+    /// independently of `generation` (which in-flight vault operations also
+    /// check): a node still waiting for its relay must not be installed.
+    pub(crate) net_epoch: AtomicU64,
     pub(crate) vault_sync_locks: Mutex<HashMap<VaultId, Arc<AsyncMutex<()>>>>,
     /// The running iroh node, when the network is up.
     pub(crate) net: Mutex<Option<Arc<MobileNet>>>,
@@ -273,10 +277,11 @@ impl SessionState {
 
     /// Stops the running node: aborts the approval inbox and shuts the
     /// endpoint down in the background. Safe to call more than once. Bumps
-    /// the generation so a `spawn_node` still waiting for its relay refuses
-    /// to install the node it was building.
+    /// the network epoch (leaving `generation`, which in-flight unlocked
+    /// operations check, untouched) so a `spawn_node` still waiting for its
+    /// relay refuses to install the node it was building.
     pub(crate) fn stop_network(&self) {
-        self.generation
+        self.net_epoch
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let net = self
             .net
@@ -358,6 +363,7 @@ impl MobileSession {
                 })),
                 cancel,
                 generation: AtomicU64::new(1),
+                net_epoch: AtomicU64::new(0),
                 vault_sync_locks: Mutex::new(HashMap::new()),
                 net: Mutex::new(None),
                 net_start: AsyncMutex::new(()),
@@ -713,6 +719,7 @@ impl MobileSession {
         state.generation.fetch_add(1, Ordering::SeqCst);
         state.cancel.send_replace(true);
         state.stop_network();
+        state.net_epoch.fetch_add(1, Ordering::SeqCst);
         if let Some(mut inner) = state.guard().take() {
             inner.engine.lock();
             inner.approvals.clear();

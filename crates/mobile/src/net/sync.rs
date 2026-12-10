@@ -187,7 +187,9 @@ impl SyncHandler for MobileSyncHandler {
                 }
             }
             Err(_) => {
-                let presented = u32::try_from(entries.len()).unwrap_or(u32::MAX);
+                // Count at least the admission itself: the frames may have
+                // arrived in an earlier batch and the final one be empty.
+                let presented = u32::try_from(entries.len().max(1)).unwrap_or(u32::MAX);
                 let introduced = application::introduce(
                     &mut EngineState(&mut s.engine),
                     &peer,
@@ -197,13 +199,12 @@ impl SyncHandler for MobileSyncHandler {
                 );
                 super::refresh_membership(&session, &s.engine);
                 let admitted = introduced.map_err(|e| handler_error(format!("{e:#}")))?;
+                // The sender's own Add is the card this device just gained,
+                // so the key resolves only once the introduction committed.
+                if let Ok(device) = device_of(&s.engine, &peer) {
+                    session.note_received(device, presented);
+                }
                 if admitted > 0 {
-                    // The membership frames admitted the sender: count them
-                    // like any other committed batch (its own Add is the only
-                    // card this device had for it).
-                    if let Ok(device) = device_of(&s.engine, &peer) {
-                        session.note_received(device, presented);
-                    }
                     // A new member: the scheduler dials it.
                     session.push_changes();
                 }
