@@ -21,6 +21,7 @@ final class TextInsertModel {
     private(set) var vaults: [VaultManifest.Entry] = []
     private var handles: [String: ViewerHandle] = [:]
     var query = ""
+    var navigationPath: [AutoFillEntry] = []
 
     init(
         complete: @escaping @MainActor (String) -> Void,
@@ -89,6 +90,7 @@ final class TextInsertModel {
             complete(password)
         } catch {
             phase = .unavailable(AutoFillModel.describe(error))
+            navigationPath.removeAll()
         }
     }
 
@@ -103,6 +105,7 @@ final class TextInsertModel {
             complete(totp.code)
         } catch {
             phase = .unavailable(AutoFillModel.describe(error))
+            navigationPath.removeAll()
         }
     }
 
@@ -127,7 +130,7 @@ struct TextInsertView: View {
     @Bindable var model: TextInsertModel
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $model.navigationPath) {
             Group {
                 switch model.phase {
                 case .locked, .unlocking:
@@ -268,6 +271,7 @@ private struct TextInsertFieldsView: View {
                     }
                 }
             }
+            .disabled(model.phase != .ready)
         }
         .listStyle(.insetGrouped)
         .navigationTitle(entry.hit.title)
