@@ -1,5 +1,6 @@
-//! When to sync with each peer: sans-IO, so the daemon drives it with tokio's
-//! clock and the simulator with its own.
+//! When to sync with each peer: sans-IO, so a host drives it with tokio's
+//! clock (the CLI daemon, the mobile core) or its own (the deterministic
+//! simulator).
 //!
 //! Every peer has its own session schedule. A peer is dialed as soon as this
 //! device has frames it may lack (a local write, or frames received from
@@ -13,7 +14,19 @@ use std::time::Duration;
 
 use deadbolt_core::DeviceId;
 
-use super::Attempt;
+/// How one peer's session ended, from the scheduler's point of view: the
+/// daemon and the mobile core classify dials, exchanges and refusals alike.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Attempt {
+    /// The peer answered (a completed exchange, or a refusal that is itself
+    /// an answer). Its next session waits for anti-entropy unless it may lack
+    /// something.
+    Complete,
+    /// The peer could not be reached: it backs off on its own.
+    Unreachable,
+    /// The exchange broke or the peer was busy: retried quickly.
+    Interrupted,
+}
 
 /// The heads exchange every peer gets even when nothing seems to have
 /// changed: it catches anything a push missed.

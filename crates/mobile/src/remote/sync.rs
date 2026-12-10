@@ -250,6 +250,11 @@ impl MobileSession {
                 prepare_push_outbox(&mut s.engine, vault, &anchor, &listed_packs)?;
             (drained, rejected, repack, outbox, pf, fr)
         };
+        if pulled > 0 || drained_outbox > 0 {
+            // Frames this device just committed (pulled or drained) may be
+            // missing from peers only reachable directly.
+            self.state.push_changes();
+        }
 
         let (push_report, post_lists) =
             self.run_vault_net_until(g, &mut rev_rx, start_rev, deadline, async {

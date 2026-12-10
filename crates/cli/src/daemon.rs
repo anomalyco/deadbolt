@@ -495,6 +495,17 @@ fn wrong_passphrase(error: &anyhow::Error) -> bool {
 }
 
 impl Daemon {
+    /// The live membership gate a test node should use: a paired phone is
+    /// admitted as soon as `refresh` publishes the new member.
+    #[cfg(test)]
+    pub(crate) fn test_gate(&self) -> Arc<dyn Membership> {
+        Arc::new(DaemonMembership {
+            sync: self.members.clone(),
+            approve: self.approve_members.clone(),
+            introductions: self.introductions.clone(),
+        })
+    }
+
     /// Whether the OS screen is currently reported as locked.
     pub(crate) fn is_screen_locked(&self) -> bool {
         self.screen_locked.load(Ordering::Acquire)

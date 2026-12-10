@@ -19,12 +19,13 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
-use deadbolt_core::VaultId;
 use deadbolt_core::health::{PassphraseStrength, passphrase_strength};
+use deadbolt_core::{DeviceId, VaultId};
 use deadbolt_engine::Engine;
 use deadbolt_engine::clock::Clock;
+use deadbolt_net::schedule::Signals;
 use deadbolt_proto::peer::clean_name;
-use tokio::sync::{Mutex as AsyncMutex, watch};
+use tokio::sync::{Mutex as AsyncMutex, Notify, watch};
 use zeroize::Zeroizing;
 
 use crate::approve::ApprovalState;
@@ -199,15 +200,26 @@ pub(crate) struct SessionState {
     pub(crate) inner: Mutex<Option<SessionInner>>,
     pub(crate) cancel: watch::Sender<bool>,
     pub(crate) generation: AtomicU64,
+    /// Bumped whenever the direct network is stopped or the session locked,
+    /// independently of `generation` (which in-flight vault operations also
+    /// check): a node still waiting for its relay must not be installed.
+    pub(crate) net_epoch: AtomicU64,
     pub(crate) vault_sync_locks: Mutex<HashMap<VaultId, Arc<AsyncMutex<()>>>>,
     /// The running iroh node, when the network is up.
     pub(crate) net: Mutex<Option<Arc<MobileNet>>>,
-    /// Invalidates starts already in flight when the network was stopped.
-    pub(crate) net_epoch: AtomicU64,
     /// Serialises concurrent network starts so a session never binds twice.
     pub(crate) net_start: AsyncMutex<()>,
     /// Approval responses received over `deadbolt/approve/1`, keyed by request hash.
     pub(crate) approval_responses: Mutex<HashMap<[u8; 32], deadbolt_core::approve::SignedResponse>>,
+    /// What the per-peer sync scheduler should hear about: local commits,
+    /// frames received from a peer, and peers that just reached us.
+    pub(crate) sync_signals: Mutex<Signals>,
+    /// Wakes the sync loop when [`Signals`] changes.
+    pub(crate) sync_now: Notify,
+    /// Frames the background loop or an inbound push committed since the
+    /// caller last looked, so `sync_peers` still reports them to a UI that
+    /// only reloads when `received > 0`.
+    pub(crate) pending_received: Mutex<HashMap<DeviceId, u32>>,
 }
 
 impl SessionState {
@@ -215,8 +227,59 @@ impl SessionState {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Stops the running node: aborts the approval inbox and shuts the
-    /// endpoint down in the background. Safe to call more than once.
+    /// Tells the sync scheduler something and wakes it.
+    pub(crate) fn signal_sync(&self, f: impl FnOnce(&mut Signals)) {
+        f(&mut self
+            .sync_signals
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner));
+        self.sync_now.notify_one();
+    }
+
+    /// A local commit: push it to every peer.
+    pub(crate) fn push_changes(&self) {
+        self.signal_sync(|s| s.changed = true);
+    }
+
+    /// The peer is there right now: its next session shouldn't wait out a
+    /// backoff. No wake: the scheduler is already looking at the next due
+    /// time and the next local write pushes to it at once.
+    pub(crate) fn note_reachable(&self, device: deadbolt_core::DeviceId) {
+        self.sync_signals
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .reachable
+            .insert(device);
+    }
+
+    /// Records frames committed for `device` before a manual pass drains
+    /// them: a background or inbound push the caller hasn't reported yet.
+    pub(crate) fn note_received(&self, device: DeviceId, count: u32) {
+        if count == 0 {
+            return;
+        }
+        let mut pending = self
+            .pending_received
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let entry = pending.entry(device).or_default();
+        *entry = entry.saturating_add(count);
+    }
+
+    /// Drains the frames committed for `device` since the last drain.
+    pub(crate) fn take_pending_received(&self, device: &DeviceId) -> u32 {
+        self.pending_received
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(device)
+            .unwrap_or(0)
+    }
+
+    /// Aborts the approval inbox and sync loop, then shuts the endpoint
+    /// down in the background. Safe to call more than once. Bumps
+    /// the network epoch (leaving `generation`, which in-flight unlocked
+    /// operations check, untouched) so a `spawn_node` still waiting for its
+    /// relay refuses to install the node it was building.
     pub(crate) fn stop_network(&self) {
         let net = {
             let mut slot = self.net.lock().unwrap_or_else(PoisonError::into_inner);
@@ -261,6 +324,14 @@ impl Drop for SessionState {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clear();
+        *self
+            .sync_signals
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Signals::default();
+        self.pending_received
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
     }
 }
 
@@ -290,11 +361,14 @@ impl MobileSession {
                 })),
                 cancel,
                 generation: AtomicU64::new(1),
+                net_epoch: AtomicU64::new(0),
                 vault_sync_locks: Mutex::new(HashMap::new()),
                 net: Mutex::new(None),
-                net_epoch: AtomicU64::new(0),
                 net_start: AsyncMutex::new(()),
                 approval_responses: Mutex::new(HashMap::new()),
+                sync_signals: Mutex::new(Signals::default()),
+                sync_now: Notify::new(),
+                pending_received: Mutex::new(HashMap::new()),
             }),
         })
     }
@@ -659,6 +733,15 @@ impl MobileSession {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clear();
+        *state
+            .sync_signals
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Signals::default();
+        state
+            .pending_received
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
     }
 
     pub fn is_locked(&self) -> bool {
@@ -808,6 +891,9 @@ impl MobileSession {
             .collect();
         drop(s);
         self.state.refresh_network_membership();
+        // The welcome committed this device's Add and card: let the
+        // scheduler reach the inviter (and any other member) at once.
+        self.state.push_changes();
         infos
     }
 }

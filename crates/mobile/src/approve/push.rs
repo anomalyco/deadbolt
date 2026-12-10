@@ -43,6 +43,8 @@ impl MobileSession {
         }
         s.engine
             .update(vid, |v, a| Ok(v.set_push_registration(a, registration)?))
-            .map_err(MobileError::from_anyhow)
+            .map_err(MobileError::from_anyhow)?;
+        self.state.push_changes();
+        Ok(())
     }
 }

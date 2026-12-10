@@ -33,7 +33,7 @@ use deadbolt_core::listing::{KINDS, primary_field};
 use deadbolt_core::{schema, site_password};
 use deadbolt_engine::ssh_keys::{self, KeyKind};
 
-pub use net::MobilePairingHandle;
+pub use net::{MobilePairingHandle, MobileSyncSchedule};
 pub use session::MobileSession;
 pub use store::KdfParams;
 pub use types::*;

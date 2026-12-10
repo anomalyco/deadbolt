@@ -69,6 +69,7 @@ impl MobileSession {
                     })?;
             }
         }
+        inviter.state.push_changes();
 
         let welcomed = application::verify_welcome(&keys, inviter_device, offer, replay)
             .map_err(application_error)?;
@@ -87,6 +88,7 @@ impl MobileSession {
         s.engine.save_peers().map_err(MobileError::from_anyhow)?;
         drop(guard);
         self.state.refresh_network_membership();
+        self.state.push_changes();
         Ok(id)
     }
 }
