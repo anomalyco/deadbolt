@@ -30,7 +30,8 @@ use crate::{
     error::{Error, PAIRING_USED_REASON, Refusal, Result, close, refuse},
     fmt_id,
     sync::{
-        DynSyncHandler, INBOUND_SYNC_TIMEOUT, SyncConnection, SyncHandler, SyncOutcome, serve_sync,
+        DynSyncHandler, INBOUND_SYNC_TIMEOUT, Serve, SyncConnection, SyncHandler, SyncOutcome,
+        serve_sync,
     },
 };
 
@@ -51,6 +52,20 @@ const MAX_INBOUND_HANDSHAKES: usize = 256;
 /// Concurrent inbound approval exchanges. Their own budget, so a burst of
 /// approval messages never takes a sync slot from a member.
 const MAX_INBOUND_APPROVALS: usize = 8;
+/// Concurrent introductions ([`Membership::admits_introductions`]), each
+/// one session from a key no member vouched for yet: their own budget, so
+/// strangers never take a member's sync slot.
+const MAX_INBOUND_INTRODUCTIONS: usize = 4;
+/// How long an introduction may take, from its handshake to its result.
+const INTRODUCTION_TIMEOUT: Duration = Duration::from_secs(10);
+/// The most one introduction's frames may be, and the most it may send in all:
+/// its heads and `deadbolt_net::application::MAX_INTRODUCTION_BYTES` of frames.
+const INTRODUCTION_MAX_FRAME: usize = 1 << 20;
+const INTRODUCTION_READ: u64 = 2 << 20;
+/// Introductions a node starts in a burst, and how often it may start
+/// another after that.
+const INTRODUCTION_BURST: u32 = 8;
+const INTRODUCTION_EVERY: Duration = Duration::from_secs(2);
 
 /// Which relay servers the node uses.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -467,6 +482,11 @@ async fn accept_loop(
     let handshakes = Arc::new(Semaphore::new(MAX_INBOUND_HANDSHAKES));
     let syncs = Arc::new(Semaphore::new(total));
     let approves = Arc::new(Semaphore::new(MAX_INBOUND_APPROVALS));
+    let introductions = Arc::new(Semaphore::new(MAX_INBOUND_INTRODUCTIONS));
+    let pace = Arc::new(Mutex::new(Pace::new(
+        INTRODUCTION_BURST,
+        INTRODUCTION_EVERY,
+    )));
     let mut tasks = JoinSet::new();
     loop {
         tokio::select! {
@@ -492,6 +512,8 @@ async fn accept_loop(
                 let approvals = approvals.clone();
                 let syncs = syncs.clone();
                 let approves = approves.clone();
+                let introductions = introductions.clone();
+                let pace = pace.clone();
                 tasks.spawn(async move {
                     // The gate hook runs inside this await; a rejected peer never gets here.
                     let conn = match n0_future::time::timeout(HANDSHAKE_TIMEOUT, incoming).await {
@@ -507,6 +529,20 @@ async fn accept_loop(
                     };
                     drop(handshake);
                     match conn.alpn() {
+                        SYNC_ALPN if !gate.membership.is_member(conn.remote_id().as_bytes()) => {
+                            // Admitted only to introduce itself (see Gate::admit).
+                            let paced = pace.lock().unwrap_or_else(|e| e.into_inner()).take(Instant::now());
+                            let Some(_permit) = introductions.try_acquire_owned().ok().filter(|_| paced) else {
+                                refuse(&conn, Refusal::Busy);
+                                return;
+                            };
+                            serve_sync(conn, handler, Serve {
+                                max_frame_len: max_frame_len.min(INTRODUCTION_MAX_FRAME),
+                                timeout: INTRODUCTION_TIMEOUT,
+                                introduction: Some(INTRODUCTION_READ),
+                            })
+                            .await;
+                        }
                         SYNC_ALPN => {
                             let Ok(_permit) = syncs.try_acquire_owned() else {
                                 refuse(&conn, Refusal::Busy);
@@ -518,7 +554,12 @@ async fn accept_loop(
                                 refuse(&conn, Refusal::Busy);
                                 return;
                             };
-                            serve_sync(conn, handler, max_frame_len, session_timeout).await;
+                            serve_sync(conn, handler, Serve {
+                                max_frame_len,
+                                timeout: session_timeout,
+                                introduction: None,
+                            })
+                            .await;
                         }
                         APPROVE_ALPN => {
                             let Ok(_permit) = approves.try_acquire_owned() else {
@@ -544,6 +585,39 @@ async fn accept_loop(
             }
             Some(_) = tasks.join_next(), if !tasks.is_empty() => {}
         }
+    }
+}
+
+/// A token bucket: `burst` at once, then one every `every`.
+struct Pace {
+    tokens: u32,
+    burst: u32,
+    every: Duration,
+    last: Instant,
+}
+
+impl Pace {
+    fn new(burst: u32, every: Duration) -> Self {
+        Self {
+            tokens: burst,
+            burst,
+            every,
+            last: Instant::now(),
+        }
+    }
+
+    fn take(&mut self, now: Instant) -> bool {
+        let earned = (now.saturating_duration_since(self.last).as_millis()
+            / self.every.as_millis().max(1)) as u32;
+        if earned > 0 {
+            self.tokens = self.tokens.saturating_add(earned).min(self.burst);
+            self.last = now;
+        }
+        if self.tokens == 0 {
+            return false;
+        }
+        self.tokens -= 1;
+        true
     }
 }
 
@@ -652,6 +726,13 @@ impl Gate {
         Ok(())
     }
 
+    /// Whether an inbound sync connection from `peer` is let in: a member,
+    /// or anyone at all to introduce itself when the membership allows it.
+    #[cfg(feature = "sim")]
+    pub fn admits_inbound(&self, peer: &PeerId) -> bool {
+        self.membership.is_member(peer) || self.membership.admits_introductions()
+    }
+
     /// Checks active approval membership before opening or completing an approval stream.
     pub fn check_approve_dial(&self, peer: &PeerId) -> Result<()> {
         if !self.membership.can_approve(peer) {
@@ -681,6 +762,11 @@ impl Gate {
         let kind = match conn.alpn() {
             SYNC_ALPN => {
                 if !self.membership.is_member(&peer) {
+                    // A stranger dialing us may introduce itself, untracked:
+                    // it isn't a member, and holds no member's slot.
+                    if conn.side() == Side::Server && self.membership.admits_introductions() {
+                        return Ok(());
+                    }
                     return Err((close::NOT_MEMBER, b"not a member"));
                 }
                 ConnKind::Sync
