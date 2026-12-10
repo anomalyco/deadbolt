@@ -13,10 +13,14 @@ const payload = { aps: { alert: "A device is asking for a secret", category: "DE
 
 function local() {
   const registrations = new Map<string, Registration>();
+  const alarms = new Map<string, number>();
   const delivered = mock(async (_target: Target, _expires: number) => 204);
   let time = now;
   const run = (key: string, op: Operation) => Promise.resolve(apply(registrations.get(key),
-    value => registrations.set(key, value), op, time, delivered));
+    (value, expiresAt) => {
+      registrations.set(key, value);
+      if (expiresAt !== undefined) alarms.set(key, expiresAt);
+    }, op, time, delivered));
   async function post(endpoint: string, body: object, bearer?: string) {
     const request = new Request("http://local/v1/" + endpoint, {
       method: "POST", body: JSON.stringify(body),
@@ -24,7 +28,7 @@ function local() {
     });
     return (await handle(request, run)).status;
   }
-  return { registrations, delivered, post, advance: (seconds: number) => { time += seconds; } };
+  return { registrations, alarms, delivered, post, advance: (seconds: number) => { time += seconds; } };
 }
 
 describe("route lifecycle", () => {
@@ -48,6 +52,38 @@ describe("route lifecycle", () => {
     expect(await post("register", reg, id)).toBe(403);
     expect(await post("wake", wake)).toBe(404);
     expect(await post("unregister", { routing_id: id }, secret)).toBe(204);
+  });
+
+  test("only accepted registration changes refresh the route's deletion alarm", async () => {
+    const { alarms, post, advance } = local();
+    const reg = { routing_id: id, ...target };
+    const day = 86_400;
+    expect(await post("register", reg, secret)).toBe(204);
+    expect(alarms.get(id)).toBe(now + 90 * day);
+    advance(60);
+    expect(await post("register", reg, id)).toBe(403);
+    expect(await post("wake", { routing_id: id, expires_unix: expires })).toBe(204);
+    expect(alarms.get(id)).toBe(now + 90 * day);
+    expect(await post("register", reg, secret)).toBe(204);
+    expect(alarms.get(id)).toBe(now + 60 + 90 * day);
+    expect(await post("unregister", { routing_id: id }, secret)).toBe(204);
+    expect(alarms.get(id)).toBe(now + 60 + 30 * day);
+  });
+
+  test("daily wake budget survives refresh and resets at UTC midnight", async () => {
+    const { post, advance, delivered } = local();
+    const reg = { routing_id: id, ...target };
+    expect(await post("register", reg, secret)).toBe(204);
+    for (let i = 0; i < 200; i++) {
+      expect(await post("wake", { routing_id: id, expires_unix: expires + 10 * i })).toBe(204);
+      advance(10);
+    }
+    expect(await post("unregister", { routing_id: id }, secret)).toBe(204);
+    expect(await post("register", reg, secret)).toBe(204);
+    expect(await post("wake", { routing_id: id, expires_unix: expires + 2000 })).toBe(429);
+    advance(86_400 - now - 2000);
+    expect(await post("wake", { routing_id: id, expires_unix: 86_401 })).toBe(204);
+    expect(delivered).toHaveBeenCalledTimes(201);
   });
 
   test("racing wakes reserve the slot once, per route, even across token refresh", async () => {

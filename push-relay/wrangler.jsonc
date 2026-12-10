@@ -12,6 +12,9 @@
   },
   // Live mode ("send") also needs APNS_TEAM_ID, APNS_KEY_ID and APNS_PRIVATE_KEY
   // (.p8 PEM) supplied separately. Never put them in this file.
+  // Before production, configure a per-IP edge rule on POST /v1/register or
+  // enable this binding with a namespace ID unique within the account.
+  // "ratelimits": [{ "name": "REGISTER_LIMIT", "namespace_id": "1001", "simple": { "limit": 10, "period": 60 } }],
   "durable_objects": {
     "bindings": [{ "name": "ROUTES", "class_name": "PushRoute" }]
   },

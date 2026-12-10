@@ -5,28 +5,36 @@ import type { Operation, Target } from "./protocol";
 const MAX_REMAINING_SECONDS = 330;
 const WAKE_INTERVAL_SECONDS = 10;
 
-export type Registration = { hash: ArrayBuffer; target?: Target; nextWake: number };
+const DAY_SECONDS = 86_400;
+const DAILY_WAKE_LIMIT = 200;
+
+export type Registration = {
+  hash: ArrayBuffer; target?: Target; nextWake: number;
+  usage?: { day: number; count: number };
+};
 
 // A single DO owns each route. All reads and writes here are synchronous and
 // there is no await before the rate-limit reservation is persisted.
-export function apply(
-  record: Registration | undefined, save: (next: Registration) => void,
+export async function apply(
+  record: Registration | undefined, save: (next: Registration, expiresAt?: number) => void | Promise<void>,
   op: Operation, now: number, deliver: (target: Target, expires: number) => Promise<number>,
-): number | Promise<number> {
+): Promise<number> {
   if (op.kind !== "wake") {
     if (record && !timingSafeEqual(new Uint8Array(record.hash), new Uint8Array(op.hash))) return 403;
     if (op.kind === "register") {
-      save({ hash: op.hash, target: op.target, nextWake: record?.nextWake ?? 0 });
+      await save({ ...record, hash: op.hash, target: op.target, nextWake: record?.nextWake ?? 0 },
+        now + 90 * DAY_SECONDS);
     } else if (record) {
-      // Erase the token but retain ownership: a peer with a stale routing ID
-      // must never be able to reclaim it with a different registration secret.
-      save({ hash: record.hash, nextWake: record.nextWake });
+      // Keep the hash briefly so an old wake capability cannot immediately reclaim the route.
+      await save({ ...record, target: undefined }, now + 30 * DAY_SECONDS);
     }
     return 204;
   }
   if (op.expires <= now || op.expires > now + MAX_REMAINING_SECONDS) return 400;
   if (!record?.target) return 404;
-  if (now < record.nextWake) return 429;
-  save({ ...record, nextWake: now + WAKE_INTERVAL_SECONDS });
+  const day = Math.floor(now / DAY_SECONDS);
+  const count = record.usage?.day === day ? record.usage.count : 0;
+  if (now < record.nextWake || count >= DAILY_WAKE_LIMIT) return 429;
+  await save({ ...record, nextWake: now + WAKE_INTERVAL_SECONDS, usage: { day, count: count + 1 } });
   return deliver(record.target, op.expires);
 }
