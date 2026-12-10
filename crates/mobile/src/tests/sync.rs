@@ -3,7 +3,7 @@ use std::path::Path;
 use deadbolt_core::v2::{
     DeviceKeys, Frame, FraudProof, LogKind, PackCommitment, RecoverySecret, sign_join_consent,
 };
-use deadbolt_core::{Author, Error, Field, FieldType, Vault};
+use deadbolt_core::{Author, Error, Field, FieldType, Vault, VaultId};
 use deadbolt_engine::store::set_json;
 use deadbolt_pack::{Blocks, FsBlocks};
 use deadbolt_remote::{Outbox, plan_push, push};
@@ -14,9 +14,9 @@ use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use super::{NOW, PASS, faulty_remote, field, mem_remote, pair_vault_over_remote, test_session};
-use crate::MobileError;
 use crate::remote::load_anchor;
 use crate::session::VIEWER_BUNDLE_TTL_SECS;
+use crate::{MobileError, MobileNetworkStatus, MobileSession};
 
 #[test]
 fn imported_passkeys_validate_before_writing_and_sign_from_the_viewer() {
@@ -1287,6 +1287,96 @@ fn remote_sync_and_24_word_recovery_roundtrip() {
         .unwrap();
     assert_eq!(items_b.len(), 1);
     assert_eq!(items_b[0].label, "OpenAI Prod");
+}
+
+/// A live inbound push must be visible through `network_status()` without
+/// dialing peers: `pending_received` counts what `sync_peers()` has not
+/// drained yet, and `received_seq` keeps counting past the drain.
+#[test]
+fn inbound_pushes_advance_pending_received_and_received_seq_past_sync_peers_drains() {
+    fn net_key(session: &MobileSession) -> [u8; 32] {
+        let guard = session.state.inner.lock().unwrap();
+        *guard.as_ref().unwrap().engine.keys().net_key().to_bytes()
+    }
+    fn start_network(session: &MobileSession, rendezvous: &Path) {
+        let mut config = deadbolt_net::NodeConfig::local_only(net_key(session));
+        config.rendezvous = deadbolt_net::Rendezvous::Dir(rendezvous.to_path_buf());
+        session.start_network_with_config(config).unwrap();
+    }
+    fn add_item(session: &MobileSession, vault_id: &str, label: &str, secret: &str) {
+        session
+            .create_item(
+                Some(vault_id.to_owned()),
+                "login".into(),
+                Some(label.into()),
+                vec![
+                    field("username", "sam@example.com"),
+                    field("password", secret),
+                ],
+                false,
+                Vec::new(),
+            )
+            .unwrap();
+    }
+    fn wait_for_push(session: &MobileSession) -> MobileNetworkStatus {
+        for _ in 0..400 {
+            let status = session.network_status().unwrap();
+            if status.pending_received > 0 {
+                return status;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        panic!("no inbound push reached the session");
+    }
+
+    let rendezvous = tempfile::tempdir().unwrap();
+    let a_dir = tempfile::tempdir().unwrap();
+    let b_dir = tempfile::tempdir().unwrap();
+    let a = test_session(a_dir.path(), "Pixel 8a");
+    let b = test_session(b_dir.path(), "iPhone 17e");
+    let vault = a.create_vault("personal".into()).unwrap();
+    let vault_id = vault.vault.id;
+    b.pair_local(&a, VaultId::from_hex(&vault_id).unwrap())
+        .unwrap();
+    start_network(&a, rendezvous.path());
+    start_network(&b, rendezvous.path());
+    let a_id = a.device_id().unwrap();
+    let b_id = b.device_id().unwrap();
+    a.learn_peer_addr(&b_id, "iPhone 17e", b.node_addr().unwrap().unwrap())
+        .unwrap();
+    b.learn_peer_addr(&a_id, "Pixel 8a", a.node_addr().unwrap().unwrap())
+        .unwrap();
+
+    // The background push commits on B without B dialing anyone.
+    add_item(&a, &vault_id, "Pixel-to-iPhone", "pixel-secret-1");
+    let pushed = wait_for_push(&b);
+    assert!(
+        pushed.received_seq > 0,
+        "the committed push did not advance received_seq: {pushed:?}"
+    );
+
+    // A manual pass reports the frames and clears the pending count, while the
+    // monotonic counter keeps at least the value the push reported.
+    b.sync_peers().unwrap();
+    let drained = b.network_status().unwrap();
+    assert_eq!(drained.pending_received, 0, "{drained:?}");
+    // More background frames may have landed between the wait and the drain,
+    // so the counter can only move forward from what the push reported.
+    assert!(
+        drained.received_seq >= pushed.received_seq,
+        "received_seq went backwards across a drain: {drained:?}"
+    );
+
+    // The next inbound push advances both again.
+    add_item(&a, &vault_id, "Pixel-to-iPhone-2", "pixel-secret-2");
+    let pushed_again = wait_for_push(&b);
+    assert!(
+        pushed_again.received_seq > drained.received_seq,
+        "received_seq went backwards across pushes: {pushed_again:?}"
+    );
+
+    a.stop_network();
+    b.stop_network();
 }
 
 fn copy_dir_without_locks(src: &Path, dst: &Path) {

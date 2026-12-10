@@ -8,9 +8,10 @@ license.workspace = true
 rust-version.workspace = true
 
 [lib]
-# The static library links into the iOS Credential Provider extension; the
-# rlib serves the foreground app's repacker, tests and Clippy.
-crate-type = ["staticlib", "rlib"]
+# The static library links into the iOS Credential Provider extension, the
+# cdylib is the Android AutoFill extension's JNI/UniFFI shared object, and the
+# rlib serves the foreground app's repacker, tests, Clippy and binding generation.
+crate-type = ["staticlib", "cdylib", "rlib"]
 
 [lints]
 workspace = true

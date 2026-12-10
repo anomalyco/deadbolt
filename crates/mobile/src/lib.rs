@@ -16,7 +16,9 @@
 uniffi::setup_scaffolding!();
 
 pub mod approve;
+pub mod import;
 mod net;
+pub mod otp;
 pub mod pair;
 pub mod remote;
 mod session;
@@ -33,7 +35,9 @@ use deadbolt_core::listing::{KINDS, primary_field};
 use deadbolt_core::{schema, site_password};
 use deadbolt_engine::ssh_keys::{self, KeyKind};
 
+pub use import::*;
 pub use net::{MobilePairingHandle, MobilePendingJoin, MobileSyncSchedule};
+pub use otp::*;
 pub use session::MobileSession;
 pub use store::KdfParams;
 pub use types::*;

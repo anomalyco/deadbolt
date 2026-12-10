@@ -275,6 +275,8 @@ impl SessionState {
         let s = guard.as_ref().ok_or(MobileError::Locked)?;
         let pending_approvals = u32::try_from(s.approvals.snapshots.len()).unwrap_or(u32::MAX);
         let known_peers = u32::try_from(s.engine.peer_set().len()).unwrap_or(u32::MAX);
+        let pending_received = self.pending_received_total();
+        let received_seq = self.received_seq.load(Ordering::Acquire);
         let net = self
             .net
             .lock()
@@ -289,6 +291,8 @@ impl SessionState {
                 connected_peers: 0,
                 known_peers,
                 pending_approvals,
+                pending_received,
+                received_seq,
             });
         };
         net.refresh_addr();
@@ -301,6 +305,8 @@ impl SessionState {
             connected_peers: u32::try_from(net.node.connected_peers().len()).unwrap_or(u32::MAX),
             known_peers,
             pending_approvals,
+            pending_received,
+            received_seq,
         })
     }
 }

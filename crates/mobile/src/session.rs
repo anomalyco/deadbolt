@@ -220,6 +220,11 @@ pub(crate) struct SessionState {
     /// caller last looked, so `sync_peers` still reports them to a UI that
     /// only reloads when `received > 0`.
     pub(crate) pending_received: Mutex<HashMap<DeviceId, u32>>,
+    /// Monotonic count of inbound entries committed since unlock, reset on
+    /// `lock()`. Unlike [`Self::pending_received`], which `sync_peers()`
+    /// drains, this only ever advances, so a UI polling `network_status()`
+    /// can tell a live push arrived even after a drain.
+    pub(crate) received_seq: AtomicU64,
 }
 
 impl SessionState {
@@ -258,12 +263,26 @@ impl SessionState {
         if count == 0 {
             return;
         }
+        self.received_seq
+            .fetch_add(u64::from(count), Ordering::AcqRel);
         let mut pending = self
             .pending_received
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let entry = pending.entry(device).or_default();
         *entry = entry.saturating_add(count);
+    }
+
+    /// The frames committed by inbound or background pushes that no
+    /// `sync_peers()` pass has drained yet, across every peer.
+    pub(crate) fn pending_received_total(&self) -> u64 {
+        self.pending_received
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .fold(0_u64, |total, &count| {
+                total.saturating_add(u64::from(count))
+            })
     }
 
     /// Drains the frames committed for `device` since the last drain.
@@ -332,6 +351,7 @@ impl Drop for SessionState {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clear();
+        self.received_seq.store(0, Ordering::Release);
     }
 }
 
@@ -369,6 +389,7 @@ impl MobileSession {
                 sync_signals: Mutex::new(Signals::default()),
                 sync_now: Notify::new(),
                 pending_received: Mutex::new(HashMap::new()),
+                received_seq: AtomicU64::new(0),
             }),
         })
     }
@@ -767,6 +788,7 @@ impl MobileSession {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clear();
+        state.received_seq.store(0, Ordering::Release);
     }
 
     pub fn is_locked(&self) -> bool {
