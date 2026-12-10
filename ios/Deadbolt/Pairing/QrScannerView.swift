@@ -15,9 +15,11 @@ struct QrScannerSheet: View {
             Group {
                 switch access {
                 case .authorized:
+                    // The pairing QR code on screen carries the invite's key.
                     QrCameraView(onScan: onScan)
                         .ignoresSafeArea()
                         .overlay { viewfinder }
+                        .hiddenWhileCaptured(.block)
                         .overlay(alignment: .bottom) {
                             Text("Point at the QR code on your Mac")
                                 .font(.subheadline.weight(.medium))

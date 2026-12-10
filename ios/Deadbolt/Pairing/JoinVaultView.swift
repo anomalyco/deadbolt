@@ -29,7 +29,9 @@ struct JoinVaultView: View {
                         if shaped != typed { code = shaped }
                         error = nil
                     }
+                    .privacySensitive()
                     .accessibilityLabel("Code")
+                    .hiddenWhileCaptured()
             } header: {
                 Text("Code")
             } footer: {
