@@ -32,6 +32,13 @@ pub trait VaultStore: Send + Sync {
 
     fn meta_set(&self, name: &str, value: &[u8]) -> Result<()>;
 
+    /// Deletes everything stored for `vault`, all or nothing: a crash part
+    /// way reopens with the vault whole or gone, never half of it.
+    fn delete_vault(&self, vault: VaultId) -> Result<()> {
+        let _ = vault;
+        anyhow::bail!("this store can't delete a vault")
+    }
+
     /// A diagnostic when `error`, from [`VaultStore::append`], may have
     /// committed anyway; `None` when the append certainly failed.
     fn uncertain(&self, error: &anyhow::Error) -> Option<String>;
@@ -151,6 +158,19 @@ impl VaultStore for MemoryStore {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(name.into(), Zeroizing::new(value.to_vec()));
+        Ok(())
+    }
+
+    fn delete_vault(&self, vault: VaultId) -> Result<()> {
+        self.frames
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|(id, _)| *id != vault);
+        let prefix = format!("vault/{vault}/");
+        self.meta
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|name, _| !name.starts_with(&prefix));
         Ok(())
     }
 

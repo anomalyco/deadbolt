@@ -440,15 +440,18 @@ impl EpochGraph {
             .collect()
     }
 
-    /// Rule E4: authorized tips whose recipient set is a subset of `members_now ∪ {recovery_now}`.
+    /// Rule E4: authorized tips whose recipient set is a subset of `members_now ∪ {recovery_now}`,
+    /// not minted by a removed device: one that removed itself knows the key its removal minted,
+    /// so the next write rotates past it.
     pub fn clean_tips(&self, resolved: &ResolvedMembership) -> Vec<EpochId> {
         let allowed = resolved.eligible_recipients();
         self.authorized_tips()
             .into_iter()
             .filter(|id| {
-                self.epochs
-                    .get(id)
-                    .is_some_and(|i| i.wrap_offers.keys().all(|r| allowed.contains(r)))
+                self.epochs.get(id).is_some_and(|i| {
+                    !resolved.removed.contains_key(&i.author)
+                        && i.wrap_offers.keys().all(|r| allowed.contains(r))
+                })
             })
             .collect()
     }

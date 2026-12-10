@@ -49,6 +49,7 @@ pub fn tier(command: &Command) -> Tier {
         | C::VaultCreate { .. }
         | C::VaultRename { .. }
         | C::VaultDefault { .. }
+        | C::VaultLeave { .. }
         | C::DeviceRemove { .. }
         | C::DeviceRemoveStolen { .. }
         | C::VaultConfirmReinstated { .. }

@@ -257,6 +257,49 @@ fn concurrent_offline_removals_converge_on_one_write_epoch() {
     }
 }
 
+/// A device that leaves signs its own removal; the others drop it, and the
+/// next of them to write rotates past the epoch it minted (it knows that
+/// key), so nothing new is sealed where it could read it.
+#[test]
+fn a_device_that_leaves_is_rotated_past_on_the_next_write() {
+    let mut a = first();
+    let mut b = pair(&mut a, 2);
+    let mut c = pair(&mut a, 3);
+    for p in [&mut b, &mut c] {
+        sync(&a, p);
+    }
+    let (ba, bid) = (&b.a, b.a.id());
+    let left =
+        b.v.transact(|w| w.remove(ba, bid), |_, _| Ok::<_, Error>(()))
+            .unwrap();
+    let left = crate::v2::EpochId::from_frame_id(left);
+    assert!(!b.v.is_member(&bid));
+    sync(&b, &mut a);
+    sync(&b, &mut c);
+    for p in [&a, &c] {
+        assert!(!p.v.is_member(&bid), "the others drop it");
+        assert_eq!(p.v.members().count(), 2);
+    }
+    let (ia, _) =
+        a.v.create_item(&a.a, "login", None, login("a", "1"))
+            .unwrap();
+    let written = a
+        .v
+        .frames()
+        .filter(|f| f.header().author == a.a.id() && f.header().kind.log_kind() == LogKind::Data)
+        .max_by_key(|f| f.header().seq)
+        .unwrap()
+        .header()
+        .epoch;
+    assert_ne!(written, left, "nothing new under the leaver's epoch");
+    let minted = a.v.frames().any(|f| {
+        f.header().author == a.a.id() && crate::v2::EpochId::from_frame_id(f.id()) == written
+    });
+    assert!(minted, "a rotated to an epoch of its own");
+    sync(&a, &mut c);
+    assert!(c.v.item(&ia).is_some());
+}
+
 #[test]
 fn the_recovery_kit_alone_recovers_everything_and_removes_lost_devices() {
     let mut a = first();

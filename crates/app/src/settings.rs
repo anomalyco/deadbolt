@@ -66,6 +66,8 @@ pub fn available_methods(s: &App) -> Vec<UnlockMethod> {
 pub enum Row {
     /// The current vault's name, typed over to rename it.
     VaultName,
+    /// Leave vault…, or Delete vault… when this device alone is in it.
+    Leave,
     QuickUnlock,
     PassphraseAfter,
     AutoLock,
@@ -80,6 +82,7 @@ impl Row {
     pub fn key(self) -> &'static str {
         match self {
             Row::VaultName => "vault-name",
+            Row::Leave => "leave",
             Row::QuickUnlock => "quick-unlock",
             Row::PassphraseAfter => "passphrase-after",
             Row::AutoLock => "auto-lock",
@@ -105,6 +108,7 @@ pub fn rows(s: &App) -> Vec<Row> {
     let mut rows = Vec::new();
     if s.current_vault().is_some() {
         rows.push(Row::VaultName);
+        rows.push(Row::Leave);
     }
     if available_methods(s).len() > 1 {
         rows.push(Row::QuickUnlock);
@@ -332,6 +336,7 @@ impl App {
                 self.switcher.name.set_caret(self.switcher.name.text.len());
                 tx.focus("vault-rename", false);
             }
+            Some(Row::Leave) => self.ask_leave(tx),
             Some(Row::LockOnSleep) => self.toggle_lock_on_sleep(),
             Some(Row::LockOnScreenLock) => self.toggle_lock_on_screen_lock(),
             // The recorder takes the keys' focus, as a press on it does, so

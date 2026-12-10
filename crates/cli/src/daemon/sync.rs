@@ -294,6 +294,13 @@ async fn wait_for_membership<F: Future<Output = Result<bool>>>(
     .is_ok()
 }
 
+/// One round with `vault`'s other members: whether any of them took this
+/// device's frames, or refused it as a device it already knows is removed.
+pub(super) async fn hand_off(daemon: &Arc<Daemon>, vault: VaultId) -> Result<bool> {
+    let (_, attempts) = sync_round(daemon, Some(vault)).await?;
+    Ok(attempts.values().any(|a| *a == Attempt::Complete))
+}
+
 /// Syncs with every member of every vault, or only of `only`, concurrently.
 pub async fn sync_all(daemon: &Arc<Daemon>, only: Option<VaultId>) -> Result<Vec<PeerSync>> {
     Ok(sync_round(daemon, only).await?.0)

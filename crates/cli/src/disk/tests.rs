@@ -318,6 +318,69 @@ fn deleting_a_vaults_state_is_a_rollback_not_a_fresh_start() {
     assert_rollback(dir.path(), &id);
 }
 
+/// Deleting a vault takes its files and its anchor; the same vault arriving
+/// again later starts fresh rather than as a rollback.
+#[test]
+fn a_deleted_vault_is_gone_and_can_come_back_fresh() {
+    let (dir, id, _) = vault_with_state();
+    let store = unlock(dir.path(), b"pass").unwrap();
+    store.delete_vault(id).unwrap();
+    assert!(!dir.path().join(VAULTS).join(id.to_string()).exists());
+    let mut any = false;
+    store
+        .for_each_frame(&mut |_, _| {
+            any = true;
+            Ok(())
+        })
+        .unwrap();
+    assert!(!any);
+    drop(store);
+    let store = unlock(dir.path(), b"pass").unwrap();
+    let name = format!("vault/{id}/removed");
+    assert_eq!(
+        store.meta_get(&name).unwrap(),
+        None,
+        "fresh, not a rollback"
+    );
+}
+
+/// A crash part way: after the anchor went, the vault is whole and opens;
+/// after the rename, it's gone and the next unlock clears what was moved.
+#[test]
+fn a_delete_cut_short_leaves_the_vault_whole_or_gone() {
+    let (dir, id, _) = vault_with_state();
+    let store = unlock(dir.path(), b"pass").unwrap();
+    {
+        let mut inner = store.inner();
+        inner.vaults.remove(&id);
+        inner.meta.remove(&anchor_name(&id));
+        let slots = inner.local.slots.clone();
+        store.commit_device(&mut inner, &slots).unwrap();
+    }
+    drop(store);
+    let store = unlock(dir.path(), b"pass").unwrap();
+    let name = format!("vault/{id}/removed");
+    assert_eq!(
+        &**store.meta_get(&name).unwrap().unwrap(),
+        b"[1,2]",
+        "whole"
+    );
+    drop(store);
+
+    let moved = deleted_dir(dir.path(), &id);
+    fs::rename(dir.path().join(VAULTS).join(id.to_string()), &moved).unwrap();
+    let store = unlock(dir.path(), b"pass").unwrap();
+    assert!(!moved.exists(), "cleared at unlock");
+    let mut any = false;
+    store
+        .for_each_frame(&mut |_, _| {
+            any = true;
+            Ok(())
+        })
+        .unwrap();
+    assert!(!any, "gone");
+}
+
 #[test]
 fn restoring_an_older_vault_state_is_a_rollback() {
     let (dir, id, first) = vault_with_state();

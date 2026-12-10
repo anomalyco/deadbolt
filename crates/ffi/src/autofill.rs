@@ -507,7 +507,9 @@ impl From<proto::ErrorCode> for DaemonErrorCode {
             C::InteractionRequired => Self::InteractionRequired,
             C::Cancelled => Self::Cancelled,
             C::WrongPassphrase => Self::WrongPassphrase,
-            C::Denied | C::Busy | C::Withdrawn | C::NotEnrolled | C::Failed => Self::Failed,
+            C::Denied | C::Busy | C::Withdrawn | C::NotEnrolled | C::Unreachable | C::Failed => {
+                Self::Failed
+            }
         }
     }
 }

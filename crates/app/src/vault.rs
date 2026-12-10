@@ -101,6 +101,7 @@ pub fn view(
     }
     layer.extend(crate::sheet::view(s, k).map(|card| over(k, "sheet-over", card, 96.0)));
     layer.extend(crate::devices::sheet(s, k));
+    layer.extend(crate::leave::sheet(s, k));
     let view = SplitView::new(main)
         .sidebar(
             &s.sidebar,

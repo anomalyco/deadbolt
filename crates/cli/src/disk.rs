@@ -331,7 +331,28 @@ fn open_with(
         .ok_or_else(|| Error::corrupt("local state has no seed"))?;
     let meta = decode_meta(meta)?;
     let seed = Zeroizing::new(*seed);
+    sweep_deleted(dir);
     Ok(Unlocked::new(dir, device, &root, &seed, state, meta))
+}
+
+/// Where a vault being deleted goes: outside `v/`'s vault names, so
+/// nothing opens it again.
+fn deleted_dir(dir: &Path, vault: &VaultId) -> PathBuf {
+    dir.join(VAULTS).join(format!(".deleted-{vault}"))
+}
+
+/// Clears what a delete moved aside and a crash left behind.
+fn sweep_deleted(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir.join(VAULTS)) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry.file_name().to_string_lossy().starts_with(".deleted-")
+            && let Err(error) = fs::remove_dir_all(entry.path())
+        {
+            tracing::warn!(%error, "clearing a deleted vault's files failed");
+        }
+    }
 }
 
 /// The opaque token enrolled beside the biometric slot, read while locked.
@@ -626,6 +647,40 @@ impl Unlocked {
                 }
             }
         }
+        Ok(())
+    }
+
+    /// Deletes `vault` from this device: its directory and its rollback
+    /// anchor. The anchor goes first (a crash then leaves the vault whole and
+    /// unanchored, which opens as a vault never anchored does), then one
+    /// rename moves the directory out of `v/`, the commit point: before it
+    /// the vault is whole, after it gone. What it moved is cleared now, or
+    /// at the next unlock after a crash. Pack's files are never renamed
+    /// (W1): the rename is of the directory holding them.
+    pub fn delete_vault(&self, vault: VaultId) -> Result<()> {
+        let mut inner = self.inner();
+        // Closing it releases its writer lock.
+        inner.vaults.remove(&vault);
+        let name = anchor_name(&vault);
+        if let Some(previous) = inner.meta.remove(&name) {
+            let slots = inner.local.slots.clone();
+            if let Err(err) = self.commit_device(&mut inner, &slots) {
+                inner.meta.insert(name, previous);
+                return Err(err);
+            }
+        }
+        let from = self.vault_dir(&vault);
+        let to = deleted_dir(&self.dir, &vault);
+        if to.exists() {
+            fs::remove_dir_all(&to)?;
+        }
+        match fs::rename(&from, &to) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e.into()),
+        }
+        fs::File::open(self.dir.join(VAULTS))?.sync_all()?;
+        fs::remove_dir_all(&to)?;
         Ok(())
     }
 
