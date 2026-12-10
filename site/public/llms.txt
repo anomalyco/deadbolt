@@ -16,7 +16,7 @@ Status: alpha (dev builds ship on every push to `dev`).
 
 - **CLI & daemon (`deadbolt`):** Local vault management, background sync daemon, secret injection (`deadbolt run`, `deadbolt inject`, `deadbolt read`), one-time peer-to-peer sharing (`deadbolt send` / `deadbolt receive`), and self-updating (`deadbolt update`).
 - **Desktop app (`Deadbolt.app` / `deadbolt app`):** Native desktop UI, its own program (`deadbolt-ui`) beside the headless `deadbolt` (macOS universal app bundle and Linux desktop build).
-- **Browser extension (Chromium MV3):** Fills and saves through the local app/CLI over native messaging.
+- **Browser extension (Chromium MV3):** A Deadbolt device of its own: keeps its own copy of the vault, unlocks with its own passphrase, syncs with your other devices, and fills and saves logins and passkeys. Needs nothing else installed.
 
 ## Install (dev channel)
 
