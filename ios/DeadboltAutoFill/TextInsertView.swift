@@ -17,10 +17,12 @@ final class TextInsertModel {
     private let cancelAction: @MainActor (ASExtensionError.Code) -> Void
 
     private(set) var phase = Phase.locked
+    private(set) var isCompleting = false
     private(set) var entries: [AutoFillEntry] = []
     private(set) var vaults: [VaultManifest.Entry] = []
     private var handles: [String: ViewerHandle] = [:]
     var query = ""
+    var navigationPath: [AutoFillEntry] = []
 
     init(
         complete: @escaping @MainActor (String) -> Void,
@@ -46,10 +48,11 @@ final class TextInsertModel {
     }
 
     func unlock() async {
-        guard phase == .locked else { return }
+        guard phase == .locked, !isCompleting else { return }
         phase = .unlocking
         do {
             let opened = try await AutoFillVaultLoader.unlock(reason: "Insert from Deadbolt")
+            guard !isCompleting else { return }
             vaults = opened.vaults
             handles = opened.handles
             var loaded: [AutoFillEntry] = []
@@ -63,20 +66,24 @@ final class TextInsertModel {
             entries = loaded
             phase = .ready
         } catch AutoFillVaultLoadError.cancelled {
-            cancelAction(.userCanceled)
+            phase = .locked
+            finishCancelled(.userCanceled)
         } catch AutoFillVaultLoadError.unavailable(let message) {
+            clearSensitiveState()
             phase = .unavailable(message)
         } catch {
+            clearSensitiveState()
             phase = .unavailable(AutoFillModel.describe(error))
         }
     }
 
     func insertUsername(of entry: AutoFillEntry) {
-        guard let username = entry.hit.username, !username.isEmpty else { return }
-        complete(username)
+        guard !isCompleting, let username = entry.hit.username, !username.isEmpty else { return }
+        finish(with: username)
     }
 
     func insertPassword(of entry: AutoFillEntry) {
+        guard !isCompleting else { return }
         do {
             let handle = try handle(for: entry)
             guard let password = try handle.fillSecret(itemId: entry.hit.itemId).password(),
@@ -86,13 +93,16 @@ final class TextInsertModel {
             }
             let nowMs = AutoFillVaultLoader.nowMs
             _ = try? handle.touchUsed(itemId: entry.hit.itemId, usedUnix: nowMs / 1000, nowMs: nowMs)
-            complete(password)
+            finish(with: password)
         } catch {
+            clearSensitiveState()
             phase = .unavailable(AutoFillModel.describe(error))
+            navigationPath.removeAll()
         }
     }
 
     func insertOneTimeCode(of entry: AutoFillEntry) {
+        guard !isCompleting else { return }
         do {
             let handle = try handle(for: entry)
             guard let totp = try handle.totpCode(itemId: entry.hit.itemId, nowUnix: AutoFillVaultLoader.nowUnix),
@@ -100,14 +110,34 @@ final class TextInsertModel {
             else {
                 throw ViewerError.InvalidInput(message: "This item has no one-time code.")
             }
-            complete(totp.code)
+            finish(with: totp.code)
         } catch {
+            clearSensitiveState()
             phase = .unavailable(AutoFillModel.describe(error))
+            navigationPath.removeAll()
         }
     }
 
     func cancel() {
-        cancelAction(.userCanceled)
+        finishCancelled(.userCanceled)
+    }
+
+    private func finish(with text: String) {
+        guard !isCompleting else { return }
+        isCompleting = true
+        clearSensitiveState()
+        complete(text)
+    }
+
+    private func finishCancelled(_ code: ASExtensionError.Code) {
+        guard !isCompleting else { return }
+        isCompleting = true
+        clearSensitiveState()
+        cancelAction(code)
+    }
+
+    private func clearSensitiveState() {
+        handles.removeAll()
     }
 
     private func handle(for entry: AutoFillEntry) throws -> ViewerHandle {
@@ -127,7 +157,7 @@ struct TextInsertView: View {
     @Bindable var model: TextInsertModel
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $model.navigationPath) {
             Group {
                 switch model.phase {
                 case .locked, .unlocking:
@@ -144,6 +174,7 @@ struct TextInsertView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { model.cancel() }
+                        .disabled(model.isCompleting)
                 }
             }
             .navigationDestination(for: AutoFillEntry.self) { entry in
@@ -163,7 +194,7 @@ struct TextInsertView: View {
                 Label("Use Face ID", systemImage: "faceid")
             }
             .buttonStyle(.glassProminent)
-            .disabled(model.phase == .unlocking)
+            .disabled(model.phase == .unlocking || model.isCompleting)
             .padding(.horizontal, 24)
         }
     }
@@ -203,6 +234,7 @@ struct TextInsertView: View {
                     }
                 }
             }
+            .disabled(model.isCompleting)
         }
         .listStyle(.insetGrouped)
         .searchable(text: $model.query, placement: .navigationBarDrawer(displayMode: .always))
@@ -268,6 +300,7 @@ private struct TextInsertFieldsView: View {
                     }
                 }
             }
+            .disabled(model.isCompleting || model.phase != .ready)
         }
         .listStyle(.insetGrouped)
         .navigationTitle(entry.hit.title)
@@ -275,6 +308,7 @@ private struct TextInsertFieldsView: View {
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
                 Button("Cancel") { model.cancel() }
+                    .disabled(model.isCompleting)
             }
         }
     }

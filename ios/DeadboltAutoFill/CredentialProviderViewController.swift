@@ -6,6 +6,7 @@ import SwiftUI
 /// `.userInteractionRequired`, so nothing is ever filled unseen.
 final class CredentialProviderViewController: ASCredentialProviderViewController {
     private var hosted: UIViewController?
+    private var hasCompleted = false
 
     // MARK: - Lists
 
@@ -34,7 +35,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     override func prepareInterfaceForUserChoosingTextToInsert() {
         let model = TextInsertModel(
             complete: { [weak self] text in
-                self?.extensionContext.completeRequest(withTextToInsert: text, completionHandler: nil)
+                self?.completeOnce { $0.completeRequest(withTextToInsert: text, completionHandler: nil) }
             },
             cancel: { [weak self] code in
                 self?.cancel(code)
@@ -105,13 +106,13 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     @available(iOS 26.2, *)
     override func prepareInterface(for savePasswordRequest: ASSavePasswordRequest) {
         if SavePasswordSessionCache.alreadySaved(request: savePasswordRequest) {
-            extensionContext.completeSavePasswordRequest(completionHandler: nil)
+            completeOnce { $0.completeSavePasswordRequest(completionHandler: nil) }
             return
         }
         let model = SavePasswordModel(
             request: savePasswordRequest,
             complete: { [weak self] in
-                self?.extensionContext.completeSavePasswordRequest(completionHandler: nil)
+                self?.completeOnce { $0.completeSavePasswordRequest(completionHandler: nil) }
             },
             cancel: { [weak self] code in
                 self?.cancel(code)
@@ -152,7 +153,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
                 cancel(.failed)
                 return
             }
-            extensionContext.completeGeneratePasswordRequest(results: results, completionHandler: nil)
+            completeOnce { $0.completeGeneratePasswordRequest(results: results, completionHandler: nil) }
         } catch {
             cancel(.failed)
         }
@@ -181,14 +182,14 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     private func finish(_ result: AutoFillResult) {
         switch result {
         case .password(let credential):
-            extensionContext.completeRequest(withSelectedCredential: credential, completionHandler: nil)
+            completeOnce { $0.completeRequest(withSelectedCredential: credential, completionHandler: nil) }
         case .assertion(let credential):
-            extensionContext.completeAssertionRequest(using: credential, completionHandler: nil)
+            completeOnce { $0.completeAssertionRequest(using: credential, completionHandler: nil) }
         case .registration(let credential):
-            extensionContext.completeRegistrationRequest(using: credential, completionHandler: nil)
+            completeOnce { $0.completeRegistrationRequest(using: credential, completionHandler: nil) }
         case .oneTimeCode(let code):
             if #available(iOS 18.0, *) {
-                extensionContext.completeOneTimeCodeRequest(using: ASOneTimeCodeCredential(code: code), completionHandler: nil)
+                completeOnce { $0.completeOneTimeCodeRequest(using: ASOneTimeCodeCredential(code: code), completionHandler: nil) }
             } else {
                 cancel(.failed)
             }
@@ -198,7 +199,13 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     }
 
     private func cancel(_ code: ASExtensionError.Code) {
-        extensionContext.cancelRequest(withError: NSError(domain: ASExtensionErrorDomain, code: code.rawValue))
+        completeOnce { $0.cancelRequest(withError: NSError(domain: ASExtensionErrorDomain, code: code.rawValue)) }
+    }
+
+    private func completeOnce(_ action: (ASCredentialProviderExtensionContext) -> Void) {
+        guard !hasCompleted else { return }
+        hasCompleted = true
+        action(extensionContext)
     }
 
     /// The sites iOS named, as hosts or URLs Rust's site lookup accepts.

@@ -2,6 +2,7 @@ import AuthenticationServices
 import CryptoKit
 import Foundation
 import Observation
+import Security
 import SwiftUI
 
 /// Normalized site/app metadata extracted from an `ASSavePasswordRequest`.
@@ -58,46 +59,175 @@ struct SavePasswordTarget: Sendable {
 /// Short-lived deduplication cache for `ASSavePasswordRequest.sessionID`.
 ///
 /// iOS can deliver `.generatedPasswordFilled` followed by `.formDidDisappear`
-/// (or `.userInitiated`) for the same form `sessionID`. Stores only a SHA-256
-/// digest of `(sessionID, serviceIdentifier, username)` — never passwords,
-/// plaintext usernames, or `UserDefaults` — in the extension's private Caches
-/// directory with complete file protection.
+/// (or `.userInitiated`) for the same form `sessionID`. Dedupe digests include
+/// the password via keyed HMAC-SHA256 using a random 256-bit key stored in the
+/// extension's Keychain (this-device-only, non-synchronizable, no biometry,
+/// with an in-memory fallback) so no unkeyed password hash is ever written to
+/// disk. Also records the prior save's vault/item target by keyed session
+/// digest so a changed password in the same form session updates the same item
+/// when known.
 @available(iOS 26.2, *)
 @MainActor
 enum SavePasswordSessionCache {
+    struct PriorTarget: Equatable, Sendable {
+        let vaultId: String
+        let targetItemId: String?
+    }
+
     private struct Record: Codable {
         let digest: String
+        let sessionDigest: String
+        let vaultId: String?
+        let targetItemId: String?
         let savedAtUnix: UInt64
     }
 
     private static let ttlSeconds: UInt64 = 3600
     private static let maxEntries = 32
+    private static let keyAccount = "save-session-hmac-key"
     private static var memory: [Record] = []
     private static var loaded = false
+    private static var cachedKey: SymmetricKey?
 
     static func alreadySaved(request: ASSavePasswordRequest, nowUnix: UInt64 = AutoFillVaultLoader.nowUnix) -> Bool {
-        guard let key = digest(for: request) else { return false }
+        guard let key = fullDigest(for: request) else { return false }
         loadIfNeeded(nowUnix: nowUnix)
         return memory.contains { $0.digest == key }
     }
 
-    static func recordSaved(request: ASSavePasswordRequest, nowUnix: UInt64 = AutoFillVaultLoader.nowUnix) {
-        guard let key = digest(for: request) else { return }
+    static func priorTarget(for request: ASSavePasswordRequest, nowUnix: UInt64 = AutoFillVaultLoader.nowUnix) -> PriorTarget? {
+        guard let sessionKey = sessionDigest(for: request) else { return nil }
         loadIfNeeded(nowUnix: nowUnix)
-        memory.removeAll { $0.digest == key }
-        memory.append(Record(digest: key, savedAtUnix: nowUnix))
+        guard let record = memory.last(where: { $0.sessionDigest == sessionKey }),
+              let vaultId = record.vaultId
+        else { return nil }
+        return PriorTarget(vaultId: vaultId, targetItemId: record.targetItemId)
+    }
+
+    static func recordSaved(
+        request: ASSavePasswordRequest,
+        vaultId: String,
+        targetItemId: String?,
+        nowUnix: UInt64 = AutoFillVaultLoader.nowUnix
+    ) {
+        guard let fullKey = fullDigest(for: request),
+              let sessionKey = sessionDigest(for: request)
+        else { return }
+        loadIfNeeded(nowUnix: nowUnix)
+        memory.removeAll { $0.sessionDigest == sessionKey || $0.digest == fullKey }
+        memory.append(Record(
+            digest: fullKey,
+            sessionDigest: sessionKey,
+            vaultId: vaultId,
+            targetItemId: targetItemId,
+            savedAtUnix: nowUnix
+        ))
         if memory.count > maxEntries {
             memory.removeFirst(memory.count - maxEntries)
         }
         persist()
     }
 
-    private static func digest(for request: ASSavePasswordRequest) -> String? {
+    private static func fullDigest(for request: ASSavePasswordRequest) -> String? {
         let session = request.sessionID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !session.isEmpty else { return nil }
-        let payload = "deadbolt-save-session-v1\0\(session)\0\(request.serviceIdentifier.identifier)\0\(request.credential.user)"
-        let hash = SHA256.hash(data: Data(payload.utf8))
-        return hash.map { String(format: "%02x", $0) }.joined()
+        return keyedDigest(
+            domain: "deadbolt-save-session-full-v2",
+            fields: [
+                session,
+                request.serviceIdentifier.identifier,
+                request.credential.user,
+                request.credential.password,
+            ],
+            key: hmacKey()
+        )
+    }
+
+    private static func sessionDigest(for request: ASSavePasswordRequest) -> String? {
+        let session = request.sessionID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !session.isEmpty else { return nil }
+        return keyedDigest(
+            domain: "deadbolt-save-session-id-v2",
+            fields: [
+                session,
+                request.serviceIdentifier.identifier,
+                request.credential.user,
+            ],
+            key: hmacKey()
+        )
+    }
+
+    private static func keyedDigest(domain: String, fields: [String], key: SymmetricKey) -> String {
+        var hmac = HMAC<SHA256>(key: key)
+        func feed(_ value: String) {
+            var bytes = Array(value.utf8)
+            defer {
+                bytes.withUnsafeMutableBytes { ScrubbedData.zeroize($0) }
+            }
+            var len = UInt64(bytes.count).bigEndian
+            withUnsafeBytes(of: &len) { hmac.update(data: $0) }
+            hmac.update(data: bytes)
+        }
+        feed(domain)
+        for field in fields {
+            feed(field)
+        }
+        let code = hmac.finalize()
+        return code.map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func hmacKey() -> SymmetricKey {
+        if let cachedKey { return cachedKey }
+        if let loaded = readKeychainKey() {
+            cachedKey = loaded
+            return loaded
+        }
+        let generated = SymmetricKey(size: .bits256)
+        let resolved = storeKeychainKey(generated) ?? generated
+        cachedKey = resolved
+        return resolved
+    }
+
+    private static func keychainBaseQuery() -> [String: Any] {
+        var query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: KeychainStore.service,
+            kSecAttrAccount as String: keyAccount,
+            kSecAttrSynchronizable as String: false,
+        ]
+        if let group = KeychainStore.accessGroup(for: .shared) {
+            query[kSecAttrAccessGroup as String] = group
+        }
+        return query
+    }
+
+    private static func readKeychainKey() -> SymmetricKey? {
+        var query = keychainBaseQuery()
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        guard status == errSecSuccess, var data = result as? Data, data.count == 32 else {
+            return nil
+        }
+        defer { data.resetBytes(in: 0..<data.count) }
+        return SymmetricKey(data: data)
+    }
+
+    private static func storeKeychainKey(_ key: SymmetricKey) -> SymmetricKey? {
+        var raw = key.withUnsafeBytes { Data($0) }
+        defer { raw.resetBytes(in: 0..<raw.count) }
+        var query = keychainBaseQuery()
+        query[kSecValueData as String] = raw
+        query[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        let status = SecItemAdd(query as CFDictionary, nil)
+        if status == errSecSuccess {
+            return key
+        }
+        if status == errSecDuplicateItem {
+            return readKeychainKey()
+        }
+        return nil
     }
 
     private static func cacheURL() -> URL? {
@@ -138,15 +268,23 @@ final class SavePasswordModel {
         case locked, unlocking, saving, confirm, unavailable(String)
     }
 
-    let request: ASSavePasswordRequest
+    private var request: ASSavePasswordRequest?
     let target: SavePasswordTarget
+    let requiresConfirmation: Bool
     private let completeAction: @MainActor () -> Void
     private let cancelAction: @MainActor (ASExtensionError.Code) -> Void
 
+    private struct SiteLogin {
+        let hit: ViewerHit
+        let site: String
+    }
+
     private(set) var phase = Phase.locked
+    private(set) var isCompleting = false
     private(set) var vaults: [VaultManifest.Entry] = []
-    private var siteLogins: [String: [ViewerHit]] = [:]
+    private var siteLogins: [String: [SiteLogin]] = [:]
     private var handles: [String: ViewerHandle] = [:]
+    private var priorTarget: SavePasswordSessionCache.PriorTarget?
 
     var selectedVaultId: String?
     var title: String
@@ -160,14 +298,7 @@ final class SavePasswordModel {
         self.request = request
         let target = SavePasswordTarget(request: request)
         self.target = target
-        self.completeAction = complete
-        self.cancelAction = cancel
-        self.title = target.defaultTitle
-        self.username = request.credential.user
-    }
-
-    var requiresConfirmation: Bool {
-        switch request.event {
+        self.requiresConfirmation = switch request.event {
         case .generatedPasswordFilled, .userInitiated:
             false
         case .formDidDisappear:
@@ -175,30 +306,66 @@ final class SavePasswordModel {
         @unknown default:
             true
         }
+        self.completeAction = complete
+        self.cancelAction = cancel
+        self.title = target.defaultTitle
+        self.username = request.credential.user
     }
 
     func unlock() async {
-        guard phase == .locked else { return }
-        guard !request.credential.password.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            cancelAction(.failed)
+        guard phase == .locked, !isCompleting else { return }
+        guard let request,
+              !request.credential.password.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else {
+            finishCancelled(.failed)
             return
         }
         phase = .unlocking
+        let cachedPrior = SavePasswordSessionCache.priorTarget(for: request)
         do {
             let reasonTitle = target.defaultTitle.isEmpty ? "this account" : target.defaultTitle
             let opened = try await AutoFillVaultLoader.unlock(reason: "Save password for \(reasonTitle)")
+            guard !isCompleting else { return }
             vaults = opened.vaults
             handles = opened.handles
             selectedVaultId = opened.defaultVaultId
+            priorTarget = cachedPrior.flatMap { handles[$0.vaultId] != nil ? $0 : nil }
 
-            if !target.url.isEmpty {
+            if !target.url.isEmpty, let requestHost = Self.normalizedHost(of: target.url) {
                 siteLogins = handles.mapValues { handle in
-                    (try? handle.lookupSite(query: target.url))?.filter(\.hasPassword) ?? []
+                    let candidates = (try? handle.lookupSite(query: target.url))?.filter(\.hasPassword) ?? []
+                    var validDomainCache: [String: Bool] = [:]
+                    return candidates.compactMap { hit in
+                        guard let site = Self.matchingSite(
+                            for: hit,
+                            requestHost: requestHost,
+                            handle: handle,
+                            validDomainCache: &validDomainCache
+                        ) else {
+                            return nil
+                        }
+                        return SiteLogin(hit: hit, site: site)
+                    }
                 }
-                if existingMatch == nil,
-                   let matchedVault = vaults.first(where: { match(in: $0.id) != nil }) {
+                if let prior = priorTarget,
+                   let priorItemId = prior.targetItemId,
+                   let priorLogin = siteLogins[prior.vaultId]?.first(where: { $0.hit.itemId == priorItemId })
+                {
+                    selectedVaultId = prior.vaultId
+                    if username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                       let priorUser = priorLogin.hit.username, !priorUser.isEmpty
+                    {
+                        username = priorUser
+                    }
+                } else if existingMatch == nil,
+                          let matchedVault = vaults.first(where: { matchedLogin(in: $0.id) != nil })
+                {
                     selectedVaultId = matchedVault.id
+                } else if existingMatch == nil, let prior = priorTarget {
+                    selectedVaultId = prior.vaultId
                 }
+            } else if let prior = priorTarget {
+                selectedVaultId = prior.vaultId
             }
 
             if requiresConfirmation || existingMatch != nil {
@@ -209,17 +376,22 @@ final class SavePasswordModel {
         } catch {
             switch error {
             case .cancelled:
-                cancelAction(.userCanceled)
+                phase = .locked
+                finishCancelled(.userCanceled)
             case .unavailable(let message):
+                clearSensitiveState()
                 phase = .unavailable(message)
             }
         }
     }
 
     func save() {
-        guard let vaultId = selectedVaultId ?? vaults.first?.id,
+        guard !isCompleting, phase != .saving else { return }
+        guard let request,
+              let vaultId = selectedVaultId ?? vaults.first?.id,
               let handle = handles[vaultId]
         else {
+            clearSensitiveState()
             phase = .unavailable("No vault available to save this password.")
             return
         }
@@ -235,26 +407,151 @@ final class SavePasswordModel {
         )
         do {
             _ = try handle.queueLogin(login: login, nowMs: AutoFillVaultLoader.nowMs)
-            SavePasswordSessionCache.recordSaved(request: request)
-            completeAction()
+            SavePasswordSessionCache.recordSaved(
+                request: request,
+                vaultId: vaultId,
+                targetItemId: confirmedMatch?.itemId
+            )
+            finishSaved()
         } catch {
+            clearSensitiveState()
             phase = .unavailable(AutoFillModel.describe(error))
         }
     }
 
     func cancel() {
-        cancelAction(.userCanceled)
+        guard phase != .saving else { return }
+        finishCancelled(.userCanceled)
+    }
+
+    private func finishSaved() {
+        guard !isCompleting else { return }
+        isCompleting = true
+        clearSensitiveState()
+        completeAction()
+    }
+
+    private func finishCancelled(_ code: ASExtensionError.Code) {
+        guard !isCompleting else { return }
+        isCompleting = true
+        clearSensitiveState()
+        cancelAction(code)
+    }
+
+    private func clearSensitiveState() {
+        request = nil
+        handles.removeAll()
+        siteLogins.removeAll()
+        priorTarget = nil
     }
 
     var existingMatch: ViewerHit? {
-        selectedVaultId.flatMap { match(in: $0) }
+        matchedLogin?.hit
     }
 
-    private func match(in vaultId: String) -> ViewerHit? {
+    var existingMatchSite: String? {
+        matchedLogin?.site
+    }
+
+    private var matchedLogin: SiteLogin? {
+        selectedVaultId.flatMap { matchedLogin(in: $0) }
+    }
+
+    private func matchedLogin(in vaultId: String) -> SiteLogin? {
         let user = username.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !user.isEmpty else { return nil }
-        return siteLogins[vaultId]?.first {
-            $0.username?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == user
+        guard !user.isEmpty, let candidates = siteLogins[vaultId] else { return nil }
+        if let priorTarget,
+           priorTarget.vaultId == vaultId,
+           let priorItemId = priorTarget.targetItemId,
+           let priorMatch = candidates.first(where: {
+               $0.hit.itemId == priorItemId
+                   && $0.hit.username?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == user
+           })
+        {
+            return priorMatch
+        }
+        return candidates.first {
+            $0.hit.username?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == user
+        }
+    }
+
+    /// Returns the matching host from `hit.urls` only when the login belongs to
+    /// the same site as `requestHost`, excluding shared-credential sibling sites
+    /// (e.g. `twitter.com` when saving on `x.com`).
+    private static func matchingSite(
+        for hit: ViewerHit,
+        requestHost: String,
+        handle: ViewerHandle,
+        validDomainCache: inout [String: Bool]
+    ) -> String? {
+        let hosts = hit.urls.compactMap(normalizedHost(of:))
+        if hosts.contains(requestHost) {
+            return requestHost
+        }
+        return hosts.first { hitHost in
+            sameSite(
+                hitHost: hitHost,
+                requestHost: requestHost,
+                handle: handle,
+                validDomainCache: &validDomainCache
+            )
+        }
+    }
+
+    private static func sameSite(
+        hitHost: String,
+        requestHost: String,
+        handle: ViewerHandle,
+        validDomainCache: inout [String: Bool]
+    ) -> Bool {
+        if hitHost == requestHost { return true }
+        guard let suffix = commonDomainSuffix(hitHost, requestHost) else { return false }
+        if let cached = validDomainCache[suffix] { return cached }
+        // `lookupSite` validates `suffix` against Rust's Public Suffix List and
+        // throws `InvalidInput` for public suffixes like `com`, `co.uk`, or `com.br`.
+        let valid: Bool
+        do {
+            _ = try handle.lookupSite(query: suffix)
+            valid = true
+        } catch {
+            valid = false
+        }
+        validDomainCache[suffix] = valid
+        return valid
+    }
+
+    private static func normalizedHost(of raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let candidate = trimmed.contains("://") ? trimmed : "https://\(trimmed)"
+        guard let rawHost = URL(string: candidate)?.host(percentEncoded: false)?.lowercased(),
+              !rawHost.isEmpty
+        else { return nil }
+        let bare = rawHost.hasSuffix(".") ? String(rawHost.dropLast()) : rawHost
+        return bare.isEmpty ? nil : bare
+    }
+
+    private static func commonDomainSuffix(_ a: String, _ b: String) -> String? {
+        guard !isIPAddress(a), !isIPAddress(b) else { return nil }
+        let labelsA = a.split(separator: ".")
+        let labelsB = b.split(separator: ".")
+        var shared: [Substring] = []
+        var i = labelsA.count - 1
+        var j = labelsB.count - 1
+        while i >= 0, j >= 0, labelsA[i] == labelsB[j] {
+            shared.append(labelsA[i])
+            i -= 1
+            j -= 1
+        }
+        guard !shared.isEmpty else { return nil }
+        return shared.reversed().joined(separator: ".")
+    }
+
+    private static func isIPAddress(_ host: String) -> Bool {
+        if host.contains(":") { return true }
+        let parts = host.split(separator: ".", omittingEmptySubsequences: false)
+        return parts.count == 4 && parts.allSatisfy { part in
+            !part.isEmpty && part.unicodeScalars.allSatisfy { $0.value >= 48 && $0.value <= 57 }
         }
     }
 }
@@ -283,6 +580,7 @@ struct SavePasswordView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { model.cancel() }
+                        .disabled(model.phase == .saving || model.isCompleting)
                 }
             }
         }
@@ -299,7 +597,7 @@ struct SavePasswordView: View {
                 Label("Use Face ID", systemImage: "faceid")
             }
             .buttonStyle(.glassProminent)
-            .disabled(model.phase == .unlocking)
+            .disabled(model.phase == .unlocking || model.isCompleting)
             .padding(.horizontal, 24)
         }
     }
@@ -334,7 +632,20 @@ struct SavePasswordView: View {
 
             Section {
                 if let match = model.existingMatch {
-                    LabeledContent("Login", value: match.title)
+                    LabeledContent("Login") {
+                        VStack(alignment: .trailing, spacing: 2) {
+                            Text(match.title)
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            if let site = model.existingMatchSite {
+                                Text(site)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
+                        }
+                    }
                 } else {
                     TextField("Title", text: $model.title)
                 }
@@ -363,6 +674,7 @@ struct SavePasswordView: View {
             }
             .buttonStyle(.glassProminent)
             .controlSize(.large)
+            .disabled(model.phase == .saving || model.isCompleting)
             .padding()
         }
     }
