@@ -95,6 +95,8 @@ struct SecretField: View {
     let title: String
     @Binding var text: String
     var purpose = Purpose.unlock
+    /// Placeholder text, when it should differ from `title` (which still names the field for VoiceOver).
+    var prompt: String?
     var onSubmit: () -> Void = {}
     @State private var revealed = false
     @Environment(\.scenePhase) private var scenePhase
@@ -103,9 +105,9 @@ struct SecretField: View {
         HStack(spacing: 8) {
             Group {
                 if revealed {
-                    TextField(title, text: $text).font(.code())
+                    TextField(title, text: $text, prompt: prompt.map { Text($0) }).font(.code())
                 } else {
-                    SecureField(title, text: $text)
+                    SecureField(title, text: $text, prompt: prompt.map { Text($0) })
                 }
             }
             .textContentType(purpose == .unlock ? .password : nil)
@@ -136,6 +138,14 @@ struct SecretEditor: View {
     @Binding var text: String
     @State private var revealed = false
     @Environment(\.scenePhase) private var scenePhase
+
+    /// `startsRevealed` for a value the user is about to type (a new item's
+    /// note), so the editor doesn't need a Reveal first.
+    init(title: String, text: Binding<String>, startsRevealed: Bool = false) {
+        self.title = title
+        _text = text
+        _revealed = State(initialValue: startsRevealed)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
