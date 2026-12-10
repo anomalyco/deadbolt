@@ -135,6 +135,8 @@ final class AppModel {
     /// False in demo mode: the throwaway vault never reaches the Keychain or
     /// iOS's AutoFill suggestions.
     private let publishesAutoFill: Bool
+    /// The Face ID wrapping key's home: the Keychain, or memory in demo mode.
+    private let biometricKeys: BiometricKeyStore
     /// `AutoLock.now`, or a test's clock.
     private let clock: @Sendable () -> TimeInterval?
     /// Removed in `deinit`, which runs off the main actor.
@@ -142,7 +144,8 @@ final class AppModel {
 
     init(
         dataDir: URL? = nil, sharedDir: URL? = nil, preferences: SecurityPreferences = .standard,
-        clock: @escaping @Sendable () -> TimeInterval? = AutoLock.now, publishesAutoFill: Bool = true
+        clock: @escaping @Sendable () -> TimeInterval? = AutoLock.now, publishesAutoFill: Bool = true,
+        biometricKeys: BiometricKeyStore = .keychain
     ) {
         if let dataDir {
             self.dataDir = dataDir
@@ -153,6 +156,7 @@ final class AppModel {
         }
         self.preferences = preferences
         self.publishesAutoFill = publishesAutoFill
+        self.biometricKeys = biometricKeys
         self.clock = clock
         autoLock = preferences.autoLock
         start()
@@ -202,14 +206,14 @@ final class AppModel {
         if sharedDir.standardizedFileURL != dataDir.standardizedFileURL {
             AppGroup.protectDirectoryRecursively(at: sharedDir)
         }
-        KeychainStore.migrateBiometricKeyOnLaunch()
+        biometricKeys.migrateOnLaunch()
         refreshBiometricState()
         return true
     }
 
     private func refreshBiometricState() {
         let token = (try? mobileBiometricToken(dataDir: dataPath)) ?? nil
-        biometricEnrolled = token != nil && KeychainStore.biometricKeyExists()
+        biometricEnrolled = token != nil && biometricKeys.exists()
     }
 
     // MARK: - Running FFI calls
@@ -299,7 +303,7 @@ final class AppModel {
         let changed = "\(Biometrics.label) changed on this iPhone. Unlock with your passphrase to turn \(Biometrics.label) back on."
         do {
             let context = try await Biometrics.verify(reason: "Unlock your vaults")
-            guard let keyBox = try KeychainStore.readBiometricKeyMigrating(context: context) else {
+            guard let keyBox = try biometricKeys.read(context) else {
                 throw MobileError.InvalidBiometric
             }
             defer { keyBox.scrub() }
@@ -325,7 +329,7 @@ final class AppModel {
 
     private func forgetFaceID(reason: String) {
         _ = try? mobileClearBiometric(dataDir: dataPath)
-        try? KeychainStore.deleteBiometricKey()
+        try? biometricKeys.delete()
         biometricEnrolled = false
         alert = reason
     }
@@ -355,12 +359,7 @@ final class AppModel {
                     return .interrupted
                 }
                 do {
-                    try KeychainStore.save(
-                        enrolled.wrappingKey,
-                        account: KeychainStore.Account.biometricKey,
-                        scope: .appPrivate,
-                        context: context
-                    )
+                    try biometricKeys.save(enrolled.wrappingKey, context)
                 } catch {
                     do {
                         _ = try await run { try $0.rollbackBiometric(slotId: slotId) }
@@ -378,10 +377,10 @@ final class AppModel {
                         try mobileCommitBiometric(dataDir: dir, slotId: slotId)
                     }
                 }
-                KeychainStore.deleteLegacySharedBiometricKey()
+                biometricKeys.deleteLegacyShared()
             } else {
                 _ = try await run { try $0.clearBiometric() }
-                try KeychainStore.deleteBiometricKey()
+                try biometricKeys.delete()
             }
             preferences.faceIDOptedOut = !enabled
             return .done

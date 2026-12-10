@@ -86,6 +86,13 @@ enum FaceIDOffer {
     }
 }
 
+/// Where the app keeps its other non-secret settings (generator choices,
+/// notification routes): `.standard`, or in demo mode its throwaway suite,
+/// so a demo never changes the real ones. Set once, at launch.
+enum AppDefaults {
+    nonisolated(unsafe) static var store: UserDefaults = .standard
+}
+
 /// The non-secret security choices and state, kept in `UserDefaults`.
 struct SecurityPreferences: @unchecked Sendable {
     static let autoLockKey = "deadbolt.autoLockSeconds"

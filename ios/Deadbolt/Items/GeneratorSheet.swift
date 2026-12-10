@@ -10,10 +10,10 @@ struct GeneratorSheet: View {
     var onUse: ((String) -> Void)?
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
-    @AppStorage("deadbolt.generator.mode") private var mode = Mode.password
-    @AppStorage(Self.lengthKey) private var length = Self.defaultLength
-    @AppStorage(Self.symbolsKey) private var symbols = true
-    @AppStorage("deadbolt.generator.words") private var words = 5.0
+    @AppStorage("deadbolt.generator.mode", store: AppDefaults.store) private var mode = Mode.password
+    @AppStorage(Self.lengthKey, store: AppDefaults.store) private var length = Self.defaultLength
+    @AppStorage(Self.symbolsKey, store: AppDefaults.store) private var symbols = true
+    @AppStorage("deadbolt.generator.words", store: AppDefaults.store) private var words = 5.0
     @State private var value = ""
     @State private var copied = false
 

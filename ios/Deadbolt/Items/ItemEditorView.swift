@@ -32,8 +32,8 @@ struct ItemEditorView: View {
     @State private var busy = false
     @State private var error: String?
     @State private var confirmDiscard = false
-    @AppStorage(GeneratorSheet.lengthKey) private var length = GeneratorSheet.defaultLength
-    @AppStorage(GeneratorSheet.symbolsKey) private var symbols = true
+    @AppStorage(GeneratorSheet.lengthKey, store: AppDefaults.store) private var length = GeneratorSheet.defaultLength
+    @AppStorage(GeneratorSheet.symbolsKey, store: AppDefaults.store) private var symbols = true
 
     init(
         vaultId: String, editing: MobileItemDetail? = nil, kind: String = "login", opensGenerator: Bool = false,

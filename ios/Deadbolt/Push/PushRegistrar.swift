@@ -44,7 +44,7 @@ final class PushRegistrar {
 
     @ObservationIgnored private weak var model: AppModel?
     @ObservationIgnored private var tokenWaiters: [UUID: CheckedContinuation<String, Error>] = [:]
-    @ObservationIgnored private let defaults = UserDefaults.standard
+    @ObservationIgnored private let defaults = AppDefaults.store
     /// The last change in line: each new one waits for it.
     @ObservationIgnored private var tail: Task<Void, Never>?
 
