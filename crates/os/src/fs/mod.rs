@@ -31,7 +31,9 @@ use std::path::Path;
 pub use acl::{SecurityDescriptor, current_user_sid_bytes, named_pipe_dacl};
 #[cfg(windows)]
 pub use windows::{
-    computer_name, create_private_dir, create_private_file, delete_posix, local_app_data_dir,
+    computer_name, create_private_dir, create_private_dir_all, create_private_file,
+    create_private_temp_file, delete_posix, has_protected_private_dacl, is_filesystem_loop,
+    is_not_content_indexed, local_app_data_dir, open_private_append_file, replace_file_atomic,
     secure_dir, set_not_content_indexed,
 };
 

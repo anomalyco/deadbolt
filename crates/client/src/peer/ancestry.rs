@@ -13,8 +13,22 @@ use std::ops::ControlFlow;
 use deadbolt_proto::daemon::Ancestor;
 
 /// A process's start time: `(seconds, microseconds)` since the epoch on
-/// macOS, `(clock ticks after boot, 0)` on Linux.
+/// macOS, `(clock ticks after boot, 0)` on Linux, `(FILETIME 100ns ticks, 0)`
+/// on Windows.
 pub type Start = (u64, u64);
+
+/// Windows FILETIME epoch offset: 100ns ticks between 1601-01-01 and 1970-01-01.
+pub const FILETIME_UNIX_EPOCH_TICKS: u64 = 116_444_736_000_000_000;
+/// 100-nanosecond ticks per second.
+pub const FILETIME_TICKS_PER_SEC: u64 = 10_000_000;
+
+/// Converts a 64-bit Windows FILETIME (100ns ticks since 1601-01-01) to Unix
+/// seconds without underflow (`overflow-checks = true` in release).
+pub fn filetime_to_unix_secs(filetime: u64) -> Option<u64> {
+    filetime
+        .checked_sub(FILETIME_UNIX_EPOCH_TICKS)
+        .map(|ticks| ticks / FILETIME_TICKS_PER_SEC)
+}
 
 /// What the upward walk reads of a process: its parent and when it started.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -147,7 +161,30 @@ impl ProcessFacts for OsProcesses {
         super::linux::hidden_parent(parent, child, child_start.0)
     }
 
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(windows)]
+    fn facts(&self, pid: u32) -> Option<Facts> {
+        self.lookup(pid).alive()
+    }
+
+    /// Reads live process facts via `OpenProcess` + `GetProcessTimes` +
+    /// `NtQueryInformationProcess(ProcessBasicInformation)`, falling back to
+    /// `NtQuerySystemInformation(SystemProcessInformation)` for `SYSTEM` /
+    /// restricted ancestors. Start times are full 64-bit `FILETIME` 100ns
+    /// ticks in `start.0`.
+    #[cfg(windows)]
+    fn lookup(&self, pid: u32) -> ProcessLookup {
+        use deadbolt_os::process::{Absent, process_facts_state};
+        match process_facts_state(pid) {
+            Ok(facts) if facts.alive => ProcessLookup::Alive(Facts {
+                ppid: facts.ppid,
+                start: (facts.create_time, 0),
+            }),
+            Ok(_) | Err(Absent::Gone) => ProcessLookup::Gone,
+            Err(Absent::Unreadable) => ProcessLookup::Unreadable,
+        }
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     fn facts(&self, _pid: u32) -> Option<Facts> {
         None
     }
@@ -167,10 +204,14 @@ pub enum AncestorStep {
 /// Why an upward walk stopped without the visitor short-circuiting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WalkEnd {
-    /// Reached init/launchd (pid 1).
+    /// Reached init/launchd (pid 1 on Unix; pid 0 or 4 on Windows).
     Root,
     /// Reached a proven `hidepid` system boundary.
     SystemBoundary,
+    /// An intermediate parent exited and was reaped without reparenting
+    /// (normal for orphaned Windows processes such as those started by
+    /// `userinit.exe` -> `explorer.exe`).
+    ParentGone,
     /// A process other than pid 1 reported `ppid == 0`.
     NoParent,
     /// A parent's start time was later than its child's: the real parent
@@ -209,12 +250,25 @@ pub fn walk_from<B>(
     walk_ancestors(facts, pid, me.ppid, me.start, max_hops, visit)
 }
 
+/// Whether `pid` is the OS root process (`0` or `4` on Windows, `1` on Unix).
+fn is_root_pid(pid: u32) -> bool {
+    #[cfg(windows)]
+    {
+        matches!(pid, 0 | 4)
+    }
+    #[cfg(not(windows))]
+    {
+        pid == 1
+    }
+}
+
 /// Walks the ancestors of `pid` (whose parent is `ppid`, born at `start`),
 /// nearest first, up to `max_hops` hops.
 ///
 /// Guards against cycles (tracking every visited pid in a set), pid reuse
 /// (requiring each visible parent to have started no later than the last
-/// visible child), and Linux `hidepid` boundaries.
+/// visible child), Linux `hidepid` boundaries, and exited intermediate parents
+/// on Windows (`WalkEnd::ParentGone`).
 pub fn walk_ancestors<B>(
     facts: &impl ProcessFacts,
     pid: u32,
@@ -223,7 +277,7 @@ pub fn walk_ancestors<B>(
     max_hops: usize,
     mut visit: impl FnMut(AncestorStep) -> ControlFlow<B>,
 ) -> ControlFlow<B, WalkEnd> {
-    if pid == 1 {
+    if is_root_pid(pid) {
         return ControlFlow::Continue(WalkEnd::Root);
     }
     let mut seen = HashSet::from([pid]);
@@ -235,6 +289,9 @@ pub fn walk_ancestors<B>(
 
     loop {
         if next == 0 {
+            #[cfg(windows)]
+            return ControlFlow::Continue(WalkEnd::Root);
+            #[cfg(not(windows))]
             return ControlFlow::Continue(WalkEnd::NoParent);
         }
         if hops >= max_hops {
@@ -245,24 +302,56 @@ pub fn walk_ancestors<B>(
         }
         hops += 1;
 
-        let Some(parent) = facts.facts(next) else {
-            if via_hidden {
-                return ControlFlow::Continue(WalkEnd::Unreadable { pid: next });
-            }
-            match facts.hidden(next, child, child_start) {
-                None => return ControlFlow::Continue(WalkEnd::Unreadable { pid: next }),
-                Some(Hidden::SystemBoundary) => {
-                    return ControlFlow::Continue(WalkEnd::SystemBoundary);
+        let parent = match facts.lookup(next) {
+            ProcessLookup::Alive(parent) => parent,
+            ProcessLookup::Gone => {
+                #[cfg(windows)]
+                {
+                    return ControlFlow::Continue(WalkEnd::ParentGone);
                 }
-                Some(Hidden::VisibleParent(visible)) => {
-                    if let ControlFlow::Break(found) = visit(AncestorStep::Hidden { pid: next }) {
-                        return ControlFlow::Break(found);
+                #[cfg(not(windows))]
+                {
+                    if via_hidden {
+                        return ControlFlow::Continue(WalkEnd::Unreadable { pid: next });
                     }
-                    // The visible grandparent must not be younger than the last
-                    // visible child. Keep `child` and `child_start` unchanged.
-                    next = visible;
-                    via_hidden = true;
-                    continue;
+                    match facts.hidden(next, child, child_start) {
+                        None => return ControlFlow::Continue(WalkEnd::Unreadable { pid: next }),
+                        Some(Hidden::SystemBoundary) => {
+                            return ControlFlow::Continue(WalkEnd::SystemBoundary);
+                        }
+                        Some(Hidden::VisibleParent(visible)) => {
+                            if let ControlFlow::Break(found) =
+                                visit(AncestorStep::Hidden { pid: next })
+                            {
+                                return ControlFlow::Break(found);
+                            }
+                            next = visible;
+                            via_hidden = true;
+                            continue;
+                        }
+                    }
+                }
+            }
+            ProcessLookup::Unreadable => {
+                if via_hidden {
+                    return ControlFlow::Continue(WalkEnd::Unreadable { pid: next });
+                }
+                match facts.hidden(next, child, child_start) {
+                    None => return ControlFlow::Continue(WalkEnd::Unreadable { pid: next }),
+                    Some(Hidden::SystemBoundary) => {
+                        return ControlFlow::Continue(WalkEnd::SystemBoundary);
+                    }
+                    Some(Hidden::VisibleParent(visible)) => {
+                        if let ControlFlow::Break(found) = visit(AncestorStep::Hidden { pid: next })
+                        {
+                            return ControlFlow::Break(found);
+                        }
+                        // The visible grandparent must not be younger than the last
+                        // visible child. Keep `child` and `child_start` unchanged.
+                        next = visible;
+                        via_hidden = true;
+                        continue;
+                    }
                 }
             }
         };
@@ -276,7 +365,7 @@ pub fn walk_ancestors<B>(
         }) {
             return ControlFlow::Break(found);
         }
-        if next == 1 {
+        if is_root_pid(next) {
             return ControlFlow::Continue(WalkEnd::Root);
         }
         child = next;
@@ -344,13 +433,17 @@ pub fn collect_ancestry(
         }
         ControlFlow::<()>::Continue(())
     });
-    (
-        ancestry,
-        matches!(
-            end,
-            ControlFlow::Continue(WalkEnd::Root | WalkEnd::SystemBoundary)
-        ),
-    )
+    #[cfg(windows)]
+    let complete = matches!(
+        end,
+        ControlFlow::Continue(WalkEnd::Root | WalkEnd::SystemBoundary | WalkEnd::ParentGone)
+    );
+    #[cfg(not(windows))]
+    let complete = matches!(
+        end,
+        ControlFlow::Continue(WalkEnd::Root | WalkEnd::SystemBoundary)
+    );
+    (ancestry, complete)
 }
 
 #[cfg(test)]
@@ -399,14 +492,15 @@ mod tests {
 
     #[test]
     fn walks_to_root_and_checks_start_monotonicity() {
+        let root = if cfg!(windows) { 4 } else { 1 };
         let table = Table::new(&[
-            (1, 0, (1, 0)),
-            (2, 1, (2, 0)),
-            (3, 2, (3, 0)),
-            (4, 3, (4, 0)),
+            (root, 0, (1, 0)),
+            (20, root, (2, 0)),
+            (30, 20, (3, 0)),
+            (40, 30, (4, 0)),
         ]);
         let mut visited = Vec::new();
-        let end = walk_from(&table, 4, (4, 0), 64, |step| {
+        let end = walk_from(&table, 40, (4, 0), 64, |step| {
             visited.push(step);
             ControlFlow::<()>::Continue(())
         });
@@ -415,31 +509,37 @@ mod tests {
             visited,
             [
                 AncestorStep::Visible {
-                    pid: 4,
+                    pid: 40,
                     start: (4, 0)
                 },
                 AncestorStep::Visible {
-                    pid: 3,
+                    pid: 30,
                     start: (3, 0)
                 },
                 AncestorStep::Visible {
-                    pid: 2,
+                    pid: 20,
                     start: (2, 0)
                 },
                 AncestorStep::Visible {
-                    pid: 1,
+                    pid: root,
                     start: (1, 0)
                 },
             ]
         );
 
         // Same second, later microsecond: parent is younger -> PidReused.
-        let younger = Table::new(&[(1, 0, (1, 0)), (3, 1, (4, 1)), (4, 3, (4, 0))]);
-        let end = walk_from(&younger, 4, (4, 0), 64, |_| ControlFlow::<()>::Continue(()));
+        let younger = Table::new(&[(root, 0, (1, 0)), (30, root, (4, 1)), (40, 30, (4, 0))]);
+        let end = walk_from(
+            &younger,
+            40,
+            (4, 0),
+            64,
+            |_| ControlFlow::<()>::Continue(()),
+        );
         assert_eq!(end, ControlFlow::Continue(WalkEnd::PidReused));
 
         // Mismatched starting process.
-        let end = walk_from(&table, 4, (99, 0), 64, |_| ControlFlow::<()>::Continue(()));
+        let end = walk_from(&table, 40, (99, 0), 64, |_| ControlFlow::<()>::Continue(()));
         assert_eq!(end, ControlFlow::Continue(WalkEnd::StartMismatch));
     }
 
@@ -468,7 +568,8 @@ mod tests {
 
     #[test]
     fn handles_hidepid_visible_parent_and_system_boundary() {
-        let through = Table::new(&[(1, 0, (1, 0)), (20, 1, (20, 0)), (30, 25, (30, 0))])
+        let root = if cfg!(windows) { 4 } else { 1 };
+        let through = Table::new(&[(root, 0, (1, 0)), (20, root, (20, 0)), (30, 25, (30, 0))])
             .with_hidden(25, 30, (30, 0), Hidden::VisibleParent(20));
         let mut visited = Vec::new();
         let end = walk_from(&through, 30, (30, 0), 64, |step| {
@@ -489,7 +590,7 @@ mod tests {
                     start: (20, 0)
                 },
                 AncestorStep::Visible {
-                    pid: 1,
+                    pid: root,
                     start: (1, 0)
                 },
             ]
@@ -545,13 +646,131 @@ mod tests {
     }
 
     #[test]
+    fn filetime_to_unix_secs_is_overflow_safe() {
+        assert_eq!(filetime_to_unix_secs(0), None);
+        assert_eq!(filetime_to_unix_secs(FILETIME_UNIX_EPOCH_TICKS - 1), None);
+        assert_eq!(filetime_to_unix_secs(FILETIME_UNIX_EPOCH_TICKS), Some(0));
+        assert_eq!(
+            filetime_to_unix_secs(
+                FILETIME_UNIX_EPOCH_TICKS + 1_700_000_000 * FILETIME_TICKS_PER_SEC
+            ),
+            Some(1_700_000_000)
+        );
+        assert!(filetime_to_unix_secs(u64::MAX).is_some());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_parent_gone_vs_unreadable_and_root_pids() {
+        struct LookupTable {
+            entries: HashMap<u32, ProcessLookup>,
+        }
+        impl ProcessFacts for LookupTable {
+            fn facts(&self, pid: u32) -> Option<Facts> {
+                self.lookup(pid).alive()
+            }
+            fn lookup(&self, pid: u32) -> ProcessLookup {
+                self.entries
+                    .get(&pid)
+                    .copied()
+                    .unwrap_or(ProcessLookup::Unreadable)
+            }
+        }
+
+        // PID 4 is a Windows root.
+        let to_system = LookupTable {
+            entries: HashMap::from([
+                (
+                    4,
+                    ProcessLookup::Alive(Facts {
+                        ppid: 0,
+                        start: (1, 0),
+                    }),
+                ),
+                (
+                    100,
+                    ProcessLookup::Alive(Facts {
+                        ppid: 4,
+                        start: (2, 0),
+                    }),
+                ),
+                (
+                    200,
+                    ProcessLookup::Alive(Facts {
+                        ppid: 100,
+                        start: (3, 0),
+                    }),
+                ),
+            ]),
+        };
+        let end = walk_from(&to_system, 200, (3, 0), 64, |_| {
+            ControlFlow::<()>::Continue(())
+        });
+        assert_eq!(end, ControlFlow::Continue(WalkEnd::Root));
+
+        // Exited parent (`Gone`) completes visible chain as `WalkEnd::ParentGone`.
+        let orphan = LookupTable {
+            entries: HashMap::from([
+                (100, ProcessLookup::Gone),
+                (
+                    200,
+                    ProcessLookup::Alive(Facts {
+                        ppid: 100,
+                        start: (3, 0),
+                    }),
+                ),
+            ]),
+        };
+        let end = walk_from(
+            &orphan,
+            200,
+            (3, 0),
+            64,
+            |_| ControlFlow::<()>::Continue(()),
+        );
+        assert_eq!(end, ControlFlow::Continue(WalkEnd::ParentGone));
+
+        // Unreadable parent stays fail-closed as `WalkEnd::Unreadable`.
+        let denied = LookupTable {
+            entries: HashMap::from([
+                (100, ProcessLookup::Unreadable),
+                (
+                    200,
+                    ProcessLookup::Alive(Facts {
+                        ppid: 100,
+                        start: (3, 0),
+                    }),
+                ),
+            ]),
+        };
+        let end = walk_from(
+            &denied,
+            200,
+            (3, 0),
+            64,
+            |_| ControlFlow::<()>::Continue(()),
+        );
+        assert_eq!(end, ControlFlow::Continue(WalkEnd::Unreadable { pid: 100 }));
+    }
+
+    #[test]
     fn os_processes_walks_this_process_to_root() {
         let me = std::process::id();
         let facts = OsProcesses.facts(me).unwrap();
+        #[cfg(unix)]
         assert_eq!(facts.ppid, std::os::unix::process::parent_id());
         let end = walk_from(&OsProcesses, me, facts.start, 1024, |_| {
             ControlFlow::<()>::Continue(())
         });
+        #[cfg(windows)]
+        assert!(
+            matches!(
+                end,
+                ControlFlow::Continue(WalkEnd::Root | WalkEnd::ParentGone)
+            ),
+            "{end:?}"
+        );
+        #[cfg(not(windows))]
         assert!(
             matches!(
                 end,

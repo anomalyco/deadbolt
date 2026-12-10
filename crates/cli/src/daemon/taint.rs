@@ -184,6 +184,10 @@ impl TaintTable {
                 | WalkEnd::PidReused
                 | WalkEnd::Unreadable { pid: 1 },
             ) => Taint::Clean,
+            #[cfg(windows)]
+            ControlFlow::Continue(WalkEnd::ParentGone) => Taint::Clean,
+            #[cfg(not(windows))]
+            ControlFlow::Continue(WalkEnd::ParentGone) => Taint::Unknown,
             ControlFlow::Continue(
                 WalkEnd::StartMismatch
                 | WalkEnd::Unreadable { .. }

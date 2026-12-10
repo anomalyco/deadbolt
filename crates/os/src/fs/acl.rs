@@ -15,21 +15,27 @@ use windows_sys::Win32::Foundation::{
     LocalFree,
 };
 use windows_sys::Win32::Security::Authorization::{
-    ACCESS_MODE, DENY_ACCESS, EXPLICIT_ACCESS_W, NO_MULTIPLE_TRUSTEE, SET_ACCESS, SetEntriesInAclW,
-    TRUSTEE_IS_SID, TRUSTEE_IS_USER, TRUSTEE_IS_WELL_KNOWN_GROUP, TRUSTEE_TYPE, TRUSTEE_W,
+    ACCESS_MODE, DENY_ACCESS, EXPLICIT_ACCESS_W, GetSecurityInfo, NO_MULTIPLE_TRUSTEE,
+    SE_FILE_OBJECT, SET_ACCESS, SetEntriesInAclW, TRUSTEE_IS_SID, TRUSTEE_IS_USER,
+    TRUSTEE_IS_WELL_KNOWN_GROUP, TRUSTEE_TYPE, TRUSTEE_W,
 };
 use windows_sys::Win32::Security::{
-    ACE_FLAGS, ACL, CopySid, CreateWellKnownSid, EqualSid, GetLengthSid, GetSidSubAuthority,
-    GetSidSubAuthorityCount, GetTokenInformation, InitializeSecurityDescriptor, IsValidSid,
-    NO_INHERITANCE, PSID, SE_DACL_PROTECTED, SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR,
-    SECURITY_MAX_SID_SIZE, SUB_CONTAINERS_AND_OBJECTS_INHERIT, SetSecurityDescriptorControl,
-    SetSecurityDescriptorDacl, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER, TokenIntegrityLevel,
+    ACCESS_ALLOWED_ACE, ACE_FLAGS, ACE_HEADER, ACL, ACL_SIZE_INFORMATION, AclSizeInformation,
+    CopySid, CreateWellKnownSid, DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetAclInformation,
+    GetLengthSid, GetSecurityDescriptorControl, GetSidSubAuthority, GetSidSubAuthorityCount,
+    GetTokenInformation, InitializeSecurityDescriptor, IsValidSid, NO_INHERITANCE,
+    OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED, SECURITY_ATTRIBUTES,
+    SECURITY_DESCRIPTOR, SECURITY_DESCRIPTOR_CONTROL, SECURITY_MAX_SID_SIZE,
+    SUB_CONTAINERS_AND_OBJECTS_INHERIT, SetSecurityDescriptorControl, SetSecurityDescriptorDacl,
+    TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER, TokenImpersonationLevel, TokenIntegrityLevel,
     TokenUser, WELL_KNOWN_SID_TYPE, WinBuiltinAdministratorsSid, WinLocalSystemSid, WinNetworkSid,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ALL_ACCESS, FILE_GENERIC_READ, FILE_GENERIC_WRITE, SYNCHRONIZE,
 };
-use windows_sys::Win32::System::SystemServices::SECURITY_DESCRIPTOR_REVISION;
+use windows_sys::Win32::System::SystemServices::{
+    ACCESS_ALLOWED_ACE_TYPE, SECURITY_DESCRIPTOR_REVISION,
+};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 /// RAII wrapper for a `HANDLE` closed via `CloseHandle`.
@@ -234,6 +240,29 @@ pub(crate) fn token_integrity_rid(token: HANDLE) -> io::Result<u32> {
     }
     // SAFETY: `rid_ptr` is non-null and points to the final `u32` sub-authority.
     Ok(unsafe { *rid_ptr })
+}
+
+/// Reads the impersonation level (`SECURITY_IMPERSONATION_LEVEL`) of an
+/// impersonation access token handle (`TokenImpersonationLevel`).
+pub(crate) fn token_impersonation_level(token: HANDLE) -> io::Result<u32> {
+    let mut level: u32 = 0;
+    let mut returned: u32 = 0;
+    let len = u32::try_from(size_of::<u32>()).map_err(|_| io::Error::other("u32 size overflow"))?;
+    // SAFETY: `token` is a live impersonation token opened with `TOKEN_QUERY`
+    // and `level` is a writable 4-byte `SECURITY_IMPERSONATION_LEVEL`.
+    let ok = unsafe {
+        GetTokenInformation(
+            token,
+            TokenImpersonationLevel,
+            (&raw mut level).cast::<c_void>(),
+            len,
+            &raw mut returned,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(level)
 }
 
 /// Returns the current process `TokenUser` SID in raw binary form.
@@ -458,6 +487,135 @@ impl SecurityDescriptor {
 /// `SE_DACL_PROTECTED`.
 pub fn named_pipe_dacl() -> io::Result<SecurityDescriptor> {
     SecurityDescriptor::named_pipe()
+}
+
+/// RAII guard for a `LocalAlloc`-allocated security descriptor from
+/// `GetSecurityInfo`.
+pub(crate) struct LocalSecurityDescriptor(pub(crate) PSECURITY_DESCRIPTOR);
+
+impl Drop for LocalSecurityDescriptor {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: `self.0` was allocated by `GetSecurityInfo` and must be
+            // released via `LocalFree`.
+            let _rem = unsafe { LocalFree(self.0) };
+        }
+    }
+}
+
+/// Verifies on `handle` that its owner is `TokenUser`, `Administrators`, or
+/// `LocalSystem`, failing closed with `PermissionDenied` otherwise.
+pub(crate) fn verify_owner_trusted(handle: HANDLE) -> io::Result<()> {
+    let mut owner_sid: PSID = ptr::null_mut();
+    let mut sd_ptr: PSECURITY_DESCRIPTOR = ptr::null_mut();
+    // SAFETY: `handle` is open with `READ_CONTROL`; `owner_sid` and `sd_ptr`
+    // are valid out-parameters. `GetSecurityInfo` returns a `WIN32_ERROR`.
+    let status = unsafe {
+        GetSecurityInfo(
+            handle,
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            &raw mut owner_sid,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &raw mut sd_ptr,
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return Err(io::Error::from_raw_os_error(status as i32));
+    }
+    let _sd_guard = LocalSecurityDescriptor(sd_ptr);
+
+    let user = OwnedSid::current_user()?;
+    let admins = OwnedSid::well_known(WinBuiltinAdministratorsSid)?;
+    let system = OwnedSid::well_known(WinLocalSystemSid)?;
+    if !(user.equals_raw(owner_sid) || admins.equals_raw(owner_sid) || system.equals_raw(owner_sid))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "object owner is not current user, Administrators, or SYSTEM",
+        ));
+    }
+    Ok(())
+}
+
+/// Returns whether `handle` (opened with `READ_CONTROL`) carries
+/// `SE_DACL_PROTECTED` and grants access ONLY to
+/// `{TokenUser, LocalSystem, Administrators}`.
+pub(crate) fn handle_has_protected_private_dacl(handle: HANDLE) -> io::Result<bool> {
+    let mut dacl: *mut ACL = ptr::null_mut();
+    let mut sd: PSECURITY_DESCRIPTOR = ptr::null_mut();
+    // SAFETY: `handle` is open with `READ_CONTROL`; `dacl` and `sd` are out-params.
+    let status = unsafe {
+        GetSecurityInfo(
+            handle,
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &raw mut dacl,
+            ptr::null_mut(),
+            &raw mut sd,
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return Err(io::Error::from_raw_os_error(status as i32));
+    }
+    let _sd_guard = LocalSecurityDescriptor(sd);
+
+    let mut control: SECURITY_DESCRIPTOR_CONTROL = 0;
+    let mut rev: u32 = 0;
+    // SAFETY: `sd` is valid until `_sd_guard` drops.
+    if unsafe { GetSecurityDescriptorControl(sd, &raw mut control, &raw mut rev) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if (control & SE_DACL_PROTECTED) == 0 || dacl.is_null() {
+        return Ok(false);
+    }
+
+    let mut size_info = ACL_SIZE_INFORMATION::default();
+    let size_len = u32::try_from(size_of::<ACL_SIZE_INFORMATION>())
+        .map_err(|_| io::Error::other("ACL_SIZE_INFORMATION size overflow"))?;
+    // SAFETY: `dacl` points inside `sd` and `size_info` is writable.
+    if unsafe {
+        GetAclInformation(
+            dacl.cast_const(),
+            (&raw mut size_info).cast::<c_void>(),
+            size_len,
+            AclSizeInformation,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    if size_info.AceCount == 0 {
+        return Ok(false);
+    }
+
+    let user = OwnedSid::current_user()?;
+    let admins = OwnedSid::well_known(WinBuiltinAdministratorsSid)?;
+    let system = OwnedSid::well_known(WinLocalSystemSid)?;
+    for idx in 0..size_info.AceCount {
+        let mut ace_ptr: *mut c_void = ptr::null_mut();
+        // SAFETY: `idx < size_info.AceCount` and `dacl` is live.
+        if unsafe { GetAce(dacl.cast_const(), idx, &raw mut ace_ptr) } == 0 || ace_ptr.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: `ace_ptr` points to a valid `ACE_HEADER` inside `dacl`.
+        let hdr = unsafe { ptr::read_unaligned(ace_ptr.cast::<ACE_HEADER>()) };
+        if u32::from(hdr.AceType) != ACCESS_ALLOWED_ACE_TYPE {
+            return Ok(false);
+        }
+        let sid_ptr = ace_ptr
+            .cast::<u8>()
+            .wrapping_add(std::mem::offset_of!(ACCESS_ALLOWED_ACE, SidStart))
+            .cast::<c_void>();
+        if !(user.equals_raw(sid_ptr) || admins.equals_raw(sid_ptr) || system.equals_raw(sid_ptr)) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 #[cfg(test)]

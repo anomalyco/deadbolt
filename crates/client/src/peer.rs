@@ -1,11 +1,15 @@
-//! Who holds the other end of a Unix socket, from the kernel rather than
-//! from anything the peer says. macOS gives the audit token
+//! Who holds the other end of a local IPC connection, from the kernel rather
+//! than from anything the peer says. macOS gives the audit token
 //! (`LOCAL_PEERTOKEN`), by which Security.framework looks the running code's
 //! signature up, in process (`peer/macos.rs`). Linux gives `SO_PEERCRED`, and
-//! `/proc` the rest.
+//! `/proc` the rest. Windows uses Named Pipe peer PIDs, process/impersonation
+//! `TokenUser` SIDs, and handle-pinned offline Authenticode (`peer/windows.rs`).
 
 use std::io;
-use std::os::fd::AsFd;
+#[cfg(unix)]
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+#[cfg(windows)]
+use std::os::windows::io::{AsHandle, BorrowedHandle, OwnedHandle};
 use std::path::Path;
 
 use deadbolt_proto::daemon::{Ancestor, Signature};
@@ -13,6 +17,77 @@ use deadbolt_proto::daemon::{Ancestor, Signature};
 pub mod ancestry;
 #[cfg(target_os = "macos")]
 pub mod macos;
+#[cfg(windows)]
+pub mod windows;
+
+/// An owned OS handle to a connected local IPC endpoint (`OwnedFd` on Unix,
+/// `OwnedHandle` on Windows), passed to [`crate::DaemonCheck`] and [`check`].
+#[derive(Debug)]
+pub struct PeerHandle {
+    #[cfg(unix)]
+    inner: OwnedFd,
+    #[cfg(windows)]
+    inner: OwnedHandle,
+}
+
+#[cfg(unix)]
+impl PeerHandle {
+    pub fn from_fd(fd: OwnedFd) -> Self {
+        Self { inner: fd }
+    }
+
+    pub fn into_fd(self) -> OwnedFd {
+        self.inner
+    }
+}
+
+#[cfg(unix)]
+impl AsFd for PeerHandle {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.inner.as_fd()
+    }
+}
+
+#[cfg(windows)]
+impl PeerHandle {
+    pub fn from_handle(handle: OwnedHandle) -> Self {
+        Self { inner: handle }
+    }
+
+    pub fn into_handle(self) -> OwnedHandle {
+        self.inner
+    }
+}
+
+#[cfg(windows)]
+impl AsHandle for PeerHandle {
+    fn as_handle(&self) -> BorrowedHandle<'_> {
+        self.inner.as_handle()
+    }
+}
+
+/// Platform-neutral borrowing trait for a connected IPC endpoint: any
+/// [`AsFd`] on Unix, any [`AsHandle`] on Windows.
+#[cfg(unix)]
+pub trait AsPeerHandle: AsFd {}
+
+#[cfg(unix)]
+impl<T: AsFd + ?Sized> AsPeerHandle for T {}
+
+/// Platform-neutral borrowing trait for a connected IPC endpoint: any
+/// [`AsFd`] on Unix, any [`AsHandle`] on Windows.
+#[cfg(windows)]
+pub trait AsPeerHandle: AsHandle {}
+
+#[cfg(windows)]
+impl<T: AsHandle + ?Sized> AsPeerHandle for T {}
+
+/// Platform-neutral borrowing trait on unsupported platforms (fails closed).
+#[cfg(not(any(unix, windows)))]
+pub trait AsPeerHandle {}
+
+#[cfg(not(any(unix, windows)))]
+impl<T: ?Sized> AsPeerHandle for T {}
 
 /// A cache hit still has to name living code with that exact pid version.
 #[cfg(target_os = "macos")]
@@ -20,20 +95,84 @@ pub fn live_token(token: &[u32; 8]) -> bool {
     macos::live_token(token)
 }
 
-/// The kernel's word for a socket's peer, taken when it connected.
+/// The kernel's word for a connection's peer, taken when it connected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Peer {
     pub pid: u32,
-    pub uid: u32,
+    /// POSIX effective UID (`Some` on Unix, `None` on Windows where user
+    /// identity is a variable-length `TokenUser` SID, never a truncated RID).
+    pub uid: Option<u32>,
+    /// Verified BLAKE3 digest of the peer's binary `TokenUser` SID on Windows.
+    #[cfg(windows)]
+    pub sid_hash: Option<[u8; 32]>,
+    /// Whether the peer's exact raw `TokenUser` SID matched this process's
+    /// `TokenUser` SID on Windows.
+    #[cfg(windows)]
+    pub same_user: bool,
     /// The audit token (macOS), which names the process even after its pid
     /// is reused: Security.framework refuses a token whose process is gone.
     pub token: Option<[u32; 8]>,
-    /// The token's pid version (macOS), or the start time in clock ticks
-    /// (Linux, read from `/proc` after the fact).
+    /// The token's pid version (macOS), the start time in clock ticks (Linux,
+    /// read from `/proc`), or the 64-bit FILETIME creation timestamp in 100ns
+    /// ticks (Windows).
     pub pid_version: Option<u64>,
 }
 
 impl Peer {
+    /// Whether this peer runs as the current OS user.
+    pub fn is_same_user(&self) -> bool {
+        #[cfg(unix)]
+        {
+            self.uid == Some(rustix::process::getuid().as_raw())
+        }
+        #[cfg(windows)]
+        {
+            self.same_user
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            false
+        }
+    }
+
+    /// Reads peer credentials for the server side of a client connection
+    /// (symmetric on Unix; `GetNamedPipeServerProcessId` + `TokenUser` SID +
+    /// creation timestamp on Windows).
+    pub fn of_server(socket: &impl AsPeerHandle) -> io::Result<Peer> {
+        #[cfg(unix)]
+        {
+            Self::of(socket)
+        }
+        #[cfg(windows)]
+        {
+            windows::peer_of_server(socket)
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = socket;
+            Err(io::Error::other("peer credentials are not supported here"))
+        }
+    }
+
+    /// Reads peer credentials for the client side of a server connection
+    /// (symmetric on Unix; `GetNamedPipeClientProcessId` + Medium-IL &
+    /// `TokenUser` SID impersonation check + creation timestamp on Windows).
+    pub fn of_client(socket: &impl AsPeerHandle) -> io::Result<Peer> {
+        #[cfg(unix)]
+        {
+            Self::of(socket)
+        }
+        #[cfg(windows)]
+        {
+            windows::peer_of_client(socket)
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = socket;
+            Err(io::Error::other("peer credentials are not supported here"))
+        }
+    }
+
     #[cfg(target_os = "macos")]
     pub fn of(socket: &impl AsFd) -> io::Result<Peer> {
         let token = deadbolt_os::net::local_peer_token(socket.as_fd())?;
@@ -41,10 +180,11 @@ impl Peer {
     }
 
     /// An audit token's fields, read through [`deadbolt_os`]'s accessors.
+    #[cfg(unix)]
     pub fn from_token(token: [u32; 8]) -> Peer {
         Peer {
             pid: deadbolt_os::net::audit_token_pid(&token),
-            uid: deadbolt_os::net::audit_token_euid(&token),
+            uid: Some(deadbolt_os::net::audit_token_euid(&token)),
             token: Some(token),
             pid_version: Some(u64::from(deadbolt_os::net::audit_token_pidver(&token))),
         }
@@ -56,13 +196,13 @@ impl Peer {
         let pid = u32::try_from(creds.pid).map_err(|_| io::Error::other("no peer pid"))?;
         Ok(Peer {
             pid,
-            uid: creds.uid,
+            uid: Some(creds.uid),
             token: None,
             pid_version: linux::stat(pid).map(|s| s.start_ticks),
         })
     }
 
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
     pub fn of(_socket: &impl AsFd) -> io::Result<Peer> {
         Err(io::Error::other("peer credentials are not supported here"))
     }
@@ -81,7 +221,7 @@ pub fn uid(socket: &impl AsFd) -> io::Result<u32> {
     Ok(deadbolt_os::net::peer_credentials(socket.as_fd())?.uid)
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
 pub fn uid(_socket: &impl AsFd) -> io::Result<u32> {
     Err(io::Error::other("peer credentials are not supported here"))
 }
@@ -191,6 +331,28 @@ pub enum Accepted {
     Elsewhere,
 }
 
+/// Compiled-in Windows Authenticode primary signer leaf SHA-256 thumbprint(s)
+/// from `DEADBOLT_WIN_SIGNER_SHA256` (`build.rs`). Empty for unsigned dev builds.
+pub fn win_signer_pins() -> Vec<[u8; 32]> {
+    parse_win_signer_pins(env!("DEADBOLT_WIN_SIGNER_SHA256"))
+}
+
+fn parse_win_signer_pins(raw: &str) -> Vec<[u8; 32]> {
+    let mut pins = Vec::new();
+    for entry in raw.split(',') {
+        let hex = entry.trim();
+        if hex.is_empty() {
+            continue;
+        }
+        if let Ok(bytes) = data_encoding::HEXLOWER_PERMISSIVE.decode(hex.as_bytes())
+            && let Ok(pin) = <[u8; 32]>::try_from(bytes.as_slice())
+        {
+            pins.push(pin);
+        }
+    }
+    pins
+}
+
 /// Checks that `socket`'s peer is Deadbolt's daemon, before a passphrase goes
 /// to it. `expected` is the daemon this client would run (its own binary, or
 /// its bundle's helper).
@@ -198,18 +360,22 @@ pub enum Accepted {
 /// On macOS the peer's code is looked up by its audit token and must be
 /// Deadbolt's daemon by signature (`daemon_is`): any daemon its team signed,
 /// for a Developer ID build, else `expected` itself, not a copy elsewhere.
-/// On Linux the peer must be `expected` itself, by `/proc/<pid>/exe`: no
-/// signature says a copy elsewhere isn't Deadbolt's.
-pub fn check(socket: &impl AsFd, expected: &Path) -> Result<Accepted, String> {
-    let peer = Peer::of(socket).map_err(|e| format!("reading the daemon's credentials: {e}"))?;
-    if peer.uid != rustix::process::getuid().as_raw() {
-        return Err(format!(
-            "the daemon (pid {}) runs as another user",
-            peer.pid
-        ));
-    }
+/// On Linux the peer must be `expected` itself, by `/proc/<pid>/exe`.
+/// On Windows release builds with `DEADBOLT_WIN_SIGNER_SHA256` compiled in,
+/// verifies handle-pinned offline Authenticode; in unsigned dev builds only,
+/// verifies live image path and on-disk BLAKE3 digest.
+/// Unknown platforms fail closed (`Err`).
+pub fn check(socket: &impl AsPeerHandle, expected: &Path) -> Result<Accepted, String> {
     #[cfg(target_os = "macos")]
     {
+        let peer = Peer::of_server(socket)
+            .map_err(|e| format!("reading the daemon's credentials: {e}"))?;
+        if !peer.is_same_user() {
+            return Err(format!(
+                "the daemon (pid {}) runs as another user",
+                peer.pid
+            ));
+        }
         let expected = expected
             .canonicalize()
             .map_err(|e| format!("locating {}: {e}", expected.display()))?;
@@ -231,6 +397,14 @@ pub fn check(socket: &impl AsFd, expected: &Path) -> Result<Accepted, String> {
     }
     #[cfg(target_os = "linux")]
     {
+        let peer = Peer::of_server(socket)
+            .map_err(|e| format!("reading the daemon's credentials: {e}"))?;
+        if !peer.is_same_user() {
+            return Err(format!(
+                "the daemon (pid {}) runs as another user",
+                peer.pid
+            ));
+        }
         // Nothing here tells two processes of one user apart by signature,
         // so when `/proc/<pid>/exe` is readable the daemon must be this very
         // file (a binary replaced while running keeps its path with a
@@ -264,10 +438,14 @@ pub fn check(socket: &impl AsFd, expected: &Path) -> Result<Accepted, String> {
         }
         Ok(Accepted::Expected)
     }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(windows)]
     {
-        let _ = expected;
-        Ok(Accepted::Expected)
+        windows::check_server(socket, expected)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+    {
+        let _ = (socket, expected);
+        Err("peer verification is not supported on this platform".into())
     }
 }
 

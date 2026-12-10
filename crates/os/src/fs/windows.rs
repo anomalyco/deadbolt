@@ -18,26 +18,25 @@ use std::ptr;
 
 use windows_sys::Win32::Foundation::{
     ERROR_ALREADY_EXISTS, ERROR_CANT_RESOLVE_FILENAME, ERROR_MORE_DATA, ERROR_SUCCESS,
-    GetLastError, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
+    GetLastError, HANDLE, INVALID_HANDLE_VALUE,
 };
-use windows_sys::Win32::Security::Authorization::{
-    GetSecurityInfo, SE_FILE_OBJECT, SetSecurityInfo,
-};
+use windows_sys::Win32::Security::Authorization::{SE_FILE_OBJECT, SetSecurityInfo};
 use windows_sys::Win32::Security::{
-    DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
-    PSECURITY_DESCRIPTOR, PSID, WinBuiltinAdministratorsSid, WinLocalSystemSid,
+    DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, CREATE_NEW, CreateDirectoryW, CreateFileW, DELETE,
-    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_NOT_CONTENT_INDEXED,
+    FILE_APPEND_DATA, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NOT_CONTENT_INDEXED,
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO, FILE_DISPOSITION_FLAG_DELETE,
     FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
     FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX, FILE_FLAG_BACKUP_SEMANTICS,
     FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_READ_ATTRIBUTES,
     FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_DISK, FILE_WRITE_ATTRIBUTES,
     FileBasicInfo, FileDispositionInfo, FileDispositionInfoEx, GetFileInformationByHandle,
-    GetFileInformationByHandleEx, GetFileType, GetVolumeInformationByHandleW, OPEN_EXISTING,
-    READ_CONTROL, SECURITY_ANONYMOUS, SECURITY_SQOS_PRESENT, SetFileInformationByHandle, WRITE_DAC,
+    GetFileInformationByHandleEx, GetFileType, GetVolumeInformationByHandleW,
+    MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW, OPEN_ALWAYS, OPEN_EXISTING,
+    READ_CONTROL, SECURITY_ANONYMOUS, SECURITY_SQOS_PRESENT, SYNCHRONIZE,
+    SetFileInformationByHandle, WRITE_DAC,
 };
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::System::SystemInformation::{
@@ -46,23 +45,12 @@ use windows_sys::Win32::System::SystemInformation::{
 use windows_sys::Win32::System::SystemServices::FILE_PERSISTENT_ACLS;
 use windows_sys::Win32::UI::Shell::{FOLDERID_LocalAppData, SHGetKnownFolderPath};
 
-use super::acl::{OwnedSid, SecurityDescriptor, build_private_file_dacl};
+use super::acl::{
+    SecurityDescriptor, build_private_file_dacl, handle_has_protected_private_dacl,
+    verify_owner_trusted,
+};
 
 const SHARE_ALL: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
-
-/// RAII guard for a `LocalAlloc`-allocated security descriptor from
-/// `GetSecurityInfo`.
-struct LocalSecurityDescriptor(PSECURITY_DESCRIPTOR);
-
-impl Drop for LocalSecurityDescriptor {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            // SAFETY: `self.0` was allocated by `GetSecurityInfo` and must be
-            // released via `LocalFree`.
-            let _rem = unsafe { LocalFree(self.0) };
-        }
-    }
-}
 
 /// RAII guard for a COM task-memory pointer from `SHGetKnownFolderPath`.
 struct CoTaskMemPath(*mut u16);
@@ -93,9 +81,15 @@ pub(crate) fn to_wide_nul(text: &OsStr) -> io::Result<Vec<u16>> {
 }
 
 /// Returns an `io::Error` with `ERROR_CANT_RESOLVE_FILENAME` (1921), the
-/// Windows equivalent of POSIX `ELOOP` (which std maps to `FilesystemLoop`).
+/// Windows equivalent of POSIX `ELOOP`.
 pub(crate) fn filesystem_loop_error() -> io::Error {
     io::Error::from_raw_os_error(ERROR_CANT_RESOLVE_FILENAME as i32)
+}
+
+/// Whether `error` is `ERROR_CANT_RESOLVE_FILENAME` (1921), returned when a
+/// zero-TOCTOU no-follow open rejects a reparse point, directory, or non-disk object.
+pub fn is_filesystem_loop(error: &io::Error) -> bool {
+    error.raw_os_error() == Some(ERROR_CANT_RESOLVE_FILENAME as i32)
 }
 
 /// Verifies on `handle` that its backing volume supports persistent ACLs
@@ -298,37 +292,7 @@ pub fn secure_dir(path: &Path) -> io::Result<()> {
     // Fail closed on filesystems without persistent ACLs (FAT32/exFAT).
     verify_persistent_acls(handle.as_raw_handle())?;
 
-    let mut owner_sid: PSID = ptr::null_mut();
-    let mut sd_ptr: PSECURITY_DESCRIPTOR = ptr::null_mut();
-    // SAFETY: `handle` is open with `READ_CONTROL`; `owner_sid` and `sd_ptr`
-    // are valid out-parameters. `GetSecurityInfo` returns a `WIN32_ERROR`.
-    let status = unsafe {
-        GetSecurityInfo(
-            handle.as_raw_handle(),
-            SE_FILE_OBJECT,
-            OWNER_SECURITY_INFORMATION,
-            &raw mut owner_sid,
-            ptr::null_mut(),
-            ptr::null_mut(),
-            ptr::null_mut(),
-            &raw mut sd_ptr,
-        )
-    };
-    if status != ERROR_SUCCESS {
-        return Err(io::Error::from_raw_os_error(status as i32));
-    }
-    let _sd_guard = LocalSecurityDescriptor(sd_ptr);
-
-    let user = OwnedSid::current_user()?;
-    let admins = OwnedSid::well_known(WinBuiltinAdministratorsSid)?;
-    let system = OwnedSid::well_known(WinLocalSystemSid)?;
-    if !(user.equals_raw(owner_sid) || admins.equals_raw(owner_sid) || system.equals_raw(owner_sid))
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "directory owner is not current user, Administrators, or SYSTEM",
-        ));
-    }
+    verify_owner_trusted(handle.as_raw_handle())?;
 
     let dacl = build_private_file_dacl(true)?;
     // SAFETY: `handle` is open with `WRITE_DAC` and `dacl` is a valid ACL.
@@ -360,8 +324,10 @@ pub fn secure_dir(path: &Path) -> io::Result<()> {
 pub fn create_private_file(path: &Path) -> io::Result<File> {
     let wide = to_wide_nul(path.as_os_str())?;
     let mut sd = SecurityDescriptor::private_file()?;
-    let flags = FILE_ATTRIBUTE_NORMAL
-        | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED
+    // Never combine `FILE_ATTRIBUTE_NORMAL` with other attributes: Win32 ignores
+    // `FILE_ATTRIBUTE_NORMAL` when paired and NTFS may inherit indexing from the
+    // parent directory, so we also enforce `NOT_CONTENT_INDEXED` on the open handle.
+    let flags = FILE_ATTRIBUTE_NOT_CONTENT_INDEXED
         | FILE_FLAG_OPEN_REPARSE_POINT
         | SECURITY_SQOS_PRESENT
         | SECURITY_ANONYMOUS;
@@ -369,7 +335,7 @@ pub fn create_private_file(path: &Path) -> io::Result<File> {
     let raw = unsafe {
         CreateFileW(
             wide.as_ptr(),
-            FILE_GENERIC_READ | FILE_GENERIC_WRITE,
+            FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES,
             SHARE_ALL,
             sd.as_security_attributes(),
             CREATE_NEW,
@@ -387,6 +353,11 @@ pub fn create_private_file(path: &Path) -> io::Result<File> {
         return Err(err);
     }
     if let Err(err) = verify_persistent_acls(file.as_raw_handle()) {
+        drop(file);
+        let _removed = delete_posix(path);
+        return Err(err);
+    }
+    if let Err(err) = set_not_content_indexed_handle(file.as_raw_handle()) {
         drop(file);
         let _removed = delete_posix(path);
         return Err(err);
@@ -523,6 +494,199 @@ pub fn delete_posix(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Recursively creates missing parents of `path`, then creates and secures
+/// `path` with a protected NTFS DACL and `FILE_ATTRIBUTE_NOT_CONTENT_INDEXED`.
+pub fn create_private_dir_all(path: &Path) -> io::Result<()> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty())
+        && !parent.exists()
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    create_private_dir(path)
+}
+
+/// Zero-TOCTOU append open for private log files: opens or creates `path` with
+/// `FILE_APPEND_DATA`, `FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE`
+/// (mandatory for live log rotation), a creation-time protected NTFS DACL, and
+/// `FILE_ATTRIBUTE_NOT_CONTENT_INDEXED`. Verifies on the single open handle
+/// that it is a regular disk file (no reparse point) on a `FILE_PERSISTENT_ACLS`
+/// volume owned by `{TokenUser, Administrators, SYSTEM}`, and tightens its
+/// protected DACL and `NOT_CONTENT_INDEXED` attribute.
+pub fn open_private_append_file(path: &Path) -> io::Result<File> {
+    let wide = to_wide_nul(path.as_os_str())?;
+    let mut sd = SecurityDescriptor::private_file()?;
+    let flags = FILE_ATTRIBUTE_NOT_CONTENT_INDEXED
+        | FILE_FLAG_OPEN_REPARSE_POINT
+        | SECURITY_SQOS_PRESENT
+        | SECURITY_ANONYMOUS;
+    // SAFETY: `wide` is NUL-terminated UTF-16 and `sd` outlives the call.
+    let raw = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            FILE_APPEND_DATA
+                | SYNCHRONIZE
+                | READ_CONTROL
+                | WRITE_DAC
+                | FILE_READ_ATTRIBUTES
+                | FILE_WRITE_ATTRIBUTES,
+            SHARE_ALL,
+            sd.as_security_attributes(),
+            OPEN_ALWAYS,
+            flags,
+            ptr::null_mut(),
+        )
+    };
+    if raw == INVALID_HANDLE_VALUE || raw.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `raw` is a newly opened valid OS file handle owned solely by `file`.
+    let file = unsafe { File::from_raw_handle(raw) };
+    let handle = file.as_raw_handle();
+    if let Err(err) = verify_regular_disk_file(handle) {
+        drop(file);
+        return Err(err);
+    }
+    if let Err(err) = verify_persistent_acls(handle) {
+        drop(file);
+        return Err(err);
+    }
+    if let Err(err) = verify_owner_trusted(handle) {
+        drop(file);
+        return Err(err);
+    }
+    let dacl = build_private_file_dacl(false)?;
+    // SAFETY: `handle` is open with `WRITE_DAC` and `dacl` is a valid ACL.
+    let set_status = unsafe {
+        SetSecurityInfo(
+            handle,
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            dacl.as_ptr(),
+            ptr::null(),
+        )
+    };
+    if set_status != ERROR_SUCCESS {
+        drop(file);
+        return Err(io::Error::from_raw_os_error(set_status as i32));
+    }
+    if let Err(err) = set_not_content_indexed_handle(handle) {
+        drop(file);
+        return Err(err);
+    }
+    Ok(file)
+}
+
+/// Creates a CSPRNG-suffixed private sibling file `<dir>/<prefix><32-hex>`
+/// via [`create_private_file`] (`CREATE_NEW`, protected NTFS DACL,
+/// `FILE_ATTRIBUTE_NOT_CONTENT_INDEXED`).
+pub fn create_private_temp_file(dir: &Path, prefix: &str) -> io::Result<(File, PathBuf)> {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    for _ in 0..16 {
+        let mut raw = [0u8; 16];
+        getrandom::fill(&mut raw).map_err(|e| io::Error::other(format!("getrandom: {e}")))?;
+        let mut suffix = String::with_capacity(32);
+        for b in raw {
+            suffix.push(char::from(HEX[usize::from(b >> 4)]));
+            suffix.push(char::from(HEX[usize::from(b & 0x0f)]));
+        }
+        let candidate = dir.join(format!("{prefix}{suffix}"));
+        match create_private_file(&candidate) {
+            Ok(file) => return Ok((file, candidate)),
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "could not allocate unique private temp file",
+    ))
+}
+
+/// Atomically renames `from` over `to` via
+/// `MoveFileExW(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)`,
+/// preserving `from`'s protected NTFS DACL and `FILE_ATTRIBUTE_NOT_CONTENT_INDEXED`.
+pub fn replace_file_atomic(from: &Path, to: &Path) -> io::Result<()> {
+    let from_wide = to_wide_nul(from.as_os_str())?;
+    let to_wide = to_wide_nul(to.as_os_str())?;
+    // SAFETY: both pointers are NUL-terminated UTF-16 paths outliving the call.
+    let ok = unsafe {
+        MoveFileExW(
+            from_wide.as_ptr(),
+            to_wide.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Returns whether `path` (opened no-follow) has `FILE_ATTRIBUTE_NOT_CONTENT_INDEXED` set.
+pub fn is_not_content_indexed(path: &Path) -> io::Result<bool> {
+    let wide = to_wide_nul(path.as_os_str())?;
+    let flags = FILE_FLAG_BACKUP_SEMANTICS
+        | FILE_FLAG_OPEN_REPARSE_POINT
+        | SECURITY_SQOS_PRESENT
+        | SECURITY_ANONYMOUS;
+    // SAFETY: `wide` is NUL-terminated UTF-16; requests attribute read only.
+    let raw = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            FILE_READ_ATTRIBUTES,
+            SHARE_ALL,
+            ptr::null(),
+            OPEN_EXISTING,
+            flags,
+            ptr::null_mut(),
+        )
+    };
+    if raw == INVALID_HANDLE_VALUE || raw.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `raw` is a newly opened handle owned solely by `handle`.
+    let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: `handle` is live and `info` is writable.
+    if unsafe { GetFileInformationByHandle(handle.as_raw_handle(), &raw mut info) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+        return Err(filesystem_loop_error());
+    }
+    Ok((info.dwFileAttributes & FILE_ATTRIBUTE_NOT_CONTENT_INDEXED) != 0)
+}
+
+/// Returns whether `path` (opened no-follow) carries `SE_DACL_PROTECTED` and
+/// grants access ONLY to `{TokenUser, LocalSystem, Administrators}`.
+pub fn has_protected_private_dacl(path: &Path) -> io::Result<bool> {
+    let wide = to_wide_nul(path.as_os_str())?;
+    let flags = FILE_FLAG_BACKUP_SEMANTICS
+        | FILE_FLAG_OPEN_REPARSE_POINT
+        | SECURITY_SQOS_PRESENT
+        | SECURITY_ANONYMOUS;
+    // SAFETY: `wide` is NUL-terminated UTF-16; requests `READ_CONTROL` only.
+    let raw = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            READ_CONTROL,
+            SHARE_ALL,
+            ptr::null(),
+            OPEN_EXISTING,
+            flags,
+            ptr::null_mut(),
+        )
+    };
+    if raw == INVALID_HANDLE_VALUE || raw.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `raw` is a newly opened handle owned solely by `handle`.
+    let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
+    handle_has_protected_private_dacl(handle.as_raw_handle())
+}
+
 /// Returns the current user's Local AppData directory via
 /// `SHGetKnownFolderPath(FOLDERID_LocalAppData)`.
 pub fn local_app_data_dir() -> io::Result<PathBuf> {
@@ -609,6 +773,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::fs::acl::LocalSecurityDescriptor;
 
     #[test]
     fn private_dir_and_file_have_protected_dacl_and_not_indexed() {
