@@ -21,6 +21,8 @@ struct ItemEditorView: View {
     @State private var tagDraft = ""
     @State private var knownTags: [String] = []
     @State private var generating: GeneratorTarget?
+    /// The one-time-code field a QR code is being scanned into.
+    @State private var scanning: GeneratorTarget?
     /// A new login's password as the generator filled it in, until the
     /// user changes it: it isn't an edit to confirm, and a website typed
     /// afterwards regenerates it under that site's rules.
@@ -120,6 +122,11 @@ struct ItemEditorView: View {
             .trackedSheet()
             .environment(model)
         }
+        .sheet(item: $scanning) { target in
+            CodeScanSheet { values[target.id] = $0.uri }
+                .trackedSheet()
+                .environment(model)
+        }
         .task { await loadTags() }
         .task(id: kind) { fillPassword() }
         .onChange(of: values["url"]) { fillPassword(regenerate: true) }
@@ -172,6 +179,11 @@ struct ItemEditorView: View {
                         .font(.subheadline)
                         .buttonStyle(.borderless)
                         .accessibilityLabel("Generate \(title.lowercased())")
+                } else if field.kind == "otp" {
+                    Button("Scan QR code", systemImage: "qrcode.viewfinder") { scanning = GeneratorTarget(id: field.name) }
+                        .labelStyle(.iconOnly)
+                        .font(.subheadline)
+                        .buttonStyle(.borderless)
                 }
             }
         case "date":

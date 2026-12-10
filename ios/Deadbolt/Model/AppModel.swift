@@ -42,7 +42,9 @@ final class AppModel {
     private(set) var phase: AppPhase = .starting {
         didSet { updatePairingPresentation() }
     }
-    private(set) var vaults: [MobileVaultInfo] = []
+    private(set) var vaults: [MobileVaultInfo] = [] {
+        didSet { if vaults.isEmpty != oldValue.isEmpty { updatePairingPresentation() } }
+    }
     private(set) var vaultsLoaded = false
     var selectedVaultId: String?
     private(set) var approvals: [MobilePendingApproval] = []
@@ -77,6 +79,19 @@ final class AppModel {
     }
     /// A pairing join is in flight: incoming links are ignored until it ends.
     var isJoining = false
+    /// An `otpauth:` link waiting to be saved, in memory only (never
+    /// UserDefaults or disk): it carries the code's secret. Shown as the Add
+    /// verification code sheet once unlocked; never saved without the user.
+    private(set) var otpLink: OtpLink? {
+        didSet { updatePairingPresentation() }
+    }
+    private(set) var presentedOtpLink: OtpLink?
+    /// A Credential Exchange hand-off from another app, held in memory until
+    /// unlocked; its token works once, through the system.
+    private(set) var credentialImport: CredentialImportRequest? {
+        didSet { updatePairingPresentation() }
+    }
+    private(set) var presentedCredentialImport: CredentialImportRequest?
 
     private(set) var session: MobileSession?
     private let dataDir: URL?
@@ -425,6 +440,8 @@ final class AppModel {
             withTransaction(transaction) {
                 pairingLink = nil
                 isJoining = false
+                otpLink = nil
+                credentialImport = nil
             }
             return
         }
@@ -435,6 +452,8 @@ final class AppModel {
         withTransaction(transaction) {
             pairingLink = nil
             isJoining = false
+            otpLink = nil
+            credentialImport = nil
             phase = .locked
             vaults = []
             vaultsLoaded = false
@@ -591,6 +610,7 @@ final class AppModel {
             alert: alert != nil, openSheets: openSheets
         )
         if next != presentedPairing { presentedPairing = next }
+        updateIncomingPresentation()
     }
 
     func sheetAppeared() { openSheets += 1 }
@@ -603,6 +623,7 @@ final class AppModel {
     func handleIncomingURL(_ url: URL) {
         // Settle the auto-lock first: an expired lock must not wipe this link.
         willEnterForeground()
+        if OtpLink.handles(url) { return receiveOtpLink(url.absoluteString) }
         guard url.scheme?.lowercased() == PairingLink.scheme, !isJoining else { return }
         guard let payload = PairingLink.payload(from: url) else {
             pairingLink = nil
@@ -626,6 +647,67 @@ final class AppModel {
     func endPairing(_ id: UUID? = nil) {
         guard id == nil || pairingLink?.id == id else { return }
         pairingLink = nil
+    }
+
+    // MARK: - Verification-code links and credential imports
+
+    /// A setup link from the Camera app or a website (`apple-otpauth:` read
+    /// as `otpauth:`). It waits until unlocked and the user picks a login;
+    /// HOTP or a malformed link replaces any waiting one with an alert.
+    func receiveOtpLink(_ raw: String) {
+        switch OtpLink.parse(raw) {
+        case let .success(link):
+            alert = nil
+            otpLink = link
+        case let .failure(failure):
+            otpLink = nil
+            alert = failure.message
+        }
+    }
+
+    /// Saved, cancelled or swiped away: forget that link (only that one).
+    func endOtpLink(_ id: UUID) {
+        if otpLink?.id == id { otpLink = nil }
+    }
+
+    /// Another app chose Deadbolt in the system's export sheet. The token
+    /// waits until unlocked; the import itself always waits for the user.
+    func receiveCredentialImport(token: UUID) {
+        willEnterForeground()
+        credentialImport = CredentialImportRequest(token: token)
+    }
+
+    func endCredentialImport(_ id: UUID) {
+        if credentialImport?.id == id { credentialImport = nil }
+    }
+
+    /// A waiting code link opens after the pairing check, and an import
+    /// after both, one sheet at a time. Once open, neither closes for a newer
+    /// link: that one waits until the user is done.
+    private func updateIncomingPresentation() {
+        // Both need a vault to save into: first-run's Add a vault comes first.
+        let unlocked = phase == .unlocked && !vaults.isEmpty, alerting = alert != nil
+        let pairing = pairingLink != nil || presentedPairing != nil
+        let otp = Self.incomingToPresent(
+            otpLink, shown: presentedOtpLink, unlocked: unlocked, alert: alerting, openSheets: openSheets, behind: pairing
+        )
+        if otp != presentedOtpLink { presentedOtpLink = otp }
+        let exchange = Self.incomingToPresent(
+            credentialImport, shown: presentedCredentialImport, unlocked: unlocked, alert: alerting,
+            openSheets: openSheets, behind: pairing || otpLink != nil || presentedOtpLink != nil
+        )
+        if exchange != presentedCredentialImport { presentedCredentialImport = exchange }
+    }
+
+    /// `pairingToPresent`'s rule for any waiting link, which also waits
+    /// while something it comes `behind` is waiting or shown.
+    nonisolated static func incomingToPresent<Link: Identifiable & Equatable>(
+        _ link: Link?, shown: Link?, unlocked: Bool, alert: Bool, openSheets: Int, behind: Bool
+    ) -> Link? {
+        guard let link, unlocked else { return nil }
+        if shown?.id == link.id { return link }
+        guard !behind, shown == nil, !alert, openSheets == 0 else { return nil }
+        return link
     }
 
     // MARK: - Approvals

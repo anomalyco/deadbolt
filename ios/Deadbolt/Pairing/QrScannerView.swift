@@ -90,12 +90,14 @@ enum CameraAccess: Equatable {
     }
 }
 
-/// The live camera preview; calls `onScan` once with the first `dbjoin1:` code.
+/// The live camera preview; calls `onScan` once with the first code
+/// `accepts` takes (a `dbjoin1:` invite, unless told otherwise).
 struct QrCameraView: UIViewControllerRepresentable {
+    var accepts: @MainActor (String) -> Bool = { $0.lowercased().hasPrefix("dbjoin1:") }
     let onScan: (String) -> Void
 
     func makeUIViewController(context: Context) -> QrCameraController {
-        QrCameraController(onScan: onScan)
+        QrCameraController(accepts: accepts, onScan: onScan)
     }
 
     func updateUIViewController(_ controller: QrCameraController, context: Context) {}
@@ -103,11 +105,13 @@ struct QrCameraView: UIViewControllerRepresentable {
 
 final class QrCameraController: UIViewController, AVCaptureMetadataOutputObjectsDelegate {
     private let capture = CaptureSession()
+    private let accepts: @MainActor (String) -> Bool
     private let onScan: (String) -> Void
     private var preview: AVCaptureVideoPreviewLayer?
     private var delivered = false
 
-    init(onScan: @escaping (String) -> Void) {
+    init(accepts: @escaping @MainActor (String) -> Bool, onScan: @escaping (String) -> Void) {
+        self.accepts = accepts
         self.onScan = onScan
         super.init(nibName: nil, bundle: nil)
     }
@@ -153,9 +157,11 @@ final class QrCameraController: UIViewController, AVCaptureMetadataOutputObjects
         _ output: AVCaptureMetadataOutput, didOutput objects: [AVMetadataObject], from connection: AVCaptureConnection
     ) {
         let codes = objects.compactMap { ($0 as? AVMetadataMachineReadableCodeObject)?.stringValue }
-        guard let code = codes.first(where: { $0.lowercased().hasPrefix("dbjoin1:") }) else { return }
         // The delegate queue is `.main`.
-        MainActor.assumeIsolated { deliver(code) }
+        MainActor.assumeIsolated {
+            guard let code = codes.first(where: accepts) else { return }
+            deliver(code)
+        }
     }
 
     private func deliver(_ code: String) {
