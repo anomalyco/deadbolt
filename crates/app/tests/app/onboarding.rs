@@ -100,7 +100,6 @@ fn every_state_renders_in_both_appearances() {
                 "personal",
                 "b3f9c21a",
                 "Copy recovery words",
-                "I have saved these 24 words somewhere safe",
                 "I’ve saved these words",
                 "abandon",
                 "aerobic",
@@ -339,14 +338,6 @@ fn a_created_vault_holds_its_recovery_words_until_they_are_saved() {
         save[0] >= panel[0] && save[0] + save[2] <= panel[0] + panel[2] + 0.5,
         "the actions stay inside the panel: {save:?} in {panel:?}"
     );
-    // A stray click on the save button can't end the one chance to write the
-    // words down: nothing happens until the box is ticked.
-    click(&mut rt, "save-recovery");
-    assert!(
-        matches!(rt.state.onboarding.step, Step::Recovery(_)),
-        "the words stay until they're said to be saved"
-    );
-    assert!(shows(&rt, "abandon"));
 
     // Copying puts all 24 words on the clipboard, and the label counts the
     // clipboard's clear down for as long as they're on it.
@@ -364,8 +355,7 @@ fn a_created_vault_holds_its_recovery_words_until_they_are_saved() {
         "the countdown keeps running past the old 1.6 s check"
     );
 
-    // Ticking the box, then saving, opens the vault and drops the step.
-    click(&mut rt, "save-confirm");
+    // Saving opens the vault and drops the step.
     click(&mut rt, "save-recovery");
     assert_eq!(rt.state.screen, Screen::Vault);
     assert_eq!(rt.state.onboarding.step, Step::Welcome);
@@ -576,10 +566,9 @@ fn the_moment_throws_the_bolt_lights_the_strike_and_lets_it_cool() {
         );
     }
 
-    // The vault waits for its words: ticking the box and saving opens it.
+    // The vault waits for its words: saving opens it.
     assert_eq!(rt.state.screen, Screen::Onboarding);
     assert!(matches!(rt.state.onboarding.step, Step::Recovery(_)));
-    click(&mut rt, "save-confirm");
     click(&mut rt, "save-recovery");
     assert_eq!(rt.state.screen, Screen::Vault);
 }

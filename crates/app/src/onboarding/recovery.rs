@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 use rune::{El, SecretCopy, SecretState, Shadow, TextStyle, Transition, col, row, text};
-use rune_kit::{Button, ButtonVariant, Checkbox, ControlSize, Kit};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 
 use super::Step;
 use super::view::{PANEL_W, muted, page, step_of, title};
@@ -24,9 +24,6 @@ pub struct Recovery {
     /// The vault's id, shortened for reading out.
     pub id: String,
     pub(super) kit: RecoveryKit,
-    /// The person has ticked "I have saved these 24 words somewhere safe":
-    /// only then does "I’ve saved these words" wipe them and open the vault.
-    pub confirmed: bool,
     /// DELETABLE(v1-migrate): with the two below. The kits of the other
     /// vaults an upgrade moved, shown after this one.
     pub(super) then: Vec<Recovery>,
@@ -40,7 +37,6 @@ impl Recovery {
             vault,
             id,
             kit,
-            confirmed: false,
             then: Vec::new(),
             moved: None,
         }
@@ -135,7 +131,6 @@ impl App {
                     vault,
                     id: super::short(&id).to_owned(),
                     kit,
-                    confirmed: false,
                     then: Vec::new(),
                     moved: None,
                 }));
@@ -155,24 +150,12 @@ impl App {
         self.onboarding.copied_kit = Some(KitCopy::new(tx.copy_secret(words, KIT_LIFETIME)));
     }
 
-    /// The save step's checkbox: nothing wipes the words until it's ticked.
-    pub fn confirm_recovery(&mut self) {
-        if let Step::Recovery(recovery) = &mut self.onboarding.step {
-            recovery.confirmed = !recovery.confirmed;
-        }
-    }
-
     /// "I've saved these words": wipe the words now, then open the vault.
-    /// Only once the person has said they're saved: a stray key or click on
-    /// the button must never end the one chance to write them down.
     pub fn save_recovery(&mut self, tx: &mut rune::Tx) {
         let o = &mut self.onboarding;
         let Step::Recovery(recovery) = &mut o.step else {
             return;
         };
-        if !recovery.confirmed {
-            return;
-        }
         // DELETABLE(v1-migrate): an upgrade shows each moved vault's words.
         if let Some(next) = recovery.take_next() {
             o.forget_recovery_copy();
@@ -299,43 +282,34 @@ pub(super) fn recovery(s: &App, k: &Kit, r: &Recovery) -> Paged {
     if let Some(n) = &s.onboarding.notice {
         panel = panel.child(banner(k, n));
     }
-    panel = panel
-        .child(
-            Checkbox::new(r.confirmed)
-                .label("I have saved these 24 words somewhere safe")
-                .on_toggle(|s: &mut App| s.confirm_recovery())
-                .build(k)
-                .key("save-confirm"),
-        )
-        .child(
-            row()
-                .key("actions")
-                .w_full()
-                .gap(8.0)
-                .child(
-                    copy_button(
-                        k,
-                        copied.is_some(),
-                        copied.as_deref().unwrap_or("Copy recovery words"),
-                        |s: &mut App, tx| s.copy_recovery(tx),
-                    )
-                    .build(k)
-                    .key("copy-recovery")
-                    // Equal halves: the countdown never shifts its neighbour.
-                    .grow(1.0)
-                    .transition(Transition::blur_replace()),
+    panel = panel.child(
+        row()
+            .key("actions")
+            .w_full()
+            .gap(8.0)
+            .child(
+                copy_button(
+                    k,
+                    copied.is_some(),
+                    copied.as_deref().unwrap_or("Copy recovery words"),
+                    |s: &mut App, tx| s.copy_recovery(tx),
                 )
-                .child(
-                    Button::new("I’ve saved these words")
-                        .variant(ButtonVariant::Contrast)
-                        .control_size(ControlSize::Large)
-                        .disabled(!r.confirmed)
-                        .on_press_tx(|s: &mut App, tx| s.save_recovery(tx))
-                        .build(k)
-                        .key("save-recovery")
-                        .grow(1.0),
-                ),
-        );
+                .build(k)
+                .key("copy-recovery")
+                // Equal halves: the countdown never shifts its neighbour.
+                .grow(1.0)
+                .transition(Transition::blur_replace()),
+            )
+            .child(
+                Button::new("I’ve saved these words")
+                    .variant(ButtonVariant::Contrast)
+                    .control_size(ControlSize::Large)
+                    .on_press_tx(|s: &mut App, tx| s.save_recovery(tx))
+                    .build(k)
+                    .key("save-recovery")
+                    .grow(1.0),
+            ),
+    );
     page("recovery", None, panel)
 }
 

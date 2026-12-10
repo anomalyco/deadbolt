@@ -117,7 +117,6 @@ fn an_upgrade_shows_each_moved_vaults_kit_then_opens_the_vault() {
     rt.update(|s, tx| s.apply(Done::Status(status), tx));
     assert_eq!(showing(&rt).0, "personal");
 
-    click(&mut rt, "save-confirm");
     click(&mut rt, "save-recovery");
     assert_eq!(rt.state.screen, Screen::Onboarding);
     assert_eq!(showing(&rt), ("team".into(), TEAM.into()));
@@ -125,7 +124,6 @@ fn an_upgrade_shows_each_moved_vaults_kit_then_opens_the_vault() {
     assert!(shows(&rt, "zoo"));
     assert!(!shows(&rt, "abandon"));
 
-    click(&mut rt, "save-confirm");
     click(&mut rt, "save-recovery");
     assert_eq!(rt.state.screen, Screen::Vault);
     assert_eq!(rt.state.onboarding.step, Step::Welcome);
@@ -134,7 +132,7 @@ fn an_upgrade_shows_each_moved_vaults_kit_then_opens_the_vault() {
 }
 
 #[test]
-fn an_upgrade_without_status_keeps_every_recovery_kit_until_confirmed() {
+fn an_upgrade_without_status_keeps_every_recovery_kit_until_saved() {
     let mut rt = locked();
     let Done::Upgraded { migrated, .. } = upgraded(&rt) else {
         unreachable!();
@@ -159,7 +157,6 @@ fn an_upgrade_without_status_keeps_every_recovery_kit_until_confirmed() {
         for word in words.split_whitespace() {
             assert!(shows(&rt, word), "missing recovery word {word}");
         }
-        click(&mut rt, "save-confirm");
         click(&mut rt, "save-recovery");
     }
     assert_eq!(rt.state.screen, Screen::Vault);
