@@ -1,4 +1,4 @@
-//! End-to-end direct networking: five-word pairing, vault sync, and live
+//! End-to-end direct networking: four-word pairing, vault sync, and live
 //! cross-device approvals over `deadbolt/pair/3`, `deadbolt/sync/1` and
 //! `deadbolt/approve/1`, all in process on `NodeConfig::local_only`.
 
@@ -116,18 +116,19 @@ fn iroh_pair_sync_and_p2p_approvals_work_end_to_end() {
     )
     .unwrap();
 
-    // --- Five-word pairing: B shows the code, A approves it ---
-    let handle = b.start_iroh_join_with_options(PAIR_OPTIONS).unwrap();
+    // --- Four-word pairing: A shows the code, B enters it ---
+    let handle = a
+        .start_iroh_add_with_options(Some("work".into()), PAIR_OPTIONS)
+        .unwrap();
     let code = handle.code();
-    assert_eq!(code.split('-').count(), 5, "{code}");
+    assert_eq!(code.split('-').count(), 4, "{code}");
     assert!(handle.expires_unix() > 0);
     let b_device = b.device_id().unwrap();
-    let a_for_thread = a.clone();
-    let pair_thread = std::thread::spawn(move || {
-        a_for_thread.approve_iroh_pairing_with_options(code, Some("work".into()), PAIR_OPTIONS)
-    });
-    let joined = handle.wait_for_join().unwrap();
-    let added = pair_thread.join().unwrap().unwrap();
+    let b_for_thread = b.clone();
+    let join_thread =
+        std::thread::spawn(move || b_for_thread.join_iroh_with_options(code, PAIR_OPTIONS));
+    let added = handle.wait_for_device().unwrap();
+    let joined = join_thread.join().unwrap().unwrap();
     assert_eq!(added.id, b_device);
     assert_eq!(added.name.as_deref(), Some("Beta iPhone"));
     assert_eq!(joined.id, vault_id);

@@ -479,43 +479,58 @@ class VaultController(private val app: Application) {
 
     // --------------------------------------------------------------- pairing
 
-    fun startJoinOnboarding(deviceName: String, passphrase: String) = launchAction {
+    // Sets this device up, then joins the vault of the device showing `code`.
+    fun startJoinOnboarding(deviceName: String, passphrase: String, code: String) = launchAction {
         if (session == null) {
             val s = withContext(Dispatchers.IO) {
                 MobileSession.setup(dataDir, passphrase, deviceName.trim().ifBlank { "Android device" })
             }
             session = s
         }
-        beginPairing(onboarding = true)
+        joinWithCode(code)
     }
 
-    fun startPairing(onboarding: Boolean = false) = launchAction {
-        beginPairing(onboarding)
+    // Add device: shows a code for the selected vault and waits for a new
+    // device to enter it.
+    fun startPairing() = launchAction {
+        beginPairing()
     }
 
-    private suspend fun beginPairing(onboarding: Boolean) {
+    // Join a vault: the code another device shows under Add device.
+    fun joinVault(code: String) = launchAction {
+        joinWithCode(code)
+    }
+
+    private suspend fun joinWithCode(code: String) {
+        val s = session ?: return
+        val normalized = code.trim().lowercase().replace(Regex("\\s+"), "-")
+        if (normalized.isBlank()) throw MobileException.InvalidInput("Enter the four-word code")
+        val info = withContext(Dispatchers.IO) { s.joinIroh(normalized) }
+        refreshVaults(s, select = info.id)
+        if (_state.value.phase != Phase.Unlocked) {
+            finishUnlock(s)
+        } else {
+            refreshItemsInternal()
+        }
+        _state.update { it.copy(message = "Joined " + info.name) }
+    }
+
+    private suspend fun beginPairing() {
         val s = session ?: return
         cancelPairingInternal()
-        val handle = withContext(Dispatchers.IO) { s.startIrohJoin() }
+        val handle = withContext(Dispatchers.IO) { s.startIrohAdd(_state.value.selectedVaultId) }
         pairingHandle = handle
         val code = handle.code()
         _pairing.value = PairingUi(
             code = code,
             expiresUnix = handle.expiresUnix(),
-            status = "Waiting for deadbolt approve " + code,
-            onboarding = onboarding,
+            status = "Enter it on the new device",
+            onboarding = false,
         )
         joinJob = scope.launch {
             try {
-                val info = withContext(Dispatchers.IO) { handle.waitForJoin() }
-                _pairing.update { it?.copy(status = "Paired with " + (info.name ?: info.id), joined = true) }
-                refreshVaults(s, select = info.id)
-                if (_state.value.phase != Phase.Unlocked) {
-                    finishUnlock(s)
-                    if (_pairing.value?.onboarding == true) _pairing.value = null
-                } else {
-                    refreshItemsInternal()
-                }
+                val device = withContext(Dispatchers.IO) { handle.waitForDevice() }
+                _pairing.update { it?.copy(status = (device.name ?: device.id) + " joined", joined = true) }
             } catch (e: Throwable) {
                 _pairing.update {
                     it?.copy(status = "Pairing ended: " + describeError(e), failed = true)
@@ -537,15 +552,6 @@ class VaultController(private val app: Application) {
         scope.launch { runCatching { handle?.cancel() } }
     }
 
-    fun approvePairing(code: String) = launchAction {
-        val s = session ?: return@launchAction
-        val normalized = code.trim().lowercase().replace(Regex("\\s+"), "-")
-        if (normalized.isBlank()) throw MobileException.InvalidInput("Enter the five-word code")
-        val device = withContext(Dispatchers.IO) {
-            s.approveIrohPairing(normalized, _state.value.selectedVaultId)
-        }
-        _state.update { it.copy(message = "Added " + (device.name ?: device.id) + " to this vault") }
-    }
 
     // -------------------------------------------------------------- biometric
 

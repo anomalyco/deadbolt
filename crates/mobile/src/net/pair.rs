@@ -1,9 +1,11 @@
-//! Five-word iroh pairing (`deadbolt/pair/3`) for the mobile core.
+//! Four-word iroh pairing (`deadbolt/pair/4`) for the mobile core.
 //!
-//! Wire-compatible with `crates/cli/src/daemon/pairing.rs`: the joiner shows a
-//! code, publishes its address under the code's rendezvous key, and the
-//! inviter dials it. Both sides verify the other's transport key against the
-//! `DeviceCard` in the vault before any vault data is trusted.
+//! Wire-compatible with `crates/cli/src/daemon/pairing.rs`: a device in the
+//! vault shows a code (Add device), publishes its address under the code's
+//! rendezvous key, and the new device dials it with the code it was given;
+//! using the code is the whole approval. Both sides verify the other's
+//! transport key against the `DeviceCard` in the vault before any vault data
+//! is trusted.
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
@@ -45,21 +47,22 @@ pub(crate) fn pair_error(error: deadbolt_net::Error) -> MobileError {
     }
 }
 
-/// A running five-word pairing on this device: the code to show, when it
-/// expires, and the wait for an existing device to join it.
+/// A running Add device on this device: the code to show, when it expires,
+/// and the wait for a new device to use it.
 #[cfg_attr(feature = "ffi", derive(uniffi::Object))]
 pub struct MobilePairingHandle {
     code: String,
     expires_unix: u64,
+    vault: VaultId,
     session: Weak<SessionState>,
     listener: Mutex<Option<PairingListener>>,
     cancel: watch::Sender<bool>,
-    joined: Mutex<Option<MobileVaultInfo>>,
+    added: Mutex<Option<MobileDeviceInfo>>,
 }
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl MobilePairingHandle {
-    /// The five-word code to display, e.g. `violin-garden-tiger-lamp-zoo`.
+    /// The four-word code to display, e.g. `violin-garden-tiger-lamp`.
     pub fn code(&self) -> String {
         self.code.clone()
     }
@@ -69,11 +72,11 @@ impl MobilePairingHandle {
         self.expires_unix
     }
 
-    /// Blocks until an existing device enters the code, adopts the vault, and
-    /// returns its info. Cancelled immediately by `cancel()` or `lock()`.
-    pub fn wait_for_join(&self) -> Result<MobileVaultInfo> {
+    /// Blocks until a new device enters the code, admits it into the vault,
+    /// and returns it. Cancelled immediately by `cancel()` or `lock()`.
+    pub fn wait_for_device(&self) -> Result<MobileDeviceInfo> {
         if let Some(info) = self
-            .joined
+            .added
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
@@ -94,15 +97,15 @@ impl MobilePairingHandle {
             })?;
         let mut session_cancel = session.cancel.subscribe();
         let mut own_cancel = self.cancel.subscribe();
-        let joiner = Arc::new(SessionJoiner {
-            state: self.session.clone(),
-            offer: Mutex::new(None),
-            joined: Mutex::new(None),
+        let inviter = Arc::new(SessionInviter {
+            state: session.clone(),
+            vault: self.vault,
+            added: Mutex::new(None),
         });
-        let joiner_for_task = joiner.clone();
+        let inviter_for_task = inviter.clone();
         run_async(async move {
             tokio::select! {
-                result = listener.complete(joiner_for_task.as_ref()) => {
+                result = listener.complete(inviter_for_task.as_ref()) => {
                     result.map(|_| ()).map_err(pair_error)
                 }
                 _ = session_cancel.changed() => Err(MobileError::Locked),
@@ -111,15 +114,15 @@ impl MobilePairingHandle {
                 }),
             }
         })?;
-        let info = joiner
-            .joined
+        let info = inviter
+            .added
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take()
             .ok_or_else(|| MobileError::Corrupt {
-                message: "pairing finished without adopting a vault".into(),
+                message: "pairing finished without adding the device".into(),
             })?;
-        *self.joined.lock().unwrap_or_else(PoisonError::into_inner) = Some(info.clone());
+        *self.added.lock().unwrap_or_else(PoisonError::into_inner) = Some(info.clone());
         Ok(info)
     }
 
@@ -328,11 +331,27 @@ impl Inviter for SessionInviter {
 }
 
 impl SessionState {
-    /// Starts a new five-word pairing on the running node.
-    pub(crate) async fn start_join(
+    /// Shows a fresh four-word code for `vault` (the default with `None`)
+    /// on the running node.
+    pub(crate) async fn start_add(
         self: &Arc<Self>,
+        vault: Option<String>,
         options: PairingOptions,
     ) -> Result<Arc<MobilePairingHandle>> {
+        let vault = {
+            let guard = self.guard();
+            let s = guard.as_ref().ok_or(MobileError::Locked)?;
+            let id = s
+                .engine
+                .resolve(vault.as_deref())
+                .map_err(MobileError::from_anyhow)?;
+            if !s.engine.vault(&id).is_member(&s.engine.id) {
+                return Err(MobileError::Forbidden {
+                    message: "this device is no longer a member of that vault".into(),
+                });
+            }
+            id
+        };
         self.ensure_network().await?;
         let net = self.net_arc()?;
         let code = PairingCode::generate().map_err(|error| MobileError::Io {
@@ -348,20 +367,20 @@ impl SessionState {
         Ok(Arc::new(MobilePairingHandle {
             code: code.to_string(),
             expires_unix,
+            vault,
             session: Arc::downgrade(self),
             listener: Mutex::new(Some(listener)),
             cancel,
-            joined: Mutex::new(None),
+            added: Mutex::new(None),
         }))
     }
 
-    /// Pairs this device into `vault` with the device holding `code`.
-    pub(crate) async fn pair_with_code(
+    /// Joins the vault of the device showing `code`.
+    pub(crate) async fn join_with_code(
         self: &Arc<Self>,
         code: String,
-        vault: Option<String>,
         options: PairingOptions,
-    ) -> Result<MobileDeviceInfo> {
+    ) -> Result<MobileVaultInfo> {
         let code: PairingCode = code.trim().parse().map_err(|error: deadbolt_net::Error| {
             MobileError::InvalidInput {
                 message: error.to_string(),
@@ -369,76 +388,58 @@ impl SessionState {
         })?;
         self.ensure_network().await?;
         let net = self.net_arc()?;
-        let vault = {
-            let guard = self.guard();
-            let s = guard.as_ref().ok_or(MobileError::Locked)?;
-            let id = s
-                .engine
-                .resolve(vault.as_deref())
-                .map_err(MobileError::from_anyhow)?;
-            if !s.engine.vault(&id).is_member(&s.engine.id) {
-                return Err(MobileError::Forbidden {
-                    message: "this device is no longer a member of that vault".into(),
-                });
-            }
-            id
-        };
-        let inviter = SessionInviter {
-            state: self.clone(),
-            vault,
-            added: Mutex::new(None),
+        let joiner = SessionJoiner {
+            state: Arc::downgrade(self),
+            offer: Mutex::new(None),
+            joined: Mutex::new(None),
         };
         net.node
-            .pair(&code, options, &inviter)
+            .pair(&code, options, &joiner)
             .await
             .map_err(pair_error)?;
-        inviter
-            .added
+        joiner
+            .joined
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take()
             .ok_or_else(|| MobileError::Corrupt {
-                message: "pairing finished without adding the device".into(),
+                message: "pairing finished without adopting a vault".into(),
             })
     }
 }
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl MobileSession {
-    /// Shows a fresh five-word code and waits for an existing device to pair.
-    pub fn start_iroh_join(&self) -> Result<Arc<MobilePairingHandle>> {
-        self.start_iroh_join_with_options(PairingOptions::default())
+    /// Add device: shows a fresh four-word code for `vault` (the default
+    /// vault when `None`) and waits for a new device to use it.
+    pub fn start_iroh_add(&self, vault: Option<String>) -> Result<Arc<MobilePairingHandle>> {
+        self.start_iroh_add_with_options(vault, PairingOptions::default())
     }
 
-    /// Admits the device showing `code` into `vault` (the default vault when
-    /// `None`). Returns the newly added device.
-    pub fn approve_iroh_pairing(
-        &self,
-        code: String,
-        vault: Option<String>,
-    ) -> Result<MobileDeviceInfo> {
-        self.approve_iroh_pairing_with_options(code, vault, PairingOptions::default())
+    /// Joins the vault of the device showing `code`. Returns the vault.
+    pub fn join_iroh(&self, code: String) -> Result<MobileVaultInfo> {
+        self.join_iroh_with_options(code, PairingOptions::default())
     }
 }
 
 impl MobileSession {
     /// Rust-only variant with deterministic timeouts for tests.
-    pub fn start_iroh_join_with_options(
+    pub fn start_iroh_add_with_options(
         &self,
+        vault: Option<String>,
         options: PairingOptions,
     ) -> Result<Arc<MobilePairingHandle>> {
         let state = self.state.clone();
-        run_async(async move { state.start_join(options).await })
+        run_async(async move { state.start_add(vault, options).await })
     }
 
     /// Rust-only variant with deterministic timeouts for tests.
-    pub fn approve_iroh_pairing_with_options(
+    pub fn join_iroh_with_options(
         &self,
         code: String,
-        vault: Option<String>,
         options: PairingOptions,
-    ) -> Result<MobileDeviceInfo> {
+    ) -> Result<MobileVaultInfo> {
         let state = self.state.clone();
-        run_async(async move { state.pair_with_code(code, vault, options).await })
+        run_async(async move { state.join_with_code(code, options).await })
     }
 }
