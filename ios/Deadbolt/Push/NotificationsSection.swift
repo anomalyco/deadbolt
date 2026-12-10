@@ -25,7 +25,7 @@ struct NotificationsSection: View {
     var body: some View {
         Section {
             Toggle(
-                "Notify me about approval requests",
+                "Approval requests",
                 isOn: Binding(get: { pending ?? showsDetails }, set: toggle)
             )
             .disabled(pending != nil)
@@ -60,15 +60,13 @@ struct NotificationsSection: View {
             if let error {
                 InlineError(message: error)
             }
-        } header: {
-            Text("Notifications")
         } footer: {
             if showsDetails {
                 Text("The relay wakes this \(UIDevice.current.model) when another device asks for a secret.")
             }
         }
         .confirmationDialog("Couldn't reach the relay", isPresented: $offerForcedOff, titleVisibility: .visible) {
-            Button("Turn Off Anyway", role: .destructive) { turnOff(force: true) }
+            Button("Turn off anyway", role: .destructive) { turnOff(force: true) }
         } message: {
             Text("Your other devices stop waking this \(UIDevice.current.model) once they sync.")
         }

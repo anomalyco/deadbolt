@@ -25,7 +25,7 @@ struct LockControl: ControlWidget {
             }
         }
         .displayName("Lock Deadbolt")
-        .description("Locks your vaults on this iPhone.")
+        .description("Locks your vaults on this device.")
     }
 }
 

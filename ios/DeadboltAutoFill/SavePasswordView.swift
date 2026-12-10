@@ -602,7 +602,7 @@ struct SavePasswordView: View {
             Button {
                 Task { await model.unlock() }
             } label: {
-                Label("Use Face ID", systemImage: "faceid")
+                Label("Use \(Biometrics.label)", systemImage: Biometrics.symbol)
             }
             .buttonStyle(.glassProminent)
             .disabled(model.phase == .unlocking || model.isCompleting)
