@@ -7,14 +7,12 @@
 //! membership barrier opens (each reachable member's membership reconciled),
 //! only membership entries are sent.
 //!
-//! Each peer syncs on its own schedule ([`schedule`]): pushed to as soon as
-//! this device commits something it may lack, retried with its own backoff
-//! when it can't be reached, and checked every [`schedule::ANTI_ENTROPY`]
-//! otherwise. A peer whose transport key no held vault knows may introduce
-//! itself with the membership frames that admit it
-//! ([`application::introduce`]).
-
-mod schedule;
+//! Each peer syncs on its own schedule ([`deadbolt_net::schedule`]): pushed to
+//! as soon as this device commits something it may lack, retried with its own
+//! backoff when it can't be reached, and checked every
+//! [`deadbolt_net::schedule::ANTI_ENTROPY`] otherwise. A peer whose transport
+//! key no held vault knows may introduce itself with the membership frames
+//! that admit it ([`application::introduce`]).
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -34,14 +32,12 @@ use super::session::{Addr, Loaded};
 use super::{Daemon, short_id};
 use crate::lock;
 use crate::protocol::PeerSync;
-#[cfg(test)]
-pub(super) use schedule::Schedule;
+pub(crate) use deadbolt_net::schedule::{Attempt, Schedule, Signals};
 
 #[cfg(test)]
 pub(super) fn schedule_max_backoff() -> Duration {
-    schedule::MAX_BACKOFF
+    deadbolt_net::schedule::MAX_BACKOFF
 }
-pub(crate) use schedule::Signals;
 
 /// How long one session may take, its dial included.
 pub const SYNC_TIMEOUT: Duration = Duration::from_secs(15);
@@ -245,13 +241,6 @@ pub(super) fn receive_from(
         Ok(peer) => application::receive(s, &peer, entries, ready, stream),
         Err(_) => application::introduce(s, net, entries, done, stream),
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Attempt {
-    Complete,
-    Unreachable,
-    Interrupted,
 }
 
 #[cfg(test)]
@@ -574,7 +563,7 @@ pub async fn run(daemon: Arc<Daemon>) {
     let epoch = tokio::time::Instant::now();
     let now = || epoch.elapsed();
     let seed = std::collections::hash_map::RandomState::new().hash_one(epoch);
-    let mut schedule = schedule::Schedule::new(seed, *daemon.ready.borrow());
+    let mut schedule = Schedule::new(seed, *daemon.ready.borrow());
     let startup_deadline = epoch + STARTUP_TIMEOUT;
     let mut sessions: JoinSet<Tried<SyncConnection>> = JoinSet::new();
     let mut session_of: HashMap<tokio::task::Id, DeviceId> = HashMap::new();
