@@ -25,11 +25,21 @@ struct RemoteFields: View {
                     Toggle("Path-style URLs", isOn: $draft.pathStyle)
                 }
             }
-            Section("Credentials") {
+            Section {
                 field("Access key ID", text: $draft.accessKeyId, prompt: "Required")
                 secret("Secret key", text: $draft.secretAccessKey, prompt: "Required")
-                if draft.kind == .s3 {
-                    secret("Session token", text: $draft.sessionToken, prompt: "Optional")
+                if draft.kind == .s3 || draft.hasSessionToken {
+                    secret(
+                        "Session token",
+                        text: $draft.sessionToken,
+                        prompt: draft.hasSessionToken ? String(localized: "Saved") : String(localized: "Optional")
+                    )
+                }
+            } header: {
+                Text("Credentials")
+            } footer: {
+                if draft.hasSessionToken {
+                    Text("A session token is saved. Enter it again to keep it.")
                 }
             }
         case .webdav:

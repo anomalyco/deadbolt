@@ -30,6 +30,8 @@ struct RemoteDraft: Equatable {
     var accessKeyId = ""
     var secretAccessKey = ""
     var sessionToken = ""
+    /// True when the saved remote already has a session token (not shown back).
+    var hasSessionToken = false
     var url = ""
     var username = ""
     var password = ""
@@ -70,6 +72,8 @@ struct RemoteDraft: Equatable {
             endpoint = info.url
             bucket = info.bucket ?? ""
             region = info.region ?? ""
+            pathStyle = info.pathStyle
+            hasSessionToken = info.hasSessionToken
         }
         prefix = info.prefix
     }

@@ -600,6 +600,9 @@
     "A Mac shows one beside its code." : {
 
     },
+    "A session token is saved. Enter it again to keep it." : {
+
+    },
     "About %lld bits of entropy." : {
 
     },
