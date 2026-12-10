@@ -169,6 +169,61 @@ fn give(from: &Vault, to: &mut Vault, kem: &crate::v2::KemSecret) {
 }
 
 #[test]
+fn push_registration_survives_a_concurrent_clear_and_a_spurious_kind() {
+    use crate::v2::DataOp;
+    use crate::vault::push::record_id;
+    let (a, va, b, vb) = two();
+    // The other device wins the generic register's tie-break.
+    let (owner, mut own, peer, mut other) = if a.id() < b.id() {
+        (a, va, b, vb)
+    } else {
+        (b, vb, a, va)
+    };
+    let item = record_id(own.id(), &owner.id());
+    let reg = crate::PushRegistration::new(&"ab".repeat(32), "https://push.example").unwrap();
+    own.transact(
+        |w| w.set_push_registration(&owner, Some(&reg)),
+        |_, _| Ok::<_, Error>(()),
+    )
+    .unwrap();
+    other
+        .transact(
+            |w| {
+                w.seal(
+                    &peer,
+                    vec![
+                        DataOp::PutItem {
+                            item,
+                            kind: "login".into(),
+                        },
+                        DataOp::ClearField {
+                            item,
+                            field: "push-registration-v1".into(),
+                        },
+                    ],
+                )
+            },
+            |_, _| Ok::<_, Error>(()),
+        )
+        .unwrap();
+    give(&other, &mut own, owner.keys().kem_key());
+    give(&own, &mut other, peer.keys().kem_key());
+    for v in [&own, &other] {
+        assert!(v.push_registration(&owner.id()).as_ref() == Some(&reg));
+        assert!(v.item(&item).is_none());
+        assert!(v.items().is_empty());
+    }
+    let before = own.frames().count();
+    own.transact(
+        |w| w.set_push_registration(&owner, None),
+        |_, _| Ok::<_, Error>(()),
+    )
+    .unwrap();
+    assert_eq!(own.frames().count(), before + 1);
+    assert!(own.push_registration(&owner.id()).is_none());
+}
+
+#[test]
 fn a_removed_devices_later_checkpoint_does_not_count() {
     let (a, mut v, b, mut vb) = two();
     fill(&mut vb, &b, 3);

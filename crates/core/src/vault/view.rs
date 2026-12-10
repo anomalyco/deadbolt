@@ -80,13 +80,15 @@ fn value(reg: &Register<Option<FieldValue>>) -> Option<&FieldValue> {
     reg.winner()?.value.as_ref()
 }
 
-/// Whether the fold's `state` is a visible item: created with a type this
-/// version knows.
-pub(crate) fn known(state: &ItemState) -> bool {
-    state
-        .kind
-        .winner()
-        .is_some_and(|w| item::schema(&w.value).is_some())
+impl super::Vault {
+    /// A known item kind on a credential ID, never a device's push record.
+    pub(super) fn known(&self, id: &ItemId, state: &ItemState) -> bool {
+        !self.push_records.contains(id)
+            && state
+                .kind
+                .winner()
+                .is_some_and(|w| item::schema(&w.value).is_some())
+    }
 }
 
 fn kind(state: &ItemState) -> &str {

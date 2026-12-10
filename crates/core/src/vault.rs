@@ -73,6 +73,8 @@ pub struct Vault {
     graph: Option<EpochGraph>,
     adders: BTreeMap<DeviceId, DeviceId>,
     state: FoldedState,
+    /// Reserved item IDs for all admitted devices, including removed ones.
+    push_records: BTreeSet<ItemId>,
     /// Devices this device has seen removed: the parking rule's memory.
     previously_removed: BTreeSet<DeviceId>,
     parked: Vec<ParkingReason>,
@@ -104,6 +106,7 @@ impl Vault {
             graph: None,
             adders: BTreeMap::new(),
             state: FoldedState::default(),
+            push_records: BTreeSet::new(),
             previously_removed: BTreeSet::new(),
             parked: Vec::new(),
             base: None,
@@ -275,6 +278,12 @@ impl Vault {
     fn refresh_prepared(&mut self, kem: Option<&KemSecret>, prepare: impl FnOnce(&mut Self)) {
         let frames = self.members.values().chain(self.data.values());
         self.resolved = v2::resolve(&self.id, frames, &self.proofs);
+        self.push_records = self
+            .resolved
+            .nets
+            .keys()
+            .map(|device| push::record_id(self.id, device))
+            .collect();
         let graph = EpochGraph::build(self.id, self.members.values(), &self.resolved);
         match kem {
             Some(kem) => {
@@ -535,7 +544,7 @@ impl Vault {
 
     /// An item, including deleted ones.
     pub fn item(&self, id: &ItemId) -> Option<Item> {
-        let state = self.state.items.get(id).filter(|s| view::known(s))?;
+        let state = self.state.items.get(id).filter(|s| self.known(id, s))?;
         Some(view::item(*id, state))
     }
 
@@ -543,14 +552,14 @@ impl Vault {
     /// left out: the same projection [`Vault::items_without_files`] makes,
     /// for a caller that has the id already.
     pub fn item_without_files(&self, id: &ItemId) -> Option<Item> {
-        let state = self.state.items.get(id).filter(|s| view::known(s))?;
+        let state = self.state.items.get(id).filter(|s| self.known(id, s))?;
         Some(view::item_without_files(*id, state))
     }
 
     /// Closest live item ids on either side of `id`, for unique display prefixes.
     pub fn live_neighbors(&self, id: ItemId) -> [Option<ItemId>; 2] {
         use std::ops::Bound::{Excluded, Unbounded};
-        let live = |(_, s): &(&ItemId, &v2::ItemState)| view::known(s) && !s.deleted();
+        let live = |(id, s): &(&ItemId, &v2::ItemState)| self.known(id, s) && !s.deleted();
         [
             self.state
                 .items
@@ -571,7 +580,7 @@ impl Vault {
         self.state
             .items
             .iter()
-            .filter(|(_, s)| view::known(s) && !s.deleted())
+            .filter(|(id, s)| self.known(id, s) && !s.deleted())
             .map(|(id, s)| view::item(*id, s))
     }
 
@@ -583,7 +592,7 @@ impl Vault {
         self.state
             .items
             .iter()
-            .filter(|(_, s)| view::known(s) && !s.deleted())
+            .filter(|(id, s)| self.known(id, s) && !s.deleted())
             .map(|(id, s)| view::item_without_files(*id, s))
     }
 
@@ -594,8 +603,10 @@ impl Vault {
         self.state
             .items
             .iter()
-            .filter(move |(_, s)| {
-                view::known(s) && !s.deleted() && s.kind.winner().is_some_and(|w| w.value == kind)
+            .filter(move |(id, s)| {
+                self.known(id, s)
+                    && !s.deleted()
+                    && s.kind.winner().is_some_and(|w| w.value == kind)
             })
             .map(|(id, s)| view::item_without_files(*id, s))
     }
@@ -611,8 +622,8 @@ impl Vault {
         self.state
             .items
             .iter()
-            .filter(|(_, s)| {
-                view::known(s)
+            .filter(|(id, s)| {
+                self.known(id, s)
                     && !s.deleted()
                     && s.kind.winner().is_some_and(|w| w.value == "login")
                     && site.matches(view::url_values(s))
@@ -636,7 +647,7 @@ impl Vault {
         self.state
             .items
             .iter()
-            .filter(|(_, s)| view::known(s) && !s.deleted())
+            .filter(|(id, s)| self.known(id, s) && !s.deleted())
             .map(|(_, s)| view::tags(s))
     }
 
@@ -656,7 +667,7 @@ impl Vault {
             .state
             .items
             .iter()
-            .filter(|(_, s)| view::known(s) && s.deleted())
+            .filter(|(id, s)| self.known(id, s) && s.deleted())
             .map(|(id, s)| Deleted {
                 item: if files {
                     view::item(*id, s)

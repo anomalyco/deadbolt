@@ -51,7 +51,7 @@ impl PushRegistration {
     }
 }
 
-fn record_id(vault: VaultId, device: &DeviceId) -> ItemId {
+pub(super) fn record_id(vault: VaultId, device: &DeviceId) -> ItemId {
     let mut hash = blake3::Hasher::new_derive_key("deadbolt/v2 device push registration v1");
     hash.update(vault.as_bytes());
     hash.update(device.as_bytes());
@@ -61,19 +61,24 @@ fn record_id(vault: VaultId, device: &DeviceId) -> ItemId {
 }
 
 impl Vault {
+    fn own_registration_field(&self, device: &DeviceId) -> Option<&v2::FieldValue> {
+        let state = self.state.items.get(&record_id(self.id(), device))?;
+        state
+            .fields
+            .get(FIELD)?
+            .writes()
+            .iter()
+            .rev()
+            .find(|write| write.dot.author == *device)?
+            .value
+            .as_ref()
+    }
+
     pub fn push_registration(&self, device: &DeviceId) -> Option<PushRegistration> {
         if !self.is_member(&self.me) || !self.is_member(device) || !self.parked().is_empty() {
             return None;
         }
-        let state = self.state.items.get(&record_id(self.id(), device))?;
-        if state.deleted() || !state.kind.is_empty() {
-            return None;
-        }
-        let write = state.fields.get(FIELD)?.winner()?;
-        if write.dot.author != *device {
-            return None;
-        }
-        let field = write.value.as_ref()?;
+        let field = self.own_registration_field(device)?;
         if field.kind != "secret" || field.value.len() > 64 + 1 + 2048 {
             return None;
         }
@@ -91,14 +96,7 @@ impl VaultWrite<'_> {
     ) -> Result<(), Error> {
         let device = author.id();
         let item = record_id(self.id(), &device);
-        let current = self
-            .state
-            .items
-            .get(&item)
-            .and_then(|s| s.fields.get(FIELD))
-            .and_then(|reg| reg.winner())
-            .and_then(|w| w.value.as_ref());
-        if current.is_none() && registration.is_none()
+        if self.own_registration_field(&device).is_none() && registration.is_none()
             || registration.is_some() && self.push_registration(&device).as_ref() == registration
         {
             return Ok(());
