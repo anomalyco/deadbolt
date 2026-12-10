@@ -80,7 +80,14 @@ extensions.
 - **Transport membership gate (`crates/net`):** one check ("is this peer's
   `D_net` a current member?") runs on accept and on dial. When a `Remove`
   arrives, open connections to that device close immediately. On startup,
-  membership syncs with reachable peers before serving data.
+  membership syncs with reachable peers before serving data. The one
+  exception is an *introduction*: a key no held vault names (a member whose
+  `Add` this device hasn't received, because its inviter went away first)
+  may open one inbound session to present the membership frames behind its
+  own `Add`. It is sent nothing but the request, gets its own budget (4 at
+  once, 8 then one per 2 s, 10 s, 1 MiB frames, 2 MiB read, 256 frames), and
+  the frames commit only if, in a private transaction, they admit a member
+  with that key; otherwise nothing it sent is kept.
 
 ## On-disk storage (`deadbolt-pack`, W1–W6)
 
@@ -122,6 +129,24 @@ two-phase rollback anchor.
   connections with bounded handshakes (256, 5 s timeout, QUIC Retry), bounded
   authenticated sync slots (32 total, 2 per member, 60 s idle close), and
   one-frame sender scratch.
+- **Per-peer push sync (`crates/cli/src/daemon/sync/schedule.rs`):** there
+  are no rounds. Each peer has its own schedule and session: a local write,
+  or frames received from one peer, makes every other reachable peer due at
+  once, and each session commits and forwards the moment it ends, so one
+  away device delays only itself. Frames are signed, self-contained and fold
+  in any order, so nothing needs batching. A peer that can't be reached backs
+  off on its own (2 s doubling to 60 s, ±25% jitter, one session at a time)
+  and is retried at once when it opens a session to us or the computer wakes;
+  every peer also gets a heads exchange every 60 s (±25%) as anti-entropy.
+  A completed session's connection is kept and reused until the peer closes
+  it, so a push to an online peer costs one exchange, not a handshake.
+  The startup barrier is per peer too: it opens once each member completed
+  an exchange or a dial failed (dials get 5 s while it's closed), bounded by
+  30 s overall. `deadbolt sync` still dials everyone and reports on each.
+- **Welcome:** the inviter's `Add` wraps one epoch key; in the same commit
+  it does reader duty (`Rewrap`) for every other epoch that counts, so a
+  device joining while concurrent rotations are unresolved can read
+  everything the moment its welcome lands.
 - **Blind HTTP remote sync (`crates/remote`):** optional four-verb `ObjStore`
   (create-only `PUT`, ranged `GET`, sorted `LIST`, idempotent `DELETE`) over
   S3/R2 (SigV4) or WebDAV. The remote sees only signed/sealed `DBF2` frames and
@@ -135,8 +160,9 @@ two-phase rollback anchor.
 - **Catch-up across interrupted sessions:** sync commits the first complete
   entry immediately, then prefixes of 2, 4, 8, … entries up to batch limits, so
   interrupted sessions on slow links make durable forward progress instead of
-  restarting from the same heads every 15 s round. Admissions and removals wake
-  sync immediately; data forwarding wakes once at `DONE`.
+  restarting from the same heads on every retry. Admissions and removals are
+  pushed to every peer immediately; received data is forwarded to the other
+  peers once its stream reaches `DONE`.
 
 ## Zero-KDF mobile reader (`deadbolt-viewer`)
 
