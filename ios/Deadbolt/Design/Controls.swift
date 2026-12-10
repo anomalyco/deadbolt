@@ -95,6 +95,8 @@ struct SecretField: View {
     let title: String
     @Binding var text: String
     var purpose = Purpose.unlock
+    /// Placeholder text when it differs from `title` (a labeled form row).
+    var prompt: String?
     var onSubmit: () -> Void = {}
     @State private var revealed = false
     @Environment(\.scenePhase) private var scenePhase
@@ -103,9 +105,9 @@ struct SecretField: View {
         HStack(spacing: 8) {
             Group {
                 if revealed {
-                    TextField(title, text: $text).font(.code())
+                    TextField(title, text: $text, prompt: prompt.map { Text($0) }).font(.code())
                 } else {
-                    SecureField(title, text: $text)
+                    SecureField(title, text: $text, prompt: prompt.map { Text($0) })
                 }
             }
             .textContentType(purpose == .unlock ? .password : nil)
