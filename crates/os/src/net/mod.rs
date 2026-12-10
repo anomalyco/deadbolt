@@ -18,7 +18,9 @@ pub use linux::{PeerCredentials, peer_credentials};
 pub use macos::{local_peer_token, local_peer_uid};
 #[cfg(windows)]
 pub use windows::{
-    PipeClientIdentity, pipe_client_identity, pipe_client_matches_current_user, pipe_client_pid,
+    ERROR_PIPE_BUSY, PipeClientIdentity, SECURITY_IDENTIFICATION,
+    SECURITY_IMPERSONATION_LEVEL_IDENTIFICATION, pipe_client_identity,
+    pipe_client_impersonation_level, pipe_client_matches_current_user, pipe_client_pid,
     pipe_client_sid_bytes, pipe_server_pid,
 };
 

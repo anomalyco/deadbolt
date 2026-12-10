@@ -29,14 +29,16 @@ use windows_sys::Win32::Foundation::{
     GetLastError, HANDLE, INVALID_HANDLE_VALUE, STATUS_BUFFER_OVERFLOW, STATUS_BUFFER_TOO_SMALL,
     STATUS_INFO_LENGTH_MISMATCH, UNICODE_STRING, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
+use windows_sys::Win32::Security::TOKEN_QUERY;
 use windows_sys::Win32::System::Threading::{
-    GetProcessTimes, OpenProcess, PROCESS_BASIC_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
-    PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, QueryFullProcessImageNameW, TerminateProcess,
-    WaitForSingleObject,
+    GetProcessTimes, OpenProcess, OpenProcessToken, PROCESS_BASIC_INFORMATION,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+    QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
 };
 use windows_sys::Win32::System::WindowsProgramming::SYSTEM_PROCESS_INFORMATION;
 
 use super::Absent;
+use crate::fs::acl::OwnedSid;
 
 /// Converts a raw Win32 handle whose sentinel for failure is `NULL`
 /// (e.g. `OpenProcess`, `OpenProcessToken`) into an [`OwnedHandle`].
@@ -155,6 +157,28 @@ pub fn process_times(handle: BorrowedHandle<'_>) -> io::Result<ProcessTimes> {
 /// Returns the 64-bit FILETIME creation timestamp of `handle`.
 pub fn creation_time(handle: BorrowedHandle<'_>) -> io::Result<u64> {
     Ok(process_times(handle)?.creation)
+}
+
+/// Reads the `TokenUser` SID in raw binary form from an open process handle
+/// (`PROCESS_QUERY_LIMITED_INFORMATION`).
+pub fn process_user_sid_bytes(handle: BorrowedHandle<'_>) -> io::Result<Vec<u8>> {
+    let mut raw_token: HANDLE = ptr::null_mut();
+    // SAFETY: `handle` is a live process handle and `raw_token` is a valid out-parameter.
+    if unsafe { OpenProcessToken(handle.as_raw_handle(), TOKEN_QUERY, &raw mut raw_token) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `raw_token` was just returned by a successful `OpenProcessToken`.
+    let token = unsafe { handle_or_null(raw_token) }?;
+    let sid = OwnedSid::from_token(token.as_raw_handle())?;
+    Ok(sid.as_bytes().to_vec())
+}
+
+/// Returns whether the process behind `handle` has the exact same `TokenUser`
+/// SID as the current process.
+pub fn process_matches_current_user(handle: BorrowedHandle<'_>) -> io::Result<bool> {
+    let peer_sid = process_user_sid_bytes(handle)?;
+    let self_sid = crate::fs::current_user_sid_bytes()?;
+    Ok(peer_sid == self_sid)
 }
 
 /// Whether the process behind `handle` is still alive.

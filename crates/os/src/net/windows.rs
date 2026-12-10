@@ -18,13 +18,17 @@ use std::mem::offset_of;
 use std::os::windows::io::{AsHandle, AsRawHandle, BorrowedHandle};
 use std::ptr;
 
-use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, HANDLE, NO_ERROR};
+use windows_sys::Win32::Foundation::{
+    ERROR_INSUFFICIENT_BUFFER, ERROR_PIPE_BUSY as WIN32_ERROR_PIPE_BUSY, HANDLE, NO_ERROR,
+};
 use windows_sys::Win32::NetworkManagement::IpHelper::{
     GetExtendedTcpTable, MIB_TCP6ROW_OWNER_MODULE, MIB_TCP6TABLE_OWNER_MODULE,
     MIB_TCPROW_OWNER_MODULE, MIB_TCPTABLE_OWNER_MODULE, TCP_TABLE_OWNER_MODULE_ALL,
 };
 use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_INET6};
+use windows_sys::Win32::Security::SecurityIdentification;
 use windows_sys::Win32::Security::{RevertToSelf, TOKEN_QUERY};
+use windows_sys::Win32::Storage::FileSystem::SECURITY_IDENTIFICATION as WIN32_SECURITY_IDENTIFICATION;
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
@@ -35,7 +39,18 @@ use windows_sys::Win32::System::SystemServices::SECURITY_MANDATORY_MEDIUM_RID;
 use windows_sys::Win32::System::Threading::{GetCurrentThread, OpenThreadToken};
 
 use super::{LOOPBACK, LoopbackConnection, MAPPED_LOOPBACK, MAX_SUBTREE};
-use crate::fs::acl::{OwnedSid, token_integrity_rid};
+use crate::fs::acl::{OwnedSid, token_impersonation_level, token_integrity_rid};
+
+/// Win32 `SECURITY_IDENTIFICATION` QoS flag for Named Pipe clients, preventing
+/// servers from impersonating the client's token against local or remote objects.
+pub const SECURITY_IDENTIFICATION: u32 = WIN32_SECURITY_IDENTIFICATION;
+
+/// Win32 `ERROR_PIPE_BUSY` (231) raw OS error code returned when all Named Pipe
+/// server instances are momentarily busy.
+pub const ERROR_PIPE_BUSY: i32 = WIN32_ERROR_PIPE_BUSY as i32;
+
+/// Win32 `SecurityIdentification` (`SECURITY_IMPERSONATION_LEVEL == 1`).
+pub const SECURITY_IMPERSONATION_LEVEL_IDENTIFICATION: u32 = SecurityIdentification as u32;
 use crate::process::{
     Absent, creation_time, handle_or_invalid, handle_or_null, open_process_limited,
     system_processes,
@@ -148,6 +163,24 @@ pub fn pipe_client_identity(pipe: BorrowedHandle<'_>) -> io::Result<PipeClientId
 /// enforcing Medium+ integrity level.
 pub fn pipe_client_sid_bytes(pipe: BorrowedHandle<'_>) -> io::Result<Vec<u8>> {
     Ok(pipe_client_identity(pipe)?.sid)
+}
+
+/// Reads the connected Named Pipe client's `SECURITY_IMPERSONATION_LEVEL`
+/// (e.g. `SecurityIdentification == 1`) via leak-proof synchronous impersonation.
+pub fn pipe_client_impersonation_level(pipe: BorrowedHandle<'_>) -> io::Result<u32> {
+    with_pipe_client_impersonated(pipe, || {
+        // SAFETY: `GetCurrentThread` returns the current thread pseudo-handle.
+        let thread = unsafe { GetCurrentThread() };
+        let mut raw_token: HANDLE = ptr::null_mut();
+        // SAFETY: `OpenAsSelf = 1` checks access against our process token;
+        // `raw_token` is a valid out-parameter.
+        if unsafe { OpenThreadToken(thread, TOKEN_QUERY, 1, &raw mut raw_token) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: `raw_token` was returned by a successful `OpenThreadToken`.
+        let token = unsafe { handle_or_null(raw_token) }?;
+        token_impersonation_level(token.as_raw_handle())
+    })
 }
 
 /// Returns whether the client connected to `pipe` has Medium+ integrity level

@@ -359,7 +359,7 @@ pub fn info(peer: Peer, evidence: &Evidence, process: Process) -> CallerInfo {
         check,
         pid: peer.pid,
         pid_version: peer.pid_version,
-        uid: Some(peer.uid),
+        uid: peer.uid,
         program,
         signature,
         tty: process.tty,
@@ -390,7 +390,7 @@ fn unverified(peer: Option<Peer>, label: &str) -> CallerInfo {
     if let Some(peer) = peer {
         info.pid = peer.pid;
         info.pid_version = peer.pid_version;
-        info.uid = Some(peer.uid);
+        info.uid = peer.uid;
     }
     info
 }

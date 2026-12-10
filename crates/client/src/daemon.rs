@@ -1,17 +1,18 @@
-//! Async client for the local Deadbolt daemon over its control socket.
+//! Async client for the local Deadbolt daemon over its control socket (Unix
+//! domain socket on Unix, Named Pipe on Windows).
 
 use std::cmp::Ordering;
 use std::fs;
-use std::os::fd::{AsFd, OwnedFd};
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command as Process, Stdio};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::UnixStream;
-use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use zeroize::Zeroizing;
 
 use deadbolt_proto::daemon::{
@@ -21,16 +22,22 @@ use deadbolt_proto::daemon::{
 
 use crate::{Paths, append, log, peer, telemetry};
 
+mod transport;
+#[cfg(windows)]
+use transport::windows_daemon_cwd;
+use transport::{ReadHalf, Stream, WriteHalf, clone_peer_handle, connect, split_stream};
+
 const STATUS_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Checks who holds the other end of a connection (a duplicate of its
-/// socket), before the client talks to it. `Err` says why not.
-pub type DaemonCheck = Box<dyn Fn(OwnedFd) -> Result<(), String> + Send + Sync>;
+/// socket/pipe handle), before the client talks to it. `Err` says why not.
+pub type DaemonCheck = Box<dyn Fn(peer::PeerHandle) -> Result<(), String> + Send + Sync>;
 
 static DAEMON_CHECK: OnceLock<DaemonCheck> = OnceLock::new();
 /// The daemon process that last passed the [`DaemonCheck`], as the kernel
-/// names it (on macOS its audit token, pid version included), so each
-/// connection to it doesn't run the check again.
+/// names it (audit token on macOS, start ticks on Linux, `TokenUser` SID +
+/// 64-bit FILETIME creation timestamp on Windows), so each connection to it
+/// doesn't run the check again and recycled PIDs never collide.
 static CHECKED: Mutex<Option<peer::Peer>> = Mutex::new(None);
 
 /// Sets how this client checks the daemon, on every connection. Without
@@ -55,7 +62,7 @@ pub fn carry_profile(profile: Secret) {
 }
 
 /// The profile `command` carries: none on `status` or `stop`, which go to
-/// whatever daemon holds the socket, checked or not, and need none.
+/// whatever same-user daemon holds the socket, code-checked or not, and need none.
 fn profile_for(command: &Command) -> Option<Secret> {
     if matches!(command, Command::Status | Command::Stop) {
         return None;
@@ -77,18 +84,28 @@ fn request(command: Command) -> Request {
     }
 }
 
-/// Checks `stream`'s peer before anything goes to it: that it runs as this
-/// user, then the [`DaemonCheck`], unless that very process passed it
-/// already. Without a check, `required` (a passphrase would follow) fails.
-async fn check_daemon(stream: &UnixStream, required: bool) -> Result<(), String> {
-    let daemon =
-        peer::Peer::of(stream).map_err(|e| format!("reading the daemon's credentials: {e}"))?;
-    if daemon.uid != rustix::process::getuid().as_raw() {
+/// Enforces that `stream`'s server runs as the current OS user (exact UID on
+/// Unix, exact `TokenUser` SID on Windows) BEFORE a single byte is sent or
+/// read — even on `Status` and `Stop`, dropping cross-user pipe squatters at once.
+fn verify_same_user(stream: &Stream) -> Result<peer::Peer, String> {
+    let daemon = peer::Peer::of_server(stream)
+        .map_err(|e| format!("reading the daemon's credentials: {e}"))?;
+    if !daemon.is_same_user() {
         return Err(format!(
             "the daemon (pid {}) runs as another user",
             daemon.pid
         ));
     }
+    Ok(daemon)
+}
+
+/// Runs [`DAEMON_CHECK`] on `stream` for an already same-user-verified `daemon`,
+/// unless that exact process (including `pid_version`) passed already.
+async fn check_daemon_peer(
+    stream: &Stream,
+    daemon: peer::Peer,
+    required: bool,
+) -> Result<(), String> {
     if *CHECKED.lock().unwrap_or_else(|e| e.into_inner()) == Some(daemon) {
         return Ok(());
     }
@@ -99,36 +116,38 @@ async fn check_daemon(stream: &UnixStream, required: bool) -> Result<(), String>
             Ok(())
         };
     };
-    let socket = stream
-        .as_fd()
-        .try_clone_to_owned()
-        .map_err(|e| e.to_string())?;
-    tokio::task::spawn_blocking(move || check(socket))
+    let handle = clone_peer_handle(stream)?;
+    tokio::task::spawn_blocking(move || check(handle))
         .await
         .map_err(|e| e.to_string())??;
     *CHECKED.lock().unwrap_or_else(|e| e.into_inner()) = Some(daemon);
     Ok(())
 }
 
-/// [`check_daemon`] for `command`, as the error to report. `stop` goes to
-/// whatever holds the socket: it sends nothing and asks nothing back, and it
-/// is how a daemon that fails the check is stopped.
-async fn check_for(stream: &UnixStream, command: &Command) -> Result<(), Error> {
-    if matches!(command, Command::Stop) {
-        return Ok(());
-    }
+/// Verifies `stream`'s peer for `command`. Same-user enforcement ALWAYS runs
+/// (even on `Stop`, dropping cross-user squatters before any I/O); `Stop`
+/// skips only the optional [`DaemonCheck`] so a same-user daemon of another
+/// build can still be stopped.
+async fn check_for(stream: &Stream, command: &Command) -> Result<(), Error> {
     let secret = command.carries_client_secret();
-    // A browser profile's secret goes only to a checked daemon too, but
-    // this is the browser host talking to a daemon it can't use: said as
-    // such, so it announces it and the extension names it.
-    let required = secret || profile_for(command).is_some();
-    check_daemon(stream, required).await.map_err(|why| {
+    let to_err = |why| {
         if secret {
             Error::UncheckedDaemon(why)
         } else {
             Error::UnverifiedDaemon(why)
         }
-    })
+    };
+    let daemon = verify_same_user(stream).map_err(to_err)?;
+    if matches!(command, Command::Stop) {
+        return Ok(());
+    }
+    // A browser profile's secret goes only to a checked daemon too, but
+    // this is the browser host talking to a daemon it can't use: said as
+    // such, so it announces it and the extension names it.
+    let required = secret || profile_for(command).is_some();
+    check_daemon_peer(stream, daemon, required)
+        .await
+        .map_err(to_err)
 }
 
 /// An error reported by the daemon.
@@ -237,14 +256,6 @@ pub struct Launch {
     pub program: PathBuf,
 }
 
-/// Connects to the daemon's socket, naming the socket and the log a person
-/// can read when nothing is there to answer.
-async fn connect(paths: &Paths) -> Result<UnixStream, Error> {
-    UnixStream::connect(&paths.socket)
-        .await
-        .map_err(|error| Error::Connect(paths.socket.clone(), paths.log.clone(), error))
-}
-
 /// Sends one request. `on_event` handles interactive events and returns the
 /// answer to send back, if the event asks for one.
 pub async fn call<E>(
@@ -296,7 +307,7 @@ where
 {
     let stream = connect(paths).await?;
     check_for(&stream, &command).await?;
-    let (read, mut write) = stream.into_split();
+    let (read, mut write) = split_stream(stream);
     let mut lines = LineReader::new(BufReader::new(read));
     let body = encode_line(&request(command))?;
     write.write_all(&body).await?;
@@ -337,7 +348,7 @@ where
     }
 }
 
-async fn read_message(lines: &mut LineReader<BufReader<OwnedReadHalf>>) -> Result<Message, Error> {
+async fn read_message(lines: &mut LineReader<BufReader<ReadHalf>>) -> Result<Message, Error> {
     let Some(line) = lines.line().await? else {
         return Err(Error::Closed);
     };
@@ -440,9 +451,9 @@ pub async fn simple(paths: &Paths, command: Command) -> Result<Reply, Error> {
 
 /// A live `watch` stream. Dropping it hangs up.
 pub struct Watch {
-    lines: LineReader<BufReader<OwnedReadHalf>>,
+    lines: LineReader<BufReader<ReadHalf>>,
     /// Held open: the daemon ends the stream when the client stops writing.
-    _write: OwnedWriteHalf,
+    _write: WriteHalf,
 }
 
 impl Watch {
@@ -478,7 +489,7 @@ pub async fn watch_browser(paths: &Paths) -> Result<Watch, Error> {
 async fn watch_with(paths: &Paths, command: Command) -> Result<Watch, Error> {
     let stream = connect(paths).await?;
     check_for(&stream, &command).await?;
-    let (read, mut write) = stream.into_split();
+    let (read, mut write) = split_stream(stream);
     let body = encode_line(&request(command))?;
     write.write_all(&body).await?;
     Ok(Watch {
@@ -537,10 +548,12 @@ async fn probe(paths: &Paths) -> Option<Probe> {
 
 async fn status_line(paths: &Paths) -> Result<(Zeroizing<Vec<u8>>, Result<(), String>), Error> {
     let stream = connect(paths).await?;
-    // A status carries nothing secret either way, and naming a daemon that
-    // fails the check is how a client says which one to stop.
-    let checked = check_daemon(&stream, false).await;
-    let (read, mut write) = stream.into_split();
+    // Drop cross-user pipe/socket squatters BEFORE sending or reading a byte.
+    let daemon = verify_same_user(&stream).map_err(Error::UnverifiedDaemon)?;
+    // A status carries nothing secret either way, and naming a same-user daemon
+    // that fails the check is how a client says which one to stop.
+    let checked = check_daemon_peer(&stream, daemon, false).await;
+    let (read, mut write) = split_stream(stream);
     let body = encode_line(&request(Command::Status))?;
     write.write_all(&body).await?;
     let line = LineReader::new(BufReader::new(read))
@@ -559,7 +572,7 @@ async fn status_line(paths: &Paths) -> Result<(Zeroizing<Vec<u8>>, Result<(), St
 /// nothing from the store either: an empty `home` is not another store.
 fn serves(status: &Status, paths: &Paths) -> bool {
     status.home.is_empty()
-        || Path::new(&status.home) == paths.data
+        || crate::paths::same_store_path(Path::new(&status.home), &paths.data)
         || status.home == paths.data.display().to_string()
 }
 
@@ -646,25 +659,38 @@ pub async fn start(paths: &Paths, launch: &Launch) -> Result<DaemonId, Error> {
     Err(Error::NotStarted(paths.log.clone()))
 }
 
-/// Runs `<launch.program> daemon` in its own process group, logging to
-/// `paths.log`: one file this user can read (`0600`, in a `0700`
-/// directory), rotated at 8 MiB so a daemon that has run for months leaves a
-/// log a person can tail.
-fn daemon_command(launch: &Launch, log: fs::File) -> Result<Process, Error> {
+/// Runs `<launch.program> daemon` detached from the caller's process group /
+/// console, scrubbing `DEADBOLT_PASSPHRASE` and logging to `paths.log`.
+fn daemon_command(paths: &Paths, launch: &Launch, log: fs::File) -> Result<Process, Error> {
     let mut cmd = Process::new(&launch.program);
     cmd.arg("daemon")
         .env_remove("DEADBOLT_PASSPHRASE")
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
-        .stderr(log)
-        .process_group(0);
+        .stderr(log);
+    #[cfg(unix)]
+    {
+        let _ = paths;
+        cmd.process_group(0);
+    }
+    #[cfg(windows)]
+    {
+        // Detached console-free daemon in its own process group. Never combine
+        // `DETACHED_PROCESS | CREATE_NO_WINDOW` (returns `ERROR_INVALID_PARAMETER`).
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
+        if let Some(dir) = windows_daemon_cwd(paths) {
+            cmd.current_dir(dir);
+        }
+    }
     Ok(cmd)
 }
 
 fn spawn(paths: &Paths, launch: &Launch) -> Result<(), Error> {
     let log = log::open_rotating_log(&paths.log, log::MAX_BYTES)
         .map_err(|e| Error::OpenLog(paths.log.clone(), e))?;
-    daemon_command(launch, log)?
+    daemon_command(paths, launch, log)?
         .spawn()
         .map_err(|e| Error::Spawn(launch.program.clone(), e))?;
     Ok(())
@@ -709,9 +735,13 @@ pub async fn stop(paths: &Paths) -> Result<bool, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use deadbolt_proto::daemon::{CallerInfo, DeviceInfo, Secret};
+    use deadbolt_proto::daemon::CallerInfo;
+    #[cfg(unix)]
+    use deadbolt_proto::daemon::{DeviceInfo, Secret};
+    #[cfg(unix)]
     use std::sync::{Arc, Mutex};
-    use tokio::net::UnixListener;
+    #[cfg(unix)]
+    use tokio::net::{UnixListener, UnixStream};
 
     /// Reply lines land in wiped buffers, whole however the reads split them.
     #[test]
@@ -759,6 +789,7 @@ mod tests {
 
     /// A request for the fake daemons below. Not `join`, which carries a
     /// passphrase and so needs a daemon check these tests don't install.
+    #[cfg(unix)]
     fn join() -> Command {
         Command::DeviceAdd {
             vault: None,
@@ -766,6 +797,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     fn joining() -> Message {
         Message::Event {
             event: Event::Joined {
@@ -783,6 +815,7 @@ mod tests {
     }
 
     /// A one-request daemon: reads the request, sends `joining`, then runs `rest`.
+    #[cfg(unix)]
     async fn daemon<F, Fut>(listener: UnixListener, rest: F)
     where
         F: FnOnce(
@@ -850,11 +883,13 @@ mod tests {
     /// A running daemon of `protocol` that answers `status` and `stop`, and
     /// records what it was asked. It goes away on `stop`, like a real one.
     /// Of another protocol, its status has another shape, as a real one's does.
+    #[cfg(unix)]
     fn fake_daemon(paths: &Paths, protocol: u32) -> Arc<Mutex<Vec<&'static str>>> {
         fake_daemon_serving(paths, protocol, &paths.data)
     }
 
     /// [`fake_daemon`] at `paths`' socket, serving the store at `home`.
+    #[cfg(unix)]
     fn fake_daemon_serving(
         paths: &Paths,
         protocol: u32,
@@ -909,6 +944,7 @@ mod tests {
         asked
     }
 
+    #[cfg(unix)]
     fn launch(dir: &std::path::Path) -> Launch {
         Launch {
             program: dir.join("our-deadbolt"),
@@ -932,6 +968,7 @@ mod tests {
         assert!(!lock_free(&paths));
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_daemon_of_the_same_protocol_is_reused_whatever_its_build() {
         run(async {
@@ -950,6 +987,7 @@ mod tests {
     /// for two stores (`HOME` moved, or a daemon from before the socket
     /// followed `XDG_DATA_HOME`), and the second store's client used to
     /// take the first one's daemon, and send it a passphrase.
+    #[cfg(unix)]
     #[test]
     fn a_daemon_serving_another_store_is_refused_and_left_running() {
         run(async {
@@ -978,6 +1016,7 @@ mod tests {
     /// daemon of `protocol`, serving `home`, takes the socket once ours has
     /// been started (its log is there). Ours is a program that starts and
     /// serves nothing.
+    #[cfg(unix)]
     async fn started_beside(
         paths: &Paths,
         protocol: u32,
@@ -999,6 +1038,7 @@ mod tests {
     /// The daemon that answers after a start is checked like one found
     /// running: another client can start one for its own store at this
     /// socket in between, and it used to be taken for ours.
+    #[cfg(unix)]
     #[test]
     fn a_daemon_that_comes_up_for_another_store_is_refused_too() {
         run(async {
@@ -1019,6 +1059,7 @@ mod tests {
     /// A daemon this client can't use that answers after a start is named
     /// at once, as one found running is. It used to be asked again for five
     /// seconds, and then reported as a daemon that did not start.
+    #[cfg(unix)]
     #[test]
     fn a_daemon_that_comes_up_unusable_is_named_at_once() {
         run(async {
@@ -1048,6 +1089,7 @@ mod tests {
     /// A daemon withholds its store's path from a caller inside
     /// `deadbolt run`. That caller still reaches it, to be refused whatever
     /// it asks for by the daemon itself.
+    #[cfg(unix)]
     #[test]
     fn a_daemon_that_withholds_its_store_is_still_the_daemon() {
         run(async {
@@ -1059,6 +1101,7 @@ mod tests {
         });
     }
 
+    #[cfg(unix)]
     #[test]
     fn an_older_daemon_is_stopped_before_ours_starts() {
         run(async {
@@ -1072,6 +1115,7 @@ mod tests {
         });
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_newer_daemon_is_left_running_and_named() {
         run(async {
@@ -1098,6 +1142,7 @@ mod tests {
         });
     }
 
+    #[cfg(unix)]
     #[test]
     fn an_answer_goes_back_and_the_reply_ends_the_call() {
         run(async {
@@ -1122,6 +1167,7 @@ mod tests {
     /// it holds the socket at `DEADBOLT_TEST_IMPOSTOR`, answers every line
     /// with a status of this protocol, and appends what it was sent to
     /// `<socket>.sent`.
+    #[cfg(unix)]
     #[test]
     #[ignore = "run by every_connection_waits_for_the_daemon_check"]
     fn impostor() {
@@ -1169,6 +1215,7 @@ mod tests {
     /// connection the request would travel on, and runs once per daemon
     /// process. Something else holding the socket gets nothing: not a
     /// passphrase, not a request, not a watcher, and its status isn't taken.
+    #[cfg(unix)]
     #[test]
     fn every_connection_waits_for_the_daemon_check() {
         // The sockets each check was for. The other tests' connections are
@@ -1200,7 +1247,7 @@ mod tests {
 
             // The other tests' daemons run in this process, and pass.
             set_daemon_check(Box::new(|socket| {
-                let socket = std::os::unix::net::UnixStream::from(socket);
+                let socket = std::os::unix::net::UnixStream::from(socket.into_fd());
                 if let Some(path) = socket
                     .peer_addr()
                     .ok()
@@ -1299,6 +1346,7 @@ mod tests {
         });
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_daemon_finishing_drops_a_pending_answer() {
         run(async {
@@ -1329,16 +1377,209 @@ mod tests {
     #[test]
     fn daemon_command_scrubs_deadbolt_passphrase() {
         let dir = tempfile::tempdir().unwrap();
-        let log_file = fs::File::create(dir.path().join("daemon.log")).unwrap();
+        let paths = paths(dir.path());
+        let log_file = fs::File::create(&paths.log).unwrap();
         let launch = Launch {
             program: PathBuf::from("/usr/local/bin/deadbolt"),
         };
-        let cmd = daemon_command(&launch, log_file).unwrap();
+        let cmd = daemon_command(&paths, &launch, log_file).unwrap();
         let envs: Vec<_> = cmd.get_envs().collect();
         assert!(
             envs.iter()
                 .any(|(k, v)| *k == std::ffi::OsStr::new("DEADBOLT_PASSPHRASE") && v.is_none()),
             "daemon spawner must scrub DEADBOLT_PASSPHRASE: {envs:?}"
         );
+    }
+
+    #[cfg(windows)]
+    mod windows_tests {
+        use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+        use tokio::net::windows::named_pipe::ServerOptions;
+
+        use super::*;
+
+        static PIPE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+        fn win_paths(dir: &Path) -> Paths {
+            let n = PIPE_SEQ.fetch_add(1, AtomicOrdering::Relaxed);
+            Paths {
+                data: dir.join("data"),
+                config: dir.join("config.toml"),
+                socket: PathBuf::from(format!(
+                    r"\\.\pipe\deadbolt-client-test-{}-{n}",
+                    std::process::id()
+                )),
+                lock: dir.join("daemon.lock"),
+                log: dir.join("daemon.log"),
+            }
+        }
+
+        #[test]
+        fn named_pipe_qos_peer_auth_and_protocol_roundtrip() {
+            run(async {
+                let dir = tempfile::tempdir().unwrap();
+                let paths = win_paths(dir.path());
+                let pipe_name = paths.socket.clone();
+                let home = paths.data.clone();
+
+                let server = ServerOptions::new()
+                    .first_pipe_instance(true)
+                    .reject_remote_clients(true)
+                    .create(&pipe_name)
+                    .unwrap();
+
+                let server_task = tokio::spawn(async move {
+                    server.connect().await.unwrap();
+                    let (read, write) = tokio::io::split(server);
+                    let mut lines = BufReader::new(read).lines();
+                    let line = lines.next_line().await.unwrap().unwrap();
+                    let req: Request = serde_json::from_str(&line).unwrap();
+                    assert!(matches!(req.command, Command::Status));
+
+                    // Reunite handle after reading 1+ byte to inspect client QoS & peer identity.
+                    let server = lines.into_inner().into_inner().unsplit(write);
+                    let level = deadbolt_os::net::pipe_client_impersonation_level(
+                        std::os::windows::io::AsHandle::as_handle(&server),
+                    )
+                    .unwrap();
+                    assert_eq!(
+                        level,
+                        deadbolt_os::net::SECURITY_IMPERSONATION_LEVEL_IDENTIFICATION,
+                        "client must connect with SECURITY_IDENTIFICATION QoS"
+                    );
+                    let client_peer = peer::Peer::of_client(&server).unwrap();
+                    assert_eq!(client_peer.pid, std::process::id());
+                    assert_eq!(client_peer.uid, None);
+                    assert!(client_peer.is_same_user());
+                    assert!(client_peer.pid_version.is_some_and(|v| v > 0));
+                    assert!(client_peer.sid_hash.is_some());
+
+                    let (_, mut write) = tokio::io::split(server);
+                    let reply = Message::Ok {
+                        reply: Reply::Status(Box::new(status_of(PROTOCOL_VERSION, &home))),
+                    };
+                    write
+                        .write_all(&encode_line(&reply).unwrap())
+                        .await
+                        .unwrap();
+                    client_peer
+                });
+
+                // Client connects via `connect`, inspects server peer & checks binary, then sends Status.
+                let client = connect(&paths).await.unwrap();
+                let server_peer = peer::Peer::of_server(&client).unwrap();
+                assert_eq!(server_peer.pid, std::process::id());
+                assert_eq!(server_peer.uid, None);
+                assert!(server_peer.is_same_user());
+                assert!(server_peer.pid_version.is_some_and(|v| v > 0));
+                assert!(server_peer.sid_hash.is_some());
+
+                let me_exe = std::env::current_exe().unwrap();
+                assert_eq!(
+                    peer::check(&client, &me_exe).unwrap(),
+                    peer::Accepted::Expected
+                );
+
+                let (read, mut write) = split_stream(client);
+                write
+                    .write_all(&encode_line(&request(Command::Status)).unwrap())
+                    .await
+                    .unwrap();
+                let line = LineReader::new(BufReader::new(read))
+                    .line()
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let msg: Message = serde_json::from_slice(&line).unwrap();
+                assert!(matches!(
+                    msg,
+                    Message::Ok {
+                        reply: Reply::Status(_)
+                    }
+                ));
+
+                let client_peer = server_task.await.unwrap();
+                assert_eq!(client_peer.sid_hash, server_peer.sid_hash);
+                assert_eq!(client_peer.pid_version, server_peer.pid_version);
+            });
+        }
+
+        #[test]
+        fn connect_retries_error_pipe_busy_asynchronously() {
+            run(async {
+                let dir = tempfile::tempdir().unwrap();
+                let paths = win_paths(dir.path());
+                let pipe_name = paths.socket.clone();
+
+                // While client 1 holds the only open server instance, client 2 gets ERROR_PIPE_BUSY (231).
+                let server1 = ServerOptions::new()
+                    .first_pipe_instance(true)
+                    .max_instances(2)
+                    .reject_remote_clients(true)
+                    .create(&pipe_name)
+                    .unwrap();
+                let _client1 = connect(&paths).await.unwrap();
+                server1.connect().await.unwrap();
+
+                // Spawn a second server instance after 40ms; client 2 must retry ERROR_PIPE_BUSY and succeed.
+                let pipe_for_server2 = pipe_name.clone();
+                let server2_task = tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(40)).await;
+                    let server2 = ServerOptions::new()
+                        .max_instances(2)
+                        .reject_remote_clients(true)
+                        .create(&pipe_for_server2)
+                        .unwrap();
+                    server2.connect().await.unwrap();
+                    server2
+                });
+
+                let started = std::time::Instant::now();
+                let _client2 = connect(&paths).await.unwrap();
+                let _server2 = server2_task.await.unwrap();
+                assert!(
+                    started.elapsed() >= Duration::from_millis(30),
+                    "expected async retry wait, took {:?}",
+                    started.elapsed()
+                );
+            });
+        }
+
+        #[test]
+        fn serves_matches_normalized_windows_store_paths() {
+            let dir = tempfile::tempdir().unwrap();
+            let paths = Paths {
+                data: PathBuf::from(r"C:\Users\Alice\Deadbolt\data"),
+                ..win_paths(dir.path())
+            };
+            let mut st = status_of(
+                PROTOCOL_VERSION,
+                Path::new(r"\\?\c:/users/alice/deadbolt/data///"),
+            );
+            assert!(serves(&st, &paths));
+            st.home = r"C:\Users\Alice\Other".into();
+            assert!(!serves(&st, &paths));
+        }
+
+        #[test]
+        fn windows_daemon_command_sets_cwd_and_scrubs_passphrase() {
+            let dir = tempfile::tempdir().unwrap();
+            let paths = win_paths(dir.path());
+            let log_file = fs::File::create(&paths.log).unwrap();
+            let launch = Launch {
+                program: dir.path().join("deadbolt.exe"),
+            };
+            let cmd = daemon_command(&paths, &launch, log_file).unwrap();
+            assert!(
+                cmd.get_current_dir().is_some(),
+                "Windows daemon spawn must set current_dir so it never locks caller CWD"
+            );
+            let envs: Vec<_> = cmd.get_envs().collect();
+            assert!(
+                envs.iter()
+                    .any(|(k, v)| *k == std::ffi::OsStr::new("DEADBOLT_PASSPHRASE") && v.is_none()),
+                "daemon spawner must scrub DEADBOLT_PASSPHRASE"
+            );
+        }
     }
 }

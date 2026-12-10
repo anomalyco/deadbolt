@@ -13,12 +13,13 @@ use std::path::{Path, PathBuf};
 pub const MAX_BYTES: u64 = 8 * 1024 * 1024;
 
 /// Opens `path` for appending, readable and writable by this user only
-/// (`0600`), after rotating it to `<name>.1` when it holds
-/// `max_bytes` or more. The parent directory is made `0700` first.
+/// (`0600` on Unix; protected NTFS DACL + `FILE_ATTRIBUTE_NOT_CONTENT_INDEXED`
+/// on Windows), after rotating it to `<name>.1` when it holds `max_bytes` or
+/// more. The parent directory is hardened first.
 ///
-/// Nothing here follows a symlink: a link where the log, the rotation or the
-/// directory should be is refused, so a log path can't be turned into a
-/// write anywhere this user can reach.
+/// Nothing here follows a symlink or reparse point: a link where the log, the
+/// rotation or the directory should be is refused, so a log path can't be
+/// turned into a write anywhere this user can reach.
 ///
 /// The rotation is one rename, which replaces whatever `<name>.1` held: a
 /// crash leaves the old log, the new one, or neither, never half of one.
@@ -39,7 +40,8 @@ pub fn open_rotating_log(path: &Path, max_bytes: u64) -> io::Result<File> {
     if too_big {
         // A rotation target that isn't a regular file (a directory, a FIFO,
         // a symlink) is left alone rather than replaced.
-        if let Ok(meta) = fs::symlink_metadata(rotated(path))
+        let dst = rotated(path);
+        if let Ok(meta) = fs::symlink_metadata(&dst)
             && !meta.is_file()
         {
             return Err(not_a_file());
@@ -47,13 +49,16 @@ pub fn open_rotating_log(path: &Path, max_bytes: u64) -> io::Result<File> {
         // A rotation that fails (the file went, or the directory refuses
         // the name) leaves the old log to be appended to: a log that can't
         // rotate is still a log.
-        drop(fs::rename(path, rotated(path)));
+        #[cfg(windows)]
+        drop(deadbolt_os::fs::replace_file_atomic(path, &dst));
+        #[cfg(not(windows))]
+        drop(fs::rename(path, &dst));
     }
     open_append(path)
 }
 
 /// Opens `path` for reading, refusing anything but a regular file, so a log
-/// a person reads is never a symlink to somewhere else.
+/// a person reads is never a symlink or reparse point to somewhere else.
 pub fn open_read_log(path: &Path) -> io::Result<File> {
     #[cfg(unix)]
     {
@@ -75,12 +80,23 @@ pub fn open_read_log(path: &Path) -> io::Result<File> {
         }
         Ok(file)
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        if !fs::symlink_metadata(path)?.is_file() {
-            return Err(not_a_file());
-        }
-        fs::File::open(path)
+        deadbolt_os::fs::open_read_no_follow(path).map_err(|error| {
+            if deadbolt_os::fs::is_filesystem_loop(&error) {
+                not_a_file()
+            } else {
+                error
+            }
+        })
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = path;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "open_read_log is not supported on this platform",
+        ))
     }
 }
 
@@ -92,9 +108,9 @@ fn not_a_file() -> io::Error {
     )
 }
 
-/// `path` opened for appending, created `0600` when it isn't there. On Unix
-/// the open, the type check and the ownership check are one handle, so the
-/// path can't be swapped between them.
+/// `path` opened for appending, created private when it isn't there. The open,
+/// type check, ownership check, and permission tightening all run on one open
+/// handle, so the path can't be swapped between them.
 #[cfg(unix)]
 fn open_append(path: &Path) -> io::Result<File> {
     use rustix::fs::{FileType, Mode, OFlags};
@@ -121,9 +137,23 @@ fn open_append(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
 fn open_append(path: &Path) -> io::Result<File> {
-    fs::OpenOptions::new().create(true).append(true).open(path)
+    deadbolt_os::fs::open_private_append_file(path).map_err(|error| {
+        if deadbolt_os::fs::is_filesystem_loop(&error) {
+            not_a_file()
+        } else {
+            error
+        }
+    })
+}
+
+#[cfg(not(any(unix, windows)))]
+fn open_append(_path: &Path) -> io::Result<File> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "open_append is not supported on this platform",
+    ))
 }
 
 /// Appends `text` as one line to `path`, rotating it first
@@ -154,8 +184,31 @@ fn private_dir(dir: &Path) -> io::Result<()> {
             .create(dir)?;
         crate::paths::secure_dir(dir)
     }
-    #[cfg(not(unix))]
-    fs::create_dir_all(dir)
+    #[cfg(windows)]
+    {
+        if let Some(parent) = dir.parent().filter(|p| !p.as_os_str().is_empty())
+            && !parent.exists()
+        {
+            fs::create_dir_all(parent)?;
+        }
+        deadbolt_os::fs::create_private_dir(dir)
+            .and_then(|()| crate::paths::secure_dir(dir))
+            .map_err(|error| {
+                if deadbolt_os::fs::is_filesystem_loop(&error) {
+                    not_a_file()
+                } else {
+                    error
+                }
+            })
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = dir;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "private_dir is not supported on this platform",
+        ))
+    }
 }
 
 #[cfg(test)]
@@ -186,6 +239,12 @@ mod tests {
             assert_eq!(mode(&path), 0o600);
             assert_eq!(mode(path.parent().unwrap()), 0o700);
         }
+        #[cfg(windows)]
+        {
+            assert!(deadbolt_os::fs::has_protected_private_dacl(&path).unwrap());
+            assert!(deadbolt_os::fs::is_not_content_indexed(&path).unwrap());
+            assert!(deadbolt_os::fs::has_protected_private_dacl(path.parent().unwrap()).unwrap());
+        }
 
         // Under the limit: the same file grows.
         let mut log = open_rotating_log(&path, 8).unwrap();
@@ -206,6 +265,12 @@ mod tests {
             assert_eq!(mode(&rotated), 0o600);
             assert_eq!(mode(&path), 0o600);
         }
+        #[cfg(windows)]
+        {
+            assert!(deadbolt_os::fs::has_protected_private_dacl(&rotated).unwrap());
+            assert!(deadbolt_os::fs::has_protected_private_dacl(&path).unwrap());
+            assert!(deadbolt_os::fs::is_not_content_indexed(&path).unwrap());
+        }
 
         // An existing log someone made readable by all is tightened.
         #[cfg(unix)]
@@ -214,6 +279,43 @@ mod tests {
             drop(open_rotating_log(&path, 16).unwrap());
             assert_eq!(mode(&path), 0o600, "an old file is closed up again");
         }
+    }
+
+    /// On Windows, `FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE`
+    /// allows rotating a live log while a writer still holds the old handle open.
+    #[cfg(windows)]
+    #[test]
+    fn windows_log_rotates_while_open_and_open_read_rejects_dir() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("state").join("daemon.log");
+        let rotated_path = rotated(&path);
+
+        // Hold `live` open while triggering rotation via another open_rotating_log call.
+        let mut live = open_rotating_log(&path, 8).unwrap();
+        live.write_all(b"0123456789\n").unwrap();
+        live.flush().unwrap();
+
+        let mut next = open_rotating_log(&path, 8).unwrap();
+        next.write_all(b"after-rotate\n").unwrap();
+        next.flush().unwrap();
+        drop(next);
+        drop(live);
+
+        assert_eq!(fs::read(&rotated_path).unwrap(), b"0123456789\n");
+        assert_eq!(fs::read(&path).unwrap(), b"after-rotate\n");
+        assert!(deadbolt_os::fs::has_protected_private_dacl(&path).unwrap());
+        assert!(deadbolt_os::fs::is_not_content_indexed(&path).unwrap());
+
+        // `open_read_log` reads the regular log and refuses a directory.
+        let mut read_text = String::new();
+        open_read_log(&path)
+            .unwrap()
+            .read_to_string(&mut read_text)
+            .unwrap();
+        assert_eq!(read_text, "after-rotate\n");
+
+        let dir_err = open_read_log(path.parent().unwrap()).unwrap_err();
+        assert_eq!(dir_err.kind(), io::ErrorKind::PermissionDenied);
     }
 
     /// `append` adds one line and leaves what was there.

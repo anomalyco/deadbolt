@@ -16,31 +16,29 @@ default = ["host"]
 # and OTLP telemetry. Disabled by sandboxed extensions (deadbolt-ffi) that
 # only verify the daemon's peer signature and frame JSON lines.
 host = [
-    "dep:blake3",
     "dep:tempfile",
     "dep:thiserror",
     "dep:tokio",
     "dep:zip",
-    "rustix/fs",
     "serde/derive",
 ]
 
 [dependencies]
+blake3 = { workspace = true }
 data-encoding = { workspace = true }
+deadbolt-os = { path = "../os" }
 deadbolt-proto = { path = "../proto" }
-rustix = { workspace = true, features = ["process", "std"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 zeroize = { workspace = true }
 
-blake3 = { workspace = true, optional = true }
 tempfile = { workspace = true, optional = true }
 thiserror = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["net", "io-util", "macros", "rt", "time"], optional = true }
 zip = { version = "9.1", default-features = false, features = ["deflate-flate2-zlib-rs"], optional = true }
 
 [target.'cfg(unix)'.dependencies]
-deadbolt-os = { path = "../os" }
+rustix = { workspace = true, features = ["fs", "process", "std"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation = "0.10"
