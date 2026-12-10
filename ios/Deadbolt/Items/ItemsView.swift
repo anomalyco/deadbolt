@@ -55,7 +55,7 @@ struct ItemsView: View {
 
     private var list: some View {
         List(selection: $selection) {
-            if let listing, !listing.items.isEmpty {
+            if let listing {
                 let favorites = listing.items.filter(\.favorite)
                 let others = listing.items.filter { !$0.favorite }
                 if !favorites.isEmpty {
@@ -68,6 +68,8 @@ struct ItemsView: View {
                         if !favorites.isEmpty { Text(kind.map(ItemSchemas.plural) ?? "Items") }
                     }
                 }
+                // Also with no items left: the list's own row is what opens
+                // it on iPhone (a selection no row backs pushes a blank page).
                 if listing.deleted > 0, !filtering, let vault {
                     Section {
                         NavigationLink(value: ItemRoute.trash(vault: vault.id)) {
@@ -189,9 +191,6 @@ struct ItemsView: View {
                 } actions: {
                     Button("New item") { creating = true }
                         .buttonStyle(.glassProminent)
-                    if listing.deleted > 0, let vault {
-                        Button("Recently Deleted") { selection = .trash(vault: vault.id) }
-                    }
                 }
             }
         }
@@ -240,7 +239,8 @@ struct ItemsView: View {
 
     #if DEBUG
     /// `item:<label>`, `edit-item:<label>`, `new-item`, `generator`,
-    /// `trash[:<label to delete first>]`, `filter:<kind|#tag>`, `vault:<name>`.
+    /// `trash[:<label to delete first>]`, `delete-all[:<label to keep and open>]`
+    /// (every other item to Recently Deleted), `filter:<kind|#tag>`, `vault:<name>`.
     private func demoRoute(_ loaded: ItemListing) async {
         func find(_ label: String?) -> MobileItemSummary? { loaded.items.first { $0.label == label } }
         if Demo.takes("item"), let hit = find(Demo.routeArgument) {
@@ -258,6 +258,10 @@ struct ItemsView: View {
                 await ItemCommands(model: model, openURL: OpenURLAction { _ in .handled }).delete(hit)
             }
             selection = .trash(vault: vault.id)
+        } else if Demo.takes("delete-all") {
+            let commands = ItemCommands(model: model, openURL: OpenURLAction { _ in .handled })
+            for item in loaded.items where item.label != Demo.routeArgument { await commands.delete(item) }
+            if let kept = find(Demo.routeArgument) { selection = .item(id: kept.id, vault: kept.vaultId) }
         } else if Demo.takes("filter"), let value = Demo.routeArgument {
             if value.hasPrefix("#") { tag = String(value.dropFirst()) } else { kind = value }
         }
