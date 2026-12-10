@@ -202,7 +202,8 @@ fn iroh_pair_sync_and_p2p_approvals_work_end_to_end() {
     );
     let ask_id = deadbolt_core::hex(&ask.req_id);
     let signed = ask.clone().sign(a_keys.sign_key()).unwrap();
-    a.send_p2p_approval_request(&b_device, &signed).unwrap();
+    a.send_p2p_approval_request(&b_device, &signed, None)
+        .unwrap();
 
     let pending = wait_until(|| pending_with(&b, t + 2, &ask_id))
         .expect("B receives the live approval request");
@@ -276,7 +277,7 @@ fn iroh_pair_sync_and_p2p_approvals_work_end_to_end() {
     );
     let withdraw_id = deadbolt_core::hex(&withdraw_req.req_id);
     let signed_withdraw_req = withdraw_req.clone().sign(a_keys.sign_key()).unwrap();
-    a.send_p2p_approval_request(&b_device, &signed_withdraw_req)
+    a.send_p2p_approval_request(&b_device, &signed_withdraw_req, None)
         .unwrap();
     wait_until(|| pending_with(&b, t + 8, &withdraw_id)).expect("B receives the second request");
     let withdraw =

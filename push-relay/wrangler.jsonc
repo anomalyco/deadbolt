@@ -1,0 +1,19 @@
+{
+  "name": "deadbolt-push-prototype",
+  "main": "src/worker.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": { "enabled": false },
+  "vars": {
+    "APNS_MODE": "log",
+    "APNS_TOPIC": "REPLACE_WITH_APP_BUNDLE_ID"
+  },
+  // Live mode ("send") also needs APNS_TEAM_ID, APNS_KEY_ID and APNS_PRIVATE_KEY
+  // (.p8 PEM) supplied separately. Never put them in this file.
+  "durable_objects": {
+    "bindings": [{ "name": "ROUTES", "class_name": "PushRoute" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["PushRoute"] }]
+}

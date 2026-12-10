@@ -42,22 +42,27 @@ impl Daemon {
         if fanout.specs.is_empty() || fanout.specs.len() > MAX_SPECS {
             return false;
         }
-        let Ok((planes, signed, kem_sk, origin_epoch)) = self.with(|s| {
-            let member_ids: HashSet<DeviceId> = match vault_hint {
-                Some(vid) => {
-                    let v = s.held_vault(&vid)?;
-                    if !v.is_member(&s.id) {
-                        bail!("not an active member of target vault");
+        let relay = Config::load(&self.paths.config).ok().and_then(|c| {
+            deadbolt_core::PushRegistration::relay_origin(c.push_relay_url.as_deref()?)
+        });
+        let Ok((planes, wakes, signed, kem_sk, origin_epoch)) = self.with(|s| {
+            let mut member_ids = HashSet::new();
+            let mut wakes = BTreeSet::new();
+            for vault in s
+                .vaults
+                .values()
+                .filter(|v| v.is_member(&s.id) && vault_hint.is_none_or(|id| v.id() == id))
+            {
+                for device in vault.members().filter(|d| *d != s.id) {
+                    member_ids.insert(device);
+                    if let Some(origin) = &relay
+                        && let Some(reg) = vault.push_registration(&device)
+                        && reg.relay() == origin
+                    {
+                        wakes.insert(reg);
                     }
-                    v.members().filter(|m| *m != s.id).collect()
                 }
-                None => s
-                    .vaults
-                    .values()
-                    .filter(|v| v.is_member(&s.id))
-                    .flat_map(|v| v.members().filter(|m| *m != s.id))
-                    .collect(),
-            };
+            }
             let peers = member_ids.iter().filter_map(|id| s.addr_of(id)).collect();
             let kem_sk = v2::KemSecret::generate()?;
             let now_ms = s.wall_clock().as_millis() as u64;
@@ -82,6 +87,7 @@ impl Daemon {
             })?;
             Ok::<_, anyhow::Error>((
                 Planes::in_session(s, peers, vault_hint),
+                wakes,
                 signed,
                 kem_sk,
                 s.epoch,
@@ -107,10 +113,23 @@ impl Daemon {
                 () = task_cancel.cancelled() => return,
                 res = start_rx => if res.is_err() { return },
             }
+            // Wakes run alongside signed delivery and are cancelled with the flight.
+            let mut hints = tokio::task::JoinSet::new();
+            for reg in wakes {
+                let expires = task_signed.request.expires_unix;
+                hints.spawn(async move {
+                    if !deadbolt_remote::push::wake(&reg, expires).await {
+                        tracing::debug!("approval wake was not accepted");
+                    }
+                });
+            }
             tokio::select! {
                 biased;
                 () = task_cancel.cancelled() => {}
-                () = planes.publish(&task_signed) => {}
+                () = async {
+                    planes.publish(&task_signed).await;
+                    while hints.join_next().await.is_some() {}
+                } => {}
             }
         });
         let meta = OutFlightMeta {
