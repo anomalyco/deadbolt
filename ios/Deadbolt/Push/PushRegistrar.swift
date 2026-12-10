@@ -4,13 +4,16 @@ import UIKit
 import UserNotifications
 
 /// Approval notifications (prototype, off by default). When on, a relay
-/// holds this iPhone's APNs token under a random routing ID, and each vault
-/// publishes that routing ID so another device that asks for a secret can
-/// wake this one. The push only says a device is asking; it carries nothing
-/// from the request and can't approve anything.
+/// holds this iPhone's APNs token under one random routing ID per vault,
+/// and each vault publishes its own, so another device that asks for a
+/// secret can wake this one. A vault's ID changes when this iPhone removes a
+/// device from it (`rotate`), without touching the other vaults. The push
+/// only says a device is asking; it carries nothing from the request and
+/// can't approve anything.
 ///
-/// Non-secret state (on, relay address, routing ID, last token) lives in
-/// `UserDefaults`; the registration secret in `PushSecretStore`.
+/// Non-secret state (on, relay address, routing IDs, last token) lives in
+/// `UserDefaults`; the registration secret, which owns every route at the
+/// relay, in `PushSecretStore`. Every change runs one at a time.
 @MainActor
 @Observable
 final class PushRegistrar {
@@ -19,7 +22,13 @@ final class PushRegistrar {
     private enum Key {
         static let enabled = "deadbolt.push.enabled"
         static let relay = "deadbolt.push.relay"
-        static let routingId = "deadbolt.push.routingId"
+        /// Vault ID → its routing ID.
+        static let routes = "deadbolt.push.routes"
+        /// Routing IDs taken out of use whose unregister hasn't reached the
+        /// relay yet: retried until it does.
+        static let retired = "deadbolt.push.retired"
+        /// The one routing ID every vault shared before per-vault routes.
+        static let legacyRoutingId = "deadbolt.push.routingId"
         static let token = "deadbolt.push.token"
         #if DEBUG
         /// `-pushTestToken <hex>`: a stand-in APNs token, so the relay can be
@@ -36,6 +45,8 @@ final class PushRegistrar {
     @ObservationIgnored private weak var model: AppModel?
     @ObservationIgnored private var tokenWaiters: [UUID: CheckedContinuation<String, Error>] = [:]
     @ObservationIgnored private let defaults = UserDefaults.standard
+    /// The last change in line: each new one waits for it.
+    @ObservationIgnored private var tail: Task<Void, Never>?
 
     private init() {
         isEnabled = defaults.bool(forKey: Key.enabled)
@@ -48,87 +59,199 @@ final class PushRegistrar {
 
     var isUnlocked: Bool { model?.phase == .unlocked }
 
+    private var routes: [String: String] {
+        get { defaults.dictionary(forKey: Key.routes) as? [String: String] ?? [:] }
+        set { newValue.isEmpty ? defaults.removeObject(forKey: Key.routes) : defaults.set(newValue, forKey: Key.routes) }
+    }
+
+    private var retired: [String] {
+        get { defaults.stringArray(forKey: Key.retired) ?? [] }
+        set { newValue.isEmpty ? defaults.removeObject(forKey: Key.retired) : defaults.set(newValue, forKey: Key.retired) }
+    }
+
+    /// What every change needs while on: the relay, the secret and the token.
+    private struct Registration {
+        let origin: URL
+        let relay: String
+        let secret: String
+        let token: String
+    }
+
+    private var registration: Registration? {
+        guard isEnabled, let relay, let origin = URL(string: relay),
+              let secret = try? PushSecretStore.read(), let token = defaults.string(forKey: Key.token)
+        else { return nil }
+        return Registration(origin: origin, relay: relay, secret: secret, token: token)
+    }
+
+    /// Runs `work` after every change before it, so two never interleave.
+    private func serially(_ work: @escaping @MainActor () async throws -> Void) async throws {
+        let previous = tail
+        let task = Task { @MainActor in
+            await previous?.value
+            try await work()
+        }
+        tail = Task { _ = await task.result }
+        try await task.value
+    }
+
     // MARK: - Turning it on and off
 
-    /// Asks for notification permission and a token, registers a new route
-    /// at the relay, then publishes it in every vault and syncs. Anything
-    /// that fails undoes what came before it.
+    /// Asks for notification permission and a token, registers one new route
+    /// per vault at the relay, then publishes each in its vault and syncs.
+    /// Anything that fails undoes what came before it.
     func enable(relay raw: String, model: AppModel) async throws {
         guard !isBusy else { return }
         guard let origin = PushRelay.origin(raw) else { throw PushFailure.invalidAddress }
         isBusy = true
         defer { isBusy = false }
-        let center = UNUserNotificationCenter.current()
-        guard try await center.requestAuthorization(options: [.alert, .sound]) else {
-            throw PushFailure.notificationsOff
+        try await serially { [self] in
+            let center = UNUserNotificationCenter.current()
+            guard try await center.requestAuthorization(options: [.alert, .sound]) else {
+                throw PushFailure.notificationsOff
+            }
+            let token = try await deviceToken()
+            let secret = try PushRelay.randomHex()
+            try PushSecretStore.save(secret)
+            var added: [String: String] = [:]
+            do {
+                for vault in model.vaults.map(\.id) {
+                    let routingId = try PushRelay.randomHex()
+                    try await PushRelay.register(origin: origin, routingId: routingId, token: token, secret: secret)
+                    added[vault] = routingId
+                }
+                try await publish(added, relay: origin.absoluteString, model: model)
+            } catch {
+                for routingId in added.values {
+                    try? await PushRelay.unregister(origin: origin, routingId: routingId, secret: secret)
+                }
+                try? PushSecretStore.delete()
+                throw error
+            }
+            defaults.set(true, forKey: Key.enabled)
+            defaults.set(origin.absoluteString, forKey: Key.relay)
+            defaults.set(token, forKey: Key.token)
+            routes = added
+            isEnabled = true
+            relay = origin.absoluteString
+            model.scheduleAutofillRefresh(syncRemote: true)
         }
-        let token = try await deviceToken()
-        let routingId = try PushRelay.randomHex()
-        let secret = try PushRelay.randomHex()
-        try PushSecretStore.save(secret)
-        do {
-            try await PushRelay.register(origin: origin, routingId: routingId, token: token, secret: secret)
-        } catch {
-            try? PushSecretStore.delete()
-            throw error
-        }
-        do {
-            try await publish(routingId: routingId, relay: origin.absoluteString, model: model)
-        } catch {
-            try? await PushRelay.unregister(origin: origin, routingId: routingId, secret: secret)
-            try? PushSecretStore.delete()
-            throw error
-        }
-        defaults.set(true, forKey: Key.enabled)
-        defaults.set(origin.absoluteString, forKey: Key.relay)
-        defaults.set(routingId, forKey: Key.routingId)
-        defaults.set(token, forKey: Key.token)
-        isEnabled = true
-        relay = origin.absoluteString
-        model.scheduleAutofillRefresh(syncRemote: true)
     }
 
-    /// Removes the route from the relay first (so a failure leaves it on, to
-    /// try again), then the routing ID from every vault, and syncs. `force`
-    /// skips a relay that can't be reached.
+    /// Removes every route from the relay first (so a failure leaves it on,
+    /// to try again), then the routing IDs from every vault, and syncs.
+    /// `force` skips a relay that can't be reached.
     func disable(model: AppModel, force: Bool = false) async throws {
         guard !isBusy, isEnabled else { return }
         isBusy = true
         defer { isBusy = false }
-        if let origin = relay.flatMap(URL.init(string:)),
-           let routingId = defaults.string(forKey: Key.routingId),
-           let secret = try? PushSecretStore.read() {
+        try await serially { [self] in
+            if let origin = relay.flatMap(URL.init(string:)), let secret = try? PushSecretStore.read() {
+                let all = Array(routes.values) + retired + [defaults.string(forKey: Key.legacyRoutingId)].compactMap { $0 }
+                for routingId in Set(all) {
+                    do {
+                        try await PushRelay.unregister(origin: origin, routingId: routingId, secret: secret)
+                    } catch {
+                        if !force { throw error }
+                    }
+                }
+            }
+            let vaults = model.vaults.map(\.id)
+            _ = try? await model.run { session in
+                for vault in vaults { try? session.clearPushRegistration(vault: vault) }
+            }
+            model.scheduleAutofillRefresh(syncRemote: true)
+            for key in [Key.enabled, Key.relay, Key.routes, Key.retired, Key.legacyRoutingId, Key.token] {
+                defaults.removeObject(forKey: key)
+            }
+            try? PushSecretStore.delete()
+            isEnabled = false
+            relay = nil
+        }
+    }
+
+    // MARK: - Routes per vault
+
+    /// After unlocking or a change to the vault list: every vault gets its
+    /// own route (a new vault, or one whose new route failed before), a vault
+    /// no longer here loses its, and every vault carries its routing ID. Rust
+    /// writes nothing for a vault that already has it.
+    func publish(to model: AppModel) async {
+        _ = try? await serially { [self] in
+            guard let registration, model.phase == .unlocked, model.vaultsLoaded else { return }
+            let vaults = Set(model.vaults.map(\.id))
+            var current = routes
+            for (vault, routingId) in current where !vaults.contains(vault) {
+                current[vault] = nil
+                retired.append(routingId)
+            }
+            for vault in vaults where current[vault] == nil {
+                guard let routingId = try? PushRelay.randomHex() else { continue }
+                do {
+                    try await PushRelay.register(
+                        origin: registration.origin, routingId: routingId, token: registration.token, secret: registration.secret
+                    )
+                    current[vault] = routingId
+                } catch {
+                    // Tried again at the next unlock or vault change.
+                }
+            }
+            routes = current
+            // Every vault has its own now: the shared one from before goes.
+            if let legacy = defaults.string(forKey: Key.legacyRoutingId), vaults.allSatisfy({ current[$0] != nil }) {
+                defaults.removeObject(forKey: Key.legacyRoutingId)
+                retired.append(legacy)
+            }
+            await unregisterRetired(registration)
+            try? await publish(current, relay: registration.relay, model: model)
+        }
+    }
+
+    /// This iPhone removed a device from `vault`. That device may still know
+    /// the vault's routing ID, so the vault gets a new one: the old one is
+    /// unregistered first (and retried until the relay has it), then a new
+    /// one registered and published. The other vaults keep theirs.
+    func rotate(vault: String, model: AppModel) async {
+        _ = try? await serially { [self] in
+            guard let registration else { return }
+            var current = routes
+            if let old = current.removeValue(forKey: vault) {
+                routes = current
+                retired.append(old)
+            }
+            await unregisterRetired(registration)
+            let routingId = try PushRelay.randomHex()
+            // On failure the vault has no route here: the next publish adds one.
+            try await PushRelay.register(
+                origin: registration.origin, routingId: routingId, token: registration.token, secret: registration.secret
+            )
+            current[vault] = routingId
+            routes = current
+            try await publish([vault: routingId], relay: registration.relay, model: model)
+            model.scheduleAutofillRefresh(syncRemote: true, vault: vault)
+        }
+    }
+
+    /// Unregisters every retired routing ID; the ones the relay didn't take stay.
+    private func unregisterRetired(_ registration: Registration) async {
+        var left: [String] = []
+        for routingId in Set(retired) {
             do {
-                try await PushRelay.unregister(origin: origin, routingId: routingId, secret: secret)
+                try await PushRelay.unregister(origin: registration.origin, routingId: routingId, secret: registration.secret)
             } catch {
-                if !force { throw error }
+                left.append(routingId)
             }
         }
-        let vaults = model.vaults.map(\.id)
-        _ = try? await model.run { session in
-            for vault in vaults { try? session.clearPushRegistration(vault: vault) }
-        }
-        model.scheduleAutofillRefresh(syncRemote: true)
-        for key in [Key.enabled, Key.relay, Key.routingId, Key.token] { defaults.removeObject(forKey: key) }
-        try? PushSecretStore.delete()
-        isEnabled = false
-        relay = nil
+        retired = left
     }
 
-    /// After unlocking or adding a vault: every vault carries the routing ID.
-    /// Rust writes nothing for a vault that already has it.
-    func publish(to model: AppModel) async {
-        guard isEnabled, let relay, let routingId = defaults.string(forKey: Key.routingId) else { return }
-        try? await publish(routingId: routingId, relay: relay, model: model)
-    }
-
-    /// Fails only when no vault took it.
-    private func publish(routingId: String, relay: String, model: AppModel) async throws {
-        let vaults = model.vaults.map(\.id)
+    /// Writes each vault's routing ID into it. Fails only when no vault took one.
+    private func publish(_ routes: [String: String], relay: String, model: AppModel) async throws {
+        guard !routes.isEmpty else { return }
         try await model.run { session in
             var published = 0
             var firstError: Error?
-            for vault in vaults {
+            for (vault, routingId) in routes {
                 do {
                     try session.setPushRegistration(vault: vault, routingId: routingId, relayUrl: relay)
                     published += 1
@@ -163,17 +286,18 @@ final class PushRegistrar {
         finishTokenWait(.failure(PushFailure.registration(error.localizedDescription)))
     }
 
-    /// The token changed under a working route: hand the relay the new one.
-    /// A failure is retried at the next launch, which asks for the token again.
+    /// The token changed under working routes: hand the relay the new one
+    /// for each. A failure is retried at the next launch, which asks for the
+    /// token again.
     private func reregister(token: String) async {
-        guard let origin = relay.flatMap(URL.init(string:)),
-              let routingId = defaults.string(forKey: Key.routingId),
-              let secret = try? PushSecretStore.read()
-        else { return }
-        do {
-            try await PushRelay.register(origin: origin, routingId: routingId, token: token, secret: secret)
+        _ = try? await serially { [self] in
+            guard let origin = relay.flatMap(URL.init(string:)), let secret = try? PushSecretStore.read() else { return }
+            let ids = Array(routes.values) + [defaults.string(forKey: Key.legacyRoutingId)].compactMap { $0 }
+            for routingId in ids {
+                try await PushRelay.register(origin: origin, routingId: routingId, token: token, secret: secret)
+            }
             defaults.set(token, forKey: Key.token)
-        } catch {}
+        }
     }
 
     private func deviceToken() async throws -> String {

@@ -64,7 +64,7 @@ struct SettingsView: View {
             if Demo.takes("sync") { demoPage = .sync }
             if Demo.takes("safari-extension") { demoPage = .safari }
             // NotificationsSection takes the route itself, to start drafting.
-            if Demo.route == "notifications" { demoPage = .notifications }
+            if Demo.route == "notifications" || Demo.route == "push-rotate" { demoPage = .notifications }
             if Demo.takes("this-device") { demoPage = .device }
             if Demo.takes("approval-fuzzy"), let vault = model.selectedVault {
                 model.demoSetApprovals([Self.demoFuzzyApproval(vault: vault)])

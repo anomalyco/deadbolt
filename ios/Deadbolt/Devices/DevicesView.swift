@@ -198,6 +198,8 @@ struct DevicesView: View {
                 // Tell the vault's other devices and its remote storage now.
                 model.scheduleAutofillRefresh(syncRemote: true, vault: vaultId)
                 model.show("Removed \(name)")
+                // It may know the vault's notification route: give the vault a new one.
+                await PushRegistrar.shared.rotate(vault: vaultId, model: model)
             } catch {
                 model.report(error)
             }

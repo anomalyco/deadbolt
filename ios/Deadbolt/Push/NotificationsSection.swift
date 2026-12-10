@@ -78,7 +78,7 @@ struct NotificationsSection: View {
         }
         #if DEBUG
         .onAppear {
-            if Demo.takes("notifications") {
+            if Demo.takes("notifications") || Demo.route == "push-rotate" {
                 drafting = true
                 Task { addressFocused = true }
             }
@@ -109,6 +109,12 @@ struct NotificationsSection: View {
                 try await registrar.enable(relay: address, model: model)
                 drafting = false
                 denied = false
+                #if DEBUG
+                // `-demoRoute push-rotate`: as if a device was just removed from the selected vault.
+                if Demo.takes("push-rotate"), let vault = model.selectedVault?.id {
+                    await registrar.rotate(vault: vault, model: model)
+                }
+                #endif
             } catch PushFailure.notificationsOff {
                 denied = true
             } catch {
