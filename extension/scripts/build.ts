@@ -1,4 +1,5 @@
-// Builds the extension into dist/. Adapted from Foyer's build script
+// Builds the extension into dist/ (or a Safari iOS/iPadOS bundle with
+// --safari [outdir]). Adapted from Foyer's build script
 // (github.com/R44VC0RP/foyer, by Ryan Vogel).
 
 import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises"
@@ -12,15 +13,24 @@ const root = join(import.meta.dir, "..")
 // and that code drops out.
 const e2eArg = process.argv.indexOf("--e2e")
 const e2e = e2eArg > 0 ? process.argv[e2eArg + 1] : undefined
-const outdir = e2e ?? join(root, "dist")
-// The extension talks to `deadbolt browser-host` (bg/host.ts).
-const entries = ["background", "content", "passkey-hook", "popup", "menu"].map((name) => join(root, "src", `${name}.ts`))
+const safariArg = process.argv.indexOf("--safari")
+const isSafari = safariArg > 0
+const safariOutArg = isSafari && process.argv[safariArg + 1] && !process.argv[safariArg + 1].startsWith("-")
+  ? process.argv[safariArg + 1]
+  : undefined
+const outdir = isSafari ? (safariOutArg ?? join(root, "dist-safari")) : (e2e ?? join(root, "dist"))
+// The Chromium extension talks to `deadbolt browser-host` (bg/host.ts).
+const chromiumEntries = ["background", "content", "passkey-hook", "popup", "menu"].map((name) =>
+  join(root, "src", `${name}.ts`),
+)
+// The iOS/iPadOS Safari extension talks to DeadboltSafari's native handler via sendNativeMessage.
+const safariEntries = ["background", "content", "popup"].map((name) => join(root, "src", "safari", `${name}.ts`))
 
-async function build() {
+async function buildChromium() {
   await rm(outdir, { recursive: true, force: true })
   await mkdir(outdir, { recursive: true })
   const result = await Bun.build({
-    entrypoints: entries,
+    entrypoints: chromiumEntries,
     outdir,
     target: "browser",
     // Content scripts can't be ES modules, so every entry is a self-contained IIFE.
@@ -43,7 +53,65 @@ async function build() {
   const release = process.env.DEADBOLT_VERSION
   if (release) Object.assign(manifest, releaseVersion(release))
   await writeFile(join(outdir, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n")
-  console.log(`built ${entries.length} entries -> ${e2e ? outdir : "dist/"}${e2e ? " (e2e)" : ""}`)
+  console.log(`built ${chromiumEntries.length} entries -> ${e2e ? outdir : "dist/"}${e2e ? " (e2e)" : ""}`)
+}
+
+async function buildSafari() {
+  await rm(outdir, { recursive: true, force: true })
+  await mkdir(outdir, { recursive: true })
+  const result = await Bun.build({
+    entrypoints: safariEntries,
+    outdir,
+    target: "browser",
+    format: "iife",
+    minify: { whitespace: true, syntax: true, identifiers: false },
+    sourcemap: "none",
+    define: { DEADBOLT_E2E: "false" },
+  })
+  if (!result.success) {
+    for (const log of result.logs) console.error(log)
+    throw new Error("safari build failed")
+  }
+  await Promise.all([
+    cp(join(root, "static", "theme.css"), join(outdir, "theme.css")),
+    cp(join(root, "static", "popup.css"), join(outdir, "popup.css")),
+    cp(join(root, "static", "icons"), join(outdir, "icons"), { recursive: true }),
+    cp(join(root, "static", "fonts"), join(outdir, "fonts"), { recursive: true }),
+    cp(join(root, "src", "safari", "popup.html"), join(outdir, "popup.html")),
+    cp(join(root, "src", "safari", "popup.css"), join(outdir, "safari-popup.css")),
+  ])
+  const base = JSON.parse(await readFile(join(root, "static", "manifest.json"), "utf8"))
+  const manifest: Record<string, unknown> = {
+    manifest_version: 3,
+    name: base.name,
+    short_name: base.short_name,
+    version: base.version,
+    description: "Fill logins from Deadbolt, the local-first password manager.",
+    icons: base.icons,
+    permissions: ["nativeMessaging", "webNavigation", "activeTab"],
+    host_permissions: ["http://*/*", "https://*/*"],
+    background: {
+      service_worker: "background.js",
+    },
+    content_scripts: [
+      {
+        matches: ["http://*/*", "https://*/*"],
+        js: ["content.js"],
+        run_at: "document_start",
+        all_frames: true,
+      },
+    ],
+    action: base.action,
+  }
+  const release = process.env.DEADBOLT_VERSION
+  if (release) Object.assign(manifest, releaseVersion(release))
+  await writeFile(join(outdir, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n")
+  console.log(`built ${safariEntries.length} safari entries -> ${outdir}`)
+}
+
+async function build() {
+  if (isSafari) await buildSafari()
+  else await buildChromium()
 }
 
 // Release builds (docs/releasing.md) stamp the release version. Chrome wants

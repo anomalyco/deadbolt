@@ -1,0 +1,46 @@
+/* Responsive iOS/iPadOS Safari popover adjustments layered over popup.css. */
+
+body {
+  width: 100%;
+  min-width: 280px;
+  max-width: 440px;
+  min-height: 120px;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.safari-account {
+  width: 100%;
+  min-height: 48px;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+.safari-account:active {
+  background: var(--pressed);
+}
+
+.safari-account:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+.safari-tag {
+  flex: none;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: var(--tag);
+  color: var(--tag-text);
+  font-size: 11px;
+  font-weight: var(--weight-medium);
+}
+
+.safari-fill-label {
+  flex: none;
+  font-size: 12px;
+  font-weight: var(--weight-medium);
+  color: var(--band-site);
+}
