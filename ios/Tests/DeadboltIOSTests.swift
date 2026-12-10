@@ -391,6 +391,49 @@ final class DeadboltIOSTests: XCTestCase {
         XCTAssertNil(model.alert)
     }
 
+    // MARK: Verification code links & imports
+
+    func testOtpLinkParsesTotpRewritesAppleSchemeAndRejectsHotp() throws {
+        let parsed = try OtpLink.parse("apple-otpauth://totp/GitHub:ryan%40example.com?secret=JBSWY3DPEHPK3PXP&issuer=GitHub").get()
+        XCTAssertTrue(parsed.uri.hasPrefix("otpauth://totp/"))
+        XCTAssertEqual(parsed.issuer, "GitHub")
+        XCTAssertEqual(parsed.account, "ryan@example.com")
+        XCTAssertEqual(parsed.title, "GitHub")
+
+        XCTAssertEqual(
+            OtpLink.parse("otpauth://hotp/Bank:ryan?secret=JBSWY3DPEHPK3PXP&counter=1"),
+            .failure(.hotp)
+        )
+        XCTAssertEqual(OtpLink.parse("otpauth://totp/GitHub:ryan?secret=NOT!BASE32"), .failure(.malformed))
+        XCTAssertEqual(OtpLink.parse("https://example.com"), .failure(.malformed))
+        let huge = "otpauth://totp/X?secret=" + String(repeating: "A", count: OtpLink.maxLength)
+        XCTAssertEqual(OtpLink.parse(huge), .failure(.malformed))
+
+        let built = OtpLink.uri(secret: Data("12345678901234567890".utf8), issuer: "Acme", account: "a@b.com", algorithm: "SHA256", digits: 8, period: 60)
+        let roundTripped = try OtpLink.parse(built).get()
+        XCTAssertEqual(roundTripped.issuer, "Acme")
+        XCTAssertEqual(roundTripped.account, "a@b.com")
+        XCTAssertTrue(built.contains("algorithm=SHA256"))
+        XCTAssertTrue(built.contains("digits=8"))
+        XCTAssertTrue(built.contains("period=60"))
+    }
+
+    func testFileImportParsesCSVAndBitwardenJSONAndRefusesEncrypted() throws {
+        let csvPlan = try FileImport.plan(Data(ImportSamples.applePasswordsCSV.utf8)).get()
+        XCTAssertEqual(csvPlan.items.count, 4, "blank row is skipped; 4 logins parsed")
+        XCTAssertTrue(csvPlan.items.contains { $0.name == "Figma" && $0.fields.contains { $0.name == "password" && $0.value == "quote\"d,comma" } })
+
+        let bwPlan = try FileImport.plan(ImportSamples.bitwardenJSON()).get()
+        XCTAssertGreaterThanOrEqual(bwPlan.items.count, 6)
+        XCTAssertTrue(bwPlan.items.contains { $0.kind == "passkey" }, "valid P-256 passkey imports")
+        XCTAssertGreaterThanOrEqual(bwPlan.skipped.count, 2, "unsupported Ed25519 passkey and deleted item are skipped")
+
+        let encrypted = Data(#"{"encrypted": true, "items": []}"#.utf8)
+        XCTAssertEqual(FileImport.plan(encrypted).failureOnly, .encrypted)
+        XCTAssertEqual(FileImport.plan(Data("   ".utf8)).failureOnly, .empty)
+        XCTAssertEqual(FileImport.plan(Data(#"{"hello":"world"}"#.utf8)).failureOnly, .unknownJSON)
+    }
+
     // MARK: Helpers
 
     private func identity(
@@ -414,5 +457,12 @@ final class DeadboltIOSTests: XCTestCase {
             fields: fields.map { MobileField(name: $0.0, kind: $0.1, value: $0.2) },
             favorite: false, tags: [], hasTotp: hasTotp, passwordChanged: nil, deletedAt: nil
         )
+    }
+}
+
+private extension Result {
+    var failureOnly: Failure? {
+        if case let .failure(error) = self { return error }
+        return nil
     }
 }
