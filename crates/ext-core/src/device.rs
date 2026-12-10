@@ -90,8 +90,10 @@ pub enum Page {
         #[serde(default)]
         query: String,
     },
+    /// An item of `vault` (the default vault when left out), by its id.
     Item {
-        vault: String,
+        #[serde(default)]
+        vault: Option<String>,
         id: String,
     },
     ItemNew {
@@ -101,7 +103,8 @@ pub enum Page {
         fields: Vec<FieldInput>,
     },
     ItemSet {
-        vault: String,
+        #[serde(default)]
+        vault: Option<String>,
         id: String,
         #[serde(default)]
         name: Option<String>,
@@ -110,7 +113,8 @@ pub enum Page {
         unset: Vec<String>,
     },
     ItemRemove {
-        vault: String,
+        #[serde(default)]
+        vault: Option<String>,
         id: String,
     },
     Schemas,
@@ -497,7 +501,7 @@ impl Device {
             }
             Page::Item { vault, id } => {
                 let item = session.read(|engine| {
-                    items::get(engine, Some(&vault), &[id], true, false, &[], false)
+                    items::get(engine, vault.as_deref(), &[id], true, false, &[], false)
                 })?;
                 Ok(json!({ "item": item }))
             }
@@ -513,12 +517,13 @@ impl Device {
                 fields,
                 unset,
             } => {
-                let item = session
-                    .with(|engine| items::set(engine, Some(&vault), &[id], fields, name, &unset))?;
+                let item = session.with(|engine| {
+                    items::set(engine, vault.as_deref(), &[id], fields, name, &unset)
+                })?;
                 Ok(json!({ "item": item }))
             }
             Page::ItemRemove { vault, id } => {
-                session.with(|engine| items::remove(engine, Some(&vault), &[id]))?;
+                session.with(|engine| items::remove(engine, vault.as_deref(), &[id]))?;
                 Ok(Value::Null)
             }
             Page::Schemas => Ok(schemas()),
