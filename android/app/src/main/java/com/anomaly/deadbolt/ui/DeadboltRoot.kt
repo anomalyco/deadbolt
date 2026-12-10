@@ -63,6 +63,8 @@ fun DeadboltRoot(controller: VaultController, activity: FragmentActivity) {
         }
     }
     LaunchedEffect(state.error) {
+        // Onboarding shows its own, as one line on the step they're about.
+        if (state.phase == Phase.Onboarding) return@LaunchedEffect
         state.error?.let {
             snackbar.showSnackbar(it)
             controller.consumeError()

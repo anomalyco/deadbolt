@@ -211,6 +211,7 @@ fun DeadboltTextField(
     isError: Boolean = false,
     minLines: Int = 1,
     supporting: String? = null,
+    mono: Boolean = false,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
     keyboardActions: androidx.compose.foundation.text.KeyboardActions = androidx.compose.foundation.text.KeyboardActions.Default,
     trailing: @Composable (() -> Unit)? = null,
@@ -250,7 +251,9 @@ fun DeadboltTextField(
             minLines = minLines,
             shape = RoundedCornerShape(12.dp),
             label = { Text(label, fontSize = 13.sp) },
-            placeholder = placeholder?.let { { Text(it, color = TextMuted, fontSize = 14.sp) } },
+            placeholder = placeholder?.let {
+                { Text(it, color = TextMuted, fontSize = 14.sp, fontFamily = if (mono) MonoFamily else null) }
+            },
             keyboardOptions = effectiveKeyboardOptions,
             keyboardActions = keyboardActions,
             visualTransformation = if (isPassword && !revealed) {
@@ -258,7 +261,9 @@ fun DeadboltTextField(
             } else {
                 androidx.compose.ui.text.input.VisualTransformation.None
             },
-            textStyle = LocalTextStyle.current.merge(TextStyle(fontSize = 15.sp)),
+            textStyle = LocalTextStyle.current.merge(
+                TextStyle(fontSize = 15.sp, fontFamily = if (mono) MonoFamily else null),
+            ),
             trailingIcon = effectiveTrailing,
             colors = OutlinedTextFieldDefaults.colors(
                 focusedBorderColor = Accent,
