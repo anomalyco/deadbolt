@@ -1,0 +1,28 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.9.0.schema.json
+
+PackageIdentifier: Anomaly.Deadbolt
+PackageVersion: "@VERSION@"
+Platform:
+  - Windows.Desktop
+MinimumOSVersion: 10.0.19041.0
+InstallerType: zip
+NestedInstallerType: portable
+Scope: user
+ElevationRequirement: elevationProhibited
+UpgradeBehavior: install
+Commands:
+  - deadbolt
+NestedInstallerFiles:
+  - RelativeFilePath: deadbolt.exe
+    PortableCommandAlias: deadbolt
+  - RelativeFilePath: deadbolt-ui.exe
+    PortableCommandAlias: deadbolt-ui
+Installers:
+  - Architecture: x64
+    InstallerUrl: "@WINDOWS_X64_URL@"
+    InstallerSha256: "@WINDOWS_X64_SHA256@"
+  - Architecture: arm64
+    InstallerUrl: "@WINDOWS_ARM64_URL@"
+    InstallerSha256: "@WINDOWS_ARM64_SHA256@"
+ManifestType: installer
+ManifestVersion: 1.9.0
