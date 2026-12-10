@@ -1615,6 +1615,7 @@ name = "deadbolt-os"
 version = "0.0.0"
 dependencies = [
  "core-foundation 0.10.1",
+ "getrandom 0.4.3",
  "libc",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -1624,6 +1625,7 @@ dependencies = [
  "security-framework-sys",
  "sha2",
  "tempfile",
+ "windows-sys 0.61.2",
  "zeroize",
 ]
 

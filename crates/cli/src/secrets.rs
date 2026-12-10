@@ -372,6 +372,7 @@ pub(crate) fn harden(label: &str) {
     // its `execve`, macOS drops `PT_DENY_ATTACH` on the fork.
     let hardening = deadbolt_os::mem::harden_process(deadbolt_os::mem::HardeningOptions {
         deny_debugger: !cfg!(any(debug_assertions, test)),
+        gui: false,
     });
     for (protection, outcome) in hardening.failures() {
         tracing::warn!("{label}: {protection}: {outcome}");

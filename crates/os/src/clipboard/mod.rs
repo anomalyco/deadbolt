@@ -1,10 +1,18 @@
 //! The system clipboard, for a secret the user asked to copy: written marked
 //! as one, and cleared later only if it's still what the clipboard holds.
 //!
-//! macOS: the general pasteboard, in one write with nspasteboard.org's
-//! markers, so clipboard managers and Universal Clipboard's history leave it
-//! out. Other Unixes: `wl-copy`, `xclip` or `xsel`, whichever the session
-//! has. Elsewhere there is none.
+//! - macOS: the general pasteboard, in one write with nspasteboard.org's
+//!   markers, so clipboard managers and Universal Clipboard's history leave it
+//!   out.
+//! - Windows: message-only owner `HWND`, all three concealment formats
+//!   (`ExcludeClipboardContentFromMonitorProcessing`,
+//!   `CanIncludeInClipboardHistory`, `CanUploadToCloudClipboard`) published
+//!   before `CF_UNICODETEXT`, verified by sequence number and SHA-256 digest
+//!   under one clipboard lock on clear.
+//! - Other Unixes: `wl-copy`, `xclip` or `xsel`, whichever the session has.
+
+#[cfg(windows)]
+mod windows;
 
 use std::io;
 
@@ -22,6 +30,9 @@ pub fn copy_concealed(text: &str) -> io::Result<Lease> {
 pub fn clear_if_unchanged(lease: &Lease) -> bool {
     imp::clear(&lease.0)
 }
+
+#[cfg(windows)]
+use windows as imp;
 
 #[cfg(target_os = "macos")]
 mod imp {
@@ -374,7 +385,7 @@ mod imp {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 mod imp {
     use std::io;
 

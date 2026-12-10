@@ -284,6 +284,7 @@ pub async fn serve(paths: Paths, old_name: bool) -> Result<()> {
 fn harden() {
     let report = deadbolt_os::mem::harden_process(deadbolt_os::mem::HardeningOptions {
         deny_debugger: !cfg!(any(debug_assertions, test)),
+        gui: false,
     });
     info!(
         core_dumps = %report.core_dumps,

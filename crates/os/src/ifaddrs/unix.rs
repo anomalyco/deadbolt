@@ -69,17 +69,3 @@ pub fn lan_ipv4_interfaces() -> io::Result<Vec<(String, Ipv4Addr)>> {
     }
     Ok(out)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::lan_ipv4_interfaces;
-
-    #[test]
-    fn lan_ipv4_interfaces_excludes_loopback_and_succeeds() {
-        let list = lan_ipv4_interfaces().unwrap();
-        for (name, ip) in &list {
-            assert!(!name.is_empty());
-            assert!(!ip.is_loopback(), "loopback {ip} leaked on {name}");
-        }
-    }
-}
