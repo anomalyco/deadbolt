@@ -76,7 +76,7 @@ package() {
 }
 
 if ! $skip_rust; then
-  for t in "${targets[@]}"; do rustup target add "$t" >/dev/null 2>&1 || true; done
+  for t in "${targets[@]}"; do rustup target add --toolchain stable "$t"; done
   CARGO_TARGET_DIR="$target_dir/uniffi-bindgen" \
     cargo +stable build --manifest-path "$root/crates/ffi/bindgen/Cargo.toml" --locked -q >&2
   bindgen="$target_dir/uniffi-bindgen/debug/uniffi-bindgen"
