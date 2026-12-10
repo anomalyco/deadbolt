@@ -68,6 +68,7 @@ struct ItemSearchView: View {
                 }
             }
         }
+        .selectionReadable()
         .overlay {
             if !terms.isEmpty, results?.isEmpty == true {
                 ContentUnavailableView.search(text: query.trimmingCharacters(in: .whitespaces))

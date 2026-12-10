@@ -71,6 +71,7 @@ struct ItemsView: View {
                 }
             }
         }
+        .selectionReadable()
         .overlay { emptyState }
         .navigationTitle(vault?.name ?? "Items")
         .navigationSubtitle(filterSummary)

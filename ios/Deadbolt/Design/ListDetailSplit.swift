@@ -25,3 +25,21 @@ struct ListDetailSplit<Route: Hashable, List: View, Detail: View, Placeholder: V
         .navigationSplitViewStyle(.balanced)
     }
 }
+
+extension View {
+    /// For a `ListDetailSplit` list, right on the `List` (before its
+    /// toolbar, which would turn gray too). The selected row is filled with
+    /// the tint under white text, and the app's tint is near-white in dark
+    /// mode: there the fill is a neutral gray instead.
+    func selectionReadable() -> some View {
+        modifier(SelectionReadable())
+    }
+}
+
+private struct SelectionReadable: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
+
+    func body(content: Content) -> some View {
+        content.tint(colorScheme == .dark ? Color(uiColor: .systemGray3) : nil)
+    }
+}
