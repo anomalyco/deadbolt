@@ -14,6 +14,7 @@
 
 mod checkpoint;
 mod duty;
+mod push;
 mod remove;
 mod sync;
 mod view;
@@ -30,6 +31,7 @@ use crate::v2::{
 };
 
 pub use checkpoint::{Checkpointed, PackSite};
+pub use push::PushRegistration;
 pub use sync::Heads;
 pub use view::{Deleted, Item};
 #[cfg(test)]

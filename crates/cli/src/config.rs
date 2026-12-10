@@ -200,6 +200,9 @@ pub struct Config {
     /// iroh relays to use in place of n0's public ones: `https://` URLs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub relays: Vec<String>,
+    /// Optional trusted origin for approval wakes; must match the phone's signed registration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub push_relay_url: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extensions: Vec<ExtensionDir>,
 }

@@ -324,23 +324,26 @@ impl MobileSession {
         s.engine.save_peers().map_err(MobileError::from_anyhow)
     }
 
-    /// Rust-only: send a signed request to a member over `deadbolt/approve/1`.
+    /// Rust-only: send a signed request over `deadbolt/approve/1`. A configured
+    /// relay origin also wakes the recipient if its own registration matches.
     pub fn send_p2p_approval_request(
         &self,
         peer_device_id: &str,
         signed: &deadbolt_core::approve::SignedRequest,
+        push_relay_url: Option<&str>,
     ) -> Result<()> {
         let state = self.state.clone();
         let peer = peer_device_id.to_owned();
         let signed = signed.clone();
         run_async(async move {
-            state.ensure_network().await?;
             let device =
                 DeviceId::from_hex(&peer.trim().to_ascii_lowercase()).ok_or_else(|| {
                     MobileError::InvalidInput {
                         message: "peer_device_id must be 64 hex digits".into(),
                     }
                 })?;
+            approve::wake_recipient(&state, device, &signed, push_relay_url);
+            state.ensure_network().await?;
             approve::send_to_device(
                 &state,
                 device,
