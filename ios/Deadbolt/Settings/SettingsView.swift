@@ -2,14 +2,17 @@ import AuthenticationServices
 import SwiftUI
 import UIKit
 
-/// The Settings tab: the desktop's Settings cards as a native form. Vaults,
-/// locking, AutoFill, password health, sync and this device.
+/// The Settings tab, read like the system's Settings: vaults first, then
+/// what's used most (password health, locking, AutoFill), then the pages
+/// visited rarely (sync details, notifications, import, this device).
+///
+/// Demo routes: `vault-settings`, `remote`, `security`, `sync`,
+/// `safari-extension`, `notifications`, `this-device`.
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
     @State private var health: MobileHealthCounts?
     @State private var deviceName = ""
-    @State private var deviceId = ""
     /// Checked on load and on each return to the foreground, not per render.
     @State private var faceIDAvailable = false
     /// The toggle's position while a Face ID change runs, so it doesn't
@@ -22,7 +25,11 @@ struct SettingsView: View {
     @State private var autofillAsked = false
     #if DEBUG
     @State private var demoVault: DemoVault?
-    @State private var demoSecurity = false
+    @State private var demoPage: DemoPage?
+
+    private enum DemoPage: Hashable {
+        case security, sync, safari, notifications, device
+    }
 
     private struct DemoVault: Hashable {
         let id: String
@@ -33,16 +40,14 @@ struct SettingsView: View {
     var body: some View {
         Form {
             vaultsSection
-            lockingSection
-            NotificationsSection()
-            autofillSection
             securitySection
-            syncSection
+            lockingSection
+            autofillSection
+            moreSection
             deviceSection
         }
         .navigationTitle("Settings")
         .task(id: model.revision) { await load() }
-        .task { await watchNetwork() }
         .onChange(of: scenePhase) { _, phase in
             guard phase == .active else { return }
             faceIDAvailable = Biometrics.available()
@@ -55,13 +60,26 @@ struct SettingsView: View {
             guard let id else { return }
             if Demo.takes("vault-settings") { demoVault = DemoVault(id: id, remote: false) }
             if Demo.takes("remote") { demoVault = DemoVault(id: id, remote: true) }
-            if Demo.takes("security") { demoSecurity = true }
+            if Demo.takes("security") { demoPage = .security }
+            if Demo.takes("sync") { demoPage = .sync }
+            if Demo.takes("safari-extension") { demoPage = .safari }
+            // NotificationsSection takes the route itself, to start drafting.
+            if Demo.route == "notifications" { demoPage = .notifications }
+            if Demo.takes("this-device") { demoPage = .device }
             if Demo.takes("approval-fuzzy"), let vault = model.selectedVault {
                 model.demoSetApprovals([Self.demoFuzzyApproval(vault: vault)])
             }
         }
         .navigationDestination(item: $demoVault) { VaultSettingsView(vaultId: $0.id, editsRemote: $0.remote) }
-        .navigationDestination(isPresented: $demoSecurity) { SecurityView() }
+        .navigationDestination(item: $demoPage) { page in
+            switch page {
+            case .security: SecurityView()
+            case .sync: SyncSettingsView()
+            case .safari: SafariExtensionView()
+            case .notifications: NotificationsSettingsView()
+            case .device: ThisDeviceView()
+            }
+        }
         #endif
     }
 
@@ -91,7 +109,9 @@ struct SettingsView: View {
     private var vaultsSection: some View {
         Section("Vaults") {
             ForEach(model.vaults) { vault in
-                NavigationLink { VaultSettingsView(vaultId: vault.id) } label: { VaultRow(vault: vault) }
+                NavigationLink { VaultSettingsView(vaultId: vault.id) } label: {
+                    VaultRow(vault: vault, kitUnsaved: model.recoveryKitUnsaved(vault.id))
+                }
             }
             NavigationLink("Add a vault") { AddVaultView() }
         }
@@ -136,7 +156,7 @@ struct SettingsView: View {
         Section {
             switch autofill {
             case .some(true):
-                LabeledContent("AutoFill", value: "On")
+                LabeledContent("AutoFill") { Text("On") }
             case .some(false):
                 Button(action: turnOnAutofill) {
                     BusyLabel(autofillAsked ? "Open AutoFill settings" : "Turn on AutoFill", busy: autofillBusy)
@@ -145,6 +165,8 @@ struct SettingsView: View {
             case .none:
                 LabeledContent("AutoFill") { ProgressView() }
             }
+            Button("Set up codes in Deadbolt") { VerificationCodeSettings.open() }
+            NavigationLink("Safari extension") { SafariExtensionView() }
         } footer: {
             Text("Every fill asks for \(Biometrics.label).")
         }
@@ -195,107 +217,28 @@ struct SettingsView: View {
         return parts.isEmpty ? "No risks" : parts.joined(separator: " · ")
     }
 
-    // MARK: - Sync
+    // MARK: - Less used
 
-    private var syncSection: some View {
-        Section("Sync") {
-            Button {
-                Task { await model.syncNow() }
-            } label: {
-                LabeledContent {
-                    if model.isSyncing { ProgressView() }
-                } label: {
-                    Text("Sync now").foregroundStyle(.tint)
-                }
+    private var moreSection: some View {
+        Section {
+            NavigationLink { SyncSettingsView() } label: {
+                LabeledContent("Sync") { SyncSummary() }
             }
-            .disabled(model.isSyncing)
-            if let status = model.syncStatus {
-                LabeledContent("Last sync") {
-                    Text(status.finishedAt, format: .relative(presentation: .named))
-                }
-                LabeledContent("Received · sent", value: "\(status.pulled) · \(status.pushed)")
-                if status.drained > 0 || status.rejected > 0 {
-                    LabeledContent(
-                        "AutoFill saves merged",
-                        value: "\(status.drained)" + (status.rejected > 0 ? " · \(status.rejected) rejected" : "")
-                    )
-                }
-                if let expiry = status.packExpiry {
-                    LabeledContent("AutoFill keys expire") { Text(expiry, format: .dateTime.month().day()) }
-                }
+            NavigationLink { NotificationsSettingsView() } label: {
+                LabeledContent("Notifications") { Text(PushRegistrar.shared.isEnabled ? "On" : "Off") }
             }
-            ForEach(problems, id: \.self) { problem in
-                Label {
-                    Text(problem).font(.subheadline)
-                } icon: {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-                }
-            }
-            LabeledContent {
-                Text(model.network?.running == true ? "On" : "Off")
-            } label: {
-                Text("Direct sync")
-                if let network = model.network, network.running {
-                    Text(Self.peersSummary(network))
-                }
-            }
-            ForEach(model.peerSync, id: \.deviceId) { peer in
-                LabeledContent(
-                    peer.deviceName.map { ApprovalDisplay.clean($0, limit: 80) } ?? String(peer.deviceId.prefix(8)),
-                    value: peer.error == nil ? "Synced" : "Not reachable"
-                )
-            }
-        }
-    }
-
-    private var problems: [String] {
-        var list = (model.syncStatus?.failures ?? []) + (model.syncStatus?.anomalies ?? [])
-        if let error = model.approvalsError { list.append("Couldn't check for requests: \(error)") }
-        return list
-    }
-
-    static func peersSummary(_ network: MobileNetworkStatus) -> String {
-        let known = network.knownPeers
-        guard known > 0 else { return "No other devices yet" }
-        let word = known == 1 ? "device" : "devices"
-        return "\(network.connectedPeers) of \(known) \(word) connected"
-    }
-
-    /// The direct network's status changes on its own (peers come and go):
-    /// re-read it every few seconds while Settings is on screen.
-    private func watchNetwork() async {
-        while !Task.isCancelled {
-            await model.refreshNetworkStatus()
-            try? await Task.sleep(for: .seconds(5))
+            NavigationLink("Import") { ImportView() }
         }
     }
 
     // MARK: - This device
 
     private var deviceSection: some View {
-        Section("This \(UIDevice.current.model)") {
-            LabeledContent("Name", value: deviceName)
-            Button {
-                model.copy(deviceId, label: "Device ID", policy: .publicValue)
-            } label: {
-                LabeledContent("Device ID") {
-                    Text(deviceId)
-                        .font(.code(.subheadline))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
+        Section {
+            NavigationLink { ThisDeviceView() } label: {
+                LabeledContent("This \(ThisDevice.kind)", value: deviceName)
             }
-            .foregroundStyle(.primary)
-            .accessibilityHint("Copies the device ID")
-            LabeledContent("Version", value: Self.version)
         }
-    }
-
-    private static var version: String {
-        let info = Bundle.main.infoDictionary
-        let short = info?["CFBundleShortVersionString"] as? String ?? "–"
-        guard let build = info?["CFBundleVersion"] as? String, build != short else { return short }
-        return "\(short) (\(build))"
     }
 
     // MARK: - Loading
@@ -305,11 +248,10 @@ struct SettingsView: View {
         faceIDError = nil
         autofill = await CredentialStoreSync.isEnabled()
         do {
-            let (name, id, report) = try await model.run { session in
-                (try session.deviceName(), try session.deviceId(), try? session.healthReport(vault: "*"))
+            let (name, report) = try await model.run { session in
+                (try session.deviceName(), try? session.healthReport(vault: "*"))
             }
             deviceName = name
-            deviceId = id
             health = report?.counts
         } catch {
             model.report(error)
@@ -318,9 +260,11 @@ struct SettingsView: View {
 }
 
 /// A vault in Settings: its name, how many devices hold it, and whether it
-/// has remote storage; its error, in red, when it has one.
+/// has remote storage; its error, in red, or a recovery kit lost before it
+/// was stored, when it has one.
 private struct VaultRow: View {
     let vault: MobileVaultInfo
+    let kitUnsaved: Bool
 
     var body: some View {
         LabeledContent {
@@ -329,6 +273,8 @@ private struct VaultRow: View {
             Text(vault.name)
             if let error = vault.error {
                 Text(error).foregroundStyle(.red)
+            } else if kitUnsaved {
+                Text("\(Text(Image(systemName: "exclamationmark.triangle.fill")).foregroundStyle(.orange)) Recovery kit not saved")
             } else {
                 Text(summary)
             }

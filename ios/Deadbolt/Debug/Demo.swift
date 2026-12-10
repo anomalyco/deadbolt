@@ -79,8 +79,9 @@ enum Demo {
         } catch {
             model.report(error)
         }
-        // Vault settings as after a recovery kit was lost unconfirmed.
-        if route == "vault-settings:kit-unsaved", let id = model.selectedVault?.id {
+        // As after a recovery kit was lost unconfirmed: `kit-unsaved` (Settings),
+        // `vault-settings:kit-unsaved` (the vault's own page).
+        if route == "kit-unsaved" || route == "vault-settings:kit-unsaved", let id = model.selectedVault?.id {
             model.preferences.unsavedRecoveryKits.insert(id)
         }
         if mode == "locked" { model.lock(animated: false) }
