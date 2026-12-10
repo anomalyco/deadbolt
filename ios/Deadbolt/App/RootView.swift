@@ -35,15 +35,23 @@ struct RootView: View {
             set: { if $0 == nil, let shown = model.presentedPairing { model.endPairing(shown.id) } }
         )) { link in
             NavigationStack { PairingView(linkId: link.id) }
-                .trackedSheet(yieldsToLinks: false)
+                .trackedSheet(yieldsToLinks: false, opensItself: true)
                 .environment(model)
         }
         // Verification-code links and Credential Exchange imports, after the pairing check.
         .incomingSheets()
-        // Waits for open sheets to close: UIKit can't stack it on them.
+        // Each vault's notification route follows the vault list, down to
+        // none: removing the last vault retires its route too.
+        .task(id: model.phase == .unlocked && model.vaultsLoaded ? model.vaults.map(\.id) : nil) {
+            await PushRegistrar.shared.publish(to: model)
+        }
+        // Waits for open sheets (and one on its way up) to close: UIKit can't stack it on them.
         .alert(
             "Deadbolt",
-            isPresented: Binding(get: { model.alert != nil && model.openSheets == 0 }, set: { if !$0 { model.alert = nil } }),
+            isPresented: Binding(
+                get: { model.alert != nil && model.openSheets == 0 && model.autoSheet == nil },
+                set: { if !$0 { model.alert = nil } }
+            ),
             presenting: model.alert
         ) { _ in
             Button("OK", role: .cancel) {}

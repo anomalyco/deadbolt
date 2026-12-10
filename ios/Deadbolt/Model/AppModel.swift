@@ -21,6 +21,34 @@ struct Toast: Identifiable, Equatable {
     var symbol = "checkmark.circle.fill"
 }
 
+/// A sheet that opens without a tap on what's on screen: one at a time,
+/// under `AppModel.updatePresentations`'s rule.
+enum AutoSheet: Identifiable, Equatable {
+    case pairing(PairingLink)
+    case otpLink(OtpLink)
+    case credentialImport(CredentialImportRequest)
+    case approval(MobilePendingApproval)
+    case main(MainSheet)
+
+    var id: String {
+        switch self {
+        case let .pairing(link): "pairing-\(link.id)"
+        case let .otpLink(link): "otp-\(link.id)"
+        case let .credentialImport(request): "import-\(request.id)"
+        case let .approval(approval): "approval-\(approval.reqId)"
+        case let .main(sheet): "main-\(sheet.rawValue)"
+        }
+    }
+}
+
+/// A sheet MainTabs opens by itself: what a Shortcut, quick action or
+/// control asked for, or the first-run AutoFill offer.
+enum MainSheet: String, Identifiable, Equatable {
+    case generator, scanCode, autofillOffer
+
+    var id: String { rawValue }
+}
+
 struct SyncStatus: Equatable {
     var finishedAt: Date
     var drained: UInt32
@@ -40,14 +68,16 @@ struct SyncStatus: Equatable {
 @Observable
 final class AppModel {
     private(set) var phase: AppPhase = .starting {
-        didSet { updatePairingPresentation() }
+        didSet { updatePresentations() }
     }
     private(set) var vaults: [MobileVaultInfo] = [] {
-        didSet { if vaults.isEmpty != oldValue.isEmpty { updatePairingPresentation() } }
+        didSet { if vaults.isEmpty != oldValue.isEmpty { updatePresentations() } }
     }
     private(set) var vaultsLoaded = false
     var selectedVaultId: String?
-    private(set) var approvals: [MobilePendingApproval] = []
+    private(set) var approvals: [MobilePendingApproval] = [] {
+        didSet { if approvalRequest != nil { updatePresentations() } }
+    }
     private(set) var approvalsError: String?
     private(set) var syncStatus: SyncStatus?
     private(set) var isSyncing = false
@@ -62,39 +92,47 @@ final class AppModel {
     private(set) var revision = 0
     var toast: Toast?
     var alert: String? {
-        didSet { updatePairingPresentation() }
+        didSet { updatePresentations() }
     }
     /// A `dbjoin1:` link waiting to be checked, in memory only (never
     /// UserDefaults or disk): it carries the invite's key. Shown as the
     /// pairing sheet once unlocked; never joined without the user.
     private(set) var pairingLink: PairingLink? {
-        didSet { updatePairingPresentation() }
+        didSet { updatePresentations() }
     }
-    /// The link the root view's pairing sheet shows (see `pairingToPresent`).
-    private(set) var presentedPairing: PairingLink?
     /// Sheets on screen, the root's pairing sheet included: a new sheet or
     /// alert waits until they've fully closed, so neither is dropped.
     private(set) var openSheets = 0 {
-        didSet { updatePairingPresentation() }
+        didSet { updatePresentations() }
     }
+    /// The one sheet on screen (or on its way up) that opened by itself;
+    /// see `updatePresentations`.
+    private(set) var autoSheet: AutoSheet?
+    /// `autoSheet`'s own `trackedSheet` has appeared: it's really up.
+    private var autoSheetShown = false
+    /// A request MainTabs asked to open (new, picked from the banner, or a
+    /// Shortcut's Review), until its sheet is up.
+    private var approvalRequest: String?
+    /// Sheets MainTabs asked for, in order, until each is up.
+    private var mainSheetRequests: [MainSheet] = []
     /// A pairing join is in flight: incoming links are ignored until it ends.
     var isJoining = false
     /// What Shortcuts, a quick action, a control or a notification asked
     /// for, held in memory until unlocked (see `perform(_:)`).
-    private(set) var pendingAction: SystemAction?
+    private(set) var pendingAction: SystemAction? {
+        didSet { if mainSheetRequests.contains(.autofillOffer) { updatePresentations() } }
+    }
     /// An `otpauth:` link waiting to be saved, in memory only (never
     /// UserDefaults or disk): it carries the code's secret. Shown as the Add
     /// verification code sheet once unlocked; never saved without the user.
     private(set) var otpLink: OtpLink? {
-        didSet { updatePairingPresentation() }
+        didSet { updatePresentations() }
     }
-    private(set) var presentedOtpLink: OtpLink?
     /// A Credential Exchange hand-off from another app, held in memory until
     /// unlocked; its token works once, through the system.
     private(set) var credentialImport: CredentialImportRequest? {
-        didSet { updatePairingPresentation() }
+        didSet { updatePresentations() }
     }
-    private(set) var presentedCredentialImport: CredentialImportRequest?
     /// A new vault's recovery kit until the user says it's stored, in memory
     /// only, so a rebuilt screen can show it again; every lock drops it. Its
     /// vault stays flagged in `preferences` until then (see `recoveryKitShown`).
@@ -460,6 +498,10 @@ final class AppModel {
     /// Not `animated` (every automatic lock), the unlocked screen and its
     /// sheets go at once instead of fading or sliding away on screen.
     func lock(animated: Bool = true) {
+        // What a Shortcut asked for never outlives a lock.
+        pendingAction = nil
+        approvalRequest = nil
+        mainSheetRequests = []
         lockEpoch &+= 1
         backgroundedAt = nil
         foregroundCheckPending = false
@@ -554,6 +596,8 @@ final class AppModel {
         stopPolling()
         stopNetwork()
         pendingAction = nil
+        // A Shortcut's sheet is dropped with its action; the AutoFill offer waits.
+        mainSheetRequests.removeAll { $0 != .autofillOffer }
         // A waiting AutoFill refresh would sync over a network iOS is about
         // to suspend: the return (`wasInBackground`) syncs everything instead.
         refreshTask?.cancel()
@@ -664,17 +708,6 @@ final class AppModel {
         return link
     }
 
-    private func updatePairingPresentation() {
-        let next = Self.pairingToPresent(
-            link: pairingLink, shown: presentedPairing, unlocked: phase == .unlocked,
-            alert: alert != nil, openSheets: openSheets
-        )
-        if next != presentedPairing { presentedPairing = next }
-        updateIncomingPresentation()
-    }
-
-    func sheetAppeared() { openSheets += 1 }
-    func sheetDisappeared() { openSheets = max(0, openSheets - 1) }
 
     /// A `dbjoin1:` link from the Camera app. Holds it until the user has
     /// unlocked (or set up this iPhone) and checked its code; never joins.
@@ -746,8 +779,10 @@ final class AppModel {
         }
     }
 
-    /// Saved, cancelled or swiped away: forget that link (only that one).
+    /// Saved, cancelled or swiped away: forget that link (only that one),
+    /// and close its sheet. A newer link waiting behind it opens next.
     func endOtpLink(_ id: UUID) {
+        if presentedOtpLink?.id == id { autoSheet = nil }
         if otpLink?.id == id { otpLink = nil }
     }
 
@@ -759,36 +794,135 @@ final class AppModel {
     }
 
     func endCredentialImport(_ id: UUID) {
+        if presentedCredentialImport?.id == id { autoSheet = nil }
         if credentialImport?.id == id { credentialImport = nil }
     }
 
-    /// A waiting code link opens after the pairing check, and an import
-    /// after both, one sheet at a time. Once open, neither closes for a newer
-    /// link: that one waits until the user is done.
-    private func updateIncomingPresentation() {
-        // Both need a vault to save into: first-run's Add a vault comes first.
-        let unlocked = phase == .unlocked && !vaults.isEmpty, alerting = alert != nil
-        let pairing = pairingLink != nil || presentedPairing != nil
-        let otp = Self.incomingToPresent(
-            otpLink, shown: presentedOtpLink, unlocked: unlocked, alert: alerting, openSheets: openSheets, behind: pairing
-        )
-        if otp != presentedOtpLink { presentedOtpLink = otp }
-        let exchange = Self.incomingToPresent(
-            credentialImport, shown: presentedCredentialImport, unlocked: unlocked, alert: alerting,
-            openSheets: openSheets, behind: pairing || otpLink != nil || presentedOtpLink != nil
-        )
-        if exchange != presentedCredentialImport { presentedCredentialImport = exchange }
+    // MARK: - Sheets that open by themselves
+
+    // Every sheet that opens without a tap on what's on screen goes through
+    // `updatePresentations`, under one rule: it opens only onto a clear
+    // screen (unlocked, no sheet up or on its way up, no alert); otherwise
+    // it waits, and every change to any of those tries again. That covers
+    // the pairing check, code links and imports (RootView, IncomingSheets)
+    // and MainTabs' request sheet, Shortcut sheets and AutoFill offer.
+    // SwiftUI drops a sheet asked for while another presentation (or a tab
+    // switch) is under way, without a word: a sheet whose `trackedSheet`
+    // hasn't appeared a second after it was asked for is let go and asked
+    // for again, so no state ever says "showing" over an empty screen.
+
+    var presentedPairing: PairingLink? {
+        if case let .pairing(link)? = autoSheet { link } else { nil }
     }
 
-    /// `pairingToPresent`'s rule for any waiting link, which also waits
-    /// while something it comes `behind` is waiting or shown.
-    nonisolated static func incomingToPresent<Link: Identifiable & Equatable>(
-        _ link: Link?, shown: Link?, unlocked: Bool, alert: Bool, openSheets: Int, behind: Bool
-    ) -> Link? {
-        guard let link, unlocked else { return nil }
-        if shown?.id == link.id { return link }
-        guard !behind, shown == nil, !alert, openSheets == 0 else { return nil }
-        return link
+    var presentedOtpLink: OtpLink? {
+        if case let .otpLink(link)? = autoSheet { link } else { nil }
+    }
+
+    var presentedCredentialImport: CredentialImportRequest? {
+        if case let .credentialImport(request)? = autoSheet { request } else { nil }
+    }
+
+    var presentedApproval: MobilePendingApproval? {
+        if case let .approval(approval)? = autoSheet { approval } else { nil }
+    }
+
+    var presentedMainSheet: MainSheet? {
+        if case let .main(sheet)? = autoSheet { sheet } else { nil }
+    }
+
+    /// Nothing above the screen: no sheet, none on its way up, no alert.
+    var screenIsClear: Bool { openSheets == 0 && autoSheet == nil && alert == nil }
+
+    /// MainTabs: open this request once the screen is clear (now, if it is).
+    func requestApproval(_ id: String) {
+        guard presentedApproval?.reqId != id else { return }
+        approvalRequest = id
+        updatePresentations()
+    }
+
+    /// MainTabs: open this sheet once the screen is clear (now, if it is).
+    func requestSheet(_ sheet: MainSheet) {
+        if !mainSheetRequests.contains(sheet) { mainSheetRequests.append(sheet) }
+        updatePresentations()
+    }
+
+    /// A self-opening sheet was swiped away or dismissed itself.
+    func endAutoSheet(_ sheet: AutoSheet) {
+        if autoSheet?.id == sheet.id { autoSheet = nil }
+    }
+
+    /// `opensItself`: the sheet is `autoSheet`, now really on screen.
+    func sheetAppeared(opensItself: Bool = false) {
+        if opensItself, let shown = autoSheet, !autoSheetShown {
+            autoSheetShown = true
+            switch shown {
+            case let .approval(approval) where approvalRequest == approval.reqId: approvalRequest = nil
+            case let .main(sheet): mainSheetRequests.removeAll { $0 == sheet }
+            default: break
+            }
+        }
+        openSheets += 1
+    }
+
+    func sheetDisappeared(opensItself: Bool = false) {
+        // Gone, whether or not its binding was told: the slot is free.
+        if opensItself, autoSheetShown {
+            autoSheetShown = false
+            autoSheet = nil
+        }
+        openSheets = max(0, openSheets - 1)
+    }
+
+    /// What's up stays until it ends: a code link or an import never closes
+    /// for a newer one, which waits; only a different pairing link first
+    /// closes the old check, and locking closes everything. The next sheet
+    /// opens in this order: the pairing check, a code link, an import, a
+    /// request from another device, what a Shortcut asked for, then the
+    /// AutoFill offer (after any Shortcut action still to take).
+    private func updatePresentations() {
+        let unlocked = phase == .unlocked
+        // All but the pairing check need a vault, and MainTabs on screen.
+        let tabs = unlocked && !vaults.isEmpty
+        if let id = approvalRequest, !approvals.contains(where: { $0.reqId == id }) { approvalRequest = nil }
+        if preferences.autofillOffered { mainSheetRequests.removeAll { $0 == .autofillOffer } }
+        switch autoSheet {
+        case nil:
+            break
+        case let .pairing(shown)?:
+            let kept = Self.pairingToPresent(
+                link: pairingLink, shown: shown, unlocked: unlocked, alert: alert != nil, openSheets: openSheets
+            )
+            if kept != shown { autoSheet = kept.map(AutoSheet.pairing) }
+        case .some:
+            if !tabs { autoSheet = nil }
+        }
+        guard autoSheet == nil, unlocked, openSheets == 0, alert == nil else { return }
+        let next: AutoSheet? = if let pairingLink {
+            .pairing(pairingLink)
+        } else if !tabs {
+            nil
+        } else if let otpLink {
+            .otpLink(otpLink)
+        } else if let credentialImport {
+            .credentialImport(credentialImport)
+        } else if let id = approvalRequest, let approval = approvals.first(where: { $0.reqId == id }) {
+            .approval(approval)
+        } else if let sheet = mainSheetRequests.first(where: { $0 != .autofillOffer || pendingAction == nil }) {
+            .main(sheet)
+        } else {
+            nil
+        }
+        guard let next else { return }
+        autoSheet = next
+        autoSheetShown = false
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            guard let self, autoSheet?.id == next.id, !autoSheetShown else { return }
+            // Dropped: its request still waits, so it's asked for again.
+            autoSheet = nil
+            updatePresentations()
+        }
     }
 
     // MARK: - Approvals
