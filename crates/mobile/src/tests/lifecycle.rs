@@ -804,3 +804,90 @@ fn touch_used_transient_filled_read_failure_retains_wrap_and_preserves_newer_tim
         assert_eq!(filled.get(&key_b), Some(&(NOW + 40)));
     }
 }
+
+#[test]
+fn repack_replaces_a_legacy_index_that_lists_a_push_record() {
+    use std::path::Path;
+
+    use deadbolt_core::v2::DeviceKeys;
+    use deadbolt_core::{Author, DataOp, Field, FieldType, VaultId};
+    use deadbolt_engine::PackStore;
+    use deadbolt_viewer::{PackViewer, ViewerError, ViewerKeyBundle, item_key, site_key};
+
+    let dir = tempfile::tempdir().unwrap();
+    let session = test_session(dir.path(), "phone");
+    let created = session.create_vault("personal".into()).unwrap();
+    let vid = VaultId::from_hex(&created.vault.id).unwrap();
+    let record = {
+        let mut s = session.lock_inner().unwrap();
+        let (id, made) = s
+            .engine
+            .update(vid, |v, author| {
+                let peer = Author::new(DeviceKeys::from_seed(&[21; 32]), NOW * 1000);
+                let consent = peer.join_consent(&vid, &author.id());
+                let before = v.push_record_ids().clone();
+                v.add(author, peer.id(), peer.keys().kem_public(), consent)?;
+                let id = *v.push_record_ids().difference(&before).next().unwrap();
+                // A credential-shaped record on a device that has never registered:
+                // no field on its Head identifies it as reserved.
+                let login = DataOp::create(
+                    "login",
+                    None,
+                    [
+                        (
+                            "url".into(),
+                            Field::new(FieldType::Url, "https://example.com"),
+                        ),
+                        (
+                            "password".into(),
+                            Field::new(FieldType::Secret, "test-password"),
+                        ),
+                    ],
+                );
+                v.create_items_as(author, vec![(id, login)])?;
+                assert!(v.item(&id).is_none());
+
+                let made = v.checkpoint(author, |pack, site| {
+                    let mut input = deadbolt_viewer::pack_input(pack, site, 1).unwrap();
+                    assert_eq!(input.items.len(), 1);
+                    assert!(!input.items[0].keys.contains(&site_key("example.com")));
+                    // The old pack had a valid state MAC but indexed this as a login.
+                    input.items[0].keys = vec![item_key(id.as_bytes()), site_key("example.com")];
+                    Ok(deadbolt_pack::pack::encode(&input, site.key.as_bytes())
+                        .unwrap()
+                        .bytes)
+                })?;
+                Ok((id, made))
+            })
+            .unwrap();
+        s.store.install_pack(vid, &made.sealed).unwrap();
+        id.to_string()
+    };
+    session.lock();
+    let session =
+        MobileSession::unlock_passphrase(dir.path().display().to_string(), PASS.into()).unwrap();
+    {
+        let s = session.lock_inner().unwrap();
+        assert!(s.engine.vault(&vid).base().is_some());
+    }
+    let fixed = session.repack_for_autofill(None, NOW).unwrap();
+    assert_eq!(fixed.generation, 2);
+    let bundle = ViewerKeyBundle::decode(&fixed.bundle).unwrap();
+    let viewer = PackViewer::open_dir(Path::new(&fixed.vault_dir), &bundle, NOW).unwrap();
+    assert_eq!(
+        viewer.item_count(),
+        1,
+        "checkpoint still contains the record"
+    );
+    assert!(viewer.list().unwrap().is_empty());
+    assert!(viewer.lookup_site("example.com").unwrap().is_empty());
+    assert_eq!(viewer.lookup_item(&record).unwrap(), None);
+    assert_eq!(viewer.fill_secret(&record), Err(ViewerError::NotFound));
+    assert_eq!(
+        session
+            .repack_for_autofill(None, NOW + 1)
+            .unwrap()
+            .generation,
+        2
+    );
+}
