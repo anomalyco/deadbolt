@@ -191,6 +191,28 @@
         }
       }
     },
+    "%lld duplicate passkeys" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld duplicate passkey"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld duplicate passkeys"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "%lld empty items" : {
       "localizations" : {
         "en" : {
@@ -228,6 +250,28 @@
                 "stringUnit" : {
                   "state" : "translated",
                   "value" : "%lld incomplete passkeys"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld invalid or duplicate passkeys" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld invalid or duplicate passkey"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld invalid or duplicate passkeys"
                 }
               }
             }
@@ -1531,6 +1575,9 @@
 
     },
     "Skip duplicates" : {
+
+    },
+    "Skipped: %@." : {
 
     },
     "Start with a letter." : {

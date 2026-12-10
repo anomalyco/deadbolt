@@ -149,15 +149,25 @@ struct ImportReview: View {
                 systemImage: outcome.failed == 0 ? "checkmark.circle" : "exclamationmark.triangle"
             )
         } description: {
-            if outcome.failed > 0 {
-                Text("\(outcome.failed) couldn't be imported: \(outcome.firstError ?? String(localized: "unknown error"))")
-            } else {
-                Text("Into \(vaultName).")
+            VStack(spacing: 6) {
+                if outcome.failed > 0 {
+                    Text("\(outcome.failed) couldn't be imported: \(outcome.firstError ?? String(localized: "unknown error"))")
+                } else if outcome.imported > 0 {
+                    Text("Into \(vaultName).")
+                }
+                if !outcome.skipped.isEmpty {
+                    Text(Self.skippedNotice(outcome.skipped))
+                }
             }
         } actions: {
             Button("Done", action: onDone)
                 .buttonStyle(.glassProminent)
         }
+    }
+
+    private static func skippedNotice(_ skipped: [ImportReason: Int]) -> String {
+        let reasons = skipped.keys.sorted().map { $0.text(skipped[$0] ?? 0) }.joined(separator: ", ")
+        return String(localized: "Skipped: \(reasons).")
     }
 
     // MARK: Work

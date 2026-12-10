@@ -1,14 +1,25 @@
-import CryptoKit
 import Foundation
 
-/// One item an import would create, as `createItem` takes it. Built by
-/// the file and Credential Exchange importers; never written anywhere but
-/// the vault, and dropped once imported.
+/// Raw WebAuthn fields for `MobileSession.importPasskey`: Rust validates
+/// the relying party, identifier lengths, PKCS#8 P-256 key and duplicates.
+struct ImportPasskey: Sendable {
+    var rpId: String
+    var userName: String
+    var userHandle: Data
+    var credentialId: Data
+    var privateKeyPkcs8: Data
+    var displayName: String?
+}
+
+/// One item an import would create, as `createItem` (or `importPasskey`)
+/// takes it. Built by the file and Credential Exchange importers; never
+/// written anywhere but the vault, and dropped once imported.
 struct ImportItem: Identifiable, Sendable {
     let id = UUID()
     var kind: String
     var name: String?
     var fields: [MobileFieldInput] = []
+    var passkey: ImportPasskey?
     var favorite = false
     var tags: [String] = []
 
@@ -19,8 +30,25 @@ struct ImportItem: Identifiable, Sendable {
         self.tags = ImportText.tags(tags)
     }
 
+    static func passkey(
+        name: String?, rpId: String, userName: String?, userHandle: Data,
+        credentialId: Data, privateKeyPkcs8: Data, displayName: String?,
+        favorite: Bool = false, tags: [String] = []
+    ) -> ImportItem {
+        var item = ImportItem(kind: "passkey", name: name, favorite: favorite, tags: tags)
+        item.passkey = ImportPasskey(
+            rpId: rpId.trimmingCharacters(in: .whitespacesAndNewlines),
+            userName: userName ?? "",
+            userHandle: userHandle,
+            credentialId: credentialId,
+            privateKeyPkcs8: privateKeyPkcs8,
+            displayName: displayName
+        )
+        return item
+    }
+
     func value(_ name: String) -> String? { fields.first { $0.name == name }?.value }
-    var isEmpty: Bool { fields.isEmpty }
+    var isEmpty: Bool { fields.isEmpty && passkey == nil }
 
     /// A known field: trimmed (secrets and notes kept as typed), skipped
     /// when empty or already set.
@@ -111,6 +139,8 @@ struct ImportReason: Error, Hashable, Comparable, Sendable {
         case .sshKey: String(localized: "\(count) SSH keys without a private key")
         case .passkeyAlgorithm: String(localized: "\(count) passkeys that aren't ECDSA P-256")
         case .passkeyInvalid: String(localized: "\(count) incomplete passkeys")
+        case .passkeyDuplicate: String(localized: "\(count) duplicate passkeys")
+        case .passkeyRejected: String(localized: "\(count) invalid or duplicate passkeys")
         case .linkedField: String(localized: "\(count) linked fields")
         case .history: String(localized: "\(count) items' password history")
         case .generated: String(localized: "\(count) unsaved generated passwords")
@@ -136,6 +166,8 @@ struct ImportReason: Error, Hashable, Comparable, Sendable {
         one: "passkey that isn't ECDSA P-256", many: "passkeys that aren't ECDSA P-256"
     )
     static let passkeyInvalid = ImportReason(one: "incomplete passkey", many: "incomplete passkeys")
+    static let passkeyDuplicate = ImportReason(one: "duplicate passkey", many: "duplicate passkeys")
+    static let passkeyRejected = ImportReason(one: "invalid or duplicate passkey", many: "invalid or duplicate passkeys")
     static let linkedField = ImportReason(one: "linked field", many: "linked fields")
     static let history = ImportReason(one: "item's password history", many: "items' password history")
     static let generated = ImportReason(one: "unsaved generated password", many: "unsaved generated passwords")
@@ -195,8 +227,8 @@ struct ImportExisting: Sendable {
     func contains(_ item: ImportItem) -> Bool {
         switch item.kind {
         case "passkey":
-            guard let rp = item.value("rp-id"), let credential = item.value("credential-id") else { return false }
-            return passkeys.contains(Self.passkeyKey(rp: rp, credential: credential))
+            guard let passkey = item.passkey else { return false }
+            return passkeys.contains(Self.passkeyKey(rp: passkey.rpId, credential: ImportText.base64URL(passkey.credentialId)))
         case "login":
             let user = (item.value("username") ?? "").lowercased()
             if let host = item.value("url").flatMap(ImportText.host) {
@@ -227,8 +259,14 @@ struct ImportExisting: Sendable {
 /// How an import went.
 struct ImportOutcome: Sendable, Equatable {
     var imported = 0
+    var skipped: [ImportReason: Int] = [:]
     var failed = 0
     var firstError: String?
+
+    mutating func skip(_ reason: ImportReason, _ count: Int = 1) {
+        guard count > 0 else { return }
+        skipped[reason, default: 0] += count
+    }
 }
 
 /// Creates the items, a few at a time so the screen can show progress, and
@@ -246,8 +284,9 @@ enum ImportRunner {
         for start in stride(from: 0, to: items.count, by: batch) {
             let chunk = Array(items[start..<min(start + batch, items.count)])
             do {
-                let result = try await model.run { session in create(chunk, vault: vault, session: session) }
+                let result = try await model.run { session in try create(chunk, vault: vault, session: session) }
                 outcome.imported += result.imported
+                for (reason, count) in result.skipped { outcome.skip(reason, count) }
                 outcome.failed += result.failed
                 outcome.firstError = outcome.firstError ?? result.firstError
             } catch {
@@ -266,14 +305,18 @@ enum ImportRunner {
         return outcome
     }
 
-    nonisolated private static func create(_ items: [ImportItem], vault: String, session: MobileSession) -> ImportOutcome {
+    nonisolated private static func create(_ items: [ImportItem], vault: String, session: MobileSession) throws -> ImportOutcome {
         var outcome = ImportOutcome()
         for item in items {
             do {
                 try create(item, vault: vault, session: session)
                 outcome.imported += 1
+            } catch MobileError.Locked {
+                throw MobileError.Locked
+            } catch let MobileError.InvalidInput(message) where item.passkey != nil {
+                outcome.skip(passkeySkipReason(message))
             } catch {
-                if let relaxed = item.relaxed(), (try? create(relaxed, vault: vault, session: session)) != nil {
+                if item.passkey == nil, let relaxed = item.relaxed(), (try? create(relaxed, vault: vault, session: session)) != nil {
                     outcome.imported += 1
                 } else {
                     outcome.failed += 1
@@ -285,48 +328,32 @@ enum ImportRunner {
     }
 
     nonisolated private static func create(_ item: ImportItem, vault: String, session: MobileSession) throws {
+        if let passkey = item.passkey {
+            _ = try session.importPasskey(
+                vault: vault,
+                rpId: passkey.rpId,
+                userName: passkey.userName,
+                userHandle: passkey.userHandle,
+                credentialId: passkey.credentialId,
+                privateKeyPkcs8: passkey.privateKeyPkcs8,
+                displayName: passkey.displayName,
+                title: item.name
+            )
+            return
+        }
         _ = try session.createItem(
             vault: vault, kind: item.kind, name: item.name, fields: item.fields, favorite: item.favorite, tags: item.tags
         )
     }
-}
 
-/// Passkeys from another app: kept only when Deadbolt can sign with them
-/// (an ECDSA P-256 key in PKCS#8, as AutoFill's signer reads it) and their
-/// ids are the sizes WebAuthn allows.
-enum PasskeyImport {
-    static func item(
-        name: String?, rpId: String, credentialId: Data, userHandle: Data, privateKey: Data,
-        userName: String?, displayName: String?, created: String?, favorite: Bool = false, tags: [String] = []
-    ) -> Result<ImportItem, ImportReason> {
-        guard let rp = relyingParty(rpId), (1...1023).contains(credentialId.count), (1...64).contains(userHandle.count) else {
-            return .failure(.passkeyInvalid)
-        }
-        guard let key = try? P256.Signing.PrivateKey(derRepresentation: privateKey) else {
-            return .failure(.passkeyAlgorithm)
-        }
-        var item = ImportItem(kind: "passkey", name: name, favorite: favorite, tags: tags)
-        item.set("rp-id", rp)
-        item.set("credential-id", ImportText.base64URL(credentialId))
-        item.set("user-handle", ImportText.base64URL(userHandle))
-        // PKCS#8, whatever encoding it came in.
-        item.set("private-key", ImportText.base64URL(key.derRepresentation))
-        item.set("username", userName.map { ApprovalDisplay.clean($0, limit: 256) })
-        item.set("display-name", displayName.map { ApprovalDisplay.clean($0, limit: 256) })
-        item.set("created", created.flatMap(ImportText.day))
-        return .success(item)
-    }
-
-    /// A relying party id: a lowercase domain name, never an IP address.
-    static func relyingParty(_ raw: String) -> String? {
-        let rp = raw.trimmingCharacters(in: .whitespaces).lowercased()
-        let labels = rp.split(separator: ".", omittingEmptySubsequences: false)
-        guard rp.count <= 253, labels.count >= 2, !labels.allSatisfy({ Int($0) != nil }) else { return nil }
-        let valid = labels.allSatisfy { label in
-            (1...63).contains(label.count) && !label.hasPrefix("-") && !label.hasSuffix("-")
-                && label.unicodeScalars.allSatisfy { CharacterSet.lowercaseLetters.contains($0) && $0.isASCII || ("0"..."9").contains($0) || $0 == "-" }
-        }
-        return valid ? rp : nil
+    /// Maps Rust's `importPasskey` validation error onto an import skip reason.
+    nonisolated private static func passkeySkipReason(_ message: String) -> ImportReason {
+        let lower = message.lowercased()
+        let hasDuplicate = lower.contains("duplicate")
+        let hasInvalid = lower.contains("invalid") || lower.contains("key") || lower.contains("algorithm") || lower.contains("p-256")
+        if hasDuplicate && !hasInvalid { return .passkeyDuplicate }
+        if hasInvalid && !hasDuplicate { return .passkeyInvalid }
+        return .passkeyRejected
     }
 }
 

@@ -58,15 +58,12 @@ enum CredentialExchangeImport {
                 if !item.otp(uri) { plan.skip(.badOtp) }
                 login = item
             case let .passkey(passkey):
-                switch PasskeyImport.item(
-                    name: title, rpId: passkey.relyingPartyIdentifier, credentialId: passkey.credentialID,
-                    userHandle: passkey.userHandle, privateKey: passkey.key, userName: passkey.userName,
-                    displayName: passkey.userDisplayName, created: source.created.map(day),
+                others.append(ImportItem.passkey(
+                    name: title, rpId: passkey.relyingPartyIdentifier, userName: passkey.userName,
+                    userHandle: passkey.userHandle, credentialId: passkey.credentialID,
+                    privateKeyPkcs8: passkey.key, displayName: passkey.userDisplayName,
                     favorite: source.favorite, tags: tags
-                ) {
-                case let .success(item): others.append(item)
-                case let .failure(reason): plan.skip(reason)
-                }
+                ))
             case let .note(note):
                 if let text = value(note.content) { notes.append(text) }
             case let .creditCard(card):

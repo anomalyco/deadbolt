@@ -349,11 +349,11 @@ enum BitwardenImport {
               let handle = text(key, "userHandle").flatMap(ImportText.data(base64:)),
               let der = text(key, "keyValue").flatMap(ImportText.data(base64:))
         else { return .failure(.passkeyInvalid) }
-        return PasskeyImport.item(
-            name: name, rpId: rp, credentialId: credential, userHandle: handle, privateKey: der,
-            userName: text(key, "userName"), displayName: text(key, "userDisplayName"),
-            created: text(key, "creationDate"), favorite: favorite, tags: tags
-        )
+        return .success(ImportItem.passkey(
+            name: name, rpId: rp, userName: text(key, "userName"), userHandle: handle,
+            credentialId: credential, privateKeyPkcs8: der, displayName: text(key, "userDisplayName"),
+            favorite: favorite, tags: tags
+        ))
     }
 
     /// Bitwarden writes credential ids as a UUID or `b64.`-prefixed base64url.
