@@ -18,6 +18,10 @@ use crate::item::{
     ViewerHit, ViewerPasskeyAssertion, ViewerPasskeyCreated, ViewerSecret, ViewerTotp,
 };
 use crate::outbox::{OutboxMutation, queue_save};
+use crate::password::{
+    GeneratedPasswordCandidate, PasswordGenerationRequest, generate_password,
+    generate_password_candidates,
+};
 use crate::reader::{NewViewerPasskey, PackViewer};
 
 /// A login the user chose to save from the extension. Swift's copy of the
@@ -228,6 +232,24 @@ impl ViewerSecret {
 pub fn viewer_bundle_usable(bundle: Vec<u8>, now_unix: u64) -> bool {
     let bundle = Zeroizing::new(bundle);
     ViewerKeyBundle::decode(&bundle).is_ok_and(|bundle| !bundle.is_expired(now_unix))
+}
+
+/// Generates a random password of `length` (8..=256), optionally honoring
+/// `url`'s site-specific character rules. Mirrors `mobile_generate_password`
+/// without requiring an unlocked vault or KDF.
+#[uniffi::export]
+pub fn viewer_generate_password(length: u32, symbols: bool, url: Option<String>) -> Result<String> {
+    generate_password(length, symbols, url.as_deref()).map(|pw| pw.to_string())
+}
+
+/// Generates strong / alphanumeric / passphrase password candidates in priority
+/// order honoring the request's password rules (for iOS 26.2
+/// `ASGeneratePasswordsRequest`). Needs no unlocked vault.
+#[uniffi::export]
+pub fn viewer_generate_password_candidates(
+    req: PasswordGenerationRequest,
+) -> Result<Vec<GeneratedPasswordCandidate>> {
+    generate_password_candidates(&req)
 }
 
 #[cfg(test)]

@@ -120,6 +120,44 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         present(SavePasswordView(model: model))
     }
 
+    // MARK: - Generate passwords
+
+    @available(iOS 26.2, *)
+    override func performWithoutUserInteraction(generatePasswordsRequest: ASGeneratePasswordsRequest) {
+        let url: String? = switch generatePasswordsRequest.serviceIdentifier.type {
+        case .domain, .URL:
+            generatePasswordsRequest.serviceIdentifier.identifier
+        case .app:
+            nil
+        @unknown default:
+            nil
+        }
+        let request = PasswordGenerationRequest(
+            url: url,
+            passwordFieldRules: generatePasswordsRequest.passwordFieldPasswordRules,
+            confirmPasswordFieldRules: generatePasswordsRequest.confirmPasswordFieldPasswordRules,
+            passwordRulesFromQuirks: generatePasswordsRequest.passwordRulesFromQuirks
+        )
+        do {
+            let candidates = try viewerGeneratePasswordCandidates(req: request)
+            let results = candidates.map { candidate in
+                let kind: ASGeneratedPassword.Kind = switch candidate.kind {
+                case .strong: .strong
+                case .alphanumeric: .alphanumeric
+                case .passphrase: .passphrase
+                }
+                return ASGeneratedPassword(kind: kind, value: candidate.value)
+            }
+            guard !results.isEmpty else {
+                cancel(.failed)
+                return
+            }
+            extensionContext.completeGeneratePasswordRequest(results: results, completionHandler: nil)
+        } catch {
+            cancel(.failed)
+        }
+    }
+
     // MARK: - Plumbing
 
     private func show(_ request: AutoFillRequest) {
