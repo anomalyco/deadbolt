@@ -10,8 +10,8 @@ mkdir -p "$out"
 bin=$(cargo build --release --quiet -p deadbolt-app --bin deadbolt-ui --message-format=json | sed -n 's/.*"executable":"\([^"]*\/deadbolt-ui\)".*/\1/p' | tail -1)
 app() { "$bin" "$@"; }
 for scene in command-offer install-command command-installed locked locked-error vault vault-search revealed code-copied empty failed \
-  welcome welcome-set-up create create-typing create-ready create-shown create-invalid create-failed \
-  join code join-wrong-code join-cancelled join-failed; do
+  welcome welcome-set-up create create-typing create-ready create-shown create-invalid create-failed recovery \
+  join code code-cli join-wrong-code pairing join-passphrase join-passphrase-wrong join-cancelled join-failed; do
   app --scene "$scene" --snap "$out/$scene.png" "$@"
 done
 # The command raised from ember and ash: the rise, the settled mark, light, and the
@@ -25,7 +25,7 @@ app --scene command-installed --at 2.5 --size 700x450 --snap "$out/command-insta
 app --scene creating --at 0.5 --snap "$out/creating.png" "$@"
 app --scene creating --at 1.34 --snap "$out/created-contact.png" "$@"
 app --scene creating --at 1.9 --snap "$out/created.png" "$@"
-app --scene joining --at 1.3 --snap "$out/joined.png" "$@"
+app --scene joined --at 1.0 --snap "$out/joined.png" "$@"
 # The copy notice mid-countdown: 2.4 s after copying.
 app --scene copied --at 2.4 --snap "$out/copied.png" "$@"
 app --scene copied --at 2.4 --theme light --snap "$out/copied-light.png" "$@"

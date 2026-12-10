@@ -1,5 +1,5 @@
-//! Drawing first run: the welcome, the two forms, inline notices, and the
-//! empty-vault guide; `ceremony` draws progress, the pairing code, and the
+//! Drawing first run: the welcome, the join's code, the passphrase form,
+//! notices as one calm line, and the empty-vault guide; `ceremony` draws progress, the pairing code, and the
 //! moment the vault is ready.
 //!
 //! Motion: steps swap with the app's whole-state replacement, except progress
@@ -8,14 +8,14 @@
 //! fades (Rune's runtime).
 
 use rune::{
-    Color, Cursor, Edge, El, Icon, ScrollSpec, Spring, TextEdit, TextStyle, Transition, Tx, col,
-    el, icon, row, text,
+    Cursor, Edge, El, Icon, ScrollSpec, Spring, TextEdit, TextStyle, Transition, Tx, col, el, icon,
+    row, text,
 };
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextInput};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, SegmentedControl, TextInput};
 
-use super::{Flow, Step, Strength};
+use super::{Flow, Source, Step, Strength};
 use crate::model::App;
-use crate::view::{Paged, banner, reveal_button};
+use crate::view::{INFO, Notice, Paged, Severity, reveal_button};
 
 pub(crate) const PANEL_W: f32 = 400.0;
 /// A nudge's width: `rune_kit::Toast`'s.
@@ -41,12 +41,38 @@ pub static DEVICES: Icon = Icon {
     view: 16.0,
     body: r#"<rect x="1.75" y="3" width="9" height="6.5" rx="1" stroke="currentColor" stroke-width="1.25"/><path d="M4 12.5h4.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/><rect x="11.5" y="5.5" width="3" height="7.5" rx=".75" stroke="currentColor" stroke-width="1.25"/>"#,
 };
+pub static LAPTOP: Icon = Icon {
+    name: "deadbolt-laptop",
+    view: 16.0,
+    body: r#"<rect x="3" y="3.5" width="10" height="7" rx="1" stroke="currentColor" stroke-width="1.25"/><path d="M1.5 12.75h13" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/>"#,
+};
+pub static PHONE: Icon = Icon {
+    name: "deadbolt-phone",
+    view: 16.0,
+    body: r#"<rect x="4.75" y="1.75" width="6.5" height="12.5" rx="1.5" stroke="currentColor" stroke-width="1.25"/><path d="M7.25 12h1.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/>"#,
+};
+pub static TERMINAL: Icon = Icon {
+    name: "deadbolt-terminal",
+    view: 16.0,
+    body: r#"<rect x="1.75" y="2.75" width="12.5" height="10.5" rx="1.5" stroke="currentColor" stroke-width="1.25"/><path d="M4.5 6.25L6.5 8l-2 1.75M8 10h3" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
 pub fn screen(s: &App, k: &Kit, dark: bool) -> Paged {
     let o = &s.onboarding;
     match &o.step {
         Step::Welcome => welcome(s, k),
-        Step::Create => form(s, k, Flow::Create),
-        Step::Join => form(s, k, Flow::Join),
+        Step::Create if o.device_ready => create_ready(s, k),
+        Step::Create => page(
+            "create",
+            Some(bar(k, "Back", &CHEVRON_LEFT, |s| s.onboarding_back())),
+            col()
+                .key("panel")
+                .w(PANEL_W)
+                .items_start()
+                .child(passphrase_form(s, k, Flow::Create)),
+        ),
+        Step::Join => join(s, k),
+        Step::Passphrase => super::ceremony::passphrase(s, k, dark),
         Step::Working(flow) | Step::Done { flow, .. } => {
             super::ceremony::progress(s, k, dark, *flow)
         }
@@ -68,14 +94,6 @@ pub(crate) fn title(k: &Kit, key: &str, s: impl Into<String>) -> El {
         .key(key)
         .font(TextStyle::new(17.0, 500.0).lh(22.0))
         .color(k.c.text_strong)
-}
-
-/// "Step 1 of 2", quiet over a step's title.
-pub(crate) fn step_of(k: &Kit, n: usize, of: usize) -> El {
-    text(format!("Step {n} of {of}"))
-        .key("step")
-        .font(crate::view::tnum(k.ty.text_xsmall))
-        .color(k.c.text_faint)
 }
 
 /// A step: the panel centred in the page, with an optional button in the
@@ -173,19 +191,13 @@ pub(crate) fn offer_card(
 
 fn welcome(s: &App, k: &Kit) -> Paged {
     let o = &s.onboarding;
-    let about = if o.device_ready {
-        "This device is set up but holds no vault yet. Create one, or join yours from another device."
-    } else {
-        "A password manager with no server. Your devices hold the vault and sync with each other directly."
-    };
     let mut panel = col()
         .key("panel")
         .w(PANEL_W)
         .items_start()
-        .child(wordmark(k, 40.0))
-        .child(muted(k, "about", about).mt(12.0));
+        .child(wordmark(k, 40.0));
     if let Some(n) = &o.notice {
-        panel = panel.child(banner(k, n).mt(24.0));
+        panel = panel.child(note(k, n).mt(16.0));
     }
     if let Some(n) = crate::view::recovery_lost(s, k) {
         panel = panel.child(n.mt(24.0));
@@ -196,20 +208,12 @@ fn welcome(s: &App, k: &Kit) -> Paged {
             .w_full()
             .gap(8.0)
             .mt(28.0)
-            .child(choice(
-                k,
-                "create",
-                &PLUS,
-                "Create a vault",
-                "Start fresh on this device.",
-                Flow::Create,
-            ))
+            .child(choice(k, "create", &PLUS, "Create a vault", Flow::Create))
             .child(choice(
                 k,
                 "join",
                 &DEVICES,
                 "Join from another device",
-                "Your vault is already on another device.",
                 Flow::Join,
             )),
     );
@@ -230,7 +234,7 @@ pub fn wordmark(k: &Kit, size: f32) -> El {
         .color(k.c.text_strong)
 }
 
-fn choice(k: &Kit, key: &str, glyph: &'static Icon, label: &str, sub: &str, flow: Flow) -> El {
+fn choice(k: &Kit, key: &str, glyph: &'static Icon, label: &str, flow: Flow) -> El {
     let mut card = row()
         .key(key)
         .role("button")
@@ -257,23 +261,12 @@ fn choice(k: &Kit, key: &str, glyph: &'static Icon, label: &str, sub: &str, flow
                 .child(icon(glyph, 16.0).color(k.c.icon_base)),
         )
         .child(
-            col()
+            text(label.to_owned())
                 .key("words")
                 .grow(1.0)
                 .shrink()
-                .gap(2.0)
-                .child(
-                    text(label.to_owned())
-                        .font(k.ty.ui_medium)
-                        .color(k.c.text_strong),
-                )
-                .child(
-                    text(sub.to_owned())
-                        .font(k.ty.text_small)
-                        .color(k.c.text_muted)
-                        .wrap()
-                        .w_full(),
-                ),
+                .font(k.ty.ui_medium)
+                .color(k.c.text_strong),
         )
         .child(icon(&CHEVRON_RIGHT, 16.0).key("go").color(k.c.icon_muted));
     for s in k.shadow_layers(&k.elevation.raised) {
@@ -285,90 +278,115 @@ fn choice(k: &Kit, key: &str, glyph: &'static Icon, label: &str, sub: &str, flow
 // -------------------------------------------------------------------------------------------
 // The forms
 
-fn form(s: &App, k: &Kit, flow: Flow) -> Paged {
-    let o = &s.onboarding;
-    let device = !o.device_ready;
-    let (key, heading, about, submit) = match (flow, device) {
-        (Flow::Create, true) => (
-            "create",
-            "Create a vault",
-            "Pick a passphrase for this device. There's no reset, so make it one you'll remember. \
-             Next, you'll save a 24-word recovery kit.",
-            "Create vault",
-        ),
-        (Flow::Create, false) => (
-            "create",
-            "Create a vault",
-            "This device is set up. Name the new vault, then save its recovery kit.",
-            "Create vault",
-        ),
-        (Flow::Join, true) => (
-            "join",
-            "Join from another device",
-            "This device gets its own passphrase. There's no reset, so make it one you'll remember. \
-             Then enter the code Add device shows on a device with your vault.",
-            "Join",
-        ),
-        (Flow::Join, false) => (
-            "join",
-            "Join from another device",
-            "Enter the code Add device shows on a device with your vault.",
-            "Join",
-        ),
+/// A step's title and the one line under it.
+pub(crate) fn heading(k: &Kit, words: &str, line: &str) -> El {
+    col()
+        .key("head")
+        .w_full()
+        .gap(6.0)
+        .child(title(k, &format!("title-{words}"), words).transition(Transition::blur_replace()))
+        .child(muted(k, &format!("about-{line}"), line).transition(Transition::blur_replace()))
+}
+
+/// A notice as one calm line under what it's about: no box, and colour only
+/// in the glyph when it's a caution or worse.
+pub(crate) fn note(k: &Kit, n: &Notice) -> El {
+    let glyph = match n.severity {
+        Severity::Neutral => k.c.icon_muted,
+        Severity::Caution => k.c.warning.fg,
+        Severity::Danger => k.c.danger.fg,
     };
-    // Creating is two steps: this form, then the recovery kit (`recovery`).
-    let mut head = col().key("head").w_full().gap(6.0);
-    if flow == Flow::Create {
-        head = head.child(step_of(k, 1, 2));
-    }
-    let mut panel = col().key("panel").w(PANEL_W).gap(16.0).items_start().child(
-        head.child(title(k, "title", heading))
-            .child(muted(k, "about", about)),
-    );
+    let words = if n.body.is_empty() {
+        n.title.clone()
+    } else {
+        format!("{} {}", n.title, n.body)
+    };
+    row()
+        .key(format!("note-{words}"))
+        .role("status")
+        .w_full()
+        .gap(8.0)
+        .items_start()
+        .transition(Transition::opacity())
+        .child(icon(&INFO, 14.0).color(glyph).mt(2.0))
+        .child(
+            text(words)
+                .key("words")
+                .font(k.ty.text_small)
+                .color(k.c.text_base)
+                .wrap()
+                .grow(1.0)
+                .shrink(),
+        )
+}
+
+/// The create step on a device that's set up already: nothing to ask, so
+/// it shows only after a failed create, to try again.
+fn create_ready(s: &App, k: &Kit) -> Paged {
+    let o = &s.onboarding;
+    let mut panel = col()
+        .key("panel")
+        .w(PANEL_W)
+        .gap(16.0)
+        .items_start()
+        .child(title(k, "title", "Create a vault"));
     if let Some(n) = &o.notice {
-        panel = panel.child(banner(k, n));
-    }
-    let mut names = row().key("names").w_full().gap(12.0).items_start();
-    if device {
-        names = names.child(device_field(s, k, flow));
-    }
-    if flow == Flow::Create {
-        names = names.child(vault_field(s, k));
-    }
-    if device || flow == Flow::Create {
-        panel = panel.child(names);
-    }
-    if device {
-        panel = panel
-            .child(passphrase_field(s, k, flow))
-            .child(repeat_field(s, k, flow));
-    }
-    if flow == Flow::Join {
-        panel = panel.child(code_field(s, k));
+        panel = panel.child(note(k, n));
     }
     panel = panel.child(
-        Button::new(submit)
+        Button::new("Create vault")
             .variant(ButtonVariant::Contrast)
             .control_size(ControlSize::Large)
-            .on_press(move |s: &mut App| s.submit_onboarding(flow))
+            .on_press(|s: &mut App| s.submit_create())
             .build(k)
-            .key("submit")
-            .mt(4.0),
+            .key("submit"),
     );
     page(
-        key,
+        "create",
         Some(bar(k, "Back", &CHEVRON_LEFT, |s| s.onboarding_back())),
         panel,
     )
 }
 
-/// A labelled field with an optional hint line under it.
-fn labelled(k: &Kit, key: &str, label: &str, input: El, hint: Option<El>) -> El {
+/// The passphrase this device is protected by, chosen twice: the create
+/// form, and a join's step once its vault has arrived.
+pub(crate) fn passphrase_form(s: &App, k: &Kit, flow: Flow) -> El {
+    let o = &s.onboarding;
+    let submit = match flow {
+        Flow::Create => "Create vault",
+        Flow::Join => "Open vault",
+    };
+    let mut form = col()
+        .key("form")
+        .w_full()
+        .gap(16.0)
+        .items_start()
+        .child(heading(
+            k,
+            "Create a passphrase",
+            "It unlocks Deadbolt on this device. There’s no reset.",
+        ));
+    if let Some(n) = &o.notice {
+        form = form.child(note(k, n));
+    }
+    form.child(passphrase_field(s, k))
+        .child(repeat_field(s, k))
+        .child(
+            Button::new(submit)
+                .variant(ButtonVariant::Contrast)
+                .control_size(ControlSize::Large)
+                .disabled(!o.passphrase_ready())
+                .on_press(|s: &mut App| s.submit_passphrase())
+                .build(k)
+                .key("submit"),
+        )
+}
+
+/// A labelled field with an optional line under it.
+fn labelled(k: &Kit, key: &str, label: &str, input: El, under: Option<El>) -> El {
     let mut field = col()
         .key(key)
         .w_full()
-        .grow(1.0)
-        .shrink()
         .gap(6.0)
         .child(
             text(label.to_owned())
@@ -377,98 +395,216 @@ fn labelled(k: &Kit, key: &str, label: &str, input: El, hint: Option<El>) -> El 
                 .color(k.c.text_muted),
         )
         .child(input);
-    if let Some(hint) = hint {
-        field = field.child(hint);
+    if let Some(under) = under {
+        field = field.child(under);
     }
     field
 }
 
-/// One line under a field. Its key names what it says, so a new message
-/// replaces the old in place.
-fn hint(k: &Kit, key: &str, ink: Color, words: impl Into<String>) -> El {
-    row()
-        .key(key.to_owned())
-        .w_full()
-        .min_h(16.0)
-        .gap(6.0)
-        .center_y()
-        .transition(Transition::opacity())
-        .child(
-            text(words.into())
-                .font(k.ty.text_xsmall)
-                .color(ink)
-                .wrap()
-                .w_full(),
-        )
-}
-
 /// A large onboarding field; the caller says what an edit and ⏎ do.
-fn text_field(edit: &TextEdit, placeholder: &str, invalid: bool) -> TextInput {
+fn text_field(edit: &TextEdit, placeholder: &str) -> TextInput {
     TextInput::new(edit)
         .placeholder(placeholder)
         .large()
         .width(None)
-        .invalid(invalid)
         .on_key(super::key)
 }
 
-fn device_field(s: &App, k: &Kit, flow: Flow) -> El {
-    let o = &s.onboarding;
-    let problem = o.device_problem().filter(|_| o.attempted);
-    let input = text_field(&o.device, "This device", problem.is_some())
-        .on_edit(|s: &mut App| &mut s.onboarding.device)
-        .on_change(|s: &mut App, _| s.onboarding.device_edited = true)
-        .on_submit(move |s: &mut App, _| s.advance_onboarding(flow))
-        .build(k)
-        .key("device-input");
-    let hint = problem.map(|p| hint(k, "device-problem", k.c.danger.fg, p));
-    labelled(k, "device", "This device", input, hint)
-}
+/// The code's words, as large as the field and monospaced, as the other
+/// device shows them.
+const CODE: TextStyle = TextStyle::new(17.0, 450.0).mono().lh(24.0);
 
-/// The other device's code, the join's last field: ⏎ joins.
-fn code_field(s: &App, k: &Kit) -> El {
+/// The join's first step: the other device's code, and where to get one.
+fn join(s: &App, k: &Kit) -> Paged {
     let o = &s.onboarding;
-    let problem = o.code_problem().filter(|_| o.attempted);
-    let input = text_field(&o.code, "violin garden tiger lamp", problem.is_some())
+    let go = Button::new("Join")
+        .variant(ButtonVariant::Neutral)
+        .control_size(ControlSize::Regular)
+        .disabled(!o.code_ready())
+        .on_press(|s: &mut App| s.submit_join())
+        .build(k)
+        .key("submit");
+    let input = text_field(&o.code, "violin garden tiger lamp")
+        .text_style(CODE)
+        .height(52.0)
+        .spellcheck(false)
+        .trailing(go)
         .on_edit(|s: &mut App| &mut s.onboarding.code)
-        .on_submit(|s: &mut App, _| s.submit_onboarding(Flow::Join))
+        .on_input_paste(|s: &mut App, pasted, _| s.paste_code(pasted.text()))
+        .on_submit(|s: &mut App, _| s.submit_join())
         .build(k)
         .key("code-input");
-    let hint = problem.map(|p| hint(k, "code-problem", k.c.danger.fg, p));
-    labelled(k, "code", "Code", input, hint)
+    let note = o.notice.as_ref().map(|n| note(k, n));
+    let panel = col()
+        .key("panel")
+        .w(PANEL_W)
+        .gap(16.0)
+        .items_start()
+        .child(heading(
+            k,
+            "Join from another device",
+            "Enter the code shown on a device with your vault.",
+        ))
+        .child(labelled(k, "code", "Code", input, note))
+        .child(sources(s, k).mt(8.0));
+    page(
+        "join",
+        Some(bar(k, "Back", &CHEVRON_LEFT, |s| s.onboarding_back())),
+        panel,
+    )
 }
 
-fn vault_field(s: &App, k: &Kit) -> El {
-    let o = &s.onboarding;
-    let typed = !o.vault.text.trim().is_empty();
-    let problem = o.vault_problem().filter(|_| typed || o.attempted);
-    let input = text_field(&o.vault, "personal", problem.is_some())
-        .on_edit(|s: &mut App| &mut s.onboarding.vault)
-        .on_submit(|s: &mut App, _| s.advance_onboarding(Flow::Create))
+/// "Get a code from", tabs for each way, and what to do there. The steps
+/// keep one height, so switching tabs moves nothing.
+fn sources(s: &App, k: &Kit) -> El {
+    let at = s.onboarding.source;
+    let selected = Source::ALL.iter().position(|w| *w == at);
+    let soon = row()
+        .key("soon")
+        .px(5.0)
+        .h(16.0)
+        .center()
+        .radius(4.0)
+        .fill(k.c.layer_03)
+        .child(text("Soon").font(k.ty.text_xsmall).color(k.c.text_muted));
+    let tabs = SegmentedControl::new(&["App", "Mobile", "CLI"], selected)
+        .icons(&[Some(&LAPTOP), Some(&PHONE), Some(&TERMINAL)])
+        .trailing(1, soon)
+        .width(None)
+        .as_tabs()
+        .on_pick(|s: &mut App, i, _| {
+            if let Some(source) = Source::ALL.get(i) {
+                s.onboarding.source = *source;
+            }
+        })
         .build(k)
-        .key("vault-input");
-    let hint = problem.map(|p| hint(k, "vault-problem", k.c.danger.fg, p));
-    labelled(k, "vault", "Vault", input, hint)
+        .key("sources")
+        .label("Get a code from");
+    let steps: [El; 2] = match at {
+        Source::App => [
+            say(k, "Open Deadbolt on a device with your vault"),
+            path(k, &["Devices", "Add device"]),
+        ],
+        Source::Mobile => [
+            say(k, "Open Deadbolt on your phone"),
+            path(k, &["Devices", "Add device"]),
+        ],
+        Source::Cli => [
+            say(k, "Open a terminal on a machine with your vault"),
+            row()
+                .key("run")
+                .gap(8.0)
+                .center_y()
+                .child(say(k, "Run"))
+                .child(command_chip(k, "deadbolt devices add")),
+        ],
+    };
+    let list = col()
+        .key(format!("steps-{at:?}"))
+        .w_full()
+        .h(76.0)
+        .padding(12.0)
+        .gap(8.0)
+        .radius(k.radius.md)
+        .fill(k.c.layer_01)
+        .box_shadow(rune::Shadow {
+            spread: 0.5,
+            color: k.c.border_base,
+            ..rune::Shadow::default()
+        })
+        .children(steps.into_iter().enumerate().map(|(i, step)| {
+            row()
+                .key(format!("step-{i}"))
+                .w_full()
+                .h(22.0)
+                .gap(10.0)
+                .center_y()
+                .child(
+                    row()
+                        .key("n")
+                        .size(16.0, 16.0)
+                        .center()
+                        .radius(8.0)
+                        .fill(k.c.layer_03)
+                        .child(
+                            text(format!("{}", i + 1))
+                                .font(crate::view::tnum(k.ty.text_xsmall))
+                                .color(k.c.text_muted),
+                        ),
+                )
+                .child(step)
+        }));
+    col()
+        .key("get")
+        .w_full()
+        .gap(8.0)
+        .child(
+            text("Get a code from")
+                .key("get-label")
+                .font(k.ty.text_small)
+                .color(k.c.text_muted),
+        )
+        .child(tabs)
+        .child(list)
 }
 
-fn passphrase_field(s: &App, k: &Kit, flow: Flow) -> El {
+fn say(k: &Kit, words: &str) -> El {
+    text(words.to_owned())
+        .key("say")
+        .font(k.ty.text_small)
+        .color(k.c.text_base)
+}
+
+/// Where to click: "Devices › Add device".
+fn path(k: &Kit, parts: &[&str]) -> El {
+    let mut out = row().key("path").gap(6.0).center_y();
+    for (i, part) in parts.iter().enumerate() {
+        if i > 0 {
+            out = out.child(icon(&CHEVRON_RIGHT, 12.0).color(k.c.icon_muted));
+        }
+        out = out.child(
+            text((*part).to_owned())
+                .font(k.ty.text_small_medium)
+                .color(k.c.text_strong),
+        );
+    }
+    out
+}
+
+/// A command to run, copied by a press.
+fn command_chip(k: &Kit, command: &'static str) -> El {
+    row()
+        .key("command")
+        .role("button")
+        .label(format!("Copy {command}"))
+        .focusable(true)
+        .h(22.0)
+        .px(7.0)
+        .gap(6.0)
+        .center_y()
+        .radius(k.radius.sm)
+        .fill(k.c.layer_02)
+        .hover(k.c.hover)
+        .press(k.c.pressed)
+        .cursor(Cursor::Pointer)
+        .on_press_tx(move |_: &mut App, tx: &mut Tx| tx.copy(command))
+        .child(
+            text(command)
+                .font(TextStyle::new(12.0, 450.0).mono().lh(16.0))
+                .color(k.c.text_strong),
+        )
+        .child(icon(k.glyph.copy, 12.0).color(k.c.icon_muted))
+}
+
+fn passphrase_field(s: &App, k: &Kit) -> El {
     let o = &s.onboarding;
-    let strength = o.strength();
-    let short = strength == Strength::TooShort;
-    let input = text_field(&o.passphrase, "Passphrase", o.attempted && short)
+    let input = text_field(&o.passphrase, "Passphrase")
         .revealed(o.passphrase_shown)
         .trailing(reveal(k, o.passphrase_shown, |s| {
             &mut s.onboarding.passphrase_shown
         }))
         .on_edit(|s: &mut App| &mut s.onboarding.passphrase)
-        .on_submit(move |s: &mut App, _| {
-            if s.onboarding.repeat_matches() == Some(true) {
-                s.submit_onboarding(flow);
-            } else {
-                s.onboarding.passphrase.focused = false;
-                s.onboarding.repeat.focused = true;
-            }
-        })
+        .on_submit(|s: &mut App, _| s.advance_passphrase())
         .build(k)
         .key("passphrase-input");
     labelled(
@@ -476,7 +612,7 @@ fn passphrase_field(s: &App, k: &Kit, flow: Flow) -> El {
         "passphrase",
         "Passphrase",
         input,
-        Some(strength_hint(k, &o.passphrase, strength, o.attempted)),
+        Some(strength_meter(k, &o.passphrase, o.strength())),
     )
 }
 
@@ -493,31 +629,26 @@ fn reveal(k: &Kit, shown: bool, flag: fn(&mut App) -> &mut bool) -> El {
         .key("reveal")
 }
 
-/// A three-step meter and a word. The line is always there, so typing never
-/// moves the fields below it.
-fn strength_hint(k: &Kit, passphrase: &TextEdit, strength: Strength, attempted: bool) -> El {
-    let (filled, ink, words) = match strength {
-        Strength::TooShort if passphrase.text.is_empty() && !attempted => {
-            (0, k.c.text_faint, "At least 8 characters.")
-        }
-        Strength::TooShort if attempted => (0, k.c.danger.fg, "Too short: at least 8 characters."),
-        Strength::TooShort => (0, k.c.text_faint, "Too short: at least 8 characters."),
-        Strength::Weak => (1, k.c.danger.fg, "Weak. Add a word or two."),
-        Strength::Fair => (2, k.c.text_base, "Fair. One more word makes it strong."),
-        Strength::Strong => (3, k.c.text_strong, "Strong."),
+/// Three bars and a word. The line is always there, so typing never moves
+/// the field below it.
+fn strength_meter(k: &Kit, passphrase: &TextEdit, strength: Strength) -> El {
+    let (filled, words) = match strength {
+        Strength::TooShort if passphrase.text.is_empty() => (0, ""),
+        Strength::TooShort => (0, "Too short"),
+        Strength::Weak => (1, "Weak"),
+        Strength::Fair => (2, "Fair"),
+        Strength::Strong => (3, "Strong"),
     };
-    let label_ink = if strength == Strength::Weak {
+    let ink = if strength == Strength::Weak {
         k.c.danger.fg
-    } else if strength == Strength::TooShort {
-        ink
     } else {
-        k.c.text_muted
+        k.c.text_strong
     };
     let meter = row()
         .key("meter")
         .w(72.0)
         .h(3.0)
-        .gap(3.0)
+        .gap(4.0)
         .children((0..3).map(|i| {
             el().key(format!("seg{i}"))
                 .grow(1.0)
@@ -535,44 +666,31 @@ fn strength_hint(k: &Kit, passphrase: &TextEdit, strength: Strength, attempted: 
         .child(
             text(words)
                 .key("words")
-                .font(k.ty.text_xsmall)
-                .color(label_ink),
+                .font(k.ty.text_small)
+                .color(k.c.text_muted),
         )
 }
 
-fn repeat_field(s: &App, k: &Kit, flow: Flow) -> El {
+fn repeat_field(s: &App, k: &Kit) -> El {
     let o = &s.onboarding;
-    let matches = o.repeat_matches();
-    let input = text_field(&o.repeat, "Passphrase again", matches == Some(false))
+    let mismatch = o.repeat_matches() == Some(false);
+    let input = text_field(&o.repeat, "Repeat passphrase")
         .revealed(o.repeat_shown)
         .trailing(reveal(k, o.repeat_shown, |s| {
             &mut s.onboarding.repeat_shown
         }))
         .on_edit(|s: &mut App| &mut s.onboarding.repeat)
-        .on_submit(move |s: &mut App, _| s.submit_onboarding(flow))
+        .on_submit(|s: &mut App, _| s.submit_passphrase())
         .build(k)
         .key("repeat-input");
-    let line = match matches {
-        Some(true) => row()
-            .key("matches")
-            .w_full()
-            .h(16.0)
-            .gap(6.0)
-            .center_y()
-            .transition(Transition::blur_replace())
-            .child(icon(k.glyph.check_small, 14.0).color(k.c.success.fg))
-            .child(text("Matches").font(k.ty.text_xsmall).color(k.c.text_muted)),
-        Some(false) => hint(
+    let line = mismatch.then(|| {
+        note(
             k,
-            "mismatch",
-            k.c.danger.fg,
-            "Doesn't match the passphrase.",
-        ),
-        None => hint(k, "type-again", k.c.text_faint, "Type it again to be sure."),
-    };
-    labelled(k, "repeat", "Repeat passphrase", input, Some(line))
+            &Notice::new(Severity::Neutral, "Doesn’t match the passphrase.", ""),
+        )
+    });
+    labelled(k, "repeat", "Repeat passphrase", input, line)
 }
-
 // -------------------------------------------------------------------------------------------
 // The empty vault
 

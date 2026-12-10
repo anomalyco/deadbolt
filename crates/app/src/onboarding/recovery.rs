@@ -8,10 +8,10 @@ use rune::{El, SecretCopy, SecretState, Shadow, TextStyle, Transition, col, row,
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 
 use super::Step;
-use super::view::{PANEL_W, muted, page, step_of, title};
+use super::view::{PANEL_W, heading, note, page};
 use super::worker::RecoveryKit;
 use crate::model::App;
-use crate::view::{Notice, Paged, Severity, banner, copy_button, tnum};
+use crate::view::{Notice, Paged, Severity, copy_button, tnum};
 
 /// How long the words stay on the clipboard: long enough to paste into a
 /// password manager, and cleared sooner if the step closes.
@@ -222,65 +222,24 @@ impl super::Onboarding {
     }
 }
 
-/// The save step: what the words are for, the numbered grid, the vault's id,
-/// and two actions.
+/// The save step: what the words are for, the numbered grid, and two
+/// actions.
 pub(super) fn recovery(s: &App, k: &Kit, r: &Recovery) -> Paged {
     let copied = s.onboarding.copied_kit.as_ref().map(|c| c.label(s.clock));
     let about = match r.moved {
         // DELETABLE(v1-migrate)
         Some((n, of)) => super::upgrade::about(n, of),
-        None => "These 24 words, with a copy of the vault’s frames (or its \
-                 remote store), bring your vault back if you lose every device. \
-                 Deadbolt won’t show them again."
-            .into(),
+        None => "Your way back if every device is lost. Shown once.".into(),
     };
-    let mut head = col().key("head").w_full().gap(6.0);
-    // A new vault's second step, after the create form; an upgrade counts its own.
-    if r.moved.is_none() {
-        head = head.child(step_of(k, 2, 2));
-    }
     let mut panel = col()
         .key("panel")
         .w(PANEL_W)
         .gap(24.0)
         .items_start()
-        .child(
-            head.child(
-                title(k, "title-Save your recovery kit", "Save your recovery kit")
-                    .transition(Transition::blur_replace()),
-            )
-            .child(muted(k, "about-recovery", about).transition(Transition::blur_replace())),
-        )
-        .child(
-            col()
-                .key("save")
-                .w_full()
-                .gap(16.0)
-                .items_start()
-                .child(grid(k, &r.words()))
-                .child(
-                    row()
-                        .key("vault-id")
-                        .w_full()
-                        .gap(8.0)
-                        .center_y()
-                        .child(text("Vault").font(k.ty.text_xsmall).color(k.c.text_faint))
-                        .child(
-                            text(r.vault.clone())
-                                .font(k.ty.text_small)
-                                .color(k.c.text_muted),
-                        )
-                        .child(text("·").font(k.ty.text_xsmall).color(k.c.text_faint))
-                        .child(
-                            text(r.id.clone())
-                                .key("id")
-                                .font(tnum(k.ty.mono.lh(16.0)))
-                                .color(k.c.text_muted),
-                        ),
-                ),
-        );
+        .child(heading(k, "Recovery kit", &about))
+        .child(grid(k, &r.words()));
     if let Some(n) = &s.onboarding.notice {
-        panel = panel.child(banner(k, n));
+        panel = panel.child(note(k, n));
     }
     panel = panel.child(
         row()
@@ -291,7 +250,7 @@ pub(super) fn recovery(s: &App, k: &Kit, r: &Recovery) -> Paged {
                 copy_button(
                     k,
                     copied.is_some(),
-                    copied.as_deref().unwrap_or("Copy recovery words"),
+                    copied.as_deref().unwrap_or("Copy"),
                     |s: &mut App, tx| s.copy_recovery(tx),
                 )
                 .build(k)
