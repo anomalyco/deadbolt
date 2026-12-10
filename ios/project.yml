@@ -20,7 +20,7 @@ settings:
     CODE_SIGN_STYLE: Automatic
     MARKETING_VERSION: "0.1.0"
     CURRENT_PROJECT_VERSION: "1"
-    TARGETED_DEVICE_FAMILY: "1"
+    TARGETED_DEVICE_FAMILY: "1,2"
     # The Rust XCFrameworks carry arm64 slices only (Apple silicon Simulator, devices).
     EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64
     SUPPORTED_PLATFORMS: "iphoneos iphonesimulator"
@@ -67,6 +67,11 @@ targets:
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
         UIRequiredDeviceCapabilities: [arm64]
         NSFaceIDUsageDescription: Deadbolt uses Face ID to unlock your vaults and to approve requests from your other devices.
         NSCameraUsageDescription: Deadbolt uses the camera only to scan the pairing code your Mac shows.

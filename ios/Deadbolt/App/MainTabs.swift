@@ -24,6 +24,8 @@ struct MainTabs: View {
                 NavigationStack { ItemSearchView() }
             }
         }
+        // iPad: the tab bar floats at the top and opens into a sidebar.
+        .tabViewStyle(.sidebarAdaptable)
         .tabBarMinimizeBehavior(.onScrollDown)
         .tabViewBottomAccessory(isEnabled: !model.approvals.isEmpty) {
             if let approval = model.approvals.first {
