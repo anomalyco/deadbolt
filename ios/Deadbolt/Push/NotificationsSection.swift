@@ -117,6 +117,8 @@ struct NotificationsSection: View {
                 denied = true
             } catch {
                 self.error = ErrorText.describe(error)
+                // Nothing turned on: the toggle reads Off, the address waits for another try.
+                drafting = false
             }
             pending = nil
         }

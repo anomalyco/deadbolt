@@ -225,6 +225,8 @@ struct AddDeviceSheet: View {
                 model.scheduleAutofillRefresh(syncRemote: true, vault: vaultId)
                 model.show("Removed \(name)")
                 dismiss()
+                // It may know the vault's notification route: give the vault a new one.
+                await PushRegistrar.shared.rotate(vault: vaultId, model: model)
             } catch {
                 phase = .failed(Sentence.of(error))
             }
