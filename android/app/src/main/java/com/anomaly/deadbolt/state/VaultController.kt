@@ -244,7 +244,12 @@ class VaultController(private val app: Application) {
         refreshItemsInternal()
         refreshDevicesInternal()
         startPolling()
-        if (_state.value.stayReachable) startReachability()
+        if (_state.value.stayReachable) {
+            startReachability()
+        } else {
+            scope.launch { ensureForegroundNetwork(s) }
+        }
+        scope.launch { syncPeersQuiet(s) }
     }
 
     fun lock() {
@@ -307,6 +312,7 @@ class VaultController(private val app: Application) {
         if (trimmed.isEmpty() || trimmed == _state.value.selectedVault?.name) return@launchAction
         withContext(Dispatchers.IO) { s.renameVault(id, trimmed) }
         refreshVaults(s)
+        scope.launch { syncPeersQuiet(s) }
     }
 
     fun refreshDevices() {
@@ -333,6 +339,7 @@ class VaultController(private val app: Application) {
         withContext(Dispatchers.IO) { s.removeDevice(vault, device.id, false, null) }
         refreshVaults(s)
         refreshDevicesInternal()
+        scope.launch { syncPeersQuiet(s) }
     }
 
     // ----------------------------------------------------------------- leave
@@ -512,6 +519,7 @@ class VaultController(private val app: Application) {
                 startTotpTicker(refreshed)
             }
         }
+        scope.launch { syncPeersQuiet(s) }
     }
 
     fun deleteItem(item: MobileItemDetail) = launchAction {
@@ -521,6 +529,7 @@ class VaultController(private val app: Application) {
         closeItem()
         _state.update { it.copy(message = "Moved to trash") }
         refreshItemsInternal()
+        scope.launch { syncPeersQuiet(s) }
     }
 
     fun itemSchemas(): List<MobileItemSchema> {
@@ -561,11 +570,34 @@ class VaultController(private val app: Application) {
             }
         } else {
             IrohReachabilityService.stop(app)
-            scope.launch {
-                val s = session ?: return@launch
-                withContext(Dispatchers.IO) { runCatching { s.stopNetwork() } }
-                _state.update { it.copy(network = null) }
+        }
+    }
+
+    private suspend fun ensureForegroundNetwork(s: MobileSession) {
+        val status = runCatching { withContext(Dispatchers.IO) { s.startNetwork() } }.getOrNull() ?: return
+        if (session !== s) return
+        _state.update { it.copy(network = status) }
+    }
+
+    private suspend fun syncPeersQuiet(s: MobileSession) {
+        if (session !== s || _state.value.syncing) return
+        if (_state.value.vaults.none { it.isMember && it.members > 1u }) return
+        _state.update { it.copy(syncing = true) }
+        try {
+            val results = withContext(Dispatchers.IO) { s.syncPeers() }
+            if (session !== s) return
+            val received = results.sumOf { it.received.toLong() }
+            if (received > 0L) {
+                refreshVaults(s)
+                refreshItemsInternal()
+                refreshDevicesInternal()
             }
+        } catch (e: MobileException.Locked) {
+            if (session === s) lockInternal()
+        } catch (_: Throwable) {
+            // Best-effort peer sync; next poll or write retries.
+        } finally {
+            if (session === s) _state.update { it.copy(syncing = false) }
         }
     }
 
@@ -881,6 +913,7 @@ class VaultController(private val app: Application) {
     private fun startPolling() {
         pollJob?.cancel()
         pollJob = scope.launch {
+            var tick = 0
             while (isActive) {
                 val s = session
                 if (s != null) {
@@ -897,6 +930,9 @@ class VaultController(private val app: Application) {
                         }
                         _state.update { it.copy(network = status, approvals = approvals) }
                         updateServiceNotification(status, approvals.size)
+                        if (tick > 0 && tick % 8 == 0) {
+                            syncPeersQuiet(s)
+                        }
                     } catch (e: MobileException.Locked) {
                         lockInternal()
                         break
@@ -904,6 +940,7 @@ class VaultController(private val app: Application) {
                         // Transient network/mailbox error: retry next tick.
                     }
                 }
+                tick += 1
                 delay(2000)
             }
         }
