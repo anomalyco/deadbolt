@@ -327,7 +327,7 @@ fn replies() {
                 enroll: false,
                 extension_version: None,
             },
-            json!({"type": "hello", "protocol": 5, "version": "1.2.3", "status": "not-set-up",
+            json!({"type": "hello", "protocol": 6, "version": "1.2.3", "status": "not-set-up",
                    "detail": "Set up Deadbolt", "capabilities": CAPABILITIES}),
         ),
         (
@@ -341,7 +341,7 @@ fn replies() {
                 enroll: false,
                 extension_version: Some(s("0.0.0.253")),
             },
-            json!({"type": "hello", "protocol": 5, "version": "1.2.3", "status": "locked",
+            json!({"type": "hello", "protocol": 6, "version": "1.2.3", "status": "locked",
                    "capabilities": ["unlock-prompt"], "touchIdReady": true,
                    "extensionVersion": "0.0.0.253"}),
         ),
@@ -356,7 +356,7 @@ fn replies() {
                 enroll: true,
                 extension_version: None,
             },
-            json!({"type": "hello", "protocol": 5, "version": "1.2.3", "status": "locked",
+            json!({"type": "hello", "protocol": 6, "version": "1.2.3", "status": "locked",
                    "capabilities": ["unlock-prompt"], "enroll": true}),
         ),
         (

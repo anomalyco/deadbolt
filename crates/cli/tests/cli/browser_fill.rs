@@ -180,5 +180,68 @@ fn browser_fill_cli_and_host_round_trip_with_zero_secrets_and_ask_refuses_otp() 
     let status_text = a.run(&["browser-fill-status", &req_id, "--wait", "--json"]);
     let status_json: serde_json::Value = serde_json::from_str(&status_text).unwrap();
     assert_eq!(status_json["state"], "signed_in");
+
+    // Background (`hidden`) candidate on `https://www.acme.test` (where saved URL is
+    // `https://acme.test/login` or a sibling subdomain): raises the card with `www.`
+    // stripped, `username` + `open_tab` populated on the app card, and zero leakage
+    // to the CLI caller.
+    let (mut bg_approve, mut bg_lines) = start_approver(&a, false);
+    let bg_fill = a
+        .cmd(&[
+            "browser-fill",
+            "--origin",
+            "https://www.acme.test",
+            "--purpose",
+            "open background dashboard",
+            "--json",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let bg_pre = host.login_push(|msg| msg["login"]["step"] == "preflight");
+    let bg_req = bg_pre["login"]["request"].as_str().unwrap().to_string();
+    let bg_conn = bg_pre["login"]["conn"].as_u64().unwrap();
+    host.ask(serde_json::json!({
+        "type": "login-report",
+        "request": bg_req,
+        "report": {
+            "kind": "candidates",
+            "conn": bg_conn,
+            "candidates": [{ "tab": 22, "document": "doc-bg-22", "state": "hidden" }],
+        }
+    }));
+    let bg_card: serde_json::Value =
+        serde_json::from_str(&bg_lines.next().unwrap().unwrap()).unwrap();
+    assert!(wait(&mut bg_approve, Duration::from_secs(30)).success());
+    assert_eq!(
+        bg_card["confirm"]["title"], "Sign in to acme.test",
+        "{bg_card}"
+    );
+    assert_eq!(
+        bg_card["confirm"]["username"], "alex@acme.test",
+        "{bg_card}"
+    );
+    assert_eq!(bg_card["confirm"]["open_tab"], bg_req, "{bg_card}");
+    let bg_go =
+        host.login_push(|msg| msg["login"]["step"] == "go" && msg["login"]["request"] == bg_req);
+    assert_eq!(bg_go["login"]["tab"], 22);
+    assert_eq!(bg_go["login"]["document"], "doc-bg-22");
+    host.ask(serde_json::json!({
+        "type": "login-report",
+        "request": bg_req,
+        "report": { "kind": "status", "state": "signed_in" }
+    }));
+    let bg_out = bg_fill.wait_with_output().unwrap();
+    assert!(bg_out.status.success(), "{bg_out:?}");
+    let bg_stdout = String::from_utf8(bg_out.stdout).unwrap();
+    for secret_or_meta in ["top-secret-pw", "Acme Brokerage", "alex@acme.test"] {
+        assert!(
+            !bg_stdout.contains(secret_or_meta),
+            "leaked {secret_or_meta} in {bg_stdout}"
+        );
+    }
+    let bg_json: serde_json::Value = serde_json::from_str(&bg_stdout).unwrap();
+    assert_eq!(bg_json["state"], "signed_in");
     host.close();
 }

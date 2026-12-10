@@ -85,6 +85,18 @@ pub struct AskConfirm {
     pub note: String,
     /// The allow button ("Connect").
     pub allow: String,
+    /// Saved login username on a single-login `browser-fill` card, shown only
+    /// inside Deadbolt's approval UI.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    /// Saved URL host when the login matched across a sibling subdomain or
+    /// shared-credential domain (e.g. `chaseonline.chase.com` on `secure.chase.com`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_host: Option<String>,
+    /// Sign-in request id when Deadbolt's card can bring the pinned browser
+    /// tab forward (`Open tab`) without approving or dismissing the prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_tab: Option<String>,
 }
 
 /// How the person answered (or dismissed) an `Ask` card.

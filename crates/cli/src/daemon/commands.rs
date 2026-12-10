@@ -684,6 +684,7 @@ impl Daemon {
             Command::BrowserFillStatus { request, wait } => {
                 self.browser_fill_status(ctx.conv, &request, wait).await
             }
+            Command::BrowserFillFocus { request } => self.browser_fill_focus(ctx.caller, &request),
             Command::BrowserLoginReport { request, report } => {
                 self.browser_login_report(ctx.profile, &request, report)
             }

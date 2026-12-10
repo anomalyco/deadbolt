@@ -225,6 +225,20 @@ fn caller_display_walks_past_deadbolt_and_wrapper_shells() {
 
     caller.ancestry[2] = Ancestor {
         pid: 8,
+        name: "opencode-pty".into(),
+        path: Some("/Users/alex/.local/share/rune-opencode/cli/123/opencode-pty".into()),
+    };
+    assert_eq!(caller_display(&caller), "OpenCode");
+
+    caller.ancestry[2] = Ancestor {
+        pid: 8,
+        name: "python3".into(),
+        path: Some("/usr/bin/python3".into()),
+    };
+    assert_eq!(caller_display(&caller), "python3");
+
+    caller.ancestry[2] = Ancestor {
+        pid: 8,
         name: "ghostty".into(),
         path: Some("/Applications/Ghostty.app/Contents/MacOS/ghostty".into()),
     };

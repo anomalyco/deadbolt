@@ -2223,6 +2223,8 @@ fn ask_facts_fit_their_labels_and_share_one_value_spine() {
 fn ask_cards_never_scroll_at_their_standard_size() {
     for scene in [
         "ask-browser-fill",
+        "ask-browser-fill-brand",
+        "ask-browser-fill-subdomain",
         "ask-browser-enroll",
         "ask-broker",
         "ask-remote-exact",
@@ -2278,6 +2280,9 @@ fn ask_arming_origin_overflow_and_enroll_caller_security_guards() {
             title: "Connect python3 · unverified · profile 9f8e7d".into(),
             note: "This browser profile can list and fill your logins until you run deadbolt browser forget.".into(),
             allow: "Connect".into(),
+            username: None,
+            saved_host: None,
+            open_tab: None,
         }),
     };
     enroll.update(move |s, tx| s.summon_ask(enroll_prompt, tx));
@@ -2312,6 +2317,9 @@ fn ask_arming_origin_overflow_and_enroll_caller_security_guards() {
             title: "Sign in to …login-verify-session-portal.attacker.example".into(),
             note: "Deadbolt fills your saved login in your browser.".into(),
             allow: "Sign in".into(),
+            username: None,
+            saved_host: None,
+            open_tab: None,
         }),
     };
     phish.update(move |s, tx| s.summon_ask(phish_prompt, tx));
@@ -2991,4 +2999,120 @@ fn ask_candidates_sanitize_display_but_keep_raw_chosen_target() {
     assert_eq!(chosen[0].vault, "v-raw\n1");
     assert_eq!(chosen[0].item_id, "i-raw\t1");
     assert_eq!(chosen[0].field, raw_field);
+}
+
+/// Covers site brand marks vs monogram/globe fallbacks (strictly from the
+/// verified destination host, never spoofed by login title), account title +
+/// username + `Saved for <host>` callout, caller-attributed purpose caption,
+/// and the non-approving `Open tab` button in both dark and light themes.
+#[test]
+fn browser_fill_card_brand_monogram_saved_host_and_non_approving_open_tab() {
+    use deadbolt_proto::daemon::{AskConfirm, AskPrompt, AskPromptItem};
+
+    for dark in [true, false] {
+        // 1. Branded site (`stripe.com`) renders Simple Icons brand mark, username, and `Open tab`.
+        let mut brand_rt = runtime("ask-browser-fill-brand", dark);
+        frames(&mut brand_rt, 2);
+        assert!(find(&brand_rt, "ask-brand").is_some(), "branded mark shown");
+        assert!(find(&brand_rt, "ask-monogram").is_none());
+        assert!(shows(&brand_rt, "Sign in to stripe.com"));
+        assert!(shows(&brand_rt, "Stripe Production"));
+        assert!(shows(&brand_rt, "alex@acme.test"));
+        assert!(shows(&brand_rt, "From OpenCode"));
+        assert!(shows(&brand_rt, "unverified"));
+        assert!(shows(&brand_rt, "Open tab"));
+        assert!(!shows(&brand_rt, "https://www.stripe.com"));
+
+        // 2. Sibling-subdomain monogram site (`secure.acme-bank.test`) renders `'A'` monogram
+        //    and `Saved for portal.acme-bank.test` callout, with footer buttons inside bounds.
+        let mut sub_rt = runtime("ask-browser-fill-subdomain", dark);
+        frames(&mut sub_rt, 2);
+        assert!(find(&sub_rt, "ask-brand").is_none());
+        assert!(find(&sub_rt, "ask-monogram").is_some());
+        assert!(shows(&sub_rt, "A"));
+        assert!(shows(&sub_rt, "Sign in to secure.acme-bank.test"));
+        assert!(shows(&sub_rt, "Acme Personal"));
+        assert!(shows(&sub_rt, "alex@acme.test"));
+        assert!(shows(&sub_rt, "Saved for portal.acme-bank.test"));
+
+        let card_r = find(&sub_rt, "card").expect("card").0;
+        let (lead_r, _) = find(&sub_rt, "timer-lead").expect("timer-lead");
+        let (deny_r, _) = find(&sub_rt, "h-deny").expect("h-deny");
+        let (open_r, _) = find(&sub_rt, "h-open-tab").expect("h-open-tab");
+        let (prim_r, _) = find(&sub_rt, "footer-line").expect("footer-line");
+        assert!(lead_r[0] + lead_r[2] <= deny_r[0] + 0.5);
+        assert!(deny_r[0] + deny_r[2] <= open_r[0] + 0.5);
+        assert!(open_r[0] + open_r[2] <= prim_r[0] + 0.5);
+        assert!(prim_r[0] + prim_r[2] <= card_r[0] + card_r[2] + 0.5);
+    }
+
+    // 3. Anti-phishing: a login titled "GitHub" on an unbranded host MUST NOT render GitHub's mark,
+    //    and IP literals fall back to `ask-globe`.
+    let mut spoof_rt = runtime("empty", true);
+    let spoof_prompt = AskPrompt {
+        id: "spoof-title".into(),
+        origin_device: None,
+        remote: false,
+        candidates: vec![],
+        caller: "OpenCode · unverified".into(),
+        purpose: "Sign in".into(),
+        service: "GitHub".into(),
+        items: vec![AskPromptItem {
+            title: "GitHub".into(),
+            field: "sign-in".into(),
+        }],
+        vault: String::new(),
+        destination: "https://portal.acme.test".into(),
+        carried: String::new(),
+        command: String::new(),
+        expires_secs: 60,
+        confirm: Some(AskConfirm {
+            title: "Sign in to portal.acme.test".into(),
+            note: "Fills in your browser · caller gets the signed-in tab, never the password."
+                .into(),
+            allow: "Sign in".into(),
+            username: Some("alex@acme.test".into()),
+            saved_host: None,
+            open_tab: Some("req-spoof-open".into()),
+        }),
+    };
+    spoof_rt.update(move |s, tx| s.summon_ask(spoof_prompt, tx));
+    frames(&mut spoof_rt, 2);
+    assert!(
+        find(&spoof_rt, "ask-brand").is_none(),
+        "login title must never spoof brand mark on another domain"
+    );
+    assert!(find(&spoof_rt, "ask-monogram").is_some());
+
+    // 4. Clicking `Open tab` sends `Job::BrowserFillFocus` without approving or closing the card,
+    //    even immediately inside `ARM_DELAY` or while unfocused.
+    let (daemon, jobs, _replies) = Daemon::scripted();
+    spoof_rt.state.daemon = daemon;
+    spoof_rt.update(|s, tx| s.panel_focus(false, tx));
+    frames(&mut spoof_rt, 1);
+    let (open_btn, _) = find(&spoof_rt, "h-open-tab").expect("Open tab button");
+    spoof_rt.pointer_down(
+        open_btn[0] + open_btn[2] / 2.0,
+        open_btn[1] + open_btn[3] / 2.0,
+    );
+    spoof_rt.pointer_up(
+        open_btn[0] + open_btn[2] / 2.0,
+        open_btn[1] + open_btn[3] / 2.0,
+    );
+    spoof_rt.frame(FRAME);
+    assert_eq!(
+        phase(&spoof_rt),
+        Phase::Open,
+        "card stays open after Open tab"
+    );
+    let sent: Vec<_> = jobs.try_iter().collect();
+    assert!(
+        sent.iter()
+            .any(|j| matches!(j, Job::BrowserFillFocus { request } if request == "req-spoof-open")),
+        "expected Job::BrowserFillFocus"
+    );
+    assert!(
+        !sent.iter().any(|j| matches!(j, Job::AskDecide { .. })),
+        "Open tab must never send AskDecide"
+    );
 }
