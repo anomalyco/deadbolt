@@ -9,4 +9,6 @@ Deadbolt/Info.plist
 Deadbolt/Deadbolt.entitlements
 DeadboltAutoFill/Info.plist
 DeadboltAutoFill/DeadboltAutoFill.entitlements
+DeadboltSafari/Info.plist
+DeadboltSafari/DeadboltSafari.entitlements
 Tests/Info.plist
