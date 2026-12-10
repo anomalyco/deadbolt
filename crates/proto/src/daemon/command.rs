@@ -683,6 +683,8 @@ pub enum Command {
     Ask {
         broker: AskBroker,
         purpose: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        no_ui: bool,
     },
     /// Answers a pending `ask` from Deadbolt's desktop app.
     AskDecide {
@@ -711,9 +713,9 @@ pub enum Command {
     },
     /// An agent's browser sign-in (`docs/browser-fill.md`): finds the one
     /// visible, signed-out tab on `origin` across the enrolled browsers,
-    /// asks the person (Deadbolt's card, then Touch ID when it's on; never a
-    /// lease, never auto-approved), and has that browser sign in with the
-    /// saved login (`item`: its id or title, when the site has several).
+    /// asks the person (Deadbolt's card, letting them pick which login when
+    /// several match, then Touch ID when it's on; never a lease, never
+    /// auto-approved), and has that browser sign in with the saved login.
     /// Replies `browser-fill` once the sign-in is filled or submitted, or
     /// with `wait` once it ends; never a value, a title or a username.
     BrowserFill {
@@ -727,6 +729,8 @@ pub enum Command {
         purpose: String,
         #[serde(default)]
         wait: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        no_ui: bool,
     },
     /// Where the sign-in `request` stands, or with `wait` once it ends.
     /// Replies `browser-fill`.
@@ -734,6 +738,12 @@ pub enum Command {
         request: String,
         #[serde(default)]
         wait: bool,
+    },
+    /// From Deadbolt's desktop app (`Open tab` on a `browser-fill` approval
+    /// card): brings the sign-in's candidate browser tab forward without
+    /// approving or dismissing the prompt. Replies `done`.
+    BrowserFillFocus {
+        request: String,
     },
     /// Streams [`crate::daemon::Change`]s as `watch` does, as a browser
     /// that agents' sign-ins can reach: only for an enrolled profile.
@@ -848,6 +858,7 @@ impl Command {
             | Self::Watch { .. }
             | Self::BrowserWatch
             | Self::BrowserFill { .. }
+            | Self::BrowserFillFocus { .. }
             | Self::VaultCreate { .. }
             | Self::VaultList
             | Self::VaultRename { .. }
@@ -996,6 +1007,7 @@ impl Command {
             Self::BrowserForget { .. } => "browser-forget",
             Self::BrowserFill { .. } => "browser-fill",
             Self::BrowserFillStatus { .. } => "browser-fill-status",
+            Self::BrowserFillFocus { .. } => "browser-fill-focus",
             Self::BrowserWatch => "browser-watch",
             Self::BrowserLoginReport { .. } => "browser-login-report",
         }

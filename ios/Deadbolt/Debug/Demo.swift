@@ -13,8 +13,8 @@ import Foundation
 ///   screen, unlocked with no vault yet, or unlocked with the demo vault.
 /// - `-demoTab items | devices | settings | search`: the tab to start on.
 /// - `-demoRoute <name>`: a screen for its owner to open once, e.g.
-///   `item:GitHub`, `new-item`, `trash`, `add-device`, `join`,
-///   `vault-settings`, `security`, `approval`, `approval-two`. Each screen
+///   `item:GitHub`, `new-item`, `trash`, `add-device`, `join`, `pairing`,
+///   `storage`, `leave-vault`, `security`, `approval`, `approval-two`. Each screen
 ///   documents its own.
 enum Demo {
     static let passphrase = "correct horse battery staple"
@@ -89,9 +89,9 @@ enum Demo {
         } catch {
             model.report(error)
         }
-        // As after a recovery kit was lost unconfirmed: `kit-unsaved` (Settings),
-        // `vault-settings:kit-unsaved` (the vault's own page).
-        if route == "kit-unsaved" || route == "vault-settings:kit-unsaved", let id = model.selectedVault?.id {
+        // As after a recovery kit was lost unconfirmed: `kit-unsaved` (Settings'
+        // vault group).
+        if route == "kit-unsaved", let id = model.selectedVault?.id {
             model.preferences.unsavedRecoveryKits.insert(id)
         }
         if mode == "locked" { model.lock(animated: false) }

@@ -544,6 +544,12 @@ impl App {
                 self.show(Screen::Locked);
                 self.passphrase.focused =
                     !self.panel_hidden() && (self.panel.is_none() || self.window_focused);
+                if self.panel.is_some() && !self.panel_hidden() && self.shown_ask().is_some() {
+                    tx.resize_window_instant((
+                        crate::panel::window::ASK_WINDOW_W,
+                        crate::panel::SIZE.1,
+                    ));
+                }
             }
             _ => self.show(screen),
         }
@@ -572,7 +578,18 @@ impl App {
         self.show(Screen::Vault);
         self.search.focused = self.ask.is_none() && !self.panel_hidden();
         if self.panel.is_some() && self.ask.is_some() {
+            if let Some(ask) = &mut self.ask
+                && ask.awaiting_unlock_refresh()
+            {
+                ask.reset_timer(self.clock);
+            }
             self.arm_ask(tx);
+            if !self.panel_hidden() {
+                tx.resize_window_instant((
+                    crate::panel::window::ASK_WINDOW_W,
+                    crate::panel::SIZE.1,
+                ));
+            }
         }
     }
 

@@ -39,6 +39,7 @@ pub fn tier(command: &Command) -> Tier {
         | C::RunTaint
         | C::RunUntaint { .. }
         | C::AskDecide { .. }
+        | C::BrowserFillFocus { .. }
         | C::BrowserProfile
         | C::BrowserFillStatus { .. }
         | C::BrowserWatch => Tier::Always,
@@ -656,6 +657,7 @@ mod tests {
                 command: "python eval.py".into(),
             },
             purpose: "run eval".into(),
+            no_ui: false,
         };
         let pending = draft(&cmd, CallerClass::Caller).unwrap();
         let reply = Ok(Reply::Asked {

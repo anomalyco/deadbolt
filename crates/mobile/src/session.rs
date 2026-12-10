@@ -117,6 +117,9 @@ impl deadbolt_engine::VaultStore for SharedMobileStore {
     fn meta_set(&self, name: &str, value: &[u8]) -> anyhow::Result<()> {
         self.0.meta_set(name, value)
     }
+    fn delete_vault(&self, vault: VaultId) -> anyhow::Result<()> {
+        self.0.delete_vault(vault)
+    }
     fn uncertain(&self, error: &anyhow::Error) -> Option<String> {
         self.0.uncertain(error)
     }

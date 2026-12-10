@@ -397,6 +397,9 @@ enum DebugCommand {
         /// How many cards to answer before exiting.
         #[arg(long, default_value_t = 1)]
         count: usize,
+        /// Candidate index to pick when a card offers multiple choices.
+        #[arg(long, default_value_t = 0)]
+        choose: usize,
     },
     /// Show whether the background daemon is running and locked, or stop it.
     Daemon {
@@ -1113,8 +1116,12 @@ async fn run(cli: Cli) -> Result<ExitCode> {
         Commands::Activity { since, limit, json } => {
             caller::activity(&paths, since, limit, json, from_stdin).await?;
         }
-        Commands::Debug(DebugCommand::Approve { deny, count }) => {
-            debug::approve(&paths, deny, count).await?;
+        Commands::Debug(DebugCommand::Approve {
+            deny,
+            count,
+            choose,
+        }) => {
+            debug::approve(&paths, deny, count, choose).await?;
         }
         Commands::Debug(DebugCommand::Watch) => {
             client::ensure_running(&paths).await?;

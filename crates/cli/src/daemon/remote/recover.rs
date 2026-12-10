@@ -67,7 +67,7 @@ impl Daemon {
                 tracing::warn!(vault = %id, "the first sync after recovery failed: {error:#}");
             }
         }
-        self.sync_now.notify_one();
+        self.push_changes();
         Ok(Reply::Vault {
             vault: self.with(|s| Ok(s.vault_info(&id)))?,
         })

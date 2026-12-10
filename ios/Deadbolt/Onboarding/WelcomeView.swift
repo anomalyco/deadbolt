@@ -1,7 +1,8 @@
 import SwiftUI
 
-/// First run: the mark, what Deadbolt is, and the way in: this device's
-/// passphrase. A `dbjoin1:` link that opened the app waits, said quietly.
+/// First run: the mark and the way in: this device's passphrase, then
+/// Create vault or Join existing vault. A `dbjoin1:` link that opened the
+/// app waits, said quietly.
 struct WelcomeView: View {
     @Environment(AppModel.self) private var model
 
@@ -25,7 +26,7 @@ struct WelcomeView: View {
             }
             .stepActions {
                 if model.pairingLink != nil {
-                    PendingPairingNote(message: "Pairing code received. Set up this \(ThisDevice.kind) first, then check it.")
+                    PendingPairingNote(message: "Code received.")
                 }
                 NavigationLink("Set up this \(ThisDevice.kind)") { DevicePassphraseView() }
                     .primaryAction()
@@ -36,16 +37,9 @@ struct WelcomeView: View {
     private var intro: some View {
         VStack(spacing: 20) {
             DeadboltMark(size: 88)
-            VStack(spacing: 8) {
-                Text("Deadbolt")
-                    .font(.largeTitle.weight(.bold))
-                Text("Passwords, passkeys and codes that stay on your own devices.")
-                    .font(.title3)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .accessibilityElement(children: .combine)
+            Text("Deadbolt")
+                .font(.largeTitle.weight(.bold))
+                .accessibilityAddTraits(.isHeader)
         }
         .padding(.horizontal, 32)
         .frame(maxWidth: 560)

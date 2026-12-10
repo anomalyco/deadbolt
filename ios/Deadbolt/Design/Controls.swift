@@ -294,8 +294,9 @@ struct CountdownRing: View {
 
 // MARK: - Vaults
 
-/// Switches the selected vault, for a toolbar's leading edge when there's
-/// more than one. The screen's title or subtitle names the vault shown, so
+/// The vault switcher, on Items, Devices and Settings' leading edge: picks
+/// the vault they show (it stays the default for the next unlock), then
+/// New vault… and Join a vault…. Each screen names the vault it shows, so
 /// the button is an icon.
 struct VaultMenu: View {
     @Environment(AppModel.self) private var model
@@ -304,11 +305,15 @@ struct VaultMenu: View {
         Menu {
             Picker("Vault", selection: Binding(
                 get: { model.selectedVault?.id },
-                set: { model.selectedVaultId = $0 }
+                set: { if let id = $0 { model.select(id) } }
             )) {
                 ForEach(model.vaults) { vault in
                     Text(vault.name).tag(Optional(vault.id))
                 }
+            }
+            Section {
+                Button("New vault…", systemImage: "plus") { model.vaultSheet = .create }
+                Button("Join a vault…", systemImage: "laptopcomputer.and.iphone") { model.vaultSheet = .join }
             }
         } label: {
             Label("Vaults", systemImage: "rectangle.stack")
@@ -319,10 +324,10 @@ struct VaultMenu: View {
 // MARK: - Sheets
 
 /// Counts a sheet's time on screen in `AppModel.openSheets`, so the root's
-/// pairing sheet and alert wait until it has fully closed. On iPad every
+/// Join a vault sheet and alert wait until it has fully closed. On iPad every
 /// such sheet is a form sheet, centered, not a full page. With
 /// `yieldsToLinks`, it also closes when a `dbjoin1:` link arrives (unless
-/// `busy`), so the pairing check isn't stuck behind it. `opensItself` marks
+/// `busy`), so Join a vault isn't stuck behind it. `opensItself` marks
 /// the model's `autoSheet`: appearing confirms it's really up.
 struct TrackedSheet: ViewModifier {
     var yieldsToLinks = true

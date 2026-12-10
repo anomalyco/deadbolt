@@ -1,9 +1,11 @@
+import CoreImage.CIFilterBuiltins
 import SwiftUI
 
-/// Add device: a single-use four-word code for the vault inside a ring that
-/// drains over its five minutes, then a fresh code. The device that enters
-/// it is in, with no approval step: the sheet says "<name> joined" and
-/// closes itself after 3 seconds. Closing it earlier ends the code.
+/// Add device: a single-use four-word code for the vault and its QR code,
+/// inside a ring that drains over its five minutes, then a fresh code. The
+/// device that types or scans it is in, with no approval step: the sheet
+/// says "<name> joined", with a quiet Remove, and closes itself after 3
+/// seconds. Closing it earlier ends the code.
 struct AddDeviceSheet: View {
     let vaultId: String?
     /// A device joined: the list behind should reload.
@@ -12,7 +14,7 @@ struct AddDeviceSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
-    @ScaledMetric(relativeTo: .title2) private var ringSize: CGFloat = 248
+    private let ringSize: CGFloat = 248
     /// The sheet's visible size: the ring never grows wider than it, and
     /// the content is centered in it, scrolling when it doesn't fit.
     @State private var room = CGSize.zero
@@ -81,7 +83,7 @@ struct AddDeviceSheet: View {
 
     private static let margin: CGFloat = 24
 
-    /// The ring's diameter: Dynamic Type's, but never wider than the sheet.
+    /// The ring's diameter, never wider than the sheet.
     private var ring: CGFloat {
         guard room.width > 0 else { return ringSize }
         return min(ringSize, room.width - 2 * Self.margin)
@@ -113,30 +115,38 @@ struct AddDeviceSheet: View {
     }
 
     private func codeView(_ code: String, left: Double, lifetime: Double) -> some View {
-        let words = code.split(separator: "-").map(String.init)
+        let spaced = JoinCode.spaced(code)
         let seconds = Int(left.rounded(.up))
+        // The largest square inside the ring, less a margin.
+        let qr = ring * 0.62
         return VStack(spacing: 28) {
-            ZStack {
-                CountdownRing(progress: left / lifetime, lineWidth: 5)
-                    .animation(reduceMotion ? nil : .linear(duration: 1), value: left)
-                // Sized from the ring, which follows Dynamic Type until the
-                // sheet's width caps it: the four words always fit inside.
-                VStack(spacing: ring * 0.024) {
-                    ForEach(words.indices, id: \.self) { index in
-                        Text(words[index])
-                            .font(.system(size: ring * 0.089, weight: .semibold, design: .monospaced))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.5)
+            VStack(spacing: 20) {
+                ZStack {
+                    CountdownRing(progress: left / lifetime, lineWidth: 5)
+                        .animation(reduceMotion ? nil : .linear(duration: 1), value: left)
+                    if let image = QRImage.make(code) {
+                        // Dark on white whatever the appearance, with the
+                        // quiet zone scanners need.
+                        Image(uiImage: image)
+                            .interpolation(.none)
+                            .resizable()
+                            .scaledToFit()
+                            .padding(qr * 0.08)
+                            .background(.white, in: RoundedRectangle(cornerRadius: qr * 0.08, style: .continuous))
+                            .frame(width: qr, height: qr)
                     }
                 }
-                .padding(ring * 0.113)
+                .frame(width: ring, height: ring)
+                Text(spaced)
+                    .font(.code(.title3, weight: .semibold))
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .frame(width: ring, height: ring)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Code: \(words.joined(separator: " "))")
+            .accessibilityLabel("Code: \(spaced)")
             .accessibilityValue("Expires in \(seconds / 60) min \(seconds % 60) s")
             .hiddenWhileCaptured(.block)
-            Text("On the new device, choose Join a vault and enter this code.")
+            Text("On the new device, choose Join a vault.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -245,6 +255,7 @@ struct AddDeviceSheet: View {
                 }
                 model.scheduleAutofillRefresh(syncRemote: true, vault: vaultId)
                 model.show("Removed \(name)")
+                model.devicesChanged()
                 dismiss()
                 // It may know the vault's notification route: give the vault a new one.
                 await PushRegistrar.shared.rotate(vault: vaultId, model: model)
@@ -252,5 +263,18 @@ struct AddDeviceSheet: View {
                 phase = .failed(Sentence.of(error))
             }
         }
+    }
+}
+
+/// A QR code for `text`, sharp at any size (draw it with `.interpolation(.none)`).
+enum QRImage {
+    static func make(_ text: String) -> UIImage? {
+        let filter = CIFilter.qrCodeGenerator()
+        filter.message = Data(text.utf8)
+        filter.correctionLevel = "M"
+        guard let output = filter.outputImage else { return nil }
+        let scaled = output.transformed(by: CGAffineTransform(scaleX: 8, y: 8))
+        guard let image = CIContext().createCGImage(scaled, from: scaled.extent) else { return nil }
+        return UIImage(cgImage: image)
     }
 }

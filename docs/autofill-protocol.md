@@ -9,9 +9,9 @@ threat model.
 
 - **Source of truth:** `deadbolt_proto::browser` (`crates/proto/src/browser.rs`).
   `bun run gen:proto` generates `extension/src/gen/proto.ts`; CI fails on drift.
-- **Browser protocol version:** `BROWSER_PROTOCOL_VERSION = 5`
-  (`crates/proto/src/lib.rs`), returned as `"protocol": 5` in `hello`.
-- **Daemon control protocol version:** `DAEMON_PROTOCOL_VERSION = 43`
+- **Browser protocol version:** `BROWSER_PROTOCOL_VERSION = 6`
+  (`crates/proto/src/lib.rs`), returned as `"protocol": 6` in `hello`.
+- **Daemon control protocol version:** `DAEMON_PROTOCOL_VERSION = 46`
   (`crates/proto/src/lib.rs`), spoken between `deadbolt browser-host` and
   `deadbolt daemon` over `daemon.sock`.
 
@@ -61,7 +61,7 @@ daemon.
 
 ```json
 { "id": "1", "type": "hello", "profile": "<64 lowercase hex digits>" }
-{ "id": "1", "type": "hello", "protocol": 5, "version": "0.0.0-dev-1",
+{ "id": "1", "type": "hello", "protocol": 6, "version": "0.0.0-dev-1",
   "status": "ready", "touchIdReady": false,
   "capabilities": ["list", "fill", "check", "save", "generate", "passkeys",
     "learn", "learn-files", "forms", "save-form", "unlock-prompt",

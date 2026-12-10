@@ -1,12 +1,15 @@
 import SwiftUI
 
 /// New vault: a name, then its 24-word recovery kit, shown exactly once.
+/// "I've saved these words" is the one confirmation, as on the desktop: a
+/// kit lost before it (a lock, the app closed) is flagged in Settings.
 struct NewVaultView: View {
+    /// Opened from the vault switcher, with Cancel.
+    var inSheet = false
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
     @State private var created: MobileVaultCreated?
-    @State private var stored = false
     @State private var busy = false
     @State private var error: String?
     @FocusState private var focused: Bool
@@ -20,9 +23,18 @@ struct NewVaultView: View {
             }
         }
         .readableWidth()
+        .navigationBarTitleDisplayMode(inSheet ? .inline : .automatic)
         .toolbar(.hidden, for: .tabBar)
         .navigationBarBackButtonHidden(created != nil || busy)
         .interactiveDismissDisabled(created != nil || busy)
+        .toolbar {
+            if inSheet, created == nil {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(role: .cancel) { dismiss() }
+                        .disabled(busy)
+                }
+            }
+        }
         .onAppear {
             // A kit still waiting to be confirmed comes back, rather than a new vault.
             if created == nil, let waiting = model.unconfirmedKit { created = waiting }
@@ -82,10 +94,7 @@ struct NewVaultView: View {
                 RecoveryWordsGrid(words: words)
                     .privacySensitive()
             } footer: {
-                Text("These 24 words can rebuild \(created.vault.name) if you lose every device. Write them down and keep them offline. Deadbolt won't show them again.")
-            }
-            Section {
-                Toggle("I've stored these words", isOn: $stored)
+                Text("Your way back if every device is lost. Shown once.")
             }
         }
         .navigationTitle("Recovery kit")
@@ -93,10 +102,10 @@ struct NewVaultView: View {
             Button {
                 finish(created)
             } label: {
-                BusyLabel("Done", busy: busy)
+                BusyLabel("I've saved these words", busy: busy)
             }
             .primaryAction()
-            .disabled(!stored || busy)
+            .disabled(busy)
         }
     }
 

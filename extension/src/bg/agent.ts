@@ -27,6 +27,7 @@ const MAX_FRAME_DEPTH = 8
 const DEFAULT_POLL_MS = 400
 const DEFAULT_STEP_WATCH_MS = 30_000
 const DEFAULT_FAILED_SETTLE_MS = 1_200
+const DEFAULT_FOCUS_WAIT_MS = 1_500
 
 type ProbeMode =
   | "auto"
@@ -41,6 +42,7 @@ export interface AgentOptions {
   stepWatchMs?: number
   sessionTtlMs?: number
   failedSettleMs?: number
+  focusWaitMs?: number
 }
 
 interface Flight {
@@ -206,6 +208,21 @@ async function windowVisible(windowId: number | undefined): Promise<boolean> {
   return win !== null && win.state !== "minimized"
 }
 
+async function focusTab(tabId: number, windowId: number | undefined): Promise<void> {
+  if (windowId !== undefined && chrome.windows?.update) {
+    const win = chrome.windows.get ? await chrome.windows.get(windowId).catch(() => null) : null
+    await chrome.windows
+      .update(windowId, {
+        focused: true,
+        ...(win?.state === "minimized" ? { state: "normal" } : {}),
+      })
+      .catch(() => null)
+  }
+  if (chrome.tabs?.update) {
+    await chrome.tabs.update(tabId, { active: true }).catch(() => null)
+  }
+}
+
 const STATE_PRIORITY: Record<CandidateState, number> = {
   ready: 0,
   sign_in_off: 1,
@@ -222,6 +239,7 @@ export class AgentLogins {
   private readonly stepWatchMs: number
   private readonly sessionTtlMs: number
   private readonly failedSettleMs: number
+  private readonly focusWaitMs: number
 
   constructor(
     private readonly host: VaultBackend,
@@ -232,6 +250,7 @@ export class AgentLogins {
     this.stepWatchMs = opts.stepWatchMs ?? DEFAULT_STEP_WATCH_MS
     this.sessionTtlMs = opts.sessionTtlMs ?? SESSION_TTL_MS
     this.failedSettleMs = opts.failedSettleMs ?? DEFAULT_FAILED_SETTLE_MS
+    this.focusWaitMs = opts.focusWaitMs ?? DEFAULT_FOCUS_WAIT_MS
   }
 
   busy(): boolean {
@@ -243,11 +262,21 @@ export class AgentLogins {
     switch (login.step) {
       case "preflight":
         return this.preflight(login.request, login.origin, login.conn)
+      case "focus":
+        return this.focus(login)
       case "go":
         return this.go(login)
       case "cancel":
         return this.cancel(login.request)
     }
+  }
+
+  private async focus(login: Extract<BrowserLogin, { step: "focus" }>): Promise<void> {
+    const tabInfo = await chrome.tabs.get(login.tab).catch(() => null)
+    if (!tabInfo || tabInfo.id === undefined || tabInfo.incognito) return
+    const { target: top } = await topTarget(login.tab)
+    if (!top || top.origin !== login.origin || top.documentId !== login.document) return
+    await focusTab(login.tab, tabInfo.windowId)
   }
 
   cancel(request: string): void {
@@ -325,7 +354,7 @@ export class AgentLogins {
             const tabVisible = tab.active === true && (await windowVisible(tab.windowId))
             const preferred = this.autofill.reportedFrameIds(tab.id)
             const [auth, probe] = await Promise.all([
-              enabled ? sendToFrame<AuthReport>(current, { type: "db:auth-probe", fresh: true }) : Promise.resolve(null),
+              enabled ? sendToFrame<AuthReport>(current, { type: "db:auth-probe", fresh: true, agent: true }) : Promise.resolve(null),
               probeTab(current, { shell: true, preferred }),
             ])
             const state = classifyCandidate(enabled, tabVisible, this.autofill.showsLogin(tab.id), auth, probe)
@@ -400,28 +429,43 @@ export class AgentLogins {
       if (hostState() !== "ready") return await report("refused", "failed")
       if (!(await signInEnabled())) return await report("refused", "sign_in_off")
 
-      const tabInfo = await chrome.tabs.get(login.tab).catch(() => null)
+      let tabInfo = await chrome.tabs.get(login.tab).catch(() => null)
       if (!tabInfo || tabInfo.id === undefined || tabInfo.incognito) {
         return await report("refused", "no_tab")
       }
-      if (tabInfo.active !== true || !(await windowVisible(tabInfo.windowId))) {
-        return await report("refused", "tab_hidden")
-      }
 
-      const { target: top } = await topTarget(login.tab)
+      let { target: top } = await topTarget(login.tab)
       if (!top || top.origin !== login.origin || top.documentId !== login.document) {
         return await report("refused", "origin_mismatch")
       }
       const site = siteOf(new URL(login.origin).hostname)
       if (!site) return await report("refused", "origin_mismatch")
 
+      // Bring a background or minimized tab into view automatically on approval
+      // so `browse`'s existing tab ID stays intact and passes live DOM + IO v2 checks.
+      let focusedTab = false
+      if (tabInfo.active !== true || !(await windowVisible(tabInfo.windowId))) {
+        focusedTab = true
+        await focusTab(login.tab, tabInfo.windowId)
+        tabInfo = await chrome.tabs.get(login.tab).catch(() => null)
+        if (!tabInfo || tabInfo.id === undefined || tabInfo.incognito) {
+          return await report("refused", "no_tab")
+        }
+        await refreshReports(login.tab)
+        top = (await topTarget(login.tab)).target
+        if (!top || top.origin !== login.origin || top.documentId !== login.document) {
+          return await report("refused", "origin_mismatch")
+        }
+      }
+      const pinnedTop = top
+
       const resolveFramed = async () => {
-        let framed = await this.autofill.loginFrameOf(top)
+        let framed = await this.autofill.loginFrameOf(pinnedTop)
         if (!framed) {
           await refreshReports(login.tab)
           const refreshed = (await topTarget(login.tab)).target
           if (!refreshed || refreshed.origin !== login.origin || refreshed.documentId !== login.document) return "changed" as const
-          framed = await this.autofill.loginFrameOf(top)
+          framed = await this.autofill.loginFrameOf(pinnedTop)
         }
         return framed
       }
@@ -439,7 +483,7 @@ export class AgentLogins {
       }
       if (!account) return await report("refused", "no_login")
 
-      let allowed = await this.autofill.signInAllowedForAgent(top, account)
+      let allowed = await this.autofill.signInAllowedForAgent(pinnedTop, account)
       if (!allowed) {
         const framed = cachedFramed !== undefined ? cachedFramed : await resolveFramed()
         if (framed === "changed") return await report("refused", "origin_mismatch")
@@ -450,13 +494,63 @@ export class AgentLogins {
       }
 
       let probeMode: ProbeMode = "auto"
-      const pre = await probeTab(top, {
+      let pre = await probeTab(pinnedTop, {
         username: account.username,
         shell: true,
         mode: probeMode,
         preferred: this.autofill.reportedFrameIds(login.tab),
       })
       if (flight.cancelled) return
+      if (!focusedTab && pre?.hidden) {
+        focusedTab = true
+        await focusTab(login.tab, tabInfo.windowId)
+      }
+      if (focusedTab && (tabInfo.active !== true || !(await windowVisible(tabInfo.windowId)) || pre?.hidden)) {
+        const focusDeadline = Date.now() + this.focusWaitMs
+        const focusStepMs = Math.max(10, Math.min(50, this.pollMs))
+        while (!flight.cancelled && !flight.closed && Date.now() < focusDeadline) {
+          await waitWake(flight, Math.min(focusStepMs, Math.max(1, focusDeadline - Date.now())))
+          if (flight.cancelled) return
+          tabInfo = await chrome.tabs.get(login.tab).catch(() => null)
+          if (!tabInfo || tabInfo.id === undefined || tabInfo.incognito || flight.closed) {
+            return await report("refused", "no_tab")
+          }
+          const latestTop = (await topTarget(login.tab)).target
+          if (!latestTop || latestTop.origin !== login.origin || latestTop.documentId !== login.document) {
+            return await report("refused", "origin_mismatch")
+          }
+          if (tabInfo.active !== true || !(await windowVisible(tabInfo.windowId))) continue
+          pre = await probeTab(pinnedTop, {
+            username: account.username,
+            shell: true,
+            mode: probeMode,
+            preferred: this.autofill.reportedFrameIds(login.tab),
+          })
+          if (pre && !pre.hidden) break
+        }
+      }
+      if (flight.cancelled) return
+      if (!tabInfo || tabInfo.id === undefined || tabInfo.incognito || flight.closed) {
+        return await report("refused", "no_tab")
+      }
+      if (tabInfo.active !== true || !(await windowVisible(tabInfo.windowId))) {
+        return await report("refused", "tab_hidden")
+      }
+      if (focusedTab) {
+        await refreshReports(login.tab)
+        const refreshedTop = (await topTarget(login.tab)).target
+        if (!refreshedTop || refreshedTop.origin !== login.origin || refreshedTop.documentId !== login.document) {
+          return await report("refused", "origin_mismatch")
+        }
+        await sendToFrame<AuthReport>(pinnedTop, { type: "db:auth-probe", fresh: true, agent: true })
+        pre = await probeTab(pinnedTop, {
+          username: account.username,
+          shell: true,
+          mode: probeMode,
+          preferred: this.autofill.reportedFrameIds(login.tab),
+        })
+        if (flight.cancelled) return
+      }
       if (!pre) return await report("refused", "failed")
       if (pre.hidden) return await report("refused", "tab_hidden")
       if (pre.notSignIn) return await report("refused", "not_sign_in")
@@ -688,17 +782,27 @@ function classifyCandidate(
 ): CandidateState {
   if (!auth && !probe) return "no_sign_in"
   if (probe?.notSignIn) return "no_sign_in"
+  const isVisibleNow = tabVisible && probe?.hidden !== true
   const hasForm = reportedLogin || auth?.loginForm === true || probe?.loginForm === true || probe?.mfa === true || probe?.code === true
   if ((auth?.signOut || probe?.signOut) && !hasForm) return "signed_in"
   if (!hasForm && !auth?.entry && auth && authState(auth) === "signed-in") return "signed_in"
-  const actionableEntry = Boolean(auth && !auth.providerOnly && auth.action && authState(auth) === "signed-out")
+  // In a background tab, `document.hidden` marks `auth.uncertain = true`; allow
+  // signed-out entry surfaces to classify as `hidden` during preflight and
+  // re-verify live DOM + IO v2 visibility after focusing the tab in `go`.
+  const effectiveAuth =
+    auth && !isVisibleNow && !probe?.error && !probe?.mfa
+      ? { ...auth, uncertain: false }
+      : auth
+  const actionableEntry = Boolean(
+    effectiveAuth && !effectiveAuth.providerOnly && effectiveAuth.action && authState(effectiveAuth) === "signed-out",
+  )
   const hasSignIn =
     !auth?.signOut &&
     !probe?.signOut &&
     Boolean(hasForm || actionableEntry)
   if (hasSignIn) {
     if (!enabled) return "sign_in_off"
-    return tabVisible && probe?.hidden !== true ? "ready" : "hidden"
+    return isVisibleNow ? "ready" : "hidden"
   }
   if ((auth?.accountMenu || auth?.appShell) && !auth?.loginRoute) return "signed_in"
   return "no_sign_in"

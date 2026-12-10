@@ -32,7 +32,9 @@ export interface FakeChrome {
   session: Record<string, unknown>
   local: Record<string, unknown>
   tabs: Record<number, { active: boolean; windowId: number; discarded?: boolean; status?: string; incognito?: boolean }>
-  windows: Record<number, { state?: string }>
+  windows: Record<number, { state?: string; focused?: boolean }>
+  updatedTabs: Array<{ tabId: number; update: { active?: boolean } }>
+  updatedWindows: Array<{ windowId: number; update: { focused?: boolean; state?: string } }>
   /** chrome.tabs.onUpdated listeners, and the browser saying a tab changed. */
   tabListeners: Array<(tabId: number, change: { status?: string }) => void>
   tabUpdated: (tabId: number, change: { status?: string }) => void
@@ -103,7 +105,9 @@ export function installChrome(): FakeChrome {
     session: {},
     local: {},
     tabs: { 1: { active: true, windowId: 7 } },
-    windows: { 7: { state: "normal" } },
+    windows: { 7: { state: "normal", focused: true } },
+    updatedTabs: [],
+    updatedWindows: [],
     queries: [],
     tabListeners: [],
     tabUpdated: (tabId, change) => {
@@ -161,6 +165,20 @@ export function installChrome(): FakeChrome {
           .filter(([, tab]) => !query.active || tab.active)
           .map(([id, tab]) => ({ id: Number(id), ...tab }))
       },
+      update: async (tabId: number, update: { active?: boolean }) => {
+        fake.updatedTabs.push({ tabId, update })
+        const tab = fake.tabs[tabId]
+        if (!tab) throw new Error(`No tab with id: ${tabId}`)
+        if (update.active === true) {
+          for (const [, other] of Object.entries(fake.tabs)) {
+            if (other.windowId === tab.windowId) other.active = false
+          }
+          tab.active = true
+        } else if (update.active === false) {
+          tab.active = false
+        }
+        return { id: tabId, ...tab }
+      },
       create: async ({ url }: { url: string }) => void fake.opened.push(url),
       reload: async (tabId: number) => void fake.reloadedTabs.push(tabId),
       onUpdated: {
@@ -195,7 +213,18 @@ export function installChrome(): FakeChrome {
       },
     },
     windows: {
-      get: async (windowId: number) => ({ id: windowId, state: fake.windows[windowId]?.state ?? "normal" }),
+      get: async (windowId: number) => ({
+        id: windowId,
+        state: fake.windows[windowId]?.state ?? "normal",
+        focused: fake.windows[windowId]?.focused ?? false,
+      }),
+      update: async (windowId: number, update: { focused?: boolean; state?: string }) => {
+        fake.updatedWindows.push({ windowId, update })
+        const win = (fake.windows[windowId] ??= { state: "normal" })
+        if (update.state !== undefined) win.state = update.state
+        if (update.focused !== undefined) win.focused = update.focused
+        return { id: windowId, ...win }
+      },
     },
     action: {
       setBadgeText: async ({ tabId, text }: { tabId: number; text: string }) => void (fake.badges[tabId] = text),

@@ -53,6 +53,40 @@ come from the OS, and address-book timestamps use the wall clock; neither enters
 the simulated scheduling or signed log. A regression runs the same trace twice
 and compares its wire digest.
 
+## Sim time: the production scheduler
+
+`daemon::sim::clock` runs every device's production `sync::Schedule` on a
+simulated clock: a session between reachable devices takes 50 ms, a dial to
+one that's away takes its whole timeout (5 s while the device's membership
+barrier is closed, 15 s after), and each exchange runs through the real
+handlers when it ends. Frames a device receives make its other peers due,
+as the daemon's handler does. `daemon::sim::gossip` checks, over several
+seeds:
+
+- a write reaches every peer within two sessions, and a device cut off
+  from the writer through a third within four;
+- with one device away for good, writes spread among the rest within a
+  second, and a restart opens the barrier after the 5 s startup dial;
+- a device joining while a member is away, with the inviter gone right
+  after, introduces itself to that member and the two converge without the
+  inviter;
+- a stranger presenting a forged `Add`, another device's real `Add`, or
+  a flood past the introduction budget is refused, keeps nothing, and is
+  sent no vault;
+- a welcome from an inviter holding two concurrent epochs leaves the new
+  device nothing sealed.
+
+`exploration_in_sim_time` replays the exploration's action streams with no
+explicit syncs or startup rounds: between actions each device runs its
+schedule for up to 20 s of sim time (connection cuts still come from the
+stream), the usual properties are checked after every step, and once healed
+the members must converge within ten simulated minutes. It reads the same
+`DEADBOLT_SIM_SEED` and `DEADBOLT_SIM_SEEDS`:
+
+```sh
+DEADBOLT_SIM_SEEDS=300 cargo test -p deadbolt-cli --bin deadbolt daemon::sim::gossip::exploration
+```
+
 ## Properties run throughout the trace
 
 - **Removal confidentiality:** causal descendants of a removal must never enter
@@ -170,28 +204,28 @@ Local item reads and writes are available immediately after unlock, including
 imports. Readiness gates sending data to peers, accepting inbound data, and
 invitations. Membership entries flow while the barrier is closed. On the native
 daemon, committed item or label edits with another recipient in their vault
-request one forwarding round at the end of the incoming stream.
+make every peer but the sender due at the end of the incoming stream.
 A native wire regression observes the actual wake and watcher notifications
 between prefixes, on empty or duplicate final batches, and across overlapping
-and cut streams from the same peer. Membership changes still wake immediately;
-local writes and periodic anti-entropy still trigger their normal rounds.
+and cut streams from the same peer. Membership changes still wake immediately and go to every peer;
+local writes and periodic anti-entropy make peers due on their own schedules.
 
-A startup round completes when each current member either completed its exchange
-or was unreachable during the dial. A remote membership-gate refusal also completes
+The startup barrier opens when each current member either completed its exchange
+or was unreachable during the dial, each on its own schedule: no member waits for
+another's session. A remote membership-gate refusal also completes
 contact. Dial errors and dial timeouts are unreachable, except a peer refusing the
 dial at its handshake admission or transport limit (QUIC `CONNECTION_REFUSED`
 before TLS, reported as `Rejected`), which interrupts the round. Other errors or
 timeouts after connecting, including a global or per-member established-sync
-`BUSY` close, interrupt the round and require a retry. Members learned during
-a round must also be attempted. Retries
-wait one second and share a total 30-second budget (`2 * SYNC_TIMEOUT`), including
-time spent connecting and exchanging entries. A device with no peers is ready
+`BUSY` close, interrupt the round and require a retry. Members learned meanwhile must also be attempted. While the barrier is
+closed a dial gets 5 seconds (`STARTUP_DIAL_TIMEOUT`), so an away member costs
+that much, not a whole session's 15. Interrupted exchanges retry after a second,
+doubling to eight, within a total 30-second budget (`2 * SYNC_TIMEOUT`). A device with no peers is ready
 immediately.
 Explicit sync and invitation commands share the same bounded readiness wait.
 
-At the 30-second deadline, the startup round is cancelled, a warning is logged,
-and peer data resumes using the membership learned so far. Regular background
-sync continues retrying. This bounded, best-effort refresh can miss a removal
+At the 30-second deadline a warning is logged and peer data resumes using the
+membership learned so far. Each peer's schedule continues retrying. This bounded, best-effort refresh can miss a removal
 held only by an unreachable or persistently failing peer; the timeout is not
 proof that membership is current. Removals learned before the deadline are
 applied and enforced before data resumes. Paused-time unit tests cover dial versus
@@ -205,7 +239,10 @@ membership-admitted handshake may claim a sync slot. Pairing transfers to its ow
 bounds. Idle waits for the first or next stream expire after 60 seconds by default,
 independently of the session timeout, closing the connection and releasing its
 slots. Real-connection net tests stall TLS after Retry, verify member sync still
-works, and exercise idle closure followed by a new successful sync. Background sync
-rounds dial fresh connections; callers reusing `SyncConnection` must
-redial after closure. The caps do not guarantee availability under handshake or
+works, and exercise idle closure followed by a new successful sync. Background sync keeps a peer's connection after a completed session and reuses
+it for the next one, dialing afresh once the peer closed it (its idle timeout);
+callers reusing `SyncConnection` must redial after closure. An introduction
+from an unknown key has its own budget (4 at once, paced, 10 seconds, one
+session, 2 MiB read), never a member's slot; a real-connection net test checks
+it is served once, untracked, and cut off past its byte budget. The caps do not guarantee availability under handshake or
 network saturation, nor prevent a member from continually reconnecting.

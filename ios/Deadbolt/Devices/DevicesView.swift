@@ -1,12 +1,14 @@
 import SwiftUI
 
 /// Devices, the desktop's section: the selected vault's devices (this one,
-/// online at the last direct sync, or when last seen), Add device, Join a
-/// vault and New vault. Any device but this one can be removed, after
-/// "Remove <name>?". Pull down, or Sync now, to sync with them.
+/// online, or when last seen) and Add device. Any device but this one can
+/// be removed, after "Remove <name>?"; this one leaves with Leave vault, in
+/// Settings. Pull down, or Sync now, to sync with them. New vault… and Join
+/// a vault… are in the vault switcher.
 ///
 /// Demo routes: `add-device` (`add-device:joined` shows a device that
-/// joined), `join[:code]`, `pairing`, `new-vault`, `recover`.
+/// joined), `devices`, `join[:code]`, `scan`, `pairing`, `new-vault`,
+/// `recover`.
 struct DevicesView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -16,7 +18,6 @@ struct DevicesView: View {
     @State private var loadError: String?
     @State private var adding = false
     @State private var removing: MobileDeviceInfo?
-    @State private var reloads = 0
     @State private var pushed: VaultFlow?
 
     private var vault: MobileVaultInfo? { model.selectedVault }
@@ -25,7 +26,7 @@ struct DevicesView: View {
         var vault: String?
         var revision: Int
         var synced: Date?
-        var reloads: Int
+        var devices: Int
     }
 
     var body: some View {
@@ -42,20 +43,10 @@ struct DevicesView: View {
                 } label: {
                     Label("Add device", systemImage: "plus")
                 }
-                .disabled(vault == nil)
+                .disabled(vault?.isMember != true)
             } footer: {
                 if let loadError {
                     InlineError(message: loadError)
-                } else if let devices, let summary = DeviceReach.summary(devices, results: model.peerSync) {
-                    Text(summary)
-                }
-            }
-            Section {
-                NavigationLink { JoinVaultView() } label: {
-                    Label("Join a vault", systemImage: "laptopcomputer.and.iphone")
-                }
-                NavigationLink { NewVaultView() } label: {
-                    Label("New vault", systemImage: "plus.rectangle.on.folder")
                 }
             }
         }
@@ -63,12 +54,12 @@ struct DevicesView: View {
         .navigationSubtitle(model.vaults.count > 1 ? (vault?.name ?? "") : "")
         .toolbar { toolbar }
         .refreshable { await model.syncNow() }
-        .task(id: LoadKey(vault: vault?.id, revision: model.revision, synced: model.syncStatus?.finishedAt, reloads: reloads)) {
+        .task(id: LoadKey(vault: vault?.id, revision: model.revision, synced: model.syncStatus?.finishedAt, devices: model.devicesRevision)) {
             await load()
         }
         .navigationDestination(item: $pushed) { $0.screen }
-        .sheet(isPresented: $adding, onDismiss: { reloads += 1 }) {
-            AddDeviceSheet(vaultId: vault?.id) { reloads += 1 }
+        .sheet(isPresented: $adding, onDismiss: { model.devicesChanged() }) {
+            AddDeviceSheet(vaultId: vault?.id) { model.devicesChanged() }
                 .trackedSheet()
                 .environment(model)
         }
@@ -97,9 +88,7 @@ struct DevicesView: View {
     }
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
-        if model.vaults.count > 1 {
-            ToolbarItem(placement: .topBarLeading) { VaultMenu() }
-        }
+        ToolbarItem(placement: .topBarLeading) { VaultMenu() }
         ToolbarItem(placement: .topBarTrailing) {
             Button {
                 Task { await model.syncNow() }
@@ -137,10 +126,18 @@ struct DevicesView: View {
         }
     }
 
-    @ViewBuilder private func status(_ device: MobileDeviceInfo) -> some View {
+    /// Read again every 30 seconds: a device seen two minutes ago is no
+    /// longer online.
+    private func status(_ device: MobileDeviceInfo) -> some View {
+        TimelineView(.periodic(from: .now, by: 30)) { context in
+            statusText(device, now: UInt64(context.date.timeIntervalSince1970))
+        }
+    }
+
+    @ViewBuilder private func statusText(_ device: MobileDeviceInfo, now: UInt64) -> some View {
         if device.isThisDevice {
             Text("This \(ThisDevice.kind)")
-        } else if DeviceReach.reached(device, in: model.peerSync) {
+        } else if DeviceReach.online(device, results: model.peerSync, now: now) {
             Text("Online")
         } else if let seen = device.lastSeen {
             Text("Seen \(Date(timeIntervalSince1970: TimeInterval(seen)), format: .relative(presentation: .named))")
@@ -211,6 +208,9 @@ struct DevicesView: View {
                 // Tell the vault's other devices and its remote storage now.
                 model.scheduleAutofillRefresh(syncRemote: true, vault: vaultId)
                 model.show("Removed \(name)")
+                model.devicesChanged()
+                // Its member count, for Leave or Delete vault….
+                await model.reloadVaults()
                 // It may know the vault's notification route: give the vault a new one.
                 await PushRegistrar.shared.rotate(vault: vaultId, model: model)
             } catch {

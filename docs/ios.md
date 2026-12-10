@@ -12,7 +12,7 @@ checking. Saving and generating passwords for the system need iOS 26.2.
 
 | Binary | Links | Holds | Does |
 |---|---|---|---|
-| `Deadbolt.app` | `libdeadbolt_mobile.a` (`crates/mobile`) | `K_e`, `D_sign`, `D_kem` while unlocked | Unlocks, edits items, syncs with S3/R2/WebDAV and directly with the vault's other devices, pairs, answers cross-device approvals, drains the extensions' outbox, repacks `gen-<n>.pack`, writes each vault's `ViewerKeyBundle` |
+| `Deadbolt.app` | `libdeadbolt_mobile.a` (`crates/mobile`) | `K_e`, `D_sign`, `D_kem` while unlocked | Unlocks, edits items, syncs with S3/R2/WebDAV and directly with the vault's other devices, pairs by code or QR, leaves vaults, answers cross-device approvals, drains the extensions' outbox, repacks `gen-<n>.pack`, writes each vault's `ViewerKeyBundle` |
 | `DeadboltAutoFill.appex` | `libdeadbolt_viewer.a` (`crates/viewer`) | One pack's read keys, for one request | Fills passwords, one-time codes and inserted text, signs and registers passkeys, queues saves to `outbox/`, generates passwords |
 | `DeadboltSafari.appex` | `libdeadbolt_viewer.a` | One pack's read keys, for one native message | Lists and fills logins for the Safari extension |
 | `DeadboltControls.appex` | No Rust | Nothing | Control Center, Lock Screen and Action button controls |
@@ -82,61 +82,63 @@ web-facing extensions).
 
 ## Getting a vault onto the device
 
-**Add a vault** (and first run's **Add your first vault**) offers Join a
-vault, New vault and Recover a vault.
+Pairing goes one way (`deadbolt/pair/4`, docs/design.md): the device already
+in the vault shows a code, the new device enters it, and that is the whole
+approval. This device can be either side.
 
-- **Four-word code (the normal path).** On a device already in the vault,
-  open Devices › **Add device** (or `deadbolt devices add`). Join a vault
-  takes the code however it's typed or pasted (`Violin Garden` reads
-  `violin-garden`) and calls `joinIroh`: SPAKE2 over iroh
-  (`deadbolt/pair/4`). Typing the code is the whole consent and the whole
-  admission; nobody approves anything afterwards. The join can take up to
-  about 90 seconds; meanwhile dismissing is blocked and new `dbjoin1:` links
-  are ignored. Errors show inline.
-- **QR code from a Mac.** Join a vault › **Scan QR code** opens the camera
-  for a `dbjoin1:` code (or takes it pasted, for the Simulator).
-  `inspectQrInvite` checks the invite and writes nothing. The app shows the
-  8-character safety code as `XXXX-XXXX`, the inviting device, the transport
-  (Local Wi-Fi or Remote) and a checklist of the offered vaults: every vault
-  not yet here starts checked (Select all / None when there's more than
-  one), and vaults already here are dimmed and can't be picked. Only after
-  the user confirms does `acceptQrInvite` join the checked vaults. An invite
-  that expires mid-check offers **Scan another code** instead of Join. For a
-  Simulator on the same Mac: `deadbolt devices add --local 127.0.0.1:0`.
+- **First run.** After the device passphrase: **Create vault** or **Join
+  existing vault**, with **Recover a vault** below them for when every
+  device is lost. The same screen comes back when the last vault is left.
+- **Join a vault** (first run, or the vault switcher's **Join a vault…**):
+  type the four words another device's Add device shows (however they're
+  typed: `Violin Garden` reads `violin-garden`), or **Scan QR code**. A
+  phone's or tablet's QR code holds the four words, joined over iroh
+  (`joinIroh`: SPAKE2, `deadbolt/pair/4`); a Mac's holds a `dbjoin1:`
+  invite (pasted into the code field, it counts the same), which
+  `inspectQrInvite` checks and `acceptQrInvite` joins at once: every offered
+  vault not already here. There is no safety code, vault checklist or
+  approval after. The join can take up to about 90 seconds; meanwhile
+  dismissing is blocked and new `dbjoin1:` links are ignored. A refusal
+  (malformed, expired, already joined) forgets a scanned invite; a network
+  failure keeps it in memory for **Try again**. For a Simulator on the same
+  Mac: `deadbolt devices add --local 127.0.0.1:0`.
 - **From the Camera app.** `Deadbolt.app` registers the `dbjoin1` URL
-  scheme. The invite waits in memory only (never `UserDefaults` or disk)
-  until the app is unlocked, or set up on first run, then opens the same
-  check; a link never joins on its own. Cancelling, locking (including an
-  auto-lock) or a malformed link forgets it. A link that arrives while
-  another sheet is open closes that sheet first; a sheet with work in
-  flight or unsaved changes (an approval being decided, an item being
-  edited) and a verification-code or import sheet stay, and the check waits
-  until they close.
+  scheme, so pointing the Camera at a Mac's QR code opens Deadbolt. The
+  invite waits in memory only (never `UserDefaults` or disk) until the app
+  is unlocked, or set up on first run, then opens Join a vault holding it
+  (never shown: it carries the invite's key); a link never joins without a
+  tap on Join. Cancelling, locking (including an auto-lock) or a malformed
+  link forgets it. A link that arrives while another sheet is open closes
+  that sheet first; a sheet with work in flight or unsaved changes (an
+  approval being decided, an item being edited, a new vault's recovery kit)
+  and a verification-code or import sheet stay, and Join a vault waits until
+  they close.
 - **Local network pairing.** A LAN invite fetches
   `http://<private IPv4>:<port>/` from the Mac, allowed by
   `NSAllowsLocalNetworking` (remote stores stay HTTPS; the exchange is
   sealed under the QR code's 256-bit key either way). The first fetch
-  triggers iOS's Local Network prompt and often fails while it's up. The
-  pairing screen shows the OS cause inline, the same-Wi-Fi and Local Network
-  hint, **Open Settings**, and **Retry**, which reuses the invite still in
+  triggers iOS's Local Network prompt and often fails while it's up. Join a
+  vault shows the OS cause inline, the same-Wi-Fi and Local Network hint,
+  **Open Settings**, and **Try again**, which reuses the invite still in
   memory. Back from Settings within the auto-lock timeout, the invite is
   still there; after it, the app locked and forgot the invite: unlock and
   scan again.
-- **New vault.** The 24-word recovery kit is shown once, with an "I've
-  stored these words" confirmation before Done. It has no copy button and
-  can't be selected: the recovery root goes on paper, never on the
-  clipboard. The kit is held in memory while unlocked, so a screen that gets
-  rebuilt shows it again; every lock drops it. The vault is flagged by id
-  (`deadbolt.unsavedRecoveryKits` in `UserDefaults`, never a word of the
-  kit) when the kit is shown, and the flag clears only on confirmation. A
-  flagged vault's settings show **Recovery kit not saved**: the words can't
-  be shown again, so add another device, or start over while the vault is
-  empty.
+- **New vault** (first run's **Create vault**, or the switcher's **New
+  vault…**). The 24-word recovery kit is shown once; **I've saved these
+  words** is the one confirmation, with no checkbox before it (as the
+  desktop's). It has no copy button and can't be selected: the recovery
+  root goes on paper, never on the clipboard. The kit is held in memory
+  while unlocked, so a screen that gets rebuilt shows it again; every lock
+  drops it. The vault is flagged by id (`deadbolt.unsavedRecoveryKits` in
+  `UserDefaults`, never a word of the kit) when the kit is shown, and the
+  flag clears only on **I've saved these words**. A flagged vault's group in
+  Settings shows **Recovery kit not saved**: the words can't be shown again,
+  so add another device, or start over while the vault is empty.
 - **Recover a vault.** Only when every device is lost: the vault id, its 24
-  words and its remote storage rebuild the vault and remove the vault's
-  other devices.
+  words and its remote storage rebuild the vault and remove the vault's old
+  devices.
 
-## Devices and direct sync
+## Vaults, devices and direct sync
 
 While unlocked and in the foreground the app runs an iroh node
 (`startNetwork`), so the vault's other devices can sync with it and send it
@@ -144,26 +146,50 @@ approval requests. iOS suspends sockets in the background, so the node stops
 there and starts again on return; a start that was in flight when a stop ran
 never reports, or leaves, a node running.
 
+- **The vault switcher** (the leading toolbar button on Items, Devices and
+  Settings) selects the vault every tab shows, and it stays the default for
+  the next unlock (`setDefaultVault`). Its menu ends with **New vault…** and
+  **Join a vault…**.
 - **Sync** (pull to refresh, Sync now, after every unlock and every return
   from the background) first syncs directly with each of the vaults' other
-  devices (`syncPeers`: 15 seconds per device, 20 for the pass), then each
-  vault with remote storage, then drains the outbox and repacks. When a
-  device sent anything, every vault is listed again and repacked. Offline
-  devices are only reported.
+  devices (`syncPeers`: 15 seconds per device, 20 for the pass), including
+  vaults joined with a code, then each vault with remote storage, then
+  drains the outbox and repacks. When a device sent anything, every vault is
+  listed again and repacked. Offline devices are only reported.
 - **Devices** shows the selected vault's devices: this one ("This iPhone",
-  "This iPad"), online at the last direct sync, or when last seen, and
-  "n of m devices reachable" once a direct sync has run. Any other device
-  can be removed after "Remove <name>?", which also offers **It was stolen**
+  "This iPad"), online (seen in the last two minutes, or reached by the last
+  direct sync), or when last seen. Any other device can be removed after
+  "Remove <name>?", which also offers **It was stolen**
   (`removeDevice(stolen: true)`): that also undoes the devices it added or
-  removed. The removal syncs at once.
-- **Add device** shows a single-use four-word code in a ring that drains
-  over its five minutes, then a fresh code. The device that enters it is in;
-  the sheet says "<name> joined" and closes after 3 seconds. Closing the
-  sheet earlier ends the code. Coming back from the background (which
-  stopped the node the code listened on) starts a fresh code.
-- Remote storage (S3, R2, WebDAV) is set per vault in its settings. Secrets
-  are typed fresh each time and cleared when the app goes to the background;
-  saving closes the sheet and the vault's first remote sync runs after it.
+  removed. The removal syncs at once. Nobody removes this device here: that's
+  **Leave vault…** in Settings.
+- **Add device** (only for a vault this device is a member of) shows a
+  single-use four-word code and its QR code in a ring that drains over its
+  five minutes (`startIrohAdd`), then a fresh code. The device that types or
+  scans it is in (`waitForDevice`); the sheet says "<name> joined" with a
+  quiet **Remove** and closes after 3 seconds. Closing the sheet earlier ends
+  the code. Coming back from the background (which stopped the node the code
+  listened on) starts a fresh code. The code and QR code hide while the
+  screen is captured.
+- **Settings** starts with the selected vault's group: its name (edited in
+  place), **Storage** (its S3, R2 or WebDAV remote, and its vault id), and
+  **Leave vault…**: `leaveVault` signs this device's own removal, hands it
+  to another member over iroh or the vault's remote (10 seconds), then
+  deletes the vault here. With nobody reachable it fails `Network`, and the
+  app offers **Delete here anyway** (`force`): the others can remove this
+  device later. A vault only this device is in shows **Delete vault…**
+  instead, confirmed by typing its name (`delete`): its items are gone,
+  unless synced to a remote. After either, the app selects another vault and
+  AutoFill drops the vault's pack and bundle. Then come this device's
+  sections: Security (password health), Locking, AutoFill, Sync,
+  Notifications, Import and This iPhone.
+- Remote storage is set in Settings › Storage. Secrets are typed fresh each
+  time and cleared when the app goes to the background; saving closes the
+  sheet and the vault's first remote sync runs after it.
+The vault switcher (Items, Devices and Settings) selects the vault every tab
+shows and stays the default for the next unlock; its menu ends with **New
+vault…** and **Join a vault…**. Settings starts with that vault's group (name,
+storage, Leave or Delete), then this iPhone's.
 
 ## Approvals from other devices
 
@@ -277,8 +303,7 @@ vault-list change. Anything that fails undoes what came before it.
   protected-data notification about 10 seconds after the screen locks, so
   leaving the app holds a background task (iOS ends it after about 30
   seconds) to stay awake for it. A device locked later than that is caught
-  by the timeout on return, and the Settings footer promises only the lock
-  while Deadbolt is open.
+  by the timeout on return instead.
 - An unlock whose Argon2id (or Face ID key) work finishes after a lock, in
   the background, or while protected data is unavailable is zeroized at
   once instead of shown: each lock, and each trip to the background while
@@ -382,7 +407,7 @@ far.
 which lists Deadbolt under Settings › General › AutoFill & Passwords › Set
 Up Codes In, so the Camera's 2FA QR codes open it. The link carries the
 code's secret, so it waits in memory only until the app is unlocked and has
-a vault, after any pairing check, and is forgotten on lock. HOTP and
+a vault, after any Join a vault sheet, and is forgotten on lock. HOTP and
 malformed links get an alert.
 
 - **Add verification code** shows the issuer and account, suggests the
@@ -466,7 +491,7 @@ first) and acts once no sheet is up.
 The same app and AutoFill extension run on iPad, in every orientation (iPhone
 stays portrait), as a single window. The tab bar floats at the top and opens
 into a sidebar. Items and Search show the list beside the open item;
-Settings, Devices and a vault's settings keep a 720 pt readable column; every
+Settings, Devices and Storage keep a 720 pt readable column; every
 sheet is a form sheet. Copy says "This iPad" for this device.
 
 ## Demo mode
@@ -482,7 +507,8 @@ xcrun simctl launch <sim> anomaly.deadbolt.ios -demo unlocked -demoTab devices
 - `-demo welcome | locked | empty | unlocked`; `-demoTab items | devices |
   settings | search`; `-demoRoute <name>` opens one screen once (each screen
   documents its own routes, such as `item:GitHub`, `approval-two`,
-  `add-device:joined`, `otp-link`, `import`, `action:lock`).
+  `add-device:joined`, `pairing`, `leave-vault`, `otp-link`, `import`,
+  `action:lock`).
 - `-demoCaptured 1` forces the screen-capture state.
 - Demo mode has its own `UserDefaults` suite, emptied each launch, and never
   writes Keychain bundles or iOS's AutoFill identities.

@@ -206,10 +206,20 @@ fn command_w_keeps_recovery_words_that_were_not_saved() {
     assert!(matches!(rt.state.onboarding.step, Step::Recovery(_)));
     assert!(!closes(&mut rt), "the window stays on the words");
     assert!(matches!(rt.state.onboarding.step, Step::Recovery(_)));
-    let notice = rt.state.onboarding.notice.as_ref().expect("and says why");
-    assert_eq!(notice.title, "Save your recovery kit first");
+    let title = rt
+        .state
+        .onboarding
+        .notice
+        .as_ref()
+        .expect("and says why")
+        .title
+        .clone();
+    assert_eq!(
+        title,
+        "Save your recovery kit first. It won’t show again once this window closes."
+    );
     settle(&mut rt, 0.6);
-    assert!(shows(&rt, "Save your recovery kit first"));
+    assert!(shows(&rt, &title));
 
     // Created at 1.2 s: the moment shows, the words not yet.
     let mut rt = main_window("creating");

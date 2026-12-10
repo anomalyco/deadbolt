@@ -1,8 +1,9 @@
 import SwiftUI
 
-/// How a vault arrives on this device: joined from another device, created
-/// fresh, or recovered with its 24 words. Before the first vault it also
-/// offers Face ID, since Settings doesn't exist yet.
+/// With no vault yet (first run, or the last one left): Create vault, or
+/// Join existing vault with another device's code. Recovering with the 24
+/// words stays a quiet last resort. Before the first vault it also offers
+/// Face ID, since Settings doesn't exist yet.
 struct AddVaultView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
@@ -15,14 +16,17 @@ struct AddVaultView: View {
     var body: some View {
         List {
             Section {
-                NavigationLink { JoinVaultView() } label: {
-                    choice("Join a vault", "From a device that already has it", "laptopcomputer.and.iphone")
-                }
                 NavigationLink { NewVaultView() } label: {
-                    choice("New vault", "Starts empty, with its own recovery kit", "plus.rectangle.on.folder")
+                    choice("Create vault", "plus.rectangle.on.folder")
                 }
+                NavigationLink { JoinVaultView() } label: {
+                    choice("Join existing vault", "laptopcomputer.and.iphone")
+                }
+            }
+            Section {
                 NavigationLink { RecoverVaultView() } label: {
-                    choice("Recover a vault", "With its recovery kit, when every device is lost", "lifepreserver")
+                    Text("Recover a vault")
+                        .foregroundStyle(.secondary)
                 }
             }
             if isFirstVault, FaceIDOffer.shows(available: faceIDAvailable, enrolled: model.biometricEnrolled) {
@@ -51,18 +55,9 @@ struct AddVaultView: View {
         .onChange(of: scenePhase) { _, phase in if phase == .active { faceIDAvailable = Biometrics.available() } }
     }
 
-    private func choice(_ title: String, _ detail: String, _ symbol: String) -> some View {
-        Label {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                Text(detail)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-            }
-        } icon: {
-            Image(systemName: symbol)
-        }
-        .padding(.vertical, 4)
+    private func choice(_ title: LocalizedStringKey, _ symbol: String) -> some View {
+        Label(title, systemImage: symbol)
+            .padding(.vertical, 6)
     }
 }
 

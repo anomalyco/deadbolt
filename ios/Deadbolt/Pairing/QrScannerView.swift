@@ -1,12 +1,13 @@
 import AVFoundation
 import SwiftUI
 
-/// The camera, full-bleed, reading a Mac's `dbjoin1:` QR code, with every
-/// camera state handled: asking, denied, missing (the Simulator), and paste
+/// The camera, full-bleed, reading a join code's QR code (another device's
+/// four words or a Mac's `dbjoin1:` invite), with every camera state
+/// handled: asking, denied, missing (the Simulator), and typing the code
 /// instead.
 struct QrScannerSheet: View {
     let onScan: (String) -> Void
-    let onPaste: () -> Void
+    let onType: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var access = CameraAccess.current
 
@@ -15,26 +16,16 @@ struct QrScannerSheet: View {
             Group {
                 switch access {
                 case .authorized:
-                    // The pairing QR code on screen carries the invite's key.
+                    // A join code on screen is the whole approval to join.
                     QrCameraView(onScan: onScan)
                         .ignoresSafeArea()
                         .overlay { viewfinder }
                         .hiddenWhileCaptured(.block)
-                        .overlay(alignment: .bottom) {
-                            Text("Point at the QR code on your Mac")
-                                .font(.subheadline.weight(.medium))
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 10)
-                                .glassEffect()
-                                .padding(.bottom, 24)
-                        }
                 case .notDetermined:
                     ProgressView()
                 case .denied:
                     ContentUnavailableView {
                         Label("Camera access is off", systemImage: "camera")
-                    } description: {
-                        Text("Turn it on for Deadbolt in Settings, or paste the invite instead.")
                     } actions: {
                         if let url = URL(string: UIApplication.openSettingsURLString) {
                             Button("Open Settings") { UIApplication.shared.open(url) }
@@ -44,8 +35,6 @@ struct QrScannerSheet: View {
                 case .unavailable:
                     ContentUnavailableView {
                         Label("No camera", systemImage: "camera")
-                    } description: {
-                        Text("Paste the invite instead.")
                     }
                 }
             }
@@ -57,7 +46,7 @@ struct QrScannerSheet: View {
                     Button(role: .cancel) { dismiss() }
                 }
                 ToolbarItem(placement: .primaryAction) {
-                    Button("Paste", systemImage: "doc.on.clipboard", action: onPaste)
+                    Button("Type code", systemImage: "keyboard", action: onType)
                         .labelStyle(.titleOnly)
                 }
             }
@@ -93,9 +82,9 @@ enum CameraAccess: Equatable {
 }
 
 /// The live camera preview; calls `onScan` once with the first code
-/// `accepts` takes (a `dbjoin1:` invite, unless told otherwise).
+/// `accepts` takes (a join code, unless told otherwise).
 struct QrCameraView: UIViewControllerRepresentable {
-    var accepts: @MainActor (String) -> Bool = { $0.lowercased().hasPrefix("dbjoin1:") }
+    var accepts: @MainActor (String) -> Bool = { JoinCode.parse($0) != nil }
     let onScan: (String) -> Void
 
     func makeUIViewController(context: Context) -> QrCameraController {

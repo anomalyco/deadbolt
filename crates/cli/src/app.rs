@@ -66,14 +66,23 @@ async fn activate_running(paths: &Paths) -> bool {
     )
 }
 
+/// Whether `DEADBOLT_NO_UI` explicitly disables opening or prompting UI.
+pub fn no_ui() -> bool {
+    no_ui_in(&|name| crate::config::env(name).ok())
+}
+
+fn no_ui_in(var: &impl Fn(&str) -> Option<String>) -> bool {
+    var(NO_UI).is_some_and(|v| !v.is_empty() && v != "0")
+}
+
+fn ui_opted_out(var: &impl Fn(&str) -> Option<String>) -> bool {
+    no_ui_in(var) || set(var, "SSH_CONNECTION")
+}
+
 /// Whether bare `deadbolt` (no arguments) opens the app instead of printing
 /// usage: only when none of stdin, stdout and stderr is a terminal, a
 /// graphical session exists (always on macOS; a Wayland or X display on
 /// Linux), it isn't an SSH session and `DEADBOLT_NO_UI` isn't set.
-fn ui_opted_out(var: &impl Fn(&str) -> Option<String>) -> bool {
-    var(NO_UI).is_some_and(|v| !v.is_empty() && v != "0") || set(var, "SSH_CONNECTION")
-}
-
 pub fn bare_opens_app(terminal: bool, macos: bool, var: impl Fn(&str) -> Option<String>) -> bool {
     if terminal || ui_opted_out(&var) {
         return false;

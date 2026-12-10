@@ -109,6 +109,10 @@ impl Daemon {
             .iter()
             .map(|net| *net.as_bytes())
             .collect();
+        self.introductions.store(
+            session.vaults.values().any(|v| v.is_member(&session.id)),
+            Ordering::SeqCst,
+        );
         let closed = session.node.enforce_membership();
         if closed > 0 {
             info!(closed, "closed sync connections to removed devices");

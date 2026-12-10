@@ -126,7 +126,7 @@ impl Daemon {
                 finish(&mut sign, &made);
                 sign.end();
                 let made = made?;
-                self.sync_now.notify_one();
+                self.push_changes();
                 Ok(Reply::PasskeyCreated {
                     passkey: made.passkey,
                     credential_id: made.credential_id,
@@ -160,7 +160,7 @@ impl Daemon {
                 span.end();
                 let (signed, confirmed) = signed?;
                 if confirmed {
-                    self.sync_now.notify_one();
+                    self.push_changes();
                 }
                 Ok(Reply::PasskeyAssertion {
                     credential_id: signed.credential_id,

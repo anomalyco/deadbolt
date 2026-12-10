@@ -26,8 +26,8 @@ use super::super::{Daemon, ErrorCode, fail};
 use super::ProfileId;
 use crate::lock;
 use crate::protocol::{
-    BrowserLogin, CallerInfo, CandidateState, FillReason, FillState, FillStatus, LoginCandidate,
-    LoginReport, Reply, Secret, SiteLogin, Verify,
+    AskCandidate, BrowserLogin, CallerInfo, CandidateState, ChosenTarget, FillReason, FillState,
+    FillStatus, LoginCandidate, LoginReport, Reply, Secret, SiteLogin, Verify,
 };
 
 /// How long a sign-in waits for a browser to wake and watch.
@@ -45,6 +45,9 @@ const MAX_ACTIVE: Duration = Duration::from_secs(60 + 200);
 const KEEP: Duration = Duration::from_secs(10 * 60);
 /// Most sign-ins kept at once.
 const MAX_LOGINS: usize = 32;
+/// Maximum matching site logins offered on a single picker card before asking
+/// the caller to narrow with `--match` or `--item`.
+const MAX_LOGIN_CANDIDATES: usize = 64;
 
 /// One browser watcher's preflight answer.
 struct BrowserCandidates {
@@ -58,6 +61,13 @@ pub(in crate::daemon) struct Logins {
     map: Mutex<HashMap<String, Arc<Login>>>,
 }
 
+#[derive(Clone)]
+struct ChosenTab {
+    browser: Browser,
+    tab: LoginCandidate,
+    origin: String,
+}
+
 struct Login {
     started: Instant,
     /// The browsers asked in the preflight, by `conn`.
@@ -65,6 +75,9 @@ struct Login {
     /// Their answers, by `conn`.
     candidates: Mutex<HashMap<u64, BrowserCandidates>>,
     answered: Notify,
+    /// The candidate tab chosen by preflight, for `Open tab` (`BrowserLogin::Focus`)
+    /// while Deadbolt's approval card is open.
+    chosen: Mutex<Option<ChosenTab>>,
     /// The browser told to go: only its reports count.
     pinned: Mutex<Option<Browser>>,
     status: watch::Sender<FillStatus>,
@@ -183,6 +196,37 @@ fn tail_host(host: &str, max_chars: usize) -> String {
     format!("…{tail}")
 }
 
+/// Strips a redundant leading `www.` when the remainder still contains a dot
+/// (`www.chase.com` -> `chase.com`, while `www.com` stays `www.com`).
+fn clean_display_host(raw_host: &str) -> &str {
+    let host = raw_host.strip_suffix('.').unwrap_or(raw_host);
+    match host.strip_prefix("www.") {
+        Some(rest) if rest.contains('.') => rest,
+        _ => host,
+    }
+}
+
+/// When none of the login's saved URLs shares the destination's display host
+/// (for instance `chaseonline.chase.com` matching `secure.chase.com`, or
+/// `twitter.com` matching `x.com`), returns the saved URL's host so Deadbolt's
+/// card can explain why it matched.
+fn mismatched_saved_host(urls: &[String], dest_clean_host: &str) -> Option<String> {
+    let mut first = None;
+    for u in urls {
+        let Some(raw) = deadbolt_core::site::url_host(u) else {
+            continue;
+        };
+        let clean = clean_display_host(&raw);
+        if clean.eq_ignore_ascii_case(dest_clean_host) {
+            return None;
+        }
+        if first.is_none() && !clean.is_empty() {
+            first = Some(clean.to_owned());
+        }
+    }
+    first.map(|h| tail_host(&h, 48))
+}
+
 /// `origin` as a page's origin (`https://host[:port]`): nothing else.
 fn page_origin(origin: &str) -> Result<String> {
     let bad = || {
@@ -228,6 +272,52 @@ fn matches_query(login: &SiteLogin, query: &str) -> bool {
         })
 }
 
+/// Builds the candidate rows shown on Deadbolt's sign-in picker card when two
+/// or more saved password logins match `origin`. Candidate metadata reaches
+/// only app-authenticated watchers — never the caller.
+fn login_candidates(fits: &[&SiteLogin], host: &str) -> Vec<AskCandidate> {
+    let mut out: Vec<AskCandidate> = fits
+        .iter()
+        .take(MAX_LOGIN_CANDIDATES)
+        .map(|l| {
+            let title = super::super::ask::clean_text(&l.title, 80, host);
+            let mut detail = l
+                .username
+                .as_deref()
+                .map(|u| super::super::ask::clean_text(u, 80, ""))
+                .unwrap_or_default();
+            if detail.eq_ignore_ascii_case(&title) {
+                detail.clear();
+            }
+            AskCandidate {
+                target: ChosenTarget {
+                    vault: l.login.vault.clone(),
+                    item_id: l.login.item.clone(),
+                    field: "sign-in".into(),
+                },
+                title,
+                vault_name: super::super::ask::clean_text(&l.vault, 80, ""),
+                detail,
+            }
+        })
+        .collect();
+    let mut counts: HashMap<(String, String, String), usize> = HashMap::new();
+    for c in &out {
+        *counts
+            .entry((c.title.clone(), c.detail.clone(), c.vault_name.clone()))
+            .or_default() += 1;
+    }
+    for c in &mut out {
+        let key = (c.title.clone(), c.detail.clone(), c.vault_name.clone());
+        if counts.get(&key).copied().unwrap_or(0) > 1 {
+            let short: String = c.target.item_id.chars().take(6).collect();
+            let base = super::super::ask::clean_text(&c.title, 72, host);
+            c.title = format!("{base} #{short}");
+        }
+    }
+    out
+}
+
 /// A fresh sign-in id.
 fn new_id() -> Result<String> {
     let mut bytes = [0u8; 16];
@@ -265,6 +355,10 @@ fn pick(
         .iter()
         .filter(|(_, c)| c.state == CandidateState::Ready)
         .collect();
+    let hidden: Vec<_> = all
+        .iter()
+        .filter(|(_, c)| c.state == CandidateState::Hidden)
+        .collect();
     match ready.as_slice() {
         [_] if any_truncated => Err(FillReason::AmbiguousTab),
         [(browser, candidate)] => Ok((*browser, (*candidate).clone())),
@@ -274,13 +368,15 @@ fn pick(
         {
             Err(FillReason::SignInOff)
         }
-        [] if all.iter().any(|(_, c)| c.state == CandidateState::Hidden) => {
-            Err(FillReason::TabHidden)
-        }
-        [] if all.iter().any(|(_, c)| c.state == CandidateState::SignedIn) => {
-            Err(FillReason::AlreadySignedIn)
-        }
-        [] => Err(FillReason::NoTab),
+        [] => match hidden.as_slice() {
+            [_] if any_truncated => Err(FillReason::AmbiguousTab),
+            [(browser, candidate)] => Ok((*browser, (*candidate).clone())),
+            [_, _, ..] => Err(FillReason::AmbiguousTab),
+            [] if all.iter().any(|(_, c)| c.state == CandidateState::SignedIn) => {
+                Err(FillReason::AlreadySignedIn)
+            }
+            [] => Err(FillReason::NoTab),
+        },
         _ => Err(FillReason::AmbiguousTab),
     }
 }
@@ -318,6 +414,7 @@ impl Daemon {
         match_query: Option<&str>,
         purpose: &str,
         wait: bool,
+        no_ui: bool,
     ) -> Result<Reply> {
         if purpose.trim().is_empty() {
             return Err(fail(ErrorCode::Failed, "--purpose cannot be empty"));
@@ -337,23 +434,68 @@ impl Daemon {
         let origin = page_origin(origin)?;
         let request = new_id()?;
         let scope = format!("browser-fill\0{origin}");
+        let who = super::super::ask::caller_display(caller);
+        let raw_host = url::Url::parse(&origin)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_owned))
+            .unwrap_or_else(|| origin.clone());
+        let clean_host = clean_display_host(&raw_host);
+        let host = tail_host(clean_host, 48);
+
+        // Respect the 60-second denial cooldown before prompting unlock or probing tabs.
+        if self.ensure_confirm_not_cooling(&scope).is_err() {
+            return Ok(refused(&request, FillReason::Denied));
+        }
+
+        let read_logins = || {
+            self.with(|s| {
+                let vid = match vault.map(str::trim).filter(|v| !v.is_empty()) {
+                    Some(v) => match s.resolve(Some(v)) {
+                        Ok(id) => Some(id),
+                        Err(_) => return Ok((s.epoch, None, Vec::new())),
+                    },
+                    None => None,
+                };
+                let (_, logins) = deadbolt_engine::autofill::list(s, &origin)?;
+                Ok((s.epoch, vid, logins))
+            })
+        };
+
+        let mut unlocked_rx = self.ask.subscribe_unlocked();
+        let seen_unlock = *unlocked_rx.borrow_and_update();
 
         // The saved login: one for the site (within `vault`, when named), or
-        // the one `item` / `match_query` narrows to.
-        let (session_epoch, vault_id, logins) = match self.with(|s| {
-            let vid = match vault.map(str::trim).filter(|v| !v.is_empty()) {
-                Some(v) => match s.resolve(Some(v)) {
-                    Ok(id) => Some(id),
-                    Err(_) => return Ok((s.epoch, None, Vec::new())),
-                },
-                None => None,
-            };
-            let (_, logins) = deadbolt_engine::autofill::list(s, &origin)?;
-            Ok((s.epoch, vid, logins))
-        }) {
-            Ok(found) => found,
+        // the one `item` / `match_query` narrows to. When locked and a local
+        // desktop UI can prompt, ask the person to unlock first and carry on.
+        let (mut confirm_slot, (session_epoch, vault_id, logins)) = match read_logins() {
+            Ok(found) => (None, found),
             Err(error) if crate::client::code(&error) == Some(ErrorCode::Locked) => {
-                return Ok(refused(&request, FillReason::Locked));
+                if !self.can_prompt_unlock(no_ui) {
+                    return Ok(refused(&request, FillReason::Locked));
+                }
+                let slot = match self
+                    .wait_for_unlock_on_card(
+                        conv,
+                        &scope,
+                        &who,
+                        &host,
+                        &origin,
+                        purpose,
+                        &mut unlocked_rx,
+                        seen_unlock,
+                    )
+                    .await?
+                {
+                    Ok(slot) => slot,
+                    Err(reason) => return Ok(refused(&request, reason)),
+                };
+                match read_logins() {
+                    Ok(found) => (Some(slot), found),
+                    Err(e) if crate::client::code(&e) == Some(ErrorCode::Locked) => {
+                        return Ok(refused(&request, FillReason::Locked));
+                    }
+                    Err(e) => return Err(e),
+                }
             }
             Err(error) => return Err(error),
         };
@@ -368,6 +510,7 @@ impl Daemon {
             asked: Mutex::default(),
             candidates: Mutex::default(),
             answered: Notify::new(),
+            chosen: Mutex::default(),
             pinned: Mutex::default(),
             status: tx,
         });
@@ -385,11 +528,6 @@ impl Daemon {
             finish(reason)
         };
 
-        // Respect the 60-second denial cooldown before waking or probing tabs.
-        if self.ensure_confirm_not_cooling(&scope).is_err() {
-            return finish(FillReason::Denied);
-        }
-
         let vault_hex = vault_id.map(|v| v.to_string());
         let fits: Vec<_> = logins
             .iter()
@@ -398,14 +536,35 @@ impl Daemon {
             .filter(|l| item.is_none_or(|i| matches_item(l, i)))
             .filter(|l| match_query.is_none_or(|q| matches_query(l, q)))
             .collect();
-        let (login, login_title) = match fits.as_slice() {
-            [one] => (one.login.to_string(), one.title.clone()),
-            [] => return finish(FillReason::NoLogin),
-            _ => return finish(FillReason::AmbiguousLogin),
-        };
+        if fits.is_empty() {
+            return finish(FillReason::NoLogin);
+        }
+        if fits.len() > MAX_LOGIN_CANDIDATES {
+            return finish(FillReason::AmbiguousLogin);
+        }
 
         // Which browser shows the sign-in, before anyone is asked.
-        if !self.watchers.wait_for_browser(WAKE).await {
+        let browser_awake = tokio::select! {
+            awake = self.watchers.wait_for_browser(WAKE) => awake,
+            () = async {
+                match confirm_slot.as_mut() {
+                    Some(slot) => slot.aborted().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                if let Some(reason) = confirm_slot.as_mut().and_then(|s| s.preflight_aborted(self)) {
+                    return finish(reason);
+                }
+                false
+            }
+        };
+        if let Some(reason) = confirm_slot
+            .as_mut()
+            .and_then(|s| s.preflight_aborted(self))
+        {
+            return finish(reason);
+        }
+        if !browser_awake {
             if !same_session() {
                 return finish_session_lost();
             }
@@ -429,6 +588,12 @@ impl Daemon {
             let answered = entry.answered.notified();
             tokio::pin!(answered);
             answered.as_mut().enable();
+            if let Some(reason) = confirm_slot
+                .as_mut()
+                .and_then(|s| s.preflight_aborted(self))
+            {
+                return finish(reason);
+            }
             if !same_session() {
                 return finish_session_lost();
             }
@@ -441,9 +606,21 @@ impl Daemon {
             }
             tokio::select! {
                 () = &mut answered => {}
+                () = async {
+                    match confirm_slot.as_mut() {
+                        Some(slot) => slot.aborted().await,
+                        None => std::future::pending().await,
+                    }
+                } => {}
                 () = tokio::time::sleep_until(deadline) => break,
                 () = conv.closed() => return finish(FillReason::Expired),
             }
+        }
+        if let Some(reason) = confirm_slot
+            .as_mut()
+            .and_then(|s| s.preflight_aborted(self))
+        {
+            return finish(reason);
         }
         if !same_session() {
             return finish_session_lost();
@@ -453,24 +630,45 @@ impl Daemon {
             Ok(found) => found,
             Err(reason) => return finish(reason),
         };
+        *lock(&entry.chosen) = Some(ChosenTab {
+            browser,
+            tab: tab.clone(),
+            origin: origin.clone(),
+        });
 
-        // The person's say: Deadbolt's card (naming the site and the chosen
-        // login), then Touch ID when configured. Never leased, never auto-approved.
-        let who = super::super::ask::caller_display(caller);
-        let raw_host = url::Url::parse(&origin)
-            .ok()
-            .and_then(|u| u.host_str().map(str::to_owned))
-            .unwrap_or_else(|| origin.clone());
-        let host = tail_host(&raw_host, 48);
+        // The person's say: Deadbolt's card (naming the site and the login, or
+        // letting them pick when several saved logins match), then Touch ID
+        // when configured. Never leased, never auto-approved.
         let title = format!("Sign in to {host}");
-        let service_card = if login_title.trim().is_empty() {
-            host.clone()
-        } else {
-            format!("{login_title} · {host}")
-        };
+        let (single_login, service_card, login_username, saved_host, candidates) =
+            match fits.as_slice() {
+                [one] => {
+                    let card_label = if one.title.trim().is_empty() {
+                        host.clone()
+                    } else {
+                        one.title.trim().to_owned()
+                    };
+                    let mismatched = mismatched_saved_host(&one.urls, clean_host);
+                    (
+                        Some(one.login.to_string()),
+                        card_label,
+                        one.username.as_deref(),
+                        mismatched,
+                        Vec::new(),
+                    )
+                }
+                many => (
+                    None,
+                    host.clone(),
+                    None,
+                    None,
+                    login_candidates(many, &host),
+                ),
+            };
         let approved = self
-            .confirm_on_card(
+            .confirm_on_card_in_slot(
                 conv,
+                confirm_slot,
                 Confirm {
                     scope: &scope,
                     caller: &who,
@@ -478,27 +676,39 @@ impl Daemon {
                     field: "sign-in",
                     destination: &origin,
                     title: &title,
-                    note: "Deadbolt fills your saved login in your browser and hands the signed-in tab to the caller. It never gets the password.",
+                    note: "Fills in your browser · caller gets the signed-in tab, never the password.",
                     allow: "Sign in",
                     purpose,
+                    username: login_username,
+                    saved_host: saved_host.as_deref(),
+                    open_tab: Some(&request),
+                    candidates,
                 },
             )
             .await;
-        if let Err(error) = approved {
-            if !self.with(|s| Ok(s.epoch == session_epoch)).unwrap_or(false) {
-                return finish(FillReason::Locked);
-            }
-            return match crate::client::code(&error) {
-                Some(ErrorCode::Denied | ErrorCode::Cancelled) => finish(FillReason::Denied),
-                _ => {
-                    entry.set(FillState::Refused, Some(FillReason::Failed));
-                    Err(error)
+        let chosen = match approved {
+            Ok(chosen) => chosen,
+            Err(error) => {
+                if !self.with(|s| Ok(s.epoch == session_epoch)).unwrap_or(false) {
+                    return finish(FillReason::Locked);
                 }
-            };
-        }
+                return match crate::client::code(&error) {
+                    Some(ErrorCode::Denied | ErrorCode::Cancelled) => finish(FillReason::Denied),
+                    _ => {
+                        entry.set(FillState::Refused, Some(FillReason::Failed));
+                        Err(error)
+                    }
+                };
+            }
+        };
         if !same_session() {
             return finish_session_lost();
         }
+        let login = match (single_login, chosen) {
+            (Some(login), _) => login,
+            (None, Some(c)) => format!("{}:{}", c.vault, c.item_id),
+            (None, None) => return finish(FillReason::Denied),
+        };
 
         let touch_expected =
             crate::config::Config::load(&self.paths.config).is_ok_and(|c| c.touch_id());
@@ -583,6 +793,38 @@ impl Daemon {
             }
         }
         Ok(Reply::BrowserFill { status: last })
+    }
+
+    /// `browser-fill-focus`: Deadbolt's desktop app (`Open tab`) brings the
+    /// candidate browser tab forward without approving or settling the card.
+    pub(in crate::daemon) fn browser_fill_focus(
+        &self,
+        caller: &CallerInfo,
+        request: &str,
+    ) -> Result<Reply> {
+        if !super::super::ask::may_decide_ask(caller) {
+            return Err(fail(
+                ErrorCode::Forbidden,
+                "only Deadbolt's desktop app can open a pending sign-in tab",
+            ));
+        }
+        self.with(|_| Ok(()))?;
+        let Some(login) = self.logins.get(request) else {
+            return Err(fail(ErrorCode::NotFound, "no such sign-in"));
+        };
+        if login.status.borrow().is_final() || lock(&login.pinned).is_some() {
+            return Ok(Reply::Done);
+        }
+        if let Some(chosen) = lock(&login.chosen).clone() {
+            self.watchers
+                .send_login(Some(chosen.browser.conn), |_| BrowserLogin::Focus {
+                    request: request.to_owned(),
+                    origin: chosen.origin.clone(),
+                    tab: chosen.tab.tab,
+                    document: chosen.tab.document.clone(),
+                });
+        }
+        Ok(Reply::Done)
     }
 
     /// `browser-fill-status`.

@@ -109,7 +109,7 @@ fn an_upgrade_shows_each_moved_vaults_kit_then_opens_the_vault() {
     assert_eq!(rt.state.screen, Screen::Onboarding);
     assert_eq!(showing(&rt), ("personal".into(), PERSONAL.into()));
     assert!(shows(&rt, "Upgraded to Deadbolt v2. Vault 1 of 2 moved"));
-    assert!(shows(&rt, "Save your recovery kit"));
+    assert!(shows(&rt, "Recovery kit"));
     assert!(shows(&rt, "abandon"));
 
     // A status from elsewhere doesn't skip the words.
@@ -117,7 +117,6 @@ fn an_upgrade_shows_each_moved_vaults_kit_then_opens_the_vault() {
     rt.update(|s, tx| s.apply(Done::Status(status), tx));
     assert_eq!(showing(&rt).0, "personal");
 
-    click(&mut rt, "save-confirm");
     click(&mut rt, "save-recovery");
     assert_eq!(rt.state.screen, Screen::Onboarding);
     assert_eq!(showing(&rt), ("team".into(), TEAM.into()));
@@ -125,16 +124,15 @@ fn an_upgrade_shows_each_moved_vaults_kit_then_opens_the_vault() {
     assert!(shows(&rt, "zoo"));
     assert!(!shows(&rt, "abandon"));
 
-    click(&mut rt, "save-confirm");
     click(&mut rt, "save-recovery");
     assert_eq!(rt.state.screen, Screen::Vault);
     assert_eq!(rt.state.onboarding.step, Step::Welcome);
-    assert!(!shows(&rt, "Save your recovery kit"));
+    assert!(!shows(&rt, "Recovery kit"));
     assert!(!shows(&rt, "zoo"));
 }
 
 #[test]
-fn an_upgrade_without_status_keeps_every_recovery_kit_until_confirmed() {
+fn an_upgrade_without_status_keeps_every_recovery_kit_until_saved() {
     let mut rt = locked();
     let Done::Upgraded { migrated, .. } = upgraded(&rt) else {
         unreachable!();
@@ -154,17 +152,16 @@ fn an_upgrade_without_status_keeps_every_recovery_kit_until_confirmed() {
     assert!(!rt.state.status.as_ref().unwrap().unlocked);
     for (vault, words) in [("personal", PERSONAL), ("team", TEAM)] {
         assert_eq!(showing(&rt), (vault.into(), words.into()));
-        assert!(shows(&rt, "Save your recovery kit"));
+        assert!(shows(&rt, "Recovery kit"));
         assert_eq!(words.split_whitespace().count(), 24);
         for word in words.split_whitespace() {
             assert!(shows(&rt, word), "missing recovery word {word}");
         }
-        click(&mut rt, "save-confirm");
         click(&mut rt, "save-recovery");
     }
     assert_eq!(rt.state.screen, Screen::Vault);
     assert_eq!(rt.state.onboarding.step, Step::Welcome);
-    assert!(!shows(&rt, "Save your recovery kit"));
+    assert!(!shows(&rt, "Recovery kit"));
 }
 
 #[test]

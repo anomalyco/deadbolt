@@ -68,7 +68,6 @@ impl App {
             id: super::short(&moved.vault.id).to_owned(),
             vault: moved.vault.name,
             kit: RecoveryKit::new(moved.recovery_kit.expose()),
-            confirmed: false,
             then: Vec::new(),
             moved: Some((i + 1, of)),
         });

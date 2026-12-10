@@ -20,8 +20,8 @@
 
 use std::{any::Any, future::Future, pin::Pin, sync::Arc, time::Duration};
 
-use iroh::endpoint::{Connection, RecvStream, SendStream};
-use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
+use iroh::endpoint::Connection;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tracing::debug;
 
 use crate::{
@@ -36,6 +36,10 @@ use crate::{
 /// CLI gives up on a session it opened after 15 seconds, including the dial.
 /// Also bounds each idle wait for the first or next stream, independently.
 pub const INBOUND_SYNC_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// How long an introduction's connection stays open after its one session,
+/// for the peer to read the result and hang up.
+const INTRODUCTION_LINGER: Duration = Duration::from_secs(2);
 
 /// Application side of the sync protocol. Heads and entries are opaque bytes.
 ///
@@ -116,8 +120,8 @@ pub(crate) trait DynSyncHandler: Send + Sync + 'static {
     fn session<'a>(
         &'a self,
         peer: PeerId,
-        send: &'a mut SendStream,
-        recv: &'a mut RecvStream,
+        send: &'a mut (dyn AsyncWrite + Send + Unpin),
+        recv: &'a mut (dyn AsyncRead + Send + Unpin),
         max: usize,
         initiator: bool,
         state: &'a mut (dyn Any + Send),
@@ -132,8 +136,8 @@ impl<T: SyncHandler> DynSyncHandler for T {
     fn session<'a>(
         &'a self,
         peer: PeerId,
-        send: &'a mut SendStream,
-        recv: &'a mut RecvStream,
+        send: &'a mut (dyn AsyncWrite + Send + Unpin),
+        recv: &'a mut (dyn AsyncRead + Send + Unpin),
         max: usize,
         initiator: bool,
         state: &'a mut (dyn Any + Send),
@@ -143,7 +147,8 @@ impl<T: SyncHandler> DynSyncHandler for T {
                 return Err(Error::Protocol("sync receive state mismatch".into()));
             };
             self.reset_stream(typed);
-            run_session_with_state(self, peer, send, recv, max, initiator, typed).await
+            let (mut send, mut recv) = (send, recv);
+            run_session_with_state(self, peer, &mut send, &mut recv, max, initiator, typed).await
         })
     }
 }
@@ -239,13 +244,22 @@ impl SyncConnection {
     }
 }
 
+/// How an inbound sync connection is served.
+pub(crate) struct Serve {
+    pub(crate) max_frame_len: usize,
+    /// Bounds each idle wait and each session.
+    pub(crate) timeout: Duration,
+    /// An introduction: one session, reading at most this many bytes.
+    pub(crate) introduction: Option<u64>,
+}
+
 /// Serves inbound sessions on an accepted (already gated) sync connection.
-pub(crate) async fn serve_sync(
-    conn: Connection,
-    handler: Arc<dyn DynSyncHandler>,
-    max_frame_len: usize,
-    timeout: Duration,
-) {
+pub(crate) async fn serve_sync(conn: Connection, handler: Arc<dyn DynSyncHandler>, serve: Serve) {
+    let Serve {
+        max_frame_len,
+        timeout,
+        introduction,
+    } = serve;
     let peer = *conn.remote_id().as_bytes();
     let mut state = handler.new_state();
     loop {
@@ -258,6 +272,9 @@ pub(crate) async fn serve_sync(
                 break;
             }
         };
+        // Past its byte budget an introduction reads end of stream, which
+        // fails the session and closes the connection.
+        let mut recv = (&mut recv).take(introduction.unwrap_or(u64::MAX));
         let session = handler.session(
             peer,
             &mut send,
@@ -267,7 +284,20 @@ pub(crate) async fn serve_sync(
             state.as_mut(),
         );
         match n0_future::time::timeout(timeout, session).await {
-            Ok(Ok(outcome)) => debug!(peer = %fmt_id(&peer), ?outcome, "served sync session"),
+            Ok(Ok(outcome)) => {
+                debug!(peer = %fmt_id(&peer), ?outcome, "served sync session");
+                if introduction.is_some() {
+                    // One session only. Give our RESULT a moment to land
+                    // (a close sent at once can abandon it), then close.
+                    if n0_future::time::timeout(INTRODUCTION_LINGER, conn.closed())
+                        .await
+                        .is_err()
+                    {
+                        conn.close(close::DONE, b"introduced");
+                    }
+                    break;
+                }
+            }
             Ok(Err(err)) => {
                 let err = close_with(&conn, err).await;
                 debug!(peer = %fmt_id(&peer), "sync session failed: {err}");

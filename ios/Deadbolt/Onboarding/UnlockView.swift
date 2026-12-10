@@ -73,7 +73,7 @@ struct UnlockView: View {
         .readableWidth(480)
         .stepActions {
             if model.pairingLink != nil {
-                PendingPairingNote(message: "Unlock to check the pairing code.")
+                PendingPairingNote(message: "Code received.")
             }
             if faceIDFirst {
                 Button {

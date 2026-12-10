@@ -17,6 +17,13 @@ use tracing::{debug, info, warn};
 
 use crate::{Blob, PeerAddr, PeerId};
 
+mod introduce;
+
+use introduce::introduction;
+pub use introduce::{
+    MAX_INTRODUCTION_BYTES, MAX_INTRODUCTION_FRAMES, introduce, introduction_hello,
+};
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error(transparent)]
@@ -75,6 +82,11 @@ pub struct Hello {
     /// membership up to its removal.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub members: BTreeMap<String, String>,
+    /// The sender doesn't know the receiver's transport key: it holds no
+    /// `Add` for it yet. The receiver may introduce itself with the
+    /// membership frames that admit it ([`introduce`]), and nothing else.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub introduce: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -177,6 +189,7 @@ pub fn hello(s: &impl State, peer: &DeviceId, addr: Option<Addr>) -> Result<Vec<
         peers: s.hints_for(peer),
         vaults,
         members,
+        introduce: false,
     })?)
 }
 
@@ -318,6 +331,20 @@ enum HistoryScope {
 }
 
 impl OutgoingHistory {
+    /// Sends nothing: what a peer this device can't name is owed.
+    pub fn nothing(peer: DeviceId) -> Self {
+        Self {
+            peer,
+            meta: None,
+            logs: VecDeque::new(),
+            scope: HistoryScope::Sync {
+                negotiated: BTreeSet::new(),
+                data: false,
+            },
+            removal_only: BTreeSet::new(),
+        }
+    }
+
     pub fn next(&mut self, s: &impl State, ready: bool) -> Result<Option<Blob>, Error> {
         while let Some((id, cursor)) = self.logs.front_mut() {
             if !ready && !matches!(self.scope, HistoryScope::Sync { data: false, .. }) {
@@ -397,6 +424,9 @@ pub fn missing_for<S: State>(
         s.learn(peer, &hello.name, hello.addr, hello.peers)?;
     }
     let me = s.device_id();
+    if hello.introduce {
+        return Ok(introduction(s, peer));
+    }
     let mut logs = VecDeque::new();
     let mut data = Vec::new();
     let mut removal_only = BTreeSet::new();
@@ -475,6 +505,10 @@ pub struct ReceiveStream {
     removed: BTreeSet<VaultId>,
     from_removed: BTreeMap<VaultId, usize>,
     exhausted: bool,
+    /// An introduction's frames, held until `DONE` and judged whole, and
+    /// their size.
+    introduction: Vec<Frame>,
+    introduced: usize,
 }
 
 impl ReceiveStream {
@@ -482,6 +516,7 @@ impl ReceiveStream {
     /// connection, keeping the connection's cumulative `from_removed` counts.
     pub fn next_stream(&mut self) {
         self.removed.clear();
+        self.introduction.clear();
     }
 
     /// Whether a removed peer attempted to deliver more than
@@ -744,6 +779,12 @@ pub fn welcome<S: State>(
             }
             if card {
                 v.card(author, device, net, &label)?;
+            }
+            // The Add wraps one epoch; the joiner needs every one that
+            // counts (concurrent rotations), so rewrap the rest in the
+            // same commit, before the welcome is read out.
+            if let Err(error) = v.fulfill_reader_duty(author) {
+                debug!(peer = %device, "reader duty: {error}");
             }
             Ok(())
         })?;

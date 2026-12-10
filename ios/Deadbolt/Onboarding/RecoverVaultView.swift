@@ -27,7 +27,7 @@ struct RecoverVaultView: View {
             } header: {
                 Text("Vault ID")
             } footer: {
-                Text("Recovering removes the vault's other devices. To add this \(ThisDevice.kind) beside one you still have, join instead.")
+                Text("Only when every device is lost. It removes the vault's old devices.")
             }
             Section {
                 TextEditor(text: $words)

@@ -292,7 +292,12 @@ impl Watchers {
                 let pos = pending
                     .logins
                     .iter()
-                    .position(|l| matches!(l, BrowserLogin::Preflight { .. }))
+                    .position(|l| {
+                        matches!(
+                            l,
+                            BrowserLogin::Preflight { .. } | BrowserLogin::Focus { .. }
+                        )
+                    })
                     .unwrap_or(0);
                 pending.logins.remove(pos);
             }

@@ -3,6 +3,7 @@
 #
 #   ./build-apk.sh            # build .so, bindings, signed release APK, dist/
 #   SKIP_RUST=1 ./build-apk.sh  # reuse an already-built libdeadbolt_mobile.so
+#   DEBUG=1 ./build-apk.sh      # debug APK and unit tests only: no keystore, no dist/
 #
 # Requires the userspace toolchain: source ~/android-toolchain/env.sh
 set -euo pipefail
@@ -21,11 +22,19 @@ fi
 : "${ANDROID_NDK_HOME:?source ~/android-toolchain/env.sh}"
 
 TARGET=aarch64-linux-android
-TOOLCHAIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/darwin-x86_64/bin"
+case "$(uname -s)" in
+  Darwin) HOST_TAG=darwin-x86_64 ;;
+  *) HOST_TAG=linux-x86_64 ;;
+esac
+TOOLCHAIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/$HOST_TAG/bin"
 export CC_aarch64_linux_android="$TOOLCHAIN/aarch64-linux-android26-clang"
 export CXX_aarch64_linux_android="$TOOLCHAIN/aarch64-linux-android26-clang++"
 export AR_aarch64_linux_android="$TOOLCHAIN/llvm-ar"
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$TOOLCHAIN/aarch64-linux-android26-clang"
+
+# Android 15+ devices may use 16 KB ELF pages; a 4 KB-aligned LOAD segment is
+# rejected there. JNA's libjnidispatch.so already ships 16 KB (0x4000) aligned.
+export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="${CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS:+$CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS }-C link-arg=-Wl,-z,max-page-size=16384"
 
 # 1. Native core (cdylib + rlib + staticlib) for arm64 Android.
 if [[ -z "${SKIP_RUST:-}" ]]; then
@@ -84,6 +93,13 @@ PY
 mkdir -p "$ANDROID_DIR/app/src/main/jniLibs/arm64-v8a"
 cp "$SO" "$ANDROID_DIR/app/src/main/jniLibs/arm64-v8a/libdeadbolt_mobile.so"
 
+if [[ -n "${DEBUG:-}" ]]; then
+  echo "==> assembling debug APK and running unit tests"
+  (cd "$ANDROID_DIR" && gradle :app:assembleDebug :app:testDebugUnitTest --console=plain)
+  echo "APK: $ANDROID_DIR/app/build/outputs/apk/debug/app-debug.apk"
+  exit 0
+fi
+
 # 4. Local release keystore (generated once per machine, never committed).
 if [[ ! -f "$ANDROID_DIR/deadbolt-release.jks" ]]; then
   echo "==> generating local release keystore"
@@ -111,7 +127,7 @@ APK="$ANDROID_DIR/app/build/outputs/apk/release/app-release.apk"
 DIST="$ANDROID_DIR/dist"
 mkdir -p "$DIST"
 cp "$APK" "$DIST/deadbolt-android.apk"
-SHA="$(shasum -a 256 "$DIST/deadbolt-android.apk" | awk '{print $1}')"
+SHA="$( (command -v sha256sum >/dev/null && sha256sum "$DIST/deadbolt-android.apk" || shasum -a 256 "$DIST/deadbolt-android.apk") | awk '{print $1}')"
 SIZE="$(wc -c < "$DIST/deadbolt-android.apk" | tr -d ' ')"
 echo "$SHA  deadbolt-android.apk" > "$DIST/deadbolt-android.apk.sha256"
 

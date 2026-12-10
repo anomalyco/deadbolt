@@ -121,7 +121,7 @@ impl Daemon {
                     })?;
                     Ok(())
                 })?;
-                self.sync_now.notify_one();
+                self.push_changes();
                 let report = self.compute_health_report(vault.as_deref()).await?;
                 self.watchers.health();
                 Ok(Reply::Health { report })

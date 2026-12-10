@@ -62,8 +62,7 @@ struct FallbackButton: View {
     }
 }
 
-/// A `dbjoin1:` invite waits for setup or unlock: said quietly, with a way
-/// to forget it.
+/// A `dbjoin1:` invite waits for setup or unlock, which the user can drop.
 struct PendingPairingNote: View {
     let message: LocalizedStringKey
     @Environment(AppModel.self) private var model
@@ -75,7 +74,7 @@ struct PendingPairingNote: View {
             Text(message)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
-            Button("Forget pairing code", systemImage: "xmark") { model.endPairing() }
+            Button("Forget code", systemImage: "xmark") { model.endPairing() }
                 .labelStyle(.iconOnly)
                 .fontWeight(.semibold)
                 .frame(minWidth: 44, minHeight: 44)
@@ -119,6 +118,12 @@ enum LongCall {
     }
 }
 
+/// New vault… and Join a vault…, from the vault switcher on any tab.
+enum VaultSheet: String, Identifiable {
+    case create, join
+    var id: String { rawValue }
+}
+
 /// The screens a vault can arrive through, for demo routes and pushes.
 enum VaultFlow: Hashable, Identifiable {
     case join(code: String)
@@ -132,18 +137,20 @@ enum VaultFlow: Hashable, Identifiable {
     @MainActor @ViewBuilder var screen: some View {
         switch self {
         case let .join(code): JoinVaultView(initialCode: code)
-        case .scan: PairingView(linkId: nil, startsScanning: true)
-        case .pairingDemo: PairingView(linkId: nil)
+        case .scan: JoinVaultView(startsScanning: true)
+        case .pairingDemo: JoinVaultView()
         case .newVault: NewVaultView()
         case .recover: RecoverVaultView()
         }
     }
 
     #if DEBUG
-    /// The demo route for these screens, taken once: `join[:code]`,
-    /// `pairing` (a made-up invite to check), `new-vault`, `recover`.
+    /// The demo route for these screens, taken once: `join[:code]`, `scan`,
+    /// `pairing` (Join a vault holding a made-up Mac invite, as if scanned),
+    /// `new-vault`, `recover`.
     @MainActor static func demoRoute() -> VaultFlow? {
         if Demo.takes("join") { return .join(code: Demo.routeArgument ?? "") }
+        if Demo.takes("scan") { return .scan }
         if Demo.takes("pairing") { return .pairingDemo }
         if Demo.takes("new-vault") { return .newVault }
         if Demo.takes("recover") { return .recover }

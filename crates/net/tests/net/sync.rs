@@ -1,7 +1,9 @@
 use std::sync::Arc;
 
 use crate::support::*;
-use deadbolt_net::{Error, NodeConfig, Refusal, SyncOutcome};
+use deadbolt_net::{
+    Blob, Error, HandlerError, Node, NodeConfig, PeerId, Refusal, SyncHandler, SyncOutcome,
+};
 use tokio::sync::Notify;
 
 #[tokio::test(flavor = "multi_thread")]
@@ -565,4 +567,74 @@ async fn receive_state_persists_budget_across_streams_and_closes_on_overflow() {
     within(conn.closed()).await;
     assert!(conn.is_closed());
     server.shutdown().await;
+}
+
+/// A key a node doesn't know may introduce itself when the node takes
+/// introductions: one session, which the handler serves (it alone judges
+/// what a stranger may do), untracked as a connected member, after which
+/// the connection closes. One that sends more than an introduction's byte
+/// budget is cut off having been read no further.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stranger_gets_one_bounded_introduction() {
+    let a = TestNode::new(Store::with(&["a1"])).await;
+    a.members.take_introductions(true);
+    let b = TestNode::new(Store::with(&["b1"])).await;
+    b.members.add(a.id());
+    let conn = within(b.node.connect(a.node.addr())).await.unwrap();
+    within(conn.sync()).await.unwrap();
+    assert!(a.store.calls() > 0);
+    assert!(a.node.connected_peers().is_empty());
+    within(conn.closed()).await;
+
+    struct Flood;
+    impl SyncHandler for Flood {
+        type ReceiveState = ();
+        async fn heads(&self, _: PeerId) -> Result<Vec<u8>, HandlerError> {
+            Ok(Vec::new())
+        }
+        async fn missing_for(
+            &self,
+            _: PeerId,
+            _: Vec<u8>,
+        ) -> Result<deadbolt_net::Outgoing<'_>, HandlerError> {
+            Ok(Box::new((0..64).map(|_| Ok(Blob::new(vec![7; 256 << 10])))))
+        }
+        async fn receive(
+            &self,
+            _: PeerId,
+            _: Vec<Blob>,
+            _: &mut (),
+            _: bool,
+        ) -> Result<(), HandlerError> {
+            Ok(())
+        }
+    }
+    let members = Arc::new(Members::default());
+    members.add(a.id());
+    let flood = Node::spawn(NodeConfig::local_only(key()), members, Flood)
+        .await
+        .unwrap();
+    let result = within(flood.sync(a.node.addr())).await;
+    assert!(result.is_err(), "{result:?}");
+    let read: usize = a
+        .store
+        .received
+        .lock()
+        .unwrap()
+        .iter()
+        .flatten()
+        .map(Vec::len)
+        .sum();
+    assert!(read <= 2 << 20, "read {read} bytes from a stranger");
+    // Without introductions a stranger is refused at the gate, as before.
+    a.members.take_introductions(false);
+    let conn = within(b.node.connect(a.node.addr())).await;
+    let refused = match conn {
+        Ok(conn) => within(conn.sync()).await.map(drop),
+        Err(error) => Err(error),
+    };
+    assert!(
+        matches!(refused, Err(Error::MembershipRejected(_))),
+        "{refused:?}"
+    );
 }

@@ -2,6 +2,7 @@
 //! started lazily by any network-facing method and stopped by `lock()`.
 
 pub(crate) mod approve;
+mod leave;
 mod local;
 mod pair;
 mod state;

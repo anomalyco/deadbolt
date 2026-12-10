@@ -43,17 +43,6 @@ final class AutoLockTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(AutoLockTimeout.self, from: encoded), .fiveMinutes)
     }
 
-    func testFooterSaysWhatEachChoiceDoesWithoutOverpromising() {
-        XCTAssertEqual(
-            AutoLockTimeout.immediately.footer(),
-            "Locks as soon as you leave Deadbolt."
-        )
-        XCTAssertEqual(
-            AutoLockTimeout.fiveMinutes.footer(device: "iPad"),
-            "Stays unlocked for 5 minutes after you leave Deadbolt. Locks at once if this iPad locks while Deadbolt is open."
-        )
-    }
-
     func testPreferencesPersistAndRecoverFromCorruptValues() {
         let prefs = SecurityPreferences(defaults: defaults)
         XCTAssertEqual(prefs.autoLock, .oneMinute)

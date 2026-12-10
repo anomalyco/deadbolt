@@ -23,6 +23,7 @@ fn multi_ask(refs: &[&str], destination: &str) -> Command {
             command: "python bench.py".into(),
         },
         purpose: "multi-secret run".into(),
+        no_ui: false,
     }
 }
 
@@ -736,6 +737,7 @@ async fn lock_withdraws_before_clearing_approve_gate_and_multi_item_exact_preser
             command: "python multi.py".into(),
         },
         purpose: String::new(),
+        no_ui: false,
     };
     let o_clone = origin.clone();
     let ask_task = tokio::spawn(async move { send_cmd(&o_clone, cmd).await });

@@ -196,6 +196,10 @@ pub enum Job {
         decision: AskDecision,
         chosen: Vec<deadbolt_proto::daemon::ChosenTarget>,
     },
+    /// Brings a pending `browser-fill` prompt's candidate tab forward (`Open tab`).
+    BrowserFillFocus {
+        request: String,
+    },
 }
 
 pub enum Done {

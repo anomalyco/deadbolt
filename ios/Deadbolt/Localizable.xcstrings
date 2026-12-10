@@ -7,8 +7,15 @@
     "#%@" : {
 
     },
-    "%@ Recovery kit not saved" : {
-
+    "%@ Type %@ to delete it." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ Type %2$@ to delete it."
+          }
+        }
+      }
     },
     "%@ already in %@." : {
       "localizations" : {
@@ -411,16 +418,6 @@
         }
       }
     },
-    "%lld of %lld devices reachable" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "new",
-            "value" : "%1$lld of %2$lld devices reachable"
-          }
-        }
-      }
-    },
     "%lld of 24" : {
 
     },
@@ -562,50 +559,6 @@
     "%u breached" : {
 
     },
-    "%u devices" : {
-      "localizations" : {
-        "en" : {
-          "variations" : {
-            "plural" : {
-              "one" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%u device"
-                }
-              },
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%u devices"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "%u devices · Remote storage" : {
-      "localizations" : {
-        "en" : {
-          "variations" : {
-            "plural" : {
-              "one" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%u device · Remote storage"
-                }
-              },
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%u devices · Remote storage"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "%u of %u connected" : {
       "localizations" : {
         "en" : {
@@ -663,9 +616,6 @@
     "A CSV or JSON export from Apple Passwords, 1Password, Bitwarden, Chrome or Firefox. To bring passkeys too, export from the other app and choose Deadbolt." : {
 
     },
-    "A Mac shows one beside its code." : {
-
-    },
     "A session token is saved. Enter it again to keep it." : {
 
     },
@@ -699,31 +649,6 @@
     "Add your first vault" : {
 
     },
-    "Added %@" : {
-
-    },
-    "Added %lld vaults" : {
-      "localizations" : {
-        "en" : {
-          "variations" : {
-            "plural" : {
-              "one" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "Added %lld vault"
-                }
-              },
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "Added %lld vaults"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "All %lld requests" : {
 
     },
@@ -747,9 +672,6 @@
 
     },
     "Allowed" : {
-
-    },
-    "Already on this %@" : {
 
     },
     "Any tag" : {
@@ -785,19 +707,16 @@
     "Camera access is off" : {
 
     },
+    "Cancel" : {
+
+    },
     "Change password" : {
 
     },
     "Change passwords it could see. “It was stolen” also undoes the devices it added or removed." : {
 
     },
-    "Change remote storage" : {
-
-    },
-    "Check" : {
-
-    },
-    "Checking the invite…" : {
+    "Change storage" : {
 
     },
     "Choose Deadbolt and turn on Allow Extension." : {
@@ -821,10 +740,13 @@
     "Code" : {
 
     },
-    "Code %@" : {
+    "Code added to %@" : {
 
     },
-    "Code added to %@" : {
+    "Code received" : {
+
+    },
+    "Code received." : {
 
     },
     "Code: %@" : {
@@ -834,9 +756,6 @@
 
     },
     "Connecting" : {
-
-    },
-    "Connection" : {
 
     },
     "Continue" : {
@@ -881,10 +800,10 @@
     "Couldn't reach the relay: %@" : {
 
     },
-    "Couldn't reach your Mac" : {
+    "Create" : {
 
     },
-    "Create" : {
+    "Create vault" : {
 
     },
     "Creating" : {
@@ -920,22 +839,25 @@
     "Deadbolt supports time-based codes only. This one counts up each time it's used (HOTP)." : {
 
     },
-    "Default" : {
-
-    },
-    "Default vault" : {
-
-    },
     "Delete" : {
 
     },
     "Delete %@?" : {
 
     },
+    "Delete here anyway" : {
+
+    },
     "Delete item" : {
 
     },
+    "Delete vault…" : {
+
+    },
     "Deleted %@" : {
+
+    },
+    "Deleting" : {
 
     },
     "Denied" : {
@@ -983,31 +905,12 @@
     "Enter the relay's address, like https://relay.example.com." : {
 
     },
-    "Every fill asks for %@." : {
-
-    },
-    "Every vault in this code is already on this %@. Nothing to join." : {
-
-    },
-    "Expired" : {
-
-    },
     "Expires in %lld min %lld s" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "new",
             "value" : "Expires in %1$lld min %2$lld s"
-          }
-        }
-      }
-    },
-    "Expires in %lld:%@" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "new",
-            "value" : "Expires in %1$lld:%2$@"
           }
         }
       }
@@ -1024,7 +927,7 @@
     "Filter" : {
 
     },
-    "Forget pairing code" : {
+    "Forget code" : {
 
     },
     "Generate" : {
@@ -1060,7 +963,7 @@
     "Hide %@" : {
 
     },
-    "I've stored these words" : {
+    "I've saved these words" : {
 
     },
     "ID %@" : {
@@ -1119,12 +1022,6 @@
     "Into %@." : {
 
     },
-    "Invite" : {
-
-    },
-    "Invited by" : {
-
-    },
     "It moves to Recently Deleted on every device in this vault." : {
 
     },
@@ -1143,16 +1040,28 @@
     "Its 24 words can't be shown again. Add another device to this vault, or create a new vault while this one is still empty." : {
 
     },
+    "Its items are gone, unless synced to a store." : {
+
+    },
+    "Its items stay on your other devices." : {
+
+    },
     "Join" : {
 
     },
     "Join a vault" : {
 
     },
-    "Join only if your Mac shows exactly this code. If it doesn't, cancel: someone else made this invite." : {
+    "Join a vault…" : {
+
+    },
+    "Join existing vault" : {
 
     },
     "Joined %@" : {
+
+    },
+    "Joined %lld vaults" : {
 
     },
     "Joining" : {
@@ -1170,10 +1079,22 @@
     "Last sync" : {
 
     },
-    "Length" : {
+    "Leave" : {
 
     },
-    "Local only" : {
+    "Leave %@?" : {
+
+    },
+    "Leave vault…" : {
+
+    },
+    "Leaving" : {
+
+    },
+    "Left %@" : {
+
+    },
+    "Length" : {
 
     },
     "Location" : {
@@ -1191,16 +1112,10 @@
     "Locking" : {
 
     },
-    "Locks as soon as you leave Deadbolt." : {
-
-    },
     "Locks your vaults on this device." : {
 
     },
     "Logins" : {
-
-    },
-    "Make a new code on your Mac." : {
 
     },
     "Make sure your %@ and Mac are on the same Wi-Fi, and Local Network is enabled for Deadbolt in Settings." : {
@@ -1239,6 +1154,9 @@
     "New vault" : {
 
     },
+    "New vault…" : {
+
+    },
     "No %@" : {
 
     },
@@ -1261,6 +1179,9 @@
 
     },
     "No matching items" : {
+
+    },
+    "No other device is reachable." : {
 
     },
     "No other devices yet" : {
@@ -1288,9 +1209,6 @@
 
     },
     "Nobody can reset it, Deadbolt included." : {
-
-    },
-    "None" : {
 
     },
     "Not imported" : {
@@ -1326,13 +1244,7 @@
     "On" : {
 
     },
-    "On the new device, choose Join a vault and enter this code." : {
-
-    },
-    "On the other device, open Devices and choose Add device." : {
-
-    },
-    "On your Mac, open Devices and choose Add device, or run `deadbolt devices add`." : {
+    "On the new device, choose Join a vault." : {
 
     },
     "One-time code" : {
@@ -1341,7 +1253,7 @@
     "Online" : {
 
     },
-    "Only encrypted, signed data is stored there." : {
+    "Only when every device is lost. It removes the vault's old devices." : {
 
     },
     "Open" : {
@@ -1377,10 +1289,10 @@
     "Opens the request" : {
 
     },
-    "Other login" : {
+    "Optional" : {
 
     },
-    "Pairing code received. Set up this %@ first, then check it." : {
+    "Other login" : {
 
     },
     "Pairing ended" : {
@@ -1404,25 +1316,10 @@
     "Password changed %@" : {
 
     },
-    "Passwords, passkeys and codes that stay on your own devices." : {
-
-    },
     "Passwords, passkeys and codes, in apps and Safari." : {
 
     },
-    "Paste" : {
-
-    },
-    "Paste invite" : {
-
-    },
-    "Paste the invite instead." : {
-
-    },
     "Path-style URLs" : {
-
-    },
-    "Point at the QR code on your Mac" : {
 
     },
     "Problems" : {
@@ -1446,9 +1343,6 @@
     "Recovering" : {
 
     },
-    "Recovering removes the vault's other devices. To add this %@ beside one you still have, join instead." : {
-
-    },
     "Recovery kit" : {
 
     },
@@ -1461,9 +1355,6 @@
     "Relay" : {
 
     },
-    "Remote storage" : {
-
-    },
     "Remove" : {
 
     },
@@ -1474,12 +1365,6 @@
 
     },
     "Remove from favorites" : {
-
-    },
-    "Remove remote storage" : {
-
-    },
-    "Remove remote storage?" : {
 
     },
     "Removed %@" : {
@@ -1506,9 +1391,6 @@
     "Restored" : {
 
     },
-    "Retry" : {
-
-    },
     "Reused" : {
 
     },
@@ -1519,9 +1401,6 @@
 
     },
     "Safari extension" : {
-
-    },
-    "Safety code" : {
 
     },
     "Save" : {
@@ -1542,9 +1421,6 @@
     "Scan Verification Code" : {
 
     },
-    "Scan another code" : {
-
-    },
     "Search" : {
 
     },
@@ -1557,16 +1433,13 @@
     "Seen %@" : {
 
     },
-    "Select all" : {
-
-    },
     "Set up a passkey" : {
 
     },
     "Set up codes in Deadbolt" : {
 
     },
-    "Set up remote storage" : {
+    "Set up storage" : {
 
     },
     "Set up this %@" : {
@@ -1605,15 +1478,11 @@
     "Start with a letter." : {
 
     },
-    "Stays unlocked for %@ after you leave Deadbolt. Locks at once if this %@ locks while Deadbolt is open." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "new",
-            "value" : "Stays unlocked for %1$@ after you leave Deadbolt. Locks at once if this %2$@ locks while Deadbolt is open."
-          }
-        }
-      }
+    "Stop syncing" : {
+
+    },
+    "Stop syncing %@?" : {
+
     },
     "Storage" : {
 
@@ -1634,9 +1503,6 @@
 
     },
     "Synced with problems" : {
-
-    },
-    "Syncs remotely" : {
 
     },
     "Tag" : {
@@ -1663,16 +1529,16 @@
     "That file isn't text Deadbolt can read." : {
 
     },
+    "That isn't a Deadbolt code." : {
+
+    },
     "That isn't a verification code link." : {
 
     },
-    "That link isn't a Deadbolt pairing code. Make a new one on your Mac." : {
+    "That link isn't a Deadbolt code." : {
 
     },
     "That passphrase isn't right." : {
-
-    },
-    "The dbjoin1: code your Mac shows under its QR code." : {
 
     },
     "The relay answered with an error (%lld)." : {
@@ -1690,22 +1556,16 @@
     "The site no longer lists this passkey, so it can't be used to sign in." : {
 
     },
-    "These 24 words can rebuild %@ if you lose every device. Write them down and keep them offline. Deadbolt won't show them again." : {
-
-    },
     "This %@" : {
 
     },
     "This %@ couldn't register for notifications. Try again." : {
 
     },
-    "This vault is already on this %@. Nothing to join." : {
-
-    },
     "Title" : {
 
     },
-    "Turn it on for Deadbolt in Settings, or paste the invite instead." : {
+    "Try again" : {
 
     },
     "Turn off anyway" : {
@@ -1726,6 +1586,12 @@
     "Type" : {
 
     },
+    "Type code" : {
+
+    },
+    "Type the vault's name" : {
+
+    },
     "Unconfirmed" : {
 
     },
@@ -1739,9 +1605,6 @@
 
     },
     "Unlock" : {
-
-    },
-    "Unlock to check the pairing code." : {
 
     },
     "Unlock with %@" : {
@@ -1805,7 +1668,7 @@
     "Your other devices stop waking this %@ once they sync." : {
 
     },
-    "dbjoin1:…" : {
+    "Your way back if every device is lost. Shown once." : {
 
     },
     "device" : {

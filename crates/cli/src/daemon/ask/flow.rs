@@ -1,10 +1,15 @@
 use super::*;
 
+pub(super) enum RelockKind<'a> {
+    Exact(&'a [Reference]),
+    Fuzzy { vault: Option<&'a str> },
+}
+
 /// What a locked-start ask needs to re-plan itself once the vault unlocks.
 pub(super) struct Relock<'a> {
     pub unlocked: watch::Receiver<u64>,
     pub seen: u64,
-    pub refs: &'a [Reference],
+    pub kind: RelockKind<'a>,
     pub key: &'a AskKey,
     pub card: &'a Card,
     pub fanout: &'a Fanout,
@@ -17,6 +22,7 @@ impl Daemon {
         conv: &Conversation,
         broker: AskBroker,
         purpose: String,
+        no_ui: bool,
     ) -> Result<Reply> {
         if matches!(
             caller.class,
@@ -28,7 +34,7 @@ impl Daemon {
             ));
         }
         if !broker.matches.is_empty() {
-            return self.ask_fuzzy(caller, conv, broker, purpose).await;
+            return self.ask_fuzzy(caller, conv, broker, purpose, no_ui).await;
         }
         if broker.refs.is_empty() {
             bail!("ask needs at least one reference");
@@ -85,6 +91,9 @@ impl Daemon {
                 Some(info)
             }
             Err(error) if crate::client::code(&error) == Some(ErrorCode::Locked) => {
+                if !self.can_prompt_unlock(no_ui) {
+                    return Err(error);
+                }
                 locked_start = true;
                 None
             }
@@ -135,12 +144,17 @@ impl Daemon {
                 Some(info) => self.deliver_prompt_to_app(card.exact(info)).await,
                 None if locked_start => {
                     let (service, items) = locked_service_label(&unique_refs);
-                    let prompt = card.prompt(service, items, String::new(), Vec::new());
+                    let mut prompt = card.prompt(service, items, String::new(), Vec::new());
+                    prompt.locked = true;
                     self.deliver_prompt_to_app(prompt).await
                 }
                 None => false,
             };
             if !delivered && !fanned_out {
+                if locked_start {
+                    self.settle_ask(&id, Outcome::Cancelled);
+                    return Err(fail(ErrorCode::Locked, "locked: run `deadbolt unlock`"));
+                }
                 let verified = self
                     .verify_headless(conv, &card, initial.as_ref(), missing_here)
                     .await;
@@ -156,7 +170,7 @@ impl Daemon {
         let relock = Relock {
             unlocked,
             seen,
-            refs: &unique_refs,
+            kind: RelockKind::Exact(&unique_refs),
             key: &key,
             card: &card,
             fanout: &fanout,
@@ -164,7 +178,12 @@ impl Daemon {
         let settled = self
             .wait_for_settlement(conv, &id, &mut rx, Some(relock))
             .await?;
-        if missing_here && settled.outcome == Outcome::Cancelled {
+        if missing_here
+            && matches!(
+                settled.outcome,
+                Outcome::Cancelled | Outcome::Decided(AskDecision::Cancel)
+            )
+        {
             return Err(fail(
                 ErrorCode::NotFound,
                 "requested credential isn't on this device and no other device approved it",
@@ -233,7 +252,7 @@ impl Daemon {
         rx: &mut watch::Receiver<Option<Settled>>,
         mut relock: Option<Relock<'_>>,
     ) -> Result<Settled> {
-        let deadline = Instant::now() + ASK_TIMEOUT;
+        let mut deadline = Instant::now() + ASK_TIMEOUT;
         let mut stopping = self.stopping.subscribe();
         loop {
             if let Some(settled) = rx.borrow_and_update().clone() {
@@ -244,7 +263,13 @@ impl Daemon {
                 let current = *r.unlocked.borrow_and_update();
                 if current != r.seen {
                     r.seen = current;
-                    self.replan_unlocked(id, r).await?;
+                    if self.replan_unlocked(id, r).await? {
+                        deadline = Instant::now() + ASK_TIMEOUT;
+                    }
+                    continue;
+                }
+                if self.is_screen_locked() {
+                    self.settle_ask(id, Outcome::Cancelled);
                     continue;
                 }
             }
@@ -268,46 +293,105 @@ impl Daemon {
                     return Err(fail(ErrorCode::Cancelled, "caller disconnected"));
                 }
                 _ = stopping.wait_for(|s| *s) => {
-                    return Ok(Settled::CANCELLED);
+                    let locked_start = self.ask.is_locked_start(id);
+                    self.settle_ask(id, Outcome::Cancelled);
+                    return Ok(rx.borrow_and_update().clone().unwrap_or(Settled {
+                        locked_start,
+                        ..Settled::CANCELLED
+                    }));
                 }
                 () = tokio::time::sleep_until(deadline) => {
-                    return Ok(Settled::CANCELLED);
+                    let locked_start = self.ask.is_locked_start(id);
+                    self.settle_ask(id, Outcome::Cancelled);
+                    return Ok(rx.borrow_and_update().clone().unwrap_or(Settled {
+                        locked_start,
+                        ..Settled::CANCELLED
+                    }));
                 }
             }
         }
     }
 
     /// The vault unlocked under a locked-start ask: settle it from a lease or
-    /// auto-approve vault, or show the resolved card and fan it out.
-    async fn replan_unlocked(self: &Arc<Self>, id: &str, r: &Relock<'_>) -> Result<()> {
-        let info = match self.inspect_broker_refs(r.refs) {
-            Ok(info) => info,
-            Err(e) if crate::client::code(&e) == Some(ErrorCode::Locked) => return Ok(()),
-            Err(e) => {
-                self.settle_ask(id, Outcome::Cancelled);
-                return Err(e);
+    /// auto-approve vault, or show the resolved card and fan it out. Returns
+    /// `Ok(true)` when the ask transitioned out of `locked_start`.
+    async fn replan_unlocked(self: &Arc<Self>, id: &str, r: &Relock<'_>) -> Result<bool> {
+        match r.kind {
+            RelockKind::Exact(refs) => {
+                let info = match self.inspect_broker_refs(refs) {
+                    Ok(info) => info,
+                    Err(e) if crate::client::code(&e) == Some(ErrorCode::Locked) => {
+                        return Ok(false);
+                    }
+                    Err(e) => {
+                        self.settle_ask(id, Outcome::Cancelled);
+                        return Err(e);
+                    }
+                };
+                if !self.ask.take_unlock_refresh(id, Some(info.pairs.clone())) {
+                    return Ok(false);
+                }
+                let screen_locked = self.is_screen_locked();
+                if !screen_locked && info.auto_approved {
+                    self.settle_ask(id, Outcome::AutoApproved);
+                } else if !screen_locked
+                    && self.ask.has_live_lease(
+                        r.key,
+                        info.session_epoch,
+                        &info.canonical_targets,
+                        Instant::now(),
+                    )
+                {
+                    self.settle_ask(id, Outcome::Decided(AskDecision::AllowOnce));
+                } else {
+                    self.watchers.send_ask(r.card.exact(&info));
+                    self.fanout_ask(id, info.vault_hint, r.fanout).await;
+                }
+                Ok(true)
             }
-        };
-        if !self.ask.take_unlock_refresh(id, Some(info.pairs.clone())) {
-            return Ok(());
+            RelockKind::Fuzzy { vault } => {
+                let vault_hint = match vault {
+                    Some(v) => match self.with(|s| s.resolve(Some(v.trim()))) {
+                        Ok(vid) => Some(vid),
+                        Err(e) if crate::client::code(&e) == Some(ErrorCode::Locked) => {
+                            return Ok(false);
+                        }
+                        Err(e) => {
+                            self.settle_ask(id, Outcome::Cancelled);
+                            return Err(scrub_pre_approval_error(e));
+                        }
+                    },
+                    None => None,
+                };
+                let allowed = vault_hint.map(|vid| vec![vid]);
+                let local = match self.candidates_in(&r.fanout.specs, allowed.as_deref()) {
+                    Ok(c) => c,
+                    Err(e) if crate::client::code(&e) == Some(ErrorCode::Locked) => {
+                        return Ok(false);
+                    }
+                    Err(e) => {
+                        self.settle_ask(id, Outcome::Cancelled);
+                        return Err(scrub_pre_approval_error(e));
+                    }
+                };
+                if !self.ask.take_unlock_refresh(id, None) {
+                    return Ok(false);
+                }
+                let fanned_out = self.fanout_ask(id, vault_hint, r.fanout).await;
+                if local.is_empty() && !fanned_out {
+                    self.settle_ask(id, Outcome::Cancelled);
+                    return Err(fail(
+                        ErrorCode::InteractionRequired,
+                        "no matching credential approved; check Deadbolt and try again",
+                    ));
+                }
+                if !local.is_empty() {
+                    self.ask.offer_candidates(id, local.clone());
+                    self.watchers.send_ask(r.card.choose(local));
+                }
+                Ok(true)
+            }
         }
-        let screen_locked = self.is_screen_locked();
-        if !screen_locked && info.auto_approved {
-            self.settle_ask(id, Outcome::AutoApproved);
-        } else if !screen_locked
-            && self.ask.has_live_lease(
-                r.key,
-                info.session_epoch,
-                &info.canonical_targets,
-                Instant::now(),
-            )
-        {
-            self.settle_ask(id, Outcome::Decided(AskDecision::AllowOnce));
-        } else {
-            self.watchers.send_ask(r.card.exact(&info));
-            self.fanout_ask(id, info.vault_hint, r.fanout).await;
-        }
-        Ok(())
     }
 
     /// Ends a local ask: delivers a remote grant (re-verifying session epoch and
@@ -341,7 +425,16 @@ impl Daemon {
                     "request denied (won't re-prompt for this route for 60s)",
                 ));
             }
-            Outcome::Decided(AskDecision::Cancel) | Outcome::Cancelled => {
+            Outcome::Decided(AskDecision::Cancel) => {
+                return Err(fail(
+                    ErrorCode::Cancelled,
+                    "approval cancelled or timed out",
+                ));
+            }
+            Outcome::Cancelled => {
+                if settled.locked_start && self.with(|_| Ok(())).is_err() {
+                    return Err(fail(ErrorCode::Locked, "locked: run `deadbolt unlock`"));
+                }
                 return Err(fail(
                     ErrorCode::Cancelled,
                     "approval cancelled or timed out",
@@ -426,12 +519,15 @@ impl Daemon {
             return Ok(reply);
         }
         if matches!(decision, AskDecision::AllowOnce | AskDecision::AllowSession) {
+            if self.ask.is_locked_start(id) {
+                return Err(fail(
+                    ErrorCode::Busy,
+                    "unlock Deadbolt before approving this request",
+                ));
+            }
             self.ask.choose(id, &chosen)?;
         }
-        let outcome = match decision {
-            AskDecision::Cancel => Outcome::Cancelled,
-            other => Outcome::Decided(other),
-        };
+        let outcome = Outcome::Decided(decision);
         self.settle_ask(id, outcome);
         Ok(Reply::Done)
     }

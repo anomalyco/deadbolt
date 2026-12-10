@@ -63,6 +63,8 @@ fun DeadboltRoot(controller: VaultController, activity: FragmentActivity) {
         }
     }
     LaunchedEffect(state.error) {
+        // Onboarding shows its own, as one line on the step they're about.
+        if (state.phase == Phase.Onboarding) return@LaunchedEffect
         state.error?.let {
             snackbar.showSnackbar(it)
             controller.consumeError()
@@ -115,14 +117,14 @@ private fun RecoveryKitDialog(kit: String, onDone: () -> Unit) {
         ) {
             Column(modifier = Modifier.padding(20.dp)) {
                 Text(
-                    "Recovery kit",
+                    "Save your recovery kit",
                     color = TextPrimary,
                     fontSize = 20.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "Write these words down and keep them offline. They are the only way to recover this vault if every device is lost.",
+                    "Deadbolt won't show these 24 words again.",
                     color = TextMuted,
                     fontSize = 13.sp,
                 )
@@ -163,7 +165,7 @@ private fun RecoveryKitDialog(kit: String, onDone: () -> Unit) {
                     }
                 }
                 Spacer(Modifier.height(16.dp))
-                PrimaryButton(text = "I saved the recovery kit", onClick = onDone)
+                PrimaryButton(text = "I’ve saved these words", onClick = onDone)
                 Spacer(Modifier.height(2.dp))
                 TextButton(onClick = onDone, modifier = Modifier.fillMaxWidth()) {
                     Text("Hide", color = TextMuted, fontSize = 13.sp)

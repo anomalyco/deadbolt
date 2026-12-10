@@ -2,9 +2,11 @@
 //! The state and what each input and reply does to it; `onboarding/view.rs`
 //! draws it and `onboarding/worker.rs` talks to the daemon.
 //!
-//! A device can be set up (it has a key and a passphrase) and still hold no
-//! vault, after a cancelled join for example. Onboarding then skips the
-//! passphrase and asks only for what's left.
+//! A join takes the code first; the vault arrives and waits in the daemon's
+//! memory while this device's passphrase is chosen, and nothing is saved
+//! before it. A device can be set up (it has a key and a passphrase) and still
+//! hold no vault, after a cancelled create for example. Onboarding then skips
+//! the passphrase.
 
 pub(crate) mod ceremony;
 mod recovery;
@@ -57,13 +59,18 @@ impl Flow {
     }
 }
 
+/// The vault a first create makes; renamed later in Settings.
+pub const FIRST_VAULT: &str = "personal";
+
 #[derive(Debug, PartialEq)]
 pub enum Step {
     Welcome,
-    /// The create form.
+    /// The create form: a passphrase, unless the device has one.
     Create,
-    /// The join form.
+    /// The join's code.
     Join,
+    /// Joined: the vault waits in the daemon for this device's passphrase.
+    Passphrase,
     /// A request is running; `Onboarding::plan` lists its stages.
     Working(Flow),
     /// Created: the 24 words, shown once, before the vault opens.
@@ -87,6 +94,19 @@ pub enum Strength {
     Strong,
 }
 
+/// Where the join's code comes from: the tabs under its field.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Source {
+    #[default]
+    App,
+    Mobile,
+    Cli,
+}
+
+impl Source {
+    pub const ALL: [Source; 3] = [Source::App, Source::Mobile, Source::Cli];
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pairing {
     pub vault: String,
@@ -99,8 +119,6 @@ pub struct Onboarding {
     pub plan: Vec<Stage>,
     /// The stage the worker last reported, if it's in the plan.
     pub stage: Option<Stage>,
-    pub device: TextEdit,
-    pub vault: TextEdit,
     pub passphrase: TextEdit,
     pub repeat: TextEdit,
     /// Each passphrase field's eye is on: it shows in the clear.
@@ -111,8 +129,11 @@ pub struct Onboarding {
     /// Submit was pressed with something missing: every problem shows.
     pub attempted: bool,
     pub notice: Option<Notice>,
-    /// The code the other device's Add device shows, typed to join it.
+    /// The code the other device's Add device shows, typed to join it. Kept
+    /// through a failed join, so a wrong word can be fixed in place.
     pub code: TextEdit,
+    /// Which way to get a code the join step explains.
+    pub source: Source,
     /// The recovery words copied on the save step, and its brief check.
     pub copied_kit: Option<recovery::KitCopy>,
     /// The vault joined and the device that invited this one, once paired.
@@ -123,10 +144,8 @@ pub struct Onboarding {
     pub phase: usize,
     pub worker: Worker,
     /// What this computer calls itself (`default_device_name`), once the
-    /// lookup off the main thread lands.
+    /// lookup off the main thread lands: the new device's name.
     pub suggested_device: Option<String>,
-    /// The person edited the device name: a late suggestion leaves it alone.
-    pub device_edited: bool,
     /// The person cancelled the join.
     cancelled: bool,
     /// The running request set this device up (it wasn't before).
@@ -142,8 +161,6 @@ impl Onboarding {
             step: Step::Welcome,
             plan: Vec::new(),
             stage: None,
-            device: TextEdit::new(""),
-            vault: TextEdit::new("personal"),
             passphrase: TextEdit::new("").secure(),
             repeat: TextEdit::new("").secure(),
             passphrase_shown: false,
@@ -152,13 +169,13 @@ impl Onboarding {
             attempted: false,
             notice: None,
             code: TextEdit::new(""),
+            source: Source::App,
             copied_kit: None,
             pairing: None,
             done_at: None,
             phase: 0,
             worker,
             suggested_device: None,
-            device_edited: false,
             cancelled: false,
             set_up_now: false,
             seq: 0,
@@ -183,20 +200,17 @@ impl Onboarding {
         };
     }
 
-    /// Fills the device name with the suggestion, unless there's none yet,
-    /// no device to name, or the person has written their own.
-    fn suggest_device(&mut self) {
-        if !self.needs_device()
-            || self.device_edited
-            || !self.device.text.is_empty()
-            || !matches!(self.step, Step::Create | Step::Join)
-        {
-            return;
-        }
-        if let Some(name) = &self.suggested_device {
-            let focused = self.device.focused;
-            self.device = TextEdit::new(name.clone());
-            self.device.focused = focused;
+    /// The join can still hang up with nothing saved: until the other device
+    /// pairs, or, for a device that isn't set up, until its passphrase goes.
+    pub fn can_cancel(&self) -> bool {
+        match self.step {
+            Step::Passphrase => !self.cancelled,
+            Step::Working(Flow::Join) => {
+                !self.cancelled
+                    && (self.pairing.is_none()
+                        || (!self.device_ready && self.stage != Some(Stage::Protecting)))
+            }
+            _ => false,
         }
     }
 
@@ -210,7 +224,7 @@ impl Onboarding {
     pub fn busy(&self) -> bool {
         matches!(
             self.step,
-            Step::Working(_) | Step::Recovery(_) | Step::Done { .. }
+            Step::Working(_) | Step::Passphrase | Step::Recovery(_) | Step::Done { .. }
         )
     }
 
@@ -218,42 +232,9 @@ impl Onboarding {
         strength(&self.passphrase.text)
     }
 
-    pub fn device_name(&self) -> &str {
-        self.device.text.trim()
-    }
-
-    /// What's wrong with the device name, if anything.
-    pub fn device_problem(&self) -> Option<&'static str> {
-        self.device_name()
-            .is_empty()
-            .then_some("Name this device so your other devices can tell it apart.")
-    }
-
-    /// What's wrong with the vault name, if anything (the daemon's rule).
-    pub fn vault_problem(&self) -> Option<&'static str> {
-        let name = self.vault.text.trim();
-        if name.is_empty() {
-            return Some("Name the vault.");
-        }
-        let bytes = name.as_bytes();
-        let valid = bytes.len() <= 64
-            && bytes[0].is_ascii_lowercase()
-            && bytes
-                .iter()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'));
-        (!valid).then_some("Use a-z, 0-9, - and _, starting with a letter.")
-    }
-
-    /// What's wrong with the code, if anything: four words, as the other
-    /// device shows them.
-    pub fn code_problem(&self) -> Option<&'static str> {
-        let words = self
-            .code
-            .text
-            .split(|c: char| c == '-' || c.is_whitespace())
-            .filter(|w| !w.is_empty())
-            .count();
-        (words != CODE_WORDS).then_some("The code from the other device: four words.")
+    /// The code has a code's four words, as the other device shows them.
+    pub fn code_ready(&self) -> bool {
+        code_words(&self.code.text) == CODE_WORDS
     }
 
     pub fn passphrase_problem(&self) -> Option<&'static str> {
@@ -273,52 +254,34 @@ impl Onboarding {
         }
     }
 
+    /// The passphrase is long enough and repeated.
+    pub fn passphrase_ready(&self) -> bool {
+        self.passphrase_problem().is_none() && self.repeat_matches() == Some(true)
+    }
+
     /// The new device's details, unless this device is set up already.
     fn needs_device(&self) -> bool {
         !self.device_ready
     }
 
-    pub(crate) fn can_submit(&self, flow: Flow) -> bool {
-        let device_ok = !self.needs_device()
-            || (self.device_problem().is_none()
-                && self.passphrase_problem().is_none()
-                && self.repeat_matches() == Some(true));
-        device_ok
-            && match flow {
-                Flow::Create => self.vault_problem().is_none(),
-                Flow::Join => self.code_problem().is_none(),
-            }
-    }
-
     fn new_device(&mut self) -> Option<NewDevice> {
         self.needs_device().then(|| NewDevice {
-            name: self.device_name().to_owned(),
+            name: self.suggested_device.clone().unwrap_or_default(),
             passphrase: crate::model::take_secret(&mut self.passphrase),
         })
     }
 
-    /// Focuses the first field with a problem, else the first field.
-    fn focus_first(&mut self, flow: Flow) {
+    /// Focuses the first passphrase field that isn't ready.
+    fn focus_passphrase(&mut self) {
         self.blur();
-        let device = self.needs_device();
-        if device && self.device_problem().is_some() {
-            self.device.focused = true;
-        } else if flow == Flow::Create && self.vault_problem().is_some() {
-            self.vault.focused = true;
-        } else if device && self.passphrase_problem().is_some() {
+        if self.passphrase_problem().is_some() {
             self.passphrase.focused = true;
-        } else if device && self.repeat_matches() != Some(true) {
-            self.repeat.focused = true;
-        } else if flow == Flow::Create {
-            self.vault.focused = true;
         } else {
-            self.code.focused = true;
+            self.repeat.focused = true;
         }
     }
 
     pub fn blur(&mut self) {
-        self.device.focused = false;
-        self.vault.focused = false;
         self.passphrase.focused = false;
         self.repeat.focused = false;
         self.code.focused = false;
@@ -331,6 +294,13 @@ impl Onboarding {
         self.passphrase_shown = false;
         self.repeat_shown = false;
     }
+}
+
+/// The words in `code`, split as `deadbolt join` splits them.
+pub(crate) fn code_words(code: &str) -> usize {
+    code.split(|c: char| c == '-' || c.is_whitespace())
+        .filter(|w| !w.is_empty())
+        .count()
 }
 
 /// Passphrase strength via `zxcvbn` (`deadbolt_proto::daemon`), catching
@@ -412,19 +382,18 @@ impl App {
         }
     }
 
+    /// A welcome card: the join's code, or the create form. A device that
+    /// is set up has nothing to ask before creating, so it creates at once.
     pub fn choose(&mut self, flow: Flow) {
         let o = &mut self.onboarding;
         o.notice = None;
         o.attempted = false;
         o.step = flow.step();
-        o.suggest_device();
         o.blur();
-        if o.needs_device() {
-            o.passphrase.focused = true;
-        } else if flow == Flow::Create {
-            o.vault.focused = true;
-        } else {
-            o.code.focused = true;
+        match flow {
+            Flow::Join => o.code.focused = true,
+            Flow::Create if o.needs_device() => o.passphrase.focused = true,
+            Flow::Create => self.submit_create(),
         }
     }
 
@@ -434,85 +403,137 @@ impl App {
             return;
         }
         o.forget();
+        o.code.clear();
         o.attempted = false;
         o.notice = None;
         o.blur();
         o.step = Step::Welcome;
     }
 
-    /// Enter in a name field: submits once the passphrase is ready (or none is
-    /// needed), else moves cleanly to the next passphrase field.
-    pub(crate) fn advance_onboarding(&mut self, flow: Flow) {
+    /// ⏎ in the first passphrase field: submits once both are ready, else
+    /// moves to the repeat.
+    pub(crate) fn advance_passphrase(&mut self) {
         let o = &mut self.onboarding;
-        if !o.needs_device()
-            || (o.passphrase_problem().is_none() && o.repeat_matches() == Some(true))
-        {
-            self.submit_onboarding(flow);
-        } else if o.passphrase_problem().is_none() {
-            o.blur();
-            o.repeat.focused = true;
+        if o.passphrase_ready() {
+            self.submit_passphrase();
         } else {
             o.blur();
-            o.passphrase.focused = true;
+            o.repeat.focused = true;
+        }
+    }
+
+    /// The passphrase form's button, for whichever flow shows it.
+    pub fn submit_passphrase(&mut self) {
+        match self.onboarding.step {
+            Step::Create => self.submit_create(),
+            Step::Passphrase => self.open_joined(),
+            _ => {}
         }
     }
 
     pub fn submit_create(&mut self) {
-        self.submit_onboarding(Flow::Create);
-    }
-
-    pub fn submit_join(&mut self) {
-        self.submit_onboarding(Flow::Join);
-    }
-
-    pub(crate) fn submit_onboarding(&mut self, flow: Flow) {
         let o = &mut self.onboarding;
-        if o.step != flow.step() {
+        if o.step != Step::Create {
             return;
         }
-        if !o.can_submit(flow) {
+        if o.needs_device() && !o.passphrase_ready() {
             o.attempted = true;
-            o.focus_first(flow);
+            o.focus_passphrase();
+            return;
+        }
+        o.notice = None;
+        o.blur();
+        o.set_up_now = false;
+        o.plan = if o.needs_device() {
+            vec![Stage::Protecting, Stage::CreatingVault]
+        } else {
+            vec![Stage::CreatingVault]
+        };
+        // Until the worker reports a stage the first shows as active.
+        o.stage = None;
+        o.step = Step::Working(Flow::Create);
+        let device = o.new_device();
+        o.repeat.clear();
+        o.seq = o.seq.wrapping_add(1);
+        let seq = o.seq;
+        o.worker.create(seq, device, FIRST_VAULT.to_owned());
+    }
+
+    /// Joins with the code typed. The words stay in the field, so a wrong
+    /// one can be fixed if no device shows the code.
+    pub fn submit_join(&mut self) {
+        let o = &mut self.onboarding;
+        if o.step != Step::Join || !o.code_ready() {
             return;
         }
         o.notice = None;
         o.blur();
         o.cancelled = false;
         o.set_up_now = false;
-        let next = match flow {
-            Flow::Create => Stage::CreatingVault,
-            Flow::Join => Stage::Joining,
-        };
-        o.plan = if o.needs_device() {
-            vec![Stage::Protecting, next]
-        } else {
-            vec![next]
-        };
-        // Until the worker reports a stage the first shows as active.
+        o.plan = vec![Stage::Joining];
         o.stage = None;
-        o.step = Step::Working(flow);
-        let device = o.new_device();
-        o.repeat.clear();
+        o.pairing = None;
+        o.step = Step::Working(Flow::Join);
         o.seq = o.seq.wrapping_add(1);
         let seq = o.seq;
-        match flow {
-            Flow::Create => o.worker.create(seq, device, o.vault.text.trim().to_owned()),
-            Flow::Join => {
-                let code = o.code.text.trim().to_owned();
-                o.code.clear();
-                o.worker.join(seq, device, code);
-            }
-        }
+        let name = o
+            .needs_device()
+            .then(|| o.suggested_device.clone())
+            .flatten();
+        let code = o.code.text.trim().to_owned();
+        o.worker.join(seq, name, code);
     }
 
-    /// Hangs up the join; the device stays set up.
+    /// A paste of a whole code into the empty code field joins at once.
+    /// True when it took the paste.
+    pub fn paste_code(&mut self, pasted: &str) -> bool {
+        let o = &mut self.onboarding;
+        if !o.code.text.trim().is_empty() || code_words(pasted) != CODE_WORDS {
+            return false;
+        }
+        let words: Vec<&str> = pasted
+            .split(|c: char| c == '-' || c.is_whitespace())
+            .filter(|w| !w.is_empty())
+            .collect();
+        o.code.replace_text(words.join(" ").to_lowercase());
+        self.submit_join();
+        true
+    }
+
+    /// Sends the joined vault's waiting passphrase: the daemon sets this
+    /// device up with it and stores the vault.
+    fn open_joined(&mut self) {
+        let o = &mut self.onboarding;
+        if o.step != Step::Passphrase {
+            return;
+        }
+        if !o.passphrase_ready() {
+            o.attempted = true;
+            o.focus_passphrase();
+            return;
+        }
+        o.notice = None;
+        o.blur();
+        o.plan = vec![Stage::Joining, Stage::Protecting];
+        o.stage = Some(Stage::Protecting);
+        o.step = Step::Working(Flow::Join);
+        let passphrase = crate::model::take_secret(&mut o.passphrase);
+        o.repeat.clear();
+        o.worker.passphrase(passphrase);
+    }
+
+    /// Hangs up the join: while it looks for the device, or while the vault
+    /// waits for this device's passphrase. Nothing is saved.
     pub fn cancel_join(&mut self) {
         let o = &mut self.onboarding;
-        let joining = matches!(o.step, Step::Working(Flow::Join)) && o.pairing.is_none();
-        if o.cancelled || !joining {
+        if !o.can_cancel() {
             return;
         }
         o.cancelled = true;
+        if o.step == Step::Passphrase {
+            o.forget();
+            o.step = Step::Working(Flow::Join);
+        }
         o.worker.cancel();
     }
 
@@ -587,10 +608,7 @@ impl App {
                     o.stage = Some(stage);
                 }
             }
-            Progress::DeviceName(name) => {
-                o.suggested_device = Some(name);
-                o.suggest_device();
-            }
+            Progress::DeviceName(name) => o.suggested_device = Some(name),
             // Not inferred from `device_ready`: a status refresh may already have set it.
             Progress::DeviceReady { set_up } => {
                 o.set_up_now |= set_up;
@@ -598,10 +616,22 @@ impl App {
             }
             // A cancel is on its way; its result will say so.
             Progress::Paired { .. } if o.cancelled => {}
-            // The vault arrives with the reply, right behind this.
-            Progress::Paired { vault, inviter } => {
+            Progress::Paired {
+                vault,
+                inviter,
+                passphrase,
+            } => {
                 let inviter = inviter.name.unwrap_or_else(|| short(&inviter.id).into());
-                self.onboarding.pairing = Some(Pairing { vault, inviter });
+                o.pairing = Some(Pairing { vault, inviter });
+                // Without a passphrase to choose, the vault arrives with the
+                // reply, right behind this.
+                if passphrase && o.step == Step::Working(Flow::Join) {
+                    o.forget();
+                    o.attempted = false;
+                    o.step = Step::Passphrase;
+                    o.blur();
+                    o.passphrase.focused = true;
+                }
             }
             Progress::Created(result) => match result {
                 Ok(created) => {
@@ -641,6 +671,7 @@ impl App {
     ) {
         let o = &mut self.onboarding;
         o.forget();
+        o.code.clear();
         o.notice = None;
         o.device_ready = true;
         o.stage = None;
@@ -677,13 +708,7 @@ impl App {
         o.stage = None;
         o.pairing = None;
         let notice = if flow == Flow::Join && o.cancelled {
-            let body = if o.set_up_now {
-                "Nothing was shared. This device is set up now, with the passphrase you \
-                 chose."
-            } else {
-                "Nothing was shared."
-            };
-            Notice::new(Severity::Neutral, "Join cancelled", body)
+            Notice::new(Severity::Neutral, "Join cancelled. Nothing was saved.", "")
         } else {
             failure_notice(flow, &failure)
         };
@@ -693,59 +718,54 @@ impl App {
         o.attempted = false;
         o.step = flow.step();
         o.blur();
-        if flow == Flow::Create {
-            o.vault.focused = true;
+        match flow {
+            Flow::Join => o.code.focused = true,
+            Flow::Create if o.needs_device() => o.passphrase.focused = true,
+            Flow::Create => {}
         }
         // Setup may have finished before the failure: ask whether the device is set up now.
         self.daemon.send(Job::Status);
     }
 }
 
-/// What a failed request means for the person, from the daemon's message.
+/// What a failed request means for the person, from the daemon's message:
+/// one calm line under the field.
 fn failure_notice(flow: Flow, failure: &Failure) -> Notice {
     let message = failure.message.as_str();
-    let (severity, title, body) = if message.contains(worker::ALREADY_SET_UP) {
+    let (severity, line) = if message.contains(worker::ALREADY_SET_UP) {
         (
             Severity::Caution,
-            "This device is already set up",
-            "It was set up meanwhile, so the passphrase you just typed wasn’t used. The \
-             passphrase it was set up with is the one that unlocks it."
+            "This device was set up meanwhile. Unlock it with the passphrase it was set up \
+             with."
                 .to_owned(),
         )
     } else if message.contains("no device is showing that code") {
         (
             Severity::Neutral,
-            "No device is showing that code",
-            "Check it, or make a new one with Add device on the other device.".to_owned(),
+            "No device is showing that code.".to_owned(),
         )
     } else if message.contains("already used") || message.contains("didn't match") {
         (
             Severity::Caution,
-            "That code no longer works",
-            "Nothing was shared. Make a new one with Add device on the other device. If \
-             you didn’t use it, someone else may have."
-                .to_owned(),
+            "That code no longer works. Make a new one with Add device.".to_owned(),
         )
-    } else if message.contains("already exists") {
+    } else if message.contains("from this device") {
         (
-            Severity::Danger,
-            "That name is taken",
-            "This device already has a vault with that name. Pick another.".to_owned(),
+            Severity::Neutral,
+            "That code is from this device. Type it on the other one.".to_owned(),
         )
     } else {
-        let title = match flow {
-            Flow::Create => "Couldn’t create the vault",
-            Flow::Join => "Couldn’t join",
+        let what = match flow {
+            Flow::Create => "Couldn’t create the vault.",
+            Flow::Join => "Couldn’t join.",
         };
         let detail = sentence(message);
-        let detail = if detail.is_empty() {
-            "The daemon failed."
-        } else {
-            detail.as_str()
-        };
-        (Severity::Danger, title, format!("{detail} Try again."))
+        (
+            Severity::Neutral,
+            format!("{what} {detail}").trim_end().to_owned(),
+        )
     };
-    Notice::new(severity, title, body)
+    Notice::new(severity, line, "")
 }
 
 /// A message as a sentence: capitalised, with a full stop.
@@ -777,7 +797,9 @@ pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     match s.onboarding.step {
         Step::Create | Step::Join => s.onboarding_back(),
-        Step::Working(Flow::Join) if s.onboarding.pairing.is_none() => s.cancel_join(),
+        Step::Working(Flow::Join) | Step::Passphrase if s.onboarding.can_cancel() => {
+            s.cancel_join()
+        }
         // The vault exists and its words show once: there is nothing to go
         // back to, so Escape does nothing here.
         Step::Recovery(_) => return true,
@@ -803,24 +825,23 @@ mod tests {
     #[test]
     fn a_device_set_up_meanwhile_is_a_caution_not_a_failure() {
         let failure = Failure::new(worker::ALREADY_SET_UP);
-        let notice = failure_notice(Flow::Join, &failure);
+        let notice = failure_notice(Flow::Create, &failure);
         assert_eq!(notice.severity, Severity::Caution);
-        assert_eq!(notice.title, "This device is already set up");
+        assert!(notice.title.starts_with("This device was set up meanwhile"));
     }
 
     #[test]
-    fn vault_names_follow_the_daemons_rule() {
+    fn a_code_is_four_words_split_like_the_cli_splits_them() {
         let mut o = Onboarding::new(Worker::offline());
-        for (name, ok) in [
-            ("personal", true),
-            ("work-2", true),
+        for (code, ok) in [
+            ("violin garden tiger lamp", true),
+            ("violin-garden-tiger-lamp", true),
+            ("  violin  garden tiger lamp ", true),
+            ("violin garden tiger", false),
             ("", false),
-            ("Personal", false),
-            ("2fa", false),
-            ("my vault", false),
         ] {
-            o.vault = TextEdit::new(name);
-            assert_eq!(o.vault_problem().is_none(), ok, "{name:?}");
+            o.code = TextEdit::new(code);
+            assert_eq!(o.code_ready(), ok, "{code:?}");
         }
     }
 }

@@ -24,9 +24,12 @@ pub fn key() -> [u8; 32] {
 }
 
 #[derive(Default)]
-pub struct Members(RwLock<HashSet<PeerId>>);
+pub struct Members(RwLock<HashSet<PeerId>>, std::sync::atomic::AtomicBool);
 
 impl Members {
+    pub fn take_introductions(&self, yes: bool) {
+        self.1.store(yes, Ordering::SeqCst);
+    }
     pub fn add(&self, id: PeerId) {
         self.0.write().unwrap().insert(id);
     }
@@ -38,6 +41,9 @@ impl Members {
 impl Membership for Members {
     fn is_member(&self, id: &[u8; 32]) -> bool {
         self.0.read().unwrap().contains(id)
+    }
+    fn admits_introductions(&self) -> bool {
+        self.1.load(Ordering::SeqCst)
     }
 }
 

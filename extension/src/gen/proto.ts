@@ -7,7 +7,7 @@
 // adds the TypeScript-only helpers and the checks on what the host sends.
 
 export const NATIVE_HOST = "anomaly.deadbolt.browser"
-export const PROTOCOL = 5
+export const PROTOCOL = 6
 
 /** What a host can say it does, in `hello`. A feature is offered only when the host names it. */
 export const CAPABILITIES = ["list", "fill", "check", "save", "generate", "passkeys", "learn", "learn-files", "forms", "save-form", "unlock-prompt", "open-app", "site-recipe", "card-copy", "agent-login"] as const
@@ -244,6 +244,13 @@ export type BrowserLogin =
       request: string
       origin: string
       conn: number
+    }
+  | {
+      step: "focus"
+      request: string
+      origin: string
+      tab: number
+      document: string
     }
   | {
       step: "go"

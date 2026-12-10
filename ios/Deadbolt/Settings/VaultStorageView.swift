@@ -1,20 +1,17 @@
 import SwiftUI
 
-/// One vault: its name, whether it's the default, the devices that hold it
-/// and its remote storage.
-struct VaultSettingsView: View {
+/// Settings › Storage: the selected vault's S3, R2 or WebDAV remote, and its
+/// ID (which, with the recovery kit and the remote, rebuilds it).
+struct VaultStorageView: View {
     @Environment(AppModel.self) private var model
     let vaultId: String
-    @State private var name = ""
     @State private var remote: MobileRemoteInfo?
     @State private var remoteLoaded = false
-    @State private var devices: [MobileDeviceInfo] = []
     @State private var editingRemote = false
     /// Opens the remote storage sheet once the screen has loaded.
     private let editsRemote: Bool
     @State private var confirmingRemoval = false
     @State private var busy = false
-    @FocusState private var nameFocused: Bool
 
     init(vaultId: String, editsRemote: Bool = false) {
         self.vaultId = vaultId
@@ -25,26 +22,24 @@ struct VaultSettingsView: View {
 
     var body: some View {
         Form {
-            if let error = vault?.error {
-                Section { InlineError(message: error) }
-            }
-            if model.recoveryKitUnsaved(vaultId) {
-                Section {
-                    Label {
-                        Text("Recovery kit not saved")
-                    } icon: {
-                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-                    }
-                } footer: {
-                    Text("Its 24 words can't be shown again. Add another device to this vault, or create a new vault while this one is still empty.")
-                }
-            }
-            vaultSection
-            devicesSection
             remoteSection
+            Section {
+                Button {
+                    model.copy(vaultId, label: "Vault ID", policy: .publicValue)
+                } label: {
+                    LabeledContent("Vault ID") {
+                        Text(vaultId)
+                            .font(.code(.subheadline))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                }
+                .foregroundStyle(.primary)
+                .accessibilityHint("Copies the vault ID")
+            }
         }
         .readableWidth(720)
-        .navigationTitle(vault?.name ?? "Vault")
+        .navigationTitle("Storage")
         .navigationBarTitleDisplayMode(.inline)
         .task(id: model.revision) { await load() }
         .task {
@@ -53,71 +48,16 @@ struct VaultSettingsView: View {
             try? await Task.sleep(for: .milliseconds(700))
             editingRemote = true
         }
-        .onAppear { name = vault?.name ?? "" }
-        .onChange(of: vault?.name) { _, synced in
-            if !nameFocused, let synced { name = synced }
-        }
-        .onChange(of: nameFocused) { _, focused in if !focused { rename() } }
         .sheet(isPresented: $editingRemote) {
             RemoteStorageSheet(vaultId: vaultId, existing: remote) { saved in remote = saved }
                 .environment(model)
         }
-        .confirmationDialog("Remove remote storage?", isPresented: $confirmingRemoval, titleVisibility: .visible) {
-            Button("Remove", role: .destructive) { removeRemote() }
-        }
-    }
-
-    // MARK: - Sections
-
-    private var vaultSection: some View {
-        Section {
-            LabeledContent("Name") {
-                TextField("Name", text: $name, prompt: Text("Required"))
-                    .multilineTextAlignment(.trailing)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .submitLabel(.done)
-                    .focused($nameFocused)
-                    .onChange(of: name) { _, typed in
-                        let normalized = VaultName.normalize(typed)
-                        if normalized != typed { name = normalized }
-                    }
-                    .onSubmit { nameFocused = false }
-                    .disabled(busy)
-            }
-            Toggle("Default vault", isOn: Binding(
-                get: { vault?.isDefault ?? false },
-                set: { if $0 { setDefault() } }
-            ))
-            .disabled(vault?.isDefault != false || busy)
-            Button {
-                model.copy(vaultId, label: "Vault ID", policy: .publicValue)
-            } label: {
-                LabeledContent("Vault ID") {
-                    Text(vaultId)
-                        .font(.code(.subheadline))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-            }
-            .foregroundStyle(.primary)
-            .accessibilityHint("Copies the vault ID")
-        }
-    }
-
-    private var devicesSection: some View {
-        Section("Devices") {
-            ForEach(devices) { device in
-                LabeledContent {
-                    if device.isThisDevice {
-                        Text("This \(UIDevice.current.model)")
-                    } else if let seen = device.lastSeen {
-                        Text(Date(timeIntervalSince1970: TimeInterval(seen)), format: .relative(presentation: .named))
-                    }
-                } label: {
-                    Text(device.name.map { ApprovalDisplay.clean($0, limit: 80) } ?? String(device.id.prefix(8)))
-                }
-            }
+        .confirmationDialog(
+            String(localized: "Stop syncing \(vault?.name ?? "")?"),
+            isPresented: $confirmingRemoval,
+            titleVisibility: .visible
+        ) {
+            Button("Stop syncing", role: .destructive) { removeRemote() }
         }
     }
 
@@ -135,17 +75,16 @@ struct VaultSettingsView: View {
                         Text(Date(timeIntervalSince1970: TimeInterval(last)), format: .relative(presentation: .named))
                     }
                 }
-                Button("Change remote storage") { editingRemote = true }
+                Button("Change storage") { editingRemote = true }
                     .disabled(busy)
-                Button("Remove remote storage", role: .destructive) { confirmingRemoval = true }
+                Button("Stop syncing", role: .destructive) { confirmingRemoval = true }
                     .disabled(busy)
             } else if remoteLoaded {
-                Button("Set up remote storage") { editingRemote = true }
+                Button("Set up storage") { editingRemote = true }
+            } else {
+                ProgressView()
+                    .frame(maxWidth: .infinity)
             }
-        } header: {
-            Text("Remote storage")
-        } footer: {
-            Text("Only encrypted, signed data is stored there.")
         }
     }
 
@@ -154,52 +93,11 @@ struct VaultSettingsView: View {
     private func load() async {
         let id = vaultId
         do {
-            let (info, list) = try await model.run { session in
-                (try session.getRemote(vault: id), try session.listDevices(vault: id))
-            }
-            remote = info
+            remote = try await model.run { try $0.getRemote(vault: id) }
             remoteLoaded = true
-            devices = list.sorted {
-                ($0.isThisDevice ? 0 : 1, $0.name ?? "") < ($1.isThisDevice ? 0 : 1, $1.name ?? "")
-            }
+        } catch MobileError.Locked {
         } catch {
             model.report(error)
-        }
-    }
-
-    /// Renames once editing ends, if the name is valid and new; anything
-    /// else puts the current name back.
-    private func rename() {
-        let id = vaultId, newName = name
-        guard let current = vault?.name else { return }
-        guard !busy, VaultName.isValid(newName), newName != current else {
-            name = current
-            return
-        }
-        busy = true
-        Task {
-            defer { busy = false }
-            do {
-                _ = try await model.mutate(vault: id) { try $0.renameVault(vault: id, newName: newName) }
-                await model.reloadVaults()
-            } catch {
-                name = vault?.name ?? current
-                model.report(error)
-            }
-        }
-    }
-
-    private func setDefault() {
-        let id = vaultId
-        busy = true
-        Task {
-            defer { busy = false }
-            do {
-                _ = try await model.mutate { try $0.setDefaultVault(vault: id) }
-                await model.reloadVaults()
-            } catch {
-                model.report(error)
-            }
         }
     }
 
@@ -247,7 +145,7 @@ struct RemoteStorageSheet: View {
                     .disabled(busy)
             }
             .scrollDismissesKeyboard(.interactively)
-            .navigationTitle("Remote storage")
+            .navigationTitle("Storage")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

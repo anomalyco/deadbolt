@@ -61,9 +61,9 @@ pub enum FillReason {
     Locked,
     /// The step isn't a sign-in (a payment, a transfer, a confirmation).
     NotSignIn,
-    /// No saved login for the site, or more than one and none named.
+    /// No saved password login matches the site (or `--vault` / `--item` / `--match`).
     NoLogin,
-    /// More than one saved login fits: name one with `--item`.
+    /// Too many saved logins match to show on one picker card: narrow with `--item` or `--match`.
     AmbiguousLogin,
     /// The extension's "Offer to sign in" setting is off.
     SignInOff,
@@ -107,6 +107,14 @@ pub enum BrowserLogin {
         request: String,
         origin: String,
         conn: u64,
+    },
+    /// Bring `tab` (still on `origin`) and its browser window forward so the
+    /// person can inspect the login page before answering Deadbolt's card.
+    Focus {
+        request: String,
+        origin: String,
+        tab: i64,
+        document: String,
     },
     /// Sign in with `login` (a reference) in `tab`, which must still show
     /// `document` on `origin`. Only to the browser that offered that tab.

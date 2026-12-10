@@ -75,6 +75,10 @@ final class AppModel {
     }
     private(set) var vaultsLoaded = false
     var selectedVaultId: String?
+    /// New vault… or Join a vault…, opened from the vault switcher.
+    var vaultSheet: VaultSheet?
+    /// Bumped when a device joins or is removed, so Devices reloads.
+    private(set) var devicesRevision = 0
     private(set) var approvals: [MobilePendingApproval] = [] {
         didSet { if approvalRequest != nil { updatePresentations() } }
     }
@@ -94,9 +98,9 @@ final class AppModel {
     var alert: String? {
         didSet { updatePresentations() }
     }
-    /// A `dbjoin1:` link waiting to be checked, in memory only (never
+    /// A `dbjoin1:` link waiting to be joined, in memory only (never
     /// UserDefaults or disk): it carries the invite's key. Shown as the
-    /// pairing sheet once unlocked; never joined without the user.
+    /// join sheet once unlocked; never joined without the user's tap.
     private(set) var pairingLink: PairingLink? {
         didSet { updatePresentations() }
     }
@@ -675,6 +679,30 @@ final class AppModel {
         }
     }
 
+    /// The vault switcher's choice: it selects items, devices and settings,
+    /// and stays the default for the next unlock.
+    func select(_ vaultId: String) {
+        guard vaultId != selectedVaultId else { return }
+        selectedVaultId = vaultId
+        Task {
+            guard (try? await run { try $0.setDefaultVault(vault: vaultId) }) != nil else { return }
+            await reloadVaults()
+            // AutoFill lists the default vault first.
+            scheduleAutofillRefresh(vault: vaultId)
+        }
+    }
+
+    func devicesChanged() { devicesRevision += 1 }
+
+    /// After this device left or deleted a vault: select another, and let
+    /// AutoFill drop its pack and bundle.
+    func vaultLeft(_ vaultId: String) async {
+        if selectedVaultId == vaultId { selectedVaultId = nil }
+        revision += 1
+        await reloadVaults()
+        scheduleAutofillRefresh()
+    }
+
     /// After a vault is created, joined or recovered: list it and publish its pack.
     func vaultAdded(_ vault: MobileVaultInfo) async {
         await vaultsAdded([vault])
@@ -724,7 +752,7 @@ final class AppModel {
 
 
     /// A `dbjoin1:` link from the Camera app. Holds it until the user has
-    /// unlocked (or set up this iPhone) and checked its code; never joins.
+    /// unlocked (or set up this iPhone) and taps Join; never joins on its own.
     /// Other schemes are ignored, and so is every link while a join is in
     /// flight; a malformed invite replaces any waiting one with an alert.
     func handleIncomingURL(_ url: URL) {
@@ -734,7 +762,7 @@ final class AppModel {
         guard url.scheme?.lowercased() == PairingLink.scheme, !isJoining else { return }
         guard let payload = PairingLink.payload(from: url) else {
             pairingLink = nil
-            alert = String(localized: "That link isn't a Deadbolt pairing code. Make a new one on your Mac.")
+            alert = String(localized: "That link isn't a Deadbolt code.")
             return
         }
         alert = nil
@@ -818,7 +846,7 @@ final class AppModel {
     // `updatePresentations`, under one rule: it opens only onto a clear
     // screen (unlocked, no sheet up or on its way up, no alert); otherwise
     // it waits, and every change to any of those tries again. That covers
-    // the pairing check, code links and imports (RootView, IncomingSheets)
+    // Join a vault, code links and imports (RootView, IncomingSheets)
     // and MainTabs' request sheet, Shortcut sheets and AutoFill offer.
     // SwiftUI drops a sheet asked for while another presentation (or a tab
     // switch) is under way, without a word: a sheet whose `trackedSheet`
@@ -893,13 +921,13 @@ final class AppModel {
     /// What's up stays until it ends: a code link or an import never closes
     /// for a newer one, which waits; only a different pairing link first
     /// closes the old check, and locking closes everything. The next sheet
-    /// opens in this order: the pairing check, a code link, an import, a
+    /// opens in this order: Join a vault, a code link, an import, a
     /// request from another device, what a Shortcut asked for, then the
     /// AutoFill offer (after any Shortcut action still to take).
     /// `drops`: how many times in a row SwiftUI has dropped what it asked for.
     private func updatePresentations(drops: Int = 0) {
         let unlocked = phase == .unlocked
-        // All but the pairing check need a vault, and MainTabs on screen.
+        // All but Join a vault need a vault, and MainTabs on screen.
         let tabs = unlocked && !vaults.isEmpty
         if let id = approvalRequest, !approvals.contains(where: { $0.reqId == id }) { approvalRequest = nil }
         if preferences.autofillOffered { mainSheetRequests.removeAll { $0 == .autofillOffer } }

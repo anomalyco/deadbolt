@@ -637,7 +637,7 @@ async fn run_inviter_exchange(
         device = %short_id(&added_device.id),
         "paired mobile device via QR"
     );
-    daemon.sync_now.notify_one();
+    daemon.push_changes();
     Ok((added_device, paired_vault_infos))
 }
 

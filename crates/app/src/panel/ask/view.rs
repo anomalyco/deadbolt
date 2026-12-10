@@ -13,6 +13,7 @@ use super::super::view::ASK_RADIUS;
 use super::{Ask, AskKind};
 use crate::model::{App, Screen};
 use crate::onboarding::view::DEVICES;
+use crate::view::brand;
 use crate::view::theme::{BROWSER, GLOBE, KEYHOLE, LOGIN, crisp_contrast};
 use crate::view::{keycap, passphrase_field, scroll_col, tnum, unlock_error};
 
@@ -43,6 +44,12 @@ fn headline_style(dark: bool) -> TextStyle {
         .tracking(-0.15)
 }
 
+fn monogram_style(dark: bool) -> TextStyle {
+    TextStyle::new(15.0, if dark { 580.0 } else { 620.0 })
+        .lh(16.0)
+        .tracking(-0.2)
+}
+
 const SECTION_EYEBROW: TextStyle = TextStyle::new(11.0, 500.0).lh(14.0).tracking(0.02);
 
 /// The card's header and body for the Ask, if one shows.
@@ -51,16 +58,31 @@ pub(in crate::panel) fn card(s: &App, k: &Kit) -> Option<(El, El)> {
     let waiting = s.screen == Screen::Locked;
     let kind = ask.kind();
 
-    let glyph = if waiting {
-        k.glyph.lock
+    let tile_mark = if waiting {
+        icon(k.glyph.lock, 17.0).color(k.c.icon_base)
     } else if ask.remote {
-        &DEVICES
+        icon(&DEVICES, 17.0).color(k.c.icon_base)
     } else {
         match kind {
-            AskKind::BrowserSignIn => &GLOBE,
-            AskKind::BrowserConnect => &BROWSER,
-            AskKind::Confirm => &KEYHOLE,
-            AskKind::Broker => &LOGIN,
+            AskKind::BrowserSignIn => {
+                if let Some(mark) = brand::for_host(&ask.destination) {
+                    icon(mark.icon, 17.0).key("ask-brand").color(brand::ink(
+                        mark,
+                        k.c.layer_02,
+                        k.c.icon_base,
+                    ))
+                } else if let Some(letter) = ask.site_monogram() {
+                    text(letter.to_string())
+                        .key("ask-monogram")
+                        .font(monogram_style(k.dark))
+                        .color(k.c.text_strong)
+                } else {
+                    icon(&GLOBE, 17.0).key("ask-globe").color(k.c.icon_base)
+                }
+            }
+            AskKind::BrowserConnect => icon(&BROWSER, 17.0).color(k.c.icon_base),
+            AskKind::Confirm => icon(&KEYHOLE, 17.0).color(k.c.icon_base),
+            AskKind::Broker => icon(&LOGIN, 17.0).color(k.c.icon_base),
         }
     };
 
@@ -81,7 +103,7 @@ pub(in crate::panel) fn card(s: &App, k: &Kit) -> Option<(El, El)> {
             inset: true,
             ..Shadow::default()
         })
-        .child(icon(glyph, 17.0).color(k.c.icon_base));
+        .child(tile_mark);
 
     let title_str = ask.title(waiting);
     // Remote headlines show verified scope metadata (`Vault · host`); local
@@ -161,7 +183,7 @@ pub(in crate::panel) fn card(s: &App, k: &Kit) -> Option<(El, El)> {
     let body = if waiting {
         locked_body(s, k, ask)
     } else if ask.confirm.is_some() {
-        confirm_body(k, ask)
+        confirm_body(s, k, ask)
     } else {
         broker_body(s, k, ask)
     };
@@ -251,14 +273,71 @@ fn well_fill(k: &Kit) -> Color {
 
 fn confirm_facts(k: &Kit, ask: &Ask) -> Vec<Fact> {
     let mut facts = Vec::new();
-    if let Some(login) = ask.browser_login_label() {
-        facts.push(Fact::new(
-            "Login",
-            text(login)
-                .font(k.ty.text_small_medium)
-                .color(k.c.text_strong)
-                .truncate_fade(),
-        ));
+    if ask.kind() == AskKind::BrowserSignIn && ask.candidates.is_empty() {
+        let title_label = ask.browser_login_label();
+        let username = ask
+            .confirm
+            .as_ref()
+            .and_then(|c| c.username.as_deref())
+            .map(str::trim)
+            .filter(|u| !u.is_empty());
+        let saved_host = ask
+            .confirm
+            .as_ref()
+            .and_then(|c| c.saved_host.as_deref())
+            .map(str::trim)
+            .filter(|h| !h.is_empty());
+
+        let mut lines: Vec<El> = Vec::new();
+        match (title_label, username) {
+            (Some(label), Some(user)) if !user.eq_ignore_ascii_case(&label) => {
+                lines.push(
+                    text(label)
+                        .font(k.ty.text_small_medium)
+                        .color(k.c.text_strong)
+                        .truncate_fade(),
+                );
+                lines.push(
+                    text(user.to_owned())
+                        .key("login-username")
+                        .font(k.ty.text_xsmall)
+                        .color(k.c.text_muted)
+                        .truncate_fade(),
+                );
+            }
+            (Some(label), _) => {
+                lines.push(
+                    text(label)
+                        .font(k.ty.text_small_medium)
+                        .color(k.c.text_strong)
+                        .truncate_fade(),
+                );
+            }
+            (None, Some(user)) => {
+                lines.push(
+                    text(user.to_owned())
+                        .key("login-username")
+                        .font(k.ty.text_small_medium)
+                        .color(k.c.text_strong)
+                        .truncate_fade(),
+                );
+            }
+            (None, None) => {}
+        }
+        if let Some(sh) = saved_host {
+            lines.push(
+                text(format!("Saved for {sh}"))
+                    .key("saved-host")
+                    .font(k.ty.small)
+                    .color(k.c.text_faint)
+                    .truncate_fade(),
+            );
+        }
+        match lines.len() {
+            0 => {}
+            1 => facts.push(Fact::new("Login", lines.remove(0))),
+            _ => facts.push(Fact::hanging("Login", col().gap(2.0).children(lines))),
+        }
     }
     if ask.needs_origin_row() {
         let insecure = ask.is_insecure_http();
@@ -285,12 +364,16 @@ fn confirm_facts(k: &Kit, ask: &Ask) -> Vec<Fact> {
 }
 
 /// Body for yes/no confirmation cards (`browser-fill`, `browser-enroll`).
-fn confirm_body(k: &Kit, ask: &Ask) -> El {
+fn confirm_body(s: &App, k: &Kit, ask: &Ask) -> El {
     let facts = confirm_facts(k, ask);
     let label_w = label_column(k, &facts, &[]);
-    let mut sections: Vec<El> = facts_block(k, facts, label_w).into_iter().collect();
+    let mut sections: Vec<El> = Vec::new();
+    if !ask.candidates.is_empty() {
+        sections.push(candidate_picker(s, k, ask));
+    }
+    sections.extend(facts_block(k, facts, label_w));
     if !ask.purpose.is_empty() {
-        sections.push(purpose_quote(k, &ask.purpose));
+        sections.push(purpose_quote(k, ask.caller_parts().0, &ask.purpose));
     }
     if let Some(err) = &ask.error {
         sections.push(error_line(k, err));
@@ -308,30 +391,54 @@ fn confirm_body(k: &Kit, ask: &Ask) -> El {
         .children(sections)
 }
 
-/// An unverified caller purpose on a `confirm` card: the curly-quoted words
-/// and an `unverified` tag on the well's fill.
-fn purpose_quote(k: &Kit, purpose: &str) -> El {
-    row()
+/// An unverified caller purpose on a `confirm` card: a calm caller-attributed
+/// eyebrow (`From OpenCode · unverified`) over the curly-quoted words, sharing
+/// the same soft surface well and eyebrow typography as `claims_well`.
+fn purpose_quote(k: &Kit, caller_base: &str, purpose: &str) -> El {
+    let from = if caller_base.trim().is_empty() {
+        "Caller reason".to_owned()
+    } else {
+        format!("From {}", caller_base.trim())
+    };
+    col()
         .key("caller-supplied")
         .w_full()
         .px(WELL_PAD)
-        .py(8.0)
-        .gap(10.0)
+        .pt(7.0)
+        .pb(8.0)
+        .gap(3.0)
         .radius(WELL_RADIUS)
         .continuous_corners()
         .fill(well_fill(k))
-        .items_start()
+        .child(
+            row()
+                .key("caller-supplied-label")
+                .w_full()
+                .gap(4.0)
+                .center_y()
+                .child(
+                    text(from)
+                        .font(SECTION_EYEBROW)
+                        .color(k.c.text_faint)
+                        .shrink()
+                        .min_w(0.0)
+                        .truncate_fade(),
+                )
+                .child(text("·").font(SECTION_EYEBROW).color(k.c.text_faint))
+                .child(
+                    text("unverified")
+                        .font(SECTION_EYEBROW)
+                        .color(k.c.text_faint),
+                ),
+        )
         .child(
             text(format!("“{purpose}”"))
                 .key("purpose-quote")
                 .font(k.ty.text_small)
                 .color(k.c.text_base)
-                .grow(1.0)
-                .shrink()
-                .min_w(0.0)
+                .w_full()
                 .wrap(),
         )
-        .child(quiet_chip(k, "unverified".into()).mt(1.0))
 }
 
 /// Body for `deadbolt ask` secret broker cards (local and cross-device).
@@ -379,7 +486,7 @@ fn locked_body(s: &App, k: &Kit, ask: &Ask) -> El {
         let label_w = label_column(k, &facts, &[]);
         body = body.children(facts_block(k, facts, label_w));
         if !ask.purpose.is_empty() {
-            body = body.child(purpose_quote(k, &ask.purpose));
+            body = body.child(purpose_quote(k, ask.caller_parts().0, &ask.purpose));
         }
     } else {
         let scope = scope_facts(k, ask, true);
@@ -408,6 +515,7 @@ fn locked_body(s: &App, k: &Kit, ask: &Ask) -> El {
 
 fn candidate_picker(s: &App, k: &Kit, ask: &Ask) -> El {
     let inert = s.panel_inert() || ask.deciding.is_some();
+    let is_browser_sign_in = ask.kind() == AskKind::BrowserSignIn;
     let rows: Vec<El> = ask
         .candidates
         .iter()
@@ -429,13 +537,30 @@ fn candidate_picker(s: &App, k: &Kit, ask: &Ask) -> El {
                     ..Shadow::default()
                 })
             };
-            let field = sanitize_untrusted_text(&cand.target.field, 64);
-            let meta = if cand.vault_name.is_empty() {
-                field
-            } else if field.is_empty() {
-                cand.vault_name.clone()
+            let distinct_detail = (!cand.detail.is_empty()
+                && !cand.detail.eq_ignore_ascii_case(&cand.title))
+            .then_some(cand.detail.as_str());
+            let (meta_lead, meta_tail) = if is_browser_sign_in {
+                match (distinct_detail, cand.vault_name.is_empty()) {
+                    (Some(d), false) => (Some(d.to_owned()), Some(cand.vault_name.clone())),
+                    (Some(d), true) => (Some(d.to_owned()), None),
+                    (None, false) => (None, Some(cand.vault_name.clone())),
+                    (None, true) => (None, None),
+                }
             } else {
-                format!("{} · {field}", cand.vault_name)
+                let field = sanitize_untrusted_text(&cand.target.field, 64);
+                if let Some(d) = distinct_detail {
+                    (
+                        Some(d.to_owned()),
+                        (!cand.vault_name.is_empty()).then(|| cand.vault_name.clone()),
+                    )
+                } else if cand.vault_name.is_empty() {
+                    (None, (!field.is_empty()).then_some(field))
+                } else if field.is_empty() {
+                    (None, Some(cand.vault_name.clone()))
+                } else {
+                    (Some(cand.vault_name.clone()), Some(field))
+                }
             };
             let active_fill = k.c.text_base.alpha(if k.dark { 0.08 } else { 0.055 });
             let mut r = row()
@@ -471,8 +596,42 @@ fn candidate_picker(s: &App, k: &Kit, ask: &Ask) -> El {
                         .shrink()
                         .min_w(0.0)
                         .truncate_fade(),
-                )
-                .child(text(meta).font(k.ty.small).color(k.c.text_muted).truncate());
+                );
+            match (meta_lead, meta_tail) {
+                (Some(lead), Some(tail)) => {
+                    r = r.child(
+                        row()
+                            .gap(4.0)
+                            .center_y()
+                            .max_w(230.0)
+                            .child(
+                                text(lead)
+                                    .font(k.ty.small)
+                                    .color(k.c.text_muted)
+                                    .shrink()
+                                    .min_w(0.0)
+                                    .truncate(),
+                            )
+                            .child(
+                                text(format!("· {tail}"))
+                                    .font(k.ty.small)
+                                    .color(k.c.text_muted)
+                                    .max_w(96.0)
+                                    .truncate(),
+                            ),
+                    );
+                }
+                (Some(only), None) | (None, Some(only)) => {
+                    r = r.child(
+                        text(only)
+                            .font(k.ty.small)
+                            .color(k.c.text_muted)
+                            .max_w(220.0)
+                            .truncate(),
+                    );
+                }
+                (None, None) => {}
+            }
             if !inert {
                 r = r
                     .cursor(Cursor::Pointer)
@@ -761,6 +920,7 @@ fn timer_meter(k: &Kit, ask: &Ask) -> El {
 /// Grounded footer with clean countdown timer and tactile dialog buttons.
 pub(in crate::panel) fn footer(s: &App, k: &Kit, ask: &Ask) -> El {
     let waiting = s.screen == Screen::Locked;
+    let refreshing = !waiting && ask.awaiting_unlock_refresh();
     let verifying = ask.deciding.is_some();
     let inert = s.panel_inert();
     let does = if waiting {
@@ -771,6 +931,8 @@ pub(in crate::panel) fn footer(s: &App, k: &Kit, ask: &Ask) -> El {
         } else {
             "Unlock"
         }
+    } else if refreshing {
+        "Checking…"
     } else if verifying {
         "Touch ID…"
     } else if let Some(confirm) = &ask.confirm {
@@ -789,7 +951,7 @@ pub(in crate::panel) fn footer(s: &App, k: &Kit, ask: &Ask) -> El {
         .key("h-deny")
         .focusable(false);
 
-    let primary_disabled = inert || (waiting && s.busy_unlocking()) || verifying;
+    let primary_disabled = inert || (waiting && s.busy_unlocking()) || refreshing || verifying;
     let crisp = crisp_contrast(k);
     let primary = Button::new(does)
         .variant(ButtonVariant::Contrast)
@@ -801,14 +963,7 @@ pub(in crate::panel) fn footer(s: &App, k: &Kit, ask: &Ask) -> El {
                 return;
             }
             if s.screen == Screen::Locked {
-                if !s.window_focused {
-                    s.window_focused = true;
-                    s.passphrase.focused = true;
-                    if let Some(windows) = &s.windows {
-                        windows.focus_panel();
-                    }
-                }
-                s.submit_unlock();
+                s.unlock_for_ask(tx);
             } else {
                 s.decide_ask(AskDecision::AllowOnce, tx);
             }
@@ -854,7 +1009,17 @@ pub(in crate::panel) fn footer(s: &App, k: &Kit, ask: &Ask) -> El {
         .child(spacer())
         .child(deny);
 
-    if !waiting && ask.confirm.is_none() {
+    if !waiting && !refreshing && ask.has_open_tab() {
+        let open_tab = Button::new("Open tab")
+            .variant(ButtonVariant::Neutral)
+            .control_size(ControlSize::Large)
+            .disabled(inert || verifying)
+            .on_press(|s: &mut App| s.open_ask_tab())
+            .build(k)
+            .key("h-open-tab")
+            .focusable(false);
+        foot = foot.child(open_tab);
+    } else if !waiting && !refreshing && ask.confirm.is_none() {
         let session_shortcut = if cfg!(target_os = "macos") {
             "cmd+enter"
         } else {

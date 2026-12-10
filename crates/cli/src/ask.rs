@@ -10,11 +10,11 @@ use clap::Args;
 use indexmap::IndexMap;
 
 use crate::broker::launch::{self, RouteSpec};
+use crate::client;
 use crate::paths::Paths;
 use crate::protocol::{AskBroker, AskTargetSpec, Command, ErrorCode, Reference};
 use crate::reply::ReplyExt;
 use crate::secrets::{self, EnvValue};
-use crate::{client, request};
 
 #[derive(Args)]
 pub struct AskArgs {
@@ -254,7 +254,7 @@ pub async fn run(
     };
 
     client::ensure_running(paths).await?;
-    let reply = request(
+    let reply = client::simple(
         paths,
         Command::Ask {
             broker: AskBroker {
@@ -266,10 +266,11 @@ pub async fn run(
                 command: command_summary,
             },
             purpose,
+            no_ui: crate::app::no_ui(),
         },
-        from_stdin,
     )
-    .await;
+    .await
+    .map_err(anyhow::Error::from);
     let (secrets, _auto_approved) = match reply {
         Ok(reply) => reply.asked()?,
         Err(error) if used_shorthand && client::code(&error) == Some(ErrorCode::NotFound) => {

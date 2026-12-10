@@ -8,7 +8,8 @@ struct RefreshOutcome: Sendable {
     var complete: Bool
 }
 
-/// Hands vaults to AutoFill: sync (when asked and a remote is set), drain
+/// Hands vaults to AutoFill: sync (when asked and a remote is set; the
+/// caller syncs with other devices directly first), drain
 /// the extension's outbox, repack `gen-<n>.pack`, store the fresh
 /// `ViewerKeyBundle` in the shared Keychain, write the secret-free manifest,
 /// and collect identities for `ASCredentialIdentityStore`.

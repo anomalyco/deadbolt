@@ -95,6 +95,18 @@ struct MainTabs: View {
                 .environment(model)
             }
         }
+        // New vault… and Join a vault…, from the vault switcher. A link
+        // waits for it to close: a new vault's kit must never be swept away.
+        .sheet(item: Binding(get: { model.vaultSheet }, set: { model.vaultSheet = $0 })) { sheet in
+            NavigationStack {
+                switch sheet {
+                case .create: NewVaultView(inSheet: true)
+                case .join: JoinVaultView(inSheet: true)
+                }
+            }
+            .trackedSheet(yieldsToLinks: false)
+            .environment(model)
+        }
         // What a Shortcut asked for, once nothing else is on screen.
         .onChange(of: model.pendingAction, initial: true) { takeAction() }
         .onChange(of: model.screenIsClear) { takeAction() }

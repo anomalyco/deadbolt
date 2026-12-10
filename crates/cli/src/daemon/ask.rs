@@ -121,6 +121,7 @@ enum Outcome {
 #[derive(Debug, Clone)]
 struct Settled {
     outcome: Outcome,
+    locked_start: bool,
     expected: Option<Vec<(Reference, ResolvedTarget)>>,
     chosen: Vec<ChosenTarget>,
     remote_granted: Option<RemoteGranted>,
@@ -129,6 +130,7 @@ struct Settled {
 impl Settled {
     const CANCELLED: Self = Self {
         outcome: Outcome::Cancelled,
+        locked_start: false,
         expected: None,
         chosen: Vec::new(),
         remote_granted: None,
@@ -214,6 +216,7 @@ impl LocalAsk {
         });
         self.tx.send_replace(Some(Settled {
             outcome,
+            locked_start: self.locked_start,
             expected: self.expected,
             chosen: self.chosen,
             remote_granted: granted,
@@ -323,6 +326,7 @@ impl Card {
             id: self.id.clone(),
             origin_device: self.origin_device.clone(),
             remote: self.origin_device.is_some(),
+            locked: false,
             candidates,
             caller: self.caller.clone(),
             purpose: self.purpose.clone(),
@@ -410,6 +414,17 @@ fn app_bundle_name(path: &str) -> Option<&str> {
     path.split('/').find_map(|seg| seg.strip_suffix(".app"))
 }
 
+fn friendly_process_name(name: &str) -> &str {
+    if matches!(
+        name.to_ascii_lowercase().as_str(),
+        "opencode" | "opencode-cli" | "opencode-pty"
+    ) {
+        "OpenCode"
+    } else {
+        name
+    }
+}
+
 pub(super) fn caller_display(caller: &CallerInfo) -> String {
     let primary = caller
         .ancestry
@@ -422,16 +437,13 @@ pub(super) fn caller_display(caller: &CallerInfo) -> String {
                 .find(|a| !a.name.eq_ignore_ascii_case("deadbolt") && !is_system_root(&a.name))
         });
     let raw = match primary {
-        Some(a) => match a.path.as_deref().and_then(app_bundle_name) {
-            Some(bundle) => bundle.to_string(),
-            None if a.name.eq_ignore_ascii_case("opencode-cli")
-                || a.name.eq_ignore_ascii_case("opencode") =>
-            {
-                "OpenCode".to_string()
-            }
-            None => a.name.clone(),
-        },
-        None => caller.label.clone(),
+        Some(a) => a
+            .path
+            .as_deref()
+            .and_then(app_bundle_name)
+            .unwrap_or_else(|| friendly_process_name(&a.name))
+            .to_string(),
+        None => friendly_process_name(&caller.label).to_string(),
     };
     let base = clean_text(&raw, 64, "Local process");
     if caller.check == Check::Unverified && !base.contains("unverified") {

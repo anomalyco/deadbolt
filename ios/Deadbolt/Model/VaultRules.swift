@@ -13,6 +13,28 @@ enum VaultName {
     }
 }
 
+extension MobileVaultInfo {
+    /// Leaving would delete it: this device is its only member.
+    var isAlone: Bool { isMember && members <= 1 }
+}
+
+/// Leave vault… and Delete vault…'s words, as the desktop's. Leaving hands
+/// this device's removal to another member first; with none reachable, the
+/// vault can still be deleted here.
+enum LeaveText {
+    static func body(deleting: Bool, unreachable: Bool) -> String {
+        if deleting { return String(localized: "Its items are gone, unless synced to a store.") }
+        return unreachable
+            ? String(localized: "No other device is reachable.")
+            : String(localized: "Its items stay on your other devices.")
+    }
+
+    static func action(deleting: Bool, unreachable: Bool) -> String {
+        if deleting { return String(localized: "Delete") }
+        return unreachable ? String(localized: "Delete here anyway") : String(localized: "Leave")
+    }
+}
+
 /// What the user types for a vault's remote storage, before it becomes a
 /// `MobileRemoteConfig`. Secrets stay in masked fields.
 struct RemoteDraft: Equatable {

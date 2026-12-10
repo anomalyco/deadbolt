@@ -24,8 +24,8 @@ use crate::model::{App, Screen};
 
 pub(super) use view::{card, footer};
 
-const MAX_SHOWN_CANDIDATES: usize = 5;
 const MAX_PROMPT_SPECS: usize = deadbolt_core::approve::MAX_SPECS;
+const MAX_SHOWN_CANDIDATES: usize = 64;
 /// Settle delay (seconds) before Allow actions arm after a new prompt arrives,
 /// the vault unlocks under a pending prompt, or an unfocused floating card
 /// regains focus — defeating timed pop-ups and card swaps under the cursor.
@@ -53,11 +53,15 @@ pub struct Ask {
     /// True when answering signs a cross-device `ApprovalResponse`, whose
     /// `Allow` requires interactive Touch ID verification.
     pub remote: bool,
+    /// True while this prompt is a locked-start placeholder awaiting vault
+    /// unlock and post-unlock resolution before `Allow` may be decided.
+    pub locked: bool,
     /// In-flight interactive UV decision (`AllowOnce` / `AllowSession`) awaiting daemon reply.
     pub deciding: Option<AskDecision>,
     /// Error from the last Touch ID / decision attempt so the person can retry or deny.
     pub error: Option<String>,
-    /// Ranked candidate items for fuzzy `--match` prompts (at most 5 shown).
+    /// Selectable candidate items for fuzzy `--match` asks or multi-login
+    /// `browser-fill` prompts (three visible at once; additional rows scroll).
     pub candidates: Vec<AskCandidate>,
     /// Selected index within `candidates`.
     pub selected: usize,
@@ -100,6 +104,7 @@ impl Ask {
             .map(|mut cand| {
                 cand.title = sanitize_untrusted_text(&cand.title, 80);
                 cand.vault_name = sanitize_untrusted_text(&cand.vault_name, 80);
+                cand.detail = sanitize_untrusted_text(&cand.detail, 80);
                 cand
             })
             .collect();
@@ -120,6 +125,7 @@ impl Ask {
                 .origin_device
                 .map(|d| sanitize_untrusted_text(&d, 48)),
             remote: prompt.remote,
+            locked: prompt.locked,
             deciding: None,
             error: None,
             candidates,
@@ -132,10 +138,19 @@ impl Ask {
             destination: sanitize_untrusted_text(&prompt.destination, 160),
             carried: sanitize_untrusted_text(&prompt.carried, 64),
             command: sanitize_untrusted_text(&prompt.command, 160),
-            confirm: prompt.confirm.map(|c| AskConfirm {
-                title: sanitize_untrusted_text(&c.title, 80),
-                note: sanitize_untrusted_text(&c.note, 160),
-                allow: sanitize_untrusted_text(&c.allow, 24),
+            confirm: prompt.confirm.map(|c| {
+                let opt = |raw: Option<String>, max: usize| {
+                    raw.map(|s| sanitize_untrusted_text(&s, max))
+                        .filter(|s| !s.is_empty())
+                };
+                AskConfirm {
+                    title: sanitize_untrusted_text(&c.title, 80),
+                    note: sanitize_untrusted_text(&c.note, 180),
+                    allow: sanitize_untrusted_text(&c.allow, 24),
+                    username: opt(c.username, 96),
+                    saved_host: opt(c.saved_host, 80),
+                    open_tab: opt(c.open_tab, 64),
+                }
             }),
             total: left,
             left,
@@ -168,7 +183,11 @@ impl Ask {
         if self.confirm.is_none() {
             return AskKind::Broker;
         }
-        let field = self.items.first().map(|i| i.field.as_str());
+        let field = self
+            .items
+            .first()
+            .map(|i| i.field.as_str())
+            .or_else(|| self.candidates.first().map(|c| c.target.field.as_str()));
         if field == Some("sign-in") {
             AskKind::BrowserSignIn
         } else if field == Some("browser profile") || self.destination == "this computer" {
@@ -185,13 +204,17 @@ impl Ask {
     /// Distinct saved login title on a `browser-fill` card when it adds
     /// information beyond the site host already named in `"Sign in to <host>"`.
     pub(super) fn browser_login_label(&self) -> Option<String> {
-        if self.kind() != AskKind::BrowserSignIn {
+        if self.kind() != AskKind::BrowserSignIn || !self.candidates.is_empty() {
             return None;
         }
         let title_host = self
             .confirm
             .as_ref()
-            .and_then(|c| c.title.strip_prefix("Sign in to "))
+            .and_then(|c| {
+                c.title
+                    .strip_prefix("Sign in to ")
+                    .or_else(|| c.title.strip_prefix("Unlock to sign in to "))
+            })
             .map(str::trim)
             .unwrap_or_default();
         let parsed_host = url::Url::parse(&self.destination)
@@ -252,10 +275,16 @@ impl Ask {
                 if host.contains("xn--") {
                     return true;
                 }
-                !self
-                    .confirm
-                    .as_ref()
-                    .is_some_and(|c| c.title == format!("Sign in to {host}"))
+                let clean = match host.strip_prefix("www.") {
+                    Some(rest) if rest.contains('.') => rest,
+                    _ => host,
+                };
+                !self.confirm.as_ref().is_some_and(|c| {
+                    c.title == format!("Sign in to {host}")
+                        || c.title == format!("Sign in to {clean}")
+                        || c.title == format!("Unlock to sign in to {host}")
+                        || c.title == format!("Unlock to sign in to {clean}")
+                })
             }
             AskKind::Confirm => !self.destination.is_empty() && self.destination != "this computer",
             AskKind::Broker => !self.destination.is_empty(),
@@ -318,6 +347,44 @@ impl Ask {
         display_destination_host(&self.destination).unwrap_or_else(|| self.destination.clone())
     }
 
+    /// Uppercase first ASCII letter of `self.destination`'s registrable site
+    /// (`chase.com` on `https://secure.chase.com` -> `'C'`), or `None` for IP
+    /// literals, punycode (`xn--`), or missing hosts (which fall back to `GLOBE`).
+    pub(super) fn site_monogram(&self) -> Option<char> {
+        let site = deadbolt_core::site::url_site(&self.destination)?;
+        if site.starts_with("xn--") {
+            return None;
+        }
+        let first = site.chars().next()?;
+        first
+            .is_ascii_alphabetic()
+            .then(|| first.to_ascii_uppercase())
+    }
+
+    /// Whether the card has an `Open tab` target for a pending `browser-fill` prompt.
+    pub(super) fn has_open_tab(&self) -> bool {
+        self.kind() == AskKind::BrowserSignIn
+            && self
+                .confirm
+                .as_ref()
+                .and_then(|c| c.open_tab.as_deref())
+                .is_some_and(|r| !r.is_empty())
+    }
+
+    /// True while a live locked-start prompt is waiting for the daemon's
+    /// post-unlock preflight or resolved card update.
+    pub(crate) fn awaiting_unlock_refresh(&self) -> bool {
+        self.locked
+    }
+
+    /// Resets the countdown to a fresh `self.total` window once the vault
+    /// unlocks under a locked-start prompt, so preflight or cross-device waits
+    /// cannot expire on the locked card's elapsed clock.
+    pub(crate) fn reset_timer(&mut self, now: f64) {
+        self.left = self.total.max(1);
+        self.until = Some(now + f64::from(self.left));
+    }
+
     /// Trusted headline constructed strictly from verified device/vault metadata
     /// and local unlocked item titles (never untrusted caller strings).
     pub(super) fn title(&self, locked: bool) -> String {
@@ -326,6 +393,21 @@ impl Ask {
             return format!("Approve from {device}");
         }
         if let Some(confirm) = &self.confirm {
+            if locked {
+                if confirm.title.starts_with("Unlock ") {
+                    return confirm.title.clone();
+                }
+                if let Some(host) = confirm.title.strip_prefix("Sign in to ") {
+                    return format!("Unlock to sign in to {host}");
+                }
+                if let Some(rest) = confirm.title.strip_prefix("Connect ") {
+                    return format!("Unlock to connect {rest}");
+                }
+                return format!("Unlock to {}", confirm.title);
+            }
+            if let Some(host) = confirm.title.strip_prefix("Unlock to sign in to ") {
+                return format!("Sign in to {host}");
+            }
             return confirm.title.clone();
         }
         let item_label = self
@@ -352,6 +434,7 @@ impl Ask {
             id: None,
             origin_device: None,
             remote: false,
+            locked: false,
             deciding: None,
             error: None,
             candidates: Vec::new(),
@@ -382,15 +465,16 @@ impl Ask {
             id: None,
             origin_device: None,
             remote: false,
+            locked: false,
             deciding: None,
             error: None,
             candidates: Vec::new(),
             selected: 0,
             caller: "OpenCode".into(),
             purpose: "Verify staging deployment".into(),
-            service: "Acme Work · example.com".into(),
+            service: "Acme Work".into(),
             items: vec![AskPromptItem {
-                title: "Acme Work · example.com".into(),
+                title: "Acme Work".into(),
                 field: "sign-in".into(),
             }],
             vault: String::new(),
@@ -399,11 +483,119 @@ impl Ask {
             command: String::new(),
             confirm: Some(AskConfirm {
                 title: "Sign in to example.com".into(),
-                note: "Deadbolt fills your saved login in your browser and hands the signed-in tab to the caller. It never gets the password.".into(),
+                note: "Fills in your browser · caller gets the signed-in tab, never the password."
+                    .into(),
                 allow: "Sign in".into(),
+                username: Some("alex@acme.test".into()),
+                saved_host: None,
+                open_tab: Some("fixture-open-tab".into()),
             }),
             total: 60,
             left: 22,
+            until: None,
+            armed_at: None,
+        }
+    }
+
+    /// Fixture for `ask-browser-fill-brand`: branded site (`stripe.com`) with
+    /// Simple Icons mark, clean `www.`-stripped headline, account + username,
+    /// and `Open tab` button.
+    pub(crate) fn fixture_browser_fill_brand() -> Ask {
+        Ask {
+            caller: "OpenCode · unverified".into(),
+            purpose: "Verify test-mode webhook delivery".into(),
+            service: "Stripe Production".into(),
+            items: vec![AskPromptItem {
+                title: "Stripe Production".into(),
+                field: "sign-in".into(),
+            }],
+            destination: "https://www.stripe.com".into(),
+            confirm: Some(AskConfirm {
+                title: "Sign in to stripe.com".into(),
+                note: "Fills in your browser · caller gets the signed-in tab, never the password."
+                    .into(),
+                allow: "Sign in".into(),
+                username: Some("alex@acme.test".into()),
+                saved_host: None,
+                open_tab: Some("fixture-stripe-tab".into()),
+            }),
+            left: 48,
+            ..Self::fixture_browser_fill()
+        }
+    }
+
+    /// Fixture for `ask-browser-fill-subdomain`: monogram fallback (`'A'`) plus
+    /// sibling-subdomain `Saved for portal.acme-bank.test` callout.
+    pub(crate) fn fixture_browser_fill_subdomain() -> Ask {
+        Ask {
+            caller: "OpenCode · unverified".into(),
+            purpose: "Download monthly statement".into(),
+            service: "Acme Personal".into(),
+            items: vec![AskPromptItem {
+                title: "Acme Personal".into(),
+                field: "sign-in".into(),
+            }],
+            destination: "https://secure.acme-bank.test".into(),
+            confirm: Some(AskConfirm {
+                title: "Sign in to secure.acme-bank.test".into(),
+                note: "Fills in your browser · caller gets the signed-in tab, never the password."
+                    .into(),
+                allow: "Sign in".into(),
+                username: Some("alex@acme.test".into()),
+                saved_host: Some("portal.acme-bank.test".into()),
+                open_tab: Some("fixture-subdomain-tab".into()),
+            }),
+            left: 54,
+            ..Self::fixture_browser_fill()
+        }
+    }
+
+    /// Fixture for `ask-browser-fill-picker`: an agent asks to sign in to
+    /// `example.com` when multiple saved password logins match, letting the
+    /// person choose which login on the approval card without exposing
+    /// candidate titles or usernames to the caller.
+    pub(crate) fn fixture_browser_fill_picker() -> Ask {
+        let cand = |idx: usize, title: &str, detail: &str, vault: &str| AskCandidate {
+            target: ChosenTarget {
+                vault: format!("v-{vault}"),
+                item_id: format!("login-{idx}"),
+                field: "sign-in".into(),
+            },
+            title: title.into(),
+            vault_name: vault.into(),
+            detail: detail.into(),
+        };
+        Ask {
+            id: None,
+            origin_device: None,
+            remote: false,
+            locked: false,
+            deciding: None,
+            error: None,
+            candidates: vec![
+                cand(0, "Acme Personal", "sam@personal.example", "Personal"),
+                cand(1, "Acme Work", "sam@acme.example", "Work"),
+            ],
+            selected: 0,
+            caller: "OpenCode".into(),
+            purpose: "Verify staging deployment".into(),
+            service: "example.com".into(),
+            items: Vec::new(),
+            vault: String::new(),
+            destination: "https://example.com".into(),
+            carried: String::new(),
+            command: String::new(),
+            confirm: Some(AskConfirm {
+                title: "Sign in to example.com".into(),
+                note: "Fills in your browser · caller gets the signed-in tab, never the password."
+                    .into(),
+                allow: "Sign in".into(),
+                username: None,
+                saved_host: None,
+                open_tab: Some("fixture-picker-tab".into()),
+            }),
+            total: 60,
+            left: 48,
             until: None,
             armed_at: None,
         }
@@ -416,6 +608,7 @@ impl Ask {
             id: None,
             origin_device: None,
             remote: false,
+            locked: false,
             deciding: None,
             error: None,
             candidates: Vec::new(),
@@ -435,6 +628,9 @@ impl Ask {
                 title: format!("Connect {label}"),
                 note: "This browser profile can list and fill your logins until you run deadbolt browser forget.".into(),
                 allow: "Connect".into(),
+                username: None,
+                saved_host: None,
+                open_tab: None,
             }),
             total: 60,
             left: 58,
@@ -450,6 +646,7 @@ impl Ask {
             id: None,
             origin_device: Some("workstation".into()),
             remote: true,
+            locked: false,
             deciding: None,
             error: None,
             candidates: Vec::new(),
@@ -484,11 +681,13 @@ impl Ask {
             },
             title: title.into(),
             vault_name: vault.into(),
+            detail: String::new(),
         };
         Ask {
             id: None,
             origin_device: Some("devbox".into()),
             remote: true,
+            locked: false,
             deciding: None,
             error: None,
             candidates: vec![
@@ -559,6 +758,7 @@ impl App {
         if let Some(current) = &mut self.ask
             && current.id.as_deref() == Some(prompt.id.as_str())
         {
+            let was_awaiting_unlock = current.awaiting_unlock_refresh();
             let until = current.until;
             let total = current.total;
             let left = current.left;
@@ -566,13 +766,25 @@ impl App {
             let prev_deciding = current.deciding;
             let prev_error = current.error.take();
             let prev_armed = current.armed_at;
-            *current = Ask::from_prompt(prompt, self.clock);
-            current.until = until;
-            current.total = total;
-            current.left = left;
+            let next = Ask::from_prompt(prompt, self.clock);
+            let target_changed = was_awaiting_unlock != next.awaiting_unlock_refresh()
+                || current.service != next.service
+                || current.vault != next.vault
+                || current.items != next.items
+                || current.candidates != next.candidates;
+            *current = next;
+            if !was_awaiting_unlock || current.awaiting_unlock_refresh() {
+                current.until = until;
+                current.total = total;
+                current.left = left;
+            }
+            if !target_changed {
+                current.armed_at = prev_armed;
+            } else {
+                tx.wake_after(Duration::from_secs_f64(ARM_DELAY + 1e-3));
+            }
             current.deciding = prev_deciding;
             current.error = prev_error;
-            current.armed_at = prev_armed;
             if !current.candidates.is_empty() {
                 current.selected = prev_selected.min(current.candidates.len() - 1);
             }
@@ -590,6 +802,8 @@ impl App {
         }
         self.cancel_pending_ask();
         self.ask = Some(Ask::from_prompt(prompt, self.clock));
+        tx.scroll_to_instant("ask-cand-scroll", 0.0, 0.0);
+        tx.scroll_to_instant("ask-body-scroll", 0.0, 0.0);
         tx.wake_after(Duration::from_secs_f64(ARM_DELAY + 1e-3));
         self.summon(tx);
         if let Some(windows) = &self.windows {
@@ -642,6 +856,46 @@ impl App {
         self.ask = None;
     }
 
+    /// Brings a pending `browser-fill` prompt's candidate browser tab forward
+    /// without approving, deciding, or dismissing the card.
+    pub(super) fn open_ask_tab(&mut self) {
+        if self.panel_inert() || self.ask_verifying() {
+            return;
+        }
+        let Some(request) = self
+            .ask
+            .as_ref()
+            .and_then(|a| a.confirm.as_ref())
+            .and_then(|c| c.open_tab.clone())
+            .filter(|r| !r.is_empty())
+        else {
+            return;
+        };
+        self.daemon.send(Job::BrowserFillFocus { request });
+    }
+
+    /// Submits an unlock from a pending `ask-locked` card, enforcing focus-first
+    /// on unfocused floating cards and `ARM_DELAY` on empty-passphrase quick unlock
+    /// so a card popping up under the cursor cannot unseal `With this Mac`.
+    pub(super) fn unlock_for_ask(&mut self, tx: &mut Tx) {
+        if self.panel_inert() {
+            return;
+        }
+        if !self.window_focused {
+            self.focus_unfocused_ask(tx);
+            return;
+        }
+        if self.passphrase.text.is_empty()
+            && self
+                .ask
+                .as_ref()
+                .is_some_and(|a| !a.allow_armed(self.clock))
+        {
+            return;
+        }
+        self.submit_unlock();
+    }
+
     pub(super) fn decide_ask(&mut self, decision: AskDecision, tx: &mut Tx) {
         if self.panel_inert() || self.ask_verifying() {
             return;
@@ -655,7 +909,7 @@ impl App {
             if self
                 .ask
                 .as_ref()
-                .is_some_and(|a| !a.allow_armed(self.clock))
+                .is_some_and(|a| a.awaiting_unlock_refresh() || !a.allow_armed(self.clock))
             {
                 return;
             }
@@ -762,7 +1016,7 @@ impl App {
             }
             if ev.key == Key::Enter && self.quick_unlock_ready() && self.passphrase.text.is_empty()
             {
-                self.submit_unlock();
+                self.unlock_for_ask(tx);
                 return true;
             }
             return false;
@@ -786,6 +1040,7 @@ impl App {
                 {
                     ask.selected = ask.selected.saturating_sub(1);
                     ask.error = None;
+                    tx.scroll_into_view(format!("cand-{}", ask.selected));
                     tx.instant();
                 }
             }
@@ -795,6 +1050,7 @@ impl App {
                 {
                     ask.selected = (ask.selected + 1).min(ask.candidates.len() - 1);
                     ask.error = None;
+                    tx.scroll_into_view(format!("cand-{}", ask.selected));
                     tx.instant();
                 }
             }
@@ -872,6 +1128,27 @@ mod tests {
         assert!(ask.needs_origin_row());
         ask.destination = "https://example.com:8443".into();
         assert!(ask.needs_origin_row());
+
+        // Standard `https://www.example.com` with `www.`-stripped headline needs no redundant Origin row,
+        // whereas plain `http://www.example.com` or `https://www.example.com:8443` MUST surface Origin.
+        ask.destination = "https://www.example.com".into();
+        if let Some(c) = &mut ask.confirm {
+            c.title = "Sign in to example.com".into();
+        }
+        assert!(!ask.needs_origin_row());
+        assert_eq!(ask.site_monogram(), Some('E'));
+        ask.destination = "http://www.example.com".into();
+        assert!(ask.needs_origin_row());
+        ask.destination = "https://www.example.com:8443".into();
+        assert!(ask.needs_origin_row());
+
+        // Monogram extracts the registrable site's first ASCII letter, falling back to None on IPs/punycode.
+        ask.destination = "https://secure.chase.com".into();
+        assert_eq!(ask.site_monogram(), Some('C'));
+        ask.destination = "http://127.0.0.1:8080".into();
+        assert_eq!(ask.site_monogram(), None);
+        ask.destination = "https://xn--pple-43d.com".into();
+        assert_eq!(ask.site_monogram(), None);
 
         // Truncated headline host must also surface the full Origin row.
         ask.destination = "https://sub.example.com".into();

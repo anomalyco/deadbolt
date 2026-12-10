@@ -28,7 +28,7 @@ impl Daemon {
                     self.refresh(s);
                     Ok((s.vault_info(&id), info))
                 })?;
-                self.sync_now.notify_one();
+                self.push_changes();
                 Ok(Reply::Device { vault, device })
             }
             Command::VaultConfirmReinstated { vault, device } => {
@@ -40,7 +40,7 @@ impl Daemon {
                     s.confirm_reinstated(id, device)?;
                     Ok(s.vault_info(&id))
                 })?;
-                self.sync_now.notify_one();
+                self.push_changes();
                 Ok(Reply::Vault { vault })
             }
             Command::VaultStatus { vault } => Ok(Reply::VaultStates {
@@ -62,7 +62,7 @@ impl Daemon {
                     Ok((s.vault_info(&id), kit))
                 })?;
                 drop(words);
-                self.sync_now.notify_one();
+                self.push_changes();
                 Ok(Reply::RecoveryRotated {
                     vault,
                     recovery_kit: Secret::new(kit.as_str()),
