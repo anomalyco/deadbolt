@@ -372,7 +372,7 @@ export type ToContent =
   | { type: "db:signin-offer"; token: string }
   /** Multi-step automatic sign-in progress forwarded to the active corner pill (see bg/corner-pill.ts). */
   | { type: "db:menu-flow"; token: string; state: FlowState; message?: string }
-  | { type: "db:auth-probe"; fresh?: boolean }
+  | { type: "db:auth-probe"; fresh?: boolean; agent?: true }
   | { type: "db:signin-go"; action: string; account?: string }
   | { type: "db:signin-retry" }
   /**

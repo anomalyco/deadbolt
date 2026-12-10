@@ -311,4 +311,86 @@ describe("auth state (suppression, not an authentication oracle)", () => {
       history.replaceState(null, "", before)
     }
   })
+
+  test("agent authReport overrides navigation My Account on remembered-username or homepage login forms without loosening passive offers or safety blocks", () => {
+    const before = location.href
+    const beforeTitle = document.title
+    try {
+      const render = (
+        menu: string,
+        formInner = '<input id="u" autocomplete="username" value="alex****"><input id="p" type="password" value=""><button type="submit">Log In</button>',
+        extra = "",
+      ) => {
+        document.body.innerHTML = `<nav>${menu}</nav><form>${formInner}</form>${extra}`
+      }
+      const field = (id: string, role: "username" | "password") => {
+        const el = document.getElementById(id) as HTMLInputElement
+        return { el, role, owner: { form: el.form, parent: el.parentNode } }
+      }
+      const login = (...roles: Array<"username" | "password">): PageState => ({
+        ...state,
+        kind: () => "login",
+        targets: () => roles.map((r) => field(r === "username" ? "u" : "p", r)),
+      })
+
+      // 1. Homepage `/` AND `/login` with remembered editable username + empty password under `<nav>My Account</nav>`:
+      //    agent = true returns signed-out, while passive authReport stays unknown (even when called right after, reusing `last`).
+      for (const path of ["/", "/en-us/account/login"]) {
+        history.replaceState(null, "", path)
+        document.title = "American Express — Log In"
+        render('<a href="/myca">My Account</a>', undefined, "<button type='button'>Continue with Google</button>")
+        const loginState = login("username", "password")
+        expect(authState(authReport(loginState, true, false))).toBe("unknown")
+        const agentFacts = authReport(loginState, true, true)
+        expect(agentFacts.accountMenu).toBe(false)
+        expect(agentFacts.providers).toBeUndefined()
+        expect(authState(agentFacts)).toBe("signed-out")
+        // Cached passive check must NOT inherit the agent override!
+        const cachedPassive = authReport(loginState, false, false)
+        expect(cachedPassive.accountMenu).toBe(true)
+        expect(authState(cachedPassive)).toBe("unknown")
+      }
+
+      // 2. Password-only "confirm it's you", readonly/disabled username, pre-filled password, and new-password still refuse.
+      history.replaceState(null, "", "/login")
+      render('<button type="button">My Account</button>', '<input id="p" type="password" value=""><button type="submit">Continue</button>')
+      expect(authState(authReport(login("password"), true, true))).toBe("unknown")
+
+      for (const formHtml of [
+        '<input id="u" autocomplete="username" value="alex" readonly><input id="p" type="password" value=""><button>Log In</button>',
+        '<input id="u" autocomplete="username" value="alex" disabled><input id="p" type="password" value=""><button>Log In</button>',
+        '<input id="u" autocomplete="username" value="alex"><input id="p" type="password" value="already-filled"><button>Log In</button>',
+        '<input id="u" autocomplete="username" value="alex"><input id="p" type="password" autocomplete="new-password" value=""><button>Log In</button>',
+      ]) {
+        render('<button type="button">My Account</button>', formHtml)
+        expect(authState(authReport(login("username", "password"), true, true))).toBe("unknown")
+      }
+
+      // 3. Signed-in shellMenu (Profile menu / User menu / Account menu / Avatar) and Sign out still refuse.
+      for (const shell of [
+        "<button>Profile menu</button>",
+        '<button aria-label="User menu"></button>',
+        "<button>Account menu</button>",
+        '<a href="/me" aria-label="Avatar"></a>',
+      ]) {
+        render(shell)
+        expect(authState(authReport(login("username", "password"), true, true))).toBe("unknown")
+      }
+      render('<a href="/myca">My Account</a><button type="button">Log Out</button>')
+      expect(authState(authReport(login("username", "password"), true, true))).toBe("signed-in")
+
+      // 4. NOT_SIGN_IN forms (transfer, payment, disable 2FA, confirm password) still refuse.
+      for (const heading of ["Confirm wire transfer", "Authorize payment", "Disable two-factor authentication", "Confirm your password"]) {
+        render(
+          '<a href="/myca">My Account</a>',
+          `<h2>${heading}</h2><input id="u" autocomplete="username" value="alex"><input id="p" type="password" value=""><button type="submit">Continue</button>`,
+        )
+        expect(authState(authReport(login("username", "password"), true, true))).toBe("unknown")
+      }
+    } finally {
+      document.body.innerHTML = ""
+      document.title = beforeTitle
+      history.replaceState(null, "", before)
+    }
+  })
 })

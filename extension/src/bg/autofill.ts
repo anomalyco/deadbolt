@@ -7,7 +7,7 @@
 
 import { cleanRoles, FIELD_ROLES, GENERATE_KINDS, IDENTIFIER_ROLES, MENU_ROLES, type MenuRefresh, type SignInReply, type UnlockReply, type Approved, type Box, type FieldRole, type FillAck, type FillValues, type MenuLoadReply, type MenuPasskey, type PickReply, type PopupReply, type QueryReply, type Status, type SurfaceKind } from "../messages"
 import type { Account, FieldRules, ListReply } from "../protocol"
-import { boxesInTop, cleanApproved, cleanBox, framedSignInHost, framedSignInTop, LOGIN_FRAME_PLACE, menuFrameOf, newToken, refreshReports, loginFrameTop, sameHost, sendToFrame, shownInPage, shownWithRetry, signInHost, stillShown, targetFor, topTarget, type FrameTarget } from "./frames"
+import { agentSignInHost, boxesInTop, cleanApproved, cleanBox, framedSignInHost, framedSignInTop, LOGIN_FRAME_PLACE, menuFrameOf, newToken, refreshReports, loginFrameTop, sameHost, sendToFrame, shownInPage, shownWithRetry, signInHost, stillShown, targetFor, topTarget, type FrameTarget } from "./frames"
 import { HostError, type VaultBackend } from "./backend"
 import { isAccountPage, isChooserPage, listAtProvider, pageAccountOf, provider as providerOf, providerForPage, providerOriginOf, providerOrigins, savedForSignInOrigin } from "../signin"
 import type { ProviderChain } from "./provider-chain"
@@ -22,7 +22,7 @@ import { AUTOMATIC_ENTRY_MS, AUTOMATIC_STEP_MS, AuthFlows, FlowLearner, flowFor,
 import { fieldRules, fillError, firstReveals, generateError, menuAccounts, menuIcons, menuRowCount, namedBy, NO_FIT, oneRowEach, resizeMessage, tooLongWarning, wantFor } from "./autofill/helpers"
 
 // provider-chain.ts, universal.ts, forms.ts, save.ts and tests read these through here.
-export { fieldRules, fillError, flowFor, menuAccounts, menuIcons, menuRowCount, namedBy, oneRowEach, resizeMessage, sameHost, signInHost, wantFor }
+export { agentSignInHost, fieldRules, fillError, flowFor, menuAccounts, menuIcons, menuRowCount, namedBy, oneRowEach, resizeMessage, sameHost, signInHost, wantFor }
 
 const TOKEN_TTL_MS = 2 * 60_000
 const LIST_TTL_MS = 30_000
@@ -101,7 +101,7 @@ export class Autofill {
    * and no sign-in remembered there lately (bg/universal.ts). Unset, no
    * pick signs in.
    */
-  signedOut?: (target: FrameTarget, framed?: boolean) => Promise<boolean>
+  signedOut?: (target: FrameTarget, framed?: boolean, agent?: boolean) => Promise<boolean>
   /** A login frame of the tab reported a sign-in form (UniversalSignIn.recheck). */
   framedReported?: (tabId: number) => void
   /** Dismisses an active unpicked corner offer when the user explicitly clicks into a verified login frame. */
@@ -857,20 +857,25 @@ export class Autofill {
    * provider's button on the site, still needs a saved URL naming the exact
    * origin.
    */
-  async signInAllowed(target: FrameTarget, account: Account, provider = false): Promise<boolean> {
+  async signInAllowed(target: FrameTarget, account: Account, provider = false, siblingSite = false): Promise<boolean> {
     if (this.host.status.state !== "ready") return false
+    const hostMatch = siblingSite ? agentSignInHost : signInHost
     const matched = target.frameId === 0
-      ? account.urls.some((u) => (provider ? (account.signIn ? exactSignInOrigin(u, target.origin) : savedForSignInOrigin(u, target.origin)) : signInHost(u, target.origin)))
-      : !provider && (await framedSignInHost(target, account.urls))
+      ? account.urls.some((u) => (provider ? (account.signIn ? exactSignInOrigin(u, target.origin) : savedForSignInOrigin(u, target.origin)) : hostMatch(u, target.origin)))
+      : !provider && (await framedSignInHost(target, account.urls, siblingSite))
     return matched && (await signInEnabled())
   }
 
+  signInAllowedForAgent(target: FrameTarget, account: Account): Promise<boolean> {
+    return this.signInAllowed(target, account, false, true)
+  }
+
   /** Whether a pick on this form (top page or verified login frame) may sign in. */
-  private async signsInHere(t: { frameId: number; owner?: FrameTarget; kind?: SurfaceKind | null; roles: FieldRole[]; asksNew?: boolean } & FrameTarget): Promise<boolean> {
+  private async signsInHere(t: { frameId: number; owner?: FrameTarget; kind?: SurfaceKind | null; roles: FieldRole[]; asksNew?: boolean } & FrameTarget, agent = false): Promise<boolean> {
     if (!signsIn(t.kind, t.roles, t.asksNew) || !this.signedOut) return false
-    if (t.frameId === 0) return !t.owner && (await this.signedOut(t).catch(() => false))
+    if (t.frameId === 0) return !t.owner && (await this.signedOut(t, false, agent).catch(() => false))
     const top = t.owner ? await framedSignInTop(t) : null
-    return !!top && top.documentId === t.owner!.documentId && (await this.signedOut(top, true).catch(() => false))
+    return !!top && top.documentId === t.owner!.documentId && (await this.signedOut(top, true, agent).catch(() => false))
   }
 
   /**
@@ -884,7 +889,8 @@ export class Autofill {
   async startAutomatic(target: FrameTarget, account: Account, entry: string | { form: number; roles: FieldRole[] }, provider = false, cancelled?: () => boolean, pill?: { top: FrameTarget; token: string }, agent = false, expectedTopDoc?: string): Promise<PickReply> {
     const clear = () => { if (pill) this.corner.clear(pill.top.tabId, pill.token) }
     const finish = (r: PickReply): PickReply => { if (!r.ok || cancelled?.()) clear(); return r }
-    if (!(await this.signInAllowed(target, account, typeof entry === "string" || (provider && !!account.signIn)))) return finish({ ok: false, message: "This sign-in isn't available here." })
+    const providerFlow = provider && !!account.signIn
+    if (!(await this.signInAllowed(target, account, providerFlow || (typeof entry === "string" && !agent), agent && !providerFlow))) return finish({ ok: false, message: "This sign-in isn't available here." })
     await this.cancel(target.tabId, pill?.token)
     if (cancelled?.()) return finish({ ok: false, message: "Sign-in stopped." })
     const generation = this.generation(target.tabId)
@@ -1358,6 +1364,7 @@ export class Autofill {
     if (top === false) return { ok: false, message: "Reload this page to fill with Deadbolt." }
     if (expected && (!top || top.origin !== expected.origin || top.documentId !== expected.documentId))
       return { ok: false, message: "The page changed. Nothing was filled." }
+    const isAgent = expected?.agent === true
     const forms = [...(this.pages.get(tabId)?.values() ?? [])].filter((p) => p.kind && p.kind !== "reset" && p.roles.length)
     let page = forms.find((p) => p.frameId === 0)
     let framed: Approved | undefined
@@ -1367,13 +1374,13 @@ export class Autofill {
         if (reply instanceof Error) return { ok: false, message: fillError(reply) }
         const account = reply?.accounts.find((a) => a.ref === ref)
         if (account?.signIn && !account.hasPassword) return { ok: false, message: "This login signs in with another account." }
-        if (top && account && await this.signInAllowed(top, account, true)) {
-          const facts = await sendToFrame<AuthReport>(top, { type: "db:auth-probe", fresh: true })
+        if (top && account && await this.signInAllowed(top, account, !isAgent, isAgent)) {
+          const facts = await sendToFrame<AuthReport>(top, { type: "db:auth-probe", fresh: true, ...(isAgent ? { agent: true as const } : {}) })
           if (facts?.action && authState(facts) === "signed-out") {
             if (expected && (await topTarget(tabId)).target?.documentId !== expected.documentId)
               return { ok: false, message: "The page changed. Nothing was filled." }
             expected?.onTarget?.(top)
-            return this.startAutomatic(top, account, facts.action, false, undefined, undefined, expected?.agent === true)
+            return this.startAutomatic(top, account, facts.action, false, undefined, undefined, isAgent)
           }
         }
         return { ok: false, message: "No login form to fill on this page." }
@@ -1403,9 +1410,9 @@ export class Autofill {
     expected?.onTarget?.(page)
     const canAuto = !framed || (framed.sameSite === true && page.roles.every((r) => framed.roles.includes(r)))
     const res =
-      canAuto && (await this.signInAllowed(page, account)) && (await this.signsInHere(page.frameId === 0 ? page : { ...page, owner: currentTop }))
-        ? await this.startAutomatic(page, account, { form: page.form, roles: page.roles }, false, undefined, undefined, expected?.agent === true, expected?.documentId)
-        : await this.fillAndArm(page, account, page.roles, page.form, framed, undefined, expected?.agent === true)
-    return !expected?.agent && res.ok && res.warning ? { ok: false, message: res.warning } : res
+      canAuto && (await this.signInAllowed(page, account, false, isAgent)) && (await this.signsInHere(page.frameId === 0 ? page : { ...page, owner: currentTop }, isAgent))
+        ? await this.startAutomatic(page, account, { form: page.form, roles: page.roles }, false, undefined, undefined, isAgent, expected?.documentId)
+        : await this.fillAndArm(page, account, page.roles, page.form, framed, undefined, isAgent)
+    return !isAgent && res.ok && res.warning ? { ok: false, message: res.warning } : res
   }
 }

@@ -122,6 +122,28 @@ describe("Simple Icons", () => {
     expect(brandFor(icons, "github.com.evil.test")).toBeNull()
     expect(brandFor(icons, "notgithub.com")).toBeNull()
   })
+
+  test("bundled simple-icons.json includes major US banks, fintechs and everyday brands", async () => {
+    const bundled = (await Bun.file(new URL("../static/site-icons/simple-icons.json", import.meta.url)).json()) as Parameters<typeof brandFor>[0]
+    for (const [host, title] of [
+      ["www.americanexpress.com", "American Express"],
+      ["amex.com", "American Express"],
+      ["secure.chase.com", "Chase"],
+      ["chaseonline.chase.com", "Chase"],
+      ["www.bankofamerica.com", "Bank of America"],
+      ["connect.secure.wellsfargo.com", "Wells Fargo"],
+      ["portal.discover.com", "Discover"],
+      ["wise.com", "Wise"],
+      ["accounts.brex.com", "Brex"],
+      ["app.gusto.com", "Gusto"],
+      ["app.revolut.com", "Revolut"],
+      ["cash.app", "Cash App"],
+    ] as const) {
+      const brand = brandFor(bundled, host)
+      expect(brand?.[0]).toBe(title)
+      expect(brand?.[2]?.length ?? 0).toBeGreaterThan(10)
+    }
+  })
 })
 
 describe("the dither reveal", () => {
