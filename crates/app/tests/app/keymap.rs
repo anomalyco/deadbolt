@@ -980,6 +980,98 @@ fn control_digits_go_to_the_rails_sections() {
     assert!(!rt.state.trash_open());
 }
 
+/// Removing a device by keys: ↓ to it and ⌫ asks, ↵ removes it, and the
+/// list is asked for again. This device has no Remove.
+#[test]
+fn devices_remove_by_keys() {
+    use deadbolt_app::devices::Mode;
+    let mut rt = scene("devices");
+    let (daemon, jobs, replies) = Daemon::scripted();
+    rt.state.daemon = daemon;
+    tap(&mut rt, Key::Down);
+    assert_eq!(rt.state.devices.row, Some(0));
+    assert!(rt.state.devices.list[0].this);
+    tap(&mut rt, Key::Backspace);
+    assert_eq!(
+        rt.state.devices.mode,
+        Mode::List,
+        "this device isn't removable"
+    );
+    tap(&mut rt, Key::Enter);
+    assert_eq!(rt.state.devices.mode, Mode::List);
+    let this = rt.state.devices.list[0].id.clone();
+    assert!(rt.find(&format!("remove-{this}")).is_none());
+
+    tap(&mut rt, Key::Down);
+    tap(&mut rt, Key::Down);
+    let serenity = rt.state.devices.list[2].clone();
+    tap(&mut rt, Key::Backspace);
+    assert_eq!(rt.state.devices.mode, Mode::Remove);
+    settle(&mut rt, 0.2);
+    let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(texts.iter().any(|t| t == "Remove serenity?"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "Change passwords it could see."));
+
+    while jobs.try_recv().is_ok() {}
+    tap(&mut rt, Key::Enter);
+    assert!(rt.state.devices.busy);
+    let job =
+        std::iter::from_fn(|| jobs.try_recv().ok()).find(|j| matches!(j, Job::RemoveDevice { .. }));
+    assert!(
+        matches!(&job, Some(Job::RemoveDevice { device }) if *device == serenity.id),
+        "Remove asks the daemon to remove serenity"
+    );
+    // A failure stays in the sheet.
+    replies
+        .send(Done::DeviceRemoved {
+            result: Err(deadbolt_app::daemon::Failure::new("not a member")),
+        })
+        .unwrap();
+    settle(&mut rt, 0.2);
+    assert_eq!(rt.state.devices.mode, Mode::Remove);
+    assert!(!rt.state.devices.busy);
+    assert_eq!(rt.state.devices.problem.as_deref(), Some("Not a member."));
+    // Then it goes: the sheet closes and the list is asked for again.
+    tap(&mut rt, Key::Enter);
+    while jobs.try_recv().is_ok() {}
+    replies
+        .send(Done::DeviceRemoved { result: Ok(()) })
+        .unwrap();
+    settle(&mut rt, 0.2);
+    assert_eq!(rt.state.devices.mode, Mode::List);
+    assert!(
+        std::iter::from_fn(|| jobs.try_recv().ok()).any(|j| matches!(j, Job::Devices { .. })),
+        "the list is asked for again"
+    );
+}
+
+/// Removing by the pointer: the row's Remove… asks, Cancel keeps it.
+#[test]
+fn devices_remove_by_click() {
+    use deadbolt_app::devices::Mode;
+    let mut rt = scene("devices");
+    let chrome = rt.state.devices.list[1].id.clone();
+    let click = |rt: &mut Runtime<App>, key: &str| {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("{key} is on screen"));
+        rt.pointer_move(x, y);
+        rt.frame(FRAME);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle(rt, 0.2);
+    };
+    click(&mut rt, &format!("remove-{chrome}"));
+    assert_eq!(rt.state.devices.mode, Mode::Remove);
+    assert_eq!(
+        rt.state.devices.removing.as_ref().map(|d| d.id.as_str()),
+        Some(chrome.as_str())
+    );
+    click(&mut rt, "cancel");
+    assert_eq!(rt.state.devices.mode, Mode::List);
+    click(&mut rt, &format!("remove-{chrome}"));
+    click(&mut rt, "remove-now");
+    assert!(rt.state.devices.busy, "Remove sends it");
+}
+
 /// Devices without a mouse: ↵ opens Add device and Esc closes it, ending
 /// the code; Join a vault's field takes typing; Esc then goes back to Items.
 #[test]

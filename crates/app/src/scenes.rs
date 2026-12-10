@@ -591,6 +591,17 @@ pub(crate) const SCENES: &[Scene] = &[
         s.devices_mode(crate::devices::Mode::Create, &mut Tx::default());
         s.devices.field.replace_text("Work");
     }),
+    // The keys on Chrome: its row lit, Remove… where its time would be.
+    ("devices-selected", |s| {
+        devices(s);
+        s.devices.row = Some(1);
+    }),
+    // Removing serenity, asked first.
+    ("devices-remove", |s| {
+        devices(s);
+        let id = "e5f6".repeat(16);
+        s.confirm_remove(&id, &mut Tx::default());
+    }),
     // The rail's vault switcher, on Personal of two.
     ("vault-switcher", two_vaults),
     // Its menu open: the vaults, then New vault… and Join a vault….

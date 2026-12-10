@@ -109,7 +109,11 @@ Deadbolt's desktop UI (`crates/app`, binary `deadbolt-ui`), built in
   and closes itself after 3 s; closing it earlier ends the code. **Join a
   vault** (`Command::Join` with another device's code) and **New vault**
   (`Command::VaultCreate`, its recovery kit saved as onboarding saves it) are
-  sheets of their own. `↵` adds a device, `Esc` closes a sheet.
+  sheets of their own. Any device but this one shows a quiet **Remove…**
+  while hovered or the keys are on it; it asks first ("Remove <name>?")
+  and removes it with `Command::DeviceRemove` from the selected vault. `↑↓`
+  move along the devices, `⌫` or `↵` on one asks to remove it, `↵` with none
+  adds a device, `Esc` closes a sheet.
 - **Recently Deleted (`crates/app/src/trash.rs`):** `⇧⌘⌫`, `⌘K`, or the quiet row
   under Items' list (nothing typed) shows, in the item page's place, soft-deleted
   items newest first, opens them read-only, and restores with `⌘R` across all

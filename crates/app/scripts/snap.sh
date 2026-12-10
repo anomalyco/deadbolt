@@ -76,7 +76,7 @@ for theme in dark light; do
   app --scene settings-menu --theme "$theme" --snap "$out/settings-menu-$theme.png" "$@"
   app --scene vault-search --theme "$theme" --snap "$out/vault-search-$theme.png" "$@"
   app --scene trash --theme "$theme" --snap "$out/trash-$theme.png" "$@"
-  for scene in devices devices-add devices-joined devices-join devices-create; do
+  for scene in devices devices-add devices-joined devices-join devices-create devices-selected devices-remove; do
     app --scene "$scene" --theme "$theme" --snap "$out/$scene-$theme.png" "$@"
   done
   app --scene activity --theme "$theme" --snap "$out/activity-$theme.png" "$@"

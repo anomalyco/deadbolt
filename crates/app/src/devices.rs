@@ -34,6 +34,8 @@ pub enum Mode {
     Join,
     /// A new vault's name.
     Create,
+    /// Confirming `Devices::removing` is to be taken out of the vault.
+    Remove,
 }
 
 /// How long a code works, as the daemon gives it.
@@ -63,6 +65,10 @@ pub struct Devices {
     pub problem: Option<String>,
     /// Join finished: "Joined" shows until then (the app's clock).
     pub noted: Option<f64>,
+    /// The row the keys are on.
+    pub row: Option<usize>,
+    /// Remove: the device to take out.
+    pub removing: Option<DeviceInfo>,
     pub adder: worker::Worker,
     pub vaults: VaultWorker,
     list_seq: u64,
@@ -83,6 +89,8 @@ impl Default for Devices {
             busy: false,
             problem: None,
             noted: None,
+            row: None,
+            removing: None,
             adder: worker::Worker::offline(),
             vaults: VaultWorker::offline(),
             list_seq: 0,
@@ -106,11 +114,13 @@ impl Devices {
         self.busy = false;
         self.problem = None;
         self.noted = None;
+        self.removing = None;
     }
 
     /// Forgets the list too: the vault locked.
     pub(crate) fn forget(&mut self) {
         self.close();
+        self.row = None;
         self.list.clear();
         self.loaded = false;
         self.error = None;
@@ -165,6 +175,8 @@ impl App {
         }
         match result {
             Ok(list) => {
+                let d = &mut self.devices;
+                d.row = d.row.filter(|&row| row < list.len());
                 self.devices.list = list;
                 self.devices.loaded = true;
                 self.devices.error = None;
@@ -189,7 +201,7 @@ impl App {
                 self.devices.field.focused = true;
                 tx.focus("sheet-field", false);
             }
-            Mode::List => {}
+            Mode::Remove | Mode::List => {}
         }
     }
 
@@ -244,10 +256,47 @@ impl App {
         self.close_devices_sheet(tx);
     }
 
+    /// Asks whether to take `device` (an id in the list) out of the vault.
+    /// Never this device: it leaves a vault another way.
+    pub fn confirm_remove(&mut self, device: &str, tx: &mut Tx) {
+        let Some(found) = self.devices.list.iter().find(|d| d.id == device && !d.this) else {
+            return;
+        };
+        let found = found.clone();
+        self.devices_mode(Mode::Remove, tx);
+        self.devices.removing = Some(found);
+    }
+
+    /// Takes the device being confirmed out of the vault.
+    pub fn remove_device(&mut self) {
+        let d = &mut self.devices;
+        if d.busy || d.mode != Mode::Remove {
+            return;
+        }
+        let Some(device) = &d.removing else {
+            return;
+        };
+        d.busy = true;
+        d.problem = None;
+        self.daemon.send(Job::RemoveDevice {
+            device: device.id.clone(),
+        });
+    }
+
     pub(crate) fn on_device_removed(&mut self, result: Result<(), Failure>, tx: &mut Tx) {
+        let confirming = self.devices.mode == Mode::Remove;
         match result {
-            Ok(()) => self.load_devices(),
+            Ok(()) => {
+                if confirming {
+                    self.close_devices_sheet(tx);
+                }
+                self.load_devices();
+            }
             Err(failure) if failure.locked() => self.on_locked(tx),
+            Err(failure) if confirming => {
+                self.devices.busy = false;
+                self.devices.problem = Some(sentence(&failure.message));
+            }
             Err(failure) => self.devices.error = Some(sentence(&failure.message)),
         }
     }
@@ -356,18 +405,41 @@ impl App {
         }
     }
 
-    /// The page's keys: ↵ or Space adds a device, the rest as any page's.
+    /// The page's keys: ↑↓ move along the devices, ⌫ or ↵ on one asks to
+    /// remove it, ↵ or Space with none adds a device, Esc lets go of the row,
+    /// the rest as any page's.
     pub(crate) fn devices_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        let act = crate::keys::plain(ev)
-            && (ev.key == Key::Enter || matches!(&ev.key, Key::Text(t) if t == " "));
-        if act {
-            self.devices_mode(Mode::Add, tx);
+        let plain = crate::keys::plain(ev);
+        let d = &mut self.devices;
+        if let Some(step) = crate::keys::step(ev, true) {
+            let last = d.list.len().saturating_sub(1);
+            d.row = (!d.list.is_empty()).then(|| match d.row {
+                None if step < 0 => last,
+                None => 0,
+                Some(row) => row.saturating_add_signed(step).min(last),
+            });
             return true;
         }
-        if crate::keys::step(ev, true).is_some() {
-            return true;
+        let selected = d.row.and_then(|row| d.list.get(row)).map(|d| d.id.clone());
+        match (&ev.key, selected) {
+            (Key::Backspace | Key::Delete | Key::Enter, Some(id)) if plain => {
+                self.confirm_remove(&id, tx);
+                true
+            }
+            (Key::Escape, Some(_)) if plain => {
+                self.devices.row = None;
+                true
+            }
+            (Key::Enter, None) if plain => {
+                self.devices_mode(Mode::Add, tx);
+                true
+            }
+            (Key::Text(t), None) if plain && t == " " => {
+                self.devices_mode(Mode::Add, tx);
+                true
+            }
+            _ => self.page_key(ev, tx),
         }
-        self.page_key(ev, tx)
     }
 
     /// The keys while a sheet is open, before anything behind it: Esc
@@ -383,6 +455,7 @@ impl App {
             Key::Escape if plain => self.close_devices_sheet(tx),
             Key::Enter if plain && mode == Mode::Join => self.join_vault(),
             Key::Enter if plain && mode == Mode::Create => self.create_vault(),
+            Key::Enter if plain && mode == Mode::Remove => self.remove_device(),
             // Locking still locks, and closing still closes.
             _ if crate::keys::chord(ev, 'l') || crate::keys::chord(ev, 'w') => return None,
             Key::Text(t)
@@ -527,7 +600,7 @@ pub fn page(s: &App, k: &Kit) -> El {
         .continuous_corners()
         .fill(if k.dark { k.c.layer_01 } else { k.c.layer_02 });
     for (at, device) in d.list.iter().enumerate() {
-        rows = rows.child(device_row(k, device, at > 0, now));
+        rows = rows.child(device_row(k, device, at > 0, d.row == Some(at), now));
     }
     let body = col()
         .key("devices-col")
@@ -593,7 +666,9 @@ fn tile(k: &Kit, glyph: &'static Icon, online: bool, ring: Color, size: f32) -> 
         .children(badge)
 }
 
-fn device_row(k: &Kit, device: &DeviceInfo, rule: bool, now: u64) -> El {
+/// A device: its tile, name and when last seen. Any but this one shows a
+/// quiet Remove… where the time was, while hovered or the keys are on it.
+fn device_row(k: &Kit, device: &DeviceInfo, rule: bool, selected: bool, now: u64) -> El {
     let online = device.this || device.connected;
     let group = if k.dark { k.c.layer_01 } else { k.c.layer_02 };
     let tag = device.this.then(|| {
@@ -610,12 +685,50 @@ fn device_row(k: &Kit, device: &DeviceInfo, rule: bool, now: u64) -> El {
                 k.dark_a(0.05)
             })
     });
+    let removable = !device.this;
+    let id = device.id.clone();
+    let remove = removable.then(|| {
+        row()
+            .key(format!("remove-{}", device.id))
+            .role("button")
+            .label(format!("Remove {}…", device_label(device)))
+            .h(28.0)
+            .px(8.0)
+            .radius(6.0)
+            .center()
+            .hover(if k.dark {
+                k.light(0.06)
+            } else {
+                k.dark_a(0.05)
+            })
+            .pin(None, Some(12.0), Some(8.0), None)
+            .group_opacity(if selected { 1.0 } else { 0.0 }, 1.0)
+            .on_press_tx(move |s: &mut App, tx| s.confirm_remove(&id, tx))
+            .child(
+                text("Remove…")
+                    .font(TextStyle::new(12.5, 400.0).lh(16.0))
+                    .color(k.c.text_muted),
+            )
+    });
+    let fill = if selected {
+        if k.dark {
+            k.light(0.05)
+        } else {
+            k.dark_a(0.04)
+        }
+    } else {
+        Color::TRANSPARENT
+    };
     let r = row()
         .key(format!("device-{}", device.id))
         .role("group")
         .label(device_label(device))
         .w_full()
         .h(52.0)
+        .radius(8.0)
+        .fill(fill)
+        .hover_group_pointer()
+        .hover_motion(rune::Anim::INSTANT, rune::Anim::INSTANT)
         .pl(10.0)
         .pr(14.0)
         .gap(12.0)
@@ -637,11 +750,14 @@ fn device_row(k: &Kit, device: &DeviceInfo, rule: bool, now: u64) -> El {
         .children(tag)
         .child(el().key("gap").grow(1.0))
         .children(seen(device, now).map(|seen| {
+            let rest = if removable && selected { 0.0 } else { 1.0 };
             text(seen)
                 .key("seen")
                 .font(crate::view::tnum(k.ty.small))
                 .color(k.c.text_faint)
-        }));
+                .group_opacity(rest, if removable { 0.0 } else { 1.0 })
+        }))
+        .children(remove);
     if !rule {
         return r;
     }

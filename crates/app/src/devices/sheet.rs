@@ -1,6 +1,6 @@
 //! Devices' sheets: Add device's code, QR code and countdown, then who
 //! joined; Join a vault's code; New vault's name; and "Joined" on the device
-//! that just joined.
+//! that just joined; and the confirm before removing a device.
 
 use rune::{Color, Cycle, El, Key, Shape, TextStyle, canvas, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextInput};
@@ -18,6 +18,7 @@ pub(crate) fn sheet(s: &App, k: &Kit) -> Option<El> {
         Mode::Add => add_sheet(s, k),
         Mode::Join if d.noted.is_some() => noted_sheet(k),
         Mode::Join | Mode::Create => field_sheet(s, k, d.mode),
+        Mode::Remove => remove_sheet(s, k),
     };
     Some(
         col()
@@ -456,6 +457,71 @@ fn field_sheet(s: &App, k: &Kit, mode: Mode) -> El {
             .child(cancel)
             .child(submit),
     )
+}
+
+/// "Remove <name>?": what removing can't undo, Cancel, and Remove.
+fn remove_sheet(s: &App, k: &Kit) -> El {
+    let d = &s.devices;
+    let name = d.removing.as_ref().map(device_label).unwrap_or_default();
+    let title = format!("Remove {name}?");
+    let cancel = Button::new("Cancel")
+        .variant(ButtonVariant::Neutral)
+        .control_size(ControlSize::Small)
+        .disabled(d.busy)
+        .on_press_tx(|s: &mut App, tx| s.close_devices_sheet(tx))
+        .build(k)
+        .key("cancel")
+        .focusable(false);
+    let remove = Button::new(if d.busy { "Removing…" } else { "Remove" })
+        .variant(ButtonVariant::Danger)
+        .control_size(ControlSize::Small)
+        .disabled(d.busy)
+        .on_press(|s: &mut App| s.remove_device())
+        .build(k)
+        .key("remove-now")
+        .focusable(false);
+    surface(k, "remove-sheet", 340.0)
+        .role("alertdialog")
+        .label(title.clone())
+        .radius(14.0)
+        .padding(16.0)
+        .child(
+            text(title)
+                .key("title")
+                .font(TextStyle::new(14.0, 600.0).lh(18.0))
+                .color(k.c.text_strong)
+                .px(4.0),
+        )
+        .child(
+            text("Change passwords it could see.")
+                .key("body")
+                .font(k.ty.text_small)
+                .color(k.c.text_muted)
+                .wrap()
+                .w_full()
+                .px(4.0)
+                .pt(6.0),
+        )
+        .children(d.problem.clone().map(|p| {
+            text(p)
+                .key("problem")
+                .font(k.ty.text_small)
+                .color(k.c.danger.fg)
+                .wrap()
+                .w_full()
+                .px(4.0)
+                .pt(10.0)
+        }))
+        .child(
+            row()
+                .key("foot")
+                .w_full()
+                .mt(16.0)
+                .gap(8.0)
+                .child(el().grow(1.0))
+                .child(cancel)
+                .child(remove),
+        )
 }
 
 /// "Joined", on the device that just joined, before it closes itself.

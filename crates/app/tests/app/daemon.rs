@@ -423,6 +423,25 @@ fn devices_add_and_join_in_the_app() {
     let joined = a.state.devices.joined.as_ref().unwrap().0.name.clone();
     assert_eq!(joined.as_deref(), Some("laptop"));
     until(&mut a, "two devices", |s| s.devices.list.len() == 2);
+    // studio takes laptop out again, and its list shows studio alone.
+    let laptop = a
+        .state
+        .devices
+        .list
+        .iter()
+        .find(|d| !d.this)
+        .unwrap()
+        .id
+        .clone();
+    a.update(move |s, tx| {
+        s.close_devices_sheet(tx);
+        s.confirm_remove(&laptop, tx);
+        s.remove_device();
+    });
+    until(&mut a, "one device", |s| {
+        assert!(s.devices.problem.is_none(), "{:?}", s.devices.problem);
+        s.devices.mode == Mode::List && s.devices.list.len() == 1
+    });
     until(&mut b, "the join", |s| {
         assert!(s.devices.problem.is_none(), "{:?}", s.devices.problem);
         s.devices.noted.is_some() || s.devices.mode == Mode::List
