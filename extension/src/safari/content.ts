@@ -46,26 +46,34 @@ async function handleFill(message: Extract<SafariToContent, { type: "db-safari:f
   return { ok: true, filled: result.filled }
 }
 
-chrome.runtime.onMessage.addListener((message: SafariToContent, sender, respond) => {
-  if (sender.id !== chrome.runtime.id) return
-  if (!message || typeof message.type !== "string" || !message.type.startsWith("db-safari:")) return
-  if (message.type === "db-safari:probe") {
-    if (!isExpectedTopOrigin(window.origin, message.expectedOrigin, window === window.top)) {
-      respond(null)
+// On-demand scripting.executeScript may run content.js more than once in the
+// same document if the popup is reopened; keep listener registration idempotent.
+const LOADED_KEY = "__deadboltSafariContentLoaded"
+const isolatedGlobal = globalThis as Record<string, unknown>
+
+if (!isolatedGlobal[LOADED_KEY]) {
+  isolatedGlobal[LOADED_KEY] = true
+  chrome.runtime.onMessage.addListener((message: SafariToContent, sender, respond) => {
+    if (sender.id !== chrome.runtime.id) return
+    if (!message || typeof message.type !== "string" || !message.type.startsWith("db-safari:")) return
+    if (message.type === "db-safari:probe") {
+      if (!isExpectedTopOrigin(window.origin, message.expectedOrigin, window === window.top)) {
+        respond(null)
+        return
+      }
+      respond(handleProbe())
       return
     }
-    respond(handleProbe())
-    return
-  }
-  if (message.type === "db-safari:fill") {
-    if (!isExpectedTopOrigin(window.origin, message.expectedOrigin, window === window.top)) {
-      respond({ ok: false, filled: [], reason: "Page origin does not match." } satisfies SafariContentFillReply)
-      return
+    if (message.type === "db-safari:fill") {
+      if (!isExpectedTopOrigin(window.origin, message.expectedOrigin, window === window.top)) {
+        respond({ ok: false, filled: [], reason: "Page origin does not match." } satisfies SafariContentFillReply)
+        return
+      }
+      handleFill(message).then(
+        (reply) => respond(reply),
+        () => respond({ ok: false, filled: [], reason: "Couldn't fill this form." } satisfies SafariContentFillReply),
+      )
+      return true
     }
-    handleFill(message).then(
-      (reply) => respond(reply),
-      () => respond({ ok: false, filled: [], reason: "Couldn't fill this form." } satisfies SafariContentFillReply),
-    )
-    return true
-  }
-})
+  })
+}

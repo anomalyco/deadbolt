@@ -88,19 +88,10 @@ async function buildSafari() {
     version: base.version,
     description: "Fill logins from Deadbolt, the local-first password manager.",
     icons: base.icons,
-    permissions: ["nativeMessaging", "webNavigation", "activeTab"],
-    host_permissions: ["http://*/*", "https://*/*"],
+    permissions: ["nativeMessaging", "activeTab", "scripting"],
     background: {
       service_worker: "background.js",
     },
-    content_scripts: [
-      {
-        matches: ["http://*/*", "https://*/*"],
-        js: ["content.js"],
-        run_at: "document_start",
-        all_frames: true,
-      },
-    ],
     action: base.action,
   }
   const release = process.env.DEADBOLT_VERSION
