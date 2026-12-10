@@ -1,15 +1,22 @@
 import SwiftUI
 
-/// First run: the mark and the way in: this device's passphrase, then
-/// Create vault or Join existing vault. A `dbjoin1:` link that opened the
-/// app waits, said quietly.
+/// First run's steps after Welcome, as the desktop app's.
+enum FirstRunStep: Hashable {
+    case create, join, recover
+}
+
+/// First run, as the desktop app's: the mark and two ways in, Create a
+/// vault or Join from another device, with Recover a vault as a quiet last
+/// resort. Nothing is asked before the choice. A `dbjoin1:` link that
+/// opened the app waits, said quietly, and Join takes it.
 struct WelcomeView: View {
     @Environment(AppModel.self) private var model
+    @State private var path: [FirstRunStep] = []
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             // Centered a little above the middle when it fits; at large
-            // text sizes it scrolls instead, under the pinned action.
+            // text sizes it scrolls instead, under the pinned actions.
             ViewThatFits(in: .vertical) {
                 VStack(spacing: 20) {
                     Spacer()
@@ -28,9 +35,33 @@ struct WelcomeView: View {
                 if model.pairingLink != nil {
                     PendingPairingNote(message: "Code received.")
                 }
-                NavigationLink("Set up this \(ThisDevice.kind)") { DevicePassphraseView() }
+                NavigationLink("Create a vault", value: FirstRunStep.create)
                     .primaryAction()
+                NavigationLink("Join from another device", value: FirstRunStep.join)
+                    .secondaryAction()
+                FallbackButton("Recover a vault") { path.append(.recover) }
             }
+            .navigationDestination(for: FirstRunStep.self) { step in
+                switch step {
+                case .create: FirstPassphraseView(purpose: .create)
+                case .recover: FirstPassphraseView(purpose: .recover)
+                case .join: FirstJoinView()
+                }
+            }
+        }
+        // Leaving Join (Back) ends its pairing and drops what arrived.
+        .onChange(of: path) { _, steps in
+            if !steps.contains(.join) { model.cancelFirstJoin() }
+        }
+        .onAppear {
+            #if DEBUG
+            // `-demo welcome -demoRoute welcome-create | welcome-join[:code] | welcome-recover`.
+            if path.isEmpty {
+                if Demo.takes("welcome-create") { path = [.create] }
+                if Demo.takes("welcome-join") { path = [.join] }
+                if Demo.takes("welcome-recover") { path = [.recover] }
+            }
+            #endif
         }
     }
 
@@ -46,9 +77,16 @@ struct WelcomeView: View {
     }
 }
 
-/// The device passphrase: Argon2id wraps this device's keys with it. Face
-/// ID can stand in for it (offered here, checked), but it is the root.
-struct DevicePassphraseView: View {
+/// The passphrase this device is protected by, as the desktop's: twice,
+/// each with an eye, under a three-bar meter. Argon2id wraps this device's
+/// keys with it. Face ID can stand in for it (offered here), but it is the
+/// root. Create makes the first vault and shows its recovery kit; a join
+/// stores the vault that waits in memory; Recover sets the device up, then
+/// asks for the 24 words.
+struct FirstPassphraseView: View {
+    enum Purpose { case create, join, recover }
+
+    let purpose: Purpose
     @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
     @State private var deviceName = UIDevice.current.name
@@ -59,28 +97,39 @@ struct DevicePassphraseView: View {
     @State private var enableFaceID = true
     /// Rust's strength check, run off the main actor once typing pauses.
     @State private var check: MobilePassphraseCheck?
-    /// `check` is for an earlier passphrase: Continue waits for the new one.
+    /// `check` is for an earlier passphrase: the button waits for the new one.
     @State private var checking = false
 
     private var name: String { deviceName.trimmingCharacters(in: .whitespaces) }
     private var mismatch: Bool { !confirm.isEmpty && confirm != passphrase }
     private var ready: Bool { !checking && (check?.valid ?? false) && passphrase == confirm && !name.isEmpty }
 
+    private var submitTitle: LocalizedStringKey {
+        switch purpose {
+        case .create: "Create vault"
+        case .join: "Open vault"
+        case .recover: "Continue"
+        }
+    }
+
     var body: some View {
         Form {
-            Section("Name") {
-                TextField(ThisDevice.kind, text: $deviceName)
-                    .autocorrectionDisabled()
-                    .submitLabel(.next)
+            if purpose != .join {
+                // A join's name went to the inviter with the pairing.
+                Section("Name") {
+                    TextField(ThisDevice.kind, text: $deviceName)
+                        .autocorrectionDisabled()
+                        .submitLabel(.next)
+                }
             }
             Section {
                 SecretField(title: "Passphrase", text: $passphrase, purpose: .newPassphrase)
-                SecretField(title: "Confirm passphrase", text: $confirm, purpose: .newPassphrase) { submit() }
+                SecretField(title: "Repeat passphrase", text: $confirm, purpose: .newPassphrase) { submit() }
+            } header: {
+                Text("It unlocks Deadbolt on this \(ThisDevice.kind). There’s no reset.")
+                    .textCase(nil)
             } footer: {
-                VStack(alignment: .leading, spacing: 8) {
-                    strength
-                    Text("Nobody can reset it, Deadbolt included.")
-                }
+                strength
             }
             if faceIDAvailable {
                 Section {
@@ -92,14 +141,23 @@ struct DevicePassphraseView: View {
         }
         .disabled(busy)
         .readableWidth()
-        .navigationTitle("Device passphrase")
+        .navigationTitle("Create a passphrase")
         .scrollDismissesKeyboard(.interactively)
-        .navigationBarBackButtonHidden(busy)
+        .navigationBarBackButtonHidden(busy || purpose == .join)
+        .toolbar {
+            if purpose == .join {
+                // Back to the code, its words kept; the vault that arrived is dropped.
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(role: .cancel) { model.cancelFirstJoin() }
+                        .disabled(busy)
+                }
+            }
+        }
         .stepActions {
             Button {
                 submit()
             } label: {
-                BusyLabel("Continue", busy: busy, busyAccessibilityLabel: "Deriving your key")
+                BusyLabel(submitTitle, busy: busy, busyAccessibilityLabel: "Protecting your passphrase")
             }
             .primaryAction()
             .disabled(!ready || busy)
@@ -120,21 +178,28 @@ struct DevicePassphraseView: View {
         .onDisappear { clearSecrets() }
     }
 
-    /// Rust's score as four bars and its summary, or the mismatch.
+    /// The desktop's meter: three bars and a word, or the mismatch.
     @ViewBuilder private var strength: some View {
         if let check {
+            let strength = PassphraseStrength(valid: check.valid, score: check.score)
             HStack(spacing: 8) {
                 HStack(spacing: 3) {
-                    ForEach(0..<4, id: \.self) { index in
+                    ForEach(0..<3, id: \.self) { index in
                         Capsule()
-                            .fill(index < Int(check.score) ? (check.valid ? AnyShapeStyle(.green) : AnyShapeStyle(.orange)) : AnyShapeStyle(.quaternary))
-                            .frame(width: 20, height: 4)
+                            .fill(index < strength.bars ? (check.valid ? AnyShapeStyle(.green) : AnyShapeStyle(.orange)) : AnyShapeStyle(.quaternary))
+                            .frame(width: 24, height: 4)
                     }
                 }
                 .accessibilityHidden(true)
-                Text(mismatch ? "Passphrases don't match" : check.summary)
+                if mismatch {
+                    Text("Doesn’t match the passphrase.")
+                } else {
+                    Text(strength.label)
+                }
             }
             .accessibilityElement(children: .combine)
+        } else if mismatch {
+            Text("Doesn’t match the passphrase.")
         }
     }
 
@@ -168,9 +233,18 @@ struct DevicePassphraseView: View {
         let faceID: Bool? = faceIDAvailable ? enableFaceID : nil
         busy = true
         Task {
-            if await model.createDevice(passphrase: entered, deviceName: deviceName, enableFaceID: faceID) {
-                clearSecrets()
+            let done: Bool
+            switch purpose {
+            case .create:
+                done = await model.createFirstVault(passphrase: entered, deviceName: deviceName, enableFaceID: faceID)
+            case .join:
+                done = await model.finishFirstJoin(passphrase: entered, enableFaceID: faceID)
+            case .recover:
+                model.firstRunRecover = true
+                done = await model.createDevice(passphrase: entered, deviceName: deviceName, enableFaceID: faceID)
+                if !done { model.firstRunRecover = false }
             }
+            if done { clearSecrets() }
             busy = false
         }
     }

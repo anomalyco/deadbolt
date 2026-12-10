@@ -14,8 +14,9 @@ import Foundation
 /// - `-demoTab items | devices | settings | search`: the tab to start on.
 /// - `-demoRoute <name>`: a screen for its owner to open once, e.g.
 ///   `item:GitHub`, `new-item`, `trash`, `add-device`, `join`, `pairing`,
-///   `storage`, `leave-vault`, `security`, `approval`, `approval-two`. Each screen
-///   documents its own.
+///   `storage`, `leave-vault`, `security`, `approval`, `approval-two`, and with
+///   `-demo welcome` `welcome-create`, `welcome-join[:code]`, `welcome-recover`.
+///   Each screen documents its own.
 enum Demo {
     static let passphrase = "correct horse battery staple"
     private static let demoDefaults = "anomaly.deadbolt.demo"
