@@ -1,4 +1,4 @@
-import Foundation
+import UIKit
 
 /// How a device reads in the list, the desktop's rules (`devices.rs`).
 enum DeviceLabel {
@@ -8,7 +8,12 @@ enum DeviceLabel {
         return String(device.id.prefix(8))
     }
 
-    static func symbol(_ device: MobileDeviceInfo) -> String { symbol(forName: name(device)) }
+    /// This device is what it is, whatever it's called; another device is
+    /// what its name suggests.
+    @MainActor static func symbol(_ device: MobileDeviceInfo) -> String {
+        guard device.isThisDevice else { return symbol(forName: name(device)) }
+        return UIDevice.current.userInterfaceIdiom == .pad ? "ipad" : "iphone"
+    }
 
     /// What kind of device the name suggests: a phone, a tablet, a browser,
     /// a desktop, or (by default) a laptop.
