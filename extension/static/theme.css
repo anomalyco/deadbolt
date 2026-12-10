@@ -67,11 +67,14 @@
   --icon-faint: #aeaeae;
   --accent: #3b5cf6;
   --text-accent: #3b5cf6;
-  /* The Contrast button (bg_contrast, text_contrast) and its overlays. */
+  /* The primary button: the surface's inverse, so it is the one thing on a
+     card that can't be missed. Light is Rune's Contrast button (bg_contrast,
+     text_contrast); its hover and press are fills of their own, a step
+     lighter and a step darker. */
   --contrast: #242424;
   --on-contrast: #ffffff;
-  --contrast-hover: #ffffff1f;
-  --contrast-pressed: #ffffff3d;
+  --contrast-hover: #383838;
+  --contrast-pressed: #141414;
   /* The Neutral button and text field fill (bg_button_neutral). */
   --button: #ffffff;
   --knob: #f2f2f2;
@@ -137,10 +140,14 @@
     --icon-muted: #808080;
     --icon-faint: #5c5c5c;
     --text-accent: #a2bcff;
-    --contrast: #5c5c5c;
-    --on-contrast: #ffffff;
-    --contrast-hover: #0000003d;
-    --contrast-pressed: #00000066;
+    /* Rune's dark bg_contrast is a mid grey (#5c5c5c) under white text, which
+       reads as a disabled button on a dark card. Dark takes the inverse too,
+       as Rune's own submit button does (bg_icon_button_contrast under
+       text_inverse): text_strong as the fill, the card's ground as the ink. */
+    --contrast: #ededed;
+    --on-contrast: #161616;
+    --contrast-hover: #fafafa;
+    --contrast-pressed: #d4d4d4;
     --button: #ffffff0f;
     --danger: #f17471;
     --danger-bg: #461516;
@@ -156,7 +163,7 @@
     --elevation-floating: #0000004d 0 8px 16px 0, #0000004d 0 4px 8px 0, #ffffff29 0 0 0 0.5px, #ffffff0f 0 -0.5px 0 0;
     --elevation-overlay: #0000004d 0 16px 32px 0, #0000004d 0 8px 16px 0, #ffffff29 0 0 0 0.5px, #ffffff0f 0 -0.5px 0 0;
     --elevation-button: #00000066 0 1px 2px 0, #ffffff33 0 0 0 0.5px, #ffffff1a 0 -0.5px 0 0;
-    --elevation-contrast: #00000066 0 1px 2px 0, #ffffff66 0 0 0 0.5px, #ffffff4d 0 -0.5px 0 0;
+    --elevation-contrast: #00000066 0 1px 2px 0, inset #ffffff 0 0.5px 0 0;
     --elevation-switch-off: inset #ffffff1a 0 -0.5px 0 0, inset #ffffff29 0 0 0 0.5px;
     --elevation-switch-on: inset #ffffff1a 0 -0.5px 0 0, inset #ffffff29 0 0 0 0.5px;
   }
@@ -257,8 +264,9 @@ code {
 }
 
 /* Buttons: rune-kit's Large push button (28 tall, 14 across, an 8px radius,
-   `ui_medium`). Neutral is the default; primary is Contrast, with its sheen.
-   Hover and press lay the theme's overlays over the fill. */
+   `ui_medium`). Neutral is the default, and its hover and press lay the
+   theme's overlays over the fill. Primary is the flat inverse fill (see
+   --contrast): no sheen, so its edge and its label stay crisp. */
 .btn {
   display: inline-flex;
   align-items: center;
@@ -291,17 +299,18 @@ code {
 
 .btn.primary {
   background-color: var(--contrast);
-  background-image: linear-gradient(#ffffff33, #ffffff00);
   box-shadow: var(--elevation-contrast);
   color: var(--on-contrast);
 }
 
 .btn.primary:hover {
-  background-image: linear-gradient(var(--contrast-hover), var(--contrast-hover)), linear-gradient(#ffffff33, #ffffff00);
+  background-color: var(--contrast-hover);
+  background-image: none;
 }
 
 .btn.primary:active {
-  background-image: linear-gradient(var(--contrast-pressed), var(--contrast-pressed)), linear-gradient(#ffffff33, #ffffff00);
+  background-color: var(--contrast-pressed);
+  background-image: none;
 }
 
 .btn[disabled] {
@@ -545,6 +554,32 @@ input[role="switch"]:checked {
 
 input[role="switch"]:checked::after {
   transform: translateX(13px);
+}
+
+/* A radio, in one tone: rune-kit's Radio (a ring, a dot when it's picked)
+   without the accent. Unpicked is a ring in the muted icon tone, 3:1 on
+   every surface it sits on; picked is the primary button's fill with its ink
+   as the dot. Its row shows where the keyboard is (.offer-account). */
+input[type="radio"] {
+  appearance: none;
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1.25px var(--icon-muted);
+  cursor: pointer;
+  transition: box-shadow 120ms ease-out;
+}
+
+input[type="radio"]:checked {
+  background: radial-gradient(circle, var(--on-contrast) 0 2.5px, var(--contrast) 3.25px);
+  box-shadow: none;
+}
+
+input[type="radio"]:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
 }
 
 @keyframes settle-in {

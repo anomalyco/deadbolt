@@ -3,7 +3,7 @@
 import type { ChooseReply, MenuLoadReply, OfferChoice, SurfaceMode, ToBackground } from "../messages"
 import { h, ICONS, svg, type Dwell, type Entry } from "../ui/dom"
 import { morphLabel } from "../ui/motion"
-import { offerTitle } from "../ui/offer"
+import { accountChoices, offerTitle, providerOf } from "../ui/offer"
 
 /** How long the save offer stays in the page before it leaves the offer to the toolbar. */
 const OFFER_STAYS_MS = 12_000
@@ -14,8 +14,10 @@ const DOT_STAYS_MS = 20_000
 /** Reopened from the dot, the pill stays this long. */
 const OFFER_REOPENED_MS = 8000
 /** The offer's compact pill is this tall; its dot this wide. */
-export const ROW = 36
+const ROW = 36
 const DOT = 28
+/** The frame's corners round the pill and the open card alike: Save, 4px inside them, is 8px round in both (menu.css). */
+export const OFFER_RADIUS = 12
 /** The pointer resting on the pill this long opens it. */
 const OPEN_AFTER_MS = 350
 /** Leaving the open offer closes it after this grace. */
@@ -36,7 +38,7 @@ const SAVING_READS_MS = 520
  * approach to show who and the other choices ("open"), or just Deadbolt's
  * mark ("dot") once it's not wanted for now.
  */
-export type OfferState = "compact" | "open" | "dot"
+type OfferState = "compact" | "open" | "dot"
 
 export interface OfferHost {
   surface: HTMLElement
@@ -66,7 +68,6 @@ export interface OfferHost {
 }
 
 export interface OfferHandles {
-  state: () => OfferState
   size: () => { width: number; height: number }
   tuck: () => void
   away: () => void
@@ -79,9 +80,14 @@ export interface OfferHandles {
  *
  * The whole card is laid out once, at its open size, anchored to the top
  * right corner; the frame shows only as much of it as the shape needs, so
- * opening and closing are the frame's clip and radius moving, with nothing
- * inside reflowing. The parent moving the frame restarts the dwell, so a
- * button that just came into view takes no press until it has sat still.
+ * opening and closing are the frame's clip moving, with nothing inside
+ * reflowing. Only the mark and the title move, and only across: they keep
+ * to the frame's left edge (menu.css .offer-lead), beside Save in the pill
+ * and at the card's own edge when it's open. The pill is the same whatever
+ * is under it: one account, several to choose from or none all show the
+ * title and Save, at the same size. The parent moving the frame restarts
+ * the dwell, so a button that just came into view takes no press until it
+ * has sat still.
  */
 export function renderOffer(o: OfferHost, offer: Extract<MenuLoadReply, { kind: "offer" }>): OfferHandles {
   let offerState = "compact" as OfferState
@@ -105,30 +111,22 @@ export function renderOffer(o: OfferHost, offer: Extract<MenuLoadReply, { kind: 
   const asNew = offer.saveNew ? h("button", { class: "btn new", type: "button" }, "Save as new") : null
   const bar = h("span", { class: "bar", "aria-hidden": "true" })
   const mark = h("span", { class: "offer-mark", "aria-hidden": "true" }, svg(ICONS.deadbolt))
-  const row = h("div", { class: "offer-row" }, mark, h("h1", { class: "offer-title" }, title), save)
-  const userValue = h("span", { class: "value" }, offer.username)
-  const hasPicker = !!offer.candidates && offer.candidates.length >= 2
-  let selectedAccount: string | null | undefined = hasPicker ? offer.candidates![0].ref : undefined
-  const picker = hasPicker
+  const row = h("div", { class: "offer-row" }, h("div", { class: "offer-lead" }, mark, h("h1", { class: "offer-title" }, title)), save)
+  const choices = accountChoices(offer)
+  const provider = providerOf(offer)
+  let selectedAccount: string | null | undefined = choices?.[0].ref
+  // The accounts to choose from are radios of the browser's own (the arrow
+  // keys, Space and a screen reader's "2 of 3" come with them), drawn as the
+  // theme's (theme.css).
+  const picker = choices
     ? h(
         "div",
         { class: "offer-accounts", role: "radiogroup", "aria-label": "Account" },
-        ...[
-          ...offer.candidates!.map((a) => ({ ref: a.ref as string | null, label: a.label })),
-          ...(offer.providerOnly ? [{ ref: null as string | null, label: offer.providerOnly }] : []),
-        ].map((opt, idx) => {
-          const radio = h("input", { type: "radio", name: "sso-account", value: opt.ref ?? "" }) as HTMLInputElement
-          if (idx === 0) radio.checked = true
-          const providerPrefix = offer.providerOnly?.replace(/ only$/, "")
-          radio.addEventListener("change", () => {
-            if (!radio.checked) return
-            selectedAccount = opt.ref
-            userValue.textContent =
-              opt.ref === null
-                ? providerPrefix ? `Sign in with ${providerPrefix}` : opt.label
-                : providerPrefix ? `${providerPrefix} · ${opt.label}` : opt.label
-          })
-          return h("label", { class: "offer-account" }, radio, h("span", { class: "offer-account-label" }, opt.label))
+        ...choices.map((choice, i) => {
+          const radio = h("input", { type: "radio", name: "sso-account", value: choice.ref ?? "" })
+          radio.checked = i === 0
+          radio.addEventListener("change", () => radio.checked && (selectedAccount = choice.ref))
+          return h("label", { class: "offer-account" }, radio, h("span", { class: "offer-account-label" }, choice.label))
         }),
       )
     : null
@@ -139,11 +137,12 @@ export function renderOffer(o: OfferHost, offer: Extract<MenuLoadReply, { kind: 
     h(
       "div",
       { class: "offer-more" },
-      h("p", { class: "offer-user" }, userValue, h("span", { class: "site" }, ` · ${offer.site}`)),
-      picker,
+      // With accounts to choose from, the line names only the provider: the list under it says which account.
+      h("p", { class: "offer-user" }, h("span", { class: "value" }, choices && provider ? `Sign in with ${provider}` : offer.username), h("span", { class: "site" }, ` · ${offer.site}`)),
       // What an update changes, for a card: "Expires 08/28 → 09/30".
       offer.change ? h("p", { class: "offer-change" }, offer.change) : null,
       status,
+      picker,
       h("div", { class: "offer-actions" }, never, asNew, later),
     ),
     bar,
@@ -155,17 +154,22 @@ export function renderOffer(o: OfferHost, offer: Extract<MenuLoadReply, { kind: 
 
   // The compact pill: the top row's own layout width (offsetWidth ignores
   // surface reveal transforms like scale(0.96), preventing resize feedback).
-  const compactWidth = () => row.offsetWidth || Math.ceil(section.getBoundingClientRect().right - mark.getBoundingClientRect().left + 12)
+  // The bar runs along its bottom edge, and the mark and title ride the
+  // frame's left edge out from it (menu.css .offer-lead).
+  const compactWidth = () => {
+    const width = row.offsetWidth || Math.ceil(row.getBoundingClientRect().width)
+    bar.style.width = `${width}px`
+    section.style.setProperty("--offer-pill", `${width}px`)
+    return width
+  }
   offerSize = () => {
     if (offerState === "dot") return { width: DOT, height: DOT }
-    const box = section.getBoundingClientRect()
-    if (offerState === "open") return { width: section.offsetWidth || Math.ceil(box.width), height: section.offsetHeight || Math.ceil(box.height) }
     const width = compactWidth()
-    bar.style.width = `${width}px`
-    return { width, height: ROW }
+    if (offerState === "compact") return { width, height: ROW }
+    const box = section.getBoundingClientRect()
+    return { width: section.offsetWidth || Math.ceil(box.width), height: section.offsetHeight || Math.ceil(box.height) }
   }
-  // The bar runs along the compact pill's bottom edge.
-  bar.style.width = `${compactWidth()}px`
+  compactWidth()
 
   // ---- Shape ----
   let grace: ReturnType<typeof setTimeout> | undefined
@@ -181,7 +185,7 @@ export function renderOffer(o: OfferHost, offer: Extract<MenuLoadReply, { kind: 
     // Only what shows takes focus: the dot alone, or the pill alone.
     section.inert = next === "dot"
     dot.inert = next !== "dot"
-    o.port()?.postMessage({ type: "db:radius", radius: next === "open" ? 12 : next === "dot" ? DOT / 2 : ROW / 2 })
+    o.port()?.postMessage({ type: "db:radius", radius: next === "dot" ? DOT / 2 : OFFER_RADIUS })
     // The pill and the dot cross-fade (inside the frame): the dwell counts
     // from when that's over, as after a move.
     if (fromDot || next === "dot") {
@@ -315,7 +319,7 @@ export function renderOffer(o: OfferHost, offer: Extract<MenuLoadReply, { kind: 
       document.body.classList.add("busy")
       morphLabel(saveLabel, "Saving…")
     }
-    const reply = await o.send<ChooseReply>({ type: "db:surface-choose", token: o.token(), choice, ...(hasPicker ? { accountRef: selectedAccount } : {}) })
+    const reply = await o.send<ChooseReply>({ type: "db:surface-choose", token: o.token(), choice, ...(choices ? { accountRef: selectedAccount } : {}) })
     if (!saving) return o.leaveLikeSave()
     if (reply?.ok) {
       await new Promise((r) => setTimeout(r, Math.max(0, SAVING_READS_MS - (performance.now() - shownAt))))
@@ -346,5 +350,5 @@ export function renderOffer(o: OfferHost, offer: Extract<MenuLoadReply, { kind: 
   never.addEventListener("click", (e) => void answer("never", e))
   o.report()
 
-  return { state: () => offerState, size: offerSize, tuck, away }
+  return { size: offerSize, tuck, away }
 }

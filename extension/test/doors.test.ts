@@ -525,7 +525,8 @@ describe("a corner surface at rest", () => {
     expect(await toContent({ type: "db:surface", token: "save-2" })).toBe(true)
     const pill = menuHost()!.style
     expect([px(pill.width), px(pill.height)]).toEqual([220, 36])
-    expect(menuFrame().style.borderRadius).toBe("18px")
+    // The pill's corners are its open card's (menu/offer.ts OFFER_RADIUS): nothing rounds or squares as it opens.
+    expect(menuFrame().style.borderRadius).toBe("12px")
   })
 
   test("Esc on the sign-in offer ends its session and lets clicks through before it returns, fading in the box it had", async () => {
