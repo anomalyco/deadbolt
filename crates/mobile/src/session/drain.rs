@@ -303,39 +303,35 @@ fn apply_validated_mutation(
             {
                 return Ok(ApplyOutcome::Applied);
             }
-            let mut fields: Vec<(String, Field)> = Vec::new();
+            let normalized_url = deadbolt_core::listing::with_scheme(url.trim().to_owned());
+            if !normalized_url.is_empty() && url::Url::parse(&normalized_url).is_err() {
+                return Ok(ApplyOutcome::SemanticInvalid);
+            }
+            if let Some(raw) = target_item_id {
+                let Some(id) = ItemId::from_hex(&raw).filter(|id| id.to_string() == raw) else {
+                    return Ok(ApplyOutcome::SemanticInvalid);
+                };
+                let login = deadbolt_engine::autofill::login_ref(&vault, &id);
+                if let Ok(site) = site::Site::from_origin(&normalized_url)
+                    && let Ok((_, target)) =
+                        deadbolt_engine::autofill::find_owned(&s.engine, &login, &site)
+                {
+                    if autofill::same_password(autofill::value(&target, "password"), &password) {
+                        return Ok(ApplyOutcome::Applied);
+                    }
+                    let ops = autofill::password_update_at(id, &password, today);
+                    return outbox_write_result(
+                        s.engine.update(vault, |v, a| Ok(v.write(a, ops)?)),
+                    );
+                }
+            }
+            let mut fields = Vec::new();
             let clean_user = passkeys::user_text(&username);
             if !clean_user.is_empty() {
                 fields.push(("username".into(), Field::new(FieldType::Text, clean_user)));
             }
-            let normalized_url = deadbolt_core::listing::with_scheme(url.trim().to_owned());
             if !normalized_url.is_empty() {
-                if url::Url::parse(&normalized_url).is_err() {
-                    return Ok(ApplyOutcome::SemanticInvalid);
-                }
                 fields.push(("url".into(), Field::new(FieldType::Url, normalized_url)));
-            }
-            if let Some(target) = target_item_id
-                .as_deref()
-                .and_then(ItemId::from_hex)
-                .and_then(|id| s.engine.vault(&vault).item_without_files(&id))
-                .filter(|item| !item.deleted && item.kind == "login")
-            {
-                let mut ops =
-                    if autofill::same_password(autofill::value(&target, "password"), &password) {
-                        Vec::new()
-                    } else {
-                        autofill::password_update_at(target.id, &password, today)
-                    };
-                for (name, field) in fields {
-                    if target.fields.get(&name) != Some(&field) {
-                        ops.push(DataOp::set(target.id, name, field));
-                    }
-                }
-                if ops.is_empty() {
-                    return Ok(ApplyOutcome::Applied);
-                }
-                return outbox_write_result(s.engine.update(vault, |v, a| Ok(v.write(a, ops)?)));
             }
             fields.push((
                 "password".into(),

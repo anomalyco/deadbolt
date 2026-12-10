@@ -190,16 +190,19 @@ fn save_login_updates_only_its_live_login_target() {
             NOW * 1000,
         )
         .unwrap();
-        let drained = session.repack_for_autofill(None, NOW).unwrap();
-        assert_eq!((drained.drained_outbox, drained.rejected_outbox), (1, 0));
-        drained
+        session.repack_for_autofill(None, NOW).unwrap()
     };
-    let check_login = |username: &str, url: &str| {
+    let check_login = || {
         let saved = session.get_item(None, login.id.clone(), false).unwrap();
         assert_eq!(saved.name, login.name);
         assert_eq!(saved.tags, login.tags);
         assert!(saved.favorite);
-        for (name, value) in [("password", "new"), ("username", username), ("url", url)] {
+        assert!(saved.password_changed.is_some());
+        for (name, value) in [
+            ("password", "new"),
+            ("username", "alice"),
+            ("url", "https://example.com"),
+        ] {
             assert!(
                 saved
                     .fields
@@ -209,25 +212,45 @@ fn save_login_updates_only_its_live_login_target() {
         }
     };
 
-    assert_eq!(save(Some(&login.id), "", "", "new").item_count, 1);
-    check_login("alice", "https://example.com");
-    let changed = save(Some(&login.id), "example.org", "bob", "new");
-    check_login("bob", "https://example.org");
+    let changed = save(Some(&login.id), "sub.example.com/form", "bob", "new");
+    assert_eq!(changed.item_count, 1);
+    check_login();
     assert_eq!(
-        save(Some(&login.id), "example.org", "bob", "new").generation,
+        save(Some(&login.id), "example.com", "bob", "new").generation,
         changed.generation
+    );
+    let invalid = save(
+        Some("ABCDEF0123456789ABCDEF0123456789"),
+        "example.com",
+        "bob",
+        "invalid",
+    );
+    assert_eq!((invalid.drained_outbox, invalid.rejected_outbox), (0, 1));
+    assert_eq!(
+        save(Some(&login.id), "example.org", "bob", "cross-site").item_count,
+        2
+    );
+    assert_eq!(
+        save(Some(&login.id), "", "bob", "missing-site").item_count,
+        3
     );
 
     // Even the same site and username cannot trigger an update without the ID.
-    assert_eq!(save(None, "example.org", "bob", "separate").item_count, 2);
-    check_login("bob", "https://example.org");
-    assert_eq!(save(Some(&note.id), "", "", "separate").item_count, 3);
+    assert_eq!(save(None, "example.com", "alice", "separate").item_count, 4);
+    check_login();
+    assert_eq!(
+        save(Some(&note.id), "example.com", "", "separate").item_count,
+        5
+    );
     assert_eq!(
         session.get_item(None, note.id, false).unwrap().fields,
         note.fields
     );
     session.delete_item(None, login.id.clone()).unwrap();
-    assert_eq!(save(Some(&login.id), "", "", "replacement").item_count, 3);
+    assert_eq!(
+        save(Some(&login.id), "example.com", "", "replacement").item_count,
+        5
+    );
     assert!(
         session
             .get_item(None, login.id, true)
