@@ -134,7 +134,7 @@ fun PrimaryButton(
                 CircularProgressIndicator(
                     modifier = Modifier.size(20.dp),
                     strokeWidth = 2.dp,
-                    color = OnAccent,
+                    color = if (enabled) OnAccent else TextMuted,
                 )
             } else {
                 Text(text, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)

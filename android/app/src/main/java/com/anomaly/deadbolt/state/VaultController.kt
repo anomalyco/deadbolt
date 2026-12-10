@@ -10,6 +10,7 @@ import com.anomaly.deadbolt.util.SecureClipboard
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -80,6 +81,8 @@ data class VaultUiState(
     val biometricAvailability: BiometricKeyStore.Availability = BiometricKeyStore.Availability.NoHardware,
     val deviceName: String = "",
     val syncing: Boolean = false,
+    // This device's store and passphrase are set up (an earlier Join or Create got that far).
+    val deviceInitialized: Boolean = false,
 ) {
     val selectedVault: MobileVaultInfo?
         get() = vaults.firstOrNull { it.id == selectedVaultId }
@@ -92,10 +95,11 @@ data class VaultUiState(
 /**
  * The app's single state holder: owns the unlocked MobileSession, runs every
  * blocking FFI call on Dispatchers.IO, and exposes one StateFlow to Compose.
+ * Its own fields are only touched on the main thread.
  */
 class VaultController(private val app: Application) {
 
-    val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private val prefs = app.getSharedPreferences("deadbolt.ui", Context.MODE_PRIVATE)
     private val biometrics = BiometricKeyStore(app)
@@ -134,19 +138,22 @@ class VaultController(private val app: Application) {
     }
 
     private suspend fun bootstrap() {
-        val initialized = runCatching { mobileIsInitialized(dataDir) }.getOrDefault(false)
+        val initialized = withContext(Dispatchers.IO) { runCatching { mobileIsInitialized(dataDir) }.getOrDefault(false) }
         var enrolled = false
         if (initialized) {
-            val token = runCatching { mobileBiometricToken(dataDir) }.getOrNull()
-            enrolled = token != null && biometrics.isEnrolled()
-            if (token == null && biometrics.isEnrolled()) biometrics.clear()
+            enrolled = withContext(Dispatchers.IO) {
+                val token = runCatching { mobileBiometricToken(dataDir) }.getOrNull()
+                if (token == null && biometrics.isEnrolled()) biometrics.clear()
+                token != null && biometrics.isEnrolled()
+            }
         }
+        val availability = withContext(Dispatchers.IO) { biometrics.availability() }
         _state.update {
             it.copy(
                 phase = if (initialized) Phase.Locked else Phase.Onboarding,
                 initialized = initialized,
                 biometricEnrolled = enrolled,
-                biometricAvailability = biometrics.availability(),
+                biometricAvailability = availability,
                 stayReachable = it.stayReachable && initialized,
             )
         }
@@ -161,6 +168,7 @@ class VaultController(private val app: Application) {
                 MobileSession.setup(dataDir, passphrase, deviceName.trim().ifBlank { "Android device" })
             }
             session = created
+            _state.update { it.copy(deviceInitialized = true) }
         }
         val s = session ?: return@launchAction
         val vaultNameTrimmed = vaultName.trim().ifBlank { "Personal" }
@@ -190,9 +198,9 @@ class VaultController(private val app: Application) {
     }
 
     fun unlockBiometric(activity: FragmentActivity) = launchAction {
-        val wrapped = biometrics.readWrappedKey()
+        val wrapped = withContext(Dispatchers.IO) { biometrics.readWrappedKey() }
             ?: throw BiometricKeyStore.Unavailable("Biometric unlock is not set up. Use your passphrase.")
-        val cipher = biometrics.newDecryptCipher(wrapped.iv)
+        val cipher = withContext(Dispatchers.IO) { biometrics.newDecryptCipher(wrapped.iv) }
         val authed = withContext(Dispatchers.Main) {
             biometrics.authenticateCrypto(
                 activity,
@@ -204,7 +212,7 @@ class VaultController(private val app: Application) {
         val key = try {
             authed.doFinal(wrapped.ciphertext)
         } catch (e: Throwable) {
-            biometrics.clear()
+            withContext(Dispatchers.IO) { biometrics.clear() }
             _state.update { it.copy(biometricEnrolled = false) }
             throw BiometricKeyStore.Unavailable("Biometric unlock was reset. Unlock with your passphrase.")
         }
@@ -228,6 +236,7 @@ class VaultController(private val app: Application) {
                 vaults = vaults,
                 selectedVaultId = selected,
                 deviceName = deviceName,
+                deviceInitialized = true,
                 busy = false,
                 error = null,
             )
@@ -253,10 +262,17 @@ class VaultController(private val app: Application) {
         _leave.value = null
         cancelPairing()
         _approvalsSeen = emptySet()
+        approvalTargets = emptyMap()
+        SecureClipboard.clearNow(app)
         val s = session
         session = null
         IrohReachabilityService.stop(app)
-        scope.launch { runCatching { s?.lock() } }
+        if (s != null) {
+            scope.launch(Dispatchers.IO) {
+                runCatching { s.lock() }
+                runCatching { s.close() }
+            }
+        }
         _state.update {
             it.copy(
                 phase = Phase.Locked,
@@ -299,14 +315,16 @@ class VaultController(private val app: Application) {
 
     private suspend fun refreshDevicesInternal() {
         val s = session ?: return
-        val vault = _state.value.selectedVault?.id ?: return
-        val devices = withContext(Dispatchers.IO) {
-            runCatching { s.listDevices(vault) }.getOrElse {
-                if (it is MobileException.Locked) lockInternal()
-                emptyList()
-            }
+        val vault = _state.value.selectedVault?.id
+        if (vault == null) {
+            _state.update { it.copy(devices = emptyList()) }
+            return
         }
-        _state.update { if (it.selectedVault?.id == vault) it.copy(devices = devices) else it }
+        val devices = withContext(Dispatchers.IO) { runCatching { s.listDevices(vault) } }.getOrElse {
+            if (it is MobileException.Locked && session === s) lockInternal()
+            emptyList()
+        }
+        _state.update { if (it.selectedVault?.id == vault && session === s) it.copy(devices = devices) else it }
     }
 
     fun removeDevice(device: MobileDeviceInfo) = launchAction {
@@ -339,29 +357,44 @@ class VaultController(private val app: Application) {
         scope.launch {
             try {
                 withContext(Dispatchers.IO) { s.leaveVault(ask.vault.id, ask.unreachable, ask.deleting) }
+                if (session !== s) return@launch
                 _leave.value = null
                 _state.update {
-                    it.copy(selectedVaultId = if (it.selectedVaultId == ask.vault.id) null else it.selectedVaultId)
+                    it.copy(
+                        selectedVaultId = if (it.selectedVaultId == ask.vault.id) null else it.selectedVaultId,
+                        message = (if (ask.deleting) "Deleted " else "Left ") + ask.vault.name,
+                    )
                 }
                 refreshVaults(s)
                 refreshItemsInternal()
                 refreshDevicesInternal()
-            } catch (e: MobileException.Network) {
-                _leave.value = ask.copy(busy = false, unreachable = true)
-            } catch (e: MobileException.Locked) {
-                lockInternal()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Throwable) {
-                _leave.value = ask.copy(busy = false, problem = describeError(e))
+                if (session !== s) return@launch
+                when (e) {
+                    // The removal is signed here even though no member took it.
+                    is MobileException.Network, is MobileException.Io -> {
+                        _leave.value = ask.copy(busy = false, unreachable = true)
+                        refreshVaults(s)
+                    }
+                    is MobileException.Locked -> lockInternal()
+                    else -> _leave.value = ask.copy(busy = false, problem = describeError(e))
+                }
             }
         }
     }
 
     private suspend fun refreshVaults(s: MobileSession, select: String? = null) {
         val vaults = withContext(Dispatchers.IO) { runCatching { s.listVaults() }.getOrDefault(emptyList()) }
+        if (session !== s) return
         _state.update {
+            val kept = it.selectedVaultId?.takeIf { id -> vaults.any { v -> v.id == id } }
             it.copy(
                 vaults = vaults,
-                selectedVaultId = select ?: it.selectedVaultId ?: vaults.firstOrNull()?.id,
+                selectedVaultId = select ?: kept ?: (vaults.firstOrNull { v -> v.isDefault } ?: vaults.firstOrNull())?.id,
+                items = if (vaults.isEmpty()) emptyList() else it.items,
+                devices = if (vaults.isEmpty()) emptyList() else it.devices,
             )
         }
     }
@@ -373,15 +406,15 @@ class VaultController(private val app: Application) {
     private suspend fun refreshItemsInternal() {
         val s = session ?: return
         val snapshot = _state.value
+        val vaultId = snapshot.selectedVaultId
         val words = snapshot.query.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
         val items = withContext(Dispatchers.IO) {
-            runCatching { s.listItems(snapshot.selectedVaultId, words, null, emptyList(), false, false) }
-                .getOrElse {
-                    if (it is MobileException.Locked) lockInternal()
-                    emptyList()
-                }
+            runCatching { s.listItems(vaultId, words, null, emptyList(), false, false) }
+        }.getOrElse {
+            if (it is MobileException.Locked && session === s) lockInternal()
+            emptyList()
         }
-        _state.update { it.copy(items = items) }
+        _state.update { if (it.selectedVaultId == vaultId && session === s) it.copy(items = items) else it }
     }
 
     fun setQuery(query: String) {
@@ -519,10 +552,11 @@ class VaultController(private val app: Application) {
                     _state.update { it.copy(network = status) }
                     updateServiceNotification()
                 } catch (e: Throwable) {
+                    if (session !== s) return@launch
                     prefs.edit().putBoolean(KEY_STAY, false).apply()
                     _state.update { it.copy(stayReachable = false, network = null) }
                     IrohReachabilityService.stop(app)
-                    reportError(e)
+                    reportError(e, s)
                 }
             }
         } else {
@@ -533,6 +567,11 @@ class VaultController(private val app: Application) {
                 _state.update { it.copy(network = null) }
             }
         }
+    }
+
+    // Android 15 ended the foreground service after its daily dataSync allowance.
+    fun onReachabilityTimeout() {
+        setStayReachable(false)
     }
 
     private suspend fun startReachability() {
@@ -570,7 +609,7 @@ class VaultController(private val app: Application) {
                 refreshItemsInternal()
             } catch (e: Throwable) {
                 _state.update { it.copy(syncing = false) }
-                reportError(e)
+                reportError(e, s)
             }
         }
     }
@@ -585,14 +624,28 @@ class VaultController(private val app: Application) {
                 MobileSession.setup(dataDir, passphrase, deviceName.trim().ifBlank { "Android device" })
             }
             session = s
+            _state.update { it.copy(deviceInitialized = true) }
         }
         joinWithCode(code)
     }
 
     // Join a vault: another device's code, typed or scanned. Using it is
-    // the whole approval.
-    fun joinVault(code: String) = launchAction {
-        joinWithCode(code)
+    // the whole approval. `onResult` gets null once joined, or why not.
+    fun joinVault(code: String, onResult: (String?) -> Unit) {
+        val s = session ?: return
+        scope.launch {
+            _state.update { it.copy(busy = true, error = null) }
+            try {
+                joinWithCode(code)
+                onResult(null)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (e is MobileException.Locked) reportError(e, s) else if (session === s) onResult(describeError(e))
+            } finally {
+                _state.update { it.copy(busy = false) }
+            }
+        }
     }
 
     private suspend fun joinWithCode(raw: String) {
@@ -630,11 +683,18 @@ class VaultController(private val app: Application) {
         cancelPairingInternal()
         _pairing.value = PairingUi(vaultId = vault)
         joinJob = scope.launch {
+            // Owned here: a cancel or lock while it starts still ends and closes it.
+            var handle: MobilePairingHandle? = null
+            var finished = false
             try {
-                val handle = withContext(Dispatchers.IO) { s.startIrohAdd(vault) }
-                pairingHandle = handle
-                _pairing.update { it?.copy(code = handle.code(), expiresUnix = handle.expiresUnix()) }
-                val device = withContext(Dispatchers.IO) { handle.waitForDevice() }
+                withContext(Dispatchers.IO + NonCancellable) { handle = s.startIrohAdd(vault) }
+                val h = handle ?: return@launch
+                if (!isActive || session !== s) return@launch
+                pairingHandle = h
+                val (code, expires) = withContext(Dispatchers.IO) { h.code() to h.expiresUnix() }
+                _pairing.update { it?.copy(code = code, expiresUnix = expires) }
+                val device = withContext(Dispatchers.IO) { h.waitForDevice() }
+                finished = true
                 pairingHandle = null
                 _pairing.update { it?.copy(code = null, joined = device) }
                 refreshVaults(s)
@@ -644,10 +704,20 @@ class VaultController(private val app: Application) {
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Throwable) {
+                finished = true
+                if (session !== s) return@launch
                 if (e is MobileException.Locked) {
                     lockInternal()
                 } else {
                     _pairing.update { it?.copy(code = null, problem = describeError(e)) }
+                }
+            } finally {
+                handle?.let { h ->
+                    if (pairingHandle === h) pairingHandle = null
+                    scope.launch(Dispatchers.IO + NonCancellable) {
+                        if (!finished) runCatching { h.cancel() }
+                        runCatching { h.close() }
+                    }
                 }
             }
         }
@@ -675,23 +745,23 @@ class VaultController(private val app: Application) {
     private fun cancelPairingInternal() {
         joinJob?.cancel()
         joinJob = null
-        val handle = pairingHandle
+        val handle = pairingHandle ?: return
         pairingHandle = null
-        scope.launch { runCatching { handle?.cancel() } }
+        scope.launch(Dispatchers.IO) { runCatching { handle.cancel() } }
     }
 
     // -------------------------------------------------------------- biometric
 
     fun enrollBiometric(activity: FragmentActivity) = launchAction {
         val s = session ?: return@launchAction
-        if (biometrics.availability() != BiometricKeyStore.Availability.Ready) {
+        if (withContext(Dispatchers.IO) { biometrics.availability() } != BiometricKeyStore.Availability.Ready) {
             throw BiometricKeyStore.Unavailable(
                 "No enrolled fingerprint or face on this device. Add biometrics in Android settings, or keep using your passphrase."
             )
         }
         val enrollment = withContext(Dispatchers.IO) { s.enrollBiometric(BiometricKeyStore.TOKEN) }
         try {
-            val cipher = biometrics.newEncryptCipher()
+            val cipher = withContext(Dispatchers.IO) { biometrics.newEncryptCipher() }
             val authed = withContext(Dispatchers.Main) {
                 biometrics.authenticateCrypto(
                     activity,
@@ -701,12 +771,15 @@ class VaultController(private val app: Application) {
                 )
             }
             val ciphertext = authed.doFinal(enrollment.wrappingKey)
-            biometrics.saveWrappedKey(authed, ciphertext)
-            withContext(Dispatchers.IO) { s.commitBiometric(enrollment.slotId) }
+            val availability = withContext(Dispatchers.IO) {
+                biometrics.saveWrappedKey(authed, ciphertext)
+                s.commitBiometric(enrollment.slotId)
+                biometrics.availability()
+            }
             _state.update {
                 it.copy(
                     biometricEnrolled = true,
-                    biometricAvailability = biometrics.availability(),
+                    biometricAvailability = availability,
                     message = "Biometric unlock enabled",
                 )
             }
@@ -720,8 +793,10 @@ class VaultController(private val app: Application) {
 
     fun disableBiometric() = launchAction {
         val s = session ?: return@launchAction
-        withContext(Dispatchers.IO) { s.clearBiometric() }
-        biometrics.clear()
+        withContext(Dispatchers.IO) {
+            s.clearBiometric()
+            biometrics.clear()
+        }
         _state.update { it.copy(biometricEnrolled = false, message = "Biometric unlock disabled") }
     }
 
@@ -743,8 +818,8 @@ class VaultController(private val app: Application) {
         allowSession: Boolean,
     ) {
         scope.launch {
+            val s = session ?: return@launch
             try {
-                val s = session ?: return@launch
                 if (allow) {
                     withContext(Dispatchers.Main) {
                         biometrics.authenticateForApproval(
@@ -780,7 +855,7 @@ class VaultController(private val app: Application) {
             } catch (e: BiometricKeyStore.Cancelled) {
                 // User dismissed the biometric prompt: leave the request pending.
             } catch (e: Throwable) {
-                reportError(e)
+                reportError(e, s)
             }
         }
     }
@@ -850,20 +925,25 @@ class VaultController(private val app: Application) {
 
     private fun launchAction(block: suspend () -> Unit) {
         scope.launch {
+            val owner = session
             _state.update { it.copy(busy = true, error = null) }
             try {
                 block()
             } catch (e: BiometricKeyStore.Cancelled) {
                 // Prompt dismissed: not an error.
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Throwable) {
-                reportError(e)
+                reportError(e, owner)
             } finally {
                 _state.update { it.copy(busy = false) }
             }
         }
     }
 
-    private fun reportError(e: Throwable) {
+    // `owner`: the session the failed work used; once it's locked, its errors are moot.
+    private fun reportError(e: Throwable, owner: MobileSession? = null) {
+        if (owner != null && session !== owner) return
         if (e is MobileException.Locked) {
             lockInternal()
             return

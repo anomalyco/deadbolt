@@ -1,9 +1,12 @@
 package com.anomaly.deadbolt.ui
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -31,7 +34,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -120,11 +122,12 @@ fun MainShell(
                 .fillMaxSize()
                 .padding(padding),
         ) {
-            when (Tab.entries[tab]) {
-                Tab.Items -> VaultScreen(controller, state, activity)
-                Tab.Devices -> DevicesScreen(controller, state)
-                Tab.Approvals -> ApprovalsScreen(controller, state, activity)
-                Tab.Settings -> SettingsScreen(controller, state, activity)
+            when {
+                Tab.entries[tab] == Tab.Settings -> SettingsScreen(controller, state, activity)
+                state.vaults.isEmpty() -> NoVaults(onSheet = { sheet = it })
+                Tab.entries[tab] == Tab.Items -> VaultScreen(controller, state, activity)
+                Tab.entries[tab] == Tab.Devices -> DevicesScreen(controller, state)
+                else -> ApprovalsScreen(controller, state, activity)
             }
         }
     }
@@ -138,21 +141,19 @@ fun MainShell(
             onDismiss = { sheet = null },
         )
         VaultSheet.Join -> {
-            var started by remember { mutableStateOf(false) }
-            var ran by remember { mutableStateOf(false) }
+            // Closes once joined; why a join failed shows in it, the code kept.
+            var problem by remember { mutableStateOf<String?>(null) }
             JoinVaultDialog(
                 busy = state.busy,
+                error = problem,
                 onJoin = {
-                    started = true
-                    controller.joinVault(it)
+                    problem = null
+                    controller.joinVault(it) { failed ->
+                        if (failed == null) sheet = null else problem = failed
+                    }
                 },
                 onDismiss = { sheet = null },
             )
-            // Closes once the join it started has run (an error shows as a snackbar).
-            LaunchedEffect(state.busy, started) {
-                if (started && state.busy) ran = true
-                if (ran && !state.busy) sheet = null
-            }
         }
         null -> {}
     }
@@ -205,6 +206,27 @@ private fun VaultSwitcher(state: VaultUiState, controller: VaultController, onSh
                 },
             )
         }
+    }
+}
+
+/** No vault on this device (the last one left or deleted): create one or join one. */
+@Composable
+private fun NoVaults(onSheet: (VaultSheet) -> Unit) {
+    Column(
+        modifier = Modifier.fillMaxSize().padding(24.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        SecondaryButton(
+            text = "Create vault",
+            modifier = Modifier.fillMaxWidth(),
+            onClick = { onSheet(VaultSheet.Create) },
+        )
+        SecondaryButton(
+            text = "Join vault",
+            modifier = Modifier.fillMaxWidth(),
+            onClick = { onSheet(VaultSheet.Join) },
+        )
     }
 }
 

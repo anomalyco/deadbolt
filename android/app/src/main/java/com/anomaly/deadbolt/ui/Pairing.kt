@@ -37,8 +37,13 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogProperties
 import com.anomaly.deadbolt.state.JoinCode
 import com.anomaly.deadbolt.state.PairingUi
+import com.google.android.gms.common.ConnectionResult
+import com.google.android.gms.common.GoogleApiAvailability
+import com.google.android.gms.common.moduleinstall.ModuleInstall
+import com.google.android.gms.common.moduleinstall.ModuleInstallRequest
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
@@ -46,29 +51,65 @@ import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.common.BitMatrix
 import com.google.zxing.qrcode.QRCodeWriter
+import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import com.anomaly.deadbolt.ui.theme.SurfaceDark
 import com.anomaly.deadbolt.ui.theme.TextMuted
 import com.anomaly.deadbolt.ui.theme.TextPrimary
 import com.anomaly.deadbolt.ui.theme.MonoFamily
+import kotlin.math.floor
 import kotlinx.coroutines.delay
 
-/** Opens Google's code scanner (no camera permission needed) and hands back a QR code's text. */
+/**
+ * Whether Google's code scanner can run here (it needs Play services), and
+ * asks Play services to fetch its module ahead of the first scan.
+ */
+@Composable
+fun rememberScanAvailable(): Boolean {
+    val context = LocalContext.current
+    val available = remember {
+        GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(context) == ConnectionResult.SUCCESS
+    }
+    LaunchedEffect(available) {
+        if (available) {
+            runCatching {
+                ModuleInstall.getClient(context)
+                    .installModules(
+                        ModuleInstallRequest.newBuilder().addApi(GmsBarcodeScanning.getClient(context)).build(),
+                    )
+                    .addOnFailureListener { }
+            }
+        }
+    }
+    return available
+}
+
+/** Opens Google's code scanner (no camera permission needed) and hands back a Deadbolt code's text. */
 fun scanJoinCode(activity: Activity, onScan: (String) -> Unit, onError: (String) -> Unit) {
     val options = GmsBarcodeScannerOptions.Builder()
         .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
         .build()
-    GmsBarcodeScanning.getClient(activity, options)
-        .startScan()
-        .addOnSuccessListener { barcode -> barcode.rawValue?.let(onScan) }
-        .addOnFailureListener { onError(it.message ?: "Couldn't scan") }
+    runCatching {
+        GmsBarcodeScanning.getClient(activity, options)
+            .startScan()
+            .addOnSuccessListener { barcode ->
+                val raw = barcode.rawValue
+                if (raw == null || JoinCode.parse(raw) == null) onError(UNREADABLE_QR) else onScan(raw)
+            }
+            .addOnFailureListener { onError(SCAN_UNAVAILABLE) }
+    }.onFailure { onError(SCAN_UNAVAILABLE) }
 }
+
+private const val SCAN_UNAVAILABLE = "Scanning isn't available. Type the four words."
+private const val UNREADABLE_QR = "Couldn't read a code from that QR."
 
 /** Join a vault: the four words another device's Add device shows, typed, or its QR code scanned. */
 @Composable
-fun JoinVaultDialog(busy: Boolean, onJoin: (String) -> Unit, onDismiss: () -> Unit) {
+fun JoinVaultDialog(busy: Boolean, error: String?, onJoin: (String) -> Unit, onDismiss: () -> Unit) {
     val activity = LocalContext.current as? Activity
+    val scanAvailable = rememberScanAvailable()
     var code by remember { mutableStateOf("") }
     var problem by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(error) { if (error != null) problem = error }
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
         containerColor = SurfaceDark,
@@ -92,7 +133,7 @@ fun JoinVaultDialog(busy: Boolean, onJoin: (String) -> Unit, onDismiss: () -> Un
                     Spacer(Modifier.height(8.dp))
                     Text(it, color = TextMuted, fontSize = 12.sp)
                 }
-                if (activity != null) {
+                if (activity != null && scanAvailable) {
                     Spacer(Modifier.height(12.dp))
                     SecondaryButton(
                         text = "Scan",
@@ -101,11 +142,12 @@ fun JoinVaultDialog(busy: Boolean, onJoin: (String) -> Unit, onDismiss: () -> Un
                         modifier = Modifier.fillMaxWidth(),
                         onClick = {
                             scanJoinCode(activity, onScan = { scanned ->
-                                if (JoinCode.parse(scanned) == null) {
-                                    problem = "That isn't a Deadbolt code."
-                                } else {
-                                    onJoin(scanned)
+                                code = when (val parsed = JoinCode.parse(scanned)) {
+                                    is JoinCode.Words -> JoinCode.spaced(parsed.code)
+                                    else -> scanned.trim()
                                 }
+                                problem = null
+                                onJoin(scanned)
                             }, onError = { problem = it })
                         },
                     )
@@ -138,6 +180,8 @@ fun AddDeviceDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
+        // A stray tap outside shouldn't end a live code.
+        properties = DialogProperties(dismissOnClickOutside = false),
         containerColor = SurfaceDark,
         title = { Text("Add device", color = TextPrimary) },
         text = {
@@ -216,7 +260,13 @@ private fun secondsLeft(expiresUnix: ULong): Long =
 fun QrCode(text: String, modifier: Modifier = Modifier) {
     val matrix: BitMatrix? = remember(text) {
         runCatching {
-            QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, 0, 0, mapOf(EncodeHintType.MARGIN to 0))
+            QRCodeWriter().encode(
+                text,
+                BarcodeFormat.QR_CODE,
+                0,
+                0,
+                mapOf(EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.M, EncodeHintType.MARGIN to 4),
+            )
         }.getOrNull()
     }
     Box(
@@ -226,9 +276,10 @@ fun QrCode(text: String, modifier: Modifier = Modifier) {
     ) {
         if (matrix != null) {
             Canvas(modifier = Modifier.fillMaxWidth().height(192.dp)) {
-                val cell = minOf(size.width, size.height) / matrix.width
-                val left = (size.width - cell * matrix.width) / 2
-                val top = (size.height - cell * matrix.height) / 2
+                // Whole pixels per module, so no seams between them.
+                val cell = floor(minOf(size.width, size.height) / matrix.width).coerceAtLeast(1f)
+                val left = floor((size.width - cell * matrix.width) / 2)
+                val top = floor((size.height - cell * matrix.height) / 2)
                 for (y in 0 until matrix.height) {
                     for (x in 0 until matrix.width) {
                         if (matrix[x, y]) {

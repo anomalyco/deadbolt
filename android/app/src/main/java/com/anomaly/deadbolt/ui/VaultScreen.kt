@@ -41,7 +41,7 @@ import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.StickyNote2
+import androidx.compose.material.icons.automirrored.rounded.StickyNote2
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.VpnKey
@@ -109,7 +109,7 @@ val PRIMARY_KINDS = listOf("login", "api", "note", "card", "ssh")
 fun kindIcon(kind: String): ImageVector = when (kind) {
     "login" -> Icons.Rounded.Key
     "api" -> Icons.Rounded.Api
-    "note" -> Icons.Rounded.StickyNote2
+    "note" -> Icons.AutoMirrored.Rounded.StickyNote2
     "card" -> Icons.Rounded.CreditCard
     "ssh" -> Icons.Rounded.Terminal
     "identity" -> Icons.Rounded.Badge

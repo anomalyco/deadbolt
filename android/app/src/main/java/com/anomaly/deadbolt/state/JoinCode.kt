@@ -33,17 +33,20 @@ sealed interface JoinCode {
     }
 }
 
-/** "3h", "37d", or null for a device that's online (this one, or seen in the last two minutes). */
+/**
+ * "3h", "37d", or null for a device that's online (this one, or seen in the
+ * last two minutes; a clock running ahead of ours reads as just seen).
+ */
 object DeviceSeen {
     const val ONLINE_WITHIN = 120uL
 
     fun online(thisDevice: Boolean, lastSeen: ULong?, now: ULong): Boolean =
-        thisDevice || (lastSeen != null && now >= lastSeen && now - lastSeen < ONLINE_WITHIN)
+        thisDevice || (lastSeen != null && (lastSeen >= now || now - lastSeen < ONLINE_WITHIN))
 
     fun label(thisDevice: Boolean, lastSeen: ULong?, now: ULong): String? {
         if (online(thisDevice, lastSeen, now)) return null
         if (lastSeen == null) return "never"
-        val age = if (now > lastSeen) now - lastSeen else 0uL
+        val age = now - lastSeen
         return when {
             age < 3600uL -> "${age / 60uL}m"
             age < 86400uL -> "${age / 3600uL}h"

@@ -69,6 +69,7 @@ fun DevicesScreen(controller: VaultController, state: VaultUiState) {
         while (true) {
             delay(30_000)
             now = System.currentTimeMillis() / 1000
+            controller.refreshDevices()
         }
     }
 
@@ -77,15 +78,16 @@ fun DevicesScreen(controller: VaultController, state: VaultUiState) {
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        val member = state.selectedVault?.isMember == true
         items(state.devices, key = { it.id }) { device ->
-            DeviceRow(device, now.toULong(), onRemove = { removing = device })
+            DeviceRow(device, now.toULong(), canRemove = member, onRemove = { removing = device })
         }
         item {
             Spacer(Modifier.size(4.dp))
             SecondaryButton(
                 text = "Add device",
                 icon = Icons.Rounded.Add,
-                enabled = state.selectedVault?.isMember == true,
+                enabled = member,
                 modifier = Modifier.fillMaxWidth(),
                 onClick = { controller.startPairing() },
             )
@@ -134,7 +136,7 @@ private fun deviceIcon(device: MobileDeviceInfo): ImageVector {
 }
 
 @Composable
-private fun DeviceRow(device: MobileDeviceInfo, now: ULong, onRemove: () -> Unit) {
+private fun DeviceRow(device: MobileDeviceInfo, now: ULong, canRemove: Boolean, onRemove: () -> Unit) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
@@ -174,7 +176,7 @@ private fun DeviceRow(device: MobileDeviceInfo, now: ULong, onRemove: () -> Unit
             DeviceSeen.label(device.isThisDevice, device.lastSeen, now)?.let {
                 Text(it, color = TextMuted, fontSize = 12.sp)
             }
-            if (!device.isThisDevice) {
+            if (!device.isThisDevice && canRemove) {
                 TextButton(onClick = onRemove) { Text("Remove…", color = TextMuted, fontSize = 12.sp) }
             } else {
                 Spacer(Modifier.size(48.dp))

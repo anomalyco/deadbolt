@@ -41,4 +41,12 @@ class JoinCodeTest {
         assertEquals("never", DeviceSeen.label(false, null, now))
         assertFalse(DeviceSeen.online(false, null, now))
     }
+
+    @Test
+    fun aClockAheadOfOursReadsOnline() {
+        val now = 10_000_000uL
+        assertTrue(DeviceSeen.online(false, now + 5uL, now))
+        assertNull(DeviceSeen.label(false, now + 5uL, now))
+        assertNull(DeviceSeen.label(false, now + 3600uL, now))
+    }
 }

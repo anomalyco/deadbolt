@@ -1,5 +1,10 @@
 package com.anomaly.deadbolt.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -30,6 +35,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.anomaly.deadbolt.crypto.BiometricKeyStore
@@ -56,6 +62,10 @@ fun SettingsScreen(
     activity: FragmentActivity,
 ) {
     val leave by controller.leave.collectAsStateWithLifecycle()
+    // Stay reachable's notification: asked for when it's turned on, and it starts either way.
+    val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        controller.setStayReachable(true)
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -97,7 +107,16 @@ fun SettingsScreen(
                     label = "Stay reachable",
                     checked = state.stayReachable,
                     enabled = state.phase == Phase.Unlocked,
-                    onChange = { controller.setStayReachable(it) },
+                    onChange = { on ->
+                        if (on && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            ContextCompat.checkSelfPermission(activity, Manifest.permission.POST_NOTIFICATIONS) !=
+                            PackageManager.PERMISSION_GRANTED
+                        ) {
+                            notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            controller.setStayReachable(on)
+                        }
+                    },
                 )
                 SwitchRow(
                     label = "Biometric unlock",
