@@ -156,6 +156,10 @@ final class AppModel {
     private var migrationPending = false
     private var pollTask: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?
+    /// The quiet direct sync `checkPeersIfDue` runs; a sync waits for it.
+    private var peerCheck: Task<[MobilePeerSyncResult]?, Never>?
+    /// When other devices were last asked directly (a check or a sync).
+    private var lastPeerCheck: ContinuousClock.Instant?
     /// Bumped by every `stopNetwork`: a start queued before it doesn't run,
     /// and one in flight doesn't report its node.
     private var networkEpoch: UInt64 = 0
@@ -999,6 +1003,7 @@ final class AppModel {
         guard pollTask == nil, isActive, session != nil else { return }
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
+                self?.checkPeersIfDue()
                 await self?.pollApprovals()
                 let pending = self?.approvals.isEmpty == false
                 try? await Task.sleep(for: AppModel.pollInterval(pending: pending))
@@ -1040,6 +1045,39 @@ final class AppModel {
         } catch {
             guard self.session === current else { return }
             approvalsError = ErrorText.describe(error)
+        }
+    }
+
+    /// How often an open, unlocked app asks its other devices directly.
+    static let peerCheckInterval: Duration = .seconds(15)
+
+    /// Pushes from other devices commit into Rust as they arrive, but only
+    /// `syncPeers()` reports them (#455). While unlocked and active, run it
+    /// quietly every `peerCheckInterval` (never alongside a sync, without a
+    /// spinner or toast) so pushed items show up without a manual sync.
+    private func checkPeersIfDue() {
+        guard let session, isActive, !isSyncing, peerCheck == nil,
+              lastPeerCheck.map({ ContinuousClock.now - $0 >= Self.peerCheckInterval }) ?? true
+        else { return }
+        lastPeerCheck = .now
+        let check = Task.detached(priority: .utility) { () -> [MobilePeerSyncResult]? in
+            // No node or no other devices: nothing to ask, and nothing dialed.
+            guard let status = try? session.networkStatus(), status.running, status.knownPeers > 0 else { return nil }
+            return try? session.syncPeers()
+        }
+        peerCheck = check
+        Task { [weak self] in
+            let peers = await check.value
+            guard let self else { return }
+            peerCheck = nil
+            guard self.session === session, let peers else { return }
+            peerSync = peers
+            // What arrived can touch any vault, and add or rename one.
+            guard peers.contains(where: { $0.received > 0 }) else { return }
+            await reloadVaults()
+            guard self.session === session else { return }
+            revision += 1
+            scheduleAutofillRefresh()
         }
     }
 
@@ -1094,13 +1132,17 @@ final class AppModel {
     /// outbox, repacks each vault (or just `only`), stores fresh bundles in
     /// the Keychain and republishes AutoFill identities if they changed.
     func syncNow(remote: Bool = true, quiet: Bool = false, only: Set<String>? = nil) async {
-        guard let session, let sharedDir, !isSyncing else { return }
+        guard session != nil, !isSyncing else { return }
         isSyncing = true
         defer { isSyncing = false }
+        // A quiet direct check in flight finishes first: one sync at a time.
+        _ = await peerCheck?.value
+        guard let session, let sharedDir else { return }
         let vaults = self.vaults
         let privateDir = self.dataDir
         // The direct network is down outside the foreground.
         let direct = remote && isActive
+        if direct { lastPeerCheck = .now }
         let publishes = publishesAutoFill
         do {
             let (outcome, peers) = try await Self.background {
