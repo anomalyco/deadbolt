@@ -1,0 +1,55 @@
+import SwiftUI
+
+/// Unlocked: the desktop's sections as a Liquid Glass tab bar. Items,
+/// Devices and Settings, with search as its own tab the way the system's
+/// apps do it. A pending request from another device rides above the tab
+/// bar until it's answered.
+struct MainTabs: View {
+    @Environment(AppModel.self) private var model
+    @State private var tab = AppTab.items
+    @State private var openApproval: MobilePendingApproval?
+
+    var body: some View {
+        TabView(selection: $tab) {
+            Tab("Items", systemImage: "key.horizontal", value: AppTab.items) {
+                NavigationStack { ItemsView() }
+            }
+            Tab("Devices", systemImage: "laptopcomputer.and.iphone", value: AppTab.devices) {
+                NavigationStack { DevicesView() }
+            }
+            Tab("Settings", systemImage: "gearshape", value: AppTab.settings) {
+                NavigationStack { SettingsView() }
+            }
+            Tab(value: AppTab.search, role: .search) {
+                NavigationStack { ItemSearchView() }
+            }
+        }
+        .tabBarMinimizeBehavior(.onScrollDown)
+        .tabViewBottomAccessory(isEnabled: !model.approvals.isEmpty) {
+            if let approval = model.approvals.first {
+                ApprovalBanner(approval: approval, more: model.approvals.count - 1) {
+                    openApproval = approval
+                }
+            }
+        }
+        .sheet(item: $openApproval) { approval in
+            ApprovalSheetView(approval: approval)
+                .trackedSheet()
+                .environment(model)
+        }
+        .sensoryFeedback(.warning, trigger: model.approvals.count) { old, new in new > old }
+        // A new request opens by itself when nothing else is on screen; the
+        // banner above the tab bar brings it back after "Not now".
+        .onChange(of: model.approvals.first?.reqId, initial: true) { _, newest in
+            guard newest != nil, openApproval == nil, model.openSheets == 0 else { return }
+            openApproval = model.approvals.first
+        }
+        #if DEBUG
+        .onAppear { if let start = Demo.tab { tab = start } }
+        #endif
+    }
+}
+
+enum AppTab: Hashable {
+    case items, devices, settings, search
+}

@@ -49,6 +49,10 @@ final class AppModel {
     private(set) var approvalsError: String?
     private(set) var syncStatus: SyncStatus?
     private(set) var isSyncing = false
+    /// This iPhone's direct (iroh) network node, up while unlocked and active.
+    private(set) var network: MobileNetworkStatus?
+    /// The last direct sync with each of the vaults' other devices.
+    private(set) var peerSync: [MobilePeerSyncResult] = []
     private(set) var biometricEnrolled = false
     /// How long the app may sit in the background, unlocked (Settings › Security).
     private(set) var autoLock: AutoLockTimeout
@@ -391,6 +395,7 @@ final class AppModel {
         guard self.session === session else { return false }
         phase = .unlocked
         startPolling()
+        startNetwork()
         scheduleAutofillRefresh(syncRemote: true)
         return true
     }
@@ -434,6 +439,8 @@ final class AppModel {
             vaults = []
             vaultsLoaded = false
             approvals = []
+            network = nil
+            peerSync = []
         }
         stopPolling()
         refreshTask?.cancel()
@@ -454,6 +461,7 @@ final class AppModel {
             willEnterForeground()
             guard session != nil else { return }
             startPolling()
+            startNetwork()
             if wasInBackground { scheduleAutofillRefresh(syncRemote: true) }
         } else {
             stopPolling()
@@ -490,6 +498,7 @@ final class AppModel {
     /// at once for Immediately. Polling has already stopped.
     func didEnterBackground() {
         stopPolling()
+        stopNetwork()
         wasInBackground = true
         guard !foregroundCheckPending else { return }
         foregroundCheckPending = true
@@ -646,7 +655,14 @@ final class AppModel {
     func pollApprovals() async {
         guard session != nil else { return }
         do {
-            let pending = try await run { try $0.pollPendingApprovals(nowUnix: 0) }
+            // Requests reach this iPhone two ways: a vault's remote mailbox,
+            // and directly from the asking device over iroh.
+            let pending = try await run { session in
+                var seen = Set<String>()
+                let mailbox = try session.pollPendingApprovals(nowUnix: 0)
+                let direct = (try? session.pendingApprovals(nowUnix: 0)) ?? []
+                return (mailbox + direct).filter { seen.insert($0.reqId).inserted }
+            }
             let now = UInt64(Date().timeIntervalSince1970)
             approvals = pending.filter { $0.expiresUnix > now }.sorted { $0.issuedUnix > $1.issuedUnix }
             approvalsError = nil
@@ -707,17 +723,25 @@ final class AppModel {
         let vaults = self.vaults
         let privateDir = self.dataDir
         do {
-            let outcome = try await Self.background {
-                let result = try AutoFillPublisher.refresh(
+            let (outcome, peers) = try await Self.background {
+                // Other devices first, directly, so the repack below already
+                // holds what they sent. Offline devices are only reported.
+                let peers = remote ? try? session.syncPeers() : nil
+                var result = try AutoFillPublisher.refresh(
                     session: session, vaults: vaults, dataDir: sharedDir, syncRemote: remote, only: only
                 )
                 if let privateDir, privateDir.standardizedFileURL != sharedDir.standardizedFileURL {
                     AppGroup.protectDirectoryRecursively(at: privateDir)
                 }
-                return result
+                if let peers {
+                    result.status.pulled += peers.reduce(0) { $0 + $1.received }
+                    result.status.pushed += peers.reduce(0) { $0 + $1.sent }
+                }
+                return (result, peers)
             }
             // Locked (or relocked) while the refresh ran: publish nothing.
             guard self.session === session else { return }
+            if let peers { peerSync = peers }
             if outcome.complete { try? await CredentialStoreSync.publish(outcome.records) }
             syncStatus = outcome.status
             if outcome.status.pulled > 0 {
@@ -732,6 +756,42 @@ final class AppModel {
             if !quiet { report(error) }
         }
     }
+
+    // MARK: - Direct network
+
+    /// Starts this iPhone's iroh node (idempotent), so other devices can
+    /// sync with it and ask it for approvals while the app is open. iOS
+    /// suspends the app's sockets in the background, so the node stops
+    /// there and starts again on the way back.
+    func startNetwork() {
+        guard let session, isActive else { return }
+        Task { [weak self] in
+            let status = try? await Self.background { try session.startNetwork() }
+            guard let self, self.session === session else { return }
+            network = status
+        }
+    }
+
+    private func stopNetwork() {
+        guard let session else { return }
+        network = nil
+        Task.detached(priority: .utility) { session.stopNetwork() }
+    }
+
+    func refreshNetworkStatus() async {
+        guard let session else { return }
+        let status = try? await Self.background { try session.networkStatus() }
+        guard self.session === session else { return }
+        network = status
+    }
+
+    #if DEBUG
+    /// Demo mode only: shows a request without another device asking.
+    func demoSetApprovals(_ list: [MobilePendingApproval]) {
+        stopPolling()
+        approvals = list
+    }
+    #endif
 
     // MARK: - Feedback
 

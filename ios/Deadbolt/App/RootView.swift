@@ -1,48 +1,25 @@
 import SwiftUI
-import UIKit
 
-@main
-struct DeadboltApp: App {
-    @State private var model = AppModel()
-    @Environment(\.scenePhase) private var scenePhase
-
-    init() {
-        PrivacyCurtain.shared.install()
-        // AccentColor is monochrome white in dark mode; keep switches readable against white thumbs across sheets.
-        UISwitch.appearance().onTintColor = .systemGreen
-    }
-
-    var body: some Scene {
-        WindowGroup {
-            RootView()
-                .environment(model)
-                .toggleStyle(SwitchToggleStyle(tint: Color(uiColor: .systemGreen)))
-                .onOpenURL { model.handleIncomingURL($0) }
-        }
-        .onChange(of: scenePhase) { _, phase in
-            model.scenePhaseChanged(active: phase == .active, background: phase == .background)
-        }
-    }
-}
-
+/// The app's four states: starting, first run, locked and unlocked. Owns
+/// what floats above every screen: the toast, the pairing check a `dbjoin1:`
+/// link opens, and the alert for errors outside a sheet.
 struct RootView: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        ZStack {
-            Theme.background.ignoresSafeArea()
+        Group {
             switch model.phase {
             case .starting:
-                EmptyView()
+                Color.clear
             case .welcome:
-                OnboardingView()
+                WelcomeView()
             case .locked:
                 UnlockView()
             case .unlocked:
                 if model.vaultsLoaded && model.vaults.isEmpty {
                     NavigationStack { AddVaultView(isFirstVault: true) }
                 } else {
-                    MainTabView()
+                    MainTabs()
                 }
             }
         }
@@ -75,18 +52,5 @@ struct RootView: View {
         } message: { message in
             Text(message)
         }
-    }
-}
-
-struct ToastView: View {
-    let toast: Toast
-    var body: some View {
-        Label(toast.message, systemImage: toast.symbol)
-            .font(.subheadline.weight(.medium))
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .background(.thickMaterial, in: Capsule())
-            .overlay(Capsule().strokeBorder(Theme.hairline, lineWidth: 1))
-            .accessibilityAddTraits(.updatesFrequently)
     }
 }

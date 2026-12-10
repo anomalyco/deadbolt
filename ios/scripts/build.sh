@@ -39,7 +39,7 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 ios="$root/ios"
 gen="$ios/Generated"
 target_dir=${CARGO_TARGET_DIR:-$root/target}
-export IPHONEOS_DEPLOYMENT_TARGET=17.0
+export IPHONEOS_DEPLOYMENT_TARGET=26.1
 export DEADBOLT_IOS_TEAM=${DEADBOLT_IOS_TEAM:-}
 
 targets=()

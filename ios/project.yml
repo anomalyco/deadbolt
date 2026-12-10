@@ -7,10 +7,10 @@ name: Deadbolt
 options:
   bundleIdPrefix: anomaly.deadbolt
   deploymentTarget:
-    iOS: "17.0"
+    iOS: "26.1"
   createIntermediateGroups: true
   developmentLanguage: en
-  xcodeVersion: "16.0"
+  xcodeVersion: "26.0"
 
 settings:
   base:

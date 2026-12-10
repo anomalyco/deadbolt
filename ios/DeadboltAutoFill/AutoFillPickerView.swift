@@ -24,7 +24,6 @@ struct AutoFillPickerView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Theme.background)
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -32,7 +31,6 @@ struct AutoFillPickerView: View {
             }
         }
         // The extension has no asset catalog, so no AccentColor: tint here.
-        .tint(Theme.accent)
         .task { await model.unlock() }
     }
 
@@ -54,7 +52,7 @@ struct AutoFillPickerView: View {
             } label: {
                 Label("Use Face ID", systemImage: "faceid")
             }
-            .buttonStyle(PrimaryButtonStyle())
+            .buttonStyle(.glassProminent)
             .disabled(model.phase == .unlocking)
             .padding(.horizontal, 24)
         }
@@ -80,7 +78,6 @@ struct AutoFillPickerView: View {
             }
         }
         .listStyle(.insetGrouped)
-        .scrollContentBackground(.hidden)
         .searchable(text: $model.query, placement: .navigationBarDrawer(displayMode: .always))
         .overlay {
             if model.results.isEmpty && model.suggested.isEmpty {
@@ -105,11 +102,10 @@ struct AutoFillPickerView: View {
                 }
                 Spacer(minLength: 0)
                 if entry.isPasskey {
-                    Image(systemName: "person.badge.key").foregroundStyle(Theme.accent)
+                    Image(systemName: "person.badge.key").foregroundStyle(.tint)
                 }
             }
         }
-        .listRowBackground(Theme.surface)
         .accessibilityElement(children: .combine)
     }
 
@@ -133,7 +129,7 @@ struct AutoFillPickerView: View {
                 .foregroundStyle(.secondary)
             Spacer()
             Button("Save passkey") { model.register() }
-                .buttonStyle(PrimaryButtonStyle())
+                .buttonStyle(.glassProminent)
         }
         .padding(20)
     }

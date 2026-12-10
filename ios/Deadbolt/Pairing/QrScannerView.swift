@@ -73,10 +73,10 @@ struct QrScannerSheet: View {
                 .multilineTextAlignment(.center)
             if showSettings, let url = URL(string: UIApplication.openSettingsURLString) {
                 Button("Open Settings") { UIApplication.shared.open(url) }
-                    .buttonStyle(SecondaryButtonStyle())
+                    .buttonStyle(.glass)
             }
             Button("Paste invite code", action: onPaste)
-                .buttonStyle(PrimaryButtonStyle())
+                .buttonStyle(.glassProminent)
         }
         .foregroundStyle(.white)
         .padding(32)

@@ -1,0 +1,307 @@
+import SwiftUI
+
+// Design rules for every screen in this app.
+//
+// Deadbolt on iOS is drawn by the system, the way the desktop app sticks to
+// its platform's own UI:
+//
+// - Containers are stock: `NavigationStack`, `List` / `Form` (inset grouped),
+//   `Section` headers and footers, `LabeledContent`, `Menu`,
+//   `confirmationDialog`, `ContentUnavailableView`, `.searchable`, sheets with
+//   detents. No custom backgrounds, cards, hairlines or row fills.
+// - Colors are semantic: `.primary`, `.secondary`, `.tint`, and `.red` only
+//   for destructive actions and errors. No hex colors outside `Brand`.
+// - Liquid Glass belongs to the navigation layer and the system puts it
+//   there: the tab bar, toolbars, sheets, menus and alerts. Custom glass is
+//   only for controls that float over content: `primaryAction()` (one per
+//   screen), `.buttonStyle(.glass)` for a secondary floating action, and
+//   `.glassEffect()` for a floating capsule such as the toast. Never glass
+//   on list rows or content, and never glass on glass.
+// - Type is Dynamic Type text styles; SF Mono (`Font.code`) only for codes,
+//   passwords, fingerprints and recovery words. Icons are SF Symbols.
+// - Motion is the system's. Respect Reduce Motion; no decorative animation.
+// - Copy is short and plain: say what a thing does once, sentence case.
+
+extension View {
+    /// The one prominent action of a full-screen step: a large Liquid Glass
+    /// capsule across the width, in the app's tint.
+    func primaryAction() -> some View {
+        buttonStyle(.glassProminent)
+            .controlSize(.large)
+            .buttonSizing(.flexible)
+    }
+
+    /// A secondary action beside or under a `primaryAction()`.
+    func secondaryAction() -> some View {
+        buttonStyle(.glass)
+            .controlSize(.large)
+            .buttonSizing(.flexible)
+    }
+
+    /// Text selection on public values only: a selected secret could be
+    /// copied through the edit menu, around the 30-second local-only clipboard.
+    @ViewBuilder func selectable(_ enabled: Bool) -> some View {
+        if enabled { textSelection(.enabled) } else { textSelection(.disabled) }
+    }
+}
+
+/// A button label that keeps its size while busy: the title stays laid
+/// out, hidden, under a spinner, so the button never jumps.
+struct BusyLabel<Title: View>: View {
+    let busy: Bool
+    var busyAccessibilityLabel: String?
+    @ViewBuilder let title: () -> Title
+
+    var body: some View {
+        title()
+            .opacity(busy ? 0 : 1)
+            .accessibilityHidden(busy)
+            .overlay {
+                if busy { ProgressView().accessibilityLabel(busyAccessibilityLabel ?? "Working") }
+            }
+    }
+}
+
+extension BusyLabel where Title == Text {
+    init(_ title: String, busy: Bool, busyAccessibilityLabel: String? = nil) {
+        self.init(busy: busy, busyAccessibilityLabel: busyAccessibilityLabel) { Text(title) }
+    }
+}
+
+/// An error shown inside a sheet or form, where the root's alert can't appear.
+struct InlineError: View {
+    let message: String
+
+    var body: some View {
+        Label(message, systemImage: "exclamationmark.triangle.fill")
+            .font(.subheadline)
+            .foregroundStyle(.red)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+    }
+}
+
+// MARK: - Secrets
+
+/// One secret entry with a reveal toggle, for every secret the app takes: a
+/// plain row, for a `Form` or `List`. `purpose` picks the content type:
+/// `.password` to unlock, none for a new device passphrase (so iOS never
+/// offers to fill a strong password the user has never seen) and none for
+/// vault items (so iOS never offers to save an item's password as Deadbolt's
+/// own). Revealed text hides again whenever the scene stops being active.
+struct SecretField: View {
+    enum Purpose { case unlock, newPassphrase, item }
+
+    let title: String
+    @Binding var text: String
+    var purpose = Purpose.unlock
+    var onSubmit: () -> Void = {}
+    @State private var revealed = false
+    @Environment(\.scenePhase) private var scenePhase
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Group {
+                if revealed {
+                    TextField(title, text: $text).font(.code())
+                } else {
+                    SecureField(title, text: $text)
+                }
+            }
+            .textContentType(purpose == .unlock ? .password : nil)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .submitLabel(.go)
+            .onSubmit(onSubmit)
+
+            Button {
+                revealed.toggle()
+            } label: {
+                Image(systemName: revealed ? "eye.slash" : "eye")
+                    .foregroundStyle(.secondary)
+                    .frame(width: 32, height: 32)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel(revealed ? "Hide \(title)" : "Show \(title)")
+        }
+        .onChange(of: scenePhase) { _, phase in if phase != .active { revealed = false } }
+    }
+}
+
+/// A multiline secret (a secure note, an SSH private key, a recovery phrase):
+/// masked until revealed, and only editable while revealed.
+struct SecretEditor: View {
+    let title: String
+    @Binding var text: String
+    @State private var revealed = false
+    @Environment(\.scenePhase) private var scenePhase
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(title).font(.subheadline).foregroundStyle(.secondary)
+                Spacer()
+                Button(revealed ? "Hide" : "Reveal") { revealed.toggle() }
+                    .font(.subheadline)
+                    .buttonStyle(.borderless)
+            }
+            if revealed {
+                TextField(title, text: $text, axis: .vertical)
+                    .font(.code(.footnote))
+                    .lineLimit(3...14)
+                    .textContentType(nil)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+            } else {
+                Text(Self.masked(text))
+                    .font(.code(.footnote))
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel(text.isEmpty ? "Empty" : "Hidden")
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in if phase != .active { revealed = false } }
+    }
+
+    nonisolated static func masked(_ text: String) -> String {
+        guard !text.isEmpty else { return "Empty" }
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false).count
+        return String(repeating: "•", count: 12) + (lines > 1 ? "  ·  \(lines) lines" : "")
+    }
+}
+
+/// A word grid for a 24-word recovery kit: numbered and tabular, for a
+/// `List` row. Not selectable, and never copied: the words go on paper, not
+/// the clipboard.
+struct RecoveryWordsGrid: View {
+    let words: [String]
+
+    var body: some View {
+        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], alignment: .leading, spacing: 10) {
+            ForEach(Array(words.enumerated()), id: \.offset) { index, word in
+                HStack(spacing: 8) {
+                    Text(String(format: "%2d", index + 1))
+                        .font(.code(.caption))
+                        .foregroundStyle(.tertiary)
+                    Text(word).font(.code(.body, weight: .medium))
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("Word \(index + 1): \(word)")
+            }
+        }
+        .padding(.vertical, 6)
+    }
+}
+
+// MARK: - Countdowns
+
+/// Seconds left until `expires` (Unix seconds), redrawn every `tick`. Runs
+/// `onExpire` once the time is up, at once if it opened already expired.
+struct ExpiryCountdown<Content: View>: View {
+    let expires: UInt64
+    var tick: TimeInterval = 1
+    var onExpire: () -> Void = {}
+    @ViewBuilder let content: (_ secondsLeft: Double) -> Content
+
+    nonisolated static func secondsLeft(until expires: UInt64, now: Date) -> Double {
+        max(0, Double(expires) - now.timeIntervalSince1970)
+    }
+
+    var body: some View {
+        TimelineView(CountdownSchedule(end: Date(timeIntervalSince1970: TimeInterval(expires)), tick: tick)) { context in
+            let left = Self.secondsLeft(until: expires, now: context.date)
+            content(left)
+                .onChange(of: left <= 0, initial: true) { _, expired in if expired { onExpire() } }
+        }
+    }
+}
+
+/// Redraws on whole ticks before `end` (so a ceiling-rounded countdown
+/// changes exactly on the second), once at `end`, then never again: an
+/// expired countdown stops re-rendering what it wraps.
+struct CountdownSchedule: TimelineSchedule, Sendable {
+    let end: Date
+    let tick: TimeInterval
+
+    func entries(from startDate: Date, mode: TimelineScheduleMode) -> AnyIterator<Date> {
+        var first: Date? = startDate
+        var steps = (end.timeIntervalSince(startDate) / tick).rounded(.down)
+        if end.addingTimeInterval(-steps * tick) <= startDate { steps -= 1 }
+        return AnyIterator {
+            if let date = first {
+                first = nil
+                return date
+            }
+            guard steps >= 0 else { return nil }
+            defer { steps -= 1 }
+            return end.addingTimeInterval(-steps * tick)
+        }
+    }
+}
+
+/// A ring that drains as a code's time runs out.
+struct CountdownRing: View {
+    let progress: Double
+    var lineWidth: CGFloat = 2.5
+
+    var body: some View {
+        ZStack {
+            Circle().stroke(.quaternary, lineWidth: lineWidth)
+            Circle()
+                .trim(from: 0, to: max(0, min(1, progress)))
+                .stroke(progress < 0.2 ? AnyShapeStyle(.orange) : AnyShapeStyle(.tint), style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+// MARK: - Sheets
+
+/// Counts a sheet's time on screen in `AppModel.openSheets`, so the root's
+/// pairing sheet and alert wait until it has fully closed. With
+/// `yieldsToLinks`, it also closes when a `dbjoin1:` link arrives (unless
+/// `busy`), so the pairing check isn't stuck behind it.
+struct TrackedSheet: ViewModifier {
+    var yieldsToLinks = true
+    var busy = false
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear { model.sheetAppeared() }
+            .onDisappear { model.sheetDisappeared() }
+            .onChange(of: model.pairingLink?.id) { _, id in
+                if yieldsToLinks, !busy, id != nil { dismiss() }
+            }
+    }
+}
+
+extension View {
+    func trackedSheet(yieldsToLinks: Bool = true, busy: Bool = false) -> some View {
+        modifier(TrackedSheet(yieldsToLinks: yieldsToLinks, busy: busy))
+    }
+}
+
+/// The app's one transient confirmation ("Password copied"): a floating
+/// Liquid Glass capsule under the status bar.
+struct ToastView: View {
+    let toast: Toast
+
+    var body: some View {
+        Label(toast.message, systemImage: toast.symbol)
+            .font(.subheadline.weight(.medium))
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .glassEffect()
+            .accessibilityAddTraits(.updatesFrequently)
+    }
+}
+
+extension MobileVaultInfo: Identifiable {}
+extension MobileItemSummary: Identifiable {}
+extension MobilePendingApproval: Identifiable {
+    public var id: String { reqId }
+}
+extension MobileDeviceInfo: Identifiable {}

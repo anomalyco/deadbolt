@@ -82,9 +82,9 @@ final class PrivacyCurtain {
         window.windowLevel = .alert + 1
         let host = UIHostingController(rootView: PrivacyCurtainView().ignoresSafeArea())
         // Opaque from the first frame, before SwiftUI draws the mark.
-        host.view.backgroundColor = Theme.ink
+        host.view.backgroundColor = Brand.ink
         window.rootViewController = host
-        window.backgroundColor = Theme.ink
+        window.backgroundColor = Brand.ink
         windows[ObjectIdentifier(scene)] = window
         return window
     }
@@ -95,7 +95,7 @@ final class PrivacyCurtain {
 struct PrivacyCurtainView: View {
     var body: some View {
         ZStack {
-            Color(uiColor: Theme.ink).ignoresSafeArea()
+            Color(uiColor: Brand.ink).ignoresSafeArea()
             VStack(spacing: 14) {
                 DeadboltMark(size: 56)
                 Text("Deadbolt")
