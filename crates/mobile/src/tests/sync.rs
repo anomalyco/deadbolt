@@ -233,58 +233,79 @@ fn queued_login_id_targets_a_password_change_before_the_first_drain() {
     use deadbolt_core::{ItemId, VaultId};
     use deadbolt_pack::names::{OUTBOX_DIR, OUTBOX_SUFFIX};
 
-    let dir = tempfile::tempdir().unwrap();
-    let session = test_session(dir.path(), "iPhone");
-    session.create_vault("personal".into()).unwrap();
-    let pack = session.repack_for_autofill(None, NOW).unwrap();
-    let bundle = ViewerKeyBundle::decode(&pack.bundle).unwrap();
-    let blocks = FsBlocks::open(&pack.vault_dir).unwrap();
-    let queue = |target_item_id, password: &str, ms| {
-        queue_save(
-            &blocks,
-            &bundle.vault,
-            &bundle.device_kem(),
-            &OutboxMutation::SaveLogin {
-                target_item_id,
-                username: "alex".into(),
-                url: "https://example.com".into(),
-                password: Zeroizing::new(password.to_owned()),
-                title: None,
-            },
-            ms,
+    for (url, update_ms) in [
+        ("https://example.com", NOW * 1000 + 1),
+        ("https://example.com", NOW * 1000 - 1),
+        ("", NOW * 1000 + 1),
+        ("", NOW * 1000 - 1),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let session = test_session(dir.path(), "iPhone");
+        session.create_vault("personal".into()).unwrap();
+        let pack = session.repack_for_autofill(None, NOW).unwrap();
+        let bundle = ViewerKeyBundle::decode(&pack.bundle).unwrap();
+        let blocks = FsBlocks::open(&pack.vault_dir).unwrap();
+        let queue = |target_item_id, username: &str, password: &str, ms| {
+            queue_save(
+                &blocks,
+                &bundle.vault,
+                &bundle.device_kem(),
+                &OutboxMutation::SaveLogin {
+                    target_item_id,
+                    username: username.into(),
+                    url: url.into(),
+                    password: Zeroizing::new(password.to_owned()),
+                    title: None,
+                },
+                ms,
+            )
+            .unwrap()
+        };
+        let name = queue(None, "alex", "first", NOW * 1000);
+        let entry_hex = name
+            .strip_prefix(OUTBOX_DIR)
+            .unwrap()
+            .strip_suffix(OUTBOX_SUFFIX)
+            .unwrap();
+        let entry = ItemId::from_hex(entry_hex).unwrap();
+        let id = ItemId::from_outbox(
+            "login",
+            &VaultId::from_bytes(bundle.vault),
+            entry.as_bytes(),
         )
-        .unwrap()
-    };
-    let name = queue(None, "first", NOW * 1000);
-    let entry_hex = name
-        .strip_prefix(OUTBOX_DIR)
-        .unwrap()
-        .strip_suffix(OUTBOX_SUFFIX)
-        .unwrap();
-    let entry = ItemId::from_hex(entry_hex).unwrap();
-    let id = ItemId::from_outbox(
-        "login",
-        &VaultId::from_bytes(bundle.vault),
-        entry.as_bytes(),
-    )
-    .to_string();
-    queue(Some(id.clone()), "changed", NOW * 1000 + 1);
-    let drained = session.repack_for_autofill(None, NOW + 1).unwrap();
-    assert_eq!(
-        (
-            drained.drained_outbox,
-            drained.rejected_outbox,
-            drained.item_count
-        ),
-        (2, 0, 1)
-    );
-    let saved = session.get_item(None, id, false).unwrap();
-    assert!(
-        saved
-            .fields
-            .iter()
-            .any(|f| f.name == "password" && f.value == "changed")
-    );
+        .to_string();
+        queue(Some(id.clone()), " ALEX ", "changed", update_ms);
+        let drained = session.repack_for_autofill(None, NOW + 1).unwrap();
+        assert_eq!(
+            (
+                drained.drained_outbox,
+                drained.rejected_outbox,
+                drained.item_count
+            ),
+            (2, 0, 1),
+            "url={url:?}, update_ms={update_ms}"
+        );
+        assert!(blocks.list_prefix(OUTBOX_DIR).unwrap().is_empty());
+        if url.is_empty() {
+            queue(Some(id.clone()), "different user", "separate", update_ms);
+            let separate = session.repack_for_autofill(None, NOW + 2).unwrap();
+            assert_eq!(
+                (
+                    separate.drained_outbox,
+                    separate.rejected_outbox,
+                    separate.item_count
+                ),
+                (1, 0, 2)
+            );
+        }
+        let saved = session.get_item(None, id, false).unwrap();
+        assert!(
+            saved
+                .fields
+                .iter()
+                .any(|f| f.name == "password" && f.value == "changed")
+        );
+    }
 }
 
 #[test]
@@ -375,7 +396,7 @@ fn save_login_updates_only_its_live_login_target() {
         2
     );
     assert_eq!(
-        save(Some(&login.id), "", "bob", "missing-site").item_count,
+        save(Some(&login.id), "", "alice", "missing-site").item_count,
         3
     );
 
