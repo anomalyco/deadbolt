@@ -47,6 +47,7 @@ struct GeneratorSheet: View {
                             .contentTransition(.opacity)
                             .accessibilityLabel(mode == .password ? "Password" : "Passphrase")
                             .accessibilityValue(value)
+                            .hiddenWhileCaptured()
                         Button {
                             copy()
                         } label: {

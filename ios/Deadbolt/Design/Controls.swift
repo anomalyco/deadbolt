@@ -124,11 +124,13 @@ struct SecretField: View {
     var onSubmit: () -> Void = {}
     @State private var revealed = false
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.isSceneCaptured) private var isCaptured
+    private var captured: Bool { SceneCapture.hides(isCaptured) }
 
     var body: some View {
         HStack(spacing: 8) {
             Group {
-                if revealed {
+                if revealed && !captured {
                     TextField(title, text: $text, prompt: prompt.map { Text($0) }).font(.code())
                 } else {
                     SecureField(title, text: $text, prompt: prompt.map { Text($0) })
@@ -149,9 +151,11 @@ struct SecretField: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
+            .disabled(captured)
             .accessibilityLabel(revealed ? "Hide \(title)" : "Show \(title)")
         }
         .onChange(of: scenePhase) { _, phase in if phase != .active { revealed = false } }
+        .onChange(of: captured) { _, now in if now { revealed = false } }
     }
 }
 
@@ -162,6 +166,8 @@ struct SecretEditor: View {
     @Binding var text: String
     @State private var revealed = false
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.isSceneCaptured) private var isCaptured
+    private var captured: Bool { SceneCapture.hides(isCaptured) }
 
     /// `startsRevealed` for a value the user is about to type (a new item's
     /// note), so the editor doesn't need a Reveal first.
@@ -179,8 +185,11 @@ struct SecretEditor: View {
                 Button(revealed ? "Hide" : "Reveal") { revealed.toggle() }
                     .font(.subheadline)
                     .buttonStyle(.borderless)
+                    .disabled(captured)
             }
-            if revealed {
+            if captured {
+                CaptureNotice()
+            } else if revealed {
                 TextField(title, text: $text, axis: .vertical)
                     .font(.code(.footnote))
                     .lineLimit(3...14)
@@ -195,6 +204,7 @@ struct SecretEditor: View {
             }
         }
         .onChange(of: scenePhase) { _, phase in if phase != .active { revealed = false } }
+        .onChange(of: captured) { _, now in if now { revealed = false } }
     }
 
     nonisolated static func masked(_ text: String) -> String {
@@ -211,6 +221,10 @@ struct RecoveryWordsGrid: View {
     let words: [String]
 
     var body: some View {
+        grid.hiddenWhileCaptured()
+    }
+
+    private var grid: some View {
         LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], alignment: .leading, spacing: 10) {
             ForEach(Array(words.enumerated()), id: \.offset) { index, word in
                 HStack(spacing: 8) {
@@ -371,6 +385,78 @@ extension Toast {
     /// A problem ("No website") warns; a copy or a finished change succeeds.
     var feedback: SensoryFeedback {
         symbol.hasPrefix("exclamationmark") ? .warning : .success
+    }
+}
+
+// MARK: - Screen capture
+
+/// Whether secrets step aside: the scene's `isSceneCaptured`, or, in debug
+/// builds, `-demoCaptured 1` for screenshots of what a recording shows.
+/// (Setting the environment value at the root doesn't stick: UIKit derives
+/// it again from each hosting controller's traits.)
+enum SceneCapture {
+    static func hides(_ captured: Bool) -> Bool {
+        #if DEBUG
+        captured || UserDefaults.standard.bool(forKey: "demoCaptured")
+        #else
+        captured
+        #endif
+    }
+}
+
+/// How a secret steps aside while the screen is recorded or mirrored.
+enum CaptureCover {
+    /// The value's place in its row shows a one-line notice instead.
+    case inline
+    /// A whole screen's content goes blank under a centered notice; it stays
+    /// laid out (and its timers keep running), just not drawn.
+    case block
+}
+
+extension View {
+    /// Hides a revealed secret, a one-time code, a recovery kit or a request
+    /// to approve while the scene is captured (recorded, mirrored, AirPlayed),
+    /// behind a notice that says why.
+    func hiddenWhileCaptured(_ cover: CaptureCover = .inline) -> some View {
+        modifier(CaptureCurtain(cover: cover))
+    }
+}
+
+private struct CaptureCurtain: ViewModifier {
+    let cover: CaptureCover
+    @Environment(\.isSceneCaptured) private var isCaptured
+    private var captured: Bool { SceneCapture.hides(isCaptured) }
+
+    func body(content: Content) -> some View {
+        switch cover {
+        case .inline:
+            if captured { CaptureNotice() } else { content }
+        case .block:
+            content
+                .opacity(captured ? 0 : 1)
+                .allowsHitTesting(!captured)
+                .accessibilityHidden(captured)
+                .overlay {
+                    if captured {
+                        ContentUnavailableView(CaptureNotice.message, systemImage: CaptureNotice.symbol)
+                    }
+                }
+        }
+    }
+}
+
+/// The notice in a secret's place while the screen is captured: plain text
+/// in the value's place (the row already has its own eye button).
+struct CaptureNotice: View {
+    static let message = "Hidden while recording or mirroring"
+    static let symbol = "eye.slash"
+
+    var body: some View {
+        Text(Self.message)
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+            .multilineTextAlignment(.leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

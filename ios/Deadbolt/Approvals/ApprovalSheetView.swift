@@ -8,6 +8,7 @@ import SwiftUI
 struct ApprovalSheetView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.isSceneCaptured) private var isCaptured
     @State private var current: MobilePendingApproval
     @State private var chosen: MobileApprovalCandidate?
     @State private var inFlight: Decision?
@@ -26,7 +27,8 @@ struct ApprovalSheetView: View {
     private var targets: [MobileApprovalCandidate] {
         current.isFuzzy ? Array(current.candidates.prefix(5)) : current.exactItems
     }
-    private var canAllow: Bool { !targets.isEmpty && (!current.isFuzzy || chosen != nil) }
+    /// Never while the screen is recorded or mirrored: what it shares is hidden then.
+    private var canAllow: Bool { !targets.isEmpty && (!current.isFuzzy || chosen != nil) && !SceneCapture.hides(isCaptured) }
 
     var body: some View {
         NavigationStack {
@@ -48,6 +50,7 @@ struct ApprovalSheetView: View {
                     }
                 }
             }
+            .hiddenWhileCaptured(.block)
             .safeAreaBar(edge: .bottom) { actions }
             .scrollEdgeEffectStyle(.hard, for: .bottom)
             .toolbar {

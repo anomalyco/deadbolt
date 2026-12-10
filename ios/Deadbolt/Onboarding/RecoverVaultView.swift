@@ -37,6 +37,7 @@ struct RecoverVaultView: View {
                     .frame(minHeight: 120)
                     .privacySensitive()
                     .accessibilityLabel("Recovery words")
+                    .hiddenWhileCaptured()
             } header: {
                 HStack {
                     Text("Recovery words")

@@ -353,6 +353,7 @@ private struct FieldRow: View {
                 .font(multiline ? .code(.footnote) : .code())
                 .selectable(false)
                 .privacySensitive()
+                .hiddenWhileCaptured()
         } else {
             Text(ItemFields.display(field))
                 .lineLimit(field.kind == "url" ? 1 : 4)
@@ -408,6 +409,7 @@ struct OneTimeCodeRow: View {
                         .contentTransition(.numericText())
                         .selectable(false)
                         .privacySensitive()
+                        .hiddenWhileCaptured()
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 TimelineView(.animation(minimumInterval: reduceMotion ? 1 : 1.0 / 15)) { context in
