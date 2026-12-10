@@ -15,9 +15,11 @@ struct RefreshOutcome: Sendable {
 /// Blocking: call it off the main actor.
 enum AutoFillPublisher {
     /// `only` limits the sync and repack to those vaults (an edit touches one);
-    /// nil does every vault. Identities always cover every vault.
+    /// nil does every vault. Identities always cover every vault. Without
+    /// `storesBundles` (demo mode) the Keychain is left alone.
     static func refresh(
-        session: MobileSession, vaults: [MobileVaultInfo], dataDir: URL, syncRemote: Bool, only: Set<String>? = nil
+        session: MobileSession, vaults: [MobileVaultInfo], dataDir: URL, syncRemote: Bool, only: Set<String>? = nil,
+        storesBundles: Bool = true
     ) throws -> RefreshOutcome {
         let now = UInt64(Date().timeIntervalSince1970)
         let manifestURL = AppGroup.manifestURL(in: dataDir)
@@ -69,11 +71,13 @@ enum AutoFillPublisher {
                         repack.bundle.resetBytes(in: 0..<repack.bundle.count)
                     }
                 }
-                try KeychainStore.save(
-                    repack.bundle,
-                    account: KeychainStore.Account.viewerBundle(vault.id),
-                    scope: .shared
-                )
+                if storesBundles {
+                    try KeychainStore.save(
+                        repack.bundle,
+                        account: KeychainStore.Account.viewerBundle(vault.id),
+                        scope: .shared
+                    )
+                }
                 manifest.upsert(
                     VaultManifest.Entry(
                         id: vault.id, name: vault.name,
@@ -95,7 +99,7 @@ enum AutoFillPublisher {
 
         // Vaults this device lost or no longer holds take their bundles with them.
         let kept = Set(vaults.map(\.id)).subtracting(gone)
-        for id in manifest.retain(ids: kept).union(gone) {
+        for id in manifest.retain(ids: kept).union(gone) where storesBundles {
             try? KeychainStore.delete(account: KeychainStore.Account.viewerBundle(id), scope: .shared)
         }
         try manifest.save(to: manifestURL)

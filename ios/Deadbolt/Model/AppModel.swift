@@ -86,6 +86,9 @@ final class AppModel {
     private var migrationPending = false
     private var pollTask: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?
+    /// Bumped by every `stopNetwork`: a start that was in flight then
+    /// doesn't report (or leave) a node running.
+    private var networkEpoch: UInt64 = 0
     /// What the next AutoFill refresh covers: these vaults, or nil for all.
     private var pendingVaults: Set<String>? = []
     private var pendingRemote = false
@@ -107,6 +110,9 @@ final class AppModel {
     /// about 10 seconds after the screen locks, still reaches `lock()`.
     private var lockWatch: BackgroundTask?
     let preferences: SecurityPreferences
+    /// False in demo mode: the throwaway vault never reaches the Keychain or
+    /// iOS's AutoFill suggestions.
+    private let publishesAutoFill: Bool
     /// `AutoLock.now`, or a test's clock.
     private let clock: @Sendable () -> TimeInterval?
     /// Removed in `deinit`, which runs off the main actor.
@@ -114,7 +120,7 @@ final class AppModel {
 
     init(
         dataDir: URL? = nil, sharedDir: URL? = nil, preferences: SecurityPreferences = .standard,
-        clock: @escaping @Sendable () -> TimeInterval? = AutoLock.now
+        clock: @escaping @Sendable () -> TimeInterval? = AutoLock.now, publishesAutoFill: Bool = true
     ) {
         if let dataDir {
             self.dataDir = dataDir
@@ -124,6 +130,7 @@ final class AppModel {
             self.sharedDir = sharedDir ?? (try? AppGroup.dataDirectory())
         }
         self.preferences = preferences
+        self.publishesAutoFill = publishesAutoFill
         self.clock = clock
         autoLock = preferences.autoLock
         start()
@@ -390,14 +397,29 @@ final class AppModel {
             if FaceIDOffer.optsOut(after: change) { preferences.faceIDOptedOut = true }
             if case let .failed(message) = change { alert = message }
             guard self.session === session else { return false }
+            guard Self.inForeground() else { return discardUnlock() }
         }
         await reloadVaults()
         guard self.session === session else { return false }
+        guard Self.inForeground() else { return discardUnlock() }
         phase = .unlocked
         startPolling()
         startNetwork()
         scheduleAutofillRefresh(syncRemote: true)
         return true
+    }
+
+    /// Not in the background and not behind the iPhone's lock screen.
+    private static func inForeground() -> Bool {
+        let app = UIApplication.shared
+        return app.applicationState != .background && app.isProtectedDataAvailable
+    }
+
+    /// The app left (or the iPhone locked) while an unlock was finishing:
+    /// it never shows; its keys are wiped like any lock's.
+    private func discardUnlock() -> Bool {
+        lock(animated: false)
+        return false
     }
 
     /// Zeroizes `session`'s keys off the main actor inside a UIKit
@@ -436,6 +458,9 @@ final class AppModel {
             pairingLink = nil
             isJoining = false
             phase = .locked
+            // The unlocked screen's sheets go with it, whether or not each
+            // gets to report its own disappearance.
+            openSheets = 0
             vaults = []
             vaultsLoaded = false
             approvals = []
@@ -499,7 +524,13 @@ final class AppModel {
     func didEnterBackground() {
         stopPolling()
         stopNetwork()
+        // A waiting AutoFill refresh would sync over a network iOS is about
+        // to suspend: the return (`wasInBackground`) syncs everything instead.
+        refreshTask?.cancel()
         wasInBackground = true
+        // An unlock still deriving its key started before the app left: it
+        // could finish long after the auto-lock would have run. Discard it.
+        if session == nil { lockEpoch &+= 1 }
         guard !foregroundCheckPending else { return }
         foregroundCheckPending = true
         backgroundedAt = clock()
@@ -653,21 +684,33 @@ final class AppModel {
     }
 
     func pollApprovals() async {
-        guard session != nil else { return }
+        guard let current = session else { return }
         do {
             // Requests reach this iPhone two ways: a vault's remote mailbox,
-            // and directly from the asking device over iroh.
-            let pending = try await run { session in
+            // and directly from the asking device over iroh. A mailbox that
+            // can't be reached doesn't hide the direct ones.
+            let (pending, mailboxError) = try await run { session in
                 var seen = Set<String>()
-                let mailbox = try session.pollPendingApprovals(nowUnix: 0)
+                var mailbox: [MobilePendingApproval] = []
+                var mailboxError: String?
+                do {
+                    mailbox = try session.pollPendingApprovals(nowUnix: 0)
+                } catch MobileError.Locked {
+                    throw MobileError.Locked
+                } catch {
+                    mailboxError = ErrorText.describe(error)
+                }
                 let direct = (try? session.pendingApprovals(nowUnix: 0)) ?? []
-                return (mailbox + direct).filter { seen.insert($0.reqId).inserted }
+                return ((mailbox + direct).filter { seen.insert($0.reqId).inserted }, mailboxError)
             }
+            // Locked (or locked and unlocked again) meanwhile: not this session's list.
+            guard self.session === current else { return }
             let now = UInt64(Date().timeIntervalSince1970)
             approvals = pending.filter { $0.expiresUnix > now }.sorted { $0.issuedUnix > $1.issuedUnix }
-            approvalsError = nil
+            approvalsError = mailboxError
         } catch MobileError.Locked {
         } catch {
+            guard self.session === current else { return }
             approvalsError = ErrorText.describe(error)
         }
     }
@@ -722,13 +765,20 @@ final class AppModel {
         defer { isSyncing = false }
         let vaults = self.vaults
         let privateDir = self.dataDir
+        // The direct network is down outside the foreground.
+        let direct = remote && isActive
+        let publishes = publishesAutoFill
         do {
             let (outcome, peers) = try await Self.background {
                 // Other devices first, directly, so the repack below already
                 // holds what they sent. Offline devices are only reported.
-                let peers = remote ? try? session.syncPeers() : nil
+                let peers = direct ? try? session.syncPeers() : nil
+                // What they sent can touch any vault, and add or rename one:
+                // list them again and repack every one.
+                let received = peers?.contains { $0.received > 0 } == true
                 var result = try AutoFillPublisher.refresh(
-                    session: session, vaults: vaults, dataDir: sharedDir, syncRemote: remote, only: only
+                    session: session, vaults: received ? (try? session.listVaults()) ?? vaults : vaults,
+                    dataDir: sharedDir, syncRemote: remote, only: received ? nil : only, storesBundles: publishes
                 )
                 if let privateDir, privateDir.standardizedFileURL != sharedDir.standardizedFileURL {
                     AppGroup.protectDirectoryRecursively(at: privateDir)
@@ -742,7 +792,7 @@ final class AppModel {
             // Locked (or relocked) while the refresh ran: publish nothing.
             guard self.session === session else { return }
             if let peers { peerSync = peers }
-            if outcome.complete { try? await CredentialStoreSync.publish(outcome.records) }
+            if outcome.complete, publishesAutoFill { try? await CredentialStoreSync.publish(outcome.records) }
             syncStatus = outcome.status
             if outcome.status.pulled > 0 {
                 await reloadVaults()
@@ -765,14 +815,24 @@ final class AppModel {
     /// there and starts again on the way back.
     func startNetwork() {
         guard let session, isActive else { return }
+        let epoch = networkEpoch
         Task { [weak self] in
             let status = try? await Self.background { try session.startNetwork() }
             guard let self, self.session === session else { return }
+            guard isActive, epoch == networkEpoch else {
+                // Stopped while it started, and the app is still away: the
+                // stop may have run first, so stop it again.
+                if !isActive, epoch != networkEpoch {
+                    Task.detached(priority: .utility) { session.stopNetwork() }
+                }
+                return
+            }
             network = status
         }
     }
 
     private func stopNetwork() {
+        networkEpoch &+= 1
         guard let session else { return }
         network = nil
         Task.detached(priority: .utility) { session.stopNetwork() }
@@ -780,8 +840,9 @@ final class AppModel {
 
     func refreshNetworkStatus() async {
         guard let session else { return }
+        let epoch = networkEpoch
         let status = try? await Self.background { try session.networkStatus() }
-        guard self.session === session else { return }
+        guard self.session === session, epoch == networkEpoch else { return }
         network = status
     }
 

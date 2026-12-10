@@ -15,6 +15,7 @@ import Foundation
 ///   `vault-settings`, `security`, `approval`. Each screen documents its own.
 enum Demo {
     static let passphrase = "correct horse battery staple"
+    private static let demoDefaults = "anomaly.deadbolt.demo"
 
     static var mode: String? { UserDefaults.standard.string(forKey: "demo") }
     static var route: String? { UserDefaults.standard.string(forKey: "demoRoute") }
@@ -46,7 +47,11 @@ enum Demo {
         guard let mode else { return nil }
         let dir = FileManager.default.temporaryDirectory.appending(path: "deadbolt-demo-\(UUID().uuidString)")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let model = AppModel(dataDir: dir)
+        // Its own preferences, emptied each launch: the demo's Face ID and
+        // auto-lock choices never reach the real ones.
+        UserDefaults.standard.removePersistentDomain(forName: demoDefaults)
+        let preferences = SecurityPreferences(defaults: UserDefaults(suiteName: demoDefaults)!)
+        let model = AppModel(dataDir: dir, preferences: preferences, publishesAutoFill: false)
         guard mode != "welcome" else { return model }
         Task { await seed(model, mode: mode) }
         return model
