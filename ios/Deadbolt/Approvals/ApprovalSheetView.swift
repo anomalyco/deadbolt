@@ -52,8 +52,8 @@ struct ApprovalSheetView: View {
                 }
             }
             .hiddenWhileCaptured(.block)
+            .scrollEdgeEffectStyle(.soft, for: .bottom)
             .safeAreaBar(edge: .bottom) { actions }
-            .scrollEdgeEffectStyle(.hard, for: .bottom)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Not now") { dismiss() }

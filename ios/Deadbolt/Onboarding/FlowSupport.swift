@@ -9,8 +9,11 @@ extension View {
 
     /// A full-screen step's actions, floating over its content at the
     /// bottom: one `primaryAction()` and, at most, a quiet fallback under it.
+    /// The scroll view under them fades and blurs its content out beneath
+    /// the bar (the soft scroll edge effect), the way system bars do.
     func stepActions<Actions: View>(@ViewBuilder _ actions: () -> Actions) -> some View {
-        safeAreaBar(edge: .bottom) {
+        scrollEdgeEffectStyle(.soft, for: .bottom)
+        .safeAreaBar(edge: .bottom) {
             VStack(spacing: 10) { actions() }
                 .frame(maxWidth: 480)
                 .padding(.horizontal, 20)

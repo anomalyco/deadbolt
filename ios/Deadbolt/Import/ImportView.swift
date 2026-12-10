@@ -108,7 +108,6 @@ struct ImportReview: View {
                 }
             }
             .readableWidth()
-            .scrollEdgeEffectStyle(.hard, for: .bottom)
             .stepActions {
                 Button(importTitle) { start() }
                     .primaryAction()
