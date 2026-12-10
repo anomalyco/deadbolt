@@ -5,7 +5,7 @@
 import { toHex } from "../hex"
 import { cleanRoles, FIELD_ROLES, type Approved, type Box, type FieldRole, type FrameBoxes, type ToContent } from "../messages"
 import { providerForPage, savedForSignInOrigin } from "../signin"
-import { fillableOrigin, loginFrame, loginFrameChain, sameSite, sameSiteChain, senderOrigin, trustedAuthEmbed } from "./site"
+import { fillableOrigin, loginFrame, loginFrameChain, sameSite, sameSiteChain, senderOrigin, siteOf, trustedAuthEmbed } from "./site"
 
 export interface FrameTarget {
   tabId: number
@@ -361,6 +361,26 @@ export function signInHost(saved: string, origin: string): boolean {
   }
 }
 
+/**
+ * Human-approved `deadbolt browser-fill` host match: `signInHost`, plus sibling
+ * subdomains over HTTPS on the default port that share the same non-null
+ * registrable domain under the full Public Suffix List (`siteOf`, keeping
+ * multi-tenant public suffixes like `github.io`, `pages.dev`, `herokuapp.com`,
+ * and `workers.dev` apart).
+ */
+export function agentSignInHost(saved: string, origin: string): boolean {
+  if (signInHost(saved, origin)) return true
+  try {
+    const s = new URL(saved.includes("://") ? saved : `https://${saved}`)
+    const o = new URL(origin)
+    if (s.protocol !== "https:" || o.protocol !== "https:" || s.port !== "" || o.port !== "") return false
+    const site = siteOf(s.hostname)
+    return site !== null && site === siteOf(o.hostname)
+  } catch {
+    return false
+  }
+}
+
 /** Whether saved URL `url` names exactly the host (and scheme, and port if it has one) of `origin`. */
 export function sameHost(url: string, origin: string): boolean {
   try {
@@ -400,7 +420,7 @@ export async function framedSignInTop(target: FrameTarget): Promise<FrameTarget 
  * (e.g. idmsa.apple.com) match `target.origin` or same-site same-protocol `top.origin`;
  * non-provider cross-origin same-site embeds require saved URLs matching BOTH origins.
  */
-export async function framedSignInHost(target: FrameTarget, urls: readonly string[]): Promise<boolean> {
+export async function framedSignInHost(target: FrameTarget, urls: readonly string[], siblingSite = false): Promise<boolean> {
   const top = await framedSignInTop(target)
   if (!top) return false
   let targetUrl: URL
@@ -411,10 +431,11 @@ export async function framedSignInHost(target: FrameTarget, urls: readonly strin
   } catch {
     return false
   }
+  const match = siblingSite ? agentSignInHost : signInHost
   const same = targetUrl.protocol === topUrl.protocol && sameSite(targetUrl, topUrl)
-  if (target.origin === top.origin) return urls.some((u) => signInHost(u, target.origin))
-  if (providerForPage(target.origin)) return urls.some((u) => signInHost(u, target.origin) || (same && signInHost(u, top.origin)))
-  return same && urls.some((u) => signInHost(u, target.origin)) && urls.some((u) => signInHost(u, top.origin))
+  if (target.origin === top.origin) return urls.some((u) => match(u, target.origin))
+  if (providerForPage(target.origin)) return urls.some((u) => signInHost(u, target.origin) || (same && match(u, top.origin)))
+  return same && urls.some((u) => match(u, target.origin)) && urls.some((u) => match(u, top.origin))
 }
 
 export function newToken(): string {

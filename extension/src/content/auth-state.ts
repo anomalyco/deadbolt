@@ -4,10 +4,11 @@
 import { authState, type AuthReport, type AuthSignals } from "../auth-state"
 import { IDENTIFIER_ROLES } from "../messages"
 import { isChooserPage, isSignInPage, provider as providerOf, providerForPage } from "../signin"
-import { controlText, isVisible, LOGIN_URL, providerForControl } from "./detect"
+import { asksNewPassword, controlText, isVisible, LOGIN_URL, providerForControl } from "./detect"
 import { chooserHit, findAccountTile, findAnotherAccountControl, hasChooserTile } from "./chooser"
 import { newId } from "./id"
 import { pageFacts } from "./outcome"
+import { formNotSignIn } from "./signin-submit"
 import { deepQueryAll, openRoots } from "./shadow"
 import type { PageState } from "./inline"
 
@@ -27,7 +28,7 @@ const ACCOUNT_NAV = /^(my|your) account$/i
 const REPORT_MS = 2000
 type SignInAction = ({ kind: "form"; form: number } | { kind: "chooser"; chooser: string } | { kind: "entry"; element: HTMLElement }) & { url: string; at: number }
 const actions = new Map<string, SignInAction>()
-let last: { key: string; at: number; signals: AuthSignals; entry?: HTMLElement; chooser?: string; providers: string[] } | undefined
+let last: { key: string; at: number; signals: AuthSignals; shellMenu: boolean; entry?: HTMLElement; chooser?: string; providers: string[] } | undefined
 
 function shown(el: Element): boolean {
   if (!isVisible(el)) return false
@@ -86,7 +87,7 @@ function safeEntry(el: Element, hasLoginForm = false, pretrimmedText?: string): 
   return el instanceof HTMLButtonElement || el.getAttribute("role") === "button"
 }
 
-function scan(state: PageState): { signals: AuthSignals; entry?: HTMLElement; chooser?: string; providers: string[] } {
+function scan(state: PageState): { signals: AuthSignals; shellMenu: boolean; entry?: HTMLElement; chooser?: string; providers: string[] } {
   // A Sign out control only: an account menu is uncertainty here, not a sign-in (see signals.accountMenu).
   const facts = pageFacts(state.kind(), state.targets())
   const signals: AuthSignals = {
@@ -134,7 +135,7 @@ function scan(state: PageState): { signals: AuthSignals; entry?: HTMLElement; ch
   // an avatar, a locked or filled username (a signed-in "confirm it's you"),
   // or a password box alone; and provider buttons and entries stay unheard.
   if (signals.accountMenu && !shellMenu && signals.loginForm && signals.loginRoute && freshLogin(state)) signals.accountMenu = false
-  return { signals, entry, chooser: chooser ? chooserPage.id : undefined, providers: shownProviders }
+  return { signals, shellMenu, entry, chooser: chooser ? chooserPage.id : undefined, providers: shownProviders }
 }
 
 /** The login form shows an empty username box it may write and a password box. */
@@ -142,6 +143,21 @@ function freshLogin(state: PageState): boolean {
   const targets = state.targets()
   return targets.some((f) => f.role === "password" && shown(f.el)) &&
     targets.some((f) => IDENTIFIER_ROLES.includes(f.role) && shown(f.el) && !f.el.disabled && !f.el.readOnly && !f.el.value)
+}
+
+/**
+ * Human-approved `browser-fill` (`agent: true`): a visible login form with an
+ * editable username box (even when remembered by the site, or on `/`) and an
+ * empty editable password box, with no `notSignIn` cues.
+ */
+function agentLoginForm(state: PageState): boolean {
+  if (state.kind() !== "login") return false
+  const targets = state.targets()
+  if (asksNewPassword(targets)) return false
+  const passwords = targets.filter((f) => f.role === "password" && shown(f.el))
+  if (!passwords.length || passwords.some((f) => f.el.disabled || f.el.readOnly || !!f.el.value)) return false
+  if (!targets.some((f) => IDENTIFIER_ROLES.includes(f.role) && shown(f.el) && !f.el.disabled && !f.el.readOnly)) return false
+  return !formNotSignIn(targets)
 }
 
 /**
@@ -197,7 +213,7 @@ export function signedInHint(state: PageState): boolean {
  * Repeat checks on the same URL and form reuse the last scan for a moment;
  * `fresh` (the guarded pick) always scans. Each call mints its own action.
  */
-export function authReport(state: PageState, fresh = false): AuthReport {
+export function authReport(state: PageState, fresh = false, agent = false): AuthReport {
   state.rescan()
   const key = `${location.href}\n${state.form()}\n${state.kind() ?? ""}\n${document.hidden}`
   const reuse =
@@ -210,8 +226,19 @@ export function authReport(state: PageState, fresh = false): AuthReport {
     (last.signals.loginForm || !!last.entry || !!last.chooser || last.signals.signOut) &&
     (!last.entry || (last.entry.isConnected && safeEntry(last.entry, last.signals.loginForm)))
   if (!reuse) last = { key, at: Date.now(), ...scan(state) }
-  const { signals, entry, chooser, providers } = last!
-  const result: AuthReport = { ...signals, ...(providers.length ? { providers } : {}) }
+  const { signals, shellMenu, entry, chooser, providers } = last!
+  const agentNavOverride =
+    agent &&
+    signals.accountMenu &&
+    !shellMenu &&
+    !signals.signOut &&
+    signals.loginForm &&
+    agentLoginForm(state)
+  const result: AuthReport = {
+    ...signals,
+    ...(agentNavOverride ? { accountMenu: false } : {}),
+    ...(providers.length ? { providers } : {}),
+  }
   if (signals.loginForm || entry || chooser) {
     const id = newId()
     if (actions.size >= 8) actions.delete(actions.keys().next().value!)

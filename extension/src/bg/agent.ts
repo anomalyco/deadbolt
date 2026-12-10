@@ -439,11 +439,11 @@ export class AgentLogins {
       }
       if (!account) return await report("refused", "no_login")
 
-      let allowed = await this.autofill.signInAllowed(top, account)
+      let allowed = await this.autofill.signInAllowedForAgent(top, account)
       if (!allowed) {
         const framed = cachedFramed !== undefined ? cachedFramed : await resolveFramed()
         if (framed === "changed") return await report("refused", "origin_mismatch")
-        if (framed) allowed = await this.autofill.signInAllowed(framed, account)
+        if (framed) allowed = await this.autofill.signInAllowedForAgent(framed, account)
       }
       if (!allowed) {
         return await report("refused", (await signInEnabled()) ? "origin_mismatch" : "sign_in_off")

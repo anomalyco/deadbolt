@@ -152,12 +152,11 @@ export class UniversalSignIn {
    * For a pick that would sign in (Autofill.signedOut): a fresh probe of the
    * top page finds it signed out, and no sign-in is remembered there lately.
    */
-  async signedOutNow(target: FrameTarget, framed = false): Promise<boolean> {
+  async signedOutNow(target: FrameTarget, framed = false, agent = false): Promise<boolean> {
     if (target.frameId !== 0) return false
-    const facts = await this.probe(target, true)
+    const facts = await this.probe(target, true, agent)
     if (!facts) return false
-    const memory = await this.memory(target.origin)
-    const recent = this.quiet(memory)
+    const recent = agent ? false : this.quiet(await this.memory(target.origin))
     return framed ? !recent && framedSignedOut(facts, true) : authState(facts, recent) === "signed-out"
   }
 
@@ -224,8 +223,8 @@ export class UniversalSignIn {
     return found
   }
   /** `fresh` skips the page's short report cache, for the guarded pick. */
-  private probe(target: FrameTarget, fresh = false) {
-    return sendToFrame<AuthReport>(target, { type: "db:auth-probe", ...(fresh ? { fresh } : {}) })
+  private probe(target: FrameTarget, fresh = false, agent = false) {
+    return sendToFrame<AuthReport>(target, { type: "db:auth-probe", ...(fresh ? { fresh } : {}), ...(agent ? { agent: true as const } : {}) })
   }
   private rememberNothing(signal: string) {
     if (this.nothing.size >= 200) this.nothing.delete(this.nothing.keys().next().value!)

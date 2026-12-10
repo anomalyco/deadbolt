@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { agentSignInHost, signInHost } from "../src/bg/autofill"
 import { initiatesSso, isChooserPage, isProviderPage, isSignInPage, provider, returnsTo, savedAtProvider, savedForSignInOrigin } from "../src/signin"
 
 test("Rust and TypeScript enumerate exactly the same saved provider hosts", async () => {
@@ -59,4 +60,33 @@ test("X redirect_after_login and product-host login walls reject foreign and bar
   expect(initiatesSso(gh, "https://github.com/login?return_to=%2Forg%2Fprivate-repo", "ycombinator.com")).toBe(false)
   expect(initiatesSso(gh, "https://github.com/login", "ycombinator.com")).toBe(false)
   expect(initiatesSso(gh, "https://github.com/login?return_to=%2Flogin%2Foauth%2Fauthorize%3Fclient_id%3DIv1", "app.test")).toBe(true)
+})
+
+test("agentSignInHost admits HTTPS sibling subdomains of the same registrable site while keeping PSL multi-tenant suffixes, HTTP, ports and passive signInHost strict", () => {
+  for (const [saved, origin] of [
+    ["https://chaseonline.chase.com/", "https://secure.chase.com"],
+    ["chaseonline.chase.com", "https://secure.chase.com"],
+    ["https://www.fidelity.com/", "https://digital.fidelity.com"],
+  ] as const) {
+    expect(agentSignInHost(saved, origin)).toBe(true)
+    expect(signInHost(saved, origin)).toBe(false)
+  }
+
+  for (const [saved, origin] of [
+    ["https://evil.github.io/login", "https://good.github.io"],
+    ["https://github.io", "https://good.github.io"],
+    ["https://evil.pages.dev", "https://good.pages.dev"],
+    ["https://evil.herokuapp.com", "https://good.herokuapp.com"],
+    ["https://evil.workers.dev", "https://good.workers.dev"],
+    ["https://evil.vercel.app", "https://good.vercel.app"],
+    ["http://chaseonline.chase.com/", "https://secure.chase.com"],
+    ["https://chaseonline.chase.com/", "http://secure.chase.com"],
+    ["http://chaseonline.chase.com/", "http://secure.chase.com"],
+    ["https://chaseonline.chase.com:8443/", "https://secure.chase.com"],
+    ["https://chaseonline.chase.com/", "https://secure.chase.com:8443"],
+    ["https://chase.com.evil.test/", "https://secure.chase.com"],
+  ] as const) {
+    expect(agentSignInHost(saved, origin)).toBe(false)
+    expect(signInHost(saved, origin)).toBe(false)
+  }
 })

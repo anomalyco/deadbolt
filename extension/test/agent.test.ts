@@ -4,12 +4,16 @@ import { authReport as probeDomAuth } from "../src/content/auth-state"
 import type { PageState } from "../src/content/inline"
 import { AgentLogins, mergeAgentFacts } from "../src/bg/agent"
 import { Autofill } from "../src/bg/autofill"
+import { Passkeys } from "../src/bg/passkeys"
+import { ProviderChain } from "../src/bg/provider-chain"
+import { SignInWith } from "../src/bg/signinwith"
+import { UniversalSignIn } from "../src/bg/universal"
 import { approvals } from "../src/content/approvals"
 import { scanPage } from "../src/content/detect"
 import { applyFill, resetFillState, type FillHost } from "../src/content/inline/fill"
 import { agentFacts } from "../src/content/outcome"
 import type { AgentFacts } from "../src/messages"
-import { parseHostMessage, type LoginReport } from "../src/protocol"
+import { parseHostMessage, type LoginReport, type RequestBody } from "../src/protocol"
 import { ACCOUNTS, fakeHost, installChrome, NO_FACTS, pageSender, SITE, type FakeChrome, type FakeHost } from "./chrome"
 
 let fake: FakeChrome
@@ -730,6 +734,293 @@ describe("AgentLogins preflight and go", () => {
     expect(statusesOf(host, "req-burst")).toEqual([{ state: "submitted" }])
     await running
     expect(statusesOf(host, "req-burst")).toEqual([{ state: "submitted" }, { state: "signed_in" }])
+  })
+
+  test("sibling HTTPS subdomains (Chase & Fidelity) auto-submit for agent: true while PSL public suffixes, HTTP and passive offers refuse", async () => {
+    const CHASE_ACCOUNT = { ...ACCOUNTS[0], ref: "chase-1", urls: ["https://chaseonline.chase.com/"] }
+    const FIDELITY_ACCOUNT = { ...ACCOUNTS[0], ref: "fid-1", urls: ["https://www.fidelity.com/"] }
+    const GH_PAGES_ACCOUNT = { ...ACCOUNTS[0], ref: "ghp-1", urls: ["https://evil.github.io/login"] }
+    const send = host.host.send.bind(host.host)
+    host.host.send = (async (req: RequestBody) => {
+      if (req.type === "list") {
+        if (req.origin.includes("chase.com")) return { type: "list", site: "chase.com", accounts: [CHASE_ACCOUNT] }
+        if (req.origin.includes("fidelity.com")) return { type: "list", site: "fidelity.com", accounts: [FIDELITY_ACCOUNT] }
+        if (req.origin.includes("github.io")) return { type: "list", site: "good.github.io", accounts: [GH_PAGES_ACCOUNT] }
+      }
+      return send(req as never)
+    }) as typeof host.host.send
+
+    Object.assign(chrome.storage, { onChanged: { addListener: () => {} } })
+    const providers = new ProviderChain(host.host, new Passkeys(host.host), new SignInWith(host.host))
+    const universal = new UniversalSignIn(host.host, autofill, () => false, providers)
+    autofill.signedOut = (t, framed, isAgent) => universal.signedOutNow(t, framed, isAgent)
+
+    // 1. Passive Corner Offer on https://secure.chase.com stays quiet (saved URL is https://chaseonline.chase.com/).
+    fake.frames = { "1:0": { url: "https://secure.chase.com/web/auth/dashboard", documentId: "chase-doc", parentFrameId: -1 } }
+    await autofill.page(
+      pageSender({ url: "https://secure.chase.com/web/auth/dashboard", origin: "https://secure.chase.com", documentId: "chase-doc" }),
+      "login",
+      ["username", "password"],
+      1,
+    )
+    await universal.check(pageSender({ url: "https://secure.chase.com/web/auth/dashboard", origin: "https://secure.chase.com", documentId: "chase-doc" }))
+    expect(fake.delivered.filter((d) => d.message.type === "db:signin-offer")).toEqual([])
+
+    // Non-agent popupFill on sibling subdomain only fills (no db:signin-submit).
+    const nonAgentPick = await autofill.popupFill(1, CHASE_ACCOUNT.ref)
+    expect(nonAgentPick.ok).toBe(true)
+    expect(nonAgentPick.ok && nonAgentPick.submitted).toBeUndefined()
+    expect(fake.delivered.filter((d) => d.message.type === "db:signin-submit")).toEqual([])
+
+    // 2. Human-approved `browser-fill` (`AgentLogins.go`) on https://secure.chase.com auto-submits and reaches signed_in!
+    fake.answer = (msg) => {
+      if (msg.type === "db:approve") return { approval: `ok-${msg.form}`, roles: ["username", "password"] }
+      if (msg.type === "db:auth-probe") return AUTH_SIGNED_OUT
+      if (msg.type === "db:signin-submit") {
+        fake.frames["1:0"] = { url: "https://secure.chase.com/web/auth/accounts", documentId: "chase-home", parentFrameId: -1 }
+        return true
+      }
+      if (msg.type === "db:probe") {
+        return fake.frames["1:0"]?.documentId === "chase-home" ? { ...NO_FACTS, signOut: true } : { ...NO_FACTS, loginForm: true }
+      }
+      return true
+    }
+    const agent = new AgentLogins(host.host, autofill, { pollMs: 10, stepWatchMs: 300 })
+    await agent.handle({
+      step: "go",
+      request: "req-chase",
+      origin: "https://secure.chase.com",
+      login: CHASE_ACCOUNT.ref,
+      tab: 1,
+      document: "chase-doc",
+    })
+    expect(statusesOf(host, "req-chase")).toEqual([{ state: "submitted" }, { state: "signed_in" }])
+
+    // 2b. Chase same-site `#logonbox` subframe (`https://secure05ea.chase.com`) under `https://secure.chase.com` top also auto-submits for `agent: true`.
+    autofill.forgetTab(1)
+    const BOX = { left: 80, top: 80, right: 380, bottom: 132 }
+    fake.frames = {
+      "1:0": { url: "https://secure.chase.com/web/auth/dashboard", documentId: "chase-framed-top", parentFrameId: -1 },
+      "1:3": { url: "https://secure05ea.chase.com/web/auth/logonbox", documentId: "chase-logonbox", parentFrameId: 0 },
+    }
+    await autofill.page(
+      pageSender({
+        frameId: 3,
+        url: "https://secure05ea.chase.com/web/auth/logonbox",
+        origin: "https://secure05ea.chase.com",
+        documentId: "chase-logonbox",
+      }),
+      "login",
+      ["username", "password"],
+      1,
+    )
+    fake.fillAck = () => ({ filled: ["username", "password"], box: BOX })
+    fake.answer = (msg) => {
+      if (msg.type === "db:approve") return { approval: `ok-${msg.form}`, roles: ["username", "password"], boxes: [BOX] }
+      if (msg.type === "db:approved" || msg.type === "db:frame-child") return { boxes: [BOX] }
+      if (msg.type === "db:auth-probe") return { ...AUTH_SIGNED_OUT, loginForm: false }
+      if (msg.type === "db:signin-submit") {
+        delete fake.frames["1:3"]
+        fake.frames["1:0"] = { url: "https://secure.chase.com/web/auth/accounts", documentId: "chase-framed-home", parentFrameId: -1 }
+        return true
+      }
+      if (msg.type === "db:probe") {
+        return fake.frames["1:0"]?.documentId === "chase-framed-home" ? { ...NO_FACTS, signOut: true } : { ...NO_FACTS, loginForm: true }
+      }
+      return true
+    }
+    await agent.handle({
+      step: "go",
+      request: "req-chase-framed",
+      origin: "https://secure.chase.com",
+      login: CHASE_ACCOUNT.ref,
+      tab: 1,
+      document: "chase-framed-top",
+    })
+    expect(statusesOf(host, "req-chase-framed")).toEqual([{ state: "submitted" }, { state: "signed_in" }])
+
+    // 3. Fidelity (`https://www.fidelity.com/` saved -> `https://digital.fidelity.com` login page) also auto-submits!
+    autofill.forgetTab(1)
+    fake.frames = {
+      "1:0": {
+        url: "https://digital.fidelity.com/prgw/digital/login/full-page",
+        documentId: "fid-doc",
+        parentFrameId: -1,
+      },
+    }
+    await autofill.page(
+      pageSender({
+        url: "https://digital.fidelity.com/prgw/digital/login/full-page",
+        origin: "https://digital.fidelity.com",
+        documentId: "fid-doc",
+      }),
+      "login",
+      ["username", "password"],
+      1,
+    )
+    fake.answer = (msg) => {
+      if (msg.type === "db:approve") return { approval: `ok-${msg.form}`, roles: ["username", "password"] }
+      if (msg.type === "db:auth-probe") return AUTH_SIGNED_OUT
+      if (msg.type === "db:signin-submit") {
+        fake.frames["1:0"] = { url: "https://digital.fidelity.com/ftgw/digital/portfolio", documentId: "fid-home", parentFrameId: -1 }
+        return true
+      }
+      if (msg.type === "db:probe") {
+        return fake.frames["1:0"]?.documentId === "fid-home" ? { ...NO_FACTS, signOut: true } : { ...NO_FACTS, loginForm: true }
+      }
+      return true
+    }
+    await agent.handle({
+      step: "go",
+      request: "req-fidelity",
+      origin: "https://digital.fidelity.com",
+      login: FIDELITY_ACCOUNT.ref,
+      tab: 1,
+      document: "fid-doc",
+    })
+    expect(statusesOf(host, "req-fidelity")).toEqual([{ state: "submitted" }, { state: "signed_in" }])
+
+    // 4. Multi-tenant PSL public suffix (`evil.github.io` saved -> `good.github.io` tab) refuses with origin_mismatch and zero fills.
+    autofill.forgetTab(1)
+    fake.frames = { "1:0": { url: "https://good.github.io/login", documentId: "ghp-doc", parentFrameId: -1 } }
+    await autofill.page(
+      pageSender({ url: "https://good.github.io/login", origin: "https://good.github.io", documentId: "ghp-doc" }),
+      "login",
+      ["username", "password"],
+      1,
+    )
+    const fillsBefore = host.requests.filter((r) => r.type === "fill").length
+    await agent.handle({
+      step: "go",
+      request: "req-ghp",
+      origin: "https://good.github.io",
+      login: GH_PAGES_ACCOUNT.ref,
+      tab: 1,
+      document: "ghp-doc",
+    })
+    expect(statusesOf(host, "req-ghp")).toEqual([{ state: "refused", reason: "origin_mismatch" }])
+    expect(host.requests.filter((r) => r.type === "fill").length).toBe(fillsBefore)
+  })
+
+  test("Amex homepage remembered-username login under My Account nav auto-submits for agent: true while passive offer and re-auth/shell/notSignIn blocks stay conservative", async () => {
+    const AMEX_ORIGIN = "https://www.americanexpress.com"
+    const AMEX_ACCOUNT = { ...ACCOUNTS[0], ref: "amex-1", urls: [`${AMEX_ORIGIN}/`] }
+    const send = host.host.send.bind(host.host)
+    host.host.send = (async (req) =>
+      req.type === "list" ? { type: "list", site: "americanexpress.com", accounts: [AMEX_ACCOUNT] } : send(req as never)) as typeof host.host.send
+
+    Object.assign(chrome.storage, { onChanged: { addListener: () => {} } })
+    const providers = new ProviderChain(host.host, new Passkeys(host.host), new SignInWith(host.host))
+    const universal = new UniversalSignIn(host.host, autofill, () => false, providers)
+    autofill.signedOut = (t, framed, isAgent) => universal.signedOutNow(t, framed, isAgent)
+
+    const beforeUrl = location.href
+    let liveScan = scanPage()
+    const domState: PageState = {
+      targets: () => liveScan.fields,
+      form: () => 1,
+      kind: () => liveScan.kind,
+      rescan: () => {
+        liveScan = scanPage()
+      },
+      formFields: () => [],
+      formsForm: () => 0,
+    }
+
+    try {
+      ;(window as unknown as { happyDOM: { setURL(u: string): void } }).happyDOM.setURL(`${AMEX_ORIGIN}/`)
+      document.title = "American Express Credit Cards, Rewards & Banking"
+      document.body.innerHTML = `
+        <header><nav><a href="/en-us/account/login">My Account</a></nav></header>
+        <main>
+          <form method="post" action="/en-us/account/login">
+            <h2>Log In</h2>
+            <label for="eliloUserID">User ID</label>
+            <input id="eliloUserID" name="eliloUserID" autocomplete="username" value="kit****">
+            <label for="eliloPassword">Password</label>
+            <input id="eliloPassword" name="eliloPassword" type="password" value="">
+            <button type="submit">Log In</button>
+          </form>
+        </main>
+      `
+      liveScan = scanPage()
+      expect(liveScan.kind).toBe("login")
+
+      fake.frames = { "1:0": { url: `${AMEX_ORIGIN}/`, documentId: "amex-home-login", parentFrameId: -1 } }
+      // Even if a prior sign-in on this origin set UniversalSignIn's 5-min passive cooldown,
+      // passive check stays quiet while explicit human-approved browser-fill still auto-submits.
+      await universal.signedIn(1)
+
+      let signedIn = false
+      fake.answer = (msg) => {
+        if (msg.type === "db:approve") return { approval: `ok-${msg.form}`, roles: ["username", "password"] }
+        if (msg.type === "db:auth-probe") return probeDomAuth(domState, msg.fresh === true, msg.agent === true)
+        if (msg.type === "db:signin-submit") {
+          signedIn = true
+          fake.frames["1:0"] = { url: `${AMEX_ORIGIN}/dashboard`, documentId: "amex-dash", parentFrameId: -1 }
+          return true
+        }
+        if (msg.type === "db:probe") {
+          return signedIn ? { ...NO_FACTS, signOut: true } : agentFacts(liveScan.kind, liveScan.fields, AMEX_ACCOUNT.username)
+        }
+        return true
+      }
+
+      const amexSender = pageSender({ url: `${AMEX_ORIGIN}/`, origin: AMEX_ORIGIN, documentId: "amex-home-login" })
+      await autofill.page(amexSender, "login", ["username", "password"], 1)
+
+      // Passive Corner Offer stays quiet (`accountMenu: true` without `agent: true`).
+      await universal.check(amexSender)
+      expect(fake.delivered.filter((d) => d.message.type === "db:signin-offer")).toEqual([])
+
+      // Human-approved `browser-fill` auto-submits and reaches `signed_in`!
+      const agent = new AgentLogins(host.host, autofill, { pollMs: 10, stepWatchMs: 300 })
+      await agent.handle({
+        step: "go",
+        request: "req-amex",
+        origin: AMEX_ORIGIN,
+        login: AMEX_ACCOUNT.ref,
+        tab: 1,
+        document: "amex-home-login",
+      })
+      expect(statusesOf(host, "req-amex")).toEqual([{ state: "submitted" }, { state: "signed_in" }])
+
+      // Signed-in `shellMenu` ("Profile menu") beside a password/username re-auth form never auto-submits.
+      signedIn = false
+      autofill.forgetTab(1)
+      fake.frames = { "1:0": { url: `${AMEX_ORIGIN}/settings`, documentId: "amex-shell", parentFrameId: -1 } }
+      ;(window as unknown as { happyDOM: { setURL(u: string): void } }).happyDOM.setURL(`${AMEX_ORIGIN}/settings`)
+      document.body.innerHTML = `
+        <header><button type="button">Profile menu</button></header>
+        <main>
+          <form method="post" action="/settings">
+            <label for="u">User ID</label><input id="u" autocomplete="username" value="kit****">
+            <label for="p">Password</label><input id="p" type="password" value="">
+            <button type="submit">Log In</button>
+          </form>
+        </main>
+      `
+      liveScan = scanPage()
+      await autofill.page(
+        pageSender({ url: `${AMEX_ORIGIN}/settings`, origin: AMEX_ORIGIN, documentId: "amex-shell" }),
+        "login",
+        ["username", "password"],
+        1,
+      )
+      await agent.handle({
+        step: "go",
+        request: "req-amex-shell",
+        origin: AMEX_ORIGIN,
+        login: AMEX_ACCOUNT.ref,
+        tab: 1,
+        document: "amex-shell",
+      })
+      expect(statusesOf(host, "req-amex-shell")).toEqual([{ state: "filled" }])
+    } finally {
+      document.body.innerHTML = ""
+      document.title = ""
+      ;(window as unknown as { happyDOM: { setURL(u: string): void } }).happyDOM.setURL(beforeUrl)
+    }
   })
 })
 

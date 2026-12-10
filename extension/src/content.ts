@@ -298,7 +298,7 @@ const onMessage = (message: ToContent, _sender: chrome.runtime.MessageSender, re
   if ((message?.type === "db:fill" && message.automatic) || message?.type === "db:provider-act") submittedForm = undefined
   if (message?.type === "db:auth-probe") {
     if (!isTop || !offerSignIn) return void respond(null)
-    return void respond(authReport(state, message.fresh === true))
+    return void respond(authReport(state, message.fresh === true, message.agent === true))
   }
   if (message?.type === "db:signin-retry") {
     clearTimeout(retryTimer)
